@@ -4,6 +4,7 @@ pub(crate) mod layout_stack;
 pub(crate) mod param_pill_strip;
 pub(crate) mod primitives;
 pub(crate) mod radial_halo;
+pub(crate) mod rotary_dial;
 pub(crate) mod studio;
 
 pub use layout_stack::{
@@ -11,10 +12,17 @@ pub use layout_stack::{
     layout_grouped_rows_custom, CardShell, Dock, GroupedListItem, GroupedListLayout, HStack,
     ShedRule, SheddingRow, VStack,
 };
-pub use param_pill_strip::{draw_param_pill_strip, param_pill_strip_height, pill_scroll_window};
+pub use param_pill_strip::{
+    draw_param_pill_strip, param_knob_grid_height, param_knob_min_col_width,
+    param_pill_strip_height, pill_scroll_window,
+};
 pub use radial_halo::{
     compute_radial_layout, draw_marking_ray_overlay, draw_radial_halo, radial_sector_for_ray,
     RadialBloomAnim, RadialLayout, MARKING_RAY_DEADZONE_PX,
+};
+pub use rotary_dial::{
+    draw_rotary_dial, rotary_arc_point, sample_rotary_arc, RotaryDialSpec, ROTARY_ARC_START_RAD,
+    ROTARY_ARC_SWEEP_RAD,
 };
 pub use studio::{
     draw_phase_correlation_bar, find_rising_zero_crossing, GrMeter, MeterOrientation, Oscilloscope,

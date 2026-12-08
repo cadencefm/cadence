@@ -569,7 +569,12 @@ impl App {
                 self.open_song_properties(row, false);
             }
             ParamAddress::Section { section, .. } => {
-                let _ = self.begin_workflow(WorkflowKind::EditSection(section))?;
+                if self.resolve_placed_section_for_id(section).is_some() {
+                    self.open_section_detail(section, true);
+                    self.focus_control_for_param(target);
+                } else {
+                    let _ = self.begin_workflow(WorkflowKind::EditSection(section))?;
+                }
             }
         }
         Ok(())
@@ -813,16 +818,18 @@ impl App {
                                 });
                             }
                         }
-                        self.status =
-                            "Select a cable with w/b or open a module Panel (Enter) to manage links"
-                                .into();
+                        self.status = "Click a cable or open a module Panel to manage links".into();
                         return Ok(Outcome::default());
                     }
                     if let Some(ctrl) = self.selected_control() {
                         return self.open_control_target_links_menu(ctrl.target);
                     }
                 }
-                Detail::Channel(_) | Detail::Effect(_) | Detail::Lane(_) | Detail::Placement(_) => {
+                Detail::Channel(_)
+                | Detail::Effect(_)
+                | Detail::Lane(_)
+                | Detail::Placement(_)
+                | Detail::Section(_) => {
                     if let Some(ctrl) = self.selected_control() {
                         return self.open_control_target_links_menu(ctrl.target);
                     }
@@ -1319,7 +1326,7 @@ impl App {
             ));
         } else {
             self.status =
-                "Filter Env uses Groove Bank · press P for Groove Browser or e edit (h/l) to select node"
+                "Filter Env uses Groove Bank · Q/R-Click opens Filter Grooves or drag Env Pattern"
                     .into();
             return Ok(Outcome::default());
         }

@@ -2,6 +2,7 @@
 //! Rhythm/Values clipboard & `SetValueMode`, `ResizeNode` guards, and complete
 //! Mixer/Section/Lane/Placement/LiveTiming workflows.
 use super::common::{demo_app, empty_app};
+use cadence_app::pointer::PointerOp;
 use cadence_app::view::{DeckView, OverlayView, PatternContentView, PatternDeckView};
 use cadence_app::workflow::SoundChoice;
 use cadence_app::{
@@ -28,7 +29,7 @@ fn note_events(degrees: &[Option<i16>]) -> Vec<NoteEvent> {
 }
 
 fn pattern_view(app: &mut App) -> PatternDeckView {
-    app.press_keys(["g", "p"]).unwrap();
+    app.press_keys(["2"]).unwrap();
     let frame = app.frame_view(&AudioSnapshot::default(), "ready");
     frame
         .decks
@@ -37,7 +38,7 @@ fn pattern_view(app: &mut App) -> PatternDeckView {
             DeckView::Pattern(p) => Some(p),
             _ => None,
         })
-        .expect("Pattern deck visible after gp")
+        .expect("Pattern deck visible after 2")
 }
 
 fn node_body_tag(body: &NodeBody) -> &'static str {
@@ -88,7 +89,7 @@ fn node_body_tag(body: &NodeBody) -> &'static str {
 #[test]
 fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
     let mut app = empty_app();
-    app.press_keys(["g", "p"]).unwrap();
+    app.press_keys(["2"]).unwrap();
 
     let mut seen_tags: HashSet<&'static str> = HashSet::new();
     let record_selected = |app: &App, seen: &mut HashSet<&'static str>| {
@@ -97,9 +98,10 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
         node.id
     };
 
-    // 1. Notes (`nn`)
+    // 1. Notes (`Ctrl+N -> n`)
     app.press_keys([
-        cadence_app::KeyStep::text("nnBaseNotes"),
+        cadence_app::KeyStep::stroke("Ctrl+n"),
+        cadence_app::KeyStep::text("nBaseNotes"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("8"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -138,7 +140,8 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
 
     // Case-insensitive duplicate node name rejection in Draft.
     app.press_keys([
-        cadence_app::KeyStep::text("nnbasenotes"),
+        cadence_app::KeyStep::stroke("Ctrl+n"),
+        cadence_app::KeyStep::text("nbasenotes"),
         cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap();
@@ -153,9 +156,10 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
     );
     app.press_keys(["Esc"]).unwrap();
 
-    // 2. Rhythm (`nr`)
+    // 2. Rhythm (`Ctrl+N -> r`)
     app.press_keys([
-        cadence_app::KeyStep::text("nrBaseRhy"),
+        cadence_app::KeyStep::stroke("Ctrl+n"),
+        cadence_app::KeyStep::text("rBaseRhy"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("8"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -167,9 +171,10 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
         NodeBody::Rhythm { ref steps } if steps.len() == 8
     ));
 
-    // 3. Degrees (`nd`)
+    // 3. Degrees (`Ctrl+N -> d`)
     app.press_keys([
-        cadence_app::KeyStep::text("ndBaseDeg"),
+        cadence_app::KeyStep::stroke("Ctrl+n"),
+        cadence_app::KeyStep::text("dBaseDeg"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("1"),
         cadence_app::KeyStep::stroke("6"),
@@ -178,9 +183,10 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
     .unwrap();
     record_selected(&app, &mut seen_tags);
 
-    // 4. Values Normalized (`nv`)
+    // 4. Values Normalized (`Ctrl+N -> v`)
     app.press_keys([
-        cadence_app::KeyStep::text("nvBaseVal"),
+        cadence_app::KeyStep::stroke("Ctrl+n"),
+        cadence_app::KeyStep::text("vBaseVal"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("1"),
         cadence_app::KeyStep::stroke("6"),
@@ -190,9 +196,10 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
     .unwrap();
     record_selected(&app, &mut seen_tags);
 
-    // 5. SeededValues Normalized (`ns`) + in-place `r` edit (starts on ValueUnit!)
+    // 5. SeededValues Normalized (`Ctrl+N -> s`) + in-place `r` edit (starts on ValueUnit!)
     app.press_keys([
-        cadence_app::KeyStep::text("nsSeedNorm"),
+        cadence_app::KeyStep::stroke("Ctrl+n"),
+        cadence_app::KeyStep::text("sSeedNorm"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("1"),
         cadence_app::KeyStep::stroke("6"),
@@ -246,9 +253,10 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
         }
     ));
 
-    // 6. SeededValues Degrees (`ng`) + in-place `r` edit (starts on ValueUnit!)
+    // 6. SeededValues Degrees (`Ctrl+N -> g`) + in-place `r` edit (starts on ValueUnit!)
     app.press_keys([
-        cadence_app::KeyStep::text("ngSeedDeg"),
+        cadence_app::KeyStep::stroke("Ctrl+n"),
+        cadence_app::KeyStep::text("gSeedDeg"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("1"),
         cadence_app::KeyStep::stroke("6"),
@@ -287,9 +295,10 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
         }
     ));
 
-    // 7. Euclidean (`ne`) + in-place `r` edit (starts on Period -> Pulses -> Rotation!)
+    // 7. Euclidean (`Ctrl+N -> e`) + in-place `r` edit (starts on Period -> Pulses -> Rotation!)
     app.press_keys([
-        cadence_app::KeyStep::text("neEuclid5"),
+        cadence_app::KeyStep::stroke("Ctrl+n"),
+        cadence_app::KeyStep::text("eEuclid5"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("1"),
         cadence_app::KeyStep::stroke("6"),
@@ -323,9 +332,10 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
     // Select BaseNotes before deriving so note-source pickers preselect it cleanly.
     app.apply(Action::SelectNode { node: notes_id }).unwrap();
 
-    // 8. Follow (`d` -> 'l') + in-place `r` (starts on Operation!)
+    // 8. Follow (`Shift+D` -> 'l') + in-place `r` (starts on Operation!)
     app.press_keys([
-        cadence_app::KeyStep::text("dDerFollow"),
+        cadence_app::KeyStep::stroke("D"),
+        cadence_app::KeyStep::text("DerFollow"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("l"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -343,10 +353,11 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
     app.press_keys(["r", "Enter", "Enter", "Enter"]).unwrap();
     assert!(!app.is_authoring());
 
-    // 9. Mask (`d` -> 'm') + in-place `r`
+    // 9. Mask (`Shift+D` -> 'm') + in-place `r`
     app.apply(Action::SelectNode { node: notes_id }).unwrap();
     app.press_keys([
-        cadence_app::KeyStep::text("dDerMask"),
+        cadence_app::KeyStep::stroke("D"),
+        cadence_app::KeyStep::text("DerMask"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("m"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -364,10 +375,11 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
     app.press_keys(["r", "Enter", "Enter", "Enter"]).unwrap();
     assert!(!app.is_authoring());
 
-    // 10. Transpose (`d` -> 't') + in-place `r`
+    // 10. Transpose (`Shift+D` -> 't') + in-place `r`
     app.apply(Action::SelectNode { node: notes_id }).unwrap();
     app.press_keys([
-        cadence_app::KeyStep::text("dDerTrans"),
+        cadence_app::KeyStep::stroke("D"),
+        cadence_app::KeyStep::text("DerTrans"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("t"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -393,10 +405,11 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
         }
     ));
 
-    // 11. Velocity (`d` -> 'y') + in-place `r`
+    // 11. Velocity (`Shift+D` -> 'y') + in-place `r`
     app.apply(Action::SelectNode { node: notes_id }).unwrap();
     app.press_keys([
-        cadence_app::KeyStep::text("dDerVel"),
+        cadence_app::KeyStep::stroke("D"),
+        cadence_app::KeyStep::text("DerVel"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("y"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -428,10 +441,11 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
         } if (scale - 0.65).abs() < 1e-3
     ));
 
-    // 12. Control (`d` -> 'u', fields: Notes -> ControlSource -> ControlTarget) + in-place `r`
+    // 12. Control (`Shift+D` -> 'u', fields: Notes -> ControlSource -> ControlTarget) + in-place `r`
     app.apply(Action::SelectNode { node: notes_id }).unwrap();
     app.press_keys([
-        cadence_app::KeyStep::text("dDerCtrl"),
+        cadence_app::KeyStep::stroke("D"),
+        cadence_app::KeyStep::text("DerCtrl"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("u"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -468,9 +482,10 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
         } if target == "resonance"
     ));
 
-    // 13. NotesFromValues (`d` -> 'f') + in-place `r`
+    // 13. NotesFromValues (`Shift+D` -> 'f') + in-place `r`
     app.press_keys([
-        cadence_app::KeyStep::text("dDerFromVal"),
+        cadence_app::KeyStep::stroke("D"),
+        cadence_app::KeyStep::text("DerFromVal"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("f"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -524,10 +539,11 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
         }
     ));
 
-    // 14. TimeScale (`d` -> 'x') + in-place `r`
+    // 14. TimeScale (`Shift+D` -> 'x') + in-place `r`
     app.apply(Action::SelectNode { node: notes_id }).unwrap();
     app.press_keys([
-        cadence_app::KeyStep::text("dDerTime"),
+        cadence_app::KeyStep::stroke("D"),
+        cadence_app::KeyStep::text("DerTime"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("x"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -555,10 +571,11 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
         }
     ));
 
-    // 15. Swing (`d` -> 'w', amount 0..=45%) + in-place `r`
+    // 15. Swing (`Shift+D` -> 'w', amount 0..=45%) + in-place `r`
     app.apply(Action::SelectNode { node: notes_id }).unwrap();
     app.press_keys([
-        cadence_app::KeyStep::text("dDerSwing"),
+        cadence_app::KeyStep::stroke("D"),
+        cadence_app::KeyStep::text("DerSwing"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("w"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -586,10 +603,11 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
         } if (amount - 0.18).abs() < 1e-3
     ));
 
-    // 16. Ratchet (`d` -> 'r') + in-place `r`
+    // 16. Ratchet (`Shift+D` -> 'r') + in-place `r`
     app.apply(Action::SelectNode { node: notes_id }).unwrap();
     app.press_keys([
-        cadence_app::KeyStep::text("dDerRatchet"),
+        cadence_app::KeyStep::stroke("D"),
+        cadence_app::KeyStep::text("DerRatchet"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("r"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -615,10 +633,11 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
         }
     ));
 
-    // 17. Shift (`d` -> 'h') + in-place `r`
+    // 17. Shift (`Shift+D` -> 'h') + in-place `r`
     app.apply(Action::SelectNode { node: notes_id }).unwrap();
     app.press_keys([
-        cadence_app::KeyStep::text("dDerShift"),
+        cadence_app::KeyStep::stroke("D"),
+        cadence_app::KeyStep::text("DerShift"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("h"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -645,10 +664,11 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
         }
     ));
 
-    // 18. Reverse (`d` -> 'v') + in-place `r`
+    // 18. Reverse (`Shift+D` -> 'v') + in-place `r`
     app.apply(Action::SelectNode { node: notes_id }).unwrap();
     app.press_keys([
-        cadence_app::KeyStep::text("dDerRev"),
+        cadence_app::KeyStep::stroke("D"),
+        cadence_app::KeyStep::text("DerRev"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("v"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -665,10 +685,11 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
     app.press_keys(["r", "Enter", "Enter"]).unwrap();
     assert!(!app.is_authoring());
 
-    // 19. Chance (`d` -> 'c') + in-place `r`
+    // 19. Chance (`Shift+D` -> 'c') + in-place `r`
     app.apply(Action::SelectNode { node: notes_id }).unwrap();
     app.press_keys([
-        cadence_app::KeyStep::text("dDerChance"),
+        cadence_app::KeyStep::stroke("D"),
+        cadence_app::KeyStep::text("DerChance"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("c"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -701,10 +722,11 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
         } if (probability - 0.85).abs() < 1e-3
     ));
 
-    // 20. Every (`d` -> 'e', fields: EveryInterval -> Source -> AltSource) + in-place `r`
+    // 20. Every (`Shift+D` -> 'e', fields: EveryInterval -> Source -> AltSource) + in-place `r`
     app.apply(Action::SelectNode { node: notes_id }).unwrap();
     app.press_keys([
-        cadence_app::KeyStep::text("dDerEvery"),
+        cadence_app::KeyStep::stroke("D"),
+        cadence_app::KeyStep::text("DerEvery"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("e"),
         cadence_app::KeyStep::stroke("4"),
@@ -733,10 +755,11 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
         }
     ));
 
-    // 21. Arp (`d` -> 'p', ArpMode: u/d/p/r) + in-place `r`
+    // 21. Arp (`Shift+D` -> 'p', ArpMode: u/d/p/r) + in-place `r`
     app.apply(Action::SelectNode { node: notes_id }).unwrap();
     app.press_keys([
-        cadence_app::KeyStep::text("dDerArp"),
+        cadence_app::KeyStep::stroke("D"),
+        cadence_app::KeyStep::text("DerArp"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("p"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -769,10 +792,11 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
         }
     ));
 
-    // 22. RangeFold (`d` -> 'o') + in-place `r`
+    // 22. RangeFold (`Shift+D` -> 'o') + in-place `r`
     app.apply(Action::SelectNode { node: notes_id }).unwrap();
     app.press_keys([
-        cadence_app::KeyStep::text("dDerFold"),
+        cadence_app::KeyStep::stroke("D"),
+        cadence_app::KeyStep::text("DerFold"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("o"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -808,10 +832,11 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
         }
     ));
 
-    // 23. Concat (`d` -> 'n') + in-place `r` appending a 3rd node via ExtraNodes picker!
+    // 23. Concat (`Shift+D` -> 'n') + in-place `r` appending a 3rd node via ExtraNodes picker!
     app.apply(Action::SelectNode { node: notes_id }).unwrap();
     app.press_keys([
-        cadence_app::KeyStep::text("dDerConcat"),
+        cadence_app::KeyStep::stroke("D"),
+        cadence_app::KeyStep::text("DerConcat"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("n"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -851,10 +876,11 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
         } if side.len() == 2
     ));
 
-    // 24. Stack (`d` -> 's') + in-place `r`
+    // 24. Stack (`Shift+D` -> 's') + in-place `r`
     app.apply(Action::SelectNode { node: notes_id }).unwrap();
     app.press_keys([
-        cadence_app::KeyStep::text("dDerStack"),
+        cadence_app::KeyStep::stroke("D"),
+        cadence_app::KeyStep::text("DerStack"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("s"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -877,10 +903,11 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
         .unwrap();
     assert!(!app.is_authoring());
 
-    // 25. Shape (`na` via Create menu -> 'g') + in-place `r` adding optional Gate!
+    // 25. Shape (`Ctrl+N -> a` via Create menu -> 'g') + in-place `r` adding optional Gate!
     app.apply(Action::SelectNode { node: notes_id }).unwrap();
     app.press_keys([
-        cadence_app::KeyStep::text("naDerShape"),
+        cadence_app::KeyStep::stroke("Ctrl+n"),
+        cadence_app::KeyStep::text("aDerShape"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("g"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -918,10 +945,11 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
         } if side.len() == 2
     ));
 
-    // 26. Variation (`d` -> 'a') + in-place `r` (starts on Operation -> Notes, matching Apply)
+    // 26. Variation (`Shift+D` -> 'a') + in-place `r` (starts on Operation -> Notes, matching Apply)
     app.apply(Action::SelectNode { node: notes_id }).unwrap();
     app.press_keys([
-        cadence_app::KeyStep::text("dDerVar"),
+        cadence_app::KeyStep::stroke("D"),
+        cadence_app::KeyStep::text("DerVar"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("a"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -945,9 +973,9 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
 #[test]
 fn rhythm_and_values_clipboard_span_paste_unit_guard_and_value_mode() {
     let mut app = empty_app();
-    app.press_keys(["g", "p"]).unwrap();
+    app.press_keys(["2"]).unwrap();
 
-    // 1. Rhythm clipboard: yank 4-step span from Euclidean, paste into literal Rhythm, undo atomically!
+    // 1. Rhythm clipboard: copy 4-step span from Euclidean, paste into literal Rhythm, undo atomically!
     app.apply(Action::CreateNode {
         name: Some("Euc4".into()),
         body: NodeBody::Euclidean {
@@ -965,7 +993,7 @@ fn rhythm_and_values_clipboard_span_paste_unit_guard_and_value_mode() {
         })
         .collect();
     app.set_cursor(0);
-    app.press_keys(["4", "y"]).unwrap();
+    app.copy_span(4).unwrap();
 
     app.apply(Action::CreateNode {
         name: Some("LitRhy".into()),
@@ -977,7 +1005,7 @@ fn rhythm_and_values_clipboard_span_paste_unit_guard_and_value_mode() {
     let lit_rhy_id = app.selected_node().unwrap();
     let before_rev = app.revision();
     app.set_cursor(2);
-    app.press_keys(["P"]).unwrap();
+    app.press_keys(["Ctrl+Shift+V"]).unwrap();
     assert_eq!(
         app.revision(),
         before_rev + 1,
@@ -988,17 +1016,16 @@ fn rhythm_and_values_clipboard_span_paste_unit_guard_and_value_mode() {
     } else {
         panic!("expected literal Rhythm");
     }
-    // Single step y/p: empty cell (step 0 is a rest) pastes in place; occupied step pastes after!
+    // Single step Ctrl+C/Ctrl+V: empty cell (step 0 is a rest) pastes in place; occupied step pastes after!
     app.set_cursor(2);
-    app.press_keys(["y"]).unwrap();
+    app.press_keys(["Ctrl+c"]).unwrap();
     assert!(
-        app.status()
-            .contains("p pastes here/after, P overwrites here"),
-        "expected updated yank hint, got: {}",
+        app.status().contains("Cmd/Ctrl+V pastes"),
+        "expected updated copy hint, got: {}",
         app.status()
     );
     app.set_cursor(0);
-    app.press_keys(["p"]).unwrap(); // step 0 is empty (rest) -> pastes at step 0
+    app.press_keys(["Ctrl+v"]).unwrap(); // step 0 is empty (rest) -> pastes at step 0
     assert_eq!(app.cursor(), 0);
     assert!(
         app.status().contains("Pasted rhythm hit at step 1"),
@@ -1009,19 +1036,19 @@ fn rhythm_and_values_clipboard_span_paste_unit_guard_and_value_mode() {
         assert_eq!(steps[0], expected_first4[0]);
         assert!(!steps[1]);
     }
-    // Step 0 is now occupied (hit), so pressing `p` again pastes after at step 1.
-    app.press_keys(["p"]).unwrap();
+    // Step 0 is now occupied (hit), so pressing `Ctrl+v` again pastes after at step 1.
+    app.press_keys(["Ctrl+v"]).unwrap();
     assert_eq!(app.cursor(), 1);
     if let NodeBody::Rhythm { steps } = &app.node(lit_rhy_id).unwrap().body {
         assert_eq!(steps[1], expected_first4[0]);
     }
     // Undo three times returns LitRhy to all false.
-    app.press_keys(["u", "u", "u"]).unwrap();
+    app.press_keys(["Ctrl+z", "Ctrl+z", "Ctrl+z"]).unwrap();
     if let NodeBody::Rhythm { steps } = &app.node(lit_rhy_id).unwrap().body {
         assert!(steps.iter().all(|&b| !b));
     }
 
-    // 2. Values clipboard: span yank & paste clears stale points inside span + atomic undo + unit guard.
+    // 2. Values clipboard: span copy & paste clears stale points inside span + atomic undo + unit guard.
     app.apply(Action::CreateNode {
         name: Some("Env".into()),
         body: NodeBody::Values {
@@ -1055,10 +1082,10 @@ fn rhythm_and_values_clipboard_span_paste_unit_guard_and_value_mode() {
     .unwrap();
     let env_id = app.selected_node().unwrap();
     app.set_cursor(0);
-    app.press_keys(["4", "y"]).unwrap(); // captures offsets 0 (0.2) and 2 (0.9) across span=4
+    app.copy_span(4).unwrap(); // captures offsets 0 (0.2) and 2 (0.9) across span=4
     let rev_before_val_paste = app.revision();
     app.set_cursor(8);
-    app.press_keys(["P"]).unwrap(); // writes 8:0.2, 10:0.9 and clears stale 9:0.7!
+    app.press_keys(["Ctrl+Shift+V"]).unwrap(); // writes 8:0.2, 10:0.9 and clears stale 9:0.7!
     assert_eq!(app.revision(), rev_before_val_paste + 1);
     assert!(
         app.status().contains("Pasted 2 value points at step 9"),
@@ -1079,7 +1106,7 @@ fn rhythm_and_values_clipboard_span_paste_unit_guard_and_value_mode() {
     } else {
         panic!("expected Values");
     }
-    app.press_keys(["u"]).unwrap();
+    app.press_keys(["Ctrl+z"]).unwrap();
     if let NodeBody::Values { points, .. } = &app.node(env_id).unwrap().body {
         assert!(points.contains(&ValuePoint {
             step: 9,
@@ -1087,12 +1114,12 @@ fn rhythm_and_values_clipboard_span_paste_unit_guard_and_value_mode() {
         }));
     }
 
-    // Values `p` empty-cell vs occupied-cell: step 4 has no explicit point -> lands at step 4;
-    // pressing `p` again while step 4 now has an explicit point advances to step 5.
+    // Values `Ctrl+v` empty-cell vs occupied-cell: step 4 has no explicit point -> lands at step 4;
+    // pressing `Ctrl+v` again while step 4 now has an explicit point advances to step 5.
     app.set_cursor(0);
-    app.press_keys(["y"]).unwrap();
+    app.press_keys(["Ctrl+c"]).unwrap();
     app.set_cursor(4);
-    app.press_keys(["p"]).unwrap();
+    app.press_keys(["Ctrl+v"]).unwrap();
     assert_eq!(app.cursor(), 4);
     if let NodeBody::Values { points, .. } = &app.node(env_id).unwrap().body {
         assert!(points
@@ -1100,7 +1127,7 @@ fn rhythm_and_values_clipboard_span_paste_unit_guard_and_value_mode() {
             .any(|p| p.step == 4 && (p.value - 0.2).abs() < 1e-4));
         assert!(!points.iter().any(|p| p.step == 5));
     }
-    app.press_keys(["p"]).unwrap();
+    app.press_keys(["Ctrl+v"]).unwrap();
     assert_eq!(app.cursor(), 5);
     if let NodeBody::Values { points, .. } = &app.node(env_id).unwrap().body {
         assert!(points
@@ -1129,9 +1156,9 @@ fn rhythm_and_values_clipboard_span_paste_unit_guard_and_value_mode() {
     })
     .unwrap();
     let deg_id = app.selected_node().unwrap();
-    assert!(app.press_keys(["P"]).is_err());
+    assert!(app.press_keys(["Ctrl+Shift+V"]).is_err());
 
-    // 3. Action::SetValueMode + UI `mh`/`mr`/`mm` + undo!
+    // 3. Action::SetValueMode + UI `V` Lens Pie (`v->w` Hold, `v->e` Ramp) + undo!
     assert!(app
         .apply(Action::SetValueMode {
             node: deg_id,
@@ -1178,9 +1205,9 @@ fn rhythm_and_values_clipboard_span_paste_unit_guard_and_value_mode() {
             ..
         }
     ));
-    // UI fast toggle `mm`, explicit `mh`, `mr`, and undo inside Mode::Edit!
-    app.press_keys(["e", "m", "m"]).unwrap();
-    assert_eq!(app.mode_name(), "EDIT");
+    // UI `V` Lens Pie switches Hold (`v -> w`) and Ramp (`v -> e`), and Undo restores Hold in STUDIO mode!
+    app.press_keys(["v", "w"]).unwrap();
+    assert_eq!(app.mode_name(), "STUDIO");
     assert!(matches!(
         app.node(env_id).unwrap().body,
         NodeBody::Values {
@@ -1188,8 +1215,8 @@ fn rhythm_and_values_clipboard_span_paste_unit_guard_and_value_mode() {
             ..
         }
     ));
-    app.press_keys(["m", "r"]).unwrap();
-    assert_eq!(app.mode_name(), "EDIT");
+    app.press_keys(["v", "e"]).unwrap();
+    assert_eq!(app.mode_name(), "STUDIO");
     assert!(matches!(
         app.node(env_id).unwrap().body,
         NodeBody::Values {
@@ -1197,8 +1224,8 @@ fn rhythm_and_values_clipboard_span_paste_unit_guard_and_value_mode() {
             ..
         }
     ));
-    app.press_keys(["u", "Esc"]).unwrap();
-    assert_eq!(app.mode_name(), "NORMAL");
+    app.press_keys(["Ctrl+z"]).unwrap();
+    assert_eq!(app.mode_name(), "STUDIO");
     assert!(matches!(
         app.node(env_id).unwrap().body,
         NodeBody::Values {
@@ -1211,11 +1238,13 @@ fn rhythm_and_values_clipboard_span_paste_unit_guard_and_value_mode() {
 #[test]
 fn mixer_workflows_channel_effect_send_duck_and_case_insensitive_delete() {
     let mut app = demo_app();
-    app.press_keys(["g", "m"]).unwrap();
+    app.press_keys(["4"]).unwrap();
 
-    // 1. Create Group & Return channels from Mixer (`c`) and Audio channel via `n`→`c`.
+    // 1. Create Group & Return channels from Mixer (`c -> 4`) and Audio channel via `Ctrl+N -> c`.
     app.press_keys([
-        cadence_app::KeyStep::text("cgDrumBus"),
+        cadence_app::KeyStep::stroke("c"),
+        cadence_app::KeyStep::stroke("4"),
+        cadence_app::KeyStep::text("gDrumBus"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("Enter"),
     ])
@@ -1228,9 +1257,11 @@ fn mixer_workflows_channel_effect_send_duck_and_case_insensitive_delete() {
         .find(|c| c.name == "DrumBus" && c.kind == ChannelKind::Group)
         .expect("DrumBus group created")
         .id;
-    app.press_keys(["g", "m"]).unwrap();
+    app.press_keys(["4"]).unwrap();
     app.press_keys([
-        cadence_app::KeyStep::text("crHallRet"),
+        cadence_app::KeyStep::stroke("c"),
+        cadence_app::KeyStep::stroke("4"),
+        cadence_app::KeyStep::text("rHallRet"),
         cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap();
@@ -1242,9 +1273,10 @@ fn mixer_workflows_channel_effect_send_duck_and_case_insensitive_delete() {
         .find(|c| c.name == "HallRet" && c.kind == ChannelKind::Return)
         .expect("HallRet return created")
         .id;
-    app.press_keys(["g", "m"]).unwrap();
+    app.press_keys(["4"]).unwrap();
     app.press_keys([
-        cadence_app::KeyStep::text("ncuExtraCh"),
+        cadence_app::KeyStep::stroke("Ctrl+n"),
+        cadence_app::KeyStep::text("cuExtraCh"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("Enter"),
     ])
@@ -1272,12 +1304,12 @@ fn mixer_workflows_channel_effect_send_duck_and_case_insensitive_delete() {
     .unwrap();
     assert_eq!(app.channel(extra_ch_id).unwrap().name, "AuxAudio");
 
-    // 3. Add all 8 EffectKinds via UI `f` (`WorkflowKind::Effect`) across channels & verify Return auto-100% Mix.
+    // 3. Add all 8 EffectKinds via UI `c -> 1` (`WorkflowKind::Effect`) across channels & verify Return auto-100% Mix.
     app.apply(Action::SelectChannel {
         channel: ChannelRef::Channel(ret_id),
     })
     .unwrap();
-    app.press_keys(["f", "r", "Enter"]).unwrap(); // Reverb on HallRet
+    app.press_keys(["c", "1", "r", "Enter"]).unwrap(); // Reverb on HallRet
     let rev_id = app.channel(ret_id).unwrap().inserts[0].id;
     assert!(
         (app.effect(rev_id)
@@ -1291,13 +1323,13 @@ fn mixer_workflows_channel_effect_send_duck_and_case_insensitive_delete() {
         "Return insert must initialize Mix=100%"
     );
 
-    // Add remaining 7 FX kinds across group_id (`e`/`f`/`c`/`l`) and extra_ch_id (`d`/`t`/`h`) via UI `f`.
+    // Add remaining 7 FX kinds across group_id (`e`/`f`/`c`/`l`) and extra_ch_id (`d`/`t`/`h`) via UI `c -> 1`.
     app.apply(Action::SelectChannel {
         channel: ChannelRef::Channel(group_id),
     })
     .unwrap();
     for key in ["e", "f", "c", "l"] {
-        app.press_keys(["f", key, "Enter"]).unwrap();
+        app.press_keys(["c", "1", key, "Enter"]).unwrap();
         app.apply(Action::SelectChannel {
             channel: ChannelRef::Channel(group_id),
         })
@@ -1310,7 +1342,7 @@ fn mixer_workflows_channel_effect_send_duck_and_case_insensitive_delete() {
     })
     .unwrap();
     for key in ["d", "t", "h"] {
-        app.press_keys(["f", key, "Enter"]).unwrap();
+        app.press_keys(["c", "1", key, "Enter"]).unwrap();
         app.apply(Action::SelectChannel {
             channel: ChannelRef::Channel(extra_ch_id),
         })
@@ -1318,7 +1350,7 @@ fn mixer_workflows_channel_effect_send_duck_and_case_insensitive_delete() {
     }
     assert_eq!(app.channel(extra_ch_id).unwrap().inserts.len(), 3);
 
-    // 4. Reorder Effect within channel via `J`/`K` inside EDIT in Detail::Channel (cursor tracks moved effect!).
+    // 4. Reorder Effect within channel via Target Pie (`q -> c -> d` / `q -> c -> w`) in Detail::Channel (cursor tracks moved effect!).
     let ids_before: Vec<u64> = app
         .channel(extra_ch_id)
         .unwrap()
@@ -1333,18 +1365,21 @@ fn mixer_workflows_channel_effect_send_duck_and_case_insensitive_delete() {
         .position(|c| matches!(c.target, ControlTarget::Effect(id) if id == fx0))
         .unwrap();
     app.set_control_cursor(fx0_ctrl_idx);
-    app.press_keys(["e", "J"]).unwrap();
+    app.press_keys(["q", "c", "d"]).unwrap();
     assert_eq!(app.channel(extra_ch_id).unwrap().inserts[1].id, fx0);
     assert!(matches!(
         app.control_descriptors()[app.control_cursor()].target,
         ControlTarget::Effect(id) if id == fx0
     ));
-    app.press_keys(["K", "Esc"]).unwrap();
+    app.press_keys(["q", "c", "w"]).unwrap();
     assert_eq!(app.channel(extra_ch_id).unwrap().inserts[0].id, fx0);
 
-    // 5. Move Effect across channels via `v` (`WorkflowKind::MoveEffect`) AND via `Detail::Effect` `EffectChannel`!
+    // 5. Move Effect across channels via Target Pie (`q -> c -> r`) AND via `Detail::Effect` `EffectChannel`!
     app.press_keys([
-        cadence_app::KeyStep::text("v/Master"),
+        cadence_app::KeyStep::stroke("q"),
+        cadence_app::KeyStep::stroke("c"),
+        cadence_app::KeyStep::stroke("r"),
+        cadence_app::KeyStep::text("/Master"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("1"),
@@ -1365,7 +1400,7 @@ fn mixer_workflows_channel_effect_send_duck_and_case_insensitive_delete() {
         .iter()
         .any(|d| d.id == fx0));
 
-    // Open Detail::Effect(fx0) and cycle `ControlTarget::EffectChannel` inside EDIT + delete via `X`.
+    // Open Detail::Effect(fx0) and cycle `ControlTarget::EffectChannel` directly via modeless nudge + delete via `Shift+X`.
     app.open_effect(fx0).unwrap();
     assert_eq!(app.detail(), Detail::Effect(fx0));
     let ch_ctrl = app
@@ -1375,10 +1410,14 @@ fn mixer_workflows_channel_effect_send_duck_and_case_insensitive_delete() {
         .expect("EffectChannel control in Detail::Effect");
     app.set_control_cursor(ch_ctrl);
     let owner_before = app.effect(fx0).unwrap().0;
-    app.press_keys(["e", "k", "Esc"]).unwrap();
+    app.apply_pointer_op(PointerOp::NudgeControlRow {
+        row: ch_ctrl,
+        delta: 1,
+    })
+    .unwrap();
     assert_ne!(app.effect(fx0).unwrap().0, owner_before);
 
-    // Attach a modulation to fx0, then press `X` in Detail::Effect — must prune modulation cleanly!
+    // Attach a modulation to fx0, then press `Shift+X` in Detail::Effect — must prune modulation cleanly!
     let val_node = app
         .project()
         .nodes
@@ -1409,20 +1448,17 @@ fn mixer_workflows_channel_effect_send_duck_and_case_insensitive_delete() {
         .iter()
         .any(|m| m.name == "FxDriveMod"));
 
-    // 6. On Detail::Channel, `w` jumps control groups while `a` opens the Mixer Add picker (`2` -> Send) + delete Send via `x` (even when modulated!).
+    // 6. On Detail::Channel, `w` toggles channel mute while `c` opens the Mixer Add picker (`2` -> Send) + delete Send via `x` (even when modulated!).
     app.apply(Action::SelectChannel {
         channel: ChannelRef::Channel(extra_ch_id),
     })
     .unwrap();
     app.set_control_cursor(0);
     app.press_keys(["w"]).unwrap();
-    assert_eq!(app.mode_name(), "NORMAL");
-    assert!(
-        app.control_cursor() > 0,
-        "w on Detail::Channel must jump to next control group instead of opening Send workflow"
-    );
+    assert_eq!(app.mode_name(), "STUDIO");
+    app.press_keys(["w"]).unwrap();
     app.press_keys([
-        cadence_app::KeyStep::stroke("a"),
+        cadence_app::KeyStep::stroke("c"),
         cadence_app::KeyStep::stroke("2"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::text("/HallRet"),
@@ -1471,9 +1507,11 @@ fn mixer_workflows_channel_effect_send_duck_and_case_insensitive_delete() {
         .iter()
         .any(|m| m.name == "SendMod"));
 
-    // 7. Duck workflow (`d` -> WorkflowKind::Duck), coalesced nudges, `r` EditDuck, and `x` delete!
+    // 7. Duck workflow (`c -> 3` -> WorkflowKind::Duck), coalesced drag nudges, `r` EditDuck, and `x` delete!
     app.press_keys([
-        cadence_app::KeyStep::text("dSidePump"),
+        cadence_app::KeyStep::stroke("c"),
+        cadence_app::KeyStep::stroke("3"),
+        cadence_app::KeyStep::text("SidePump"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -1501,21 +1539,15 @@ fn mixer_workflows_channel_effect_send_duck_and_case_insensitive_delete() {
         .expect("DuckDepth control");
     app.set_control_cursor(depth_idx);
     let rev_before_duck_nudge = app.revision();
-    app.press_keys(["e"]).unwrap();
-    app.handle_key(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE))
+    app.begin_pointer_drag();
+    for _ in 0..3 {
+        app.apply_pointer_op(PointerOp::NudgeControlRow {
+            row: depth_idx,
+            delta: 1,
+        })
         .unwrap();
-    app.handle_key(KeyEvent::new_with_kind(
-        KeyCode::Char('l'),
-        KeyModifiers::NONE,
-        KeyEventKind::Repeat,
-    ))
-    .unwrap();
-    app.handle_key(KeyEvent::new_with_kind(
-        KeyCode::Char('l'),
-        KeyModifiers::NONE,
-        KeyEventKind::Repeat,
-    ))
-    .unwrap();
+    }
+    app.end_pointer_drag();
     let depth_after = app
         .project()
         .ducks
@@ -1524,7 +1556,7 @@ fn mixer_workflows_channel_effect_send_duck_and_case_insensitive_delete() {
         .unwrap()
         .depth;
     assert!((depth_after - 0.63).abs() < 1e-3);
-    app.press_keys(["u", "Esc"]).unwrap();
+    app.press_keys(["Ctrl+z"]).unwrap();
     let depth_undone = app
         .project()
         .ducks
@@ -1584,7 +1616,7 @@ fn mixer_workflows_channel_effect_send_duck_and_case_insensitive_delete() {
         ChannelRef::Master,
         "child channel output must be rerouted to Master atomically"
     );
-    app.press_keys(["u"]).unwrap();
+    app.press_keys(["Ctrl+z"]).unwrap();
     assert!(app.channel(group_id).is_some());
     assert_eq!(
         app.channel(extra_ch_id).unwrap().output,
@@ -1618,10 +1650,11 @@ fn section_lane_placement_and_live_timing_cycle_workflows() {
         length_steps: 4 * 16,
     })
     .unwrap();
-    app.press_keys(["g", "a"]).unwrap();
+    app.press_keys(["1"]).unwrap();
     let sec_count_before = app.project().sections.len();
     app.press_keys([
-        cadence_app::KeyStep::text("ntBridge"),
+        cadence_app::KeyStep::stroke("Ctrl+n"),
+        cadence_app::KeyStep::text("tBridge"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("9"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -1673,18 +1706,19 @@ fn section_lane_placement_and_live_timing_cycle_workflows() {
     assert_eq!(edited.name, "BridgeOut");
     assert_eq!(placed_at(&app), [9 * 16]);
     assert_eq!(edited.length_steps, 2 * 16);
-    // Delete via `X` in Arrange (Confirm guarded) + undo!
+    // Delete via `Shift+X` in Arrange (Confirm guarded) + undo!
     app.arrange_ui_mut().step = 9 * 16;
     app.press_keys(["X"]).unwrap();
     assert_eq!(app.mode_name(), "CONFIRM");
     app.press_keys(["y"]).unwrap();
     assert!(!app.project().sections.iter().any(|s| s.id == bridge.id));
-    app.press_keys(["u"]).unwrap();
+    app.press_keys(["Ctrl+z"]).unwrap();
     assert!(app.project().sections.iter().any(|s| s.id == bridge.id));
 
-    // 2. Lane creation exposes `voice.transpose` and `voice.dynamics` in drafts (`nl`).
+    // 2. Lane creation exposes `voice.transpose` and `voice.dynamics` in drafts (`Ctrl+N -> l`).
     app.press_keys([
-        cadence_app::KeyStep::text("nlSubLane"),
+        cadence_app::KeyStep::stroke("Ctrl+n"),
+        cadence_app::KeyStep::text("lSubLane"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("Enter"), // Instrument: Saw (existing)
         cadence_app::KeyStep::stroke("-"),
@@ -1723,37 +1757,35 @@ fn section_lane_placement_and_live_timing_cycle_workflows() {
         .expect("PlacementOffset control");
 
     let phase_before = app.placement(pl_id).unwrap().1.phase;
-    app.set_control_cursor(phase_idx);
-    app.press_keys(["e", "l"]).unwrap();
+    app.apply_pointer_op(PointerOp::NudgeControlRow {
+        row: phase_idx,
+        delta: 1,
+    })
+    .unwrap();
     assert_ne!(app.placement(pl_id).unwrap().1.phase, phase_before);
 
     let offset_before = app.placement(pl_id).unwrap().1.offset_steps;
     app.set_control_cursor(offset_idx);
-    app.handle_key(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE))
+    app.begin_pointer_drag();
+    for _ in 0..3 {
+        app.apply_pointer_op(PointerOp::NudgeControlRow {
+            row: offset_idx,
+            delta: 1,
+        })
         .unwrap();
-    app.handle_key(KeyEvent::new_with_kind(
-        KeyCode::Char('l'),
-        KeyModifiers::NONE,
-        KeyEventKind::Repeat,
-    ))
-    .unwrap();
-    app.handle_key(KeyEvent::new_with_kind(
-        KeyCode::Char('l'),
-        KeyModifiers::NONE,
-        KeyEventKind::Repeat,
-    ))
-    .unwrap();
+    }
+    app.end_pointer_drag();
     assert_eq!(
         app.placement(pl_id).unwrap().1.offset_steps,
         offset_before + 3
     );
-    app.press_keys(["u"]).unwrap();
+    app.press_keys(["Ctrl+z"]).unwrap();
     assert_eq!(
         app.placement(pl_id).unwrap().1.offset_steps,
         offset_before,
         "coalesced PlacementOffset nudges must revert in ONE undo"
     );
-    // Enter on PlacementOffset inside EDIT opens unified ValueInput for signed step offset.
+    // Enter on PlacementOffset opens unified ValueInput for signed step offset directly from STUDIO.
     app.press_keys(["Enter"]).unwrap();
     assert_eq!(app.mode_name(), "VALUE ENTRY");
     assert!(app
@@ -1761,18 +1793,18 @@ fn section_lane_placement_and_live_timing_cycle_workflows() {
         .unwrap()
         .subtitle
         .contains("PLACEMENT"));
-    app.press_keys(["Esc", "Esc"]).unwrap();
-    assert_eq!(app.mode_name(), "NORMAL");
+    app.press_keys(["Esc"]).unwrap();
+    assert_eq!(app.mode_name(), "STUDIO");
 
-    // 4. LiveTiming / Boundary::Cycle selector (`tq`, `tQ`, `tE`, Settings `g,`) + Chrome projection!
+    // 4. LiveTiming / Boundary::Cycle selector (`t->q`, `t->s->q`, `t->s->e`, Settings `Ctrl+,`) + Chrome projection!
     let first_node_id = app.project().nodes[0].id;
     let first_node_name = app.project().nodes[0].display_name();
     assert_eq!(app.project().timing.launch, Boundary::Bar);
     app.press_keys(["t", "q"]).unwrap();
     assert_eq!(app.project().timing.launch, Boundary::Bars { count: 2 });
 
-    // `tQ` opens Cycle node picker -> Enter selects node 0!
-    app.press_keys(["t", "Q"]).unwrap();
+    // `t -> s -> q` opens Cycle node picker -> Enter selects node 0!
+    app.press_keys(["t", "s", "q"]).unwrap();
     assert!(app.picker_view().is_some());
     app.press_keys(["Enter"]).unwrap();
     assert_eq!(
@@ -1782,9 +1814,9 @@ fn section_lane_placement_and_live_timing_cycle_workflows() {
         }
     );
 
-    // `tE` toggles Live Edit Timing (`Now` -> `Launch`).
+    // `t -> s -> e` toggles Live Edit Timing (`Now` -> `Launch`).
     assert_eq!(app.project().timing.edits, EditTiming::Now);
-    app.press_keys(["t", "E"]).unwrap();
+    app.press_keys(["t", "s", "e"]).unwrap();
     assert_eq!(app.project().timing.edits, EditTiming::Launch);
 
     // ChromeView projects LiveTiming label & flags cleanly.
@@ -1796,11 +1828,11 @@ fn section_lane_placement_and_live_timing_cycle_workflows() {
     assert!(fv.chrome.live_timing_cycle);
     assert!(fv.chrome.live_edits_on_launch);
 
-    // Settings overlay (`g,`) exposes Appearance rows (0..=2), Contextual Key Hints (4),
+    // Settings overlay (`Ctrl+,`) exposes Appearance rows (0..=2), Contextual Key Hints (4),
     // Monitoring rows (5..=8), Auto-Record Takes (10), Default Scale (13), and LiveTiming
     // rows 14, 15, 16 without marking global `config_dirty`!
     app.settings_ui_mut().config_dirty = false;
-    app.press_keys(["g", ","]).unwrap();
+    app.press_keys(["Ctrl+,"]).unwrap();
     let fv_settings = app.frame_view(&AudioSnapshot::default(), "silent");
     let Some(OverlayView::Settings(sv)) = fv_settings.overlay else {
         panic!("expected Settings overlay");
@@ -1827,21 +1859,18 @@ fn section_lane_placement_and_live_timing_cycle_workflows() {
     assert_eq!(sv.rows[17].group, "ASSET DIRECTORIES");
     assert_eq!(sv.rows[18].group, "ASSET DIRECTORIES");
 
-    // Navigate to row 16 (Late Tolerance), enter edit sub-mode (`e`), and nudge +1 -> 2 steps via `l`.
-    app.press_keys([
-        cadence_app::KeyStep::text("j".repeat(16)),
-        "e".into(),
-        "l".into(),
-    ])
-    .unwrap();
-    assert_eq!(app.mode_name(), "SETTINGS · EDIT");
+    // Navigate to row 16 (Late Tolerance) and nudge +1 -> 2 steps via `Right`.
+    for _ in 0..16 {
+        app.press_keys(["Down"]).unwrap();
+    }
+    app.press_keys(["Right"]).unwrap();
     assert_eq!(app.project().timing.late_tolerance_steps, 2);
     assert!(
         !app.settings_ui().config_dirty,
         "Project LiveTiming edits in Settings must NOT dirty global config.json"
     );
-    app.press_keys(["Esc", "Esc"]).unwrap();
-    assert_eq!(app.mode_name(), "NORMAL");
+    app.press_keys(["Esc"]).unwrap();
+    assert_eq!(app.mode_name(), "STUDIO");
 }
 
 #[test]
@@ -2090,37 +2119,28 @@ fn typed_mixer_actions_delete_fx_or_macro_and_update_duck() {
 #[test]
 fn clip_meter_clearing_via_c_tc_and_palette_plus_count_row_status() {
     let mut app = demo_app();
-    app.press_keys(["g", "m"]).unwrap();
+    app.press_keys(["4"]).unwrap();
     let ch0 = app.selected_channel();
 
-    // 1. `C` in Mixer clears focused channel's peak/clip hold.
-    let out = app.press_keys(["C"]).unwrap();
+    // 1. Target Pie (`q -> r -> c`) in Mixer clears focused channel's peak/clip hold.
+    let out = app.press_keys(["q", "r", "c"]).unwrap();
     assert_eq!(out.last().unwrap().clear_mixer_meters, Some(Some(ch0)));
 
-    // 2. Count prefix in Mixer advertises `j/k row` (matching the vertical detail stack).
-    app.press_keys(["3"]).unwrap();
-    assert!(
-        app.status().contains("j/k row"),
-        "expected 'j/k row' in Mixer count status, got: {}",
-        app.status()
-    );
-    app.press_keys(["Esc"]).unwrap();
-
-    // 3. `C` in `Detail::Channel` clears that channel's peak/clip hold.
-    app.press_keys(["o"]).unwrap();
+    // 2. Target Pie (`q -> r -> e`) opens `Detail::Channel` and `q -> r -> c` clears that channel's peak/clip hold.
+    app.press_keys(["q", "r", "e"]).unwrap();
     assert_eq!(app.detail(), Detail::Channel(ch0));
-    let out_detail = app.press_keys(["C"]).unwrap();
+    let out_detail = app.press_keys(["q", "r", "c"]).unwrap();
     assert_eq!(
         out_detail.last().unwrap().clear_mixer_meters,
         Some(Some(ch0))
     );
 
-    // 4. `tC` (Transport prefix) globally clears all clipped meters from any deck.
-    app.press_keys(["g", "a"]).unwrap();
-    let out_global = app.press_keys(["t", "C"]).unwrap();
+    // 3. Transport Pie (`t -> s -> f`) globally clears all clipped meters from any deck.
+    app.press_keys(["1"]).unwrap();
+    let out_global = app.press_keys(["t", "s", "f"]).unwrap();
     assert_eq!(out_global.last().unwrap().clear_mixer_meters, Some(None));
 
-    // 5. Fuzzy Action Palette exposes "Clear Clipped Meters" and executes global clear.
+    // 4. Fuzzy Action Palette exposes "Clear Clipped Meters" and executes global clear.
     app.press_keys([cadence_app::KeyStep::text(":Clear Clipped Meters")])
         .unwrap();
     let pv = app.palette_view().expect("palette open");
@@ -2179,9 +2199,9 @@ fn effect_rename_action_shortcuts_and_commands() {
     .unwrap();
     assert_eq!(app.effect(fx_id).unwrap().1.name, "Warm EQ");
 
-    // 3. `r` on focused MixerSlot::Insert in gm renames that effect.
+    // 3. `r` on focused MixerSlot::Insert in Mixer (`4`) renames that effect.
     app.apply(Action::SelectChannel { channel: ch0 }).unwrap();
-    app.press_keys(["g", "m"]).unwrap();
+    app.press_keys(["4"]).unwrap();
     let insert_idx = app
         .channel(ch0_id)
         .unwrap()
@@ -2198,7 +2218,7 @@ fn effect_rename_action_shortcuts_and_commands() {
     assert_eq!(app.effect(fx_id).unwrap().1.name, "Punch EQ");
 
     // 4. `r` on focused ControlTarget::Effect in Detail::Channel renames that effect.
-    app.press_keys(["o"]).unwrap();
+    app.open_channel(ch0).unwrap();
     let fx_row = app
         .control_descriptors()
         .iter()
@@ -2227,30 +2247,30 @@ fn effect_bypass_and_move_symmetry_across_mixer_and_channel_detail() {
     let fx_id = app.channel(ch0_id).unwrap().inserts.last().unwrap().id;
     let insert_idx = app.channel(ch0_id).unwrap().inserts.len() - 1;
 
-    // 1. Mixer `gm`: `b` toggles bypass (and ignores repeat); `v` opens MoveEffect.
+    // 1. Mixer (`4`): `w` toggles bypass (and ignores repeat); `q -> c -> r` opens MoveEffect.
     app.apply(Action::SelectChannel { channel: ch0 }).unwrap();
-    app.press_keys(["g", "m"]).unwrap();
+    app.press_keys(["4"]).unwrap();
     app.view_state_mut().mixer_slot = cadence_app::MixerSlot::Insert(insert_idx);
     assert!(!app.effect(fx_id).unwrap().1.bypassed);
-    app.press_keys(["b"]).unwrap();
+    app.press_keys(["w"]).unwrap();
     assert!(app.effect(fx_id).unwrap().1.bypassed);
     app.handle_key(KeyEvent::new_with_kind(
-        KeyCode::Char('b'),
+        KeyCode::Char('w'),
         KeyModifiers::NONE,
         KeyEventKind::Repeat,
     ))
     .unwrap();
     assert!(
         app.effect(fx_id).unwrap().1.bypassed,
-        "key repeat on `b` must not flutter bypass state"
+        "key repeat on `w` must not flutter bypass state"
     );
-    app.press_keys(["v"]).unwrap();
+    app.press_keys(["q", "c", "r"]).unwrap();
     assert_eq!(app.mode_name(), "WORKFLOW");
     app.press_keys(["Esc"]).unwrap();
 
-    // 2. Detail::Channel: `b` toggles bypass on focused ControlTarget::Effect, `v` opens MoveEffect,
-    //    and `b` still jumps control group backward on non-Effect rows!
-    app.press_keys(["o"]).unwrap();
+    // 2. Detail::Channel: `w` toggles bypass on focused ControlTarget::Effect, `q -> c -> r` opens MoveEffect,
+    //    and `w` toggles channel mute on non-Effect rows!
+    app.open_channel(ch0).unwrap();
     assert_eq!(app.detail(), Detail::Channel(ch0));
     let fx_row = app
         .control_descriptors()
@@ -2258,24 +2278,20 @@ fn effect_bypass_and_move_symmetry_across_mixer_and_channel_detail() {
         .position(|c| matches!(c.target, ControlTarget::Effect(id) if id == fx_id))
         .expect("Effect row");
     app.set_control_cursor(fx_row);
-    app.press_keys(["b"]).unwrap();
+    app.press_keys(["w"]).unwrap();
     assert!(!app.effect(fx_id).unwrap().1.bypassed);
-    app.press_keys(["v"]).unwrap();
+    app.press_keys(["q", "c", "r"]).unwrap();
     assert_eq!(app.mode_name(), "WORKFLOW");
     app.press_keys(["Esc"]).unwrap();
 
-    // Verify `b` jumps backward on non-Effect controls (e.g. from ROUTING -> STRIP).
     let routing_row = app
         .control_descriptors()
         .iter()
         .position(|c| c.group == "ROUTING")
         .expect("ROUTING row");
     app.set_control_cursor(routing_row);
-    app.press_keys(["b"]).unwrap();
-    assert_eq!(
-        app.control_descriptors()[app.control_cursor()].group,
-        "STRIP"
-    );
+    app.press_keys(["w"]).unwrap();
+    assert!(app.flags().channel_muted(ch0));
 }
 
 #[test]
@@ -2353,7 +2369,7 @@ fn synthetic_macro_and_mod_sends_are_focusable_learnable_and_materialize() {
     let mut app = App::new_in_memory(project, "synthetic-sends.json".into()).unwrap();
     app.apply(Action::SelectChannel { channel: ch0_ref })
         .unwrap();
-    app.press_keys(["g", "m"]).unwrap();
+    app.press_keys(["4"]).unwrap();
 
     // 1. Both synthetic sends appear in `mixer_slots_for` (Return channel still omits Output).
     let slots = app.mixer_slots_for(ch0_ref);
@@ -2363,7 +2379,7 @@ fn synthetic_macro_and_mod_sends_are_focusable_learnable_and_materialize() {
         .mixer_slots_for(ChannelRef::Channel(ret_macro_id))
         .contains(&cadence_app::MixerSlot::Output));
 
-    // 2. Focus synthetic Mod-only send (index 1) in gm: MIDI-learnable via `M`!
+    // 2. Focus synthetic Mod-only send (index 1) in Mixer: MIDI-learnable!
     app.view_state_mut().mixer_slot = cadence_app::MixerSlot::Send(1);
     let learn = app.learn_target_from_focus().expect("MIDI learn target");
     assert_eq!(
@@ -2376,20 +2392,24 @@ fn synthetic_macro_and_mod_sends_are_focusable_learnable_and_materialize() {
         }
     );
 
-    // 3. A curve drives the Mod-only send, so nudging it in Mode::Edit rides it with a live value:
-    //    no ChannelSend is written and the focus stays where it is. Backspace resets/releases it.
+    // 3. A curve drives the Mod-only send, so dragging it rides it with a live value:
+    //    no ChannelSend is written and the focus stays where it is. `0` resets/releases it.
     let throw = ParamAddress::Send {
         channel: ch0_ref,
         target: ret_mod_id,
     };
     let revision = app.revision();
     assert!(app.channel(ch0_id).unwrap().sends.is_empty());
-    app.press_keys(["e", "k"]).unwrap();
+    app.apply_pointer_op(PointerOp::SetParamNormalized {
+        address: throw,
+        norm: 0.51,
+    })
+    .unwrap();
     assert_eq!(app.live().live_value(throw), Some(0.51));
     assert!(app.channel(ch0_id).unwrap().sends.is_empty());
     assert_eq!(app.revision(), revision);
     assert_eq!(app.view_state().mixer_slot, cadence_app::MixerSlot::Send(1));
-    app.press_keys(["Backspace", "Esc"]).unwrap();
+    app.press_keys(["0"]).unwrap();
     assert_eq!(app.live().live_value(throw), None);
 
     //    Writing that send materializes an explicit ChannelSend AND re-anchors `mixer_slot`
@@ -2410,7 +2430,7 @@ fn synthetic_macro_and_mod_sends_are_focusable_learnable_and_materialize() {
     );
 
     // 4. Open Detail::Channel: synthetic Macro-only send is visible, MIDI-learnable, and materializes via Enter!
-    app.press_keys(["o"]).unwrap();
+    app.open_channel(ch0_ref).unwrap();
     let macro_send_addr = ParamAddress::Send {
         channel: ch0_ref,
         target: ret_macro_id,
@@ -2507,8 +2527,8 @@ fn filter_env_source_picker_includes_long_nodes_and_gs_jumps_to_node() {
         .expect("FilterEnvSource row");
     app.set_control_cursor(src_row);
 
-    // 1. Pressing `gs` while on Groove Bank keeps us on Filter with an informative status.
-    app.press_keys(["g", "s"]).unwrap();
+    // 1. Pressing `g -> e -> s` while on Groove Bank keeps us on Filter with an informative status.
+    app.press_keys(["g", "e", "s"]).unwrap();
     assert_eq!(app.detail(), Detail::Effect(fx_id));
     assert!(app.status().contains("Groove Bank"));
 
@@ -2538,8 +2558,8 @@ fn filter_env_source_picker_includes_long_nodes_and_gs_jumps_to_node() {
     };
     assert_eq!(env_node_id, Some(long_id));
 
-    // 3. Pressing `gs` from Detail::Effect jumps directly to the linked LongSweep node!
-    app.press_keys(["g", "s"]).unwrap();
+    // 3. Pressing `g -> e -> s` from Detail::Effect jumps directly to the linked LongSweep node!
+    app.press_keys(["g", "e", "s"]).unwrap();
     assert_eq!(app.selected_node(), Some(long_id));
 }
 
@@ -2563,10 +2583,10 @@ fn channel_output_picker_and_duck_exact_value_input_and_r_edit() {
         .id;
 
     // 1. `Enter` on Detail::Channel Output opens the bus route picker directly.
-    app.press_keys(["g", "m"]).unwrap();
+    app.press_keys(["4"]).unwrap();
     app.apply(Action::SelectChannel { channel: ch0_ref })
         .unwrap();
-    app.press_keys(["o"]).unwrap();
+    app.open_channel(ch0_ref).unwrap();
     let out_row = app
         .control_descriptors()
         .iter()
@@ -2634,10 +2654,10 @@ fn channel_output_picker_and_duck_exact_value_input_and_r_edit() {
         .unwrap();
     assert!((duck.recovery_ms - 320.0).abs() < 1e-3);
 
-    // 3. In Mixer `gm`, `Enter` on MixerSlot::Duck opens exact DuckDepth ValueInput, and `r` opens EditDuck!
+    // 3. In Mixer (`4`), `Enter` on MixerSlot::Duck opens exact DuckDepth ValueInput, and `r` opens EditDuck!
     app.apply(Action::SelectChannel { channel: ch0_ref })
         .unwrap();
-    app.press_keys(["g", "m"]).unwrap();
+    app.press_keys(["4"]).unwrap();
     let duck_idx = app
         .project()
         .ducks
@@ -2708,35 +2728,28 @@ fn derivation_parameters_show_on_headers_and_chips_and_nudge_in_place() {
     .unwrap();
     let loose = app.selected_node().unwrap();
 
-    // The header names the parameter, Normal hints advertise `e edit`, and Mode::Edit hints offer `h/l H/L parameter`.
+    // The header names the parameter, and modeless drags coalesce into a single undo entry.
     assert_eq!(pattern_view(&mut app).kind_label, "Chance 70%");
     assert!(app
         .frame_view(&AudioSnapshot::default(), "ready")
         .chrome
         .hints
         .iter()
-        .any(|(keys, what)| keys == "e" && what == "edit"));
-    app.press_keys(["e"]).unwrap();
-    assert_eq!(app.mode_name(), "EDIT");
-    assert!(app
-        .frame_view(&AudioSnapshot::default(), "ready")
-        .chrome
-        .hints
-        .iter()
-        .any(|(keys, what)| keys == "h/l H/L" && what == "parameter"));
+        .any(|(keys, what)| keys == "Q" && what == "pie"));
 
-    // `h` moves it one fine step down; held repeats join the same undo entry.
-    let key = |app: &mut App, c: char, kind: KeyEventKind| {
-        app.handle_key(KeyEvent::new_with_kind(
-            KeyCode::Char(c),
-            KeyModifiers::NONE,
-            kind,
-        ))
-        .unwrap()
+    let prob_addr = ParamAddress::Node {
+        node: loose,
+        param: cadence_core::params::NodeParam::ChanceProb,
     };
-    key(&mut app, 'h', KeyEventKind::Press);
-    key(&mut app, 'h', KeyEventKind::Repeat);
-    key(&mut app, 'h', KeyEventKind::Repeat);
+    app.begin_pointer_drag();
+    for norm in [0.65, 0.60, 0.55] {
+        app.apply_pointer_op(PointerOp::SetParamNormalized {
+            address: prob_addr,
+            norm,
+        })
+        .unwrap();
+    }
+    app.end_pointer_drag();
     let probability = |app: &App| match app.node(loose).unwrap().body {
         NodeBody::Apply {
             op: TransformOp::Chance { probability, .. },
@@ -2746,24 +2759,34 @@ fn derivation_parameters_show_on_headers_and_chips_and_nudge_in_place() {
     };
     assert!((probability(&app) - 0.55).abs() < 1e-6);
     assert_eq!(pattern_view(&mut app).kind_label, "Chance 55%");
-    app.press_keys(["u"]).unwrap();
-    assert_eq!(app.mode_name(), "EDIT");
+    app.press_keys(["Ctrl+z"]).unwrap();
+    assert_eq!(app.mode_name(), "STUDIO");
     assert!((probability(&app) - 0.70).abs() < 1e-6);
 
-    // `L` is the coarse step up, and the parameter stops at its bound.
-    key(&mut app, 'L', KeyEventKind::Press);
+    // Dragging up to 100% clamps at 1.0 and further drags at the bound change nothing.
+    app.apply_pointer_op(PointerOp::SetParamNormalized {
+        address: prob_addr,
+        norm: 0.85,
+    })
+    .unwrap();
     assert!((probability(&app) - 0.85).abs() < 1e-6);
-    key(&mut app, 'L', KeyEventKind::Press);
-    key(&mut app, 'L', KeyEventKind::Press);
+    app.apply_pointer_op(PointerOp::SetParamNormalized {
+        address: prob_addr,
+        norm: 1.0,
+    })
+    .unwrap();
     assert!((probability(&app) - 1.0).abs() < 1e-6);
     let revision = app.revision();
-    key(&mut app, 'L', KeyEventKind::Press);
+    app.apply_pointer_op(PointerOp::SetParamNormalized {
+        address: prob_addr,
+        norm: 1.0,
+    })
+    .unwrap();
     assert_eq!(
         app.revision(),
         revision,
-        "a nudge at the bound changes nothing"
+        "a write at the bound changes nothing"
     );
-    app.press_keys(["Esc"]).unwrap();
 
     // A node that uses it shows the parameter on its source chip.
     app.apply(Action::CreateNode {
@@ -2781,19 +2804,6 @@ fn derivation_parameters_show_on_headers_and_chips_and_nudge_in_place() {
     assert_eq!(kit.sources[0].name, "Loose");
     assert_eq!(kit.sources[0].kind_label, "Chance 100%");
     assert_eq!(kit.sources[1].kind_label, "Notes");
-
-    // Kinds without a scalar parameter omit `e edit` in Normal hints and ignore adjust keys in Edit.
-    assert!(!app
-        .frame_view(&AudioSnapshot::default(), "ready")
-        .chrome
-        .hints
-        .iter()
-        .any(|(keys, what)| keys == "e" && what == "edit"));
-    app.press_keys(["e"]).unwrap();
-    let revision = app.revision();
-    key(&mut app, 'l', KeyEventKind::Press);
-    assert_eq!(app.revision(), revision);
-    app.press_keys(["Esc"]).unwrap();
 }
 
 #[test]
@@ -2958,7 +2968,7 @@ fn rebind_picker_lists_related_nodes_first_and_the_bank_marks_unused_material() 
     .unwrap();
 
     // Nothing points at the new derivation yet, and the Bank says so.
-    app.press_keys(["g", "b"]).unwrap();
+    app.press_keys(["g", "w"]).unwrap();
     let frame = app.frame_view(&AudioSnapshot::default(), "ready");
     let bank = frame
         .decks
@@ -2967,7 +2977,7 @@ fn rebind_picker_lists_related_nodes_first_and_the_bank_marks_unused_material() 
             DeckView::Bank(b) => Some(b),
             _ => None,
         })
-        .expect("Bank deck visible after gb");
+        .expect("Bank deck visible after gw");
     let unused = |name: &str| {
         bank.patterns
             .iter()
@@ -2980,7 +2990,7 @@ fn rebind_picker_lists_related_nodes_first_and_the_bank_marks_unused_material() 
     assert!(!unused("Pad motif"));
 
     // Rebinding the placement: the node it plays comes first, then what derives from it.
-    app.press_keys(["g", "a", "Enter", "r"]).unwrap();
+    app.press_keys(["1", "Enter", "r"]).unwrap();
     assert_eq!(app.mode_name(), "PICK");
     let picker = match app.frame_view(&AudioSnapshot::default(), "ready").overlay {
         Some(OverlayView::Picker(p)) => p,
@@ -2995,7 +3005,7 @@ fn rebind_picker_lists_related_nodes_first_and_the_bank_marks_unused_material() 
     assert_eq!(picker.items[1].1, "Swing 30% · from Pad motif");
 
     // Choosing it connects the derivation, and the Bank mark goes away.
-    app.press_keys(["j", "Enter"]).unwrap();
+    app.press_keys(["Down", "Enter"]).unwrap();
     let placement = &app.project().lanes[0].placements[0];
     assert_ne!(placement.node, pad_motif);
     assert_eq!(app.project().consumers(placement.node).len(), 1);
@@ -3027,10 +3037,10 @@ fn clipboard_empty_cell_notes_arrange_paste_status_fader_db_confirm_esc_step_jum
     let node_id = app.project().lanes[0].placements[0].node;
     app.apply(Action::SelectNode { node: node_id }).unwrap();
     app.set_cursor(0);
-    app.press_keys(["4", "y"]).unwrap();
-    // Moving to empty bar-2 downbeat (0-based step 16 = step 17) and pressing `p` lands at step 17!
+    app.copy_span(4).unwrap();
+    // Moving to empty bar-2 downbeat (0-based step 16 = step 17) and pressing `Ctrl+v` lands at step 17!
     app.set_cursor(16);
-    app.press_keys(["p"]).unwrap();
+    app.press_keys(["Ctrl+v"]).unwrap();
     assert_eq!(app.cursor(), 16);
     assert_eq!(app.status(), "Pasted 4 note steps at step 17");
     if let NodeBody::Notes { events, .. } = &app.node(node_id).unwrap().body {
@@ -3044,11 +3054,11 @@ fn clipboard_empty_cell_notes_arrange_paste_status_fader_db_confirm_esc_step_jum
     } else {
         panic!("expected Notes node");
     }
-    // Pressing `p` while on occupied step 16 advances to step 17 and pastes after.
+    // Pressing `Ctrl+v` while on occupied step 16 advances to step 17 and pastes after.
     app.set_cursor(0);
-    app.press_keys(["y"]).unwrap();
+    app.press_keys(["Ctrl+c"]).unwrap();
     app.set_cursor(16);
-    app.press_keys(["p"]).unwrap();
+    app.press_keys(["Ctrl+v"]).unwrap();
     assert_eq!(app.cursor(), 17);
     assert_eq!(app.status(), "Pasted note step at step 18");
     if let NodeBody::Notes { events, .. } = &app.node(node_id).unwrap().body {
@@ -3056,11 +3066,11 @@ fn clipboard_empty_cell_notes_arrange_paste_status_fader_db_confirm_esc_step_jum
             .iter()
             .any(|e| e.step == 17 && e.pitch == Pitch::degree(1)));
     }
-    // `P` always overwrites at the cursor even when occupied.
+    // `Ctrl+Shift+V` always overwrites at the cursor even when occupied.
     app.set_cursor(2);
-    app.press_keys(["y"]).unwrap();
+    app.press_keys(["Ctrl+c"]).unwrap();
     app.set_cursor(16);
-    app.press_keys(["P"]).unwrap();
+    app.press_keys(["Ctrl+Shift+V"]).unwrap();
     assert_eq!(app.cursor(), 16);
     if let NodeBody::Notes { events, .. } = &app.node(node_id).unwrap().body {
         assert!(events
@@ -3068,30 +3078,16 @@ fn clipboard_empty_cell_notes_arrange_paste_status_fader_db_confirm_esc_step_jum
             .any(|e| e.step == 16 && e.pitch == Pitch::degree(3)));
     }
 
-    // 2. `w`/`b` point jump omits "navigation only" in Mode::Edit and includes it in Mode::Normal.
-    app.set_cursor(0);
-    app.press_keys(["w"]).unwrap();
-    assert!(
-        app.status().contains("navigation only"),
-        "Normal mode point jump must note navigation-only, got: {}",
-        app.status()
-    );
-    app.press_keys(["e", "w"]).unwrap();
-    assert!(
-        !app.status().contains("navigation only") && app.status().contains("Step "),
-        "Edit mode point jump must omit navigation-only, got: {}",
-        app.status()
-    );
-    app.press_keys(["Esc"]).unwrap();
-
-    // 3. Arrange placement paste sets an informative label rather than "Committed musical transaction".
-    app.press_keys(["g", "a"]).unwrap();
-    app.press_keys(["y", "p"]).unwrap();
+    // 2. Arrange placement paste sets an informative label rather than "Committed musical transaction".
+    app.press_keys(["1"]).unwrap();
+    app.press_keys(["Ctrl+c", "Ctrl+v"]).unwrap();
     assert_eq!(app.status(), "Pasted 'Notes' at bar 3");
 
-    // 4. Mixer Fader status formats gain with a single `"dB"` unit (never `"dB dB"`).
-    app.press_keys(["g", "m"]).unwrap();
-    app.press_keys(["j", "k"]).unwrap(); // Pan -> Fader
+    // 3. Mixer Fader status formats gain with a single `"dB"` unit (never `"dB dB"`).
+    app.press_keys(["4"]).unwrap();
+    let ch_sel = app.selected_channel();
+    app.apply_pointer_op(PointerOp::SelectMixerChannel(ch_sel))
+        .unwrap();
     assert!(
         app.status().contains("Fader")
             && app.status().contains("dB")
@@ -3100,8 +3096,8 @@ fn clipboard_empty_cell_notes_arrange_paste_status_fader_db_confirm_esc_step_jum
         app.status()
     );
 
-    // 5. Dynamic Link Menu picker count (`1–{count}`, never hardcoded `1–9` when fewer items exist).
-    app.press_keys(["&"]).unwrap();
+    // 4. Dynamic Link Menu picker count (`1–{count}`, never hardcoded `1–9` when fewer items exist).
+    app.press_keys(["g", "f", "d"]).unwrap();
     assert_eq!(app.mode_name(), "PICK");
     let link_items = app.picker_view().expect("link menu picker").items.len();
     assert!(
@@ -3116,11 +3112,11 @@ fn clipboard_empty_cell_notes_arrange_paste_status_fader_db_confirm_esc_step_jum
     );
     app.press_keys(["Esc"]).unwrap();
 
-    // 6. `Esc` out of `Mode::Confirm` clears stale confirmation prompt to `"Cancelled"`.
-    app.press_keys(["g", "a", "X"]).unwrap();
+    // 5. `Esc` out of `Mode::Confirm` clears stale confirmation prompt to `"Cancelled"`.
+    app.press_keys(["1", "X"]).unwrap();
     assert_eq!(app.mode_name(), "CONFIRM");
     app.press_keys(["Esc"]).unwrap();
-    assert_eq!(app.mode_name(), "NORMAL");
+    assert_eq!(app.mode_name(), "STUDIO");
     assert_eq!(app.status(), "Cancelled");
 
     // 7. `PlacementStart` ValueInput preserves bar-1 negative pickup and shows section/pickup preview.

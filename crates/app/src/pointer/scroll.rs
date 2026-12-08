@@ -37,6 +37,7 @@ impl App {
         }
         match deck {
             DeckKind::Arrange => {
+                self.seed_cursor_from_playhead_for_deck(DeckKind::Arrange);
                 self.suspend_follow();
                 if dx != 0 {
                     let project = self.doc.project();
@@ -67,8 +68,10 @@ impl App {
                     }
                 }
                 self.select_at_cursor();
+                self.sync_arrange_viewport();
             }
             DeckKind::Pattern => {
+                self.seed_cursor_from_playhead_for_deck(DeckKind::Pattern);
                 self.suspend_follow();
                 let len = self.current_length();
                 if dx != 0 && len > 0 {
@@ -259,7 +262,11 @@ impl App {
                     }
                 }
             }
-            DeckKind::Effect | DeckKind::Placement | DeckKind::Lane | DeckKind::Channel => {
+            DeckKind::Effect
+            | DeckKind::Placement
+            | DeckKind::Section
+            | DeckKind::Lane
+            | DeckKind::Channel => {
                 let delta = if dy != 0 { dy } else { dx };
                 self.scroll_object_deck_control_cursor(deck, delta);
             }

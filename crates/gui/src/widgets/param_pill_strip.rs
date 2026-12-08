@@ -1,25 +1,55 @@
-//! Shared compact horizontal Live Parameter Pill Strip composed across Rack (`Panel`, `Zones`)
-//! and Insert Effect decks.
+//! Shared responsive multi-column wrapping **Rotary Knob & Stepped Selector Switch Grid**
+//! composed across Rack (`Panel`, `Zones`), Insert `Effects`, and Object (`Placement`, `Section`,
+//! `Lane`, `Channel`) decks.
 //!
-//! Replaces sprawling multi-row bottom parameter tables with a single scrollable top row of
-//! tactile capsule parameter pills featuring recessed `0%` slider tracks, bipolar center-outward
-//! fills, discrete `STEP` badges, live modulation driver pills (`LIVE`, `M1`, `§Sec`), `✶` Quick
-//! Pin badges, disabled frame-slider states (`total_frames == 0`), and `ControlHitDomain` hits.
+//! Continuous parameters and patch-cable attenuverters render tactile 270° vector rotary arc knobs
+//! via [`crate::widgets::rotary_dial::draw_rotary_dial`] (matching `Deck::Macros` visual craft,
+//! including bipolar `12 o'clock` center detents and live glowing modulation sweep arcs), while
+//! discrete/enum parameters render crisp stepped selector switch cells in the same grid rhythm
+//! with zero horizontal `<` / `>` scrolling.
 
 use crate::decks::object::ControlHitDomain;
 use crate::display::{trim_label, DisplayList, QuadStyle, Rect, TextAlign};
 use crate::theme::{Color, Theme};
-use crate::widgets::layout_stack::HStack;
-use crate::widgets::primitives::{draw_norm_gauge, NormGaugeSpec};
+use crate::widgets::rotary_dial::{draw_rotary_dial, RotaryDialSpec};
 use cadence_app::view::{ControlView, UiModeKind};
 
-/// Scaled height of a Live Parameter Pill Strip row for `theme`.
+/// Single-row height of the compact rotary knob & switch grid for `theme`.
 #[inline]
 pub fn param_pill_strip_height(theme: &Theme) -> f32 {
-    theme.scale_px(38.0).clamp(32.0, 48.0)
+    theme.scale_px(54.0).clamp(46.0, 68.0)
 }
 
-/// Window horizontally around `active_idx` when total pill width exceeds `row_w`.
+/// Minimum column width of one compact rotary knob / stepped switch cell.
+#[inline]
+pub fn param_knob_min_col_width(theme: &Theme) -> f32 {
+    theme.scale_px(86.0).clamp(74.0, 118.0)
+}
+
+/// Compute the responsive wrapping height for `control_count` cells across `avail_w`,
+/// reserving at least ~64% of `avail_h` for the deck's primary 2D visual stage.
+pub fn param_knob_grid_height(
+    control_count: usize,
+    avail_w: f32,
+    avail_h: f32,
+    theme: &Theme,
+) -> f32 {
+    if control_count == 0 || avail_w < 64.0 || avail_h < 72.0 {
+        return 0.0;
+    }
+    let s = theme.ui_scale().clamp(0.85, 1.50);
+    let gap_x = (5.0 * s).round().max(4.0);
+    let gap_y = (4.0 * s).round().max(3.0);
+    let min_col_w = param_knob_min_col_width(theme);
+    let cols = (((avail_w + gap_x) / (min_col_w + gap_x)).floor() as usize).clamp(1, control_count);
+    let rows = control_count.div_ceil(cols).max(1);
+    let ideal_cell_h = param_pill_strip_height(theme);
+    let ideal_h = rows as f32 * ideal_cell_h + rows.saturating_sub(1) as f32 * gap_y;
+    let max_budget = (avail_h * 0.36).max(ideal_cell_h);
+    ideal_h.min(max_budget)
+}
+
+/// Window horizontally around `active_idx` for 1D module / zone header tab strips.
 pub fn pill_scroll_window(
     widths: &[f32],
     active_idx: usize,
@@ -58,154 +88,116 @@ pub fn pill_scroll_window(
     (start, end)
 }
 
-/// Draw the compact horizontal Live Parameter Pill Strip for `controls`.
+/// Draw the responsive multi-column wrapping Rotary Knob & Stepped Switch Grid for `controls`.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_param_pill_strip(
     dl: &mut DisplayList,
-    row: Rect,
+    area: Rect,
     controls: &[ControlView],
     cursor: usize,
     domain: ControlHitDomain,
     focused: bool,
-    mode: UiModeKind,
+    _mode: UiModeKind,
     theme: &Theme,
 ) {
-    if row.is_empty() || controls.is_empty() {
+    if area.is_empty() || controls.is_empty() {
         return;
     }
-    dl.with_clip(row, |dl| {
+    dl.with_clip(area, |dl| {
         let s = theme.ui_scale().clamp(0.85, 1.50);
-        let font = theme.font.small;
-        let badge_font = (theme.font.small - 2.0).max(8.5);
-        let cw = theme.char_width(font);
-        let bcw = theme.char_width(badge_font);
-        let gap = (5.0 * s).round().max(4.0);
-        let pill_h = (row.h - 4.0).clamp(28.0, 44.0);
-        let pill_y = row.y + (row.h - pill_h) * 0.5;
-        let edit_active = focused && mode == UiModeKind::Edit;
+        let gap_x = (5.0 * s).round().max(4.0);
+        let gap_y = (4.0 * s).round().max(3.0);
+        let min_col_w = param_knob_min_col_width(theme);
+        let count = controls.len();
+        let cols = (((area.w + gap_x) / (min_col_w + gap_x)).floor() as usize).clamp(1, count);
+        let rows = count.div_ceil(cols).max(1);
 
-        let widths: Vec<f32> = controls
-            .iter()
-            .map(|c| {
-                let pin_w = if c.pinned { 14.0 * s } else { 0.0 };
-                let drv_w = primary_badge_text(c)
-                    .map_or(0.0, |b| b.chars().count() as f32 * bcw + 12.0 * s);
-                let top_chars = c.label.chars().count().min(14) + c.display.chars().count().min(16);
-                let natural = top_chars as f32 * cw + pin_w + drv_w + 26.0 * s;
-                natural.clamp(108.0 * s, 212.0 * s)
-            })
-            .collect();
+        let max_col_w = theme.scale_px(136.0);
+        let cell_w = ((area.w - gap_x * cols.saturating_sub(1) as f32) / cols as f32)
+            .clamp(48.0, max_col_w.max(min_col_w));
+        let raw_cell_h = (area.h - gap_y * rows.saturating_sub(1) as f32) / rows as f32;
+        let cell_h = raw_cell_h.clamp(34.0, param_pill_strip_height(theme) + 4.0);
 
-        let active_idx = cursor.min(controls.len() - 1);
-        let (start, end) = pill_scroll_window(&widths, active_idx, row.w, gap);
+        let label_font = (theme.font.small - 1.0).max(9.0);
+        let val_font = (theme.font.small - 0.5).max(9.5);
+        let badge_font = (theme.font.small - 2.2).max(8.0);
+        let lcw = theme.char_width(label_font);
+        let vcw = theme.char_width(val_font);
 
-        let right_limit = if end < controls.len() {
-            row.right() - 16.0
-        } else {
-            row.right()
-        };
-        let mut strip = HStack::new(
-            Rect::new(row.x, pill_y, (right_limit - row.x).max(0.0), pill_h),
-            gap,
-        );
-        if start > 0 {
-            let r = strip.take_full(14.0);
-            dl.text(
-                r,
-                "◀",
-                badge_font,
-                true,
-                theme.text.muted,
-                TextAlign::Center,
-            );
-            strip.spacer((2.0 - gap).max(0.0));
-        }
-
-        for idx in start..end {
-            let ctrl = &controls[idx];
-            let pw = widths[idx].min(strip.remaining());
-            if pw < 68.0 {
+        for (slot_idx, ctrl) in controls.iter().enumerate() {
+            let r = slot_idx / cols;
+            let c = slot_idx % cols;
+            let cy = area.y + r as f32 * (cell_h + gap_y);
+            if cy + 28.0 > area.bottom() + 0.5 {
                 break;
             }
-            let pr = strip.take_full(pw);
-            draw_single_param_pill(
-                dl,
-                pr,
-                ctrl,
-                idx == active_idx,
-                focused,
-                edit_active,
-                s,
-                font,
-                badge_font,
-                cw,
-                bcw,
+            let cx = area.x + c as f32 * (cell_w + gap_x);
+            let rect = Rect::new(cx, cy, cell_w, cell_h.min((area.bottom() - cy).max(28.0)));
+            let selected = ctrl.selected || ctrl.control_index == cursor;
+
+            draw_param_grid_cell(
+                dl, rect, ctrl, selected, focused, s, label_font, val_font, badge_font, lcw, vcw,
                 theme,
             );
-            dl.push_hit_rect(pr, domain.hit_target(idx));
-        }
-
-        if end < controls.len() {
-            let r = Rect::new(row.right() - 14.0, pill_y, 14.0, pill_h);
-            dl.text(
-                r,
-                "▶",
-                badge_font,
-                true,
-                theme.text.muted,
-                TextAlign::Center,
-            );
+            dl.push_hit_rect(rect, domain.hit_target(ctrl.control_index));
         }
     });
 }
 
-fn primary_badge_text(ctrl: &ControlView) -> Option<&str> {
+fn compact_value_readout(display: &str) -> &str {
+    // When modulated (`"1.20 kHz → 2.40 kHz"`), display the live effective readout cleanly
+    // while the rotary arc shows both authored base angle and live modulation sweep.
+    if let Some((_, live)) = display.rsplit_once(" → ") {
+        live.trim()
+    } else {
+        display
+    }
+}
+
+fn cell_badge_text(ctrl: &ControlView) -> Option<&str> {
     if ctrl.midi_learning {
-        Some("LEARN…")
+        Some("LRN")
     } else if let Some(drv) = ctrl.driver_pills.first() {
         Some(drv.as_str())
-    } else if let Some(midi) = ctrl.midi_badge.as_deref() {
-        Some(midi)
-    } else if ctrl.discrete && !ctrl.disabled && ctrl.normalized.is_some() {
-        Some("STEP")
     } else {
-        None
+        ctrl.midi_badge.as_deref()
     }
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_single_param_pill(
+fn draw_param_grid_cell(
     dl: &mut DisplayList,
     rect: Rect,
     ctrl: &ControlView,
     selected: bool,
     deck_focused: bool,
-    edit_active: bool,
     s: f32,
-    font: f32,
+    label_font: f32,
+    val_font: f32,
     badge_font: f32,
-    cw: f32,
-    bcw: f32,
+    lcw: f32,
+    vcw: f32,
     theme: &Theme,
 ) {
     let is_bypassed = ctrl.driver_bypassed;
-    let accent = if ctrl.midi_learning {
+    let is_knob = ctrl.normalized.is_some() && !ctrl.discrete;
+    let accent: Color = if ctrl.midi_learning {
         theme.accent.warning_key
     } else if ctrl.disabled || is_bypassed {
         theme.badges.bypass
-    } else if selected && edit_active {
-        theme.accent.edit
     } else if ctrl.controlled {
         theme.accent.modulation
     } else if selected && deck_focused {
         theme.accent.focus
+    } else if ctrl.bipolar {
+        theme.accent.playhead
     } else {
         theme.accent.routing
     };
 
     let (fill_top, fill_bot, border) = if selected && deck_focused && !ctrl.disabled {
         (
-            theme.tint_surface(accent, if edit_active { 0.34 } else { 0.24 }),
+            theme.tint_surface(accent, 0.22),
             theme.surface.elevated,
             theme.focus_ring(accent),
         )
@@ -213,7 +205,7 @@ fn draw_single_param_pill(
         (
             theme.surface.elevated,
             theme.surface.recessed,
-            if selected {
+            if selected || ctrl.controlled {
                 theme.subtle_border(accent)
             } else {
                 theme.border.subtle
@@ -221,9 +213,7 @@ fn draw_single_param_pill(
         )
     };
     let border_w = if selected && deck_focused { 1.4 } else { 1.0 };
-    let glow = if selected && edit_active && !ctrl.disabled {
-        theme.glow.edit_border * 0.28
-    } else if selected && deck_focused && !ctrl.disabled {
+    let glow = if selected && deck_focused && !ctrl.disabled {
         theme.glow.focus_border * 0.20
     } else {
         0.0
@@ -232,168 +222,254 @@ fn draw_single_param_pill(
     dl.quad_full(
         rect,
         QuadStyle::gradient(fill_top, fill_bot)
-            .with_radius(theme.radii.pill)
+            .with_radius(theme.radii.panel.min(6.0))
             .with_border(border, border_w)
             .with_emissive(glow),
     );
 
-    let pad_x = (6.0 * s).round().max(5.0);
-    let pad_y = (3.5 * s).floor().max(3.0);
+    let pad_x = (4.0 * s).round().max(3.0);
+    let pad_y = (2.5 * s).floor().max(2.0);
     let inner = rect.inset(pad_x, pad_y);
     if inner.is_empty() {
         return;
     }
 
-    let gauge_h = (5.5 * s).clamp(4.5, 7.5);
-    let top_h = (inner.h - gauge_h - 2.5 * s).max(12.0);
-    let mut top_row = Rect::new(inner.x, inner.y, inner.w, top_h);
-    let gauge_rect = Rect::new(
-        inner.x,
-        (inner.bottom() - gauge_h).max(inner.y + top_h),
-        inner.w,
-        gauge_h,
-    );
+    // 1. Top label row (+ subtle pin/mod corner indicator).
+    let top_h = (12.0 * s).clamp(10.0, 15.0);
+    let bot_h = (12.5 * s).clamp(10.5, 16.0);
+    let top_row = Rect::new(inner.x, inner.y, inner.w, top_h);
 
     if ctrl.pinned {
-        let pw = (12.0 * s).max(10.0);
-        let prect = Rect::new(top_row.x, top_row.y, pw, top_row.h);
         dl.text(
-            prect,
+            Rect::new(top_row.x, top_row.y, 10.0 * s, top_row.h),
             "✶",
             badge_font,
             true,
             theme.accent.warning_key,
             TextAlign::Left,
         );
-        top_row = Rect::new(
-            top_row.x + pw + 2.0,
-            top_row.y,
-            (top_row.w - pw - 2.0).max(0.0),
-            top_row.h,
+    }
+    if let Some(badge) = cell_badge_text(ctrl) {
+        let dot_col = if ctrl.midi_learning || ctrl.midi_badge.is_some() {
+            theme.accent.warning_key
+        } else {
+            theme.accent.modulation
+        };
+        let bw = (badge.chars().count().min(4) as f32 * theme.char_width(badge_font) + 4.0)
+            .min(top_row.w * 0.36);
+        dl.text(
+            Rect::new(top_row.right() - bw, top_row.y, bw, top_row.h),
+            trim_label(badge, 4),
+            badge_font,
+            true,
+            dot_col,
+            TextAlign::Right,
         );
     }
 
-    let min_name_w = (ctrl.label.chars().count().min(6) as f32 * cw + 6.0).min(top_row.w * 0.46);
-    let val_max_w = (top_row.w - min_name_w).max(28.0);
-    let val_w = (ctrl.display.chars().count() as f32 * cw + 3.0).min(val_max_w);
-    let (mut name_rect, val_rect) = top_row.split_right(val_w);
-    let val_max_chars = ((val_rect.w - 1.0) / cw).round().max(2.0) as usize;
+    let lbl_inset = if ctrl.pinned || cell_badge_text(ctrl).is_some() {
+        11.0 * s
+    } else {
+        0.0
+    };
+    let lbl_rect = Rect::new(
+        top_row.x + if ctrl.pinned { lbl_inset } else { 0.0 },
+        top_row.y,
+        (top_row.w
+            - lbl_inset
+            - if cell_badge_text(ctrl).is_some() {
+                lbl_inset
+            } else {
+                0.0
+            })
+        .max(16.0),
+        top_row.h,
+    );
+    let max_lbl_chars = (lbl_rect.w / lcw).floor().max(3.0) as usize;
+    let lbl_col = if ctrl.disabled || is_bypassed {
+        theme.text.muted
+    } else if selected && deck_focused {
+        theme.text.primary
+    } else {
+        theme.text.secondary
+    };
+    dl.text(
+        lbl_rect,
+        trim_label(&ctrl.label, max_lbl_chars),
+        label_font,
+        selected,
+        lbl_col,
+        if ctrl.pinned || cell_badge_text(ctrl).is_some() {
+            TextAlign::Left
+        } else {
+            TextAlign::Center
+        },
+    );
+
+    let val_str = compact_value_readout(&ctrl.display);
     let val_col = if ctrl.disabled || is_bypassed {
         theme.text.muted
-    } else if selected && edit_active {
-        theme.accent.edit
     } else if ctrl.controlled {
         theme.accent.modulation
-    } else if selected {
-        theme.text.primary
     } else {
-        theme.text.secondary
-    };
-    dl.text(
-        val_rect,
-        trim_label(&ctrl.display, val_max_chars),
-        font,
-        selected || ctrl.controlled,
-        val_col,
-        TextAlign::Right,
-    );
-
-    if let Some(btxt) = primary_badge_text(ctrl) {
-        let max_bw = (name_rect.w - 28.0).min(name_rect.w * 0.52);
-        let fit_chars = ((max_bw - 6.0) / bcw).floor().max(0.0) as usize;
-        if fit_chars >= 3 {
-            let trimmed = trim_label(btxt, fit_chars.min(9));
-            let bw = (trimmed.chars().count() as f32 * bcw + 7.0).min(max_bw);
-            let bh = (top_row.h - 1.0).clamp(11.0, 15.0);
-            let (nl, nr) = name_rect.split_right(bw + 3.0);
-            let br = Rect::new(nr.x, top_row.y + (top_row.h - bh) * 0.5, bw, bh);
-            let bcol: Color = if ctrl.midi_learning {
-                theme.accent.warning_key
-            } else if !ctrl.driver_pills.is_empty() {
-                theme.accent.modulation
-            } else if ctrl.midi_badge.is_some() {
-                theme.accent.routing
-            } else {
-                theme.text.muted
-            };
-            let (bbg, bbdr, bfg) = theme.pill_colors(bcol, ctrl.midi_learning);
-            dl.panel(br, bbg, bbdr, theme.radii.badge, 1.0, 0.0);
-            dl.text(br, trimmed, badge_font, true, bfg, TextAlign::Center);
-            name_rect = nl;
-        }
-    }
-
-    let name_max_chars = (name_rect.w / cw).floor().max(2.0) as usize;
-    let name_col = if ctrl.disabled || is_bypassed {
-        theme.text.muted
-    } else if selected {
         theme.text.primary
-    } else {
-        theme.text.secondary
     };
-    dl.text(
-        name_rect,
-        trim_label(&ctrl.label, name_max_chars),
-        font,
-        selected,
-        name_col,
-        TextAlign::Left,
-    );
 
-    // Bottom capsule slider track (`NormGaugeSpec`) or discrete action underline.
-    let r = (gauge_rect.h * 0.45).clamp(1.5, 3.5);
-    if ctrl.disabled {
-        dl.panel(
-            gauge_rect,
-            theme.surface.recessed,
-            theme.border.hairline,
-            r,
-            1.0,
-            0.0,
-        );
-    } else if let Some(eff_norm) = ctrl.normalized {
-        let base_norm = ctrl.base_normalized.unwrap_or(eff_norm);
-        let bar_col = if ctrl.midi_learning {
-            theme.accent.warning_key
-        } else if is_bypassed {
-            theme.badges.bypass
-        } else if selected && edit_active {
-            theme.accent.edit
-        } else if ctrl.controlled {
-            theme.accent.modulation
-        } else if selected {
-            theme.accent.focus
-        } else {
-            theme.accent.routing
-        };
-        draw_norm_gauge(
-            dl,
-            gauge_rect,
-            NormGaugeSpec {
-                base_norm,
-                effective_norm: eff_norm,
-                default_norm: ctrl.default_normalized,
-                bipolar: ctrl.bipolar,
-                accent: bar_col,
-                emissive: if selected && edit_active {
-                    0.26
-                } else if selected {
-                    0.14
-                } else {
-                    0.0
+    if is_knob {
+        let cur_norm = ctrl.normalized.unwrap_or(0.0).clamp(0.0, 1.0);
+        let base_norm = ctrl.base_normalized.unwrap_or(cur_norm).clamp(0.0, 1.0);
+        let eff_norm =
+            (ctrl.controlled && (cur_norm - base_norm).abs() > 0.003).then_some(cur_norm);
+
+        let mid_h = (inner.h - top_h - bot_h).max(8.0);
+        if mid_h >= 13.0 {
+            // Standard vertical 3-tier synth knob cell: Label -> 270° Rotary Dial -> Value.
+            let dial_cy = top_row.bottom() + mid_h * 0.54;
+            let dial_cx = inner.x + inner.w * 0.5;
+            let radius = (mid_h.min(inner.w * 0.44) * 0.44).clamp(6.5, 15.0 * s);
+            let stroke = (radius * 0.22).clamp(1.8, 3.2 * s);
+
+            draw_rotary_dial(
+                dl,
+                &RotaryDialSpec {
+                    cx: dial_cx,
+                    cy: dial_cy,
+                    radius,
+                    stroke,
+                    base_norm,
+                    effective_norm: eff_norm,
+                    bipolar: ctrl.bipolar,
+                    show_inner_cap: true,
+                    mod_from_origin: false,
+                    disabled: ctrl.disabled,
+                    active: selected && deck_focused,
+                    accent,
                 },
-            },
-            theme,
-        );
+                theme,
+            );
+
+            let bot_row = Rect::new(inner.x, inner.bottom() - bot_h, inner.w, bot_h);
+            let max_val_chars = (bot_row.w / vcw).floor().max(3.0) as usize;
+            dl.text(
+                bot_row,
+                trim_label(val_str, max_val_chars),
+                val_font,
+                true,
+                val_col,
+                TextAlign::Center,
+            );
+        } else {
+            // Ultra-compact split-pane fallback: left mini rotary knob + right value readout.
+            let low_row = Rect::new(
+                inner.x,
+                top_row.bottom() + 1.0,
+                inner.w,
+                (inner.bottom() - top_row.bottom() - 1.0).max(10.0),
+            );
+            let radius = (low_row.h * 0.42).clamp(5.5, 9.5);
+            let dial_cx = low_row.x + radius + 2.0;
+            let dial_cy = low_row.y + low_row.h * 0.52;
+            draw_rotary_dial(
+                dl,
+                &RotaryDialSpec {
+                    cx: dial_cx,
+                    cy: dial_cy,
+                    radius,
+                    stroke: 1.8,
+                    base_norm,
+                    effective_norm: eff_norm,
+                    bipolar: ctrl.bipolar,
+                    show_inner_cap: false,
+                    mod_from_origin: false,
+                    disabled: ctrl.disabled,
+                    active: selected && deck_focused,
+                    accent,
+                },
+                theme,
+            );
+            let txt_x = dial_cx + radius + 4.0;
+            let txt_r = Rect::new(
+                txt_x,
+                low_row.y,
+                (low_row.right() - txt_x).max(12.0),
+                low_row.h,
+            );
+            let max_val_chars = (txt_r.w / vcw).floor().max(2.0) as usize;
+            dl.text(
+                txt_r,
+                trim_label(val_str, max_val_chars),
+                val_font,
+                true,
+                val_col,
+                TextAlign::Right,
+            );
+        }
     } else {
-        // Non-numeric toggle/choice/action pill gets a calm subtle rail.
-        dl.panel(
-            gauge_rect,
-            theme.tint_surface(accent, if selected { 0.28 } else { 0.12 }),
-            theme.border.hairline,
-            r,
-            1.0,
-            0.0,
+        // Discrete / Enum / Switch Selector Cell: recessed tactile switch capsule (`◂ Value ▸`).
+        let sw_top = top_row.bottom() + (2.0 * s).max(1.5);
+        let sw_h = (inner.bottom() - sw_top).clamp(14.0, 26.0 * s);
+        let sw_rect = Rect::new(inner.x, inner.bottom() - sw_h, inner.w, sw_h);
+        let sw_border = if selected && deck_focused && !ctrl.disabled {
+            theme.subtle_border(accent)
+        } else {
+            theme.border.hairline
+        };
+        dl.quad_full(
+            sw_rect,
+            QuadStyle::solid(theme.surface.recessed)
+                .with_radius(theme.radii.badge)
+                .with_border(sw_border, 1.0),
         );
+
+        let chev_w = if ctrl.steppable && !ctrl.disabled && sw_rect.w >= 54.0 {
+            (10.0 * s).clamp(8.0, 13.0)
+        } else {
+            0.0
+        };
+        if chev_w > 0.0 {
+            let chev_col = theme.dimmed(accent, if selected { 0.90 } else { 0.62 });
+            dl.text(
+                Rect::new(sw_rect.x + 1.5, sw_rect.y, chev_w, sw_rect.h),
+                "◂",
+                badge_font,
+                false,
+                chev_col,
+                TextAlign::Center,
+            );
+            dl.text(
+                Rect::new(sw_rect.right() - chev_w - 1.5, sw_rect.y, chev_w, sw_rect.h),
+                "▸",
+                badge_font,
+                false,
+                chev_col,
+                TextAlign::Center,
+            );
+        }
+
+        let txt_rect = Rect::new(
+            sw_rect.x + chev_w + 2.0,
+            sw_rect.y,
+            (sw_rect.w - chev_w * 2.0 - 4.0).max(12.0),
+            sw_rect.h,
+        );
+        let max_val_chars = (txt_rect.w / vcw).floor().max(2.0) as usize;
+        dl.text(
+            txt_rect,
+            trim_label(val_str, max_val_chars),
+            val_font,
+            true,
+            val_col,
+            TextAlign::Center,
+        );
+
+        // Subtle bottom segmented indicator bar when discrete normalized position is known.
+        if let Some(norm) = ctrl.normalized.filter(|_| !ctrl.disabled) {
+            let bar_w = ((sw_rect.w - 6.0) * norm.clamp(0.08, 1.0)).max(4.0);
+            dl.rounded(
+                Rect::new(sw_rect.x + 3.0, sw_rect.bottom() - 2.2, bar_w, 1.6),
+                theme.dimmed(accent, 0.80),
+                0.8,
+            );
+        }
     }
 }

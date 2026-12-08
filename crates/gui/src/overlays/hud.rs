@@ -176,7 +176,7 @@ pub(super) fn draw_event_inspection(
         dl.text(
             hint_rect,
             trim_label(
-                "j/k source  ·  Enter/s follow source  ·  o local occurrence  ·  i instrument  ·  Esc back",
+                "↑/↓ source  ·  Enter/s follow source  ·  o local occurrence  ·  i instrument  ·  Esc back",
                 max_foot,
             ),
             theme.font.small,
@@ -268,9 +268,9 @@ pub(super) fn draw_inspect(
             );
         }
         let footer = if allow_sample_reload {
-            "j/k scroll  ·  r reload samples  ·  Esc back"
+            "↑/↓ scroll  ·  r reload samples  ·  Esc back"
         } else {
-            "j/k scroll  ·  Esc back"
+            "↑/↓ scroll  ·  Esc back"
         };
         let footer_rect = Rect::new(inner.x, inner.bottom() - 20.0, inner.w, 20.0);
         dl.text(
@@ -346,7 +346,7 @@ pub(super) fn draw_tutorial(
         );
         dl.text(
             Rect::new(inner.x, inner.bottom() - 20.0, inner.w, 20.0),
-            "Enter load into action palette  ·  j/k prev/next lesson  ·  Esc close",
+            "Enter load into action palette  ·  ↑/↓ prev/next lesson  ·  Esc close",
             theme.font.small,
             true,
             theme.accent.warning_key,

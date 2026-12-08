@@ -31,6 +31,11 @@ impl HStack {
     }
 
     #[inline]
+    pub const fn width(&self) -> f32 {
+        self.bounds.w
+    }
+
+    #[inline]
     pub fn remaining(&self) -> f32 {
         (self.bounds.right() - self.cursor_x).max(0.0)
     }
@@ -102,6 +107,11 @@ impl VStack {
     #[inline]
     pub const fn bounds(&self) -> Rect {
         self.bounds
+    }
+
+    #[inline]
+    pub const fn width(&self) -> f32 {
+        self.bounds.w
     }
 
     #[inline]

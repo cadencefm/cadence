@@ -1,19 +1,45 @@
-//! GPU Object decks (Placement, Lane, Channel): grouped property bars, control warning banner,
-//! and live preview.
-use crate::chrome::{draw_deck_frame, DeckFrameSpec};
-use crate::display::{trim_label, DisplayList, Rect, TextAlign};
-use crate::hit::{EffectHit, HitTarget, ObjectHit, RackHit};
-use crate::theme::{Color, Theme};
-use crate::widgets::primitives::draw_dashed_rect_outline;
-use crate::widgets::CardShell;
-use cadence_app::view::{
-    ControlDriverPillKind, ControlView, ObjectDeckView, ObjectPreviewView, UiModeKind,
-};
+//! GPU Object Stage Decks (`Placement`, `Section`, `Lane`, `Channel`):
+//! 1. Top 1–2 Row Responsive Wrapping Rotary Knob & Stepped Switch Grid (`draw_param_pill_strip`)
+//! 2. Horizontal Signal / Transform / Insert Chain Pill Ribbon (`[NOTES · Lead] → [Follow ×2] [+ Wrap]`)
+//! 3. Full-Width ~75% 2D Stage:
+//!    - **`Conductor Orbit`** Polyrhythmic Concentric Phase-Ring Visualizer (`Section` & `Placement`,
+//!      toggling with Linear Evaluated Piano Roll + Bar-Exception Strip via `[Orbit | Roll]`)
+//!    - Full-Width Evaluated Piano Roll (`Lane`)
+//!    - Visual Channel Bus Signal Flow Stage (`Channel`)
+//!
+//! Zero hardcoded RGBA: all colors derive strictly from `&Theme`.
 
-const OBJECT_PREVIEW_MIN_WIDTH: f32 = 640.0;
-const OBJECT_PREVIEW_GUTTER: f32 = 10.0;
-const CONTROL_SCROLLBAR_GUTTER: f32 = 8.0;
-const CONTROL_SCROLLBAR_WIDTH: f32 = 3.5;
+use crate::chrome::{draw_deck_frame, DeckFrameSpec};
+use crate::display::{trim_label, DisplayList, QuadStyle, Rect, TextAlign};
+use crate::hit::{EffectHit, HitTarget, ObjectHit, RackHit};
+use crate::theme::Theme;
+use crate::widgets::primitives::draw_dashed_rect_outline;
+use crate::widgets::{
+    draw_param_pill_strip, param_knob_grid_height, pill_scroll_window, CardShell, HStack, VStack,
+};
+use cadence_app::view::{
+    ConductorOrbitRing, ConductorOrbitView, ControlView, ObjectChainPillView, ObjectDeckView,
+    ObjectPreviewView, ObjectStageMode, UiModeKind,
+};
+use std::f32::consts::{FRAC_PI_2, TAU};
+
+/// Target domain for co-emitted `ControlRow(idx)` hits inside [`crate::widgets::draw_param_pill_strip`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ControlHitDomain {
+    Object,
+    Rack,
+    Effect,
+}
+
+impl ControlHitDomain {
+    pub(crate) fn hit_target(self, idx: usize) -> HitTarget {
+        match self {
+            Self::Object => HitTarget::Object(ObjectHit::ControlRow(idx)),
+            Self::Rack => HitTarget::Rack(RackHit::ControlRow(idx)),
+            Self::Effect => HitTarget::Effect(EffectHit::ControlRow(idx)),
+        }
+    }
+}
 
 pub fn draw_object(
     dl: &mut DisplayList,
@@ -43,45 +69,817 @@ pub fn draw_object(
     if inner.w < 120.0 || inner.h < 48.0 {
         return;
     }
-    dl.with_clip(inner, |dl| {
-        let body = if !view.warnings.is_empty() && inner.h >= 72.0 {
-            let two_lines = view.warnings.len() > 1 && inner.h >= 180.0;
-            let banner_h = if two_lines { 40.0 } else { 24.0 };
-            let (banner, rest) = inner.split_top(banner_h);
-            draw_warnings_banner(dl, banner, &view.warnings, two_lines, theme);
-            let (_, body) = rest.split_top(6.0_f32.min(rest.h));
-            body
-        } else {
-            inner
-        };
 
-        if let Some(preview) = view
-            .preview
-            .as_ref()
-            .filter(|_| body.w >= OBJECT_PREVIEW_MIN_WIDTH)
+    dl.with_clip(inner, |dl| {
+        let mut stack = VStack::new(inner, 0.0);
+
+        if !view.warnings.is_empty() && stack.fits(72.0) {
+            let two_lines = view.warnings.len() > 1 && stack.remaining() >= 180.0;
+            let banner_h = if two_lines { 38.0 } else { 22.0 };
+            let banner = stack.take(banner_h);
+            draw_warnings_banner(dl, banner, &view.warnings, two_lines, theme);
+            stack.spacer(5.0);
+        }
+
+        // 1. Top 1–2 Row Wrapping Rotary Knob & Stepped Switch Grid (scalar / switch controls).
+        let knob_controls: Vec<ControlView> = view
+            .controls
+            .iter()
+            .filter(|c| !c.is_chain_item)
+            .cloned()
+            .collect();
+        let has_stage =
+            view.orbit.is_some() || view.preview.is_some() || !view.chain_pills.is_empty();
+        if !knob_controls.is_empty() {
+            let param_h = if has_stage && stack.remaining() >= 136.0 {
+                param_knob_grid_height(knob_controls.len(), stack.width(), stack.remaining(), theme)
+            } else {
+                stack.remaining().min(
+                    param_knob_grid_height(
+                        knob_controls.len(),
+                        stack.width(),
+                        stack.remaining() * 2.4,
+                        theme,
+                    )
+                    .max(stack.remaining()),
+                )
+            };
+            if param_h >= 32.0 {
+                let knob_area = stack.take(param_h);
+                draw_param_pill_strip(
+                    dl,
+                    knob_area,
+                    &knob_controls,
+                    view.control_cursor,
+                    ControlHitDomain::Object,
+                    focused,
+                    mode,
+                    theme,
+                );
+                stack.spacer(4.0);
+            }
+        }
+
+        // 2. Horizontal Signal / Transform / Insert Chain Pill Ribbon (`[NOTES] → [Follow ×2] [+ Wrap]`).
+        let ribbon_h = theme.scale_px(26.0).clamp(22.0, 32.0);
+        if (!view.chain_pills.is_empty() || view.can_wrap_chain)
+            && stack.remaining() >= ribbon_h + 44.0
         {
-            let left_w = ((body.w - OBJECT_PREVIEW_GUTTER) * 0.52).floor();
-            let (left_rect, rest) = body.split_left(left_w);
-            let (_gutter, right_rect) = rest.split_left(OBJECT_PREVIEW_GUTTER);
-            draw_control_list_with_max_cols(
+            let ribbon_area = stack.take(ribbon_h);
+            draw_chain_pill_ribbon(
                 dl,
-                left_rect,
-                &view.controls,
-                view.control_cursor,
-                1,
-                ControlHitDomain::Object,
+                ribbon_area,
+                &view.chain_pills,
+                view.can_wrap_chain,
+                view.wrap_button_label,
                 theme,
             );
-            draw_object_preview(dl, right_rect, preview, theme);
+            stack.spacer(4.0);
+        }
+
+        // 3. Primary ~70–75% 2D Visual Stage (`Conductor Orbit`, `Linear Roll`, or `Channel Bus Flow`).
+        let stage_area = stack.take_remaining();
+        if stage_area.h < 44.0 || stage_area.w < 120.0 {
+            return;
+        }
+
+        let has_orbit_toggle = view.orbit.is_some() && view.preview.is_some();
+        match (view.stage_mode, &view.orbit, &view.preview) {
+            (ObjectStageMode::Orbit, Some(orbit), _) => {
+                draw_conductor_orbit(dl, stage_area, orbit, has_orbit_toggle, theme);
+            }
+            (_, _, Some(preview)) => {
+                draw_object_preview(
+                    dl,
+                    stage_area,
+                    preview,
+                    has_orbit_toggle,
+                    view.stage_mode,
+                    theme,
+                );
+            }
+            (_, Some(orbit), None) => {
+                draw_conductor_orbit(dl, stage_area, orbit, false, theme);
+            }
+            _ => {
+                draw_channel_signal_stage(dl, stage_area, view, theme);
+            }
+        }
+    });
+}
+
+fn draw_chain_pill_ribbon(
+    dl: &mut DisplayList,
+    row: Rect,
+    pills: &[ObjectChainPillView],
+    can_wrap: bool,
+    wrap_label: &str,
+    theme: &Theme,
+) {
+    if row.is_empty() {
+        return;
+    }
+    dl.with_clip(row, |dl| {
+        let s = theme.ui_scale().clamp(0.85, 1.50);
+        let font = (theme.font.small - 0.5).max(9.5);
+        let tag_font = (theme.font.small - 2.0).max(8.5);
+        let cw = theme.char_width(font);
+        let tcw = theme.char_width(tag_font);
+        let gap = (4.0 * s).round().max(3.0);
+        let pill_h = (row.h - 4.0).clamp(18.0, 26.0);
+        let pill_y = row.y + (row.h - pill_h) * 0.5;
+
+        let wrap_w = if can_wrap && !wrap_label.is_empty() {
+            (wrap_label.chars().count() as f32 * cw + 16.0 * s).clamp(52.0, 92.0)
         } else {
-            draw_control_list_for(
-                dl,
-                body,
-                &view.controls,
-                view.control_cursor,
-                ControlHitDomain::Object,
-                theme,
+            0.0
+        };
+        let avail_for_pills = (row.w
+            - if wrap_w > 0.0 {
+                wrap_w + gap + 4.0
+            } else {
+                0.0
+            })
+        .max(48.0);
+
+        let widths: Vec<f32> = pills
+            .iter()
+            .map(|p| {
+                let tag_w = p.tag.chars().count().min(8) as f32 * tcw + 8.0;
+                let lbl_chars = p.label.chars().count().min(16)
+                    + if p.detail.is_empty() {
+                        0
+                    } else {
+                        p.detail.chars().count().min(10) + 2
+                    };
+                let extra = if p.bypassed { 26.0 } else { 0.0 }
+                    + p.shared_badge.as_ref().map_or(0.0, |_| 22.0)
+                    + if p.warning { 38.0 } else { 0.0 };
+                (tag_w + lbl_chars as f32 * cw + extra + 16.0).clamp(68.0, 224.0)
+            })
+            .collect();
+
+        let active_idx = pills.iter().position(|p| p.selected).unwrap_or(0);
+        let (start, end) = pill_scroll_window(&widths, active_idx, avail_for_pills, gap);
+        let mut strip = HStack::new(Rect::new(row.x, pill_y, avail_for_pills, pill_h), gap);
+
+        if start > 0 {
+            let r = strip.take_full(12.0);
+            dl.text(r, "◀", tag_font, true, theme.text.muted, TextAlign::Center);
+        }
+
+        for (vis_i, idx) in (start..end).enumerate() {
+            if vis_i > 0 && strip.remaining() >= 24.0 {
+                let arr = strip.take_full(10.0);
+                dl.text(
+                    arr,
+                    "→",
+                    tag_font,
+                    false,
+                    theme.text.muted,
+                    TextAlign::Center,
+                );
+            }
+            let p = &pills[idx];
+            let pw = widths[idx].min(strip.remaining());
+            if pw < 44.0 {
+                break;
+            }
+            let pr = strip.take_full(pw);
+            let accent = if p.warning {
+                theme.badges.warning
+            } else if p.bypassed {
+                theme.badges.bypass
+            } else if p.tag == "FX" || p.tag == "NOTES" || p.tag == "RHYTHM" {
+                theme.accent.focus
+            } else if p.tag == "MACRO" || p.tag == "MOD" || p.tag == "CTRL" {
+                theme.accent.modulation
+            } else {
+                theme.accent.routing
+            };
+
+            let (bg, border, _) = theme.pill_colors(accent, p.selected);
+            dl.panel(
+                pr,
+                bg,
+                border,
+                theme.radii.badge,
+                if p.selected { 1.3 } else { 1.0 },
+                if p.selected { 0.16 } else { 0.0 },
             );
+
+            let mut inner = pr.inset(5.0, 1.0);
+            let tag_w = (p.tag.chars().count().min(8) as f32 * tcw + 6.0).min(inner.w * 0.34);
+            let (tag_r, rest) = inner.split_left(tag_w);
+            dl.text(
+                tag_r,
+                trim_label(&p.tag, 8),
+                tag_font,
+                true,
+                accent,
+                TextAlign::Left,
+            );
+            inner = Rect::new(rest.x + 3.0, rest.y, (rest.w - 3.0).max(0.0), rest.h);
+
+            // Trailing status badges (`BYP`, `×N`, `⚠ CTRL`) so tests & studio users see exact state!
+            let mut right_reserve = 0.0_f32;
+            if p.warning && inner.w >= 46.0 {
+                let bw = (6.0 * tcw + 6.0).min(inner.w * 0.45);
+                let br = Rect::new(
+                    inner.right() - bw,
+                    inner.y + 1.0,
+                    bw,
+                    (inner.h - 2.0).max(10.0),
+                );
+                dl.text(
+                    br,
+                    "⚠ CTRL",
+                    tag_font,
+                    true,
+                    theme.badges.warning,
+                    TextAlign::Right,
+                );
+                right_reserve += bw + 3.0;
+            }
+            if let Some(shared) = &p.shared_badge {
+                if inner.w - right_reserve >= 26.0 {
+                    let bw = (shared.chars().count() as f32 * tcw + 4.0).min(24.0);
+                    let br = Rect::new(
+                        inner.right() - right_reserve - bw,
+                        inner.y + 1.0,
+                        bw,
+                        (inner.h - 2.0).max(10.0),
+                    );
+                    dl.text(
+                        br,
+                        shared.as_str(),
+                        tag_font,
+                        true,
+                        theme.badges.pointer,
+                        TextAlign::Right,
+                    );
+                    right_reserve += bw + 3.0;
+                }
+            }
+            if p.bypassed && inner.w - right_reserve >= 28.0 {
+                let bw = (3.0 * tcw + 4.0).min(26.0);
+                let br = Rect::new(
+                    inner.right() - right_reserve - bw,
+                    inner.y + 1.0,
+                    bw,
+                    (inner.h - 2.0).max(10.0),
+                );
+                dl.text(
+                    br,
+                    "BYP",
+                    tag_font,
+                    true,
+                    theme.badges.bypass,
+                    TextAlign::Right,
+                );
+                right_reserve += bw + 3.0;
+            }
+
+            let text_w = (inner.w - right_reserve).max(0.0);
+            if text_w >= 14.0 {
+                let summary = if p.detail.is_empty() || p.detail == p.label {
+                    p.label.clone()
+                } else {
+                    format!("{} · {}", p.label, p.detail)
+                };
+                let max_c = (text_w / cw).floor().max(2.0) as usize;
+                dl.text(
+                    Rect::new(inner.x, inner.y, text_w, inner.h),
+                    trim_label(&summary, max_c),
+                    font,
+                    p.selected,
+                    if p.bypassed {
+                        theme.text.muted
+                    } else {
+                        theme.text.primary
+                    },
+                    TextAlign::Left,
+                );
+            }
+            dl.push_hit_rect(
+                pr,
+                HitTarget::Object(ObjectHit::ControlRow(p.control_index)),
+            );
+        }
+
+        if end < pills.len() {
+            let r = Rect::new(avail_for_pills + row.x - 12.0, pill_y, 12.0, pill_h);
+            dl.text(r, "▶", tag_font, true, theme.text.muted, TextAlign::Center);
+        }
+
+        if wrap_w > 0.0 {
+            let wr = Rect::new(row.right() - wrap_w, pill_y, wrap_w, pill_h);
+            let (wbg, wbdr, wfg) = theme.pill_colors(theme.accent.edit, false);
+            dl.panel(wr, wbg, wbdr, theme.radii.pill, 1.0, 0.08);
+            dl.text(wr, wrap_label, font, true, wfg, TextAlign::Center);
+            dl.push_hit_rect(wr, HitTarget::Object(ObjectHit::WrapChain));
+        }
+    });
+}
+
+fn draw_stage_lens_toggle(
+    dl: &mut DisplayList,
+    header_row: Rect,
+    active_mode: ObjectStageMode,
+    theme: &Theme,
+) -> f32 {
+    let toggle_w = 96.0_f32.min(header_row.w * 0.36);
+    if toggle_w < 64.0 {
+        return 0.0;
+    }
+    let pill_h = (header_row.h - 2.0).clamp(14.0, 18.0);
+    let box_r = Rect::new(
+        header_row.right() - toggle_w,
+        header_row.y,
+        toggle_w,
+        pill_h,
+    );
+    dl.panel(
+        box_r,
+        theme.surface.recessed,
+        theme.border.subtle,
+        theme.radii.pill,
+        1.0,
+        0.0,
+    );
+    let half_w = box_r.w * 0.5;
+    let font = (theme.font.small - 2.0).max(8.5);
+    for (i, (mode, label)) in [
+        (ObjectStageMode::Orbit, "Orbit"),
+        (ObjectStageMode::Roll, "Roll"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let seg = Rect::new(box_r.x + i as f32 * half_w, box_r.y, half_w, box_r.h);
+        let is_active = active_mode == mode;
+        if is_active {
+            let (bg, border, fg) = theme.pill_colors(theme.accent.focus, true);
+            dl.panel(seg.inset(1.0, 1.0), bg, border, theme.radii.pill, 1.0, 0.14);
+            dl.text(seg, label, font, true, fg, TextAlign::Center);
+        } else {
+            dl.text(seg, label, font, false, theme.text.muted, TextAlign::Center);
+        }
+        dl.push_hit_rect(seg, HitTarget::Object(ObjectHit::StageMode(mode)));
+    }
+    toggle_w + 8.0
+}
+
+#[inline]
+fn orbit_angle_rad(norm: f32) -> f32 {
+    -FRAC_PI_2 + norm * TAU
+}
+
+#[inline]
+fn orbit_point(cx: f32, cy: f32, radius: f32, norm: f32) -> (f32, f32) {
+    let a = orbit_angle_rad(norm);
+    (cx + radius * a.cos(), cy + radius * a.sin())
+}
+
+fn sample_orbit_circle(cx: f32, cy: f32, radius: f32, steps: usize) -> Vec<(f32, f32)> {
+    let n = steps.max(16);
+    (0..=n)
+        .map(|i| orbit_point(cx, cy, radius, i as f32 / n as f32))
+        .collect()
+}
+
+fn sample_orbit_arc(
+    cx: f32,
+    cy: f32,
+    radius: f32,
+    start_norm: f32,
+    span_norm: f32,
+    steps: usize,
+) -> Vec<(f32, f32)> {
+    let n = steps.max(2);
+    (0..=n)
+        .map(|i| {
+            let f = i as f32 / n as f32;
+            orbit_point(cx, cy, radius, start_norm + span_norm * f)
+        })
+        .collect()
+}
+
+fn draw_conductor_orbit(
+    dl: &mut DisplayList,
+    area: Rect,
+    orbit: &ConductorOrbitView,
+    show_lens_toggle: bool,
+    theme: &Theme,
+) {
+    let mut shell = CardShell::stage_glass(theme.radii.panel, 8.0, 6.0);
+    shell.shadow_offset_y = 1.5;
+    shell.shadow_expand = 0.5;
+    shell.shadow_alpha = 0.14;
+    shell.sheen_inset_x = 8.0;
+    let content = shell.draw(dl, area, theme);
+
+    dl.with_clip(area.inset(1.0, 1.0), |dl| {
+        let header_h = 19.0_f32.min(content.h);
+        let (header_row, rest) = content.split_top(header_h);
+        let right_used = if show_lens_toggle {
+            draw_stage_lens_toggle(dl, header_row, ObjectStageMode::Orbit, theme)
+        } else {
+            0.0
+        };
+        let title_w = (header_row.w - right_used).max(32.0);
+        let header_font = theme.font.small - 0.5;
+        let max_c = (title_w / theme.char_width(header_font)).floor().max(4.0) as usize;
+        dl.text(
+            Rect::new(
+                header_row.x,
+                header_row.y,
+                title_w,
+                (header_row.h - 2.0).max(10.0),
+            ),
+            trim_label(&orbit.header, max_c),
+            header_font,
+            true,
+            theme.accent.routing,
+            TextAlign::Left,
+        );
+        dl.fill(
+            Rect::new(header_row.x, header_row.bottom() - 1.0, header_row.w, 1.0),
+            theme.dimmed(theme.border.subtle, 0.78),
+        );
+
+        let (_, body) = rest.split_top(4.0_f32.min(rest.h));
+        if body.w < 60.0 || body.h < 40.0 {
+            return;
+        }
+        if orbit.rings.is_empty() {
+            dl.text(
+                body,
+                "No active polyrhythmic placements in span · press C to place material",
+                theme.font.small,
+                false,
+                theme.text.muted,
+                TextAlign::Center,
+            );
+            return;
+        }
+
+        let cx = body.x + body.w * 0.5;
+        let cy = body.y + body.h * 0.52;
+        let callout_w = if body.w >= 460.0 {
+            (body.w * 0.23).clamp(108.0, 210.0)
+        } else {
+            0.0
+        };
+        let avail_diam =
+            ((body.w - callout_w * 2.0 - 16.0).max(80.0)).min((body.h - 10.0).max(56.0));
+        let outer_r = (avail_diam * 0.46).max(22.0);
+        let inner_r = (outer_r * 0.28).clamp(12.0, outer_r - 6.0);
+        let ring_count = orbit.rings.len();
+
+        // Subtle radial beat / downbeat clock graticules (`12`, `3`, `6`, `9` o'clock).
+        for q in 0..4 {
+            let norm = q as f32 * 0.25;
+            let p0 = orbit_point(cx, cy, inner_r * 0.55, norm);
+            let p1 = orbit_point(cx, cy, outer_r + 6.0, norm);
+            let col = if q == 0 {
+                theme.dimmed(theme.accent.playhead, 0.52)
+            } else {
+                theme.dimmed(theme.border.grid_beat, 0.48)
+            };
+            dl.polyline(&[p0, p1], if q == 0 { 1.4 } else { 1.0 }, col, 0.0, None);
+        }
+
+        // Center hub anchor dot.
+        dl.rounded(
+            Rect::new(cx - 3.0, cy - 3.0, 6.0, 6.0),
+            theme.border.hairline,
+            3.0,
+        );
+
+        // Master sweeping playhead phase ray across all concentric rings when playing.
+        if let Some(ph_norm) = orbit.master_playhead_norm {
+            let ray_end = orbit_point(cx, cy, outer_r + 7.0, ph_norm);
+            dl.polyline(
+                &[(cx, cy), ray_end],
+                1.6,
+                theme.accent.playhead,
+                theme.glow.playhead * 0.55,
+                None,
+            );
+        }
+
+        for (idx, ring) in orbit.rings.iter().enumerate() {
+            let frac = if ring_count <= 1 {
+                0.78
+            } else {
+                idx as f32 / (ring_count - 1) as f32
+            };
+            let r = inner_r + (outer_r - inner_r) * frac;
+            let track_col_base = theme.track_color(idx);
+            let ring_accent = if ring.muted {
+                theme.badges.bypass
+            } else if ring.is_hero {
+                theme.lit_accent(track_col_base, 0.14)
+            } else {
+                track_col_base
+            };
+
+            // 1. Circular orbit track.
+            let circle_pts = sample_orbit_circle(cx, cy, r, 64);
+            let track_alpha = if ring.is_hero { 0.52 } else { 0.28 };
+            dl.polyline(
+                &circle_pts,
+                if ring.is_hero { 2.2 } else { 1.4 },
+                theme.dimmed(ring_accent, track_alpha),
+                if ring.is_hero && !ring.muted {
+                    0.10
+                } else {
+                    0.0
+                },
+                None,
+            );
+
+            // 2. Evaluated note gate arcs + onset constellation dots around the ring.
+            for note in &ring.notes {
+                let radial_jitter = (note.pitch_norm - 0.5) * 3.5;
+                let nr = (r + radial_jitter).max(8.0);
+                if note.gate_norm > 0.012 {
+                    let segs = ((note.gate_norm * 40.0).ceil() as usize).clamp(2, 24);
+                    let gate_pts =
+                        sample_orbit_arc(cx, cy, nr, note.angle_norm, note.gate_norm, segs);
+                    let arc_col = if note.local_exception {
+                        theme.accent.modulation
+                    } else {
+                        ring_accent
+                    };
+                    dl.polyline(
+                        &gate_pts,
+                        if ring.is_hero { 2.8 } else { 2.0 },
+                        theme.dimmed(arc_col, 0.38 + 0.44 * note.velocity),
+                        if ring.is_hero { 0.16 } else { 0.06 },
+                        None,
+                    );
+                }
+                let (nx, ny) = orbit_point(cx, cy, nr, note.angle_norm);
+                let dot_r = if ring.is_hero {
+                    2.4 + 1.2 * note.velocity
+                } else {
+                    1.8 + 0.9 * note.velocity
+                };
+                let dot_col = if note.local_exception {
+                    theme.accent.modulation
+                } else {
+                    ring_accent
+                };
+                let sounding = ring.playhead_angle_norm.is_some_and(|ph| {
+                    let d = (ph - note.angle_norm).rem_euclid(1.0);
+                    d <= note.gate_norm.max(0.03)
+                });
+                dl.rounded_glow(
+                    Rect::new(nx - dot_r, ny - dot_r, dot_r * 2.0, dot_r * 2.0),
+                    if sounding {
+                        theme.lit_accent(dot_col, 0.25)
+                    } else {
+                        dot_col
+                    },
+                    dot_r,
+                    if sounding {
+                        theme.glow.active_note
+                    } else if ring.is_hero {
+                        0.28
+                    } else {
+                        0.12
+                    },
+                );
+            }
+
+            // 3. Per-ring live playhead bead (reflecting polyrhythmic cycle wrap!).
+            if let Some(ph) = ring.playhead_angle_norm {
+                let (px, py) = orbit_point(cx, cy, r, ph);
+                dl.rounded_glow(
+                    Rect::new(px - 3.5, py - 3.5, 7.0, 7.0),
+                    theme.accent.playhead,
+                    3.5,
+                    theme.glow.playhead,
+                );
+            }
+
+            // 4. Draggable angular `offset_steps` Phase Handle marker.
+            let (hx, hy) = orbit_point(cx, cy, r, ring.phase_angle_norm);
+            let hr = if ring.is_hero { 5.0 } else { 3.8 };
+            let handle_rect = Rect::new(hx - hr, hy - hr, hr * 2.0, hr * 2.0);
+            dl.panel(
+                handle_rect,
+                theme.surface.elevated,
+                ring_accent,
+                hr,
+                if ring.is_hero { 1.6 } else { 1.2 },
+                if ring.is_hero { 0.24 } else { 0.08 },
+            );
+            let hit_pad = 4.0;
+            dl.push_hit_rect(
+                Rect::new(
+                    handle_rect.x - hit_pad,
+                    handle_rect.y - hit_pad,
+                    handle_rect.w + hit_pad * 2.0,
+                    handle_rect.h + hit_pad * 2.0,
+                ),
+                HitTarget::Object(ObjectHit::OrbitPhaseHandle {
+                    placement_id: ring.placement_id,
+                    cycle_steps: ring.cycle_steps,
+                    center_x_bits: cx.to_bits(),
+                    center_y_bits: cy.to_bits(),
+                }),
+            );
+        }
+
+        // 5. Left & Right margin Clickable Part Callout Pills (`[1b] Drums · Kick`).
+        if callout_w >= 96.0 {
+            draw_orbit_callouts(dl, body, callout_w, &orbit.rings, theme);
+        }
+    });
+}
+
+fn draw_orbit_callouts(
+    dl: &mut DisplayList,
+    body: Rect,
+    callout_w: f32,
+    rings: &[ConductorOrbitRing],
+    theme: &Theme,
+) {
+    let pill_h = 22.0_f32;
+    let gap = 5.0_f32;
+    let font = (theme.font.small - 1.0).max(9.0);
+    let badge_font = (theme.font.small - 2.0).max(8.5);
+    let cw = theme.char_width(font);
+    let bcw = theme.char_width(badge_font);
+
+    let mut left_y = body.y + 4.0;
+    let mut right_y = body.y + 4.0;
+    for (idx, ring) in rings.iter().enumerate() {
+        let on_left = idx % 2 == 0;
+        let y = if on_left { &mut left_y } else { &mut right_y };
+        if *y + pill_h > body.bottom() {
+            continue;
+        }
+        let x = if on_left {
+            body.x + 2.0
+        } else {
+            body.right() - callout_w - 2.0
+        };
+        let pr = Rect::new(x, *y, callout_w, pill_h);
+        *y += pill_h + gap;
+
+        let accent = if ring.muted {
+            theme.badges.bypass
+        } else {
+            theme.track_color(idx)
+        };
+        let (bg, border, _) = theme.pill_colors(accent, ring.is_hero);
+        dl.panel(
+            pr,
+            bg,
+            border,
+            theme.radii.badge,
+            if ring.is_hero { 1.4 } else { 1.0 },
+            if ring.is_hero { 0.16 } else { 0.0 },
+        );
+
+        let inner = pr.inset(5.0, 2.0);
+        let cyc_w = (ring.cycle_badge.chars().count() as f32 * bcw + 6.0).min(inner.w * 0.30);
+        let (cyc_r, txt_r) = inner.split_left(cyc_w);
+        dl.text(
+            cyc_r,
+            ring.cycle_badge.as_str(),
+            badge_font,
+            true,
+            accent,
+            TextAlign::Left,
+        );
+        let offset_suffix = if ring.offset_steps != 0 {
+            format!(" {:+}st", ring.offset_steps)
+        } else {
+            String::new()
+        };
+        let label = format!("{} · {}{offset_suffix}", ring.lane_name, ring.node_name);
+        let max_c = ((txt_r.w - 3.0).max(8.0) / cw).floor().max(3.0) as usize;
+        dl.text(
+            Rect::new(txt_r.x + 3.0, txt_r.y, (txt_r.w - 3.0).max(0.0), txt_r.h),
+            trim_label(&label, max_c),
+            font,
+            ring.is_hero,
+            if ring.muted {
+                theme.text.muted
+            } else {
+                theme.text.primary
+            },
+            TextAlign::Left,
+        );
+        dl.push_hit_rect(
+            pr,
+            HitTarget::Object(ObjectHit::OrbitPartPill {
+                lane_id: ring.lane_id,
+                placement_id: ring.placement_id,
+            }),
+        );
+    }
+}
+
+fn draw_channel_signal_stage(
+    dl: &mut DisplayList,
+    area: Rect,
+    view: &ObjectDeckView,
+    theme: &Theme,
+) {
+    let mut shell = CardShell::stage_glass(theme.radii.panel, 10.0, 8.0);
+    shell.shadow_offset_y = 1.5;
+    shell.shadow_expand = 0.5;
+    shell.shadow_alpha = 0.12;
+    let content = shell.draw(dl, area, theme);
+
+    dl.with_clip(area.inset(1.0, 1.0), |dl| {
+        let fx_count = view.chain_pills.iter().filter(|p| p.tag == "FX").count();
+        let duck_count = view.chain_pills.iter().filter(|p| p.tag == "DUCK").count();
+        let send_count = view
+            .controls
+            .iter()
+            .filter(|c| c.module == "SENDS")
+            .count();
+        let out_lbl = view
+            .controls
+            .iter()
+            .find(|c| c.label == "Output")
+            .map_or("Master", |c| c.display.as_str());
+
+        let header_h = 18.0_f32.min(content.h);
+        let (hdr, body) = content.split_top(header_h);
+        dl.text(
+            hdr,
+            format!(
+                "SIGNAL BUS FLOW  ·  {fx_count} FX  ·  {send_count} SEND{}  ·  {duck_count} DUCK{}  →  {out_lbl}",
+                if send_count == 1 { "" } else { "S" },
+                if duck_count == 1 { "" } else { "S" },
+            ),
+            theme.font.small - 0.5,
+            true,
+            theme.accent.routing,
+            TextAlign::Left,
+        );
+        if body.h < 28.0 || body.w < 160.0 {
+            return;
+        }
+        let nodes = [
+            ("INPUT", "Sources", theme.accent.routing),
+            (
+                "INSERTS",
+                if fx_count == 0 { "Clean" } else { "Active FX" },
+                theme.accent.focus,
+            ),
+            ("FADER / PAN", "32-bit Float", theme.accent.playhead),
+            ("OUTPUT", out_lbl, theme.accent.modulation),
+        ];
+        let node_h = 36.0_f32.min(body.h - 4.0);
+        let ny = body.y + (body.h - node_h) * 0.5;
+        let gap = 18.0_f32;
+        let node_w = ((body.w - gap * 3.0) / 4.0).clamp(44.0, 190.0);
+        let total_w = node_w * 4.0 + gap * 3.0;
+        let start_x = body.x + ((body.w - total_w) * 0.5).max(0.0);
+
+        for (i, (tag, sub, col)) in nodes.iter().enumerate() {
+            let nx = start_x + i as f32 * (node_w + gap);
+            let nr = Rect::new(nx, ny, node_w, node_h);
+            dl.quad_full(
+                nr,
+                QuadStyle::gradient(theme.surface.elevated, theme.surface.recessed)
+                    .with_radius(theme.radii.panel.min(6.0))
+                    .with_border(theme.subtle_border(*col), 1.0),
+            );
+            let inner_n = nr.inset(6.0, 3.0);
+            let (top_n, bot_n) = inner_n.split_top(inner_n.h * 0.48);
+            dl.text(top_n, *tag, theme.font.small - 1.5, true, *col, TextAlign::Center);
+            let max_c = (bot_n.w / theme.char_width(theme.font.small - 0.5))
+                .floor()
+                .max(3.0) as usize;
+            dl.text(
+                bot_n,
+                trim_label(sub, max_c),
+                theme.font.small - 0.5,
+                false,
+                theme.text.primary,
+                TextAlign::Center,
+            );
+            if i < 3 {
+                let ax = nr.right();
+                dl.text(
+                    Rect::new(ax, ny, gap, node_h),
+                    "→",
+                    theme.font.small,
+                    true,
+                    theme.text.muted,
+                    TextAlign::Center,
+                );
+            }
         }
     });
 }
@@ -176,19 +974,12 @@ fn draw_warnings_banner(
     }
 }
 
-fn control_pill_style(kind: ControlDriverPillKind, theme: &Theme) -> (Color, f32) {
-    match kind {
-        ControlDriverPillKind::Bypassed => (theme.badges.bypass, 0.0),
-        ControlDriverPillKind::PointerCount => (theme.badges.pointer, 0.06),
-        ControlDriverPillKind::Warning => (theme.badges.warning, 0.22),
-        ControlDriverPillKind::Driver => (theme.accent.modulation, 0.08),
-    }
-}
-
 fn draw_object_preview(
     dl: &mut DisplayList,
     area: Rect,
     preview: &ObjectPreviewView,
+    show_lens_toggle: bool,
+    active_mode: ObjectStageMode,
     theme: &Theme,
 ) {
     if area.w < 120.0 || area.h < 44.0 {
@@ -202,17 +993,21 @@ fn draw_object_preview(
     let content = shell.draw(dl, area, theme);
 
     dl.with_clip(area.inset(1.0, 1.0), |dl| {
-        let header_h = 18.0_f32.min(content.h);
+        let header_h = 19.0_f32.min(content.h);
         let (header_row, rest) = content.split_top(header_h);
+        let right_used = if show_lens_toggle {
+            draw_stage_lens_toggle(dl, header_row, active_mode, theme)
+        } else {
+            0.0
+        };
+        let header_w = (header_row.w - right_used).max(32.0);
         let header_font = theme.font.small - 0.5;
-        let max_header_c = (header_row.w / theme.char_width(header_font))
-            .floor()
-            .max(4.0) as usize;
+        let max_header_c = (header_w / theme.char_width(header_font)).floor().max(4.0) as usize;
         dl.text(
             Rect::new(
                 header_row.x,
                 header_row.y,
-                header_row.w,
+                header_w,
                 (header_row.h - 2.0).max(10.0),
             ),
             trim_label(&preview.header, max_header_c),
@@ -230,9 +1025,53 @@ fn draw_object_preview(
             theme.dimmed(theme.border.subtle, 0.78),
         );
 
-        let (_, body) = rest.split_top(4.0_f32.min(rest.h));
-        if body.h < 16.0 || body.w < 40.0 {
+        let (_, raw_body) = rest.split_top(4.0_f32.min(rest.h));
+        if raw_body.h < 16.0 || raw_body.w < 40.0 {
             return;
+        }
+
+        // Optional clickable Bar-Exception Strip beneath the linear piano roll.
+        let has_exc_strip = !preview.exception_bars.is_empty()
+            && preview.placement_id.is_some()
+            && raw_body.h >= 58.0;
+        let (body, exc_strip) = if has_exc_strip {
+            let (b, strip) = raw_body.split_bottom(20.0);
+            (Rect::new(b.x, b.y, b.w, (b.h - 3.0).max(16.0)), Some(strip))
+        } else {
+            (raw_body, None)
+        };
+
+        if let (Some(strip), Some(placement_id)) = (exc_strip, preview.placement_id) {
+            let badge_font = (theme.font.small - 1.5).max(8.5);
+            let bcw = theme.char_width(badge_font);
+            let mut hs = HStack::new(strip, 4.0);
+            let lbl = hs.take_full(62.0);
+            dl.text(
+                lbl,
+                "EXCEPTIONS",
+                badge_font,
+                true,
+                theme.accent.modulation,
+                TextAlign::Left,
+            );
+            for &(bar_off, count) in &preview.exception_bars {
+                let txt = format!("Bar +{} ({count})", bar_off + 1);
+                let pw = (txt.chars().count() as f32 * bcw + 12.0).min(hs.remaining());
+                if pw < 36.0 {
+                    break;
+                }
+                let pr = hs.take_full(pw);
+                let (pbg, pbdr, pfg) = theme.pill_colors(theme.accent.modulation, false);
+                dl.panel(pr, pbg, pbdr, theme.radii.badge, 1.0, 0.10);
+                dl.text(pr, txt, badge_font, true, pfg, TextAlign::Center);
+                dl.push_hit_rect(
+                    pr,
+                    HitTarget::Object(ObjectHit::ExceptionBar {
+                        placement_id,
+                        bar_offset: bar_off,
+                    }),
+                );
+            }
         }
 
         if preview.is_silence {
@@ -350,7 +1189,6 @@ fn draw_object_preview(
             let note_h = (plot.h / (pitch_span + 1.0)).clamp(3.0, 9.0);
             let usable_h = (plot.h - note_h).max(0.0);
 
-            // Subtle horizontal octave reference hairlines on C notes inside the visible pitch range.
             for midi in lo..=hi {
                 if midi.is_multiple_of(12) {
                     let norm_y = 1.0 - f32::from(midi - lo) / pitch_span;
@@ -362,7 +1200,6 @@ fn draw_object_preview(
                 }
             }
 
-            // Vertical beat and bar grid lines honoring active time signature.
             let sp_beat = u32::from(preview.steps_per_beat.max(1));
             let sp_bar = u32::from(preview.steps_per_bar.max(1));
             let px_per_beat = plot.w * (sp_beat as f32 / total_f);
@@ -463,773 +1300,233 @@ fn draw_object_preview(
     });
 }
 
-const CONTROL_LIST_TWO_COL_MIN_WIDTH: f32 = 540.0;
-const CONTROL_LIST_TWO_COL_MIN_ENTRIES: usize = 7;
-
-fn control_list_columns(width: f32, total_entries: usize) -> usize {
-    if width >= CONTROL_LIST_TWO_COL_MIN_WIDTH && total_entries >= CONTROL_LIST_TWO_COL_MIN_ENTRIES
-    {
-        2
-    } else {
-        1
-    }
-}
-
-/// Target domain for co-emitted `ControlRow(idx)` hits inside [`draw_control_list_for`]
-/// and [`crate::widgets::draw_param_pill_strip`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ControlHitDomain {
-    Object,
-    Rack,
-    Effect,
-}
-
-impl ControlHitDomain {
-    pub(crate) fn hit_target(self, idx: usize) -> HitTarget {
-        match self {
-            Self::Object => HitTarget::Object(ObjectHit::ControlRow(idx)),
-            Self::Rack => HitTarget::Rack(RackHit::ControlRow(idx)),
-            Self::Effect => HitTarget::Effect(EffectHit::ControlRow(idx)),
-        }
-    }
-}
-
-#[cfg(test)]
-pub(crate) fn draw_control_list(
-    dl: &mut DisplayList,
-    area: Rect,
-    controls: &[ControlView],
-    cursor: usize,
-    theme: &Theme,
-) {
-    draw_control_list_for(dl, area, controls, cursor, ControlHitDomain::Object, theme);
-}
-
-/// Draw a keyboard-navigated parameter bar list co-emitting `ControlRow(idx)` for `domain`.
-pub(crate) fn draw_control_list_for(
-    dl: &mut DisplayList,
-    area: Rect,
-    controls: &[ControlView],
-    cursor: usize,
-    domain: ControlHitDomain,
-    theme: &Theme,
-) {
-    draw_control_list_with_max_cols(dl, area, controls, cursor, 2, domain, theme);
-}
-
-/// Draw a keyboard-navigated parameter bar list capped to at most `max_cols` columns.
-pub(crate) fn draw_control_list_with_max_cols(
-    dl: &mut DisplayList,
-    area: Rect,
-    controls: &[ControlView],
-    cursor: usize,
-    max_cols: usize,
-    domain: ControlHitDomain,
-    theme: &Theme,
-) {
-    if controls.is_empty() {
-        dl.text(
-            area,
-            "No editable controls",
-            theme.font.small,
-            false,
-            theme.text.muted,
-            TextAlign::Left,
-        );
-        return;
-    }
-
-    // Build visual entries interleaving module group headers when multiple groups exist.
-    #[derive(Clone, Copy)]
-    enum RowEntry<'a> {
-        Header(&'static str),
-        ContHeader(&'static str),
-        Control(usize, &'a ControlView),
-    }
-    let multi_group = controls.windows(2).any(|w| w[0].module != w[1].module);
-    let mut entries: Vec<RowEntry<'_>> = Vec::with_capacity(controls.len() + 8);
-    let mut last_mod: Option<&'static str> = None;
-    let mut selected_entry_idx = 0usize;
-    let sel = cursor.min(controls.len() - 1);
-    for (idx, ctrl) in controls.iter().enumerate() {
-        if multi_group && last_mod != Some(ctrl.module) {
-            entries.push(RowEntry::Header(ctrl.module));
-            last_mod = Some(ctrl.module);
-        }
-        if idx == sel {
-            selected_entry_idx = entries.len();
-        }
-        entries.push(RowEntry::Control(idx, ctrl));
-    }
-
-    let cols = control_list_columns(area.w, entries.len()).min(max_cols.max(1));
-    let mut row_h = 25.0_f32;
-    let mut rows_per_col = (area.h / row_h).floor().max(1.0) as usize;
-    let padded_total = entries.len() + usize::from(cols == 2 && multi_group);
-    if padded_total > rows_per_col * cols {
-        let needed = padded_total.div_ceil(cols).max(1);
-        let compact = (area.h / needed as f32).floor();
-        if compact >= 20.0 {
-            row_h = compact.min(25.0);
-            rows_per_col = (area.h / row_h).floor().max(1.0) as usize;
-        }
-    }
-    let capacity = rows_per_col * cols;
-    let page_step = if cols == 2 && multi_group && capacity > 2 {
-        capacity - 1
-    } else {
-        capacity
-    };
-    let first = (selected_entry_idx / page_step) * page_step;
-    let overflows = entries.len() > page_step && area.w >= 120.0 && area.h >= 24.0;
-    let (list_area, scrollbar_area) = if overflows {
-        let (list, gutter) = area.split_right(CONTROL_SCROLLBAR_GUTTER);
-        (list, Some(gutter))
-    } else {
-        (area, None)
-    };
-    let col_gap = 12.0;
-    let col_w = (list_area.w - col_gap * (cols - 1) as f32) / cols as f32;
-
-    // Build per-column visual rows so column 2 never begins with an orphaned unheaded group:
-    // either pull a small split group whole into column 2 (when it fits cleanly), or insert a
-    // clear `GROUP (CONT.)` continuation header at row 0 of column 2.
-    let mut placements: Vec<(usize, usize, RowEntry<'_>)> = Vec::with_capacity(capacity);
-    if cols == 1 {
-        for (row, &entry) in entries.iter().skip(first).take(rows_per_col).enumerate() {
-            placements.push((0, row, entry));
-        }
-    } else {
-        let page = &entries[first..entries.len().min(first + capacity)];
-        let mut split = page.len().min(rows_per_col);
-        let mut cont_header: Option<&'static str> = None;
-        if split > 0 && split < page.len() {
-            if matches!(page[split - 1], RowEntry::Header(_)) {
-                split -= 1;
-            } else if multi_group {
-                if let RowEntry::Control(_, ctrl) = page[split] {
-                    // Try keeping the split group intact in column 1 if it starts after row 0
-                    // and pulling it over does not overflow column 1's height.
-                    let grp_start = page[..split]
-                        .iter()
-                        .rposition(|e| matches!(e, RowEntry::Header(_)));
-                    if let Some(gs) = grp_start {
-                        if gs > 0 && page.len().saturating_sub(gs) <= rows_per_col {
-                            split = gs;
-                        } else {
-                            cont_header = Some(ctrl.module);
-                        }
-                    } else {
-                        cont_header = Some(ctrl.module);
-                    }
-                }
-            }
-        }
-        for (row, &entry) in page[..split].iter().enumerate() {
-            placements.push((0, row, entry));
-        }
-        let mut col1_row = 0usize;
-        if let Some(module) = cont_header {
-            if col1_row < rows_per_col {
-                placements.push((1, col1_row, RowEntry::ContHeader(module)));
-                col1_row += 1;
-            }
-        }
-        for &entry in &page[split..] {
-            if col1_row >= rows_per_col {
-                break;
-            }
-            // Never strand a section header on the final line of column 2 with zero controls under it.
-            if col1_row + 1 == rows_per_col && matches!(entry, RowEntry::Header(_)) {
-                break;
-            }
-            placements.push((1, col1_row, entry));
-            col1_row += 1;
-        }
-    }
-
-    for (col, row, entry) in placements {
-        let x = list_area.x + col as f32 * (col_w + col_gap);
-        let y = list_area.y + row as f32 * row_h;
-        match entry {
-            RowEntry::Header(module) | RowEntry::ContHeader(module) => {
-                let is_cont = matches!(entry, RowEntry::ContHeader(_));
-                let hr = Rect::new(x, y + 4.0, col_w, row_h - 6.0);
-                dl.fill(
-                    Rect::new(hr.x, hr.bottom() - 1.0, hr.w, 1.0),
-                    theme.dimmed(theme.border.subtle, 0.78),
-                );
-                let label = if is_cont {
-                    format!("{module} (CONT.)")
-                } else {
-                    module.to_string()
-                };
-                dl.text(
-                    Rect::new(hr.x + 2.0, hr.y, hr.w - 4.0, hr.h - 2.0),
-                    label,
-                    theme.font.small - 1.0,
-                    true,
-                    if is_cont {
-                        theme.dimmed(theme.accent.routing, 0.85)
-                    } else {
-                        theme.accent.routing
-                    },
-                    TextAlign::Left,
-                );
-            }
-            RowEntry::Control(ctrl_idx, ctrl) => {
-                let is_pinned = ctrl.pinned;
-                let is_bypassed = ctrl.driver_bypassed;
-                let r = Rect::new(x, y, col_w, row_h - 3.0);
-                dl.push_hit_rect(r, domain.hit_target(ctrl_idx));
-                if ctrl.selected {
-                    let (row_bg, row_bdr, _) = theme.row_colors(true, false);
-                    dl.panel(r, row_bg, row_bdr, theme.radii.badge, 1.2, 0.12);
-                } else {
-                    dl.rounded(
-                        r,
-                        theme.dimmed(
-                            theme.surface.recessed,
-                            if is_bypassed { 0.45 } else { 0.68 },
-                        ),
-                        theme.radii.badge,
-                    );
-                }
-
-                // Optional modulation indicator dot.
-                if ctrl.controlled {
-                    dl.rounded_glow(
-                        Rect::new(r.x + 6.0, r.y + r.h * 0.5 - 3.0, 6.0, 6.0),
-                        theme.accent.modulation,
-                        3.0,
-                        0.55,
-                    );
-                }
-
-                let label_x = r.x + 18.0;
-                let label_w = (r.w * 0.36).clamp(90.0, 190.0);
-                let val_cw = theme.char_width(theme.font.small);
-                let max_c = (label_w / val_cw) as usize;
-                dl.text(
-                    Rect::new(label_x, r.y, label_w, r.h),
-                    trim_label(&ctrl.label, max_c),
-                    theme.font.small,
-                    ctrl.selected,
-                    if ctrl.selected {
-                        theme.accent.focus
-                    } else if is_bypassed {
-                        theme.text.muted
-                    } else {
-                        theme.text.primary
-                    },
-                    TextAlign::Left,
-                );
-
-                // Optional inline semantic pills (`BYP`, `×N`, `⚠ CTRL`, `M1`, `Ctrl:…`, Mod name)
-                // and MIDI badge (`CC 74` / `LEARN…`).
-                let badge_font = theme.font.small - 1.5;
-                let badge_cw = theme.char_width(badge_font);
-                let badge_text = if ctrl.midi_learning {
-                    Some("LEARN…")
-                } else {
-                    ctrl.midi_badge.as_deref()
-                };
-                let badge_w = if let Some(bt) = badge_text {
-                    (bt.chars().count() as f32 * badge_cw + 10.0).min(78.0)
-                } else {
-                    0.0
-                };
-                let badge_gap = if badge_w > 0.0 { 6.0 } else { 0.0 };
-
-                let mut rendered_pills: Vec<(String, f32, Color, f32)> = Vec::new();
-                if !ctrl.driver_pills.is_empty() && r.w >= 260.0 {
-                    let max_pills = if r.w >= 420.0 { 3 } else { 2 };
-                    let pill_budget = (r.w * 0.34).clamp(72.0, 196.0);
-                    let mut used_w = 0.0_f32;
-                    let total = ctrl.driver_pills.len();
-                    for (idx, raw) in ctrl.driver_pills.iter().enumerate() {
-                        if idx >= max_pills {
-                            let rem = total - idx;
-                            let more = format!("+{rem}");
-                            let mw = (more.len() as f32 * badge_cw + 8.0).min(34.0);
-                            if used_w + mw <= pill_budget {
-                                rendered_pills.push((more, mw, theme.text.secondary, 0.0));
-                            }
-                            break;
-                        }
-                        let pill_kind =
-                            ctrl.driver_pill_kinds.get(idx).copied().unwrap_or_default();
-                        let (col, glow) = control_pill_style(pill_kind, theme);
-                        let trimmed = trim_label(raw, 14);
-                        let pw = (trimmed.chars().count() as f32 * badge_cw + 10.0).min(92.0);
-                        let gap = if rendered_pills.is_empty() { 0.0 } else { 4.0 };
-                        if used_w + gap + pw > pill_budget && !rendered_pills.is_empty() {
-                            let rem = total - idx;
-                            let more = format!("+{rem}");
-                            let mw = (more.len() as f32 * badge_cw + 8.0).min(34.0);
-                            if used_w + 4.0 + mw <= pill_budget {
-                                rendered_pills.push((more, mw, theme.text.secondary, 0.0));
-                            }
-                            break;
-                        }
-                        rendered_pills.push((trimmed, pw, col, glow));
-                        used_w += gap + pw;
-                    }
-                }
-                let driver_pills_w: f32 = rendered_pills.iter().map(|p| p.1).sum::<f32>()
-                    + rendered_pills.len().saturating_sub(1) as f32 * 4.0;
-                let driver_gap = if driver_pills_w > 0.0 { 5.0 } else { 0.0 };
-                // Optional Quick Panel pinned glyph badge (`✶`) on module/zone/rack controls.
-                let pin_w = if is_pinned { 18.0 } else { 0.0 };
-                let pin_gap = if is_pinned { 5.0 } else { 0.0 };
-                let pills_total_w =
-                    badge_w + badge_gap + driver_pills_w + driver_gap + pin_w + pin_gap;
-
-                // Text-only rows reclaim the unused bar region so long labels stay on one line;
-                // numeric rows flex up cleanly for live modulation spans while reserving bar width.
-                let needed_val_w = ctrl.display.chars().count() as f32 * val_cw + 8.0;
-                let max_text_val_w =
-                    (r.right() - (label_x + label_w + 12.0) - pills_total_w - 6.0).max(76.0);
-                let val_w = if ctrl.normalized.is_none() {
-                    needed_val_w.clamp(76.0, max_text_val_w)
-                } else {
-                    let bar_val_cap = (r.w * 0.32).clamp(112.0, 164.0).min(max_text_val_w);
-                    needed_val_w.clamp(76.0, bar_val_cap.max(76.0))
-                };
-
-                // Smooth GPU normalized parameter fill bar (`NormGaugeSpec`: recessed track at 0%,
-                // bipolar center tick + center-outward fill, default detent, live modulation span).
-                let bar_x = label_x + label_w + 8.0;
-                let bar_w = (r.right() - val_w - pills_total_w - bar_x - 10.0).max(0.0);
-                if bar_w >= 24.0 {
-                    let track = Rect::new(bar_x, r.y + r.h * 0.5 - 3.5, bar_w, 7.0);
-                    if ctrl.disabled {
-                        dl.panel(
-                            track,
-                            theme.surface.recessed,
-                            theme.border.hairline,
-                            3.0,
-                            1.0,
-                            0.0,
-                        );
-                    } else if let Some(norm) = ctrl.normalized {
-                        let bar_col = if ctrl.midi_learning {
-                            theme.accent.warning_key
-                        } else if is_bypassed {
-                            theme.badges.bypass
-                        } else if ctrl.controlled {
-                            theme.accent.modulation
-                        } else if ctrl.selected {
-                            theme.accent.focus
-                        } else {
-                            theme.accent.routing
-                        };
-                        crate::widgets::primitives::draw_norm_gauge(
-                            dl,
-                            track,
-                            crate::widgets::primitives::NormGaugeSpec {
-                                base_norm: ctrl.base_normalized.unwrap_or(norm),
-                                effective_norm: norm,
-                                default_norm: ctrl.default_normalized,
-                                bipolar: ctrl.bipolar,
-                                accent: bar_col,
-                                emissive: if ctrl.selected || ctrl.midi_learning {
-                                    0.30
-                                } else if is_bypassed {
-                                    0.0
-                                } else {
-                                    0.10
-                                },
-                            },
-                            theme,
-                        );
-                    }
-                }
-
-                let mut pill_right = r.right() - val_w - 10.0;
-                if is_pinned {
-                    let pr = Rect::new(pill_right - pin_w, r.y + 3.0, pin_w, (r.h - 6.0).max(12.0));
-                    let (pbg, pbdr, pfg) = theme.pill_colors(theme.accent.warning_key, false);
-                    dl.panel(pr, pbg, pbdr, theme.radii.badge, 1.0, 0.08);
-                    dl.text(
-                        pr,
-                        "✶",
-                        theme.font.small - 1.5,
-                        true,
-                        pfg,
-                        TextAlign::Center,
-                    );
-                    pill_right -= pin_w + pin_gap;
-                }
-                if let Some(bt) = badge_text {
-                    let br = Rect::new(
-                        pill_right - badge_w,
-                        r.y + 3.0,
-                        badge_w,
-                        (r.h - 6.0).max(12.0),
-                    );
-                    let col = if ctrl.midi_learning {
-                        theme.accent.warning_key
-                    } else {
-                        theme.accent.routing
-                    };
-                    let (bbg, bbdr, bfg) = theme.pill_colors(col, ctrl.midi_learning);
-                    dl.panel(
-                        br,
-                        bbg,
-                        bbdr,
-                        theme.radii.badge,
-                        1.0,
-                        if ctrl.midi_learning { 0.35 } else { 0.0 },
-                    );
-                    dl.text(
-                        br,
-                        bt,
-                        badge_font,
-                        ctrl.midi_learning,
-                        bfg,
-                        TextAlign::Center,
-                    );
-                    pill_right -= badge_w + badge_gap;
-                }
-                // Draw semantic pills right-to-left in reverse order so they read naturally left-to-right.
-                for (text, pw, col, glow) in rendered_pills.iter().rev() {
-                    let dr = Rect::new(pill_right - *pw, r.y + 3.0, *pw, (r.h - 6.0).max(12.0));
-                    let (pbg, pbdr, pfg) = theme.pill_colors(*col, false);
-                    dl.panel(dr, pbg, pbdr, theme.radii.badge, 1.0, *glow);
-                    dl.text(dr, text.as_str(), badge_font, true, pfg, TextAlign::Center);
-                    pill_right -= *pw + 4.0;
-                }
-
-                let max_val_c = (val_w / val_cw).floor().max(4.0) as usize;
-                dl.text(
-                    Rect::new(r.right() - val_w - 6.0, r.y, val_w, r.h),
-                    trim_label(&ctrl.display, max_val_c),
-                    theme.font.small,
-                    ctrl.selected,
-                    if ctrl.selected {
-                        theme.accent.warning_key
-                    } else if is_bypassed {
-                        theme.text.muted
-                    } else {
-                        theme.text.secondary
-                    },
-                    TextAlign::Right,
-                );
-            }
-        }
-    }
-
-    if let Some(sb) = scrollbar_area {
-        let track = Rect::new(
-            sb.right() - CONTROL_SCROLLBAR_WIDTH - 0.5,
-            sb.y + 2.0,
-            CONTROL_SCROLLBAR_WIDTH,
-            (sb.h - 4.0).max(8.0),
-        );
-        crate::widgets::primitives::draw_vertical_scrollbar(
-            dl,
-            track,
-            first,
-            page_step,
-            entries.len(),
-            theme.dimmed(theme.focus_ring(theme.accent.focus), 0.58),
-            theme,
-        );
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cadence_app::layout::DeckKind;
+    use cadence_app::view::{ObjectPreviewNote, OrbitNoteDot};
 
-    #[test]
-    fn draw_control_list_two_col_never_starts_col2_with_orphaned_unheaded_row() {
-        let theme = Theme::cadence_dark();
-        let mut controls = Vec::new();
-        for i in 0..9 {
-            controls.push(ControlView {
-                label: format!("Param A{i}"),
-                display: format!("{i}%"),
-                normalized: Some(i as f32 / 8.0),
-                base_normalized: Some(i as f32 / 8.0),
-                default_normalized: None,
-                bipolar: false,
-                discrete: false,
-                disabled: false,
-                address: None,
-                module: "OSC A",
-                selected: i == 0,
-                controlled: false,
-                driver_pills: Vec::new(),
-                driver_pill_kinds: Vec::new(),
-                driver_bypassed: false,
-                pinned: false,
-                midi_badge: None,
-                midi_learning: false,
-            });
+    fn sample_control(idx: usize, label: &str, is_chain_item: bool) -> ControlView {
+        ControlView {
+            control_index: idx,
+            module: if is_chain_item { "CHAIN" } else { "VOICE" },
+            label: label.into(),
+            display: format!("{idx}%"),
+            normalized: if is_chain_item { None } else { Some(0.5) },
+            base_normalized: if is_chain_item { None } else { Some(0.5) },
+            default_normalized: None,
+            bipolar: idx == 0,
+            discrete: false,
+            steppable: true,
+            is_chain_item,
+            disabled: false,
+            address: None,
+            controlled: false,
+            driver_pills: Vec::new(),
+            driver_pill_kinds: Vec::new(),
+            driver_bypassed: false,
+            pinned: false,
+            selected: idx == 0,
+            midi_badge: None,
+            midi_learning: false,
         }
-        for i in 0..4 {
-            controls.push(ControlView {
-                label: format!("Param B{i}"),
-                display: format!("{i}%"),
-                normalized: Some(i as f32 / 3.0),
-                base_normalized: Some(i as f32 / 3.0),
-                default_normalized: None,
-                bipolar: false,
-                discrete: false,
-                disabled: false,
-                address: None,
-                module: "FILTER",
-                selected: false,
-                controlled: false,
-                driver_pills: Vec::new(),
-                driver_pill_kinds: Vec::new(),
-                driver_bypassed: false,
-                pinned: false,
-                midi_badge: None,
-                midi_learning: false,
-            });
-        }
-
-        let mut dl = DisplayList::new(960.0, 180.0, 1.0);
-        draw_control_list(
-            &mut dl,
-            Rect::new(0.0, 0.0, 960.0, 180.0),
-            &controls,
-            0,
-            &theme,
-        );
-        let texts: Vec<&str> = dl.base.texts.iter().map(|t| t.text.as_str()).collect();
-        assert!(
-            texts.iter().any(|t| t.contains("OSC A (CONT.)")),
-            "expected `OSC A (CONT.)` continuation header when a large group spans the 2-col midpoint, got: {texts:?}"
-        );
-
-        let mut small_ctrls = Vec::new();
-        for i in 0..4 {
-            small_ctrls.push(ControlView {
-                label: format!("O{i}"),
-                display: "0".into(),
-                normalized: Some(0.5),
-                base_normalized: Some(0.5),
-                default_normalized: None,
-                bipolar: false,
-                discrete: false,
-                disabled: false,
-                address: None,
-                module: "OSC A",
-                selected: i == 0,
-                controlled: false,
-                driver_pills: Vec::new(),
-                driver_pill_kinds: Vec::new(),
-                driver_bypassed: false,
-                pinned: false,
-                midi_badge: None,
-                midi_learning: false,
-            });
-        }
-        for i in 0..3 {
-            small_ctrls.push(ControlView {
-                label: format!("E{i}"),
-                display: "0".into(),
-                normalized: Some(0.5),
-                base_normalized: Some(0.5),
-                default_normalized: None,
-                bipolar: false,
-                discrete: false,
-                disabled: false,
-                address: None,
-                module: "ENV",
-                selected: false,
-                controlled: false,
-                driver_pills: Vec::new(),
-                driver_pill_kinds: Vec::new(),
-                driver_bypassed: false,
-                pinned: false,
-                midi_badge: None,
-                midi_learning: false,
-            });
-        }
-        for i in 0..2 {
-            small_ctrls.push(ControlView {
-                label: format!("L{i}"),
-                display: "0".into(),
-                normalized: Some(0.5),
-                base_normalized: Some(0.5),
-                default_normalized: None,
-                bipolar: false,
-                discrete: false,
-                disabled: false,
-                address: None,
-                module: "LFO",
-                selected: false,
-                controlled: false,
-                driver_pills: Vec::new(),
-                driver_pill_kinds: Vec::new(),
-                driver_bypassed: false,
-                pinned: false,
-                midi_badge: None,
-                midi_learning: false,
-            });
-        }
-        let mut dl2 = DisplayList::new(960.0, 190.0, 1.0);
-        draw_control_list(
-            &mut dl2,
-            Rect::new(0.0, 0.0, 960.0, 190.0),
-            &small_ctrls,
-            0,
-            &theme,
-        );
-        let col2_top = dl2
-            .base
-            .texts
-            .iter()
-            .filter(|t| t.rect.x > 400.0)
-            .min_by(|a, b| a.rect.y.partial_cmp(&b.rect.y).unwrap())
-            .expect("column 2 texts");
-        assert_eq!(
-            col2_top.text, "ENV",
-            "small split group `ENV` must be pulled intact to row 0 of column 2"
-        );
     }
 
     #[test]
-    fn draw_object_renders_play_and_silence_previews_with_balanced_clips() {
-        use cadence_app::layout::DeckKind;
-        use cadence_app::view::ObjectPreviewNote;
-
+    fn draw_object_renders_conductor_orbit_rings_phase_handles_and_roll_toggle_cleanly() {
         let theme = Theme::cadence_dark();
-        let controls: Vec<ControlView> = (0..8)
-            .map(|i| ControlView {
-                module: if i < 4 { "LANE" } else { "CHAIN" },
-                label: format!("Row {i}"),
-                display: format!("val {i}"),
-                normalized: Some(0.5),
-                base_normalized: Some(0.5),
-                default_normalized: None,
-                bipolar: false,
-                discrete: false,
-                disabled: false,
-                address: None,
-                controlled: false,
-                driver_pills: if i == 4 {
-                    vec!["BYP".into(), "×3".into()]
-                } else if i == 5 {
-                    vec!["⚠ CTRL".into()]
-                } else {
-                    Vec::new()
-                },
-                driver_pill_kinds: if i == 4 {
-                    vec![
-                        ControlDriverPillKind::Bypassed,
-                        ControlDriverPillKind::PointerCount,
-                    ]
-                } else if i == 5 {
-                    vec![ControlDriverPillKind::Warning]
-                } else {
-                    Vec::new()
-                },
-                driver_bypassed: i == 4,
-                pinned: false,
-                selected: i == 0,
-                midi_badge: None,
-                midi_learning: false,
-            })
-            .collect();
-
-        let play_view = ObjectDeckView {
-            kind: DeckKind::Lane,
-            title: "LANE Bass".into(),
-            controls: controls.clone(),
-            control_cursor: 0,
-            warnings: vec!["Lane Bass: unresolved control 'bad_param'".into()],
-            preview: Some(ObjectPreviewView {
-                header: "LIVE PREVIEW · 32 steps · 2 notes".into(),
-                total_steps: 32,
-                steps_per_bar: 16,
-                steps_per_beat: 4,
-                min_midi: 36,
-                max_midi: 60,
-                min_note: "C2",
-                mid_note: "C3",
-                max_note: "C4",
-                notes: vec![
-                    ObjectPreviewNote {
-                        step: 0.0,
-                        gate: 2.0,
-                        midi: 40,
-                        velocity: 0.85,
+        let controls = vec![
+            sample_control(0, "Transpose", false),
+            sample_control(1, "Dynamics", false),
+            sample_control(2, "Feel", false),
+            sample_control(3, "Follow", true),
+            sample_control(4, "Vel", true),
+        ];
+        let chain_pills = vec![
+            ObjectChainPillView {
+                control_index: 3,
+                tag: "FOLLOW".into(),
+                label: "Follow".into(),
+                detail: "Chord".into(),
+                bypassed: true,
+                shared_badge: Some("×3".into()),
+                warning: false,
+                selected: false,
+            },
+            ObjectChainPillView {
+                control_index: 4,
+                tag: "CTRL".into(),
+                label: "Vel".into(),
+                detail: "cutoff".into(),
+                bypassed: false,
+                shared_badge: None,
+                warning: true,
+                selected: false,
+            },
+        ];
+        let orbit = ConductorOrbitView {
+            header: "CONDUCTOR ORBIT · ~Chorus · 4 bars · 2 rings".into(),
+            section_name: Some("Chorus".into()),
+            span_steps: 64,
+            steps_per_bar: 16,
+            steps_per_beat: 4,
+            master_playhead_norm: Some(0.25),
+            rings: vec![
+                ConductorOrbitRing {
+                    lane_id: 10,
+                    placement_id: 101,
+                    lane_name: "Drums".into(),
+                    node_name: "Kick".into(),
+                    instrument_name: "909".into(),
+                    cycle_steps: 16,
+                    cycle_badge: "1b".into(),
+                    phase_label: "Song",
+                    offset_steps: 0,
+                    phase_angle_norm: 0.0,
+                    is_hero: false,
+                    muted: false,
+                    notes: vec![OrbitNoteDot {
+                        angle_norm: 0.0,
+                        gate_norm: 0.06,
+                        midi: 36,
+                        pitch_norm: 0.5,
+                        velocity: 0.9,
                         local_exception: false,
-                    },
-                    ObjectPreviewNote {
-                        step: 8.0,
-                        gate: 1.5,
-                        midi: 52,
-                        velocity: 0.95,
+                    }],
+                    playhead_angle_norm: Some(0.25),
+                },
+                ConductorOrbitRing {
+                    lane_id: 20,
+                    placement_id: 202,
+                    lane_name: "Bass".into(),
+                    node_name: "Acid".into(),
+                    instrument_name: "303".into(),
+                    cycle_steps: 64,
+                    cycle_badge: "4b".into(),
+                    phase_label: "Restart",
+                    offset_steps: 4,
+                    phase_angle_norm: 4.0 / 64.0,
+                    is_hero: true,
+                    muted: false,
+                    notes: vec![OrbitNoteDot {
+                        angle_norm: 0.5,
+                        gate_norm: 0.1,
+                        midi: 48,
+                        pitch_norm: 0.5,
+                        velocity: 1.0,
                         local_exception: true,
-                    },
-                ],
-                playhead_step: Some(8.5),
-                is_silence: false,
-                empty_hint: "No notes in span".into(),
-            }),
+                    }],
+                    playhead_angle_norm: Some(0.25),
+                },
+            ],
+        };
+        let preview = ObjectPreviewView {
+            header: "LIVE PREVIEW · 64 steps · 2 notes".into(),
+            total_steps: 64,
+            steps_per_bar: 16,
+            steps_per_beat: 4,
+            min_midi: 36,
+            max_midi: 60,
+            min_note: "C2",
+            mid_note: "C3",
+            max_note: "C4",
+            notes: vec![ObjectPreviewNote {
+                step: 0.0,
+                gate: 2.0,
+                midi: 48,
+                velocity: 0.9,
+                local_exception: true,
+            }],
+            playhead_step: Some(8.0),
+            is_silence: false,
+            empty_hint: "No notes in span".into(),
+            placement_id: Some(202),
+            exception_bars: vec![(0, 1)],
         };
 
-        let area = Rect::new(0.0, 0.0, 1100.0, 300.0);
-        let sentinel = Rect::new(2.0, 2.0, 1096.0, 296.0);
-        let mut dl = DisplayList::new(1100.0, 300.0, 1.0);
+        let mut view = ObjectDeckView {
+            kind: DeckKind::Placement,
+            title: "PLACEMENT Acid · Bass · B01".into(),
+            controls,
+            control_cursor: 0,
+            stage_mode: ObjectStageMode::Orbit,
+            chain_pills,
+            can_wrap_chain: true,
+            wrap_button_label: "+ Wrap",
+            orbit: Some(orbit),
+            preview: Some(preview),
+            warnings: vec!["Lane Bass: unresolved control 'cutoff'".into()],
+        };
+
+        let area = Rect::new(0.0, 0.0, 1100.0, 380.0);
+        let sentinel = Rect::new(2.0, 2.0, 1096.0, 376.0);
+        let mut dl = DisplayList::new(1100.0, 380.0, 1.0);
         dl.push_clip(sentinel);
-        draw_object(&mut dl, area, &play_view, true, UiModeKind::Normal, &theme);
+        draw_object(&mut dl, area, &view, true, UiModeKind::Normal, &theme);
         assert_eq!(
             dl.current_clip(),
             sentinel,
-            "draw_object must preserve clip stack balance for play preview"
+            "clip stack must remain balanced"
         );
+
         let texts: Vec<&str> = dl.base.texts.iter().map(|t| t.text.as_str()).collect();
+        assert!(texts.iter().any(|t| t.contains("CONDUCTOR ORBIT")));
+        assert!(texts.contains(&"Orbit") && texts.contains(&"Roll"));
+        assert!(texts.contains(&"1b") && texts.contains(&"4b"));
+        assert!(texts.contains(&"BYP") && texts.contains(&"×3") && texts.contains(&"⚠ CTRL"));
+        assert!(texts.contains(&"+ Wrap"));
         assert!(
-            texts
-                .iter()
-                .any(|t| t.contains("LIVE PREVIEW · 32 steps · 2 notes")),
-            "expected preview header text, got: {texts:?}"
+            dl.hits().entries().iter().any(|h| matches!(
+                h.target,
+                HitTarget::Object(ObjectHit::OrbitPhaseHandle {
+                    placement_id: 202,
+                    ..
+                })
+            )),
+            "Conductor Orbit must emit draggable OrbitPhaseHandle hit target"
         );
         assert!(
-            texts.contains(&"C4") && texts.contains(&"C2"),
-            "expected min/max pitch margin labels, got: {texts:?}"
-        );
-        assert!(
-            dl.base.emissive_count > 0,
-            "expected emissive playhead / active note quad in preview"
-        );
-        // Controls stay strictly in a single left column even on wide 1100px viewports.
-        assert!(
-            dl.base
-                .texts
-                .iter()
-                .filter(|t| t.text.starts_with("Row "))
-                .all(|t| t.rect.x < 100.0),
-            "left control list must remain single-column alongside preview card"
-        );
-
-        assert!(
-            texts.iter().any(|t| t.contains("WARN")),
-            "expected warning banner badge when ObjectDeckView.warnings is non-empty, got: {texts:?}"
-        );
-        assert!(
-            texts.contains(&"BYP") && texts.contains(&"×3"),
-            "expected distinct BYP and ×3 chain pills, got: {texts:?}"
-        );
-        assert!(
-            texts.contains(&"⚠ CTRL"),
-            "expected ⚠ CTRL chain warning pill, got: {texts:?}"
+            dl.hits().entries().iter().any(|h| matches!(
+                h.target,
+                HitTarget::Object(ObjectHit::OrbitPartPill {
+                    placement_id: 101,
+                    ..
+                })
+            )),
+            "Conductor Orbit must emit clickable OrbitPartPill hit target"
         );
 
+        // Switching stage_mode to Roll renders the Linear Piano Roll + Bar-Exception Strip.
+        view.stage_mode = ObjectStageMode::Roll;
+        let mut dl_roll = DisplayList::new(1100.0, 380.0, 1.0);
+        dl_roll.push_clip(sentinel);
+        draw_object(&mut dl_roll, area, &view, true, UiModeKind::Normal, &theme);
+        assert_eq!(dl_roll.current_clip(), sentinel);
+        let roll_texts: Vec<&str> = dl_roll.base.texts.iter().map(|t| t.text.as_str()).collect();
+        assert!(roll_texts.iter().any(|t| t.contains("LIVE PREVIEW")));
+        assert!(roll_texts.contains(&"EXCEPTIONS") && roll_texts.contains(&"Bar +1 (1)"));
+        assert!(dl_roll.hits().entries().iter().any(|h| matches!(
+            h.target,
+            HitTarget::Object(ObjectHit::ExceptionBar {
+                placement_id: 202,
+                bar_offset: 0
+            })
+        )));
+    }
+
+    #[test]
+    fn draw_object_renders_silence_card_with_balanced_clips() {
+        let theme = Theme::cadence_dark();
         let silence_view = ObjectDeckView {
             kind: DeckKind::Placement,
-            title: "SILENCE · Drums · B05 · every Chorus".into(),
-            controls: controls.clone(),
+            title: "SILENCE · Drums · B05".into(),
+            controls: vec![sample_control(0, "Length", false)],
             control_cursor: 0,
-            warnings: Vec::new(),
+            stage_mode: ObjectStageMode::Roll,
+            chain_pills: Vec::new(),
+            can_wrap_chain: false,
+            wrap_button_label: "",
+            orbit: None,
             preview: Some(ObjectPreviewView {
                 header: "SILENCE · 16 steps · blocks lower sheets".into(),
                 total_steps: 16,
@@ -1244,136 +1541,28 @@ mod tests {
                 playhead_step: None,
                 is_silence: true,
                 empty_hint: "Blocks lower sheets on Drums".into(),
+                placement_id: Some(99),
+                exception_bars: Vec::new(),
             }),
+            warnings: Vec::new(),
         };
-        let mut dl_silence = DisplayList::new(1100.0, 300.0, 1.0);
-        dl_silence.push_clip(sentinel);
+        let area = Rect::new(0.0, 0.0, 900.0, 280.0);
+        let sentinel = Rect::new(2.0, 2.0, 896.0, 276.0);
+        let mut dl = DisplayList::new(900.0, 280.0, 1.0);
+        dl.push_clip(sentinel);
         draw_object(
-            &mut dl_silence,
+            &mut dl,
             area,
             &silence_view,
             true,
             UiModeKind::Normal,
             &theme,
         );
-        assert_eq!(
-            dl_silence.current_clip(),
-            sentinel,
-            "draw_object must preserve clip stack balance for silence preview"
-        );
-        let silence_texts: Vec<&str> = dl_silence
-            .base
-            .texts
+        assert_eq!(dl.current_clip(), sentinel);
+        let texts: Vec<&str> = dl.base.texts.iter().map(|t| t.text.as_str()).collect();
+        assert!(texts.contains(&"⊘ SILENCE"));
+        assert!(texts
             .iter()
-            .map(|t| t.text.as_str())
-            .collect();
-        assert!(
-            silence_texts.contains(&"⊘ SILENCE"),
-            "expected centered silence badge, got: {silence_texts:?}"
-        );
-        assert!(
-            silence_texts
-                .iter()
-                .any(|t| t.contains("Blocks lower sheets on Drums")),
-            "expected silence empty hint, got: {silence_texts:?}"
-        );
-        assert!(
-            dl_silence.base.quads.len() > 20,
-            "expected framed panel and dashed silence card quads"
-        );
-
-        // Narrow viewport (< 640px) skips preview cleanly with balanced clip stack.
-        let narrow = Rect::new(0.0, 0.0, 500.0, 220.0);
-        let narrow_sentinel = Rect::new(1.0, 1.0, 498.0, 218.0);
-        let mut dl_narrow = DisplayList::new(500.0, 220.0, 1.0);
-        dl_narrow.push_clip(narrow_sentinel);
-        draw_object(
-            &mut dl_narrow,
-            narrow,
-            &play_view,
-            false,
-            UiModeKind::Normal,
-            &theme,
-        );
-        assert_eq!(dl_narrow.current_clip(), narrow_sentinel);
-        assert!(
-            !dl_narrow
-                .base
-                .texts
-                .iter()
-                .any(|t| t.text.contains("LIVE PREVIEW")),
-            "narrow viewport must keep full width for controls without preview"
-        );
-    }
-
-    #[test]
-    fn control_list_renders_vertical_scrollbar_on_overflow_and_tracks_page_position() {
-        let theme = Theme::cadence_dark();
-        let make_controls = |count: usize, selected: usize| -> Vec<ControlView> {
-            (0..count)
-                .map(|i| ControlView {
-                    module: "PARAMS",
-                    label: format!("Control {i}"),
-                    display: format!("{i}"),
-                    normalized: Some(i as f32 / count.max(1) as f32),
-                    base_normalized: Some(i as f32 / count.max(1) as f32),
-                    default_normalized: None,
-                    bipolar: false,
-                    discrete: false,
-                    disabled: false,
-                    address: None,
-                    controlled: false,
-                    driver_pills: Vec::new(),
-                    driver_pill_kinds: Vec::new(),
-                    driver_bypassed: false,
-                    pinned: false,
-                    selected: i == selected,
-                    midi_badge: None,
-                    midi_learning: false,
-                })
-                .collect()
-        };
-        let area = Rect::new(0.0, 0.0, 420.0, 140.0);
-
-        // 1. Short list fits cleanly without emitting a scrollbar track (`w == 3.5`).
-        let mut dl_fit = DisplayList::new(area.w, area.h, 1.0);
-        draw_control_list(&mut dl_fit, area, &make_controls(4, 0), 0, &theme);
-        assert!(
-            !dl_fit
-                .base
-                .quads
-                .iter()
-                .any(|q| (q.rect[2] - CONTROL_SCROLLBAR_WIDTH).abs() < 0.01),
-            "non-overflowing control list must not emit a scrollbar"
-        );
-
-        // 2. Overflowing list emits scrollbar track + thumb at top when cursor == 0,
-        //    and shifts thumb downward when cursor advances to the final page.
-        let mut dl_top = DisplayList::new(area.w, area.h, 1.0);
-        draw_control_list(&mut dl_top, area, &make_controls(24, 0), 0, &theme);
-        let top_bars: Vec<_> = dl_top
-            .base
-            .quads
-            .iter()
-            .filter(|q| (q.rect[2] - CONTROL_SCROLLBAR_WIDTH).abs() < 0.01)
-            .collect();
-        assert_eq!(top_bars.len(), 2, "expected scrollbar track + thumb quads");
-        let top_thumb_y = top_bars[1].rect[1];
-
-        let mut dl_bot = DisplayList::new(area.w, area.h, 1.0);
-        draw_control_list(&mut dl_bot, area, &make_controls(24, 23), 23, &theme);
-        let bot_bars: Vec<_> = dl_bot
-            .base
-            .quads
-            .iter()
-            .filter(|q| (q.rect[2] - CONTROL_SCROLLBAR_WIDTH).abs() < 0.01)
-            .collect();
-        assert_eq!(bot_bars.len(), 2, "expected scrollbar track + thumb quads");
-        let bot_thumb_y = bot_bars[1].rect[1];
-
-        assert!(
-            bot_thumb_y > top_thumb_y + 20.0,
-            "scrollbar thumb must move down on later pages (top={top_thumb_y:.1} vs bot={bot_thumb_y:.1})"
-        );
+            .any(|t| t.contains("Blocks lower sheets on Drums")));
     }
 }

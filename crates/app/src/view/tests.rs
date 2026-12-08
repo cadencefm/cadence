@@ -61,14 +61,13 @@ fn zoom_bindings_adjust_arrange_and_pattern_zoom_with_clamping() {
     let mut app = demo_app();
     assert!((app.arrange_ui.zoom - 1.0).abs() < 1e-6);
 
-    // z= zooms in Arrange, z- zooms out, z0 resets.
+    // Z -> R -> W zooms in Arrange, Ctrl+- zooms out, Ctrl+0 resets.
     app.handle_key(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::NONE))
         .unwrap();
     let fv_menu = app.frame_view(&AudioSnapshot::default(), "silent");
     assert!(matches!(fv_menu.overlay, Some(OverlayView::Radial(_))));
 
-    app.handle_key(KeyEvent::new(KeyCode::Char('='), KeyModifiers::NONE))
-        .unwrap();
+    app.press_keys(["r", "w"]).unwrap();
     assert!(app.arrange_ui.zoom > 1.2);
 
     // Ctrl+- zooms back down, Ctrl+0 resets cleanly.
@@ -87,14 +86,14 @@ fn zoom_bindings_adjust_arrange_and_pattern_zoom_with_clamping() {
         .unwrap();
     assert!((app.arrange_ui.zoom - 1.0).abs() < 1e-6);
 
-    // Direct = and - in Arrange Overview & Lane Roll visibly change page_steps on every press!
+    // Ctrl+= in Arrange Overview & Lane Roll visibly changes page_steps on every press!
     app.apply(crate::Action::SetArrangeView {
         view: crate::ArrangeView::Overview,
     })
     .unwrap();
     let snap = AudioSnapshot::default();
     let bars_before = app.arrange_visible_bars();
-    app.handle_key(KeyEvent::new(KeyCode::Char('='), KeyModifiers::NONE))
+    app.handle_key(KeyEvent::new(KeyCode::Char('='), KeyModifiers::CONTROL))
         .unwrap();
     let bars_after = app.arrange_visible_bars();
     assert!(bars_after < bars_before);
@@ -113,7 +112,7 @@ fn zoom_bindings_adjust_arrange_and_pattern_zoom_with_clamping() {
         view: crate::ArrangeView::Roll,
     })
     .unwrap();
-    app.handle_key(KeyEvent::new(KeyCode::Char('='), KeyModifiers::NONE))
+    app.handle_key(KeyEvent::new(KeyCode::Char('='), KeyModifiers::CONTROL))
         .unwrap();
     let bars_roll = app.arrange_visible_bars();
     assert!(bars_roll < bars_after);
@@ -194,31 +193,14 @@ fn palette_quit_tutorial_resume_and_window_state_persistence() {
         .unwrap();
     assert!(tut.show_tutorial());
     assert_eq!(tut.help_ui.tutorial_step, 1);
-    // Esc with no prior resume_mode returns cleanly to Mode::Normal.
+    // Esc with no prior resume_mode returns cleanly to STUDIO.
     tut.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
         .unwrap();
-    assert_eq!(tut.mode_name(), "NORMAL");
+    assert_eq!(tut.mode_name(), "STUDIO");
 
-    // Opening Tutorial from Edit or Jam via Palette restores that workspace mode on Esc!
+    // Opening Tutorial from Jam via Palette restores JAM workspace mode on Esc!
     let mut resume_app = demo_app();
-    resume_app.press_keys(["e"]).unwrap();
-    assert_eq!(resume_app.mode_name(), "EDIT");
-    resume_app.press_keys(["Ctrl+Shift+p"]).unwrap();
-    resume_app.type_text("tutorial").unwrap();
-    resume_app
-        .handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
-        .unwrap();
-    assert_eq!(resume_app.mode_name(), "TUTORIAL");
-    resume_app
-        .handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
-        .unwrap();
-    assert_eq!(
-        resume_app.mode_name(),
-        "EDIT",
-        "Esc in Tutorial must resume EDIT when opened from Edit"
-    );
-
-    resume_app.press_keys(["Esc", "g", "j"]).unwrap();
+    resume_app.press_keys(["Ctrl+j"]).unwrap();
     assert_eq!(resume_app.mode_name(), "JAM");
     resume_app.press_keys(["Ctrl+Shift+p"]).unwrap();
     resume_app.type_text("tutorial").unwrap();
@@ -256,7 +238,7 @@ fn palette_quit_tutorial_resume_and_window_state_persistence() {
         })
         .expect("focused derived pattern");
     assert!(chips0[0].selected && !chips0[1].selected);
-    app.press_keys(["L"]).unwrap();
+    app.step_pattern_source(1);
     let fv1 = app.frame_view(&snap, "silent");
     let chips1 = fv1
         .decks
@@ -635,8 +617,13 @@ fn node_algebra_graph_deck_and_instrument_navigation() {
     assert!(!graph.edges.is_empty());
     assert!(graph.edges.iter().any(|e| e.highlighted));
 
-    // Walk to Instruments column (col 3) and press Enter -> opens Instrument deck!
-    app.press_keys(["l", "l", "l", "Enter"]).unwrap();
+    // Select Instruments column (col 3) via PointerOp and open -> opens Instrument deck!
+    app.apply_pointer_op(crate::PointerOp::SelectGraphNode {
+        col: 3,
+        row: 0,
+        open: true,
+    })
+    .unwrap();
     assert!(app
         .layout()
         .focused()
@@ -648,14 +635,14 @@ fn loop_clear_tabbed_help_and_settings_modal() {
     let mut app = demo_app();
     let snap = AudioSnapshot::default();
 
-    // 1. Set loop brackets with [ and ], then clear them completely via tx and Action::ClearLoop.
+    // 1. Loop Section via `T -> E`, then clear via `T -> X` and `Action::ClearLoop`.
     app.open_deck(DeckKind::Arrange).unwrap();
-    app.press_keys(["[", "]"]).unwrap();
+    app.press_keys(["t", "e"]).unwrap();
     assert!(app.loop_region().is_some());
     app.press_keys(["t", "x"]).unwrap();
     assert_eq!(app.loop_region(), None);
 
-    app.press_keys(["[", "]"]).unwrap();
+    app.press_keys(["t", "e"]).unwrap();
     assert!(app.loop_region().is_some());
     app.apply(crate::Action::ClearLoop).unwrap();
     assert_eq!(app.loop_region(), None);
@@ -668,7 +655,7 @@ fn loop_clear_tabbed_help_and_settings_modal() {
         other => panic!("expected Help overlay, got {other:?}"),
     };
     assert!(total >= 20);
-    app.press_keys(["l"]).unwrap(); // Navigate tab
+    app.press_keys(["Right"]).unwrap(); // Navigate tab
     let fv_tab = app.frame_view(&snap, "silent");
     let tab_count = match &fv_tab.overlay {
         Some(OverlayView::Help(h)) => {
@@ -694,21 +681,21 @@ fn loop_clear_tabbed_help_and_settings_modal() {
     }
     app.press_keys(["Esc", "Esc"]).unwrap();
 
-    // 3. Settings modal (`g,`) switches live theme & updates chrome.theme!
-    app.press_keys(["g", ","]).unwrap();
+    // 3. Settings modal (`Ctrl+,`) switches live theme via `Right` & updates chrome.theme!
+    app.press_keys(["Ctrl+,"]).unwrap();
     let fv_set = app.frame_view(&snap, "silent");
     assert!(matches!(fv_set.overlay, Some(OverlayView::Settings(_))));
     assert_eq!(
         fv_set.chrome.theme,
         cadence_core::config::ThemeId::CadenceDark
     );
-    app.press_keys(["e", "l"]).unwrap();
+    app.press_keys(["Right"]).unwrap();
     let fv_neon = app.frame_view(&snap, "silent");
     assert_eq!(
         fv_neon.chrome.theme,
         cadence_core::config::ThemeId::MidnightNeon
     );
-    app.press_keys(["l", "Esc", "Esc"]).unwrap();
+    app.press_keys(["Right", "Esc"]).unwrap();
     let fv_light = app.frame_view(&snap, "silent");
     assert_eq!(
         fv_light.chrome.theme,
@@ -2151,17 +2138,25 @@ fn arrange_tail_clamping_and_paging_stride_match_visible_bars() {
     assert_eq!(arrange.page_start_step, 32);
     assert_eq!(arrange.page_steps, 160);
 
-    // PageDown/PageUp in Overview uses arrange_visible_bars() * 16 (no stale 64-step default).
+    // ScrollDeck horizontal paging in Overview uses arrange_visible_bars() * 16 (no stale 64-step default).
     app.apply(crate::Action::SetArrangeView {
         view: crate::ArrangeView::Overview,
     })
     .unwrap();
     app.arrange_ui.step = 0;
-    app.handle_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE))
-        .unwrap();
+    app.apply_pointer_op(crate::PointerOp::ScrollDeck {
+        deck: DeckKind::Arrange,
+        delta_x: 40.0,
+        delta_y: 0.0,
+    })
+    .unwrap();
     assert_eq!(app.arrange_ui.step, 160);
-    app.handle_key(KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE))
-        .unwrap();
+    app.apply_pointer_op(crate::PointerOp::ScrollDeck {
+        deck: DeckKind::Arrange,
+        delta_x: -40.0,
+        delta_y: 0.0,
+    })
+    .unwrap();
     assert_eq!(app.arrange_ui.step, 0);
 }
 
@@ -2175,11 +2170,16 @@ fn arrange_smooth_scrolloff_tracks_cursor_walk_follow_and_handoff() {
     app.arrange_ui.zoom = 2.0;
     assert_eq!(app.arrange_visible_bars(), 8);
 
-    // 1. Walk forward bar-by-bar from bar 1 (idx 0): viewport holds at 0 through bar 6 (idx 5),
+    // 1. Scroll forward bar-by-bar from bar 1 (idx 0): viewport holds at 0 through bar 6 (idx 5),
     //    then glides +1 bar per bar keeping 2 bars of trailing lookahead.
     for bar in 0..10usize {
         if bar > 0 {
-            app.press_keys(["l"]).unwrap();
+            app.apply_pointer_op(crate::PointerOp::ScrollDeck {
+                deck: DeckKind::Arrange,
+                delta_x: 1.0,
+                delta_y: 0.0,
+            })
+            .unwrap();
         }
         let fv = app.frame_view(&AudioSnapshot::default(), "silent");
         let arr = fv
@@ -2200,7 +2200,12 @@ fn arrange_smooth_scrolloff_tracks_cursor_walk_follow_and_handoff() {
     }
 
     // 2. Reverse 1 bar (bar 10 -> bar 9): stays inside interior dead-zone (viewport unchanged).
-    app.press_keys(["h"]).unwrap();
+    app.apply_pointer_op(crate::PointerOp::ScrollDeck {
+        deck: DeckKind::Arrange,
+        delta_x: -1.0,
+        delta_y: 0.0,
+    })
+    .unwrap();
     let fv_back1 = app.frame_view(&AudioSnapshot::default(), "silent");
     let arr_back1 = fv_back1
         .decks
@@ -2212,7 +2217,7 @@ fn arrange_smooth_scrolloff_tracks_cursor_walk_follow_and_handoff() {
         .expect("arrange deck");
     assert_eq!(arr_back1.page_start_step, 4 * 16);
 
-    // 3. Playhead Follow glides bar-by-bar and hands off seamlessly when `h` suspends Follow.
+    // 3. Playhead Follow glides bar-by-bar and hands off seamlessly when scrolling suspends Follow.
     app.set_arrange_cursor(None, 0);
     app.apply(crate::Action::SetFollow { enabled: true })
         .unwrap();
@@ -2237,8 +2242,13 @@ fn arrange_smooth_scrolloff_tracks_cursor_walk_follow_and_handoff() {
         assert_eq!(arr.page_start_step, bar.saturating_sub(5) * 16);
         last_start = arr.page_start_step;
     }
-    // Pressing `h` suspends Follow at playhead bar 12 (step 176 -> 160), staying inside dead-zone!
-    app.press_keys(["h"]).unwrap();
+    // Scrolling left 1 bar suspends Follow at playhead bar 12 (step 176 -> 160), staying inside dead-zone!
+    app.apply_pointer_op(crate::PointerOp::ScrollDeck {
+        deck: DeckKind::Arrange,
+        delta_x: -1.0,
+        delta_y: 0.0,
+    })
+    .unwrap();
     assert_eq!(
         app.follow_mode(),
         cadence_core::follow::FollowMode::Suspended
@@ -2254,7 +2264,7 @@ fn arrange_smooth_scrolloff_tracks_cursor_walk_follow_and_handoff() {
         .expect("arrange deck");
     assert_eq!(
         arr_handoff.page_start_step, last_start,
-        "suspending Follow with h must hand off without snapping viewport"
+        "suspending Follow via scroll must hand off without snapping viewport"
     );
 }
 
@@ -2375,9 +2385,13 @@ fn pattern_follow_stays_active_and_tracks_playhead_while_zoomed() {
         .unwrap();
     assert_eq!(app.follow_mode(), cadence_core::follow::FollowMode::Active);
 
-    // Zoom in with bare `=` to 8 steps — Follow must remain active!
-    while app.pattern_visible_steps(320) > 8 {
-        app.press_keys(["="]).unwrap();
+    // Zoom in with `Ctrl+=` to 8 steps — Follow must remain active!
+    app.open_deck(DeckKind::Pattern).unwrap();
+    for _ in 0..32 {
+        if app.pattern_visible_steps(320) <= 8 {
+            break;
+        }
+        app.press_keys(["Ctrl+="]).unwrap();
     }
     assert_eq!(app.pattern_visible_steps(320), 8);
     assert_eq!(app.follow_mode(), cadence_core::follow::FollowMode::Active);
@@ -2401,9 +2415,12 @@ fn pattern_follow_stays_active_and_tracks_playhead_while_zoomed() {
     assert_eq!(pat_in.page_steps, 8);
     assert_eq!(pat_in.page_start, 80);
 
-    // Zoom out past 32 steps — Follow tracks playhead 83 onto its zoomed-out page cleanly.
-    while app.pattern_visible_steps(320) < 32 {
-        app.press_keys(["-"]).unwrap();
+    // Zoom out past 32 steps with `Ctrl+-` — Follow tracks playhead 83 onto its zoomed-out page cleanly.
+    for _ in 0..32 {
+        if app.pattern_visible_steps(320) >= 32 {
+            break;
+        }
+        app.press_keys(["Ctrl+-"]).unwrap();
     }
     let vis_out = app.pattern_visible_steps(320);
     assert!(vis_out >= 32);

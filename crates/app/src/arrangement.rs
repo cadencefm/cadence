@@ -209,55 +209,6 @@ impl App {
         })
     }
 
-    /// Capture what the song plays under the covering section at the Arrange cursor.
-    pub(crate) fn capture_section_at_cursor(&mut self) -> Result<Outcome> {
-        let Some(sec) = self.section_at_cursor() else {
-            self.status =
-                "No section covers the cursor · press nt to define a section first".into();
-            return Ok(Outcome::default());
-        };
-        self.apply(Action::CaptureSection {
-            section: sec.section,
-            at_step: None,
-        })
-    }
-
-    /// Detach the section instance at the Arrange cursor (or owning the highlighted block)
-    /// back into ordinary Song placements.
-    pub(crate) fn detach_section_at_cursor(&mut self) -> Result<Outcome> {
-        let target = self
-            .section_at_cursor()
-            .map(|sec| (sec.section, Some(self.arrange_ui.step)))
-            .or_else(|| {
-                self.selected_placement
-                    .and_then(|id| self.block(id))
-                    .and_then(|block| self.placed_section_of(block.home))
-                    .map(|sec| (sec.section, Some(sec.start_step)))
-            });
-        let Some((section, at_step)) = target else {
-            self.status = "No section covers the cursor to detach".into();
-            return Ok(Outcome::default());
-        };
-        self.apply(Action::DetachSection { section, at_step })
-    }
-
-    /// Open the transform wrap form for the highlighted Arrange placement directly.
-    pub(crate) fn wrap_focused_placement(&mut self) -> Result<Outcome> {
-        let Some(id) = self.selected_placement else {
-            self.status = "No placement under cursor to wrap".into();
-            return Ok(Outcome::default());
-        };
-        let Some(block) = self.block(id) else {
-            self.status = "No placement under cursor to wrap".into();
-            return Ok(Outcome::default());
-        };
-        if block.as_play().is_none() {
-            self.status = "Cannot wrap a silence block with a transform".into();
-            return Ok(Outcome::default());
-        }
-        self.begin_wrap(ChainSite::Placement(id))
-    }
-
     /// Resolve the active [`ChainSite`] (if any) from the currently focused deck/selection.
     pub(crate) fn active_chain_site(&self) -> Option<ChainSite> {
         if self.deck_focused() {
@@ -530,72 +481,10 @@ impl App {
         self.selected_instrument = Some(note.instrument);
         self.follow_deck();
     }
-    pub(super) fn move_arrangement_event(
-        &mut self,
-        forward: bool,
-        count: usize,
-    ) -> Result<Outcome> {
-        let lane = self.selected_lane.context("Create a lane first")?;
-        self.suspend_follow();
-        let mut moved = false;
-        for _ in 0..count {
-            let selected = self.selected_arrangement_event();
-            let at_cursor = selected
-                .as_ref()
-                .filter(|note| note.key.song_step == self.arrange_ui.step);
-            let cursor = arrangement_view::EventCursor {
-                lane,
-                song_step: self.arrange_ui.step,
-                sub_step: at_cursor.map(|note| note.key.sub_step),
-                tone: at_cursor.map(|note| note.key.tone),
-            };
-            let Some(note) = arrangement_view::adjacent_event(
-                self.doc.project(),
-                self.doc.compiled(),
-                self.doc.flags(),
-                cursor,
-                forward,
-            )?
-            else {
-                break;
-            };
-            self.arrange_ui.step = note.key.song_step;
-            self.set_arrangement_event_context(&note);
-            self.arrange_ui.source_cursor = 0;
-            moved = true;
-        }
-        if !moved {
-            self.status = if forward {
-                "No later note event in this lane"
-            } else {
-                "No earlier note event in this lane"
-            }
-            .into();
-        }
-        Ok(Outcome::default())
-    }
-    pub(super) fn move_arrangement_page(&mut self, forward: bool, count: usize) -> Result<Outcome> {
-        self.suspend_follow();
-        let stride = self
-            .arrange_page_steps()
-            .saturating_mul(count)
-            .min(u32::MAX as usize) as u32;
-        self.arrange_ui.step = if forward {
-            self.arrange_ui
-                .step
-                .saturating_add(stride)
-                .min(self.doc.project().arrangement_steps().saturating_sub(1) as u32)
-        } else {
-            self.arrange_ui.step.saturating_sub(stride)
-        };
-        self.select_at_cursor();
-        self.normalize_arrangement_event();
-        Ok(Outcome::default())
-    }
     pub(super) fn open_arrangement_inspection(&mut self) -> Result<Outcome> {
         let note = self
             .selected_arrangement_event()
-            .context("No scheduled note at this song position · w/b finds note events")?;
+            .context("No scheduled note at this song position")?;
         self.arrange_ui.event = Some(note.key);
         self.arrange_ui.source_cursor = 0;
         self.open_sheet_overlay(crate::state::ActiveOverlay::ArrangementInspect);
@@ -815,7 +704,7 @@ impl App {
             KeyCode::Esc | KeyCode::Backspace => {
                 self.close_modal();
             }
-            KeyCode::Char('j') | KeyCode::Down => {
+            KeyCode::Down => {
                 let count = self
                     .arrangement_inspection()
                     .map_or(0, |view| view.sources.len());
@@ -825,7 +714,7 @@ impl App {
                     .saturating_add(1)
                     .min(count.saturating_sub(1));
             }
-            KeyCode::Char('k') | KeyCode::Up => {
+            KeyCode::Up => {
                 self.arrange_ui.source_cursor = self.arrange_ui.source_cursor.saturating_sub(1)
             }
             KeyCode::Enter | KeyCode::Char('s') => return self.follow_arrangement_source(),

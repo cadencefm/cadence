@@ -733,8 +733,8 @@ pub fn build_chorus_visual(
     }
     let phase_deg = (width * 90.0) as f32;
     let summary = format!(
-        "{:.2} Hz · Depth {:.0}% · Width {:.0}% · Mix {:.0}%",
-        patch.rate_hz,
+        "{} · Depth {:.0}% · Width {:.0}% · Mix {:.0}%",
+        format_hz(patch.rate_hz),
         patch.depth * 100.0,
         patch.width * 100.0,
         mix * 100.0

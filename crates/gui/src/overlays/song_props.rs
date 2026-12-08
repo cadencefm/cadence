@@ -1,5 +1,5 @@
-//! Song / Project Properties (`gP` / `Ctrl+Shift+I`) modal overlay — styled cohesively
-//! with Settings (`e` Edit mode adjustment + inline Title/exact value entry).
+//! Song / Project Properties (`Cmd/Ctrl+Shift+I`) modal overlay — styled cohesively
+//! with Settings (modeless `←/→` adjustment + inline Title/exact value entry).
 use super::{draw_modal_sheet, draw_vertical_scrollbar, SCROLLBAR_RESERVE_PX};
 use crate::display::{trim_label, DisplayList, Rect, TextAlign};
 use crate::hit::{HitTarget, OverlayHit};
@@ -244,7 +244,7 @@ pub(super) fn draw_song_properties(
             dl.text(
                 Rect::new(footer.x, footer.y + 10.0, footer.w, 20.0),
                 trim_label(
-                    "j/k row  ·  w/b group  ·  e edit (h/l adjust, Bksp reset) ·  Enter exact/rename  ·  u/U undo  ·  Esc close",
+                    "↑/↓ row  ·  Tab group  ·  ←/→ adjust  ·  0/Bksp reset  ·  Enter exact/rename  ·  Cmd/Ctrl+Z undo  ·  Esc close",
                     max_foot,
                 ),
                 theme.font.small,

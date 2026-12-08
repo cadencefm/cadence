@@ -546,17 +546,10 @@ fn draw_console_telemetry_bar(
     mode: UiModeKind,
     theme: &Theme,
 ) {
-    let edit_active = focused && mode == UiModeKind::Edit;
-    let slot_accent = if edit_active {
-        theme.accent.edit
-    } else {
-        theme.accent.focus
-    };
-    let slot_glow = if edit_active {
-        theme.glow.edit_border
-    } else {
-        theme.glow.focus_border
-    };
+    let _ = mode;
+    let edit_active = false;
+    let slot_accent = theme.accent.focus;
+    let slot_glow = theme.glow.focus_border;
     dl.fill(
         Rect::new(area.x, area.y, area.w, 1.0),
         theme.border.hairline,
@@ -601,7 +594,7 @@ fn draw_console_telemetry_bar(
         && ch.sends.is_empty()
         && ch.ducks.is_empty()
     {
-        " · ; menu / f fx / w send"
+        " · Q pie"
     } else {
         ""
     };
@@ -708,12 +701,9 @@ fn draw_strip_chip_bay(
     let focused_idx = focused_slot.and_then(|fs| rows.iter().position(|r| r.slot == fs));
     let scroll =
         mixer_detail_scroll_window(focused_idx, rows.len(), visible_rows, prev_detail_scroll);
-    let edit_active = deck_focused && mode == UiModeKind::Edit;
-    let slot_accent = if edit_active {
-        theme.accent.edit
-    } else {
-        theme.accent.focus
-    };
+    let _ = mode;
+    let edit_active = false;
+    let slot_accent = theme.accent.focus;
     let font = (theme.font.small - 2.0).max(8.5);
     let cw = theme.char_width(font);
 
@@ -859,17 +849,9 @@ fn draw_strip(
     chip_scroll: usize,
     theme: &Theme,
 ) {
-    let edit_active = deck_focused && mode == UiModeKind::Edit;
-    let slot_accent = if edit_active {
-        theme.accent.edit
-    } else {
-        theme.accent.focus
-    };
-    let slot_glow = if edit_active {
-        theme.glow.edit_border.max(0.28)
-    } else {
-        theme.glow.focus_border.max(0.24)
-    };
+    let _ = mode;
+    let slot_accent = theme.accent.focus;
+    let slot_glow = theme.glow.focus_border.max(0.24);
     let fader_focused = deck_focused && focused_slot == Some(MixerSlot::Fader);
     let pan_focused = deck_focused && focused_slot == Some(MixerSlot::Pan);
     let clipped = ch.meter.is_some_and(|m| m.clipped);
@@ -1308,8 +1290,19 @@ fn draw_strip(
                 0.75,
             );
         }
+        let fader_hit_left = (meter_x + stereo_meter_w).max(mf.x);
+        let fader_hit_right = if show_gr_bar {
+            (gr_x - 1.0).max(fx + fader_w + 6.0)
+        } else {
+            mf.right().max(fx + fader_w + 8.0)
+        };
         dl.push_hit_rect(
-            Rect::new(fx - 4.0, cal_top, fader_w + 8.0, cal_h),
+            Rect::new(
+                fader_hit_left,
+                cal_top,
+                (fader_hit_right - fader_hit_left).max(fader_w + 8.0),
+                cal_h,
+            ),
             HitTarget::Mixer(MixerHit::Fader(ch.channel)),
         );
 

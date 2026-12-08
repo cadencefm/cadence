@@ -66,10 +66,12 @@ pub fn from_winit(event: &WinitKeyEvent, mods: ModifiersState) -> Option<KeyEven
         },
         Key::Character(text) => {
             let ch = text.chars().next()?;
-            // On macOS/international layouts when Alt or Ctrl is held, prefer the
+            // On macOS/international layouts when Alt, Ctrl, or Cmd is held, prefer the
             // uncomposed ASCII physical key if logical_key turned into a non-ASCII
             // or ASCII control character (e.g. Ctrl-- -> 0x1F).
-            if (mods.alt_key() || mods.control_key()) && (!ch.is_ascii() || ch.is_ascii_control()) {
+            if (mods.alt_key() || mods.control_key() || mods.super_key())
+                && (!ch.is_ascii() || ch.is_ascii_control())
+            {
                 physical_fallback(event.physical_key, mods.shift_key())?
             } else {
                 KeyCode::Char(ch)
@@ -79,10 +81,46 @@ pub fn from_winit(event: &WinitKeyEvent, mods: ModifiersState) -> Option<KeyEven
         Key::Unidentified(_) => return None,
     };
 
-    // Map native macOS Cmd+= / Cmd+- / Cmd+0 zoom chords cleanly onto Cadence's
-    // Ctrl-zoom bindings while leaving all OS Cmd shortcuts (Cmd+Q/H/M/etc.) untouched.
+    // Map native macOS `Cmd` CUA shortcuts (`Cmd+Z`, `Cmd+Shift+Z`, `Cmd+X/C/V/A`,
+    // `Cmd+S`, `Cmd+F`/`Cmd+O`, `Cmd+N`, `Cmd+,`, `Cmd+K`/`Cmd+Shift+P`, `Cmd+J`,
+    // `Cmd+Q`, `Cmd+=/−/0`, `Cmd+Enter`, `Cmd+U`, etc.) cleanly onto Cadence's
+    // `KeyModifiers::CONTROL` CUA bindings while leaving OS window shortcuts
+    // (`Cmd+M` minimize, `Cmd+H` hide) untouched.
     if mods.super_key() && !mods.alt_key() && !mods.control_key() {
-        if matches!(code, KeyCode::Char('=' | '+' | '-' | '0')) {
+        let is_cua_cmd = match code {
+            KeyCode::Enter => true,
+            KeyCode::Char(c) => matches!(
+                c.to_ascii_lowercase(),
+                'z' | 'y'
+                    | 'r'
+                    | 'x'
+                    | 'c'
+                    | 'v'
+                    | 'a'
+                    | 's'
+                    | 'f'
+                    | 'o'
+                    | 'e'
+                    | 'n'
+                    | ','
+                    | '<'
+                    | 'i'
+                    | 'b'
+                    | 'k'
+                    | 'p'
+                    | '/'
+                    | '?'
+                    | 'j'
+                    | 'q'
+                    | 'u'
+                    | '='
+                    | '+'
+                    | '-'
+                    | '0'
+            ),
+            _ => false,
+        };
+        if is_cua_cmd {
             modifiers |= KeyModifiers::CONTROL;
         } else {
             return None;
@@ -141,6 +179,13 @@ fn physical_fallback(physical: PhysicalKey, shift: bool) -> Option<KeyCode> {
         PhysicalCode::BracketLeft => '[',
         PhysicalCode::BracketRight => ']',
         PhysicalCode::Backslash => '\\',
+        PhysicalCode::Backquote => {
+            if shift {
+                '~'
+            } else {
+                '`'
+            }
+        }
         _ => return None,
     };
     let c = if shift && c.is_ascii_lowercase() {

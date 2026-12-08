@@ -378,7 +378,7 @@ impl App {
         })));
         let out = self.apply_preset_browser_preview()?;
         self.status = format!(
-            "Presets · {} (RACK) · h/l category · j/k preview · s save · R reload · A audition · Enter load · Esc restore",
+            "Presets · {} (RACK) · ←/→ category · ↑/↓ preview · s save · R reload · A audition · Enter load · Esc restore",
             instrument_name
         );
         Ok(out)
@@ -628,7 +628,7 @@ impl App {
 
         let repeat = key.kind == KeyEventKind::Repeat;
         match key.code {
-            KeyCode::Char('h' | 'H') | KeyCode::Left | KeyCode::BackTab => {
+            KeyCode::Left | KeyCode::BackTab => {
                 if let Some(pb) = self.overlays.preset_browser_mut() {
                     let len = PRESET_CATEGORIES.len();
                     pb.category_idx = (pb.category_idx + len - 1) % len;
@@ -637,7 +637,7 @@ impl App {
                 }
                 self.apply_preset_browser_preview()
             }
-            KeyCode::Char('l' | 'L') | KeyCode::Right | KeyCode::Tab => {
+            KeyCode::Right | KeyCode::Tab => {
                 if let Some(pb) = self.overlays.preset_browser_mut() {
                     pb.category_idx = (pb.category_idx + 1) % PRESET_CATEGORIES.len();
                     pb.list.cursor = 0;
@@ -667,7 +667,7 @@ impl App {
                 }
                 let out = self.apply_preset_browser_preview()?;
                 self.status = format!(
-                    "Reloaded {count} presets · j/k preview · s save · Enter load · Esc restore"
+                    "Reloaded {count} presets · ↑/↓ preview · s save · Enter load · Esc restore"
                 );
                 Ok(out)
             }

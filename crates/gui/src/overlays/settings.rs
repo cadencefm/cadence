@@ -1,4 +1,4 @@
-//! Global Settings & Project Live Timing (`g,`) modal overlay.
+//! Global Settings & Project Live Timing (`Cmd/Ctrl+,`) modal overlay.
 use super::{draw_modal_sheet, draw_vertical_scrollbar, SCROLLBAR_RESERVE_PX};
 use crate::display::{trim_label, trim_path_tail, DisplayList, Rect, TextAlign};
 use crate::hit::{HitTarget, OverlayHit};
@@ -219,7 +219,7 @@ pub(super) fn draw_settings(
         dl.text(
             hint_row,
             trim_label(
-                "j/k · w/b · e edit (h/l adjust, Bksp reset) · Enter exact · a/x dir · F Finder · Ctrl+s save · Esc",
+                "↑/↓ row · Tab group · ←/→ adjust · 0/Bksp reset · Enter exact · a/x dir · F Finder · Cmd/Ctrl+S save · Esc",
                 max_h,
             ),
             theme.font.small,

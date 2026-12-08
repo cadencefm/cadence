@@ -68,11 +68,11 @@ fn unhandled_alt_and_ctrl_chords_do_nothing_and_repeat_is_guarded() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = hermetic_app(Project::demo(), dir.path().join("demo.json"));
     let before = app.project().clone();
-    // Stray Alt-z or Ctrl-x must not fall through to `z` (Window mode) or `x` (delete)
+    // Stray Alt-z does not open Layout Pie (`z`); Ctrl-x on Arrange with selected placement cuts (so test an unbound chord like Ctrl+l)
     app.handle_key(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::ALT))
         .unwrap();
     assert!(!app.is_window_prefix());
-    app.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL))
+    app.handle_key(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::CONTROL))
         .unwrap();
     assert_eq!(app.project(), &before);
 
@@ -95,14 +95,15 @@ fn quit_rules_bare_q_ignored_ctrl_c_cancels_or_prompts_and_help_returns_to_jam()
     let dir = tempfile::tempdir().unwrap();
     let mut app = hermetic_app(Project::demo(), dir.path().join("demo.json"));
 
-    // Bare `q` does not quit
+    // Bare `q` does not quit (opens Target Pie, Esc closes)
     let out = app
         .handle_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE))
         .unwrap();
     assert!(!out.quit);
+    app.press_keys(["Esc"]).unwrap();
 
     // Help from Jam returns to Jam, and `qq` never quits
-    app.press_keys(["g", "j", "?", "Esc"]).unwrap();
+    app.press_keys(["Ctrl+j", "?", "Esc"]).unwrap();
     assert!(app.is_jam());
     for _ in 0..2 {
         if let Ok(out) = app.handle_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE)) {
@@ -119,9 +120,14 @@ fn quit_rules_bare_q_ignored_ctrl_c_cancels_or_prompts_and_help_returns_to_jam()
     assert!(!app.is_jam());
     assert!(!app.in_confirm_mode());
 
-    // Ctrl-c in Normal asks before quitting; only y, Enter and Esc work
+    // Ctrl-c in Studio is CUA Copy (never quits); Ctrl-q on dirty doc asks before quitting, where only y, Enter and Esc work
     let out = app
         .handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL))
+        .unwrap();
+    assert!(!out.quit && !app.in_confirm_mode());
+    app.apply(Action::SetTempo { bpm: 138.0 }).unwrap();
+    let out = app
+        .handle_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::CONTROL))
         .unwrap();
     assert!(!out.quit);
     assert!(app.in_confirm_mode());
@@ -130,10 +136,12 @@ fn quit_rules_bare_q_ignored_ctrl_c_cancels_or_prompts_and_help_returns_to_jam()
         .handle_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE))
         .unwrap();
     assert!(!out.quit && app.in_confirm_mode());
-    // Esc cancels
+    // Esc cancels, then Undo returns to clean doc
     app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
         .unwrap();
     assert!(!app.in_confirm_mode());
+    app.apply(Action::Undo).unwrap();
+    assert!(!app.dirty());
 
     // `request_quit` on clean doc quits directly; on dirty doc prompts, `y` confirms
     let out = app.request_quit();
@@ -344,7 +352,7 @@ fn bad_projects_and_takes_are_rejected_without_panicking() {
 }
 
 #[test]
-fn edit_mode_normalized_value_nudges_clamp_cleanly() {
+fn pointer_normalized_value_point_drags_clamp_cleanly() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = hermetic_app(Project::demo(), dir.path().join("demo.json"));
     let val_node = app
@@ -367,32 +375,35 @@ fn edit_mode_normalized_value_nudges_clamp_cleanly() {
         NodeValue::Value(v) => v,
         other => panic!("expected Value, got {other:?}"),
     };
-    app.set_edit_mode(true).unwrap();
-    for _ in 0..150 {
-        app.press_keys(["k"]).unwrap();
-    }
+    app.apply_pointer_op(cadence_app::PointerOp::SetValuePoint {
+        index: 0,
+        value: 1.85,
+    })
+    .unwrap();
     let high = match app.current_value(0).unwrap() {
         NodeValue::Value(v) => v,
         other => panic!("expected Value, got {other:?}"),
     };
     assert!(
         high > initial,
-        "Edit-mode `k` nudge must raise value above initial {initial}, got {high}"
+        "pointer drag must raise value above initial {initial}, got {high}"
     );
     assert!(
         (high - 1.0).abs() < 1e-6,
-        "normalized value nudge must clamp cleanly at 1.0, got {high}"
+        "normalized value drag must clamp cleanly at 1.0, got {high}"
     );
-    for _ in 0..150 {
-        app.press_keys(["j"]).unwrap();
-    }
+    app.apply_pointer_op(cadence_app::PointerOp::SetValuePoint {
+        index: 0,
+        value: -0.75,
+    })
+    .unwrap();
     let low = match app.current_value(0).unwrap() {
         NodeValue::Value(v) => v,
         other => panic!("expected Value, got {other:?}"),
     };
     assert!(
         low.abs() < 1e-6,
-        "normalized value nudge must clamp cleanly at 0.0, got {low}"
+        "normalized value drag must clamp cleanly at 0.0, got {low}"
     );
     assert!(app.project().validate().is_ok());
 }
@@ -444,25 +455,25 @@ fn sampler_envelope_range_is_unified_and_held_nudges_coalesce_to_one_undo() {
     let bad_json = r#"{"step":0,"degree":1,"velocity":0.8,"gate":0.75,"unknown_provenance":42}"#;
     assert!(serde_json::from_str::<NoteEvent>(bad_json).is_err());
 
-    // Held parameter nudges (Press + Repeat...) coalesce into ONE undo step
+    // Coalesced pointer parameter drag updates collapse into ONE undo step
     let dir = tempfile::tempdir().unwrap();
     let mut app = hermetic_app(Project::demo(), dir.path().join("demo.json"));
     let inst_id = app.project().instruments[0].id;
     app.open_instrument(inst_id).unwrap();
     let initial_rack = app.project().instrument(inst_id).unwrap().rack.clone();
-    // Move to Cutoff on Quick Panel (index 1: Wave, Cutoff, Res, ...) and enter Mode::Edit
     app.set_rack_tab(RackTab::Panel);
-    app.set_control_cursor(1);
-    app.press_keys(["e"]).unwrap();
-    let press =
-        KeyEvent::new_with_kind(KeyCode::Char('k'), KeyModifiers::NONE, KeyEventKind::Press);
-    let repeat =
-        KeyEvent::new_with_kind(KeyCode::Char('k'), KeyModifiers::NONE, KeyEventKind::Repeat);
-    app.handle_key(press).unwrap();
-    for _ in 0..5 {
-        app.handle_key(repeat).unwrap();
-    }
     let cutoff_param = InstrumentParam::parse_for_rack("cutoff", &initial_rack, false).unwrap();
+    let cutoff_addr = cadence_core::params::ParamAddress::from_instrument(inst_id, cutoff_param);
+    let base_norm = app.read_param_normalized(cutoff_addr).unwrap();
+    app.begin_pointer_drag();
+    for step in 1..=6 {
+        app.apply_pointer_op(cadence_app::PointerOp::SetParamNormalized {
+            address: cutoff_addr,
+            norm: (base_norm + step as f32 * 0.05).min(1.0),
+        })
+        .unwrap();
+    }
+    app.end_pointer_drag();
     let before_cutoff = initial_rack.read_param_native(cutoff_param).unwrap();
     let after_cutoff = app
         .project()
@@ -472,13 +483,12 @@ fn sampler_envelope_range_is_unified_and_held_nudges_coalesce_to_one_undo() {
         .read_param_native(cutoff_param)
         .unwrap();
     assert!(after_cutoff > before_cutoff * 1.4);
-    // One single undo restores exact pre-nudge cutoff
+    // One single undo restores exact pre-drag cutoff
     app.apply(Action::Undo).unwrap();
     assert_eq!(
         app.project().instrument(inst_id).unwrap().rack,
         initial_rack
     );
-    app.press_keys(["Esc"]).unwrap();
 }
 
 #[test]
@@ -488,22 +498,17 @@ fn keys_in_graph_take_midi_and_macros_never_leak_into_arrange_pattern_or_mixer()
     let total_placements =
         |app: &App| -> usize { app.project().lanes.iter().map(|l| l.placements.len()).sum() };
 
-    app.press_keys(["g", "a"]).unwrap();
+    app.press_keys(["1"]).unwrap();
     assert!(app.selected_placement().is_some());
     let initial_placements = total_placements(&app);
     let initial_rev = app.revision();
     let initial_flags = app.flags().clone();
 
-    // 1. Signal Graph (`gG`): unhandled keys must not delete an Arrange placement.
-    app.press_keys(["g", "G"]).unwrap();
+    // 1. Signal Graph (`g e 2`): unhandled keys must not delete an Arrange placement.
+    app.press_keys(["g", "e", "2"]).unwrap();
     assert!(app.graph_focused());
-    app.press_keys([
-        cadence_app::KeyStep::text("x=HL[]'m"),
-        cadence_app::KeyStep::stroke("Esc"),
-        cadence_app::KeyStep::stroke("s"),
-        cadence_app::KeyStep::stroke("Esc"),
-    ])
-    .unwrap();
+    app.press_keys([cadence_app::KeyStep::text("xHL[]'m")])
+        .unwrap();
     assert_eq!(
         total_placements(&app),
         initial_placements,
@@ -512,28 +517,28 @@ fn keys_in_graph_take_midi_and_macros_never_leak_into_arrange_pattern_or_mixer()
     assert_eq!(app.revision(), initial_rev);
     assert_eq!(app.flags(), &initial_flags);
 
-    // 2. Take Deck (`gt`): `x` clears marks only, never Arrange placements.
-    app.press_keys(["g", "t"]).unwrap();
+    // 2. Take Deck (`g e 3`): `x` clears marks only, never Arrange placements.
+    app.press_keys(["g", "e", "3"]).unwrap();
     assert!(app.take_focused());
-    app.press_keys([cadence_app::KeyStep::text("xm=HL")])
+    app.press_keys([cadence_app::KeyStep::text("xmHL")])
         .unwrap();
     assert_eq!(total_placements(&app), initial_placements);
     assert_eq!(app.revision(), initial_rev);
     assert_eq!(app.flags(), &initial_flags);
 
-    // 3. Devices · MIDI Deck (`gd`): unhandled keys never mutate Arrange/Pattern/Mixer.
-    app.press_keys(["g", "d"]).unwrap();
+    // 3. Devices · MIDI Deck (`g e 4`): unhandled keys never mutate Arrange/Pattern/Mixer.
+    app.press_keys(["g", "e", "4"]).unwrap();
     assert!(app.devices_focused());
-    app.press_keys([cadence_app::KeyStep::text("xms=HL")])
+    app.press_keys([cadence_app::KeyStep::text("xmHL")])
         .unwrap();
     assert_eq!(total_placements(&app), initial_placements);
     assert_eq!(app.revision(), initial_rev);
     assert_eq!(app.flags(), &initial_flags);
 
-    // 4. Macros Deck (`gk`): unhandled keys on unconfigured slot never mutate Arrange.
-    app.press_keys(["g", "k"]).unwrap();
+    // 4. Macros Deck (`g e 1`): unhandled keys on unconfigured slot never mutate Arrange.
+    app.press_keys(["g", "e", "1"]).unwrap();
     assert!(app.macros_focused());
-    app.press_keys([cadence_app::KeyStep::text("xms[]")])
+    app.press_keys([cadence_app::KeyStep::text("xm[]")])
         .unwrap();
     assert_eq!(total_placements(&app), initial_placements);
     assert_eq!(app.revision(), initial_rev);
@@ -590,22 +595,15 @@ fn ctrl_r_redo_is_blocked_in_modal_overlays_and_repeat_nudges_coalesce() {
             )
         })
         .unwrap();
-    app.set_control_cursor(tr_row);
-    app.press_keys(["e"]).unwrap();
-    app.handle_key(KeyEvent::new_with_kind(
-        KeyCode::Char('l'),
-        KeyModifiers::NONE,
-        KeyEventKind::Press,
-    ))
-    .unwrap();
-    for _ in 0..3 {
-        app.handle_key(KeyEvent::new_with_kind(
-            KeyCode::Char('l'),
-            KeyModifiers::NONE,
-            KeyEventKind::Repeat,
-        ))
+    app.begin_pointer_drag();
+    for _ in 0..4 {
+        app.apply_pointer_op(cadence_app::PointerOp::NudgeControlRow {
+            row: tr_row,
+            delta: 1,
+        })
         .unwrap();
     }
+    app.end_pointer_drag();
     assert_eq!(
         app.lane(lane_id).unwrap().voice.transpose.unwrap_or(0),
         init_tr + 4
@@ -614,7 +612,7 @@ fn ctrl_r_redo_is_blocked_in_modal_overlays_and_repeat_nudges_coalesce() {
     assert_eq!(
         app.lane(lane_id).unwrap().voice.transpose.unwrap_or(0),
         init_tr,
-        "4 repeat Lane Transpose nudges must coalesce into 1 undo step"
+        "4 coalesced Lane Transpose drag updates must collapse into 1 undo step"
     );
 
     let init_dyn = app.lane(lane_id).unwrap().voice.dynamics.unwrap_or(1.0);
@@ -631,25 +629,18 @@ fn ctrl_r_redo_is_blocked_in_modal_overlays_and_repeat_nudges_coalesce() {
             )
         })
         .unwrap();
-    app.set_control_cursor(dyn_row);
-    app.handle_key(KeyEvent::new_with_kind(
-        KeyCode::Char('h'),
-        KeyModifiers::NONE,
-        KeyEventKind::Press,
-    ))
-    .unwrap();
-    for _ in 0..3 {
-        app.handle_key(KeyEvent::new_with_kind(
-            KeyCode::Char('h'),
-            KeyModifiers::NONE,
-            KeyEventKind::Repeat,
-        ))
+    app.begin_pointer_drag();
+    for _ in 0..4 {
+        app.apply_pointer_op(cadence_app::PointerOp::NudgeControlRow {
+            row: dyn_row,
+            delta: -1,
+        })
         .unwrap();
     }
+    app.end_pointer_drag();
     assert!(app.lane(lane_id).unwrap().voice.dynamics.unwrap_or(1.0) < init_dyn - 0.02);
     app.apply(Action::Undo).unwrap();
     assert!((app.lane(lane_id).unwrap().voice.dynamics.unwrap_or(1.0) - init_dyn).abs() < 1e-4);
-    app.press_keys(["Esc"]).unwrap();
 
     app.apply(Action::CreateInstrument {
         name: "LoopSamp".into(),
@@ -658,7 +649,7 @@ fn ctrl_r_redo_is_blocked_in_modal_overlays_and_repeat_nudges_coalesce() {
     })
     .unwrap();
     let samp_id = app.selected_instrument().unwrap();
-    app.press_keys(["l"]).unwrap();
+    app.set_rack_panel_slot(1);
     let loop_row = app
         .control_descriptors()
         .iter()
@@ -672,20 +663,15 @@ fn ctrl_r_redo_is_blocked_in_modal_overlays_and_repeat_nudges_coalesce() {
             )
         })
         .unwrap();
-    app.set_control_cursor(loop_row);
-    app.press_keys(["e"]).unwrap();
-    app.handle_key(KeyEvent::new_with_kind(
-        KeyCode::Char('k'),
-        KeyModifiers::NONE,
-        KeyEventKind::Press,
-    ))
-    .unwrap();
-    app.handle_key(KeyEvent::new_with_kind(
-        KeyCode::Char('k'),
-        KeyModifiers::NONE,
-        KeyEventKind::Repeat,
-    ))
-    .unwrap();
+    app.begin_pointer_drag();
+    for _ in 0..2 {
+        app.apply_pointer_op(cadence_app::PointerOp::NudgeControlRow {
+            row: loop_row,
+            delta: 1,
+        })
+        .unwrap();
+    }
+    app.end_pointer_drag();
     let loop_mode_of = |app: &App| {
         app.instrument(samp_id)
             .unwrap()
@@ -701,9 +687,8 @@ fn ctrl_r_redo_is_blocked_in_modal_overlays_and_repeat_nudges_coalesce() {
     assert_eq!(
         loop_mode_of(&app),
         SampleLoopMode::Off,
-        "2 repeat LoopMode nudges must coalesce into 1 undo step"
+        "2 coalesced LoopMode nudges must collapse into 1 undo step"
     );
-    app.press_keys(["Esc"]).unwrap();
 }
 
 #[test]

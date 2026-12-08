@@ -5,8 +5,7 @@ use super::common::{demo_app, empty_app};
 use cadence_app::view::{DeckView, GraphDeckView, GraphEdgeKind, GraphTarget};
 use cadence_app::workflow::SoundChoice;
 use cadence_app::{
-    Action, App, ChainSite, ControlTarget, DeckKind, Detail, GraphMode, KeyCode, KeyEvent,
-    KeyModifiers, PlacedSound,
+    Action, App, ChainSite, ControlTarget, DeckKind, Detail, GraphMode, PlacedSound,
 };
 use cadence_core::material::{NodeBody, PhaseMode, TransformOp, ValuePoint, ValueUnit, VoiceSlots};
 use cadence_core::mixer::{ChannelKind, ChannelParam, ChannelRef, EffectKind, FilterPatch};
@@ -88,8 +87,8 @@ fn signal_graph_effect_and_channel_selection_and_direct_cable_workflows() {
     .unwrap();
     let fx_id = app.channel(lead_ch).unwrap().inserts.last().unwrap().id;
 
-    // Open Signal Graph (`gG`).
-    app.press_keys(["g", "G"]).unwrap();
+    // Open Signal Graph (`g e 2`).
+    app.press_keys(["g", "e", "2"]).unwrap();
     assert!(app.graph_focused());
 
     // 1. Verify GraphTarget::Effect(fx_id) exists in MIXER / FX column and Enter opens Detail::Effect(fx_id).
@@ -106,22 +105,22 @@ fn signal_graph_effect_and_channel_selection_and_direct_cable_workflows() {
     assert_eq!(app.detail(), Detail::Effect(fx_id));
 
     // Return to Signal Graph and verify GraphTarget::Channel(lead_ch) Enter opens Detail::Channel.
-    app.press_keys(["g", "G"]).unwrap();
+    app.press_keys(["g", "e", "2"]).unwrap();
     select_graph_target(&mut app, GraphTarget::Channel(ChannelRef::Channel(lead_ch)));
     app.press_keys(["Enter"]).unwrap();
     assert_eq!(app.detail(), Detail::Channel(ChannelRef::Channel(lead_ch)));
 
     // Also Master channel opens Detail::Channel(Master).
-    app.press_keys(["g", "G"]).unwrap();
+    app.press_keys(["g", "e", "2"]).unwrap();
     select_graph_target(&mut app, GraphTarget::Channel(ChannelRef::Master));
     app.press_keys(["Enter"]).unwrap();
     assert_eq!(app.detail(), Detail::Channel(ChannelRef::Master));
 
-    // 2. Route Channel output (`o`) from gG -> MusicGrp, then Undo restores original output.
-    app.press_keys(["g", "G"]).unwrap();
+    // 2. Route Channel output (`r`) from Signal Graph -> MusicGrp, then Undo restores original output.
+    app.press_keys(["g", "e", "2"]).unwrap();
     select_graph_target(&mut app, GraphTarget::Channel(ChannelRef::Channel(lead_ch)));
     let orig_lead_output = app.channel(lead_ch).unwrap().output;
-    app.press_keys(["o"]).unwrap();
+    app.press_keys(["r"]).unwrap();
     assert_eq!(app.mode_name(), "PICK");
     app.press_keys([
         cadence_app::KeyStep::text("/MusicGrp"),
@@ -133,11 +132,14 @@ fn signal_graph_effect_and_channel_selection_and_direct_cable_workflows() {
         app.channel(lead_ch).unwrap().output,
         ChannelRef::Channel(grp_id)
     );
-    assert!(app.graph_focused(), "routing from gG stays in gG");
+    assert!(
+        app.graph_focused(),
+        "routing from Signal Graph stays in Graph"
+    );
     app.apply(Action::Undo).unwrap();
     assert_eq!(app.channel(lead_ch).unwrap().output, orig_lead_output);
 
-    // 3. Re-route Instrument output (`r`) from gG to another Audio channel, then Undo.
+    // 3. Re-route Instrument output (`r`) from Signal Graph to another Audio channel, then Undo.
     let alt_audio = app
         .project()
         .mixer
@@ -159,14 +161,14 @@ fn signal_graph_effect_and_channel_selection_and_direct_cable_workflows() {
     assert_eq!(app.instrument(lead_inst).unwrap().channel, alt_audio);
     assert!(
         app.graph_focused(),
-        "instrument routing from gG stays in gG"
+        "instrument routing from Signal Graph stays in Graph"
     );
     app.apply(Action::Undo).unwrap();
     assert_eq!(app.instrument(lead_inst).unwrap().channel, lead_ch);
 
-    // 4. Create a Return Send (`s`) directly from gG on Lead channel -> VerbRet.
+    // 4. Create a Return Send (`c -> 1`) directly from Signal Graph on Lead channel -> VerbRet.
     select_graph_target(&mut app, GraphTarget::Channel(ChannelRef::Channel(lead_ch)));
-    app.press_keys(["s"]).unwrap();
+    app.press_keys(["c", "1"]).unwrap();
     assert_eq!(app.mode_name(), "WORKFLOW");
     app.press_keys(["Enter"]).unwrap(); // accept prefilled Lead source
     app.press_keys([
@@ -176,8 +178,11 @@ fn signal_graph_effect_and_channel_selection_and_direct_cable_workflows() {
     ])
     .unwrap(); // lock filter -> accept VerbRet -> advance to Amount
     app.press_keys(["4", "5", "%", "Enter"]).unwrap(); // amount 45% -> commit
-    assert_eq!(app.mode_name(), "NORMAL");
-    assert!(app.graph_focused(), "Send workflow from gG stays in gG");
+    assert_eq!(app.mode_name(), "STUDIO");
+    assert!(
+        app.graph_focused(),
+        "Send workflow from Signal Graph stays in Graph"
+    );
     let send_amt = app
         .channel(lead_ch)
         .unwrap()
@@ -188,15 +193,15 @@ fn signal_graph_effect_and_channel_selection_and_direct_cable_workflows() {
         .unwrap_or(0.0);
     assert!((send_amt - 0.45).abs() < 0.01);
 
-    // 5. Create a Modulation cable (`m`) targeting the Filter FX node (`GraphTarget::Effect(fx_id)`).
+    // 5. Create a Modulation cable (`c -> 2`) targeting the Filter FX node (`GraphTarget::Effect(fx_id)`).
     let mods_before = app.project().modulations.len();
     select_graph_target(&mut app, GraphTarget::Effect(fx_id));
-    app.press_keys(["m"]).unwrap();
+    app.press_keys(["c", "2"]).unwrap();
     assert_eq!(app.mode_name(), "WORKFLOW");
     // 4 fields: ModNode -> ModTarget (prefilled Effect) -> ModParam -> Name -> commit
     app.press_keys(["Enter", "Enter", "Enter", "Enter"])
         .unwrap();
-    assert_eq!(app.mode_name(), "NORMAL");
+    assert_eq!(app.mode_name(), "STUDIO");
     assert!(
         app.graph_focused(),
         "Modulation workflow from gG stays in gG"
@@ -242,14 +247,14 @@ fn signal_graph_effect_and_channel_selection_and_direct_cable_workflows() {
     app.apply(Action::Undo).unwrap();
     assert!(app.project().modulations.iter().any(|m| m.id == mod_id));
 
-    // 6. Create a Sidechain Duck (`d`) targeting Lead channel from gG.
+    // 6. Create a Sidechain Duck (`c -> 3`) targeting Lead channel from Signal Graph.
     let ducks_before = app.project().ducks.len();
     select_graph_target(&mut app, GraphTarget::Channel(ChannelRef::Channel(lead_ch)));
-    app.press_keys(["d"]).unwrap();
+    app.press_keys(["c", "3"]).unwrap();
     assert_eq!(app.mode_name(), "WORKFLOW");
     app.press_keys(["Enter", "Enter", "Enter", "Enter", "Enter"])
         .unwrap();
-    assert_eq!(app.mode_name(), "NORMAL");
+    assert_eq!(app.mode_name(), "STUDIO");
     assert!(app.graph_focused(), "Duck workflow from gG stays in gG");
     assert_eq!(app.project().ducks.len(), ducks_before + 1);
     let duck_id = app.project().ducks.last().unwrap().id;
@@ -347,12 +352,14 @@ fn filter_env_source_cycler_skips_degrees_and_renders_graph_cable() {
         .expect("Filter env Source control");
     app.set_control_cursor(src_row);
 
-    // Cycle through every candidate in Inline Stage Sculpt with `k` — never errors and skips Values(Degrees).
-    app.press_keys(["e"]).unwrap();
+    // Cycle through every candidate via PointerOp::NudgeControlRow — never errors and skips Values(Degrees).
     let mut seen = Vec::new();
     for _ in 0..8 {
-        app.handle_key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE))
-            .unwrap();
+        app.apply_pointer_op(cadence_app::PointerOp::NudgeControlRow {
+            row: src_row,
+            delta: 1,
+        })
+        .unwrap();
         let EffectKind::Filter(FilterPatch { env_node_id, .. }) = app.effect(fx_id).unwrap().1.kind
         else {
             panic!("expected Filter");
@@ -364,7 +371,6 @@ fn filter_env_source_cycler_skips_degrees_and_renders_graph_cable() {
         );
         seen.push(env_node_id);
     }
-    app.press_keys(["Esc"]).unwrap();
     assert!(seen.contains(&Some(pulse_id)));
 
     // Set Filter env source to Pulse and verify Signal Graph renders a Modulation cable directly to the Filter FX node.
@@ -810,9 +816,10 @@ fn the_composition_graph_lights_the_selected_path_and_edits_transforms_in_place(
     assert!(!in_path("Lead motif") && !in_path("Spare"));
     assert!(view.edges.iter().any(|e| e.highlighted));
 
-    // `e` enters Mode::Edit where `h`/`l` move the transform under the cursor.
+    // `e` / `r` opens Draft::edit on the focused transform node to edit its Swing amount cleanly.
     select_composition_node(&mut app, "Lead motif swing");
-    app.press_keys(["e", "l", "l", "Esc"]).unwrap();
+    app.press_keys(["r", "Enter", "Enter", "Ctrl+u", "2", "0", "%", "Enter"])
+        .unwrap();
     let swing = app
         .project()
         .nodes
@@ -821,10 +828,10 @@ fn the_composition_graph_lights_the_selected_path_and_edits_transforms_in_place(
         .unwrap();
     assert_eq!(swing.body.summary(), "Swing 20%");
 
-    // `d` on a lane adds an inline unnamed transform on top of its chain; naming it promotes it
+    // `c` on a lane adds an inline unnamed transform on top of its chain; naming it promotes it
     // to a STAGE 2 card, and `x` on a transform card unwraps it from its chain.
     select_composition_node(&mut app, "Bass");
-    app.press_keys(["d"]).unwrap();
+    app.press_keys(["c"]).unwrap();
     assert!(app
         .authoring_view()
         .is_some_and(|form| form.title.starts_with("ADD TRANSFORM · Bass")));
@@ -876,7 +883,7 @@ fn the_composition_graph_lights_the_selected_path_and_edits_transforms_in_place(
     // A node read only as a side input has no single main chain site to add a transform.
     select_composition_node(&mut app, "Harmony");
     let before = app.project().clone();
-    app.press_keys(["d"]).unwrap();
+    app.press_keys(["c"]).unwrap();
     assert!(app.authoring_view().is_none());
     assert!(
         app.status().contains("Harmony is only a side input"),
@@ -885,7 +892,7 @@ fn the_composition_graph_lights_the_selected_path_and_edits_transforms_in_place(
     );
     assert_eq!(app.project(), &before);
 
-    // `Enter` opens the focused Lane deck, and `v` returns to the Signal Graph.
+    // `Enter` opens the focused Lane deck, and `V -> w` returns to the Signal Graph.
     let lane_col = composition_view(&mut app)
         .columns
         .iter()
@@ -897,7 +904,7 @@ fn the_composition_graph_lights_the_selected_path_and_edits_transforms_in_place(
     let bass_lane = app.project().lanes[1].id;
     assert_eq!(app.detail(), Detail::Lane(bass_lane));
     assert_eq!(app.selected_lane(), Some(bass_lane));
-    app.press_keys(["g", "G", "v"]).unwrap();
+    app.press_keys(["g", "e", "2", "v", "w"]).unwrap();
     assert_eq!(app.view_state().graph_mode, cadence_app::GraphMode::Signal);
 }
 

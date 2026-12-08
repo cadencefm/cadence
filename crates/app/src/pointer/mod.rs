@@ -24,6 +24,119 @@ pub struct PointerDragSession {
     pub edits_committed: usize,
 }
 
+/// Domain entity currently hovered under the GUI cursor for hover-first left-hand verb targeting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HoveredEntity {
+    ArrangePlacement {
+        lane_id: Id,
+        placement_id: Id,
+        start_step: u32,
+    },
+    ArrangeLane {
+        lane_id: Id,
+    },
+    ArrangeSection {
+        instance_id: Id,
+    },
+    ArrangeStep {
+        step: u32,
+    },
+    PatternNote {
+        node_id: Id,
+        step: usize,
+        voice: usize,
+        midi: u8,
+    },
+    PatternStep {
+        node_id: Id,
+        step: usize,
+    },
+    PatternSource {
+        node_id: Id,
+    },
+    RackModule {
+        instrument_id: Id,
+        zone_id: u16,
+        module_id: u16,
+        panel_slot: Option<usize>,
+    },
+    RackZone {
+        instrument_id: Id,
+        zone_id: u16,
+        zone_idx: usize,
+    },
+    RackCable {
+        instrument_id: Id,
+        zone_id: u16,
+        cable_id: u16,
+    },
+    ControlRow {
+        deck: DeckKind,
+        row: usize,
+    },
+    Effect {
+        channel: ChannelRef,
+        device_id: Id,
+    },
+    MixerChannel {
+        channel: ChannelRef,
+        slot: Option<MixerSlot>,
+    },
+    SampleSlice {
+        instrument_id: Id,
+        zone_id: u16,
+        module_id: u16,
+        slice_index: usize,
+    },
+    SampleWave {
+        instrument_id: Id,
+        zone_id: u16,
+        module_id: u16,
+        frame: usize,
+    },
+    BankSection {
+        index: usize,
+    },
+    BankSlot {
+        lane_idx: usize,
+        slot_idx: usize,
+    },
+    BankMaterial {
+        index: usize,
+    },
+    MacroSlot {
+        index: u8,
+        binding: Option<usize>,
+    },
+    GraphSignalNode {
+        col: usize,
+        row: usize,
+    },
+    GraphSignalCable {
+        index: usize,
+    },
+    GraphCompNode {
+        col: usize,
+        row: usize,
+    },
+    TakeBar {
+        bar_index: usize,
+    },
+}
+
+/// Frontend-neutral live pointer hover snapshot synced on pointer motion so single-key
+/// left-hand verbs (`W`, `S`, `E`, `0`, `R`, `A`, `D`, `F`, `X`, `Q`, `V`, `C`, `Space`)
+/// act hover-first on whatever the cursor points at before falling back to deck selection.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HoveredContext {
+    pub cursor_pos: [f32; 2],
+    pub spot: Option<Spot>,
+    pub deck: Option<DeckKind>,
+    pub entity: Option<HoveredEntity>,
+    pub param: Option<ParamAddress>,
+    pub radial_target: Option<crate::radial::RadialTarget>,
+}
+
 /// Typed, frontend-neutral pointer operation covering workspace chrome, every deck, and overlays.
 #[derive(Clone, Debug, PartialEq)]
 pub enum PointerOp {
@@ -41,6 +154,9 @@ pub enum PointerOp {
         step: u32,
     },
     SelectArrangeSection {
+        instance_id: Id,
+    },
+    OpenArrangeSection {
         instance_id: Id,
     },
     SelectArrangeLane {
@@ -67,6 +183,11 @@ pub enum PointerOp {
         placement_id: Id,
         new_start_step: u32,
     },
+    DuplicateArrangePlacement {
+        lane_id: Id,
+        placement_id: Id,
+        new_start_step: u32,
+    },
     ResizeArrangePlacement {
         lane_id: Id,
         placement_id: Id,
@@ -77,9 +198,29 @@ pub enum PointerOp {
     SelectPatternStep {
         step: usize,
     },
+    SelectPatternNote {
+        step: usize,
+        voice: usize,
+    },
     TogglePatternNote {
         step: usize,
         midi: u8,
+    },
+    DeletePatternNote {
+        step: usize,
+        midi: u8,
+    },
+    MovePatternNote {
+        from_step: usize,
+        from_midi: u8,
+        to_step: usize,
+        to_midi: u8,
+    },
+    DuplicatePatternNote {
+        from_step: usize,
+        from_midi: u8,
+        to_step: usize,
+        to_midi: u8,
     },
     SetPatternNoteGate {
         step: usize,
@@ -130,7 +271,15 @@ pub enum PointerOp {
         cable_id: u16,
     },
     SelectControlRow(usize),
+    NudgeControlRow {
+        row: usize,
+        delta: i8,
+    },
     OpenFocusedControl,
+    ResetFocusedControl,
+    ResetParam {
+        address: ParamAddress,
+    },
     OpenParamValueInput {
         address: ParamAddress,
     },
@@ -182,9 +331,22 @@ pub enum PointerOp {
         frame: usize,
     },
     SelectSampleToolbar(usize),
+    NudgeSampleToolbar {
+        field_idx: usize,
+        delta: i8,
+    },
+    ResetSampleToolbar {
+        field_idx: usize,
+    },
+    OpenSampleToolbarValueInput {
+        field_idx: usize,
+    },
 
     // ── Bank, Macros, Graphs, Devices, Overlays ──
     LaunchBankSection {
+        index: usize,
+    },
+    OpenBankSectionDetail {
         index: usize,
     },
     LaunchBankSlot {
@@ -258,8 +420,25 @@ pub enum PointerOp {
     },
     PopRadial,
     CloseRadial,
-    ToggleEditMode {
+    TogglePhraseBloom {
         spot: Option<Spot>,
+    },
+
+    // ── Conductor Orbit & Object Stage ──
+    SetObjectStageMode(crate::ObjectStageMode),
+    SelectOrbitPlacement {
+        lane_id: Id,
+        placement_id: Id,
+        open: bool,
+    },
+    SetPlacementOffset {
+        placement_id: Id,
+        offset_steps: i32,
+    },
+    WrapFocusedChain,
+    OpenPlacementExceptionBar {
+        placement_id: Id,
+        bar_offset: u32,
     },
 
     // ── Scroll & Zoom ──
@@ -286,9 +465,12 @@ fn is_coalesced_drag_op(op: &PointerOp) -> bool {
         op,
         PointerOp::MoveArrangePlacement { .. }
             | PointerOp::ResizeArrangePlacement { .. }
+            | PointerOp::MovePatternNote { .. }
             | PointerOp::SetPatternNoteGate { .. }
             | PointerOp::SetPatternNoteVelocity { .. }
             | PointerOp::SetValuePoint { .. }
+            | PointerOp::NudgeControlRow { .. }
+            | PointerOp::NudgeSampleToolbar { .. }
             | PointerOp::SetParamNormalized { .. }
             | PointerOp::SetParamPairNormalized { .. }
             | PointerOp::SetChannelFader { .. }
@@ -298,6 +480,7 @@ fn is_coalesced_drag_op(op: &PointerOp) -> bool {
             | PointerOp::MoveSampleSlice { .. }
             | PointerOp::SetMacroValue { .. }
             | PointerOp::ScrubRadialPetal { .. }
+            | PointerOp::SetPlacementOffset { .. }
     )
 }
 

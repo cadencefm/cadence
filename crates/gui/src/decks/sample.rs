@@ -9,6 +9,7 @@ use crate::hit::{HitTarget, SampleHit};
 use crate::theme::{Color, Theme};
 use crate::widgets::layout_stack::CardShell;
 use crate::widgets::primitives::draw_glass_top_sheen;
+use crate::widgets::rotary_dial::{draw_rotary_dial, RotaryDialSpec};
 use crate::widgets::studio::{MeterOrientation, Oscilloscope, StereoMeter};
 use cadence_app::view::{
     AudioInputMode, CapturePhase, InputMonitorMode, SampleDeckView, SampleLoopMode,
@@ -19,7 +20,7 @@ use cadence_app::SampleToolbarField;
 const TOP_STRIP_H: f32 = 24.0;
 const MINIMAP_H: f32 = 18.0;
 const RULER_H: f32 = 18.0;
-const TOOLBAR_H: f32 = 30.0;
+const TOOLBAR_H: f32 = 38.0;
 
 fn recessed_glass_shell(radius: f32, pad_x: f32, pad_y: f32) -> CardShell {
     let mut shell = CardShell::stage_glass(radius, pad_x, pad_y);
@@ -107,7 +108,7 @@ pub fn draw_sample_with_zoom(
             }
             CapturePhase::Idle => (
                 "SAMPLE  ·  INPUT MONITOR",
-                format!("◉ LIVE INPUT · {sr_khz:.1}kHz {ch_tag} · ta record"),
+                format!("◉ LIVE INPUT · {sr_khz:.1}kHz {ch_tag} · T → Record"),
                 theme.accent.focus,
             ),
         };
@@ -138,7 +139,7 @@ pub fn draw_sample_with_zoom(
         } else if view.load_error.is_some() {
             format!("{} · load error", trim_label(&view.sample_name, 24))
         } else {
-            "No sample loaded · B browse · ta record".into()
+            "No sample loaded · Cmd/Ctrl+B browse · T → Record".into()
         };
 
         let accent = if view.load_error.is_some() {
@@ -1012,22 +1013,73 @@ fn draw_toolbar(
         } else {
             field.label()
         };
-        if inner.w >= 96.0 {
-            let (l_rect, r_rect) = inner.split_left(inner.w * 0.54);
+        let knob_norm = match field {
+            SampleToolbarField::Cursor => Some(if view.total_frames > 1 {
+                (view.cursor_frame as f32 / (view.total_frames - 1) as f32).clamp(0.0, 1.0)
+            } else {
+                0.0
+            }),
+            SampleToolbarField::Sensitivity => {
+                Some(((view.sensitivity - 0.05) / 0.95).clamp(0.0, 1.0))
+            }
+            SampleToolbarField::MinGap => Some(((view.min_gap_ms - 10.0) / 490.0).clamp(0.0, 1.0)),
+            SampleToolbarField::LoopXfade => Some((view.loop_xfade_ms / 250.0).clamp(0.0, 1.0)),
+            SampleToolbarField::GridDivisions | SampleToolbarField::SnapZero => None,
+        };
+
+        let text_area = if let Some(base_norm) = knob_norm.filter(|_| inner.w >= 72.0) {
+            let radius = (inner.h * 0.36).clamp(7.0, 11.5);
+            let dial_cx = inner.x + radius + 2.0;
+            let dial_cy = inner.y + inner.h * 0.54;
+            draw_rotary_dial(
+                dl,
+                &RotaryDialSpec {
+                    cx: dial_cx,
+                    cy: dial_cy,
+                    radius,
+                    stroke: 2.0,
+                    base_norm,
+                    effective_norm: None,
+                    bipolar: false,
+                    show_inner_cap: true,
+                    mod_from_origin: false,
+                    disabled: !view.loaded,
+                    active: selected,
+                    accent: if selected {
+                        theme.accent.focus
+                    } else {
+                        theme.accent.routing
+                    },
+                },
+                theme,
+            );
+            let tx = dial_cx + radius + 5.0;
+            Rect::new(tx, inner.y, (inner.right() - tx).max(12.0), inner.h)
+        } else {
+            inner
+        };
+
+        if text_area.h >= 24.0 && text_area.w >= 44.0 {
+            let (top_r, bot_r) = text_area.split_top(text_area.h * 0.46);
+            let align = if knob_norm.is_some() && inner.w >= 72.0 {
+                TextAlign::Left
+            } else {
+                TextAlign::Center
+            };
             dl.text(
-                l_rect,
+                top_r,
                 field_lbl,
-                theme.font.small - 1.0,
+                theme.font.small - 1.5,
                 selected,
                 if selected {
                     theme.accent.focus
                 } else {
                     theme.text.muted
                 },
-                TextAlign::Left,
+                align,
             );
             dl.text(
-                r_rect,
+                bot_r,
                 value_str,
                 theme.font.small - 0.5,
                 true,
@@ -1036,11 +1088,11 @@ fn draw_toolbar(
                 } else {
                     theme.text.secondary
                 },
-                TextAlign::Right,
+                align,
             );
         } else {
             dl.text(
-                inner,
+                text_area,
                 format!("{} {}", trim_label(field_lbl, 4), value_str),
                 theme.font.small - 1.5,
                 selected,
@@ -1062,7 +1114,7 @@ fn draw_toolbar(
         dl.panel(edit_rect, ebg, ebdr, theme.radii.pill, 1.0, 0.0);
         dl.text(
             edit_rect.inset(4.0, 0.0),
-            "[E] EDIT",
+            "[Q] WAV EDIT",
             theme.font.small - 0.5,
             true,
             efg,
@@ -1099,9 +1151,9 @@ fn draw_toolbar(
         dl.text(
             kit_rect.inset(6.0, 0.0),
             if ready {
-                format!("[K] KIT ({})", view.slices.len().min(32))
+                format!("[Q] KIT ({})", view.slices.len().min(32))
             } else {
-                "[d/D] SLICE".into()
+                "[C] SLICE".into()
             },
             theme.font.small - 0.5,
             true,
@@ -1558,7 +1610,7 @@ fn draw_recording_canvas(
                 }
             } else {
                 format!(
-                    "LIVE INPUT MONITOR  ·  PRESS ta TO RECORD INTO {}",
+                    "LIVE INPUT MONITOR  ·  PRESS T → RECORD INTO {}",
                     trim_label(&rec.target_label, 24)
                 )
             };

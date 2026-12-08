@@ -476,8 +476,8 @@ impl WorkflowDraft {
         } else {
             match field {
                 DraftField::NodeLength => {
-                    let n: usize = self
-                        .placement
+                    let placement = self.placement().context("Missing placement form")?;
+                    let n: usize = placement
                         .node_length
                         .trim()
                         .parse()
@@ -488,19 +488,22 @@ impl WorkflowDraft {
                     );
                 }
                 DraftField::VoiceTranspose => {
-                    parse_voice_transpose(&self.placement.voice_transpose)?;
+                    let placement = self.placement().context("Missing placement form")?;
+                    parse_voice_transpose(&placement.voice_transpose)?;
                 }
                 DraftField::VoiceDynamics => {
-                    parse_voice_dynamics(&self.placement.voice_dynamics)?;
+                    let placement = self.placement().context("Missing placement form")?;
+                    parse_voice_dynamics(&placement.voice_dynamics)?;
                 }
                 DraftField::Start => {
                     let bar_map = project.bar_map();
+                    let raw_start = self.start_text().context("Missing start field")?;
                     if matches!(self.kind, WorkflowKind::FreezeNode(_)) {
-                        let pos = parse_position_in(&self.placement.start, &bar_map)?;
+                        let pos = parse_position_in(raw_start, &bar_map)?;
                         ensure!(pos <= 1_048_576, "Freeze start step is out of range");
                     } else {
                         ensure!(
-                            parse_position_in(&self.placement.start, &bar_map)?
+                            parse_position_in(raw_start, &bar_map)?
                                 < project.arrangement_steps() as u32,
                             "Start is outside the arrangement"
                         );
@@ -508,9 +511,11 @@ impl WorkflowDraft {
                 }
                 DraftField::Duration => {
                     let bar_map = project.bar_map();
-                    let start = parse_position_in(&self.placement.start, &bar_map)?;
+                    let raw_start = self.start_text().context("Missing start field")?;
+                    let raw_duration = self.duration_text().context("Missing duration field")?;
+                    let start = parse_position_in(raw_start, &bar_map)?;
                     let meter = self.effective_meter(project, start);
-                    let length = parse_bar_duration_steps(&self.placement.duration, meter)?;
+                    let length = parse_bar_duration_steps(raw_duration, meter)?;
                     let label = if matches!(
                         self.kind,
                         WorkflowKind::Section | WorkflowKind::EditSection(_)
@@ -527,25 +532,29 @@ impl WorkflowDraft {
                     );
                 }
                 DraftField::SectionKey => {
+                    let section = self.section().context("Missing section form")?;
                     parse_section_key(
-                        &self.section.key,
+                        &section.key,
                         &project.scale,
-                        self.section.key_custom_scale.as_deref(),
+                        section.key_custom_scale.as_deref(),
                     )?;
                 }
                 DraftField::SectionTempo => {
-                    parse_section_tempo(&self.section.tempo)?;
+                    let section = self.section().context("Missing section form")?;
+                    parse_section_tempo(&section.tempo)?;
                 }
                 DraftField::SectionFeel => {
-                    parse_section_feel(&self.section.feel)?;
+                    let section = self.section().context("Missing section form")?;
+                    parse_section_feel(&section.feel)?;
                 }
                 DraftField::SectionTimeSignature => {
-                    let ts = parse_section_time_signature(&self.section.time_signature)?;
+                    let section = self.section().context("Missing section form")?;
+                    let ts = parse_section_time_signature(&section.time_signature)?;
                     let bar_map = project.bar_map();
-                    if let Ok(start) = parse_position_in(&self.placement.start, &bar_map) {
+                    if let Ok(start) = parse_position_in(&section.start, &bar_map) {
                         let meter =
                             ts.unwrap_or_else(|| project.time_signature_at(u64::from(start)));
-                        let length = parse_bar_duration_steps(&self.placement.duration, meter)?;
+                        let length = parse_bar_duration_steps(&section.duration, meter)?;
                         ensure!(
                             start
                                 .checked_add(length)
@@ -555,8 +564,8 @@ impl WorkflowDraft {
                     }
                 }
                 DraftField::Offset => {
-                    let offset: i32 = self
-                        .placement
+                    let placement = self.placement().context("Missing placement form")?;
+                    let offset: i32 = placement
                         .offset
                         .trim()
                         .parse()
@@ -567,8 +576,8 @@ impl WorkflowDraft {
                     );
                 }
                 DraftField::EffectSlot => {
-                    let slot: usize = self
-                        .mixer
+                    let mixer = self.mixer().context("Missing mixer form")?;
+                    let slot: usize = mixer
                         .effect_slot
                         .trim()
                         .parse()
@@ -578,7 +587,7 @@ impl WorkflowDraft {
                         return Ok(());
                     };
                     let owner = project.device(device_id).map(|(c, _)| c);
-                    let dest = self.mixer.effect_channel;
+                    let dest = mixer.effect_channel;
                     let count = channel_insert_count(project, dest).unwrap_or(0);
                     let max_slot = if owner == Some(dest) {
                         count.max(1)
@@ -591,15 +600,18 @@ impl WorkflowDraft {
                     );
                 }
                 DraftField::SendAmount => {
-                    if !self.mixer.send_amount.trim().eq_ignore_ascii_case("off") {
-                        parse_percent(&self.mixer.send_amount)?;
+                    let mixer = self.mixer().context("Missing mixer form")?;
+                    if !mixer.send_amount.trim().eq_ignore_ascii_case("off") {
+                        parse_percent(&mixer.send_amount)?;
                     }
                 }
                 DraftField::DuckDepth => {
-                    parse_percent(&self.mixer.duck_depth)?;
+                    let mixer = self.mixer().context("Missing mixer form")?;
+                    parse_percent(&mixer.duck_depth)?;
                 }
                 DraftField::DuckRecovery => {
-                    let ms = crate::param_ops::parse_ms(&self.mixer.duck_recovery)?;
+                    let mixer = self.mixer().context("Missing mixer form")?;
+                    let ms = crate::param_ops::parse_ms(&mixer.duck_recovery)?;
                     ensure!(
                         (cadence_core::mixer::DUCK_RECOVERY_MIN_MS
                             ..=cadence_core::mixer::DUCK_RECOVERY_MAX_MS)
@@ -610,7 +622,8 @@ impl WorkflowDraft {
                     );
                 }
                 DraftField::Sample => {
-                    if let Some((p, _)) = &self.sound.sample {
+                    let sound = self.sound().context("Missing sound form")?;
+                    if let Some((p, _)) = &sound.sample {
                         ensure!(!p.trim().is_empty(), "Sample path cannot be empty");
                     }
                     let current = self.selected_choice(DraftField::Sample);
@@ -622,13 +635,15 @@ impl WorkflowDraft {
                     );
                 }
                 DraftField::SampleFolder => {
+                    let sound = self.sound().context("Missing sound form")?;
                     ensure!(
-                        !self.sound.sample_folder.trim().is_empty(),
+                        !sound.sample_folder.trim().is_empty(),
                         "Enter a sample folder path (relative to project or sample root)"
                     );
                 }
                 DraftField::BounceRange => {
-                    let tok = self.capture.range.trim().to_string();
+                    let capture = self.capture().context("Missing capture form")?;
+                    let tok = capture.range.trim().to_string();
                     let (start_bar, end_bar, _) = parse_bar_range(&[tok])?;
                     let max_bars = project.bars.max(1);
                     ensure!(
@@ -637,11 +652,13 @@ impl WorkflowDraft {
                     );
                 }
                 DraftField::BounceZoneMidi => {
-                    parse_zone_midi_token(&self.capture.zone_midi)
+                    let capture = self.capture().context("Missing capture form")?;
+                    parse_zone_midi_token(&capture.zone_midi)
                         .context("Enter MIDI note 0..127 or note name (e.g. C5, F#2)")?;
                 }
                 DraftField::RecordBars => {
-                    let trimmed = self.capture.record_bars.trim();
+                    let capture = self.capture().context("Missing capture form")?;
+                    let trimmed = capture.record_bars.trim();
                     if !trimmed.is_empty()
                         && !trimmed.eq_ignore_ascii_case("open")
                         && !trimmed.eq_ignore_ascii_case("auto")
@@ -689,48 +706,52 @@ impl WorkflowDraft {
                 lane,
                 name: self.name.trim().into(),
             },
-            WorkflowKind::AddLaunchable(lane) => WorkflowPlan::AddLaunchable {
-                lane,
-                node: self.node_choice()?,
-                phase: self.placement.phase,
-                offset_steps: self
-                    .placement
-                    .offset
-                    .trim()
-                    .parse()
-                    .context("Enter a signed step offset")?,
-            },
-            WorkflowKind::EditLaunchable { lane, node } => WorkflowPlan::EditLaunchable {
-                lane,
-                entry: Launchable {
-                    node,
-                    phase: self.placement.phase,
-                    offset_steps: self
-                        .placement
+            WorkflowKind::AddLaunchable(lane) => {
+                let placement = self.placement().context("Missing placement form")?;
+                WorkflowPlan::AddLaunchable {
+                    lane,
+                    node: self.node_choice()?,
+                    phase: placement.phase,
+                    offset_steps: placement
                         .offset
                         .trim()
                         .parse()
                         .context("Enter a signed step offset")?,
-                },
-            },
-            WorkflowKind::FreezeNode(node) => WorkflowPlan::FreezeNode {
-                node,
-                name: self.name.trim().into(),
-                start: i64::from(parse_position_in(
-                    &self.placement.start,
-                    &project.bar_map(),
-                )?),
-                length: self
-                    .placement
-                    .node_length
-                    .trim()
-                    .parse()
-                    .context("Enter a whole number of steps to freeze")?,
-            },
+                }
+            }
+            WorkflowKind::EditLaunchable { lane, node } => {
+                let placement = self.placement().context("Missing placement form")?;
+                WorkflowPlan::EditLaunchable {
+                    lane,
+                    entry: Launchable {
+                        node,
+                        phase: placement.phase,
+                        offset_steps: placement
+                            .offset
+                            .trim()
+                            .parse()
+                            .context("Enter a signed step offset")?,
+                    },
+                }
+            }
+            WorkflowKind::FreezeNode(node) => {
+                let placement = self.placement().context("Missing placement form")?;
+                WorkflowPlan::FreezeNode {
+                    node,
+                    name: self.name.trim().into(),
+                    start: i64::from(parse_position_in(&placement.start, &project.bar_map())?),
+                    length: placement
+                        .node_length
+                        .trim()
+                        .parse()
+                        .context("Enter a whole number of steps to freeze")?,
+                }
+            }
             WorkflowKind::Place => WorkflowPlan::Place(self.placement_spec(project)?),
             WorkflowKind::PlacedLane => WorkflowPlan::PlacedLane(self.placement_spec(project)?),
             WorkflowKind::Section => {
-                let start_step = parse_position_in(&self.placement.start, &project.bar_map())?;
+                let section = self.section().context("Missing section form")?;
+                let start_step = parse_position_in(&section.start, &project.bar_map())?;
                 let conductor = self.section_conductor(project)?;
                 let meter = conductor
                     .time_signature
@@ -740,12 +761,13 @@ impl WorkflowDraft {
                     instance: None,
                     name: self.name.trim().into(),
                     start_step,
-                    length_steps: parse_bar_duration_steps(&self.placement.duration, meter)?,
+                    length_steps: parse_bar_duration_steps(&section.duration, meter)?,
                     conductor,
                 }
             }
             WorkflowKind::EditSection(id) => {
-                let start_step = parse_position_in(&self.placement.start, &project.bar_map())?;
+                let section = self.section().context("Missing section form")?;
+                let start_step = parse_position_in(&section.start, &project.bar_map())?;
                 let conductor = self.section_conductor(project)?;
                 let meter = conductor
                     .time_signature
@@ -756,19 +778,22 @@ impl WorkflowDraft {
                         .map(|instance| instance.id),
                     name: self.name.trim().into(),
                     start_step,
-                    length_steps: parse_bar_duration_steps(&self.placement.duration, meter)?,
+                    length_steps: parse_bar_duration_steps(&section.duration, meter)?,
                     conductor,
                 }
             }
-            WorkflowKind::Channel => WorkflowPlan::Channel {
-                name: self.name.trim().into(),
-                kind: self.mixer.channel_kind,
-                output: if self.mixer.channel_kind == ChannelKind::Return {
-                    ChannelRef::Master
-                } else {
-                    self.mixer.channel_output
-                },
-            },
+            WorkflowKind::Channel => {
+                let mixer = self.mixer().context("Missing mixer form")?;
+                WorkflowPlan::Channel {
+                    name: self.name.trim().into(),
+                    kind: mixer.channel_kind,
+                    output: if mixer.channel_kind == ChannelKind::Return {
+                        ChannelRef::Master
+                    } else {
+                        mixer.channel_output
+                    },
+                }
+            }
             WorkflowKind::RenameChannel(channel) => WorkflowPlan::RenameChannel {
                 channel,
                 name: self.name.trim().into(),
@@ -777,25 +802,30 @@ impl WorkflowDraft {
                 index,
                 name: self.name.trim().into(),
             },
-            WorkflowKind::Effect => WorkflowPlan::Effect {
-                channel: self.mixer.effect_channel,
-                kind: self.mixer.effect_kind.into(),
-            },
+            WorkflowKind::Effect => {
+                let mixer = self.mixer().context("Missing mixer form")?;
+                WorkflowPlan::Effect {
+                    channel: mixer.effect_channel,
+                    kind: mixer.effect_kind.into(),
+                }
+            }
             WorkflowKind::RenameEffect(device) => WorkflowPlan::RenameEffect {
                 device,
                 name: self.name.trim().into(),
             },
             WorkflowKind::MoveEffect(device) => {
-                let slot: usize = self.mixer.effect_slot.trim().parse()?;
+                let mixer = self.mixer().context("Missing mixer form")?;
+                let slot: usize = mixer.effect_slot.trim().parse()?;
                 WorkflowPlan::MoveEffect {
                     device,
-                    channel: self.mixer.effect_channel,
+                    channel: mixer.effect_channel,
                     position: slot.saturating_sub(1),
                 }
             }
             WorkflowKind::Send => {
-                let source = self.mixer.send_source.context("Choose a source channel")?;
-                let target = match self.mixer.send_target.context("Choose a Return channel")? {
+                let mixer = self.mixer().context("Missing mixer form")?;
+                let source = mixer.send_source.context("Choose a source channel")?;
+                let target = match mixer.send_target.context("Choose a Return channel")? {
                     RefChoice::Existing(id) => ChannelChoice::Existing(id),
                     RefChoice::New => ChannelChoice::New {
                         name: self
@@ -804,10 +834,10 @@ impl WorkflowDraft {
                             .into(),
                     },
                 };
-                let amount = if self.mixer.send_amount.trim().eq_ignore_ascii_case("off") {
+                let amount = if mixer.send_amount.trim().eq_ignore_ascii_case("off") {
                     0.0
                 } else {
-                    parse_percent(&self.mixer.send_amount)?
+                    parse_percent(&mixer.send_amount)?
                 };
                 WorkflowPlan::Send {
                     source,
@@ -815,43 +845,46 @@ impl WorkflowDraft {
                     amount,
                 }
             }
-            WorkflowKind::Duck => WorkflowPlan::Duck {
-                id: None,
-                name: self.name.trim().into(),
-                source_lane: self
-                    .mixer
-                    .duck_source
-                    .context("Choose a sidechain trigger lane")?,
-                target: self.mixer.duck_target,
-                depth: parse_percent(&self.mixer.duck_depth)?,
-                recovery_ms: crate::param_ops::parse_ms(&self.mixer.duck_recovery)?,
-            },
-            WorkflowKind::EditDuck(id) => WorkflowPlan::Duck {
-                id: Some(id),
-                name: self.name.trim().into(),
-                source_lane: self
-                    .mixer
-                    .duck_source
-                    .context("Choose a sidechain trigger lane")?,
-                target: self.mixer.duck_target,
-                depth: parse_percent(&self.mixer.duck_depth)?,
-                recovery_ms: crate::param_ops::parse_ms(&self.mixer.duck_recovery)?,
-            },
+            WorkflowKind::Duck => {
+                let mixer = self.mixer().context("Missing mixer form")?;
+                WorkflowPlan::Duck {
+                    id: None,
+                    name: self.name.trim().into(),
+                    source_lane: mixer
+                        .duck_source
+                        .context("Choose a sidechain trigger lane")?,
+                    target: mixer.duck_target,
+                    depth: parse_percent(&mixer.duck_depth)?,
+                    recovery_ms: crate::param_ops::parse_ms(&mixer.duck_recovery)?,
+                }
+            }
+            WorkflowKind::EditDuck(id) => {
+                let mixer = self.mixer().context("Missing mixer form")?;
+                WorkflowPlan::Duck {
+                    id: Some(id),
+                    name: self.name.trim().into(),
+                    source_lane: mixer
+                        .duck_source
+                        .context("Choose a sidechain trigger lane")?,
+                    target: mixer.duck_target,
+                    depth: parse_percent(&mixer.duck_depth)?,
+                    recovery_ms: crate::param_ops::parse_ms(&mixer.duck_recovery)?,
+                }
+            }
             WorkflowKind::Modulation | WorkflowKind::EditModulation(_) => {
+                let modulation = self.modulation().context("Missing modulation form")?;
                 let edit_id = match self.kind {
                     WorkflowKind::EditModulation(id) => Some(id),
                     _ => None,
                 };
-                let node = match self
-                    .modulation
+                let node = match modulation
                     .node
                     .context("Choose a normalized Values curve")?
                 {
                     RefChoice::Existing(id) => ModNodeChoice::Existing(id),
                     RefChoice::New => ModNodeChoice::NewValues { name: None },
                 };
-                let target = self
-                    .modulation
+                let target = modulation
                     .target
                     .context("Choose a modulation target and parameter")?;
                 WorkflowPlan::Modulation {
@@ -861,31 +894,37 @@ impl WorkflowDraft {
                     target,
                 }
             }
-            WorkflowKind::ZoneImportFolder(instrument) => WorkflowPlan::ZoneImportFolder {
-                instrument,
-                folder: self.sound.sample_folder.trim().into(),
-            },
-            WorkflowKind::SavePreset(instrument) => WorkflowPlan::SavePreset {
-                instrument,
-                name: self.name.trim().into(),
-                category: self.sound.preset_category.to_string(),
-            },
+            WorkflowKind::ZoneImportFolder(instrument) => {
+                let sound = self.sound().context("Missing sound form")?;
+                WorkflowPlan::ZoneImportFolder {
+                    instrument,
+                    folder: sound.sample_folder.trim().into(),
+                }
+            }
+            WorkflowKind::SavePreset(instrument) => {
+                let sound = self.sound().context("Missing sound form")?;
+                WorkflowPlan::SavePreset {
+                    instrument,
+                    name: self.name.trim().into(),
+                    category: sound.preset_category.to_string(),
+                }
+            }
             WorkflowKind::Bounce => {
-                let scope = match self.capture.scope_kind {
+                let capture = self.capture().context("Missing capture form")?;
+                let scope = match capture.scope_kind {
                     BounceScopeKind::Lane => {
-                        let lane_id = self
-                            .capture
+                        let lane_id = capture
                             .lane
                             .context("Choose a Lane to bounce (or switch Scope to Range)")?;
                         BounceScope::Lane(lane_id)
                     }
                     BounceScopeKind::Node => {
-                        let node_id = self.capture.node.context("Choose a Notes node to bounce")?;
+                        let node_id = capture.node.context("Choose a Notes node to bounce")?;
                         BounceScope::Node(node_id)
                     }
                     BounceScopeKind::Range => {
                         let (start_bar, end_bar, _) =
-                            parse_bar_range(&[self.capture.range.trim().to_string()])?;
+                            parse_bar_range(&[capture.range.trim().to_string()])?;
                         BounceScope::Range { start_bar, end_bar }
                     }
                 };
@@ -897,17 +936,18 @@ impl WorkflowDraft {
                 WorkflowPlan::Bounce {
                     scope,
                     name,
-                    create_lane: self.capture.create_lane,
+                    create_lane: capture.create_lane,
                     target,
                 }
             }
             WorkflowKind::Record => {
+                let capture = self.capture().context("Missing capture form")?;
                 let name = {
                     let trimmed = self.name.trim();
                     (!trimmed.is_empty()).then(|| trimmed.to_string())
                 };
                 let bars = {
-                    let trimmed = self.capture.record_bars.trim();
+                    let trimmed = capture.record_bars.trim();
                     if trimmed.is_empty()
                         || trimmed.eq_ignore_ascii_case("open")
                         || trimmed.eq_ignore_ascii_case("auto")
@@ -929,10 +969,10 @@ impl WorkflowDraft {
                 };
                 let target = self.bounce_target_spec(project, name.clone())?;
                 WorkflowPlan::Record {
-                    mode: self.capture.record_mode,
+                    mode: capture.record_mode,
                     bars,
                     name,
-                    place_in_arrange: self.capture.create_lane,
+                    place_in_arrange: capture.create_lane,
                     target,
                 }
             }
@@ -946,17 +986,17 @@ impl WorkflowDraft {
         project: &Project,
         zone_name: Option<String>,
     ) -> Result<BounceTarget> {
-        Ok(match self.capture.target_kind {
+        let capture = self.capture().context("Missing capture form")?;
+        Ok(match capture.target_kind {
             BounceTargetKind::NewSampler => BounceTarget::NewSampler,
             BounceTargetKind::ReplaceZone => {
-                let inst_id = self
-                    .capture
+                let inst_id = capture
                     .zone_instrument
                     .context("Choose a target Rack instrument")?;
                 let inst = project
                     .instrument(inst_id)
                     .context("Target Rack instrument missing")?;
-                let z_idx = inst.rack.clamp_zone_index(self.capture.zone_index);
+                let z_idx = inst.rack.clamp_zone_index(capture.zone_index);
                 BounceTarget::RackZone {
                     instrument: inst_id,
                     zone_index: Some(z_idx),
@@ -965,11 +1005,10 @@ impl WorkflowDraft {
                 }
             }
             BounceTargetKind::NewZoneMidi => {
-                let inst_id = self
-                    .capture
+                let inst_id = capture
                     .zone_instrument
                     .context("Choose a target Rack instrument")?;
-                let midi = parse_zone_midi_token(&self.capture.zone_midi)
+                let midi = parse_zone_midi_token(&capture.zone_midi)
                     .context("Enter MIDI note 0..127 or note name (e.g. C5)")?;
                 BounceTarget::RackZone {
                     instrument: inst_id,
@@ -982,42 +1021,45 @@ impl WorkflowDraft {
     }
 
     fn section_conductor(&self, project: &Project) -> Result<ConductorSlots> {
+        let section = self.section().context("Missing section form")?;
         Ok(ConductorSlots {
             key: parse_section_key(
-                &self.section.key,
+                &section.key,
                 &project.scale,
-                self.section.key_custom_scale.as_deref(),
+                section.key_custom_scale.as_deref(),
             )?,
-            harmony: self.section.harmony,
-            tempo: parse_section_tempo(&self.section.tempo)?,
-            feel: parse_section_feel(&self.section.feel)?,
-            time_signature: parse_section_time_signature(&self.section.time_signature)?,
+            harmony: section.harmony,
+            tempo: parse_section_tempo(&section.tempo)?,
+            feel: parse_section_feel(&section.feel)?,
+            time_signature: parse_section_time_signature(&section.time_signature)?,
         })
     }
 
     fn node_choice(&self) -> Result<NodeChoice> {
-        match self.placement.node.context("Choose note material")? {
+        let placement = self.placement().context("Missing placement form")?;
+        match placement.node.context("Choose note material")? {
             RefChoice::Existing(id) => Ok(NodeChoice::Existing(id)),
             RefChoice::New => Ok(NodeChoice::NewNotes {
                 // In-place creation produces an unnamed 1-pointer inline node.
                 name: None,
-                length: self.placement.node_length.trim().parse()?,
+                length: placement.node_length.trim().parse()?,
             }),
         }
     }
 
     fn instrument_spec(&self, project: &Project) -> Result<InstrumentSpec> {
-        let sound = match self.sound.rack_template {
-            RackTemplate::Synth => match &self.sound.preset {
+        let sound_form = self.sound().context("Missing sound form")?;
+        let sound = match sound_form.rack_template {
+            RackTemplate::Synth => match &sound_form.preset {
                 Some(id) => SoundChoice::Preset(id.clone()),
                 None => SoundChoice::Template(RackTemplate::Synth),
             },
-            RackTemplate::Modular => match &self.sound.preset {
+            RackTemplate::Modular => match &sound_form.preset {
                 Some(id) => SoundChoice::Preset(id.clone()),
                 None => SoundChoice::Template(RackTemplate::Modular),
             },
-            RackTemplate::Sampler => match &self.sound.sampler_source {
-                SamplerSourceChoice::SelectedSample => match &self.sound.sample {
+            RackTemplate::Sampler => match &sound_form.sampler_source {
+                SamplerSourceChoice::SelectedSample => match &sound_form.sample {
                     Some((path, label)) => SoundChoice::Sampler {
                         path: Some(path.clone()),
                         label: Some(label.clone()),
@@ -1029,11 +1071,11 @@ impl WorkflowDraft {
                 }
                 SamplerSourceChoice::Preset(id) => SoundChoice::Preset(id.clone()),
             },
-            RackTemplate::Kit => match &self.sound.kit_source {
+            RackTemplate::Kit => match &sound_form.kit_source {
                 KitSourceChoice::Blank => SoundChoice::Template(RackTemplate::Kit),
                 KitSourceChoice::Preset(kit) => SoundChoice::Preset(kit.clone()),
                 KitSourceChoice::Folder => {
-                    let path = self.sound.sample_folder.trim().to_string();
+                    let path = sound_form.sample_folder.trim().to_string();
                     ensure!(!path.is_empty(), "Enter a sample folder path");
                     let label = std::path::Path::new(&path)
                         .file_name()
@@ -1045,7 +1087,7 @@ impl WorkflowDraft {
                 }
             },
         };
-        let channel = match self.sound.channel.context("Choose an Audio destination")? {
+        let channel = match sound_form.channel.context("Choose an Audio destination")? {
             RefChoice::Existing(id) => ChannelChoice::Existing(id),
             RefChoice::New => ChannelChoice::New {
                 name: self
@@ -1062,12 +1104,14 @@ impl WorkflowDraft {
     }
 
     fn lane_spec(&self, project: &Project) -> Result<LaneSpec> {
-        let instrument = match self.sound.instrument.context("Choose an instrument")? {
+        let sound = self.sound().context("Missing sound form")?;
+        let placement = self.placement().context("Missing placement form")?;
+        let instrument = match sound.instrument.context("Choose an instrument")? {
             RefChoice::Existing(id) => InstrumentChoice::Existing(id),
             RefChoice::New => InstrumentChoice::New(self.instrument_spec(project)?),
         };
-        let transpose = parse_voice_transpose(&self.placement.voice_transpose)?;
-        let dynamics = parse_voice_dynamics(&self.placement.voice_dynamics)?;
+        let transpose = parse_voice_transpose(&placement.voice_transpose)?;
+        let dynamics = parse_voice_dynamics(&placement.voice_dynamics)?;
         let voice = VoiceSlots {
             transpose: (transpose != 0).then_some(transpose),
             dynamics: ((dynamics - 1.0).abs() > 1e-4).then_some(dynamics),
@@ -1081,25 +1125,26 @@ impl WorkflowDraft {
     }
 
     fn placement_spec(&self, project: &Project) -> Result<PlacementSpec> {
+        let placement = self.placement().context("Missing placement form")?;
         let node = self.node_choice()?;
         let lane = if self.kind == WorkflowKind::PlacedLane {
             LaneChoice::New(self.lane_spec(project)?)
         } else {
-            match self.placement.lane.context("Choose a lane")? {
+            match placement.lane.context("Choose a lane")? {
                 RefChoice::Existing(id) => LaneChoice::Existing(id),
                 RefChoice::New => LaneChoice::New(self.lane_spec(project)?),
             }
         };
         let bar_map = project.bar_map();
-        let start_step = parse_position_in(&self.placement.start, &bar_map)?;
+        let start_step = parse_position_in(&placement.start, &bar_map)?;
         let meter = project.time_signature_at(u64::from(start_step));
         Ok(PlacementSpec {
             node,
             lane,
             start_step,
-            length_steps: parse_bar_duration_steps(&self.placement.duration, meter)?,
-            phase: self.placement.phase,
-            offset_steps: self.placement.offset.trim().parse()?,
+            length_steps: parse_bar_duration_steps(&placement.duration, meter)?,
+            phase: placement.phase,
+            offset_steps: placement.offset.trim().parse()?,
         })
     }
 }

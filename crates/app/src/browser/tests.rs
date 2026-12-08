@@ -123,7 +123,7 @@ fn disconnected_enqueue_recovers_when_browser_reopens() {
     });
     app.begin_sample_browser(BrowserTarget::NewSampler).unwrap();
     assert_failed_without_edit(&app, "disconnected");
-    app.press_keys(["Esc", "B"]).unwrap();
+    app.press_keys(["Esc", "Ctrl+b"]).unwrap();
     settle(&mut app);
     assert!(app.browser_view().unwrap().sample.is_some());
     assert!(app.browser_view().unwrap().error.is_none());

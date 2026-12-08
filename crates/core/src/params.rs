@@ -1502,10 +1502,15 @@ pub fn parse_channel_gain(raw: &str) -> Result<f32> {
 }
 
 pub fn format_hz(hz: f32) -> String {
-    if hz >= 1_000.0 {
+    let abs = hz.abs();
+    if abs >= 999.5 {
         format!("{:.2} kHz", hz / 1_000.0)
+    } else if abs < 9.995 {
+        format!("{hz:.2} Hz")
+    } else if abs < 99.95 && (hz - hz.round()).abs() >= 0.05 {
+        format!("{hz:.1} Hz")
     } else {
-        format!("{:.0} Hz", hz)
+        format!("{hz:.0} Hz")
     }
 }
 
@@ -2290,5 +2295,15 @@ mod tests {
         );
         assert!(EffectParam::Cutoff.normalize(f32::NAN).is_finite());
         assert!(EffectParam::Cutoff.denormalize(f32::NAN).is_finite());
+
+        // Sub-10 Hz rates preserve 2-decimal precision across all Hz formatters.
+        assert_eq!(format_hz(0.35), "0.35 Hz");
+        assert_eq!(format_hz(2.6667), "2.67 Hz");
+        assert_eq!(format_hz(12.5), "12.5 Hz");
+        assert_eq!(format_hz(20.0), "20 Hz");
+        assert_eq!(format_hz(840.0), "840 Hz");
+        assert_eq!(format_hz(1_430.0), "1.43 kHz");
+        assert_eq!(EffectParam::Rate.format_native(0.35), "0.35 Hz");
+        assert_eq!(ModuleParam::LfoRate.format_native(0.35, 0), "0.35 Hz");
     }
 }

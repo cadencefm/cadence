@@ -94,7 +94,8 @@ impl App {
             self.status = "Rename Song · Enter saves · Ctrl+u clear · Esc cancels".into();
         } else {
             self.status =
-                "Song Properties · j/k row · e edit values · Enter exact · Esc close".into();
+                "Song Properties · ↑/↓ row · ←/→ adjust · 0/Bksp reset · Enter exact · Esc close"
+                    .into();
         }
         self.open_sheet_overlay(crate::state::ActiveOverlay::SongProperties(state));
     }
@@ -177,7 +178,7 @@ impl App {
                     SongPropRow::Tempo => (
                         "Tempo (BPM)",
                         format!("{:.1} BPM", p.bpm),
-                        "Song tempo (20–300 BPM · e edit: h/l ±1 · H/L ±10 · Enter exact)",
+                        "Song tempo (20–300 BPM · ←/→ ±1 · Enter exact)",
                         true,
                     ),
                     SongPropRow::TimeSignature => (
@@ -187,19 +188,19 @@ impl App {
                             p.time_signature,
                             p.time_signature.steps_per_bar()
                         ),
-                        "Default song meter (e edit: h/l presets · Enter N/D · section overrides)",
+                        "Default song meter (←/→ presets · Enter N/D · section overrides)",
                         true,
                     ),
                     SongPropRow::KeyRoot => (
                         "Key Root",
                         format!("{} (MIDI {})", note_name(p.root_midi), p.root_midi),
-                        "Tonic pitch class & octave (e edit: h/l ±1 st · H/L ±1 oct · Enter exact)",
+                        "Tonic pitch class & octave (←/→ ±1 st · Enter exact)",
                         true,
                     ),
                     SongPropRow::Scale => (
                         "Scale",
                         scale_label(&p.scale).to_string(),
-                        "Musical scale across 13 named scales (e edit: h/l cycle · H/L jump)",
+                        "Musical scale across 13 named scales (←/→ cycle)",
                         true,
                     ),
                     SongPropRow::Harmony => (
@@ -207,7 +208,7 @@ impl App {
                         p.harmony
                             .and_then(|id| p.node(id))
                             .map_or_else(|| "none".into(), |node| node.display_name()),
-                        "Default degree curve for all lanes unless overridden (e edit: h/l cycle)",
+                        "Default degree curve for all lanes unless overridden (←/→ cycle)",
                         true,
                     ),
                     SongPropRow::Feel => (
@@ -216,13 +217,13 @@ impl App {
                             || "straight".into(),
                             |amount| format!("swing {:.0}%", amount * 100.0),
                         ),
-                        "Default swing for all lanes (0–45% · e edit: h/l ±1% · H/L ±5%)",
+                        "Default swing for all lanes (0–45% · ←/→ ±1%)",
                         true,
                     ),
                     SongPropRow::Bars => (
                         "Length (Bars)",
                         format!("{} bars ({} steps)", p.bars, p.arrangement_steps()),
-                        "Arrangement length (e edit: h/l ±1 bar · H/L ±8 bars · Enter exact)",
+                        "Arrangement length (←/→ ±1 bar · Enter exact)",
                         true,
                     ),
                     SongPropRow::EndRule => (
@@ -238,7 +239,7 @@ impl App {
                     SongPropRow::LaunchQuantize => (
                         "Launch Quantize",
                         p.timing.launch.label(p),
-                        "Boundary for live launches & cues (e edit: h/l cycle · c pick Cycle)",
+                        "Boundary for live launches & cues (←/→ cycle · c pick Cycle)",
                         true,
                     ),
                     SongPropRow::EditTiming => (
@@ -629,16 +630,6 @@ impl App {
 
         use crate::commands::SongPropsVerb;
         match binding.verb {
-            SongPropsVerb::Undo => return self.apply(Action::Undo),
-            SongPropsVerb::Redo => return self.apply(Action::Redo),
-            SongPropsVerb::EnterEdit => {
-                if let Some(sp) = self.overlays.song_props_mut() {
-                    sp.editing_values = true;
-                }
-                self.status =
-                    "SONG PROPS · EDIT · h/l adjust (H/L coarse) · j/k row · Bksp reset · Esc browse"
-                        .into();
-            }
             SongPropsVerb::NextRow => {
                 if let Some(sp) = self.overlays.song_props_mut() {
                     sp.cursor = (sp.cursor + 1).min(max_idx);
@@ -690,7 +681,8 @@ impl App {
             }
             SongPropsVerb::ActivateRow => return self.activate_song_property(active_row),
             SongPropsVerb::Adjust { direction, coarse } => {
-                return self.adjust_song_property(direction, coarse, repeat);
+                let is_coarse = coarse || key.modifiers.contains(KeyModifiers::SHIFT);
+                return self.adjust_song_property(direction, is_coarse, repeat);
             }
             SongPropsVerb::ResetRow => return self.reset_song_property(),
         }

@@ -1,510 +1,265 @@
-//! Mode names, contextual key hints and the tutorial.
+//! Mode badges, contextual bimanual left-hand + mouse hints, and interactive tutorial steps.
 use super::*;
 use crate::commands::NormalScope;
 
-/// Dynamic view flags that select sub-variant labels within a [`NormalScope`]'s hint bar.
+/// Dynamic view flags that select contextual hint labels within a [`NormalScope`].
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct NormalHintFlags {
     pub on_chain: bool,
     pub recording: bool,
     pub visual_take: bool,
     pub take_armed: bool,
-    pub pattern_nudgable: bool,
 }
 
-/// Authoritative `Mode::Edit` key hints for each [`NormalScope`].
-pub(crate) fn edit_hints_for_scope(scope: NormalScope) -> Vec<(&'static str, &'static str)> {
-    match scope {
-        NormalScope::ArrangePlacements => vec![
-            ("h/l H/L", "move"),
-            ("j/k", "lane"),
-            (",/. </>", "resize"),
-            ("s", "silence"),
-            ("o/c/D", "own/cap/detach"),
-            ("w", "wrap"),
-            ("d/x", "dup/del"),
-            ("Enter", "open"),
-            ("u/U", "undo/redo"),
-            ("Esc", "normal"),
-        ],
-        NormalScope::PatternNotes => vec![
-            ("uiopymnbr", "compose"),
-            ("1–4/.", "dur/dot"),
-            ("/2–5", "tuplet"),
-            ("=", "tie"),
-            ("c P/L/R", "chord/triad"),
-            ("j/k J/K", "pitch/oct"),
-            ("h/l", "gate"),
-            (";", "note menu"),
-            ("Esc", "normal"),
-        ],
-        NormalScope::PatternValues => vec![
-            ("j/k J/K", "value"),
-            ("h/l H/L", "slide"),
-            ("m", "Hold/Ramp"),
-            ("x", "del point"),
-            ("w/b {/}", "point/bar"),
-            ("Enter", "exact"),
-            ("Esc", "normal"),
-        ],
-        NormalScope::PatternRhythm => vec![
-            ("h/l", "step"),
-            ("j/k/Enter", "toggle hit"),
-            ("w/b {/}", "hit/bar"),
-            ("Esc", "normal"),
-        ],
-        NormalScope::PatternDerived | NormalScope::PatternGenerator => vec![
-            ("h/l H/L", "parameter"),
-            ("w/b {/}", "event/bar"),
-            ("r", "edit"),
-            ("u/U", "undo/redo"),
-            ("Esc", "normal"),
-        ],
-        NormalScope::GraphComposition => vec![
-            ("h/l H/L", "parameter"),
-            ("j/k", "node"),
-            ("d/x/r", "add/rem/edit"),
-            ("u/U", "undo/redo"),
-            ("Esc", "normal"),
-        ],
-        NormalScope::DetailInstrumentPatchbay => vec![
-            ("h/l H/L", "cable amt"),
-            ("j/k w/b", "cable"),
-            ("c/x/p", "patch/cut/pin"),
-            ("Enter", "exact"),
-            ("Bksp", "reset"),
-            ("Esc", "normal"),
-        ],
-        NormalScope::BankLaunch => vec![
-            ("j/k", "reorder lane"),
-            ("u/U", "undo/redo"),
-            ("Esc", "normal"),
-        ],
-        NormalScope::Sample => vec![
-            ("h/l H/L", "adjust"),
-            ("j/k", "ctrl"),
-            ("[/] {/}", "crop/loop"),
-            ("m/v/s/d/D", "mode/snap/slice"),
-            ("x/X", "del/clr"),
-            ("Bksp", "reset"),
-            ("Esc", "normal"),
-        ],
-        NormalScope::Mixer => vec![
-            ("h/l", "strip"),
-            ("k/j K/J", "fader/val"),
-            ("[/]", "chip"),
-            ("{/}", "reorder fx"),
-            ("m/s/b", "mute/solo/byp"),
-            ("0/Bksp", "unity"),
-            ("=/Enter", "exact"),
-            ("Esc", "normal"),
-        ],
-        NormalScope::Macros => vec![
-            ("h/l 1–8", "macro"),
-            ("k/j K/J", "dial"),
-            ("[/]", "binding"),
-            ("v", "invert"),
-            ("0/Bksp", "reset"),
-            ("=/Enter", "exact"),
-            ("Esc", "normal"),
-        ],
-        NormalScope::DetailLane | NormalScope::DetailPlacement => vec![
-            ("h/l H/L", "adjust"),
-            ("j/k", "row"),
-            ("J/K", "reorder chain"),
-            ("w/b", "group/byp"),
-            ("Enter", "open/exact"),
-            ("Bksp", "reset"),
-            ("u/U", "undo/redo"),
-            ("Esc", "normal"),
-        ],
-        NormalScope::DetailChannel => vec![
-            ("h/l H/L", "adjust"),
-            ("j/k", "row"),
-            ("J/K", "reorder fx"),
-            ("m/s/b", "mute/solo/byp"),
-            ("w", "group"),
-            ("Enter", "exact"),
-            ("Bksp", "reset"),
-            ("u/U", "undo/redo"),
-            ("Esc", "normal"),
-        ],
-        NormalScope::DetailEffect | NormalScope::DetailFilterEffect => vec![
-            ("h/l", "param pill"),
-            ("k/j K/J", "adjust"),
-            ("{/}", "reorder fx"),
-            ("m", "bypass"),
-            ("0/Bksp", "reset"),
-            ("=/Enter", "exact"),
-            ("u/U", "undo/redo"),
-            ("Esc", "normal"),
-        ],
-        NormalScope::DevicesAudio | NormalScope::DevicesMidi => vec![
-            ("h/l H/L", "cycle"),
-            ("j/k", "row"),
-            ("w/b", "group"),
-            ("Enter", "pick/run"),
-            ("Bksp", "reset"),
-            ("u/U", "undo/redo"),
-            ("Esc", "normal"),
-        ],
-        NormalScope::DetailInstrumentPanel => vec![
-            ("h/l", "param pill"),
-            ("k/j K/J", "adjust"),
-            ("[/]", "module"),
-            ("{/}", "reorder pin"),
-            ("0/Bksp", "reset"),
-            ("=/Enter", "exact"),
-            ("u/U", "undo/redo"),
-            ("Esc", "normal"),
-        ],
-        NormalScope::DetailInstrumentZones => vec![
-            ("h/l H/L", "adjust"),
-            ("j/k", "row"),
-            ("J/K", "reorder"),
-            ("w/b", "group"),
-            ("Enter", "exact"),
-            ("Bksp", "reset"),
-            ("u/U", "undo/redo"),
-            ("Esc", "normal"),
-        ],
-        _ => vec![
-            ("h/l H/L", "adjust"),
-            ("j/k", "row"),
-            ("w/b", "group"),
-            ("Enter", "exact"),
-            ("Bksp", "reset"),
-            ("u/U", "undo/redo"),
-            ("Esc", "normal"),
-        ],
-    }
+/// Authoritative left-hand `Phrase Bloom` halo hints when composing on `Pattern · Notes`.
+pub(crate) fn phrase_bloom_hints() -> Vec<(&'static str, &'static str)> {
+    vec![
+        ("W/E/R/T", "step/skip/5th/oct ↑"),
+        ("S/D/F/G", "step/skip/5th/oct ↓"),
+        ("A / X", "repeat / rest"),
+        ("1–4 / .", "1/16..1/2 / dot"),
+        ("/2–5", "tuplet"),
+        ("Z P/L/R", "chord / triad"),
+        ("C / Esc", "close halo"),
+    ]
 }
 
-/// Authoritative `Mode::Normal` key hints for every [`NormalScope`].
+/// Authoritative modeless workspace hints for every [`NormalScope`].
 pub(crate) fn normal_hints_for_scope(
     scope: NormalScope,
     flags: NormalHintFlags,
 ) -> Vec<(&'static str, &'static str)> {
     match scope {
-        NormalScope::DetailPlacement => vec![
-            ("j/k", "field"),
-            ("e", "edit"),
-            ("Enter", "open/exact"),
-            ("r", "replace"),
-            if flags.on_chain {
-                ("d/x/b", "wrap/unwrap/byp")
-            } else {
-                ("d", "wrap")
-            },
-            ("f/v/o", "fork/vary/local"),
-            ("X", "clear exc"),
+        NormalScope::ArrangePlacements => vec![
+            ("Drag / Alt+Drag", "move / dup"),
+            ("C", "create"),
+            ("D / X", "dup / del"),
+            ("W / S", "mute / solo"),
+            ("R", "edit sec/lane"),
             ("A", "audition"),
-            ("Esc", "back"),
+            ("F", "fit song"),
+            ("V / Q", "lens / pie"),
+        ],
+        NormalScope::ArrangeEvaluated => vec![
+            ("Click / Enter", "provenance"),
+            ("W / S", "mute / solo"),
+            ("R", "edit sec/lane"),
+            ("F", "fit song"),
+            ("V / Q", "lens / pie"),
+        ],
+        NormalScope::PatternNotes => vec![
+            ("Click / Drag", "note / move"),
+            ("C / Mid-Click", "Phrase Bloom"),
+            ("i", "step insert"),
+            ("E / 0", "exact / reset"),
+            ("D / X", "fork / del"),
+            ("A", "audition"),
+            ("F", "fit"),
+            ("Q", "note pie"),
+        ],
+        NormalScope::PatternValues => vec![
+            ("Drag", "breakpoint"),
+            ("E / Enter", "exact"),
+            ("0 / X", "del point"),
+            ("D / R", "fork / edit"),
+            ("F", "fit"),
+            ("Q", "pie"),
+        ],
+        NormalScope::PatternRhythm => vec![
+            ("Click / X", "toggle hit"),
+            ("D / R", "fork / edit"),
+            ("A", "audition"),
+            ("F", "fit"),
+            ("Q", "pie"),
+        ],
+        NormalScope::PatternDerived | NormalScope::PatternGenerator => vec![
+            ("Click source", "follow"),
+            ("W", "bypass"),
+            ("D / R", "fork / edit"),
+            ("A", "audition"),
+            ("F", "fit"),
+            ("Q", "pie"),
+        ],
+        NormalScope::DetailPlacement => vec![
+            ("Drag", "knobs / phase"),
+            ("V", "Orbit / Roll"),
+            if flags.on_chain {
+                ("C / W / X", "wrap / byp / unwrap")
+            } else {
+                ("C", "wrap transform")
+            },
+            ("E / 0", "exact / reset"),
+            ("D / R", "dup / replace"),
+            ("A", "audition"),
+            ("Q", "pie"),
+        ],
+        NormalScope::DetailSection => vec![
+            ("Drag", "knobs / phase"),
+            ("V", "Orbit / Roll"),
+            ("D", "repeat section"),
+            ("E / 0", "exact / reset"),
+            ("R", "edit section"),
+            ("A", "cue section"),
+            ("Q", "pie"),
         ],
         NormalScope::DetailLane => vec![
-            ("j/k", "field"),
-            ("e", "edit"),
-            ("Enter", "open/exact"),
+            ("Drag", "knobs"),
             if flags.on_chain {
-                ("d/x/b", "wrap/unwrap/byp")
+                ("C / W / X", "wrap / byp / unwrap")
             } else {
-                ("d", "wrap")
+                ("C", "wrap transform")
             },
-            ("&", "links"),
-            if flags.on_chain {
-                ("r", "edit")
-            } else {
-                ("r", "rebind/rename")
-            },
-            ("X", "delete lane"),
+            ("W / S", "mute / solo"),
+            ("E / 0", "exact / reset"),
+            ("R", "rename / inst"),
             ("A", "audition"),
-            ("Esc", "back"),
+            ("Q", "pie"),
         ],
         NormalScope::DetailChannel => vec![
-            ("j/k", "row"),
-            ("w/b", "group/byp"),
-            ("e", "edit"),
-            ("Enter", "open/exact"),
-            ("a/f/d", "add/fx/duck"),
-            ("&/r/v", "links/ren/move"),
-            ("C", "clear clip"),
-            ("m/s", "mute/solo"),
+            ("Drag", "knobs"),
+            ("C", "add FX/send/duck"),
+            ("W / S", "mute / solo"),
+            ("E / 0", "exact / reset"),
+            ("R", "rename"),
+            ("X", "remove item"),
+            ("Q", "bind pie"),
         ],
-        NormalScope::DetailFilterEffect => vec![
-            ("j/k", "param"),
-            ("w/b", "group"),
-            ("e", "edit"),
-            ("Enter", "exact/pick"),
-            ("P/f", "grooves/fork"),
-            ("&", "links"),
-            ("r/v", "rename/move"),
-            ("m/X", "bypass/del"),
-            ("Esc", "back"),
+        NormalScope::DetailFilterEffect | NormalScope::DetailEffect => vec![
+            ("Drag", "knobs / 2D plot"),
+            ("W", "bypass"),
+            ("E / 0", "exact / reset"),
+            ("R", "rename"),
+            ("Shift+X", "del FX"),
+            ("Q / R-Click", "bind pie"),
         ],
-        NormalScope::DetailEffect => vec![
-            ("j/k", "param"),
-            ("w/b", "group"),
-            ("e", "edit"),
-            ("Enter", "exact"),
-            ("&", "links"),
-            ("r/v", "rename/move"),
-            ("m/X", "bypass/del"),
-            ("M", "MIDI learn"),
-            ("Esc", "back"),
+        NormalScope::DetailInstrumentPanel => vec![
+            ("Drag", "knobs / 2D plot"),
+            ("Shift+Drag", "10× fine"),
+            ("C / X", "add / del mod"),
+            ("E / 0", "exact / reset"),
+            ("R", "rename"),
+            ("A", "audition"),
+            ("V / Q", "tab / bind pie"),
+        ],
+        NormalScope::DetailInstrumentPatchbay => vec![
+            ("Drag port", "patch cable"),
+            ("Drag knob", "cable amount"),
+            ("C / X", "add mod / cut"),
+            ("E / 0", "exact / reset"),
+            ("A", "audition"),
+            ("V / Q", "tab / pie"),
+        ],
+        NormalScope::DetailInstrumentZones => vec![
+            ("Drag", "knobs / 2D zones"),
+            ("C / D / X", "add / dup / del zone"),
+            ("E / 0", "exact / reset"),
+            ("R", "rename"),
+            ("A", "audition"),
+            ("V / Q", "tab / bind pie"),
         ],
         NormalScope::Sample => {
             if flags.recording {
                 vec![
-                    ("ta", "stop/disarm rec"),
+                    ("T", "transport / rec pie"),
                     ("Space", "stop & save"),
-                    ("ti", "monitor"),
-                    ("tA", "rec dialog"),
-                    ("B", "browse"),
+                    ("Cmd/Ctrl+B", "browse samples"),
                 ]
             } else {
                 vec![
-                    ("h/l H/L", "scrub"),
-                    ("w/b", "slice"),
-                    ("=/-", "zoom"),
-                    ("e", "edit"),
-                    ("x/X", "del/clr"),
-                    ("E", "edit WAV"),
-                    ("T/N", "trim/norm"),
-                    ("ta", "rec"),
-                    ("A", "play"),
-                    ("K", "kit"),
-                    ("W", "write RIFF"),
-                    ("B", "browse"),
+                    ("Drag", "flags / knobs"),
+                    ("C / X", "slice / del"),
+                    ("E / 0", "exact / reset"),
+                    ("R", "rename slice"),
+                    ("A", "audition"),
+                    ("F", "fit wave"),
+                    ("Q", "sample pie"),
                 ]
             }
         }
-        NormalScope::DetailInstrumentPanel => vec![
-            ("H/L", "tab"),
-            ("h/l", "module"),
-            ("j/k", "param"),
-            ("e", "edit"),
-            ("Enter", "exact"),
-            ("a/x", "add/del mod"),
-            ("p/&/r", "pin/links/ren"),
-            ("o/X", "route/del inst"),
-            ("P", "presets"),
-            ("B", "sample"),
-            ("W", "wave"),
-            ("A", "audition"),
+        NormalScope::Mixer => vec![
+            ("Drag", "fader / pan / send"),
+            ("W / S", "mute / solo"),
+            ("C", "add FX/send/duck"),
+            ("E / 0", "exact / unity"),
+            ("R", "rename"),
+            ("X / Shift+X", "del item / ch"),
+            ("Q / R-Click", "bind pie"),
         ],
-        NormalScope::DetailInstrumentPatchbay => vec![
-            ("H/L", "tab"),
-            ("hjkl", "node"),
-            ("w/b", "cable"),
-            ("e", "edit"),
-            ("c/C/x", "patch/amt/cut"),
-            ("Enter", "panel/exact"),
-            ("a/&/r", "add/links/ren"),
-            ("p/o/X", "pin/route/del"),
-            ("A", "audition"),
+        NormalScope::Macros => vec![
+            ("Drag", "macro dial"),
+            ("C", "bind param"),
+            ("E / 0", "exact / reset"),
+            ("R", "rename"),
+            ("X / Shift+X", "unbind / clear"),
+            ("Q / R-Click", "bind pie"),
         ],
-        NormalScope::DetailInstrumentZones => vec![
-            ("H/L", "tab"),
-            ("h/l", "zone"),
-            ("j/k", "ctrl"),
-            ("e", "edit"),
-            ("a/d/x", "add/dup/del"),
-            ("&/r/o/X", "links/ren/rt/del"),
-            ("Enter", "exact/browse"),
+        NormalScope::BankLaunch => vec![
+            ("Click / Enter", "launch"),
+            ("C", "add slot"),
+            ("W / S", "mute / solo"),
+            ("R / X", "phase / release"),
             ("A", "audition"),
+            ("V / Q", "material / pie"),
         ],
-        NormalScope::PatternValues => vec![
-            ("h/l", "step"),
-            ("{/}", "bar"),
-            ("w/b", "point"),
-            ("e", "edit"),
-            ("Enter", "exact"),
-            ("&", "consumers"),
-            ("x", "del point"),
-            ("y/p", "yank/paste"),
-        ],
-        NormalScope::PatternRhythm => vec![
-            ("h/l", "step"),
-            ("{/}", "bar"),
-            ("w/b", "hit"),
-            ("e", "edit"),
-            ("Enter/x", "toggle hit"),
-            ("r/d/f/I/X", "edit/der/fork/insp/del"),
-            ("y/p", "yank/paste"),
+        NormalScope::BankMaterial => vec![
+            ("Click / Enter", "open"),
+            ("C", "create"),
+            ("D / R / X", "fork / edit / del"),
             ("A", "audition"),
-        ],
-        NormalScope::PatternDerived => {
-            let mut hints = vec![
-                ("h/l", "step"),
-                ("{/}", "bar"),
-                ("w/b", "event"),
-                ("H/L", "source"),
-                ("Enter/gs", "open source"),
-            ];
-            if flags.pattern_nudgable {
-                hints.push(("e", "edit"));
-            }
-            hints.extend([
-                ("r/d", "edit/derive"),
-                ("F/f/I/X", "frz/fork/insp/del"),
-                ("=/-", "zoom"),
-                ("y", "yank"),
-                ("A", "audition"),
-            ]);
-            hints
-        }
-        NormalScope::PatternGenerator => {
-            let mut hints = vec![("h/l", "step"), ("{/}", "bar"), ("w/b", "event")];
-            if flags.pattern_nudgable {
-                hints.push(("e", "edit"));
-            }
-            hints.extend([
-                ("r/d", "edit/derive"),
-                ("F/f/I/X", "frz/fork/insp/del"),
-                ("=/-", "zoom"),
-                ("y", "yank"),
-                ("A", "audition"),
-            ]);
-            hints
-        }
-        NormalScope::PatternNotes => vec![
-            ("h/l", "step"),
-            ("{/}", "bar"),
-            ("j/k", "voice"),
-            ("w/b", "note"),
-            ("e/i", "edit/insert"),
-            ("x/X", "del"),
-            ("r/f/F/I", "edit/fork/frz/insp"),
-            ("y/p", "yank/paste"),
-            ("A", "audition"),
+            ("/", "filter"),
+            ("V / Q", "launch / pie"),
         ],
         NormalScope::Take if flags.visual_take => vec![
-            ("h/l", "extend range"),
-            ("v", "lock range"),
-            ("Enter/Alt+c", "keep range"),
+            ("Click", "extend range"),
+            ("Enter / Alt+C", "keep range"),
             ("Esc", "clear marks"),
         ],
         NormalScope::Take => vec![
-            ("h/l", "bar"),
-            ("v", "visual mark"),
-            ("Enter/Alt+c", "keep range"),
-            ("Ctrl+s", "save"),
-            ("Ctrl+Shift+s", "save as"),
-            ("o", "load"),
-            ("x", "clear marks"),
-            ("X", "discard"),
-            ("tr", if flags.take_armed { "disarm" } else { "arm" }),
-            ("Esc", "back"),
-        ],
-        NormalScope::GraphComposition => vec![
-            ("hjkl", "node"),
-            ("Enter", "open"),
-            ("e", "edit"),
-            ("d/x", "add/remove transform"),
-            ("r", "edit def"),
-            ("v", "signal graph"),
-            ("Esc", "back"),
+            ("Click / Enter", "select / keep"),
+            ("Cmd/Ctrl+S", "save take"),
+            ("X / Shift+X", "clear / discard"),
+            (
+                "T",
+                if flags.take_armed {
+                    "take pie"
+                } else {
+                    "arm take"
+                },
+            ),
+            ("Q", "pie"),
         ],
         NormalScope::GraphSignal => vec![
-            ("hjkl", "node"),
-            ("Enter", "open"),
-            ("o/r", "route"),
-            ("a s/m/d", "add link"),
-            ("e", "edit cable"),
-            ("x/X", "unlink/all"),
-            ("v", "composition"),
-            ("Esc", "back"),
+            ("Click / Enter", "open node"),
+            ("C / X", "add / unlink cable"),
+            ("F", "fit"),
+            ("V / Q", "comp / pie"),
+        ],
+        NormalScope::GraphComposition => vec![
+            ("Click / Enter", "open node"),
+            ("C / W / X", "wrap / byp / unwrap"),
+            ("R", "props"),
+            ("F", "fit"),
+            ("V / Q", "signal / pie"),
         ],
         NormalScope::DevicesAudio => vec![
-            ("H/L", "tab"),
-            ("j/k", "row"),
-            ("w/b", "group"),
-            ("e", "edit"),
-            ("Enter", "pick/run"),
-            ("r", "rescan"),
-            ("Ctrl+s", "save"),
+            ("Click / Enter", "pick / run"),
+            ("R", "rescan"),
+            ("V", "MIDI tab"),
+            ("Cmd/Ctrl+S", "save"),
         ],
         NormalScope::DevicesMidi => vec![
-            ("H/L", "tab"),
-            ("j/k", "row"),
-            ("w/b", "group"),
-            ("e", "edit"),
-            ("Enter", "pick/learn"),
-            ("a", "add map"),
-            ("v/r", "inv/rescan"),
-            ("x/X", "del/clear"),
-            ("R", "MIDI rec"),
-            ("Ctrl+s", "save"),
-        ],
-        NormalScope::Macros => vec![
-            ("h/l 1–8", "slot"),
-            ("j/k", "dial/binding"),
-            ("e", "edit"),
-            ("a/r/&", "bind/ren/links"),
-            ("Enter/v", "exact/inv"),
-            ("x/X", "unbind/clear"),
-        ],
-        NormalScope::ArrangeEvaluated => vec![
-            ("h/l", "step"),
-            ("j/k", "lane"),
-            ("w/b", "event"),
-            ("H/L", "section"),
-            ("=/-", "zoom"),
-            ("Enter", "provenance"),
-            ("r", "sec/lane"),
-            ("f", "fold"),
-            ("v", "view"),
-        ],
-        NormalScope::ArrangePlacements => vec![
-            ("hjkl", "move"),
-            ("H/L", "section"),
-            ("e", "edit"),
-            ("=/-", "zoom"),
-            ("Enter", "open/place"),
-            ("r", "sec/lane"),
-            ("d/x/X", "dup/del/del sec"),
-            ("y/p", "yank/paste"),
-            ("m/s/f", "mute/solo/fold"),
-            ("v", "view"),
-        ],
-        NormalScope::BankLaunch => vec![
-            ("hjkl", "lane/slot"),
-            ("Enter/Shift+Enter", "launch/now"),
-            ("e", "reorder"),
-            ("a", "add slot"),
-            ("r", "phase"),
-            ("X", "drop"),
-            ("x", "release"),
-            ("A", "audition"),
-            ("v", "material"),
-        ],
-        NormalScope::BankMaterial => vec![
-            ("j/k", "select"),
-            ("Enter", "open"),
-            ("r/f/F", "edit/fork/freeze"),
-            ("I/X", "inspect/del"),
-            ("A", "audition"),
-            ("/", "find"),
-            ("v", "launch"),
-            ("n", "new"),
-        ],
-        NormalScope::Mixer => vec![
-            ("h/l", "strip"),
-            ("j/k", "row"),
-            ("e", "edit"),
-            ("Enter", "open/exact"),
-            ("a", "add"),
-            ("o/&", "channel/links"),
-            ("m/s/b", "mute/solo/byp"),
-            ("C", "clear clip"),
-            ("x/X", "del item/ch"),
+            ("Click / Enter", "pick / learn"),
+            ("C / X", "add / del map"),
+            ("R", "rescan"),
+            ("V", "Audio tab"),
+            ("Cmd/Ctrl+S", "save"),
         ],
         NormalScope::Global => vec![
-            ("Tab", "next deck"),
-            (";", "menu"),
-            ("g", "decks"),
-            ("z", "layout"),
-            ("?", "guide"),
+            ("1–5", "decks"),
+            ("Tab", "next pane"),
+            ("Q / G / T / Z / V", "cursor pies"),
+            ("`", "palette"),
+            ("?", "help"),
         ],
     }
 }
@@ -512,23 +267,23 @@ pub(crate) fn normal_hints_for_scope(
 pub(crate) fn settings_overlay_hints(editing_values: bool) -> Vec<(&'static str, &'static str)> {
     if editing_values {
         vec![
-            ("h/l H/L", "adjust"),
-            ("j/k", "row"),
-            ("w/b", "group"),
+            ("←/→", "adjust"),
+            ("↑/↓", "row"),
+            ("Tab", "group"),
             ("Bksp", "reset"),
             ("Enter", "exact/toggle"),
-            ("Ctrl+s", "save"),
+            ("Cmd/Ctrl+S", "save"),
             ("Esc", "browse"),
         ]
     } else {
         vec![
-            ("j/k", "row"),
-            ("w/b", "group"),
-            ("e", "edit"),
+            ("↑/↓", "row"),
+            ("Tab", "group"),
+            ("←/→", "adjust"),
             ("Enter", "exact/toggle"),
-            ("a/x", "add/del dir"),
+            ("a / x", "add/del dir"),
             ("F", "Finder"),
-            ("Ctrl+s", "save"),
+            ("Cmd/Ctrl+S", "save"),
             ("r", "defaults"),
             ("Esc", "close"),
         ]
@@ -538,21 +293,21 @@ pub(crate) fn settings_overlay_hints(editing_values: bool) -> Vec<(&'static str,
 pub(crate) fn song_props_overlay_hints(editing_values: bool) -> Vec<(&'static str, &'static str)> {
     if editing_values {
         vec![
-            ("h/l H/L", "adjust"),
-            ("j/k", "row"),
-            ("w/b", "group"),
+            ("←/→", "adjust"),
+            ("↑/↓", "row"),
+            ("Tab", "group"),
             ("Bksp", "reset"),
             ("Enter", "exact/rename"),
-            ("u/U", "undo/redo"),
+            ("Cmd/Ctrl+Z", "undo"),
             ("Esc", "browse"),
         ]
     } else {
         vec![
-            ("j/k", "row"),
-            ("w/b", "group"),
-            ("e", "edit"),
+            ("↑/↓", "row"),
+            ("Tab", "group"),
+            ("←/→", "adjust"),
             ("Enter", "exact/rename"),
-            ("u/U", "undo/redo"),
+            ("Cmd/Ctrl+Z", "undo"),
             ("Esc", "close"),
         ]
     }
@@ -560,8 +315,8 @@ pub(crate) fn song_props_overlay_hints(editing_values: bool) -> Vec<(&'static st
 
 pub(crate) fn help_overlay_hints(has_query: bool) -> Vec<(&'static str, &'static str)> {
     vec![
-        ("H/L Tab", "tab"),
-        ("j/k", "scroll"),
+        ("←/→ Tab", "tab"),
+        ("↑/↓", "scroll"),
         ("/", "search"),
         ("Esc", if has_query { "clear filter" } else { "close" }),
     ]
@@ -581,36 +336,36 @@ pub(crate) fn confirm_overlay_hints(
                     "save & quit"
                 },
             ),
-            ("y/Enter", "discard & quit"),
+            ("y / Enter", "discard & quit"),
             ("Esc", "cancel"),
         ]
     } else {
-        vec![("y/Enter", "confirm"), ("Esc", "cancel")]
+        vec![("y / Enter", "confirm"), ("Esc", "cancel")]
     }
 }
 
 pub(crate) fn inspect_overlay_hints(assets: bool) -> Vec<(&'static str, &'static str)> {
     if assets {
-        vec![("j/k", "scroll"), ("r", "reload samples"), ("Esc", "back")]
+        vec![("↑/↓", "scroll"), ("r", "reload samples"), ("Esc", "back")]
     } else {
-        vec![("j/k", "scroll"), ("Esc", "back")]
+        vec![("↑/↓", "scroll"), ("Esc", "back")]
     }
 }
 
 pub(crate) fn tutorial_overlay_hints() -> Vec<(&'static str, &'static str)> {
-    vec![("j/k", "lesson"), ("Enter", "try action"), ("Esc", "back")]
+    vec![("↑/↓", "lesson"), ("Enter", "try action"), ("Esc", "back")]
 }
 
 pub(crate) fn file_hub_export_hints(editing_export: bool) -> Vec<(&'static str, &'static str)> {
     if editing_export {
         vec![
-            ("h/l", "cycle"),
-            ("j/k", "row"),
+            ("←/→", "cycle"),
+            ("↑/↓", "row"),
             ("Enter", "render"),
             ("Esc", "browse"),
         ]
     } else {
-        vec![("e", "edit"), ("Enter", "cycle/render")]
+        vec![("←/→", "adjust"), ("Enter", "cycle/render")]
     }
 }
 
@@ -621,52 +376,52 @@ pub(crate) fn file_hub_save_hints() -> Vec<(&'static str, &'static str)> {
 pub const TUTORIAL: &[(&str, &str, &str)] = &[
     (
         "1 · Material before sound",
-        "Open the Pattern deck (gp) to inspect and sculpt notes, rhythms, and value curves independent of any lane or instrument.",
+        "Press 2 to open the Pattern deck and sculpt notes, rhythms, and value curves directly with the mouse or Phrase Bloom (C).",
         "Open Pattern Deck",
     ),
     (
         "2 · Author reusable nodes",
-        "Press n (or choose New Node in the Action Palette) to create Notes, Rhythm, Values, or Euclidean material nodes.",
+        "Press C (or Cmd/Ctrl+N, or ` for the Action Palette) to create Notes, Rhythm, Values, or Euclidean material nodes.",
         "New Node",
     ),
     (
         "3 · Retain the relationship",
-        "Press d to derive or wrap a node (follow harmony, mask rhythm, swing, arp, transpose, velocity, control) without expanding variants.",
+        "Open the Action Palette (`) or Q target pie to derive or wrap a node (follow harmony, mask rhythm, swing, arp, transpose, velocity, control).",
         "Derive Node",
     ),
     (
         "4 · Give a sound a destination",
-        "Press ni to create a unified Rack instrument (Synth, Sampler, Kit, or Modular) with its own Audio channel.",
+        "Press 3 to open the Rack Instrument deck or create a unified Rack instrument (Synth, Sampler, Kit, or Modular) with its own Audio channel.",
         "New Instrument",
     ),
     (
         "5 · Bind a lane to an instrument",
-        "Press nl to add an arrangement Lane with its instrument, voice slots, placements, and launch slots.",
+        "Create an arrangement Lane with its instrument, voice knobs, placements, and launch slots.",
         "New Lane",
     ),
     (
         "6 · Schedule material on the timeline",
-        "Press no to place a Node onto a Lane with an explicit Song or Restart clock and harmonic context.",
+        "Place a Node onto a Lane and inspect its polyrhythmic phase ring in the Conductor Orbit stage.",
         "Place Node on Arrangement",
     ),
     (
         "7 · Create a placed lane in one step",
-        "Press np to create a Node, Instrument, Lane, and Arrangement placement together.",
+        "Create a Node, Instrument, Lane, and Arrangement placement together in one workflow.",
         "New Placed Lane",
     ),
     (
         "8 · Listen and inspect",
-        "Space plays the song. Press I to reveal node source dependencies and consumers.",
+        "Space plays the song (Shift+Space plays from hovered bar). Inspect Node Dependencies reveals upstream sources and consumers.",
         "Inspect Node Dependencies",
     ),
     (
         "9 · Shape song properties",
-        "Press gP to adjust song Title, BPM, Key, Scale, Length, End Rule, and Live Timing on the undo stack.",
+        "Press Cmd/Ctrl+I (or G pie → Song Props) to adjust Title, BPM, Key, Scale, Length, End Rule, and Live Timing on the undo stack.",
         "Song Properties",
     ),
     (
         "10 · Save the relationships",
-        "The project stores nodes, transforms, lanes, and placements—not expanded phrase banks. Press Ctrl+s or open File Hub (gf).",
+        "The project stores nodes, transforms, lanes, and placements—not expanded phrase banks. Press Cmd/Ctrl+S or open File Hub (Cmd/Ctrl+F).",
         "Save Project / Save As / Bundle",
     ),
 ];
@@ -699,8 +454,8 @@ impl App {
             Some(ActiveOverlay::Tutorial) => "TUTORIAL",
             Some(ActiveOverlay::ArrangementInspect) => "EVENT PROVENANCE",
             None => match self.input.workspace_mode {
-                WorkspaceMode::Normal => "NORMAL",
-                WorkspaceMode::Edit => "EDIT",
+                WorkspaceMode::Normal if self.is_compose_halo_active() => "COMPOSE",
+                WorkspaceMode::Normal => "STUDIO",
                 WorkspaceMode::Insert => "STEP INSERT",
                 WorkspaceMode::Jam => "JAM",
             },
@@ -714,7 +469,7 @@ impl App {
 
         match self.ui_mode_kind() {
             UiModeKind::Jam => ChromeModeBadgeTone::Jam,
-            UiModeKind::Edit => ChromeModeBadgeTone::Edit,
+            UiModeKind::Compose => ChromeModeBadgeTone::Edit,
             UiModeKind::Normal | UiModeKind::Overlay => match self.overlays.top() {
                 Some(ActiveOverlay::ValueInput(_)) => ChromeModeBadgeTone::ValueEntry,
                 Some(ActiveOverlay::Radial(r)) if r.leader() == Some(RadialLeader::Stage) => {
@@ -748,7 +503,7 @@ impl App {
             };
             let mut items = vec![
                 (choose, "choose".into()),
-                ("j/k".into(), "move".into()),
+                ("↑/↓".into(), "move".into()),
                 ("/".into(), "filter".into()),
             ];
             if self.picker_supports_audition() {
@@ -770,62 +525,25 @@ impl App {
             ],
             Some(ActiveOverlay::Radial(r)) => match r.leader().filter(|_| r.stack.len() == 1) {
                 Some(RadialLeader::Stage) => vec![
-                    ("Enter/f/S", "fire on boundary"),
+                    ("Enter / f", "fire on boundary"),
                     ("x", "discard"),
                     ("Esc", "keep staging"),
                 ],
                 Some(RadialLeader::Interpolation) => vec![
-                    ("h", "Hold"),
-                    ("r", "Ramp"),
-                    ("m", "node default"),
+                    ("w", "Hold"),
+                    ("e", "Ramp"),
+                    ("s", "node default"),
                     ("Esc", "cancel"),
                 ],
-                Some(RadialLeader::Window) => {
-                    let mut items: Vec<(&'static str, &'static str)> =
-                        crate::commands::WINDOW_PREFIX_BINDINGS
-                            .iter()
-                            .filter_map(|b| b.hint)
-                            .collect();
-                    items.push(("Esc", "cancel"));
-                    items
-                }
-                Some(RadialLeader::ArrangeViews) => {
-                    let mut items: Vec<(&'static str, &'static str)> =
-                        crate::commands::ARRANGE_VIEWS_PREFIX_BINDINGS
-                            .iter()
-                            .filter_map(|b| b.hint)
-                            .collect();
-                    items.push(("Esc", "cancel"));
-                    items
-                }
-                Some(RadialLeader::Transport) => {
-                    let mut items: Vec<(&'static str, &'static str)> =
-                        crate::commands::TRANSPORT_PREFIX_BINDINGS
-                            .iter()
-                            .filter_map(|b| {
-                                let (k, desc) = b.hint?;
-                                if b.verb == crate::commands::TransportVerb::ToggleTakeArmed
-                                    && self.takes.armed
-                                {
-                                    Some((k, "disarm take"))
-                                } else {
-                                    Some((k, desc))
-                                }
-                            })
-                            .collect();
-                    items.push(("Esc", "cancel"));
-                    items
-                }
-                Some(RadialLeader::Go) => crate::commands::GO_PREFIX_BINDINGS
-                    .iter()
-                    .filter_map(|b| b.hint)
-                    .collect(),
+                Some(_) => vec![
+                    ("flick / [tag]", "choose"),
+                    ("↑/↓ Tab", "move"),
+                    ("Esc", "close"),
+                ],
                 None => vec![
-                    ("j/k", "move"),
-                    ("h/l H/L", "scrub"),
-                    ("0", "reset"),
-                    ("=/Enter", "exact/run"),
-                    (";", "bind/close"),
+                    ("flick / [tag]", "choose"),
+                    ("Drag", "sculpt"),
+                    ("0 / =", "reset / exact"),
                     ("Bksp", "up"),
                     ("Esc", "close"),
                 ],
@@ -835,7 +553,7 @@ impl App {
                 ("n/r/d/v/s/g/e/a", "node/derive"),
                 ("i/l/o/t", "song objects"),
                 ("c/f/w/u/y", "ch/fx/send/duck/mod"),
-                ("j/k", "select"),
+                ("↑/↓", "select"),
                 ("Esc", "cancel"),
             ],
             Some(ActiveOverlay::Browser(b)) => {
@@ -849,11 +567,11 @@ impl App {
                     ]
                 } else {
                     vec![
-                        ("j/k", "select"),
+                        ("↑/↓", "select"),
                         ("/", "filter"),
                         ("A", "audition"),
                         ("Enter", "choose"),
-                        ("r/R", "reload/rescan"),
+                        ("r / R", "reload/rescan"),
                         (
                             "Esc",
                             if !self.assets.library.query.is_empty() {
@@ -867,8 +585,8 @@ impl App {
             }
             Some(ActiveOverlay::Workflow { .. } | ActiveOverlay::Authoring { .. }) => vec![
                 ("Enter", "accept field"),
-                ("Ctrl+Enter", "commit"),
-                ("j/k", "choose"),
+                ("Cmd/Ctrl+Enter", "commit"),
+                ("↑/↓", "choose"),
                 ("/", "filter"),
                 ("Shift+Tab", "back"),
                 ("Esc", "cancel"),
@@ -884,8 +602,8 @@ impl App {
                     ]
                 } else {
                     vec![
-                        ("h/l H/L", "category"),
-                        ("j/k", "live preview"),
+                        ("←/→", "category"),
+                        ("↑/↓", "live preview"),
                         ("s", "save preset"),
                         ("R", "reload"),
                         ("A", "audition"),
@@ -914,7 +632,7 @@ impl App {
                     ]
                 } else {
                     vec![
-                        ("j/k", "live preview"),
+                        ("↑/↓", "live preview"),
                         ("/", "filter"),
                         ("f", "fork pattern"),
                         ("s", "save groove"),
@@ -953,8 +671,8 @@ impl App {
                 ("Esc", "clear"),
             ],
             Some(ActiveOverlay::ArrangementInspect) => vec![
-                ("j/k", "source row"),
-                ("s/Enter", "follow source"),
+                ("↑/↓", "source row"),
+                ("s / Enter", "follow source"),
                 ("o", "local occurrence"),
                 ("i", "instrument"),
                 ("Esc", "back"),
@@ -993,7 +711,7 @@ impl App {
             Some(ActiveOverlay::FileHub(h)) => {
                 use crate::file_hub::FileHubTab;
                 let (tab, has_query) = (h.tab, !h.query.is_empty());
-                let mut items = vec![("H/L 1–5", "tab"), ("j/k", "select")];
+                let mut items = vec![("←/→ 1–5", "tab"), ("↑/↓", "select")];
                 match tab {
                     FileHubTab::Quick => {
                         items.extend([("Enter", "open"), ("/", "search all")]);
@@ -1080,12 +798,12 @@ impl App {
                     ("Shift", "accent"),
                     ("</>", "octave"),
                     (".", "rest"),
-                    ("Esc", "normal"),
+                    ("Esc", "studio"),
                 ],
-                WorkspaceMode::Edit => edit_hints_for_scope(self.normal_scope()),
+                WorkspaceMode::Normal if self.is_compose_halo_active() => phrase_bloom_hints(),
                 WorkspaceMode::Normal if self.staging.is_some() => vec![
-                    ("S/Alt+Enter", "fire"),
-                    ("u", "pop"),
+                    ("Alt+Enter", "fire"),
+                    ("Cmd/Ctrl+Z", "pop"),
                     ("Esc", "discard"),
                     ("Alt+m/s/x", "stage lane"),
                     ("Alt+1–0", "stage section"),
@@ -1099,9 +817,6 @@ impl App {
                         recording: self.recording.is_active(),
                         visual_take: self.takes.visual_anchor.is_some(),
                         take_armed: self.takes.armed,
-                        pattern_nudgable: self
-                            .selected_node_object()
-                            .is_some_and(|n| n.body.nudged(1, false).is_some()),
                     };
                     normal_hints_for_scope(self.normal_scope(), flags)
                 }
@@ -1126,11 +841,10 @@ mod tests {
         let path = dir.path().join("song.json");
         let snap = AudioSnapshot::default();
 
-        // 1. Default demo (<= 10 lanes and <= 10 sections): no `Tab bank`.
         let mut app = App::new_in_memory(Project::demo(), path.clone()).unwrap();
         assert!(app.project().lanes.len() <= LANE_KEYS.len());
         assert!(app.project().sections.len() <= SECTION_KEYS.len());
-        app.press_keys(["g", "j"]).unwrap();
+        app.press_keys(["Ctrl+j"]).unwrap();
         assert!(
             !app.hints().iter().any(|(k, d)| k == "Tab" && d == "bank"),
             "Jam hints must omit Tab bank when lanes and sections fit in one bank"
@@ -1145,7 +859,6 @@ mod tests {
         assert_eq!(hud.bank, 0);
         assert_eq!(hud.bank_count, 1);
 
-        // 2. Exceeding 10 lanes (11 lanes): surfaces `Tab bank` in Jam hints + JamHudView.
         let mut project_lanes = Project::demo();
         let mut next_id = project_lanes.max_id() + 1;
         let inst_id = project_lanes.instruments[0].id;
@@ -1157,7 +870,7 @@ mod tests {
             next_id += 1;
         }
         let mut app_lanes = App::new_in_memory(project_lanes, path.clone()).unwrap();
-        app_lanes.press_keys(["g", "j"]).unwrap();
+        app_lanes.press_keys(["Ctrl+j"]).unwrap();
         assert!(
             app_lanes
                 .hints()
@@ -1187,10 +900,8 @@ mod tests {
         assert_eq!(hud2.lanes[0].0, 'q');
         assert_eq!(hud2.lanes[0].1, "Extra Lane 11");
 
-        // 3. Exceeding 10 sections (11 sections, <= 10 lanes): surfaces `Tab bank` + bank 2 section!
         let mut project_secs = Project::demo();
         let mut next_id = project_secs.max_id() + 1;
-        // One-bar sections placed end to end after the demo's own.
         let song_end = project_secs.arrangement_steps() as u32;
         while project_secs.sections.len() < 11 {
             let n = project_secs.sections.len() + 1;
@@ -1206,7 +917,7 @@ mod tests {
             next_id += 2;
         }
         let mut app_secs = App::new_in_memory(project_secs, path).unwrap();
-        app_secs.press_keys(["g", "j"]).unwrap();
+        app_secs.press_keys(["Ctrl+j"]).unwrap();
         assert!(
             app_secs
                 .hints()
@@ -1232,7 +943,6 @@ mod tests {
         let lane_id = app.project().lanes[0].id;
         let pl_id = app.project().lanes[0].placements[0].id;
 
-        // Context picker does NOT support audition -> no ("A", "audition") hint.
         app.open_placement_context_picker(pl_id).unwrap();
         assert_eq!(app.mode_name(), "PICK");
         assert!(
@@ -1242,12 +952,30 @@ mod tests {
         app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
             .unwrap();
 
-        // Replace lane instrument picker DOES support audition -> ("A", "audition") shown.
         app.open_replace_lane_instrument(lane_id).unwrap();
         assert_eq!(app.mode_name(), "PICK");
         assert!(
             app.hints().iter().any(|(k, d)| k == "A" && d == "audition"),
             "Instrument picker must advertise audition"
         );
+    }
+
+    #[test]
+    fn workspace_and_modal_hints_contain_zero_legacy_vim_navigation_or_edit_mode_tokens() {
+        for &scope in NormalScope::ALL {
+            for (keys, desc) in normal_hints_for_scope(scope, NormalHintFlags::default()) {
+                assert!(
+                    !keys.contains("hjkl")
+                        && !keys.contains("j/k")
+                        && !keys.contains("h/l")
+                        && !keys.contains(';'),
+                    "Scope {scope:?} hint ({keys:?}, {desc:?}) contains retired navigation token"
+                );
+                assert_ne!(
+                    desc, "edit",
+                    "Scope {scope:?} hint ({keys:?}, {desc:?}) advertises retired modal edit toggle"
+                );
+            }
+        }
     }
 }

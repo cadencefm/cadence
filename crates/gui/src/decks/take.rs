@@ -392,15 +392,15 @@ pub fn draw_take(
         }
 
         let tr_hint = if view.active_recording || view.take_armed {
-            "tr disarm"
+            "T → R disarm"
         } else {
-            "tr arm"
+            "T → R arm"
         };
         let footer_text = if view.visual_selecting {
-            "VISUAL  ·  h/l extend range  ·  v lock  ·  Enter/Alt+c keep  ·  Esc clear".into()
+            "VISUAL  ·  Shift+Click extend range  ·  Enter/Alt+C keep  ·  Esc clear".into()
         } else {
             format!(
-                "h/l bar  ·  v mark  ·  Enter/Alt+c keep  ·  Ctrl+s save  ·  Ctrl+Shift+s save as  ·  o load  ·  x clear  ·  X discard  ·  {tr_hint}"
+                "Click bar  ·  Shift+Click range  ·  Enter keep  ·  Cmd/Ctrl+S save  ·  X clear  ·  Shift+X discard  ·  {tr_hint}"
             )
         };
         let max_footer_c = (footer.w / theme.char_width(theme.font.small))
@@ -484,8 +484,12 @@ mod tests {
             .base
             .texts
             .iter()
-            .any(|t| t.text.ends_with("tr disarm")));
-        assert!(!dl_rec.base.texts.iter().any(|t| t.text.ends_with("tr arm")));
+            .any(|t| t.text.ends_with("T → R disarm")));
+        assert!(!dl_rec
+            .base
+            .texts
+            .iter()
+            .any(|t| t.text.ends_with("T → R arm")));
 
         let armed_sealed = sample_take_view(true, false, false);
         let mut dl_arm = DisplayList::new(area.w, area.h, 1.0);
@@ -501,7 +505,7 @@ mod tests {
             .base
             .texts
             .iter()
-            .any(|t| t.text.ends_with("tr disarm")));
+            .any(|t| t.text.ends_with("T → R disarm")));
 
         let disarmed = sample_take_view(false, false, false);
         let mut dl_off = DisplayList::new(area.w, area.h, 1.0);
@@ -513,12 +517,16 @@ mod tests {
             UiModeKind::Normal,
             &theme,
         );
-        assert!(dl_off.base.texts.iter().any(|t| t.text.ends_with("tr arm")));
+        assert!(dl_off
+            .base
+            .texts
+            .iter()
+            .any(|t| t.text.ends_with("T → R arm")));
         assert!(!dl_off
             .base
             .texts
             .iter()
-            .any(|t| t.text.ends_with("tr disarm")));
+            .any(|t| t.text.ends_with("T → R disarm")));
 
         let visual = sample_take_view(true, true, true);
         let mut dl_vis = DisplayList::new(area.w, area.h, 1.0);

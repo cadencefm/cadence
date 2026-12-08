@@ -1,6 +1,5 @@
 //! Top-level keyboard event entry points routing into [`App::evaluate_responder_stack`].
 use super::*;
-use crate::radial::RadialLeader;
 use crate::state::{ActiveOverlay, WorkspaceMode};
 
 impl App {
@@ -87,7 +86,7 @@ impl App {
             }
             Some(_) => ChordContext::Other,
             None => match self.input.workspace_mode {
-                WorkspaceMode::Normal | WorkspaceMode::Edit => ChordContext::Workspace,
+                WorkspaceMode::Normal => ChordContext::Workspace,
                 WorkspaceMode::Insert => ChordContext::Insert,
                 WorkspaceMode::Jam => ChordContext::Jam,
             },
@@ -100,27 +99,7 @@ impl App {
     ) -> Result<Outcome> {
         use crate::commands::ChordVerb;
         match verb {
-            ChordVerb::CancelOrQuit => {
-                if self.overlays.is_empty() && self.input.workspace_mode == WorkspaceMode::Normal {
-                    self.open_confirm_overlay(ConfirmAction::Quit);
-                    return Ok(self.release_held());
-                }
-                if self.has_preview_browser() {
-                    let mut out = self.cancel_active_preview_browser()?;
-                    out.merge(self.release_held());
-                    return Ok(out);
-                }
-                self.dismiss_transient_modals();
-                self.input.workspace_mode = WorkspaceMode::Normal;
-                self.view_state.pattern_compose.active = false;
-                self.view_state.pattern_compose.tuplet_split_prompt = false;
-                self.status = "Cancelled".into();
-                let mut out = self.release_held();
-                if self.has_preview_audition() {
-                    out.merge(self.stop_preview_audition_silent());
-                }
-                Ok(out)
-            }
+            ChordVerb::Quit => Ok(self.request_quit()),
             ChordVerb::ToggleJam => {
                 self.input.count = None;
                 let mut pre_out = Outcome::default();
@@ -164,12 +143,20 @@ impl App {
             }
             ChordVerb::Undo => {
                 self.input.count = None;
+                if self.staging.as_ref().is_some_and(|s| !s.is_empty()) {
+                    return self.pop_staged();
+                }
                 self.apply(Action::Undo)
             }
             ChordVerb::Redo => {
                 self.input.count = None;
                 self.apply(Action::Redo)
             }
+            ChordVerb::Cut => self.cut_selection(),
+            ChordVerb::Copy => self.copy_selection(),
+            ChordVerb::Paste => self.paste_selection(),
+            ChordVerb::PasteInPlace => self.paste_in_place(),
+            ChordVerb::SelectAllContext => self.select_all_context(),
             ChordVerb::OpenFileHubQuick => {
                 self.open_file_hub(FileHubTab::Quick);
                 Ok(Outcome::default())
@@ -198,6 +185,7 @@ impl App {
             }
             ChordVerb::BrowseSamples => self.browse_samples(),
             ChordVerb::BeginCreate => self.begin_create(),
+            ChordVerb::NewProject => self.request_new_project(),
             ChordVerb::SaveConfig => {
                 self.save_config()?;
                 Ok(Outcome::default())
@@ -218,22 +206,16 @@ impl App {
                     path: self.doc.save_path().clone(),
                 })
             }
-            ChordVerb::EnterWindowPrefix => {
-                self.input.count = None;
-                self.open_leader_radial(RadialLeader::Window);
-                Ok(Outcome::default())
-            }
-            ChordVerb::FocusDeck(deck) => {
-                self.overlays.clear();
-                if matches!(
-                    self.input.workspace_mode,
-                    WorkspaceMode::Edit | WorkspaceMode::Insert
-                ) {
-                    self.input.workspace_mode = WorkspaceMode::Normal;
-                }
-                self.focus_docked_deck(deck)
-            }
         }
+    }
+
+    pub(crate) fn request_new_project(&mut self) -> Result<Outcome> {
+        if self.dirty() {
+            self.open_confirm_overlay(ConfirmAction::New(None));
+            self.status = "Unsaved changes · y / Enter discard and start new · Esc cancel".into();
+            return Ok(Outcome::default());
+        }
+        self.apply(Action::New { title: None })
     }
 
     pub(crate) fn handle_escape(&mut self) -> Result<Outcome> {
@@ -264,7 +246,6 @@ impl App {
                     self.status = "Directory entry cancelled".into();
                 } else if self.settings_ui.editing_values {
                     self.settings_ui.editing_values = false;
-                    self.status = "Settings · browse mode".into();
                 } else {
                     self.overlays.pop();
                 }
@@ -275,6 +256,10 @@ impl App {
                 self.status = "Cancelled".into();
                 return Ok(self.release_held());
             }
+            Some(ActiveOverlay::Radial(_)) => {
+                self.close_radial();
+                return Ok(self.release_held());
+            }
             Some(_) => {
                 self.overlays.pop();
                 return Ok(self.release_held());
@@ -282,11 +267,7 @@ impl App {
             None => {}
         }
 
-        if matches!(
-            self.input.workspace_mode,
-            WorkspaceMode::Normal | WorkspaceMode::Edit
-        ) && self.midi.learn.is_some()
-        {
+        if self.input.workspace_mode == WorkspaceMode::Normal && self.midi.learn.is_some() {
             return Ok(self.toggle_midi_learn());
         }
         if self.input.workspace_mode == WorkspaceMode::Normal && self.input.count.take().is_some() {
@@ -321,22 +302,15 @@ impl App {
             WorkspaceMode::Normal => {
                 if self.view_state.pattern_compose.active {
                     self.view_state.pattern_compose.active = false;
-                    self.status = "NORMAL".into();
+                    self.status = "Phrase Bloom halo closed".into();
                     return Ok(Outcome::default());
                 }
-                self.back()
-            }
-            WorkspaceMode::Edit => {
-                self.input.count = None;
-                self.input.workspace_mode = WorkspaceMode::Normal;
-                self.view_state.pattern_compose.active = false;
-                let mut out = self.release_held();
+                let mut out = Outcome::default();
                 if self.is_any_auditioning() {
-                    let stopped = self.stop_audition()?;
-                    out.merge(stopped);
+                    out.merge(self.stop_audition()?);
+                    return Ok(out);
                 }
-                self.status = "NORMAL".into();
-                Ok(out)
+                self.back()
             }
             WorkspaceMode::Insert => {
                 self.input.count = None;

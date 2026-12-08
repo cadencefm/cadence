@@ -1035,20 +1035,25 @@ impl Theme {
         }
     }
 
+    /// Subtle translucent backdrop scrim rendered behind all open Capsule Radials (`;`, `Right-Click`, `g`, `t`, `z`, `v`).
+    pub fn radial_scrim(&self) -> Color {
+        self.scrim(if self.is_light() { 0.20 } else { 0.28 })
+    }
+
     /// Polarity-aware `(orbit_guide_stroke, focal_reticle_stroke)` for Capsule Radial rings.
     pub fn radial_orbit_ring(&self, compact: bool) -> (Color, Color) {
         let guide_alpha = if self.is_light() {
             if compact {
-                0.34
+                0.38
             } else {
-                0.42
+                0.44
             }
         } else if compact {
-            0.28
+            0.34
         } else {
-            0.36
+            0.40
         };
-        let reticle_alpha = if self.is_light() { 0.52 } else { 0.46 };
+        let reticle_alpha = if self.is_light() { 0.62 } else { 0.56 };
         (
             self.border.subtle.with_alpha(guide_alpha),
             self.accent.focus.with_alpha(reticle_alpha),
@@ -1071,29 +1076,36 @@ impl Theme {
         accent: Color,
         active_input: bool,
     ) -> (Color, Color, Color, Color) {
-        let (glass_top, glass_bot, glass_bdr) = self.glass_surface(1.0);
+        let base_bot = self
+            .surface
+            .recessed
+            .mix(
+                self.surface.elevated,
+                if self.is_light() { 0.74 } else { 0.58 },
+            )
+            .with_alpha(1.0);
         if active_input {
             let top = self
                 .tint_surface(accent, if self.is_light() { 0.30 } else { 0.36 })
                 .with_alpha(1.0);
-            let bot = glass_bot.with_alpha(1.0);
             let bdr = self.focus_ring(accent);
-            (top, bot, bdr, self.text.primary)
+            (top, base_bot, bdr, self.text.primary)
         } else {
-            let bdr = glass_bdr.mix(
-                self.subtle_border(accent),
-                if self.is_light() { 0.55 } else { 0.48 },
-            );
-            (
-                glass_top.with_alpha(1.0),
-                glass_bot.with_alpha(1.0),
-                bdr,
-                self.text.primary,
-            )
+            let top = self
+                .surface
+                .elevated
+                .mix(accent, if self.is_light() { 0.08 } else { 0.10 })
+                .with_alpha(1.0);
+            let bdr = self.subtle_border(accent);
+            (top, base_bot, bdr, self.text.primary)
         }
     }
 
     /// Polarity-aware `(fill_top, fill_bottom, border, label_text)` for a Capsule Radial petal.
+    ///
+    /// Both selected and unselected petals use 100% opaque elevated fills (`alpha = 1.0`) so bright
+    /// underlying graphics (Macro dials, Bode curves, faders) never bleed through the capsule body,
+    /// and every unselected petal carries a crisp semantic `accent`-derived outline.
     pub fn radial_petal_surface(
         &self,
         accent: Color,
@@ -1102,29 +1114,34 @@ impl Theme {
     ) -> (Color, Color, Color, Color) {
         if disabled {
             let fill = self.surface.recessed.with_alpha(1.0);
-            return (fill, fill, self.border.hairline, self.text.muted);
+            return (fill, fill, self.border.subtle, self.text.muted);
         }
-        let (glass_top, glass_bot, _) = self.glass_surface(1.0);
+        let base_bot = self
+            .surface
+            .recessed
+            .mix(
+                self.surface.elevated,
+                if self.is_light() { 0.74 } else { 0.58 },
+            )
+            .with_alpha(1.0);
         if selected {
             let top = self
-                .tint_surface(accent, if self.is_light() { 0.36 } else { 0.44 })
+                .tint_surface(accent, if self.is_light() { 0.38 } else { 0.46 })
                 .with_alpha(1.0);
             let bot = self
-                .tint_surface(accent, if self.is_light() { 0.18 } else { 0.24 })
-                .mix(glass_bot, 0.55)
+                .tint_surface(accent, if self.is_light() { 0.20 } else { 0.26 })
+                .mix(base_bot, 0.50)
                 .with_alpha(1.0);
             let border = self.focus_ring(accent);
             (top, bot, border, self.text.primary)
         } else {
-            let top = glass_top
-                .mix(
-                    self.surface.elevated,
-                    if self.is_light() { 0.42 } else { 0.32 },
-                )
+            let top = self
+                .surface
+                .elevated
+                .mix(accent, if self.is_light() { 0.08 } else { 0.11 })
                 .with_alpha(1.0);
-            let bot = glass_bot.with_alpha(1.0);
-            let border = self.border.subtle;
-            (top, bot, border, self.text.primary)
+            let border = self.subtle_border(accent);
+            (top, base_bot, border, self.text.primary)
         }
     }
 

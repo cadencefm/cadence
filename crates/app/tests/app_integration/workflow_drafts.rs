@@ -740,12 +740,12 @@ fn mixer_fader_exact_entry_parses_bare_numbers_as_db_and_percent() {
     use cadence_core::mixer::ChannelRef;
 
     let mut app = App::new_in_memory(Project::demo(), "fader-db.json".into()).unwrap();
-    app.press_keys([KeyStep::text("gm")]).unwrap();
+    app.press_keys(["4"]).unwrap();
     app.set_selected_channel(ChannelRef::Master);
 
     let enter_fader = |app: &mut App, raw: &str| {
         app.press_keys([
-            KeyStep::stroke("Enter"),
+            KeyStep::stroke("e"),
             KeyStep::text(raw),
             KeyStep::stroke("Enter"),
         ])
@@ -770,30 +770,30 @@ fn mixer_fader_exact_entry_parses_bare_numbers_as_db_and_percent() {
 
 #[test]
 fn mixer_shortcut_follows_active_lane_channel_and_cursor_syncs_section_blocks() {
-    use cadence_app::{Action, App, KeyStep};
+    use cadence_app::{Action, App};
     use cadence_core::mixer::ChannelRef;
 
     let mut app = App::new_in_memory(Project::demo(), "gm-channel.json".into()).unwrap();
     // Demo lanes: lane 1 -> Lead (ch 1), lane 2 -> Bass (ch 2), lane 3 -> Drums (ch 3).
-    app.press_keys([KeyStep::text("ga")]).unwrap();
+    app.press_keys(["1"]).unwrap();
     app.set_arrange_cursor(Some(2), 0); // Lane 2 (Bass -> ch 2)
-    app.press_keys([KeyStep::text("gm")]).unwrap();
+    app.press_keys(["4"]).unwrap();
     assert_eq!(app.selected_channel(), ChannelRef::Channel(2));
 
-    // Pressing `g m` while already in Mixer preserves the current channel (including Master).
+    // Pressing `4` while already in Mixer preserves the current channel (including Master).
     app.set_selected_channel(ChannelRef::Master);
-    app.press_keys([KeyStep::text("gm")]).unwrap();
+    app.press_keys(["4"]).unwrap();
     assert_eq!(app.selected_channel(), ChannelRef::Master);
 
-    // Back to Arrange on Lane 3 (Drums -> ch 3): `g m` focuses channel 3.
-    app.press_keys([KeyStep::text("ga")]).unwrap();
+    // Back to Arrange on Lane 3 (Drums -> ch 3): `4` focuses channel 3.
+    app.press_keys(["1"]).unwrap();
     app.set_arrange_cursor(Some(3), 0);
-    app.press_keys([KeyStep::text("gm")]).unwrap();
+    app.press_keys(["4"]).unwrap();
     assert_eq!(app.selected_channel(), ChannelRef::Channel(3));
 
     // Capturing Section 2 (`Motion`, steps 64..256) turns Bass into a `§` section block;
     // landing the Arrange cursor on that `§` block syncs lane, node, and instrument.
-    app.press_keys([KeyStep::text("ga")]).unwrap();
+    app.press_keys(["1"]).unwrap();
     app.apply(Action::CaptureSection {
         section: 2,
         at_step: Some(64),
@@ -807,23 +807,23 @@ fn mixer_shortcut_follows_active_lane_channel_and_cursor_syncs_section_blocks() 
     assert_eq!(app.selected_lane(), Some(bass_lane.id));
     assert_eq!(app.selected_node(), Some(5)); // Bass notes
     assert_eq!(app.selected_instrument(), Some(bass_lane.instrument));
-    // And `g m` from a `§` section block also focuses the section block's channel.
+    // And `4` from a `§` section block also focuses the section block's channel.
     app.set_selected_channel(ChannelRef::Master);
-    app.press_keys([KeyStep::text("gm")]).unwrap();
+    app.press_keys(["4"]).unwrap();
     assert_eq!(app.selected_channel(), ChannelRef::Channel(2));
 }
 
 #[test]
 fn mixer_add_picker_reports_exact_choice_count_and_clears_status_on_workflow_launch() {
-    use cadence_app::{App, KeyStep};
+    use cadence_app::App;
     use cadence_core::mixer::ChannelRef;
 
     let mut app = App::new_in_memory(Project::demo(), "mixer-add.json".into()).unwrap();
-    app.press_keys([KeyStep::text("gm")]).unwrap();
+    app.press_keys(["4"]).unwrap();
 
     // Audio channel (`Lead`, ch 1) has 4 choices (`1–4`).
     app.set_selected_channel(ChannelRef::Channel(1));
-    app.press_keys(["a"]).unwrap();
+    app.press_keys(["c"]).unwrap();
     assert!(
         app.status().contains("1–4"),
         "Audio channel Add-to-mixer picker should advertise 1–4, got: {}",
@@ -833,7 +833,7 @@ fn mixer_add_picker_reports_exact_choice_count_and_clears_status_on_workflow_lau
 
     // Master has no Send option -> 3 choices (`1–3`).
     app.set_selected_channel(ChannelRef::Master);
-    app.press_keys(["a"]).unwrap();
+    app.press_keys(["c"]).unwrap();
     assert!(
         app.status().contains("1–3") && !app.status().contains("1–4"),
         "Master Add-to-mixer picker should advertise 1–3, got: {}",

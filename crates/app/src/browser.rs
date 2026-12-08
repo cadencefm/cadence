@@ -311,10 +311,7 @@ impl App {
             }
         }
         let origin = self.navigation();
-        if matches!(
-            self.input.workspace_mode,
-            crate::state::WorkspaceMode::Edit | crate::state::WorkspaceMode::Insert
-        ) {
+        if self.input.workspace_mode == crate::state::WorkspaceMode::Insert {
             self.input.workspace_mode = crate::state::WorkspaceMode::Normal;
         }
         self.overlays.open_browser(Box::new(BrowserState {
@@ -777,7 +774,7 @@ impl App {
         if key.kind == KeyEventKind::Repeat
             && matches!(
                 key.code,
-                KeyCode::Enter | KeyCode::Char('A' | 'r' | 'R' | ' ')
+                KeyCode::Enter | KeyCode::Char('a' | 'A' | 'r' | 'R' | ' ')
             )
         {
             return Ok(Outcome::default());
@@ -827,8 +824,8 @@ impl App {
                     b.searching = true;
                 }
             }
-            KeyCode::Char('j') | KeyCode::Down => return self.browser_move(1),
-            KeyCode::Char('k') | KeyCode::Up => return self.browser_move(-1),
+            KeyCode::Down => return self.browser_move(1),
+            KeyCode::Up => return self.browser_move(-1),
             KeyCode::PageDown => return self.browser_move(16),
             KeyCode::PageUp => return self.browser_move(-16),
             KeyCode::Home => {} // handled globally before browser dispatch
@@ -846,7 +843,7 @@ impl App {
                 return self.toggle_play_or_stop_preview();
             }
             KeyCode::Enter => return self.accept_browser_selection(),
-            KeyCode::Char('A') => {
+            KeyCode::Char('a' | 'A') => {
                 let sample_and_info = {
                     let Some(state) = self.overlays.browser_mut() else {
                         return Ok(Outcome::default());

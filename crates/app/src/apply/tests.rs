@@ -802,11 +802,8 @@ fn public_view_focus_and_overlay_helpers_control_session_state() {
     app.open_effect(fx_id).unwrap();
     assert_eq!(app.detail, Detail::Effect(fx_id));
 
-    // Edit, Jam, and Step Insert modes.
-    app.set_edit_mode(true).unwrap();
-    assert_eq!(app.mode_name(), "EDIT");
-    app.set_edit_mode(false).unwrap();
-    assert_eq!(app.mode_name(), "NORMAL");
+    // Modeless Studio, Jam, Phrase Bloom Compose, and Step Insert modes.
+    assert_eq!(app.mode_name(), "STUDIO");
 
     app.set_jam_mode(true);
     assert!(app.is_jam());
@@ -821,6 +818,10 @@ fn public_view_focus_and_overlay_helpers_control_session_state() {
         .unwrap()
         .id;
     app.apply(Action::SelectNode { node: notes_id }).unwrap();
+    app.press_keys(["c"]).unwrap();
+    assert_eq!(app.mode_name(), "COMPOSE");
+    app.press_keys(["c"]).unwrap();
+    assert_eq!(app.mode_name(), "STUDIO");
     app.set_step_insert_mode().unwrap();
     assert_eq!(app.mode_name(), "STEP INSERT");
 

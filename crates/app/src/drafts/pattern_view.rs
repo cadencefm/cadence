@@ -120,7 +120,7 @@ impl Draft {
             ]
         } else if self.field == DraftField::ExtraNodes {
             vec![
-                ("j/k", "select"),
+                ("↑/↓", "select"),
                 ("/", "filter"),
                 ("Enter", "add / done"),
                 ("Ctrl+Enter", "commit"),
@@ -130,7 +130,7 @@ impl Draft {
             ]
         } else if self.field.is_reference() {
             vec![
-                ("j/k", "select"),
+                ("↑/↓", "select"),
                 ("/", "filter"),
                 ("Enter", "choose"),
                 ("Ctrl+Enter", "commit"),
@@ -149,7 +149,7 @@ impl Draft {
                     },
                     "choose",
                 ),
-                ("j/k", "select"),
+                ("↑/↓", "select"),
                 ("Enter", "accept"),
                 ("Ctrl+Enter", "commit"),
                 ("Shift+Tab", "back"),

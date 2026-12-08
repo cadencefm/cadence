@@ -1803,8 +1803,8 @@ fn right_click_mixer_radial_petal_drag_scrubs_fader_with_single_undo_and_crown_p
         "dragging Fader Sculpt capsule left must lower gain: before={gain_before}, after={gain_after_drag}"
     );
 
-    // 4. Press `;` on the focused Fader Sculpt petal to open its Bind sub-ring, then click Crown to pop back!
-    app.press_keys([";"]).unwrap();
+    // 4. Tap `[1]` on the focused Fader Sculpt petal to open its Bind sub-ring, then click Crown to pop back!
+    app.press_keys(["1"]).unwrap();
     assert_eq!(app.radial().unwrap().stack.len(), 2);
     let (frame_bind, dl_bind) = render_frame(&app);
     let crown_entry = dl_bind
@@ -1838,7 +1838,7 @@ fn right_click_mixer_radial_petal_drag_scrubs_fader_with_single_undo_and_crown_p
         &frame_after,
         dl_after.hits(),
     );
-    assert_eq!(app.mode_name(), "NORMAL");
+    assert_eq!(app.mode_name(), "STUDIO");
     assert!(app.radial().is_none());
 
     // 6. Single Undo restores the exact pre-drag Fader gain (confirming all 8 drag frames

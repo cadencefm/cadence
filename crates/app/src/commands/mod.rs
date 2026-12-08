@@ -1,34 +1,30 @@
 //! Declarative command intents, generic scoped binding engine, and unified `COMMANDS` catalog.
 //!
-//! Single point of truth for keyboard dispatch, key-repeat gating, follow-suspension semantics,
-//! prefix leader hints, `?` Help entries, and static Action Palette commands.
+//! Single point of truth for modeless Bimanual Left-Hand Cluster + Mouse dispatch, Full CUA
+//! shortcuts, key-repeat gating, follow-suspension semantics, `?` Help entries, and Action Palette.
 
 mod bindings;
 mod catalog;
 
 pub(crate) use bindings::{
-    normalize_chord_key, resolve_arrange_views_prefix, resolve_chord_binding,
-    resolve_confirm_binding, resolve_edit_binding, resolve_file_hub_export_binding,
-    resolve_file_hub_save_binding, resolve_go_prefix, resolve_help_binding,
+    normalize_chord_key, resolve_chord_binding, resolve_confirm_binding,
+    resolve_file_hub_export_binding, resolve_file_hub_save_binding, resolve_help_binding,
     resolve_inspect_binding, resolve_normal_binding, resolve_settings_binding,
-    resolve_song_props_binding, resolve_transport_prefix, resolve_tutorial_binding,
-    resolve_window_prefix, ARRANGE_VIEWS_PREFIX_BINDINGS, GO_PREFIX_BINDINGS,
-    TRANSPORT_PREFIX_BINDINGS, WINDOW_PREFIX_BINDINGS,
+    resolve_song_props_binding, resolve_tutorial_binding,
 };
 #[cfg(test)]
 pub(crate) use bindings::{
-    CHORD_BINDINGS, CONFIRM_BINDINGS, EDIT_BINDINGS, FILE_HUB_EXPORT_BINDINGS,
-    FILE_HUB_SAVE_BINDINGS, HELP_BINDINGS, INSPECT_BINDINGS, NORMAL_BINDINGS, SETTINGS_BINDINGS,
-    SONG_PROPS_BINDINGS, TUTORIAL_BINDINGS,
+    CHORD_BINDINGS, CONFIRM_BINDINGS, FILE_HUB_EXPORT_BINDINGS, FILE_HUB_SAVE_BINDINGS,
+    HELP_BINDINGS, INSPECT_BINDINGS, NORMAL_BINDINGS, SETTINGS_BINDINGS, SONG_PROPS_BINDINGS,
+    TUTORIAL_BINDINGS,
 };
 pub use catalog::HELP_ENTRIES;
 pub(crate) use catalog::{StaticPaletteOp, COMMANDS};
 
-use crate::layout::DeckKind;
 use crate::{App, KeyCode, KeyEvent, KeyModifiers, Workspace};
 
 // ============================================================================
-// Generic Scoped & Prefix Binding Engine (replaces 15 bespoke *Binding types)
+// Generic Scoped Binding Engine
 // ============================================================================
 
 /// Scope predicate with specificity precedence (`higher u8` wins on overlap).
@@ -54,21 +50,13 @@ impl BindingScope for Unscoped {
     }
 }
 
-/// Generic declarative keybinding shared across workspace decks, chords, and modal overlays.
+/// Generic declarative keybinding shared across workspace decks, CUA chords, and modal overlays.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ScopedBinding<S, V> {
     pub scope: S,
     pub key: KeyCode,
     pub verb: V,
     pub repeatable: bool,
-}
-
-/// Generic declarative leader-chord / radial tag entry with optional footer hint label.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct PrefixBinding<V> {
-    pub key: KeyCode,
-    pub verb: V,
-    pub hint: Option<(&'static str, &'static str)>,
 }
 
 /// Resolve the single highest-specificity matching binding in `table` for `(ctx, code)`.
@@ -89,19 +77,11 @@ pub(crate) fn resolve_scoped_binding<S: BindingScope, V: Copy>(
     best
 }
 
-/// Resolve a leader chord entry in `table` for `code`.
-pub(crate) fn resolve_prefix_binding<V: Copy>(
-    table: &'static [PrefixBinding<V>],
-    code: KeyCode,
-) -> Option<V> {
-    table.iter().find(|b| b.key == code).map(|b| b.verb)
-}
-
 // ============================================================================
 // Workspace Deck Scopes
 // ============================================================================
 
-/// Focused deck context shared by Normal and in-place Stage/Compose (`e`) modes.
+/// Focused deck context in the modeless studio workspace.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum NormalScope {
     ArrangePlacements,
@@ -122,6 +102,7 @@ pub(crate) enum NormalScope {
     DevicesAudio,
     DevicesMidi,
     DetailPlacement,
+    DetailSection,
     DetailLane,
     DetailChannel,
     DetailEffect,
@@ -153,6 +134,7 @@ impl NormalScope {
         Self::DevicesAudio,
         Self::DevicesMidi,
         Self::DetailPlacement,
+        Self::DetailSection,
         Self::DetailLane,
         Self::DetailChannel,
         Self::DetailEffect,
@@ -162,34 +144,6 @@ impl NormalScope {
         Self::DetailInstrumentZones,
         Self::Global,
     ];
-
-    /// Whether `e` from Normal enters in-place Stage/Compose Edit mode directly on this scope.
-    pub(crate) const fn supports_edit_mode(self) -> bool {
-        matches!(
-            self,
-            Self::ArrangePlacements
-                | Self::PatternNotes
-                | Self::PatternValues
-                | Self::PatternRhythm
-                | Self::PatternDerived
-                | Self::PatternGenerator
-                | Self::Mixer
-                | Self::BankLaunch
-                | Self::GraphComposition
-                | Self::Sample
-                | Self::Macros
-                | Self::DevicesAudio
-                | Self::DevicesMidi
-                | Self::DetailPlacement
-                | Self::DetailLane
-                | Self::DetailChannel
-                | Self::DetailEffect
-                | Self::DetailFilterEffect
-                | Self::DetailInstrumentPanel
-                | Self::DetailInstrumentPatchbay
-                | Self::DetailInstrumentZones
-        )
-    }
 }
 
 /// Set of [`NormalScope`]s a binding applies to, ordered by specificity:
@@ -198,21 +152,8 @@ impl NormalScope {
 pub(crate) enum ScopeSet {
     Global,
     Exact(NormalScope),
-    ArrangeAll,
     PatternAll,
-    PatternOrMaterialBank,
-    PatternParamEdit,
-    MixerOrChannel,
-    EffectOrChannel,
-    GraphAll,
-    DevicesAll,
-    BankAll,
-    InstrumentAll,
     ObjectDeck,
-    StageSculpt,
-    ControlEdit,
-    Zoomable,
-    ClipboardCanvas,
 }
 
 impl ScopeSet {
@@ -220,7 +161,7 @@ impl ScopeSet {
         match self {
             Self::Exact(_) => 3,
             Self::Global => 1,
-            _ => 2,
+            Self::PatternAll | Self::ObjectDeck => 2,
         }
     }
 
@@ -228,10 +169,6 @@ impl ScopeSet {
         match self {
             Self::Global => true,
             Self::Exact(target) => scope as u8 == target as u8,
-            Self::ArrangeAll => matches!(
-                scope,
-                NormalScope::ArrangePlacements | NormalScope::ArrangeEvaluated
-            ),
             Self::PatternAll => matches!(
                 scope,
                 NormalScope::PatternNotes
@@ -240,45 +177,10 @@ impl ScopeSet {
                     | NormalScope::PatternDerived
                     | NormalScope::PatternGenerator
             ),
-            Self::PatternOrMaterialBank => matches!(
-                scope,
-                NormalScope::PatternNotes
-                    | NormalScope::PatternValues
-                    | NormalScope::PatternRhythm
-                    | NormalScope::PatternDerived
-                    | NormalScope::PatternGenerator
-                    | NormalScope::BankMaterial
-            ),
-            Self::PatternParamEdit => matches!(
-                scope,
-                NormalScope::PatternDerived | NormalScope::PatternGenerator
-            ),
-            Self::MixerOrChannel => {
-                matches!(scope, NormalScope::Mixer | NormalScope::DetailChannel)
-            }
-            Self::EffectOrChannel => matches!(
-                scope,
-                NormalScope::DetailEffect
-                    | NormalScope::DetailFilterEffect
-                    | NormalScope::DetailChannel
-            ),
-            Self::GraphAll => matches!(
-                scope,
-                NormalScope::GraphSignal | NormalScope::GraphComposition
-            ),
-            Self::DevicesAll => {
-                matches!(scope, NormalScope::DevicesAudio | NormalScope::DevicesMidi)
-            }
-            Self::BankAll => matches!(scope, NormalScope::BankLaunch | NormalScope::BankMaterial),
-            Self::InstrumentAll => matches!(
-                scope,
-                NormalScope::DetailInstrumentPanel
-                    | NormalScope::DetailInstrumentPatchbay
-                    | NormalScope::DetailInstrumentZones
-            ),
             Self::ObjectDeck => matches!(
                 scope,
                 NormalScope::DetailPlacement
+                    | NormalScope::DetailSection
                     | NormalScope::DetailLane
                     | NormalScope::DetailChannel
                     | NormalScope::DetailEffect
@@ -286,42 +188,6 @@ impl ScopeSet {
                     | NormalScope::DetailInstrumentPanel
                     | NormalScope::DetailInstrumentPatchbay
                     | NormalScope::DetailInstrumentZones
-            ),
-            Self::StageSculpt => matches!(
-                scope,
-                NormalScope::DetailEffect
-                    | NormalScope::DetailFilterEffect
-                    | NormalScope::DetailInstrumentPanel
-            ),
-            Self::ControlEdit => matches!(
-                scope,
-                NormalScope::DetailPlacement
-                    | NormalScope::DetailLane
-                    | NormalScope::DetailChannel
-                    | NormalScope::DetailInstrumentZones
-                    | NormalScope::DevicesAudio
-                    | NormalScope::DevicesMidi
-                    | NormalScope::Sample
-            ),
-            Self::Zoomable => matches!(
-                scope,
-                NormalScope::ArrangePlacements
-                    | NormalScope::ArrangeEvaluated
-                    | NormalScope::PatternNotes
-                    | NormalScope::PatternValues
-                    | NormalScope::PatternRhythm
-                    | NormalScope::PatternDerived
-                    | NormalScope::PatternGenerator
-                    | NormalScope::Sample
-            ),
-            Self::ClipboardCanvas => matches!(
-                scope,
-                NormalScope::ArrangePlacements
-                    | NormalScope::PatternNotes
-                    | NormalScope::PatternValues
-                    | NormalScope::PatternRhythm
-                    | NormalScope::PatternDerived
-                    | NormalScope::PatternGenerator
             ),
         }
     }
@@ -340,7 +206,7 @@ impl BindingScope for ScopeSet {
 }
 
 // ============================================================================
-// Global Chord & Modal Sub-Mode Scopes
+// Global CUA Chord & Modal Sub-Mode Scopes
 // ============================================================================
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -423,7 +289,7 @@ impl ChordScope {
     }
 }
 
-/// Combined modifier + context scope for `Ctrl` / `Ctrl+Shift` chords.
+/// Combined modifier + context scope for `Cmd` / `Ctrl` / `Cmd+Shift` / `Ctrl+Shift` chords.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ChordSpec {
     pub modifier: ChordMod,
@@ -488,309 +354,58 @@ impl BindingScope for OverlayModeSet {
 }
 
 // ============================================================================
-// Domain Command Verbs & Unified `CommandIntent`
+// Stationary Left-Hand `WASD`-Zone Verbs, Full CUA Chords & Modal Sheet Verbs
 // ============================================================================
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum NormalVerb {
-    ToggleFromHere,
-    EnterEdit,
-    EnterArrangeViews,
-    EnterGo,
-    EnterTransport,
-    EnterWindow,
+    // ── Command Palette, Help & Filter ──
     OpenPalette,
     OpenHelp,
     OpenSearch,
-    TogglePlay,
-    UndoOrPopStaged,
-    Redo,
-    ToggleStage,
-    ToggleMidiLearn,
-    ToggleMidiRecord,
-    BeginCreate,
-    BrowseSamples,
-    OpenLinksMenu,
-    OpenRadial,
-    RepeatLast,
-    ToggleSongLoop,
-    BackspaceAction,
 
+    // ── Direct Deck Row (`1..5`) & Pane Cycle (`Tab` / `Shift+Tab`) ──
+    FocusArrange,
+    FocusPattern,
+    FocusInstrument,
+    FocusMixer,
+    FocusSampleOrBank,
     CycleFocusNext,
     CycleFocusPrev,
-    ZoomIn,
-    ZoomOut,
 
-    MoveLeft,
-    MoveRight,
-    MoveDown,
-    MoveUp,
-    NavigatePagePrev,
-    NavigatePageNext,
-    NavigateEdgeStart,
-    NavigateEdgeEnd,
-    JumpPrev,
-    JumpNext,
-    JumpBarPrev,
-    JumpBarNext,
-    CyclePatternSourcePrev,
-    CyclePatternSourceNext,
-    JumpSectionPrev,
-    JumpSectionNext,
-    MixerPagePrev,
-    MixerPageNext,
-    OpenCurrent,
+    // ── Cursor Pie Radials (`Q`, `G`, `T`, `Z`, `V`) ──
+    OpenTargetPie,
+    OpenGoPie,
+    OpenTransportPie,
+    OpenLayoutPie,
+    OpenLensPie,
 
-    Yank,
-    PasteAfter,
-    PasteBefore,
+    // ── Hover-First Left-Hand Studio Verbs (`WASD` Cluster + `0` / `=`) ──
+    MuteOrBypass,
+    SoloTarget,
+    ExactValueEntry,
+    ResetDefault,
+    RenameOrProperties,
+    AuditionTarget,
+    DuplicateOrDerive,
+    DeriveTransform,
+    FitFrameZoom,
+    DeleteOrClear,
+    DeleteContainer,
+    ComposeOrCreate,
+    ActivateOrOpen,
+    GoBack,
 
-    EnterStepInsert,
-    DerivePattern,
-    EditPattern,
-    FreezePattern,
-    ForkPattern,
-    InspectPattern,
-    AuditionPattern,
-    ClearStepOrDeletePattern,
-
-    DuplicatePlacement,
-    EditArrangeTarget,
-    DeleteArrangeTarget,
-    SetLoopStart,
-    SetLoopEnd,
-    ToggleLaneMute,
-    ToggleLaneSolo,
-    ToggleFoldSharedLanes,
-
-    ClearChannelMeters,
-    ToggleMixerInsertBypass,
-    ChannelBypassOrJumpPrev,
-    MoveMixerInsert,
-    OpenSelectedChannel,
-    CreateChannel,
-    CreateEffect,
-    OpenMixerAddPicker,
-    CreateSend,
-    CreateDuck,
-    RenameMixerTarget,
-    RenameChannelTarget,
-    RenameEffect,
-    MoveFocusedEffect,
-    DeleteChannel,
-    DeleteEffect,
-    ToggleChannelMute,
-    ToggleChannelSolo,
-    ToggleEffectBypass,
-    OpenFilterGrooves,
-    ForkFilterGroove,
-
-    OpenPresetBrowser,
-    AuditionLane,
-    LaneReplaceOrRename,
-    LaneAddTransform,
-    LaneDelete,
-    ChainBypassOrJumpPrev,
-    PlacementReplace,
-    PlacementAddTransform,
-    PlacementVary,
-    PlacementFork,
-    PlacementOpenLocal,
-    PlacementClearExceptions,
-    PlacementAudition,
-
-    TakeToggleVisualMark,
-    TakeDiscard,
-    TakeLoadFile,
-
-    GraphToggleMode,
-    GraphRouteOutput,
-    GraphOpenAddPicker,
-    GraphAddModulation,
-    GraphUnlinkAll,
-    CompAddTransform,
-    CompEditNode,
-
-    DevicesPrevTab,
-    DevicesNextTab,
-    AudioRescanDevices,
-    MidiAddMapping,
-    MidiCycleProfileNext,
-    MidiCycleProfilePrev,
-    MidiRescanPorts,
-    MidiToggleMappingInvert,
-    MidiClearUserMappings,
-
-    MacroSelectSlot(u8),
-    MacroAddBinding,
-    MacroRename,
-    MacroInvertBinding,
-    MacroClear,
-
-    BankToggleMode,
-    BankAddLaunchOrLane,
-    BankEditLaunchable,
-    BankDropLaunchable,
-    BankAuditionLaunch,
-
-    SampleScrubCoarsePrev,
-    SampleScrubCoarseNext,
-    SampleToggleZeroSnap,
-    SampleClearSlices,
-    SampleRenameSlice,
-    SampleAuditionSlice,
-    SampleBrowseAssign,
-    SampleOpenEditPicker,
-    SampleTrim,
-    SampleNormalize,
-    SampleSliceToKit,
-    SampleWriteRiffMetadata,
-
-    RackPrevTab,
-    RackNextTab,
-    RackAudition,
-    RackRouteOutput,
-    RackDeleteInstrument,
-    RackRenameFocused,
-    RackOpenWaveform,
-    RackTogglePin,
-    RackPanelPrevPill,
-    RackPanelNextPill,
-    RackAddModule,
-    RackPatchbayPrevCable,
-    RackPatchbayNextCable,
-    RackPatchbayConnect,
-    RackPatchbayEditCableAmount,
-    RackAddZone,
-    RackDuplicateZone,
-
-    DeleteOrUnlink,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum MacrosEditKey {
-    LeftFine,
-    RightFine,
-    LeftCoarse,
-    RightCoarse,
-    DownFine,
-    UpFine,
-    DownCoarse,
-    UpCoarse,
-    StepBindingPrev,
-    StepBindingNext,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum EditVerb {
+    // ── Transport & Step Insert ──
     TogglePlay,
-    UndoOrPopStaged,
-    Redo,
-    OpenRadial,
-    RepeatLast,
-    ToggleFromHere,
-    Audition,
-    ToggleMidiLearn,
-    ToggleMidiRecord,
-    ExitAndCycleFocusNext,
-    ExitAndCycleFocusPrev,
-    ExactOrActivate,
-    ResetFocused,
-    ZoomIn,
-    ZoomOut,
-
-    AdjustScalar { direction: i8, coarse: bool },
-    StepRowNext,
-    StepRowPrev,
-    ReorderDown,
-    ReorderUp,
-    JumpGroupNext,
-    JumpGroupPrev,
-
-    ToggleMute,
-    ToggleSolo,
-    ToggleInsertBypass,
-    ChannelBypassOrJumpPrev,
-    ChainBypassOrJumpPrev,
-    InvertMacroRange,
-    MacroSelectSlot(u8),
-    MoveChannel(i8),
-    RackPanelStepPill(i8),
-    MacrosAxis(MacrosEditKey),
-
-    CycleCableNext,
-    CycleCablePrev,
-    PatchbayConnect,
-    PatchbayCut,
-    PatchbayPin,
-
-    MovePlacementHoriz { direction: i8, coarse: bool },
-    MovePlacementLaneOrReorder(isize),
-    ResizePlacement { direction: i8, coarse: bool },
-    DuplicatePlacement,
-    DeletePlacement,
-    EditArrangeTarget,
-    TogglePlacementScope,
-    SilenceLaneAtCursor,
-    CaptureIntoSection,
-    DetachSectionAtCursor,
-    WrapPlacementChain,
-
-    EditNotePitch { direction: i8, octave: bool },
-    EditNoteGate { direction: i8, coarse: bool },
-    EditNoteVelocity { direction: i8, coarse: bool },
-    EditNoteRetrigger(i8),
-    EditNoteOffset { direction: i8, grid: bool },
-    EditAccidental(i8),
-    CycleStepCondition(i8),
-    AddSubStepEvent,
-    SubdivideStep,
-    StepNoteVoice(isize),
-    DeleteSelectedVoice,
-    ClearCurrentStep,
-    SwitchToStepInsert,
-    ComposePetal(char),
-    ComposeDuration(char),
-    ComposeToggleTupletPrompt,
-    ComposeTieMerge,
-    ComposeCycleVoicing,
-    ComposeTonnetz(cadence_core::music::NeoRiemannianOp),
-    TogglePatternGhosts,
-
-    EditValue { direction: i8, coarse: bool },
-    SlideValuePoint { direction: i8, coarse: bool },
-    BeginValueMode,
-    DeleteValuePoint,
-
-    StepPatternCursor(isize),
-    ToggleRhythmHit,
-
-    JumpEventNext,
-    JumpEventPrev,
-    JumpBarPrev,
-    JumpBarNext,
-    EditPatternDef,
-
-    CompAddTransform,
-    CompRemoveTransform,
-    CompEditNode,
-
-    SampleCropStart,
-    SampleCropEnd,
-    SampleLoopStart,
-    SampleLoopEnd,
-    SampleCycleLoopMode,
-    SampleToggleSnap,
-    SampleSplit,
-    SampleDeleteSlice,
-    SampleClearSlices,
-    SampleAutoSlice,
-    SampleGridSlice,
+    PlayFromTarget,
+    ToggleSongLoop,
+    EnterStepInsert,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum ChordVerb {
-    CancelOrQuit,
+    Quit,
     ToggleJam,
     ZoomIn,
     ZoomOut,
@@ -799,6 +414,11 @@ pub(crate) enum ChordVerb {
     ToggleHelp,
     Undo,
     Redo,
+    Cut,
+    Copy,
+    Paste,
+    PasteInPlace,
+    SelectAllContext,
     OpenFileHubQuick,
     OpenSaveAs,
     OpenExport,
@@ -806,10 +426,9 @@ pub(crate) enum ChordVerb {
     OpenSettings,
     BrowseSamples,
     BeginCreate,
+    NewProject,
     SaveConfig,
     SaveActive,
-    EnterWindowPrefix,
-    FocusDeck(DeckKind),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -829,7 +448,6 @@ pub(crate) enum HelpVerb {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum SettingsVerb {
-    EnterEdit,
     NextRow,
     PrevRow,
     FirstRow,
@@ -851,9 +469,6 @@ pub(crate) enum SettingsVerb {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum SongPropsVerb {
-    Undo,
-    Redo,
-    EnterEdit,
     NextRow,
     PrevRow,
     FirstRow,
@@ -914,169 +529,45 @@ pub(crate) enum FileHubExportVerb {
     ActivateOrRender,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum GoVerb {
-    Deck(DeckKind),
-    EnterJam,
-    FileHub,
-    LinksMenu,
-    SongProperties,
-    Settings,
-    BrowseSamples,
-    FollowSource,
-    EdgeStart,
-    EdgeEnd,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum TransportVerb {
-    ToggleFollow,
-    CueBar,
-    LoopSection,
-    ClearLoop,
-    CancelAllPending,
-    CycleLaunchBoundary,
-    OpenCyclePicker,
-    ToggleEditTiming,
-    CycleEndRule,
-    Stop,
-    ToggleTakeArmed,
-    RestartLoop,
-    ToggleAudioRecord,
-    OpenRecordDialog,
-    CycleInputMonitor,
-    CueCursor,
-    PlayCursor,
-    ClearMeters,
-    OpenBounceDialog,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum WindowVerb {
-    CycleFocus,
-    ZoomActive,
-    TogglePin,
-    CloseDeck,
-    OnlyDeck,
-    FocusLeft,
-    FocusDown,
-    FocusUp,
-    FocusRight,
-    ZoomViewIn,
-    ZoomViewOut,
-    ZoomViewReset,
-    LayoutPreset(u8),
-}
-
-/// Unified typed command intent resolved from a key event, leader chord, or palette invocation.
+/// Unified typed command intent resolved from a key event or CUA chord.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum CommandIntent {
     Normal(NormalVerb),
-    Edit(EditVerb),
     Chord(ChordVerb),
 }
 
 /// How an intent interacts with viewport `FollowMode` on timeline/pattern canvases.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FollowEffect {
-    /// Keep Follow active (sound/mixer tweaks, transport, global toggles).
     Keep,
-    /// Suspend Follow at current cursor (absolute jump or step mutation).
     Suspend,
-    /// Seed cursor from live playhead before suspending Follow (relative motion).
+    #[allow(dead_code)]
     SeedAndSuspend,
 }
 
 impl CommandIntent {
-    /// Authoritative Follow-suspension policy derived directly from the resolved [`CommandIntent`]
-    /// instead of duplicating raw keycode lists in `follow.rs`.
+    /// Authoritative Follow-suspension policy derived directly from the resolved [`CommandIntent`].
     pub(crate) fn follow_effect(
         self,
         ws: Workspace,
-        evaluated_arrange: bool,
-        value_canvas: bool,
+        _evaluated_arrange: bool,
+        _value_canvas: bool,
     ) -> FollowEffect {
         if ws == Workspace::Mixer {
             return FollowEffect::Keep;
         }
         match self {
+            Self::Chord(ChordVerb::Cut | ChordVerb::Paste) => FollowEffect::Suspend,
             Self::Chord(_) => FollowEffect::Keep,
             Self::Normal(v) => match v {
-                NormalVerb::MoveLeft
-                | NormalVerb::MoveRight
-                | NormalVerb::MoveDown
-                | NormalVerb::MoveUp
-                | NormalVerb::NavigatePagePrev
-                | NormalVerb::NavigatePageNext
-                | NormalVerb::JumpBarPrev
-                | NormalVerb::JumpBarNext
-                | NormalVerb::JumpSectionPrev
-                | NormalVerb::JumpSectionNext
-                | NormalVerb::CyclePatternSourcePrev
-                | NormalVerb::CyclePatternSourceNext => FollowEffect::SeedAndSuspend,
-                NormalVerb::JumpNext | NormalVerb::JumpPrev
-                    if ws == Workspace::Pattern || evaluated_arrange =>
-                {
-                    FollowEffect::SeedAndSuspend
-                }
-                NormalVerb::NavigateEdgeStart | NormalVerb::NavigateEdgeEnd => {
-                    FollowEffect::Suspend
-                }
-                NormalVerb::DeleteOrUnlink
-                | NormalVerb::ClearStepOrDeletePattern
+                NormalVerb::DeleteOrClear
+                | NormalVerb::DuplicateOrDerive
+                | NormalVerb::DeriveTransform
                 | NormalVerb::EnterStepInsert
-                | NormalVerb::RepeatLast
                     if ws == Workspace::Pattern =>
                 {
                     FollowEffect::Suspend
                 }
-                NormalVerb::OpenCurrent if ws == Workspace::Pattern && value_canvas => {
-                    FollowEffect::Suspend
-                }
-                _ => FollowEffect::Keep,
-            },
-            Self::Edit(v) => match v {
-                EditVerb::JumpEventNext
-                | EditVerb::JumpEventPrev
-                | EditVerb::JumpBarPrev
-                | EditVerb::JumpBarNext
-                    if ws == Workspace::Pattern =>
-                {
-                    FollowEffect::SeedAndSuspend
-                }
-                EditVerb::MovePlacementHoriz { .. }
-                | EditVerb::MovePlacementLaneOrReorder(_)
-                | EditVerb::ResizePlacement { .. }
-                | EditVerb::DuplicatePlacement
-                | EditVerb::DeletePlacement
-                | EditVerb::TogglePlacementScope
-                | EditVerb::CaptureIntoSection
-                | EditVerb::AdjustScalar { .. }
-                | EditVerb::StepRowNext
-                | EditVerb::StepRowPrev
-                | EditVerb::ReorderDown
-                | EditVerb::ReorderUp
-                | EditVerb::EditNotePitch { .. }
-                | EditVerb::EditNoteGate { .. }
-                | EditVerb::EditNoteVelocity { .. }
-                | EditVerb::EditAccidental(_)
-                | EditVerb::CycleStepCondition(_)
-                | EditVerb::DeleteSelectedVoice
-                | EditVerb::ClearCurrentStep
-                | EditVerb::SwitchToStepInsert
-                | EditVerb::ComposePetal(_)
-                | EditVerb::ComposeTieMerge
-                | EditVerb::ComposeCycleVoicing
-                | EditVerb::ComposeTonnetz(_)
-                | EditVerb::EditValue { .. }
-                | EditVerb::SlideValuePoint { .. }
-                | EditVerb::BeginValueMode
-                | EditVerb::DeleteValuePoint
-                | EditVerb::StepPatternCursor(_)
-                | EditVerb::ToggleRhythmHit
-                | EditVerb::ExactOrActivate
-                | EditVerb::ResetFocused
-                | EditVerb::RepeatLast => FollowEffect::Suspend,
                 _ => FollowEffect::Keep,
             },
         }
@@ -1093,11 +584,10 @@ impl App {
             let ctx = self.chord_context();
             return resolve_chord_binding(ctx, key).map(|b| CommandIntent::Chord(b.verb));
         }
-        let scope = self.normal_scope();
-        if self.is_edit() {
-            resolve_edit_binding(scope, key.code).map(|b| CommandIntent::Edit(b.verb))
-        } else {
-            resolve_normal_binding(scope, key.code).map(|b| CommandIntent::Normal(b.verb))
+        if key.modifiers.contains(KeyModifiers::SHIFT) && key.code == KeyCode::Char(' ') {
+            return Some(CommandIntent::Normal(NormalVerb::PlayFromTarget));
         }
+        let scope = self.normal_scope();
+        resolve_normal_binding(scope, key.code).map(|b| CommandIntent::Normal(b.verb))
     }
 }

@@ -3,7 +3,7 @@
 use super::common::demo_app;
 use cadence_app::drafts::{DraftField, WorkflowContext, WorkflowDraft, WorkflowKind};
 use cadence_app::view::{ControlView, DeckView, OverlayView, PatternDeckView};
-use cadence_app::{Action, App, ChainSite, ControlTarget, Detail, MixerSlot, RackTab};
+use cadence_app::{Action, App, ChainSite, ControlTarget, Detail, MixerSlot, PointerOp, RackTab};
 use cadence_core::material::{NodeBody, NodeType, TransformOp, ValueUnit};
 use cadence_core::mixer::{ChannelParam, ChannelRef, EffectKind, EffectParam};
 use cadence_core::params::{ConductorSlotParam, NodeParam, ParamAddress, VoiceSlotParam};
@@ -50,8 +50,8 @@ fn universal_links_menu_driver_pills_and_values_consumers_across_decks() {
         .expect("Delay insert in demo")
         .id;
 
-    // 1. Open Rack Panel on Saw, focus Filter Cutoff, press `&` -> bind to M2.
-    app.press_keys(["g", "i"]).unwrap();
+    // 1. Open Rack Panel on Saw, focus Filter Cutoff, press `G → f → d` -> bind to M2.
+    app.press_keys(["3"]).unwrap();
     assert_eq!(app.detail(), Detail::Instrument(saw_id));
     let cutoff_idx = app
         .control_descriptors()
@@ -72,7 +72,7 @@ fn universal_links_menu_driver_pills_and_values_consumers_across_decks() {
     app.set_control_cursor(cutoff_idx);
 
     app.press_keys([
-        cadence_app::KeyStep::text("&/Bind to Macro"),
+        cadence_app::KeyStep::text("gfd/Bind to Macro"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::text("/M2"),
@@ -85,7 +85,7 @@ fn universal_links_menu_driver_pills_and_values_consumers_across_decks() {
         .macro_control(1)
         .is_some_and(|m| m.bindings.iter().any(|b| b.target == cutoff_addr)));
 
-    // Driver pill `M2` must appear on Cutoff row, and `gi` LINKS must list the Macro binding with param name!
+    // Driver pill `M2` must appear on Cutoff row, and Rack LINKS must list the Macro binding with param name!
     let controls = deck_controls(&app);
     let cutoff_view = controls
         .iter()
@@ -101,12 +101,12 @@ fn universal_links_menu_driver_pills_and_values_consumers_across_decks() {
         controls.iter().any(|c| {
             c.module == "LINKS" && c.label.contains("M2") && c.label.contains("Cutoff")
         }),
-        "expected gi LINKS row showing M2 + Cutoff"
+        "expected Rack LINKS row showing M2 + Cutoff"
     );
 
-    // 2. Press `gl` on Cutoff again -> attach song-clock Modulation!
+    // 2. Press `G → f → d` on Cutoff again -> attach song-clock Modulation!
     app.press_keys([
-        cadence_app::KeyStep::text("gl/Attach song-clock Modulation"),
+        cadence_app::KeyStep::text("gfd/Attach song-clock Modulation"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -121,9 +121,9 @@ fn universal_links_menu_driver_pills_and_values_consumers_across_decks() {
             .is_some_and(|(instrument, _)| instrument == saw_id)
     }));
 
-    // 3. Press `&` on Cutoff -> Jump to driving Values node, inspect consumer chips, press `&` -> jump back!
+    // 3. Press `G → f → d` on Cutoff -> Jump to driving Values node, inspect consumer chips, press `G → f → d` -> jump back!
     app.press_keys([
-        cadence_app::KeyStep::text("&/Jump to Mod node"),
+        cadence_app::KeyStep::text("gfd/Jump to Mod node"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("Enter"),
     ])
@@ -135,7 +135,7 @@ fn universal_links_menu_driver_pills_and_values_consumers_across_decks() {
         "Values node driving a modulation must show downstream consumer chips"
     );
     app.press_keys([
-        cadence_app::KeyStep::text("&/Saw"),
+        cadence_app::KeyStep::text("gfd/Saw"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("Enter"),
     ])
@@ -161,11 +161,11 @@ fn universal_links_menu_driver_pills_and_values_consumers_across_decks() {
         .macro_control(1)
         .is_some_and(|m| m.bindings.is_empty()));
 
-    // 5. Verify `&` works on Rack Patchbay cable and Rack Zones (`ZoneParam::Gain`).
+    // 5. Verify `G → f → d` works on Rack Patchbay cable and Rack Zones (`ZoneParam::Gain`).
     app.rack_ui_mut().tab = RackTab::Patchbay;
     let first_cab = app.instrument(saw_id).unwrap().rack.zones[0].cables[0].id;
     app.rack_ui_mut().patchbay_cable_id = Some(first_cab);
-    app.press_keys(["&"]).unwrap();
+    app.press_keys(["g", "f", "d"]).unwrap();
     assert_eq!(app.mode_name(), "PICK");
     app.press_keys(["Esc"]).unwrap();
 
@@ -184,16 +184,16 @@ fn universal_links_menu_driver_pills_and_values_consumers_across_decks() {
         })
         .expect("Zone Gain control");
     app.set_control_cursor(zone_gain_idx);
-    app.press_keys(["&"]).unwrap();
+    app.press_keys(["g", "f", "d"]).unwrap();
     assert_eq!(app.mode_name(), "PICK");
     app.press_keys(["Esc"]).unwrap();
 
-    // 6. Verify `&` from Mixer Fader/Pan -> binds Lead Gain to M3, and Detail::Channel shows `M3` pill!
-    app.press_keys(["g", "m"]).unwrap();
+    // 6. Verify `G → f → d` from Mixer Fader/Pan -> binds Lead Gain to M3, and Detail::Channel shows `M3` pill!
+    app.press_keys(["4"]).unwrap();
     app.set_selected_channel(ChannelRef::Channel(lead_ch));
     app.view_state_mut().mixer_slot = MixerSlot::Fader;
     app.press_keys([
-        cadence_app::KeyStep::text("&/Bind to Macro"),
+        cadence_app::KeyStep::text("gfd/Bind to Macro"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::text("/M3"),
@@ -243,7 +243,7 @@ fn universal_links_menu_driver_pills_and_values_consumers_across_decks() {
         .expect("Delay Mix control");
     app.set_control_cursor(mix_idx);
     app.press_keys([
-        cadence_app::KeyStep::text("&/Bind to Macro"),
+        cadence_app::KeyStep::text("gfd/Bind to Macro"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::text("/M4"),
@@ -262,7 +262,7 @@ fn universal_links_menu_driver_pills_and_values_consumers_across_decks() {
         mix_view.driver_pills
     );
 
-    // 8. Verify `&` on a Values node from Bank Material (`gb`) opens downstream consumers menu!
+    // 8. Verify `G → f → d` on a Values node from Bank Material (`G → w`) opens downstream consumers menu!
     let val_node_id = app
         .project()
         .modulations
@@ -274,10 +274,10 @@ fn universal_links_menu_driver_pills_and_values_consumers_across_decks() {
         })
         .unwrap()
         .node;
-    app.press_keys(["g", "b"]).unwrap();
+    app.press_keys(["g", "w"]).unwrap();
     app.view_state_mut().bank_mode = cadence_app::BankMode::Material;
     app.set_selected_node(Some(val_node_id));
-    app.press_keys(["&"]).unwrap();
+    app.press_keys(["g", "f", "d"]).unwrap();
     assert_eq!(app.mode_name(), "PICK");
     app.press_keys(["Esc"]).unwrap();
 }
@@ -312,7 +312,7 @@ fn per_note_control_transform_crud_driver_pills_and_undo() {
     app.set_control_cursor(cutoff_idx);
 
     app.press_keys([
-        cadence_app::KeyStep::text("&/Add per-note Control"),
+        cadence_app::KeyStep::text("gfd/Add per-note Control"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::text("/Lead · B1"),
@@ -323,7 +323,7 @@ fn per_note_control_transform_crud_driver_pills_and_undo() {
         cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap();
-    assert_eq!(app.mode_name(), "NORMAL");
+    assert_eq!(app.mode_name(), "STUDIO");
     assert_eq!(
         app.project().nodes.len(),
         nodes_before + 2,
@@ -391,11 +391,11 @@ fn per_note_control_transform_crud_driver_pills_and_undo() {
     assert!(app.pattern_canvas_focused());
     assert_eq!(app.selected_node(), Some(curve_id));
 
-    // Re-open Detail::Instrument, focus ControlStage, `&` -> Bypass Control cutoff.
+    // Re-open Detail::Instrument, focus ControlStage, `G → f → d` -> Bypass Control cutoff.
     app.open_instrument(saw_id).unwrap();
     app.set_control_cursor(ctrl_row);
     app.press_keys([
-        cadence_app::KeyStep::text("&/Bypass Control"),
+        cadence_app::KeyStep::text("gfd/Bypass Control"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("Enter"),
     ])
@@ -414,10 +414,10 @@ fn per_note_control_transform_crud_driver_pills_and_undo() {
         bypassed_cutoff.driver_pills
     );
 
-    // Re-enable via `&` -> Enable Control cutoff.
+    // Re-enable via `G → f → d` -> Enable Control cutoff.
     app.set_control_cursor(ctrl_row);
     app.press_keys([
-        cadence_app::KeyStep::text("&/Enable Control"),
+        cadence_app::KeyStep::text("gfd/Enable Control"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("Enter"),
     ])
@@ -486,14 +486,14 @@ fn modulation_workflow_targets_focused_mixer_channel_unconfigured_macros_and_aut
         .expect("Echo return")
         .id;
 
-    // 1. From Mixer (`gm`) on Bass channel Pan slot, `ny` must pre-fill Bass Pan (NOT background Saw instrument!).
-    app.press_keys(["g", "m"]).unwrap();
+    // 1. From Mixer (`4`) on Bass channel Pan slot, `Ctrl+n → y` must pre-fill Bass Pan (NOT background Saw instrument!).
+    app.press_keys(["4"]).unwrap();
     app.set_selected_channel(ChannelRef::Channel(bass_ch));
     app.view_state_mut().mixer_slot = MixerSlot::Pan;
     let mods_before = app.project().modulations.len();
-    app.press_keys(["n", "y", "Enter", "Enter", "Enter", "Enter"])
+    app.press_keys(["Ctrl+n", "y", "Enter", "Enter", "Enter", "Enter"])
         .unwrap();
-    assert_eq!(app.mode_name(), "NORMAL");
+    assert_eq!(app.mode_name(), "STUDIO");
     assert_eq!(app.project().modulations.len(), mods_before + 1);
     assert_eq!(
         app.project().modulations.last().unwrap().target,
@@ -503,10 +503,10 @@ fn modulation_workflow_targets_focused_mixer_channel_unconfigured_macros_and_aut
         }
     );
 
-    // 2. From Mixer (`gm`) on Music channel Send slot (Music -> Echo), `ny` pre-fills Send target!
+    // 2. From Mixer (`4`) on Music channel Send slot (Music -> Echo), `Ctrl+n → y` pre-fills Send target!
     app.set_selected_channel(ChannelRef::Channel(music_ch));
     app.view_state_mut().mixer_slot = MixerSlot::Send(0);
-    app.press_keys(["n", "y", "Enter", "Enter", "Enter", "Enter"])
+    app.press_keys(["Ctrl+n", "y", "Enter", "Enter", "Enter", "Enter"])
         .unwrap();
     assert_eq!(
         app.project().modulations.last().unwrap().target,
@@ -516,11 +516,11 @@ fn modulation_workflow_targets_focused_mixer_channel_unconfigured_macros_and_aut
         }
     );
 
-    // 3. Targeting an unconfigured Macro slot (M8) via `ny` atomically creates M8 + Modulation in one transaction!
+    // 3. Targeting an unconfigured Macro slot (M8) via `Ctrl+n → y` atomically creates M8 + Modulation in one transaction!
     // Macro target skips ModParam: /M8<Enter> locks filter, <Enter> selects M8, <Enter> commits Name.
     assert!(app.project().macro_control(7).is_none());
     app.press_keys([
-        cadence_app::KeyStep::stroke("n"),
+        cadence_app::KeyStep::stroke("Ctrl+n"),
         cadence_app::KeyStep::stroke("y"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::text("/M8"),
@@ -529,7 +529,7 @@ fn modulation_workflow_targets_focused_mixer_channel_unconfigured_macros_and_aut
         cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap();
-    assert_eq!(app.mode_name(), "NORMAL");
+    assert_eq!(app.mode_name(), "STUDIO");
     assert!(app.project().macro_control(7).is_some());
     assert_eq!(
         app.project().modulations.last().unwrap().target,
@@ -652,14 +652,14 @@ fn effect_and_channel_links_rows_support_menu_unlink_gs_and_exact_macro_jump() {
         })
         .expect("Detail::Effect MacroBinding row");
 
-    // `&` and `gl` open Links menu on both Effect LINKS rows.
+    // `G → f → d` opens Links menu on both Effect LINKS rows.
     app.set_control_cursor(mod_idx);
-    app.press_keys(["&"]).unwrap();
+    app.press_keys(["g", "f", "d"]).unwrap();
     assert_eq!(app.mode_name(), "PICK");
     app.press_keys(["Esc"]).unwrap();
 
     app.set_control_cursor(mac_idx);
-    app.press_keys(["g", "l"]).unwrap();
+    app.press_keys(["g", "f", "d"]).unwrap();
     assert_eq!(app.mode_name(), "PICK");
     app.press_keys(["Esc"]).unwrap();
 
@@ -670,10 +670,10 @@ fn effect_and_channel_links_rows_support_menu_unlink_gs_and_exact_macro_jump() {
     assert_eq!(app.view_state().macro_cursor, 1);
     assert_eq!(app.view_state().macro_binding_cursor, Some(0));
 
-    // `gs` and `Enter` on Effect ModulationLink jump cleanly to the driving Values node!
+    // `G → e → s` and `Enter` on Effect ModulationLink jump cleanly to the driving Values node!
     app.open_effect(delay_id).unwrap();
     app.set_control_cursor(mod_idx);
-    app.press_keys(["g", "s"]).unwrap();
+    app.press_keys(["g", "e", "s"]).unwrap();
     assert!(app.pattern_canvas_focused());
     assert_eq!(app.selected_node(), Some(val_node));
 
@@ -755,9 +755,9 @@ fn effect_and_channel_links_rows_support_menu_unlink_gs_and_exact_macro_jump() {
     assert!(ch_macro_rows.iter().any(|(_, l)| l.contains("Pan")));
     assert!(ch_macro_rows.iter().any(|(_, l)| l.contains("Send → Echo")));
 
-    // `&` opens links menu, `Enter` jumps to exact Macro binding, and `x` unbinds.
+    // `G → f → d` opens links menu, `Enter` jumps to exact Macro binding, and `x` unbinds.
     app.set_control_cursor(ch_macro_rows[1].0);
-    app.press_keys(["&"]).unwrap();
+    app.press_keys(["g", "f", "d"]).unwrap();
     assert_eq!(app.mode_name(), "PICK");
     app.press_keys(["Esc"]).unwrap();
 
@@ -791,13 +791,15 @@ fn macros_links_filter_env_links_multi_chain_control_and_values_consumers() {
         .expect("Values node")
         .id;
 
-    // 1. Macros `&` on M1 dial header opens driving Modulation menu -> attach song-clock mod to M1!
-    app.press_keys(["g", "k", "1"]).unwrap();
+    // 1. Macros `G → f → d` on M1 dial header opens driving Modulation menu -> attach song-clock mod to M1!
+    app.press_keys(["g", "e", "1"]).unwrap();
+    app.apply_pointer_op(PointerOp::SelectMacro { index: 0 })
+        .unwrap();
     assert!(app.macros_focused());
     assert_eq!(app.view_state().macro_cursor, 0);
-    app.press_keys(["&"]).unwrap();
+    app.press_keys(["g", "f", "d"]).unwrap();
     assert_eq!(app.mode_name(), "PICK");
-    let picker = app.picker_view().expect("Macros & links picker");
+    let picker = app.picker_view().expect("Macros links picker");
     assert!(
         picker
             .items
@@ -820,7 +822,7 @@ fn macros_links_filter_env_links_multi_chain_control_and_values_consumers() {
     })
     .unwrap();
     app.press_keys([
-        cadence_app::KeyStep::text("&/Jump to node"),
+        cadence_app::KeyStep::text("gfd/Jump to node"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("Enter"),
     ])
@@ -859,9 +861,9 @@ fn macros_links_filter_env_links_multi_chain_control_and_values_consumers() {
         app.effect(filter_id).unwrap().1.kind,
         EffectKind::Filter(fp) if fp.env_node_id == Some(val_node)
     ));
-    // `&` opens FilterEnv links menu with Jump + Unlink options.
+    // `G → f → d` opens FilterEnv links menu with Jump + Unlink options.
     app.set_control_cursor(env_src_idx);
-    app.press_keys(["&"]).unwrap();
+    app.press_keys(["g", "f", "d"]).unwrap();
     assert_eq!(app.mode_name(), "PICK");
     let fp_picker = app.picker_view().unwrap();
     assert!(fp_picker
@@ -922,7 +924,7 @@ fn macros_links_filter_env_links_multi_chain_control_and_values_consumers() {
         .expect("Cutoff control");
     app.set_control_cursor(cutoff_idx);
     app.press_keys([
-        cadence_app::KeyStep::text("&/Add per-note Control"),
+        cadence_app::KeyStep::text("gfd/Add per-note Control"),
         "Enter".into(),
         "Enter".into(),
         cadence_app::KeyStep::text(format!("/B{second_pl_bar}")),
@@ -933,7 +935,7 @@ fn macros_links_filter_env_links_multi_chain_control_and_values_consumers() {
         "Enter".into(),
     ])
     .unwrap();
-    assert_eq!(app.mode_name(), "NORMAL");
+    assert_eq!(app.mode_name(), "STUDIO");
     let wrapped_node = app.placement(second_pl_id).unwrap().1.node;
     assert!(
         matches!(
@@ -1132,10 +1134,14 @@ fn jump_to_param_address_covers_all_target_kinds_including_unpinned_rack() {
         .unwrap();
     }
 
-    for (macro_key, targets) in [("5", sound_targets), ("6", score_targets)] {
+    for (macro_idx, targets) in [(4u8, sound_targets), (5u8, score_targets)] {
         for (b_idx, &addr) in targets.iter().enumerate() {
-            app.press_keys(["g", "k", macro_key]).unwrap();
-            app.view_state_mut().macro_binding_cursor = Some(b_idx);
+            app.press_keys(["g", "e", "1"]).unwrap();
+            app.apply_pointer_op(PointerOp::SelectMacroBinding {
+                index: macro_idx,
+                binding: b_idx,
+            })
+            .unwrap();
             app.press_keys(["Enter"]).unwrap();
             match addr {
                 ParamAddress::Rack { instrument, .. } => {
@@ -1212,8 +1218,11 @@ fn jump_to_param_address_covers_all_target_kinds_including_unpinned_rack() {
                     app.press_keys(["Esc"]).unwrap();
                 }
                 ParamAddress::Section { .. } => {
-                    assert_eq!(app.mode_name(), "WORKFLOW");
-                    app.press_keys(["Esc"]).unwrap();
+                    let focused_target = app.control_descriptors()[app.control_cursor()]
+                        .target
+                        .clone();
+                    assert!(matches!(app.detail(), Detail::Section(_)));
+                    assert!(matches!(focused_target, ControlTarget::Param(a) if a == addr));
                 }
                 ParamAddress::Macro { .. } => unreachable!("macros are not bound to macros"),
             }

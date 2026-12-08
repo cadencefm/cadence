@@ -67,11 +67,11 @@ pub fn parse_key_stroke(input: &str) -> Result<KeyEvent> {
         };
         let prefix = &rest[..plus_idx];
         let modifier = match prefix.to_ascii_lowercase().as_str() {
-            "ctrl" | "control" | "c" => KeyModifiers::CONTROL,
-            "alt" | "meta" | "m" => KeyModifiers::ALT,
+            "ctrl" | "control" | "c" | "cmd" | "command" | "super" => KeyModifiers::CONTROL,
+            "alt" | "opt" | "option" | "meta" | "m" => KeyModifiers::ALT,
             "shift" | "s" => KeyModifiers::SHIFT,
             _ => bail!(
-                "Unknown modifier '{prefix}' in key stroke '{input}' (expected Ctrl, Alt, or Shift)"
+                "Unknown modifier '{prefix}' in key stroke '{input}' (expected Cmd, Ctrl, Alt, or Shift)"
             ),
         };
         mods |= modifier;

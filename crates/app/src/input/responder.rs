@@ -1,7 +1,7 @@
-//! Hierarchical scoped `ResponderStack` replacing `Mode` × `ActiveModal` dispatch pyramids.
+//! Hierarchical scoped `ResponderStack` replacing modal `Mode` × `ActiveModal` dispatch.
 //!
 //! Ordered top-down responder chain:
-//! `Confirm -> ValueEntry -> SheetTextCapture -> GlobalEmergency -> Radial -> ModalSheet -> Jam -> InPlaceStageEdit -> ActiveDeck -> GlobalLeader`.
+//! `Confirm -> ValueEntry -> SheetTextCapture -> GlobalEmergency -> Radial -> ModalSheet -> Jam -> StepInsert -> ActiveDeck -> GlobalLeader`.
 
 use super::*;
 use crate::state::{ActiveOverlay, WorkspaceMode};
@@ -16,7 +16,7 @@ pub enum ResponderId {
     Radial,
     ModalSheet,
     Jam,
-    InPlaceStageEdit,
+    StepInsert,
     ActiveDeck,
     GlobalLeader,
 }
@@ -30,7 +30,7 @@ pub(crate) const RESPONDER_STACK: [ResponderId; 10] = [
     ResponderId::Radial,
     ResponderId::ModalSheet,
     ResponderId::Jam,
-    ResponderId::InPlaceStageEdit,
+    ResponderId::StepInsert,
     ResponderId::ActiveDeck,
     ResponderId::GlobalLeader,
 ];
@@ -53,14 +53,14 @@ impl App {
             Some(_) => ResponderId::ModalSheet,
             None => match self.input.workspace_mode {
                 WorkspaceMode::Jam => ResponderId::Jam,
-                WorkspaceMode::Edit | WorkspaceMode::Insert => ResponderId::InPlaceStageEdit,
+                WorkspaceMode::Insert => ResponderId::StepInsert,
                 WorkspaceMode::Normal => ResponderId::ActiveDeck,
             },
         }
     }
 
     /// True when the top overlay currently has an active text-entry buffer that must capture
-    /// printable characters and `Ctrl+u` without leaking to deck/leader bindings.
+    /// printable characters and `Ctrl+u` without leaking to deck/pie bindings.
     pub(crate) fn top_overlay_captures_text(&self) -> bool {
         match self.overlays.top() {
             Some(
@@ -79,6 +79,28 @@ impl App {
             Some(ActiveOverlay::Settings) => self.settings_ui.editing.is_some(),
             _ => false,
         }
+    }
+
+    /// True when pressing a left-hand Pie key (`Q`, `G`, `T`, `Z`, `V`) in the GUI should bloom
+    /// a cursor-anchored Marking-Menu Pie immediately (`0ms`) instead of typing into an overlay
+    /// or `Phrase Bloom` halo.
+    pub fn can_open_workspace_pie_key(&self, pie_char: char) -> bool {
+        let lower = pie_char.to_ascii_lowercase();
+        if !matches!(lower, 'q' | 'g' | 't' | 'z' | 'v') {
+            return false;
+        }
+        if !self.overlays.is_empty() {
+            return false;
+        }
+        if self.input.workspace_mode != WorkspaceMode::Normal {
+            return false;
+        }
+        if self.is_compose_halo_active() && matches!(lower, 'g' | 't' | 'z') {
+            // In `Phrase Bloom` Compose Halo, `T`/`G` are Oct ↑/↓ and `Z` cycles chord voicing,
+            // while `Q` (Context Pie) and `V` (Lens Pie) remain active!
+            return false;
+        }
+        true
     }
 
     pub(super) fn evaluate_responder_stack(
@@ -102,7 +124,7 @@ impl App {
         key: KeyEvent,
         sustain_notes: bool,
     ) -> ResponderDecision {
-        // Emergency `Home` panic stop and `Ctrl+c` universal cancel/quit preempt all responders.
+        // Emergency `Home` panic stop and `Cmd/Ctrl+Q` universal quit preempt all responders.
         if matches!(responder, ResponderId::Confirm) {
             if key.code == KeyCode::Home {
                 self.input.count = None;
@@ -114,13 +136,17 @@ impl App {
             }
             if key.modifiers.contains(KeyModifiers::CONTROL) {
                 let (norm, shifted) = crate::commands::normalize_chord_key(key);
-                if !shifted && norm == KeyCode::Char('c') {
+                if norm == KeyCode::Char('q') {
                     if key.kind == KeyEventKind::Repeat {
                         return ResponderDecision::Consumed(Ok(Outcome::default()));
                     }
-                    return ResponderDecision::Consumed(
-                        self.execute_chord_verb(crate::commands::ChordVerb::CancelOrQuit),
-                    );
+                    return ResponderDecision::Consumed(Ok(self.request_quit()));
+                }
+                if !shifted && norm == KeyCode::Char('c') && !self.overlays.is_empty() {
+                    if key.kind == KeyEventKind::Repeat {
+                        return ResponderDecision::Consumed(Ok(Outcome::default()));
+                    }
+                    return ResponderDecision::Consumed(self.dismiss_active_overlay());
                 }
             }
         }
@@ -160,7 +186,6 @@ impl App {
                 if key.modifiers.contains(KeyModifiers::ALT) {
                     return ResponderDecision::Consumed(Ok(Outcome::default()));
                 }
-                // Allow global chords valid for this overlay (e.g. `Ctrl+Shift+J` in preview browsers).
                 if key.modifiers.contains(KeyModifiers::CONTROL) {
                     let ctx = self.chord_context();
                     if let Some(binding) = crate::commands::resolve_chord_binding(ctx, key) {
@@ -191,7 +216,7 @@ impl App {
                     self.input.lane_layer = None;
                 }
 
-                // 2. Global `Ctrl` / `Ctrl+Shift` chords allowed in the current chord context.
+                // 2. Global CUA `Cmd/Ctrl` & `Cmd/Ctrl+Shift` chords allowed in the current context.
                 if key.modifiers.contains(KeyModifiers::CONTROL) {
                     let ctx = self.chord_context();
                     if let Some(binding) = crate::commands::resolve_chord_binding(ctx, key) {
@@ -222,9 +247,6 @@ impl App {
             }
 
             ResponderId::Jam => {
-                // When no overlay is open, `Alt+<key>` activates the live performance layer
-                // across all workspace modes (`Normal`, `Edit`, `Insert`, `Jam`), and unbound
-                // `Ctrl+<key>` chords are swallowed cleanly before reaching bare deck keys.
                 if key.modifiers.contains(KeyModifiers::ALT) {
                     return ResponderDecision::Consumed(
                         self.handle_alt(key)
@@ -232,6 +254,12 @@ impl App {
                     );
                 }
                 if key.modifiers.contains(KeyModifiers::CONTROL) {
+                    if self.input.workspace_mode == WorkspaceMode::Jam
+                        && matches!(key.code, KeyCode::Char('c' | 'C'))
+                        && key.kind != KeyEventKind::Repeat
+                    {
+                        return ResponderDecision::Consumed(Ok(self.leave_jam()));
+                    }
                     return ResponderDecision::Consumed(Ok(Outcome::default()));
                 }
                 if self.input.workspace_mode != WorkspaceMode::Jam {
@@ -240,28 +268,15 @@ impl App {
                 ResponderDecision::Consumed(self.handle_jam(key, sustain_notes))
             }
 
-            ResponderId::InPlaceStageEdit => match self.input.workspace_mode {
-                WorkspaceMode::Edit => {
-                    if key.code == KeyCode::Esc {
-                        return ResponderDecision::Consumed(self.handle_escape());
-                    }
-                    if !key
-                        .modifiers
-                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
-                        && matches!(key.code, KeyCode::Char('?' | ':'))
-                    {
-                        return ResponderDecision::Pass;
-                    }
-                    ResponderDecision::Consumed(self.handle_edit_key(key))
+            ResponderId::StepInsert => {
+                if self.input.workspace_mode != WorkspaceMode::Insert {
+                    return ResponderDecision::Pass;
                 }
-                WorkspaceMode::Insert => {
-                    if key.code == KeyCode::Esc {
-                        return ResponderDecision::Consumed(self.handle_escape());
-                    }
-                    ResponderDecision::Consumed(self.handle_insert(key))
+                if key.code == KeyCode::Esc {
+                    return ResponderDecision::Consumed(self.handle_escape());
                 }
-                WorkspaceMode::Normal | WorkspaceMode::Jam => ResponderDecision::Pass,
-            },
+                ResponderDecision::Consumed(self.handle_insert(key))
+            }
 
             ResponderId::ActiveDeck => {
                 if self.input.workspace_mode != WorkspaceMode::Normal {
@@ -269,6 +284,9 @@ impl App {
                 }
                 if key.code == KeyCode::Esc {
                     return ResponderDecision::Consumed(self.handle_escape());
+                }
+                if let Some(res) = self.handle_phrase_bloom_key(key) {
+                    return ResponderDecision::Consumed(res);
                 }
                 ResponderDecision::Consumed(self.handle_normal_key(key))
             }
@@ -286,23 +304,27 @@ impl App {
                         self.open_help_overlay();
                         ResponderDecision::Consumed(Ok(Outcome::default()))
                     }
-                    KeyCode::Char(':') => {
+                    KeyCode::Char('`' | ':') => {
                         self.open_palette(String::new());
                         ResponderDecision::Consumed(Ok(Outcome::default()))
                     }
-                    KeyCode::Char(';') => {
+                    KeyCode::Char('q' | 'Q') => {
                         ResponderDecision::Consumed(self.open_radial_from_focus())
                     }
-                    KeyCode::Char('g') => {
+                    KeyCode::Char('g' | 'G') => {
                         self.open_leader_radial(crate::RadialLeader::Go);
                         ResponderDecision::Consumed(Ok(Outcome::default()))
                     }
-                    KeyCode::Char('t') => {
+                    KeyCode::Char('t' | 'T') => {
                         self.open_leader_radial(crate::RadialLeader::Transport);
                         ResponderDecision::Consumed(Ok(Outcome::default()))
                     }
-                    KeyCode::Char('z') => {
+                    KeyCode::Char('z' | 'Z') => {
                         self.open_leader_radial(crate::RadialLeader::Window);
+                        ResponderDecision::Consumed(Ok(Outcome::default()))
+                    }
+                    KeyCode::Char('v' | 'V') => {
+                        self.open_leader_radial(crate::RadialLeader::Lens);
                         ResponderDecision::Consumed(Ok(Outcome::default()))
                     }
                     _ => ResponderDecision::Pass,

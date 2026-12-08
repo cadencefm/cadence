@@ -1074,15 +1074,15 @@ pub fn draw_deck_frame_with_badge_hit(
         mode,
     } = *spec;
     let is_jam = focused && mode == UiModeKind::Jam;
-    let is_edit = focused && mode == UiModeKind::Edit;
+    let is_compose = focused && mode == UiModeKind::Compose;
     let header_accent = if is_jam {
         theme.accent.jam
-    } else if is_edit {
+    } else if is_compose {
         theme.accent.edit
     } else {
         accent
     };
-    let border_col = if is_jam || is_edit {
+    let border_col = if is_jam || is_compose {
         theme.subtle_border(header_accent)
     } else if focused {
         theme.subtle_border(accent)
@@ -1108,8 +1108,8 @@ pub fn draw_deck_frame_with_badge_hit(
         .inset(DECK_FRAME_BORDER_INSET, DECK_FRAME_BORDER_INSET)
         .split_top(header_h);
     let (hdr_top, hdr_bot) = if focused {
-        let top_emph = if is_jam || is_edit { 0.36 } else { 0.22 };
-        let bot_emph = if is_jam || is_edit { 0.16 } else { 0.08 };
+        let top_emph = if is_jam || is_compose { 0.36 } else { 0.22 };
+        let bot_emph = if is_jam || is_compose { 0.16 } else { 0.08 };
         (
             theme.tint_surface(header_accent, top_emph),
             theme.tint_surface(header_accent, bot_emph),
@@ -1399,7 +1399,7 @@ mod tests {
                 tab_hits: &[],
                 active_accent: theme.accent.focus,
                 badge: Some(("Z1/4 Kick · C1–C2", theme.accent.routing)),
-                right_hint: Some("H/L tab · h/l mod · j/k param"),
+                right_hint: Some("Drag knobs · Q bind pie · V tab"),
             },
             &theme,
         );
@@ -1408,7 +1408,7 @@ mod tests {
         assert_eq!(rack_dl.base.texts[1].text, "Patchbay");
         assert_eq!(rack_dl.base.texts[2].text, "Zones");
         assert!(rack_dl.base.texts[3].text.contains("Z1/4"));
-        assert!(rack_dl.base.texts[4].text.contains("H/L tab"));
+        assert!(rack_dl.base.texts[4].text.contains("Drag knobs"));
         for pair in rack_dl.base.texts.windows(2) {
             assert!(
                 pair[0].rect.right() <= pair[1].rect.x + 1.0,
@@ -1586,25 +1586,23 @@ mod tests {
             master_peak_right_db: " -2.9".into(),
             master_clipped: false,
             master_hot: true,
-            mode_name: "NORMAL",
+            mode_name: "STUDIO",
             mode_kind: UiModeKind::Normal,
             mode_badge_tone: ChromeModeBadgeTone::Focus,
             pending_key_count: None,
             chain: "Arrange · Placements · Lead Lane · Placement 04 · Pattern Moving Lead · Rack Acid Synth · Master Bus".into(),
             search_line: None,
             hints: vec![
-                ("hjkl".into(), "move".into()),
-                ("H/L".into(), "section".into()),
-                ("e".into(), "edit".into()),
-                ("=/-".into(), "zoom".into()),
-                ("Enter".into(), "open/place".into()),
-                ("r".into(), "sec/lane".into()),
-                ("d/x/X".into(), "dup/del/del sec".into()),
-                ("y/p".into(), "yank/paste".into()),
-                ("m/s/f".into(), "mute/solo/fold".into()),
-                ("v".into(), "view".into()),
+                ("Drag".into(), "move".into()),
+                ("C".into(), "create".into()),
+                ("D/X".into(), "dup/del".into()),
+                ("W/S".into(), "mute/solo".into()),
+                ("R".into(), "edit".into()),
+                ("A".into(), "audition".into()),
+                ("F".into(), "fit".into()),
+                ("V/Q".into(), "lens/pie".into()),
             ],
-            status: "Yanked 16 note steps (bars 1–2) · press p to paste after cursor or P to overwrite at cursor bar".into(),
+            status: "Copied 16 note steps (bars 1–2) to clipboard · press Cmd/Ctrl+V to paste or Shift+Click to extend".into(),
             status_alert: false,
             trail: Vec::new(),
         }

@@ -8,8 +8,7 @@ use crate::layout::{Deck, DeckKind, Target};
 use cadence_core::dsp::{
     default_zero_snap_radius, detect_grid_slices, detect_transient_slices, fade_sample_buffers,
     normalize_sample_buffers, reverse_sample_buffers, slice_regions, snap_to_zero_crossing,
-    trim_sample_buffers, DEFAULT_NORMALIZE_TARGET_DBFS, MAX_NORMALIZE_TARGET_DBFS,
-    MIN_NORMALIZE_TARGET_DBFS,
+    trim_sample_buffers, MAX_NORMALIZE_TARGET_DBFS, MIN_NORMALIZE_TARGET_DBFS,
 };
 use cadence_core::rack::{module_sample_key, SampleLoopMode, SamplerModule, MAX_ZONES};
 use cadence_core::sampler::{
@@ -265,7 +264,7 @@ impl App {
             return Ok(Outcome::default());
         }
         anyhow::bail!(
-            "No Sampler instrument in project · press B to browse samples or n to create a Sampler"
+            "No Sampler instrument in project · press Cmd/Ctrl+B to browse samples or C to create a Sampler"
         )
     }
 
@@ -316,7 +315,7 @@ impl App {
             return;
         };
         let Some(sample) = self.loaded_sample_for(instrument, zone, module) else {
-            self.status = "Sample deck (no file loaded) · B browse samples".into();
+            self.status = "Sample deck (no file loaded) · Cmd/Ctrl+B browse samples".into();
             return;
         };
         let frames = sample.frames;
@@ -343,7 +342,7 @@ impl App {
             "FREE"
         };
         self.status = format!(
-            "Sample · {time_str} (f{cursor}){slice_hint} · {snap} · e edit · E wav ops · A play · K kit"
+            "Sample · {time_str} (f{cursor}){slice_hint} · {snap} · Drag flags/knobs · A play · C slice · Q/R-Click pie"
         );
     }
 
@@ -440,102 +439,6 @@ impl App {
         self.update_sample_deck_status(inst, zone, module);
     }
 
-    /// Page Sample deck cursor forward/backward by 50% of the visible window (`PgUp`/`PgDn`).
-    pub(crate) fn navigate_sample_deck_page(&mut self, forward: bool, count: usize) {
-        let Some((inst, zone, module)) = self.focused_sample_target() else {
-            return;
-        };
-        let Some(sample) = self.loaded_sample_for(inst, zone, module) else {
-            return;
-        };
-        let frames = sample.frames;
-        if frames == 0 {
-            return;
-        }
-        let (vs, ve) = sample_deck_window(
-            self.sample_ui.cursor_frame,
-            frames,
-            self.sample_ui.zoom,
-            self.sample_ui.view_start_frame,
-        );
-        let vis = ve.saturating_sub(vs).max(1);
-        let stride = (vis / 2).max(1).saturating_mul(count.max(1));
-        self.sample_ui.cursor_frame = if forward {
-            self.sample_ui
-                .cursor_frame
-                .saturating_add(stride)
-                .min(frames - 1)
-        } else {
-            self.sample_ui.cursor_frame.saturating_sub(stride)
-        };
-        let (nvs, _) =
-            sample_deck_window(self.sample_ui.cursor_frame, frames, self.sample_ui.zoom, vs);
-        self.sample_ui.view_start_frame = nvs;
-        self.update_sample_deck_status(inst, zone, module);
-    }
-
-    /// Scrub the Sample deck cursor (`h`/`l` fine, `H`/`L` coarse) without mutating project state.
-    pub(crate) fn scrub_sample_deck(&mut self, dir: isize, coarse: bool, count: usize) {
-        let Some((inst, zone, module)) = self.focused_sample_target() else {
-            return;
-        };
-        let frames = self
-            .loaded_sample_for(inst, zone, module)
-            .map_or(0, |s| s.frames);
-        if frames == 0 {
-            self.status = "No sample loaded · press B to browse samples".into();
-            return;
-        }
-        let (vs, ve) = sample_deck_window(
-            self.sample_ui.cursor_frame,
-            frames,
-            self.sample_ui.zoom,
-            self.sample_ui.view_start_frame,
-        );
-        let vis = ve.saturating_sub(vs).max(1);
-        let base = if coarse {
-            (vis / 10).max(1)
-        } else {
-            (vis / 100).max(1)
-        };
-        let delta = base.saturating_mul(count.max(1));
-        self.sample_ui.cursor_frame = if dir < 0 {
-            self.sample_ui.cursor_frame.saturating_sub(delta)
-        } else {
-            self.sample_ui
-                .cursor_frame
-                .saturating_add(delta)
-                .min(frames - 1)
-        };
-        let (nvs, _) =
-            sample_deck_window(self.sample_ui.cursor_frame, frames, self.sample_ui.zoom, vs);
-        self.sample_ui.view_start_frame = nvs;
-        self.update_sample_deck_status(inst, zone, module);
-    }
-
-    pub(crate) fn step_sample_toolbar(&mut self, delta: isize) {
-        if self.focused_sample_target().is_none() {
-            return;
-        }
-        self.sample_ui.toolbar_field = self.sample_ui.toolbar_field.step(delta);
-        self.status = format!(
-            "Sample control: {} · e edit · Enter exact",
-            self.sample_ui.toolbar_field.label()
-        );
-    }
-
-    pub(crate) fn toggle_sample_zero_snap(&mut self) {
-        if self.focused_sample_target().is_none() {
-            return;
-        }
-        self.sample_ui.snap_zero = !self.sample_ui.snap_zero;
-        self.status = if self.sample_ui.snap_zero {
-            "Zero-crossing snap: ON".into()
-        } else {
-            "Zero-crossing snap: OFF (free sample-accurate placement)".into()
-        };
-    }
-
     pub(crate) fn sample_deck_browse_assign(&mut self) -> Result<Outcome> {
         let Some((inst, zone, module)) = self.focused_sample_target() else {
             return self.browse_samples();
@@ -545,115 +448,6 @@ impl App {
             zone_id: zone,
             module_id: Some(module),
         })
-    }
-
-    pub(crate) fn sample_deck_trim(&mut self) -> Option<Result<Outcome>> {
-        let (inst, zone, module) = self.focused_sample_target()?;
-        Some(self.apply(Action::ProcessSample {
-            instrument: inst,
-            zone,
-            module,
-            edit: SampleEditOp::Trim,
-        }))
-    }
-
-    pub(crate) fn sample_deck_normalize(&mut self) -> Option<Result<Outcome>> {
-        let (inst, zone, module) = self.focused_sample_target()?;
-        Some(self.apply(Action::ProcessSample {
-            instrument: inst,
-            zone,
-            module,
-            edit: SampleEditOp::Normalize {
-                target_dbfs: DEFAULT_NORMALIZE_TARGET_DBFS,
-            },
-        }))
-    }
-
-    pub(crate) fn sample_deck_write_riff(&mut self) -> Option<Result<Outcome>> {
-        let (inst, zone, module) = self.focused_sample_target()?;
-        Some(self.apply(Action::WriteSampleRiffMetadata {
-            instrument: inst,
-            zone,
-            module,
-        }))
-    }
-
-    pub(crate) fn jump_sample_marker(
-        &mut self,
-        inst: Id,
-        zone: u16,
-        module: u16,
-        forward: bool,
-        count: usize,
-    ) -> Outcome {
-        let Some(smp) = self.sampler_module_at(inst, zone, module).cloned() else {
-            return Outcome::default();
-        };
-        let Some(sample) = self.loaded_sample_for(inst, zone, module) else {
-            return Outcome::default();
-        };
-        let frames = sample.frames;
-        if frames == 0 {
-            return Outcome::default();
-        }
-        let (start, end) = effective_sampler_bounds(&smp, frames);
-        let mut markers: Vec<usize> = Vec::with_capacity(smp.slices.len() + 2);
-        markers.push(start);
-        for s in &smp.slices {
-            if s.frame < frames {
-                markers.push(s.frame);
-            }
-        }
-        markers.push(end.saturating_sub(1));
-        markers.sort_unstable();
-        markers.dedup();
-        if markers.is_empty() {
-            return Outcome::default();
-        }
-        let mut cur = self.sample_ui.cursor_frame.min(frames - 1);
-        for _ in 0..count.max(1) {
-            if forward {
-                if let Some(&next) = markers.iter().find(|&&m| m > cur) {
-                    cur = next;
-                } else {
-                    break;
-                }
-            } else if let Some(&prev) = markers.iter().rev().find(|&&m| m < cur) {
-                cur = prev;
-            } else {
-                break;
-            }
-        }
-        self.sample_ui.cursor_frame = cur;
-        let (vs, _) = sample_deck_window(
-            cur,
-            frames,
-            self.sample_ui.zoom,
-            self.sample_ui.view_start_frame,
-        );
-        self.sample_ui.view_start_frame = vs;
-        self.update_sample_deck_status(inst, zone, module);
-        Outcome::default()
-    }
-
-    pub(crate) fn set_sample_crop_from_cursor(
-        &mut self,
-        inst: Id,
-        zone: u16,
-        module: u16,
-        is_end: bool,
-    ) -> Result<Outcome> {
-        let sample = self
-            .loaded_sample_for(inst, zone, module)
-            .context("Load a sample first (press B)")?;
-        ensure!(sample.frames > 16, "Sample is too short to crop");
-        let cursor = self.sample_ui.cursor_frame.min(sample.frames - 1);
-        let (start, end) = if is_end {
-            (None, Some(cursor))
-        } else {
-            (Some(cursor), None)
-        };
-        self.set_sample_crop_bounds(inst, zone, module, start, end, true, true, None)
     }
 
     /// Single-point-of-truth crop-bound clamping (`min_span = 16`, optional zero-crossing snap,
@@ -729,26 +523,6 @@ impl App {
         self.set_sampler_region_with_coalesce(
             inst, zone, module, new_start, new_end, None, None, None, None, coalesce,
         )
-    }
-
-    pub(crate) fn set_sample_loop_from_cursor(
-        &mut self,
-        inst: Id,
-        zone: u16,
-        module: u16,
-        is_end: bool,
-    ) -> Result<Outcome> {
-        let sample = self
-            .loaded_sample_for(inst, zone, module)
-            .context("Load a sample first (press B)")?;
-        ensure!(sample.frames > 16, "Sample is too short to loop");
-        let cursor = self.sample_ui.cursor_frame.min(sample.frames - 1);
-        let (start, end) = if is_end {
-            (None, Some(cursor))
-        } else {
-            (Some(cursor), None)
-        };
-        self.set_sample_loop_bounds(inst, zone, module, start, end, true, true, None)
     }
 
     /// Single-point-of-truth loop-bound clamping (`min_span = 16` inside active crop bounds,
@@ -849,34 +623,6 @@ impl App {
         )
     }
 
-    pub(crate) fn cycle_sample_loop_mode(
-        &mut self,
-        inst: Id,
-        zone: u16,
-        module: u16,
-    ) -> Result<Outcome> {
-        let smp = self
-            .sampler_module_at(inst, zone, module)
-            .context("Sampler module missing")?
-            .clone();
-        let next = match smp.loop_mode {
-            SampleLoopMode::Off => SampleLoopMode::Forward,
-            SampleLoopMode::Forward => SampleLoopMode::PingPong,
-            SampleLoopMode::PingPong => SampleLoopMode::Off,
-        };
-        self.apply(Action::SetSamplerRegion {
-            instrument: inst,
-            zone,
-            module,
-            sample_start: None,
-            sample_end: None,
-            loop_mode: Some(next),
-            loop_start: None,
-            loop_end: None,
-            loop_xfade_ms: None,
-        })
-    }
-
     pub(crate) fn split_sample_at_cursor(
         &mut self,
         inst: Id,
@@ -889,7 +635,7 @@ impl App {
             .clone();
         let sample = self
             .loaded_sample_for(inst, zone, module)
-            .context("Load a sample first (press B)")?;
+            .context("Load a sample first (press Cmd/Ctrl+B)")?;
         let frames = sample.frames;
         ensure!(frames > 16, "Sample is too short to slice");
         let (start, end) = effective_sampler_bounds(&smp, frames);
@@ -995,7 +741,7 @@ impl App {
             .clone();
         let sample = self
             .loaded_sample_for(inst, zone, module)
-            .context("Load a sample first (press B)")?;
+            .context("Load a sample first (press Cmd/Ctrl+B)")?;
         let (start, end) = effective_sampler_bounds(&smp, sample.frames);
         let frames = detect_transient_slices(
             &sample.left,
@@ -1019,7 +765,7 @@ impl App {
             slices,
         })?;
         self.status = format!(
-            "Auto-sliced {count} transient{} (sens {:.0}%, gap {:.0}ms) · K converts to Rack Kit",
+            "Auto-sliced {count} transient{} (sens {:.0}%, gap {:.0}ms) · Q → Kit converts to Rack Kit",
             if count == 1 { "" } else { "s" },
             self.sample_ui.sensitivity * 100.0,
             self.sample_ui.min_gap_ms
@@ -1034,7 +780,7 @@ impl App {
             .clone();
         let sample = self
             .loaded_sample_for(inst, zone, module)
-            .context("Load a sample first (press B)")?;
+            .context("Load a sample first (press Cmd/Ctrl+B)")?;
         let (start, end) = effective_sampler_bounds(&smp, sample.frames);
         let divs = self.sample_ui.grid_divisions.clamp(2, 32);
         let frames = detect_grid_slices(
@@ -1058,7 +804,7 @@ impl App {
             slices,
         })?;
         self.status = format!(
-            "Grid-sliced into {count} equal region{} · K converts to Rack Kit",
+            "Grid-sliced into {count} equal region{} · Q → Kit converts to Rack Kit",
             if count == 1 { "" } else { "s" }
         );
         Ok(out)
@@ -1076,7 +822,7 @@ impl App {
             .clone();
         ensure!(
             !smp.slices.is_empty(),
-            "No slice markers to rename · press e then s, d, or D first"
+            "No slice markers to rename · press C or Q pie to slice first"
         );
         let frames = self
             .loaded_sample_for(inst, zone, module)
@@ -1107,7 +853,7 @@ impl App {
             .clone();
         let sample = self
             .loaded_sample_for(inst, zone, module)
-            .context("Load a sample first (press B)")?;
+            .context("Load a sample first (press Cmd/Ctrl+B)")?;
         let (start, end) = effective_sampler_bounds(&smp, sample.frames);
         let regions = slice_regions(&smp.slices, start, end);
         let (a_start, a_end, label) = if let Some(idx) =
@@ -1288,12 +1034,11 @@ impl App {
             .context("Sampler module missing")?
             .clone();
         let Some(sample) = self.loaded_sample_for(inst, zone, module) else {
-            self.status = "No sample loaded · press B to browse samples".into();
+            self.status = "No sample loaded · press Cmd/Ctrl+B to browse samples".into();
             return Ok(Outcome::default());
         };
         if smp.slices.is_empty() {
-            self.status =
-                "No slice marker to nudge · press s, d, or D in e Edit to add slices".into();
+            self.status = "No slice marker to nudge · press C or Q pie to add slices".into();
             return Ok(Outcome::default());
         }
         let frames = sample.frames;
@@ -2001,7 +1746,7 @@ impl App {
             .clone();
         let sample = self
             .loaded_sample_for(instrument, zone, module)
-            .context("Load a sample first (press B)")?;
+            .context("Load a sample first (press Cmd/Ctrl+B)")?;
         let total_frames = sample.frames;
         ensure!(total_frames > 0, "Sample has zero audio frames");
         let (crop_start, crop_end) = effective_sampler_bounds(&smp, total_frames);
@@ -2012,7 +1757,7 @@ impl App {
             SampleEditOp::Trim => {
                 ensure!(
                     crop_start > 0 || crop_end < total_frames,
-                    "Set crop bounds in e Edit ([ and ]) before trimming to a new WAV"
+                    "Set crop bounds (drag flags or Q pie) before trimming to a new WAV"
                 );
                 let (nl, nr) = trim_sample_buffers(
                     &sample.left,

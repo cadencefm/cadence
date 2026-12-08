@@ -9,17 +9,12 @@ impl App {
         res
     }
 
-    pub(super) fn focus_spot_if_focusable(&mut self, spot: Spot) {
+    pub(crate) fn focus_spot_if_focusable(&mut self, spot: Spot) {
         if self.layout.deck(spot).is_some_and(|d| d.kind.focusable()) {
             let prev = self.layout.focus();
             self.stash_focused();
             if self.layout.set_focus(spot) {
-                if spot != prev
-                    && matches!(
-                        self.input.workspace_mode,
-                        state::WorkspaceMode::Edit | state::WorkspaceMode::Insert
-                    )
-                {
+                if spot != prev && self.input.workspace_mode == state::WorkspaceMode::Insert {
                     self.input.workspace_mode = state::WorkspaceMode::Normal;
                 }
                 self.load_focused();
@@ -78,6 +73,7 @@ impl App {
                     })
                 {
                     self.set_arrange_cursor(None, start_step);
+                    self.open_section_detail(instance_id, false);
                     let bar = self
                         .doc
                         .project()
@@ -89,8 +85,13 @@ impl App {
                 }
                 Ok(Outcome::default())
             }
+            PointerOp::OpenArrangeSection { instance_id } => {
+                self.open_section_detail(instance_id, true);
+                Ok(Outcome::default())
+            }
             PointerOp::SelectArrangeLane { lane_id } => {
                 if self.lane(lane_id).is_some() {
+                    self.seed_cursor_from_playhead_for_deck(DeckKind::Arrange);
                     self.suspend_follow();
                     self.selected_lane = Some(lane_id);
                     self.select_at_cursor();
@@ -151,6 +152,11 @@ impl App {
                 self.record_pointer_drag_edit(&out);
                 Ok(out)
             }
+            PointerOp::DuplicateArrangePlacement {
+                lane_id,
+                placement_id,
+                new_start_step,
+            } => self.duplicate_placement_to(placement_id, Some(lane_id), Some(new_start_step)),
             PointerOp::ResizeArrangePlacement {
                 lane_id,
                 placement_id,
@@ -186,8 +192,48 @@ impl App {
                 self.clamp_note_voice();
                 Ok(Outcome::default())
             }
+            PointerOp::SelectPatternNote { step, voice } => {
+                self.suspend_follow();
+                let max_step = self.current_length().saturating_sub(1);
+                self.cursor = step.min(max_step);
+                self.note_voice = voice;
+                self.clamp_note_voice();
+                Ok(Outcome::default())
+            }
             PointerOp::TogglePatternNote { step, midi } => {
                 self.pointer_toggle_pattern_note(step, midi)
+            }
+            PointerOp::DeletePatternNote { step, midi } => self.delete_step_note_midi(step, midi),
+            PointerOp::MovePatternNote {
+                from_step,
+                from_midi,
+                to_step,
+                to_midi,
+            } => {
+                let node = self.selected_node.unwrap_or(0);
+                let key = self.pointer_coalesce_key(CoalesceKey::NodeStep {
+                    node,
+                    scope: self.scope,
+                    step: to_step,
+                });
+                let out = self.move_or_duplicate_step_note(
+                    from_step,
+                    from_midi,
+                    to_step,
+                    to_midi,
+                    false,
+                    Some(key),
+                )?;
+                self.record_pointer_drag_edit(&out);
+                Ok(out)
+            }
+            PointerOp::DuplicatePatternNote {
+                from_step,
+                from_midi,
+                to_step,
+                to_midi,
+            } => {
+                self.move_or_duplicate_step_note(from_step, from_midi, to_step, to_midi, true, None)
             }
             PointerOp::SetPatternNoteGate { step, voice, gate } => {
                 self.pointer_set_pattern_note_gate(step, voice, gate)
@@ -229,9 +275,6 @@ impl App {
             }
             PointerOp::ActivatePatternComposePetal { index } => {
                 self.suspend_follow();
-                if self.view_state.pattern_compose.active {
-                    self.input.workspace_mode = state::WorkspaceMode::Edit;
-                }
                 self.apply_compose_petal_by_index(index)
             }
             PointerOp::TogglePatternGhosts => Ok(self.toggle_pattern_ghosts()),
@@ -337,7 +380,15 @@ impl App {
                 self.select_control(row);
                 Ok(Outcome::default())
             }
+            PointerOp::NudgeControlRow { row, delta } => {
+                self.select_control(row);
+                let out = self.nudge_control(delta, false, self.pointer_drag.active)?;
+                self.record_pointer_drag_edit(&out);
+                Ok(out)
+            }
             PointerOp::OpenFocusedControl => self.open_current(),
+            PointerOp::ResetFocusedControl => self.reset_focused_control(),
+            PointerOp::ResetParam { address } => self.reset_param_default(address),
             PointerOp::OpenParamValueInput { address } => {
                 self.begin_param_value_input(address, String::new())
             }
@@ -368,6 +419,7 @@ impl App {
                     self.selected_channel = channel;
                     self.clamp_mixer_slot();
                     self.follow_deck();
+                    self.status = self.mixer_slot_status();
                 }
                 Ok(Outcome::default())
             }
@@ -494,12 +546,42 @@ impl App {
                 }
                 Ok(Outcome::default())
             }
+            PointerOp::NudgeSampleToolbar { field_idx, delta } => {
+                if let Some(&field) = SampleToolbarField::ALL.get(field_idx) {
+                    self.sample_ui.toolbar_field = field;
+                    let out = self.nudge_sample_deck(delta, false, self.pointer_drag.active)?;
+                    self.record_pointer_drag_edit(&out);
+                    return Ok(out);
+                }
+                Ok(Outcome::default())
+            }
+            PointerOp::ResetSampleToolbar { field_idx } => {
+                if let Some(&field) = SampleToolbarField::ALL.get(field_idx) {
+                    self.sample_ui.toolbar_field = field;
+                    return self.reset_sample_deck_focused();
+                }
+                Ok(Outcome::default())
+            }
+            PointerOp::OpenSampleToolbarValueInput { field_idx } => {
+                if let Some(&field) = SampleToolbarField::ALL.get(field_idx) {
+                    self.sample_ui.toolbar_field = field;
+                    return self.begin_sample_toolbar_value_input(field);
+                }
+                Ok(Outcome::default())
+            }
 
             // ── Bank, Macros, Graphs, Devices, Overlays ──
             PointerOp::LaunchBankSection { index } => {
                 if let Some(section_id) = self.effective_bank_sections().get(index).copied() {
+                    self.open_section_detail(section_id, false);
                     let key_hint = self.section_key_char(section_id);
                     return self.trigger_section_jump_by_id(section_id, key_hint);
+                }
+                Ok(Outcome::default())
+            }
+            PointerOp::OpenBankSectionDetail { index } => {
+                if let Some(section_id) = self.effective_bank_sections().get(index).copied() {
+                    self.open_section_detail(section_id, true);
                 }
                 Ok(Outcome::default())
             }
@@ -624,12 +706,10 @@ impl App {
                 self.devices.tab = tab;
                 self.status = match tab {
                     DevicesTab::Audio => {
-                        "Devices · Audio · H/L tab · j/k row · w/b group · e edit · Enter pick/run · r rescan"
-                            .into()
+                        "Devices · Audio · click row to pick/run · R rescan".into()
                     }
                     DevicesTab::Midi => {
-                        "Devices · MIDI · H/L tab · j/k row · w/b group · e edit · Enter pick/learn · a add · r rescan"
-                            .into()
+                        "Devices · MIDI · click row to pick/learn · C add · R rescan".into()
                     }
                 };
                 Ok(Outcome::default())
@@ -685,17 +765,26 @@ impl App {
             }
             PointerOp::ActivateRadialPetal { index } => self.activate_radial_petal(index),
             PointerOp::ScrubRadialPetal { index, norm } => {
-                let addr = self
+                let kind = self
                     .radial()
                     .and_then(crate::radial::RadialMenuState::active_ring)
                     .and_then(|r| r.petals.get(index))
-                    .and_then(|p| match p.kind {
-                        crate::radial::RadialPetalKind::Sculpt { address, .. } => Some(address),
-                        _ => None,
-                    });
-                let key = match addr {
-                    Some(address) => self.pointer_param_coalesce_key(address),
-                    None => self.pointer_coalesce_key(CoalesceKey::PointerDrag(
+                    .map(|p| p.kind.clone());
+                let key = match kind {
+                    Some(crate::radial::RadialPetalKind::Sculpt { address, .. }) => {
+                        self.pointer_param_coalesce_key(address)
+                    }
+                    Some(crate::radial::RadialPetalKind::NoteSculpt {
+                        node_id,
+                        step,
+                        field,
+                    }) => self.pointer_coalesce_key(CoalesceKey::NoteSculpt {
+                        node: node_id,
+                        scope: self.scope,
+                        step,
+                        field,
+                    }),
+                    _ => self.pointer_coalesce_key(CoalesceKey::PointerDrag(
                         self.pointer_drag.gesture_id.max(1),
                     )),
                 };
@@ -711,29 +800,83 @@ impl App {
                 self.close_radial();
                 Ok(Outcome::default())
             }
-            PointerOp::ToggleEditMode { spot } => {
+            PointerOp::TogglePhraseBloom { spot } => {
                 if !self.overlays.is_empty() {
                     return self.dismiss_active_overlay();
                 }
                 if let Some(target_spot) = spot {
                     self.focus_spot_if_focusable(target_spot);
                 }
-                match self.input.workspace_mode {
-                    state::WorkspaceMode::Edit
-                    | state::WorkspaceMode::Insert
-                    | state::WorkspaceMode::Jam => {
-                        self.input.workspace_mode = state::WorkspaceMode::Normal;
-                        self.view_state.pattern_compose.active = false;
-                        self.view_state.pattern_compose.tuplet_split_prompt = false;
-                        self.input.count = None;
-                        self.status = "Normal mode".into();
-                        Ok(self.release_held())
-                    }
-                    state::WorkspaceMode::Normal => {
-                        let scope = self.normal_scope();
-                        self.enter_edit_mode(scope)
+                self.toggle_phrase_bloom_halo(None)
+            }
+
+            // ── Conductor Orbit & Object Stage ──
+            PointerOp::SetObjectStageMode(mode) => {
+                self.view_state.object_stage_mode = mode;
+                self.status = match mode {
+                    crate::ObjectStageMode::Orbit => "Stage · Conductor Orbit".into(),
+                    crate::ObjectStageMode::Roll => "Stage · Linear Roll".into(),
+                };
+                Ok(Outcome::default())
+            }
+            PointerOp::SelectOrbitPlacement {
+                lane_id,
+                placement_id,
+                open,
+            } => {
+                if let Some(block) = self.block(placement_id) {
+                    let start = block.start_step().max(0) as u32;
+                    self.select_arrange_placement(lane_id, placement_id, start);
+                    if open {
+                        if matches!(self.detail, Detail::Section(_)) {
+                            self.open_placement(placement_id)?;
+                        } else if let BlockKind::Play { placement, .. } = block.kind {
+                            self.select_node(placement.node)?;
+                        } else {
+                            self.open_placement(placement_id)?;
+                        }
+                    } else if !matches!(self.detail, Detail::Section(_)) {
+                        self.open_placement(placement_id)?;
                     }
                 }
+                Ok(Outcome::default())
+            }
+            PointerOp::SetPlacementOffset {
+                placement_id,
+                offset_steps,
+            } => {
+                let block = self.block(placement_id).context("Placement missing")?;
+                let cur_phase = block.phase().context("Silence block has no offset")?;
+                let offset = offset_steps.clamp(-1_048_576, 1_048_576);
+                let key = self.pointer_coalesce_key(CoalesceKey::PlacementOffset(placement_id));
+                let out = self.commit_coalesced(
+                    vec![self.put_placement_clock(placement_id, cur_phase, offset)?],
+                    format!("Placement offset → {offset:+} steps"),
+                    key,
+                    true,
+                )?;
+                self.record_pointer_drag_edit(&out);
+                Ok(out)
+            }
+            PointerOp::WrapFocusedChain => match self.detail {
+                Detail::Placement(id) => self.placement_add_transform(id),
+                Detail::Lane(id) => self.lane_add_transform(id),
+                Detail::Channel(ch) => self.open_mixer_add_picker(ch),
+                _ => Ok(Outcome::default()),
+            },
+            PointerOp::OpenPlacementExceptionBar {
+                placement_id,
+                bar_offset,
+            } => {
+                let spb = self.doc.project().time_signature.steps_per_bar();
+                self.push_back();
+                self.set_placement_context(placement_id)?;
+                self.show_workspace(Workspace::Pattern);
+                self.scope = EditScope::Placement(placement_id);
+                self.cursor =
+                    (bar_offset as usize * spb).min(self.current_length().saturating_sub(1));
+                self.clamp_note_voice();
+                Ok(Outcome::default())
             }
 
             // ── Scroll & Zoom ──
@@ -767,10 +910,7 @@ impl App {
     // ── Private PointerOp Helpers ──
 
     fn pointer_open_deck(&mut self, kind: DeckKind) -> Result<Outcome> {
-        if matches!(
-            self.input.workspace_mode,
-            state::WorkspaceMode::Edit | state::WorkspaceMode::Insert
-        ) {
+        if self.input.workspace_mode == state::WorkspaceMode::Insert {
             self.input.workspace_mode = state::WorkspaceMode::Normal;
         }
         match kind {
@@ -783,6 +923,15 @@ impl App {
             DeckKind::Placement => {
                 if let Some(id) = self.selected_placement {
                     self.open_placement(id)?;
+                }
+                Ok(Outcome::default())
+            }
+            DeckKind::Section => {
+                if let Some(sec) = self
+                    .section_at_cursor()
+                    .or_else(|| self.form().into_iter().next())
+                {
+                    self.open_section_detail(sec.instance, true);
                 }
                 Ok(Outcome::default())
             }
@@ -828,7 +977,7 @@ impl App {
         }
     }
 
-    fn dismiss_active_overlay(&mut self) -> Result<Outcome> {
+    pub(crate) fn dismiss_active_overlay(&mut self) -> Result<Outcome> {
         let Some(top) = self.overlays.top() else {
             return Ok(Outcome::default());
         };

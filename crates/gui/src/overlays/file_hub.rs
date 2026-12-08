@@ -1,4 +1,4 @@
-//! 5-tab File Hub modal (`gf`) for Quick Open, Browse, Save & Bundle, Import, and Export workflows.
+//! 5-tab File Hub modal (`Cmd/Ctrl+F` / `Cmd/Ctrl+O`) for Quick Open, Browse, Save & Bundle, Import, and Export workflows.
 use super::{
     draw_modal_sheet, draw_search_bar, draw_vertical_scrollbar, SearchBarSpec, SCROLLBAR_RESERVE_PX,
 };
@@ -197,7 +197,7 @@ pub(super) fn draw_file_hub(
                     "Enter execute row  ·  e edit path inline  ·  F pick path/folder in Finder"
                 }
                 cadence_app::FileHubTab::Export => {
-                    "e edit (h/l cycle mode/scope/rate or edit path)  ·  F Finder  ·  Enter cycle/render"
+                    "e edit (←/→ cycle mode/scope/rate or edit path)  ·  F Finder  ·  Enter cycle/render"
                 }
                 _ => "",
             };
@@ -526,23 +526,23 @@ pub(super) fn draw_file_hub(
             let footer_text = if hub.searching {
                 "type filter  ·  ↑/↓ select  ·  Enter apply filter  ·  Ctrl+u clear  ·  Esc clear search"
             } else if !hub.query.is_empty() {
-                "H/L Tab 1–5 tabs  ·  j/k select  ·  Enter open/run  ·  / filter  ·  F Finder  ·  Esc clear filter"
+                "←/→ Tab 1–5 tabs  ·  ↑/↓ select  ·  Enter open/run  ·  / filter  ·  F Finder  ·  Esc clear filter"
             } else {
                 match hub.active_tab {
                     cadence_app::FileHubTab::Quick => {
-                        "H/L Tab 1–5 tabs  ·  j/k select  ·  Enter open  ·  / search all  ·  2 Browse  ·  F Finder  ·  Esc close"
+                        "←/→ Tab 1–5 tabs  ·  ↑/↓ select  ·  Enter open  ·  / search all  ·  2 Browse  ·  F Finder  ·  Esc close"
                     }
                     cadence_app::FileHubTab::Browse => {
-                        "H/L Tab 1–5 tabs  ·  j/k select  ·  Enter open/dir  ·  Backspace up  ·  ~ home · . proj  ·  / filter  ·  F Finder"
+                        "←/→ Tab 1–5 tabs  ·  ↑/↓ select  ·  Enter open/dir  ·  Backspace up  ·  ~ home · . proj  ·  / filter  ·  F Finder"
                     }
                     cadence_app::FileHubTab::Import => {
-                        "H/L Tab 1–5 tabs  ·  j/k select  ·  Enter import/dir  ·  Backspace up  ·  ~ home · . proj  ·  R reload  ·  F Finder"
+                        "←/→ Tab 1–5 tabs  ·  ↑/↓ select  ·  Enter import/dir  ·  Backspace up  ·  ~ home · . proj  ·  R reload  ·  F Finder"
                     }
                     cadence_app::FileHubTab::Save => {
-                        "H/L Tab 1–5 tabs  ·  j/k select  ·  Enter run  ·  e edit path  ·  F Finder  ·  Esc close"
+                        "←/→ Tab 1–5 tabs  ·  ↑/↓ select  ·  Enter run  ·  e edit path  ·  F Finder  ·  Esc close"
                     }
                     cadence_app::FileHubTab::Export => {
-                        "H/L Tab 1–5 tabs  ·  j/k row  ·  e edit  ·  Enter cycle/render  ·  F Finder  ·  Esc close"
+                        "←/→ Tab 1–5 tabs  ·  ↑/↓ row  ·  e edit  ·  Enter cycle/render  ·  F Finder  ·  Esc close"
                     }
                 }
             };

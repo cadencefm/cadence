@@ -201,7 +201,7 @@ fn restart_preserves_active_loop_overrides_and_solo_audition_parked_context() {
     a.apply(Action::Advance { steps: 32 }).unwrap();
     assert!(a.overriding());
     let revision = a.revision();
-    let out = a.press_keys(["t", "R"]).unwrap().pop().unwrap();
+    let out = a.press_keys(["t", "s", "r"]).unwrap().pop().unwrap();
     assert_eq!(
         out.transport,
         vec![TransportIntent::Seek {
@@ -246,7 +246,7 @@ fn cue_uses_arrange_position_and_explicit_bar_is_validated_before_audition_exit(
     a.observe_transport(43, 44, false, false);
     let before = a.project().clone();
     let revision = a.revision();
-    let out = a.press_keys(["t", "c"]).unwrap().pop().unwrap();
+    let out = a.press_keys(["t", "s", "c"]).unwrap().pop().unwrap();
     assert_eq!(
         out.transport,
         vec![
@@ -256,7 +256,7 @@ fn cue_uses_arrange_position_and_explicit_bar_is_validated_before_audition_exit(
     );
     assert_eq!(a.song_step_heard(), 64);
     assert_eq!(a.cursor(), 3);
-    let out = a.press_keys(["t", "p"]).unwrap().pop().unwrap();
+    let out = a.press_keys(["t", "s", "w"]).unwrap().pop().unwrap();
     assert_eq!(
         out.transport,
         vec![
@@ -343,7 +343,7 @@ fn monitor_keys_and_actions_are_session_preferences() {
     let revision = a.revision();
     let dirty = a.dirty();
     assert!(a.monitor_visible());
-    a.press_keys(["g", "o"]).unwrap();
+    a.press_keys(["g", "e", "5"]).unwrap();
     assert!(!a.monitor_visible());
     a.apply(Action::SetMonitor { visible: true }).unwrap();
     assert!(a.monitor_visible());
@@ -359,9 +359,16 @@ fn monitor_keys_and_actions_are_session_preferences() {
 #[test]
 fn backslash_and_loop_actions_share_the_exact_same_timeline_path() {
     let mut a = demo_app();
-    a.press_keys([cadence_app::KeyStep::text("ga4l[3l]")])
-        .unwrap();
+    a.press_keys(["1"]).unwrap();
+    a.apply(Action::SetLoopRegion {
+        start_step: 64,
+        length_steps: 64,
+    })
+    .unwrap();
     assert_eq!(a.loop_region(), Some((64, 128)), "bars 5 to 8");
+    assert_eq!(a.playing_loop(), Some((64, 128)));
+    a.press_keys(["\\"]).unwrap();
+    assert_eq!(a.playing_loop(), None);
     a.press_keys(["\\"]).unwrap();
     assert_eq!(a.playing_loop(), Some((64, 128)));
     a.press_keys(["\\"]).unwrap();
@@ -395,12 +402,12 @@ fn backslash_and_loop_actions_share_the_exact_same_timeline_path() {
 
     let revision = a.revision();
     assert_eq!(a.end_rule(), EndRule::Loop);
-    a.press_keys(["t", "e"]).unwrap();
+    a.press_keys(["t", "d"]).unwrap();
     assert_eq!(a.end_rule(), EndRule::Stop);
-    a.press_keys(["t", "e"]).unwrap();
+    a.press_keys(["t", "d"]).unwrap();
     assert_eq!(a.end_rule(), EndRule::Continue);
     assert_eq!(a.revision(), revision + 2, "the end rule is a song edit");
-    a.press_keys(["u"]).unwrap();
+    a.press_keys(["Ctrl+z"]).unwrap();
     assert_eq!(a.end_rule(), EndRule::Stop);
     // A new, empty song keeps playing past its end.
     let fresh = empty_app();
@@ -528,7 +535,7 @@ fn steps_still_to_come_map_through_a_pending_section_change() {
         .map(|(instance, section)| (instance.start_step, section.length_steps))
         .collect();
     assert!(sections.len() >= 3);
-    a.press_keys(["t", "l"]).unwrap();
+    a.press_keys(["t", "e"]).unwrap();
     a.apply(Action::Play { playing: true }).unwrap();
     a.press_keys(["Alt+q", "1"]).unwrap();
     assert!(a.playing_loop().is_some());

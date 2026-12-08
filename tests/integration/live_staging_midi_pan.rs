@@ -96,10 +96,10 @@ fn live_staging_s_key_queues_launches_releases_mutes_solos_section_jump_and_fire
         .unwrap()
         .id;
 
-    // 1. First `S` enters staging; second `S` with 0 changes exits cleanly with "Exited staging".
-    keys(&mut app, ["S"]);
+    // 1. First `Alt+Enter` enters staging; second `Alt+Enter` with 0 changes exits cleanly with "Exited staging".
+    keys(&mut app, ["Alt+Enter"]);
     assert_eq!(app.staging().map(<[_]>::len), Some(0));
-    keys(&mut app, ["S"]);
+    keys(&mut app, ["Alt+Enter"]);
     assert!(app.staging().is_none());
     assert_eq!(app.status(), "Exited staging");
 
@@ -116,13 +116,22 @@ fn live_staging_s_key_queues_launches_releases_mutes_solos_section_jump_and_fire
     assert!(app.live().lane_state(drums).is_some());
     assert!(app.live().pending.is_empty());
 
-    // 2. Enter staging via `S`, queue Launch (Lead slot 2), Release (Drums), Mute (Bass),
+    // 2. Enter staging via `Alt+Enter`, queue Launch (Lead slot 2), Release (Drums), Mute (Bass),
     // Solo (Lead), and Section jump (Alt-2 -> Motion).
     let rev_before = app.revision();
     keys(
         &mut app,
         [
-            "S", "Alt+q", "2", "Alt+e", "Alt+x", "Alt+w", "Alt+m", "Alt+q", "Alt+s", "Alt+2",
+            "Alt+Enter",
+            "Alt+q",
+            "2",
+            "Alt+e",
+            "Alt+x",
+            "Alt+w",
+            "Alt+m",
+            "Alt+q",
+            "Alt+s",
+            "Alt+2",
         ],
     );
     assert_eq!(app.revision(), rev_before, "staging never alters song rev");
@@ -135,8 +144,8 @@ fn live_staging_s_key_queues_launches_releases_mutes_solos_section_jump_and_fire
     assert_eq!(app.staging().unwrap().len(), 5);
     assert_eq!(app.staged_section(), Some(motion_id));
 
-    // 3. `u` pops the most recent staged change (JumpSection) instead of undoing song edits!
-    keys(&mut app, ["u"]);
+    // 3. `Ctrl+z` pops the most recent staged change (JumpSection) instead of undoing song edits!
+    keys(&mut app, ["Ctrl+z"]);
     assert_eq!(app.revision(), rev_before);
     assert_eq!(app.staging().unwrap().len(), 4);
     assert_eq!(app.staged_section(), None);
@@ -183,8 +192,8 @@ fn live_staging_s_key_queues_launches_releases_mutes_solos_section_jump_and_fire
     assert!(b_drums.staged_release);
     assert!(b_drums.launches[0].staged_release);
 
-    // 4. Second `S` fires ALL 5 staged changes atomically on bar 2 (step 16)!
-    keys(&mut app, ["S"]);
+    // 4. `Alt+Enter -> Enter` fires ALL 5 staged changes atomically on bar 2 (step 16)!
+    keys(&mut app, ["Alt+Enter", "Enter"]);
     assert!(app.staging().is_none());
     assert!(
         !app.live().pending.is_empty(),
@@ -227,8 +236,8 @@ fn live_staging_esc_unstage_jam_s_and_alt_enter_prefix_all_work() {
     app.apply(Action::Play { playing: true }).unwrap();
     app.apply(Action::Advance { steps: 4 }).unwrap();
 
-    // 1. Normal mode `Esc` discards staged changes without leaving Arrange or applying them.
-    keys(&mut app, ["S", "Alt+w", "Alt+m", "Alt+2"]);
+    // 1. Studio `Esc` discards staged changes without leaving Arrange or applying them.
+    keys(&mut app, ["Alt+Enter", "Alt+w", "Alt+m", "Alt+2"]);
     assert_eq!(app.staging().unwrap().len(), 2);
     keys(&mut app, ["Esc"]);
     assert!(app.staging().is_none());
@@ -236,7 +245,7 @@ fn live_staging_esc_unstage_jam_s_and_alt_enter_prefix_all_work() {
     assert!(app.live().pending.is_empty());
 
     // 2. FinishStaging(Discard) discards staged changes cleanly.
-    keys(&mut app, ["S", "Alt+q", "1"]);
+    keys(&mut app, ["Alt+Enter", "Alt+q", "1"]);
     assert_eq!(app.staging().unwrap().len(), 1);
     app.apply(Action::FinishStaging {
         choice: StageChoice::Discard,
@@ -247,7 +256,7 @@ fn live_staging_esc_unstage_jam_s_and_alt_enter_prefix_all_work() {
 
     // 3. In Jam mode, `S` plays accented C# (never shadowing NOTE_KEYS!), while `Alt-Enter`
     // enters staging, collects section jump `2` + lane launch `q1`, and `Enter` fires!
-    keys(&mut app, ["g", "j"]);
+    keys(&mut app, ["Ctrl+j"]);
     assert!(app.is_jam());
     let accented_cs = app
         .handle_key(cadence_app::KeyEvent::new(
@@ -1030,12 +1039,12 @@ fn midi_deck_device_profile_navigation_crud_confirm_and_persistence() {
     app.midi_mut().in_ports = vec!["MiniLab 3 MIDI".into(), "Launchpad X".into()];
     app.midi_mut().out_ports = vec!["MiniLab 3 MIDI".into()];
 
-    // Push Arrange onto trail then open Devices · MIDI Deck (`gd`).
-    keys(&mut app, [cadence_app::KeyStep::text("gagd")]);
+    // Push Arrange onto trail then open Devices · MIDI Deck (`g e 4` -> `v e`).
+    keys(&mut app, ["1", "g", "e", "4", "v", "e"]);
     assert!(app.devices_focused());
 
     // 1. DEVICE & PROFILE vertical group (rows 0..5) above MAPPINGS (5..):
-    //    bare `h`/`l` strictly no-op; `j`/`k` walks rows smoothly; `w`/`b` jumps groups; `0`/`G` jump ends.
+    //    bare `h`/`l` strictly no-op; pointer row selection targets rows across both groups.
     let mv0 = match &frame(&app)
         .decks
         .into_iter()
@@ -1062,33 +1071,33 @@ fn midi_deck_device_profile_navigation_crud_confirm_and_persistence() {
     assert_eq!(app.config().midi_pad_mode, pad_before);
     assert_eq!(app.config().midi_pickup, pickup_before);
 
-    // `j` steps through all 5 DEVICE & PROFILE rows and directly into MAPPINGS row 5.
-    keys(&mut app, [cadence_app::KeyStep::text("jjjjj")]);
+    // Pointer row selection selects across DEVICE & PROFILE (0..5) and MAPPINGS (5..).
+    app.apply_pointer_op(cadence_app::PointerOp::SelectDevicesRow {
+        row: 5,
+        activate: false,
+    })
+    .unwrap();
     assert_eq!(app.midi().cursor, 5);
-    // `b` jumps back to DEVICE & PROFILE (row 0); `w` jumps forward to MAPPINGS (row 5).
-    keys(&mut app, ["b"]);
+    app.apply_pointer_op(cadence_app::PointerOp::SelectDevicesRow {
+        row: 0,
+        activate: false,
+    })
+    .unwrap();
     assert_eq!(app.midi().cursor, 0);
-    keys(&mut app, ["w"]);
-    assert_eq!(app.midi().cursor, 5);
-    keys(&mut app, ["0"]);
-    assert_eq!(app.midi().cursor, 0);
-    keys(&mut app, ["G"]);
-    assert!(app.midi().cursor >= 5);
-    keys(&mut app, ["0"]);
 
-    // 2. Restored global `t` (Transport prefix), `i` (does not open IN port), and `Backspace` (back trail).
+    // 2. Global `t` (Transport pie), `i` (no-op), and `Backspace` (back trail / unzoom).
     let in_before = app.config().midi_in_port.clone();
     keys(&mut app, ["i"]);
     assert_eq!(
         app.config().midi_in_port,
         in_before,
-        "`i` must not hijack MIDI IN port on gd"
+        "`i` must not hijack MIDI IN port on Devices · MIDI"
     );
     keys(&mut app, ["t"]);
     assert_eq!(
         app.mode_name(),
         "TRANSPORT",
-        "`t` must open global Transport prefix on gd"
+        "`t` must open global Transport Pie on Devices · MIDI"
     );
     keys(&mut app, ["Esc"]);
     assert!(app.devices_focused());
@@ -1098,20 +1107,29 @@ fn midi_deck_device_profile_navigation_crud_confirm_and_persistence() {
     keys(&mut app, ["Backspace"]);
     assert!(
         !app.workspace_zoomed(),
-        "`Backspace` must restore global back navigation (unzoom) on gd"
+        "`Backspace` must restore global back navigation (unzoom) on Devices · MIDI"
     );
     assert_eq!(app.config().midi_pad_mode, pad_before);
     assert!(app.devices_focused());
 
-    // 3. `Mode::Edit` (`e` + `h`/`l`) cycles values on DEVICE & PROFILE; `Enter` opens pickers / toggles Pickup.
-    keys(&mut app, ["0", "Enter"]);
+    // 3. `Enter` / `e` opens pickers on DEVICE & PROFILE and toggles Pickup.
+    keys(&mut app, ["Enter"]);
     assert_eq!(app.mode_name(), "PICK");
-    keys(&mut app, ["j", "Enter"]); // Choose "MiniLab 3 MIDI"
+    keys(&mut app, ["Down", "Enter"]); // Choose "MiniLab 3 MIDI"
     assert_eq!(app.config().midi_in_port.as_deref(), Some("MiniLab 3 MIDI"));
-    // Row 3 (Pads): `e` + `l` cycles pad mode; Row 4 (Pickup): `j` + `Enter` toggles pickup in EDIT.
-    keys(&mut app, ["j", "j", "j", "e", "l"]);
+    // Row 3 (Pads): picker chooses next pad mode; Row 4 (Pickup): `Enter` toggles pickup.
+    app.apply_pointer_op(cadence_app::PointerOp::SelectDevicesRow {
+        row: 3,
+        activate: true,
+    })
+    .unwrap();
+    keys(&mut app, ["Down", "Enter"]);
     assert_ne!(app.config().midi_pad_mode, pad_before);
-    keys(&mut app, ["j", "Enter", "Esc"]);
+    app.apply_pointer_op(cadence_app::PointerOp::SelectDevicesRow {
+        row: 4,
+        activate: true,
+    })
+    .unwrap();
     assert_ne!(app.config().midi_pickup, pickup_before);
     // `r` rescans MIDI ports cleanly.
     let rescan_out = app
@@ -1122,9 +1140,9 @@ fn midi_deck_device_profile_navigation_crud_confirm_and_persistence() {
         .unwrap();
     assert!(rescan_out.midi_rescan);
 
-    // 4. `a` "Add MIDI Mapping..." picker covers Transport / Sections / Lanes / Smart & Project Macros
+    // 4. `c` "Add MIDI Mapping..." picker covers Transport / Sections / Lanes / Smart & Project Macros
     //    and arms MIDI Learn so the next incoming CC creates a user mapping!
-    keys(&mut app, ["a"]);
+    keys(&mut app, ["c"]);
     assert_eq!(app.mode_name(), "PICK");
     let picker_labels: Vec<String> = match frame(&app).overlay {
         Some(cadence_app::view::OverlayView::Picker(pv)) => {
@@ -1149,11 +1167,11 @@ fn midi_deck_device_profile_navigation_crud_confirm_and_persistence() {
     assert_eq!(app.config().midi_mappings.len(), 1);
     let user_id = app.config().midi_mappings[0].id;
 
-    // 5. Navigate onto the user mapping (user mappings appear first at row 5), toggle invert (`v`),
+    // 5. Select the user mapping (user mappings appear first at row 5), toggle invert (`w`),
     //    then verify Profile switch Confirm guard!
     app.midi_mut().cursor = 5;
     assert!(!app.config().midi_mappings[0].invert);
-    keys(&mut app, ["v"]);
+    keys(&mut app, ["w"]);
     assert!(
         app.config()
             .midi_mappings
@@ -1161,19 +1179,23 @@ fn midi_deck_device_profile_navigation_crud_confirm_and_persistence() {
             .find(|m| m.id == user_id)
             .unwrap()
             .invert,
-        "`v` must toggle invert on selected user mapping"
+        "`w` must toggle invert on selected user mapping"
     );
 
     // Switching built-in Profile while user mappings exist triggers `Mode::Confirm`!
-    app.midi_mut().cursor = 2; // Profile row
-    keys(&mut app, ["e", "l"]);
+    app.apply_pointer_op(cadence_app::PointerOp::SelectDevicesRow {
+        row: 2,
+        activate: true,
+    })
+    .unwrap();
+    keys(&mut app, ["Down", "Enter"]);
     assert_eq!(
         app.mode_name(),
         "CONFIRM",
         "Switching built-in Profile with user mappings must open Mode::Confirm"
     );
     keys(&mut app, ["Esc"]);
-    assert_eq!(app.mode_name(), "NORMAL");
+    assert_eq!(app.mode_name(), "STUDIO");
     assert_eq!(
         app.config().midi_mappings.len(),
         1,
@@ -1232,7 +1254,7 @@ fn midi_deck_device_profile_navigation_crud_confirm_and_persistence() {
     keys(&mut app, ["X"]);
     assert_eq!(app.mode_name(), "CONFIRM");
     keys(&mut app, ["y"]);
-    assert_eq!(app.mode_name(), "NORMAL");
+    assert_eq!(app.mode_name(), "STUDIO");
     assert!(app.config().midi_mappings.is_empty());
 
     // Add a user mapping and delete it with `x`.

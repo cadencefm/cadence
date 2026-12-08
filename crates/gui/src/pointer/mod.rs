@@ -50,7 +50,7 @@ pub const DOUBLE_CLICK_MAX_DURATION: Duration = Duration::from_millis(320);
 pub const DOUBLE_CLICK_MAX_DIST_PX: f32 = 6.0;
 /// Minimum logical cursor travel before a left press promotes into an active drag (`3.0 px`).
 pub const DRAG_START_SLOP_PX: f32 = 3.0;
-/// Minimum logical cursor travel before a middle press promotes from an `e`-mode toggle into 2D grab-pan (`4.0 px`).
+/// Minimum logical cursor travel before a middle press promotes from a quick action into 2D grab-pan (`4.0 px`).
 pub const MIDDLE_PAN_SLOP_PX: f32 = 4.0;
 /// Logical pixel divisor translating `Middle-Drag` 2D canvas grab-pan into deck scroll steps (`28.0 px`).
 pub const MIDDLE_PAN_PX_PER_STEP: f32 = 28.0;
@@ -58,23 +58,25 @@ pub const MIDDLE_PAN_PX_PER_STEP: f32 = 28.0;
 pub const THREE_FINGER_TAP_MAX_DURATION: Duration = Duration::from_millis(320);
 /// Maximum normalized `[0..1]` per-finger trackpad drift allowed for a 3-finger tap (`0.055`).
 pub const THREE_FINGER_TAP_MAX_NORM_DRIFT: f32 = 0.055;
-/// Fine-precision drag multiplier when `Shift` is held (`0.2×`).
-pub const FINE_PRECISION_SCALE: f32 = 0.2;
+/// Fine-precision drag multiplier when `Shift` is held (`0.1×` = 10× fine precision).
+pub const FINE_PRECISION_SCALE: f32 = 0.1;
 /// Magnetic input-port snap radius for drag-to-patch cable authoring (`18.0 px`).
 pub const MAGNETIC_PORT_SNAP_RADIUS_PX: f32 = 18.0;
 /// Logical pixel scroll divisor translating trackpad `PixelDelta` into discrete wheel lines.
 pub const WHEEL_PIXEL_PER_LINE: f32 = 36.0;
 /// Maximum wheel line step clamp per event (`±6.0` lines).
 pub const MAX_WHEEL_STEPS: f32 = 6.0;
-/// Full-scale vertical 1D fader/dial drag travel in logical pixels (`180.0 px`).
+/// Full-scale 1D fader / rotary knob `(dx - dy)` drag travel in logical pixels (`180.0 px`).
 pub const FADER_VERTICAL_SENSITIVITY_PX: f32 = 180.0;
+/// Logical pixel travel per discrete stepped-switch / toolbar increment (`16.0 px`, `160.0 px` with `Shift`).
+pub const STEPPED_CONTROL_PX_PER_STEP: f32 = 16.0;
 
 const WHEEL_ZOOM_BASE_FACTOR: f32 = 1.15;
 const PINCH_MIN_FACTOR: f32 = 0.5;
 const PINCH_MAX_FACTOR: f32 = 2.0;
 const HANDLE_2D_X_SENSITIVITY_PX: f32 = 220.0;
 const HANDLE_2D_Y_SENSITIVITY_PX: f32 = 160.0;
-const DIAL_HORIZ_WEIGHT: f32 = 0.65;
+const DIAL_HORIZ_WEIGHT: f32 = 1.0;
 const SYNTHETIC_DRAG_MIN_STEPS: usize = 1;
 const PATCH_CORD_CURVE_STEPS: usize = 28;
 const HOVER_CURVE_STEPS: usize = 24;
@@ -286,10 +288,18 @@ impl PointerResult {
     }
 }
 
+/// Input trigger currently driving a `0ms` Marking-Menu / Cursor Pie ray gesture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RayTrigger {
+    RightButton,
+    PieKey(char),
+}
+
 #[derive(Clone, Copy, Debug)]
-enum RightRayGesture {
-    /// Aiming a `0ms` Marking-Menu ray from `center`; `< 18px` is stationary click deadzone.
+enum RadialRayGesture {
+    /// Aiming a `0ms` Marking-Menu ray from `center`; `< 18px` is stationary tap/click deadzone.
     Aiming {
+        trigger: RayTrigger,
         center: [f32; 2],
         current: [f32; 2],
         aimed_petal: Option<usize>,
@@ -297,6 +307,7 @@ enum RightRayGesture {
     },
     /// Latched into live horizontal `Δx` parameter scrubbing after `150ms` dwell on a `Sculpt` petal.
     ScrubLatched {
+        trigger: RayTrigger,
         origin: [f32; 2],
         current: [f32; 2],
         petal_index: usize,
@@ -305,9 +316,18 @@ enum RightRayGesture {
     },
 }
 
+impl RadialRayGesture {
+    #[inline]
+    const fn trigger(self) -> RayTrigger {
+        match self {
+            Self::Aiming { trigger, .. } | Self::ScrubLatched { trigger, .. } => trigger,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 enum MiddleGesture {
-    /// Middle button is pressed within [`MIDDLE_PAN_SLOP_PX`]; stationary release toggles `e` Mode.
+    /// Middle button is pressed within [`MIDDLE_PAN_SLOP_PX`]; stationary release toggles `Phrase Bloom` on Pattern `Notes` or opens Target Pie.
     Pending {
         origin: [f32; 2],
         spot: Option<Spot>,
@@ -419,6 +439,12 @@ enum DragAxis {
     Dial,
 }
 
+#[derive(Clone, Copy, Debug)]
+enum SteppedControlKind {
+    ControlRow(usize),
+    SampleToolbar(usize),
+}
+
 #[derive(Clone, Debug)]
 enum ActiveDrag {
     /// Left button is pressed and waiting to cross [`DRAG_START_SLOP_PX`] before promoting.
@@ -427,6 +453,7 @@ enum ActiveDrag {
         bounds: Rect,
         shape: HitShape,
         origin: [f32; 2],
+        press_mods: PointerMods,
         draggable: bool,
     },
     /// Continuous 1D parameter drag (`SetChannelFader`, `SetChannelPan`, `SetMacroValue`, `SetParamNormalized`).
@@ -436,6 +463,12 @@ enum ActiveDrag {
         span_px: f32,
         last_pos: [f32; 2],
         norm: f32,
+    },
+    /// Stepped discrete selector switch / Sample toolbar drag (`NudgeControlRow`, `NudgeSampleToolbar`).
+    SteppedControl {
+        kind: SteppedControlKind,
+        last_pos: [f32; 2],
+        accum_px: f32,
     },
     /// Continuous 2D parameter pair drag (`SetParamPairNormalized`).
     Param2D {
@@ -452,11 +485,13 @@ enum ActiveDrag {
         bounds: Rect,
         last_step: Option<u32>,
     },
-    /// Arrange placement horizontal move or right-edge resize.
+    /// Arrange placement horizontal move, `Alt+Drag` duplicate, or right-edge resize.
     ArrangePlacement {
         lane_id: u64,
         placement_id: u64,
         resize: bool,
+        duplicate_on_drop: bool,
+        origin_step: u32,
         px_per_step: f32,
         last_pos: [f32; 2],
         accum_steps: f64,
@@ -466,6 +501,15 @@ enum ActiveDrag {
     PatternRulerScrub {
         bounds: Rect,
         last_step: Option<usize>,
+    },
+    /// Pattern piano-roll note 2D move or `Alt+Drag` duplicate.
+    PatternNote {
+        cur_step: usize,
+        cur_midi: u8,
+        origin_step: usize,
+        origin_midi: u8,
+        duplicate_on_drop: bool,
+        body_bounds: Rect,
     },
     /// Pattern note gate drag (`NoteResizeRight`).
     PatternNoteGate {
@@ -519,6 +563,13 @@ enum ActiveDrag {
         current_pos: [f32; 2],
         snap_target: Option<(u16, [f32; 2])>,
     },
+    /// `Conductor Orbit` circular angular `offset_steps` phase rotation drag.
+    OrbitPhase {
+        placement_id: u64,
+        cycle_steps: u32,
+        center: [f32; 2],
+        last_sent: Option<i32>,
+    },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -545,17 +596,24 @@ impl ActiveDrag {
     }
 
     fn uses_undo_drag_session(&self) -> bool {
-        matches!(
-            self,
+        match self {
             Self::Param1D { .. }
-                | Self::Param2D { .. }
-                | Self::ArrangePlacement { .. }
-                | Self::PatternNoteGate { .. }
-                | Self::PatternVelocity { .. }
-                | Self::PatternValuePoint { .. }
-                | Self::PatternValueCanvas { .. }
-                | Self::SampleMarker { .. }
-        )
+            | Self::SteppedControl { .. }
+            | Self::Param2D { .. }
+            | Self::PatternNoteGate { .. }
+            | Self::PatternVelocity { .. }
+            | Self::PatternValuePoint { .. }
+            | Self::PatternValueCanvas { .. }
+            | Self::SampleMarker { .. }
+            | Self::OrbitPhase { .. } => true,
+            Self::ArrangePlacement {
+                duplicate_on_drop, ..
+            }
+            | Self::PatternNote {
+                duplicate_on_drop, ..
+            } => !*duplicate_on_drop,
+            _ => false,
+        }
     }
 }
 
@@ -567,7 +625,7 @@ pub struct PointerController {
     hovered: Option<HoverState>,
     active_drag: Option<ActiveDrag>,
     middle_gesture: Option<MiddleGesture>,
-    right_ray: Option<RightRayGesture>,
+    right_ray: Option<RadialRayGesture>,
     last_click: Option<(Instant, [f32; 2], HitTarget)>,
     last_radial_request: Option<RadialRequest>,
 }
@@ -618,10 +676,19 @@ impl PointerController {
         self.last_radial_request.take()
     }
 
-    /// Next wake deadline if a Right-Hold Marking-Menu ray is dwelling on a `SubRing` (`160ms`)
+    /// Active held Pie key (`'q'`, `'g'`, `'t'`, `'z'`, or `'v'`) when a Key-Hold Cursor Pie ray is armed.
+    #[inline]
+    pub fn active_pie_key(&self) -> Option<char> {
+        match self.right_ray.map(RadialRayGesture::trigger) {
+            Some(RayTrigger::PieKey(c)) => Some(c),
+            _ => None,
+        }
+    }
+
+    /// Next wake deadline if a Marking-Menu / Cursor Pie ray is dwelling on a `SubRing` (`160ms`)
     /// or `Sculpt` (`150ms`) petal; `None` when idle (`0%` background CPU).
     pub fn next_right_ray_deadline(&self, app: &App) -> Option<Instant> {
-        let RightRayGesture::Aiming {
+        let RadialRayGesture::Aiming {
             aimed_petal: Some(idx),
             entered_at,
             ..
@@ -634,15 +701,17 @@ impl PointerController {
             RadialPetalKind::SubRing { .. } => Some(entered_at + SUB_RING_DWELL_DURATION),
             RadialPetalKind::Sculpt {
                 disabled: false, ..
-            } => Some(entered_at + SCULPT_SCRUB_DWELL_DURATION),
+            }
+            | RadialPetalKind::NoteSculpt { .. } => Some(entered_at + SCULPT_SCRUB_DWELL_DURATION),
             _ => None,
         }
     }
 
-    /// Advance Right-Hold Marking-Menu dwell timers when the cursor rests stationary on a `▸`
+    /// Advance Marking-Menu / Cursor Pie dwell timers when the cursor rests stationary on a `▸`
     /// sub-ring or `Sculpt` parameter petal.
     pub fn poll_right_ray_dwell(&mut self, now: Instant, app: &mut App) -> Option<Outcome> {
-        let RightRayGesture::Aiming {
+        let RadialRayGesture::Aiming {
+            trigger,
             center,
             current,
             aimed_petal: Some(idx),
@@ -655,6 +724,7 @@ impl PointerController {
         let mut redraw = false;
         if self.try_promote_right_ray_dwell(
             now,
+            trigger,
             center,
             current,
             idx,
@@ -669,7 +739,7 @@ impl PointerController {
         }
     }
 
-    /// Cancel any in-progress press, drag, or right-hold ray (e.g. on window focus loss or `Esc`)
+    /// Cancel any in-progress press, drag, or radial ray (e.g. on window focus loss or `Esc`)
     /// and close any active Undo drag coalescing boundary cleanly.
     pub fn cancel_active_drag(&mut self, app: &mut App) -> bool {
         let mut cancelled = false;
@@ -677,7 +747,7 @@ impl PointerController {
             cancelled = true;
         }
         if let Some(ray) = self.right_ray.take() {
-            if matches!(ray, RightRayGesture::ScrubLatched { .. }) {
+            if matches!(ray, RadialRayGesture::ScrubLatched { .. }) {
                 app.end_pointer_drag();
             }
             cancelled = true;
@@ -836,6 +906,24 @@ impl PointerController {
         }
     }
 
+    /// Re-synchronize cached hover state AND update `App`'s hover-first [`HoveredContext`].
+    pub fn sync_hover_with_app(&mut self, app: &mut App, frame: &FrameView, hits: &HitMap) -> bool {
+        let changed = self.sync_hover(hits);
+        match self.cursor_pos {
+            Some(pos) if pos[0].is_finite() && pos[1].is_finite() => {
+                app.set_hovered_context(Some(build_hovered_context(
+                    pos,
+                    self.hovered,
+                    app,
+                    frame,
+                    hits,
+                )));
+            }
+            _ => app.set_hovered_context(None),
+        }
+        changed
+    }
+
     pub fn draw_pointer_overlays(&self, dl: &mut DisplayList, theme: &Theme) {
         let patch_state = match &self.active_drag {
             Some(ActiveDrag::PatchCable {
@@ -847,12 +935,12 @@ impl PointerController {
             _ => None,
         };
         let ray_state = match self.right_ray {
-            Some(RightRayGesture::Aiming {
+            Some(RadialRayGesture::Aiming {
                 center, current, ..
             }) if (current[0] - center[0]).hypot(current[1] - center[1]) >= 6.0 => {
                 Some((center, current, false))
             }
-            Some(RightRayGesture::ScrubLatched {
+            Some(RadialRayGesture::ScrubLatched {
                 origin, current, ..
             }) => Some((origin, current, true)),
             _ => None,
@@ -926,6 +1014,7 @@ impl PointerController {
                     .take()
                     .is_some_and(|h| should_highlight_hover(h.target));
                 self.cursor_pos = None;
+                app.set_hovered_context(None);
                 PointerResult {
                     outcome: Outcome::default(),
                     redraw: had_hover,
@@ -940,6 +1029,13 @@ impl PointerController {
                 }
                 self.cursor_pos = Some([x, y]);
                 let hover_changed = self.update_hover(x, y, hits);
+                app.set_hovered_context(Some(build_hovered_context(
+                    [x, y],
+                    self.hovered,
+                    app,
+                    frame,
+                    hits,
+                )));
 
                 if self.right_ray.is_some() {
                     return self.handle_right_ray_move(now, x, y, mods, app, frame, hits);
@@ -988,6 +1084,13 @@ impl PointerController {
                 }
                 self.cursor_pos = Some([x, y]);
                 let hover_changed = self.update_hover(x, y, hits);
+                app.set_hovered_context(Some(build_hovered_context(
+                    [x, y],
+                    self.hovered,
+                    app,
+                    frame,
+                    hits,
+                )));
                 match button {
                     PointerButtonKind::Left => {
                         self.handle_left_down(x, y, mods, hover_changed, app, frame, hits)
@@ -1008,6 +1111,13 @@ impl PointerController {
                 }
                 self.cursor_pos = Some([x, y]);
                 let hover_changed = self.update_hover(x, y, hits);
+                app.set_hovered_context(Some(build_hovered_context(
+                    [x, y],
+                    self.hovered,
+                    app,
+                    frame,
+                    hits,
+                )));
                 match button {
                     PointerButtonKind::Left => {
                         self.handle_left_up(now, x, y, mods, hover_changed, app, frame, hits)
@@ -1016,7 +1126,7 @@ impl PointerController {
                         self.handle_right_up(x, y, hover_changed, app, frame)
                     }
                     PointerButtonKind::Middle => {
-                        self.handle_middle_up(x, y, hover_changed, app, frame)
+                        self.handle_middle_up(x, y, hover_changed, app, frame, hits)
                     }
                     PointerButtonKind::Back | PointerButtonKind::Forward => {
                         self.idle_result(frame, hover_changed)
@@ -1151,24 +1261,45 @@ impl PointerController {
         hover_changed: bool,
         app: &mut App,
         frame: &FrameView,
+        hits: &HitMap,
     ) -> PointerResult {
         let mut outcome = Outcome::default();
         let mut redraw = hover_changed;
-        if let Some(MiddleGesture::Pending { origin, spot, .. }) = self.middle_gesture.take() {
+        let mut radial = None;
+        if let Some(MiddleGesture::Pending {
+            origin, spot, deck, ..
+        }) = self.middle_gesture.take()
+        {
             if (x - origin[0]).hypot(y - origin[1]) < MIDDLE_PAN_SLOP_PX {
-                apply_op(
-                    app,
-                    PointerOp::ToggleEditMode { spot },
-                    &mut outcome,
-                    &mut redraw,
-                );
+                let on_editable_pattern_notes = deck == DeckKind::Pattern
+                    && find_pattern_view(frame).is_some_and(pattern_view_can_edit_notes)
+                    && frame.overlay.is_none();
+                if on_editable_pattern_notes {
+                    apply_op(
+                        app,
+                        PointerOp::TogglePhraseBloom { spot },
+                        &mut outcome,
+                        &mut redraw,
+                    );
+                } else {
+                    // Outside editable Pattern Notes, stationary Middle-Click focuses & opens the Target Pie!
+                    radial = self.open_stationary_target_pie(
+                        x,
+                        y,
+                        app,
+                        frame,
+                        hits,
+                        &mut outcome,
+                        &mut redraw,
+                    );
+                }
             }
         }
         PointerResult {
             outcome,
             redraw,
             cursor: self.current_cursor(frame),
-            radial: None,
+            radial,
             hovered: self.hovered.map(|h| h.target),
         }
     }
@@ -1203,6 +1334,7 @@ impl PointerController {
                     DragAxis::Horizontal => PointerCursorKind::EwResize,
                     DragAxis::Vertical | DragAxis::Dial => PointerCursorKind::NsResize,
                 },
+                ActiveDrag::SteppedControl { .. } => PointerCursorKind::NsResize,
                 ActiveDrag::Param2D { .. } | ActiveDrag::PatternValueCanvas { .. } => {
                     PointerCursorKind::Crosshair
                 }
@@ -1215,6 +1347,9 @@ impl PointerController {
                     } else {
                         PointerCursorKind::Grabbing
                     }
+                }
+                ActiveDrag::PatternNote { .. } | ActiveDrag::OrbitPhase { .. } => {
+                    PointerCursorKind::Grabbing
                 }
                 ActiveDrag::PatternNoteGate { .. } | ActiveDrag::SampleMarker { .. } => {
                     PointerCursorKind::EwResize

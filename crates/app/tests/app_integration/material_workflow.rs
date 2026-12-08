@@ -2,8 +2,8 @@
 use crate::common::empty_app;
 use cadence_app::keys::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use cadence_app::{
-    workflow::SoundChoice, Action, App, ChainSite, ControlTarget, DeckKind, Detail, EditScope,
-    Focus, PlacedSound, RackTab, Request, Workspace,
+    workflow::SoundChoice, Action, App, BankMode, ChainSite, ControlTarget, DeckKind, Detail,
+    EditScope, Focus, PlacedSound, PointerOp, RackTab, Request, Workspace,
 };
 use cadence_core::{
     material::{
@@ -124,7 +124,9 @@ fn key_and_typed_creation_paths_produce_identical_music() {
     let mut keyed = empty_app();
     keyed
         .press_keys([
-            cadence_app::KeyStep::text("gpnnMotif"),
+            cadence_app::KeyStep::stroke("2"),
+            cadence_app::KeyStep::stroke("Ctrl+n"),
+            cadence_app::KeyStep::text("nMotif"),
             cadence_app::KeyStep::stroke("Enter"),
             cadence_app::KeyStep::stroke("5"),
             cadence_app::KeyStep::stroke("Enter"),
@@ -145,7 +147,7 @@ fn key_and_typed_creation_paths_produce_identical_music() {
     keyed.apply(Action::Inspect { node: None }).unwrap();
     assert_eq!(keyed.project(), &prior);
     assert_eq!(keyed.revision(), rev);
-    assert_eq!(keyed.mode_name(), "NORMAL");
+    assert_eq!(keyed.mode_name(), "STUDIO");
 }
 #[test]
 fn sources_stay_shared_and_local_exceptions_are_placement_relative_and_undoable() {
@@ -235,7 +237,12 @@ fn sources_stay_shared_and_local_exceptions_are_placement_relative_and_undoable(
     assert_eq!(app.placement(placement).unwrap().1.exceptions[0].step, 0);
     let local = app.current_value(0).unwrap();
     assert_ne!(local, before);
-    app.press_keys(["e", ">", "Esc"]).unwrap();
+    app.apply_pointer_op(PointerOp::SetPatternNoteVelocity {
+        step: 0,
+        voice: 0,
+        velocity: 0.85,
+    })
+    .unwrap();
     let NodeValue::Notes(events) = app.current_value(0).unwrap() else {
         panic!()
     };
@@ -314,8 +321,9 @@ fn derived_navigation_fork_and_freeze_preserve_the_relationship() {
     })
     .unwrap();
     let derived = app.selected_node().unwrap();
-    // L selects the second source chip directly in the derived Pattern deck; Enter opens it.
-    app.press_keys(["L", "Enter"]).unwrap();
+    // Clicking a source chip directly in the derived Pattern deck opens it; Backspace/Esc returns along trail.
+    app.apply_pointer_op(PointerOp::OpenSourceNode { node_id: degrees })
+        .unwrap();
     assert_eq!(app.selected_node(), Some(degrees));
     app.press_keys(["Esc"]).unwrap();
     assert_eq!(app.selected_node(), Some(derived));
@@ -520,8 +528,7 @@ fn global_navigation_leaves_deck_focus_but_retains_its_target_and_context() {
     let mut app = empty_app();
     placed_synth(&mut app, "Lead", &[1, 3, 5]);
     let lead = app.project().instruments[0].id;
-    app.press_keys([cadence_app::KeyStep::text("gizzgm")])
-        .unwrap();
+    app.press_keys(["3", "z", "z", "4"]).unwrap();
     assert_eq!(app.workspace(), Workspace::Mixer);
     assert!(!app.deck_focused());
     assert!(!app.deck_zoomed());
@@ -539,11 +546,7 @@ fn global_navigation_leaves_deck_focus_but_retains_its_target_and_context() {
     assert!(!app.view_state().tips);
     app.press_keys([cadence_app::KeyStep::text(":")]).unwrap();
     assert!(!app.hints().is_empty());
-    app.press_keys([
-        cadence_app::KeyStep::stroke("Esc"),
-        cadence_app::KeyStep::text("gpgi"),
-    ])
-    .unwrap();
+    app.press_keys(["Esc", "2", "3"]).unwrap();
     assert!(matches!(app.detail(), Detail::Instrument(_)));
 }
 #[test]
@@ -802,8 +805,13 @@ fn local_edit_scope_never_compounds_lane_voice_pitch_or_velocity() {
     let NodeValue::Notes(before_events) = app.current_value(0).unwrap() else {
         panic!()
     };
-    let before = &before_events[0];
-    app.press_keys(["e", ">", ",", "Esc"]).unwrap();
+    let before = before_events[0].clone();
+    app.apply_pointer_op(PointerOp::SetPatternNoteVelocity {
+        step: 0,
+        voice: 0,
+        velocity: before.velocity + 0.1,
+    })
+    .unwrap();
     let raw = &app.placement(placement).unwrap().1.exceptions[0].events[0];
     assert_eq!(raw.pitch, before.pitch);
     assert!((raw.velocity - (before.velocity + 0.1)).abs() < 1e-5);
@@ -840,8 +848,9 @@ fn palette_clear_and_search_keep_hidden_focus_reachable() {
     .unwrap();
     assert_eq!(app.project().bpm, before.bpm);
     assert_eq!(app.project().title, "Cleared");
-    app.press_keys([cadence_app::KeyStep::text("gpZ/")])
-        .unwrap();
+    app.press_keys(["2", "z", "z", "g", "w"]).unwrap();
+    app.set_bank_mode(BankMode::Material);
+    app.press_keys(["/"]).unwrap();
     assert!(!app.workspace_zoomed());
     assert_eq!(app.focus(), Focus::Library);
     assert!(app.search_line().is_some());
@@ -866,8 +875,8 @@ fn lane_inspector_can_edit_voice_slots_and_rebind_without_copying_material() {
     .unwrap();
     app.open_lane(lane).unwrap();
     // Detail::Lane controls: 0 = Instrument, 1 = Transpose, 2 = Dynamics, 3 = Feel.
-    app.select_control(1);
-    app.press_keys(["e", "l", "Esc"]).unwrap();
+    app.apply_pointer_op(PointerOp::NudgeControlRow { row: 1, delta: 1 })
+        .unwrap();
     assert_eq!(app.project().lanes[0].voice.transpose, Some(6));
     assert_eq!(app.project().lanes[0].voice.dynamics, Some(0.8));
     assert_eq!(app.project().nodes[0], source);
@@ -946,7 +955,8 @@ fn literal_editor_keeps_conditional_notes_and_its_stored_length() {
     assert_eq!(app.current_length(), 5);
     assert_eq!(app.current_value(0).unwrap(), NodeValue::Notes(vec![step]));
     assert!(note(&app, id, 0).is_none());
-    app.press_keys(["$", "k"]).unwrap();
+    app.apply_pointer_op(PointerOp::SelectPatternStep { step: 4 })
+        .unwrap();
     assert_eq!(app.cursor(), 4);
 }
 
@@ -971,7 +981,15 @@ fn local_nudges_copy_an_occurrence_without_its_source_repeat_condition() {
         placement: Some(placement),
     })
     .unwrap();
-    app.press_keys(["e", ",", "k", "Esc"]).unwrap();
+    let midi_from = app.project().midi_of(source.pitch);
+    let midi_to = app.project().midi_of(source.pitch.shifted_degrees(1));
+    app.apply_pointer_op(PointerOp::MovePatternNote {
+        from_step: 0,
+        from_midi: midi_from,
+        to_step: 0,
+        to_midi: midi_to,
+    })
+    .unwrap();
     let local = &app.placement(placement).unwrap().1.exceptions[0].events[0];
     assert_eq!(local.condition, StepCondition::ALWAYS);
     assert_eq!(local.pitch, source.pitch.shifted_degrees(1));
@@ -1020,7 +1038,7 @@ fn yank_and_paste_duplicate_a_placement_after_itself_and_copy_a_note() {
     app.open_deck(DeckKind::Arrange).unwrap();
     let lane = app.selected_lane().unwrap();
     let original = app.lane(lane).unwrap().placements[0].clone();
-    app.press_keys(["y", "p"]).unwrap();
+    app.press_keys(["Ctrl+c", "Ctrl+v"]).unwrap();
     let placements = &app.lane(lane).unwrap().placements;
     assert_eq!(placements.len(), 2);
     let copy = placements.iter().find(|p| p.id != original.id).unwrap();
@@ -1034,13 +1052,13 @@ fn yank_and_paste_duplicate_a_placement_after_itself_and_copy_a_note() {
         Some(copy.id),
         "the cursor moves onto the copy"
     );
-    app.press_keys(["u"]).unwrap();
+    app.press_keys(["Ctrl+z"]).unwrap();
     assert_eq!(app.lane(lane).unwrap().placements.len(), 1);
     let node = app.project().lanes[0].placements[0].node;
     app.apply(Action::SelectNode { node }).unwrap();
     assert_eq!(app.selected_node(), Some(node));
     let first = note(&app, node, 0).unwrap();
-    app.press_keys(["y", "p"]).unwrap();
+    app.press_keys(["Ctrl+c", "Ctrl+v"]).unwrap();
     assert_eq!(app.cursor(), 1);
     assert_eq!(note(&app, node, 1).unwrap().pitch, first.pitch);
 }

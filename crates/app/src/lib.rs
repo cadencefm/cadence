@@ -182,6 +182,14 @@ pub enum EditScope {
     Definition,
     Placement(Id),
 }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ObjectStageMode {
+    #[default]
+    Orbit,
+    Roll,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "id", rename_all = "snake_case")]
 pub enum Detail {
@@ -189,6 +197,7 @@ pub enum Detail {
     None,
     Lane(Id),
     Placement(Id),
+    Section(Id),
     Instrument(Id),
     Channel(ChannelRef),
     Effect(Id),
@@ -705,7 +714,7 @@ impl App {
             staging: None,
             preview_audition: None,
             last_audition_generation: 0,
-            status: "Enter open · e edit · & links · g decks · gj jam · ? guide".into(),
+            status: "1–4 decks · Drag adjust · Q/R-Click pie · G go · ` palette · ? help".into(),
             from_here: false,
             last_export_summary: None,
             devices: AudioDevicesState::default(),
@@ -1249,8 +1258,11 @@ impl App {
         matches!(self.overlays.top(), Some(ActiveOverlay::Settings))
     }
     #[inline]
-    pub fn is_edit(&self) -> bool {
-        self.overlays.is_empty() && self.input.workspace_mode == WorkspaceMode::Edit
+    pub fn is_compose_halo_active(&self) -> bool {
+        self.overlays.is_empty()
+            && self.input.workspace_mode == WorkspaceMode::Normal
+            && self.view_state.pattern_compose.active
+            && self.normal_scope() == commands::NormalScope::PatternNotes
     }
     #[inline]
     pub fn is_insert(&self) -> bool {
@@ -1260,19 +1272,22 @@ impl App {
     pub fn is_normal(&self) -> bool {
         self.overlays.is_empty() && self.input.workspace_mode == WorkspaceMode::Normal
     }
+    #[inline]
+    pub fn hovered_context(&self) -> Option<pointer::HoveredContext> {
+        self.view_state.hovered
+    }
+    #[inline]
+    pub fn set_hovered_context(&mut self, hovered: Option<pointer::HoveredContext>) {
+        self.view_state.hovered = hovered;
+    }
     pub fn ui_mode_kind(&self) -> view::UiModeKind {
         match self.overlays.top() {
-            Some(ActiveOverlay::Settings) if self.settings_ui.editing_values => {
-                view::UiModeKind::Edit
-            }
-            Some(ActiveOverlay::SongProperties(sp)) if sp.editing_values => view::UiModeKind::Edit,
-            Some(ActiveOverlay::FileHub(h)) if h.editing_export => view::UiModeKind::Edit,
             Some(ActiveOverlay::Radial(r)) if r.leader() == Some(RadialLeader::Stage) => {
                 view::UiModeKind::Jam
             }
             Some(_) => view::UiModeKind::Overlay,
             None => match self.input.workspace_mode {
-                WorkspaceMode::Edit => view::UiModeKind::Edit,
+                WorkspaceMode::Normal if self.is_compose_halo_active() => view::UiModeKind::Compose,
                 WorkspaceMode::Normal | WorkspaceMode::Insert => view::UiModeKind::Normal,
                 WorkspaceMode::Jam => view::UiModeKind::Jam,
             },
@@ -1652,6 +1667,13 @@ impl App {
                 }
                 None => format!("Placement {id}"),
             },
+            Detail::Section(id) => match self.resolve_placed_section_for_id(id) {
+                Some(placed) => format!("Section · {}", placed.name),
+                None => match self.doc.project().section(id) {
+                    Some(sec) => format!("Section · {}", sec.name),
+                    None => format!("Section {id}"),
+                },
+            },
             Detail::None => match current_ws {
                 Workspace::Pattern => self.selected_node_object().map_or("No node".into(), |n| {
                     format!("{} · {}", n.display_name(), kind_label(&n.body))
@@ -1958,27 +1980,21 @@ impl App {
         out
     }
 
-    /// Open a destructive confirmation modal on [`OverlayStack`], exiting active in-place deck Edit mode.
+    /// Open a destructive confirmation modal on [`OverlayStack`], exiting active step-insert mode.
     pub(crate) fn open_confirm_overlay(&mut self, action: ConfirmAction) {
         self.input.count = None;
-        if matches!(
-            self.input.workspace_mode,
-            crate::state::WorkspaceMode::Edit | crate::state::WorkspaceMode::Insert
-        ) {
+        if self.input.workspace_mode == crate::state::WorkspaceMode::Insert {
             self.input.workspace_mode = crate::state::WorkspaceMode::Normal;
         }
         self.overlays.open_confirm(action);
     }
 
     /// Open a top-level modal sheet on [`OverlayStack`], clearing any pending numeric count prefix
-    /// and exiting active in-place deck Edit mode (preserving Jam for preview browsers).
+    /// and exiting active step-insert mode (preserving Jam for preview browsers).
     pub(crate) fn open_sheet_overlay(&mut self, overlay: ActiveOverlay) {
         self.input.count = None;
         if !matches!(overlay, ActiveOverlay::Help | ActiveOverlay::Tutorial)
-            && matches!(
-                self.input.workspace_mode,
-                crate::state::WorkspaceMode::Edit | crate::state::WorkspaceMode::Insert
-            )
+            && self.input.workspace_mode == crate::state::WorkspaceMode::Insert
         {
             self.input.workspace_mode = crate::state::WorkspaceMode::Normal;
         }

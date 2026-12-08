@@ -535,7 +535,7 @@ impl App {
                 } else {
                     hub.editing_export = true;
                     self.status =
-                        "FILES · EDIT · h/l cycle option · j/k row · Enter render · Esc browse"
+                        "FILES · EDIT · ←/→ cycle option · ↑/↓ row · Enter render · Esc browse"
                             .into();
                 }
             }

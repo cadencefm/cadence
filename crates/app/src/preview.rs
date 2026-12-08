@@ -772,19 +772,19 @@ mod tests {
         app.open_instrument(inst_id).unwrap();
 
         // Space while stopped during active preview audition stops the preview instead of playing.
-        app.press_keys(["A"]).unwrap();
+        app.press_keys(["a"]).unwrap();
         assert!(app.has_preview_audition());
         let space_out = app.press_keys([" "]).unwrap().pop().unwrap();
         assert!(space_out.audition.as_ref().is_some_and(|c| c.is_stop()));
         assert!(!app.has_preview_audition());
         assert!(!app.playing());
 
-        // Switching focus to Mixer and pressing A stops active preview audition cleanly.
+        // Switching focus to Mixer (`4`) and pressing `a` stops active preview audition cleanly.
         app.open_instrument(inst_id).unwrap();
-        app.press_keys(["A"]).unwrap();
+        app.press_keys(["a"]).unwrap();
         assert!(app.has_preview_audition());
-        app.press_keys(["g", "m"]).unwrap();
-        let stop_out = app.press_keys(["A"]).unwrap().pop().unwrap();
+        app.press_keys(["4"]).unwrap();
+        let stop_out = app.press_keys(["a"]).unwrap().pop().unwrap();
         assert!(stop_out.audition.as_ref().is_some_and(|c| c.is_stop()));
         assert!(!app.has_preview_audition());
     }
@@ -792,8 +792,8 @@ mod tests {
     #[test]
     fn alt_chords_do_not_preempt_picker_and_zero_bar_take_and_nan_input_scope_are_safe() {
         let mut app = App::new_in_memory(Project::demo(), "modal-guards.json".into()).unwrap();
-        // Open Mixer add picker (`gm` then `a`) and send Alt+Enter / Alt+m.
-        app.press_keys(["g", "m", "a"]).unwrap();
+        // Open Mixer add picker (`4` then `c`) and send Alt+Enter / Alt+m.
+        app.press_keys(["4", "c"]).unwrap();
         assert!(app.picker_view().is_some());
         app.press_keys(["Alt+Enter", "Alt+m"]).unwrap();
         assert!(

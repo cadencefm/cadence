@@ -7,7 +7,7 @@ impl PointerController {
         &mut self,
         x: f32,
         y: f32,
-        _mods: PointerMods,
+        mods: PointerMods,
         hover_changed: bool,
         app: &mut App,
         frame: &FrameView,
@@ -41,6 +41,7 @@ impl PointerController {
             bounds: entry.bounds,
             shape: entry.shape,
             origin: [x, y],
+            press_mods: mods,
             draggable,
         });
 
@@ -71,6 +72,7 @@ impl PointerController {
             bounds,
             shape,
             origin,
+            press_mods,
             draggable,
         }) = self.active_drag
         {
@@ -81,9 +83,33 @@ impl PointerController {
             if dist < DRAG_START_SLOP_PX {
                 return self.idle_result(frame, false);
             }
-            if let Some(promoted) =
-                promote_drag(target, bounds, shape, origin, [x, y], app, frame, hits)
+            // Select the row/entity before starting a stepped or continuous control drag.
+            if let HitTarget::Rack(RackHit::ControlRow(row))
+            | HitTarget::Effect(EffectHit::ControlRow(row))
+            | HitTarget::Object(ObjectHit::ControlRow(row)) = target
             {
+                apply_op(
+                    app,
+                    PointerOp::SelectControlRow(row),
+                    &mut outcome,
+                    &mut redraw,
+                );
+            }
+            let effective_press_mods = PointerMods {
+                alt: press_mods.alt || mods.alt,
+                ..press_mods
+            };
+            if let Some(promoted) = promote_drag(
+                target,
+                bounds,
+                shape,
+                origin,
+                [x, y],
+                effective_press_mods,
+                app,
+                frame,
+                hits,
+            ) {
                 if promoted.uses_undo_drag_session() {
                     app.begin_pointer_drag();
                 }
@@ -125,6 +151,7 @@ pub(super) fn promote_drag(
     shape: HitShape,
     origin: [f32; 2],
     current: [f32; 2],
+    press_mods: PointerMods,
     app: &App,
     frame: &FrameView,
     hits: &HitMap,
@@ -190,18 +217,45 @@ pub(super) fn promote_drag(
                 norm,
             })
         }
-        HitTarget::Rack(RackHit::ControlRow(_))
-        | HitTarget::Effect(EffectHit::ControlRow(_))
-        | HitTarget::Object(ObjectHit::ControlRow(_)) => {
-            let (kind, norm) = resolve_control_drag_target(target, app, frame)?;
-            Some(ActiveDrag::Param1D {
-                kind,
-                axis: DragAxis::Horizontal,
-                span_px: bounds.w.clamp(120.0, 240.0),
-                last_pos: origin,
-                norm,
-            })
+        HitTarget::Rack(RackHit::ControlRow(row))
+        | HitTarget::Effect(EffectHit::ControlRow(row))
+        | HitTarget::Object(ObjectHit::ControlRow(row)) => {
+            if let Some((kind, norm)) = resolve_control_drag_target(target, app, frame) {
+                Some(ActiveDrag::Param1D {
+                    kind,
+                    axis: DragAxis::Dial,
+                    span_px: FADER_VERTICAL_SENSITIVITY_PX,
+                    last_pos: origin,
+                    norm,
+                })
+            } else if find_control_view(target, frame)
+                .is_some_and(|c| !c.is_chain_item && c.steppable)
+            {
+                Some(ActiveDrag::SteppedControl {
+                    kind: SteppedControlKind::ControlRow(row),
+                    last_pos: origin,
+                    accum_px: 0.0,
+                })
+            } else {
+                None
+            }
         }
+        HitTarget::Sample(SampleHit::ToolbarField(field_idx)) => Some(ActiveDrag::SteppedControl {
+            kind: SteppedControlKind::SampleToolbar(field_idx),
+            last_pos: origin,
+            accum_px: 0.0,
+        }),
+        HitTarget::Object(ObjectHit::OrbitPhaseHandle {
+            placement_id,
+            cycle_steps,
+            center_x_bits,
+            center_y_bits,
+        }) => Some(ActiveDrag::OrbitPhase {
+            placement_id,
+            cycle_steps: cycle_steps.max(1),
+            center: [f32::from_bits(center_x_bits), f32::from_bits(center_y_bits)],
+            last_sent: None,
+        }),
         HitTarget::Radial(RadialHit::Petal(index)) => {
             let norm = match frame.overlay.as_ref() {
                 Some(OverlayView::Radial(rad)) => match rad.petals.get(index).map(|p| &p.kind) {
@@ -503,6 +557,8 @@ pub(super) fn promote_drag(
             lane_id,
             placement_id,
             resize: false,
+            duplicate_on_drop: press_mods.alt,
+            origin_step: start_step,
             px_per_step: arrange_px_per_step(hits, bounds, length_steps, frame),
             last_pos: origin,
             accum_steps: f64::from(start_step),
@@ -511,12 +567,14 @@ pub(super) fn promote_drag(
         HitTarget::Arrange(ArrangeHit::PlacementResizeRight {
             lane_id,
             placement_id,
+            start_step,
             length_steps,
-            ..
         }) => Some(ActiveDrag::ArrangePlacement {
             lane_id,
             placement_id,
             resize: true,
+            duplicate_on_drop: false,
+            origin_step: start_step,
             px_per_step: arrange_px_per_step(hits, bounds, length_steps, frame),
             last_pos: origin,
             accum_steps: f64::from(length_steps),
@@ -526,6 +584,19 @@ pub(super) fn promote_drag(
             bounds,
             last_step: None,
         }),
+        HitTarget::Pattern(PatternHit::NoteBar { step, midi, .. }) => {
+            let body_bounds = hits
+                .find_target(HitTarget::Pattern(PatternHit::PianoRollBody))
+                .map_or(bounds, |e| e.bounds);
+            Some(ActiveDrag::PatternNote {
+                cur_step: step,
+                cur_midi: midi,
+                origin_step: step,
+                origin_midi: midi,
+                duplicate_on_drop: press_mods.alt,
+                body_bounds,
+            })
+        }
         HitTarget::Pattern(PatternHit::NoteResizeRight { step, voice, .. }) => {
             let start_gate = find_pattern_view(frame)
                 .and_then(|p| match &p.content {
@@ -678,7 +749,36 @@ pub(super) fn step_active_drag(
 ) {
     let scale = mods.precision_scale();
     match drag {
-        ActiveDrag::Pending { .. } => {}
+        ActiveDrag::SteppedControl {
+            kind,
+            last_pos,
+            accum_px,
+        } => {
+            let dx = pos[0] - last_pos[0];
+            let dy = last_pos[1] - pos[1];
+            *last_pos = pos;
+            *accum_px += (dx + dy) * scale;
+            let steps = (*accum_px / STEPPED_CONTROL_PX_PER_STEP).trunc();
+            if steps.abs() >= 1.0 {
+                *accum_px -= steps * STEPPED_CONTROL_PX_PER_STEP;
+                let dir: i8 = if steps > 0.0 { 1 } else { -1 };
+                let count = (steps.abs() as usize).min(12);
+                for _ in 0..count {
+                    let op = match *kind {
+                        SteppedControlKind::ControlRow(row) => {
+                            PointerOp::NudgeControlRow { row, delta: dir }
+                        }
+                        SteppedControlKind::SampleToolbar(field_idx) => {
+                            PointerOp::NudgeSampleToolbar {
+                                field_idx,
+                                delta: dir,
+                            }
+                        }
+                    };
+                    apply_op(app, op, outcome, redraw);
+                }
+            }
+        }
         ActiveDrag::Param1D {
             kind,
             axis,
@@ -767,10 +867,12 @@ pub(super) fn step_active_drag(
             lane_id,
             placement_id,
             resize,
+            duplicate_on_drop,
             px_per_step,
             last_pos,
             accum_steps,
             last_sent,
+            ..
         } => {
             let dx = pos[0] - last_pos[0];
             *last_pos = pos;
@@ -785,6 +887,10 @@ pub(super) fn step_active_drag(
             };
             if next != *last_sent {
                 *last_sent = next;
+                if *duplicate_on_drop && !*resize {
+                    *redraw = true;
+                    return;
+                }
                 let op = if *resize {
                     PointerOp::ResizeArrangePlacement {
                         lane_id: *lane_id,
@@ -799,6 +905,48 @@ pub(super) fn step_active_drag(
                     }
                 };
                 apply_op(app, op, outcome, redraw);
+            }
+        }
+        ActiveDrag::PatternNote {
+            cur_step,
+            cur_midi,
+            duplicate_on_drop,
+            body_bounds,
+            ..
+        } => {
+            if let Some(pat) = find_pattern_view(frame) {
+                let to_step = pattern_step_at_x(*body_bounds, pos[0], pat);
+                let to_midi = pattern_midi_at_y(
+                    *body_bounds,
+                    pos[1],
+                    pat,
+                    frame.deck_zoom.pattern_v,
+                    frame.deck_zoom.pattern_pitch_scroll,
+                )
+                .unwrap_or(*cur_midi);
+                if (to_step, to_midi) != (*cur_step, *cur_midi) {
+                    if *duplicate_on_drop {
+                        *cur_step = to_step;
+                        *cur_midi = to_midi;
+                        *redraw = true;
+                    } else {
+                        let from_step = *cur_step;
+                        let from_midi = *cur_midi;
+                        *cur_step = to_step;
+                        *cur_midi = to_midi;
+                        apply_op(
+                            app,
+                            PointerOp::MovePatternNote {
+                                from_step,
+                                from_midi,
+                                to_step,
+                                to_midi,
+                            },
+                            outcome,
+                            redraw,
+                        );
+                    }
+                }
             }
         }
         ActiveDrag::PatternRulerScrub { bounds, last_step } => {
@@ -996,5 +1144,39 @@ pub(super) fn step_active_drag(
             *snap_target = find_nearest_input_port(*from_module, pos, hits);
             *redraw = true;
         }
+        ActiveDrag::OrbitPhase {
+            placement_id,
+            cycle_steps,
+            center,
+            last_sent,
+        } => {
+            let dx = pos[0] - center[0];
+            let dy = pos[1] - center[1];
+            if dx.hypot(dy) < 4.0 {
+                return;
+            }
+            let angle_norm = (dy.atan2(dx) + std::f32::consts::FRAC_PI_2)
+                .rem_euclid(std::f32::consts::TAU)
+                / std::f32::consts::TAU;
+            let cyc = (*cycle_steps).max(1) as i32;
+            let raw = (angle_norm * cyc as f32).round() as i32;
+            let mut offset_steps = raw.rem_euclid(cyc);
+            if offset_steps > cyc / 2 {
+                offset_steps -= cyc;
+            }
+            if *last_sent != Some(offset_steps) {
+                *last_sent = Some(offset_steps);
+                apply_op(
+                    app,
+                    PointerOp::SetPlacementOffset {
+                        placement_id: *placement_id,
+                        offset_steps,
+                    },
+                    outcome,
+                    redraw,
+                );
+            }
+        }
+        ActiveDrag::Pending { .. } => {}
     }
 }

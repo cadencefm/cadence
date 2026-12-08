@@ -149,6 +149,7 @@ impl App {
         self.toggle_deck_zoom();
     }
 
+    #[cfg(test)]
     pub(crate) fn step_pattern_source(&mut self, delta: isize) {
         let sources = self
             .selected_node_object()
@@ -281,142 +282,6 @@ impl App {
         self.follow_deck();
     }
 
-    /// Unified `PgUp` / `PgDn` paging across every focused deck.
-    pub(super) fn navigate_page(&mut self, forward: bool, count: usize) -> Result<Outcome> {
-        let step_count = count.max(1);
-        let signed = |base: usize| -> isize {
-            let mag = base.saturating_mul(step_count).min(isize::MAX as usize) as isize;
-            if forward {
-                mag
-            } else {
-                -mag
-            }
-        };
-        if matches!(
-            self.focused_canvas(),
-            Some(Workspace::Arrange | Workspace::Pattern)
-        ) {
-            self.suspend_follow();
-        }
-        match self.focused_deck_kind() {
-            Some(layout::DeckKind::Arrange) if self.evaluated_arrange_canvas() => {
-                return self.move_arrangement_page(forward, step_count);
-            }
-            Some(layout::DeckKind::Arrange) => {
-                self.move_selection(signed(6));
-            }
-            Some(layout::DeckKind::Pattern) => {
-                let bar_steps = self.editing_time_signature().steps_per_bar();
-                let stride = bar_steps.saturating_mul(step_count);
-                self.cursor = if forward {
-                    self.cursor
-                        .saturating_add(stride)
-                        .min(self.current_length().saturating_sub(1))
-                } else {
-                    self.cursor.saturating_sub(stride)
-                };
-                self.clamp_note_voice();
-            }
-            Some(layout::DeckKind::Mixer) => {
-                let page = self.view_state.mixer_page_size.max(1);
-                self.move_selection(signed(page));
-            }
-            Some(layout::DeckKind::Bank) => {
-                if self.view_state.bank_mode == BankMode::Launch {
-                    let lane_count = self.doc.project().lanes.len();
-                    let stride = 6usize.saturating_mul(step_count);
-                    if lane_count > 0 {
-                        self.view_state.bank_lane_idx = if forward {
-                            self.view_state
-                                .bank_lane_idx
-                                .saturating_add(stride)
-                                .min(lane_count - 1)
-                        } else {
-                            self.view_state.bank_lane_idx.saturating_sub(stride)
-                        };
-                        self.sync_bank_part_selection();
-                    }
-                } else {
-                    self.move_selection(signed(6));
-                }
-            }
-            Some(kind) if kind.is_object() => {
-                if matches!(self.detail, Detail::Instrument(_))
-                    && self.rack_ui.tab == RackTab::Patchbay
-                {
-                    if let Some(inst_id) = self.detail_instrument() {
-                        if let Some(inst) = self.instrument(inst_id) {
-                            let zone_idx = self.active_zone_index(&inst.rack);
-                            if let Some(zone) = inst.rack.zones.get(zone_idx).cloned() {
-                                self.rack_patchbay_navigate_page(&zone, forward, step_count);
-                            }
-                        }
-                    }
-                    return Ok(Outcome::default());
-                }
-                self.move_selection(signed(6));
-            }
-            Some(layout::DeckKind::Graph) => {
-                let lengths = self.graph_column_lengths();
-                let stride = 6usize.saturating_mul(step_count);
-                let (col, row) = self.graph_cursor();
-                let len = lengths.get(*col).copied().unwrap_or(0);
-                *row = if forward {
-                    row.saturating_add(stride).min(len.saturating_sub(1))
-                } else {
-                    row.saturating_sub(stride)
-                };
-            }
-            Some(layout::DeckKind::Take) => {
-                let total_bars = self.current_take().map_or(0, |t| t.bars() as usize);
-                let stride = 4usize.saturating_mul(step_count);
-                self.takes.cursor_bar = if forward {
-                    self.takes
-                        .cursor_bar
-                        .saturating_add(stride)
-                        .min(total_bars.saturating_sub(1))
-                } else {
-                    self.takes.cursor_bar.saturating_sub(stride)
-                };
-                self.sync_take_visual_marks();
-            }
-            Some(layout::DeckKind::Sample) => {
-                self.navigate_sample_deck_page(forward, step_count);
-                return Ok(Outcome::default());
-            }
-            Some(layout::DeckKind::Macros) => {
-                self.step_macro_vertical(signed(6), false);
-            }
-            Some(layout::DeckKind::Midi) => {
-                let stride = 6usize.saturating_mul(step_count);
-                if self.devices.tab == DevicesTab::Audio {
-                    let total = AudioDeckRow::ALL.len();
-                    self.devices.cursor = if forward {
-                        self.devices
-                            .cursor
-                            .saturating_add(stride)
-                            .min(total.saturating_sub(1))
-                    } else {
-                        self.devices.cursor.saturating_sub(stride)
-                    };
-                } else {
-                    let total =
-                        crate::midi::MidiDeckRow::COUNT + self.effective_midi_mappings().len();
-                    self.midi.cursor = if forward {
-                        self.midi
-                            .cursor
-                            .saturating_add(stride)
-                            .min(total.saturating_sub(1))
-                    } else {
-                        self.midi.cursor.saturating_sub(stride)
-                    };
-                }
-            }
-            _ => return Ok(Outcome::default()),
-        }
-        self.follow_deck();
-        Ok(Outcome::default())
-    }
     pub(super) fn normalize_focus(&mut self) {
         if self.selected_node.is_none_or(|id| self.node(id).is_none()) {
             let project = self.doc.project();
@@ -537,7 +402,7 @@ impl App {
             self.rack_ui.panel_slot = 0;
             self.control_cursor = 0;
         }
-        self.status = format!("Instrument '{name}' · e edit");
+        self.status = format!("Instrument '{name}' · Drag knobs · V tab · Q/R-Click pie");
         Ok(())
     }
     pub fn open_channel(&mut self, channel: ChannelRef) -> Result<()> {
@@ -555,7 +420,7 @@ impl App {
         self.push_back();
         self.selected_channel = channel;
         self.show_detail(Detail::Channel(channel));
-        self.status = format!("Channel '{name}' · e edit");
+        self.status = format!("Channel '{name}' · Drag knobs · Q/R-Click pie");
         Ok(())
     }
     pub fn open_effect(&mut self, device: Id) -> Result<()> {
@@ -565,7 +430,7 @@ impl App {
         self.selected_channel = owner;
         self.show_detail(Detail::Effect(device));
         self.control_cursor = 0;
-        self.status = format!("Effect '{name}' · e edit");
+        self.status = format!("Effect '{name}' · Drag knobs/plot · W bypass · Q/R-Click pie");
         Ok(())
     }
     pub fn open_lane(&mut self, id: Id) -> Result<()> {
@@ -591,7 +456,7 @@ impl App {
         self.normalize_arrangement_event();
         self.show_detail(Detail::Lane(id));
         self.control_cursor = 0;
-        self.status = format!("Lane '{lane_name}' · {inst_name} · e edit");
+        self.status = format!("Lane '{lane_name}' · {inst_name} · Drag knobs · Q/R-Click pie");
         Ok(())
     }
     pub fn open_placement(&mut self, id: Id) -> Result<()> {
@@ -732,49 +597,12 @@ impl App {
         self.open_sample_edit_picker(inst, zone, module)
     }
 
-    pub fn set_edit_mode(&mut self, enabled: bool) -> Result<Outcome> {
+    pub fn set_compose_halo_active(&mut self, enabled: bool) -> Result<Outcome> {
         if enabled {
-            match self.overlays.top_mut() {
-                Some(crate::state::ActiveOverlay::Settings) => {
-                    self.settings_ui.editing_values = true;
-                    Ok(Outcome::default())
-                }
-                Some(crate::state::ActiveOverlay::SongProperties(sp)) => {
-                    sp.editing_values = true;
-                    Ok(Outcome::default())
-                }
-                Some(_) => Ok(Outcome::default()),
-                None if self.input.workspace_mode == crate::state::WorkspaceMode::Edit => {
-                    Ok(Outcome::default())
-                }
-                None => {
-                    let scope = self.normal_scope();
-                    self.enter_edit_mode(scope)
-                }
-            }
+            self.toggle_phrase_bloom_halo(Some(true))
         } else {
-            match self.overlays.top_mut() {
-                Some(crate::state::ActiveOverlay::Settings) => {
-                    self.settings_ui.editing_values = false;
-                }
-                Some(crate::state::ActiveOverlay::SongProperties(sp)) => {
-                    sp.editing_values = false;
-                }
-                Some(_) => {}
-                None if self.input.workspace_mode == crate::state::WorkspaceMode::Edit => {
-                    self.input.workspace_mode = crate::state::WorkspaceMode::Normal;
-                    self.view_state.pattern_compose.active = false;
-                    self.view_state.pattern_compose.tuplet_split_prompt = false;
-                    self.input.count = None;
-                    self.status = "Normal mode".into();
-                }
-                None if self.view_state.pattern_compose.active => {
-                    self.view_state.pattern_compose.active = false;
-                    self.view_state.pattern_compose.tuplet_split_prompt = false;
-                    self.status = "Normal mode".into();
-                }
-                None => {}
-            }
+            self.view_state.pattern_compose.active = false;
+            self.view_state.pattern_compose.tuplet_split_prompt = false;
             Ok(Outcome::default())
         }
     }
@@ -1049,11 +877,17 @@ impl App {
                 ControlTarget::FilterEnvSource(id) => {
                     return self.open_filter_env_source_picker(id);
                 }
+                ControlTarget::SectionLength(section) | ControlTarget::SectionKey(section) => {
+                    return self.begin_workflow(WorkflowKind::EditSection(section));
+                }
                 ControlTarget::Mute(_)
                 | ControlTarget::Solo(_)
+                | ControlTarget::LaneMute(_)
+                | ControlTarget::LaneSolo(_)
                 | ControlTarget::Bypass(_)
                 | ControlTarget::PlacementScope(_)
-                | ControlTarget::PlacementPhase(_) => {
+                | ControlTarget::PlacementPhase(_)
+                | ControlTarget::SectionRepeat { .. } => {
                     return self.nudge_control(1, false, false);
                 }
                 _ => {}
@@ -1703,7 +1537,7 @@ mod tests {
     #[test]
     fn composition_graph_focus_drives_active_track_channel_and_workflow_context() {
         let mut app = App::new_in_memory(Project::demo(), "comp-graph-focus.json".into()).unwrap();
-        app.press_keys(["g", "G", "v"]).unwrap();
+        app.press_keys(["g", "e", "2", "v", "e"]).unwrap();
         assert_eq!(app.view_state.graph_mode, GraphMode::Composition);
 
         let target_inst = app.doc.project().instruments[1].id;

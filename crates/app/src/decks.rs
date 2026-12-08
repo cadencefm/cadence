@@ -112,6 +112,7 @@ impl App {
             Detail::None => return None,
             Detail::Instrument(id) => (DeckKind::Instrument, Target::Instrument(id)),
             Detail::Placement(id) => (DeckKind::Placement, Target::Placement(id)),
+            Detail::Section(id) => (DeckKind::Section, Target::Section(id)),
             Detail::Lane(id) => (DeckKind::Lane, Target::Lane(id)),
             Detail::Channel(channel) => (DeckKind::Channel, Target::Channel(channel)),
             Detail::Effect(id) => (DeckKind::Effect, Target::Effect(id)),
@@ -123,6 +124,7 @@ impl App {
         match deck.target {
             Target::Instrument(id) => Detail::Instrument(id),
             Target::Placement(id) => Detail::Placement(id),
+            Target::Section(id) => Detail::Section(id),
             Target::Lane(id) => Detail::Lane(id),
             Target::Channel(channel) => Detail::Channel(channel),
             Target::Effect(id) => Detail::Effect(id),
@@ -290,6 +292,10 @@ impl App {
                     BlockKind::Silence { .. } => Some(format!("Silence on {}", lane.name)),
                 }
             }),
+            Target::Section(id) => self
+                .resolve_placed_section_for_id(id)
+                .map(|p| p.name)
+                .or_else(|| self.doc.project().section(id).map(|s| s.name.clone())),
             Target::Channel(channel) => Some(self.channel_name(channel).to_string()),
             Target::Effect(id) => self.effect(id).map(|(_, d)| d.name.clone()),
         };
@@ -392,19 +398,6 @@ impl App {
             (kind, _) if kind.is_object() => self.control_cursor = deck.state.control_cursor,
             _ => {}
         }
-        self.sync_compose_mode_for_focused_deck();
-    }
-
-    /// Resume `WorkspaceMode::Edit` automatically whenever keyboard or pointer focus
-    /// arrives on Pattern `Notes` while the persistent `Phrase Bloom` Compose Halo is active.
-    pub(crate) fn sync_compose_mode_for_focused_deck(&mut self) {
-        if self.view_state.pattern_compose.active
-            && self.overlays.is_empty()
-            && self.input.workspace_mode == crate::state::WorkspaceMode::Normal
-            && self.normal_scope() == crate::commands::NormalScope::PatternNotes
-        {
-            self.input.workspace_mode = crate::state::WorkspaceMode::Edit;
-        }
     }
 
     /// The working deck follows the selection while another deck has focus,
@@ -429,6 +422,9 @@ impl App {
             DeckKind::Instrument => self.selected_instrument.map(Target::Instrument),
             DeckKind::Lane => self.selected_lane.map(Target::Lane),
             DeckKind::Placement => self.selected_placement.map(Target::Placement),
+            DeckKind::Section => self
+                .section_at_cursor()
+                .map(|s| Target::Section(s.instance)),
             DeckKind::Channel => {
                 let mixer = self
                     .layout
@@ -515,6 +511,13 @@ impl App {
             Target::Instrument(id) => project.instrument(id).is_some(),
             Target::Lane(id) => project.lane(id).is_some(),
             Target::Placement(id) => project.block(id, None).is_some(),
+            Target::Section(id) => {
+                project
+                    .instances
+                    .iter()
+                    .any(|i| i.id == id && project.section(i.section).is_some())
+                    || project.section(id).is_some()
+            }
             Target::Channel(ChannelRef::Channel(id)) => {
                 project.mixer.channels.iter().any(|c| c.id == id)
             }

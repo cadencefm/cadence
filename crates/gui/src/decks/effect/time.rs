@@ -418,7 +418,7 @@ pub(super) fn draw_chorus_visual(
             dl,
             Rect::new(rbody.x, rbody.y + 2.0, rbody.w, row_h),
             "Rate",
-            &format!("{rate_hz:.2} Hz"),
+            &EffectParam::Rate.format_native(rate_hz),
             EffectParam::Rate.normalize(rate_hz),
             theme.accent.focus,
             theme,

@@ -898,10 +898,62 @@ pub fn step_midi_in_scale(midi: u8, degree_delta: i16, root_midi: u8, scale: &[i
 /// Canonical chromatic pitch-class display name (`0 = "C"` .. `11 = "B"`).
 #[inline]
 pub const fn pitch_class_name(pc: u8) -> &'static str {
-    const NAMES: [&str; 12] = [
+    pitch_class_name_in_key(pc, false)
+}
+
+/// Key-aware enharmonic pitch-class display name (`D♭`/`G♭` when `prefers_flats` is true,
+/// `C♯`/`F♯` otherwise).
+#[inline]
+pub const fn pitch_class_name_in_key(pc: u8, prefers_flats: bool) -> &'static str {
+    const SHARP_NAMES: [&str; 12] = [
         "C", "C♯", "D", "E♭", "E", "F", "F♯", "G", "A♭", "A", "B♭", "B",
     ];
-    NAMES[(pc % 12) as usize]
+    const FLAT_NAMES: [&str; 12] = [
+        "C", "D♭", "D", "E♭", "E", "F", "G♭", "G", "A♭", "A", "B♭", "B",
+    ];
+    if prefers_flats {
+        FLAT_NAMES[(pc % 12) as usize]
+    } else {
+        SHARP_NAMES[(pc % 12) as usize]
+    }
+}
+
+/// True when `(root_midi, scale)` belongs to a flat key signature on the circle of fifths
+/// (e.g., `F Major`, `B♭ Major`, `E♭ Major`, `A♭ Major`, `D♭ Major`, `D Minor`, `G Minor`,
+/// `C Minor`, `F Minor`, `B♭ Minor`, `E♭ Minor`, `C Phrygian`, `C Dorian`, etc.), so accidentals
+/// spell enharmonically with flats (`D♭`, `G♭`) instead of sharps (`C♯`, `F♯`).
+pub fn key_prefers_flats(root_midi: u8, scale: &[i8]) -> bool {
+    const MAJOR_FIFTHS: [i8; 12] = [0, -5, 2, -3, 4, -1, 6, 1, -4, 3, -2, 5];
+    let root_pc = root_midi % 12;
+    if matches!(root_pc, 3 | 8 | 10) {
+        return true;
+    }
+    let mut iv_mask = 0_u16;
+    for &iv in scale {
+        iv_mask |= 1_u16 << (i16::from(iv).rem_euclid(12) as u8);
+    }
+    let has = |semi: u8| (iv_mask & (1_u16 << semi)) != 0;
+    let parent_offset: u8 = if has(3) && !has(4) {
+        if has(1) && has(6) && !has(7) {
+            1 // Locrian -> relative Major +1 semitone
+        } else if has(1) {
+            8 // Phrygian -> relative Major +8 semitones
+        } else if has(9) && !has(8) {
+            10 // Dorian -> relative Major +10 semitones
+        } else {
+            3 // Aeolian / Harmonic / Melodic / Minor Pentatonic / Blues -> +3 semitones
+        }
+    } else if has(1) && has(4) {
+        8 // Phrygian Dominant -> flat signature family
+    } else if has(6) && !has(5) {
+        7 // Lydian -> relative Major +7 semitones
+    } else if has(10) && !has(11) {
+        5 // Mixolydian -> relative Major +5 semitones
+    } else {
+        0 // Ionian / Major Pentatonic / Chromatic
+    };
+    let parent_pc = (root_pc + parent_offset) % 12;
+    MAJOR_FIFTHS[parent_pc as usize] < 0
 }
 
 /// Authoritative static display names for all 128 MIDI note numbers (`0..=127`, `C-1..=G9`).
@@ -930,6 +982,18 @@ pub fn note_name(midi: u8) -> String {
         "{}{}",
         pitch_class_name(midi % 12),
         i16::from(midi) / 12 - 1
+    )
+}
+
+pub fn note_name_in_key(midi: u8, prefers_flats: bool) -> String {
+    if !prefers_flats {
+        return note_name(midi);
+    }
+    let clamped = midi.min(127);
+    format!(
+        "{}{}",
+        pitch_class_name_in_key(clamped % 12, true),
+        i16::from(clamped) / 12 - 1
     )
 }
 
@@ -1344,16 +1408,20 @@ pub struct ChordAnalysis {
 
 impl ChordAnalysis {
     pub fn name(self) -> String {
+        self.name_in_key(false)
+    }
+
+    pub fn name_in_key(self, prefers_flats: bool) -> String {
         let base = format!(
             "{}{}",
-            pitch_class_name(self.root_pc),
+            pitch_class_name_in_key(self.root_pc, prefers_flats),
             self.quality.suffix()
         );
         match self.bass_pc {
             Some(b_pc)
                 if self.quality != ChordQuality::Single && b_pc % 12 != self.root_pc % 12 =>
             {
-                format!("{base}/{}", pitch_class_name(b_pc))
+                format!("{base}/{}", pitch_class_name_in_key(b_pc, prefers_flats))
             }
             _ => base,
         }
@@ -2049,5 +2117,32 @@ mod tests {
         assert_eq!(step_midi_in_scale(60, -1, 60, c_major), 59);
         assert_eq!(format_tick_duration(TICKS_PER_STEP), "1/16");
         assert_eq!(format_tick_duration(TICKS_PER_BEAT / 3), "1/12T");
+    }
+
+    #[test]
+    fn flat_key_enharmonic_spelling_uses_db_and_gb_in_flat_signatures() {
+        let major = &[0, 2, 4, 5, 7, 9, 11];
+        let minor = &[0, 2, 3, 5, 7, 8, 10];
+        let phrygian = &[0, 1, 3, 5, 7, 8, 10];
+
+        // F Minor (4 flats: Bb, Eb, Ab, Db) prefers flats; E Major / A Minor / F# Minor prefer sharps.
+        assert!(key_prefers_flats(65, minor)); // F Minor
+        assert!(key_prefers_flats(65, major)); // F Major
+        assert!(key_prefers_flats(60, minor)); // C Minor
+        assert!(key_prefers_flats(62, minor)); // D Minor
+        assert!(key_prefers_flats(60, phrygian)); // C Phrygian
+        assert!(!key_prefers_flats(60, major)); // C Major
+        assert!(!key_prefers_flats(64, major)); // E Major
+        assert!(!key_prefers_flats(69, minor)); // A Minor
+        assert!(!key_prefers_flats(66, minor)); // F# Minor
+
+        assert_eq!(note_name_in_key(61, true), "D♭4");
+        assert_eq!(note_name_in_key(61, false), "C♯4");
+        assert_eq!(note_name_in_key(66, true), "G♭4");
+        assert_eq!(note_name_in_key(66, false), "F♯4");
+
+        let db_maj7 = analyze_chord(&[61, 65, 68, 72]).expect("Dbmaj7");
+        assert_eq!(db_maj7.name_in_key(true), "D♭maj7");
+        assert_eq!(db_maj7.name_in_key(false), "C♯maj7");
     }
 }

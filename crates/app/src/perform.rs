@@ -696,10 +696,10 @@ impl App {
         let formatted = self.format_param_normalized_value(target, value);
         let label = match self.driven_now(target) {
             Some(driven) => format!(
-                "{name} live at {formatted} over {} · e + Bksp releases",
+                "{name} live at {formatted} over {} · 0 releases",
                 driven.curve
             ),
-            None => format!("{name} live at {formatted} · e + Bksp releases"),
+            None => format!("{name} live at {formatted} · 0 releases"),
         };
         self.set_live_value(target, Some(value), label)
     }
@@ -1130,9 +1130,9 @@ impl App {
         let remaining = staging.len();
         let label = popped.label(self.doc.project());
         self.status = if remaining == 0 {
-            format!("Unstaged {label} · 0 staged · S or Esc exits")
+            format!("Unstaged {label} · 0 staged · Alt+Enter or Esc exits")
         } else {
-            format!("Unstaged {label} · {remaining} staged · S fires · Esc discards")
+            format!("Unstaged {label} · {remaining} staged · Alt+Enter fires · Esc discards")
         };
         Ok(Outcome::default())
     }
@@ -1867,10 +1867,14 @@ mod tests {
         let frame = app.frame_view(&AudioSnapshot::default(), "test");
         assert_eq!(frame.chrome.live_values, 1);
 
-        // Nudging in Inline Console Mix moves by parameter-native Macro step (1%), and Backspace releases.
-        app.press_keys(["e", "k"]).unwrap();
+        // Direct Macro dial drag (`SetMacroValue`) or Radial sculpt scrub moves by live value, and `0` releases.
+        app.apply_pointer_op(crate::PointerOp::SetMacroValue {
+            index: 0,
+            value: 0.31,
+        })
+        .unwrap();
         assert!((app.live.live_value(target).unwrap() - 0.31).abs() < 1e-6);
-        app.press_keys(["Backspace", "Esc"]).unwrap();
+        app.press_keys(["0"]).unwrap();
         assert_eq!(app.live.live_value(target), None);
         assert_eq!(cutoff_lane(&app), curve);
         assert!(!macro_slot(&app, 0).live_value);
@@ -1883,7 +1887,7 @@ mod tests {
         let now = app.driven_now(target).unwrap();
         assert!(!now.live);
         app.open_deck(DeckKind::Macros).unwrap();
-        app.press_keys(["e", "k", "Esc"]).unwrap();
+        app.press_keys(["q", "Right", "Esc"]).unwrap();
         let expected = app.param_native_nudge_normalized(target, now.value, 1, false);
         assert!((app.live.live_value(target).unwrap() - expected).abs() < 1e-6);
     }

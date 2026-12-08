@@ -207,9 +207,9 @@ mod tests {
                 "\n",
                 r#"{{"label":"batch actions","actions":[{{"op":"set_tempo","bpm":140.0}},{{"op":"set_bars","bars":{expanded_bars}}}],"expect":{{"/bpm":140.0,"/bars":{expanded_bars}}}}}"#,
                 "\n",
-                r#"{{"label":"hybrid action + keys + advance","action":{{"op":"play","playing":true}},"keys":["g","j"],"advance":"1 bar","expect":{{"mode":"JAM","playing":true,"step":16}}}}"#,
+                r#"{{"label":"hybrid action + keys + advance","action":{{"op":"play","playing":true}},"keys":["Ctrl+j"],"advance":"1 bar","expect":{{"mode":"JAM","playing":true,"step":16}}}}"#,
                 "\n",
-                r#"{{"label":"keys only undo","keys":["Esc","u"],"expect":{{"mode":"NORMAL","/bars":{orig_bars}}}}}"#,
+                r#"{{"label":"keys only undo","keys":["Esc","Ctrl+z"],"expect":{{"mode":"STUDIO","/bars":{orig_bars}}}}}"#,
                 "\n"
             ),
             expanded_bars = expanded_bars,
@@ -244,8 +244,9 @@ mod tests {
     fn replay_view_keys_stops_on_quit_and_propagates_host_outcome_errors() {
         // 1. Confirming quit via keys stops remaining keys in the sequence and skips later script lines.
         let mut app = test_app();
+        app.apply(Action::SetTempo { bpm: 128.0 }).unwrap();
         let script = concat!(
-            r#"{"label":"confirm quit ignores trailing keys","keys":["Ctrl+c","y","g","j"],"expect":{"quit":true,"mode":"NORMAL"}}"#,
+            r#"{"label":"confirm quit ignores trailing keys","keys":["Ctrl+q","y","Ctrl+j"],"expect":{"quit":true,"mode":"STUDIO"}}"#,
             "\n",
             r#"{"label":"must not execute after quit","action":{"op":"set_tempo","bpm":199.0}}"#,
             "\n"
@@ -260,7 +261,7 @@ mod tests {
         let mut app = test_app();
         let err = replay_key_script_str(
             &mut app,
-            r#"{"label":"file dialog rejected headless","keys":["g","f","F"]}"#,
+            r#"{"label":"file dialog rejected headless","keys":["Ctrl+f","F"]}"#,
         )
         .unwrap_err();
         assert!(

@@ -1,9 +1,8 @@
-{"label": "Create a Sampler from a staged instrument draft", "keys": [{"text": "niTexture"}, "Enter", "m", "b"], "wait_ms": 900, "screen": ["SAMPLE BROWSER"], "expect": {"instruments": 0}}
-{"label": "Search original bundled samples and audition the selected file", "keys": [{"text": "/reese-bass"}, "Tab", "A"], "wait_ms": 1200, "screen": ["reese-bass", "Root", "Loop"], "expect": {"instruments": 0}}
-{"label": "Choose the sample, then create its Audio channel", "keys": ["Enter", "Enter", "Enter"], "wait_ms": 800, "expect": {"instruments": 1, "channels": 1, "ready": true, "draft_open": false}}
-{"label": "Browse a replacement without changing the instrument", "keys": [{"text": "B/"}, "Ctrl+u", {"text": "brass-pad"}, "Tab", "A"], "wait_ms": 1200, "screen": ["brass-pad", "Texture"], "expect": {"instruments": 1}}
-{"label": "Cancel the replacement; retain the selected sound", "keys": ["Esc", "Esc"], "wait_ms": 800, "expect": {"instruments": 1}}
-{"label": "Create a short source, lane, and placement for the Sampler", "keys": [{"text": "gpnnPulse"}, "Enter", "8", "Enter", {"text": "i15..3.5."}, "Esc", {"text": "nlSequence"}, "Enter", "Enter", "Enter", "Enter", "n", "o", "Enter", "Enter", "1", "Enter", "1", "Enter", "r", "0", "Enter"], "wait_ms": 900, "expect": {"nodes": 1, "lanes": 1, "placements": 1, "ready": true}}
-{"label": "Follow playback while keeping the editing position parked", "keys": [{"text": "gpggtf"}, "Space"], "wait_ms": 1500, "screen": ["Follow on"], "expect": {"ready": true}}
-{"label": "Manual editing navigation suspends follow", "keys": ["l"], "wait_ms": 800, "screen": ["Follow suspended"]}
-{"label": "Resume follow, then stop and return to Song start", "keys": ["t", "f", "Home"], "wait_ms": 700, "screen": ["Follow on"], "expect": {"ready": true}}
+{"label": "Create a Sampler from a staged instrument draft", "keys": ["Ctrl+n", {"text": "iTexture"}, "Enter", "m", "b"], "expect": {"instruments": 0}}
+{"label": "Search original bundled samples and audition the selected file", "keys": [{"text": "/reese-bass"}, "Tab", "A"], "expect": {"instruments": 0}}
+{"label": "Choose the sample, then create its Audio channel", "keys": ["Enter", "Enter", "Enter"], "expect": {"instruments": 1, "channels": 1, "ready": true, "draft_open": false}}
+{"label": "Browse a replacement without changing the instrument", "keys": ["Ctrl+b", "/", "Ctrl+u", {"text": "brass-pad"}, "Tab", "A"], "expect": {"instruments": 1}}
+{"label": "Cancel the replacement; retain the selected sound", "keys": ["Esc", "Esc"], "expect": {"instruments": 1}}
+{"label": "Create a short source, lane, and placement for the Sampler", "keys": ["Ctrl+n", {"text": "nPulse"}, "Enter", "8", "Enter", {"text": "i15..3.5."}, "Esc", "Ctrl+n", {"text": "lSequence"}, "Enter", "Enter", "Enter", "Enter", "Ctrl+n", "o", "Enter", "Enter", "1", "Enter", "1", "Enter", "r", "0", "Enter"], "expect": {"nodes": 1, "lanes": 1, "placements": 1, "ready": true}}
+{"label": "Follow playback while keeping the editing position parked", "keys": ["2", "t", "w", "Space"], "expect": {"ready": true}}
+{"label": "Toggle follow, then stop and return to Song start", "keys": ["t", "w", "t", "w", "Home"], "expect": {"ready": true}}

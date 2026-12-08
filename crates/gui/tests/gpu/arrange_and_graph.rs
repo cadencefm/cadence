@@ -1658,13 +1658,12 @@ fn gpu_renders_mixed_meter_arrange_and_sub_step_pattern_focus() {
         );
         assert_ne!(px_arr_neon, px_arr_light);
 
-        // Open Bridge7 pattern in Mode::Edit focused on the 2nd sub-step triplet pill (offset 1/3).
+        // Open Bridge7 pattern focused on the 2nd sub-step triplet pill (offset 1/3).
         app.apply(Action::SelectNode { node: 2 }).unwrap();
         app.open_deck(DeckKind::Pattern).unwrap();
         app.set_note_voice(1);
-        app.set_edit_mode(true).unwrap();
         let fv_pat = app.frame_view(&snap_bridge, STATUS);
-        assert_eq!(fv_pat.chrome.mode_kind, UiModeKind::Edit);
+        assert_eq!(fv_pat.chrome.mode_kind, UiModeKind::Normal);
         let pat_ok = fv_pat.decks.iter().any(|d| match &d.view {
             DeckView::Pattern(pv) => {
                 pv.steps_per_bar == 14
@@ -1695,7 +1694,6 @@ fn gpu_renders_mixed_meter_arrange_and_sub_step_pattern_focus() {
         assert_ne!(px_pat_neon, px_pat_light);
 
         // Also render Song Properties overlay highlighting the Time Signature row.
-        app.set_edit_mode(false).unwrap();
         app.open_song_properties_view(SongPropRow::TimeSignature, false);
         let fv_props = app.frame_view(&snap_bridge, STATUS);
         assert!(matches!(

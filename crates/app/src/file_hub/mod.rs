@@ -633,12 +633,12 @@ impl App {
                 }
                 return Ok(Outcome::default());
             }
-            KeyCode::Tab | KeyCode::Char('L') => {
+            KeyCode::Tab => {
                 let next = hub.tab.cycle(1);
                 self.switch_file_hub_tab(hub, next);
                 return Ok(Outcome::default());
             }
-            KeyCode::BackTab | KeyCode::Char('H') => {
+            KeyCode::BackTab => {
                 let prev = hub.tab.cycle(-1);
                 self.switch_file_hub_tab(hub, prev);
                 return Ok(Outcome::default());
@@ -677,8 +677,8 @@ mod tests {
         let lib = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&proj_path));
         let mut app = App::new_with_library(Project::demo(), proj_path.clone(), lib).unwrap();
 
-        // 1. `gf` opens File Hub on Quick Open tab; `F` emits native OpenProject dialog request!
-        app.press_keys(["g", "f"]).unwrap();
+        // 1. `Ctrl+f` opens File Hub on Quick Open tab; `F` emits native OpenProject dialog request!
+        app.press_keys(["Ctrl+f"]).unwrap();
         assert_eq!(app.mode_name(), "FILES");
         assert_eq!(app.overlays.file_hub().unwrap().tab, FileHubTab::Quick);
         let dlg_out = app
@@ -689,15 +689,15 @@ mod tests {
         // 2. Switch to Export Audio tab with `5`, enter Export edit mode (`e`), toggle Master+Stems, cycle rate to 96k, render!
         app.press_keys(["5"]).unwrap();
         assert_eq!(app.overlays.file_hub().unwrap().tab, FileHubTab::Export);
-        app.press_keys(["e", "l"]).unwrap(); // Enter Export edit mode and toggle Master+Stems on row 0
+        app.press_keys(["e", "Right"]).unwrap(); // Enter Export edit mode and toggle Master+Stems on row 0
         assert_eq!(
             app.overlays.file_hub().unwrap().export_mode,
             ExportMode::MasterAndStems
         );
-        app.press_keys(["j", "j"]).unwrap(); // Move to Sample Rate (row 2) while staying in edit mode
-        app.press_keys(["l"]).unwrap(); // 48_000 -> 96_000
+        app.press_keys(["Down", "Down"]).unwrap(); // Move to Sample Rate (row 2) while staying in edit mode
+        app.press_keys(["Right"]).unwrap(); // 48_000 -> 96_000
         assert_eq!(app.overlays.file_hub().unwrap().export_sample_rate, 96_000);
-        app.press_keys(["j", "j"]).unwrap(); // Move to Render Now (row 4)
+        app.press_keys(["Down", "Down"]).unwrap(); // Move to Render Now (row 4)
         let exp_out = app
             .handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
             .unwrap();
@@ -724,7 +724,7 @@ mod tests {
         )
         .unwrap();
         assert!(save_target.is_file());
-        assert_eq!(app.mode_name(), "NORMAL");
+        assert_eq!(app.mode_name(), "STUDIO");
     }
 
     #[test]
@@ -747,8 +747,9 @@ mod tests {
             .clone();
         app.open_instrument(inst.id).unwrap();
 
-        // `Ctrl+Shift+s` opens File Hub Save tab; `jjj` focuses row 3 (Save Active Instrument Preset).
-        app.press_keys(["Ctrl+Shift+S", "j", "j", "j"]).unwrap();
+        // `Ctrl+Shift+s` opens File Hub Save tab; `Down` × 3 focuses row 3 (Save Active Instrument Preset).
+        app.press_keys(["Ctrl+Shift+S", "Down", "Down", "Down"])
+            .unwrap();
         let expected_path = app
             .doc
             .asset_base()
@@ -774,13 +775,13 @@ mod tests {
             expected_path.display()
         );
 
-        // Close File Hub and open `P` Preset Browser: the newly saved preset is immediately discoverable.
+        // Close File Hub and open Preset Browser (`Q -> F -> E`): the newly saved preset is immediately discoverable.
         app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
             .unwrap();
-        app.press_keys(["P"]).unwrap();
+        app.press_keys(["q", "f", "e"]).unwrap();
         let pb = app
             .preset_browser_view()
-            .expect("PresetBrowserView must open on P");
+            .expect("PresetBrowserView must open via Module Radial");
         assert!(
             pb.items.iter().any(|item| item.name == inst.name),
             "newly saved preset '{}' must immediately appear in Preset Browser; got {:?}",
@@ -892,7 +893,7 @@ mod tests {
         app.overlays.file_hub_mut().unwrap().cursor = idx;
         app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
             .expect("valid .midi.json must load cleanly");
-        assert_eq!(app.mode_name(), "NORMAL");
+        assert_eq!(app.mode_name(), "STUDIO");
         assert!(
             app.overlays.file_hub().is_none(),
             "FileHub must auto-close after loading a valid .midi.json"
@@ -916,14 +917,14 @@ mod tests {
         app.overlays.file_hub_mut().unwrap().cursor = imp_idx;
         app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
             .expect("valid .midi.json via Import tab must load cleanly");
-        assert_eq!(app.mode_name(), "NORMAL");
+        assert_eq!(app.mode_name(), "STUDIO");
         assert!(app.overlays.file_hub().is_none());
 
         // 3. Ambiguously named `.json` containing a valid MidiProfile via Finder also auto-closes FileHub.
         app.open_file_hub(FileHubTab::Quick);
         app.apply_file_dialog_result(FileDialogRequest::OpenProject, ambig_midi)
             .expect("valid MidiProfile .json via Finder must load cleanly");
-        assert_eq!(app.mode_name(), "NORMAL");
+        assert_eq!(app.mode_name(), "STUDIO");
         assert!(app.overlays.file_hub().is_none());
 
         // 4. Corrupt `.midi.json` via FileHub Browse stays in FileHub and surfaces error without clobbering state.
@@ -983,8 +984,8 @@ mod tests {
         .unwrap();
         app.config.recent_projects = recent_paths;
 
-        // 1. `gf` opens Quick Open: zero directory clutter, capped at 8 RECENT entries.
-        app.press_keys(["g", "f"]).unwrap();
+        // 1. `Ctrl+f` opens Quick Open: zero directory clutter, capped at 8 RECENT entries.
+        app.press_keys(["Ctrl+f"]).unwrap();
         {
             let hub = app.overlays.file_hub().unwrap();
             assert_eq!(hub.tab, FileHubTab::Quick);
@@ -1040,7 +1041,7 @@ mod tests {
         }
 
         // 4. Move to `beta/`, Enter -> lands on `deep/` (index 1); Enter -> lands on `nested.json` (index 1).
-        app.press_keys(["j", "Enter"]).unwrap();
+        app.press_keys(["Down", "Enter"]).unwrap();
         {
             let hub = app.overlays.file_hub().unwrap();
             assert_eq!(hub.dir, PathBuf::from("/virtual/studio/beta"));
@@ -1076,7 +1077,7 @@ mod tests {
         }
 
         // 6. Entering an empty folder lands cleanly on `..` (index 0); Backspace restores onto `empty/`.
-        app.press_keys(["j", "Enter"]).unwrap(); // `empty/` is right after `beta/`
+        app.press_keys(["Down", "Enter"]).unwrap(); // `empty/` is right after `beta/`
         {
             let hub = app.overlays.file_hub().unwrap();
             assert_eq!(hub.dir, PathBuf::from("/virtual/studio/empty"));
@@ -1226,7 +1227,7 @@ mod tests {
             FileEntryKind::FilterGrooveBank
         );
         app.press_keys(["Enter"]).unwrap(); // loads & auto-closes
-        assert_eq!(app.mode_name(), "NORMAL");
+        assert_eq!(app.mode_name(), "STUDIO");
         assert!(app.overlays.file_hub().is_none());
         assert_eq!(app.assets.filter_grooves.len(), 2);
 
@@ -1237,7 +1238,7 @@ mod tests {
             PathBuf::from("/virtual/studio/custom_grooves.json"),
         )
         .unwrap();
-        assert_eq!(app.mode_name(), "NORMAL");
+        assert_eq!(app.mode_name(), "STUDIO");
         assert!(app.overlays.file_hub().is_none());
         assert_eq!(
             app.assets.filter_grooves.preset(5).name,
@@ -1275,7 +1276,7 @@ mod tests {
 
         // 1. Save path edit rejects Ctrl+s / Ctrl+a / Alt+z instead of typing characters.
         app.open_file_hub(FileHubTab::Save);
-        app.press_keys(["j", "e"]).unwrap();
+        app.press_keys(["Down", "e"]).unwrap();
         let orig_path = app
             .overlays
             .file_hub()
@@ -1303,12 +1304,12 @@ mod tests {
             .unwrap();
         assert_eq!(app.overlays.file_hub().unwrap().tab, FileHubTab::Save);
 
-        // 3. Export edit sub-mode handles keys BEFORE global tab-switching keys (`L`, `1`, `Tab`).
+        // 3. Export edit sub-mode handles keys BEFORE global tab-switching keys (`1`, `2`).
         app.press_keys(["5"]).unwrap();
         assert_eq!(app.overlays.file_hub().unwrap().tab, FileHubTab::Export);
         app.press_keys(["e"]).unwrap();
         assert!(app.overlays.file_hub().unwrap().editing_export);
-        for key in [KeyCode::Char('L'), KeyCode::Char('1'), KeyCode::Tab] {
+        for key in [KeyCode::Char('1'), KeyCode::Char('2')] {
             app.handle_key(KeyEvent::new(key, KeyModifiers::NONE))
                 .unwrap();
             assert_eq!(

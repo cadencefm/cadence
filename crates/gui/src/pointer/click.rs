@@ -120,6 +120,52 @@ impl PointerController {
                     );
                 }
             }
+            ActiveDrag::ArrangePlacement {
+                lane_id,
+                placement_id,
+                resize: false,
+                duplicate_on_drop: true,
+                origin_step,
+                last_sent,
+                ..
+            } => {
+                redraw = true;
+                if last_sent != origin_step {
+                    apply_op(
+                        app,
+                        PointerOp::DuplicateArrangePlacement {
+                            lane_id,
+                            placement_id,
+                            new_start_step: last_sent,
+                        },
+                        &mut outcome,
+                        &mut redraw,
+                    );
+                }
+            }
+            ActiveDrag::PatternNote {
+                cur_step,
+                cur_midi,
+                origin_step,
+                origin_midi,
+                duplicate_on_drop: true,
+                ..
+            } => {
+                redraw = true;
+                if (cur_step, cur_midi) != (origin_step, origin_midi) {
+                    apply_op(
+                        app,
+                        PointerOp::DuplicatePatternNote {
+                            from_step: origin_step,
+                            from_midi: origin_midi,
+                            to_step: cur_step,
+                            to_midi: cur_midi,
+                        },
+                        &mut outcome,
+                        &mut redraw,
+                    );
+                }
+            }
             other => {
                 if other.uses_undo_drag_session() {
                     app.end_pointer_drag();
@@ -279,7 +325,8 @@ impl PointerController {
         );
 
         // Arm `0ms` Marking-Menu ray from `[x, y]` immediately on Right-Down!
-        self.right_ray = Some(RightRayGesture::Aiming {
+        self.right_ray = Some(RadialRayGesture::Aiming {
+            trigger: RayTrigger::RightButton,
             center: [x, y],
             current: [x, y],
             aimed_petal: None,
@@ -303,6 +350,209 @@ impl PointerController {
     }
 
     #[allow(clippy::too_many_arguments)]
+    pub(super) fn open_stationary_target_pie(
+        &mut self,
+        x: f32,
+        y: f32,
+        app: &mut App,
+        frame: &FrameView,
+        hits: &HitMap,
+        outcome: &mut Outcome,
+        redraw: &mut bool,
+    ) -> Option<RadialRequest> {
+        let entry = hits.hit_test(x, y).copied()?;
+        if matches!(entry.target, HitTarget::Overlay(_) | HitTarget::Radial(_)) {
+            apply_op(app, PointerOp::DismissOverlay, outcome, redraw);
+            self.last_radial_request = None;
+            return None;
+        }
+        self.focus_and_select_entity(
+            x,
+            y,
+            entry.target,
+            entry.bounds,
+            frame,
+            hits,
+            app,
+            outcome,
+            redraw,
+        );
+        let rad_target = radial_target_for_hit(entry.target, app, frame)?;
+        apply_op(
+            app,
+            PointerOp::OpenRadial {
+                target: rad_target,
+                anchor_x: x,
+                anchor_y: y,
+            },
+            outcome,
+            redraw,
+        );
+        let req = RadialRequest {
+            target: entry.target,
+            anchor_x: x,
+            anchor_y: y,
+        };
+        self.last_radial_request = Some(req);
+        Some(req)
+    }
+
+    /// Bloom a Left-Hand Key-Hold Cursor Pie (`Q`, `G`, `T`, `Z`, `V`) immediately (`0ms`) at
+    /// `cursor_pos` (falling back to `fallback_pos`) and arm the Marking-Menu ray so cursor flick
+    /// + `KeyEventKind::Release` fires the highlighted sector in **0 clicks** (while `< 18px` tap
+    ///   parks the pie open for clicking or `[tag]` taps).
+    pub fn begin_key_pie(
+        &mut self,
+        pie_char: char,
+        app: &mut App,
+        frame: &FrameView,
+        hits: &HitMap,
+        fallback_pos: [f32; 2],
+    ) -> PointerResult {
+        self.begin_key_pie_at(Instant::now(), pie_char, app, frame, hits, fallback_pos)
+    }
+
+    pub fn begin_key_pie_at(
+        &mut self,
+        now: Instant,
+        pie_char: char,
+        app: &mut App,
+        frame: &FrameView,
+        hits: &HitMap,
+        fallback_pos: [f32; 2],
+    ) -> PointerResult {
+        self.cancel_active_drag(app);
+        let lower = pie_char.to_ascii_lowercase();
+        let [x, y] = self.cursor_pos.unwrap_or(fallback_pos);
+        let mut outcome = Outcome::default();
+        let mut redraw = true;
+        let mut radial_req = None;
+
+        if lower == 'q' {
+            if let Some(entry) = self
+                .cursor_pos
+                .and_then(|[cx, cy]| hits.hit_test(cx, cy).copied())
+                .filter(|e| !matches!(e.target, HitTarget::Overlay(_) | HitTarget::Radial(_)))
+            {
+                self.focus_and_select_entity(
+                    x,
+                    y,
+                    entry.target,
+                    entry.bounds,
+                    frame,
+                    hits,
+                    app,
+                    &mut outcome,
+                    &mut redraw,
+                );
+                let rad_target = radial_target_for_hit(entry.target, app, frame)
+                    .unwrap_or_else(|| app.radial_target_from_focus());
+                apply_op(
+                    app,
+                    PointerOp::OpenRadial {
+                        target: rad_target,
+                        anchor_x: x,
+                        anchor_y: y,
+                    },
+                    &mut outcome,
+                    &mut redraw,
+                );
+                let req = RadialRequest {
+                    target: entry.target,
+                    anchor_x: x,
+                    anchor_y: y,
+                };
+                self.last_radial_request = Some(req);
+                radial_req = Some(req);
+            } else {
+                let target = app.radial_target_from_focus();
+                apply_op(
+                    app,
+                    PointerOp::OpenRadial {
+                        target,
+                        anchor_x: x,
+                        anchor_y: y,
+                    },
+                    &mut outcome,
+                    &mut redraw,
+                );
+            }
+        } else {
+            let leader = match lower {
+                'g' => cadence_app::RadialLeader::Go,
+                't' => cadence_app::RadialLeader::Transport,
+                'z' => cadence_app::RadialLeader::Window,
+                'v' => {
+                    // For `V` (Deck Lens Pie), hover-focus the deck under the cursor first!
+                    if let Some([cx, cy]) = self.cursor_pos {
+                        if let Some(entry) = hits.hit_test(cx, cy).copied() {
+                            if let Some(spot) = resolve_spot_at(cx, cy, entry.target, frame, hits) {
+                                if spot != frame.focused {
+                                    apply_op(
+                                        app,
+                                        PointerOp::FocusSpot(spot),
+                                        &mut outcome,
+                                        &mut redraw,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    cadence_app::RadialLeader::Lens
+                }
+                _ => return self.idle_result(frame, false),
+            };
+            apply_op(
+                app,
+                PointerOp::OpenRadial {
+                    target: RadialTarget::Leader(leader),
+                    anchor_x: x,
+                    anchor_y: y,
+                },
+                &mut outcome,
+                &mut redraw,
+            );
+        }
+
+        self.right_ray = Some(RadialRayGesture::Aiming {
+            trigger: RayTrigger::PieKey(lower),
+            center: [x, y],
+            current: [x, y],
+            aimed_petal: None,
+            entered_at: now,
+        });
+
+        PointerResult {
+            outcome,
+            redraw,
+            cursor: self.current_cursor(frame),
+            radial: radial_req,
+            hovered: self.hovered.map(|h| h.target),
+        }
+    }
+
+    /// Complete a Key-Hold Cursor Pie ray on `KeyEventKind::Release`:
+    /// cursor travel `>= 18px` activates the aimed sector in **0 clicks**, while `< 18px`
+    /// parks the pie open for clicking or `[tag]` taps.
+    pub fn finish_key_pie(
+        &mut self,
+        pie_char: char,
+        app: &mut App,
+        frame: &FrameView,
+    ) -> PointerResult {
+        let lower = pie_char.to_ascii_lowercase();
+        if self.active_pie_key() != Some(lower) {
+            return self.idle_result(frame, false);
+        }
+        let [x, y] = match self.right_ray {
+            Some(RadialRayGesture::Aiming { current, .. })
+            | Some(RadialRayGesture::ScrubLatched { current, .. }) => current,
+            None => self.cursor_pos.unwrap_or([0.0, 0.0]),
+        };
+        self.handle_right_up(x, y, false, app, frame)
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn handle_right_ray_move(
         &mut self,
         now: Instant,
@@ -317,7 +567,8 @@ impl PointerController {
         let mut redraw = true;
 
         match self.right_ray {
-            Some(RightRayGesture::ScrubLatched {
+            Some(RadialRayGesture::ScrubLatched {
+                trigger,
                 origin,
                 petal_index,
                 last_x,
@@ -341,7 +592,8 @@ impl PointerController {
                         );
                     }
                 }
-                self.right_ray = Some(RightRayGesture::ScrubLatched {
+                self.right_ray = Some(RadialRayGesture::ScrubLatched {
+                    trigger,
                     origin,
                     current: [x, y],
                     petal_index,
@@ -349,7 +601,8 @@ impl PointerController {
                     norm,
                 });
             }
-            Some(RightRayGesture::Aiming {
+            Some(RadialRayGesture::Aiming {
+                trigger,
                 center,
                 aimed_petal,
                 mut entered_at,
@@ -383,7 +636,8 @@ impl PointerController {
                     }
                 }
 
-                self.right_ray = Some(RightRayGesture::Aiming {
+                self.right_ray = Some(RadialRayGesture::Aiming {
+                    trigger,
                     center,
                     current: [x, y],
                     aimed_petal: hit_petal,
@@ -393,6 +647,7 @@ impl PointerController {
                 if let Some(idx) = hit_petal {
                     let _ = self.try_promote_right_ray_dwell(
                         now,
+                        trigger,
                         center,
                         [x, y],
                         idx,
@@ -419,6 +674,7 @@ impl PointerController {
     pub(super) fn try_promote_right_ray_dwell(
         &mut self,
         now: Instant,
+        trigger: RayTrigger,
         center: [f32; 2],
         current: [f32; 2],
         idx: usize,
@@ -428,40 +684,35 @@ impl PointerController {
         redraw: &mut bool,
     ) -> bool {
         let elapsed = now.saturating_duration_since(entered_at);
-        let kind = app
+        let is_subring = app
             .radial()
             .and_then(|r| r.active_ring())
             .and_then(|ring| ring.petals.get(idx))
-            .map(|p| match p.kind {
-                RadialPetalKind::SubRing { .. } => (true, None),
-                RadialPetalKind::Sculpt {
-                    address, disabled, ..
-                } if !disabled => (false, Some(address)),
-                _ => (false, None),
+            .is_some_and(|p| matches!(p.kind, RadialPetalKind::SubRing { .. }));
+        if is_subring && elapsed >= SUB_RING_DWELL_DURATION {
+            // `~160ms` dwell on a `▸` sub-ring chains into the child ring and re-centers the ray!
+            apply_op(
+                app,
+                PointerOp::ActivateRadialPetal { index: idx },
+                outcome,
+                redraw,
+            );
+            self.right_ray = Some(RadialRayGesture::Aiming {
+                trigger,
+                center: current,
+                current,
+                aimed_petal: None,
+                entered_at: now,
             });
-        match kind {
-            Some((true, _)) if elapsed >= SUB_RING_DWELL_DURATION => {
-                // `~160ms` dwell on a `▸` sub-ring chains into the child ring and re-centers the ray!
-                apply_op(
-                    app,
-                    PointerOp::ActivateRadialPetal { index: idx },
-                    outcome,
-                    redraw,
-                );
-                self.right_ray = Some(RightRayGesture::Aiming {
-                    center: current,
-                    current,
-                    aimed_petal: None,
-                    entered_at: now,
-                });
-                *redraw = true;
-                true
-            }
-            Some((false, Some(address))) if elapsed >= SCULPT_SCRUB_DWELL_DURATION => {
-                // `~150ms` dwell on a `Sculpt` petal latches live horizontal `Δx` scrubbing in 1 stroke!
-                let cur_norm = app.read_param_normalized(address).unwrap_or(0.5);
+            *redraw = true;
+            return true;
+        }
+        if elapsed >= SCULPT_SCRUB_DWELL_DURATION {
+            if let Some(cur_norm) = app.radial_petal_scrub_norm(idx) {
+                // `~150ms` dwell on a `Sculpt` / `NoteSculpt` petal latches live horizontal `Δx` scrubbing in 1 stroke!
                 app.begin_pointer_drag();
-                self.right_ray = Some(RightRayGesture::ScrubLatched {
+                self.right_ray = Some(RadialRayGesture::ScrubLatched {
+                    trigger,
                     origin: center,
                     current,
                     petal_index: idx,
@@ -469,10 +720,10 @@ impl PointerController {
                     norm: cur_norm,
                 });
                 *redraw = true;
-                true
+                return true;
             }
-            _ => false,
         }
+        false
     }
 
     pub(super) fn handle_right_up(
@@ -491,10 +742,13 @@ impl PointerController {
         let mut redraw = true;
 
         match ray {
-            RightRayGesture::ScrubLatched { .. } => {
+            RadialRayGesture::ScrubLatched { trigger, .. } => {
                 app.end_pointer_drag();
+                if matches!(trigger, RayTrigger::PieKey(_)) {
+                    apply_op(app, PointerOp::CloseRadial, &mut outcome, &mut redraw);
+                }
             }
-            RightRayGesture::Aiming {
+            RadialRayGesture::Aiming {
                 center,
                 aimed_petal,
                 ..
@@ -512,7 +766,7 @@ impl PointerController {
                             .radial()
                             .and_then(|r| r.active_ring())
                             .and_then(|ring| ring.petals.get(idx))
-                            .is_some_and(|p| matches!(p.kind, RadialPetalKind::Sculpt { .. }));
+                            .is_some_and(cadence_app::RadialPetal::is_sculpt);
                         if is_sculpt {
                             // Release on a Sculpt parameter petal parks focus for immediate scrub/keys.
                             apply_op(
@@ -579,8 +833,26 @@ pub(super) fn dispatch_left_click(
     outcome: &mut Outcome,
     redraw: &mut bool,
 ) {
+    // `Alt+Left-Click` resets any hovered/clicked parameter knob, switch, fader, pan, send,
+    // dial, cable, 2D handle, sample toolbar field, or orbit phase handle to default/unity!
+    if mods.alt
+        && !is_double_click
+        && dispatch_alt_reset_click(target, bounds, pos, mods, app, frame, outcome, redraw)
+    {
+        return;
+    }
+
     if is_double_click {
         match target {
+            HitTarget::Arrange(ArrangeHit::SectionBand { instance_id }) => {
+                apply_op(
+                    app,
+                    PointerOp::OpenArrangeSection { instance_id },
+                    outcome,
+                    redraw,
+                );
+                return;
+            }
             HitTarget::Arrange(ArrangeHit::Placement {
                 lane_id,
                 placement_id,
@@ -594,6 +866,15 @@ pub(super) fn dispatch_left_click(
                         placement_id,
                         start_step,
                     },
+                    outcome,
+                    redraw,
+                );
+                return;
+            }
+            HitTarget::Pattern(PatternHit::NoteBar { step, midi, .. }) => {
+                apply_op(
+                    app,
+                    PointerOp::DeletePatternNote { step, midi },
                     outcome,
                     redraw,
                 );
@@ -815,10 +1096,59 @@ pub(super) fn dispatch_left_click(
                 apply_op(app, PointerOp::KeepTakeSelection, outcome, redraw);
                 return;
             }
+            HitTarget::Bank(BankHit::SectionPill(index)) => {
+                apply_op(
+                    app,
+                    PointerOp::OpenBankSectionDetail { index },
+                    outcome,
+                    redraw,
+                );
+                return;
+            }
             HitTarget::Bank(BankHit::MaterialRow(index)) => {
                 apply_op(
                     app,
                     PointerOp::SelectBankMaterial { index, open: true },
+                    outcome,
+                    redraw,
+                );
+                return;
+            }
+            HitTarget::Sample(SampleHit::ToolbarField(field_idx)) => {
+                apply_op(
+                    app,
+                    PointerOp::OpenSampleToolbarValueInput { field_idx },
+                    outcome,
+                    redraw,
+                );
+                return;
+            }
+            HitTarget::Object(ObjectHit::OrbitPartPill {
+                lane_id,
+                placement_id,
+            }) => {
+                apply_op(
+                    app,
+                    PointerOp::SelectOrbitPlacement {
+                        lane_id,
+                        placement_id,
+                        open: true,
+                    },
+                    outcome,
+                    redraw,
+                );
+                return;
+            }
+            HitTarget::Object(ObjectHit::ExceptionBar {
+                placement_id,
+                bar_offset,
+            }) => {
+                apply_op(
+                    app,
+                    PointerOp::OpenPlacementExceptionBar {
+                        placement_id,
+                        bar_offset,
+                    },
                     outcome,
                     redraw,
                 );
@@ -866,6 +1196,30 @@ pub(super) fn dispatch_left_click(
         }
     }
 
+    // Discrete stepped selector switch cells (`◂ Value ▸`) step directly on single Left-Click!
+    if let HitTarget::Rack(RackHit::ControlRow(row))
+    | HitTarget::Effect(EffectHit::ControlRow(row))
+    | HitTarget::Object(ObjectHit::ControlRow(row)) = target
+    {
+        if find_control_view(target, frame)
+            .is_some_and(|c| !c.is_chain_item && c.address.is_none() && c.steppable)
+        {
+            let delta: i8 = if pos[0] < bounds.x + bounds.w * 0.28 {
+                -1
+            } else {
+                1
+            };
+            apply_op(app, PointerOp::SelectControlRow(row), outcome, redraw);
+            apply_op(
+                app,
+                PointerOp::NudgeControlRow { row, delta },
+                outcome,
+                redraw,
+            );
+            return;
+        }
+    }
+
     if select_hit_entity(target, bounds, pos, mods, frame, app, outcome, redraw) {
         return;
     }
@@ -876,12 +1230,22 @@ pub(super) fn dispatch_left_click(
                 apply_op(app, PointerOp::TogglePlay, outcome, redraw);
             }
             ChromeHit::ModeToggle => {
-                apply_op(
-                    app,
-                    PointerOp::ToggleEditMode { spot: None },
-                    outcome,
-                    redraw,
-                );
+                let on_editable_pattern = find_pattern_view(frame)
+                    .is_some_and(pattern_view_can_edit_notes)
+                    && app.focused_deck_kind() == Some(DeckKind::Pattern);
+                if frame.chrome.mode_kind == cadence_app::view::UiModeKind::Compose
+                    || on_editable_pattern
+                {
+                    apply_op(
+                        app,
+                        PointerOp::TogglePhraseBloom { spot: None },
+                        outcome,
+                        redraw,
+                    );
+                } else {
+                    app.open_leader_radial(cadence_app::RadialLeader::Go);
+                    *redraw = true;
+                }
             }
             ChromeHit::ClipClear => {
                 apply_op(app, PointerOp::ClearClips, outcome, redraw);
@@ -918,10 +1282,10 @@ pub(super) fn dispatch_left_click(
             _ => {}
         },
         HitTarget::Pattern(h) => match h {
-            PatternHit::NoteBar { step, midi, .. } => {
+            PatternHit::NoteBar { step, voice, .. } => {
                 apply_op(
                     app,
-                    PointerOp::TogglePatternNote { step, midi },
+                    PointerOp::SelectPatternNote { step, voice },
                     outcome,
                     redraw,
                 );
@@ -935,7 +1299,7 @@ pub(super) fn dispatch_left_click(
             PatternHit::ComposeToggle => {
                 apply_op(
                     app,
-                    PointerOp::ToggleEditMode { spot: None },
+                    PointerOp::TogglePhraseBloom { spot: None },
                     outcome,
                     redraw,
                 );
@@ -1027,6 +1391,44 @@ pub(super) fn dispatch_left_click(
         HitTarget::Devices(DevicesHit::Tab(tab)) => {
             apply_op(app, PointerOp::SelectDevicesTab(tab), outcome, redraw);
         }
+        HitTarget::Object(h) => match h {
+            ObjectHit::StageMode(mode) => {
+                apply_op(app, PointerOp::SetObjectStageMode(mode), outcome, redraw);
+            }
+            ObjectHit::WrapChain => {
+                apply_op(app, PointerOp::WrapFocusedChain, outcome, redraw);
+            }
+            ObjectHit::OrbitPartPill {
+                lane_id,
+                placement_id,
+            } => {
+                apply_op(
+                    app,
+                    PointerOp::SelectOrbitPlacement {
+                        lane_id,
+                        placement_id,
+                        open: false,
+                    },
+                    outcome,
+                    redraw,
+                );
+            }
+            ObjectHit::ExceptionBar {
+                placement_id,
+                bar_offset,
+            } => {
+                apply_op(
+                    app,
+                    PointerOp::OpenPlacementExceptionBar {
+                        placement_id,
+                        bar_offset,
+                    },
+                    outcome,
+                    redraw,
+                );
+            }
+            ObjectHit::ControlRow(_) | ObjectHit::OrbitPhaseHandle { .. } => {}
+        },
         HitTarget::Overlay(h) => match h {
             OverlayHit::Backdrop => {
                 apply_op(app, PointerOp::DismissOverlay, outcome, redraw);
@@ -1162,7 +1564,7 @@ pub(super) fn is_reanchorable_sibling_hit(target: HitTarget) -> bool {
             )
             | HitTarget::Macros(MacroHit::Dial(_) | MacroHit::BindingRow { .. })
             | HitTarget::Devices(DevicesHit::Row(_))
-            | HitTarget::Object(ObjectHit::ControlRow(_))
+            | HitTarget::Object(ObjectHit::ControlRow(_) | ObjectHit::OrbitPartPill { .. },)
             | HitTarget::Take(TakeHit::BarCard(_))
     )
 }
@@ -1220,6 +1622,15 @@ pub(super) fn select_hit_entity(
                     placement_id,
                     start_step,
                 },
+                outcome,
+                redraw,
+            );
+            true
+        }
+        HitTarget::Pattern(PatternHit::NoteBar { step, voice, .. }) => {
+            apply_op(
+                app,
+                PointerOp::SelectPatternNote { step, voice },
                 outcome,
                 redraw,
             );
@@ -1471,6 +1882,16 @@ pub(super) fn radial_target_for_hit(
     app: &App,
     frame: &FrameView,
 ) -> Option<RadialTarget> {
+    let param = primary_param_for_hit(target, app, frame);
+    radial_target_for_hit_with_param(target, param, app, frame)
+}
+
+pub(super) fn radial_target_for_hit_with_param(
+    target: HitTarget,
+    explicit_param: Option<ParamAddress>,
+    app: &App,
+    frame: &FrameView,
+) -> Option<RadialTarget> {
     match target {
         HitTarget::Arrange(h) => match h {
             ArrangeHit::Placement {
@@ -1581,7 +2002,9 @@ pub(super) fn radial_target_for_hit(
                     zone_id,
                 }),
                 RackHit::ControlRow(_) => {
-                    if let Some(address) = app.focused_automatable_control_param() {
+                    if let Some(address) =
+                        explicit_param.or_else(|| app.focused_automatable_control_param())
+                    {
                         Some(RadialTarget::FocusedParam { address })
                     } else {
                         Some(app.radial_target_from_focus())
@@ -1596,7 +2019,9 @@ pub(super) fn radial_target_for_hit(
             }))
         }
         HitTarget::Effect(EffectHit::ControlRow(_)) => {
-            if let Some(address) = app.focused_automatable_control_param() {
+            if let Some(address) =
+                explicit_param.or_else(|| app.focused_automatable_control_param())
+            {
                 Some(RadialTarget::FocusedParam { address })
             } else {
                 find_effect_view(frame)
@@ -1635,9 +2060,25 @@ pub(super) fn radial_target_for_hit(
                     Some(RadialTarget::MixerChannel { channel })
                 }
             }
+            MixerHit::Fader(channel) => Some(RadialTarget::FocusedParam {
+                address: ParamAddress::Channel {
+                    channel,
+                    param: ChannelParam::Gain,
+                },
+            }),
+            MixerHit::Pan(channel) => Some(RadialTarget::FocusedParam {
+                address: ParamAddress::Channel {
+                    channel,
+                    param: ChannelParam::Pan,
+                },
+            }),
+            MixerHit::DetailRow {
+                channel,
+                slot: MixerSlot::Send(send_idx),
+            } => resolve_mixer_send_param(channel, send_idx, app, frame)
+                .map(|(address, _)| RadialTarget::FocusedParam { address })
+                .or(Some(RadialTarget::MixerChannel { channel })),
             MixerHit::Strip(channel)
-            | MixerHit::Fader(channel)
-            | MixerHit::Pan(channel)
             | MixerHit::Mute(channel)
             | MixerHit::Solo(channel)
             | MixerHit::DetailRow { channel, .. } => Some(RadialTarget::MixerChannel { channel }),
@@ -1700,6 +2141,25 @@ pub(super) fn radial_target_for_hit(
         HitTarget::Take(_) => Some(RadialTarget::DeckGeneric {
             deck: DeckKind::Take,
         }),
+        HitTarget::Object(ObjectHit::ControlRow(_)) => {
+            if let Some(address) =
+                explicit_param.or_else(|| app.focused_automatable_control_param())
+            {
+                Some(RadialTarget::FocusedParam { address })
+            } else {
+                Some(app.radial_target_from_focus())
+            }
+        }
+        HitTarget::Object(ObjectHit::OrbitPartPill {
+            lane_id,
+            placement_id,
+        }) => orbit_placement_start_step(frame, placement_id).map(|start_step| {
+            RadialTarget::ArrangePlacement {
+                lane_id,
+                placement_id,
+                start_step,
+            }
+        }),
         HitTarget::Object(_) => Some(app.radial_target_from_focus()),
         HitTarget::Chrome(ChromeHit::DeckBody { kind, .. }) => {
             if kind == DeckKind::Output {
@@ -1722,5 +2182,190 @@ pub(super) fn radial_target_for_hit(
             })
         }
         HitTarget::Chrome(_) | HitTarget::Overlay(_) | HitTarget::Radial(_) => None,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn dispatch_alt_reset_click(
+    target: HitTarget,
+    bounds: Rect,
+    pos: [f32; 2],
+    mods: PointerMods,
+    app: &mut App,
+    frame: &FrameView,
+    outcome: &mut Outcome,
+    redraw: &mut bool,
+) -> bool {
+    match target {
+        HitTarget::Rack(RackHit::ControlRow(row))
+        | HitTarget::Effect(EffectHit::ControlRow(row))
+        | HitTarget::Object(ObjectHit::ControlRow(row)) => {
+            apply_op(app, PointerOp::SelectControlRow(row), outcome, redraw);
+            if let Some(address) = find_control_view(target, frame).and_then(|c| c.address) {
+                apply_op(app, PointerOp::ResetParam { address }, outcome, redraw);
+            } else {
+                apply_op(app, PointerOp::ResetFocusedControl, outcome, redraw);
+            }
+            true
+        }
+        HitTarget::Mixer(MixerHit::Fader(_) | MixerHit::Pan(_)) => {
+            let _ = select_hit_entity(target, bounds, pos, mods, frame, app, outcome, redraw);
+            if let Some(address) = primary_param_for_hit(target, app, frame) {
+                apply_op(app, PointerOp::ResetParam { address }, outcome, redraw);
+            }
+            true
+        }
+        HitTarget::Mixer(MixerHit::DetailRow {
+            channel,
+            slot: MixerSlot::Send(send_idx),
+        }) => {
+            let _ = select_hit_entity(target, bounds, pos, mods, frame, app, outcome, redraw);
+            if let Some((address, _)) = resolve_mixer_send_param(channel, send_idx, app, frame) {
+                apply_op(app, PointerOp::ResetParam { address }, outcome, redraw);
+            }
+            true
+        }
+        HitTarget::Macros(MacroHit::Dial(index)) => {
+            apply_op(app, PointerOp::SelectMacro { index }, outcome, redraw);
+            apply_op(
+                app,
+                PointerOp::ResetParam {
+                    address: ParamAddress::Macro { index },
+                },
+                outcome,
+                redraw,
+            );
+            true
+        }
+        HitTarget::Rack(RackHit::PatchbayCable { cable_id }) => {
+            apply_op(app, PointerOp::SelectRackCable(cable_id), outcome, redraw);
+            if let Some(address) = primary_param_for_hit(target, app, frame) {
+                apply_op(app, PointerOp::ResetParam { address }, outcome, redraw);
+            }
+            true
+        }
+        HitTarget::Rack(RackHit::FilterHandle) => {
+            if let Some(inst) = find_instrument_view(frame) {
+                if let Some((zone, module)) =
+                    resolve_rack_module_id(inst, ModuleKindTag::Filter, ModuleParam::Cutoff)
+                {
+                    apply_op(
+                        app,
+                        PointerOp::ResetParam {
+                            address: ParamAddress::Module {
+                                instrument: inst.id,
+                                zone,
+                                module,
+                                param: ModuleParam::Cutoff,
+                            },
+                        },
+                        outcome,
+                        redraw,
+                    );
+                    apply_op(
+                        app,
+                        PointerOp::ResetParam {
+                            address: ParamAddress::Module {
+                                instrument: inst.id,
+                                zone,
+                                module,
+                                param: ModuleParam::Resonance,
+                            },
+                        },
+                        outcome,
+                        redraw,
+                    );
+                    return true;
+                }
+            }
+            false
+        }
+        HitTarget::Rack(RackHit::EnvPoint(_)) => {
+            if let Some(address) = primary_param_for_hit(target, app, frame) {
+                apply_op(app, PointerOp::ResetParam { address }, outcome, redraw);
+                return true;
+            }
+            false
+        }
+        HitTarget::Effect(EffectHit::FilterCutoffHandle) => {
+            if let Some(fx) = find_effect_view(frame) {
+                for param in [EffectParam::Cutoff, EffectParam::Resonance] {
+                    apply_op(
+                        app,
+                        PointerOp::ResetParam {
+                            address: ParamAddress::Effect {
+                                device: fx.id,
+                                param,
+                            },
+                        },
+                        outcome,
+                        redraw,
+                    );
+                }
+                return true;
+            }
+            false
+        }
+        HitTarget::Effect(EffectHit::EqBandHandle(EqBandKind::Mid)) => {
+            if let Some(fx) = find_effect_view(frame) {
+                for param in [EffectParam::MidFreq, EffectParam::Mid] {
+                    apply_op(
+                        app,
+                        PointerOp::ResetParam {
+                            address: ParamAddress::Effect {
+                                device: fx.id,
+                                param,
+                            },
+                        },
+                        outcome,
+                        redraw,
+                    );
+                }
+                return true;
+            }
+            false
+        }
+        HitTarget::Effect(
+            EffectHit::EqBandHandle(_)
+            | EffectHit::DynamicsThresholdHandle
+            | EffectHit::DriveHandle,
+        ) => {
+            if let Some(address) = primary_param_for_hit(target, app, frame) {
+                apply_op(app, PointerOp::ResetParam { address }, outcome, redraw);
+                return true;
+            }
+            false
+        }
+        HitTarget::Sample(SampleHit::ToolbarField(field_idx)) => {
+            apply_op(
+                app,
+                PointerOp::ResetSampleToolbar { field_idx },
+                outcome,
+                redraw,
+            );
+            true
+        }
+        HitTarget::Object(ObjectHit::OrbitPhaseHandle { placement_id, .. }) => {
+            apply_op(
+                app,
+                PointerOp::SetPlacementOffset {
+                    placement_id,
+                    offset_steps: 0,
+                },
+                outcome,
+                redraw,
+            );
+            true
+        }
+        HitTarget::Pattern(PatternHit::NoteBar { step, midi, .. }) => {
+            apply_op(
+                app,
+                PointerOp::DeletePatternNote { step, midi },
+                outcome,
+                redraw,
+            );
+            true
+        }
+        _ => false,
     }
 }

@@ -1,17 +1,16 @@
 //! Instrument `Zones` tab: scrollable horizontal Zone pill strip (`h`/`l` zone, `e` + `J`/`K`
 //! reorder), compact top horizontal Live Parameter Pill Strip, and full-stage 2D Key × Velocity
 //! zone map with integrated chromatic piano strip + quiet `DRY SCOPE` inset.
-use super::{
-    draw_badge_header, draw_card_panel, draw_dry_scope_card, draw_simple_card_header,
-    split_main_and_scope,
-};
+use super::visuals::draw_corner_dry_scope_inset;
+use super::{draw_badge_header, draw_card_panel, draw_simple_card_header};
 use crate::decks::object::ControlHitDomain;
 use crate::display::{trim_label, DisplayList, QuadStyle, Rect, TextAlign};
 use crate::hit::{HitTarget, RackHit};
 use crate::theme::{Color, Theme};
-use crate::widgets::{draw_param_pill_strip, param_pill_strip_height, pill_scroll_window};
+use crate::widgets::{draw_param_pill_strip, param_knob_grid_height, pill_scroll_window};
 use cadence_app::view::{
-    midi_note_str, InstrumentDeckView, RackDeckView, RackZoneSourceKind, RackZoneView, UiModeKind,
+    midi_note_str, ControlView, InstrumentDeckView, RackDeckView, RackZoneSourceKind, RackZoneView,
+    UiModeKind,
 };
 
 pub(super) fn draw_zones_tab(
@@ -35,13 +34,20 @@ pub(super) fn draw_zones_tab(
         draw_zone_pill_strip(dl, pr, &rack.zones, theme);
     }
 
-    let param_h = param_pill_strip_height(theme);
-    let vis_area = if !view.controls.is_empty() && after_zones.h >= param_h + 72.0 {
+    let knob_controls: Vec<ControlView> = view
+        .controls
+        .iter()
+        .filter(|c| !c.is_chain_item)
+        .cloned()
+        .collect();
+    let param_h = param_knob_grid_height(knob_controls.len(), after_zones.w, after_zones.h, theme);
+    let vis_area = if !knob_controls.is_empty() && param_h > 0.0 && after_zones.h >= param_h + 72.0
+    {
         let (param_row, stage) = after_zones.split_top(param_h);
         draw_param_pill_strip(
             dl,
             param_row,
-            &view.controls,
+            &knob_controls,
             view.control_cursor,
             ControlHitDomain::Rack,
             focused,
@@ -53,19 +59,14 @@ pub(super) fn draw_zones_tab(
         after_zones
     };
 
-    let (overview_card, scope_card) = split_main_and_scope(vis_area);
-    draw_active_zone_overview_card(dl, overview_card, &rack.kit_name, &rack.zones, theme);
-    if let Some(sc) = scope_card {
-        draw_dry_scope_card(
-            dl,
-            sc,
-            "DRY SCOPE",
-            None,
-            &rack.live_waveform,
-            theme.accent.focus,
-            theme,
-        );
-    }
+    draw_active_zone_overview_card(
+        dl,
+        vis_area,
+        &rack.kit_name,
+        &rack.zones,
+        &rack.live_waveform,
+        theme,
+    );
 }
 
 fn zone_source_accent(z: &RackZoneView, theme: &Theme) -> Color {
@@ -238,6 +239,7 @@ fn draw_active_zone_overview_card(
     card: Rect,
     kit_name: &str,
     zones: &[RackZoneView],
+    live_waveform: &[f32],
     theme: &Theme,
 ) {
     let inner = draw_card_panel(dl, card, theme);
@@ -259,12 +261,13 @@ fn draw_active_zone_overview_card(
         );
         dl.text(
             body,
-            "No zones · press a to add a zone",
+            "No zones · press C to add a zone",
             theme.font.small,
             false,
             theme.text.muted,
             TextAlign::Left,
         );
+        draw_corner_dry_scope_inset(dl, body, live_waveform, theme);
         return;
     };
 
@@ -319,6 +322,7 @@ fn draw_active_zone_overview_card(
 
     let map_area = Rect::new(body.x, body.y + 3.0, body.w, (body.h - 3.0).max(0.0));
     draw_zone_key_velocity_map(dl, map_area, zones, selected_idx, view_lo, view_hi, theme);
+    draw_corner_dry_scope_inset(dl, map_area, live_waveform, theme);
 }
 
 pub(super) fn zone_map_midi_window(zones: &[RackZoneView]) -> (u8, u8) {

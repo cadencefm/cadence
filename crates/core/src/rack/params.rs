@@ -850,13 +850,7 @@ impl ModuleParam {
                     format!("{:+.0}%", v * 100.0)
                 }
             }
-            Unit::Hz => {
-                if self == Self::LfoRate {
-                    format!("{v:.2} Hz")
-                } else {
-                    format_hz(v)
-                }
-            }
+            Unit::Hz => format_hz(v),
             Unit::Ms => format_ms(v),
             Unit::Semitones => format!("{v:+.1} st"),
             Unit::Cents => format!("{v:+.0} ct"),

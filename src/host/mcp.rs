@@ -214,7 +214,7 @@ fn tool_definitions() -> Value {
                 "properties": {
                     "keys": {
                         "type": "array",
-                        "description": "Ordered key steps: 1-char string (\"g\", \"<\", \"(\"), named/chord string (\"Enter\", \"Esc\", \"Alt+1\", \"Ctrl+Shift+p\"), {\"text\": \"...\"}, or {\"key\": \"z\", \"kind\": \"press\"|\"repeat\"|\"release\"}.",
+                        "description": "Ordered key steps: 1-char string (\"q\", \"g\", \"t\", \"z\", \"v\", \"w\", \"s\"), named/chord string (\"Enter\", \"Esc\", \"Tab\", \"Ctrl+z\", \"Ctrl+f\", \"Ctrl+Shift+p\"), {\"text\": \"...\"}, or {\"key\": \"g\", \"kind\": \"press\"|\"repeat\"|\"release\"}.",
                         "items": {
                             "oneOf": [
                                 { "type": "string" },
@@ -282,7 +282,7 @@ fn tool_definitions() -> Value {
                         "type": "string",
                         "enum": ["left", "right", "middle", "back", "forward"],
                         "default": "left",
-                        "description": "Mouse button for click, double_click, or drag gestures (default 'left'; stationary 'middle' click toggles in-place e Stage/Compose mode while middle-drag pans 2D canvases; 'right' click opens Capsule Radial while right-drag fires/scrubs radial Marking-Menu rays)."
+                        "description": "Mouse button for click, double_click, or drag gestures (default 'left'; stationary 'middle' click toggles Phrase Bloom Compose Halo on Pattern Notes or opens Target Pie elsewhere while middle-drag pans 2D canvases; 'right' click opens Capsule Radial / Parameter Bind Pie while right-drag fires/scrubs radial Marking-Menu rays)."
                     },
                     "delta_x": {
                         "type": "number",
@@ -308,7 +308,7 @@ fn tool_definitions() -> Value {
                     "shift": {
                         "type": "boolean",
                         "default": false,
-                        "description": "Hold Shift modifier (fine drag precision, or 1D/2D horizontal scroll with Wheel)."
+                        "description": "Hold Shift modifier (10x fine drag precision, or 1D/2D horizontal scroll with Wheel)."
                     },
                     "ctrl": {
                         "type": "boolean",
@@ -318,7 +318,7 @@ fn tool_definitions() -> Value {
                     "alt": {
                         "type": "boolean",
                         "default": false,
-                        "description": "Hold Alt/Option modifier (vertical zoom with Wheel or Pinch)."
+                        "description": "Hold Alt/Option modifier (reset parameter on Left-Click, duplicate placement/note on Left-Drag, or vertical zoom with Wheel/Pinch)."
                     },
                     "meta": {
                         "type": "boolean",

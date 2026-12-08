@@ -200,10 +200,26 @@ pub enum DevicesHit {
     Row(usize),
 }
 
-/// Interactive targets inside generic Object inspector decks (`Placement`, `Lane`, `Channel`).
+/// Interactive targets inside Object inspector stages (`Placement`, `Section`, `Lane`, `Channel`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ObjectHit {
     ControlRow(usize),
+    StageMode(cadence_app::ObjectStageMode),
+    WrapChain,
+    OrbitPartPill {
+        lane_id: u64,
+        placement_id: u64,
+    },
+    OrbitPhaseHandle {
+        placement_id: u64,
+        cycle_steps: u32,
+        center_x_bits: u32,
+        center_y_bits: u32,
+    },
+    ExceptionBar {
+        placement_id: u64,
+        bar_offset: u32,
+    },
 }
 
 /// Interactive targets inside the Take deck (`gt`).

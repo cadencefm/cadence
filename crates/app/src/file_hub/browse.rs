@@ -691,11 +691,11 @@ impl App {
         key: KeyEvent,
     ) -> Result<Outcome> {
         match key.code {
-            KeyCode::Char('h') | KeyCode::Left => {
+            KeyCode::Left => {
                 let prev = hub.tab.cycle(-1);
                 self.switch_file_hub_tab(hub, prev);
             }
-            KeyCode::Char('l') | KeyCode::Right => {
+            KeyCode::Right => {
                 let next = hub.tab.cycle(1);
                 self.switch_file_hub_tab(hub, next);
             }
@@ -720,13 +720,13 @@ impl App {
                 self.status = format!("Browsing project folder · {}", root.display());
                 self.navigate_file_hub_dir(hub, root);
             }
-            KeyCode::Char('j') | KeyCode::Down => {
+            KeyCode::Down => {
                 if !hub.entries.is_empty() {
                     hub.cursor = (hub.cursor + 1).min(hub.entries.len() - 1);
                     self.warm_file_hub_preview(hub);
                 }
             }
-            KeyCode::Char('k') | KeyCode::Up => {
+            KeyCode::Up => {
                 hub.cursor = hub.cursor.saturating_sub(1);
                 self.warm_file_hub_preview(hub);
             }

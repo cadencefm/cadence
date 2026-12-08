@@ -360,7 +360,12 @@ fn gpu_renders_rack_panel_all_modules_patchbay_and_midi_learn_badges() {
         }
         let dl_pinned =
             build_display_list(&fv_pinned, DEFAULT_W as f32, DEFAULT_H as f32, 1.0, &dark);
-        assert!(dl_pinned.base.texts.iter().any(|t| t.text.contains("H/L")));
+        assert!(dl_pinned
+            .base
+            .texts
+            .iter()
+            .any(|t| t.text.contains("6 PINS")));
+        assert!(!dl_pinned.base.texts.iter().any(|t| t.text.contains("H/L")));
         assert!(!dl_pinned.base.texts.iter().any(|t| t.text.contains("-/=")));
 
         let px_pinned_dark = render_checked(
@@ -716,7 +721,7 @@ fn gpu_renders_rack_zones_tr909_full_keyboard_and_preset_browser() {
 
         // 3. Preset Browser with all 6 category filter pills (`All..Modular`, Dark & Light).
         app.open_preset_browser_view().unwrap();
-        app.press_keys(["l"]).unwrap();
+        app.press_keys(["Right"]).unwrap();
         let fv_pres = app.frame_view(&kit_snap, STATUS);
         match &fv_pres.overlay {
             Some(OverlayView::PresetBrowser(pb)) => {

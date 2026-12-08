@@ -103,10 +103,8 @@ fn draw_devices_mode_bar(
     theme: &Theme,
 ) {
     let hint = match view.active_tab {
-        DevicesTab::Audio => "H/L tab · j/k row · w/b group · e edit · Enter pick/run · r rescan",
-        DevicesTab::Midi => {
-            "H/L tab · j/k row · w/b group · e edit · Enter pick/learn · a add · r rescan"
-        }
+        DevicesTab::Audio => "Click/Enter pick/run · R rescan · V MIDI tab · Cmd/Ctrl+S save",
+        DevicesTab::Midi => "Click/Enter pick/learn · C add · X del · R rescan · V Audio tab",
     };
     let tab_labels: [(&'static str, bool); 2] = view.tabs.map(|(_, label, active)| (label, active));
     let tab_hits: Vec<HitTarget> = view
@@ -222,7 +220,7 @@ fn draw_audio_inspector_panel(
     dl.text(
         hint_left,
         trim_label(
-            "H/L tab · j/k row · w/b group · e edit (h/l cycle, Bksp reset) · Enter pick/run · r rescan · Ctrl+s save",
+            "Click/Enter pick/run · R rescan · V MIDI tab · Cmd/Ctrl+S save",
             max_h,
         ),
         theme.font.small - 1.0,
@@ -1551,7 +1549,7 @@ fn draw_inspector_panel(dl: &mut DisplayList, area: Rect, view: &MidiDeckView, t
     dl.text(
         hint_left,
         trim_label(
-            "H/L tab · j/k row · w/b group · e edit · Enter pick/learn · a add · v inv · r rescan · x/X del/clear · Ctrl+s save",
+            "Click/Enter pick/learn · C add · X/Shift+X del/clear · R rescan · Cmd/Ctrl+S save",
             max_h,
         ),
         theme.font.small - 1.0,

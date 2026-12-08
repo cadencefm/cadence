@@ -2298,7 +2298,7 @@ mod tests {
             HostRequest {
                 id: Some(serde_json::json!("rec-keys-fail")),
                 compact: true,
-                keys: Some(KeySequence::from_steps(["t", "a"]).unwrap()),
+                keys: Some(KeySequence::from_steps(["t", "r", "r"]).unwrap()),
                 ..HostRequest::default()
             },
             &mut ctx,
@@ -2318,7 +2318,7 @@ mod tests {
             .as_str()
             .is_some_and(|e| e.contains("synthetic recorder failure")));
         assert_eq!(rec_resp["error"], rec_resp["audio_error"]);
-        assert_eq!(rec_resp["keys_sent"], 2);
+        assert_eq!(rec_resp["keys_sent"], 3);
 
         // 3. `finish_state_response` marks `audio_input_reconfigure` errors fatal (`ok: false`).
         let in_outcome = Outcome {

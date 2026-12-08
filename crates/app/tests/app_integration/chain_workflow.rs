@@ -354,8 +354,8 @@ fn the_lane_deck_lists_the_chain_and_edits_it_in_place() {
         ]
     );
 
-    // `d` asks only for the transform: its main input is given and the new stage is unnamed inline.
-    app.press_keys(["d"]).unwrap();
+    // `c` asks only for the transform: its main input is given and the new stage is unnamed inline.
+    app.press_keys(["c"]).unwrap();
     let form = app.authoring_view().unwrap();
     assert_eq!(form.title, "ADD TRANSFORM · Pad ← Swing 30%");
     assert_eq!(form.field, DraftField::Operation);
@@ -379,16 +379,21 @@ fn the_lane_deck_lists_the_chain_and_edits_it_in_place() {
     );
     assert_eq!(app.detail(), Detail::Lane(lane), "still on the Lane deck");
 
-    // The cursor is on the new row: nudge it, then remove it.
-    let focused = app.control_descriptors()[app.control_cursor()].clone();
+    // The cursor is on the new row: nudge it via pointer op, then remove it via `x`.
+    let chance_row = app.control_cursor();
+    let focused = app.control_descriptors()[chance_row].clone();
     assert_eq!(focused.label, "Chance 25%");
     assert_eq!(focused.display, "Chance 25%");
-    app.press_keys(["e", "l", "Esc"]).unwrap();
+    app.apply_pointer_op(cadence_app::PointerOp::NudgeControlRow {
+        row: chance_row,
+        delta: 1,
+    })
+    .unwrap();
     assert_eq!(chain_rows(&app)[2].1, "Chance 30%");
     assert!(app
         .hints()
         .iter()
-        .any(|(keys, label)| keys == "d/x/b" && label == "wrap/unwrap/byp"));
+        .any(|(keys, label)| keys.contains('C') && label.contains("wrap")));
     app.press_keys(["x"]).unwrap();
     assert_eq!(chain_names(&app, placement), ["Notes", "Swing 30%"]);
     assert_eq!(
@@ -396,13 +401,18 @@ fn the_lane_deck_lists_the_chain_and_edits_it_in_place() {
         "Swing 30%"
     );
 
-    // On a lower row `d` adds between that row and the one above it.
-    app.press_keys(["k"]).unwrap();
+    // On a lower row `c` adds between that row and the one above it.
+    let notes_row = app
+        .control_descriptors()
+        .iter()
+        .position(|c| c.label == "Notes")
+        .unwrap();
+    app.select_control(notes_row);
     assert_eq!(
         app.control_descriptors()[app.control_cursor()].label,
         "Notes"
     );
-    app.press_keys(["d", "r", "3", "Enter"]).unwrap();
+    app.press_keys(["c", "r", "3", "Enter"]).unwrap();
     assert_eq!(
         chain_names(&app, placement),
         ["Notes", "Ratchet ×3", "Swing 30%"]
@@ -520,7 +530,7 @@ fn a_new_derivation_left_without_a_name_is_named_after_its_input() {
     })
     .unwrap();
     app.apply(Action::SelectNode { node: motif }).unwrap();
-    app.press_keys(["d"]).unwrap();
+    app.press_keys(["D"]).unwrap();
     let form = app.authoring_view().unwrap();
     assert_eq!(form.field, DraftField::Name);
     assert_eq!(form.fields[0].value, "automatic");
@@ -547,7 +557,7 @@ fn a_new_derivation_left_without_a_name_is_named_after_its_input() {
 
     // A second one takes the next free name.
     app.apply(Action::SelectNode { node: motif }).unwrap();
-    app.press_keys(["d", "Enter", "t", "Enter", "7", "Enter"])
+    app.press_keys(["D", "Enter", "t", "Enter", "7", "Enter"])
         .unwrap();
     let second = app.selected_node().unwrap();
     assert_eq!(

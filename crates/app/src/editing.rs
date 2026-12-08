@@ -11,9 +11,6 @@ use cadence_core::music::{
 /// Musical sub-step snap positions inside a single 16th-note step (`0`, 16th-quarters, triplets).
 pub(crate) const SUB_STEP_GRID: [f32; 6] = [0.0, 0.25, 1.0 / 3.0, 0.5, 2.0 / 3.0, 0.75];
 
-/// Maximum number of independent sub-step events created interactively on one step.
-pub(crate) const MAX_SUB_STEP_EVENTS: usize = 8;
-
 /// Upper clamp for interactive sub-step nudging (`NoteEvent::validate` requires `< 1.0`).
 pub(crate) const MAX_SUB_STEP_OFFSET: f32 = 0.95;
 
@@ -68,34 +65,6 @@ pub(crate) fn format_sub_step_offset(offset: f32) -> String {
         }
     }
     format!("+{clamped:.2}s")
-}
-
-/// Choose the midpoint of the largest open gap in `[0.0, 1.0)` among existing event offsets.
-fn next_sub_step_offset(events: &[NoteEvent]) -> f32 {
-    let mut pts: Vec<f32> = events.iter().map(|e| e.offset.clamp(0.0, 0.9999)).collect();
-    pts.sort_by(|a, b| a.total_cmp(b));
-    let mut best_gap = -1.0f32;
-    let mut best_mid = 0.5f32;
-    if let Some(&first) = pts.first() {
-        if first > best_gap {
-            best_gap = first;
-            best_mid = first * 0.5;
-        }
-    }
-    for pair in pts.windows(2) {
-        let gap = pair[1] - pair[0];
-        if gap > best_gap + 1e-4 {
-            best_gap = gap;
-            best_mid = (pair[0] + pair[1]) * 0.5;
-        }
-    }
-    if let Some(&last) = pts.last() {
-        let tail = 1.0 - last;
-        if tail > best_gap + 1e-4 {
-            best_mid = (last + 1.0) * 0.5;
-        }
-    }
-    ((best_mid * 10_000.0).round() / 10_000.0).clamp(0.0, MAX_SUB_STEP_OFFSET)
 }
 
 /// Authoritative location of one voice inside a step's `Vec<NoteEvent>`.
@@ -192,9 +161,18 @@ pub(crate) fn step_voices_sorted(project: &Project, events: &[NoteEvent]) -> Vec
 impl StepVoiceInfo {
     /// The voice's note name. A fixed note is written the way it is typed, `=C2`.
     pub(crate) fn name(&self) -> String {
+        self.name_in_key(false)
+    }
+
+    pub(crate) fn name_in_key(&self, prefers_flats: bool) -> String {
         match self.pitch {
-            Pitch::Degree { .. } => note_name(self.midi),
-            Pitch::Midi(_) => format!("={}", note_name(self.midi)),
+            Pitch::Degree { .. } => cadence_core::music::note_name_in_key(self.midi, prefers_flats),
+            Pitch::Midi(_) => {
+                format!(
+                    "={}",
+                    cadence_core::music::note_name_in_key(self.midi, prefers_flats)
+                )
+            }
         }
     }
 }
@@ -225,6 +203,28 @@ pub(crate) fn format_voice_readout(voices: &[StepVoiceInfo], selected: usize) ->
         text.push_str(&format!(" · ×{}", v.retrigger));
     }
     Some(text)
+}
+
+/// Remove the single voice at `slot` from `events`, promoting the first chord tone if the root is removed.
+fn remove_voice_slot(events: &mut Vec<NoteEvent>, slot: StepVoiceSlot) {
+    match slot {
+        StepVoiceSlot::Chord { event, tone }
+            if event < events.len() && tone < events[event].chord.len() =>
+        {
+            events[event].chord.remove(tone);
+        }
+        StepVoiceSlot::Event(idx) if idx < events.len() => {
+            if !events[idx].chord.is_empty() {
+                let promoted = events[idx].chord.remove(0);
+                events[idx].pitch = promoted.pitch;
+                events[idx].velocity = promoted.velocity;
+                events[idx].gate = promoted.gate;
+            } else {
+                events.remove(idx);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// The pitch of the voice at `slot`, to change in place.
@@ -452,23 +452,16 @@ impl App {
             .shifted_degrees(-ctx.harmony)
     }
 
-    /// The MIDI note and velocity of the voice at `slot`, for auditioning an edit.
-    fn voice_sound(&self, events: &[NoteEvent], slot: StepVoiceSlot) -> (u8, f32) {
-        match slot {
-            StepVoiceSlot::Chord { event, tone } => events
-                .get(event)
-                .and_then(|ev| ev.chord.get(tone))
-                .map(|c| (self.editing_midi_of(c.pitch), c.velocity))
-                .unwrap_or((60, DEFAULT_VELOCITY)),
-            StepVoiceSlot::Event(idx) => events
-                .get(idx)
-                .map(|ev| (self.editing_midi_of(ev.pitch), ev.velocity))
-                .unwrap_or((60, DEFAULT_VELOCITY)),
-        }
+    pub(super) fn edits_for_current_notes(&self, events: Vec<NoteEvent>) -> Result<Edit> {
+        self.edits_for_notes_at_step(self.cursor, events)
     }
 
-    pub(super) fn edits_for_current_notes(&self, mut events: Vec<NoteEvent>) -> Result<Edit> {
-        let step_u32 = u32::try_from(self.cursor).context("Step is out of range")?;
+    pub(super) fn edits_for_notes_at_step(
+        &self,
+        step: usize,
+        mut events: Vec<NoteEvent>,
+    ) -> Result<Edit> {
+        let step_u32 = u32::try_from(step).context("Step is out of range")?;
         for ev in &mut events {
             ev.step = step_u32;
         }
@@ -487,7 +480,7 @@ impl App {
                         events: Some(events),
                     }),
                     _ => bail!(
-                        "Derived material is a preview: open a source (Enter/gs), vary this node, open local occurrence (o from Placement), or freeze (F)"
+                        "Derived material is a preview: open a source, vary this node, open local occurrence, or freeze"
                     ),
                 }
             }
@@ -545,18 +538,22 @@ impl App {
     }
 
     pub(super) fn current_notes(&self) -> Result<Vec<NoteEvent>> {
+        self.notes_at_step_for_edit(self.cursor)
+    }
+
+    pub(super) fn notes_at_step_for_edit(&self, step: usize) -> Result<Vec<NoteEvent>> {
         if let EditScope::Definition = self.scope {
             if let Some(id) = self.selected_node {
                 if matches!(
                     self.node(id).map(|n| &n.body),
                     Some(NodeBody::Notes { .. } | NodeBody::Variation { .. })
                 ) {
-                    let step = u32::try_from(self.cursor).context("Step is out of range")?;
-                    return self.authored_notes_at(id, step);
+                    let step_u32 = u32::try_from(step).context("Step is out of range")?;
+                    return self.authored_notes_at(id, step_u32);
                 }
             }
         }
-        match self.current_value(self.cursor)? {
+        match self.current_value(step)? {
             NodeValue::Notes(events) => Ok(events),
             _ => bail!("Select note material"),
         }
@@ -653,24 +650,7 @@ impl App {
         let Some(slot) = self.selected_slot_in(&events) else {
             return Ok(Outcome::default());
         };
-        match slot {
-            StepVoiceSlot::Chord { event, tone }
-                if event < events.len() && tone < events[event].chord.len() =>
-            {
-                events[event].chord.remove(tone);
-            }
-            StepVoiceSlot::Event(idx) if idx < events.len() => {
-                if !events[idx].chord.is_empty() {
-                    let promoted = events[idx].chord.remove(0);
-                    events[idx].pitch = promoted.pitch;
-                    events[idx].velocity = promoted.velocity;
-                    events[idx].gate = promoted.gate;
-                } else {
-                    events.remove(idx);
-                }
-            }
-            _ => {}
-        }
+        remove_voice_slot(&mut events, slot);
         let edit = self.edits_for_current_notes(events.clone())?;
         let out = self.apply(Action::Edit { edit })?;
         let (root_midi, scale) = self.editing_key();
@@ -683,17 +663,7 @@ impl App {
         Ok(out)
     }
 
-    /// Clear the entire current step (`X`): removes all note events on this step.
-    pub(crate) fn clear_current_step(&mut self) -> Result<Outcome> {
-        let _ = self.current_notes()?;
-        let edit = self.edits_for_current_notes(Vec::new())?;
-        let out = self.apply(Action::Edit { edit })?;
-        self.note_voice = 0;
-        self.status = format!("Cleared step {}", self.cursor + 1);
-        Ok(out)
-    }
-
-    /// Add/stack a new chord voice on the current step (`o`) while staying in `Mode::Normal`.
+    /// Add/stack a new chord voice on the current step.
     /// An empty step gets the first note of the instrument being written for. Otherwise the
     /// new voice sits above the highest one: two scale degrees up, or the next key for a
     /// fixed note.
@@ -773,59 +743,7 @@ impl App {
         )
     }
 
-    /// Move ONLY the selected voice's pitch in `Mode::Edit` (`j`/`k`, octave with `J`/`K`): a scale
-    /// degree or seven for a degree note, a semitone or an octave for a fixed note.
-    pub(crate) fn edit_selected_voice_pitch(
-        &mut self,
-        direction: i16,
-        coarse: bool,
-        coalesce: bool,
-    ) -> Result<Outcome> {
-        let mut events = self.current_notes()?;
-        let slot = if events.is_empty() {
-            let pitch = self.first_note_pitch().nudged(direction, coarse);
-            events.push(NoteEvent::note(self.cursor as u32, pitch));
-            StepVoiceSlot::Event(0)
-        } else {
-            let Some(slot) = self.selected_slot_in(&events) else {
-                return Ok(Outcome::default());
-            };
-            let pitch = voice_pitch_mut(&mut events, slot).context("Chord voice missing")?;
-            *pitch = pitch.nudged(direction, coarse);
-            slot
-        };
-        let (midi, vel) = self.voice_sound(&events, slot);
-        let mut out = self.commit_step_coalesced(events.clone(), coalesce)?;
-        self.attach_note_audition(&mut out, midi, vel);
-        self.retrack_slot(&events, slot);
-        Ok(out)
-    }
-
-    /// Move ONLY the selected voice a chromatic step (`[` / `]` / `#`): the accidental of a
-    /// degree note, held to one flat or sharp, or a semitone for a fixed note.
-    pub(crate) fn edit_selected_voice_accidental(&mut self, delta: i8) -> Result<Outcome> {
-        let mut events = self.current_notes()?;
-        let slot = if events.is_empty() {
-            let pitch = self.first_note_pitch().inflected(delta);
-            events.push(NoteEvent::note(self.cursor as u32, pitch));
-            StepVoiceSlot::Event(0)
-        } else {
-            let Some(slot) = self.selected_slot_in(&events) else {
-                return Ok(Outcome::default());
-            };
-            let pitch = voice_pitch_mut(&mut events, slot).context("Chord voice missing")?;
-            *pitch = pitch.inflected(delta);
-            slot
-        };
-        let (midi, vel) = self.voice_sound(&events, slot);
-        let edit = self.edits_for_current_notes(events.clone())?;
-        let mut out = self.apply(Action::Edit { edit })?;
-        self.attach_note_audition(&mut out, midi, vel);
-        self.retrack_slot(&events, slot);
-        Ok(out)
-    }
-
-    /// Cycle step trigger condition (`c` / `C`) on a literal Notes or Variation node step.
+    /// Cycle step trigger condition on a literal Notes or Variation node step.
     pub(crate) fn cycle_step_condition(&mut self, delta: i8) -> Result<Outcome> {
         ensure!(
             self.scope == EditScope::Definition,
@@ -990,6 +908,210 @@ impl App {
         Ok(out)
     }
 
+    /// Read `(normalized_0_1, default_normalized_0_1, formatted_value_label)` for a top-ring
+    /// Pattern Note [`crate::radial::NoteSculptField`] (`Velocity`, `Gate`, `Probability`).
+    pub(crate) fn read_note_sculpt_field(
+        &self,
+        node_id: Id,
+        step: usize,
+        field: crate::radial::NoteSculptField,
+    ) -> Option<(f32, f32, String)> {
+        use crate::radial::NoteSculptField;
+        use cadence_core::params::NodeParam;
+
+        let NodeValue::Notes(events) = self.value_of(Some(node_id), self.scope, step).ok()? else {
+            return None;
+        };
+        if events.is_empty() {
+            return None;
+        }
+        let (root_midi, scale) = self.editing_key();
+        let voices = step_voices_sorted_in_key(root_midi, scale, &events);
+        let voice = *voices.get(self.note_voice.min(voices.len().saturating_sub(1)))?;
+        Some(match field {
+            NoteSculptField::Velocity => (
+                NodeParam::NotesVel.normalize(voice.velocity),
+                NodeParam::NotesVel.normalize(DEFAULT_VELOCITY),
+                NodeParam::NotesVel.format_native(voice.velocity),
+            ),
+            NoteSculptField::Gate => (
+                NodeParam::NotesGate.normalize(voice.gate),
+                NodeParam::NotesGate.normalize(DEFAULT_GATE),
+                format!("{:.2} stp", voice.gate),
+            ),
+            NoteSculptField::Probability => (
+                NodeParam::ChanceProb.normalize(voice.probability),
+                NodeParam::ChanceProb.normalize(1.0),
+                NodeParam::ChanceProb.format_native(voice.probability),
+            ),
+        })
+    }
+
+    /// Parse & validate exact text entry for a Pattern Note [`crate::radial::NoteSculptField`],
+    /// returning `(native_value, live_preview_label)`.
+    pub(crate) fn parse_note_sculpt_input(
+        field: crate::radial::NoteSculptField,
+        raw: &str,
+    ) -> Result<(f32, String)> {
+        use crate::radial::NoteSculptField;
+        use cadence_core::params::NodeParam;
+
+        match field {
+            NoteSculptField::Velocity => {
+                let v = NodeParam::NotesVel.parse_native(raw)?;
+                ensure!(
+                    (0.05..=1.0).contains(&v),
+                    "Velocity must be 5%..100% (0.05..1.0)"
+                );
+                Ok((v, NodeParam::NotesVel.format_native(v)))
+            }
+            NoteSculptField::Gate => {
+                let v = NodeParam::NotesGate.parse_native(raw)?;
+                Ok((v, format!("{v:.2} stp")))
+            }
+            NoteSculptField::Probability => {
+                let v = NodeParam::ChanceProb.parse_native(raw)?;
+                Ok((v, NodeParam::ChanceProb.format_native(v)))
+            }
+        }
+    }
+
+    /// Set the focused voice's [`crate::radial::NoteSculptField`] at `step` to `native`,
+    /// optionally coalescing under `coalesce_key`.
+    pub(crate) fn set_note_sculpt_field_native_with_key(
+        &mut self,
+        step: usize,
+        field: crate::radial::NoteSculptField,
+        native: f32,
+        coalesce_key: Option<document::CoalesceKey>,
+    ) -> Result<Outcome> {
+        use crate::radial::NoteSculptField;
+
+        let max_step = self.current_length().saturating_sub(1);
+        self.cursor = step.min(max_step);
+        self.clamp_note_voice();
+        let mut events = self.current_notes()?;
+        if events.is_empty() {
+            self.status = "Empty step · add a note first".into();
+            return Ok(Outcome::default());
+        }
+        let slot = self
+            .selected_slot_in(&events)
+            .unwrap_or(StepVoiceSlot::Event(0));
+        let display = match field {
+            NoteSculptField::Velocity => {
+                write_slot_velocity(&mut events, slot, native)?;
+                format!("{:.0}%", slot_velocity(&events, slot)? * 100.0)
+            }
+            NoteSculptField::Gate => {
+                write_slot_gate(&mut events, slot, native)?;
+                format!("{:.2} stp", slot_gate(&events, slot)?)
+            }
+            NoteSculptField::Probability => {
+                let idx = slot.event_index().min(events.len() - 1);
+                let clamped = ((native * 100.0).round() / 100.0).clamp(0.0, 1.0);
+                events[idx].probability = clamped;
+                format!("{:.0}%", clamped * 100.0)
+            }
+        };
+        let out = if let Some(key) = coalesce_key {
+            self.commit_step_coalesced_with_key(events.clone(), key, true)?
+        } else {
+            let edit = self.edits_for_current_notes(events.clone())?;
+            self.apply(Action::Edit { edit })?
+        };
+        self.retrack_slot(&events, slot);
+        self.status = format!("Step {} · {} → {display}", self.cursor + 1, field.label());
+        Ok(out)
+    }
+
+    /// Nudge a Pattern Note [`crate::radial::NoteSculptField`] at `step` (`h/l` fine, `H/L` coarse).
+    pub(crate) fn nudge_note_sculpt_field(
+        &mut self,
+        node_id: Id,
+        step: usize,
+        field: crate::radial::NoteSculptField,
+        dir: i8,
+        coarse: bool,
+    ) -> Result<Outcome> {
+        use crate::radial::NoteSculptField;
+
+        let max_step = self.current_length().saturating_sub(1);
+        self.cursor = step.min(max_step);
+        self.clamp_note_voice();
+        let events = self.current_notes()?;
+        if events.is_empty() {
+            self.status = "Empty step · add a note first".into();
+            return Ok(Outcome::default());
+        }
+        let slot = self
+            .selected_slot_in(&events)
+            .unwrap_or(StepVoiceSlot::Event(0));
+        let sign = f32::from(dir.signum());
+        let next = match field {
+            NoteSculptField::Velocity => {
+                let step_sz = if coarse { 0.15 } else { 0.05 };
+                (slot_velocity(&events, slot)? + sign * step_sz).clamp(0.05, 1.0)
+            }
+            NoteSculptField::Gate => {
+                let step_sz = if coarse { 1.0 } else { 0.25 };
+                (slot_gate(&events, slot)? + sign * step_sz)
+                    .clamp(param_ops::MIN_STEP_GATE, param_ops::MAX_STEP_GATE)
+            }
+            NoteSculptField::Probability => {
+                let step_sz = if coarse { 0.20 } else { 0.05 };
+                let idx = slot.event_index().min(events.len() - 1);
+                (events[idx].probability + sign * step_sz).clamp(0.0, 1.0)
+            }
+        };
+        self.set_note_sculpt_field_native_with_key(
+            step,
+            field,
+            next,
+            Some(document::CoalesceKey::NoteSculpt {
+                node: node_id,
+                scope: self.scope,
+                step: self.cursor,
+                field,
+            }),
+        )
+    }
+
+    /// Reset a Pattern Note [`crate::radial::NoteSculptField`] at `step` to its musical default.
+    pub(crate) fn reset_note_sculpt_field(
+        &mut self,
+        step: usize,
+        field: crate::radial::NoteSculptField,
+    ) -> Result<Outcome> {
+        use crate::radial::NoteSculptField;
+
+        let default_native = match field {
+            NoteSculptField::Velocity => DEFAULT_VELOCITY,
+            NoteSculptField::Gate => DEFAULT_GATE,
+            NoteSculptField::Probability => 1.0,
+        };
+        self.set_note_sculpt_field_native_with_key(step, field, default_native, None)
+    }
+
+    /// Directly scrub a Pattern Note [`crate::radial::NoteSculptField`] to normalized `norm` (`0.0..=1.0`).
+    pub(crate) fn set_note_sculpt_field_norm(
+        &mut self,
+        step: usize,
+        field: crate::radial::NoteSculptField,
+        norm: f32,
+        key: document::CoalesceKey,
+    ) -> Result<Outcome> {
+        use crate::radial::NoteSculptField;
+        use cadence_core::params::NodeParam;
+
+        let native = match field {
+            NoteSculptField::Velocity => NodeParam::NotesVel.denormalize(norm).clamp(0.05, 1.0),
+            NoteSculptField::Gate => NodeParam::NotesGate.denormalize(norm),
+            NoteSculptField::Probability => NodeParam::ChanceProb.denormalize(norm),
+        };
+        self.set_note_sculpt_field_native_with_key(step, field, native, Some(key))
+    }
+
     /// Select an existing voice at `(step, midi)` (auditioning it) or insert/stack a new voice
     /// on `step` with `DEFAULT_VELOCITY` and `DEFAULT_GATE`.
     pub(crate) fn select_or_insert_step_note(&mut self, step: usize, midi: u8) -> Result<Outcome> {
@@ -1043,6 +1165,154 @@ impl App {
         let mut out = self.apply(Action::Edit { edit })?;
         self.attach_note_audition(&mut out, midi, DEFAULT_VELOCITY);
         self.retrack_slot(&events, target_slot);
+        Ok(out)
+    }
+
+    /// Delete the voice matching `midi` at `step` (used by `Double-Click` on an existing note bar).
+    pub(crate) fn delete_step_note_midi(&mut self, step: usize, midi: u8) -> Result<Outcome> {
+        self.suspend_follow();
+        let max_step = self.current_length().saturating_sub(1);
+        self.cursor = step.min(max_step);
+        if !self.can_edit_current_node_notes() {
+            return Ok(Outcome::default());
+        }
+        let events = self.current_notes()?;
+        let (root_midi, scale) = self.editing_key();
+        let voices = step_voices_sorted_in_key(root_midi, scale, &events);
+        let Some(pos) = voices.iter().position(|v| v.midi == midi) else {
+            return Ok(Outcome::default());
+        };
+        self.note_voice = pos;
+        self.delete_selected_voice()
+    }
+
+    /// Move (`duplicate = false`) or copy (`duplicate = true`) the voice matching `from_midi`
+    /// at `from_step` onto `(to_step, to_midi)`.
+    pub(crate) fn move_or_duplicate_step_note(
+        &mut self,
+        from_step: usize,
+        from_midi: u8,
+        to_step: usize,
+        to_midi: u8,
+        duplicate: bool,
+        coalesce_key: Option<document::CoalesceKey>,
+    ) -> Result<Outcome> {
+        self.suspend_follow();
+        if !self.can_edit_current_node_notes() {
+            return Ok(Outcome::default());
+        }
+        let max_step = self.current_length().saturating_sub(1);
+        let src_step = from_step.min(max_step);
+        let dst_step = to_step.min(max_step);
+        let to_midi = to_midi.min(127);
+        if src_step == dst_step && from_midi == to_midi {
+            self.cursor = dst_step;
+            return Ok(Outcome::default());
+        }
+
+        let mut src_events = self.notes_at_step_for_edit(src_step)?;
+        let (root_midi, scale_owned) = {
+            let (r, s) = self.editing_key();
+            (r, s.to_vec())
+        };
+        let scale = scale_owned.as_slice();
+        let src_voices = step_voices_sorted_in_key(root_midi, scale, &src_events);
+        let Some(&src_voice) = src_voices.iter().find(|v| v.midi == from_midi) else {
+            return Ok(Outcome::default());
+        };
+
+        let saved_cursor = self.cursor;
+        self.cursor = dst_step;
+        let new_pitch = self.pitch_for_midi(to_midi);
+        self.cursor = saved_cursor;
+
+        let velocity = src_voice.velocity;
+        let gate = src_voice.gate;
+
+        if src_step == dst_step {
+            if duplicate {
+                if !src_voices.iter().any(|v| v.midi == to_midi)
+                    && !src_events.is_empty()
+                    && src_events[0].chord.len() < MAX_CHORD_TONES
+                {
+                    src_events[0].chord.push(cadence_core::music::ChordTone {
+                        pitch: new_pitch,
+                        velocity,
+                        gate,
+                    });
+                }
+            } else if src_voices.iter().any(|v| v.midi == to_midi) {
+                remove_voice_slot(&mut src_events, src_voice.slot);
+            } else if let Some(p) = voice_pitch_mut(&mut src_events, src_voice.slot) {
+                *p = new_pitch;
+            }
+            self.cursor = dst_step;
+            let edit = self.edits_for_notes_at_step(dst_step, src_events.clone())?;
+            let mut out = match coalesce_key {
+                Some(key) => self.commit_coalesced(
+                    vec![edit],
+                    format!("Note → {}", note_name(to_midi)),
+                    key,
+                    true,
+                )?,
+                None => self.apply(Action::Edit { edit })?,
+            };
+            self.attach_note_audition(&mut out, to_midi, velocity);
+            let dst_voices = step_voices_sorted_in_key(root_midi, scale, &src_events);
+            if let Some(pos) = dst_voices.iter().position(|v| v.midi == to_midi) {
+                self.note_voice = pos;
+            }
+            return Ok(out);
+        }
+
+        let mut dst_events = self.notes_at_step_for_edit(dst_step)?;
+        let dst_voices = step_voices_sorted_in_key(root_midi, scale, &dst_events);
+        if !dst_voices.iter().any(|v| v.midi == to_midi) {
+            if dst_events.is_empty() {
+                dst_events.push(
+                    NoteEvent::note(dst_step as u32, new_pitch)
+                        .with_velocity(velocity)
+                        .with_gate(gate),
+                );
+            } else if dst_events[0].chord.len() < MAX_CHORD_TONES {
+                dst_events[0].chord.push(cadence_core::music::ChordTone {
+                    pitch: new_pitch,
+                    velocity,
+                    gate,
+                });
+            }
+        }
+        let mut edits = Vec::new();
+        if !duplicate {
+            remove_voice_slot(&mut src_events, src_voice.slot);
+            edits.push(self.edits_for_notes_at_step(src_step, src_events)?);
+        }
+        edits.push(self.edits_for_notes_at_step(dst_step, dst_events.clone())?);
+        self.cursor = dst_step;
+        let label = if duplicate {
+            format!(
+                "Duplicated note → step {} · {}",
+                dst_step + 1,
+                note_name(to_midi)
+            )
+        } else {
+            format!(
+                "Moved note → step {} · {}",
+                dst_step + 1,
+                note_name(to_midi)
+            )
+        };
+        let mut out = match coalesce_key {
+            Some(key) => self.commit_coalesced(edits, label, key, true)?,
+            None => self.commit(edits, label)?,
+        };
+        self.attach_note_audition(&mut out, to_midi, velocity);
+        let updated_voices = step_voices_sorted_in_key(root_midi, scale, &dst_events);
+        if let Some(pos) = updated_voices.iter().position(|v| v.midi == to_midi) {
+            self.note_voice = pos;
+        } else {
+            self.clamp_note_voice();
+        }
         Ok(out)
     }
 
@@ -1435,130 +1705,6 @@ impl App {
         Ok(out)
     }
 
-    /// Add a new independent sub-step event on the current step (`O`, horizontal companion to `o`).
-    /// Places the new hit at the midpoint of the largest open offset gap in `[0.0, 1.0)` (e.g.
-    /// `+0.50` on a single downbeat note) and focuses it immediately.
-    pub(crate) fn add_sub_step_event(&mut self) -> Result<Outcome> {
-        ensure!(
-            self.can_edit_current_node_notes(),
-            "Open a literal note source or variation (Enter/gs) or local occurrence (o from Placement)"
-        );
-        let mut events = self.current_notes()?;
-        let step_u32 = self.cursor as u32;
-        let (target_slot, new_midi, new_vel, off_label) = if events.is_empty() {
-            let ev = NoteEvent::note(step_u32, self.first_note_pitch())
-                .with_velocity(DEFAULT_VELOCITY)
-                .with_gate(DEFAULT_GATE);
-            let midi = self.editing_midi_of(ev.pitch);
-            let vel = ev.velocity;
-            events.push(ev);
-            (
-                StepVoiceSlot::Event(0),
-                midi,
-                vel,
-                format_sub_step_offset(0.0),
-            )
-        } else {
-            ensure!(
-                events.len() < MAX_SUB_STEP_EVENTS,
-                "Step already has maximum {MAX_SUB_STEP_EVENTS} sub-step events"
-            );
-            let offset = next_sub_step_offset(&events);
-            let source_idx = self
-                .selected_slot_in(&events)
-                .map_or(0, StepVoiceSlot::event_index)
-                .min(events.len() - 1);
-            let base = &events[source_idx];
-            let ev = NoteEvent::note(step_u32, base.pitch)
-                .with_offset(offset)
-                .with_velocity((base.velocity * 0.85).clamp(0.15, 1.0))
-                .with_gate(base.gate.min(0.45));
-            let midi = self.editing_midi_of(ev.pitch);
-            let vel = ev.velocity;
-            let new_idx = events.len();
-            events.push(ev);
-            (
-                StepVoiceSlot::Event(new_idx),
-                midi,
-                vel,
-                format_sub_step_offset(offset),
-            )
-        };
-        let edit = self.edits_for_current_notes(events.clone())?;
-        let mut out = self.apply(Action::Edit { edit })?;
-        self.attach_note_audition(&mut out, new_midi, new_vel);
-        self.retrack_slot(&events, target_slot);
-        self.status = format!(
-            "Added sub-step hit at {off_label} ({} on step {}) · (/)/n move · v/V voice",
-            events.len(),
-            self.cursor + 1
-        );
-        Ok(out)
-    }
-
-    /// Cycle even sub-step subdivisions on the current step (`s`): `1 → 2 → 3 → 4 → 1`.
-    pub(crate) fn subdivide_current_step(&mut self) -> Result<Outcome> {
-        ensure!(
-            self.can_edit_current_node_notes(),
-            "Open a literal note source or variation (Enter/gs) or local occurrence (o from Placement)"
-        );
-        let existing = self.current_notes()?;
-        let step_u32 = self.cursor as u32;
-        let (base_pitch, base_vel, base_chord, base_cond, base_prob) =
-            if let Some(first) = existing.first() {
-                (
-                    first.pitch,
-                    first.velocity,
-                    first.chord.clone(),
-                    first.condition,
-                    first.probability,
-                )
-            } else {
-                (
-                    self.first_note_pitch(),
-                    DEFAULT_VELOCITY,
-                    Vec::new(),
-                    cadence_core::music::StepCondition::default(),
-                    1.0,
-                )
-            };
-        let next_count: usize = match existing.len() {
-            0 | 1 => 2,
-            2 => 3,
-            3 => 4,
-            _ => 1,
-        };
-        let gate = if next_count == 1 {
-            DEFAULT_GATE
-        } else {
-            ((0.9 / next_count as f32) * 100.0).round() / 100.0
-        };
-        let mut events = Vec::with_capacity(next_count);
-        for i in 0..next_count {
-            let offset = (((i as f32) / (next_count as f32)) * 10_000.0).round() / 10_000.0;
-            let mut ev = NoteEvent::note(step_u32, base_pitch)
-                .with_offset(offset)
-                .with_velocity(base_vel)
-                .with_gate(gate)
-                .with_condition(base_cond)
-                .with_probability(base_prob);
-            ev.chord = base_chord.clone();
-            events.push(ev);
-        }
-        let midi = self.editing_midi_of(base_pitch);
-        let edit = self.edits_for_current_notes(events.clone())?;
-        let mut out = self.apply(Action::Edit { edit })?;
-        self.attach_note_audition(&mut out, midi, base_vel);
-        self.retrack_slot(&events, StepVoiceSlot::Event(0));
-        self.status = match next_count {
-            1 => format!("Step {} → single hit (on grid)", self.cursor + 1),
-            2 => format!("Step {} subdivided ×2 (0, 1/2)", self.cursor + 1),
-            3 => format!("Step {} subdivided ×3 (0, 1/3, 2/3)", self.cursor + 1),
-            _ => format!("Step {} subdivided ×4 (0, 1/4, 1/2, 3/4)", self.cursor + 1),
-        };
-        Ok(out)
-    }
-
     /// Move a node's primary transform or generator parameter (fine or coarse).
     /// Automatable `NodeParam`s route through `nudge_param` so driven score parameters ride live
     /// values and macro overrides report consistently; structural parameters (`TimeScale`, `Every`,
@@ -1638,56 +1784,6 @@ impl App {
                 Ok(out)
             }
         }
-    }
-
-    pub(super) fn repeat_last(&mut self) -> Result<Outcome> {
-        let edits = self.last_edit.clone().context("No edit to repeat")?;
-        let Ok([single]) = <[Edit; 1]>::try_from(edits) else {
-            bail!("Creation and compound transactions are not blindly repeated");
-        };
-        let edit = match single {
-            Edit::SetNote { events, .. } => self.edits_for_current_notes(events)?,
-            Edit::SetVariationStep { events, .. } => match events {
-                Some(events) => self.edits_for_current_notes(events)?,
-                None => {
-                    let node = self.selected_node.context("Select a variation node")?;
-                    Edit::SetVariationStep {
-                        node,
-                        step: self.cursor as u32,
-                        events: None,
-                    }
-                }
-            },
-            Edit::SetException { events, .. } => {
-                let EditScope::Placement(placement) = self.scope else {
-                    bail!("Repeat this exception in placement scope")
-                };
-                let step = self.cursor as u32;
-                let events = events.map(|mut evs| {
-                    for ev in &mut evs {
-                        ev.step = step;
-                    }
-                    evs
-                });
-                Edit::SetException {
-                    placement,
-                    step,
-                    events,
-                }
-            }
-            Edit::SetValue { value, .. } => Edit::SetValue {
-                node: self.selected_node.context("Select values")?,
-                step: self.cursor as u32,
-                value,
-            },
-            Edit::SetRhythm { active, .. } => Edit::SetRhythm {
-                node: self.selected_node.context("Select rhythm")?,
-                step: self.cursor,
-                active,
-            },
-            _ => bail!("This object edit has no safe retargeting rule"),
-        };
-        self.apply(Action::Edit { edit })
     }
 }
 
@@ -1884,14 +1980,15 @@ mod tests {
         app.apply(Action::SelectNode { node: node_id }).unwrap();
         assert_eq!(app.cursor, 0);
 
-        // Enter Pattern Mode::Edit (`e`) and press `O` to add an independent sub-step hit at +0.50.
-        app.press_keys(["e", "O"]).unwrap();
+        app.open_deck(crate::layout::DeckKind::Pattern).unwrap();
+
+        // Split step 0 into 2 sub-steps via Note Radial (`Q -> S -> 2`) to add a hit at +0.50.
+        app.press_keys(["q", "s", "2"]).unwrap();
         let step0 = app.current_notes().unwrap();
         assert_eq!(step0.len(), 2);
         assert!((step0[0].offset - 0.0).abs() < 1e-4);
         assert!((step0[1].offset - 0.5).abs() < 1e-4);
 
-        // Focus must sit strictly on the newly inserted +0.50 pill in SubStepNoteView.
         let focused_offsets = |app: &App| -> Vec<f32> {
             let fv = app.frame_view(&cadence_core::runtime::AudioSnapshot::default(), "");
             fv.decks
@@ -1911,42 +2008,38 @@ mod tests {
                 })
                 .unwrap_or_default()
         };
+
+        // Select voice 1 (+0.50 pill) via pointer op, nudge +0.05s via Note Radial (`Q -> S -> E`),
+        // then select voice 0 (downbeat 0.00 pill).
+        app.apply_pointer_op(crate::PointerOp::SelectPatternNote { step: 0, voice: 1 })
+            .unwrap();
         let foc = focused_offsets(&app);
         assert_eq!(foc.len(), 1);
         assert!((foc[0] - 0.5).abs() < 1e-4);
 
-        // `(` snaps to 1/3; `)` snaps to 1/2 then 2/3; `; -> n -> o` nudges +0.05; `N` nudges -0.05.
-        app.press_keys(["("]).unwrap();
-        assert!((app.current_notes().unwrap()[1].offset - (1.0 / 3.0)).abs() < 1e-3);
-        app.press_keys([")", ")"]).unwrap();
-        assert!((app.current_notes().unwrap()[1].offset - (2.0 / 3.0)).abs() < 1e-3);
-        app.press_keys([";", "n", "o"]).unwrap();
-        assert!((app.current_notes().unwrap()[1].offset - 0.72).abs() < 1e-2);
-        app.press_keys(["N"]).unwrap();
-        assert!((app.current_notes().unwrap()[1].offset - 0.67).abs() < 1e-2);
+        app.press_keys(["q", "s", "e"]).unwrap();
+        assert!((app.current_notes().unwrap()[1].offset - 0.55).abs() < 1e-2);
 
-        // `v` cycles voice focus within Mode::Edit back onto the downbeat 0.00 pill.
-        app.press_keys(["v"]).unwrap();
+        app.apply_pointer_op(crate::PointerOp::SelectPatternNote { step: 0, voice: 0 })
+            .unwrap();
         let foc2 = focused_offsets(&app);
         assert_eq!(foc2.len(), 1);
         assert!((foc2[0] - 0.0).abs() < 1e-4);
 
-        // `s` cycles step subdivisions: 2 -> 3 -> 4 -> 1.
-        app.press_keys(["s"]).unwrap();
+        // Undo back to single downbeat note, then split into triplets (`Q -> S -> 3`), then Undo back to 1.
+        app.press_keys(["Ctrl+z", "Ctrl+z"]).unwrap();
+        assert_eq!(app.current_notes().unwrap().len(), 1);
+        app.press_keys(["q", "s", "3"]).unwrap();
         let ev3 = app.current_notes().unwrap();
         assert_eq!(ev3.len(), 3);
         assert!((ev3[1].offset - (1.0 / 3.0)).abs() < 1e-3);
         assert!((ev3[2].offset - (2.0 / 3.0)).abs() < 1e-3);
-        app.press_keys(["s"]).unwrap();
-        let ev4 = app.current_notes().unwrap();
-        assert_eq!(ev4.len(), 4);
-        assert!((ev4[3].offset - 0.75).abs() < 1e-3);
-        app.press_keys(["s"]).unwrap();
+        app.press_keys(["Ctrl+z"]).unwrap();
         let ev1 = app.current_notes().unwrap();
         assert_eq!(ev1.len(), 1);
         assert!((ev1[0].offset - 0.0).abs() < 1e-4);
 
-        // Exact fractional offset via ValueInputTarget::NoteOffset + Ctrl+z Undo inside Compose/Edit!
+        // Exact fractional offset via ValueInputTarget::NoteOffset + Ctrl+z Undo!
         app.begin_note_offset_value_input().unwrap();
         app.press_keys([KeyStep::text("2/3"), KeyStep::stroke("Enter")])
             .unwrap();
@@ -2080,7 +2173,8 @@ mod tests {
         assert_eq!(pv.steps_per_bar, 14);
         assert_eq!(pv.steps_per_beat, 2);
         assert_eq!(app.cursor, 0);
-        app.press_keys(["}"]).unwrap();
+        app.apply_pointer_op(crate::PointerOp::SelectPatternStep { step: 14 })
+            .unwrap();
         assert_eq!(app.cursor, 14);
     }
 }

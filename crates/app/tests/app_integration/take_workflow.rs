@@ -83,23 +83,23 @@ fn explicit_take_arming_mid_play_seal_discard_confirm_and_settings_toggle() {
     let mut app = hermetic_app(Project::demo(), dir.path().join("demo.json"));
     app.set_session_takes_dir(takes_dir);
 
-    // Arm while stopped via `tr`: TAKE ARM badge (take_armed=true, take_recording=None).
-    app.press_keys(["t", "r"]).unwrap();
+    // Arm while stopped via `t r t`: TAKE ARM badge (take_armed=true, take_recording=None).
+    app.press_keys(["t", "r", "t"]).unwrap();
     assert!(app.takes().armed);
     assert!(app.take_recording().is_none());
     let fv_arm = snap_view(&app);
     assert!(fv_arm.chrome.take_armed);
     assert_eq!(fv_arm.chrome.take_recording, None);
 
-    // Disarm via `tr`: badge disappears.
-    app.press_keys(["t", "r"]).unwrap();
+    // Disarm via `t r t`: badge disappears.
+    app.press_keys(["t", "r", "t"]).unwrap();
     assert!(!app.takes().armed);
 
-    // Start playing UNARMED, advance 1 bar, then arm mid-playback via `tr`.
+    // Start playing UNARMED, advance 1 bar, then arm mid-playback via `t r t`.
     app.apply(Action::Play { playing: true }).unwrap();
     app.apply(Action::Advance { steps: 16 }).unwrap();
     assert!(app.take_recording().is_none());
-    app.press_keys(["t", "r"]).unwrap();
+    app.press_keys(["t", "r", "t"]).unwrap();
     assert!(app.takes().armed);
     assert!(
         app.take_recording().is_some(),
@@ -118,7 +118,7 @@ fn explicit_take_arming_mid_play_seal_discard_confirm_and_settings_toggle() {
     );
 
     // Disarm while playing seals the active take cleanly.
-    app.press_keys(["t", "r"]).unwrap();
+    app.press_keys(["t", "r", "t"]).unwrap();
     assert!(!app.takes().armed);
     assert!(app.take_recording().is_none());
     assert!(
@@ -134,12 +134,12 @@ fn explicit_take_arming_mid_play_seal_discard_confirm_and_settings_toggle() {
     assert_eq!(app.mode_name(), "CONFIRM");
     // Cancel with Esc preserves the take.
     app.press_keys(["Esc"]).unwrap();
-    assert_eq!(app.mode_name(), "NORMAL");
+    assert_eq!(app.mode_name(), "STUDIO");
     assert!(app.current_take().is_some());
 
     // Press `X` again then `y` to confirm discard: clears take, sealed path, marks, visual anchor.
     app.press_keys(["X", "y"]).unwrap();
-    assert_eq!(app.mode_name(), "NORMAL");
+    assert_eq!(app.mode_name(), "STUDIO");
     assert!(app.current_take().is_none());
     assert!(app.last_sealed_take_path().is_none());
     assert_eq!(app.takes().mark_start, None);
@@ -171,8 +171,8 @@ fn explicit_take_arming_mid_play_seal_discard_confirm_and_settings_toggle() {
     );
     app.apply(Action::Stop).unwrap();
 
-    // Settings (`g,`) live toggle for `Auto-Record Takes` updates config AND `take_armed`.
-    app.press_keys(["g", ","]).unwrap();
+    // Settings (`Ctrl+,`) live toggle for `Auto-Record Takes` updates config AND `take_armed`.
+    app.press_keys(["Ctrl+,"]).unwrap();
     let fv_settings = snap_view(&app);
     let auto_row = match &fv_settings.overlay {
         Some(OverlayView::Settings(sv)) => sv
@@ -183,16 +183,14 @@ fn explicit_take_arming_mid_play_seal_discard_confirm_and_settings_toggle() {
         other => panic!("expected Settings overlay, got {other:?}"),
     };
     for _ in 0..auto_row {
-        app.press_keys(["j"]).unwrap();
+        app.press_keys(["Down"]).unwrap();
     }
-    app.press_keys(["e", "l"]).unwrap();
-    assert_eq!(app.mode_name(), "SETTINGS · EDIT");
+    app.press_keys(["Right"]).unwrap();
+    assert_eq!(app.mode_name(), "SETTINGS");
     assert!(app.config().auto_record_takes);
     assert!(app.takes().armed);
-    app.press_keys(["h", "Esc"]).unwrap();
-    assert_eq!(app.mode_name(), "SETTINGS");
-    app.press_keys(["Esc"]).unwrap();
-    assert_eq!(app.mode_name(), "NORMAL");
+    app.press_keys(["Left", "Esc"]).unwrap();
+    assert_eq!(app.mode_name(), "STUDIO");
     assert!(!app.config().auto_record_takes);
     assert!(!app.takes().armed);
 }
@@ -211,14 +209,25 @@ fn take_deck_visual_range_marking_sweeps_locks_clears_keeps_and_has_clean_hints(
     app.apply(Action::Stop).unwrap();
     app.open_deck(DeckKind::Take).unwrap();
 
-    // Move to bar 2 (0-based index 2 = B03) and press `v` to enter visual marking.
-    app.press_keys(["l", "l", "v"]).unwrap();
-    assert_eq!(app.takes().visual_anchor, Some(2));
+    // Select bar 2 (0-based index 2 = B03) via PointerOp and extend mark across B03–B05 (indices 2..=4).
+    app.apply_pointer_op(cadence_app::PointerOp::SelectTakeBar {
+        bar_index: 2,
+        extend_mark: false,
+    })
+    .unwrap();
+    app.apply_pointer_op(cadence_app::PointerOp::SelectTakeBar {
+        bar_index: 2,
+        extend_mark: true,
+    })
+    .unwrap();
     assert_eq!(app.takes().mark_start, Some(2));
     assert_eq!(app.takes().mark_end, Some(2));
 
-    // Sweep forward 2 bars (`ll`) → B03–B05 (indices 2..=4).
-    app.press_keys(["l", "l"]).unwrap();
+    app.apply_pointer_op(cadence_app::PointerOp::SelectTakeBar {
+        bar_index: 4,
+        extend_mark: true,
+    })
+    .unwrap();
     assert_eq!(app.takes().cursor_bar, 4);
     assert_eq!(app.takes().mark_start, Some(2));
     assert_eq!(app.takes().mark_end, Some(4));
@@ -232,19 +241,15 @@ fn take_deck_visual_range_marking_sweeps_locks_clears_keeps_and_has_clean_hints(
             _ => None,
         })
         .unwrap();
-    assert!(tv_vis.visual_selecting);
     assert_eq!(tv_vis.mark_range, Some((2, 4)));
 
-    // Sweep backward past anchor (`hhhh`) → cursor at 0, range 0..=2!
-    app.press_keys([cadence_app::KeyStep::text("hhhh")])
-        .unwrap();
+    // Sweep backward past anchor (`SelectTakeBar { bar_index: 0, extend_mark: true }`) → range 0..=2!
+    app.apply_pointer_op(cadence_app::PointerOp::SelectTakeBar {
+        bar_index: 0,
+        extend_mark: true,
+    })
+    .unwrap();
     assert_eq!(app.takes().cursor_bar, 0);
-    assert_eq!(app.takes().mark_start, Some(0));
-    assert_eq!(app.takes().mark_end, Some(2));
-
-    // Press `v` again to lock the range cleanly.
-    app.press_keys(["v"]).unwrap();
-    assert_eq!(app.takes().visual_anchor, None);
     assert_eq!(app.takes().mark_start, Some(0));
     assert_eq!(app.takes().mark_end, Some(2));
 
@@ -253,16 +258,25 @@ fn take_deck_visual_range_marking_sweeps_locks_clears_keeps_and_has_clean_hints(
     assert_eq!(app.takes().mark_start, None);
     assert_eq!(app.takes().mark_end, None);
 
-    // Visual mark bars 1..=2 (`vl`) and keep (`Enter`) into arrangement.
+    // Mark bars 0..=1 and keep (`Enter`) into arrangement.
     let rev_before = app.revision();
-    app.press_keys(["v", "l", "Enter"]).unwrap();
+    app.apply_pointer_op(cadence_app::PointerOp::SelectTakeBar {
+        bar_index: 0,
+        extend_mark: false,
+    })
+    .unwrap();
+    app.apply_pointer_op(cadence_app::PointerOp::SelectTakeBar {
+        bar_index: 1,
+        extend_mark: true,
+    })
+    .unwrap();
+    app.press_keys(["Enter"]).unwrap();
     assert!(
         app.revision() > rev_before,
-        "Enter must keep visually marked take range"
+        "Enter must keep marked take range"
     );
-    assert_eq!(app.takes().visual_anchor, None);
 
-    // Verify Take deck hints advertise `v`, `X`, and `tr`.
+    // Verify Take deck hints advertise `Enter`, `X`, and `T → R`.
     let fv_hints = snap_view(&app);
     let hint_keys: Vec<&str> = fv_hints
         .chrome
@@ -271,16 +285,16 @@ fn take_deck_visual_range_marking_sweeps_locks_clears_keeps_and_has_clean_hints(
         .map(|(k, _)| k.as_str())
         .collect();
     assert!(
-        hint_keys.contains(&"v"),
-        "Take hints must advertise v: {hint_keys:?}"
+        hint_keys.iter().any(|k| k.contains("Enter")),
+        "Take hints must advertise Enter: {hint_keys:?}"
     );
     assert!(
-        hint_keys.contains(&"X"),
+        hint_keys.iter().any(|k| k.contains("X")),
         "Take hints must advertise X: {hint_keys:?}"
     );
     assert!(
-        hint_keys.contains(&"tr"),
-        "Take hints must advertise tr: {hint_keys:?}"
+        hint_keys.iter().any(|k| k.contains("T")),
+        "Take hints must advertise T pie: {hint_keys:?}"
     );
 }
 

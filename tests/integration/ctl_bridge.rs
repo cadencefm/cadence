@@ -984,30 +984,29 @@ fn live_unix_ctl_socket_and_cli_client_roundtrip_state_meters_action_undo_and_li
     let state_before_keys = run_ctl(&["state", "--compact"]).1;
     let rev_before_keys = state_before_keys["revision"].as_u64().unwrap();
     let bpm_before_keys = state_before_keys["bpm"].as_f64().unwrap();
-    let (ok, keys_resp) = run_ctl(&["keys", "g", "G", "v"]);
-    assert!(ok, "ctl keys g G v failed: {keys_resp}");
-    assert_eq!(keys_resp["keys_sent"], 3);
+    let (ok, keys_resp) = run_ctl(&["keys", "g", "e", "2", "v", "e"]);
+    assert!(ok, "ctl keys g e 2 v e failed: {keys_resp}");
+    assert_eq!(keys_resp["keys_sent"], 5);
     assert_eq!(keys_resp["focused_deck"], "graph");
-    assert_eq!(keys_resp["mode"], "NORMAL");
+    assert_eq!(keys_resp["mode"], "STUDIO");
 
-    // Open Song Properties (`g P`), move to Tempo (`j`), open Value Entry (`Enter`),
-    // then type literal `"130"` via `--text` + `Enter` + `Esc` to commit and return to NORMAL.
-    let (ok, open_bpm_resp) = run_ctl(&["keys", "g", "P", "j", "Enter"]);
-    assert!(ok, "ctl keys g P j Enter failed: {open_bpm_resp}");
+    // Open Song Properties (`Ctrl+i`), move to Tempo (`Down`), open Value Entry (`Enter`),
+    // then type literal `"130"` via `--text` + `Enter` + `Esc` to commit and return to STUDIO.
+    let (ok, open_bpm_resp) = run_ctl(&["keys", "Ctrl+i", "Down", "Enter"]);
+    assert!(ok, "ctl keys Ctrl+i Down Enter failed: {open_bpm_resp}");
     assert_eq!(open_bpm_resp["mode"], "VALUE ENTRY");
     let (ok, text_keys_resp) = run_ctl(&["keys", "--text", "130", "Enter", "Esc"]);
     assert!(ok, "ctl keys --text failed: {text_keys_resp}");
     assert_eq!(text_keys_resp["bpm"], 130.0);
     assert_eq!(text_keys_resp["active_bpm"], 130.0);
     assert_eq!(text_keys_resp["revision"], rev_before_keys + 1);
-    assert_eq!(text_keys_resp["mode"], "NORMAL");
+    assert_eq!(text_keys_resp["mode"], "STUDIO");
 
-    // Undo via bare `u` keystroke and verify revision conflict fails cleanly without mutating.
-    let (ok, undo_key_resp) = run_ctl(&["keys", "u"]);
-    assert!(ok, "ctl keys u failed: {undo_key_resp}");
+    // Undo via `Ctrl+z` chord and verify revision conflict fails cleanly without mutating.
+    let (ok, undo_key_resp) = run_ctl(&["keys", "Ctrl+z"]);
+    assert!(ok, "ctl keys Ctrl+z failed: {undo_key_resp}");
     assert_eq!(undo_key_resp["bpm"], bpm_before_keys);
-    let (conflict_ok, conflict_keys_resp) =
-        run_ctl(&["keys", "g", "a", "--expected-revision", "999"]);
+    let (conflict_ok, conflict_keys_resp) = run_ctl(&["keys", "1", "--expected-revision", "999"]);
     assert!(!conflict_ok);
     assert!(conflict_keys_resp["error"]
         .as_str()
@@ -1021,8 +1020,7 @@ fn live_unix_ctl_socket_and_cli_client_roundtrip_state_meters_action_undo_and_li
             compact: true,
             keys: Some(
                 serde_json::from_value(serde_json::json!([
-                    "g",
-                    "j",
+                    "Ctrl+j",
                     { "key": "z", "kind": "press" },
                     { "key": "z", "kind": "release" },
                     "Esc"
@@ -1034,8 +1032,8 @@ fn live_unix_ctl_socket_and_cli_client_roundtrip_state_meters_action_undo_and_li
     )
     .unwrap();
     assert_eq!(sustained_resp["ok"], true);
-    assert_eq!(sustained_resp["keys_sent"], 5);
-    assert_eq!(sustained_resp["mode"], "NORMAL");
+    assert_eq!(sustained_resp["keys_sent"], 4);
+    assert_eq!(sustained_resp["mode"], "STUDIO");
 
     // 8c. `cadence ctl screenshot` renders a valid PNG to default `<session>/eye.png` and custom `--out`,
     //     and `cadence mcp` bridges stdio JSON-RPC 2.0 (including inline PNG/WAV base64) to `--ctl`.
@@ -1083,12 +1081,12 @@ fn live_unix_ctl_socket_and_cli_client_roundtrip_state_meters_action_undo_and_li
         }
 
         // `cadence ctl pointer` round-trips over the live Unix socket (CPU hit-testing needs no GPU).
-        let (ok, arr_keys_resp) = run_ctl(&["keys", "g", "a"]);
-        assert!(ok, "ctl keys g a before pointer failed: {arr_keys_resp}");
+        let (ok, arr_keys_resp) = run_ctl(&["keys", "1"]);
+        assert!(ok, "ctl keys 1 before pointer failed: {arr_keys_resp}");
         let (play_pos, arrange_pos) = {
             let mut probe_app =
                 App::new_in_memory(build_loud_synth_project().0, "probe.json".into()).unwrap();
-            for &k in cadence_app::KeySequence::from_steps(["g", "G", "v", "g", "a"])
+            for &k in cadence_app::KeySequence::from_steps(["g", "e", "2", "v", "e", "1"])
                 .unwrap()
                 .decoded()
             {
@@ -1159,7 +1157,7 @@ fn live_unix_ctl_socket_and_cli_client_roundtrip_state_meters_action_undo_and_li
                 "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{{}},\"clientInfo\":{{\"name\":\"test\",\"version\":\"1\"}}}}}}\n",
                 "{{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}}\n",
                 "{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}}\n",
-                "{{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{{\"name\":\"cadence_keys\",\"arguments\":{{\"keys\":[\"g\",\"a\"]}}}}}}\n",
+                "{{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{{\"name\":\"cadence_keys\",\"arguments\":{{\"keys\":[\"1\"]}}}}}}\n",
                 "{{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{{\"name\":\"cadence_screenshot\",\"arguments\":{{\"out_path\":{},\"width\":800,\"height\":500}}}}}}\n",
                 "{{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{{\"name\":\"cadence_listen\",\"arguments\":{{\"mode\":\"bars\",\"start_bar\":1,\"end_bar\":2,\"sample_rate\":24000,\"out_path\":{}}}}}}}\n",
                 "{{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/call\",\"params\":{{\"name\":\"cadence_action\",\"arguments\":{{\"action\":{{\"op\":\"set_tempo\",\"bpm\":132.0}},\"compact\":true}}}}}}\n",

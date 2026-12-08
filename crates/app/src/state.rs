@@ -46,13 +46,12 @@ pub fn sanitize_zoom(val: f32, min: f32, max: f32) -> f32 {
 /// never overwrites the underlying `WorkspaceMode`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum WorkspaceMode {
+    /// Modeless studio workspace: all parameters, faders, knobs, handles, clips, and notes are always live.
     #[default]
     Normal,
-    /// Persistent in-place Stage / Console Mix / Phrase Bloom Compose mode (`e` or `Middle-Click`).
-    Edit,
     /// Piano-keyboard Pattern step entry (`i` on editable Notes).
     Insert,
-    /// Live performance Jam instrument mode (`gj` or `Ctrl+j`).
+    /// Live performance Jam instrument mode (`G` Pie or `Cmd/Ctrl+J`).
     Jam,
 }
 
@@ -1130,10 +1129,14 @@ pub struct ViewState {
     /// Selected column and row in the Composition Graph.
     pub composition_col: usize,
     pub composition_row: usize,
-    /// Selected macro slot (`0..8`) in the Project Macros Deck (`gk`).
+    /// Selected macro slot (`0..8`) in the Project Macros Deck.
     pub macro_cursor: usize,
     /// Focused binding row inside the selected macro (`None` = Macro Dial, `Some(i)` = Binding row `i`).
     pub macro_binding_cursor: Option<usize>,
+    /// Stage lens (`Conductor Orbit` vs. `Linear Roll`) on `Detail::Section` and `Detail::Placement`.
+    pub object_stage_mode: crate::ObjectStageMode,
+    /// Live pointer hover context synced from the GUI so single-key left-hand verbs target what the cursor points at.
+    pub hovered: Option<crate::pointer::HoveredContext>,
     pub tips: bool,
 }
 
@@ -1162,6 +1165,8 @@ impl Default for ViewState {
             composition_row: 0,
             macro_cursor: 0,
             macro_binding_cursor: None,
+            object_stage_mode: crate::ObjectStageMode::Orbit,
+            hovered: None,
             tips: true,
         }
     }

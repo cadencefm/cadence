@@ -211,20 +211,6 @@ impl App {
         Ok(out)
     }
 
-    /// Reorder an arrangement lane vertically by `delta` (`-1` up, `+1` down).
-    pub(super) fn reorder_lane_by(&mut self, lane: Id, delta: isize) -> Result<Outcome> {
-        let lanes = &self.doc.project().lanes;
-        let Some(cur_idx) = lanes.iter().position(|l| l.id == lane) else {
-            return Ok(Outcome::default());
-        };
-        let target_index =
-            (cur_idx as isize + delta).clamp(0, lanes.len().saturating_sub(1) as isize) as usize;
-        if target_index == cur_idx {
-            return Ok(Outcome::default());
-        }
-        self.apply(Action::ReorderLane { lane, target_index })
-    }
-
     /// Active meter stride (in 16th-note steps) for nudging a placement horizontally:
     /// one bar on `coarse`, one musical beat otherwise.
     pub(super) fn placement_nudge_stride(&self, id: Id, coarse: bool) -> i64 {
@@ -398,50 +384,6 @@ impl App {
         self.set_placement_span(id, start, length, shift != 0, false, coalesce)
     }
 
-    /// Move a placement vertically across arrangement lanes (`j`/`k` in `Mode::Edit`).
-    pub(super) fn move_placement_lane(
-        &mut self,
-        id: Id,
-        delta: isize,
-        coalesce: bool,
-    ) -> Result<Outcome> {
-        let block = self.block(id).context("Placement missing")?;
-        let cur_lane_id = block.lane;
-        let lanes = &self.doc.project().lanes;
-        let Some(cur_idx) = lanes.iter().position(|l| l.id == cur_lane_id) else {
-            return Ok(Outcome::default());
-        };
-        let next_idx =
-            (cur_idx as isize + delta).clamp(0, lanes.len().saturating_sub(1) as isize) as usize;
-        if next_idx == cur_idx {
-            return Ok(Outcome::default());
-        }
-        let target_lane_id = lanes[next_idx].id;
-        let target_lane_name = lanes[next_idx].name.clone();
-        let what = self.block_label(&block);
-        let edit = match block.kind {
-            BlockKind::Play { placement, .. } => self.put_placement(target_lane_id, placement)?,
-            BlockKind::Silence {
-                id,
-                start_step,
-                length_steps,
-            } => self
-                .doc
-                .project()
-                .put_silence(block.home, id, target_lane_id, start_step, length_steps)
-                .context("The section this silence block belongs to is gone")?,
-        };
-        let out = self.commit_coalesced(
-            vec![edit],
-            format!("Moved {what} → {target_lane_name}"),
-            document::CoalesceKey::PlacementShape(id),
-            coalesce,
-        )?;
-        self.selected_lane = Some(target_lane_id);
-        self.selected_placement = Some(id);
-        Ok(out)
-    }
-
     pub(super) fn delete_placement(&mut self, id: Id) -> Result<Outcome> {
         let block = self.block(id).context("Placement missing")?;
         let subject = match &block.kind {
@@ -468,22 +410,48 @@ impl App {
     }
 
     /// Duplicate the focused Arrange placement immediately after its end bar on the same lane.
-    pub(super) fn duplicate_selected_placement(&mut self) -> Result<Outcome> {
+    pub(crate) fn duplicate_selected_placement(&mut self) -> Result<Outcome> {
         let Some(id) = self.selected_placement else {
-            self.status = "No placement under cursor · Enter places material".into();
+            self.status = "No placement under cursor · press C to place material".into();
             return Ok(Outcome::default());
         };
+        self.duplicate_placement_to(id, None, None)
+    }
+
+    /// Duplicate `id` onto `target_lane` (defaulting to its current lane) at `target_start_step`
+    /// (defaulting to immediately after `id`).
+    pub(crate) fn duplicate_placement_to(
+        &mut self,
+        id: Id,
+        target_lane: Option<Id>,
+        target_start_step: Option<u32>,
+    ) -> Result<Outcome> {
         let block = self.block(id).context("Placement missing")?;
-        let lane_id = block.lane;
-        let home = block.home;
+        let lane_id = target_lane
+            .filter(|&l| self.lane(l).is_some())
+            .unwrap_or(block.lane);
         let mut duplicated = block
             .as_play()
             .context("Cannot duplicate a silence block")?
             .clone();
-        let start_step_i64 = i64::from(duplicated.start_step) + i64::from(duplicated.length_steps);
-        let start_step = u32::try_from(start_step_i64)
-            .ok()
-            .context("Duplicated placement start is outside song bounds")?;
+        let start_step = match target_start_step {
+            Some(s) => s,
+            None => {
+                let start_step_i64 =
+                    i64::from(duplicated.start_step) + i64::from(duplicated.length_steps);
+                u32::try_from(start_step_i64)
+                    .ok()
+                    .context("Duplicated placement start is outside song bounds")?
+            }
+        };
+        let home = if target_start_step.is_some() {
+            match self.doc.project().instance_at(u64::from(start_step)) {
+                Some((inst_at, _)) if block.home != Home::Song => Home::Section(inst_at.into()),
+                _ => Home::Song,
+            }
+        } else {
+            block.home
+        };
         let end_step = start_step
             .checked_add(duplicated.length_steps)
             .context("Duplicated placement extends past arrangement bounds")?;
@@ -494,7 +462,8 @@ impl App {
             "Cannot duplicate placement past the {}-bar arrangement limit",
             cadence_core::material::MAX_BARS
         );
-        duplicated.id = self.doc.fresh_ids(1)?[0];
+        let new_id = self.doc.fresh_ids(1)?[0];
+        duplicated.id = new_id;
         duplicated.start_step = start_step as i32;
         let node_name = self.node_name(duplicated.node);
         let mut edits = Vec::new();
@@ -513,6 +482,7 @@ impl App {
         self.arrange_ui.step = start_step;
         self.selected_lane = Some(lane_id);
         self.select_at_cursor();
+        self.selected_placement = Some(new_id);
         Ok(out)
     }
 

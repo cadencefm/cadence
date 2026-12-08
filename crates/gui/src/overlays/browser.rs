@@ -1,4 +1,4 @@
-//! Sample Browser (`B`/`gS`, with GPU waveform preview) and Picker modal overlays.
+//! Sample Browser (`Cmd/Ctrl+Shift+B`, with GPU waveform preview) and Picker modal overlays.
 use super::{
     draw_modal_sheet, draw_search_bar, draw_vertical_scrollbar, SearchBarSpec, SCROLLBAR_RESERVE_PX,
 };
@@ -140,9 +140,9 @@ pub(super) fn draw_picker(dl: &mut DisplayList, rect: Rect, picker: &PickerView,
         }
 
         let foot_text = if picker.audition {
-            "j/k move · / filter (Enter apply · Esc clear) · A audition · Enter choose · Esc back"
+            "↑/↓ move · / filter (Enter apply · Esc clear) · A audition · Enter choose · Esc back"
         } else {
-            "j/k move · / filter (Enter apply · Esc clear) · Enter choose · Esc back"
+            "↑/↓ move · / filter (Enter apply · Esc clear) · Enter choose · Esc back"
         };
         let max_foot = (foot_row.w / cw).floor().max(12.0) as usize;
         dl.text(
@@ -347,9 +347,9 @@ pub(super) fn draw_browser(dl: &mut DisplayList, rect: Rect, browser: &BrowserVi
         let hint = if browser.searching {
             "type filter  ·  ↑/↓ select  ·  Enter apply filter  ·  Ctrl+u clear  ·  Esc clear search"
         } else if !browser.query.is_empty() {
-            "j/k select  ·  / search  ·  A audition  ·  Enter choose  ·  Esc clear filter"
+            "↑/↓ select  ·  / search  ·  A audition  ·  Enter choose  ·  Esc clear filter"
         } else {
-            "j/k select  ·  / search  ·  A audition  ·  Enter choose  ·  r reload  ·  Esc back"
+            "↑/↓ select  ·  / search  ·  A audition  ·  Enter choose  ·  r reload  ·  Esc back"
         };
         dl.text(
             Rect::new(bottom.x, bottom.y + 24.0, bottom.w, 20.0),

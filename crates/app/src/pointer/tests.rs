@@ -965,7 +965,7 @@ fn sample_end_clamping_bank_two_lanes_modal_barriers_coalescing_and_zoom_reset()
         ring_title.contains(&lane_10_name),
         "Bank radial for lane_idx=10 must show {lane_10_name}, got {ring_title}"
     );
-    app.press_keys(["m"]).unwrap();
+    app.press_keys(["w"]).unwrap();
     assert!(app.effective_lane_muted(lane_10_id));
 
     // 3. Per-`(gesture_id, ParamAddress)` coalescing & ValueInput return_mode preservation.

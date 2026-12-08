@@ -322,7 +322,7 @@ fn jam_keys_launch_slots_and_toggle_lanes_over_the_arrangement() {
     let mut app = app();
     app.apply(Action::SetTakeArmed { armed: true }).unwrap();
     playing_live(&mut app);
-    keys(&mut app, ["g", "j"]);
+    keys(&mut app, ["Ctrl+j"]);
     assert!(app.is_jam());
     advance(&mut app, 4);
     keys(&mut app, ["w", "1"]);
@@ -531,9 +531,9 @@ fn scripted_live_performance_lands_on_planned_bars_and_replays_deterministically
         let out_json = serde_json::to_string(out_take).unwrap();
         format!(
             concat!(
-                r#"{{"label":"Follow, loop Seed, and arm take recording","keys":[{{"text":"tftltr"}}]}}"#,
+                r#"{{"label":"Follow, loop Seed, and arm take recording","keys":["t","w","t","e","t","r","t"]}}"#,
                 "\n",
-                r#"{{"label":"Enter Jam and verify graph counts","keys":["g","j"],"expect":{{"mode":"JAM","nodes":10,"lanes":3,"sections":4,"instances":4,"launchables":5,"active_bpm":136.0}}}}"#,
+                r#"{{"label":"Enter Jam and verify graph counts","keys":["Ctrl+j"],"expect":{{"mode":"JAM","nodes":10,"lanes":3,"sections":4,"instances":4,"launchables":5,"active_bpm":136.0}}}}"#,
                 "\n",
                 r#"{{"label":"Seed plays","keys":[{{"text":" "}}],"advance":"40 steps","expect":{{"playing":true,"step":40}}}}"#,
                 "\n",
@@ -557,7 +557,7 @@ fn scripted_live_performance_lands_on_planned_bars_and_replays_deterministically
                 "\n",
                 r#"{{"label":"Save take","action":{{"op":"save_take","path":{out_json}}}}}"#,
                 "\n",
-                r#"{{"label":"Stop, leave Jam, return home","keys":[{{"text":" "}},"Esc","Home"],"expect":{{"mode":"NORMAL","playing":false}}}}"#,
+                r#"{{"label":"Stop, leave Jam, return home","keys":[{{"text":" "}},"Esc","Home"],"expect":{{"mode":"STUDIO","playing":false}}}}"#,
                 "\n",
             ),
             harmony_id = harmony_id,
@@ -638,7 +638,7 @@ fn the_alt_layer_launches_slots_from_insert_without_leaving_it() {
 #[test]
 fn a_lane_key_then_a_note_plays_that_lane_and_caps_lock_only_accents() {
     let mut app = app();
-    keys(&mut app, ["g", "j"]);
+    keys(&mut app, ["Ctrl+j"]);
     assert!(app.is_jam());
     let selected = app.selected_lane();
     keys(&mut app, ["w"]);
@@ -920,7 +920,7 @@ fn arrange_marks_staged_gestures_and_song_edits_waiting_for_their_bar() {
 fn an_edit_from_jam_or_palette_keeps_the_view_following_the_performance() {
     use cadence_core::follow::FollowMode;
     let mut app = app();
-    keys(&mut app, ["t", "f"]);
+    keys(&mut app, ["t", "w"]);
     assert_eq!(app.follow_mode(), FollowMode::Active);
     playing_live(&mut app);
     let harmony = app
@@ -931,7 +931,7 @@ fn an_edit_from_jam_or_palette_keeps_the_view_following_the_performance() {
         .expect("a values node")
         .id;
     let revision = app.revision();
-    keys(&mut app, ["g", "j"]);
+    keys(&mut app, ["Ctrl+j"]);
     app.apply(Action::Edit {
         edit: Edit::SetValue {
             node: harmony,
@@ -959,11 +959,16 @@ fn an_edit_from_jam_or_palette_keeps_the_view_following_the_performance() {
 
     keys(&mut app, ["Esc"]);
     assert!(!app.is_jam());
-    keys(&mut app, ["l"]);
+    app.apply_pointer_op(cadence_app::PointerOp::ScrollDeck {
+        deck: cadence_app::DeckKind::Arrange,
+        delta_x: 16.0,
+        delta_y: 0.0,
+    })
+    .unwrap();
     assert_eq!(
         app.follow_mode(),
         FollowMode::Suspended,
-        "outside Jam, moving still parks the view"
+        "outside Jam, scrolling still parks the view"
     );
 }
 

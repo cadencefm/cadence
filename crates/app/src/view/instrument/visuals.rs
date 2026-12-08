@@ -556,12 +556,12 @@ impl App {
         let bpm = self.project().tempo_at(step, self.live.live_values());
         let rate_label = if l.sync {
             format!(
-                "{:.1} steps ({:.2} Hz)",
+                "{:.1} steps ({})",
                 l.division_steps,
-                l.effective_hz(bpm)
+                format_hz(l.effective_hz(bpm) as f32)
             )
         } else {
-            format!("{:.2} Hz", l.rate_hz)
+            format_hz(l.rate_hz)
         };
         // When a single outgoing cable routes this LFO through an attenuverter, reflect its
         // polarity/scaling in the LFO waveform preview (respecting live cable modulation).

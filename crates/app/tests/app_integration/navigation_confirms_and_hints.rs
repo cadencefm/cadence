@@ -8,8 +8,8 @@ use cadence_app::drafts::{
 };
 use cadence_app::view::{OverlayView, HELP_ENTRIES};
 use cadence_app::{
-    Action, App, ControlTarget, Detail, FileHubTab, KeyCode, KeyEvent, KeyEventKind, KeyModifiers,
-    MemoryHostIo, RackTab,
+    Action, App, ControlTarget, DeckKind, Detail, FileHubTab, KeyCode, KeyEvent, KeyEventKind,
+    KeyModifiers, MemoryHostIo, PointerOp, RackTab,
 };
 use cadence_core::material::{Edit, NodeBody, Project};
 use cadence_core::mixer::{ChannelRef, EffectKind, EffectParam};
@@ -34,7 +34,7 @@ fn memory_app(project: Project) -> (App, Arc<MemoryHostIo>) {
 #[test]
 fn arrange_d_duplicates_placement_preserving_exceptions_extending_bars_and_empty_bar_status() {
     let mut app = demo_app();
-    app.press_keys(["g", "a"]).unwrap();
+    app.press_keys(["1"]).unwrap();
 
     // Add a local exception onto lane 0's last placement (free space right after its end bar)
     // so we prove exceptions are preserved and bars auto-extend cleanly!
@@ -99,7 +99,8 @@ fn arrange_d_duplicates_placement_preserving_exceptions_extending_bars_and_empty
 
     // On an empty bar with no placement under cursor, `d` reports a helpful status and does not fail.
     app.apply(Action::SetBars { bars: 64 }).unwrap();
-    app.press_keys(["$"]).unwrap();
+    app.arrange_ui_mut().step = 63 * 16;
+    app.set_selected_placement(None);
     assert_eq!(app.selected_placement(), None);
     let rev_before = app.revision();
     app.press_keys(["d"]).unwrap();
@@ -111,45 +112,57 @@ fn arrange_d_duplicates_placement_preserving_exceptions_extending_bars_and_empty
 fn unified_edge_and_page_navigation_across_graph_take_macros_song_props_and_overlays() {
     let (mut app, _) = memory_app(Project::demo());
 
-    // 1. Signal Graph: 0 / $ / G / End / gg / ge / PgUp / PgDn.
-    app.press_keys(["g", "G"]).unwrap();
+    // 1. Signal Graph: pointer scroll & node selection clamp cleanly across rows.
+    app.press_keys(["g", "e", "2"]).unwrap();
     assert!(app.graph_focused());
-    app.press_keys(["$"]).unwrap();
+    app.apply_pointer_op(PointerOp::ScrollDeck {
+        deck: DeckKind::Graph,
+        delta_x: 0.0,
+        delta_y: 20.0,
+    })
+    .unwrap();
     let graph_end = app.view_state().graph_row;
     assert!(
         graph_end > 0,
         "expected multiple rows in Signal Graph column 0"
     );
-    app.press_keys(["0"]).unwrap();
-    assert_eq!(app.view_state().graph_row, 0);
-    app.press_keys(["g", "e"]).unwrap();
-    assert_eq!(app.view_state().graph_row, graph_end);
-    app.press_keys(["g", "g"]).unwrap();
-    assert_eq!(app.view_state().graph_row, 0);
-    app.handle_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE))
-        .unwrap();
-    assert!(app.view_state().graph_row > 0);
-    app.handle_key(KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE))
-        .unwrap();
+    app.apply_pointer_op(PointerOp::SelectGraphNode {
+        col: 0,
+        row: 0,
+        open: false,
+    })
+    .unwrap();
     assert_eq!(app.view_state().graph_row, 0);
 
-    // 2. Take deck: gg / ge / 0 / $ / PgDn / PgUp.
-    app.press_keys([cadence_app::KeyStep::text("tr ")]).unwrap();
+    // 2. Take deck: pointer bar selection & wheel scrolling clamp cleanly across recorded bars.
+    app.press_keys([cadence_app::KeyStep::text("trt ")])
+        .unwrap();
     app.apply(Action::Advance { steps: 128 }).unwrap(); // 8 bars
-    app.press_keys(["t", "r", "Home", "g", "t"]).unwrap();
+    app.press_keys(["t", "r", "t", "Home", "g", "e", "3"])
+        .unwrap();
     assert!(app.take_focused());
-    app.press_keys(["g", "e"]).unwrap();
+    app.apply_pointer_op(PointerOp::ScrollDeck {
+        deck: DeckKind::Take,
+        delta_x: 20.0,
+        delta_y: 0.0,
+    })
+    .unwrap();
     assert!(app.takes().cursor_bar >= 7);
-    app.press_keys(["g", "g"]).unwrap();
+    app.apply_pointer_op(PointerOp::SelectTakeBar {
+        bar_index: 0,
+        extend_mark: false,
+    })
+    .unwrap();
     assert_eq!(app.takes().cursor_bar, 0);
-    app.handle_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE))
-        .unwrap();
+    app.apply_pointer_op(PointerOp::ScrollDeck {
+        deck: DeckKind::Take,
+        delta_x: 4.0,
+        delta_y: 0.0,
+    })
+    .unwrap();
     assert_eq!(app.takes().cursor_bar, 4);
-    app.handle_key(KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE))
-        .unwrap();
-    assert_eq!(app.takes().cursor_bar, 0);
 
-    // 3. Macros deck: gg / ge + PgDn / PgUp across bindings + Mode::Edit J / K reorder!
+    // 3. Macros deck: pointer macro/binding selection & wheel scrolling across bindings!
     let lead_ch = app.project().mixer.channels[0].id;
     let saw_id = app.project().instruments[0].id;
     let addr0 = ParamAddress::Channel {
@@ -173,35 +186,32 @@ fn unified_edge_and_page_navigation_across_graph_take_macros_song_props_and_over
         })
         .unwrap();
     }
-    app.press_keys(["g", "k"]).unwrap();
-    app.press_keys(["g", "e"]).unwrap();
+    app.press_keys(["g", "e", "1"]).unwrap();
+    app.apply_pointer_op(PointerOp::SelectMacro { index: 7 })
+        .unwrap();
     assert_eq!(app.view_state().macro_cursor, 7);
-    app.press_keys(["g", "g"]).unwrap();
+    app.apply_pointer_op(PointerOp::SelectMacro { index: 0 })
+        .unwrap();
     assert_eq!(app.view_state().macro_cursor, 0);
     assert_eq!(app.view_state().macro_binding_cursor, None);
-    app.handle_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE))
-        .unwrap();
+    app.apply_pointer_op(PointerOp::SelectMacroBinding {
+        index: 0,
+        binding: 2,
+    })
+    .unwrap();
     assert_eq!(app.view_state().macro_binding_cursor, Some(2));
-    // Reorder binding 2 up in Mode::Edit with K -> moves earlier to index 1.
-    app.press_keys(["e", "K"]).unwrap();
-    assert_eq!(
-        app.project().macro_control(0).unwrap().bindings[1].target,
-        addr2
-    );
-    // Reorder binding 1 down with J -> moves back to index 2.
-    app.press_keys(["J", "Esc"]).unwrap();
-    assert_eq!(
-        app.project().macro_control(0).unwrap().bindings[2].target,
-        addr2
-    );
-    app.handle_key(KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE))
-        .unwrap();
+    app.apply_pointer_op(PointerOp::ScrollDeck {
+        deck: DeckKind::Macros,
+        delta_x: 0.0,
+        delta_y: -4.0,
+    })
+    .unwrap();
     assert_eq!(app.view_state().macro_binding_cursor, None);
 
-    // 4. Song Properties: 0 / $ / G / End / PgUp / PgDn + Enter ValueInput on Late Tolerance + printable title guard.
-    app.press_keys(["g", "P"]).unwrap();
+    // 4. Song Properties: End / PgUp / PgDn + Enter ValueInput on Late Tolerance + printable title guard.
+    app.press_keys(["Ctrl+i"]).unwrap();
     assert_eq!(app.mode_name(), "SONG PROPS");
-    app.press_keys(["$"]).unwrap();
+    app.press_keys(["End"]).unwrap();
     let sp_end = app
         .song_properties_view()
         .unwrap()
@@ -217,7 +227,7 @@ fn unified_edge_and_page_navigation_across_graph_take_macros_song_props_and_over
     app.press_keys(["Enter", "3", "Enter"]).unwrap();
     assert_eq!(app.mode_name(), "SONG PROPS");
     assert_eq!(app.project().timing.late_tolerance_steps, 3);
-    app.press_keys(["0"]).unwrap();
+    app.press_keys(["PageUp", "PageUp"]).unwrap();
     assert!(app.song_properties_view().unwrap().rows[0].selected);
     app.handle_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE))
         .unwrap();
@@ -227,10 +237,10 @@ fn unified_edge_and_page_navigation_across_graph_take_macros_song_props_and_over
     assert!(app.song_properties_view().unwrap().rows[0].selected);
     app.press_keys(["Esc"]).unwrap();
 
-    // 5. Overlays: Help, Inspect (scroll clamped!), FileHub, Picker edge & page nav.
+    // 5. Overlays: Help, Inspect (scroll clamped!), FileHub edge & page nav.
     app.press_keys(["?"]).unwrap();
     assert_eq!(app.mode_name(), "HELP");
-    app.press_keys(["$"]).unwrap();
+    app.press_keys(["End"]).unwrap();
     let help_end = app.help_ui().overlay_scroll;
     assert!(help_end > 0);
     app.press_keys(["0"]).unwrap();
@@ -244,17 +254,18 @@ fn unified_edge_and_page_navigation_across_graph_take_macros_song_props_and_over
     app.press_keys(["Esc"]).unwrap();
 
     // Inspect overlay clamps scroll against inspect_overlay_lines()!
-    app.press_keys(["g", "p", "I"]).unwrap();
+    app.open_palette_view("Inspect Node Dependencies");
+    app.press_keys(["Enter"]).unwrap();
     assert_eq!(app.mode_name(), "INSPECT");
     let snap = AudioSnapshot::default();
     let total_lines = match app.frame_view(&snap, "test").overlay {
         Some(OverlayView::Inspect { lines, .. }) => lines.len(),
         other => panic!("expected Inspect overlay, got {other:?}"),
     };
-    app.press_keys(["G"]).unwrap();
+    app.press_keys(["End"]).unwrap();
     assert_eq!(app.help_ui().overlay_scroll, total_lines.saturating_sub(1));
-    // Pressing `j` and `PageDown` at bottom MUST stay clamped and never overflow!
-    app.press_keys(["j", "j", "j"]).unwrap();
+    // Pressing `Down` and `PageDown` at bottom MUST stay clamped and never overflow!
+    app.press_keys(["Down", "Down", "Down"]).unwrap();
     app.handle_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE))
         .unwrap();
     assert_eq!(app.help_ui().overlay_scroll, total_lines.saturating_sub(1));
@@ -262,15 +273,19 @@ fn unified_edge_and_page_navigation_across_graph_take_macros_song_props_and_over
     assert_eq!(app.help_ui().overlay_scroll, 0);
     app.press_keys(["Esc"]).unwrap();
 
-    // FileHub edge & page nav on Save tab (6 rows: 0..=5).
+    // FileHub Save tab navigation (6 rows: 0..=5).
     app.open_file_hub(FileHubTab::Save);
-    app.press_keys(["$"]).unwrap();
+    for _ in 0..8 {
+        app.press_keys(["Down"]).unwrap();
+    }
     let save_cursor = match app.frame_view(&snap, "test").overlay {
         Some(OverlayView::FileHub(fh)) => fh.cursor,
         other => panic!("expected FileHub, got {other:?}"),
     };
     assert_eq!(save_cursor, 5);
-    app.press_keys(["0"]).unwrap();
+    for _ in 0..8 {
+        app.press_keys(["Up"]).unwrap();
+    }
     let save_cursor_top = match app.frame_view(&snap, "test").overlay {
         Some(OverlayView::FileHub(fh)) => fh.cursor,
         other => panic!("expected FileHub, got {other:?}"),
@@ -285,10 +300,11 @@ fn palette_discard_take_and_bounce_and_x_confirm_guards_on_section_and_effect() 
     app.set_session_takes_dir(PathBuf::from("/virtual/session_takes"));
 
     // 1. Record a non-empty unsaved session take, seal it, then invoke Palette -> Discard Take!
-    app.press_keys([cadence_app::KeyStep::text("tr ")]).unwrap();
+    app.press_keys([cadence_app::KeyStep::text("trt ")])
+        .unwrap();
     app.apply(Action::SetTempo { bpm: 133.0 }).unwrap();
     app.apply(Action::Advance { steps: 32 }).unwrap();
-    app.press_keys(["t", "r", "Home"]).unwrap();
+    app.press_keys(["t", "r", "t", "Home"]).unwrap();
     let session_files_before: Vec<PathBuf> = io
         .file_paths()
         .into_iter()
@@ -317,7 +333,7 @@ fn palette_discard_take_and_bounce_and_x_confirm_guards_on_section_and_effect() 
         cadence_app::KeyStep::stroke("y"),
     ])
     .unwrap();
-    assert_eq!(app.mode_name(), "NORMAL");
+    assert_eq!(app.mode_name(), "STUDIO");
     assert!(app.current_take().is_none());
     assert!(
         io.read_file(&session_files_before[0]).is_none(),
@@ -338,7 +354,7 @@ fn palette_discard_take_and_bounce_and_x_confirm_guards_on_section_and_effect() 
     app.press_keys(["Esc"]).unwrap();
 
     // 3. `X` on Arrange Section enters Mode::Confirm with section name & bar range.
-    app.press_keys(["g", "a", "0"]).unwrap();
+    app.press_keys(["1"]).unwrap();
     let sec = app.project().sections[0].clone();
     app.arrange_ui_mut().step = app.project().instances_of(sec.id)[0].start_step;
     app.press_keys(["X"]).unwrap();
@@ -396,7 +412,7 @@ fn space_play_pause_placement_value_input_and_groove_browser_save() {
 
     // 1. Space toggles play/pause inside SampleBrowser, FileHub, and Help.
     assert!(!app.playing());
-    app.press_keys(["B"]).unwrap();
+    app.press_keys(["Ctrl+b"]).unwrap();
     assert_eq!(app.mode_name(), "SAMPLES");
     app.press_keys([cadence_app::KeyStep::text(" ")]).unwrap();
     assert!(app.playing(), "Space must start playback in SampleBrowser");
@@ -415,7 +431,7 @@ fn space_play_pause_placement_value_input_and_groove_browser_save() {
     .unwrap();
     assert!(!app.playing());
 
-    app.press_keys(["g", "f"]).unwrap();
+    app.press_keys(["Ctrl+f"]).unwrap();
     assert_eq!(app.mode_name(), "FILES");
     app.press_keys([cadence_app::KeyStep::text(" ")]).unwrap();
     assert!(app.playing(), "Space must start playback in FileHub");
@@ -450,7 +466,7 @@ fn space_play_pause_placement_value_input_and_groove_browser_save() {
         .expect("PlacementStart control");
     app.set_control_cursor(start_idx);
     app.press_keys(["Enter", "2", "0", "b", "Enter"]).unwrap();
-    assert_eq!(app.mode_name(), "NORMAL");
+    assert_eq!(app.mode_name(), "STUDIO");
     assert_eq!(app.placement(pl_id).unwrap().1.start_step, 19 * 16);
 
     let len_idx = app
@@ -460,7 +476,7 @@ fn space_play_pause_placement_value_input_and_groove_browser_save() {
         .expect("PlacementLength control");
     app.set_control_cursor(len_idx);
     app.press_keys(["Enter", "2", "4", "s", "Enter"]).unwrap();
-    assert_eq!(app.mode_name(), "NORMAL");
+    assert_eq!(app.mode_name(), "STUDIO");
     assert_eq!(app.placement(pl_id).unwrap().1.length_steps, 24);
 
     // Rejects length < 4 steps and keeps ValueInput open with error.
@@ -488,7 +504,7 @@ fn space_play_pause_placement_value_input_and_groove_browser_save() {
         EffectKind::Filter(fp) => fp.env_pattern,
         _ => panic!("expected Filter"),
     };
-    app.press_keys(["P"]).unwrap();
+    app.press_keys(["q", "g"]).unwrap();
     assert_eq!(app.mode_name(), "FILTER GROOVES");
     assert!(
         app.hints()
@@ -496,7 +512,7 @@ fn space_play_pause_placement_value_input_and_groove_browser_save() {
             .any(|(k, d)| k == "s" && d.contains("save")),
         "GrooveBrowser hints must advertise s save groove"
     );
-    app.press_keys(["j", "j", "s"]).unwrap();
+    app.press_keys(["Down", "Down", "s"]).unwrap();
     assert_eq!(app.mode_name(), "VALUE ENTRY");
     assert!(app.status().contains("Save Filter Groove"));
     assert!(
@@ -510,7 +526,7 @@ fn space_play_pause_placement_value_input_and_groove_browser_save() {
 fn rhythm_staging_links_nonliteral_filehub_hints_and_help_rename_coverage() {
     let mut app = demo_app();
 
-    // 1. NodeBody::Rhythm dedicated hints branch (`Enter/x` toggle hit, NOT Notes `voice`/`pitch`).
+    // 1. NodeBody::Rhythm dedicated hints branch (`Click / X` toggle hit, NOT Notes `voice`/`pitch`).
     let rhythm_id = app
         .project()
         .nodes
@@ -518,9 +534,10 @@ fn rhythm_staging_links_nonliteral_filehub_hints_and_help_rename_coverage() {
         .find(|n| matches!(n.body, NodeBody::Rhythm { .. }))
         .map(|n| n.id)
         .unwrap_or_else(|| {
-            app.press_keys(["g", "p"]).unwrap();
+            app.press_keys(["2"]).unwrap();
             app.press_keys([
-                cadence_app::KeyStep::text("nrTestRhy"),
+                cadence_app::KeyStep::stroke("Ctrl+n"),
+                cadence_app::KeyStep::text("rTestRhy"),
                 cadence_app::KeyStep::stroke("Enter"),
                 cadence_app::KeyStep::stroke("1"),
                 cadence_app::KeyStep::stroke("6"),
@@ -534,27 +551,29 @@ fn rhythm_staging_links_nonliteral_filehub_hints_and_help_rename_coverage() {
     assert!(
         rhy_hints
             .iter()
-            .any(|(k, d)| k == "Enter/x" && d.contains("toggle hit")),
-        "Rhythm hints must show Enter/x toggle hit, got: {rhy_hints:?}"
+            .any(|(k, d)| k.contains('X') && d.contains("toggle hit")),
+        "Rhythm hints must show toggle hit, got: {rhy_hints:?}"
     );
     assert!(
         !rhy_hints.iter().any(|(_, d)| d == "pitch" || d == "voice"),
         "Rhythm hints must NOT fall through to Notes hints: {rhy_hints:?}"
     );
 
-    // 2. Normal-mode Staging hints (`S/Alt+Enter` fire, `u` pop, `Esc` discard).
-    app.press_keys(["S"]).unwrap();
+    // 2. Staging hints (`Alt+Enter` enters live staging: `Alt+Enter` fire, `Cmd/Ctrl+Z` pop, `Esc` discard).
+    app.press_keys(["Alt+Enter"]).unwrap();
     let stage_hints = app.hints();
     assert!(stage_hints
         .iter()
-        .any(|(k, d)| k == "S/Alt+Enter" && d == "fire"));
-    assert!(stage_hints.iter().any(|(k, d)| k == "u" && d == "pop"));
+        .any(|(k, d)| k == "Alt+Enter" && d == "fire"));
+    assert!(stage_hints
+        .iter()
+        .any(|(k, d)| k == "Cmd/Ctrl+Z" && d == "pop"));
     assert!(stage_hints
         .iter()
         .any(|(k, d)| k == "Esc" && d == "discard"));
     app.press_keys(["Esc"]).unwrap();
 
-    // 3. `e edit` and `& links` cues on Detail::Effect, Detail::Lane, and Rack Panel/Patchbay/Zones.
+    // 3. Modeless rotary/exact/reset and Q bind pie cues on Detail::Effect, Detail::Lane, and Rack Panel/Patchbay/Zones.
     let delay_id = app
         .project()
         .mixer
@@ -565,19 +584,19 @@ fn rhythm_staging_links_nonliteral_filehub_hints_and_help_rename_coverage() {
         .unwrap()
         .id;
     app.open_effect(delay_id).unwrap();
-    assert!(app.hints().iter().any(|(k, d)| k == "e" && d == "edit"));
+    assert!(app.hints().iter().any(|(k, _)| k.contains("E / 0")));
     assert!(app
         .hints()
         .iter()
-        .any(|(k, d)| k.contains('&') && d.contains("links")));
+        .any(|(k, d)| k.contains('Q') && d.contains("pie")));
 
     let lane0 = app.project().lanes[0].id;
     app.open_lane(lane0).unwrap();
-    assert!(app.hints().iter().any(|(k, d)| k == "e" && d == "edit"));
+    assert!(app.hints().iter().any(|(k, _)| k.contains("E / 0")));
     assert!(app
         .hints()
         .iter()
-        .any(|(k, d)| k.contains('&') && d.contains("links")));
+        .any(|(k, d)| k.contains('Q') && d.contains("pie")));
 
     let saw_id = app.project().instruments[0].id;
     app.open_instrument(saw_id).unwrap();
@@ -585,18 +604,17 @@ fn rhythm_staging_links_nonliteral_filehub_hints_and_help_rename_coverage() {
         app.rack_ui_mut().tab = tab;
         let h = app.hints();
         assert!(
-            h.iter().any(|(k, d)| k == "e" && d == "edit"),
-            "Rack {tab:?} hints must advertise e edit, got: {h:?}"
+            h.iter().any(|(k, _)| k.contains("E / 0")),
+            "Rack {tab:?} hints must advertise E / 0 exact/reset, got: {h:?}"
         );
         assert!(
-            h.iter()
-                .any(|(k, d)| k.contains('&') && d.contains("links")),
-            "Rack {tab:?} hints must advertise & links, got: {h:?}"
+            h.iter().any(|(k, d)| k.contains('Q') && d.contains("pie")),
+            "Rack {tab:?} hints must advertise Q pie, got: {h:?}"
         );
     }
 
-    // 4. F/f/I/X cues on Derived and Euclidean nodes.
-    app.press_keys(["g", "p"]).unwrap();
+    // 4. Bypass/fork/edit/pie cues on Derived nodes.
+    app.press_keys(["2"]).unwrap();
     let derived_id = app
         .project()
         .nodes
@@ -608,12 +626,12 @@ fn rhythm_staging_links_nonliteral_filehub_hints_and_help_rename_coverage() {
     assert!(app
         .hints()
         .iter()
-        .any(|(k, _)| k.contains('F') && k.contains('f') && k.contains('I') && k.contains('X')));
+        .any(|(k, d)| k.contains("D / R") && d.contains("fork")));
 
-    // 5. Bank Launch uses `Enter/Shift+Enter` (not `S-Enter`).
-    app.press_keys(["g", "b"]).unwrap();
+    // 5. Bank Launch uses `Click / Enter` (not `S-Enter`).
+    app.press_keys(["g", "w"]).unwrap();
     let bank_hints = app.hints();
-    assert!(bank_hints.iter().any(|(k, _)| k == "Enter/Shift+Enter"));
+    assert!(bank_hints.iter().any(|(k, _)| k == "Click / Enter"));
     assert!(!bank_hints.iter().any(|(k, _)| k.contains("S-Enter")));
 
     // 6. FileHub `R` reload hint appears ONLY on Import tab; `Bksp` appears on Browse/Import only.
@@ -628,19 +646,19 @@ fn rhythm_staging_links_nonliteral_filehub_hints_and_help_rename_coverage() {
     assert!(app.hints().iter().any(|(k, _)| k == "Bksp"));
     app.press_keys(["Esc"]).unwrap();
 
-    // 7. `?` Help documents rename across entities cleanly.
-    assert!(HELP_ENTRIES.iter().any(|e| e.category == "RENAME"
-        && e.summary.contains("instrument")
-        && e.summary.contains("lane")));
+    // 7. `?` Help documents left-hand rename (`R rename/props`) cleanly.
+    assert!(HELP_ENTRIES
+        .iter()
+        .any(|e| e.category == "LEFT-HAND CLUSTER" && e.keys.contains("R rename/props")));
 }
 
 #[test]
 fn picker_out_of_range_digit_draft_slash_search_mod_command_and_midi_repeat_guard() {
     let mut app = demo_app();
 
-    // 1. Picker out-of-range digit stays open cleanly (never aborts to Normal!).
-    app.press_keys(["g", "m"]).unwrap();
-    app.press_keys(["a"]).unwrap(); // Mixer Add picker (3-4 items)
+    // 1. Picker out-of-range digit stays open cleanly (never aborts to Studio!).
+    app.press_keys(["4"]).unwrap();
+    app.press_keys(["c"]).unwrap(); // Mixer Add picker (3-4 items)
     assert_eq!(app.mode_name(), "PICK");
     let item_count = app.picker_view().unwrap().items.len();
     assert!(item_count < 9);
@@ -652,12 +670,12 @@ fn picker_out_of_range_digit_draft_slash_search_mod_command_and_midi_repeat_guar
     );
     assert!(app.status().contains("out of range"));
     // Picker edge/page nav works while open.
-    app.press_keys(["G"]).unwrap();
+    app.press_keys(["End"]).unwrap();
     assert_eq!(app.picker_view().unwrap().cursor, item_count - 1);
-    app.press_keys(["g"]).unwrap();
+    app.press_keys(["PageUp"]).unwrap();
     assert_eq!(app.picker_view().unwrap().cursor, 0);
     app.press_keys(["Esc"]).unwrap();
-    assert_eq!(app.mode_name(), "NORMAL");
+    assert_eq!(app.mode_name(), "STUDIO");
 
     // 2. Inline Pattern Draft `/` search: Enter locks filter, Esc clears locked filter before closing.
     let proj = app.project().clone();
@@ -718,15 +736,14 @@ fn picker_out_of_range_digit_draft_slash_search_mod_command_and_midi_repeat_guar
         WorkflowOutcome::Cancel
     );
 
-    // 4. MIDI deck key-repeat guard in Mode::Edit prevents cycling device/profile/toggle rows on repeat.
-    app.press_keys(["g", "d"]).unwrap();
+    // 4. MIDI deck key-repeat guard prevents toggling Pickup row on repeated `w` keydowns.
+    app.press_keys(["g", "e", "4", "v", "e"]).unwrap();
     assert!(app.devices_focused());
     app.midi_mut().cursor = 4; // Pickup row (boolean toggle)
     let pickup_before = app.config().midi_pickup;
-    app.press_keys(["e"]).unwrap();
-    assert_eq!(app.mode_name(), "EDIT");
+    assert_eq!(app.mode_name(), "STUDIO");
     app.handle_key(KeyEvent::new_with_kind(
-        KeyCode::Char('l'),
+        KeyCode::Char('w'),
         KeyModifiers::NONE,
         KeyEventKind::Repeat,
     ))
@@ -734,28 +751,17 @@ fn picker_out_of_range_digit_draft_slash_search_mod_command_and_midi_repeat_guar
     assert_eq!(
         app.config().midi_pickup,
         pickup_before,
-        "repeated `l` in MIDI deck Edit mode must not toggle row"
+        "repeated `w` in MIDI deck must not toggle Pickup row"
     );
-    app.handle_key(KeyEvent::new_with_kind(
-        KeyCode::Char('h'),
-        KeyModifiers::NONE,
-        KeyEventKind::Repeat,
-    ))
-    .unwrap();
-    assert_eq!(
-        app.config().midi_pickup,
-        pickup_before,
-        "repeated `h` in MIDI deck Edit mode must not toggle row"
-    );
-    app.press_keys(["l"]).unwrap();
+    app.press_keys(["w"]).unwrap();
     assert_ne!(
         app.config().midi_pickup,
         pickup_before,
-        "single-press `l` in MIDI deck Edit mode must toggle Pickup"
+        "single-press `w` in MIDI deck must toggle Pickup"
     );
-    app.press_keys(["h", "Esc"]).unwrap();
+    app.press_keys(["w"]).unwrap();
     assert_eq!(app.config().midi_pickup, pickup_before);
-    assert_eq!(app.mode_name(), "NORMAL");
+    assert_eq!(app.mode_name(), "STUDIO");
 }
 
 #[test]
@@ -763,7 +769,7 @@ fn settings_live_timing_and_audio_panic_propagate_outcomes_and_reset_recording()
     let (mut app, _) = memory_app(Project::demo());
 
     // 1. Settings LaunchQuantize adjust & reset return Outcome { changed: true }.
-    app.press_keys(["g", ","]).unwrap();
+    app.press_keys(["Ctrl+,"]).unwrap();
     let fv = app.frame_view(&AudioSnapshot::default(), "ok");
     let Some(OverlayView::Settings(sv)) = fv.overlay else {
         panic!("expected Settings overlay");
@@ -774,9 +780,8 @@ fn settings_live_timing_and_audio_panic_propagate_outcomes_and_reset_recording()
         .position(|r| r.label == "Launch Quantize")
         .expect("Launch Quantize row");
     app.settings_ui_mut().cursor = launch_row;
-    app.press_keys(["e"]).unwrap();
     let out_adj = app
-        .handle_key(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE))
+        .handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE))
         .unwrap();
     assert!(
         out_adj.changed,
@@ -789,7 +794,7 @@ fn settings_live_timing_and_audio_panic_propagate_outcomes_and_reset_recording()
         out_rst.changed,
         "Settings LaunchQuantize reset must return changed=true so audio syncs"
     );
-    app.press_keys(["Esc", "Esc"]).unwrap();
+    app.press_keys(["Esc"]).unwrap();
 
     // 2. Audio Panic resets recording stats/peaks and stops live audition with changed=true.
     app.recording_mut().phase = cadence_core::runtime::CapturePhase::Recording;
@@ -928,8 +933,7 @@ fn controller_lifecycle_guards_song_props_live_ride_and_modal_modifier_isolation
     })
     .unwrap();
     let rev_before = app.revision();
-    app.press_keys(["g", "P", "j", "e", "l", "Esc", "Esc"])
-        .unwrap();
+    app.press_keys(["Ctrl+i", "Down", "Right", "Esc"]).unwrap();
     assert!(
         app.live().live_value(tempo_addr).is_some(),
         "nudging modulated Tempo in SongProperties must ride live value"
@@ -952,7 +956,7 @@ fn controller_lifecycle_guards_song_props_live_ride_and_modal_modifier_isolation
     }
     app.press_keys(["Esc"]).unwrap();
 
-    app.press_keys(["n"]).unwrap();
+    app.press_keys(["Ctrl+n"]).unwrap();
     assert_eq!(app.mode_name(), "NEW");
     app.handle_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL))
         .unwrap();
@@ -1004,31 +1008,43 @@ fn midi_learn_escape_cancels_with_oled_feedback_in_normal_and_edit_modes() {
     use cadence_core::midi_map::MidiFeedback;
 
     let (mut app, _) = memory_app(Project::demo());
-    app.press_keys(["g", "m"]).unwrap();
+    app.press_keys(["g", "e", "1"]).unwrap();
 
-    // 1. Normal mode: Esc cancels armed MIDI Learn and emits OLED "Learn cancelled".
-    app.press_keys(["M"]).unwrap();
+    // 1. Modeless Studio: `Q → t` arms MIDI Learn on M1, and Esc cancels armed MIDI Learn emitting OLED "Learn cancelled".
+    app.press_keys(["q", "t"]).unwrap();
     assert!(app.midi().learn.is_some());
     let out_norm = app
         .handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
         .unwrap();
     assert!(app.midi().learn.is_none());
+    assert_eq!(app.mode_name(), "STUDIO");
     assert_eq!(app.status(), "MIDI Learn cancelled");
     assert!(out_norm.midi_feedback.iter().any(|f| matches!(
         f,
         MidiFeedback::Display { line2, .. } if line2 == "Learn cancelled"
     )));
 
-    // 2. Edit mode: Esc cancels armed MIDI Learn first (staying in Edit) and emits OLED feedback.
-    app.press_keys(["e", "M"]).unwrap();
-    assert_eq!(app.mode_name(), "EDIT");
+    // 2. Parameter Bind Radial (`PointerOp::OpenRadial` -> `t`): Esc cancels armed MIDI Learn cleanly in Studio.
+    let ch0 = ChannelRef::Channel(app.project().mixer.channels[0].id);
+    app.apply_pointer_op(PointerOp::OpenRadial {
+        target: cadence_app::RadialTarget::FocusedParam {
+            address: ParamAddress::Channel {
+                channel: ch0,
+                param: cadence_core::mixer::ChannelParam::Gain,
+            },
+        },
+        anchor_x: 120.0,
+        anchor_y: 120.0,
+    })
+    .unwrap();
+    app.press_keys(["t"]).unwrap();
     assert!(app.midi().learn.is_some());
-    let out_edit = app
+    let out_param = app
         .handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
         .unwrap();
     assert!(app.midi().learn.is_none());
-    assert_eq!(app.mode_name(), "EDIT");
-    assert!(out_edit.midi_feedback.iter().any(|f| matches!(
+    assert_eq!(app.mode_name(), "STUDIO");
+    assert!(out_param.midi_feedback.iter().any(|f| matches!(
         f,
         MidiFeedback::Display { line2, .. } if line2 == "Learn cancelled"
     )));
@@ -1104,8 +1120,8 @@ fn zone_load_preset_prunes_dangling_panel_pins_and_pad_kit_add_zone_preserves_bo
         })
         .unwrap();
     kit_app.open_instrument(kit_inst).unwrap();
-    // Switch Panel -> Patchbay -> Zones (`L`, `L`), open Add Zone (`a`), pick "Sample from library…" (`4`).
-    kit_app.press_keys(["L", "L", "a", "4"]).unwrap();
+    // Switch Panel -> Zones (`V → r`), open Add Zone (`c`), pick "Sample from library…" (`4`).
+    kit_app.press_keys(["v", "r", "c", "4"]).unwrap();
     assert_eq!(kit_app.mode_name(), "SAMPLES");
     // Accept the WideInst_C4.wav entry and wait for background decode if needed.
     kit_app.press_keys(["Enter"]).unwrap();

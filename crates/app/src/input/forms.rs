@@ -36,7 +36,11 @@ impl App {
                 match self.commit_authoring(submission) {
                     Ok(outcome) => {
                         if let Some(id) = target {
-                            self.select_node(id)?;
+                            if !(self.graph_focused()
+                                && self.view_state.graph_mode == GraphMode::Composition)
+                            {
+                                self.select_node(id)?;
+                            }
                         }
                         Ok(outcome)
                     }

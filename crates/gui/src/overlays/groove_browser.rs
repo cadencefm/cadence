@@ -48,7 +48,7 @@ pub(super) fn draw_groove_browser(
         searching: view.searching,
         query: &view.query,
         live_preview_name: view.live_preview_name.as_deref(),
-        original_status_text: "● ORIGINAL GROOVE  (j/k previews live · zero undo until Enter)",
+        original_status_text: "● ORIGINAL GROOVE  (↑/↓ previews live · zero undo until Enter)",
         count_text: &count_text,
         count_min_w: 96.0,
         count_max_w: 180.0,
@@ -64,9 +64,9 @@ pub(super) fn draw_groove_browser(
         footer_searching:
             "type filter  ·  ↑/↓ preview  ·  Enter apply filter  ·  Ctrl+u clear  ·  Esc cancel search",
         footer_filtered:
-            "j/k preview  ·  f fork  ·  s save  ·  o bank  ·  Space play  ·  / filter  ·  Enter load  ·  Esc clear",
+            "↑/↓ preview  ·  f fork  ·  s save  ·  o bank  ·  Space play  ·  / filter  ·  Enter load  ·  Esc clear",
         footer_normal:
-            "j/k preview  ·  f fork  ·  s save  ·  o bank  ·  Space play  ·  / filter  ·  Enter load (1 undo)  ·  Esc restore",
+            "↑/↓ preview  ·  f fork  ·  s save  ·  o bank  ·  Space play  ·  / filter  ·  Enter load (1 undo)  ·  Esc restore",
     };
 
     draw_split_preview_browser(dl, rect, &spec, theme, |dl, insp_inner| {

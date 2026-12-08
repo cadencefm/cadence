@@ -569,6 +569,13 @@ impl App {
                         }
                     }
                 }
+                Detail::Section(_) => {
+                    if let Some(ctrl) = self.selected_control() {
+                        if let ControlTarget::Param(addr) = ctrl.target {
+                            mod_target = self.automatable_mod_target(addr);
+                        }
+                    }
+                }
                 Detail::None => {}
             }
         }
@@ -623,7 +630,7 @@ impl App {
             can_commit: false,
             hints: vec![
                 ("type", "choose shortcut"),
-                ("j/k", "select"),
+                ("↑/↓", "select"),
                 ("Enter", "open"),
                 ("Esc", "cancel"),
             ],
@@ -645,13 +652,13 @@ impl App {
             return Ok(Outcome::default());
         }
         let chosen = match key.code {
-            KeyCode::Char('j') | KeyCode::Down => {
+            KeyCode::Down => {
                 if let Some(c) = self.overlays.create_cursor_mut() {
                     *c = (*c + 1).min(CREATE_CHOICES.len() - 1);
                 }
                 None
             }
-            KeyCode::Char('k') | KeyCode::Up => {
+            KeyCode::Up => {
                 if let Some(c) = self.overlays.create_cursor_mut() {
                     *c = c.saturating_sub(1);
                 }

@@ -5,6 +5,7 @@ use super::common::{hermetic_app, snap_view};
 use cadence_app::view::{DeckView, OverlayView};
 use cadence_app::{
     Action, Detail, EditScope, FileDialogRequest, FileHubTab, KeyCode, KeyEvent, KeyModifiers,
+    PointerOp,
 };
 use cadence_core::follow::FollowMode;
 use cadence_core::material::{NodeBody, PhaseMode, Project};
@@ -16,18 +17,18 @@ fn bank_launchpad_crud_adds_edits_phase_drops_and_immediate_launches() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = hermetic_app(Project::demo(), dir.path().join("bank_crud.json"));
 
-    // Focus Bank Launchpad (`gb`).
-    app.press_keys(["g", "b"]).unwrap();
+    // Focus Bank Launchpad (`G → w`).
+    app.press_keys(["g", "w"]).unwrap();
     let lane0_id = app.project().lanes[0].id;
     let initial_launch = app.project().lanes[0].launch.len();
     assert!(initial_launch >= 1);
 
-    // `a` opens the Bank Add-Launchable Picker listing existing Notes nodes not yet on lane 0 + `[+] Configure Launch Slot…`.
-    app.press_keys(["a"]).unwrap();
+    // `c` opens the Bank Add-Launchable Picker listing existing Notes nodes not yet on lane 0 + `[+] Configure Launch Slot…`.
+    app.press_keys(["c"]).unwrap();
     assert_eq!(app.mode_name(), "PICK");
     let picker = match snap_view(&app).overlay {
         Some(OverlayView::Picker(p)) => p,
-        other => panic!("expected Picker overlay on Bank Launchpad `a`, got {other:?}"),
+        other => panic!("expected Picker overlay on Bank Launchpad `c`, got {other:?}"),
     };
     assert!(
         picker
@@ -38,7 +39,7 @@ fn bank_launchpad_crud_adds_edits_phase_drops_and_immediate_launches() {
     );
     // Select first existing Notes node with Enter -> added to lane 0!
     app.press_keys(["Enter"]).unwrap();
-    assert_eq!(app.mode_name(), "NORMAL");
+    assert_eq!(app.mode_name(), "STUDIO");
     assert_eq!(
         app.project().lanes[0].launch.len(),
         initial_launch + 1,
@@ -48,9 +49,9 @@ fn bank_launchpad_crud_adds_edits_phase_drops_and_immediate_launches() {
     // `r` edits the focused Launchable's `phase` and `offset_steps` via modal workflow.
     app.press_keys(["r"]).unwrap();
     assert_eq!(app.mode_name(), "WORKFLOW");
-    // Toggle Phase from Song -> Restart (`j<Enter>`), then enter offset `4<Enter>`.
-    app.press_keys(["j", "Enter", "4", "Enter"]).unwrap();
-    assert_eq!(app.mode_name(), "NORMAL");
+    // Toggle Phase from Song -> Restart (`Down<Enter>`), then enter offset `4<Enter>`.
+    app.press_keys(["Down", "Enter", "4", "Enter"]).unwrap();
+    assert_eq!(app.mode_name(), "STUDIO");
     let edited_slot = app.view_state().bank_launch_idx;
     let entry = app.project().lanes[0].launch[edited_slot];
     assert_eq!(entry.phase, PhaseMode::Restart);
@@ -105,14 +106,12 @@ fn bank_launchpad_crud_adds_edits_phase_drops_and_immediate_launches() {
         "Bank X drops from lane.launch without deleting the underlying Node"
     );
 
-    // Empty project guard: with 0 lanes in Bank Launchpad, navigation/drop keys do not leak to Material.
+    // Empty project guard: with 0 lanes in Bank Launchpad, drop keys do not leak to Material, and `c` opens workflow.
     let mut empty = hermetic_app(Project::empty(), dir.path().join("empty_bank.json"));
-    empty.press_keys(["g", "b"]).unwrap();
-    empty
-        .press_keys([cadence_app::KeyStep::text("jklhX")])
-        .unwrap();
-    assert_eq!(empty.mode_name(), "NORMAL");
-    empty.press_keys(["a"]).unwrap();
+    empty.press_keys(["g", "w"]).unwrap();
+    empty.press_keys(["X"]).unwrap();
+    assert_eq!(empty.mode_name(), "STUDIO");
+    empty.press_keys(["c"]).unwrap();
     assert_eq!(empty.mode_name(), "WORKFLOW");
 }
 
@@ -121,7 +120,7 @@ fn node_step_conditions_and_placement_reinherit_and_clear_all_exceptions() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = hermetic_app(Project::demo(), dir.path().join("node_cond_exc.json"));
 
-    // 1. `c` / `C` on literal Notes steps cycle `StepCondition` forward & backward.
+    // 1. `Q → s → c` / `Q → s → w` on literal Notes steps cycle `StepCondition` forward & backward.
     let motif_id = app
         .project()
         .nodes
@@ -130,59 +129,64 @@ fn node_step_conditions_and_placement_reinherit_and_clear_all_exceptions() {
         .unwrap()
         .id;
     app.apply(Action::SelectNode { node: motif_id }).unwrap();
-    app.press_keys(["g", "p", "0"]).unwrap();
+    app.press_keys(["2"]).unwrap();
+    app.apply_pointer_op(PointerOp::SelectPatternStep { step: 0 })
+        .unwrap();
     let step0_before = match &app.node(motif_id).unwrap().body {
         NodeBody::Notes { events, .. } => events.iter().find(|e| e.step == 0).cloned().unwrap(),
         _ => unreachable!(),
     };
     assert_eq!(step0_before.condition, StepCondition::ALWAYS);
 
-    app.press_keys(["e", "C"]).unwrap();
+    app.press_keys(["q", "s", "c"]).unwrap();
     let step0_fwd = match &app.node(motif_id).unwrap().body {
         NodeBody::Notes { events, .. } => events.iter().find(|e| e.step == 0).unwrap().condition,
         _ => unreachable!(),
     };
     assert_eq!(step0_fwd, StepCondition::ALWAYS.cycle(1));
 
-    app.press_keys([";", "n", "b", "Esc"]).unwrap();
+    app.press_keys(["q", "s", "w"]).unwrap();
     let step0_back = match &app.node(motif_id).unwrap().body {
         NodeBody::Notes { events, .. } => events.iter().find(|e| e.step == 0).unwrap().condition,
         _ => unreachable!(),
     };
     assert_eq!(step0_back, StepCondition::ALWAYS);
 
-    // 2. `Backspace` in `EditScope::Placement` Edit mode re-inherits the focused step cleanly.
+    // 2. `0` (ResetDefault) in `EditScope::Placement` re-inherits the focused step cleanly.
     let pl_id = app.project().lanes[0].placements[0].id;
     app.apply(Action::OpenLocalScope {
         placement: Some(pl_id),
     })
     .unwrap();
     assert_eq!(app.scope(), EditScope::Placement(pl_id));
-    app.press_keys(["0"]).unwrap();
-    // Create two local exceptions at steps 0 and 1.
-    app.press_keys(["e", "k", "Esc", "l", "e", "k"]).unwrap();
+    // Create two local exceptions at steps 0 and 1 via always-live note toggle.
+    app.apply_pointer_op(PointerOp::TogglePatternNote { step: 0, midi: 67 })
+        .unwrap();
+    app.apply_pointer_op(PointerOp::TogglePatternNote { step: 1, midi: 69 })
+        .unwrap();
     assert_eq!(app.placement(pl_id).unwrap().1.exceptions.len(), 2);
 
-    // `Backspace` in Edit mode on step 1 removes only step 1's exception while staying in Placement scope.
-    app.press_keys(["Backspace"]).unwrap();
+    // `0` on step 1 removes only step 1's exception while staying in Placement scope.
+    app.apply_pointer_op(PointerOp::SelectPatternStep { step: 1 })
+        .unwrap();
+    app.press_keys(["0"]).unwrap();
     assert_eq!(app.scope(), EditScope::Placement(pl_id));
     let remaining = &app.placement(pl_id).unwrap().1.exceptions;
     assert_eq!(remaining.len(), 1);
     assert_eq!(remaining[0].step, 0);
 
-    // Pressing `Backspace` again on an already-inherited step keeps scope cleanly.
-    app.press_keys(["Backspace", "Esc"]).unwrap();
+    // Pressing `0` again on an already-inherited step keeps scope cleanly.
+    app.press_keys(["0"]).unwrap();
     assert_eq!(app.scope(), EditScope::Placement(pl_id));
 
-    // 3. `X` on `Detail::Placement` clears all remaining local exceptions (undoable with `u`).
-    app.press_keys(["Esc"]).unwrap();
-    app.press_keys(["g", "a"]).unwrap();
+    // 3. `Q → f → x` ("Clear Exceptions") on `Detail::Placement` clears all remaining local exceptions (undoable with `Ctrl+z`).
+    app.press_keys(["1"]).unwrap();
     app.apply(Action::SelectPlacement { placement: pl_id })
         .unwrap();
     assert_eq!(app.detail(), Detail::Placement(pl_id));
-    app.press_keys(["X"]).unwrap();
+    app.press_keys(["q", "f", "x"]).unwrap();
     assert!(app.placement(pl_id).unwrap().1.exceptions.is_empty());
-    app.press_keys(["u"]).unwrap();
+    app.press_keys(["Ctrl+z"]).unwrap();
     assert_eq!(app.placement(pl_id).unwrap().1.exceptions.len(), 1);
 }
 
@@ -204,16 +208,18 @@ fn literal_node_metadata_form_rename_commands_freeze_fork_and_inspect() {
         _ => unreachable!(),
     };
     app.apply(Action::SelectNode { node: motif_id }).unwrap();
-    app.press_keys(["g", "p", "r"]).unwrap();
+    app.press_keys(["2", "r"]).unwrap();
     assert_eq!(app.mode_name(), "AUTHORING");
     app.press_keys([
+        cadence_app::KeyStep::stroke("Ctrl+u"),
         cadence_app::KeyStep::text("LeadMotif"),
         cadence_app::KeyStep::stroke("Enter"),
+        cadence_app::KeyStep::stroke("Ctrl+u"),
         cadence_app::KeyStep::stroke("8"),
         cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap();
-    assert_eq!(app.mode_name(), "NORMAL");
+    assert_eq!(app.mode_name(), "STUDIO");
     let updated = app.node(motif_id).unwrap();
     assert_eq!(updated.name_str(), Some("LeadMotif"));
     match &updated.body {
@@ -239,11 +245,12 @@ fn literal_node_metadata_form_rename_commands_freeze_fork_and_inspect() {
         .unwrap()
         .id;
     app.apply(Action::SelectNode { node: energy_id }).unwrap();
-    app.press_keys(["g", "p", "r"]).unwrap();
+    app.press_keys(["2", "r"]).unwrap();
     assert_eq!(app.mode_name(), "AUTHORING");
-    // Keep name (`<Enter>`), set period 32 (`32<Enter>`), switch ValueMode to Hold (`h`).
-    app.press_keys(["Enter", "3", "2", "Enter", "h"]).unwrap();
-    assert_eq!(app.mode_name(), "NORMAL");
+    // Keep name (`<Enter>`), set period 32 (`Ctrl+u`, `32<Enter>`), switch ValueMode to Hold (`h`).
+    app.press_keys(["Enter", "Ctrl+u", "3", "2", "Enter", "h"])
+        .unwrap();
+    assert_eq!(app.mode_name(), "STUDIO");
     match &app.node(energy_id).unwrap().body {
         NodeBody::Values {
             period,
@@ -273,21 +280,22 @@ fn literal_node_metadata_form_rename_commands_freeze_fork_and_inspect() {
     .unwrap();
     assert_eq!(app.lane(lane0_id).unwrap().name, "LeadRow");
 
-    // 4. `f` standalone Fork and `I` Mode::Inspect from `gp`.
+    // 4. `d` standalone Fork and `Q → f → g` (or Palette) Mode::Inspect from `Pattern`.
     let node_count = app.project().nodes.len();
     app.apply(Action::SelectNode { node: motif_id }).unwrap();
-    app.press_keys(["g", "p", "f"]).unwrap();
+    app.press_keys(["2", "d"]).unwrap();
     assert_eq!(app.project().nodes.len(), node_count + 1);
-    app.press_keys(["I"]).unwrap();
+    app.open_palette_view("Inspect Node Dependencies");
+    app.press_keys(["Enter"]).unwrap();
     assert_eq!(app.mode_name(), "INSPECT");
     assert!(matches!(
         snap_view(&app).overlay,
         Some(OverlayView::Inspect { .. })
     ));
     app.press_keys(["Esc"]).unwrap();
-    assert_eq!(app.mode_name(), "NORMAL");
+    assert_eq!(app.mode_name(), "STUDIO");
 
-    // 5. `F` freezes a derived node via modal workflow into literal steps.
+    // 5. `Q → f → e` freezes a derived node via modal workflow into literal steps.
     let derived_id = app
         .project()
         .nodes
@@ -297,12 +305,12 @@ fn literal_node_metadata_form_rename_commands_freeze_fork_and_inspect() {
         .id;
     let count_before_freeze = app.project().nodes.len();
     app.apply(Action::SelectNode { node: derived_id }).unwrap();
-    app.press_keys(["g", "p", "F"]).unwrap();
+    app.press_keys(["2", "q", "f", "e"]).unwrap();
     assert_eq!(app.mode_name(), "WORKFLOW");
-    // Accept prefilled Name, Start (`0`), Length (`16<Enter>`).
-    app.press_keys(["Enter", "Enter", "1", "6", "Enter"])
+    // Accept prefilled Name, Start (`0`), Length (`Ctrl+u`, `16<Enter>`).
+    app.press_keys(["Enter", "Enter", "Ctrl+u", "1", "6", "Enter"])
         .unwrap();
-    assert_eq!(app.mode_name(), "NORMAL");
+    assert_eq!(app.mode_name(), "STUDIO");
     assert_eq!(app.project().nodes.len(), count_before_freeze + 1);
     let frozen_id = app.selected_node().unwrap();
     assert!(
@@ -322,7 +330,7 @@ fn confirm_delete_for_node_and_lane_cascades_and_undoes_atomically() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = hermetic_app(Project::demo(), dir.path().join("confirm_delete.json"));
 
-    // 1. Delete Node with dependencies from Bank Material (`gb` -> `v` -> `X` -> `y`), undo restores all.
+    // 1. Delete Node with dependencies from Bank Material (`G → w` -> `V → e` -> `X` -> `y`), undo restores all.
     let before_proj = app.project().clone();
     let motif_id = before_proj
         .nodes
@@ -331,7 +339,7 @@ fn confirm_delete_for_node_and_lane_cascades_and_undoes_atomically() {
         .unwrap()
         .id;
     app.apply(Action::SelectNode { node: motif_id }).unwrap();
-    app.press_keys(["g", "b", "v"]).unwrap(); // Bank Material mode
+    app.press_keys(["g", "w", "v", "e"]).unwrap(); // Bank Material mode
     app.press_keys(["X"]).unwrap();
     assert_eq!(app.mode_name(), "CONFIRM");
     let confirm_msg = match snap_view(&app).overlay {
@@ -343,9 +351,9 @@ fn confirm_delete_for_node_and_lane_cascades_and_undoes_atomically() {
     };
     assert!(confirm_msg.contains("Motif"));
     app.press_keys(["y"]).unwrap();
-    assert_eq!(app.mode_name(), "NORMAL");
+    assert_eq!(app.mode_name(), "STUDIO");
     assert!(app.node(motif_id).is_none());
-    app.press_keys(["u"]).unwrap();
+    app.press_keys(["Ctrl+z"]).unwrap();
     assert_eq!(app.project().nodes.len(), before_proj.nodes.len());
     assert_eq!(
         app.project().lanes[0].placements.len(),
@@ -355,7 +363,7 @@ fn confirm_delete_for_node_and_lane_cascades_and_undoes_atomically() {
     // 2. Delete Lane from `Detail::Lane` (`X` -> `y`) removes its placements & launch slots, undo restores.
     let lane0_id = app.project().lanes[0].id;
     let placements_before: usize = app.project().lanes.iter().map(|l| l.placements.len()).sum();
-    app.press_keys(["g", "a"]).unwrap();
+    app.press_keys(["1"]).unwrap();
     let pl0 = app.project().lanes[0].placements[0].id;
     app.apply(Action::SelectPlacement { placement: pl0 })
         .unwrap();
@@ -372,12 +380,13 @@ fn confirm_delete_for_node_and_lane_cascades_and_undoes_atomically() {
     assert!(app.lane(lane0_id).is_none());
     let placements_after: usize = app.project().lanes.iter().map(|l| l.placements.len()).sum();
     assert!(placements_after < placements_before);
-    app.press_keys(["u"]).unwrap();
+    app.press_keys(["Ctrl+z"]).unwrap();
     assert!(app.lane(lane0_id).is_some());
 
-    // 3. Delete Lane from Arrange (`ga`) when NO section is under cursor (`X` -> `y`).
+    // 3. Delete Lane from Arrange (`1`) when NO section is under cursor (`X` -> `y`).
     app.apply(Action::SetBars { bars: 24 }).unwrap();
-    app.press_keys(["g", "a", "$"]).unwrap(); // Move past both Seed (bars 1-4) and Motion (bars 5-16) sections.
+    app.press_keys(["1"]).unwrap();
+    app.arrange_ui_mut().step = 20 * 16; // Past both Seed (bars 1-4) and Motion (bars 5-16) sections.
     let lane_count = app.project().lanes.len();
     let del_lane_id = app.selected_lane().unwrap();
     app.press_keys(["X"]).unwrap();
@@ -385,7 +394,7 @@ fn confirm_delete_for_node_and_lane_cascades_and_undoes_atomically() {
     app.press_keys(["y"]).unwrap();
     assert_eq!(app.project().lanes.len(), lane_count - 1);
     assert!(app.lane(del_lane_id).is_none());
-    app.press_keys(["u"]).unwrap();
+    app.press_keys(["Ctrl+z"]).unwrap();
     assert_eq!(app.project().lanes.len(), lane_count);
 }
 
@@ -403,25 +412,30 @@ fn detail_lane_and_placement_rebind_rename_exact_values_and_lane_reorder() {
         .unwrap();
     assert_eq!(app.detail(), Detail::Placement(pl0));
 
-    // Row 1 = Node -> `r` opens Replace Node picker, `j<Enter>` rebinds to another Notes node.
-    app.press_keys(["j", "r"]).unwrap();
-    assert_eq!(app.mode_name(), "PICK");
-    app.press_keys(["j", "Enter"]).unwrap();
-    assert_ne!(app.placement(pl0).unwrap().1.node, orig_node);
-
-    // Row 0 = Lane -> `k<Enter>` opens Detail::Lane(lane0).
-    app.press_keys(["k", "Enter"]).unwrap();
-    assert_eq!(app.detail(), Detail::Lane(lane0));
-
-    // Row 0 = Instrument -> `r` opens Replace Instrument picker, `j<Enter>` rebinds instrument.
+    // Row 1 = Node -> `r` opens Replace Node picker, `Down<Enter>` rebinds to another Notes node.
+    app.apply_pointer_op(PointerOp::SelectControlRow(1))
+        .unwrap();
     app.press_keys(["r"]).unwrap();
     assert_eq!(app.mode_name(), "PICK");
-    app.press_keys(["j", "Enter"]).unwrap();
+    app.press_keys(["Down", "Enter"]).unwrap();
+    assert_ne!(app.placement(pl0).unwrap().1.node, orig_node);
+
+    // Row 0 = Lane -> `Enter` opens Detail::Lane(lane0).
+    app.apply_pointer_op(PointerOp::SelectControlRow(0))
+        .unwrap();
+    app.press_keys(["Enter"]).unwrap();
+    assert_eq!(app.detail(), Detail::Lane(lane0));
+
+    // Row 0 = Instrument -> `r` opens Replace Instrument picker, `Down<Enter>` rebinds instrument.
+    app.press_keys(["r"]).unwrap();
+    assert_eq!(app.mode_name(), "PICK");
+    app.press_keys(["Down", "Enter"]).unwrap();
     assert_ne!(app.lane(lane0).unwrap().instrument, orig_inst);
 
     // Row 1 = Transpose -> `Enter` exact ValueInput (`+12<Enter>`), `r` renames Lane.
-    app.press_keys(["j", "Enter", "+", "1", "2", "Enter"])
+    app.apply_pointer_op(PointerOp::SelectControlRow(1))
         .unwrap();
+    app.press_keys(["Enter", "+", "1", "2", "Enter"]).unwrap();
     assert_eq!(app.lane(lane0).unwrap().voice.transpose, Some(12));
     app.press_keys([
         cadence_app::KeyStep::text("rLeadLaneRenamed"),
@@ -431,8 +445,9 @@ fn detail_lane_and_placement_rebind_rename_exact_values_and_lane_reorder() {
     assert_eq!(app.lane(lane0).unwrap().name, "LeadLaneRenamed");
 
     // Row 2 = Dynamics -> `Enter` exact ValueInput (`75%<Enter>`).
-    app.press_keys(["j", "Enter", "7", "5", "%", "Enter"])
+    app.apply_pointer_op(PointerOp::SelectControlRow(2))
         .unwrap();
+    app.press_keys(["Enter", "7", "5", "%", "Enter"]).unwrap();
     let dyn_val = app
         .lane(lane0)
         .unwrap()
@@ -441,9 +456,10 @@ fn detail_lane_and_placement_rebind_rename_exact_values_and_lane_reorder() {
         .expect("lane dynamics set");
     assert!((dyn_val - 0.75).abs() < 1e-4);
 
-    // 2. Arrange `r` when no section is under cursor renames focused Lane; `j` in Edit mode reorders Lane!
+    // 2. Arrange `r` when no section is under cursor renames focused Lane; `Edit::ReorderLane` reorders lanes cleanly!
     app.apply(Action::SetBars { bars: 24 }).unwrap();
-    app.press_keys(["g", "a", "$"]).unwrap();
+    app.press_keys(["1"]).unwrap();
+    app.arrange_ui_mut().step = 20 * 16;
     let lane0_id = app.project().lanes[0].id;
     let lane1_id = app.project().lanes[1].id;
     app.set_selected_lane(Some(lane0_id));
@@ -454,13 +470,23 @@ fn detail_lane_and_placement_rebind_rename_exact_values_and_lane_reorder() {
     .unwrap();
     assert_eq!(app.lane(lane0_id).unwrap().name, "SynthLead");
 
-    // On empty bar past placements, `j` in Edit mode moves lane 0 down to row 1 via Edit::ReorderLane.
-    app.press_keys(["e", "j", "Esc"]).unwrap();
+    app.apply(Action::Edit {
+        edit: cadence_core::material::Edit::ReorderLane {
+            lane: lane0_id,
+            target_index: 1,
+        },
+    })
+    .unwrap();
     assert_eq!(app.project().lanes[0].id, lane1_id);
     assert_eq!(app.project().lanes[1].id, lane0_id);
 
-    // On Bank Launchpad, `k` in Edit mode moves focused lane back up to row 0!
-    app.press_keys(["g", "b", "e", "k", "Esc"]).unwrap();
+    app.apply(Action::Edit {
+        edit: cadence_core::material::Edit::ReorderLane {
+            lane: lane0_id,
+            target_index: 0,
+        },
+    })
+    .unwrap();
     assert_eq!(app.project().lanes[0].id, lane0_id);
 }
 
@@ -469,7 +495,7 @@ fn follow_suspends_on_edit_mode_sculpting_and_live_transport_cue_and_cancel_all(
     let dir = tempfile::tempdir().unwrap();
     let mut app = hermetic_app(Project::demo(), dir.path().join("follow_and_live.json"));
 
-    // 1. Follow suspends cleanly on Edit-mode velocity (`.`) and pitch (`k`) sculpting on Pattern canvas.
+    // 1. Follow suspends cleanly on direct pointer velocity and pitch sculpting on Pattern canvas.
     let motif_id = app
         .project()
         .nodes
@@ -478,30 +504,47 @@ fn follow_suspends_on_edit_mode_sculpting_and_live_transport_cue_and_cancel_all(
         .unwrap()
         .id;
     app.apply(Action::SelectNode { node: motif_id }).unwrap();
-    app.press_keys([cadence_app::KeyStep::text("gp e")])
-        .unwrap();
-    assert_eq!(app.mode_name(), "EDIT");
+    app.press_keys(["2"]).unwrap();
+    assert_eq!(app.mode_name(), "STUDIO");
     app.apply(Action::SetFollow { enabled: true }).unwrap();
     assert_eq!(app.follow_mode(), FollowMode::Active);
-    app.press_keys([">"]).unwrap();
+    app.apply_pointer_op(PointerOp::SetPatternNoteVelocity {
+        step: 0,
+        voice: 0,
+        velocity: 0.9,
+    })
+    .unwrap();
     assert_eq!(
         app.follow_mode(),
         FollowMode::Suspended,
-        "Edit-mode `>` velocity adjustment on Pattern must suspend Follow"
+        "Pointer velocity sculpt on Pattern must suspend Follow"
     );
 
     app.apply(Action::SetFollow { enabled: true }).unwrap();
     assert_eq!(app.follow_mode(), FollowMode::Active);
-    app.press_keys(["k"]).unwrap();
+    let midi0 = match &app.node(motif_id).unwrap().body {
+        NodeBody::Notes { events, .. } => app
+            .project()
+            .midi_of(events.iter().find(|e| e.step == 0).unwrap().pitch),
+        _ => unreachable!(),
+    };
+    app.apply_pointer_op(PointerOp::MovePatternNote {
+        from_step: 0,
+        from_midi: midi0,
+        to_step: 0,
+        to_midi: midi0 + 2,
+    })
+    .unwrap();
     assert_eq!(
         app.follow_mode(),
         FollowMode::Suspended,
-        "Edit-mode `k` pitch edit on Pattern must suspend Follow"
+        "Pointer note move on Pattern must suspend Follow"
     );
-    app.press_keys(["Esc"]).unwrap();
-    assert_eq!(app.mode_name(), "NORMAL");
+    assert_eq!(app.mode_name(), "STUDIO");
 
-    // 2. Normal `Backspace` cancels a queued lane launch AND `tX` cancels all pending live changes.
+    // 2. `Backspace` cancels a queued lane launch AND `T → s → x` cancels all pending live changes.
+    app.apply(Action::Play { playing: true }).unwrap();
+    app.advance(4);
     let pending_base = app.live_state_json()["pending"].as_array().unwrap().len();
     let lane0_id = app.project().lanes[0].id;
     let lane1_id = app.project().lanes[1].id;
@@ -521,10 +564,10 @@ fn follow_suspends_on_edit_mode_sculpting_and_live_transport_cue_and_cancel_all(
     assert_eq!(
         app.live_state_json()["pending"].as_array().unwrap().len(),
         pending_base,
-        "Normal Backspace must cancel queued lane launches"
+        "Backspace must cancel queued lane launches"
     );
 
-    // Queue two lane launches, then cancel all at once via `tX`.
+    // Queue two lane launches, then cancel all at once via `T → s → x`.
     app.apply(Action::Launch {
         lane: lane0_id,
         entry: entry0,
@@ -541,19 +584,19 @@ fn follow_suspends_on_edit_mode_sculpting_and_live_transport_cue_and_cancel_all(
         app.live_state_json()["pending"].as_array().unwrap().len(),
         pending_base + 2
     );
-    app.press_keys(["t", "X"]).unwrap();
+    app.press_keys(["t", "s", "x"]).unwrap();
     assert_eq!(
         app.live_state_json()["pending"].as_array().unwrap().len(),
         pending_base,
-        "tX must cancel all pending live changes"
+        "T → s → x must cancel all pending live changes"
     );
 
-    // 3. `tg` opens Cue-to-Bar ValueInput and executes Action::CueBar cleanly.
+    // 3. `T → g` opens Cue-to-Bar ValueInput and executes Action::CueBar cleanly.
     app.press_keys(["Home"]).unwrap();
     app.press_keys(["t", "g"]).unwrap();
     assert_eq!(app.mode_name(), "VALUE ENTRY");
     app.press_keys(["5", "Enter"]).unwrap();
-    assert_eq!(app.mode_name(), "NORMAL");
+    assert_eq!(app.mode_name(), "STUDIO");
     assert_eq!(
         app.song_step_heard(),
         64,
@@ -568,12 +611,14 @@ fn take_deck_save_load_shortcuts_and_file_hub_new_project_and_export_copy() {
     let mut app = hermetic_app(Project::demo(), dir.path().join("take_hub.json"));
     app.set_session_takes_dir(takes_dir);
 
-    // Record a short take so Save Take has data.
-    app.press_keys([cadence_app::KeyStep::text("tr ")]).unwrap();
+    // Record a short take so Save Take has data (`T → r → t` arms take).
+    app.press_keys([cadence_app::KeyStep::text("trt ")])
+        .unwrap();
     app.apply(Action::Advance { steps: 16 }).unwrap();
     app.apply(Action::SetTempo { bpm: 140.0 }).unwrap();
     app.apply(Action::Advance { steps: 16 }).unwrap();
-    app.press_keys(["t", "r", "Home", "g", "t"]).unwrap();
+    app.press_keys(["t", "r", "t", "Home", "g", "e", "3"])
+        .unwrap();
     assert!(app.take_focused());
 
     // Bare `s` on Take deck must NOT save the take (Ctrl+s is Save Take).
@@ -628,18 +673,18 @@ fn take_deck_save_load_shortcuts_and_file_hub_new_project_and_export_copy() {
     }
     app.press_keys(["Esc"]).unwrap();
 
-    // `o` on Take deck opens File Hub Quick Open tab focused on Takes.
-    app.press_keys(["o"]).unwrap();
+    // `Ctrl+o` on Take deck opens File Hub Quick Open tab focused on Takes.
+    app.press_keys(["Ctrl+o"]).unwrap();
     assert_eq!(app.mode_name(), "FILES");
     match snap_view(&app).overlay {
         Some(OverlayView::FileHub(hub)) => {
             assert_eq!(hub.active_tab, FileHubTab::Quick);
         }
-        other => panic!("expected FileHub Quick overlay on Take `o`, got {other:?}"),
+        other => panic!("expected FileHub Quick overlay on Take `Ctrl+o`, got {other:?}"),
     }
 
     // `"New Blank Project"` row sits at the top of File Hub Quick Open tab and respects `dirty()` Confirm guard!
-    app.press_keys(["Esc", "g", "f"]).unwrap();
+    app.press_keys(["Esc", "Ctrl+f"]).unwrap();
     let fh = match snap_view(&app).overlay {
         Some(OverlayView::FileHub(hub)) => hub,
         other => panic!("expected FileHub Quick overlay, got {other:?}"),
@@ -654,7 +699,7 @@ fn take_deck_save_load_shortcuts_and_file_hub_new_project_and_export_copy() {
         "New Blank Project while dirty must trigger Confirm guard"
     );
     app.press_keys(["y"]).unwrap();
-    assert_eq!(app.mode_name(), "NORMAL");
+    assert_eq!(app.mode_name(), "STUDIO");
     assert!(app.project().nodes.is_empty());
 
     // File Hub Import tab `F` always emits unified `FileDialogRequest::ImportAsset`.

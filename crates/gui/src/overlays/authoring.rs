@@ -194,12 +194,12 @@ pub(super) fn draw_authoring(dl: &mut DisplayList, rect: Rect, draft: &DraftView
                     )
                 } else if overflows {
                     format!(
-                        "Press shortcut key or j/k + Enter  ({}/{})",
+                        "Press shortcut key or ↑/↓ + Enter  ({}/{})",
                         (sel + 1).min(total_cands),
                         total_cands
                     )
                 } else {
-                    "Press shortcut key or j/k + Enter".into()
+                    "Press shortcut key or ↑/↓ + Enter".into()
                 };
                 dl.text(
                     hdr_row,

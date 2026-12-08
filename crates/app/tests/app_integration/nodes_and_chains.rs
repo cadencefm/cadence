@@ -100,7 +100,7 @@ fn inline_unnamed_creation_vs_bank_named_creation_and_automatic_gc() {
         KeyStep::stroke("Enter"),
     ])
     .unwrap();
-    assert_eq!(app.mode_name(), "NORMAL");
+    assert_eq!(app.mode_name(), "STUDIO");
 
     let ctrl_stage_id = app.placement(pl_id).unwrap().1.node;
     assert_ne!(ctrl_stage_id, vel_stage_id);
@@ -266,11 +266,19 @@ fn variation_edits_preserve_probability_and_retrigger_detach_flattens_and_except
         events: Some(vec![varied_ev0.clone()]),
     })
     .unwrap();
-    // Interactive Edit-mode pitch nudge on Variation preserves probability (0.50) & retrigger (4)!
+    // Interactive pointer note move on Variation preserves probability (0.50) & retrigger (4)!
     app.apply(Action::SelectNode { node: var_id }).unwrap();
-    app.press_keys(["g", "p"]).unwrap();
+    app.press_keys(["2"]).unwrap();
     app.set_cursor(0);
-    app.press_keys(["e", "k", "Esc"]).unwrap(); // pitch +1 degree (4 -> 5)
+    let from_midi = app.project().midi_of(cadence_core::music::Pitch::degree(4));
+    let to_midi = app.project().midi_of(cadence_core::music::Pitch::degree(5));
+    app.apply_pointer_op(cadence_app::PointerOp::MovePatternNote {
+        from_step: 0,
+        from_midi,
+        to_step: 0,
+        to_midi,
+    })
+    .unwrap();
 
     let var_val0 = app
         .value_of(Some(var_id), EditScope::Definition, 0)

@@ -4,7 +4,6 @@ use crate::state::WorkspaceMode;
 
 mod alt;
 mod decks;
-mod edit;
 mod forms;
 mod insert;
 mod jam;

@@ -10,7 +10,7 @@ mod reverb;
 mod time;
 
 use crate::chrome::{draw_deck_frame_with_badge_hit, DeckFrameSpec};
-use crate::decks::object::{draw_control_list_for, ControlHitDomain};
+use crate::decks::object::ControlHitDomain;
 pub(super) use crate::decks::vis::{
     draw_card_panel, draw_control_handle, draw_curve_corridor, draw_freq_ticks_and_grid,
     draw_handle_callout_pill, draw_handle_callout_pill_avoiding, draw_meter_bar_row,
@@ -20,9 +20,9 @@ use crate::display::{DisplayList, Rect, TextAlign};
 use crate::hit::{EffectHit, HitTarget};
 use crate::theme::{Color, Theme};
 use crate::widgets::{
-    draw_param_pill_strip, param_pill_strip_height, GrMeter, MeterOrientation, VStack,
+    draw_param_pill_strip, param_knob_grid_height, GrMeter, MeterOrientation, VStack,
 };
-use cadence_app::view::{EffectDeckView, EffectVisualView, UiModeKind};
+use cadence_app::view::{ControlView, EffectDeckView, EffectVisualView, UiModeKind};
 
 pub fn draw_effect(
     dl: &mut DisplayList,
@@ -70,38 +70,34 @@ pub fn draw_effect(
         let body = inner;
         let bypassed = view.bypassed;
         if matches!(view.visual, EffectVisualView::Missing) {
-            if !view.controls.is_empty() && body.h <= param_pill_strip_height(theme) + 24.0 {
-                draw_param_pill_strip(
-                    dl,
-                    body,
-                    &view.controls,
-                    view.control_cursor,
-                    ControlHitDomain::Effect,
-                    focused,
-                    mode,
-                    theme,
-                );
-            } else {
-                draw_control_list_for(
-                    dl,
-                    body,
-                    &view.controls,
-                    view.control_cursor,
-                    ControlHitDomain::Effect,
-                    theme,
-                );
-            }
+            draw_param_pill_strip(
+                dl,
+                body,
+                &view.controls,
+                view.control_cursor,
+                ControlHitDomain::Effect,
+                focused,
+                mode,
+                theme,
+            );
             return;
         }
 
         let mut stack = VStack::new(body, 0.0);
-        let param_h = param_pill_strip_height(theme);
-        if !view.controls.is_empty() && stack.remaining() >= param_h + 64.0 {
+        let knob_controls: Vec<ControlView> = view
+            .controls
+            .iter()
+            .filter(|c| !c.is_chain_item)
+            .cloned()
+            .collect();
+        let param_h =
+            param_knob_grid_height(knob_controls.len(), stack.width(), stack.remaining(), theme);
+        if !knob_controls.is_empty() && param_h > 0.0 && stack.remaining() >= param_h + 64.0 {
             let pill_row = stack.take(param_h);
             draw_param_pill_strip(
                 dl,
                 pill_row,
-                &view.controls,
+                &knob_controls,
                 view.control_cursor,
                 ControlHitDomain::Effect,
                 focused,

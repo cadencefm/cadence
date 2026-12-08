@@ -201,12 +201,6 @@ impl App {
         }
 
         match binding.verb {
-            SettingsVerb::EnterEdit => {
-                self.settings_ui.editing_values = true;
-                self.status =
-                    "SETTINGS · EDIT · h/l adjust (H/L coarse) · j/k row · Bksp reset · Esc browse"
-                        .into();
-            }
             SettingsVerb::NextRow => {
                 self.settings_ui.cursor = (self.settings_ui.cursor + 1).min(max_idx);
             }

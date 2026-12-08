@@ -19,43 +19,60 @@ use cadence_core::rack::ModuleKindTag;
 /// Lists exceeding 8 items automatically chunk into 7 primary petals + a `"More ▸"` sub-ring.
 pub const MAX_RADIAL_PETALS: usize = 8;
 
-/// Keys reserved for radial grammar (`0` reset, `=` exact entry, `;` bind/close, `Space` activate,
-/// `j`/`k` cycle, `h`/`l` fine scrub, `H`/`L` coarse scrub) and never assigned as petal `SafeTag`s.
-pub const RESERVED_RADIAL_TAGS: [char; 12] =
-    ['0', '=', ';', ' ', 'h', 'j', 'k', 'l', 'H', 'J', 'K', 'L'];
+/// Keys reserved for radial grammar (`0` reset, `=` exact entry, `Space` activate) and never
+/// assigned as petal `SafeTag`s.
+pub const RESERVED_RADIAL_TAGS: [char; 3] = ['0', '=', ' '];
 
-/// Fine normalized scrub delta used by `Alt+h`/`Alt+l` (`Alt+Left`/`Alt+Right`) on continuous
-/// parameter capsules.
-pub(crate) const FINE_SCRUB_NORM_STEP: f32 = 0.005;
-
-/// Ordered pool of safe single-character mnemonics for dynamically generated petals
-/// (digits `1`–`9` — strictly excluding `0` — followed by safe lowercase letters).
-pub(crate) const DYNAMIC_PETAL_TAGS: &[char] = &[
-    '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f', 'g', 'i', 'm', 'n',
-    'o', 'p', 'q', 'r', 's', 't', 'u', 'v', 'w', 'x', 'y', 'z',
+/// Ordered pool of stationary left-hand mnemonics (`1..5`, `Q W E R T`, `A S D F G`, `Z X C V`)
+/// shared across all Target/Bind Pies and Global Cursor Pies.
+pub const SAFE_LEFT_HAND_TAGS: &[char] = &[
+    '1', '2', '3', '4', '5', 'w', 'e', 'r', 't', 'a', 's', 'd', 'f', 'g', 'z', 'x', 'c', 'v', 'q',
 ];
 
-const OVERFLOW_CANDIDATE_TAGS: &[char] = &['>', '.', 'm', 'M', 'n', '9', '8', '7'];
+pub(crate) const DYNAMIC_PETAL_TAGS: &[char] = SAFE_LEFT_HAND_TAGS;
 
-/// True when `tag` is safe to assign as a 1-character mnemonic inside an element/sculpt radial ring.
+const OVERFLOW_CANDIDATE_TAGS: &[char] = &['v', 'c', 'x', 'z', 'g', '5', '4'];
+
+/// True when `tag` belongs to the validated left-hand cluster (`1..5`, `Q W E R T`, `A S D F G`,
+/// `Z X C V`) and does not collide with [`RESERVED_RADIAL_TAGS`].
 #[inline]
 pub const fn is_safe_radial_tag(tag: char) -> bool {
-    !matches!(
-        tag,
-        '0' | '=' | ';' | ' ' | 'h' | 'j' | 'k' | 'l' | 'H' | 'J' | 'K' | 'L'
-    ) && !tag.is_control()
+    let lower = tag.to_ascii_lowercase();
+    matches!(
+        lower,
+        '1' | '2'
+            | '3'
+            | '4'
+            | '5'
+            | 'q'
+            | 'w'
+            | 'e'
+            | 'r'
+            | 't'
+            | 'a'
+            | 's'
+            | 'd'
+            | 'f'
+            | 'g'
+            | 'z'
+            | 'x'
+            | 'c'
+            | 'v'
+    )
 }
 
-/// Validated 1-character mnemonic tag enforcing [`RESERVED_RADIAL_TAGS`] at construction time.
+/// Validated 1-character left-hand mnemonic tag enforcing [`SAFE_LEFT_HAND_TAGS`] at construction time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct SafeTag(char);
 
 impl SafeTag {
-    /// Construct a validated mnemonic tag, returning `None` for reserved radial grammar keys.
+    /// Construct a validated left-hand mnemonic tag (canonicalized to lowercase), returning `None`
+    /// for reserved or right-hand keys so automatic left-hand tag assignment kicks in cleanly.
     #[inline]
     pub const fn new(c: char) -> Option<Self> {
-        if is_safe_radial_tag(c) {
-            Some(Self(c))
+        let lower = c.to_ascii_lowercase();
+        if is_safe_radial_tag(lower) {
+            Some(Self(lower))
         } else {
             None
         }
@@ -81,13 +98,13 @@ pub enum RadialOrigin {
     Pointer { x: f32, y: f32 },
 }
 
-/// Global chord leader radials unified onto the Capsule Radial system.
+/// Global pie radials unified onto the Capsule Radial system (`G`, `T`, `Z`, `V`, `Alt+Enter` Stage).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RadialLeader {
     Go,
     Transport,
     Window,
-    ArrangeViews,
+    Lens,
     Stage,
     Interpolation,
 }
@@ -97,8 +114,8 @@ impl RadialLeader {
         match self {
             Self::Go => "GO",
             Self::Transport => "TRANSPORT",
-            Self::Window => "WINDOW",
-            Self::ArrangeViews => "ARRANGE VIEWS",
+            Self::Window => "LAYOUT",
+            Self::Lens => "LENS",
             Self::Stage => "STAGE",
             Self::Interpolation => "INTERPOLATION",
         }
@@ -182,6 +199,24 @@ pub enum PlacementQuickWrap {
     RatchetDouble,
 }
 
+/// Per-event Note Sculpt parameter field exposed directly on the Pattern `Notes` `;` radial top ring.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum NoteSculptField {
+    Velocity,
+    Gate,
+    Probability,
+}
+
+impl NoteSculptField {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Velocity => "Velocity",
+            Self::Gate => "Gate",
+            Self::Probability => "Probability",
+        }
+    }
+}
+
 /// One-click / one-key note-step expression tweaks offered inside the Pattern Note radial.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PatternNoteTweak {
@@ -227,6 +262,9 @@ pub enum RadialCommand {
     ForkPlacement {
         placement_id: Id,
     },
+    ClearPlacementExceptions {
+        placement_id: Id,
+    },
     DuplicatePlacement {
         lane_id: Id,
         placement_id: Id,
@@ -255,6 +293,7 @@ pub enum RadialCommand {
     RenameLane {
         lane_id: Id,
     },
+    ToggleFoldSharedLanes,
     DeleteLane {
         lane_id: Id,
     },
@@ -271,7 +310,6 @@ pub enum RadialCommand {
     },
 
     // ── Pattern ──
-    EnterEditMode,
     EditNodeDefinition {
         node_id: Id,
     },
@@ -305,6 +343,21 @@ pub enum RadialCommand {
         step: usize,
         tweak: PatternNoteTweak,
     },
+    InsertPatternNote {
+        step: usize,
+    },
+    DeletePatternNote {
+        step: usize,
+    },
+    FreezeNode {
+        node_id: Id,
+    },
+    InspectNode {
+        node_id: Id,
+    },
+    DeleteNode {
+        node_id: Id,
+    },
 
     // ── Rack Module / Cable / Zone ──
     RackAddModule {
@@ -313,6 +366,11 @@ pub enum RadialCommand {
         kind: ModuleKindTag,
     },
     RackTogglePinModule {
+        instrument_id: Id,
+        zone_id: u16,
+        module_id: u16,
+    },
+    RackRenameModule {
         instrument_id: Id,
         zone_id: u16,
         module_id: u16,
@@ -344,6 +402,12 @@ pub enum RadialCommand {
         instrument_id: Id,
         zone_id: u16,
     },
+    RouteInstrument {
+        instrument_id: Id,
+    },
+    DeleteInstrument {
+        instrument_id: Id,
+    },
 
     // ── Effect ──
     ToggleEffectBypass {
@@ -352,6 +416,17 @@ pub enum RadialCommand {
     OpenGrooveBrowser {
         device_id: Id,
     },
+    ForkGroove {
+        device_id: Id,
+    },
+    MoveEffect {
+        device_id: Id,
+        delta: isize,
+    },
+    MoveEffectChannel {
+        device_id: Id,
+    },
+    ShowModLinks,
     AddEffect {
         channel: ChannelRef,
         kind: EffectKindTag,
@@ -366,6 +441,13 @@ pub enum RadialCommand {
     },
     ToggleChannelSolo {
         channel: ChannelRef,
+    },
+    OpenChannelDetail {
+        channel: ChannelRef,
+    },
+    AddChannel,
+    AddDuck {
+        target: ChannelRef,
     },
     CreateSend {
         channel: ChannelRef,
@@ -392,6 +474,17 @@ pub enum RadialCommand {
         module_id: u16,
     },
     SampleEqualGridSlice {
+        instrument_id: Id,
+        zone_id: u16,
+        module_id: u16,
+    },
+    SampleRenameSlice {
+        instrument_id: Id,
+        zone_id: u16,
+        module_id: u16,
+        slice_index: usize,
+    },
+    SampleClearSlices {
         instrument_id: Id,
         zone_id: u16,
         module_id: u16,
@@ -455,6 +548,13 @@ pub enum RadialCommand {
     ClearMacro {
         index: u8,
     },
+    InvertMacroBinding {
+        index: u8,
+        binding: usize,
+    },
+    ToggleRackPin {
+        address: ParamAddress,
+    },
     MidiLearnParam {
         address: ParamAddress,
     },
@@ -517,6 +617,16 @@ pub enum RadialCommand {
     WindowZoomViewReset,
     WindowLayoutPreset(u8),
     SetArrangeView(ArrangeView),
+    SetRackTab(crate::RackTab),
+    SetObjectStageMode(crate::ObjectStageMode),
+    SetGraphMode(crate::GraphMode),
+    SetBankMode(crate::BankMode),
+    SetDevicesTab(crate::DevicesTab),
+    TogglePhraseBloom,
+    TogglePatternEditScope,
+    OpenSectionDetail {
+        instance_id: Id,
+    },
     FinishStaging(StageChoice),
     SetValueInterpolation(Option<ValueMode>),
 
@@ -547,6 +657,11 @@ pub enum RadialPetalKind {
         label_override: Option<String>,
         disabled: bool,
     },
+    NoteSculpt {
+        node_id: Id,
+        step: usize,
+        field: NoteSculptField,
+    },
 }
 
 /// One petal on a [`RadialRing`] (`<= 8` petals per ring).
@@ -576,25 +691,6 @@ impl RadialPetal {
         }
     }
 
-    /// Construct an action petal inside a global leader radial where non-sculpt chord tags
-    /// (such as `h`/`j`/`k`/`l`, `0`, `=`) remain valid 2-key muscle-memory leader bindings.
-    pub(crate) fn leader_action(
-        tag: char,
-        label: impl Into<String>,
-        command: RadialCommand,
-        badge: Option<String>,
-    ) -> Self {
-        Self {
-            tag: (!tag.is_control() && tag != ' ').then_some(tag),
-            label: label.into(),
-            kind: RadialPetalKind::Action {
-                command,
-                badge,
-                destructive: false,
-            },
-        }
-    }
-
     pub fn subring(
         tag: char,
         label: impl Into<String>,
@@ -605,24 +701,6 @@ impl RadialPetal {
         let capped = cap_petals_with_overflow(petals, &title_str);
         Self {
             tag: SafeTag::new(tag).map(SafeTag::as_char),
-            label: label.into(),
-            kind: RadialPetalKind::SubRing {
-                title: title_str,
-                petals: capped,
-            },
-        }
-    }
-
-    pub(crate) fn leader_subring(
-        tag: char,
-        label: impl Into<String>,
-        title: impl Into<String>,
-        petals: Vec<RadialPetal>,
-    ) -> Self {
-        let title_str = title.into();
-        let capped = cap_petals_with_overflow_raw(petals, &title_str, true);
-        Self {
-            tag: (!tag.is_control() && tag != ' ').then_some(tag),
             label: label.into(),
             kind: RadialPetalKind::SubRing {
                 title: title_str,
@@ -648,38 +726,56 @@ impl RadialPetal {
             },
         }
     }
+
+    pub fn note_sculpt(tag: char, node_id: Id, step: usize, field: NoteSculptField) -> Self {
+        Self {
+            tag: SafeTag::new(tag).map(SafeTag::as_char),
+            label: field.label().into(),
+            kind: RadialPetalKind::NoteSculpt {
+                node_id,
+                step,
+                field,
+            },
+        }
+    }
+
+    #[inline]
+    pub(crate) fn matches_char(&self, c: char) -> bool {
+        self.tag == Some(c.to_ascii_lowercase())
+    }
+
+    #[inline]
+    pub fn is_sculpt(&self) -> bool {
+        matches!(
+            self.kind,
+            RadialPetalKind::Sculpt { .. } | RadialPetalKind::NoteSculpt { .. }
+        )
+    }
 }
 
 /// Recursively cap `petals` to [`MAX_RADIAL_PETALS`] (`8`), chunking overflow items into
-/// a `"More"` sub-ring with a non-colliding `SafeTag`.
-pub fn cap_petals_with_overflow(petals: Vec<RadialPetal>, more_title: &str) -> Vec<RadialPetal> {
-    cap_petals_with_overflow_raw(petals, more_title, false)
-}
-
-fn cap_petals_with_overflow_raw(
+/// a `"More"` sub-ring with a non-colliding left-hand `SafeTag`.
+pub fn cap_petals_with_overflow(
     mut petals: Vec<RadialPetal>,
     more_title: &str,
-    allow_leader_tags: bool,
 ) -> Vec<RadialPetal> {
-    // First ensure all existing child sub-rings are recursively capped and deduplicated.
     for p in &mut petals {
         if let RadialPetalKind::SubRing { title, petals: sub } = &mut p.kind {
             let taken = std::mem::take(sub);
-            *sub = cap_petals_with_overflow_raw(taken, title, allow_leader_tags);
+            *sub = cap_petals_with_overflow(taken, title);
         }
     }
     if petals.len() > MAX_RADIAL_PETALS {
         let keep = MAX_RADIAL_PETALS - 1;
         let overflow = petals.split_off(keep);
         let next_title = format!("{more_title} · MORE");
-        let capped_overflow =
-            cap_petals_with_overflow_raw(overflow, &next_title, allow_leader_tags);
+        let capped_overflow = cap_petals_with_overflow(overflow, &next_title);
         let used: Vec<char> = petals.iter().filter_map(|p| p.tag).collect();
         let more_tag = OVERFLOW_CANDIDATE_TAGS
             .iter()
             .copied()
-            .chain(DYNAMIC_PETAL_TAGS.iter().copied())
-            .filter(|&c| allow_leader_tags || is_safe_radial_tag(c))
+            .chain(SAFE_LEFT_HAND_TAGS.iter().copied())
+            .filter(|&c| is_safe_radial_tag(c))
             .find(|c| !used.contains(c));
         petals.push(RadialPetal {
             tag: more_tag,
@@ -690,24 +786,25 @@ fn cap_petals_with_overflow_raw(
             },
         });
     }
-    dedup_ring_tags(&mut petals, allow_leader_tags);
+    dedup_ring_tags(&mut petals);
     petals
 }
 
-fn dedup_ring_tags(petals: &mut [RadialPetal], allow_leader_tags: bool) {
+fn dedup_ring_tags(petals: &mut [RadialPetal]) {
     let mut used: Vec<char> = Vec::with_capacity(petals.len());
     for petal in petals.iter_mut() {
         let valid = petal
             .tag
-            .filter(|&c| (allow_leader_tags || is_safe_radial_tag(c)) && !used.contains(&c));
+            .and_then(SafeTag::new)
+            .map(SafeTag::as_char)
+            .filter(|c| !used.contains(c));
         if let Some(c) = valid {
             used.push(c);
             petal.tag = Some(c);
         } else {
-            let fallback = DYNAMIC_PETAL_TAGS
+            let fallback = SAFE_LEFT_HAND_TAGS
                 .iter()
                 .copied()
-                .filter(|&c| allow_leader_tags || is_safe_radial_tag(c))
                 .find(|c| !used.contains(c));
             if let Some(c) = fallback {
                 used.push(c);
@@ -742,21 +839,6 @@ impl RadialRing {
         }
     }
 
-    pub(crate) fn new_leader(
-        title: impl Into<String>,
-        subtitle: Option<String>,
-        petals: Vec<RadialPetal>,
-    ) -> Self {
-        let title_str = title.into();
-        let capped = cap_petals_with_overflow_raw(petals, &title_str, true);
-        Self {
-            title: title_str,
-            subtitle,
-            petals: capped,
-            cursor: 0,
-        }
-    }
-
     #[inline]
     pub fn clamped_cursor(&self) -> usize {
         if self.petals.is_empty() {
@@ -773,9 +855,12 @@ impl RadialRing {
 
     #[inline]
     pub fn has_sculpt_petals(&self) -> bool {
-        self.petals
-            .iter()
-            .any(|p| matches!(p.kind, RadialPetalKind::Sculpt { .. }))
+        self.petals.iter().any(RadialPetal::is_sculpt)
+    }
+
+    /// Resolve a left-hand `[tag]` character against active petals on this ring.
+    pub(crate) fn match_char(&self, c: char) -> Option<usize> {
+        self.petals.iter().position(|p| p.matches_char(c))
     }
 }
 
@@ -785,6 +870,8 @@ pub struct RadialMenuState {
     pub target: RadialTarget,
     pub origin: RadialOrigin,
     pub stack: Vec<RadialRing>,
+    pub(crate) saved_status: String,
+    pub(crate) transient_prompt: String,
 }
 
 impl RadialMenuState {

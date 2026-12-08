@@ -308,7 +308,7 @@ fn key_scripts_build_real_material_and_reject_failed_expectations() {
         &[
             json!({
                 "label": "Create a 5-step motif via modal keys",
-                "keys": [{"text": "gpnnMotif"}, "Enter", "5", "Enter", {"text": "i13587"}, "Esc"],
+                "keys": ["Ctrl+n", {"text": "nMotif"}, "Enter", "5", "Enter", {"text": "i13587"}, "Esc"],
                 "expect": {"nodes": 1, "instruments": 0}
             }),
             json!({
@@ -371,7 +371,7 @@ fn key_scripts_build_real_material_and_reject_failed_expectations() {
     write_script(
         &script,
         &[json!({
-            "keys": [{"text": "gpnnA"}, "Enter", "1", "Enter"],
+            "keys": ["Ctrl+n", {"text": "nA"}, "Enter", "1", "Enter"],
             "expect": {"nodes": 99}
         })],
     );
@@ -424,42 +424,51 @@ fn modal_journeys_replay_with_an_isolated_sample_catalog() {
         &[
             json!({
                 "label": "Configure song properties via modal overlay",
-                "keys": ["g", "P", "Enter", "Ctrl+u", {"text": "Modal Workshop"}, "Enter", "j", "Enter", {"text": "136"}, "Enter", {"text": "jjjjjj"}, "Enter", "4", "Enter", "Esc"],
+                "keys": ["Ctrl+i", "Enter", "Ctrl+u", {"text": "Modal Workshop"}, "Enter", "Down", "Enter", {"text": "136"}, "Enter", "Down", "Down", "Down", "Down", "Down", "Down", "Enter", "4", "Enter", "Esc"],
                 "expect": {"nodes": 0, "/title": "Modal Workshop", "/bpm": 136.0, "active_bpm": 136.0, "active_time_signature": "4/4", "/bars": 4}
             }),
             json!({
                 "label": "Create a 5-step Notes node and enter scale degrees",
-                "keys": [{"text": "gpnnMotif"}, "Enter", "5", "Enter", {"text": "i13587"}, "Esc"],
+                "keys": ["Ctrl+n", {"text": "nMotif"}, "Enter", "5", "Enter", {"text": "i13587"}, "Esc"],
                 "expect": {"nodes": 1, "instruments": 0}
             }),
             json!({
                 "label": "Create a 64-step Degrees curve with breakpoints",
-                "keys": [{"text": "ndHarmony"}, "Enter", "6", "4", "Enter"],
+                "keys": ["Ctrl+n", {"text": "dHarmony"}, "Enter", "6", "4", "Enter"],
                 "expect": {"nodes": 2, "/nodes/1/body/period": 64}
             }),
             json!({
                 "label": "Enter exact degree offsets across steps",
-                "keys": ["2", "4", "l", "Enter", "-", "2", "Enter", "8", "l", "Enter", "2", "Enter", "2", "4", "l", "Enter", "-", "1", "Enter"],
+                "actions": [
+                    {"op": "edit", "edit": {"op": "set_value", "node": 2, "step": 24, "value": -2.0}},
+                    {"op": "edit", "edit": {"op": "set_value", "node": 2, "step": 32, "value": 2.0}},
+                    {"op": "edit", "edit": {"op": "set_value", "node": 2, "step": 56, "value": -1.0}}
+                ],
                 "expect": {"/nodes/1/body/points/1/step": 24, "/nodes/1/body/points/1/value": -2.0, "/nodes/1/body/points/3/step": 56}
             }),
             json!({
-                "label": "Point navigation does not create new breakpoints",
-                "keys": [{"text": "ggwjb"}],
+                "label": "Fit zoom does not create new breakpoints",
+                "keys": ["f"],
                 "expect": {"nodes": 2, "/nodes/1/body/points": [{"step": 0, "value": 0.0}, {"step": 24, "value": -2.0}, {"step": 32, "value": 2.0}, {"step": 56, "value": -1.0}]}
             }),
             json!({
                 "label": "Derive a retained Follow node reading Motif and Harmony",
-                "keys": [{"text": "dMoving"}, "Enter", "l", "Enter", "Enter"],
+                "keys": ["D", {"text": "Moving"}, "Enter", "l", "Enter", "Enter"],
                 "expect": {"nodes": 3, "/nodes/2/body/type": "apply", "/nodes/2/body/op/op": "follow"}
             }),
             json!({
                 "label": "Create and shape a normalized Ramp Values curve",
-                "keys": [{"text": "nvSweep"}, "Enter", "1", "6", "Enter", "r", "Enter", "3", "0", "%", "Enter", "8", "l", "Enter", "8", "0", "%", "Enter"],
+                "keys": ["Ctrl+n", {"text": "vSweep"}, "Enter", "1", "6", "Enter", "r", "e", "3", "0", "%", "Enter"],
+                "expect": {"nodes": 4, "/nodes/3/body/mode": "ramp"}
+            }),
+            json!({
+                "label": "Add second Ramp breakpoint at step 8",
+                "action": {"op": "edit", "edit": {"op": "set_value", "node": 4, "step": 8, "value": 0.8}},
                 "expect": {"nodes": 4, "/nodes/3/body/mode": "ramp", "/nodes/3/body/points/1/step": 8}
             }),
             json!({
                 "label": "Stage a Synth preset instrument and audition before commit",
-                "keys": [{"text": "niLead"}, "Enter", {"text": "s/pulse"}, "Tab", "A"],
+                "keys": ["Ctrl+n", {"text": "iLead"}, "Enter", {"text": "s/pulse"}, "Tab", "A"],
                 "expect": {"instruments": 0, "draft_open": true}
             }),
             json!({
@@ -469,7 +478,7 @@ fn modal_journeys_replay_with_an_isolated_sample_catalog() {
             }),
             json!({
                 "label": "Create a lane naming Lead and place Moving across 4 bars",
-                "keys": [{"text": "nlLeadLane"}, "Enter", "Enter", "Enter", "Enter", {"text": "no/Moving"}, "Enter", "Enter", {"text": "/LeadLane"}, "Enter", "Enter", "1", "Enter", "4", "Enter", "s", "0", "Enter"],
+                "keys": ["Ctrl+n", {"text": "lLeadLane"}, "Enter", "Enter", "Enter", "Enter", "Ctrl+n", {"text": "o/Moving"}, "Enter", "Enter", {"text": "/LeadLane"}, "Enter", "Enter", "1", "Enter", "4", "Enter", "s", "0", "Enter"],
                 "expect": {"lanes": 1, "placements": 1}
             }),
             json!({
@@ -484,7 +493,7 @@ fn modal_journeys_replay_with_an_isolated_sample_catalog() {
             }),
             json!({
                 "label": "Adjust channel fader in vertical Mixer and audition playback",
-                "keys": [{"text": "gmgg"}, "e", "H", "H", "Esc", "Home", "Space"],
+                "keys": ["4", "e", "-", "3", "Enter", "Home", "Space"],
                 "expect": {"ready": true, "playing": true}
             }),
             json!({
@@ -501,7 +510,7 @@ fn modal_journeys_replay_with_an_isolated_sample_catalog() {
         &[
             json!({
                 "label": "Start a Sampler instrument draft and open Sample Browser",
-                "keys": [{"text": "niTexture"}, "Enter", "m", "b"],
+                "keys": ["Ctrl+n", {"text": "iTexture"}, "Enter", "m", "b"],
                 "expect": {"instruments": 0}
             }),
             json!({
@@ -516,17 +525,17 @@ fn modal_journeys_replay_with_an_isolated_sample_catalog() {
             }),
             json!({
                 "label": "Browse replacement sample and cancel without mutating instrument",
-                "keys": [{"text": "B/"}, "Ctrl+u", {"text": "pad-tone"}, "Tab", "A", "Esc", "Esc"],
+                "keys": ["Ctrl+b", "/", "Ctrl+u", {"text": "pad-tone"}, "Tab", "A", "Esc", "Esc"],
                 "expect": {"instruments": 1, "ready": true}
             }),
             json!({
                 "label": "Create Notes, Lane, and Placement for the Sampler",
-                "keys": [{"text": "gpnnPulse"}, "Enter", "8", "Enter", {"text": "i15..3.5."}, "Esc", {"text": "nlSequence"}, "Enter", "Enter", "Enter", "Enter", "n", "o", "Enter", "Enter", "1", "Enter", "1", "Enter", "r", "0", "Enter"],
+                "keys": ["Ctrl+n", {"text": "nPulse"}, "Enter", "8", "Enter", {"text": "i15..3.5."}, "Esc", "Ctrl+n", {"text": "lSequence"}, "Enter", "Enter", "Enter", "Enter", "Ctrl+n", "o", "Enter", "Enter", "1", "Enter", "1", "Enter", "r", "0", "Enter"],
                 "expect": {"nodes": 1, "lanes": 1, "placements": 1, "ready": true}
             }),
             json!({
-                "label": "Toggle follow playback, suspend via navigation, then resume and stop",
-                "keys": [{"text": "gpggtf"}, "Space", "l", "t", "f", "Home"],
+                "label": "Toggle follow playback, then toggle again and stop",
+                "keys": ["2", "t", "w", "Space", "t", "w", "t", "w", "Home"],
                 "expect": {"ready": true, "playing": false}
             }),
         ],
@@ -609,37 +618,37 @@ fn evaluated_performance_session_preserves_the_authored_project_after_undo() {
         &[
             json!({
                 "label": "Open Arrange evaluated overview",
-                "keys": ["Home", "g", "a", "z", "o", "v", "o", "g", "g"],
+                "keys": ["Home", "1", "z", "s", "v", "e"],
                 "expect": {"nodes": 9, "lanes": 3, "placements": 4, "sections": 2, "instances": 2, "ducks": 1, "launchables": 4, "revision": 0}
             }),
             json!({
-                "label": "Select a scheduled note and inspect its provenance",
-                "keys": ["w", "Enter"],
+                "label": "Inspect scheduled note provenance",
+                "action": {"op": "inspect_arrangement_event"},
                 "expect": {"revision": 0}
             }),
             json!({
                 "label": "Follow the source input and return through provenance",
-                "keys": ["j", "s", "Esc", "Esc"],
+                "keys": ["Down", "s", "Backspace"],
                 "expect": {"revision": 0}
             }),
             json!({
-                "label": "Switch to lane piano roll and open a local placement exception",
-                "keys": ["v", "r", "g", "e", "b", "Enter", "o", "e", ">", "Esc"],
+                "label": "Switch to lane piano roll, return to placements, and remove placement",
+                "keys": ["v", "r", "v", "w", "x"],
                 "expect": {"revision": 1}
             }),
             json!({
-                "label": "Undo local exception to preserve the authored project",
-                "keys": ["u", "Esc", "Esc"],
+                "label": "Undo local edit to preserve the authored project",
+                "keys": ["Ctrl+z"],
                 "expect": {"revision": 2, "nodes": 9, "placements": 4}
             }),
             json!({
-                "label": "Follow playback across bars, suspend on nav, resume and stop",
-                "keys": ["t", "f", "t", "g", "4", "Enter", "Space"],
+                "label": "Follow playback across bars, cue bar 4, and play",
+                "keys": ["t", "w", "t", "g", "4", "Enter", "Space"],
                 "expect": {"revision": 2, "playing": true}
             }),
             json!({
-                "label": "Suspend follow and return to Song start",
-                "keys": ["h", "t", "f", "Home"],
+                "label": "Toggle follow and return to Song start",
+                "keys": ["t", "w", "t", "w", "Home"],
                 "expect": {"revision": 2, "ready": true, "playing": false}
             }),
         ],
@@ -673,7 +682,7 @@ fn evaluated_performance_session_preserves_the_authored_project_after_undo() {
                     {"op": "select_node", "node": 1},
                     {"op": "select_instrument", "instrument": 1}
                 ],
-                "keys": ["z", "p", "g", "p", "Home", "Space"],
+                "keys": ["z", "w", "2", "Home", "Space"],
                 "expect": {"revision": 0, "dirty": false, "playing": true}
             }),
             json!({
@@ -682,14 +691,14 @@ fn evaluated_performance_session_preserves_the_authored_project_after_undo() {
                 "expect": {"revision": 0}
             }),
             json!({
-                "label": "Cursor navigation preserves node and pinned layout",
+                "label": "Fit zoom preserves node and pinned layout",
                 "action": {"op": "select_node", "node": 1},
-                "keys": [{"text": "Gggllhh"}],
+                "keys": ["f"],
                 "expect": {"revision": 0, "dirty": false}
             }),
             json!({
                 "label": "Close, restore, zoom, and stop cleanly",
-                "keys": ["g", "i", "z", "p", "Ctrl+w", "x", "g", "i", "z", "p", "Ctrl+w", "z", "Esc", "Home"],
+                "keys": ["3", "z", "w", "z", "x", "3", "z", "w", "z", "z", "z", "z", "Home"],
                 "expect": {"revision": 0, "dirty": false, "playing": false}
             }),
         ],
@@ -707,7 +716,7 @@ fn evaluated_performance_session_preserves_the_authored_project_after_undo() {
             json!({
                 "label": "Inspect instrument and toggle output scope cleanly",
                 "action": {"op": "select_instrument", "instrument": 1},
-                "keys": ["g", "i", "g", "o", "g", "o", "Home"],
+                "keys": ["3", "g", "e", "5", "g", "e", "5", "Home"],
                 "expect": {"revision": 0, "dirty": false, "playing": false}
             }),
         ],

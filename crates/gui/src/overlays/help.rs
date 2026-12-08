@@ -323,7 +323,7 @@ pub(super) fn draw_help(dl: &mut DisplayList, rect: Rect, view: &HelpView, theme
 
         dl.text(
             footer,
-            "H/L or Tab switch tab  ·  / search  ·  j/k scroll  ·  ? or Esc close",
+            "←/→ or Tab switch tab  ·  / search  ·  ↑/↓ scroll  ·  ? or Esc close",
             theme.font.small,
             true,
             theme.accent.warning_key,
@@ -368,7 +368,7 @@ mod tests {
         );
 
         // Unicode middle dots and arrows never panic or exceed limit.
-        let uni = "ga · gb · gp · gm · gt · gG · gd · gk · gi · gf · g, → jump";
+        let uni = "Q Target · G Go · T Transport · Z Layout · V Lens → bloom pie";
         let uni_lines = wrap_text(uni, 20);
         assert!(uni_lines.iter().all(|l| l.chars().count() <= 20));
         assert_eq!(uni_lines.join(" "), uni);

@@ -32,11 +32,11 @@ fn move_file_hub_cursor(app: &mut App, target_idx: usize) {
     let cur = file_hub_view(app).cursor;
     if target_idx > cur {
         for _ in cur..target_idx {
-            app.press_keys(["j"]).unwrap();
+            app.press_keys(["Down"]).unwrap();
         }
     } else if target_idx < cur {
         for _ in target_idx..cur {
-            app.press_keys(["k"]).unwrap();
+            app.press_keys(["Up"]).unwrap();
         }
     }
     assert_eq!(file_hub_view(app).cursor, target_idx);
@@ -314,7 +314,7 @@ fn settings_modal_exposes_and_edits_sample_dirs_and_preset_dirs_with_auto_refres
     app.config_mut().preset_dirs.clear();
     app.settings_ui_mut().config_dirty = false;
 
-    app.press_keys(["g", ","]).unwrap();
+    app.press_keys(["Ctrl+,"]).unwrap();
     let sample_add_row = app
         .frame_view(&AudioSnapshot::default(), "mem")
         .overlay
@@ -463,7 +463,7 @@ fn file_hub_auto_closes_on_preset_load_across_open_import_and_finder_and_keeps_o
     .unwrap();
     assert_eq!(
         app.mode_name(),
-        "NORMAL",
+        "STUDIO",
         "Quick Open search preset load must auto-close FileHub"
     );
     assert!(snap_view(&app).overlay.is_none());
@@ -495,7 +495,7 @@ fn file_hub_auto_closes_on_preset_load_across_open_import_and_finder_and_keeps_o
     .unwrap();
     assert_eq!(
         app.mode_name(),
-        "NORMAL",
+        "STUDIO",
         "Import tab preset load must auto-close FileHub"
     );
     assert!(snap_view(&app).overlay.is_none());
@@ -511,7 +511,7 @@ fn file_hub_auto_closes_on_preset_load_across_open_import_and_finder_and_keeps_o
         .unwrap();
     assert_eq!(
         app.mode_name(),
-        "NORMAL",
+        "STUDIO",
         "Finder ImportAsset must auto-close FileHub"
     );
     assert!(snap_view(&app).overlay.is_none());
@@ -525,7 +525,7 @@ fn file_hub_auto_closes_on_preset_load_across_open_import_and_finder_and_keeps_o
         .unwrap();
     assert_eq!(
         app.mode_name(),
-        "NORMAL",
+        "STUDIO",
         "Finder OpenProject with preset JSON must auto-close FileHub"
     );
     assert!(snap_view(&app).overlay.is_none());
@@ -538,7 +538,7 @@ fn file_hub_auto_closes_on_preset_load_across_open_import_and_finder_and_keeps_o
     app.open_file_hub(FileHubTab::Import);
     app.apply_file_dialog_result(FileDialogRequest::ImportAsset, sampler_path)
         .unwrap();
-    assert_eq!(app.mode_name(), "NORMAL");
+    assert_eq!(app.mode_name(), "STUDIO");
     assert!(app.instrument(synth_id).unwrap().rack.has_samplers());
 
     // 4. Corrupt preset error keeps FileHub open.
@@ -596,7 +596,7 @@ fn file_hub_preserves_state_on_error_bounds_preview_guards_dirty_and_ctrl_c_clos
     // `Ctrl-c` in FileHub closes and clears the overlay cleanly.
     app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL))
         .unwrap();
-    assert_eq!(app.mode_name(), "NORMAL");
+    assert_eq!(app.mode_name(), "STUDIO");
     assert!(
         app.frame_view(&AudioSnapshot::default(), "silent")
             .overlay
@@ -606,7 +606,7 @@ fn file_hub_preserves_state_on_error_bounds_preview_guards_dirty_and_ctrl_c_clos
 
     // 2. Preserve FileHub tab & cursor on error (trying to Save As onto a directory path fails).
     app.open_file_hub(FileHubTab::Save);
-    app.press_keys(["j", "e"]).unwrap();
+    app.press_keys(["Down", "e"]).unwrap();
     let edit_seq = KeySequence::from_steps([
         KeyStep::stroke("Ctrl+u"),
         KeyStep::text(dir_as_file.display().to_string()),
@@ -666,7 +666,7 @@ fn file_hub_finder_routing_for_presets_and_midi_profiles() {
     let mut app = hermetic_app(Project::demo(), save_path);
 
     app.open_file_hub(FileHubTab::Save);
-    app.press_keys(["j", "j", "j"]).unwrap(); // row 3: Save Active Instrument Preset
+    app.press_keys(["Down", "Down", "Down"]).unwrap(); // row 3: Save Active Instrument Preset
     let dlg3 = app
         .handle_key(KeyEvent::new(KeyCode::Char('F'), KeyModifiers::SHIFT))
         .unwrap();
@@ -674,7 +674,7 @@ fn file_hub_finder_routing_for_presets_and_midi_profiles() {
         dlg3.file_dialog,
         Some(FileDialogRequest::SaveInstrumentPreset { .. })
     ));
-    app.press_keys(["j"]).unwrap(); // row 4: Save Active MIDI Profile
+    app.press_keys(["Down"]).unwrap(); // row 4: Save Active MIDI Profile
     let dlg4 = app
         .handle_key(KeyEvent::new(KeyCode::Char('F'), KeyModifiers::SHIFT))
         .unwrap();
@@ -705,7 +705,7 @@ fn file_hub_finder_routing_for_presets_and_midi_profiles() {
         dlg_imp_top.file_dialog,
         Some(FileDialogRequest::ImportAsset)
     );
-    app.press_keys(["j"]).unwrap();
+    app.press_keys(["Down"]).unwrap();
     let dlg_imp = app
         .handle_key(KeyEvent::new(KeyCode::Char('F'), KeyModifiers::SHIFT))
         .unwrap();
@@ -799,9 +799,9 @@ fn settings_clamps_toggles_persistence_and_workflow_folder_dialog() {
     );
     assert!(!io.saved_config().unwrap().show_key_hints);
 
-    // 3. Open Settings (`g,`), verify BPM clamp (20..300), root clamp (24..84),
+    // 3. Open Settings (`Ctrl+,`), verify BPM clamp (20..300), root clamp (24..84),
     //    exact ValueInput on Enter, Default Scale row, and accurate `Ctrl+s` reset hint!
-    app.press_keys(["g", ","]).unwrap();
+    app.press_keys(["Ctrl+,"]).unwrap();
     assert_eq!(app.mode_name(), "SETTINGS");
 
     // Helper to locate a Settings row by label cleanly without hardcoded row indices.
@@ -827,12 +827,12 @@ fn settings_clamps_toggles_persistence_and_workflow_folder_dialog() {
     app.press_keys(["Enter", "2", "0", "Enter"]).unwrap();
     assert_eq!(app.mode_name(), "SETTINGS");
     assert!((app.config().default_bpm - 20.0).abs() < 1e-6);
-    app.press_keys(["e", "H"]).unwrap(); // coarse down at lower bound must stay at 20.0
-    assert_eq!(app.mode_name(), "SETTINGS · EDIT");
+    app.press_keys(["Shift+Left"]).unwrap(); // coarse down at lower bound must stay at 20.0
+    assert_eq!(app.mode_name(), "SETTINGS");
     assert!((app.config().default_bpm - 20.0).abs() < 1e-6);
     app.press_keys(["Enter", "3", "0", "0", "Enter"]).unwrap();
     assert!((app.config().default_bpm - 300.0).abs() < 1e-6);
-    app.press_keys(["L"]).unwrap(); // coarse up at upper bound must stay at 300.0
+    app.press_keys(["Shift+Right"]).unwrap(); // coarse up at upper bound must stay at 300.0
     assert!((app.config().default_bpm - 300.0).abs() < 1e-6);
     assert!(app.config().validate().is_ok());
 
@@ -840,25 +840,25 @@ fn settings_clamps_toggles_persistence_and_workflow_folder_dialog() {
     app.settings_ui_mut().cursor = find_settings_row(&app, "Default Key");
     app.press_keys(["Enter", "2", "4", "Enter"]).unwrap();
     assert_eq!(app.config().default_root_midi, 24);
-    app.press_keys(["H"]).unwrap();
+    app.press_keys(["Shift+Left"]).unwrap();
     assert_eq!(app.config().default_root_midi, 24);
     app.press_keys(["Enter", "8", "4", "Enter"]).unwrap();
     assert_eq!(app.config().default_root_midi, 84);
-    app.press_keys(["L"]).unwrap();
+    app.press_keys(["Shift+Right"]).unwrap();
     assert_eq!(app.config().default_root_midi, 84);
     assert!(app.config().validate().is_ok());
 
-    // Default Scale cycles cleanly in Settings edit sub-mode and applies to `Project::empty_with_config`.
+    // Default Scale cycles cleanly in Settings and applies to `Project::empty_with_config`.
     app.settings_ui_mut().cursor = find_settings_row(&app, "Default Scale");
     let orig_scale = app.config().default_scale.clone();
-    app.press_keys(["l", "Esc"]).unwrap();
+    app.press_keys(["Right"]).unwrap();
     assert_eq!(app.mode_name(), "SETTINGS");
     assert_ne!(app.config().default_scale, orig_scale);
     let new_proj = Project::empty_with_config(app.config());
     let expected_scale = cadence_core::music::named_scale(&app.config().default_scale).unwrap();
     assert_eq!(new_proj.scale, expected_scale);
 
-    // `r` in browse mode resets Settings to defaults and advertises `Ctrl+s` to save.
+    // `r` resets Settings to defaults and advertises `Ctrl+s` to save.
     app.press_keys(["r"]).unwrap();
     assert!(
         app.status().contains("Ctrl+s"),
@@ -881,8 +881,8 @@ fn settings_clamps_toggles_persistence_and_workflow_folder_dialog() {
     //    and round-trips through `App::apply_file_dialog_result`!
     let sample_folder = dir.path().join("kit-hits");
     std::fs::create_dir_all(&sample_folder).unwrap();
-    // Open New Instrument workflow (`ni`), accept name (`<Enter>`), choose Kit (`d`), choose Sample folder (`f`).
-    app.press_keys(["n", "i", "Enter", "d", "f"]).unwrap();
+    // Open New Instrument workflow (`Ctrl+n → i`), accept name (`<Enter>`), choose Kit (`d`), choose Sample folder (`f`).
+    app.press_keys(["Ctrl+n", "i", "Enter", "d", "f"]).unwrap();
     assert_eq!(app.mode_name(), "WORKFLOW");
     let typed_f = app
         .handle_key(KeyEvent::new(KeyCode::Char('F'), KeyModifiers::SHIFT))

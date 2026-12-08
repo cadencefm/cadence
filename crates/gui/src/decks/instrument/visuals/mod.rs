@@ -9,10 +9,11 @@ use self::plots::{
 };
 use super::{
     draw_badge_header, draw_card_panel, draw_dry_scope_card, draw_simple_card_header,
-    module_tag_accent, split_main_and_scope,
+    module_tag_accent,
 };
-use crate::display::{DisplayList, Rect};
+use crate::display::{DisplayList, Rect, TextAlign};
 use crate::theme::{Color, Theme};
+use crate::widgets::Oscilloscope;
 use cadence_app::view::{DriveMode, ModuleKindTag, ModuleVisualView, SampleLoopMode};
 
 pub(super) fn draw_module_visual(
@@ -40,7 +41,8 @@ pub(super) fn draw_module_visual(
     }
 }
 
-/// Shared primary card + optional right-hand live dry scope layout used by module visualizers.
+/// Shared full-width primary stage card with a compact quiet corner `DRY SCOPE` inset overlaid
+/// in the top-right of `plot`, giving 2D Bode / Oscillator / Envelope / LFO plots 100% stage width.
 fn draw_module_card_with_scope(
     dl: &mut DisplayList,
     area: Rect,
@@ -48,21 +50,121 @@ fn draw_module_card_with_scope(
     theme: &Theme,
     draw_main: impl FnOnce(&mut DisplayList, Rect, Rect),
 ) {
-    let (main_card, scope_card) = split_main_and_scope(area);
-    let inner = draw_card_panel(dl, main_card, theme);
+    let inner = draw_card_panel(dl, area, theme);
     let (hdr, plot) = inner.split_top(18.0);
     draw_main(dl, hdr, plot);
-    if let Some(sc) = scope_card {
-        draw_dry_scope_card(
-            dl,
-            sc,
-            "DRY SCOPE",
-            None,
-            live_waveform,
-            theme.accent.focus,
-            theme,
-        );
+    draw_corner_dry_scope_inset(dl, plot, live_waveform, theme);
+}
+
+pub(in crate::decks::instrument) fn draw_corner_dry_scope_inset(
+    dl: &mut DisplayList,
+    plot: Rect,
+    live_waveform: &[f32],
+    theme: &Theme,
+) {
+    if plot.w < 260.0 || plot.h < 84.0 {
+        return;
     }
+    let inset_w = (plot.w * 0.17).clamp(98.0, 144.0);
+    let inset_h = (plot.h * 0.24).clamp(38.0, 56.0);
+    let inset_rect = Rect::new(plot.right() - inset_w - 6.0, plot.y + 6.0, inset_w, inset_h);
+    let peak = live_waveform.iter().fold(
+        0.0_f32,
+        |m, s| {
+            if s.is_finite() {
+                m.max(s.abs())
+            } else {
+                m
+            }
+        },
+    );
+    let active = peak > 1e-3;
+    let bg = theme.dimmed(theme.surface.elevated, if active { 0.90 } else { 0.72 });
+    let border = if active {
+        theme.subtle_border(theme.accent.focus)
+    } else {
+        theme.dimmed(theme.border.subtle, 0.75)
+    };
+    let glow = if active { 0.14 } else { 0.0 };
+    dl.panel(
+        inset_rect,
+        bg,
+        border,
+        theme.radii.panel.min(6.0),
+        1.0,
+        glow,
+    );
+
+    let body = inset_rect.inset(5.0, 3.0);
+    if body.is_empty() {
+        return;
+    }
+    let cap_font = (theme.font.small - 3.0).max(8.5);
+    dl.text(
+        Rect::new(body.x, body.y, body.w, 10.0),
+        "DRY SCOPE",
+        cap_font,
+        active,
+        if active {
+            theme.text.secondary
+        } else {
+            theme.text.muted
+        },
+        TextAlign::Left,
+    );
+    let trace_rect = Rect::new(body.x, body.y + 10.5, body.w, (body.h - 10.5).max(0.0));
+    if !trace_rect.is_empty() {
+        let trace_col = if active {
+            theme.accent.focus
+        } else {
+            theme.dimmed(theme.text.muted, 0.55)
+        };
+        dl.with_clip(trace_rect, |dl| {
+            Oscilloscope::new(live_waveform, trace_col)
+                .stroke_width(if active { 1.3 } else { 1.0 })
+                .fill_alpha(active.then_some(0.10))
+                .framed(false)
+                .show_graticules(false)
+                .trigger_lock(true)
+                .draw(dl, trace_rect, theme);
+        });
+    }
+}
+
+fn non_redundant_name<'a>(name: &'a str, generic: &str) -> &'a str {
+    let trimmed = name.trim();
+    if trimmed.eq_ignore_ascii_case(generic) {
+        ""
+    } else {
+        trimmed
+    }
+}
+
+/// Strip leading module-kind and mode tokens from `label` that are already rendered as badges,
+/// keeping custom module names (`"VCO 1"`, `"Amp Env"`, `"Sub Filter"`) and live readouts.
+fn concise_header_title(
+    label: &str,
+    name: &str,
+    generic: &str,
+    redundant_badges: &[&str],
+) -> String {
+    let custom_name = non_redundant_name(name, generic);
+    let parts: Vec<&str> = label
+        .split(" · ")
+        .map(str::trim)
+        .filter(|tok| {
+            if tok.is_empty() {
+                return false;
+            }
+            if custom_name.is_empty() && tok.eq_ignore_ascii_case(generic) {
+                return false;
+            }
+            !redundant_badges
+                .iter()
+                .any(|b| !b.is_empty() && tok.eq_ignore_ascii_case(b))
+        })
+        .collect();
+    parts.join(" · ")
 }
 
 fn draw_pinned_overview(
@@ -192,6 +294,7 @@ fn draw_pinned_overview(
 
 fn draw_vco_visual(dl: &mut DisplayList, area: Rect, visual: &ModuleVisualView, theme: &Theme) {
     let ModuleVisualView::Vco {
+        name,
         label,
         waveform_label,
         curve,
@@ -224,7 +327,13 @@ fn draw_vco_visual(dl: &mut DisplayList, area: Rect, visual: &ModuleVisualView, 
         if !*active {
             badges.push(("MUTED", theme.text.muted));
         }
-        draw_badge_header(dl, hdr, &badges, label, None, wave_col, theme);
+        let title = concise_header_title(
+            label,
+            name,
+            "VCO",
+            &[waveform_label, if *fm_active { "FM" } else { "" }],
+        );
+        draw_badge_header(dl, hdr, &badges, &title, None, wave_col, theme);
         draw_wave_plot(dl, plot, curve, [-1.2, 1.2], wave_col, *active, theme);
     });
 }
@@ -260,9 +369,12 @@ fn draw_sampler_visual(dl: &mut DisplayList, area: Rect, visual: &ModuleVisualVi
             SampleLoopMode::Forward => badges.push(("FWD LOOP", theme.accent.playhead)),
             SampleLoopMode::PingPong => badges.push(("PING-PONG", theme.accent.playhead)),
         }
-        let title = match sample_name {
-            Some(sn) => format!("{name}  ·  {sn}"),
-            None => format!("{name}  ·  NO SAMPLE  ·  press B to browse"),
+        let custom = non_redundant_name(name, "Sampler");
+        let title = match (custom.is_empty(), sample_name) {
+            (true, Some(sn)) => sn.clone(),
+            (false, Some(sn)) => format!("{custom} · {sn}"),
+            (true, None) => "NO SAMPLE · press B to browse".into(),
+            (false, None) => format!("{custom} · NO SAMPLE · press B to browse"),
         };
         let right_sum = sample_name
             .as_ref()
@@ -315,7 +427,7 @@ fn draw_noise_visual(dl: &mut DisplayList, area: Rect, visual: &ModuleVisualView
             dl,
             hdr,
             &badges,
-            name,
+            non_redundant_name(name, "Noise"),
             Some(band_summary.as_str()),
             accent,
             theme,
@@ -335,6 +447,7 @@ fn draw_noise_visual(dl: &mut DisplayList, area: Rect, visual: &ModuleVisualView
 
 fn draw_env_visual(dl: &mut DisplayList, area: Rect, visual: &ModuleVisualView, theme: &Theme) {
     let ModuleVisualView::Env {
+        name,
         label,
         mode_label,
         curve,
@@ -350,11 +463,18 @@ fn draw_env_visual(dl: &mut DisplayList, area: Rect, visual: &ModuleVisualView, 
     draw_module_card_with_scope(dl, area, live_waveform, theme, |dl, hdr, plot| {
         let accent = theme.accent.playhead;
         let burst_txt = format!("{bursts}x BURST");
+        let burst_tok = format!("{bursts}x");
         let mut badges: Vec<(&str, Color)> = vec![("ENV", accent), (*mode_label, accent)];
         if *bursts > 1 {
             badges.push((&burst_txt, theme.accent.warning_key));
         }
-        draw_badge_header(dl, hdr, &badges, label, None, accent, theme);
+        let title = concise_header_title(
+            label,
+            name,
+            "Env",
+            &[mode_label, if *bursts > 1 { &burst_tok } else { "" }],
+        );
+        draw_badge_header(dl, hdr, &badges, &title, None, accent, theme);
         draw_env_plot(dl, plot, curve, stage_callouts, theme);
     });
 }
@@ -392,7 +512,15 @@ fn draw_lfo_visual(dl: &mut DisplayList, area: Rect, visual: &ModuleVisualView, 
                 },
             ),
         ];
-        draw_badge_header(dl, hdr, &badges, name, Some(rate_label), accent, theme);
+        draw_badge_header(
+            dl,
+            hdr,
+            &badges,
+            non_redundant_name(name, "LFO"),
+            Some(rate_label),
+            accent,
+            theme,
+        );
         let bounds = if *bipolar {
             [-1.15, 1.15]
         } else {
@@ -404,6 +532,7 @@ fn draw_lfo_visual(dl: &mut DisplayList, area: Rect, visual: &ModuleVisualView, 
 
 fn draw_filter_visual(dl: &mut DisplayList, area: Rect, visual: &ModuleVisualView, theme: &Theme) {
     let ModuleVisualView::Filter {
+        name,
         label,
         mode_label,
         freq_axis,
@@ -428,7 +557,8 @@ fn draw_filter_visual(dl: &mut DisplayList, area: Rect, visual: &ModuleVisualVie
             (*mode_label, accent),
             (mix_txt.as_str(), theme.accent.routing),
         ];
-        draw_badge_header(dl, hdr, &badges, label, None, accent, theme);
+        let title = concise_header_title(label, name, "Filter", &[mode_label]);
+        draw_badge_header(dl, hdr, &badges, &title, None, accent, theme);
         draw_filter_plot(
             dl,
             plot,
@@ -472,7 +602,7 @@ fn draw_vca_visual(dl: &mut DisplayList, area: Rect, visual: &ModuleVisualView, 
             dl,
             hdr,
             &[("VCA", accent), (mode_tag, accent)],
-            name,
+            non_redundant_name(name, "VCA"),
             Some(&right),
             accent,
             theme,
@@ -483,6 +613,7 @@ fn draw_vca_visual(dl: &mut DisplayList, area: Rect, visual: &ModuleVisualView, 
 
 fn draw_drive_visual(dl: &mut DisplayList, area: Rect, visual: &ModuleVisualView, theme: &Theme) {
     let ModuleVisualView::Drive {
+        name,
         label,
         mode,
         mode_label,
@@ -500,11 +631,12 @@ fn draw_drive_visual(dl: &mut DisplayList, area: Rect, visual: &ModuleVisualView
             DriveMode::HardClip => theme.accent.alert,
             DriveMode::Tape => theme.blend(theme.accent.warning_key, theme.accent.alert, 0.45),
         };
+        let title = concise_header_title(label, name, "Drive", &[mode_label]);
         draw_badge_header(
             dl,
             hdr,
             &[("DRV", accent), (*mode_label, accent)],
-            label,
+            &title,
             None,
             accent,
             theme,
@@ -537,7 +669,15 @@ fn draw_lofi_visual(dl: &mut DisplayList, area: Rect, visual: &ModuleVisualView,
             (rate_label.as_str(), theme.accent.routing),
             (mix_txt.as_str(), theme.accent.focus),
         ];
-        draw_badge_header(dl, hdr, &badges, name, None, accent, theme);
+        draw_badge_header(
+            dl,
+            hdr,
+            &badges,
+            non_redundant_name(name, "LoFi"),
+            None,
+            accent,
+            theme,
+        );
         draw_bipolar_transfer_plot(dl, plot, transfer_curve, [-1.2, 1.2], accent, theme);
     });
 }
@@ -581,7 +721,15 @@ fn draw_resonator_visual(
             (bri_txt.as_str(), theme.accent.warning_key),
             (mix_txt.as_str(), theme.text.secondary),
         ];
-        draw_badge_header(dl, hdr, &badges, name, None, accent, theme);
+        draw_badge_header(
+            dl,
+            hdr,
+            &badges,
+            non_redundant_name(name, "Resonator"),
+            None,
+            accent,
+            theme,
+        );
         draw_resonator_plot(dl, plot, modes, freq_axis, accent, theme);
     });
 }

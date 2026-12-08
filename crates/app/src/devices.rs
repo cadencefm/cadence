@@ -137,28 +137,6 @@ pub(crate) const fn auto_buffer_label() -> &'static str {
     "Auto (SR-scaled)"
 }
 
-/// Cycle `[None, Some(items[0]), Some(items[1]), ...]` cyclically by `dir`.
-pub(crate) fn cycle_optional<T: PartialEq + Clone>(
-    items: &[T],
-    current: Option<&T>,
-    dir: isize,
-) -> Option<T> {
-    if items.is_empty() {
-        return None;
-    }
-    let total = items.len() + 1;
-    let cur_idx = match current {
-        None => 0,
-        Some(val) => items.iter().position(|x| x == val).map_or(0, |i| i + 1),
-    };
-    let next_idx = (cur_idx as isize + dir).rem_euclid(total as isize) as usize;
-    if next_idx == 0 {
-        None
-    } else {
-        items.get(next_idx - 1).cloned()
-    }
-}
-
 impl App {
     /// Update the discovered OS audio hardware inventory and active stream metadata from the host.
     pub fn set_audio_inventory(&mut self, inv: AudioInventory) {
@@ -280,20 +258,6 @@ impl App {
         self.go_to_deck(layout::Deck::song(layout::DeckKind::Midi));
     }
 
-    pub(crate) fn step_devices_tab(&mut self, delta: i32) {
-        self.devices.tab = self.devices.tab.cycle(delta);
-        self.status = match self.devices.tab {
-            DevicesTab::Audio => {
-                "Devices · Audio · H/L tab · j/k row · w/b group · e edit · Enter pick/run · r rescan"
-                    .into()
-            }
-            DevicesTab::Midi => {
-                "Devices · MIDI · H/L tab · j/k row · w/b group · e edit · Enter pick/learn · a add · r rescan"
-                    .into()
-            }
-        };
-    }
-
     pub(crate) fn set_audio_output_choice(&mut self, next: Option<String>) -> Outcome {
         self.config.audio_output_device = next.clone();
         self.settings_ui.config_dirty = true;
@@ -315,7 +279,7 @@ impl App {
         self.maybe_persist_config();
         self.recording.last_input_failed = false;
         self.status = match &next {
-            Some(name) => format!("Audio Input → {name} · t a records · t i monitor"),
+            Some(name) => format!("Audio Input → {name} · T pie records & monitors"),
             None => "Audio Input → None (input stream closed)".into(),
         };
         Outcome {
@@ -414,7 +378,6 @@ impl App {
         out.merge(self.stop_preview_audition_silent());
         let step = self.transport.step;
         self.live.playing = false;
-        self.live.playing = false;
         self.devices.last_overloaded = false;
         if self.recording.is_active() {
             self.recording.reset();
@@ -445,74 +408,7 @@ impl App {
         })
     }
 
-    /// `Mode::Edit` (`h`/`l`) value cycling for the focused `Devices · Audio` row.
-    pub(crate) fn adjust_audio_deck_row(&mut self, dir: isize) -> Result<Outcome> {
-        let total = AudioDeckRow::ALL.len();
-        self.devices.cursor = self.devices.cursor.min(total - 1);
-        let Some(row) = AudioDeckRow::from_index(self.devices.cursor) else {
-            return Ok(Outcome::default());
-        };
-        match row {
-            AudioDeckRow::Output => {
-                let names: Vec<String> = self
-                    .devices
-                    .inventory
-                    .outputs
-                    .iter()
-                    .map(|d| d.name.clone())
-                    .collect();
-                if names.is_empty() && self.config.audio_output_device.is_none() {
-                    self.status = "No audio outputs discovered · press r to rescan".into();
-                    return Ok(Outcome::default());
-                }
-                let next = cycle_optional(&names, self.config.audio_output_device.as_ref(), dir);
-                Ok(self.set_audio_output_choice(next))
-            }
-            AudioDeckRow::Input => {
-                let names: Vec<String> = self
-                    .devices
-                    .inventory
-                    .inputs
-                    .iter()
-                    .map(|d| d.name.clone())
-                    .collect();
-                if names.is_empty() && self.config.audio_input_device.is_none() {
-                    self.status = "No audio inputs discovered · press r to rescan".into();
-                    return Ok(Outcome::default());
-                }
-                let next = cycle_optional(&names, self.config.audio_input_device.as_ref(), dir);
-                Ok(self.set_audio_input_choice(next))
-            }
-            AudioDeckRow::InputMode => {
-                let next = self.config.audio_input_mode.cycle(dir as i32);
-                Ok(self.set_audio_input_mode_choice(next))
-            }
-            AudioDeckRow::InputMonitor => {
-                let next = self.config.audio_input_monitor.cycle(dir as i32);
-                Ok(self.set_audio_input_monitor_choice(next))
-            }
-            AudioDeckRow::LatencyTrim => {
-                let next = self.config.audio_input_latency_ms + dir as f32;
-                Ok(self.set_audio_latency_trim_ms(next))
-            }
-            AudioDeckRow::SampleRate => {
-                let rates = self.available_sample_rates();
-                let next = cycle_optional(&rates, self.config.audio_sample_rate.as_ref(), dir);
-                Ok(self.set_audio_sample_rate_choice(next))
-            }
-            AudioDeckRow::BufferSize => {
-                let sizes = self.available_buffer_sizes();
-                let next = cycle_optional(&sizes, self.config.audio_buffer_size.as_ref(), dir);
-                Ok(self.set_audio_buffer_size_choice(next))
-            }
-            AudioDeckRow::AudioPanic | AudioDeckRow::RestartAudio | AudioDeckRow::RescanDevices => {
-                self.status = format!("Press Enter to run {}", row.label());
-                Ok(Outcome::default())
-            }
-        }
-    }
-
-    /// Universal reset (`Backspace` in `Mode::Edit`) for the focused `Devices · Audio` row.
+    /// Reset the focused `Devices · Audio` row to its default configuration.
     pub(crate) fn reset_audio_deck_row(&mut self) -> Result<Outcome> {
         let total = AudioDeckRow::ALL.len();
         self.devices.cursor = self.devices.cursor.min(total - 1);
@@ -570,15 +466,5 @@ impl App {
         } else {
             (self.devices.cursor + delta as usize).min(total - 1)
         };
-    }
-
-    pub(crate) fn jump_audio_deck_group(&mut self, forward: bool) {
-        let total = AudioDeckRow::ALL.len();
-        self.devices.cursor = self.devices.cursor.min(total - 1);
-        if let Some(next) =
-            crate::jump_group_index(&AudioDeckRow::GROUPS, self.devices.cursor, forward)
-        {
-            self.devices.cursor = next;
-        }
     }
 }

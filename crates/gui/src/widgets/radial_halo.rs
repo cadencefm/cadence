@@ -6,7 +6,10 @@
 //! [`HitShape::AnnulusArc`] Fitts's-Law wedges alongside exact capsule [`Rect`] hit targets.
 
 use crate::display::{DisplayList, QuadStyle, Rect, TextAlign};
-use crate::hit::{eval_quad_bezier, HitTarget, RadialHit};
+use crate::hit::{
+    eval_quad_bezier, ArrangeHit, BankHit, EffectHit, GraphHit, HitMap, HitTarget, MacroHit,
+    MixerHit, ObjectHit, PatternHit, RackHit, RadialHit, SampleHit, TakeHit,
+};
 use crate::metrics::UiMetrics;
 use crate::theme::{Color, Theme};
 use crate::widgets::layout_stack::{Dock, VStack};
@@ -15,7 +18,8 @@ use crate::widgets::primitives::{
     draw_safe_tag_ui, measure_pill_width_ui, mono_text_width_ui, NormGaugeSpec, PillStyle,
 };
 use cadence_app::view::{
-    OverlayView, RadialAnchor, RadialHaloView, RadialPetalKindView, RadialPetalView,
+    FocusedEntityAnchor, MixerSlot, OverlayView, RadialAnchor, RadialHaloView, RadialPetalKindView,
+    RadialPetalView,
 };
 use std::f32::consts::{FRAC_PI_2, TAU};
 use std::time::{Duration, Instant};
@@ -100,10 +104,200 @@ pub fn radial_sector_for_ray(
     Some(sector)
 }
 
+/// Resolve the focal `[x, y]` origin for a [`RadialAnchor`] against the already-rendered
+/// deck [`HitMap`] (falling back cleanly to `focused_deck_rect` center when an entity is scrolled
+/// off-screen, or `viewport` center for global workspace leaders).
+pub fn resolve_radial_anchor_point(
+    viewport: Rect,
+    focused_deck_rect: Option<Rect>,
+    hits: Option<&HitMap>,
+    anchor: RadialAnchor,
+) -> [f32; 2] {
+    let deck_fallback = || focused_deck_rect.map_or_else(|| viewport.center(), Rect::center);
+    match anchor {
+        RadialAnchor::Screen(pt) if pt[0].is_finite() && pt[1].is_finite() => pt,
+        RadialAnchor::WindowCenter => viewport.center(),
+        RadialAnchor::Screen(_) | RadialAnchor::FocusedDeck => deck_fallback(),
+        RadialAnchor::FocusedEntity(entity) => hits
+            .and_then(|hm| resolve_focused_entity_hit_center(hm, focused_deck_rect, entity))
+            .unwrap_or_else(deck_fallback),
+    }
+}
+
+fn resolve_focused_entity_hit_center(
+    hits: &HitMap,
+    focused_deck_rect: Option<Rect>,
+    entity: FocusedEntityAnchor,
+) -> Option<[f32; 2]> {
+    let find_rect = |pred: &dyn Fn(HitTarget) -> bool| -> Option<Rect> {
+        for entry in hits.entries().iter().rev() {
+            if !pred(entry.target) {
+                continue;
+            }
+            let vis = entry.bounds.intersect(entry.clip);
+            if vis.is_empty() {
+                continue;
+            }
+            if let Some(dr) = focused_deck_rect {
+                let clipped = vis.intersect(dr);
+                if clipped.is_empty() {
+                    continue;
+                }
+                return Some(clipped);
+            }
+            return Some(vis);
+        }
+        None
+    };
+
+    let rect = match entity {
+        FocusedEntityAnchor::ArrangePlacement { placement_id } => find_rect(&|t| {
+            matches!(
+                t,
+                HitTarget::Arrange(ArrangeHit::Placement {
+                    placement_id: pid,
+                    ..
+                }) if pid == placement_id
+            )
+        }),
+        FocusedEntityAnchor::ArrangeLane { lane_id } => find_rect(&|t| {
+            matches!(
+                t,
+                HitTarget::Arrange(ArrangeHit::LaneHeader { lane_id: lid }) if lid == lane_id
+            )
+        }),
+        FocusedEntityAnchor::ArrangeSection { instance_id } => find_rect(&|t| {
+            matches!(
+                t,
+                HitTarget::Arrange(ArrangeHit::SectionBand { instance_id: iid }) if iid == instance_id
+            )
+        }),
+        FocusedEntityAnchor::PatternStep {
+            step,
+            voice,
+            source_node_id,
+        } => find_rect(&|t| {
+            matches!(
+                t,
+                HitTarget::Pattern(PatternHit::NoteBar {
+                    step: s,
+                    voice: v,
+                    ..
+                }) if s == step && v == voice
+            )
+        })
+        .or_else(|| {
+            find_rect(&|t| {
+                matches!(
+                    t,
+                    HitTarget::Pattern(PatternHit::NoteBar { step: s, .. })
+                        | HitTarget::Pattern(PatternHit::RhythmPad { step: s })
+                        | HitTarget::Pattern(PatternHit::ValuePoint { index: s })
+                        if s == step
+                )
+            })
+        })
+        .or_else(|| {
+            source_node_id.and_then(|nid| {
+                find_rect(&|t| {
+                    matches!(
+                        t,
+                        HitTarget::Pattern(PatternHit::SourceChip { node_id }) if node_id == nid
+                    )
+                })
+            })
+        }),
+        FocusedEntityAnchor::RackControlRow(idx) => {
+            find_rect(&|t| t == HitTarget::Rack(RackHit::ControlRow(idx)))
+        }
+        FocusedEntityAnchor::RackModulePill(idx) => {
+            find_rect(&|t| t == HitTarget::Rack(RackHit::ModulePill(idx)))
+        }
+        FocusedEntityAnchor::RackPatchbayNode { module_id } => find_rect(&|t| {
+            matches!(
+                t,
+                HitTarget::Rack(RackHit::PatchbayNode { module_id: mid, .. }) if mid == module_id
+            )
+        }),
+        FocusedEntityAnchor::RackPatchbayCable { cable_id } => {
+            find_rect(&|t| t == HitTarget::Rack(RackHit::PatchbayCable { cable_id }))
+        }
+        FocusedEntityAnchor::RackZonePill(idx) => {
+            find_rect(&|t| t == HitTarget::Rack(RackHit::ZonePill(idx)))
+        }
+        FocusedEntityAnchor::EffectControlRow(idx) => {
+            find_rect(&|t| t == HitTarget::Effect(EffectHit::ControlRow(idx)))
+        }
+        FocusedEntityAnchor::MixerSlot { channel, slot } => {
+            let primary = match slot {
+                MixerSlot::Fader => find_rect(&|t| t == HitTarget::Mixer(MixerHit::Fader(channel))),
+                MixerSlot::Pan => find_rect(&|t| t == HitTarget::Mixer(MixerHit::Pan(channel))),
+                MixerSlot::Insert(_)
+                | MixerSlot::Send(_)
+                | MixerSlot::Output
+                | MixerSlot::Duck(_) => {
+                    find_rect(&|t| t == HitTarget::Mixer(MixerHit::DetailRow { channel, slot }))
+                }
+            };
+            primary.or_else(|| find_rect(&|t| t == HitTarget::Mixer(MixerHit::Strip(channel))))
+        }
+        FocusedEntityAnchor::SampleSliceOrToolbar {
+            slice_index,
+            toolbar_index,
+        } => slice_index
+            .and_then(|idx| find_rect(&|t| t == HitTarget::Sample(SampleHit::SliceFlag(idx))))
+            .or_else(|| {
+                find_rect(&|t| t == HitTarget::Sample(SampleHit::ToolbarField(toolbar_index)))
+            }),
+        FocusedEntityAnchor::BankLaunchSlot { lane_idx, slot_idx } => {
+            find_rect(&|t| t == HitTarget::Bank(BankHit::LaunchSlot { lane_idx, slot_idx }))
+        }
+        FocusedEntityAnchor::BankMaterialRow(idx) => {
+            find_rect(&|t| t == HitTarget::Bank(BankHit::MaterialRow(idx)))
+        }
+        FocusedEntityAnchor::GraphNode {
+            is_composition,
+            col,
+            row,
+        } => {
+            if is_composition {
+                find_rect(&|t| t == HitTarget::Graph(GraphHit::CompNode { col, row }))
+            } else {
+                find_rect(&|t| t == HitTarget::Graph(GraphHit::SignalNode { col, row }))
+            }
+        }
+        FocusedEntityAnchor::MacroDial(slot) => {
+            find_rect(&|t| t == HitTarget::Macros(MacroHit::Dial(slot)))
+        }
+        FocusedEntityAnchor::ObjectControlRow(idx) => {
+            find_rect(&|t| t == HitTarget::Object(ObjectHit::ControlRow(idx)))
+        }
+        FocusedEntityAnchor::TakeBar(idx) => {
+            find_rect(&|t| t == HitTarget::Take(TakeHit::BarCard(idx)))
+        }
+    }?;
+
+    Some(rect.center())
+}
+
 /// Compute relaxed, non-overlapping, viewport-clamped capsule geometry for `view`.
 pub fn compute_radial_layout(
     viewport: Rect,
     focused_deck_rect: Option<Rect>,
+    view: &RadialHaloView,
+    ui: &UiMetrics,
+    bloom_t: f32,
+    theme: &Theme,
+) -> RadialLayout {
+    compute_radial_layout_with_hits(viewport, focused_deck_rect, None, view, ui, bloom_t, theme)
+}
+
+/// Compute relaxed, non-overlapping, viewport-clamped capsule geometry resolving
+/// [`RadialAnchor::FocusedEntity`] against `hits`.
+pub fn compute_radial_layout_with_hits(
+    viewport: Rect,
+    focused_deck_rect: Option<Rect>,
+    hits: Option<&HitMap>,
     view: &RadialHaloView,
     ui: &UiMetrics,
     bloom_t: f32,
@@ -116,12 +310,7 @@ pub fn compute_radial_layout(
         1.0
     };
 
-    let raw_anchor = match view.anchor {
-        RadialAnchor::Screen(pt) if pt[0].is_finite() && pt[1].is_finite() => pt,
-        RadialAnchor::Screen(_) | RadialAnchor::FocusedDeck => {
-            focused_deck_rect.map_or_else(|| viewport.center(), Rect::center)
-        }
-    };
+    let raw_anchor = resolve_radial_anchor_point(viewport, focused_deck_rect, hits, view.anchor);
 
     let n = view.petals.len();
     let has_sculpt = view
@@ -130,11 +319,13 @@ pub fn compute_radial_layout(
         .any(|p| matches!(p.kind, RadialPetalKindView::Sculpt { .. }));
 
     // Adaptively scale down radial orbit & capsule extents when `viewport` is compact relative to `ui_scale`
-    // (e.g. `800x520` minimum window at `150%` UI scale) so all capsules and the crown fit cleanly on screen.
+    // (e.g. `800x520` minimum window at `150%` UI scale) so all capsules and the crown fit cleanly on screen,
+    // while damping orbital radius growth at `135%–150%` so element radials stay tightly grouped around their target.
     let fit_v = ((viewport.h - 24.0).max(240.0) / (460.0 * s)).clamp(0.54, 1.0);
     let fit_h = ((viewport.w - 24.0).max(320.0) / (680.0 * s)).clamp(0.58, 1.0);
     let fit = fit_v.min(fit_h);
     let es = s * fit;
+    let orbit_s = (1.0 + (s - 1.0) * 0.55).clamp(0.85, 1.28) * fit;
 
     let action_h = (28.0 * es)
         .max((theme.font.body * 1.65).min(28.0 * s))
@@ -142,21 +333,22 @@ pub fn compute_radial_layout(
     let sculpt_h = (44.0 * es)
         .max((theme.font.body * 2.55).min(44.0 * s))
         .ceil();
-    let max_w = ((256.0 * es).min((viewport.w * 0.34).max(128.0))).ceil();
+    let max_w = ((246.0 * es).min((viewport.w * 0.34).max(128.0))).ceil();
     let base_w = (if has_sculpt {
-        (178.0 * es).ceil()
+        (172.0 * es).ceil()
     } else {
-        (152.0 * es).ceil()
+        (146.0 * es).ceil()
     })
     .min(max_w);
 
-    let inner_void_r = ((if view.compact { 38.0 } else { 44.0 }) * es).ceil();
-    let density_boost = (n.saturating_sub(4) as f32) * 11.0 * es;
-    let sculpt_boost = if has_sculpt { 18.0 * es } else { 0.0 };
+    let inner_void_r = ((if view.compact { 34.0 } else { 40.0 }) * orbit_s).ceil();
+    let density_boost = (n.saturating_sub(4) as f32) * 9.5 * orbit_s;
+    let sculpt_boost = if has_sculpt { 14.0 * orbit_s } else { 0.0 };
     let max_orbit_y = ((viewport.h - sculpt_h * 2.0 - 72.0 * fit) * 0.5).max(inner_void_r + 18.0);
-    let orbit_r = (((if view.compact { 84.0 } else { 94.0 }) * es + density_boost + sculpt_boost)
-        .min(max_orbit_y))
-        * bloom;
+    let orbit_r =
+        (((if view.compact { 76.0 } else { 86.0 }) * orbit_s + density_boost + sculpt_boost)
+            .min(max_orbit_y))
+            * bloom;
 
     // Measure individual capsule rects before collision relaxation around origin (0, 0).
     let mut local_rects = Vec::with_capacity(n);
@@ -463,13 +655,20 @@ pub fn draw_radial_halo(
         return;
     }
 
-    // 1. Full-viewport backdrop hit target (left-click re-anchors to sibling or dismisses).
-    dl.push_hit_rect(viewport, HitTarget::Radial(RadialHit::Backdrop));
-    if !view.compact {
-        dl.fill(viewport, theme.scrim(0.28));
-    }
+    let layout = compute_radial_layout_with_hits(
+        viewport,
+        focused_deck_rect,
+        Some(dl.hits()),
+        view,
+        ui,
+        bloom_t,
+        theme,
+    );
 
-    let layout = compute_radial_layout(viewport, focused_deck_rect, view, ui, bloom_t, theme);
+    // 1. Full-viewport backdrop hit target + subtle translucent radial scrim across all open radials.
+    dl.push_hit_rect(viewport, HitTarget::Radial(RadialHit::Backdrop));
+    dl.fill(viewport, theme.radial_scrim());
+
     let s = ui.ui_scale.clamp(0.85, 1.50);
 
     // 2. Viewport-clamping dashed quadratic Bézier tether when displaced `> 8px`.
@@ -741,10 +940,12 @@ fn draw_petal_capsule(
             .min(theme.radii.pill * 1.35)
             .max(theme.radii.badge),
     };
-    let border_w = if petal.is_selected && !disabled {
-        1.6
-    } else {
+    let border_w = if disabled {
         1.0
+    } else if petal.is_selected {
+        1.75
+    } else {
+        1.25
     };
     let emissive = if petal.is_selected && !disabled {
         theme.glow.focus_border * 0.55

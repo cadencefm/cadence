@@ -21,7 +21,7 @@ mod take;
 #[cfg(test)]
 mod tests;
 
-pub use crate::{DevicesTab, MixerSlot, RackTab};
+pub use crate::{DevicesTab, MixerSlot, ObjectStageMode, RackTab};
 pub use arrange::{
     compute_placement_density_bins, ArrangeBarView, ArrangeDeckView, ArrangeEvalNote,
     ArrangeEvaluatedView, ArrangeLaneRow, ArrangeMark, ArrangeOverrideRow, ArrangePlacementBlock,
@@ -59,10 +59,11 @@ pub use effect::{DelayTapView, EffectDeckView, EffectVisualView, FilterEnvVisual
 pub(crate) use graph::GraphCable;
 pub use graph::{GraphColumn, GraphDeckView, GraphEdge, GraphEdgeKind, GraphNode, GraphTarget};
 pub use instrument::{
-    ControlDriverPillKind, ControlView, InstrumentDeckView, InstrumentVisualView, ModuleVisualView,
-    ObjectDeckView, ObjectPreviewNote, ObjectPreviewView, OutputDeckView, PatchbayCableKind,
-    PatchbayCableView, PatchbayColumnView, PatchbayDeckView, PatchbayNodeView, RackDeckView,
-    RackModulePillView, RackZoneSourceKind, RackZoneView,
+    ConductorOrbitRing, ConductorOrbitView, ControlDriverPillKind, ControlView, InstrumentDeckView,
+    InstrumentVisualView, ModuleVisualView, ObjectChainPillView, ObjectDeckView, ObjectPreviewNote,
+    ObjectPreviewView, OrbitNoteDot, OutputDeckView, PatchbayCableKind, PatchbayCableView,
+    PatchbayColumnView, PatchbayDeckView, PatchbayNodeView, RackDeckView, RackModulePillView,
+    RackZoneSourceKind, RackZoneView,
 };
 pub(crate) use live_params::Driven;
 pub use macros::{MacroBindingView, MacroSlotView, MacroTargetKind, MacrosDeckView};
@@ -76,9 +77,9 @@ pub use mixer::{
     mixer_detail_visible_rows_for_height, MixerChannelView, MixerDeckView, MixerRole,
 };
 pub use overlays::{
-    FileHubBadgeTone, FileHubRowView, FileHubView, HelpEntry, HelpTab, HelpView, OverlayView,
-    RadialAnchor, RadialHaloView, RadialPetalKindView, RadialPetalView, SettingsRowView,
-    SettingsView, HELP_ENTRIES,
+    FileHubBadgeTone, FileHubRowView, FileHubView, FocusedEntityAnchor, HelpEntry, HelpTab,
+    HelpView, OverlayView, RadialAnchor, RadialHaloView, RadialPetalKindView, RadialPetalView,
+    SettingsRowView, SettingsView, HELP_ENTRIES,
 };
 pub use pattern::{
     ComposeContinuationView, ComposePetalView, GhostNoteView, PatternConsumerChip,
@@ -92,7 +93,7 @@ pub use take::{TakeBarSummary, TakeDeckView, TakeEventMarker};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UiModeKind {
     Normal,
-    Edit,
+    Compose,
     Jam,
     Overlay,
 }
@@ -883,9 +884,10 @@ impl App {
                 };
                 DeckView::Effect(self.build_effect_view(id, cursor, snapshot))
             }
-            DeckKind::Placement | DeckKind::Lane | DeckKind::Channel => {
+            DeckKind::Placement | DeckKind::Section | DeckKind::Lane | DeckKind::Channel => {
                 let detail = match deck.target {
                     Target::Placement(id) => Detail::Placement(id),
+                    Target::Section(id) => Detail::Section(id),
                     Target::Lane(id) => Detail::Lane(id),
                     Target::Channel(ch) => Detail::Channel(ch),
                     _ => self.detail,

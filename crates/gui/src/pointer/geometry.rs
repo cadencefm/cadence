@@ -65,12 +65,9 @@ pub(super) fn cursor_for_target(target: HitTarget, frame: &FrameView) -> Pointer
             RackHit::PatchbayPort { .. } | RackHit::FilterHandle | RackHit::EnvPoint(_) => {
                 PointerCursorKind::Crosshair
             }
-            RackHit::ControlRow(row) => {
-                if find_instrument_view(frame)
-                    .and_then(|v| v.controls.get(row))
-                    .is_some_and(control_view_is_draggable)
-                {
-                    PointerCursorKind::EwResize
+            RackHit::ControlRow(_) => {
+                if find_control_view(target, frame).is_some_and(control_view_is_draggable) {
+                    PointerCursorKind::NsResize
                 } else {
                     PointerCursorKind::Pointer
                 }
@@ -83,11 +80,9 @@ pub(super) fn cursor_for_target(target: HitTarget, frame: &FrameView) -> Pointer
             | EffectHit::DriveHandle => PointerCursorKind::Crosshair,
             EffectHit::BypassToggle => PointerCursorKind::Pointer,
             EffectHit::ControlRow(row) => {
-                if find_effect_view(frame)
-                    .and_then(|v| v.controls.get(row))
-                    .is_some_and(control_view_is_draggable)
-                {
-                    PointerCursorKind::EwResize
+                let _ = row;
+                if find_control_view(target, frame).is_some_and(control_view_is_draggable) {
+                    PointerCursorKind::NsResize
                 } else {
                     PointerCursorKind::Pointer
                 }
@@ -107,7 +102,8 @@ pub(super) fn cursor_for_target(target: HitTarget, frame: &FrameView) -> Pointer
         },
         HitTarget::Sample(h) => match h {
             SampleHit::WaveformCanvas => PointerCursorKind::Crosshair,
-            SampleHit::MinimapCanvas | SampleHit::ToolbarField(_) => PointerCursorKind::Pointer,
+            SampleHit::MinimapCanvas => PointerCursorKind::Pointer,
+            SampleHit::ToolbarField(_) => PointerCursorKind::NsResize,
             SampleHit::SliceFlag(_)
             | SampleHit::CropStart
             | SampleHit::CropEnd
@@ -126,16 +122,20 @@ pub(super) fn cursor_for_target(target: HitTarget, frame: &FrameView) -> Pointer
             MacroHit::BindingRow { .. } => PointerCursorKind::Pointer,
         },
         HitTarget::Devices(_) | HitTarget::Take(_) => PointerCursorKind::Pointer,
-        HitTarget::Object(ObjectHit::ControlRow(row)) => {
-            if find_object_view(frame)
-                .and_then(|v| v.controls.get(row))
-                .is_some_and(control_view_is_draggable)
-            {
-                PointerCursorKind::EwResize
-            } else {
-                PointerCursorKind::Pointer
+        HitTarget::Object(h) => match h {
+            ObjectHit::ControlRow(_) => {
+                if find_control_view(target, frame).is_some_and(control_view_is_draggable) {
+                    PointerCursorKind::NsResize
+                } else {
+                    PointerCursorKind::Pointer
+                }
             }
-        }
+            ObjectHit::OrbitPhaseHandle { .. } => PointerCursorKind::Grab,
+            ObjectHit::StageMode(_)
+            | ObjectHit::WrapChain
+            | ObjectHit::OrbitPartPill { .. }
+            | ObjectHit::ExceptionBar { .. } => PointerCursorKind::Pointer,
+        },
         HitTarget::Overlay(h) => match h {
             OverlayHit::Backdrop | OverlayHit::Card => PointerCursorKind::Default,
             OverlayHit::Tab(_)
@@ -304,13 +304,49 @@ pub(super) fn find_object_view(frame: &FrameView) -> Option<&cadence_app::view::
 pub(super) fn control_view_is_draggable(ctrl: &ControlView) -> bool {
     ctrl.address
         .is_some_and(|addr| matches!(addr, ParamAddress::Macro { .. }) || ctrl.normalized.is_some())
+        || (!ctrl.is_chain_item && ctrl.steppable)
+}
+
+pub(super) fn pattern_view_can_edit_notes(pat: &PatternDeckView) -> bool {
+    matches!(pat.content, PatternContentView::Notes { .. })
+        && (pat.editable_literal || pat.is_variation || pat.is_placement_scope)
+}
+
+pub(super) fn orbit_placement_start_step(frame: &FrameView, placement_id: u64) -> Option<u32> {
+    if let Some(arr) = find_arrange_view(frame) {
+        for lane in &arr.lanes {
+            if let Some(pl) = lane.placements.iter().find(|p| p.id == placement_id) {
+                return Some(pl.start_step);
+            }
+        }
+    }
+    if find_object_view(frame)
+        .and_then(|o| o.orbit.as_ref())
+        .is_some_and(|orb| orb.rings.iter().any(|r| r.placement_id == placement_id))
+    {
+        return Some(0);
+    }
+    None
+}
+
+fn find_control_in(controls: &[ControlView], row: usize) -> Option<&ControlView> {
+    controls
+        .iter()
+        .find(|c| c.control_index == row)
+        .or_else(|| controls.get(row))
 }
 
 pub(super) fn find_control_view(target: HitTarget, frame: &FrameView) -> Option<&ControlView> {
     match target {
-        HitTarget::Rack(RackHit::ControlRow(row)) => find_instrument_view(frame)?.controls.get(row),
-        HitTarget::Effect(EffectHit::ControlRow(row)) => find_effect_view(frame)?.controls.get(row),
-        HitTarget::Object(ObjectHit::ControlRow(row)) => find_object_view(frame)?.controls.get(row),
+        HitTarget::Rack(RackHit::ControlRow(row)) => {
+            find_control_in(&find_instrument_view(frame)?.controls, row)
+        }
+        HitTarget::Effect(EffectHit::ControlRow(row)) => {
+            find_control_in(&find_effect_view(frame)?.controls, row)
+        }
+        HitTarget::Object(ObjectHit::ControlRow(row)) => {
+            find_control_in(&find_object_view(frame)?.controls, row)
+        }
         _ => None,
     }
 }
@@ -390,6 +426,7 @@ pub(super) fn is_target_draggable(target: HitTarget, frame: &FrameView) -> bool 
         )
         | HitTarget::Pattern(
             PatternHit::StepRuler
+            | PatternHit::NoteBar { .. }
             | PatternHit::NoteResizeRight { .. }
             | PatternHit::VelocityStem { .. }
             | PatternHit::ValuePoint { .. }
@@ -398,12 +435,14 @@ pub(super) fn is_target_draggable(target: HitTarget, frame: &FrameView) -> bool 
         | HitTarget::Sample(
             SampleHit::WaveformCanvas
             | SampleHit::MinimapCanvas
+            | SampleHit::ToolbarField(_)
             | SampleHit::CropStart
             | SampleHit::CropEnd
             | SampleHit::LoopStart
             | SampleHit::LoopEnd
             | SampleHit::SliceFlag(_),
-        ) => true,
+        )
+        | HitTarget::Object(ObjectHit::OrbitPhaseHandle { .. }) => true,
         HitTarget::Rack(RackHit::ControlRow(_))
         | HitTarget::Effect(EffectHit::ControlRow(_))
         | HitTarget::Object(ObjectHit::ControlRow(_)) => {
@@ -583,4 +622,328 @@ pub(super) fn find_nearest_input_port(
         }
     }
     best.map(|(id, anchor, _)| (id, anchor))
+}
+
+pub(super) fn primary_param_for_hit(
+    target: HitTarget,
+    app: &App,
+    frame: &FrameView,
+) -> Option<ParamAddress> {
+    match target {
+        HitTarget::Rack(RackHit::ControlRow(_))
+        | HitTarget::Effect(EffectHit::ControlRow(_))
+        | HitTarget::Object(ObjectHit::ControlRow(_)) => {
+            find_control_view(target, frame).and_then(|c| c.address)
+        }
+        HitTarget::Mixer(MixerHit::Fader(channel)) => Some(ParamAddress::Channel {
+            channel,
+            param: ChannelParam::Gain,
+        }),
+        HitTarget::Mixer(MixerHit::Pan(channel)) => Some(ParamAddress::Channel {
+            channel,
+            param: ChannelParam::Pan,
+        }),
+        HitTarget::Mixer(MixerHit::DetailRow {
+            channel,
+            slot: MixerSlot::Send(send_idx),
+        }) => resolve_mixer_send_param(channel, send_idx, app, frame).map(|(addr, _)| addr),
+        HitTarget::Macros(MacroHit::Dial(index)) => Some(ParamAddress::Macro { index }),
+        HitTarget::Rack(RackHit::PatchbayCable { cable_id }) => find_instrument_view(frame)
+            .and_then(|inst| match &inst.visual {
+                InstrumentVisualView::Rack(r) => Some(ParamAddress::Cable {
+                    instrument: inst.id,
+                    zone: r.active_zone_id,
+                    cable: cable_id,
+                }),
+                InstrumentVisualView::Missing => None,
+            }),
+        HitTarget::Rack(RackHit::FilterHandle) => {
+            let inst = find_instrument_view(frame)?;
+            let (zone, module) =
+                resolve_rack_module_id(inst, ModuleKindTag::Filter, ModuleParam::Cutoff)?;
+            Some(ParamAddress::Module {
+                instrument: inst.id,
+                zone,
+                module,
+                param: ModuleParam::Cutoff,
+            })
+        }
+        HitTarget::Rack(RackHit::EnvPoint(stage)) => {
+            let inst = find_instrument_view(frame)?;
+            let (zone, module) =
+                resolve_rack_module_id(inst, ModuleKindTag::Env, ModuleParam::Attack)?;
+            let param = match stage {
+                0 | 1 => ModuleParam::Attack,
+                2 => ModuleParam::Decay,
+                _ => ModuleParam::Release,
+            };
+            Some(ParamAddress::Module {
+                instrument: inst.id,
+                zone,
+                module,
+                param,
+            })
+        }
+        HitTarget::Effect(h) => {
+            let fx = find_effect_view(frame)?;
+            let param = match h {
+                EffectHit::FilterCutoffHandle => EffectParam::Cutoff,
+                EffectHit::EqBandHandle(EqBandKind::Hpf) => EffectParam::Hpf,
+                EffectHit::EqBandHandle(EqBandKind::Low) => EffectParam::Low,
+                EffectHit::EqBandHandle(EqBandKind::Mid) => EffectParam::MidFreq,
+                EffectHit::EqBandHandle(EqBandKind::High) => EffectParam::High,
+                EffectHit::DynamicsThresholdHandle => match &fx.visual {
+                    EffectVisualView::Limiter { .. } => EffectParam::Ceiling,
+                    _ => EffectParam::Threshold,
+                },
+                EffectHit::DriveHandle => EffectParam::Drive,
+                _ => return None,
+            };
+            Some(ParamAddress::Effect {
+                device: fx.id,
+                param,
+            })
+        }
+        _ => None,
+    }
+}
+
+pub(super) fn build_hovered_context(
+    pos: [f32; 2],
+    hover: Option<HoverState>,
+    app: &App,
+    frame: &FrameView,
+    hits: &HitMap,
+) -> cadence_app::pointer::HoveredContext {
+    use cadence_app::pointer::{HoveredContext, HoveredEntity};
+
+    let spot = hover.and_then(|h| resolve_spot_at(pos[0], pos[1], h.target, frame, hits));
+    let deck = resolve_deck_at(pos[0], pos[1], frame, hits);
+    let param = hover.and_then(|h| primary_param_for_hit(h.target, app, frame));
+    let radial_target = hover
+        .and_then(|h| super::click::radial_target_for_hit_with_param(h.target, param, app, frame));
+
+    let entity = hover.and_then(|h| match h.target {
+        HitTarget::Arrange(
+            ArrangeHit::Placement {
+                lane_id,
+                placement_id,
+                start_step,
+                ..
+            }
+            | ArrangeHit::PlacementResizeRight {
+                lane_id,
+                placement_id,
+                start_step,
+                ..
+            },
+        ) => Some(HoveredEntity::ArrangePlacement {
+            lane_id,
+            placement_id,
+            start_step,
+        }),
+        HitTarget::Arrange(
+            ArrangeHit::LaneHeader { lane_id }
+            | ArrangeHit::LaneMute { lane_id }
+            | ArrangeHit::LaneSolo { lane_id },
+        ) => Some(HoveredEntity::ArrangeLane { lane_id }),
+        HitTarget::Arrange(ArrangeHit::SectionBand { instance_id }) => {
+            Some(HoveredEntity::ArrangeSection { instance_id })
+        }
+        HitTarget::Arrange(ArrangeHit::Ruler | ArrangeHit::TimelineBody) => {
+            find_arrange_view(frame).map(|arr| HoveredEntity::ArrangeStep {
+                step: arrange_step_at_x(h.bounds, pos[0], arr),
+            })
+        }
+        HitTarget::Pattern(pat_hit) => {
+            let node_id = find_pattern_view(frame)
+                .and_then(|p| p.node_id)
+                .or(app.selected_node());
+            match pat_hit {
+                PatternHit::NoteBar { step, voice, midi } => {
+                    node_id.map(|node_id| HoveredEntity::PatternNote {
+                        node_id,
+                        step,
+                        voice,
+                        midi,
+                    })
+                }
+                PatternHit::NoteResizeRight { step, .. }
+                | PatternHit::VelocityStem { step, .. }
+                | PatternHit::RhythmPad { step }
+                | PatternHit::ValuePoint { index: step } => {
+                    node_id.map(|node_id| HoveredEntity::PatternStep { node_id, step })
+                }
+                PatternHit::StepRuler | PatternHit::PianoRollBody | PatternHit::ValueCanvas => {
+                    find_pattern_view(frame).and_then(|pat| {
+                        node_id.map(|node_id| HoveredEntity::PatternStep {
+                            node_id,
+                            step: pattern_step_at_x(h.bounds, pos[0], pat),
+                        })
+                    })
+                }
+                PatternHit::SourceChip { node_id } => {
+                    Some(HoveredEntity::PatternSource { node_id })
+                }
+                _ => None,
+            }
+        }
+        HitTarget::Rack(rack_hit) => {
+            let rack = find_instrument_view(frame).and_then(|i| match &i.visual {
+                InstrumentVisualView::Rack(r) => Some((i.id, r)),
+                InstrumentVisualView::Missing => None,
+            });
+            match rack_hit {
+                RackHit::ModulePill(slot) => rack.and_then(|(inst_id, r)| {
+                    r.modules
+                        .get(slot)
+                        .and_then(|m| m.module_id)
+                        .map(|module_id| HoveredEntity::RackModule {
+                            instrument_id: inst_id,
+                            zone_id: r.active_zone_id,
+                            module_id,
+                            panel_slot: Some(slot),
+                        })
+                }),
+                RackHit::PatchbayNode { module_id, .. }
+                | RackHit::PatchbayPort { module_id, .. } => {
+                    rack.map(|(inst_id, r)| HoveredEntity::RackModule {
+                        instrument_id: inst_id,
+                        zone_id: r.active_zone_id,
+                        module_id,
+                        panel_slot: None,
+                    })
+                }
+                RackHit::ZonePill(zone_idx) => rack.and_then(|(inst_id, r)| {
+                    r.zones.get(zone_idx).map(|z| HoveredEntity::RackZone {
+                        instrument_id: inst_id,
+                        zone_id: z.id,
+                        zone_idx,
+                    })
+                }),
+                RackHit::ZoneBlock { zone_id } => rack.and_then(|(inst_id, r)| {
+                    r.zones
+                        .iter()
+                        .position(|z| z.id == zone_id)
+                        .map(|zone_idx| HoveredEntity::RackZone {
+                            instrument_id: inst_id,
+                            zone_id,
+                            zone_idx,
+                        })
+                }),
+                RackHit::PatchbayCable { cable_id } => {
+                    rack.map(|(inst_id, r)| HoveredEntity::RackCable {
+                        instrument_id: inst_id,
+                        zone_id: r.active_zone_id,
+                        cable_id,
+                    })
+                }
+                RackHit::ControlRow(row) => Some(HoveredEntity::ControlRow {
+                    deck: DeckKind::Instrument,
+                    row,
+                }),
+                RackHit::Tab(_) | RackHit::FilterHandle | RackHit::EnvPoint(_) => None,
+            }
+        }
+        HitTarget::Effect(EffectHit::ControlRow(row)) => Some(HoveredEntity::ControlRow {
+            deck: DeckKind::Effect,
+            row,
+        }),
+        HitTarget::Effect(_) => find_effect_view(frame).and_then(|fx| {
+            app.effect(fx.id).map(|(channel, _)| HoveredEntity::Effect {
+                channel,
+                device_id: fx.id,
+            })
+        }),
+        HitTarget::Mixer(mix_hit) => match mix_hit {
+            MixerHit::Strip(channel) | MixerHit::Mute(channel) | MixerHit::Solo(channel) => {
+                Some(HoveredEntity::MixerChannel {
+                    channel,
+                    slot: None,
+                })
+            }
+            MixerHit::Fader(channel) => Some(HoveredEntity::MixerChannel {
+                channel,
+                slot: Some(MixerSlot::Fader),
+            }),
+            MixerHit::Pan(channel) => Some(HoveredEntity::MixerChannel {
+                channel,
+                slot: Some(MixerSlot::Pan),
+            }),
+            MixerHit::DetailRow { channel, slot } => Some(HoveredEntity::MixerChannel {
+                channel,
+                slot: Some(slot),
+            }),
+        },
+        HitTarget::Sample(SampleHit::SliceFlag(slice_index)) => {
+            find_sample_view(frame).map(|s| HoveredEntity::SampleSlice {
+                instrument_id: s.instrument_id,
+                zone_id: s.zone_id,
+                module_id: s.module_id,
+                slice_index,
+            })
+        }
+        HitTarget::Sample(SampleHit::WaveformCanvas | SampleHit::MinimapCanvas) => {
+            find_sample_view(frame).map(|s| HoveredEntity::SampleWave {
+                instrument_id: s.instrument_id,
+                zone_id: s.zone_id,
+                module_id: s.module_id,
+                frame: sample_frame_at_x(
+                    h.bounds,
+                    pos[0],
+                    s,
+                    matches!(h.target, HitTarget::Sample(SampleHit::MinimapCanvas)),
+                ),
+            })
+        }
+        HitTarget::Bank(BankHit::SectionPill(index)) => Some(HoveredEntity::BankSection { index }),
+        HitTarget::Bank(BankHit::LaunchSlot { lane_idx, slot_idx }) => {
+            Some(HoveredEntity::BankSlot { lane_idx, slot_idx })
+        }
+        HitTarget::Bank(BankHit::MaterialRow(index)) => Some(HoveredEntity::BankMaterial { index }),
+        HitTarget::Macros(MacroHit::Dial(index)) => Some(HoveredEntity::MacroSlot {
+            index,
+            binding: None,
+        }),
+        HitTarget::Macros(MacroHit::BindingRow {
+            macro_index,
+            binding_index,
+        }) => Some(HoveredEntity::MacroSlot {
+            index: macro_index,
+            binding: Some(binding_index),
+        }),
+        HitTarget::Graph(GraphHit::SignalNode { col, row }) => {
+            Some(HoveredEntity::GraphSignalNode { col, row })
+        }
+        HitTarget::Graph(GraphHit::SignalCable(index)) => {
+            Some(HoveredEntity::GraphSignalCable { index })
+        }
+        HitTarget::Graph(GraphHit::CompNode { col, row }) => {
+            Some(HoveredEntity::GraphCompNode { col, row })
+        }
+        HitTarget::Take(TakeHit::BarCard(bar_index)) => Some(HoveredEntity::TakeBar { bar_index }),
+        HitTarget::Object(ObjectHit::ControlRow(row)) => {
+            Some(HoveredEntity::ControlRow { deck, row })
+        }
+        HitTarget::Object(ObjectHit::OrbitPartPill {
+            lane_id,
+            placement_id,
+        }) => orbit_placement_start_step(frame, placement_id).map(|start_step| {
+            HoveredEntity::ArrangePlacement {
+                lane_id,
+                placement_id,
+                start_step,
+            }
+        }),
+        _ => None,
+    });
+
+    HoveredContext {
+        cursor_pos: pos,
+        spot,
+        deck: Some(deck),
+        entity,
+        param,
+        radial_target,
+    }
 }

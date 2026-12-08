@@ -948,11 +948,12 @@ fn build_conductor_badges(
 ) -> Vec<SectionConductorBadge> {
     let mut badges = Vec::new();
     if let Some(key) = &conductor.key {
+        let flats = cadence_core::music::key_prefers_flats(key.root_midi, &key.scale);
         badges.push(SectionConductorBadge {
             kind: SectionConductorBadgeKind::Conductor,
             label: format!(
                 "{} {}",
-                cadence_core::music::note_name(key.root_midi),
+                cadence_core::music::note_name_in_key(key.root_midi, flats),
                 cadence_core::music::scale_label(&key.scale)
             ),
         });

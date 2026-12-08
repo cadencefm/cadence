@@ -19,6 +19,7 @@ pub enum DeckKind {
     Macros,
     Instrument,
     Placement,
+    Section,
     Lane,
     Channel,
     Effect,
@@ -61,6 +62,7 @@ impl DeckKind {
             DeckKind::Macros => "MACROS",
             DeckKind::Instrument => "INSTRUMENT",
             DeckKind::Placement => "PLACEMENT",
+            DeckKind::Section => "SECTION",
             DeckKind::Lane => "LANE",
             DeckKind::Channel => "CHANNEL",
             DeckKind::Effect => "EFFECT",
@@ -73,6 +75,7 @@ impl DeckKind {
             self,
             DeckKind::Instrument
                 | DeckKind::Placement
+                | DeckKind::Section
                 | DeckKind::Lane
                 | DeckKind::Channel
                 | DeckKind::Effect
@@ -97,6 +100,7 @@ pub enum Target {
     },
     Instrument(Id),
     Placement(Id),
+    Section(Id),
     Lane(Id),
     Channel(ChannelRef),
     Effect(Id),

@@ -888,13 +888,41 @@ mod tests {
                 .expect("MixerDeckView")
         };
 
-        // Step down into channel 0 detail slots past 3 visible rows -> detail_scroll advances cleanly.
+        // Visual top-to-bottom slot focus (`FX0 -> FX1 -> FX2 -> FX3 -> OUT -> Fader -> Pan`)
+        // scrolls `detail_scroll` smoothly across the 3-row chip bay and resets on channel switch.
+        assert_eq!(app.view_state.mixer_slot, crate::MixerSlot::Fader);
         assert_eq!(get_mixer(&app).detail_scroll, 0);
-        app.press_keys([crate::KeyStep::text("jjjjjj")]).unwrap(); // Fader -> Pan -> FX0 -> FX1 -> FX2 -> FX3 -> OUT (row 4)
+        app.apply_pointer_op(crate::PointerOp::SelectMixerSlot(crate::MixerSlot::Pan))
+            .unwrap();
+        assert_eq!(app.view_state.mixer_slot, crate::MixerSlot::Pan);
+
+        // Select Output (row 4 in chip bay), scrolling the 3-row chip window to offset 2.
+        app.apply_pointer_op(crate::PointerOp::SelectMixerSlot(crate::MixerSlot::Output))
+            .unwrap();
+        assert_eq!(app.view_state.mixer_slot, crate::MixerSlot::Output);
         assert_eq!(get_mixer(&app).detail_scroll, 2);
 
-        // Jump straight to Master with `$`: bank_scroll stays 0 while Master is selected, detail_scroll resets!
-        app.press_keys(["$"]).unwrap();
+        // Select FX0 (row 0) -> chip window scrolls smoothly back to 0.
+        app.apply_pointer_op(crate::PointerOp::SelectMixerSlot(crate::MixerSlot::Insert(
+            0,
+        )))
+        .unwrap();
+        assert_eq!(app.view_state.mixer_slot, crate::MixerSlot::Insert(0));
+        assert_eq!(get_mixer(&app).detail_scroll, 0);
+        app.apply_pointer_op(crate::PointerOp::SelectMixerSlot(crate::MixerSlot::Insert(
+            2,
+        )))
+        .unwrap();
+        assert_eq!(get_mixer(&app).detail_scroll, 0);
+        app.apply_pointer_op(crate::PointerOp::SelectMixerSlot(crate::MixerSlot::Output))
+            .unwrap();
+        assert_eq!(get_mixer(&app).detail_scroll, 2);
+
+        // Select Master directly: bank_scroll stays 0 while Master is selected, detail_scroll resets!
+        app.apply_pointer_op(crate::PointerOp::SelectMixerChannel(
+            cadence_core::mixer::ChannelRef::Master,
+        ))
+        .unwrap();
         let m_master = get_mixer(&app);
         assert_eq!(
             m_master.channels[m_master.selected_index].role,
@@ -903,15 +931,20 @@ mod tests {
         assert_eq!(m_master.bank_scroll, 0);
         assert_eq!(m_master.detail_scroll, 0);
 
-        // Press `h` from Master: lands on last non-Master strip and slides bank to the right end!
-        app.press_keys(["h"]).unwrap();
+        // Select last non-Master strip: slides bank to the right end!
+        let m_before_end = get_mixer(&app);
+        let first_ch_ref = m_before_end.channels[0].channel;
+        let last_non_master_ref = m_before_end.channels[m_before_end.channels.len() - 2].channel;
+        app.apply_pointer_op(crate::PointerOp::SelectMixerChannel(last_non_master_ref))
+            .unwrap();
         let m_end = get_mixer(&app);
         let bank_len = m_end.channels.len() - 1;
         assert_eq!(m_end.selected_index, bank_len - 1);
         assert_eq!(m_end.bank_scroll, bank_len - 5);
 
-        // Jump back to start (`0`) -> bank_scroll returns cleanly to 0.
-        app.press_keys(["0"]).unwrap();
+        // Select first strip -> bank_scroll returns cleanly to 0.
+        app.apply_pointer_op(crate::PointerOp::SelectMixerChannel(first_ch_ref))
+            .unwrap();
         let m_start = get_mixer(&app);
         assert_eq!(m_start.selected_index, 0);
         assert_eq!(m_start.bank_scroll, 0);

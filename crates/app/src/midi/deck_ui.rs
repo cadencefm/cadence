@@ -8,7 +8,6 @@
 //!   picker (or toggles Pickup / arms MIDI Learn on mapping rows).
 //! - Global `t` (Transport prefix), `i`, and `Backspace` are never shadowed on `gd`.
 use super::MidiDeckRow;
-use crate::devices::cycle_optional;
 use crate::*;
 use cadence_core::midi_map::{MidiFeedback, MidiPadMode, MidiProfile, MidiValueMode};
 
@@ -137,64 +136,7 @@ impl App {
         }
     }
 
-    pub(crate) fn cycle_focused_midi_mapping_mode(&mut self, dir: isize) {
-        let mappings = self.effective_midi_mappings();
-        let Some(map_idx) = self.midi.cursor.checked_sub(MidiDeckRow::COUNT) else {
-            return;
-        };
-        let Some((mut mapping, is_user)) = mappings.get(map_idx).cloned() else {
-            return;
-        };
-        mapping.mode = mapping.mode.cycle(dir as i32);
-        let mode_label = mapping.mode.label();
-        if is_user {
-            if let Some(um) = self
-                .config
-                .midi_mappings
-                .iter_mut()
-                .find(|m| m.id == mapping.id)
-            {
-                um.mode = mapping.mode;
-            }
-        } else {
-            mapping.id = self.next_midi_mapping_id();
-            self.config.midi_mappings.push(mapping);
-        }
-        self.settings_ui.config_dirty = true;
-        self.maybe_persist_config();
-        self.status = format!("Mapping mode → {mode_label}");
-    }
-
-    /// `Mode::Edit` (`h`/`l`) value adjustment for the focused MIDI Deck row.
-    pub(crate) fn adjust_midi_deck_row(&mut self, dir: isize) -> Result<Outcome> {
-        let total = MidiDeckRow::COUNT + self.effective_midi_mappings().len();
-        self.midi.cursor = self.midi.cursor.min(total.saturating_sub(1));
-        match MidiDeckRow::from_index(self.midi.cursor) {
-            Some(MidiDeckRow::In) => {
-                let next = cycle_optional(&self.midi.in_ports, self.midi.port.as_ref(), dir);
-                Ok(self.set_midi_in_port_choice(next))
-            }
-            Some(MidiDeckRow::Out) => {
-                let next = cycle_optional(&self.midi.out_ports, self.midi.out_port.as_ref(), dir);
-                Ok(self.set_midi_out_port_choice(next))
-            }
-            Some(MidiDeckRow::Profile) => {
-                let next_id = MidiProfile::cycle_builtin_id(&self.config.midi_profile, dir);
-                Ok(self.request_switch_midi_profile(next_id))
-            }
-            Some(MidiDeckRow::Pads) => {
-                let next = self.config.midi_pad_mode.cycle(dir as i32);
-                Ok(self.set_midi_pad_mode_choice(next))
-            }
-            Some(MidiDeckRow::Pickup) => Ok(self.set_midi_pickup_choice(!self.config.midi_pickup)),
-            None => {
-                self.cycle_focused_midi_mapping_mode(dir);
-                Ok(Outcome::default())
-            }
-        }
-    }
-
-    /// Universal reset (`Backspace` in `Mode::Edit`) for the focused MIDI Deck row.
+    /// Reset the focused MIDI Deck row to its default configuration (`0` / `Alt+Left-Click`).
     pub(crate) fn reset_midi_deck_row(&mut self) -> Result<Outcome> {
         let total = MidiDeckRow::COUNT + self.effective_midi_mappings().len();
         self.midi.cursor = self.midi.cursor.min(total.saturating_sub(1));
@@ -249,26 +191,6 @@ impl App {
         } else {
             (self.midi.cursor + delta as usize).min(total.saturating_sub(1))
         };
-    }
-
-    pub(crate) fn jump_midi_deck_group(&mut self) {
-        let mappings = self.effective_midi_mappings();
-        let total = MidiDeckRow::COUNT + mappings.len();
-        self.midi.cursor = self.midi.cursor.min(total.saturating_sub(1));
-        if !mappings.is_empty() {
-            self.midi.cursor = if self.midi.cursor < MidiDeckRow::COUNT {
-                MidiDeckRow::COUNT
-            } else {
-                0
-            };
-        } else {
-            self.midi.cursor = 0;
-        }
-    }
-
-    pub(crate) fn cycle_midi_profile(&mut self, dir: isize) -> Outcome {
-        let next_id = MidiProfile::cycle_builtin_id(&self.config.midi_profile, dir);
-        self.request_switch_midi_profile(next_id)
     }
 
     pub(crate) fn rescan_midi_ports(&mut self) -> Outcome {

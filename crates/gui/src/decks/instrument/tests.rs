@@ -445,6 +445,7 @@ fn all_twelve_module_visuals_and_three_tabs_emit_balanced_display_lists() {
     );
     z_view.controls = vec![
         cadence_app::view::ControlView {
+            control_index: 0,
             module: "ZONE",
             label: "Root Note".into(),
             display: "C2 (36)".into(),
@@ -453,6 +454,8 @@ fn all_twelve_module_visuals_and_three_tabs_emit_balanced_display_lists() {
             default_normalized: Some(60.0 / 127.0),
             bipolar: false,
             discrete: true,
+            steppable: true,
+            is_chain_item: false,
             disabled: false,
             address: None,
             controlled: false,
@@ -465,6 +468,7 @@ fn all_twelve_module_visuals_and_three_tabs_emit_balanced_display_lists() {
             midi_learning: false,
         },
         cadence_app::view::ControlView {
+            control_index: 1,
             module: "VOICE",
             label: "Glide".into(),
             display: "0.0 ms".into(),
@@ -473,6 +477,8 @@ fn all_twelve_module_visuals_and_three_tabs_emit_balanced_display_lists() {
             default_normalized: Some(0.0),
             bipolar: false,
             discrete: false,
+            steppable: true,
+            is_chain_item: false,
             disabled: false,
             address: None,
             controlled: false,
@@ -771,7 +777,7 @@ fn empty_zones_fallback_and_compact_card_height_balance_clips() {
         .base
         .texts
         .iter()
-        .any(|t| t.text.contains("No zones · press a to add a zone")));
+        .any(|t| t.text.contains("No zones · press C to add a zone")));
 
     // 2. Compact viewport where overview card height < 120 px and body height < 120 px omits pill strip
     //    cleanly while rendering the zone map and balancing clips.
@@ -1237,5 +1243,70 @@ fn filter_and_noise_consume_freq_high_hz_and_env_renders_dense_curve_breakpoints
     assert!(
         dl_res_48k.base.quads.len() > dl_res_22k.base.quads.len(),
         "48 kHz Resonator log grid must emit 10 kHz reference line omitted at 9.9 kHz Nyquist"
+    );
+
+    // 5. Rack Panel Filter visualizer spans full stage width with a compact top-right DRY SCOPE inset
+    // and omits redundant module-kind / mode text next to `[FLT] [High-pass]` badges.
+    let hp_filter = base_rack_view(
+        RackTab::Panel,
+        ModuleVisualView::Filter {
+            module_id: 6,
+            name: "Filter".into(),
+            label: "Filter · High-pass · 7.00 kHz → 1.43 kHz".into(),
+            mode_label: "High-pass",
+            freq_high_hz: 20_000.0,
+            freq_axis: FreqAxisView::for_high_hz(20_000.0),
+            base_curve: vec![0.0; 64],
+            curve: vec![0.0; 64],
+            cutoff_norm: 0.72,
+            mod_cutoff_norm: Some(0.48),
+            handle_callout: "7.00 kHz → 1.43 kHz · 20%".into(),
+            mix: 1.0,
+            live_waveform: vec![0.0; 64],
+        },
+    );
+    let mut dl_hp = DisplayList::new(area.w, area.h, 1.0);
+    draw_instrument(
+        &mut dl_hp,
+        area,
+        &hp_filter,
+        true,
+        UiModeKind::Normal,
+        &theme,
+    );
+    let hp_texts: Vec<&str> = dl_hp.base.texts.iter().map(|t| t.text.as_str()).collect();
+    assert_eq!(
+        hp_texts.iter().filter(|&&t| t == "High-pass").count(),
+        1,
+        "High-pass mode badge must appear once without repeating in header title: {hp_texts:?}"
+    );
+    assert!(
+        !hp_texts.iter().any(|t| t.contains("Filter · High-pass")),
+        "redundant 'Filter · High-pass' title must be stripped: {hp_texts:?}"
+    );
+    assert!(
+        hp_texts.contains(&"7.00 kHz → 1.43 kHz"),
+        "live cutoff readout must remain in header: {hp_texts:?}"
+    );
+    let max_curve_x = dl_hp
+        .base
+        .curve_vertices
+        .iter()
+        .fold(0.0_f32, |m, v| m.max(v.pos[0]));
+    assert!(
+        max_curve_x > area.w * 0.92,
+        "Filter Bode plot must span full stage width (>92% of deck width), got max_x={max_curve_x:.1} on w={:.1}",
+        area.w
+    );
+    let scope_text = dl_hp
+        .base
+        .texts
+        .iter()
+        .find(|t| t.text == "DRY SCOPE")
+        .expect("corner DRY SCOPE inset");
+    assert!(
+        scope_text.rect.x > area.w * 0.75 && scope_text.rect.y < area.h * 0.45,
+        "DRY SCOPE inset must sit in the top-right corner of the plot stage, got {:?}",
+        scope_text.rect
     );
 }

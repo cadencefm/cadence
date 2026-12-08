@@ -2,7 +2,9 @@
 use crate::{kind_label, App, EditScope};
 use cadence_core::material::{Boundary, Id, NodeBody, NodeType, NodeValue, Project, ValueUnit};
 use cadence_core::mixer::EffectKind;
-use cadence_core::music::{analyze_chord, note_name, scale_label, scale_short_label, NoteEvent};
+use cadence_core::music::{
+    analyze_chord, key_prefers_flats, note_name_in_key, scale_label, scale_short_label, NoteEvent,
+};
 use cadence_core::params::{ParamAddress, ValueMode};
 use cadence_core::playback::{self, PlaybackClock, PlaybackMarker, PlaybackUse};
 use cadence_core::runtime::AudioSnapshot;
@@ -104,7 +106,7 @@ pub enum PatternContentView {
         /// Concurrent pitched ghost notes from unmuted non-kit sibling lanes.
         ghost_notes: Vec<GhostNoteView>,
         ghosts_visible: bool,
-        /// Persistent non-blocking 9-petal `Phrase Bloom` polar continuation ring (`uiopymnbr`).
+        /// Persistent non-blocking 9-petal `Phrase Bloom` polar continuation ring (`W E R T` / `S D F G` / `A`).
         compose_halo: Option<ComposeContinuationView>,
         /// True when the `/` rational Tuplet Subdivision Prompt (`÷2..5`) is active.
         tuplet_split_prompt: bool,
@@ -288,6 +290,7 @@ impl SubNoteCollector<'_> {
         focused_slot: Option<crate::editing::StepVoiceSlot>,
     ) {
         let emidi = ev.pitch.midi(root_midi, scale);
+        let prefers_flats = key_prefers_flats(root_midi, scale);
         *self.min_midi = (*self.min_midi).min(emidi);
         *self.max_midi = (*self.max_midi).max(emidi);
         self.sub_notes.push(SubStepNoteView {
@@ -295,7 +298,7 @@ impl SubNoteCollector<'_> {
             step_index,
             offset: offset.clamp(0.0, 0.9999),
             midi: emidi,
-            note_name: note_name(emidi),
+            note_name: note_name_in_key(emidi, prefers_flats),
             velocity: ev.velocity,
             gate: ev.gate,
             primary: true,
@@ -311,7 +314,7 @@ impl SubNoteCollector<'_> {
                 step_index,
                 offset: offset.clamp(0.0, 0.9999),
                 midi: cmidi,
-                note_name: note_name(cmidi),
+                note_name: note_name_in_key(cmidi, prefers_flats),
                 velocity: tone.velocity,
                 gate: tone.gate,
                 primary: false,
@@ -391,7 +394,7 @@ impl App {
                 selected_voice: 0,
                 voice_readout: None,
                 focused,
-                root_note: note_name(key_root),
+                root_note: note_name_in_key(key_root, key_prefers_flats(key_root, key_scale)),
                 scale_name: scale_label(key_scale),
                 scale_short_name: scale_short_label(key_scale),
                 root_pc,
@@ -614,6 +617,7 @@ impl App {
 
                     for (rel, step_index) in (page_start..page_start + page_steps).enumerate() {
                         let (step_root, step_scale) = key_for_step(step_index);
+                        let step_prefers_flats = key_prefers_flats(step_root, step_scale);
                         let events: Vec<NoteEvent> =
                             match self.value_of(Some(node.id), scope, step_index) {
                                 Ok(NodeValue::Notes(evs)) => evs,
@@ -633,7 +637,7 @@ impl App {
                             .enumerate()
                             .map(|(vi, v)| PatternVoiceView {
                                 midi: v.midi,
-                                note_name: v.name(),
+                                note_name: v.name_in_key(step_prefers_flats),
                                 velocity: v.velocity,
                                 gate: v.gate,
                                 is_root: v.slot.is_root(),
@@ -779,7 +783,7 @@ impl App {
 
                         let chord_symbol = if voices.len() >= 2 {
                             let voice_midis: Vec<u8> = voices.iter().map(|v| v.midi).collect();
-                            analyze_chord(&voice_midis).map(|c| c.name())
+                            analyze_chord(&voice_midis).map(|c| c.name_in_key(step_prefers_flats))
                         } else {
                             None
                         };
@@ -788,7 +792,7 @@ impl App {
                             step_index,
                             active,
                             midi,
-                            note_name: note_name(midi),
+                            note_name: note_name_in_key(midi, step_prefers_flats),
                             velocity,
                             gate,
                             chord,
@@ -1009,11 +1013,11 @@ impl App {
             page_steps,
             cursor,
             insert_mode: focused && self.is_insert(),
-            edit_mode: focused && self.is_edit(),
+            edit_mode: focused && self.is_compose_halo_active(),
             selected_voice,
             voice_readout,
             focused,
-            root_note: note_name(key_root),
+            root_note: note_name_in_key(key_root, key_prefers_flats(key_root, key_scale)),
             scale_name: scale_label(key_scale),
             scale_short_name: scale_short_label(key_scale),
             root_pc,

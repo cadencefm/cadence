@@ -42,7 +42,7 @@ pub fn draw_bank(
             view.total_patterns
         )
     } else {
-        format!("{} defs · v", view.total_patterns)
+        format!("{} defs · V", view.total_patterns)
     };
     let inner = draw_deck_frame(
         dl,
@@ -263,12 +263,12 @@ pub fn draw_bank(
         let mat_active = view.mode == BankMode::Material;
         let mat_hdr = if mat_active {
             if inner.w < 340.0 {
-                "▸ MATERIAL  (Enter · / filter · v launch)"
+                "▸ MATERIAL  (Click · / filter · V lens)"
             } else {
-                "▸ MATERIAL  (Enter open · / filter · v launch)"
+                "▸ MATERIAL  (Click/Enter open · / filter · V lens)"
             }
         } else {
-            "MATERIAL  (v focus · / filter)"
+            "MATERIAL  (V lens · / filter)"
         };
         let max_mat_hdr = (inner.w / theme.char_width(theme.font.small)) as usize;
         dl.text(
@@ -493,17 +493,17 @@ fn draw_bank_parts_rows(
     });
     let scroll_w = if sel_lane_scroll.is_some() { 96.0 } else { 0.0 };
     let hdr_txt = if zoomed {
-        "▸ LAUNCHPAD  (j/k lanes · h/l slots · Enter/Shift+Enter launch · a add · r phase · X drop · x rel)"
+        "▸ LAUNCHPAD  (Click/Enter launch · C add · W/S mute/solo · R phase · X release · V material)"
     } else if parts_active {
         if area.w < 380.0 {
-            "▸ LAUNCH  (hjkl · Enter · a/r/X)"
+            "▸ LAUNCH  (Click · C/R/X · V)"
         } else {
-            "▸ LAUNCH  (j/k lanes · h/l slots · Enter launch · a/r/X)"
+            "▸ LAUNCH  (Click/Enter launch · C add · R phase · X release)"
         }
     } else if view.jam_active {
         "LAUNCH  (q..p + 1..9)"
     } else {
-        "LAUNCH  (⌥q..p + 1..9 · v focus)"
+        "LAUNCH  (⌥q..p + 1..9 · V lens)"
     };
     let max_hdr = ((area.w - scroll_w).max(0.0) / theme.char_width(theme.font.small)) as usize;
     dl.text(

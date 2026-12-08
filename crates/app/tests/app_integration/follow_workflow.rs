@@ -1,5 +1,5 @@
 use crate::common::demo_app;
-use cadence_app::{Action, App, ArrangeView, BankMode, DeckKind, EditScope, Request};
+use cadence_app::{Action, App, ArrangeView, BankMode, DeckKind, EditScope, PointerOp, Request};
 use cadence_core::{
     follow::{FollowMode, PageOrigin},
     material::Edit,
@@ -45,7 +45,7 @@ fn follow_queries_and_toggles_do_not_move_editors_or_create_undo_entries() {
             a.scope()
         )
     );
-    a.press_keys(["t", "f"]).unwrap();
+    a.press_keys(["t", "w"]).unwrap();
     assert_eq!(a.follow_mode(), FollowMode::Off);
     a.apply(Action::ToggleFollow).unwrap();
     assert_eq!(a.follow_mode(), FollowMode::Active);
@@ -63,35 +63,51 @@ fn follow_queries_and_toggles_do_not_move_editors_or_create_undo_entries() {
 }
 
 #[test]
-fn manual_navigation_returns_to_saved_editing_page_and_tf_resumes() {
-    for keys in [
-        vec!["l"],
-        vec!["PageDown"],
-        vec!["g", "e"],
-        vec!["g", "g"],
-        vec!["G"],
-        vec!["$"],
-        vec!["0"],
+fn manual_navigation_returns_to_saved_editing_page_and_tw_resumes() {
+    for op in [
+        PointerOp::ScrollDeck {
+            deck: DeckKind::Pattern,
+            delta_x: 1.0,
+            delta_y: 0.0,
+        },
+        PointerOp::ScrollDeck {
+            deck: DeckKind::Pattern,
+            delta_x: 16.0,
+            delta_y: 0.0,
+        },
+        PointerOp::SelectPatternStep { step: 0 },
+        PointerOp::SelectPatternStep { step: 31 },
     ] {
         let mut a = app(4);
         a.set_cursor(2);
         follow(&mut a);
         a.observe_transport(83, 83 + 1, true, false);
-        a.press_keys(keys.clone()).unwrap();
-        assert_eq!(a.follow_mode(), FollowMode::Suspended, "{keys:?}");
+        a.apply_pointer_op(op.clone()).unwrap();
+        assert_eq!(a.follow_mode(), FollowMode::Suspended, "{op:?}");
         let page = a.pattern_view_page(83).unwrap();
-        assert_eq!(page.origin, PageOrigin::Editing, "{keys:?}");
-        assert_eq!(page.start, a.cursor() / 16 * 16, "{keys:?}");
-        a.press_keys(["t", "f"]).unwrap();
+        assert_eq!(page.origin, PageOrigin::Editing, "{op:?}");
+        assert_eq!(page.start, a.cursor() / 16 * 16, "{op:?}");
+        a.press_keys(["t", "w"]).unwrap();
         assert_eq!(a.pattern_view_page(83).unwrap().start, 80);
         assert_eq!(a.revision(), 0);
     }
-    for keys in ["w", "b", "j", "k"] {
+    for op in [
+        PointerOp::ScrollDeck {
+            deck: DeckKind::Pattern,
+            delta_x: 0.0,
+            delta_y: 1.0,
+        },
+        PointerOp::ScrollDeck {
+            deck: DeckKind::Pattern,
+            delta_x: 0.0,
+            delta_y: -1.0,
+        },
+    ] {
         let mut a = app(2);
         a.set_cursor(32);
         follow(&mut a);
-        a.press_key(keys).unwrap();
-        assert_eq!(a.follow_mode(), FollowMode::Suspended, "{keys}");
+        a.apply_pointer_op(op.clone()).unwrap();
+        assert_eq!(a.follow_mode(), FollowMode::Suspended, "{op:?}");
         assert_eq!(a.pattern_view_page(83).unwrap().origin, PageOrigin::Editing);
     }
     let mut a = app(4);
@@ -99,9 +115,14 @@ fn manual_navigation_returns_to_saved_editing_page_and_tf_resumes() {
     a.arrange_ui_mut().step = 16;
     follow(&mut a);
     a.observe_transport(200, 200 + 1, true, false);
-    // Playhead-seeded handoff: pressing `l` in Arrange Placements seeds from bar 13 (step 192)
+    // Playhead-seeded handoff: horizontal scroll (+1 bar) in Arrange Placements seeds from bar 13 (step 192)
     // and advances 1 bar to bar 14 (step 208) instead of snapping back to parked step 16.
-    a.press_keys(["l"]).unwrap();
+    a.apply_pointer_op(PointerOp::ScrollDeck {
+        deck: DeckKind::Arrange,
+        delta_x: 1.0,
+        delta_y: 0.0,
+    })
+    .unwrap();
     assert_eq!(a.arrange_ui().step, 208);
     assert_eq!(a.arrange_view_page(200, 4).start, 192);
     assert_eq!(a.follow_mode(), FollowMode::Suspended);
@@ -117,22 +138,32 @@ fn manual_navigation_returns_to_saved_editing_page_and_tf_resumes() {
 
 #[test]
 fn playhead_seeded_follow_handoff_in_arrange_pattern_and_jam() {
-    // 1. Arrange Placements: h/l/j/k seed to current heard bar before moving.
+    // 1. Arrange Placements: horizontal/vertical scroll and lane clicks seed to current heard bar before moving.
     let mut a = app(4);
     a.open_deck(DeckKind::Arrange).unwrap();
     a.arrange_ui_mut().step = 0;
-    a.press_keys(["t", "f"]).unwrap();
+    a.press_keys(["t", "w"]).unwrap();
     assert_eq!(a.follow_mode(), FollowMode::Active);
     a.observe_transport(135, 136, true, false); // bar 9 (bar start = 128)
-    a.press_keys(["h"]).unwrap();
+    a.apply_pointer_op(PointerOp::ScrollDeck {
+        deck: DeckKind::Arrange,
+        delta_x: -1.0,
+        delta_y: 0.0,
+    })
+    .unwrap();
     assert_eq!(a.follow_mode(), FollowMode::Suspended);
     assert_eq!(a.arrange_ui().step, 112, "bar 9 (128) minus 1 bar = 112");
 
-    // Resume with `tf`, advance playhead to bar 11 (step 165 -> bar start 160), press `j` (lane move).
-    a.press_keys(["t", "f"]).unwrap();
+    // Resume with `T → w`, advance playhead to bar 11 (step 165 -> bar start 160), scroll/click lane.
+    a.press_keys(["t", "w"]).unwrap();
     assert_eq!(a.follow_mode(), FollowMode::Active);
     a.observe_transport(165, 166, true, false);
-    a.press_keys(["j"]).unwrap();
+    a.apply_pointer_op(PointerOp::ScrollDeck {
+        deck: DeckKind::Arrange,
+        delta_x: 0.0,
+        delta_y: 1.0,
+    })
+    .unwrap();
     assert_eq!(a.follow_mode(), FollowMode::Suspended);
     assert_eq!(
         a.arrange_ui().step,
@@ -140,20 +171,25 @@ fn playhead_seeded_follow_handoff_in_arrange_pattern_and_jam() {
         "lane switch keeps playhead bar 11"
     );
 
-    // 2. Arrange Overview & Lane Roll: exact heard step seeding + w/b event jump around playhead.
+    // 2. Arrange Overview & Lane Roll: exact heard step seeding around playhead.
     a.apply(Action::SetArrangeView {
         view: ArrangeView::Overview,
     })
     .unwrap();
     a.arrange_ui_mut().step = 0;
-    a.press_keys(["t", "f"]).unwrap();
+    a.press_keys(["t", "w"]).unwrap();
     a.observe_transport(98, 99, true, false);
-    a.press_keys(["l"]).unwrap();
+    a.apply_pointer_op(PointerOp::ScrollDeck {
+        deck: DeckKind::Arrange,
+        delta_x: 1.0,
+        delta_y: 0.0,
+    })
+    .unwrap();
     assert_eq!(a.follow_mode(), FollowMode::Suspended);
     assert_eq!(
         a.arrange_ui().step,
-        99,
-        "overview `l` steps +1 from playhead 98"
+        102,
+        "overview horizontal scroll steps +4 from playhead 98"
     );
 
     a.apply(Action::SetArrangeView {
@@ -161,42 +197,57 @@ fn playhead_seeded_follow_handoff_in_arrange_pattern_and_jam() {
     })
     .unwrap();
     a.arrange_ui_mut().step = 0;
-    a.press_keys(["t", "f"]).unwrap();
+    a.press_keys(["t", "w"]).unwrap();
     a.observe_transport(100, 101, true, false);
-    a.press_keys(["w"]).unwrap();
+    a.apply_pointer_op(PointerOp::ScrollDeck {
+        deck: DeckKind::Arrange,
+        delta_x: 1.0,
+        delta_y: 0.0,
+    })
+    .unwrap();
     assert_eq!(a.follow_mode(), FollowMode::Suspended);
     assert!(
         a.arrange_ui().step >= 100,
-        "roll `w` searches forward from playhead 100, got {}",
+        "roll horizontal scroll advances forward from playhead 100, got {}",
         a.arrange_ui().step
     );
 
     // 3. Pattern canvas: seeds `cursor` to active playback step inside node's period.
     let mut p = app(4);
     p.set_cursor(2);
-    p.press_keys(["t", "f"]).unwrap();
+    p.press_keys(["t", "w"]).unwrap();
     p.observe_transport(83, 84, true, false);
-    p.press_keys(["l"]).unwrap();
+    p.apply_pointer_op(PointerOp::ScrollDeck {
+        deck: DeckKind::Pattern,
+        delta_x: 1.0,
+        delta_y: 0.0,
+    })
+    .unwrap();
     assert_eq!(p.follow_mode(), FollowMode::Suspended);
     assert_eq!(
         p.cursor(),
         84,
-        "pattern `l` stepped from playhead step 83 -> 84"
+        "pattern horizontal scroll stepped from playhead step 83 -> 84"
     );
-    p.press_keys(["t", "f"]).unwrap();
+    p.press_keys(["t", "w"]).unwrap();
     assert_eq!(p.follow_mode(), FollowMode::Active);
-    p.press_keys(["h"]).unwrap();
+    p.apply_pointer_op(PointerOp::ScrollDeck {
+        deck: DeckKind::Pattern,
+        delta_x: -1.0,
+        delta_y: 0.0,
+    })
+    .unwrap();
     assert_eq!(
         p.cursor(),
         82,
-        "pattern `h` stepped from playhead step 83 -> 82"
+        "pattern horizontal scroll stepped from playhead step 83 -> 82"
     );
 
     // 4. Jam mode must not suspend follow or overwrite parked arrange step.
     let mut j = app(4);
     j.open_deck(DeckKind::Arrange).unwrap();
     j.arrange_ui_mut().step = 16;
-    j.press_keys(["t", "f"]).unwrap();
+    j.press_keys(["t", "w"]).unwrap();
     j.observe_transport(144, 145, true, false);
     j.set_jam_mode(true);
     assert!(j.is_jam());
@@ -262,8 +313,12 @@ fn sound_deck_mixer_and_performance_toggles_keep_follow_active() {
     let mut a = app(4);
     follow(&mut a);
     a.apply(Action::SelectInstrument { instrument: 1 }).unwrap();
-    a.press_keys([cadence_app::KeyStep::text("jklgegg")])
-        .unwrap();
+    a.apply_pointer_op(PointerOp::ScrollDeck {
+        deck: DeckKind::Instrument,
+        delta_x: 1.0,
+        delta_y: 1.0,
+    })
+    .unwrap();
     assert_eq!(a.follow_mode(), FollowMode::Active);
     let cutoff_param =
         InstrumentParam::parse_for_rack("cutoff", &a.project().instrument(1).unwrap().rack, false)
@@ -278,14 +333,13 @@ fn sound_deck_mixer_and_performance_toggles_keep_follow_active() {
     assert_eq!(a.follow_mode(), FollowMode::Active);
     a.open_deck(DeckKind::Mixer).unwrap();
     a.set_selected_channel(ChannelRef::Channel(1));
-    a.press_keys([
-        cadence_app::KeyStep::text("jkhl"),
-        cadence_app::KeyStep::stroke("PageDown"),
-        cadence_app::KeyStep::stroke("PageUp"),
-        cadence_app::KeyStep::stroke("m"),
-        cadence_app::KeyStep::stroke("s"),
-    ])
+    a.apply_pointer_op(PointerOp::ScrollDeck {
+        deck: DeckKind::Mixer,
+        delta_x: 1.0,
+        delta_y: 1.0,
+    })
     .unwrap();
+    a.press_keys(["w", "s"]).unwrap();
     assert_eq!(a.follow_mode(), FollowMode::Active);
     a.apply(Action::SetLaneMuted {
         lane: 1,
@@ -312,7 +366,7 @@ fn source_local_navigation_and_back_do_not_restore_old_follow_mode() {
     assert_eq!(a.follow_mode(), FollowMode::Suspended);
     a.apply(Action::SetFollow { enabled: true }).unwrap();
     assert_eq!(a.pattern_view_page(83).unwrap().anchor, Some(19));
-    a.press_keys(["g", "s"]).unwrap();
+    a.press_keys(["g", "e", "s"]).unwrap();
     assert_eq!(a.scope(), EditScope::Definition);
     assert_eq!(a.follow_mode(), FollowMode::Suspended);
     a.press_keys(["Backspace"]).unwrap();
@@ -324,7 +378,12 @@ fn source_local_navigation_and_back_do_not_restore_old_follow_mode() {
     a.apply(Action::SetFollow { enabled: true }).unwrap();
     a.open_deck(DeckKind::Bank).unwrap();
     a.set_bank_mode(BankMode::Material);
-    a.press_keys(["j"]).unwrap();
+    a.apply_pointer_op(PointerOp::ScrollDeck {
+        deck: DeckKind::Bank,
+        delta_x: 0.0,
+        delta_y: 1.0,
+    })
+    .unwrap();
     assert_eq!(a.follow_mode(), FollowMode::Suspended);
 }
 

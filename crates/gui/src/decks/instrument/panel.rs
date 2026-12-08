@@ -7,9 +7,11 @@ use crate::display::{trim_label, DisplayList, Rect, TextAlign};
 use crate::hit::{HitTarget, RackHit};
 use crate::theme::{Color, Theme};
 use crate::widgets::{
-    draw_param_pill_strip, param_pill_strip_height, pill_scroll_window, HStack, VStack,
+    draw_param_pill_strip, param_knob_grid_height, pill_scroll_window, HStack, VStack,
 };
-use cadence_app::view::{InstrumentDeckView, RackDeckView, RackModulePillView, UiModeKind};
+use cadence_app::view::{
+    ControlView, InstrumentDeckView, RackDeckView, RackModulePillView, UiModeKind,
+};
 
 pub(super) fn draw_panel_tab(
     dl: &mut DisplayList,
@@ -27,13 +29,20 @@ pub(super) fn draw_panel_tab(
         draw_module_pill_strip(dl, pr, &rack.modules, theme);
     }
 
-    let param_h = param_pill_strip_height(theme);
-    if !view.controls.is_empty() && stack.remaining() >= param_h + 56.0 {
+    let knob_controls: Vec<ControlView> = view
+        .controls
+        .iter()
+        .filter(|c| !c.is_chain_item)
+        .cloned()
+        .collect();
+    let param_h =
+        param_knob_grid_height(knob_controls.len(), stack.width(), stack.remaining(), theme);
+    if !knob_controls.is_empty() && param_h > 0.0 && stack.remaining() >= param_h + 56.0 {
         let param_row = stack.take(param_h);
         draw_param_pill_strip(
             dl,
             param_row,
-            &view.controls,
+            &knob_controls,
             view.control_cursor,
             ControlHitDomain::Rack,
             focused,

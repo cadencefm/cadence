@@ -65,7 +65,7 @@ impl App {
 
     /// Maximum number of Arrange bars that fit within `MAX_VISIBLE_STEPS` under the project's
     /// widest active bar meter.
-    fn arrange_max_visible_bars(&self) -> usize {
+    pub(crate) fn arrange_max_visible_bars(&self) -> usize {
         let project = self.doc.project();
         let song_bars = project.bars.max(1);
         let max_bar_steps = project
@@ -194,7 +194,8 @@ impl App {
             self.zoom_deck_horizontal(crate::layout::DeckKind::Instrument, factor);
         } else {
             self.status =
-                "Zoom applies to Arrange, Pattern, Sample, Graph, or Patchbay · ga, gp, gw, gG, or gs".into();
+                "Zoom applies to Arrange, Pattern, Sample, Graph, or Patchbay · 1, 2, 5, or G pie"
+                    .into();
         }
     }
 
@@ -214,7 +215,7 @@ impl App {
             }
             _ => {
                 self.status =
-                    "Zoom applies to Arrange, Pattern, Sample, Graph, or Patchbay · ga, gp, gw, gG, or gs"
+                    "Zoom applies to Arrange, Pattern, Sample, Graph, or Patchbay · 1, 2, 5, or G pie"
                         .into();
             }
         }

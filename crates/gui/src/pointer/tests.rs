@@ -257,7 +257,7 @@ fn drag_slop_promotion_shift_fine_precision_and_single_undo() {
     app.apply(Action::Undo).unwrap();
     assert!((app.read_param_normalized(gain_addr).unwrap() - start_norm).abs() < 1e-4);
 
-    // Identical 60 px drag WITH Shift held moves exactly `0.2x` as far!
+    // Identical 60 px drag WITH Shift held moves exactly `0.1x` (10x fine precision) as far!
     ctrl.apply_synthetic_gesture(
         SyntheticPointerGesture::Drag {
             from_x: 114.0,
@@ -279,7 +279,7 @@ fn drag_slop_promotion_shift_fine_precision_and_single_undo() {
     let ratio = fine_delta / coarse_delta;
     assert!(
         (ratio - FINE_PRECISION_SCALE).abs() < 0.03,
-        "expected Shift fine-precision ratio ~0.2, got {ratio:.3} (fine={fine_delta:.4}, coarse={coarse_delta:.4})"
+        "expected Shift fine-precision ratio ~0.1, got {ratio:.3} (fine={fine_delta:.4}, coarse={coarse_delta:.4})"
     );
 }
 
@@ -1236,8 +1236,8 @@ fn marking_menu_ray_flick_sculpt_dwell_scrub_subring_chain_and_sibling_reanchor(
 }
 
 #[test]
-fn middle_click_toggles_edit_mode_middle_drag_grab_pans_and_three_finger_tap_tracker_gates_cleanly()
-{
+fn middle_click_toggles_phrase_bloom_or_target_pie_middle_drag_grab_pans_and_three_finger_tap_tracker_gates_cleanly(
+) {
     let mut app = demo_app();
     let frame = snapshot_frame(&app);
     let theme = Theme::from_id(frame.chrome.theme);
@@ -1249,9 +1249,9 @@ fn middle_click_toggles_edit_mode_middle_drag_grab_pans_and_three_finger_tap_tra
     let [tx, ty] = timeline.bounds.center();
 
     let mut ctrl = PointerController::new();
-    assert_eq!(app.mode_name(), "NORMAL");
+    assert_eq!(app.mode_name(), "STUDIO");
 
-    // 1. Stationary Middle-Click (< 4px jitter) toggles `e` Mode ON, and second Middle-Click toggles back to NORMAL.
+    // 1. Stationary Middle-Click (< 4px jitter) on Arrange opens the Target Pie cleanly.
     ctrl.handle_event(
         PointerEvent::ButtonDown {
             x: tx,
@@ -1284,55 +1284,77 @@ fn middle_click_toggles_edit_mode_middle_drag_grab_pans_and_three_finger_tap_tra
         &frame,
         dl.hits(),
     );
-    assert_eq!(app.mode_name(), "EDIT");
+    assert!(
+        app.radial().is_some(),
+        "stationary Middle-Click outside Pattern Notes opens Target Pie"
+    );
+    app.press_keys(["Esc"]).unwrap();
+    assert_eq!(app.mode_name(), "STUDIO");
 
-    let edit_frame = snapshot_frame(&app);
+    // 2. Stationary Middle-Click on editable Pattern Notes toggles `Phrase Bloom` (`COMPOSE`) ON and OFF.
+    let notes_id = app
+        .project()
+        .nodes
+        .iter()
+        .find(|n| matches!(n.body, cadence_core::material::NodeBody::Notes { .. }))
+        .unwrap()
+        .id;
+    app.apply(Action::SelectNode { node: notes_id }).unwrap();
+    app.open_deck(DeckKind::Pattern).unwrap();
+    let pat_frame = snapshot_frame(&app);
+    let pat_dl = build_display_list(&pat_frame, 1440.0, 900.0, 1.0, &theme);
+    let roll = pat_dl
+        .hits()
+        .find_target(HitTarget::Pattern(PatternHit::PianoRollBody))
+        .expect("Pattern PianoRollBody hit");
+    let [rx, ry] = roll.bounds.center();
     dispatch_pointer_gesture_on_frame(
         &mut ctrl,
         SyntheticPointerGesture::Click {
-            x: tx,
-            y: ty,
+            x: rx,
+            y: ry,
             button: PointerButtonKind::Middle,
             mods: PointerMods::default(),
         },
         &mut app,
-        &edit_frame,
+        &pat_frame,
         1440.0,
         900.0,
         1.0,
     );
-    assert_eq!(app.mode_name(), "NORMAL");
-
-    // 2. Clicking the footer `ChromeHit::ModeToggle` pill also toggles `e` Mode cleanly.
-    let mode_pill = dl
-        .hits()
-        .find_target(HitTarget::Chrome(ChromeHit::ModeToggle))
-        .expect("footer ModeToggle hit");
-    let [mx, my] = mode_pill.bounds.center();
+    assert_eq!(app.mode_name(), "COMPOSE");
+    let compose_frame = snapshot_frame(&app);
     dispatch_pointer_gesture_on_frame(
         &mut ctrl,
         SyntheticPointerGesture::Click {
-            x: mx,
-            y: my,
-            button: PointerButtonKind::Left,
+            x: rx,
+            y: ry,
+            button: PointerButtonKind::Middle,
             mods: PointerMods::default(),
         },
         &mut app,
-        &frame,
+        &compose_frame,
         1440.0,
         900.0,
         1.0,
     );
-    assert_eq!(app.mode_name(), "EDIT");
-    app.press_keys(["Esc"]).unwrap();
-    assert_eq!(app.mode_name(), "NORMAL");
+    assert_eq!(app.mode_name(), "STUDIO");
 
-    // 3. Middle-Drag (>= 4px) grab-pans the canvas with `PointerCursorKind::Grabbing` WITHOUT toggling `e` Mode!
+    // 3. Middle-Drag (>= 4px) on Arrange grab-pans the canvas with `PointerCursorKind::Grabbing`!
+    app.open_deck(DeckKind::Arrange).unwrap();
+    let frame = snapshot_frame(&app);
+    let dl = build_display_list(&frame, 1440.0, 900.0, 1.0, &theme);
+    let [tx2, ty2] = dl
+        .hits()
+        .find_target(HitTarget::Arrange(ArrangeHit::TimelineBody))
+        .expect("Arrange TimelineBody hit after split")
+        .bounds
+        .center();
     let step_before = app.arrange_ui().step;
     ctrl.handle_event(
         PointerEvent::ButtonDown {
-            x: tx,
-            y: ty,
+            x: tx2,
+            y: ty2,
             button: PointerButtonKind::Middle,
             mods: PointerMods::default(),
         },
@@ -1342,8 +1364,8 @@ fn middle_click_toggles_edit_mode_middle_drag_grab_pans_and_three_finger_tap_tra
     );
     let pan_move = ctrl.handle_event(
         PointerEvent::Move {
-            x: tx - 96.0,
-            y: ty,
+            x: tx2 - 96.0,
+            y: ty2,
             mods: PointerMods::default(),
         },
         &mut app,
@@ -1353,8 +1375,8 @@ fn middle_click_toggles_edit_mode_middle_drag_grab_pans_and_three_finger_tap_tra
     assert_eq!(pan_move.cursor, PointerCursorKind::Grabbing);
     ctrl.handle_event(
         PointerEvent::ButtonUp {
-            x: tx - 96.0,
-            y: ty,
+            x: tx2 - 96.0,
+            y: ty2,
             button: PointerButtonKind::Middle,
             mods: PointerMods::default(),
         },
@@ -1364,8 +1386,8 @@ fn middle_click_toggles_edit_mode_middle_drag_grab_pans_and_three_finger_tap_tra
     );
     assert_eq!(
         app.mode_name(),
-        "NORMAL",
-        "Middle-Drag >= 4px must pan without toggling Edit mode"
+        "STUDIO",
+        "Middle-Drag >= 4px must pan without opening any modal"
     );
     assert!(
         app.arrange_ui().step > step_before,
@@ -1411,4 +1433,189 @@ fn middle_click_toggles_edit_mode_middle_drag_grab_pans_and_three_finger_tap_tra
     // 3-finger hold (> 320 ms) must NOT fire.
     assert!(!tracker.update(t0, &f3_down, false));
     assert!(!tracker.update(t0 + Duration::from_millis(380), &[], false));
+}
+
+#[test]
+fn key_hold_cursor_pie_flick_tap_park_alt_reset_alt_duplicate_and_conductor_orbit_phase() {
+    let mut app = demo_app();
+    let theme = Theme::cadence_dark();
+    let mut ctrl = PointerController::new();
+
+    // 1. `G` Key-Hold + Mouse-Flick (`>= 18px` straight up to petal 0 = Arrange, or sector for Mixer)
+    //    fires action & closes pie in 0 clicks; quick tap (`< 18px`) parks pie open!
+    let frame0 = snapshot_frame(&app);
+    let dl0 = build_display_list(&frame0, 1440.0, 900.0, 1.0, &theme);
+    ctrl.handle_event(
+        PointerEvent::Move {
+            x: 500.0,
+            y: 420.0,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &frame0,
+        dl0.hits(),
+    );
+    ctrl.begin_key_pie('g', &mut app, &frame0, dl0.hits(), [720.0, 450.0]);
+    assert_eq!(ctrl.active_pie_key(), Some('g'));
+    assert!(app.radial().is_some());
+
+    // Quick tap (< 18px) parks the Go Pie open.
+    let pie_frame = snapshot_frame(&app);
+    ctrl.finish_key_pie('g', &mut app, &pie_frame);
+    assert_eq!(ctrl.active_pie_key(), None);
+    assert!(
+        app.radial().is_some(),
+        "quick tap < 18px must park Cursor Pie open"
+    );
+    app.press_keys(["Esc"]).unwrap();
+    assert!(app.radial().is_none());
+
+    // Hold `G`, flick >= 18px straight up (sector 0 = Arrange / first petal), and release `G` -> fires & closes!
+    app.open_deck(DeckKind::Mixer).unwrap();
+    let mix_frame = snapshot_frame(&app);
+    let mix_dl = build_display_list(&mix_frame, 1440.0, 900.0, 1.0, &theme);
+    ctrl.begin_key_pie('g', &mut app, &mix_frame, mix_dl.hits(), [720.0, 450.0]);
+    let go_frame = snapshot_frame(&app);
+    let go_dl = build_display_list(&go_frame, 1440.0, 900.0, 1.0, &theme);
+    ctrl.handle_event(
+        PointerEvent::Move {
+            x: 500.0,
+            y: 360.0, // 60px straight up -> sector 0 (Arrange)
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &go_frame,
+        go_dl.hits(),
+    );
+    ctrl.finish_key_pie('g', &mut app, &go_frame);
+    assert!(
+        app.radial().is_none(),
+        "key-hold flick >= 18px + release must close pie in 0 clicks"
+    );
+    assert_eq!(app.focused_deck_kind(), Some(DeckKind::Arrange));
+
+    // 2. Hover-first `HoveredContext` + `Alt+Left-Click` reset on Mixer Fader.
+    app.open_deck(DeckKind::Mixer).unwrap();
+    let ch0 = ChannelRef::Channel(app.project().mixer.channels[0].id);
+    let gain_addr = ParamAddress::Channel {
+        channel: ch0,
+        param: ChannelParam::Gain,
+    };
+    app.apply_pointer_op(PointerOp::SetChannelFader {
+        channel: ch0,
+        norm: 0.25,
+    })
+    .unwrap();
+    assert!((app.read_param_native(gain_addr).unwrap() - 1.0).abs() > 0.1);
+    let mf = snapshot_frame(&app);
+    let mdl = build_display_list(&mf, 1440.0, 900.0, 1.0, &theme);
+    let fader_hit = mdl
+        .hits()
+        .find_target(HitTarget::Mixer(MixerHit::Fader(ch0)))
+        .expect("MixerHit::Fader");
+    let [fx, fy] = fader_hit.bounds.center();
+    dispatch_pointer_gesture_on_frame(
+        &mut ctrl,
+        SyntheticPointerGesture::Click {
+            x: fx,
+            y: fy,
+            button: PointerButtonKind::Left,
+            mods: PointerMods {
+                alt: true,
+                ..PointerMods::default()
+            },
+        },
+        &mut app,
+        &mf,
+        1440.0,
+        900.0,
+        1.0,
+    );
+    assert!(
+        (app.read_param_native(gain_addr).unwrap() - 1.0).abs() < 1e-4,
+        "Alt+Left-Click on fader must reset channel gain to 0.0 dB unity"
+    );
+    assert_eq!(app.hovered_context().and_then(|h| h.param), Some(gain_addr));
+
+    // 3. `Conductor Orbit` phase handle circular angular drag rotates `offset_steps` and `Alt+Click` resets to 0.
+    let placement_id = app.project().lanes[0].placements[0].id;
+    app.open_placement(placement_id).unwrap();
+    let of = snapshot_frame(&app);
+    let odl = build_display_list(&of, 1440.0, 900.0, 1.0, &theme);
+    let phase_hit = odl
+        .hits()
+        .entries()
+        .iter()
+        .find(|e| {
+            matches!(
+                e.target,
+                HitTarget::Object(ObjectHit::OrbitPhaseHandle { placement_id: pid, .. }) if pid == placement_id
+            )
+        })
+        .copied()
+        .expect("OrbitPhaseHandle for focused placement");
+    let HitTarget::Object(ObjectHit::OrbitPhaseHandle {
+        center_x_bits,
+        center_y_bits,
+        ..
+    }) = phase_hit.target
+    else {
+        unreachable!();
+    };
+    let cx = f32::from_bits(center_x_bits);
+    let cy = f32::from_bits(center_y_bits);
+    let [hx, hy] = phase_hit.bounds.center();
+
+    // Drag handle to 3 o'clock (`cx + 60, cy` -> +25% cycle rotation).
+    ctrl.apply_synthetic_gesture(
+        SyntheticPointerGesture::Drag {
+            from_x: hx,
+            from_y: hy,
+            to_x: cx + 60.0,
+            to_y: cy,
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+            steps: 4,
+        },
+        &mut app,
+        &of,
+        odl.hits(),
+    );
+    let rotated_offset = app.project().lanes[0].placements[0].offset_steps;
+    assert!(
+        rotated_offset > 0,
+        "dragging OrbitPhaseHandle to 3 o'clock must rotate offset_steps > 0, got {rotated_offset}"
+    );
+
+    // `Alt+Click` on the rotated OrbitPhaseHandle resets `offset_steps` back to 0!
+    let of2 = snapshot_frame(&app);
+    let odl2 = build_display_list(&of2, 1440.0, 900.0, 1.0, &theme);
+    let phase_hit2 = odl2
+        .hits()
+        .entries()
+        .iter()
+        .find(|e| {
+            matches!(
+                e.target,
+                HitTarget::Object(ObjectHit::OrbitPhaseHandle { placement_id: pid, .. }) if pid == placement_id
+            )
+        })
+        .copied()
+        .unwrap();
+    let [hx2, hy2] = phase_hit2.bounds.center();
+    ctrl.apply_synthetic_gesture(
+        SyntheticPointerGesture::Click {
+            x: hx2,
+            y: hy2,
+            button: PointerButtonKind::Left,
+            mods: PointerMods {
+                alt: true,
+                ..PointerMods::default()
+            },
+        },
+        &mut app,
+        &of2,
+        odl2.hits(),
+    );
+    assert_eq!(app.project().lanes[0].placements[0].offset_steps, 0);
 }

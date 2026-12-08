@@ -154,7 +154,7 @@ pub(super) fn draw_split_preview_browser(
                     let max_h = (hint_w / theme.char_width(hfont)).floor().max(6.0) as usize;
                     dl.text(
                         Rect::new(cx + 6.0, cat_row.y, hint_w - 6.0, cat_row.h),
-                        trim_label("h/l or Tab: category", max_h),
+                        trim_label("←/→ or Tab: category", max_h),
                         hfont,
                         false,
                         theme.text.muted,

@@ -1,8 +1,8 @@
 //! Unified Element & Per-Parameter Bind Radial builders across all schema v2 domain entities.
 
 use super::{
-    dynamic_petal_tag, PatternNoteTweak, PatternQuickTransform, PlacementQuickWrap, RadialCommand,
-    RadialPetal, RadialRing, RadialTarget,
+    dynamic_petal_tag, NoteSculptField, PatternNoteTweak, PatternQuickTransform,
+    PlacementQuickWrap, RadialCommand, RadialPetal, RadialRing, RadialTarget,
 };
 use crate::layout::DeckKind;
 use crate::sample_deck::{active_slice_index_for_cursor, effective_sampler_bounds};
@@ -30,10 +30,10 @@ const fn effect_kind_tag_char(kind: EffectKindTag) -> char {
         EffectKindTag::Filter => 'f',
         EffectKindTag::Compressor => 'c',
         EffectKindTag::Drive => 'd',
-        EffectKindTag::Chorus => 'u',
-        EffectKindTag::Delay => 'y',
+        EffectKindTag::Chorus => 'w',
+        EffectKindTag::Delay => 't',
         EffectKindTag::Reverb => 'r',
-        EffectKindTag::Limiter => 'm',
+        EffectKindTag::Limiter => 's',
     }
 }
 
@@ -41,15 +41,15 @@ const fn module_kind_tag_char(kind: ModuleKindTag) -> char {
     match kind {
         ModuleKindTag::Vco => 'v',
         ModuleKindTag::Sampler => 's',
-        ModuleKindTag::Noise => 'n',
+        ModuleKindTag::Noise => 'w',
         ModuleKindTag::Env => 'e',
-        ModuleKindTag::Lfo => 'o',
+        ModuleKindTag::Lfo => 't',
         ModuleKindTag::Filter => 'f',
         ModuleKindTag::Vca => 'a',
         ModuleKindTag::Drive => 'd',
-        ModuleKindTag::LoFi => 'i',
+        ModuleKindTag::LoFi => 'g',
         ModuleKindTag::Resonator => 'r',
-        ModuleKindTag::Out => 'u',
+        ModuleKindTag::Out => 'q',
     }
 }
 
@@ -89,15 +89,36 @@ fn add_module_petals(instrument_id: Id, zone_id: u16) -> Vec<RadialPetal> {
 }
 
 impl App {
-    /// Resolve the authoritative [`RadialTarget`] for whichever deck and cursor currently own
-    /// keyboard focus (`;`).
-    pub fn radial_target_from_focus(&self) -> RadialTarget {
-        use crate::commands::NormalScope;
-        if self.is_edit() {
-            if let Some(address) = self.focused_automatable_control_param() {
-                return RadialTarget::FocusedParam { address };
+    /// Resolve the authoritative [`RadialTarget`] for `Q` (Target/Context Pie):
+    /// hover-first against whatever parameter or entity is under the cursor,
+    /// falling back cleanly to the focused deck's selected entity.
+    pub fn radial_target_from_hover_or_focus(&self) -> (RadialTarget, super::RadialOrigin) {
+        if let Some(hov) = self.hovered_context() {
+            let origin = super::RadialOrigin::Pointer {
+                x: hov.cursor_pos[0],
+                y: hov.cursor_pos[1],
+            };
+            if let Some(address) = hov.param {
+                return (RadialTarget::FocusedParam { address }, origin);
+            }
+            if let Some(target) = hov.radial_target {
+                return (target, origin);
             }
         }
+        let origin = self
+            .hovered_context()
+            .map_or(super::RadialOrigin::Keyboard, |h| {
+                super::RadialOrigin::Pointer {
+                    x: h.cursor_pos[0],
+                    y: h.cursor_pos[1],
+                }
+            });
+        (self.radial_target_from_focus(), origin)
+    }
+
+    /// Resolve the authoritative [`RadialTarget`] for whichever deck and cursor currently own focus.
+    pub fn radial_target_from_focus(&self) -> RadialTarget {
+        use crate::commands::NormalScope;
         let scope = self.normal_scope();
         match scope {
             NormalScope::ArrangePlacements | NormalScope::ArrangeEvaluated => {
@@ -250,6 +271,18 @@ impl App {
                 }
                 RadialTarget::DeckGeneric {
                     deck: DeckKind::Placement,
+                }
+            }
+            NormalScope::DetailSection => {
+                if let Detail::Section(id) = self.detail {
+                    if let Some(placed) = self.resolve_placed_section_for_id(id) {
+                        return RadialTarget::ArrangeSection {
+                            instance_id: placed.instance,
+                        };
+                    }
+                }
+                RadialTarget::DeckGeneric {
+                    deck: DeckKind::Section,
                 }
             }
             NormalScope::DetailLane => {
@@ -485,7 +518,7 @@ impl App {
                 })
                 .collect();
             petals.push(RadialPetal::subring(
-                'm',
+                'w',
                 "Assign Macro",
                 format!("{param_label} · ASSIGN MACRO"),
                 macro_petals,
@@ -497,7 +530,7 @@ impl App {
                 _ => RadialCommand::MidiLearnParam { address },
             };
             petals.push(RadialPetal::action(
-                'i',
+                't',
                 "MIDI Learn",
                 learn_cmd,
                 Some("CC".into()),
@@ -507,7 +540,7 @@ impl App {
             // 3. Modulation Curve ▸ (existing `Values` nodes + `New Modulation…`).
             let mut curve_petals: Vec<RadialPetal> = Vec::new();
             curve_petals.push(RadialPetal::action(
-                'n',
+                'c',
                 "New Modulation…",
                 RadialCommand::AttachModulation {
                     address,
@@ -557,7 +590,7 @@ impl App {
                 .count();
             if mod_count > 0 {
                 petals.push(RadialPetal::action(
-                    'u',
+                    'x',
                     "Unlink Modulations",
                     RadialCommand::UnlinkAllModulations { address },
                     Some(format!("{mod_count}")),
@@ -567,6 +600,22 @@ impl App {
         }
 
         if !disabled {
+            if let Some((inst_id, target)) = address.as_instrument() {
+                let is_pinned = self
+                    .instrument(inst_id)
+                    .is_some_and(|i| i.rack.panel_pins.iter().any(|p| p.target == target));
+                petals.push(RadialPetal::action(
+                    'q',
+                    if is_pinned {
+                        "Unpin from Quick"
+                    } else {
+                        "Pin to Quick"
+                    },
+                    RadialCommand::ToggleRackPin { address },
+                    Some(if is_pinned { "PINNED" } else { "QUICK" }.into()),
+                    false,
+                ));
+            }
             petals.push(RadialPetal::action(
                 'r',
                 "Reset Default",
@@ -764,7 +813,7 @@ impl App {
 
         if !is_silence {
             petals.push(RadialPetal::action(
-                'o',
+                'e',
                 "Open Pattern",
                 RadialCommand::OpenArrangePlacement {
                     lane_id,
@@ -777,7 +826,7 @@ impl App {
 
             let transform_petals = vec![
                 RadialPetal::action(
-                    'u',
+                    'w',
                     "Transpose +12 st",
                     RadialCommand::WrapPlacement {
                         placement_id,
@@ -787,7 +836,7 @@ impl App {
                     false,
                 ),
                 RadialPetal::action(
-                    'n',
+                    'a',
                     "Transpose -12 st",
                     RadialCommand::WrapPlacement {
                         placement_id,
@@ -837,7 +886,7 @@ impl App {
                     false,
                 ),
                 RadialPetal::action(
-                    'w',
+                    'f',
                     "Custom Transform…",
                     RadialCommand::OpenWrapPlacementForm { placement_id },
                     Some("WRAP".into()),
@@ -853,7 +902,7 @@ impl App {
         }
 
         petals.push(RadialPetal::action(
-            'i',
+            'g',
             "Inspect / Detail",
             RadialCommand::InspectPlacement { placement_id },
             Some("DECK".into()),
@@ -870,19 +919,18 @@ impl App {
         }
 
         if !is_silence {
-            petals.push(RadialPetal::action(
-                'd',
-                "Duplicate",
-                RadialCommand::DuplicatePlacement {
-                    lane_id,
-                    placement_id,
-                    start_step,
-                },
-                None,
-                false,
-            ));
-
-            let more_actions = vec![
+            let mut more_actions = vec![
+                RadialPetal::action(
+                    'd',
+                    "Duplicate",
+                    RadialCommand::DuplicatePlacement {
+                        lane_id,
+                        placement_id,
+                        start_step,
+                    },
+                    None,
+                    false,
+                ),
                 RadialPetal::action(
                     'f',
                     "Fork Node",
@@ -891,7 +939,7 @@ impl App {
                     false,
                 ),
                 RadialPetal::action(
-                    'b',
+                    'w',
                     "Bounce Lane",
                     RadialCommand::BounceLane { lane_id },
                     Some("WAV".into()),
@@ -907,9 +955,21 @@ impl App {
                     false,
                 ),
             ];
+            if self
+                .placement(placement_id)
+                .is_some_and(|(_, p)| !p.exceptions.is_empty())
+            {
+                more_actions.push(RadialPetal::action(
+                    'x',
+                    "Clear Exceptions",
+                    RadialCommand::ClearPlacementExceptions { placement_id },
+                    Some("LOCAL".into()),
+                    true,
+                ));
+            }
             petals.push(RadialPetal::subring(
                 'f',
-                "Fork & Bounce",
+                "Fork & Actions",
                 "PLACEMENT · ACTIONS",
                 more_actions,
             ));
@@ -1014,7 +1074,7 @@ impl App {
         }
 
         petals.push(RadialPetal::action(
-            'm',
+            'w',
             "Toggle Mute",
             RadialCommand::ToggleLaneMute { lane_id },
             Some(if muted { "MUTED" } else { "ACTIVE" }.into()),
@@ -1029,7 +1089,7 @@ impl App {
         ));
         if let Some(instrument_id) = inst_id {
             petals.push(RadialPetal::action(
-                'i',
+                'e',
                 "Instrument Rack",
                 RadialCommand::OpenInstrument { instrument_id },
                 inst_name.clone(),
@@ -1053,7 +1113,7 @@ impl App {
                 false,
             ),
             RadialPetal::action(
-                'b',
+                'w',
                 "Bounce Lane",
                 RadialCommand::BounceLane { lane_id },
                 Some("WAV".into()),
@@ -1063,6 +1123,13 @@ impl App {
                 'r',
                 "Rename Lane",
                 RadialCommand::RenameLane { lane_id },
+                None,
+                false,
+            ),
+            RadialPetal::action(
+                'f',
+                "Fold Shared Lanes",
+                RadialCommand::ToggleFoldSharedLanes,
                 None,
                 false,
             ),
@@ -1077,7 +1144,7 @@ impl App {
             ),
         ];
         petals.push(RadialPetal::subring(
-            'b',
+            'f',
             "Bounce & Edit",
             format!("LANE · {lane_name}"),
             util_petals,
@@ -1154,6 +1221,13 @@ impl App {
         ];
 
         petals.extend([
+            RadialPetal::action(
+                'w',
+                "Conductor Orbit",
+                RadialCommand::OpenSectionDetail { instance_id },
+                Some("STAGE".into()),
+                false,
+            ),
             RadialPetal::subring('s', "Song Conductor", "SONG · CONDUCTOR", song_conductor),
             RadialPetal::action(
                 'r',
@@ -1236,7 +1310,7 @@ impl App {
         let mut transform_petals = Vec::new();
         if node_ty == Some(NodeType::Notes) {
             transform_petals.push(RadialPetal::action(
-                '+',
+                'e',
                 "Transpose +12",
                 RadialCommand::PatternTransform {
                     node_id,
@@ -1246,7 +1320,7 @@ impl App {
                 false,
             ));
             transform_petals.push(RadialPetal::action(
-                '-',
+                's',
                 "Transpose -12",
                 RadialCommand::PatternTransform {
                     node_id,
@@ -1269,7 +1343,7 @@ impl App {
                     false,
                 ),
                 RadialPetal::action(
-                    'i',
+                    'f',
                     "Invert",
                     RadialCommand::PatternTransform {
                         node_id,
@@ -1310,7 +1384,13 @@ impl App {
 
         if is_editable_notes {
             use crate::phrase_bloom::PhraseVoicingOp;
+            use cadence_core::material::NodeValue;
             use cadence_core::music::NeoRiemannianOp;
+
+            let has_step_note = matches!(
+                self.value_of(Some(node_id), self.scope, step),
+                Ok(NodeValue::Notes(ref evs)) if !evs.is_empty()
+            );
 
             let voicing_petals = vec![
                 RadialPetal::action(
@@ -1332,7 +1412,7 @@ impl App {
                     false,
                 ),
                 RadialPetal::action(
-                    '7',
+                    '4',
                     "7th Chord",
                     RadialCommand::PatternVoicing {
                         op: PhraseVoicingOp::Seventh,
@@ -1341,7 +1421,7 @@ impl App {
                     false,
                 ),
                 RadialPetal::action(
-                    '9',
+                    '5',
                     "9th Chord",
                     RadialCommand::PatternVoicing {
                         op: PhraseVoicingOp::Ninth,
@@ -1350,7 +1430,7 @@ impl App {
                     false,
                 ),
                 RadialPetal::action(
-                    'i',
+                    'e',
                     "Invert Voicing ↑",
                     RadialCommand::PatternVoicing {
                         op: PhraseVoicingOp::InvertUp,
@@ -1365,10 +1445,8 @@ impl App {
                     None,
                     false,
                 ),
-            ];
-            let harmony_rhythm_petals = vec![
                 RadialPetal::action(
-                    'p',
+                    'w',
                     "Parallel (P)",
                     RadialCommand::PatternTonnetz {
                         op: NeoRiemannianOp::Parallel,
@@ -1377,16 +1455,7 @@ impl App {
                     false,
                 ),
                 RadialPetal::action(
-                    'l',
-                    "Leittonwechsel (L)",
-                    RadialCommand::PatternTonnetz {
-                        op: NeoRiemannianOp::Leittonwechsel,
-                    },
-                    Some("C↔Em".into()),
-                    false,
-                ),
-                RadialPetal::action(
-                    'r',
+                    'v',
                     "Relative (R)",
                     RadialCommand::PatternTonnetz {
                         op: NeoRiemannianOp::Relative,
@@ -1394,8 +1463,50 @@ impl App {
                     Some("C↔Am".into()),
                     false,
                 ),
+            ];
+            let note_expr_petals = vec![
                 RadialPetal::action(
-                    '=',
+                    'c',
+                    "Condition Next",
+                    RadialCommand::PatternNoteTweak {
+                        step,
+                        tweak: PatternNoteTweak::CycleCondition,
+                    },
+                    None,
+                    false,
+                ),
+                RadialPetal::action(
+                    'w',
+                    "Condition Prev",
+                    RadialCommand::PatternNoteTweak {
+                        step,
+                        tweak: PatternNoteTweak::CycleConditionPrev,
+                    },
+                    None,
+                    false,
+                ),
+                RadialPetal::action(
+                    'r',
+                    "Retrigger +1",
+                    RadialCommand::PatternNoteTweak {
+                        step,
+                        tweak: PatternNoteTweak::RetriggerUp,
+                    },
+                    None,
+                    false,
+                ),
+                RadialPetal::action(
+                    'e',
+                    "Offset +0.05s",
+                    RadialCommand::PatternNoteTweak {
+                        step,
+                        tweak: PatternNoteTweak::OffsetFineUp,
+                    },
+                    None,
+                    false,
+                ),
+                RadialPetal::action(
+                    'f',
                     "Tie Merge Next",
                     RadialCommand::PatternTieMerge,
                     Some("SPAN".into()),
@@ -1416,13 +1527,6 @@ impl App {
                     false,
                 ),
                 RadialPetal::action(
-                    '4',
-                    "Split ÷4",
-                    RadialCommand::PatternTupletSplit { divisor: 4 },
-                    None,
-                    false,
-                ),
-                RadialPetal::action(
                     '5',
                     "Split ÷5 ╰5╯",
                     RadialCommand::PatternTupletSplit { divisor: 5 },
@@ -1430,89 +1534,7 @@ impl App {
                     false,
                 ),
             ];
-            let note_expr_petals = vec![
-                RadialPetal::action(
-                    'v',
-                    "Velocity +10%",
-                    RadialCommand::PatternNoteTweak {
-                        step,
-                        tweak: PatternNoteTweak::VelocityUp,
-                    },
-                    None,
-                    false,
-                ),
-                RadialPetal::action(
-                    'd',
-                    "Velocity -10%",
-                    RadialCommand::PatternNoteTweak {
-                        step,
-                        tweak: PatternNoteTweak::VelocityDown,
-                    },
-                    None,
-                    false,
-                ),
-                RadialPetal::action(
-                    'g',
-                    "Gate +0.25",
-                    RadialCommand::PatternNoteTweak {
-                        step,
-                        tweak: PatternNoteTweak::GateUp,
-                    },
-                    None,
-                    false,
-                ),
-                RadialPetal::action(
-                    'c',
-                    "Condition Next",
-                    RadialCommand::PatternNoteTweak {
-                        step,
-                        tweak: PatternNoteTweak::CycleCondition,
-                    },
-                    None,
-                    false,
-                ),
-                RadialPetal::action(
-                    'b',
-                    "Condition Prev",
-                    RadialCommand::PatternNoteTweak {
-                        step,
-                        tweak: PatternNoteTweak::CycleConditionPrev,
-                    },
-                    None,
-                    false,
-                ),
-                RadialPetal::action(
-                    'p',
-                    "Probability -25%",
-                    RadialCommand::PatternNoteTweak {
-                        step,
-                        tweak: PatternNoteTweak::ProbabilityDown,
-                    },
-                    None,
-                    false,
-                ),
-                RadialPetal::action(
-                    'r',
-                    "Retrigger +1",
-                    RadialCommand::PatternNoteTweak {
-                        step,
-                        tweak: PatternNoteTweak::RetriggerUp,
-                    },
-                    None,
-                    false,
-                ),
-                RadialPetal::action(
-                    'o',
-                    "Offset +0.05s",
-                    RadialCommand::PatternNoteTweak {
-                        step,
-                        tweak: PatternNoteTweak::OffsetFineUp,
-                    },
-                    None,
-                    false,
-                ),
-            ];
-            let more_pattern_petals = vec![
+            let mut tools_sub = vec![
                 RadialPetal::action(
                     'f',
                     "Fork Pattern",
@@ -1521,10 +1543,45 @@ impl App {
                     false,
                 ),
                 RadialPetal::action(
-                    'i',
+                    'w',
                     "Step Insert (Piano)",
                     RadialCommand::EnterStepInsert,
                     Some("KEYS".into()),
+                    false,
+                ),
+                RadialPetal::action(
+                    'g',
+                    "Ghost Notes",
+                    RadialCommand::TogglePatternGhosts,
+                    Some(
+                        if self.view_state.pattern_compose.ghosts_visible {
+                            "ON"
+                        } else {
+                            "OFF"
+                        }
+                        .into(),
+                    ),
+                    false,
+                ),
+                RadialPetal::action(
+                    'a',
+                    "Audition",
+                    RadialCommand::AuditionNode { node_id },
+                    None,
+                    false,
+                ),
+                RadialPetal::action(
+                    'r',
+                    "Inspect Pattern",
+                    RadialCommand::InspectNode { node_id },
+                    None,
+                    false,
+                ),
+                RadialPetal::action(
+                    'e',
+                    "Edit Definition…",
+                    RadialCommand::EditNodeDefinition { node_id },
+                    Some("FORM".into()),
                     false,
                 ),
                 RadialPetal::action(
@@ -1537,35 +1594,115 @@ impl App {
                     false,
                 ),
             ];
+            if matches!(self.scope, EditScope::Definition) {
+                tools_sub.push(RadialPetal::action(
+                    'x',
+                    "Delete Pattern",
+                    RadialCommand::DeleteNode { node_id },
+                    None,
+                    true,
+                ));
+            }
+            transform_petals.push(RadialPetal::subring(
+                'c',
+                "Pattern Tools",
+                "PATTERN · TOOLS",
+                tools_sub,
+            ));
+
+            if has_step_note {
+                // Top-ring immediate Note Sculpt sliders (`Velocity`, `Gate`, `Probability`)
+                // when a Note exists at `(node_id, step)` (`<= 8` petals total).
+                let note_petals = vec![
+                    RadialPetal::note_sculpt('1', node_id, step, NoteSculptField::Velocity),
+                    RadialPetal::note_sculpt('2', node_id, step, NoteSculptField::Gate),
+                    RadialPetal::note_sculpt('3', node_id, step, NoteSculptField::Probability),
+                    RadialPetal::action(
+                        'e',
+                        "Phrase Bloom",
+                        RadialCommand::TogglePhraseBloom,
+                        Some(
+                            if self.is_compose_halo_active() {
+                                "ON"
+                            } else {
+                                "OFF"
+                            }
+                            .into(),
+                        ),
+                        false,
+                    ),
+                    RadialPetal::subring(
+                        's',
+                        "Note Expression",
+                        "NOTE · EXPRESSION",
+                        note_expr_petals,
+                    ),
+                    RadialPetal::subring(
+                        'c',
+                        "Chord & Triad",
+                        "NOTE · CHORD VOICING",
+                        voicing_petals,
+                    ),
+                    RadialPetal::subring(
+                        't',
+                        "Transform & Tools",
+                        "PATTERN · TRANSFORM",
+                        transform_petals,
+                    ),
+                    RadialPetal::action(
+                        'x',
+                        "Delete Note",
+                        RadialCommand::DeletePatternNote { step },
+                        None,
+                        true,
+                    ),
+                ];
+                return RadialRing::new(format!("NOTE · {name}"), subtitle, note_petals);
+            }
 
             petals.push(RadialPetal::action(
+                'a',
+                "Insert Note",
+                RadialCommand::InsertPatternNote { step },
+                Some("NOTE".into()),
+                false,
+            ));
+            petals.push(RadialPetal::action(
                 'e',
-                "Compose Halo",
-                RadialCommand::EnterEditMode,
-                Some("COMPOSE".into()),
+                "Phrase Bloom",
+                RadialCommand::TogglePhraseBloom,
+                Some(
+                    if self.is_compose_halo_active() {
+                        "ON"
+                    } else {
+                        "OFF"
+                    }
+                    .into(),
+                ),
+                false,
+            ));
+            petals.push(RadialPetal::action(
+                'd',
+                "Step Insert (Piano)",
+                RadialCommand::EnterStepInsert,
+                Some("KEYS".into()),
                 false,
             ));
             petals.push(RadialPetal::subring(
                 'c',
-                "Chord Voicing",
+                "Chord & Triad",
                 "NOTE · CHORD VOICING",
                 voicing_petals,
             ));
             petals.push(RadialPetal::subring(
-                'h',
-                "Tonnetz & Tuplet",
-                "NOTE · TONNETZ & TUPLET",
-                harmony_rhythm_petals,
-            ));
-            petals.push(RadialPetal::subring(
-                'n',
+                's',
                 "Note Expression",
                 "NOTE · EXPRESSION",
                 note_expr_petals,
             ));
             petals.push(RadialPetal::subring(
                 't',
-                "Transform",
+                "Transform & Tools",
                 "PATTERN · TRANSFORM",
                 transform_petals,
             ));
@@ -1584,52 +1721,76 @@ impl App {
                 false,
             ));
             petals.push(RadialPetal::action(
-                'a',
+                'f',
                 "Audition",
                 RadialCommand::AuditionNode { node_id },
                 None,
                 false,
             ));
-            petals.push(RadialPetal::subring(
-                'f',
-                "Fork & Tools",
-                "PATTERN · TOOLS",
-                more_pattern_petals,
-            ));
 
             return RadialRing::new(format!("NOTES · {name}"), subtitle, petals);
         }
 
-        let has_params = node.is_some_and(|n| !n.body.supported_params().is_empty());
-        if is_literal || has_params {
-            petals.push(RadialPetal::action(
-                'e',
-                "Edit Mode",
-                RadialCommand::EnterEditMode,
-                Some("EDIT".into()),
-                false,
-            ));
-        } else {
-            petals.push(RadialPetal::action(
-                'r',
-                "Edit Definition…",
-                RadialCommand::EditNodeDefinition { node_id },
-                Some("FORM".into()),
-                false,
-            ));
-        }
+        petals.push(RadialPetal::action(
+            'r',
+            "Edit Definition…",
+            RadialCommand::EditNodeDefinition { node_id },
+            Some("FORM".into()),
+            false,
+        ));
         petals.push(RadialPetal::subring(
             't',
             "Transform",
             "PATTERN · TRANSFORM",
             transform_petals,
         ));
-        petals.push(RadialPetal::action(
-            'f',
-            "Fork Pattern",
-            RadialCommand::ForkNode { node_id },
+        let mut node_tools = vec![
+            RadialPetal::action(
+                'f',
+                "Fork Pattern",
+                RadialCommand::ForkNode { node_id },
+                None,
+                false,
+            ),
+            RadialPetal::action(
+                'g',
+                "Inspect Pattern",
+                RadialCommand::InspectNode { node_id },
+                None,
+                false,
+            ),
+            RadialPetal::action(
+                'r',
+                "Edit Definition…",
+                RadialCommand::EditNodeDefinition { node_id },
+                Some("FORM".into()),
+                false,
+            ),
+            RadialPetal::action(
+                'z',
+                "Reset Zoom",
+                RadialCommand::ResetDeckZoom {
+                    deck: DeckKind::Pattern,
+                },
+                None,
+                false,
+            ),
+        ];
+        if !is_literal {
+            node_tools.push(RadialPetal::action(
+                'e',
+                "Freeze to Literal",
+                RadialCommand::FreezeNode { node_id },
+                Some("BAKE".into()),
+                false,
+            ));
+        }
+        node_tools.push(RadialPetal::action(
+            'x',
+            "Delete Pattern",
+            RadialCommand::DeleteNode { node_id },
             None,
-            false,
+            true,
         ));
         if node_ty == Some(NodeType::Notes) {
             petals.push(RadialPetal::action(
@@ -1640,14 +1801,11 @@ impl App {
                 false,
             ));
         }
-        petals.push(RadialPetal::action(
-            'z',
-            "Reset Zoom",
-            RadialCommand::ResetDeckZoom {
-                deck: DeckKind::Pattern,
-            },
-            None,
-            false,
+        petals.push(RadialPetal::subring(
+            'f',
+            "Pattern Tools",
+            "PATTERN · TOOLS",
+            node_tools,
         ));
 
         RadialRing::new(format!("PATTERN · {name}"), subtitle, petals)
@@ -1740,7 +1898,7 @@ impl App {
 
         let patch_actions = vec![
             RadialPetal::action(
-                'p',
+                'q',
                 if is_pinned {
                     "Unpin Quick Panel"
                 } else {
@@ -1755,14 +1913,53 @@ impl App {
                 false,
             ),
             RadialPetal::action(
-                'b',
+                'r',
+                "Rename Module",
+                RadialCommand::RackRenameModule {
+                    instrument_id,
+                    zone_id,
+                    module_id,
+                },
+                None,
+                false,
+            ),
+            RadialPetal::action(
+                'e',
                 "Preset Browser",
                 RadialCommand::OpenPresetBrowser { instrument_id },
                 None,
                 false,
             ),
             RadialPetal::action(
-                'A',
+                'w',
+                "Sample Browser",
+                RadialCommand::BrowseSamples,
+                Some("WAV".into()),
+                false,
+            ),
+            RadialPetal::action(
+                'v',
+                "Open Sample Deck",
+                RadialCommand::RackOpenWaveform { instrument_id },
+                Some("WAVE".into()),
+                false,
+            ),
+            RadialPetal::action(
+                'd',
+                "Modulation Links",
+                RadialCommand::ShowModLinks,
+                None,
+                false,
+            ),
+            RadialPetal::action(
+                'g',
+                "Route Output",
+                RadialCommand::RouteInstrument { instrument_id },
+                None,
+                false,
+            ),
+            RadialPetal::action(
+                'a',
                 "Audition",
                 RadialCommand::AuditionInstrument { instrument_id },
                 None,
@@ -1770,8 +1967,8 @@ impl App {
             ),
         ];
         petals.push(RadialPetal::subring(
-            'p',
-            "Pin & Presets",
+            'f',
+            "Patch & Routing",
             format!("RACK · {inst_name}"),
             patch_actions,
         ));
@@ -1821,7 +2018,7 @@ impl App {
                 false,
             ),
             RadialPetal::action(
-                'i',
+                't',
                 "MIDI Learn",
                 RadialCommand::MidiLearnParam { address: addr },
                 Some("CC".into()),
@@ -1875,18 +2072,46 @@ impl App {
 
         let sample_actions = vec![
             RadialPetal::action(
-                'b',
+                'e',
+                "Preset Browser",
+                RadialCommand::OpenPresetBrowser { instrument_id },
+                None,
+                false,
+            ),
+            RadialPetal::action(
+                'w',
                 "Sample Browser",
                 RadialCommand::BrowseSamples,
                 Some("WAV".into()),
                 false,
             ),
             RadialPetal::action(
-                'w',
+                'v',
                 "Open Sample Deck",
                 RadialCommand::RackOpenWaveform { instrument_id },
                 Some("WAVE".into()),
                 false,
+            ),
+            RadialPetal::action(
+                'd',
+                "Modulation Links",
+                RadialCommand::ShowModLinks,
+                None,
+                false,
+            ),
+            RadialPetal::action(
+                'g',
+                "Route Output",
+                RadialCommand::RouteInstrument { instrument_id },
+                None,
+                false,
+            ),
+            RadialPetal::action(
+                'x',
+                "Delete Instrument",
+                RadialCommand::DeleteInstrument { instrument_id },
+                None,
+                true,
             ),
         ];
 
@@ -1932,7 +2157,12 @@ impl App {
                 None,
                 false,
             ),
-            RadialPetal::subring('w', "Sample / WAV", "ZONE · SAMPLE", sample_actions),
+            RadialPetal::subring(
+                'f',
+                "Patch & Routing",
+                format!("RACK · {inst_name}"),
+                sample_actions,
+            ),
         ];
         if can_delete {
             petals.push(RadialPetal::action(
@@ -1978,7 +2208,7 @@ impl App {
         }
 
         let mut petals = Vec::new();
-        let inline_cap = if is_filter { 4 } else { 5 };
+        let inline_cap = if is_filter { 3 } else { 4 };
         if all_sculpt.len() <= inline_cap {
             petals.extend(all_sculpt);
         } else {
@@ -2001,7 +2231,7 @@ impl App {
         }
 
         petals.push(RadialPetal::action(
-            'm',
+            'w',
             "Toggle Bypass",
             RadialCommand::ToggleEffectBypass { device_id },
             Some(if bypassed { "BYP" } else { "ON" }.into()),
@@ -2021,6 +2251,57 @@ impl App {
             "Add Effect",
             format!("ADD FX · {ch_name}"),
             add_effect_petals(channel),
+        ));
+        let mut chain_petals = vec![
+            RadialPetal::action(
+                'w',
+                "Move Effect Up",
+                RadialCommand::MoveEffect {
+                    device_id,
+                    delta: -1,
+                },
+                None,
+                false,
+            ),
+            RadialPetal::action(
+                'd',
+                "Move Effect Down",
+                RadialCommand::MoveEffect {
+                    device_id,
+                    delta: 1,
+                },
+                None,
+                false,
+            ),
+            RadialPetal::action(
+                'r',
+                "Move to Channel…",
+                RadialCommand::MoveEffectChannel { device_id },
+                Some("BUS".into()),
+                false,
+            ),
+            RadialPetal::action(
+                'e',
+                "Modulation Links",
+                RadialCommand::ShowModLinks,
+                None,
+                false,
+            ),
+        ];
+        if is_filter {
+            chain_petals.push(RadialPetal::action(
+                'f',
+                "Fork Groove Pattern",
+                RadialCommand::ForkGroove { device_id },
+                None,
+                false,
+            ));
+        }
+        petals.push(RadialPetal::subring(
+            'c',
+            "Chain & Links",
+            format!("CHAIN · {dev_name}"),
+            chain_petals,
         ));
         petals.push(RadialPetal::action(
             'x',
@@ -2087,7 +2368,7 @@ impl App {
         }
         if !send_petals.is_empty() {
             petals.push(RadialPetal::subring(
-                's',
+                'e',
                 "Send Levels",
                 format!("SENDS · {ch_name}"),
                 send_petals,
@@ -2095,7 +2376,7 @@ impl App {
         }
 
         petals.push(RadialPetal::action(
-            'm',
+            'w',
             "Toggle Mute",
             RadialCommand::ToggleChannelMute { channel },
             Some(if muted { "MUTED" } else { "ON" }.into()),
@@ -2103,7 +2384,7 @@ impl App {
         ));
         if !is_master {
             petals.push(RadialPetal::action(
-                'o',
+                's',
                 "Toggle Solo",
                 RadialCommand::ToggleChannelSolo { channel },
                 Some(if solo { "SOLO" } else { "OFF" }.into()),
@@ -2136,6 +2417,34 @@ impl App {
                 false,
             ));
         }
+        bus_petals.push(RadialPetal::action(
+            'a',
+            "Add Channel / Bus",
+            RadialCommand::AddChannel,
+            None,
+            false,
+        ));
+        bus_petals.push(RadialPetal::action(
+            'd',
+            "Add Sidechain Duck",
+            RadialCommand::AddDuck { target: channel },
+            None,
+            false,
+        ));
+        bus_petals.push(RadialPetal::action(
+            'e',
+            "Channel Inspector",
+            RadialCommand::OpenChannelDetail { channel },
+            Some("DECK".into()),
+            false,
+        ));
+        bus_petals.push(RadialPetal::action(
+            'g',
+            "Modulation Links",
+            RadialCommand::ShowModLinks,
+            None,
+            false,
+        ));
         bus_petals.push(RadialPetal::action(
             'c',
             "Clear Clips",
@@ -2217,7 +2526,7 @@ impl App {
                 empty,
             ),
             RadialPetal::action(
-                'b',
+                'w',
                 "Sample Browser",
                 RadialCommand::SampleBrowseAssign,
                 Some("WAV".into()),
@@ -2228,7 +2537,7 @@ impl App {
         if !empty {
             let edit_wav_petals = vec![
                 RadialPetal::action(
-                    'n',
+                    '1',
                     "Normalize (-0.5 dBFS)",
                     RadialCommand::SampleProcess {
                         instrument_id,
@@ -2240,7 +2549,7 @@ impl App {
                     false,
                 ),
                 RadialPetal::action(
-                    't',
+                    '2',
                     "Trim to Crop Range",
                     RadialCommand::SampleProcess {
                         instrument_id,
@@ -2252,7 +2561,7 @@ impl App {
                     false,
                 ),
                 RadialPetal::action(
-                    'r',
+                    '3',
                     "Reverse Sample",
                     RadialCommand::SampleProcess {
                         instrument_id,
@@ -2264,7 +2573,7 @@ impl App {
                     false,
                 ),
                 RadialPetal::action(
-                    'i',
+                    '4',
                     "Fade In",
                     RadialCommand::SampleProcess {
                         instrument_id,
@@ -2276,7 +2585,7 @@ impl App {
                     false,
                 ),
                 RadialPetal::action(
-                    'o',
+                    '5',
                     "Fade Out",
                     RadialCommand::SampleProcess {
                         instrument_id,
@@ -2289,9 +2598,24 @@ impl App {
                 ),
             ];
 
-            let kit_petals = vec![
+            let mut kit_petals = Vec::new();
+            if let Some(slice_idx) = slice_index {
+                kit_petals.push(RadialPetal::action(
+                    'r',
+                    "Rename Slice",
+                    RadialCommand::SampleRenameSlice {
+                        instrument_id,
+                        zone_id,
+                        module_id,
+                        slice_index: slice_idx,
+                    },
+                    None,
+                    false,
+                ));
+            }
+            kit_petals.extend([
                 RadialPetal::action(
-                    'p',
+                    'e',
                     "Build Pad Kit",
                     RadialCommand::SampleBuildPadKit {
                         instrument_id,
@@ -2313,6 +2637,17 @@ impl App {
                     false,
                 ),
                 RadialPetal::action(
+                    'x',
+                    "Clear All Slices",
+                    RadialCommand::SampleClearSlices {
+                        instrument_id,
+                        zone_id,
+                        module_id,
+                    },
+                    None,
+                    true,
+                ),
+                RadialPetal::action(
                     'z',
                     "Reset Zoom",
                     RadialCommand::ResetDeckZoom {
@@ -2321,7 +2656,7 @@ impl App {
                     None,
                     false,
                 ),
-            ];
+            ]);
 
             petals.extend([
                 RadialPetal::action(
@@ -2357,8 +2692,8 @@ impl App {
                     Some(format!("{}×", self.sample_ui.grid_divisions)),
                     false,
                 ),
-                RadialPetal::subring('n', "Process WAV", "SAMPLE · PROCESS WAV", edit_wav_petals),
-                RadialPetal::subring('p', "Kit & RIFF", "SAMPLE · KIT & RIFF", kit_petals),
+                RadialPetal::subring('e', "Process WAV", "SAMPLE · PROCESS WAV", edit_wav_petals),
+                RadialPetal::subring('f', "Kit & RIFF", "SAMPLE · KIT & RIFF", kit_petals),
             ]);
         }
 
@@ -2378,14 +2713,14 @@ impl App {
 
         let petals = vec![
             RadialPetal::action(
-                'o',
+                'e',
                 "Open Pattern",
                 RadialCommand::BankOpenPattern { lane_idx, slot_idx },
                 None,
                 false,
             ),
             RadialPetal::action(
-                'm',
+                'w',
                 "Toggle Lane Mute",
                 RadialCommand::BankToggleLaneMute { lane_idx },
                 Some(if muted { "MUTED" } else { "ON" }.into()),
@@ -2419,7 +2754,7 @@ impl App {
         let subtitle = Some(format!("Col {} · Row {}", col + 1, row + 1));
         let petals = vec![
             RadialPetal::action(
-                'o',
+                'e',
                 "Open Node",
                 RadialCommand::GraphOpenNode {
                     is_composition,
@@ -2430,7 +2765,7 @@ impl App {
                 false,
             ),
             RadialPetal::action(
-                'm',
+                'w',
                 "Toggle Bypass",
                 RadialCommand::GraphToggleBypass {
                     is_composition,
@@ -2462,7 +2797,7 @@ impl App {
         );
         let addr = ParamAddress::Macro { index };
 
-        let petals = vec![
+        let mut petals = vec![
             RadialPetal::sculpt(
                 Some('1'),
                 "Macro Value",
@@ -2485,20 +2820,43 @@ impl App {
                 false,
             ),
             RadialPetal::action(
-                'i',
+                't',
                 "MIDI Learn Macro",
                 RadialCommand::MidiLearnMacro { index },
                 Some("CC".into()),
                 false,
             ),
             RadialPetal::action(
-                'x',
-                "Clear Macro",
-                RadialCommand::ClearMacro { index },
-                None,
-                true,
+                'd',
+                "Modulation Links",
+                RadialCommand::ShowModLinks,
+                Some("MOD".into()),
+                false,
             ),
         ];
+        if let Some(binding) = self.view_state.macro_binding_cursor {
+            let has_binding = self
+                .doc
+                .project()
+                .macro_control(index)
+                .is_some_and(|m| binding < m.bindings.len());
+            if has_binding {
+                petals.push(RadialPetal::action(
+                    'w',
+                    "Invert Binding",
+                    RadialCommand::InvertMacroBinding { index, binding },
+                    Some("INV".into()),
+                    false,
+                ));
+            }
+        }
+        petals.push(RadialPetal::action(
+            'x',
+            "Clear Macro",
+            RadialCommand::ClearMacro { index },
+            None,
+            true,
+        ));
 
         RadialRing::new(
             format!("MACRO · {mac_name}"),
@@ -2514,25 +2872,25 @@ impl App {
                     'c',
                     "Clear Clips",
                     RadialCommand::TransportClearMeters,
-                    Some("tC".into()),
+                    Some("T".into()),
                     false,
                 ),
                 RadialPetal::action(
-                    'o',
+                    'w',
                     "Hide Output Monitor",
                     RadialCommand::GoDeck(DeckKind::Output),
-                    Some("go".into()),
+                    Some("G".into()),
                     false,
                 ),
                 RadialPetal::action(
-                    'p',
+                    'q',
                     "Action Palette",
                     RadialCommand::OpenPalette,
-                    Some(":".into()),
+                    Some("`".into()),
                     false,
                 ),
                 RadialPetal::action(
-                    '?',
+                    'g',
                     "Open Guide",
                     RadialCommand::OpenHelp,
                     Some("HELP".into()),
@@ -2548,20 +2906,27 @@ impl App {
 
         let mut petals = Vec::new();
         let is_focused_deck = deck.focusable() && self.focused_deck_kind() == Some(deck);
-        if is_focused_deck && self.normal_scope().supports_edit_mode() {
+        if deck == DeckKind::Pattern && self.can_edit_current_node_notes() {
             petals.push(RadialPetal::action(
-                'e',
-                "Enter Edit Mode",
-                RadialCommand::EnterEditMode,
-                Some("EDIT".into()),
+                'c',
+                "Toggle Phrase Bloom",
+                RadialCommand::TogglePhraseBloom,
+                Some(
+                    if self.is_compose_halo_active() {
+                        "ON"
+                    } else {
+                        "OFF"
+                    }
+                    .into(),
+                ),
                 false,
             ));
         }
         petals.push(RadialPetal::action(
-            'p',
+            'q',
             "Action Palette",
             RadialCommand::OpenPalette,
-            Some(":".into()),
+            Some("`".into()),
             false,
         ));
         if matches!(
@@ -2580,7 +2945,7 @@ impl App {
         if is_focused_deck {
             if let Some(address) = self.focused_automatable_control_param() {
                 petals.push(RadialPetal::action(
-                    'i',
+                    't',
                     "MIDI Learn",
                     RadialCommand::MidiLearnParam { address },
                     Some("CC".into()),
@@ -2597,12 +2962,12 @@ impl App {
                     "Zoom Deck Full-Screen"
                 },
                 RadialCommand::ToggleDeckZoom,
-                Some("zz".into()),
+                Some("Z".into()),
                 false,
             ));
         }
         petals.push(RadialPetal::action(
-            '?',
+            'g',
             "Open Guide",
             RadialCommand::OpenHelp,
             Some("HELP".into()),

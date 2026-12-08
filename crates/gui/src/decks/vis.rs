@@ -66,7 +66,7 @@ pub(crate) fn draw_card_header(
             })
             .unwrap_or(0.0);
         let title_w = (hdr.w - right_w - if right_w > 0.0 { 6.0 } else { 0.0 }).max(0.0);
-        if title_w >= 8.0 {
+        if !title.is_empty() && title_w >= 8.0 {
             let max_t = (title_w / cw).floor().max(1.0) as usize;
             dl.text(
                 Rect::new(hdr.x, hdr.y, title_w, hdr.h),
@@ -115,13 +115,18 @@ pub(crate) fn draw_badge_header(
         let bh = (hdr.h - 2.0).clamp(12.0, 16.0);
         let by = hdr.y + ((hdr.h - bh) * 0.5).max(0.0);
 
+        let trailing_reserve = if title.is_empty() && right_summary.is_none_or(str::is_empty) {
+            0.0
+        } else {
+            28.0
+        };
         let mut x = hdr.x;
         for &(text, col) in badges {
             if text.is_empty() {
                 continue;
             }
             let bw = (text.chars().count() as f32 * bcw + 10.0).min((hdr.right() - x).max(0.0));
-            if bw < 20.0 || x + bw > hdr.right() - 28.0 {
+            if bw < 20.0 || x + bw > hdr.right() - trailing_reserve {
                 break;
             }
             let br = Rect::new(x, by, bw, bh);

@@ -419,64 +419,7 @@ impl App {
         self.commit(vec![Edit::PutMacro { macro_control: mac }], label)
     }
 
-    /// Direct-manipulate the focused Macro dial (`±1%` fine, `±5%` coarse via SPOT) or binding range (`min`/`max`).
-    pub(crate) fn nudge_macro_focused(
-        &mut self,
-        direction: i8,
-        coarse: bool,
-        coalesce: bool,
-    ) -> Result<Outcome> {
-        self.clamp_macro_binding_cursor();
-        let slot = self.view_state.macro_cursor as u8;
-        match self.view_state.macro_binding_cursor {
-            None => {
-                let current = self.macro_position(slot);
-                let next = self.param_native_nudge_normalized(
-                    ParamAddress::Macro { index: slot },
-                    current,
-                    i32::from(direction),
-                    coarse,
-                );
-                self.apply_macro_nudge(slot, next, coalesce)
-            }
-            Some(b_idx) => {
-                // Fine (`h`/`l` in `Mode::Edit`) adjusts `min`; coarse (`H`/`L`) adjusts `max`.
-                let delta = f32::from(direction) * 0.02;
-                self.nudge_macro_binding_bound(slot, b_idx, coarse, delta, coalesce)
-            }
-        }
-    }
-
-    /// Reorder the focused Macro binding row (`J`/`K` in `Mode::Edit`).
-    pub(crate) fn reorder_macro_binding(&mut self, delta: isize) -> Result<Outcome> {
-        self.clamp_macro_binding_cursor();
-        let Some(b_idx) = self.view_state.macro_binding_cursor else {
-            return Ok(Outcome::default());
-        };
-        let slot = self.view_state.macro_cursor as u8;
-        let mut mac = self
-            .doc
-            .project()
-            .macro_control(slot)
-            .cloned()
-            .context("Macro not configured")?;
-        let len = mac.bindings.len();
-        if len <= 1 {
-            return Ok(Outcome::default());
-        }
-        let next = (b_idx as isize + delta).clamp(0, len.saturating_sub(1) as isize) as usize;
-        if next == b_idx {
-            return Ok(Outcome::default());
-        }
-        let item = mac.bindings.remove(b_idx);
-        mac.bindings.insert(next, item);
-        let label = format!("Moved M{} binding → #{}", usize::from(slot) + 1, next + 1);
-        let out = self.commit(vec![Edit::PutMacro { macro_control: mac }], label)?;
-        self.view_state.macro_binding_cursor = Some(next);
-        Ok(out)
-    }
-
-    /// Reset the focused Macro dial (`0%`) or binding range (`0% → 100%`) (`Backspace` in `Mode::Edit`).
+    /// Reset the focused Macro dial (`0%`) or binding range (`0% → 100%`) (`0` / `Alt+Left-Click`).
     pub(crate) fn reset_macro_focused(&mut self) -> Result<Outcome> {
         self.clamp_macro_binding_cursor();
         let slot = self.view_state.macro_cursor as u8;
@@ -514,51 +457,6 @@ impl App {
         }
     }
 
-    fn nudge_macro_binding_bound(
-        &mut self,
-        index: u8,
-        binding_idx: usize,
-        is_max: bool,
-        delta: f32,
-        coalesce: bool,
-    ) -> Result<Outcome> {
-        let mut mac = self
-            .doc
-            .project()
-            .macro_control(index)
-            .cloned()
-            .context("Macro not configured")?;
-        let binding = mac
-            .bindings
-            .get_mut(binding_idx)
-            .context("Macro binding missing")?;
-        if is_max {
-            binding.max = (((binding.max + delta) * 100.0).round() / 100.0).clamp(0.0, 1.0);
-        } else {
-            binding.min = (((binding.min + delta) * 100.0).round() / 100.0).clamp(0.0, 1.0);
-        }
-        let min = binding.min;
-        let max = binding.max;
-        let target = binding.target;
-        let (_, tname) = self.format_macro_target(target);
-        let arrow = if binding.is_inverted() { "↓" } else { "→" };
-        let label = format!(
-            "M{} {tname} range {:.0}% {arrow} {:.0}%",
-            usize::from(index) + 1,
-            min * 100.0,
-            max * 100.0
-        );
-        self.commit_coalesced(
-            vec![Edit::PutMacro { macro_control: mac }],
-            label,
-            document::CoalesceKey::MacroBinding {
-                index,
-                binding: binding_idx,
-            },
-            coalesce,
-        )
-    }
-
     fn apply_macro_nudge(&mut self, index: u8, next: f32, repeat: bool) -> Result<Outcome> {
         let rounded = (next * 1000.0).round() / 1000.0;
         self.set_macro_by_hand(index, rounded, repeat)
@@ -583,13 +481,13 @@ impl App {
             let target = ParamAddress::Macro { index };
             let position = match self.driven_now(target) {
                 Some(driven) if driven.live => format!(
-                    "live {:.0}% over {} · e + Bksp releases",
+                    "live {:.0}% over {} · 0 releases",
                     driven.value * 100.0,
                     driven.curve
                 ),
                 Some(driven) => format!("{:.0}% from {}", driven.value * 100.0, driven.curve),
                 None => match self.live.live_value(target) {
-                    Some(v) => format!("live {:.0}% · e + Bksp releases", v * 100.0),
+                    Some(v) => format!("live {:.0}% · 0 releases", v * 100.0),
                     None => format!("{:.0}%", mac.value * 100.0),
                 },
             };
@@ -602,7 +500,7 @@ impl App {
             )
         } else {
             format!(
-                "M{} (unassigned) · e edit · & mod · a bind · r rename · Enter exact",
+                "M{} (unassigned) · Drag adjust · Q/R-Click bind pie · R rename · E exact",
                 usize::from(index) + 1
             )
         }

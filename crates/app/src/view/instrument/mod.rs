@@ -50,6 +50,7 @@ impl ControlDriverPillKind {
 
 #[derive(Clone, Debug)]
 pub struct ControlView {
+    pub control_index: usize,
     pub module: &'static str,
     pub label: String,
     pub display: String,
@@ -58,6 +59,8 @@ pub struct ControlView {
     pub default_normalized: Option<f32>,
     pub bipolar: bool,
     pub discrete: bool,
+    pub steppable: bool,
+    pub is_chain_item: bool,
     pub disabled: bool,
     pub address: Option<ParamAddress>,
     pub controlled: bool,
@@ -407,7 +410,7 @@ pub struct ObjectPreviewNote {
     pub local_exception: bool,
 }
 
-/// Live evaluated mini piano-roll preview shown beside Placement and Lane controls.
+/// Live evaluated mini piano-roll preview shown on Placement, Section, and Lane decks.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ObjectPreviewView {
     pub header: String,
@@ -423,6 +426,68 @@ pub struct ObjectPreviewView {
     pub playhead_step: Option<f32>,
     pub is_silence: bool,
     pub empty_hint: String,
+    pub placement_id: Option<Id>,
+    /// `(0-based bar_offset, exception_step_count)` for clickable Bar-Exception pills in `Roll` view.
+    pub exception_bars: Vec<(u32, usize)>,
+}
+
+/// One clickable stage pill in an Object deck's horizontal Signal / Transform / Insert Chain Ribbon.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ObjectChainPillView {
+    pub control_index: usize,
+    pub tag: String,
+    pub label: String,
+    pub detail: String,
+    pub bypassed: bool,
+    pub shared_badge: Option<String>,
+    pub warning: bool,
+    pub selected: bool,
+}
+
+/// One evaluated note/hit constellation marker along a concentric [`ConductorOrbitRing`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OrbitNoteDot {
+    /// Normalized angular position `[0.0, 1.0)` around the ring (`0.0` = `12 o'clock`, clockwise).
+    pub angle_norm: f32,
+    /// Normalized gate arc span `[0.0, 1.0]` around the ring.
+    pub gate_norm: f32,
+    pub midi: u8,
+    /// Normalized pitch `[0.0, 1.0]` within this ring's pitch span for subtle radial contouring.
+    pub pitch_norm: f32,
+    pub velocity: f32,
+    pub local_exception: bool,
+}
+
+/// One concentric loop ring inside the polyrhythmic [`ConductorOrbitView`] stage.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ConductorOrbitRing {
+    pub lane_id: Id,
+    pub placement_id: Id,
+    pub lane_name: String,
+    pub node_name: String,
+    pub instrument_name: String,
+    pub cycle_steps: u32,
+    pub cycle_badge: String,
+    pub phase_label: &'static str,
+    pub offset_steps: i32,
+    /// Normalized angular phase handle `[0.0, 1.0)` for `offset_steps` (`0.0` = `12 o'clock`).
+    pub phase_angle_norm: f32,
+    pub is_hero: bool,
+    pub muted: bool,
+    pub notes: Vec<OrbitNoteDot>,
+    pub playhead_angle_norm: Option<f32>,
+}
+
+/// Polyrhythmic concentric phase-ring visualizer shown on `Section` and `Placement` stages.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ConductorOrbitView {
+    pub header: String,
+    pub section_name: Option<String>,
+    pub span_steps: u32,
+    pub steps_per_bar: u8,
+    pub steps_per_beat: u8,
+    pub master_playhead_norm: Option<f32>,
+    pub rings: Vec<ConductorOrbitRing>,
 }
 
 #[derive(Clone, Debug)]
@@ -431,6 +496,11 @@ pub struct ObjectDeckView {
     pub title: String,
     pub controls: Vec<ControlView>,
     pub control_cursor: usize,
+    pub stage_mode: crate::ObjectStageMode,
+    pub chain_pills: Vec<ObjectChainPillView>,
+    pub can_wrap_chain: bool,
+    pub wrap_button_label: &'static str,
+    pub orbit: Option<ConductorOrbitView>,
     pub preview: Option<ObjectPreviewView>,
     /// Active `TransformOp::Control` chain warnings relevant to this lane/placement.
     pub warnings: Vec<String>,
@@ -596,6 +666,39 @@ pub(in crate::view) fn map_controls_with_cache(
                     }
                     (address, badge, learning, pills, disp, norm, live_active)
                 }
+                crate::ControlTarget::DuckDepth(duck_id) => {
+                    let norm = project
+                        .ducks
+                        .iter()
+                        .find(|d| d.id == duck_id)
+                        .map(|d| d.depth.clamp(0.0, 1.0));
+                    (
+                        None,
+                        None,
+                        false,
+                        Vec::new(),
+                        c.display.clone(),
+                        norm,
+                        false,
+                    )
+                }
+                crate::ControlTarget::DuckRecovery(duck_id) => {
+                    let norm = project.ducks.iter().find(|d| d.id == duck_id).map(|d| {
+                        ((d.recovery_ms - cadence_core::mixer::DUCK_RECOVERY_MIN_MS)
+                            / (cadence_core::mixer::DUCK_RECOVERY_MAX_MS
+                                - cadence_core::mixer::DUCK_RECOVERY_MIN_MS))
+                            .clamp(0.0, 1.0)
+                    });
+                    (
+                        None,
+                        None,
+                        false,
+                        Vec::new(),
+                        c.display.clone(),
+                        norm,
+                        false,
+                    )
+                }
                 _ => (
                     None,
                     None,
@@ -606,12 +709,64 @@ pub(in crate::view) fn map_controls_with_cache(
                     false,
                 ),
             };
+            let base_norm = c
+                .normalized
+                .or(if !live_active { normalized } else { None });
             let default_normalized = address.and_then(|addr| {
                 app.default_param_native(addr)
                     .and_then(|v| app.normalized_for_native(addr, v))
             });
             let bipolar = address.is_some_and(ParamAddress::is_bipolar);
             let discrete = address.is_some_and(ParamAddress::is_discrete);
+            let steppable = address.is_some()
+                || matches!(
+                    c.target,
+                    crate::ControlTarget::PlacementStart(_)
+                        | crate::ControlTarget::PlacementLength(_)
+                        | crate::ControlTarget::PlacementOffset(_)
+                        | crate::ControlTarget::PlacementPhase(_)
+                        | crate::ControlTarget::PlacementContext(_)
+                        | crate::ControlTarget::PlacementScope(_)
+                        | crate::ControlTarget::SectionLength(_)
+                        | crate::ControlTarget::SectionRepeat { .. }
+                        | crate::ControlTarget::SectionTimeSignature(_)
+                        | crate::ControlTarget::SectionKey(_)
+                        | crate::ControlTarget::SectionValue { .. }
+                        | crate::ControlTarget::InstanceValue { .. }
+                        | crate::ControlTarget::Mute(_)
+                        | crate::ControlTarget::Solo(_)
+                        | crate::ControlTarget::LaneMute(_)
+                        | crate::ControlTarget::LaneSolo(_)
+                        | crate::ControlTarget::Bypass(_)
+                        | crate::ControlTarget::FilterEnvSource(_)
+                        | crate::ControlTarget::ChannelOutput(_)
+                        | crate::ControlTarget::EffectChannel(_)
+                        | crate::ControlTarget::EffectSlot(_)
+                        | crate::ControlTarget::DuckDepth(_)
+                        | crate::ControlTarget::DuckRecovery(_)
+                )
+                || matches!(
+                    c.target,
+                    crate::ControlTarget::Zone { field, .. }
+                        if !matches!(
+                            field,
+                            crate::ZoneControl::Name | crate::ZoneControl::SamplePath
+                        )
+                );
+            let is_chain_item = matches!(
+                c.target,
+                crate::ControlTarget::Chain { .. }
+                    | crate::ControlTarget::ControlStage { .. }
+                    | crate::ControlTarget::Effect(_)
+                    | crate::ControlTarget::Duck(_)
+                    | crate::ControlTarget::ModulationLink { .. }
+                    | crate::ControlTarget::MacroBinding { .. }
+                    | crate::ControlTarget::Node(_)
+                    | crate::ControlTarget::Lane(_)
+                    | crate::ControlTarget::SongHarmony(_)
+                    | crate::ControlTarget::SongFeel
+                    | crate::ControlTarget::Placement(_)
+            );
             let disabled = address.is_some_and(|addr| app.param_is_disabled_in_ui(addr));
             let driver_pill_kinds: Vec<ControlDriverPillKind> = driver_pills
                 .iter()
@@ -619,14 +774,17 @@ pub(in crate::view) fn map_controls_with_cache(
                 .collect();
             let driver_bypassed = driver_pill_kinds.contains(&ControlDriverPillKind::Bypassed);
             ControlView {
+                control_index: i,
                 module: c.group,
                 label: c.label.clone(),
                 display,
                 normalized,
-                base_normalized: c.normalized,
+                base_normalized: base_norm,
                 default_normalized,
                 bipolar,
                 discrete,
+                steppable,
+                is_chain_item,
                 disabled,
                 address,
                 controlled: c.controlled || live_active,
@@ -670,7 +828,7 @@ pub(super) fn module_card_detail(module: &RackModule) -> String {
             if l.sync {
                 format!("{} · {:.0}st", l.shape.label(), l.division_steps)
             } else {
-                format!("{} · {:.2}Hz", l.shape.label(), l.rate_hz)
+                format!("{} · {}", l.shape.label(), format_hz(l.rate_hz))
             }
         }
         ModuleKind::Filter(f) => format!("{} · {}", f.mode.label(), format_hz(f.cutoff_hz)),
@@ -971,7 +1129,7 @@ impl App {
                     } else {
                         Vec::new()
                     }),
-                    "No zones · press a to add a zone".into(),
+                    "No zones · press C to add a zone".into(),
                 )
             };
 
@@ -1022,7 +1180,7 @@ impl App {
     ) -> ObjectDeckView {
         let query_time = matches!(
             detail,
-            Detail::Channel(_) | Detail::Lane(_) | Detail::Placement(_)
+            Detail::Channel(_) | Detail::Lane(_) | Detail::Placement(_) | Detail::Section(_)
         )
         .then(|| self.live_query_time(snapshot));
         let raw_controls = self.control_descriptors_for(detail);
@@ -1038,7 +1196,7 @@ impl App {
                 .collect()
         };
 
-        let (title, preview, warnings) = match detail {
+        let (title, preview, orbit, warnings) = match detail {
             Detail::Placement(id) => match self.block(id) {
                 Some(block) => {
                     let lane_name = self.lane(block.lane).map_or("?", |l| l.name.as_str());
@@ -1099,9 +1257,21 @@ impl App {
                         Vec::new()
                     };
                     let preview = Some(self.build_placement_preview(&block, snapshot));
-                    (title, preview, warnings)
+                    let orbit = Some(self.build_placement_orbit(&block, snapshot));
+                    (title, preview, orbit, warnings)
                 }
-                None => (format!("PLACEMENT {id}"), None, Vec::new()),
+                None => (format!("PLACEMENT {id}"), None, None, Vec::new()),
+            },
+            Detail::Section(id) => match self.resolve_placed_section_for_id(id) {
+                Some(placed) => {
+                    let bar_map = project.bar_map();
+                    let bars_lbl = placed.bars_label(&bar_map);
+                    let title = format!("SECTION ~{} · {bars_lbl}", placed.name);
+                    let preview = Some(self.build_section_preview(&placed, snapshot));
+                    let orbit = Some(self.build_section_orbit(&placed, snapshot));
+                    (title, preview, orbit, Vec::new())
+                }
+                None => (format!("SECTION {id}"), None, None, Vec::new()),
             },
             Detail::Lane(id) => match self.lane(id) {
                 Some(lane) => {
@@ -1111,17 +1281,19 @@ impl App {
                     (
                         format!("LANE {} · {inst_name}", lane.name),
                         Some(self.build_lane_preview(lane, snapshot)),
+                        None,
                         lane_warnings(id),
                     )
                 }
-                None => (format!("LANE {id}"), None, Vec::new()),
+                None => (format!("LANE {id}"), None, None, Vec::new()),
             },
             Detail::Channel(ch) => (
                 format!("CHANNEL {}", self.channel_name(ch)),
                 None,
+                None,
                 Vec::new(),
             ),
-            _ => (kind.label().into(), None, Vec::new()),
+            _ => (kind.label().into(), None, None, Vec::new()),
         };
 
         // Attach a `⚠ CTRL` warning pill on any active `TransformOp::Control` chain row flagged
@@ -1154,11 +1326,96 @@ impl App {
             }
         }
 
+        let mut chain_pills = Vec::new();
+        for (cv, raw) in controls.iter().zip(&raw_controls) {
+            if !cv.is_chain_item {
+                continue;
+            }
+            let (tag, label, detail_str) = match &raw.target {
+                crate::ControlTarget::Chain { node: node_id, .. } => {
+                    let kind_tag = project.node(*node_id).map_or("STAGE", |n| match &n.body {
+                        NodeBody::Notes { .. } => "NOTES",
+                        NodeBody::Rhythm { .. } => "RHYTHM",
+                        NodeBody::Values { .. } | NodeBody::SeededValues { .. } => "VALUES",
+                        NodeBody::Euclidean { .. } => "EUCLID",
+                        NodeBody::Variation { .. } => "VARY",
+                        NodeBody::Apply { op, .. } => op.label(),
+                    });
+                    (kind_tag.to_string(), cv.label.clone(), cv.display.clone())
+                }
+                crate::ControlTarget::Effect(dev_id) => {
+                    let bypassed = self.effect(*dev_id).is_some_and(|(_, d)| d.bypassed);
+                    chain_pills.push(ObjectChainPillView {
+                        control_index: cv.control_index,
+                        tag: "FX".into(),
+                        label: cv.label.clone(),
+                        detail: cv.display.clone(),
+                        bypassed,
+                        shared_badge: None,
+                        warning: false,
+                        selected: cv.selected,
+                    });
+                    continue;
+                }
+                crate::ControlTarget::Duck(_) => {
+                    ("DUCK".into(), cv.label.clone(), cv.display.clone())
+                }
+                crate::ControlTarget::ModulationLink { .. } => {
+                    ("MOD".into(), cv.label.clone(), cv.display.clone())
+                }
+                crate::ControlTarget::MacroBinding { .. } => {
+                    ("MACRO".into(), cv.label.clone(), cv.display.clone())
+                }
+                crate::ControlTarget::ControlStage { .. } => {
+                    ("CTRL".into(), cv.label.clone(), cv.display.clone())
+                }
+                crate::ControlTarget::SongHarmony(_) | crate::ControlTarget::SongFeel => {
+                    ("SONG".into(), cv.label.clone(), cv.display.clone())
+                }
+                crate::ControlTarget::Lane(_) => ("LANE".into(), cv.display.clone(), String::new()),
+                crate::ControlTarget::Node(_) => {
+                    ("NODE".into(), cv.label.clone(), cv.display.clone())
+                }
+                crate::ControlTarget::Placement(_) => {
+                    ("EXC".into(), cv.label.clone(), cv.display.clone())
+                }
+                _ => (cv.module.into(), cv.label.clone(), cv.display.clone()),
+            };
+            let shared_badge = cv.driver_pills.iter().find(|p| p.starts_with('×')).cloned();
+            let warning = cv
+                .driver_pill_kinds
+                .contains(&ControlDriverPillKind::Warning);
+            chain_pills.push(ObjectChainPillView {
+                control_index: cv.control_index,
+                tag,
+                label,
+                detail: detail_str,
+                bypassed: cv.driver_bypassed,
+                shared_badge,
+                warning,
+                selected: cv.selected,
+            });
+        }
+        let (can_wrap_chain, wrap_button_label) = match detail {
+            Detail::Placement(id) => (
+                self.block(id).and_then(|b| b.as_play().cloned()).is_some(),
+                "+ Wrap",
+            ),
+            Detail::Lane(id) => (self.lane_representative_chain(id).is_some(), "+ Wrap"),
+            Detail::Channel(_) => (true, "+ Add"),
+            _ => (false, ""),
+        };
+
         ObjectDeckView {
             kind,
             title,
             controls,
             control_cursor,
+            stage_mode: self.view_state.object_stage_mode,
+            chain_pills,
+            can_wrap_chain,
+            wrap_button_label,
+            orbit,
             preview,
             warnings,
         }
@@ -1188,6 +1445,8 @@ impl App {
                 playhead_step: None,
                 is_silence: true,
                 empty_hint: format!("Blocks lower sheets on {lane_name}"),
+                placement_id: Some(block.id()),
+                exception_bars: Vec::new(),
             };
         };
 
@@ -1218,6 +1477,8 @@ impl App {
                 playhead_step: None,
                 is_silence: false,
                 empty_hint: "Outside song horizon".into(),
+                placement_id: Some(placement.id),
+                exception_bars: Vec::new(),
             };
         }
 
@@ -1350,6 +1611,17 @@ impl App {
         };
 
         let window_meter = project.time_signature_at(u64::from(window_start));
+        let spb_u32 = window_meter.steps_per_bar().max(1) as u32;
+        let mut exception_bars: Vec<(u32, usize)> = Vec::new();
+        for exc in &placement.exceptions {
+            let bar_off = exc.step / spb_u32;
+            if let Some(entry) = exception_bars.iter_mut().find(|(b, _)| *b == bar_off) {
+                entry.1 += 1;
+            } else {
+                exception_bars.push((bar_off, 1));
+            }
+        }
+        exception_bars.sort_by_key(|&(b, _)| b);
         let hi = max_midi.max(min_midi.saturating_add(1));
         let mid = ((u16::from(min_midi) + u16::from(hi)) / 2) as u8;
         ObjectPreviewView {
@@ -1366,6 +1638,8 @@ impl App {
             playhead_step,
             is_silence: false,
             empty_hint,
+            placement_id: Some(placement.id),
+            exception_bars,
         }
     }
 
@@ -1391,6 +1665,8 @@ impl App {
                 playhead_step: None,
                 is_silence: false,
                 empty_hint: "Add a placement or launch slot to preview".into(),
+                placement_id: None,
+                exception_bars: Vec::new(),
             };
         };
         let period = project.node_period(node_id).ok().unwrap_or(16).max(1);
@@ -1500,6 +1776,304 @@ impl App {
             playhead_step,
             is_silence: false,
             empty_hint,
+            placement_id: None,
+            exception_bars: Vec::new(),
+        }
+    }
+
+    fn build_section_preview(
+        &self,
+        placed: &crate::sections::PlacedSection,
+        snapshot: &AudioSnapshot,
+    ) -> ObjectPreviewView {
+        let project = self.project();
+        let window_start = placed.start_step;
+        let window_steps = placed.length_steps.clamp(1, OBJECT_PREVIEW_MAX_STEPS);
+        let window_end = window_start + window_steps;
+        let meter = project.time_signature_at(u64::from(window_start));
+
+        let mut notes = Vec::new();
+        if let Ok(proj) = self.arrangement_projection(window_start, window_steps as usize, None) {
+            for n in proj.notes {
+                if n.key.song_step < window_start || n.key.song_step >= window_end {
+                    continue;
+                }
+                notes.push(ObjectPreviewNote {
+                    step: (n.key.song_step - window_start) as f32 + n.offset.clamp(0.0, 0.9999),
+                    gate: n.gate,
+                    midi: n.midi,
+                    velocity: n.velocity,
+                    local_exception: n.local_exception,
+                });
+            }
+        }
+        let playhead_step = if snapshot.playing {
+            self.song_position_smooth(snapshot).and_then(|song_pos| {
+                (song_pos >= f64::from(window_start) && song_pos < f64::from(window_end))
+                    .then_some((song_pos - f64::from(window_start)) as f32)
+            })
+        } else {
+            None
+        };
+        let fallback_root = project.key_at(u64::from(window_start)).0;
+        let (min_midi, max_midi) = preview_pitch_range(&notes, fallback_root);
+        let hi = max_midi.max(min_midi.saturating_add(1));
+        let mid = ((u16::from(min_midi) + u16::from(hi)) / 2) as u8;
+        let note_label = format_note_count(notes.len());
+        ObjectPreviewView {
+            header: format!(
+                "SECTION ROLL · ~{} · {window_steps} steps · {note_label}",
+                placed.name
+            ),
+            total_steps: window_steps,
+            steps_per_bar: meter.steps_per_bar() as u8,
+            steps_per_beat: meter.steps_per_beat() as u8,
+            min_midi,
+            max_midi,
+            min_note: cadence_core::music::midi_note_str(min_midi),
+            mid_note: cadence_core::music::midi_note_str(mid),
+            max_note: cadence_core::music::midi_note_str(hi),
+            notes,
+            playhead_step,
+            is_silence: false,
+            empty_hint: "No active placements inside this section".into(),
+            placement_id: None,
+            exception_bars: Vec::new(),
+        }
+    }
+
+    fn build_placement_orbit(
+        &self,
+        hero_block: &Block,
+        snapshot: &AudioSnapshot,
+    ) -> ConductorOrbitView {
+        let placed = self.placed_section_of(hero_block.home);
+        let (window_start, span_steps, section_name) = match &placed {
+            Some(sec) => (
+                sec.start_step,
+                sec.length_steps.max(1),
+                Some(sec.name.clone()),
+            ),
+            None => (
+                hero_block.start_step().max(0) as u32,
+                hero_block.length_steps().max(1),
+                None,
+            ),
+        };
+        self.build_orbit_for_window(
+            window_start,
+            span_steps,
+            section_name,
+            Some(hero_block),
+            snapshot,
+        )
+    }
+
+    fn build_section_orbit(
+        &self,
+        placed: &crate::sections::PlacedSection,
+        snapshot: &AudioSnapshot,
+    ) -> ConductorOrbitView {
+        let hero_block = self.selected_placement.and_then(|pid| self.block(pid));
+        self.build_orbit_for_window(
+            placed.start_step,
+            placed.length_steps.max(1),
+            Some(placed.name.clone()),
+            hero_block.as_ref(),
+            snapshot,
+        )
+    }
+
+    fn build_orbit_for_window(
+        &self,
+        window_start: u32,
+        span_steps: u32,
+        section_name: Option<String>,
+        hero_block: Option<&Block>,
+        snapshot: &AudioSnapshot,
+    ) -> ConductorOrbitView {
+        const MAX_ORBIT_RINGS: usize = 6;
+        const MAX_ORBIT_CYCLE_STEPS: u32 = 256;
+
+        let project = self.project();
+        let window_end = window_start.saturating_add(span_steps);
+        let meter = project.time_signature_at(u64::from(window_start));
+        let spb = meter.steps_per_bar().max(1) as u32;
+        let spbt = meter.steps_per_beat().max(1) as u8;
+        let sheets = project.sheets();
+        let live_values = self.live.live_values();
+
+        let smooth_pos = snapshot
+            .playing
+            .then(|| self.song_position_smooth(snapshot))
+            .flatten();
+        let master_playhead_norm = smooth_pos.and_then(|pos| {
+            (pos >= f64::from(window_start) && pos < f64::from(window_end)).then(|| {
+                ((pos - f64::from(window_start)) / f64::from(span_steps.max(1))).rem_euclid(1.0)
+                    as f32
+            })
+        });
+
+        let mut candidate_blocks: Vec<(Block, bool)> = Vec::new();
+        if let Some(hero) = hero_block {
+            if matches!(hero.kind, BlockKind::Play { .. }) {
+                candidate_blocks.push((hero.clone(), true));
+            }
+        }
+        for lane in &project.lanes {
+            if candidate_blocks.len() >= MAX_ORBIT_RINGS {
+                break;
+            }
+            if candidate_blocks.iter().any(|(b, _)| b.lane == lane.id) {
+                continue;
+            }
+            for played in sheets.lane(lane.id) {
+                if played.until <= window_start {
+                    continue;
+                }
+                if played.from >= window_end {
+                    break;
+                }
+                if let Some(block) = self.block(played.id()) {
+                    if matches!(block.kind, BlockKind::Play { .. }) {
+                        let is_hero = hero_block.is_some_and(|h| h.id() == block.id());
+                        candidate_blocks.push((block, is_hero));
+                        break;
+                    }
+                }
+            }
+        }
+
+        let mut rings = Vec::with_capacity(candidate_blocks.len());
+        for (block, is_hero) in candidate_blocks {
+            let BlockKind::Play {
+                placement,
+                phase,
+                offset_steps,
+            } = &block.kind
+            else {
+                continue;
+            };
+            let Some(lane) = project.lane(block.lane) else {
+                continue;
+            };
+            let period = project
+                .node_period(placement.node)
+                .ok()
+                .unwrap_or(u64::from(placement.length_steps.max(1)))
+                .max(1);
+            let cycle_steps = (period.min(u64::from(span_steps.max(placement.length_steps).max(1)))
+                as u32)
+                .clamp(1, MAX_ORBIT_CYCLE_STEPS);
+            let cycle_badge = if cycle_steps.is_multiple_of(spb) {
+                format!("{}b", cycle_steps / spb)
+            } else {
+                format!("{cycle_steps}st")
+            };
+
+            let audible_from = block.start_step().max(0) as u32;
+            let eval_start = audible_from.max(window_start);
+            let mut raw_notes = Vec::new();
+            evaluate_placement_window(
+                project,
+                lane,
+                placement,
+                PlacementPreviewWindow {
+                    owner: block.home.instance(),
+                    audible_from,
+                    start: eval_start,
+                    steps: cycle_steps,
+                },
+                live_values,
+                &mut raw_notes,
+            );
+            let min_midi = raw_notes.iter().map(|n| n.midi).min().unwrap_or(60);
+            let max_midi = raw_notes.iter().map(|n| n.midi).max().unwrap_or(min_midi);
+            let midi_span = f32::from(max_midi.saturating_sub(min_midi).max(1));
+            let cycle_f = cycle_steps as f32;
+            let notes: Vec<OrbitNoteDot> = raw_notes
+                .into_iter()
+                .map(|n| OrbitNoteDot {
+                    angle_norm: (n.step / cycle_f).rem_euclid(1.0),
+                    gate_norm: (n.gate / cycle_f).clamp(1.0 / (cycle_f * 4.0), 0.98),
+                    midi: n.midi,
+                    pitch_norm: if max_midi == min_midi {
+                        0.5
+                    } else {
+                        (f32::from(n.midi - min_midi) / midi_span).clamp(0.0, 1.0)
+                    },
+                    velocity: n.velocity.clamp(0.05, 1.0),
+                    local_exception: n.local_exception,
+                })
+                .collect();
+
+            let playhead_angle_norm = smooth_pos.and_then(|pos| {
+                if !self.flags().lane_enabled(lane.id) {
+                    return None;
+                }
+                let active_here = sheets
+                    .at(lane.id, pos.floor() as u64)
+                    .is_some_and(|p| p.id() == placement.id);
+                active_here.then(|| {
+                    ((pos - f64::from(eval_start)) / f64::from(cycle_steps)).rem_euclid(1.0) as f32
+                })
+            });
+
+            let phase_angle_norm = (*offset_steps as f32 / cycle_f).rem_euclid(1.0);
+            let node_name = self
+                .node(placement.node)
+                .map_or_else(|| "?".into(), Node::display_name);
+            let instrument_name = self
+                .instrument(lane.instrument)
+                .map_or_else(|| "?".into(), |i| i.name.clone());
+
+            rings.push(ConductorOrbitRing {
+                lane_id: lane.id,
+                placement_id: placement.id,
+                lane_name: lane.name.clone(),
+                node_name,
+                instrument_name,
+                cycle_steps,
+                cycle_badge,
+                phase_label: phase.label(),
+                offset_steps: *offset_steps,
+                phase_angle_norm,
+                is_hero,
+                muted: !self.flags().lane_enabled(lane.id),
+                notes,
+                playhead_angle_norm,
+            });
+        }
+
+        rings.sort_by_key(|r| (r.cycle_steps, !r.is_hero));
+
+        let bars = span_steps / spb;
+        let span_lbl = if span_steps.is_multiple_of(spb) && bars > 0 {
+            format!("{bars} bar{}", if bars == 1 { "" } else { "s" })
+        } else {
+            format!("{span_steps} steps")
+        };
+        let header = match &section_name {
+            Some(sec) => format!(
+                "CONDUCTOR ORBIT · ~{sec} · {span_lbl} · {} ring{}",
+                rings.len(),
+                if rings.len() == 1 { "" } else { "s" }
+            ),
+            None => format!(
+                "CONDUCTOR ORBIT · {span_lbl} · {} ring{}",
+                rings.len(),
+                if rings.len() == 1 { "" } else { "s" }
+            ),
+        };
+
+        ConductorOrbitView {
+            header,
+            section_name,
+            span_steps,
+            steps_per_bar: spb.min(255) as u8,
+            steps_per_beat: spbt,
+            master_playhead_norm,
+            rings,
         }
     }
 

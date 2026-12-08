@@ -307,6 +307,42 @@ pub(crate) fn changed_instances(project: &Project, instances: Vec<SectionInstanc
 }
 
 impl App {
+    /// Resolve a `Detail::Section(id)` / `Target::Section(id)` identifier against placed section
+    /// instances first (`instance.id == id`), falling back to the first placed instance of a
+    /// section definition (`instance.section == id`).
+    pub(crate) fn resolve_placed_section_for_id(&self, id: Id) -> Option<PlacedSection> {
+        let placed = self.form();
+        placed
+            .iter()
+            .find(|p| p.instance == id)
+            .or_else(|| placed.iter().find(|p| p.section == id))
+            .cloned()
+    }
+
+    /// Open `Detail::Section(instance_id)` in the working deck (`focus = true` moves focus to it;
+    /// `focus = false` reveals/updates it while keeping the current deck focused).
+    pub(crate) fn open_section_detail(&mut self, id: Id, focus: bool) {
+        let target_id = self
+            .resolve_placed_section_for_id(id)
+            .map_or(id, |p| p.instance);
+        let deck = layout::Deck::new(
+            layout::DeckKind::Section,
+            layout::Target::Section(target_id),
+        );
+        if focus {
+            self.go_to_deck(deck);
+        } else {
+            let saved_spot = self.layout.focus();
+            self.show_deck(deck);
+            if saved_spot != self.layout.focus() {
+                self.stash_focused();
+                let _ = self.layout.set_focus(saved_spot);
+                self.load_focused();
+                self.sync_view();
+            }
+        }
+    }
+
     /// Active Jam/Alt bank index clamped to the project's current bank count.
     pub(crate) fn clamped_bank(&self) -> usize {
         self.input.bank.min(self.jam_bank_count().saturating_sub(1))
@@ -530,65 +566,6 @@ impl App {
         };
         out.changed = true;
         Ok(out)
-    }
-
-    /// `H`/`L` (and `w`/`b` in Placements) on Arrange: jump to previous or next Section
-    /// (falling back to ±1 bar when no sections are defined).
-    pub(super) fn jump_section(&mut self, forward: bool, count: usize) {
-        self.suspend_follow();
-        let starts: Vec<(u32, String)> = self
-            .form()
-            .into_iter()
-            .map(|placed| (placed.start_step, placed.name))
-            .collect();
-
-        if starts.is_empty() {
-            let project = self.doc.project();
-            let bar_map = project.bar_map();
-            let cur_bar = bar_map.bar_at_step(u64::from(self.arrange_ui.step)).bar;
-            let last_bar = project.bars.saturating_sub(1);
-            let target_bar = if forward {
-                cur_bar.saturating_add(count.max(1)).min(last_bar)
-            } else {
-                cur_bar.saturating_sub(count.max(1))
-            };
-            let max_step = project.arrangement_steps().saturating_sub(1) as u32;
-            self.arrange_ui.step = (bar_map.bar_start(target_bar) as u32).min(max_step);
-            self.select_at_cursor();
-            self.status = format!("Bar {}", target_bar + 1);
-            return;
-        }
-
-        let target = if forward {
-            let after = starts.partition_point(|(s, _)| *s <= self.arrange_ui.step);
-            if after < starts.len() {
-                let idx = (after + count.saturating_sub(1)).min(starts.len() - 1);
-                Some(&starts[idx])
-            } else {
-                starts.last()
-            }
-        } else {
-            let before = starts.partition_point(|(s, _)| *s < self.arrange_ui.step);
-            if before > 0 {
-                let idx = before.saturating_sub(count.max(1));
-                Some(&starts[idx])
-            } else {
-                starts.first()
-            }
-        };
-
-        if let Some((step, name)) = target {
-            self.arrange_ui.step = *step;
-            self.select_at_cursor();
-            let bar = self
-                .doc
-                .project()
-                .bar_map()
-                .bar_at_step(u64::from(*step))
-                .bar
-                + 1;
-            self.status = format!("Section '{name}' · bar {bar}");
-        }
     }
 
     pub(crate) fn section_delete_summary(&self, id: Id) -> Result<String> {
@@ -1078,8 +1055,8 @@ mod tests {
     #[test]
     fn bank_2_sections_align_badges_keys_and_never_leak_bank_1_slots() {
         let mut app = app_with_sections_and_lanes(12, 2);
-        app.press_keys(["z", "2"]).unwrap(); // Arrange + Bank visible
-        app.press_keys(["g", "j"]).unwrap(); // Enter Jam mode
+        app.press_keys(["z", "d", "2"]).unwrap(); // Arrange + Bank visible
+        app.press_keys(["Ctrl+j"]).unwrap(); // Enter Jam mode
 
         let snap = AudioSnapshot::default();
 
@@ -1177,7 +1154,7 @@ mod tests {
     #[test]
     fn bank_2_for_many_lanes_with_few_sections_keeps_bank_1_sections_accessible() {
         let mut app = app_with_sections_and_lanes(4, 12);
-        app.press_keys(["g", "j", "Tab"]).unwrap();
+        app.press_keys(["Ctrl+j", "Tab"]).unwrap();
         assert_eq!(app.clamped_bank(), 1);
         assert_eq!(app.effective_bank_sections().len(), 4);
 
@@ -1193,8 +1170,8 @@ mod tests {
     #[test]
     fn bank_2_for_many_sections_with_few_lanes_keeps_bank_1_lanes_accessible() {
         let mut app = app_with_sections_and_lanes(12, 4);
-        app.press_keys(["g", "b"]).unwrap();
-        app.press_keys(["g", "j", "Tab"]).unwrap();
+        app.press_keys(["g", "w"]).unwrap();
+        app.press_keys(["Ctrl+j", "Tab"]).unwrap();
         assert_eq!(app.clamped_bank(), 1);
         assert!(app.bank_lanes().is_empty());
         assert_eq!(app.play_bank_lanes().len(), 4);
@@ -1231,11 +1208,11 @@ mod tests {
     #[test]
     fn bank_deck_selection_and_badges_stay_aligned_across_bank_2_lanes() {
         let mut app = app_with_sections_and_lanes(4, 12);
-        app.press_keys(["g", "b"]).unwrap();
+        app.press_keys(["g", "w"]).unwrap();
         let snap = AudioSnapshot::default();
 
-        // Jump to the last lane (Lane 12, index 11) in Bank 1 Normal mode.
-        app.press_keys(["G"]).unwrap();
+        // Select the last lane (Lane 12, index 11) in Bank 1.
+        app.view_state.bank_lane_idx = 11;
         assert_eq!(app.view_state.bank_lane_idx, 11);
         let frame1 = app.frame_view(&snap, "");
         let bank1 = frame1
@@ -1253,10 +1230,10 @@ mod tests {
         assert_eq!(bank1.lanes[10].key_char, None);
         assert_eq!(bank1.lanes[11].key_char, None);
 
-        // Move up one lane to Lane 11 (index 10) and switch to Bank 2 in Jam Mode.
-        app.press_keys(["k"]).unwrap();
+        // Select Lane 11 (index 10) and switch to Bank 2 in Jam Mode.
+        app.view_state.bank_lane_idx = 10;
         assert_eq!(app.view_state.bank_lane_idx, 10);
-        app.press_keys(["g", "j", "Tab"]).unwrap();
+        app.press_keys(["Ctrl+j", "Tab"]).unwrap();
         assert_eq!(app.clamped_bank(), 1);
         assert_eq!(app.play_bank_lanes().len(), 2);
 
@@ -1348,7 +1325,12 @@ mod tests {
         app.open_deck(DeckKind::Arrange).unwrap();
         app.set_arrange_cursor(Some(lead_lane), 128);
         assert_eq!(app.selected_placement, Some(sec_item_id));
-        app.press_keys(["e", "h", "Esc"]).unwrap();
+        app.apply_pointer_op(crate::PointerOp::MoveArrangePlacement {
+            lane_id: lead_lane,
+            placement_id: sec_item_id,
+            new_start_step: 124,
+        })
+        .unwrap();
         assert_eq!(app.project().sections[0].items[0].start_step(), -4);
 
         let compiled = app.compiled_project();

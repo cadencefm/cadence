@@ -77,6 +77,10 @@ impl FilterListState {
             return FilterListKeyOutcome::Ignored;
         }
         if key.modifiers.contains(KeyModifiers::CONTROL) {
+            if matches!(key.code, KeyCode::Char('c' | 'C')) && !repeat {
+                self.searching = false;
+                return FilterListKeyOutcome::CancelBrowser;
+            }
             if key.code == KeyCode::Char('u') && self.searching {
                 self.query.clear();
                 self.cursor = 0;
@@ -141,19 +145,19 @@ impl FilterListState {
                 self.begin_search();
                 FilterListKeyOutcome::SearchStarted
             }
-            KeyCode::Char('j') | KeyCode::Down => {
+            KeyCode::Down => {
                 self.step_cursor(1, visible_count_for_query(&self.query));
                 FilterListKeyOutcome::PreviewChanged
             }
-            KeyCode::Char('k') | KeyCode::Up => {
+            KeyCode::Up => {
                 self.step_cursor(-1, visible_count_for_query(&self.query));
                 FilterListKeyOutcome::PreviewChanged
             }
-            KeyCode::Char('0' | 'g') => {
+            KeyCode::Char('0') | KeyCode::Home => {
                 self.cursor = 0;
                 FilterListKeyOutcome::PreviewChanged
             }
-            KeyCode::Char('$' | 'G') | KeyCode::End => {
+            KeyCode::End => {
                 self.cursor = visible_count_for_query(&self.query).saturating_sub(1);
                 FilterListKeyOutcome::PreviewChanged
             }

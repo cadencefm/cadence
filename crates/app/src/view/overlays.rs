@@ -12,11 +12,68 @@ use cadence_core::music::note_name;
 use cadence_core::params::{ParamAddress, VoiceSlotParam};
 use cadence_core::runtime::AudioSnapshot;
 
+/// Focused domain entity descriptor used by the GPU renderer to tether keyboard-summoned (`;`)
+/// Capsule Radials directly to the rendered [`HitTarget`] of the focused entity (falling back
+/// to the focused deck center when off-screen).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FocusedEntityAnchor {
+    ArrangePlacement {
+        placement_id: u64,
+    },
+    ArrangeLane {
+        lane_id: u64,
+    },
+    ArrangeSection {
+        instance_id: u64,
+    },
+    PatternStep {
+        step: usize,
+        voice: usize,
+        source_node_id: Option<u64>,
+    },
+    RackControlRow(usize),
+    RackModulePill(usize),
+    RackPatchbayNode {
+        module_id: u16,
+    },
+    RackPatchbayCable {
+        cable_id: u16,
+    },
+    RackZonePill(usize),
+    EffectControlRow(usize),
+    MixerSlot {
+        channel: cadence_core::mixer::ChannelRef,
+        slot: crate::MixerSlot,
+    },
+    SampleSliceOrToolbar {
+        slice_index: Option<usize>,
+        toolbar_index: usize,
+    },
+    BankLaunchSlot {
+        lane_idx: usize,
+        slot_idx: usize,
+    },
+    BankMaterialRow(usize),
+    GraphNode {
+        is_composition: bool,
+        col: usize,
+        row: usize,
+    },
+    MacroDial(u8),
+    ObjectControlRow(usize),
+    TakeBar(usize),
+}
+
 /// Viewport anchoring mode for an open [`RadialHaloView`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum RadialAnchor {
-    /// Keyboard-summoned radial centered over the active workspace / focused deck stage.
+    /// Global workspace leader radial (`g`, `t`, `z`, `Stage`) centered cleanly over the window.
+    WindowCenter,
+    /// Deck-scoped radial (`v` Arrange Views, off-screen fallback) centered over the focused deck.
     FocusedDeck,
+    /// Keyboard-summoned (`;`) entity/parameter radial tethered to the focused entity's rendered hit rect
+    /// (falling back to `FocusedDeck` center when off-screen).
+    FocusedEntity(FocusedEntityAnchor),
     /// Pointer-summoned radial anchored at logical viewport coordinates `[x, y]`.
     Screen([f32; 2]),
 }
@@ -354,7 +411,7 @@ impl App {
                     crate::SettingsCoreRow::Follow => (
                         "Viewport Follow",
                         self.config.default_follow.label().to_string(),
-                        "Auto-scroll Arrange & Pattern pages while playing (tf)",
+                        "Auto-scroll Arrange & Pattern pages while playing (T pie)",
                     ),
                     crate::SettingsCoreRow::AutoRecord => (
                         "Auto-Record Takes",
@@ -363,7 +420,7 @@ impl App {
                         } else {
                             "Off".into()
                         },
-                        "Auto-arm take recording on Space · tr toggles live",
+                        "Auto-arm take recording on Space · T pie toggles live",
                     ),
                     crate::SettingsCoreRow::DefaultBpm => (
                         "Default Tempo",
@@ -387,7 +444,7 @@ impl App {
                     crate::SettingsCoreRow::LaunchQuantize => (
                         "Launch Quantize",
                         self.project().timing.launch.label(self.project()),
-                        "now/beat/bar/bars/cycle · c picks Cycle node · tq/tQ",
+                        "now/beat/bar/bars/cycle · c picks Cycle node · T pie",
                     ),
                     crate::SettingsCoreRow::EditTiming => (
                         "Live Edit Timing",
@@ -397,7 +454,7 @@ impl App {
                                 "Follow Launch Quantize".into()
                             }
                         },
-                        "When live edits land while playing (tE toggles live)",
+                        "When live edits land while playing (T pie toggles live)",
                     ),
                     crate::SettingsCoreRow::LateTolerance => (
                         "Late Tolerance",
@@ -668,7 +725,7 @@ impl App {
                     4 => "Saves your active controller profile and custom MIDI Learn mappings as a portable JSON file.".into(),
                     5 => match self.current_take() {
                         Some(t) => format!("Saves live take ({} bars · {} changes) as portable .take.jsonl", t.bars(), t.events.len()),
-                        None => "No live take recorded yet · press tr to arm take recording, or load a .take.jsonl in Open/Import.".into(),
+                        None => "No live take recorded yet · press T for Transport Pie to arm take recording, or load a .take.jsonl in Open/Import.".into(),
                     },
                     _ => format!("Active project: \"{}\" · {} bars @ {:.1} BPM · {} instruments", self.doc.project().title, self.doc.project().bars, self.doc.project().bpm, self.doc.project().instruments.len()),
                 };
@@ -721,7 +778,7 @@ impl App {
                         badge_tone: FileHubBadgeTone::Routing,
                         label: "Export Mode".into(),
                         value: hub.export_mode.label().into(),
-                        detail: "e edit (h/l) or Enter toggles Master Stereo WAV vs Master + Per-Channel Stems".into(),
+                        detail: "e edit (←/→) or Enter toggles Master Stereo WAV vs Master + Per-Channel Stems".into(),
                         selected: hub.cursor == 0,
                         is_action: false,
                         is_dir: false,
@@ -732,7 +789,7 @@ impl App {
                         badge_tone: FileHubBadgeTone::Routing,
                         label: "Time Range".into(),
                         value: scope_text,
-                        detail: "e edit (h/l) or Enter cycles Full Song / Loop Region / Custom Bars / Active Take · +/- custom bars".into(),
+                        detail: "e edit (←/→) or Enter cycles Full Song / Loop Region / Custom Bars / Active Take · +/- custom bars".into(),
                         selected: hub.cursor == 1,
                         is_action: false,
                         is_dir: false,
@@ -743,7 +800,7 @@ impl App {
                         badge_tone: FileHubBadgeTone::Routing,
                         label: "Sample Rate".into(),
                         value: format!("{} Hz", hub.export_sample_rate),
-                        detail: "e edit (h/l) or Enter cycles 44,100 Hz / 48,000 Hz / 96,000 Hz".into(),
+                        detail: "e edit (←/→) or Enter cycles 44,100 Hz / 48,000 Hz / 96,000 Hz".into(),
                         selected: hub.cursor == 2,
                         is_action: false,
                         is_dir: false,
@@ -931,6 +988,31 @@ impl App {
                             },
                         )
                     }
+                    RadialPetalKind::NoteSculpt {
+                        node_id,
+                        step,
+                        field,
+                    } => {
+                        let (base_norm, default_norm, value_label, disabled) =
+                            match self.read_note_sculpt_field(*node_id, *step, *field) {
+                                Some((norm, def, label)) => (norm, Some(def), label, false),
+                                None => (0.0, None, "Empty".into(), true),
+                            };
+                        (
+                            petal.label.clone(),
+                            RadialPetalKindView::Sculpt {
+                                base_norm,
+                                effective_norm: base_norm,
+                                default_norm,
+                                bipolar: false,
+                                discrete: false,
+                                disabled,
+                                value_label,
+                                driver_badge: None,
+                                automated: false,
+                            },
+                        )
+                    }
                 };
                 RadialPetalView {
                     tag: petal.tag,
@@ -942,7 +1024,21 @@ impl App {
             .collect();
 
         let (anchor, compact) = match state.origin {
-            RadialOrigin::Keyboard => (RadialAnchor::FocusedDeck, state.leader().is_some()),
+            RadialOrigin::Keyboard => {
+                let anchor = match state.leader() {
+                    Some(
+                        crate::RadialLeader::Go
+                        | crate::RadialLeader::Transport
+                        | crate::RadialLeader::Window
+                        | crate::RadialLeader::Stage,
+                    ) => RadialAnchor::WindowCenter,
+                    Some(crate::RadialLeader::Lens) => RadialAnchor::FocusedDeck,
+                    Some(crate::RadialLeader::Interpolation) | None => self
+                        .focused_entity_anchor(&state.target)
+                        .map_or(RadialAnchor::FocusedDeck, RadialAnchor::FocusedEntity),
+                };
+                (anchor, true)
+            }
             RadialOrigin::Pointer { x, y } => (RadialAnchor::Screen([x, y]), true),
         };
 
@@ -969,6 +1065,197 @@ impl App {
             value_input_text,
             value_input_hint,
         })
+    }
+
+    fn focused_entity_anchor(&self, target: &crate::RadialTarget) -> Option<FocusedEntityAnchor> {
+        use crate::commands::NormalScope;
+        use crate::{Detail, RackTab, RadialTarget};
+        use cadence_core::macros::MAX_PROJECT_MACROS;
+
+        let scope = self.normal_scope();
+        match target {
+            RadialTarget::ArrangePlacement { placement_id, .. } => {
+                Some(FocusedEntityAnchor::ArrangePlacement {
+                    placement_id: *placement_id,
+                })
+            }
+            RadialTarget::ArrangeLane { lane_id } => {
+                Some(FocusedEntityAnchor::ArrangeLane { lane_id: *lane_id })
+            }
+            RadialTarget::ArrangeSection { instance_id } => {
+                Some(FocusedEntityAnchor::ArrangeSection {
+                    instance_id: *instance_id,
+                })
+            }
+            RadialTarget::PatternStep { node_id, step } => {
+                if scope == NormalScope::BankMaterial {
+                    return self
+                        .visible_nodes()
+                        .into_iter()
+                        .position(|n| n.id == *node_id)
+                        .map(FocusedEntityAnchor::BankMaterialRow);
+                }
+                let source_node_id = self.node(*node_id).and_then(|n| {
+                    let srcs = n.body.sources();
+                    srcs.get(self.source_cursor.min(srcs.len().saturating_sub(1)))
+                        .copied()
+                });
+                Some(FocusedEntityAnchor::PatternStep {
+                    step: *step,
+                    voice: self.note_voice,
+                    source_node_id,
+                })
+            }
+            RadialTarget::RackCable { cable_id, .. } => {
+                Some(FocusedEntityAnchor::RackPatchbayCable {
+                    cable_id: *cable_id,
+                })
+            }
+            RadialTarget::RackModule {
+                instrument_id,
+                zone_id,
+                module_id,
+            } => {
+                if self.rack_ui.tab == RackTab::Patchbay {
+                    Some(FocusedEntityAnchor::RackPatchbayNode {
+                        module_id: *module_id,
+                    })
+                } else {
+                    let pill_idx = self
+                        .instrument(*instrument_id)
+                        .and_then(|inst| inst.rack.zone(*zone_id).map(|z| (&inst.rack, z)))
+                        .map_or(self.rack_ui.panel_slot, |(rack, zone)| {
+                            let pills = crate::rack::rack_panel_pills(rack, zone);
+                            self.rack_ui.panel_slot.min(pills.len().saturating_sub(1))
+                        });
+                    Some(FocusedEntityAnchor::RackModulePill(pill_idx))
+                }
+            }
+            RadialTarget::RackZone { instrument_id, .. } => {
+                let z_idx = self
+                    .instrument(*instrument_id)
+                    .map_or(0, |inst| self.active_zone_index(&inst.rack));
+                Some(FocusedEntityAnchor::RackZonePill(z_idx))
+            }
+            RadialTarget::Effect { .. } => match scope {
+                NormalScope::Mixer => Some(FocusedEntityAnchor::MixerSlot {
+                    channel: self.selected_channel,
+                    slot: self.view_state.mixer_slot,
+                }),
+                NormalScope::DetailChannel => {
+                    Some(FocusedEntityAnchor::ObjectControlRow(self.control_cursor))
+                }
+                _ => Some(FocusedEntityAnchor::EffectControlRow(self.control_cursor)),
+            },
+            RadialTarget::MixerChannel { channel } => match scope {
+                NormalScope::DetailChannel => {
+                    Some(FocusedEntityAnchor::ObjectControlRow(self.control_cursor))
+                }
+                _ => Some(FocusedEntityAnchor::MixerSlot {
+                    channel: *channel,
+                    slot: self.view_state.mixer_slot,
+                }),
+            },
+            RadialTarget::Sample { slice_index, .. } => {
+                Some(FocusedEntityAnchor::SampleSliceOrToolbar {
+                    slice_index: *slice_index,
+                    toolbar_index: self.sample_ui.toolbar_field.index(),
+                })
+            }
+            RadialTarget::Bank { lane_idx, slot_idx } => match slot_idx {
+                Some(s) => Some(FocusedEntityAnchor::BankLaunchSlot {
+                    lane_idx: *lane_idx,
+                    slot_idx: *s,
+                }),
+                None => self
+                    .visible_nodes()
+                    .into_iter()
+                    .position(|n| Some(n.id) == self.selected_node)
+                    .map(FocusedEntityAnchor::BankMaterialRow),
+            },
+            RadialTarget::GraphNode {
+                is_composition,
+                col,
+                row,
+            } => Some(FocusedEntityAnchor::GraphNode {
+                is_composition: *is_composition,
+                col: *col,
+                row: *row,
+            }),
+            RadialTarget::MacroSlot { index } => Some(FocusedEntityAnchor::MacroDial(
+                (*index).min(MAX_PROJECT_MACROS.saturating_sub(1) as u8),
+            )),
+            RadialTarget::FocusedParam { .. } => match scope {
+                NormalScope::Mixer => Some(FocusedEntityAnchor::MixerSlot {
+                    channel: self.selected_channel,
+                    slot: self.view_state.mixer_slot,
+                }),
+                NormalScope::DetailInstrumentPanel | NormalScope::DetailInstrumentZones => {
+                    Some(FocusedEntityAnchor::RackControlRow(self.control_cursor))
+                }
+                NormalScope::DetailInstrumentPatchbay => self
+                    .rack_ui
+                    .patchbay_cable_id
+                    .map(|cable_id| FocusedEntityAnchor::RackPatchbayCable { cable_id })
+                    .or_else(|| {
+                        if let Detail::Instrument(inst_id) = self.detail {
+                            self.active_rack_zone(inst_id)
+                                .and_then(|z| self.focused_patchbay_module_in(z))
+                                .map(|module_id| FocusedEntityAnchor::RackPatchbayNode {
+                                    module_id,
+                                })
+                        } else {
+                            None
+                        }
+                    }),
+                NormalScope::DetailEffect | NormalScope::DetailFilterEffect => {
+                    Some(FocusedEntityAnchor::EffectControlRow(self.control_cursor))
+                }
+                NormalScope::DetailChannel
+                | NormalScope::DetailLane
+                | NormalScope::DetailPlacement => {
+                    Some(FocusedEntityAnchor::ObjectControlRow(self.control_cursor))
+                }
+                NormalScope::Sample => Some(FocusedEntityAnchor::SampleSliceOrToolbar {
+                    slice_index: None,
+                    toolbar_index: self.sample_ui.toolbar_field.index(),
+                }),
+                NormalScope::Macros => Some(FocusedEntityAnchor::MacroDial(
+                    self.view_state
+                        .macro_cursor
+                        .min(MAX_PROJECT_MACROS.saturating_sub(1)) as u8,
+                )),
+                NormalScope::GraphComposition => Some(FocusedEntityAnchor::GraphNode {
+                    is_composition: true,
+                    col: self.view_state.composition_col,
+                    row: self.view_state.composition_row,
+                }),
+                _ if crate::commands::ScopeSet::PatternAll.matches(scope) => {
+                    Some(FocusedEntityAnchor::PatternStep {
+                        step: self.cursor,
+                        voice: self.note_voice,
+                        source_node_id: None,
+                    })
+                }
+                _ => None,
+            },
+            RadialTarget::DeckGeneric { deck } => match deck {
+                crate::layout::DeckKind::Take => {
+                    Some(FocusedEntityAnchor::TakeBar(self.takes.cursor_bar))
+                }
+                _ => None,
+            },
+            RadialTarget::Leader(_) => match scope {
+                _ if crate::commands::ScopeSet::PatternAll.matches(scope) => {
+                    Some(FocusedEntityAnchor::PatternStep {
+                        step: self.cursor,
+                        voice: self.note_voice,
+                        source_node_id: None,
+                    })
+                }
+                _ => None,
+            },
+        }
     }
 
     pub(super) fn build_overlay_view(&self, snapshot: &AudioSnapshot) -> Option<OverlayView> {

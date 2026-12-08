@@ -122,9 +122,9 @@ fn gpu_renders_patterns_edit_mode_jam_and_overlays() {
         app.apply(Action::SelectNode { node: chord_id }).unwrap();
         app.open_deck(DeckKind::Pattern).unwrap();
         app.set_note_voice(1);
-        app.set_edit_mode(true).unwrap();
+        app.press_keys(["c"]).unwrap();
         let fv_edit = app.frame_view(&snap, STATUS);
-        assert_eq!(fv_edit.chrome.mode_kind, UiModeKind::Edit);
+        assert_eq!(fv_edit.chrome.mode_kind, UiModeKind::Compose);
         let px_edit_dark =
             render_checked(gpu, "edit-01-pattern-notes-dark.png", &fv_edit, &dark, 0.20);
         let px_edit_light = render_checked(
@@ -136,7 +136,7 @@ fn gpu_renders_patterns_edit_mode_jam_and_overlays() {
         );
         assert_ne!(px_edit_dark, px_edit_light);
 
-        app.set_edit_mode(false).unwrap();
+        app.press_keys(["c"]).unwrap();
         let fv_pat = app.frame_view(&snap, STATUS);
         assert_eq!(fv_pat.chrome.mode_kind, UiModeKind::Normal);
         let pat_ok = fv_pat.decks.iter().any(|d| match &d.view {
@@ -256,7 +256,6 @@ fn gpu_renders_patterns_edit_mode_jam_and_overlays() {
             0.15,
         );
         app.open_song_properties_view(SongPropRow::Scale, false);
-        app.set_edit_mode(true).unwrap();
         let next_scale = cycle_scale(&scale_before, 1).intervals.to_vec();
         app.apply(Action::SetKey {
             root_midi: app.project().root_midi,
@@ -415,7 +414,7 @@ fn gpu_renders_patterns_edit_mode_jam_and_overlays() {
         assert!(frame_diff_ratio(&px_pal_fuzzy, &px_pal_cmd) > 0.01);
         app.press_keys(["Esc"]).unwrap();
 
-        // 7. Instrument Panel in `Mode::Edit` + ValueInput popover on Cutoff with live preview (Dark & Light)
+        // 7. Instrument Panel Rotary Knob Grid + ValueInput popover on Cutoff with live preview (Dark & Light)
         let inst_id = app.project().instruments[0].id;
         app.open_instrument(inst_id).unwrap();
         let cutoff_idx = app
@@ -432,9 +431,8 @@ fn gpu_renders_patterns_edit_mode_jam_and_overlays() {
             })
             .expect("Cutoff control");
         app.select_control(cutoff_idx);
-        app.set_edit_mode(true).unwrap();
         let fv_inst_edit = app.frame_view(&snap, STATUS);
-        assert_eq!(fv_inst_edit.chrome.mode_kind, UiModeKind::Edit);
+        assert_eq!(fv_inst_edit.chrome.mode_kind, UiModeKind::Normal);
         render_checked(
             gpu,
             "edit-03-instrument-panel-dark.png",
@@ -443,7 +441,7 @@ fn gpu_renders_patterns_edit_mode_jam_and_overlays() {
             0.15,
         );
         app.press_keys([
-            cadence_app::KeyStep::stroke("Enter"),
+            cadence_app::KeyStep::stroke("e"),
             cadence_app::KeyStep::text("1.75khz"),
         ])
         .unwrap();
@@ -458,13 +456,12 @@ fn gpu_renders_patterns_edit_mode_jam_and_overlays() {
         app.press_keys(["Esc"]).unwrap();
         assert_eq!(
             app.frame_view(&snap, STATUS).chrome.mode_kind,
-            UiModeKind::Edit
+            UiModeKind::Normal
         );
-        app.set_edit_mode(false).unwrap();
 
         // 8. Picker active searching vs committed filter + LiveTiming::Cycle Chrome pill
         let node0_id = app.project().nodes[0].id;
-        app.press_keys([cadence_app::KeyStep::text("tQ/bar")])
+        app.press_keys([cadence_app::KeyStep::text("tsq/bar")])
             .unwrap();
         let fv_pick_search = app.frame_view(&snap, STATUS);
         assert!(matches!(
@@ -510,7 +507,12 @@ fn gpu_renders_patterns_edit_mode_jam_and_overlays() {
         app.press_keys([
             cadence_app::KeyStep::text("dDeriveTest"),
             cadence_app::KeyStep::stroke("Enter"),
-            cadence_app::KeyStep::text("jjjjjj"),
+            cadence_app::KeyStep::stroke("Down"),
+            cadence_app::KeyStep::stroke("Down"),
+            cadence_app::KeyStep::stroke("Down"),
+            cadence_app::KeyStep::stroke("Down"),
+            cadence_app::KeyStep::stroke("Down"),
+            cadence_app::KeyStep::stroke("Down"),
         ])
         .unwrap();
         render_checked(
@@ -697,7 +699,7 @@ fn gpu_renders_takes_filehub_settings_help_authoring_and_inspect() {
         );
 
         app.open_file_hub(FileHubTab::Export);
-        app.press_keys(["e", "l", "Esc"]).unwrap();
+        app.press_keys(["e", "Right", "Esc"]).unwrap();
         app.record_export_summary(ExportSummary {
             target: "afterglow-stems/".into(),
             files_written: 11,
@@ -741,7 +743,7 @@ fn gpu_renders_takes_filehub_settings_help_authoring_and_inspect() {
         // 4. Compact `1440×460` Authoring draft exercising left field-list scroll + `▲/▼`
         gpu.resize(1440, 460);
         app.press_keys([
-            "n", "p", "Enter", "Enter", "Enter", "Enter", "Enter", "Enter", "Enter",
+            "Ctrl+n", "p", "Enter", "Enter", "Enter", "Enter", "Enter", "Enter", "Enter",
         ])
         .unwrap();
         render_checked(
@@ -1019,9 +1021,9 @@ fn gpu_renders_lane_and_placement_detail_chains_warnings_and_transform_form() {
         let px_lane = render_checked(gpu, "detail-03-lane-chain-dark.png", &fv_lane, &dark, 0.12);
         assert!(frame_diff_ratio(&px_place_dark, &px_lane) > 0.005);
 
-        // 3. `d` on Placement detail opens the Add Transform authoring overlay.
+        // 3. `c` on Placement detail opens the Add Transform authoring overlay.
         app.open_placement(hats_placement).unwrap();
-        app.press_keys(["d"]).unwrap();
+        app.press_keys(["c"]).unwrap();
         let fv_form = app.frame_view(&snap, STATUS);
         assert!(matches!(
             fv_form.overlay,
@@ -1035,6 +1037,57 @@ fn gpu_renders_lane_and_placement_detail_chains_warnings_and_transform_form() {
             0.15,
         );
         assert!(frame_diff_ratio(&px_place_dark, &px_form) > 0.01);
+        app.press_keys(["Esc"]).unwrap();
+
+        // 4. `Detail::Section` Conductor Orbit stage (Dark & Studio Light) + `[Orbit | Roll]` toggle.
+        app.apply(Action::CreateSection {
+            name: "Groove".into(),
+            start_step: 0,
+            length_steps: 64,
+        })
+        .unwrap();
+        app.apply_pointer_op(cadence_app::PointerOp::OpenBankSectionDetail { index: 0 })
+            .unwrap();
+        let fv_sec_orbit = app.frame_view(&snap, STATUS);
+        let obj_sec = fv_sec_orbit
+            .decks
+            .iter()
+            .find_map(|d| match &d.view {
+                DeckView::Object(o) => Some(o),
+                _ => None,
+            })
+            .expect("Section detail pane visible");
+        assert_eq!(obj_sec.kind, cadence_app::layout::DeckKind::Section);
+        assert!(obj_sec.orbit.is_some());
+        let px_sec_orbit_dark = render_checked(
+            gpu,
+            "detail-05-section-conductor-orbit-dark.png",
+            &fv_sec_orbit,
+            &dark,
+            0.12,
+        );
+        let mut fv_sec_orbit_light = fv_sec_orbit.clone();
+        fv_sec_orbit_light.chrome.theme = ThemeId::StudioLight;
+        render_checked(
+            gpu,
+            "detail-06-section-conductor-orbit-light.png",
+            &fv_sec_orbit_light,
+            &light,
+            0.12,
+        );
+        app.apply_pointer_op(cadence_app::PointerOp::SetObjectStageMode(
+            cadence_app::ObjectStageMode::Roll,
+        ))
+        .unwrap();
+        let fv_sec_roll = app.frame_view(&snap, STATUS);
+        let px_sec_roll_dark = render_checked(
+            gpu,
+            "detail-07-section-evaluated-roll-dark.png",
+            &fv_sec_roll,
+            &dark,
+            0.12,
+        );
+        assert!(frame_diff_ratio(&px_sec_orbit_dark, &px_sec_roll_dark) > 0.01);
     });
 }
 
@@ -1117,8 +1170,8 @@ fn gpu_renders_capsule_radial_tether_sculpt_petals_bind_subring_and_leaders() {
         assert!(frame_diff_ratio(&px_closed, &px_root_dark) > 0.02);
         assert!(frame_diff_ratio(&px_root_dark, &px_root_light) > 0.45);
 
-        // 2. Per-parameter `;` Bind Sub-Ring (`Assign Macro ▸`, `MIDI Learn`, `Modulation Curve ▸`) (Dark & Studio Light).
-        app.press_keys([";"]).unwrap();
+        // 2. Per-parameter `[1]` Bind Sub-Ring (`Assign Macro ▸`, `MIDI Learn`, `Modulation Curve ▸`) (Dark & Studio Light).
+        app.press_keys(["1"]).unwrap();
         let fv_bind_dark = app.frame_view(&snap, STATUS);
         let Some(OverlayView::Radial(ref rad_bind)) = fv_bind_dark.overlay else {
             panic!("expected nested Bind RadialHaloView");

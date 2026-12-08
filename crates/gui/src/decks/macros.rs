@@ -8,10 +8,10 @@ use crate::hit::{HitTarget, MacroHit};
 use crate::theme::{Color, Theme};
 use crate::widgets::layout_stack::CardShell;
 use crate::widgets::primitives::draw_glass_top_sheen;
+use crate::widgets::rotary_dial::{draw_rotary_dial, RotaryDialSpec};
 use cadence_app::view::{
     MacroBindingView, MacroSlotView, MacroTargetKind, MacrosDeckView, UiModeKind,
 };
-use std::f32::consts::PI;
 
 fn macro_glass_shell(radius: f32, pad_x: f32, pad_y: f32) -> CardShell {
     let mut shell = CardShell::stage_glass(radius, pad_x, pad_y);
@@ -20,28 +20,6 @@ fn macro_glass_shell(radius: f32, pad_x: f32, pad_y: f32) -> CardShell {
     shell.shadow_alpha = 0.16;
     shell.sheen_inset_x = (radius + 4.0).max(8.0);
     shell
-}
-
-const ARC_START_RAD: f32 = 0.75 * PI; // 135° (7:30 clock position)
-const ARC_SWEEP_RAD: f32 = 1.50 * PI; // 270° clockwise sweep to 405° (4:30 clock position)
-const ARC_SEGMENTS: usize = 32;
-
-fn sample_arc(cx: f32, cy: f32, radius: f32, t0: f32, t1: f32, steps: usize) -> Vec<(f32, f32)> {
-    let n = steps.max(2);
-    let a0 = ARC_START_RAD + t0.clamp(0.0, 1.0) * ARC_SWEEP_RAD;
-    let a1 = ARC_START_RAD + t1.clamp(0.0, 1.0) * ARC_SWEEP_RAD;
-    (0..=n)
-        .map(|i| {
-            let f = i as f32 / n as f32;
-            let ang = a0 + (a1 - a0) * f;
-            (cx + radius * ang.cos(), cy + radius * ang.sin())
-        })
-        .collect()
-}
-
-fn arc_point(cx: f32, cy: f32, radius: f32, norm: f32) -> (f32, f32) {
-    let ang = ARC_START_RAD + norm.clamp(0.0, 1.0) * ARC_SWEEP_RAD;
-    (cx + radius * ang.cos(), cy + radius * ang.sin())
 }
 
 pub fn draw_macros(
@@ -358,59 +336,24 @@ fn draw_macro_card(
         let radius = ((dial_area.w.min(dial_area.h)) * 0.40).clamp(18.0, 44.0);
         let stroke = (radius * 0.14).clamp(3.2, 5.4);
 
-        // Background track rail (270°).
-        let track_pts = sample_arc(cx, cy, radius, 0.0, 1.0, ARC_SEGMENTS);
-        dl.polyline(&track_pts, stroke, theme.border.hairline, 0.0, None);
-
-        // Authored static arc.
-        if slot.value > 0.004 {
-            let val_steps = ((slot.value * ARC_SEGMENTS as f32).ceil() as usize).max(2);
-            let val_pts = sample_arc(cx, cy, radius, 0.0, slot.value, val_steps);
-            let static_col = if automated {
-                theme.dimmed(accent, 0.42)
-            } else {
-                accent
-            };
-            let static_glow = if automated { 0.08 } else { 0.30 };
-            dl.polyline(&val_pts, stroke, static_col, static_glow, None);
-        }
-
-        // Static knob pointer tick on inner perimeter.
-        let p_in = arc_point(cx, cy, (radius - stroke * 1.45).max(4.0), slot.value);
-        let p_out = arc_point(cx, cy, radius + 0.5, slot.value);
-        dl.polyline(
-            &[p_in, p_out],
-            2.0,
-            if slot.configured {
-                theme.dimmed(theme.text.primary, if automated { 0.55 } else { 0.92 })
-            } else {
-                theme.text.muted
+        draw_rotary_dial(
+            dl,
+            &RotaryDialSpec {
+                cx,
+                cy,
+                radius,
+                stroke,
+                base_norm: slot.value,
+                effective_norm: slot.effective_value,
+                bipolar: false,
+                show_inner_cap: false,
+                mod_from_origin: true,
+                disabled: false,
+                active: slot.configured || slot.selected,
+                accent,
             },
-            0.0,
-            None,
+            theme,
         );
-
-        // Glowing live modulated ghost arc + dot when automated via `ParamAddress::Macro`.
-        if let Some(eff) = slot.effective_value {
-            if eff > 0.004 {
-                let eff_steps = ((eff * ARC_SEGMENTS as f32).ceil() as usize).max(2);
-                let eff_pts = sample_arc(cx, cy, radius + stroke * 0.72, 0.0, eff, eff_steps);
-                dl.polyline(
-                    &eff_pts,
-                    (stroke * 0.62).max(2.2),
-                    theme.accent.modulation,
-                    0.52,
-                    None,
-                );
-            }
-            let (gx, gy) = arc_point(cx, cy, radius + stroke * 0.72, eff);
-            dl.rounded_glow(
-                Rect::new(gx - 3.5, gy - 3.5, 7.0, 7.0),
-                theme.accent.modulation,
-                3.5,
-                0.70,
-            );
-        }
 
         // Centered live percentage readout inside the dial.
         let pct_h = 16.0;

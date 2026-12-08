@@ -644,13 +644,13 @@ fn draw_notes_roll(
         let (pill_lbl, pill_w, mode_col) = if view.insert_mode {
             ("STEP INSERT", 92.0, theme.accent.playhead)
         } else if view.edit_mode {
-            ("EDIT", 56.0, theme.accent.edit)
+            ("COMPOSE", 68.0, theme.accent.edit)
         } else if view.bypassed {
             ("BYPASSED", 76.0, theme.badges.bypass)
         } else if view.is_variation {
             ("VARIATION", 82.0, theme.badges.variation)
         } else if step_editable {
-            ("SELECT", 68.0, theme.accent.focus)
+            ("STUDIO", 62.0, theme.accent.focus)
         } else {
             ("DERIVED", 72.0, theme.accent.focus)
         };
@@ -669,22 +669,22 @@ fn draw_notes_roll(
             }
             (Some(r), None) => format!("STEP {:02}/{:02}  ·  {r}", view.cursor + 1, view.period),
             (None, _) if view.is_variation => format!(
-                "STEP {:02}/{:02}  ·  Rest  ·  e edit · i step insert · x clear Δ",
+                "STEP {:02}/{:02}  ·  Rest  ·  C Phrase Bloom · i step insert · X clear Δ",
                 view.cursor + 1,
                 view.period
             ),
             (None, _) if step_editable => format!(
-                "STEP {:02}/{:02}  ·  Rest  ·  e edit · i step insert",
+                "STEP {:02}/{:02}  ·  Rest  ·  C Phrase Bloom · i step insert",
                 view.cursor + 1,
                 view.period
             ),
             (None, _) if !view.sources.is_empty() => format!(
-                "STEP {:02}/{:02}  ·  Rest  ·  H/L source · Enter/gs open · F freeze",
+                "STEP {:02}/{:02}  ·  Rest  ·  Click source to open · Q → Freeze",
                 view.cursor + 1,
                 view.period
             ),
             (None, _) => format!(
-                "STEP {:02}/{:02}  ·  Rest  ·  r edit · F freeze",
+                "STEP {:02}/{:02}  ·  Rest  ·  R edit · Q → Freeze",
                 view.cursor + 1,
                 view.period
             ),
@@ -1328,7 +1328,7 @@ fn draw_notes_roll(
                         );
                     }
                     if ev.focused_voice {
-                        compose_anchor_pt = Some(nr.center());
+                        compose_anchor_pt = Some(compose_note_anchor(nr, grid, step_w));
                     }
                     let voice = step_meta
                         .and_then(|s| s.voices.iter().position(|v| v.midi == ev.midi))
@@ -1451,7 +1451,7 @@ fn draw_notes_roll(
                             );
                         }
                         if v.selected {
-                            compose_anchor_pt = Some(nr.center());
+                            compose_anchor_pt = Some(compose_note_anchor(nr, grid, step_w));
                         }
                         dl.push_hit_rect(
                             nr,
@@ -1665,6 +1665,23 @@ struct PhraseComposeHaloGeometry {
     dur_rect: Rect,
     petal_rects: Vec<Rect>,
     top_lines: Vec<String>,
+}
+
+/// Anchor the `Phrase Bloom` continuation halo near the focused note's write-tail (where the
+/// next note continues) when visible in `grid`, or near the note head when a multi-bar sustained
+/// note extends off the right edge of the current piano-roll page.
+fn compose_note_anchor(nr: Rect, grid: Rect, step_w: f32) -> [f32; 2] {
+    let anchor_x = if nr.w <= step_w * 2.5 {
+        nr.right().min(nr.x + nr.w * 0.75)
+    } else if nr.right() <= grid.right() - 8.0 {
+        nr.right()
+    } else {
+        (nr.x + step_w * 0.65).max(grid.x + 8.0)
+    };
+    [
+        anchor_x.clamp(grid.x + 8.0, (grid.right() - 8.0).max(grid.x + 8.0)),
+        nr.center()[1].clamp(grid.y + 8.0, (grid.bottom() - 8.0).max(grid.y + 8.0)),
+    ]
 }
 
 fn compute_phrase_compose_halo_geometry(
@@ -2207,11 +2224,11 @@ fn draw_rhythm_pads(
         let state_lbl = if step_active { "Hit" } else { "Rest" };
         let is_literal_rhythm = view.editable_literal;
         let cue = if is_literal_rhythm {
-            "Enter / x toggle hit · r edit"
+            "Click / X toggle hit · R edit"
         } else if !view.sources.is_empty() {
-            "j/k source · Enter/gs open · F freeze"
+            "Click source to open · Q → Freeze"
         } else {
-            "r edit · F freeze"
+            "R edit · Q → Freeze"
         };
         let readout = format!(
             "STEP {:02}/{:02}  ·  {state_lbl}  ·  {cue}",
@@ -2385,7 +2402,7 @@ fn draw_value_curve(
             };
             (
                 format!(
-                    "{unit_lbl} · {mode_label} · step {} = {val_lbl} ({point_state}) · e edit (j/k val, h/l slide, m mode) · Enter exact",
+                    "{unit_lbl} · {mode_label} · step {} = {val_lbl} ({point_state}) · Drag breakpoint · E exact · X del",
                     view.cursor + 1
                 ),
                 "VALUES",
@@ -2395,7 +2412,7 @@ fn draw_value_curve(
         } else if !view.sources.is_empty() {
             (
                 format!(
-                    "{unit_lbl} · {mode_label} · step {} = {val_lbl} · j/k source · Enter/gs open · F freeze",
+                    "{unit_lbl} · {mode_label} · step {} = {val_lbl} · Click source to open · Q → Freeze",
                     view.cursor + 1
                 ),
                 "DERIVED",
@@ -2405,7 +2422,7 @@ fn draw_value_curve(
         } else {
             (
                 format!(
-                    "{unit_lbl} · {mode_label} · step {} = {val_lbl} · r edit · F freeze",
+                    "{unit_lbl} · {mode_label} · step {} = {val_lbl} · R edit · Q → Freeze",
                     view.cursor + 1
                 ),
                 "SEEDED",
@@ -2764,8 +2781,6 @@ mod tests {
         let theme = Theme::cadence_dark();
         let area = Rect::new(0.0, 0.0, 960.0, 360.0);
 
-        // 1. Literal Notes definition shows `e edit · i step insert` and switches pill to `EDIT`
-        //    when `edit_mode` is active.
         let literal = base_pattern_view(
             "Notes",
             "SHARED DEFINITION",
@@ -2780,14 +2795,20 @@ mod tests {
             .base
             .texts
             .iter()
-            .any(|t| t.text.contains("e edit · i step insert")));
-        assert!(dl_lit.base.texts.iter().any(|t| t.text == "SELECT"));
+            .any(|t| t.text.contains("C Phrase Bloom · i step insert")));
+        assert!(dl_lit.base.texts.iter().any(|t| t.text == "STUDIO"));
 
         let mut literal_edit = literal;
         literal_edit.edit_mode = true;
         let mut dl_edit = DisplayList::new(960.0, 360.0, 1.0);
-        draw_pattern(&mut dl_edit, area, &literal_edit, UiModeKind::Edit, &theme);
-        assert!(dl_edit.base.texts.iter().any(|t| t.text == "EDIT"));
+        draw_pattern(
+            &mut dl_edit,
+            area,
+            &literal_edit,
+            UiModeKind::Compose,
+            &theme,
+        );
+        assert!(dl_edit.base.texts.iter().any(|t| t.text == "COMPOSE"));
 
         // 2. Variation pattern shows `VARIATION` pill, `clear Δ` cue, and step delta/event badges.
         let mut var_steps = match empty_notes_content() {
@@ -2853,16 +2874,14 @@ mod tests {
             .base
             .texts
             .iter()
-            .any(|t| t.text.contains("e edit · i step insert")));
+            .any(|t| t.text.contains("C Phrase Bloom · i step insert")));
         assert!(dl_drv
             .base
             .texts
             .iter()
-            .any(|t| t.text.contains("H/L source") && t.text.contains("Enter/gs open")));
+            .any(|t| t.text.contains("Click source to open")));
         assert!(dl_drv.base.texts.iter().any(|t| t.text.contains("BYP")));
 
-        // 4. Placement local-occurrence scope retains `e edit · i step insert` even for derived patterns
-        //    and relies on typed `is_placement_scope`, not display strings.
         let placed = base_pattern_view(
             "Transpose",
             "CUSTOM LABEL",
@@ -2877,7 +2896,7 @@ mod tests {
             .base
             .texts
             .iter()
-            .any(|t| t.text.contains("e edit · i step insert")));
+            .any(|t| t.text.contains("C Phrase Bloom · i step insert")));
     }
 
     #[test]
@@ -2894,7 +2913,7 @@ mod tests {
             .base
             .texts
             .iter()
-            .any(|t| t.text.contains("Enter / x toggle hit · r edit")));
+            .any(|t| t.text.contains("Click / X toggle hit · R edit")));
         assert!(!dl_r
             .base
             .texts
@@ -2915,7 +2934,7 @@ mod tests {
             .base
             .texts
             .iter()
-            .any(|t| t.text.contains("r edit · F freeze")));
+            .any(|t| t.text.contains("R edit · Q → Freeze")));
         assert!(!dl_e
             .base
             .texts
@@ -2942,7 +2961,7 @@ mod tests {
             .base
             .texts
             .iter()
-            .any(|t| t.text.contains("(authored)") && t.text.contains("e edit")));
+            .any(|t| t.text.contains("(authored)") && t.text.contains("Drag breakpoint")));
         assert!(dl_lit.base.texts.iter().any(|t| t.text == "VALUES"));
 
         let mut derived_vals = base_pattern_view(
@@ -2966,7 +2985,7 @@ mod tests {
             .base
             .texts
             .iter()
-            .any(|t| t.text.contains("j/k source · Enter/gs open · F freeze")));
+            .any(|t| t.text.contains("Click source to open · Q → Freeze")));
         assert!(dl_drv.base.texts.iter().any(|t| t.text == "DERIVED"));
         assert!(!dl_drv
             .base
@@ -2988,7 +3007,7 @@ mod tests {
             .base
             .texts
             .iter()
-            .any(|t| t.text.contains("r edit · F freeze")));
+            .any(|t| t.text.contains("R edit · Q → Freeze")));
         assert!(dl_seed.base.texts.iter().any(|t| t.text == "SEEDED"));
     }
 
@@ -3318,7 +3337,7 @@ mod tests {
         pat.voice_readout = Some("Voice 1/4 · C4 · len 1.00 · vel 85%".into());
 
         let mut dl = DisplayList::new(960.0, 420.0, 1.0);
-        draw_pattern(&mut dl, area, &pat, UiModeKind::Edit, &theme);
+        draw_pattern(&mut dl, area, &pat, UiModeKind::Compose, &theme);
         assert_eq!(dl.current_clip(), dl.viewport);
         assert!(dl.base.texts.iter().any(|t| t.text.contains("Cmaj7")));
         for idx in 0..9 {

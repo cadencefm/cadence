@@ -16,6 +16,8 @@ pub enum ControlTarget {
     Instrument(Id),
     Node(Id),
     Lane(Id),
+    LaneMute(Id),
+    LaneSolo(Id),
     Macro(u8),
     ModulationLink {
         id: Id,
@@ -32,6 +34,12 @@ pub enum ControlTarget {
     },
     Placement(Id),
     PlacementScope(Id),
+    SectionLength(Id),
+    SectionRepeat {
+        instance: Id,
+        section: Id,
+    },
+    SectionKey(Id),
     SectionTimeSignature(Id),
     PlacementContext(Id),
     PlacementStart(Id),
@@ -159,10 +167,10 @@ impl App {
         out
     }
 
-    /// Available interactive vertical strip rows for `channel` in canonical order:
-    /// `Fader → Pan → Inserts → Sends → Output → Ducks`.
+    /// Available interactive vertical strip rows for `channel` in top-to-bottom visual order:
+    /// `Inserts → Sends → Output → Ducks → Fader → Pan` (with `MixerSlot::Fader` as default).
     pub fn mixer_slots_for(&self, channel: ChannelRef) -> Vec<MixerSlot> {
-        let mut slots = vec![MixerSlot::Fader, MixerSlot::Pan];
+        let mut slots = Vec::new();
         let insert_count = match channel {
             ChannelRef::Master => self.doc.project().mixer.master.inserts.len(),
             ChannelRef::Channel(id) => self.channel(id).map_or(0, |c| c.inserts.len()),
@@ -190,6 +198,8 @@ impl App {
         for i in 0..duck_count {
             slots.push(MixerSlot::Duck(i));
         }
+        slots.push(MixerSlot::Fader);
+        slots.push(MixerSlot::Pan);
         slots
     }
 
@@ -222,7 +232,7 @@ impl App {
         };
     }
 
-    /// Step vertical focus inside the selected Mixer strip (`j`/`k` in `NORMAL`).
+    /// Step vertical focus inside the selected Mixer strip (`j` down / `k` up in `NORMAL`).
     pub(crate) fn step_mixer_slot(&mut self, delta: isize, wrap: bool) {
         let slots = self.mixer_slots_for(self.selected_channel);
         if slots.is_empty() {
@@ -232,6 +242,7 @@ impl App {
         let cur = slots
             .iter()
             .position(|&s| s == self.view_state.mixer_slot)
+            .or_else(|| slots.iter().position(|&s| s == MixerSlot::Fader))
             .unwrap_or(0) as isize;
         let next = if wrap {
             (cur + delta).rem_euclid(slots.len() as isize) as usize
@@ -1319,6 +1330,48 @@ impl App {
                             controlled: self.param_is_controlled(addr),
                         });
                     }
+                    if let Some(ch_id) = self.instrument(lane.instrument).map(|i| i.channel) {
+                        let ch_ref = ChannelRef::Channel(ch_id);
+                        for (label, param) in
+                            [("Trim", ChannelParam::Gain), ("Pan", ChannelParam::Pan)]
+                        {
+                            let addr = ParamAddress::Channel {
+                                channel: ch_ref,
+                                param,
+                            };
+                            let display = self
+                                .read_param_native(addr)
+                                .map_or_else(|| "—".into(), |v| self.format_param(addr, v));
+                            result.push(Control {
+                                group: "MIX",
+                                label: label.into(),
+                                display,
+                                normalized: self.read_param_normalized(addr),
+                                target: ControlTarget::Param(addr),
+                                controlled: self.param_is_controlled(addr),
+                            });
+                        }
+                    }
+                    result.push(text(
+                        "MIX",
+                        "Mute",
+                        if self.effective_lane_muted(id) {
+                            "Muted".into()
+                        } else {
+                            "Active".into()
+                        },
+                        ControlTarget::LaneMute(id),
+                    ));
+                    result.push(text(
+                        "MIX",
+                        "Solo",
+                        if self.effective_lane_solo(id) {
+                            "Solo".into()
+                        } else {
+                            "Off".into()
+                        },
+                        ControlTarget::LaneSolo(id),
+                    ));
                     for (idx, entry) in lane.launch.iter().enumerate() {
                         let node_name = self
                             .node(entry.node)
@@ -1537,11 +1590,11 @@ impl App {
                                     VoiceSlotParam::Feel => "Inherited".into(),
                                 },
                             };
-                            let normalized = p.voice.get_slot(slot).map(|v| slot.normalize(v));
                             let addr = ParamAddress::Placement {
                                 placement: id,
                                 slot,
                             };
+                            let normalized = self.read_param_normalized(addr);
                             result.push(Control {
                                 group: "VOICE",
                                 label: slot.label().into(),
@@ -1605,6 +1658,116 @@ impl App {
                                 ChainSite::Placement(id),
                                 lane.instrument,
                             );
+                        }
+                    }
+                }
+            }
+            Detail::Section(id) => {
+                if let Some(placed) = self.resolve_placed_section_for_id(id) {
+                    let project = self.doc.project();
+                    if let Some(sec) = project.section(placed.section) {
+                        let spb = sec
+                            .conductor
+                            .time_signature
+                            .unwrap_or(project.time_signature)
+                            .steps_per_bar()
+                            .max(1) as u32;
+                        let length_display = if sec.length_steps % spb == 0 {
+                            let bars = sec.length_steps / spb;
+                            format!("{bars} bar{}", if bars == 1 { "" } else { "s" })
+                        } else {
+                            format!("{} steps", sec.length_steps)
+                        };
+                        result.push(text(
+                            "SECTION",
+                            "Length",
+                            length_display,
+                            ControlTarget::SectionLength(sec.id),
+                        ));
+                        let repeat_count = project
+                            .instances
+                            .iter()
+                            .filter(|i| i.section == sec.id)
+                            .count()
+                            .max(1);
+                        result.push(text(
+                            "SECTION",
+                            "Repeat",
+                            format!("×{repeat_count}"),
+                            ControlTarget::SectionRepeat {
+                                instance: placed.instance,
+                                section: sec.id,
+                            },
+                        ));
+                        for &slot in ConductorSlotParam::ALL {
+                            let addr = ParamAddress::Section {
+                                section: sec.id,
+                                slot,
+                            };
+                            let display = sec
+                                .conductor
+                                .get_slot(slot)
+                                .map_or_else(|| "Inherited".into(), |v| slot.format_native(v));
+                            result.push(Control {
+                                group: "CONDUCTOR",
+                                label: slot.label().into(),
+                                display,
+                                normalized: self.read_param_normalized(addr),
+                                target: ControlTarget::Param(addr),
+                                controlled: self.param_is_controlled(addr),
+                            });
+                        }
+                        let meter_display = sec
+                            .conductor
+                            .time_signature
+                            .map_or_else(|| "Inherited".into(), |ts| ts.label());
+                        result.push(text(
+                            "CONDUCTOR",
+                            "Meter",
+                            meter_display,
+                            ControlTarget::SectionTimeSignature(sec.id),
+                        ));
+                        let key_display = sec.conductor.key.as_ref().map_or_else(
+                            || "Inherited".into(),
+                            |k| {
+                                let flats =
+                                    cadence_core::music::key_prefers_flats(k.root_midi, &k.scale);
+                                format!(
+                                    "{} {}",
+                                    cadence_core::music::note_name_in_key(k.root_midi, flats),
+                                    cadence_core::music::scale_label(&k.scale)
+                                )
+                            },
+                        );
+                        result.push(text(
+                            "CONDUCTOR",
+                            "Key",
+                            key_display,
+                            ControlTarget::SectionKey(sec.id),
+                        ));
+                        for &(addr, val) in &sec.values {
+                            result.push(text(
+                                "PINS",
+                                &format!("Pin · {}", self.param_label(addr)),
+                                self.format_param(addr, val),
+                                ControlTarget::SectionValue {
+                                    section: sec.id,
+                                    address: addr,
+                                },
+                            ));
+                        }
+                        if let Some(inst) = project.instance(placed.instance) {
+                            for &(addr, val) in &inst.values {
+                                result.push(text(
+                                    "PINS",
+                                    &format!("Instance pin · {}", self.param_label(addr)),
+                                    self.format_param(addr, val),
+                                    ControlTarget::InstanceValue {
+                                        instance: inst.id,
+                                        address: addr,
+                                    },
+                                ));
+                            }
                         }
                     }
                 }
@@ -1720,31 +1883,10 @@ impl App {
         }
     }
 
-    pub(super) fn jump_control_group(&mut self, direction: i8) {
-        let controls = self.control_descriptors();
-        if controls.is_empty() {
-            return;
-        }
-        let groups: Vec<&str> = controls.iter().map(|c| c.group).collect();
-        let cur = self.control_cursor.min(controls.len() - 1);
-        let has_multiple_groups = groups.windows(2).any(|w| w[0] != w[1]);
-        if has_multiple_groups {
-            if let Some(next) = crate::jump_group_index(&groups, cur, direction >= 0) {
-                self.control_cursor = next;
-            }
-        } else if direction >= 0 {
-            self.control_cursor = (cur + 4).min(controls.len() - 1);
-        } else {
-            self.control_cursor = cur.saturating_sub(4);
-        }
-        if let Some(ctrl) = controls.get(self.control_cursor) {
-            self.status = format!("{} · {}", ctrl.group, ctrl.label);
-        }
-    }
     pub(crate) fn selected_control(&self) -> Option<Control> {
         self.control_descriptors().get(self.control_cursor).cloned()
     }
-    pub(super) fn nudge_control(
+    pub(crate) fn nudge_control(
         &mut self,
         direction: i8,
         coarse: bool,
@@ -1848,6 +1990,94 @@ impl App {
                 channel,
                 solo: !self.doc.flags().channel_solo(channel),
             }),
+            ControlTarget::LaneMute(lane) => self.apply(Action::SetLaneMuted {
+                lane,
+                muted: !self.effective_lane_muted(lane),
+            }),
+            ControlTarget::LaneSolo(lane) => self.apply(Action::SetLaneSolo {
+                lane,
+                solo: !self.effective_lane_solo(lane),
+            }),
+            ControlTarget::SectionLength(section_id) => {
+                let project = self.doc.project();
+                let sec = project.section(section_id).context("Section missing")?;
+                let spb = sec
+                    .conductor
+                    .time_signature
+                    .unwrap_or(project.time_signature)
+                    .steps_per_bar()
+                    .max(1) as i64;
+                let step_bars = if coarse { 4 } else { 1 } * i64::from(direction.signum());
+                let next_steps =
+                    (i64::from(sec.length_steps) + step_bars * spb).clamp(spb, 4096) as u32;
+                self.apply(Action::ResizeSection {
+                    section: section_id,
+                    length_steps: next_steps,
+                })
+            }
+            ControlTarget::SectionRepeat { section, .. } => {
+                if direction >= 0 {
+                    let project = self.doc.project();
+                    let len = project
+                        .section(section)
+                        .map_or(16, |s| s.length_steps.max(1));
+                    let next_start = project
+                        .instances
+                        .iter()
+                        .filter(|i| i.section == section)
+                        .map(|i| i.start_step.saturating_add(len))
+                        .max()
+                        .unwrap_or(0);
+                    self.apply(Action::PlaceSection {
+                        section,
+                        start_step: next_start,
+                    })
+                } else {
+                    let mut instances: Vec<SectionInstance> = self
+                        .doc
+                        .project()
+                        .instances
+                        .iter()
+                        .filter(|i| i.section == section)
+                        .cloned()
+                        .collect();
+                    if instances.len() <= 1 {
+                        return Ok(Outcome::default());
+                    }
+                    instances.sort_by_key(|i| i.start_step);
+                    let last = instances.last().context("Instance missing")?.id;
+                    self.apply(Action::UnplaceSection { instance: last })
+                }
+            }
+            ControlTarget::SectionKey(section_id) => {
+                let project = self.doc.project();
+                let sec = project.section(section_id).context("Section missing")?;
+                let cur_root = sec.conductor.key.as_ref().map(|k| k.root_midi);
+                let base_scale = sec
+                    .conductor
+                    .key
+                    .as_ref()
+                    .map(|k| k.scale.clone())
+                    .unwrap_or_else(|| project.scale.clone());
+                let next_key = match cur_root {
+                    None => Some(cadence_core::material::Key {
+                        root_midi: project.root_midi,
+                        scale: base_scale,
+                    }),
+                    Some(root) => {
+                        let next_root =
+                            (i16::from(root) + i16::from(direction.signum())).clamp(48, 71) as u8;
+                        Some(cadence_core::material::Key {
+                            root_midi: next_root,
+                            scale: base_scale,
+                        })
+                    }
+                };
+                self.apply(Action::SetSectionKey {
+                    section: section_id,
+                    key: next_key,
+                })
+            }
             ControlTarget::Bypass(id) | ControlTarget::Effect(id) => {
                 self.apply(Action::SetEffectBypass {
                     device: id,
@@ -2015,7 +2245,7 @@ impl App {
         }
     }
 
-    pub(super) fn reorder_effect_in_channel(
+    pub(crate) fn reorder_effect_in_channel(
         &mut self,
         device: Id,
         delta: isize,
@@ -2105,8 +2335,8 @@ impl App {
         )
     }
 
-    /// Reset the currently focused object-deck control to its default value (`Backspace` in `Mode::Edit`).
-    pub(super) fn reset_focused_control(&mut self) -> Result<Outcome> {
+    /// Reset the currently focused object-deck control to its default value (`0` or `Alt+Click`).
+    pub(crate) fn reset_focused_control(&mut self) -> Result<Outcome> {
         let Some(control) = self.control_descriptors().get(self.control_cursor).cloned() else {
             return Ok(Outcome::default());
         };
@@ -2167,6 +2397,14 @@ impl App {
                     time_signature: None,
                 })
             }
+            ControlTarget::SectionKey(section_id) => self.apply(Action::SetSectionKey {
+                section: section_id,
+                key: None,
+            }),
+            ControlTarget::LaneMute(lane) => {
+                self.apply(Action::SetLaneMuted { lane, muted: false })
+            }
+            ControlTarget::LaneSolo(lane) => self.apply(Action::SetLaneSolo { lane, solo: false }),
             ControlTarget::PlacementOffset(id) => {
                 let block = self.block(id).context("Placement missing")?;
                 let cur_phase = block.phase().context("Silence block has no offset")?;
@@ -2278,5 +2516,23 @@ impl App {
             }),
             _ => Ok(Outcome::default()),
         }
+    }
+
+    /// Reorder the currently focused chain stage on `Detail::Placement` or `Detail::Lane`
+    /// (`direction < 0` moves earlier toward source; `direction > 0` moves later toward output)
+    /// while keeping `control_cursor` anchored on the moved stage.
+    pub fn reorder_focused_chain_stage(&mut self, direction: i32) -> Result<Outcome> {
+        let Some(ControlTarget::Chain { node, .. }) = self.selected_control().map(|c| c.target)
+        else {
+            bail!("Focus a transform stage in the chain ribbon to reorder it");
+        };
+        let site = self
+            .outer_chain_site_for_detail()
+            .context("Open a Placement or Lane detail deck to reorder its chain")?;
+        self.apply(Action::ReorderChain {
+            site,
+            stage: node,
+            direction: direction.clamp(-1, 1),
+        })
     }
 }

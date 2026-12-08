@@ -240,7 +240,7 @@ impl App {
         })));
         let out = self.apply_groove_browser_preview()?;
         self.status = format!(
-            "Filter Grooves · {device_name} · j/k live preview · / filter · f fork · s save · o bank · Enter load · Esc restore"
+            "Filter Grooves · {device_name} · ↑/↓ live preview · / filter · f fork · s save · o bank · Enter load · Esc restore"
         );
         Ok(out)
     }

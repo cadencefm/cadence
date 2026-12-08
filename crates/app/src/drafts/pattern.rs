@@ -557,8 +557,7 @@ impl Draft {
         }
         if key.kind == KeyEventKind::Repeat
             && (matches!(key.code, KeyCode::Enter | KeyCode::BackTab)
-                || self.field.is_choice()
-                    && matches!(key.code, KeyCode::Char(c) if c != 'j' && c != 'k'))
+                || self.field.is_choice() && matches!(key.code, KeyCode::Char(_)))
         {
             return DraftOutcome::Continue;
         }
@@ -589,8 +588,8 @@ impl Draft {
             let options = self.choices();
             let current = self.choice_index();
             let select = match key.code {
-                KeyCode::Char('j') | KeyCode::Down => Some((current + 1).min(options.len() - 1)),
-                KeyCode::Char('k') | KeyCode::Up => Some(current.saturating_sub(1)),
+                KeyCode::Down => Some((current + 1).min(options.len() - 1)),
+                KeyCode::Up => Some(current.saturating_sub(1)),
                 KeyCode::Char(c) => options
                     .iter()
                     .position(|choice| choice.0 == c.to_ascii_lowercase()),
@@ -599,7 +598,7 @@ impl Draft {
             if let Some(index) = select {
                 self.choose(index, project);
                 self.input.error = None;
-                if matches!(key.code, KeyCode::Char(c) if c != 'j' && c != 'k') {
+                if matches!(key.code, KeyCode::Char(_)) {
                     return self.advance(project);
                 }
             }
@@ -625,8 +624,6 @@ impl Draft {
                 }
                 KeyCode::Down => self.move_reference(project, 1),
                 KeyCode::Up => self.move_reference(project, -1),
-                KeyCode::Char('j') if !self.input.searching => self.move_reference(project, 1),
-                KeyCode::Char('k') if !self.input.searching => self.move_reference(project, -1),
                 KeyCode::Char(c) if self.input.searching && !c.is_control() => {
                     if self.input.query.chars().count() < 120 {
                         self.input.query.push(c);

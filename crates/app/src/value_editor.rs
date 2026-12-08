@@ -9,8 +9,6 @@ use crate::param_ops::{parse_normalized, parse_percent};
 use cadence_core::material::{DEGREE_OFFSET, MAX_BARS};
 use cadence_core::music::{note_name, parse_root_midi, TimeSignature, MAX_STEPS_PER_BAR};
 
-const MAX_COUNT: usize = 1_000_000;
-
 fn parse_sample_sensitivity(trimmed: &str) -> Result<f32> {
     let norm = parse_percent(trimmed).context("Enter 5%..100% (e.g. 60, 60%, or 0.6)")?;
     ensure!(
@@ -105,6 +103,10 @@ pub(super) enum ValueInputTarget {
         current_value: f32,
     },
     NoteOffset,
+    NoteSculpt {
+        step: usize,
+        field: crate::radial::NoteSculptField,
+    },
     Param {
         address: ParamAddress,
     },
@@ -195,6 +197,11 @@ enum ParsedValueOp {
         value: f32,
     },
     NoteOffset(f32),
+    NoteSculpt {
+        step: usize,
+        field: crate::radial::NoteSculptField,
+        native: f32,
+    },
     Param {
         address: ParamAddress,
         native: f32,
@@ -395,6 +402,7 @@ impl App {
     pub(super) fn begin_value_input_with(&mut self, initial: String) -> Result<Outcome> {
         let value = self.value_cursor().context("Open a literal value source")?;
         ensure!(self.value_canvas(), "Focus the value canvas first");
+        self.suspend_follow();
         let title = self
             .node(value.node)
             .map_or_else(|| "Missing source".into(), |n| n.display_name());
@@ -815,6 +823,43 @@ impl App {
         )
     }
 
+    pub(crate) fn begin_note_sculpt_value_input(
+        &mut self,
+        node_id: Id,
+        step: usize,
+        field: crate::radial::NoteSculptField,
+    ) -> Result<Outcome> {
+        use crate::radial::NoteSculptField;
+
+        ensure!(
+            self.can_edit_current_node_notes(),
+            "Open a literal Notes node, Variation, or Placement scope first"
+        );
+        let Some((_, _, current_display)) = self.read_note_sculpt_field(node_id, step, field)
+        else {
+            self.status = "Empty step · add a note first".into();
+            return Ok(Outcome::default());
+        };
+        let units_hint = match field {
+            NoteSculptField::Velocity => "5%..100% or 0.05..1.0 (e.g. 80%, 0.8)",
+            NoteSculptField::Gate => "16th-note steps 0.05..64 (e.g. 0.75, 1.5, 4)",
+            NoteSculptField::Probability => "0%..100% or 0..1 (e.g. 75%, 0.5)",
+        };
+        let title = field.label().to_string();
+        let status = format!("Exact {title} ({units_hint}) · Enter applies · Esc cancels");
+        self.open_value_input_state(
+            ValueInputTarget::NoteSculpt { step, field },
+            ValueInputPrompt {
+                title,
+                subtitle: format!("PATTERN STEP {}", step + 1),
+                units_hint: units_hint.into(),
+                current_display,
+            },
+            String::new(),
+            status,
+        )
+    }
+
     pub(crate) fn begin_song_bpm_value_input(&mut self, initial: String) -> Result<Outcome> {
         let current_bpm = self.doc.project().bpm;
         self.open_value_input_state(
@@ -1216,6 +1261,20 @@ impl App {
                 Ok(ParsedValueInput {
                     preview: Some(crate::editing::format_sub_step_offset(offset)),
                     op: ParsedValueOp::NoteOffset(offset),
+                })
+            }
+            ValueInputTarget::NoteSculpt { step, field } => {
+                if trimmed.is_empty() {
+                    return keep(Some(format!("Kept current {}", field.label())));
+                }
+                let (native, preview) = App::parse_note_sculpt_input(*field, trimmed)?;
+                Ok(ParsedValueInput {
+                    preview: Some(preview),
+                    op: ParsedValueOp::NoteSculpt {
+                        step: *step,
+                        field: *field,
+                        native,
+                    },
                 })
             }
             ValueInputTarget::Param { address } => {
@@ -1858,6 +1917,11 @@ impl App {
                 Ok(outcome)
             }
             ParsedValueOp::NoteOffset(offset) => self.set_selected_voice_offset(offset),
+            ParsedValueOp::NoteSculpt {
+                step,
+                field,
+                native,
+            } => self.set_note_sculpt_field_native_with_key(step, field, native, None),
             ParsedValueOp::Param { address, native } => {
                 if let Some(target) = self.driven_target(address) {
                     let norm = self
@@ -2162,164 +2226,6 @@ impl App {
         )
     }
 
-    pub(super) fn count_digit(&mut self, key: KeyEvent) -> bool {
-        let accepts_count = self.focused_canvas().is_some()
-            || matches!(
-                self.focused_deck_kind(),
-                Some(
-                    layout::DeckKind::Take
-                        | layout::DeckKind::Graph
-                        | layout::DeckKind::Midi
-                        | layout::DeckKind::Sample
-                )
-            );
-        if !accepts_count || !key.modifiers.is_empty() {
-            return false;
-        }
-        let KeyCode::Char(c) = key.code else {
-            return false;
-        };
-        let Some(digit) = c.to_digit(10) else {
-            return false;
-        };
-        if digit == 0 && self.input.count.is_none() {
-            return false;
-        }
-        if let Some(next) = self
-            .input
-            .count
-            .unwrap_or(0)
-            .checked_mul(10)
-            .and_then(|n| n.checked_add(digit as usize))
-            .filter(|&n| n <= MAX_COUNT)
-        {
-            self.input.count = Some(next);
-            self.status = if self.mixer_canvas_focused() {
-                format!("Count {next} · h/l channels · j/k row · Esc clears")
-            } else if self.evaluated_arrange_canvas() {
-                format!("Count {next} · h/l time · w/b note events · Esc clears")
-            } else {
-                format!("Count {next} · h/l time · w/b points · Esc clears")
-            };
-        } else {
-            self.status = format!("Count is limited to {MAX_COUNT}; Esc clears it");
-        }
-        true
-    }
-
-    pub(super) fn move_point(&mut self, forward: bool, count: usize) -> Result<Outcome> {
-        ensure!(
-            self.pattern_canvas_focused(),
-            "Focus the Pattern deck to navigate pattern events"
-        );
-        let points: Vec<usize> = if self.scope == EditScope::Definition {
-            match &self.selected_node_object().context("Select a node")?.body {
-                NodeBody::Values { points, .. } => points.iter().map(|p| p.step as usize).collect(),
-                NodeBody::Notes { events, .. } => {
-                    let mut steps: Vec<usize> = events.iter().map(|e| e.step as usize).collect();
-                    steps.sort_unstable();
-                    steps.dedup();
-                    steps
-                }
-                NodeBody::Rhythm { steps } => steps
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(i, &on)| on.then_some(i))
-                    .collect(),
-                _ => self.evaluated_active_steps(),
-            }
-        } else {
-            self.evaluated_active_steps()
-        };
-        if points.is_empty() {
-            self.status = "No active steps in node".into();
-            return Ok(Outcome::default());
-        }
-        if forward {
-            let first = points.partition_point(|&p| p <= self.cursor);
-            if first < points.len() {
-                self.cursor = points[first
-                    .saturating_add(count.saturating_sub(1))
-                    .min(points.len() - 1)];
-            }
-        } else {
-            let after = points.partition_point(|&p| p < self.cursor);
-            if after > 0 {
-                self.cursor = points[after.saturating_sub(count.max(1))];
-            }
-        }
-        self.clamp_note_voice();
-        self.status = if self.is_normal() {
-            format!(
-                "Step {} / offset {} · navigation only",
-                self.cursor + 1,
-                self.cursor
-            )
-        } else {
-            format!("Step {} / offset {}", self.cursor + 1, self.cursor)
-        };
-        Ok(Outcome::default())
-    }
-
-    fn evaluated_active_steps(&self) -> Vec<usize> {
-        let len = self.current_length();
-        let mut active = Vec::new();
-        let mut prev_val: Option<f32> = None;
-        for step in 0..len {
-            let Ok(val) = self.value_of(self.selected_node, self.scope, step) else {
-                continue;
-            };
-            let is_hit = match val {
-                NodeValue::Notes(events) => !events.is_empty(),
-                NodeValue::Rhythm(on) => on,
-                NodeValue::Value(v) => {
-                    let changed = prev_val.is_none_or(|p| (p - v).abs() > 1e-4);
-                    prev_val = Some(v);
-                    changed
-                }
-            };
-            if is_hit {
-                active.push(step);
-            }
-        }
-        active
-    }
-
-    pub(super) fn nudge_value(
-        &mut self,
-        direction: i8,
-        count: usize,
-        coarse: bool,
-        coalesce: bool,
-    ) -> Result<Outcome> {
-        let point = self.value_cursor().context("Open a literal value source")?;
-        let step = match (point.unit, coarse) {
-            (ValueUnit::Degrees, false) => 1.0,
-            (ValueUnit::Degrees, true) => 7.0,
-            (ValueUnit::Normalized, false) => 0.01,
-            (ValueUnit::Normalized, true) => 0.1,
-        };
-        let value = point.value + f32::from(direction) * step * count.min(MAX_COUNT) as f32;
-        let value = match point.unit {
-            ValueUnit::Degrees => value.clamp(-63.0, 63.0),
-            ValueUnit::Normalized => value.clamp(0.0, 1.0),
-        };
-        let label = format!("Step {} value → {value:.2}", point.offset + 1);
-        self.commit_coalesced(
-            vec![Edit::SetValue {
-                node: point.node,
-                step: point.offset as u32,
-                value: Some(value),
-            }],
-            label,
-            document::CoalesceKey::NodeValue {
-                node: point.node,
-                step: point.offset,
-            },
-            coalesce,
-        )
-    }
-
     pub(super) fn delete_value_point(&mut self) -> Result<Outcome> {
         let point = self.value_cursor().context("Open a literal value source")?;
         if !point.authored {
@@ -2337,17 +2243,6 @@ impl App {
                 value: None,
             },
         })
-    }
-
-    pub(super) fn begin_value_mode(&mut self) -> Result<Outcome> {
-        let point = self.value_cursor().context("Open a literal value source")?;
-        if point.unit == ValueUnit::Degrees {
-            self.status = "Degree offsets use Hold; normalized values also support Ramp".into();
-            Ok(Outcome::default())
-        } else {
-            self.open_leader_radial(crate::RadialLeader::Interpolation);
-            Ok(Outcome::default())
-        }
     }
 
     pub(crate) fn set_value_mode(
@@ -2388,43 +2283,6 @@ impl App {
                 ValueMode::Ramp => "Ramp",
             }
         );
-        Ok(out)
-    }
-
-    /// Slide an authored breakpoint in time in `Edit` mode (`h`/`l` ±1, `H`/`L` ±4), or move the step cursor
-    /// when parked on an interpolated step.
-    pub(super) fn slide_value_point(&mut self, delta: isize, coalesce: bool) -> Result<Outcome> {
-        let point = self.value_cursor().context("Open a literal value source")?;
-        let mut node = self.node(point.node).context("Value node missing")?.clone();
-        let NodeBody::Values { period, points, .. } = &mut node.body else {
-            bail!("Open a literal value source");
-        };
-        let max_step = (*period as isize).saturating_sub(1).max(0);
-        let target = (self.cursor as isize + delta).clamp(0, max_step) as u32;
-        if target as usize == self.cursor {
-            return Ok(Outcome::default());
-        }
-        if !point.authored {
-            self.cursor = target as usize;
-            self.status = format!("Step {} / offset {}", self.cursor + 1, self.cursor);
-            return Ok(Outcome::default());
-        }
-        if points.iter().any(|p| p.step == target) {
-            self.status = format!("Step {} already has a breakpoint", target + 1);
-            return Ok(Outcome::default());
-        }
-        let Some(entry) = points.iter_mut().find(|p| p.step as usize == self.cursor) else {
-            return Ok(Outcome::default());
-        };
-        entry.step = target;
-        points.sort_by_key(|p| p.step);
-        let out = self.commit_coalesced(
-            vec![Edit::PutNode { node }],
-            format!("Moved breakpoint → step {}", target + 1),
-            document::CoalesceKey::NodeValueSlide { node: point.node },
-            coalesce,
-        )?;
-        self.cursor = target as usize;
         Ok(out)
     }
 }
@@ -2639,7 +2497,7 @@ mod tests {
             Some("bar 8 · step 13 (-4 steps before Chorus)")
         );
         app.press_keys(["Enter"]).unwrap();
-        assert_eq!(app.mode_name(), "NORMAL");
+        assert_eq!(app.mode_name(), "STUDIO");
         assert_eq!(
             app.doc.project().section(chorus_sec_id).unwrap().items[0].start_step(),
             -4
@@ -2678,7 +2536,7 @@ mod tests {
             Some("4 steps before bar 1 (-4 steps before Intro)")
         );
         app.press_keys(["Enter"]).unwrap();
-        assert_eq!(app.mode_name(), "NORMAL");
+        assert_eq!(app.mode_name(), "STUDIO");
         assert_eq!(
             app.doc.project().section(intro_sec_id).unwrap().items[0].start_step(),
             -4
@@ -2720,7 +2578,7 @@ mod tests {
             .unwrap();
         app.press_keys([KeyStep::text("-4s"), KeyStep::stroke("Enter")])
             .unwrap();
-        assert_eq!(app.mode_name(), "NORMAL");
+        assert_eq!(app.mode_name(), "STUDIO");
         assert_eq!(app.block(own_id).unwrap().start_step(), 124);
     }
 
@@ -2728,17 +2586,17 @@ mod tests {
     fn value_input_derives_return_mode_dynamically_and_preserves_from_here_fork_repeat() {
         let mut app = App::new_in_memory(Project::demo(), "val-return-repeat.json".into()).unwrap();
 
-        // 1. Invoking Song BPM / Key Root / Bars ValueInput from Normal returns to Normal (never ghost SongProperties).
+        // 1. Invoking Song BPM / Key Root / Bars ValueInput from Studio returns to Studio (never ghost SongProperties).
         app.begin_song_bpm_value_input(String::new()).unwrap();
         assert_eq!(app.mode_name(), "VALUE ENTRY");
         app.press_keys(["1", "3", "0", "Enter"]).unwrap();
-        assert_eq!(app.mode_name(), "NORMAL");
+        assert_eq!(app.mode_name(), "STUDIO");
         assert!(app.overlays.song_props().is_none());
         assert!((app.doc.project().bpm - 130.0).abs() < 1e-6);
 
         app.begin_song_bars_value_input(String::new()).unwrap();
         app.press_keys(["Esc"]).unwrap();
-        assert_eq!(app.mode_name(), "NORMAL");
+        assert_eq!(app.mode_name(), "STUDIO");
 
         // 2. Committing a NodeValue input with `from_here` armed preserves the forked `last_edit`
         //    instead of clobbering `last_edit` back to the pre-fork node ID.

@@ -59,35 +59,6 @@ impl App {
         Some((start as u32, (start + len) as u32))
     }
 
-    /// `[` and `]`: the loop region starts at, or ends after, the cursor's bar.
-    pub(super) fn set_loop_edge(&mut self, end: bool) -> Result<Outcome> {
-        let project = self.doc.project();
-        let bar_map = project.bar_map();
-        let span = bar_map.bar_at_step(u64::from(self.arrange_ui.step));
-        let bar = span.start_step as u32;
-        let bar_end = span.end_step() as u32;
-        let default_end = bar_map.bar_start(span.bar + 4) as u32;
-        let (start, stop) = self.transport.loop_region.unwrap_or((bar, default_end));
-        let region = if end {
-            (start.min(bar), bar_end)
-        } else {
-            (bar, stop.max(bar_end))
-        };
-        let total = project.arrangement_steps() as u32;
-        let region = (
-            region.0.min(total.saturating_sub(1)),
-            region.1.min(total).max(region.0 + 1),
-        );
-        self.transport.loop_region = Some(region);
-        let start_bar = bar_map.bar_at_step(u64::from(region.0)).bar + 1;
-        let end_bar = bar_map.bars_covering(u64::from(region.1)).max(start_bar);
-        self.status = format!("Loop region bars {start_bar}–{end_bar} · \\ loops it");
-        if self.playing_loop().is_some() {
-            return self.activate_loop(region);
-        }
-        Ok(Outcome::default())
-    }
-
     /// Exit any active loop and play the song linearly from the current position.
     pub(super) fn disable_loop(&mut self) -> Result<Outcome> {
         self.live.cancel_pending_timeline();

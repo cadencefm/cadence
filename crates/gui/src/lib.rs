@@ -831,7 +831,7 @@ impl GuiApp<'_> {
             matches!(&event.logical_key, Key::Character(s) if s.eq_ignore_ascii_case(&ch.to_string()))
                 || matches!(event.physical_key, PhysicalKey::Code(code) if code == phys)
         };
-        if is_key('q', PhysicalCode::KeyQ) || is_key('w', PhysicalCode::KeyW) {
+        if is_key('w', PhysicalCode::KeyW) {
             self.request_quit(event_loop);
             return true;
         }
@@ -865,7 +865,8 @@ impl GuiApp<'_> {
             let frame_view = self.app.frame_view(&snapshot, self.host.audio_status());
             if let Some(gpu) = &mut self.gpu {
                 let _ = gpu.populate_live_display_list(&frame_view, None);
-                self.pointer.sync_hover(gpu.display_list.hits());
+                self.pointer
+                    .sync_hover_with_app(self.app, &frame_view, gpu.display_list.hits());
             }
             self.last_frame = Some(frame_view);
         }
@@ -1281,11 +1282,6 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
                 let Some(key) = keys::from_winit(&event, self.modifiers) else {
                     return;
                 };
-                if key.kind == cadence_app::keys::KeyEventKind::Press
-                    && self.pointer.cancel_active_drag(self.app)
-                {
-                    self.set_cursor_if_changed(PointerCursorKind::Default);
-                }
                 if self.poll_background().quit {
                     self.shutdown();
                     event_loop.exit();
@@ -1293,6 +1289,102 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
                 }
                 if let Some((lw, lh)) = self.gpu.as_ref().map(WindowGpu::logical_size) {
                     self.update_viewport_metrics(lw, lh);
+                }
+
+                // Blender-style Key-Hold + Mouse-Flick Cursor Pie lifecycle (`Q`, `G`, `T`, `Z`, `V`):
+                // Press blooms immediately (`0ms`) at cursor & arms Marking-Menu ray; Repeat is swallowed;
+                // Release fires aimed sector (`>= 18px`) in 0 clicks or parks open (`< 18px`).
+                if let cadence_app::keys::KeyCode::Char(ch) = key.code {
+                    let lower = ch.to_ascii_lowercase();
+                    if self.pointer.active_pie_key() == Some(lower) {
+                        match key.kind {
+                            cadence_app::keys::KeyEventKind::Repeat => return,
+                            cadence_app::keys::KeyEventKind::Release => {
+                                if self.ensure_pointer_frame(false) {
+                                    let res = {
+                                        let Some(frame) = self.last_frame.as_ref() else {
+                                            return;
+                                        };
+                                        self.pointer.finish_key_pie(lower, self.app, frame)
+                                    };
+                                    if let Err(err) =
+                                        self.host.apply_outcome(self.app, &res.outcome)
+                                    {
+                                        self.app.set_status(format!("Audio: {err:#}"));
+                                    }
+                                    if res.outcome.quit {
+                                        self.shutdown();
+                                        event_loop.exit();
+                                        return;
+                                    }
+                                    self.set_cursor_if_changed(res.cursor);
+                                    if let Some(gpu) = &mut self.gpu {
+                                        gpu.hits_valid = false;
+                                        let (lw, lh) = gpu.logical_size();
+                                        self.update_viewport_metrics(lw, lh);
+                                    }
+                                    self.redraw_needed = true;
+                                    self.invalidate_pending_redraw_snapshot();
+                                    if !self.is_hidden() {
+                                        if let Some(gpu) = &self.gpu {
+                                            gpu.window.request_redraw();
+                                        }
+                                    }
+                                }
+                                return;
+                            }
+                            cadence_app::keys::KeyEventKind::Press => {}
+                        }
+                    } else if key.kind == cadence_app::keys::KeyEventKind::Press
+                        && !key.modifiers.intersects(
+                            cadence_app::keys::KeyModifiers::CONTROL
+                                | cadence_app::keys::KeyModifiers::ALT,
+                        )
+                        && self.pointer.active_pie_key().is_none()
+                        && self.app.can_open_workspace_pie_key(lower)
+                        && self.ensure_pointer_frame(true)
+                    {
+                        let fallback_center = self.gpu.as_ref().map_or([720.0, 450.0], |g| {
+                            let (lw, lh) = g.logical_size();
+                            [lw * 0.5, lh * 0.5]
+                        });
+                        let res = {
+                            let Some(frame) = self.last_frame.as_ref() else {
+                                return;
+                            };
+                            let Some(gpu) = self.gpu.as_ref() else {
+                                return;
+                            };
+                            self.pointer.begin_key_pie(
+                                lower,
+                                self.app,
+                                frame,
+                                gpu.display_list.hits(),
+                                fallback_center,
+                            )
+                        };
+                        if let Err(err) = self.host.apply_outcome(self.app, &res.outcome) {
+                            self.app.set_status(format!("Audio: {err:#}"));
+                        }
+                        self.set_cursor_if_changed(res.cursor);
+                        if let Some(gpu) = &mut self.gpu {
+                            gpu.hits_valid = false;
+                        }
+                        self.redraw_needed = true;
+                        self.invalidate_pending_redraw_snapshot();
+                        if !self.is_hidden() {
+                            if let Some(gpu) = &self.gpu {
+                                gpu.window.request_redraw();
+                            }
+                        }
+                        return;
+                    }
+                }
+
+                if key.kind == cadence_app::keys::KeyEventKind::Press
+                    && self.pointer.cancel_active_drag(self.app)
+                {
+                    self.set_cursor_if_changed(PointerCursorKind::Default);
                 }
                 match self.app.handle_key(key) {
                     Ok(out) => {
@@ -1357,6 +1449,11 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
                             self.app.set_status("GPU surface validation error");
                         }
                     }
+                    self.pointer.sync_hover_with_app(
+                        self.app,
+                        &frame_view,
+                        gpu.display_list.hits(),
+                    );
                 }
                 self.last_frame = Some(frame_view);
                 self.cached_snapshot = Some(snapshot);

@@ -409,14 +409,14 @@ impl App {
         };
         let out_detail = match &self.devices.midi_out_error {
             Some(err) => format!("OUT ERROR: {err}"),
-            None => "LED/OLED feedback · e edit: h/l cycle · Enter pick".into(),
+            None => "LED/OLED feedback · Dbl-Click / Enter pick port".into(),
         };
         let device_rows = vec![
             MidiDeviceRowView {
                 kind: MidiDeviceRowKind::Input,
                 label: "IN",
                 value: in_value,
-                detail: "e edit: h/l cycle · Enter pick port · r rescan".into(),
+                detail: "Dbl-Click / Enter pick port · R rescan".into(),
                 active: self.midi.port.is_some(),
                 selected: cursor == MidiDeckRow::In.index(),
                 alert: false,
@@ -443,7 +443,7 @@ impl App {
                 kind: MidiDeviceRowKind::Pads,
                 label: "Pads",
                 value: self.config.midi_pad_mode.label().into(),
-                detail: "e edit: h/l cycle · Enter pick (Notes / Sections / Mutes)".into(),
+                detail: "Dbl-Click / Enter pick (Notes / Sections / Mutes)".into(),
                 active: self.config.midi_pad_mode != cadence_core::midi_map::MidiPadMode::Notes,
                 selected: cursor == MidiDeckRow::Pads.index(),
                 alert: false,
@@ -456,7 +456,8 @@ impl App {
                 } else {
                     "Off (Immediate)".into()
                 },
-                detail: "Prevent parameter jumps on absolute knobs · Enter / e edit toggle".into(),
+                detail: "Prevent parameter jumps on absolute knobs · Dbl-Click / Enter toggle"
+                    .into(),
                 active: self.config.midi_pickup,
                 selected: cursor == MidiDeckRow::Pickup.index(),
                 alert: false,
@@ -635,29 +636,27 @@ impl App {
         let output_detail = match (&self.config.audio_output_device, &inv.active_output) {
             (None, Some(active)) => {
                 if active_out_ch > 0 {
-                    format!(
-                        "Active: {active} · {active_out_ch} ch · e edit: h/l cycle · Enter pick"
-                    )
+                    format!("Active: {active} · {active_out_ch} ch · Dbl-Click / Enter pick")
                 } else {
-                    format!("Active: {active} · e edit: h/l cycle · Enter pick")
+                    format!("Active: {active} · Dbl-Click / Enter pick")
                 }
             }
             (Some(pref), Some(active)) if pref == active => {
                 if active_out_ch > 0 {
-                    format!("Active · {active_out_ch} ch · e edit: h/l cycle · Enter pick")
+                    format!("Active · {active_out_ch} ch · Dbl-Click / Enter pick")
                 } else {
-                    "Active · e edit: h/l cycle · Enter pick".into()
+                    "Active · Dbl-Click / Enter pick".into()
                 }
             }
             (Some(_), Some(active)) => {
-                format!("Fallback active: {active} · Enter pick · e + Bksp default")
+                format!("Fallback active: {active} · Enter pick · 0 default")
             }
             (_, None) => {
                 if inv.outputs.is_empty() {
-                    "Follows OS default · r rescans hardware outputs".into()
+                    "Follows OS default · R rescans hardware outputs".into()
                 } else {
                     format!(
-                        "{} output{} available · e edit: h/l cycle · Enter pick",
+                        "{} output{} available · Dbl-Click / Enter pick",
                         inv.outputs.len(),
                         if inv.outputs.len() == 1 { "" } else { "s" }
                     )
@@ -703,15 +702,15 @@ impl App {
         } else if let Some(active) = &inv.active_input {
             if in_sr > 0 && in_ch > 0 {
                 format!(
-                    "Active: {active} · {in_ch} ch · {} · t a records",
+                    "Active: {active} · {in_ch} ch · {} · T pie records",
                     format_sample_rate(in_sr)
                 )
             } else {
-                format!("Selected: {active} · t a records · Enter pick")
+                format!("Selected: {active} · T pie records · Enter pick")
             }
         } else {
             format!(
-                "{} input{} available · Enter pick · t a records",
+                "{} input{} available · Enter pick · T pie records",
                 inv.inputs.len(),
                 if inv.inputs.len() == 1 { "" } else { "s" }
             )
@@ -719,21 +718,22 @@ impl App {
 
         let input_mode_value = self.config.audio_input_mode.label().to_string();
         let input_mode_detail =
-            "Channel routing (Stereo 1+2 / Mono Ch 1 / Mono Ch 2) · e edit: h/l cycle".to_string();
+            "Channel routing (Stereo 1+2 / Mono Ch 1 / Mono Ch 2) · Dbl-Click / Enter cycle"
+                .to_string();
 
         let input_monitor_value = self.config.audio_input_monitor.label().to_string();
         let input_monitor_detail = if inp.monitoring {
-            "LIVE MONITORING · t i cycles Off / Auto (Armed) / On".to_string()
+            "LIVE MONITORING · T pie cycles Off / Auto (Armed) / On".to_string()
         } else {
-            "Default Off prevents mic feedback · t i cycles Off / Auto / On".to_string()
+            "Default Off prevents mic feedback · T pie cycles Off / Auto / On".to_string()
         };
 
         let latency_trim_value = format!("{:+.1} ms", self.config.audio_input_latency_ms);
         let latency_trim_detail = match rt_latency_ms {
             Some(rt) => {
-                format!("Est. round-trip {rt:.1} ms · e edit: h/l ±1 ms · Enter exact · Bksp 0")
+                format!("Est. round-trip {rt:.1} ms · E/Enter exact · 0 reset")
             }
-            None => "Manual offset on top of hardware buffer latency · Enter exact".into(),
+            None => "Manual offset on top of hardware buffer latency · E/Enter exact".into(),
         };
 
         let rate_value = match self.config.audio_sample_rate {
@@ -742,11 +742,11 @@ impl App {
         };
         let rate_detail = if sample_rate > 0 {
             format!(
-                "Active: {} · e edit: h/l cycle · Enter pick",
+                "Active: {} · Dbl-Click / Enter pick",
                 format_sample_rate(sample_rate)
             )
         } else {
-            "Uses hardware device default · e edit: h/l cycle · Enter pick".into()
+            "Uses hardware device default · Dbl-Click / Enter pick".into()
         };
 
         let effective_frames = self
@@ -764,10 +764,10 @@ impl App {
         let buffer_detail =
             match active_out_info.and_then(|d| d.min_buffer_frames.zip(d.max_buffer_frames)) {
                 Some((lo, hi)) => format!(
-                    "{} · device {lo}–{hi} fr · e edit: h/l cycle · Enter pick",
+                    "{} · device {lo}–{hi} fr · Dbl-Click / Enter pick",
                     auto_buffer_label()
                 ),
-                None => format!("{} · e edit: h/l cycle · Enter pick", auto_buffer_label()),
+                None => format!("{} · Dbl-Click / Enter pick", auto_buffer_label()),
             };
 
         let rows = AudioDeckRow::ALL

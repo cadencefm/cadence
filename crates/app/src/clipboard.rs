@@ -23,13 +23,10 @@ pub(super) enum Clip {
 
 fn format_notes_yank_status(start: usize, take: usize) -> String {
     if take == 1 {
-        format!(
-            "Yanked step {} · p pastes here/after, P overwrites here",
-            start + 1
-        )
+        format!("Copied step {} · Cmd/Ctrl+V pastes", start + 1)
     } else {
         format!(
-            "Yanked {take} note steps ({}–{}) · p pastes here/after, P overwrites here",
+            "Copied {take} note steps ({}–{}) · Cmd/Ctrl+V pastes",
             start + 1,
             start + take
         )
@@ -37,6 +34,59 @@ fn format_notes_yank_status(start: usize, take: usize) -> String {
 }
 
 impl App {
+    pub(crate) fn cut_selection(&mut self) -> Result<Outcome> {
+        self.sync_hovered_selection_for_action();
+        self.yank(1)?;
+        let scope = self.normal_scope();
+        self.execute_delete_or_unlink(scope)
+            .unwrap_or_else(|| Ok(Outcome::default()))
+    }
+
+    pub fn copy_span(&mut self, count: usize) -> Result<Outcome> {
+        self.sync_hovered_selection_for_action();
+        self.yank(count.max(1))
+    }
+
+    pub(crate) fn copy_selection(&mut self) -> Result<Outcome> {
+        self.sync_hovered_selection_for_action();
+        let count = self.input.count.take().unwrap_or(1);
+        self.yank(count)
+    }
+
+    pub(crate) fn paste_selection(&mut self) -> Result<Outcome> {
+        self.sync_hovered_selection_for_action();
+        self.paste(true)
+    }
+
+    pub(crate) fn paste_in_place(&mut self) -> Result<Outcome> {
+        self.sync_hovered_selection_for_action();
+        self.paste(false)
+    }
+
+    pub(crate) fn select_all_context(&mut self) -> Result<Outcome> {
+        self.sync_hovered_selection_for_action();
+        if self.take_focused() {
+            let total = self.current_take().map_or(0, |t| t.bars() as usize);
+            if total > 0 {
+                self.takes.mark_start = Some(0);
+                self.takes.mark_end = Some(total - 1);
+                self.status = format!("Selected all {total} take bars");
+            }
+            return Ok(Outcome::default());
+        }
+        if self.pattern_canvas_focused() {
+            let len = self.current_length().max(1);
+            let saved = self.cursor;
+            self.cursor = 0;
+            let res = self.yank(len);
+            self.cursor = saved.min(len - 1);
+            return res;
+        }
+        if self.on_placements() && self.selected_placement.is_some() {
+            return self.yank(1);
+        }
+        self.open_radial_from_focus()
+    }
     fn on_placements(&self) -> bool {
         self.arrange_canvas_focused() && self.arrange_ui.view == ArrangeView::Placements
     }
@@ -56,12 +106,12 @@ impl App {
                 .node(placement.node)
                 .map_or_else(|| "placement".into(), Node::display_name);
             self.clipboard = Some(Clip::Placement(placement.clone()));
-            self.status = format!("Yanked {name} · p pastes here/after, P at the cursor");
+            self.status = format!("Copied {name} · Cmd/Ctrl+V pastes");
             return Ok(Outcome::default());
         }
         ensure!(
             self.on_steps(),
-            "y yanks a placement in Arrange or steps/hits/values in Pattern"
+            "Cmd/Ctrl+C copies a placement in Arrange or steps/hits/values in Pattern"
         );
         let len = self.current_length().max(1);
         let start = self.cursor.min(len - 1);
@@ -109,14 +159,12 @@ impl App {
                 self.clipboard = Some(Clip::Rhythm(hits));
                 self.status = if take == 1 {
                     format!(
-                        "Yanked rhythm step {} ({}) · p pastes here/after, P overwrites here",
+                        "Copied rhythm step {} ({}) · Cmd/Ctrl+V pastes",
                         start + 1,
                         if active_count > 0 { "hit" } else { "rest" }
                     )
                 } else {
-                    format!(
-                        "Yanked {take} rhythm steps ({active_count} hits) · p pastes here/after, P overwrites here"
-                    )
+                    format!("Copied {take} rhythm steps ({active_count} hits) · Cmd/Ctrl+V pastes")
                 };
             }
             NodeType::Values(unit) => {
@@ -167,13 +215,10 @@ impl App {
                     points,
                 });
                 self.status = if take == 1 {
-                    format!(
-                        "Yanked value at step {} · p pastes here/after, P overwrites here",
-                        start + 1
-                    )
+                    format!("Copied value at step {} · Cmd/Ctrl+V pastes", start + 1)
                 } else {
                     format!(
-                        "Yanked {count_pts} value point{} ({take} steps) · p pastes here/after, P overwrites here",
+                        "Copied {count_pts} value point{} ({take} steps) · Cmd/Ctrl+V pastes",
                         if count_pts == 1 { "" } else { "s" }
                     )
                 };
@@ -186,7 +231,7 @@ impl App {
         let clip = self
             .clipboard
             .clone()
-            .context("Nothing yanked · y yanks a placement or steps/hits/values")?;
+            .context("Nothing copied · Cmd/Ctrl+C copies a placement or steps/hits/values")?;
         match clip {
             Clip::Placement(mut placement) => {
                 ensure!(self.on_placements(), "Paste placements in Arrange");

@@ -91,10 +91,6 @@ pub(super) enum CoalesceKey {
     DuckDepth(Id),
     DuckRecovery(Id),
     Macro(u8),
-    MacroBinding {
-        index: u8,
-        binding: usize,
-    },
     MidiCcRecord {
         target: ParamAddress,
         node: Id,
@@ -109,12 +105,15 @@ pub(super) enum CoalesceKey {
         scope: EditScope,
         step: usize,
     },
+    NoteSculpt {
+        node: Id,
+        scope: EditScope,
+        step: usize,
+        field: crate::radial::NoteSculptField,
+    },
     NodeValue {
         node: Id,
         step: usize,
-    },
-    NodeValueSlide {
-        node: Id,
     },
     NodeParameter(Id),
     PlacementShape(Id),

@@ -41,33 +41,6 @@ impl App {
         self.sync_take_visual_marks();
     }
 
-    pub(super) fn take_toggle_visual_mark(&mut self) {
-        let total_bars = self.current_take().map_or(0, |t| t.bars() as usize);
-        if total_bars == 0 {
-            self.status = "No take to mark · tr arms take recording".into();
-            return;
-        }
-        if self.takes.visual_anchor.take().is_some() {
-            if let (Some(a), Some(b)) = (self.takes.mark_start, self.takes.mark_end) {
-                self.status = format!(
-                    "Locked take range B{:02}–{:02} · Enter / Alt+c keep · x clear",
-                    a.min(b) + 1,
-                    a.max(b) + 1
-                );
-            }
-        } else {
-            let bar = self.takes.cursor_bar.min(total_bars.saturating_sub(1));
-            self.takes.cursor_bar = bar;
-            self.takes.visual_anchor = Some(bar);
-            self.takes.mark_start = Some(bar);
-            self.takes.mark_end = Some(bar);
-            self.status = format!(
-                "VISUAL mark from bar {} · h/l extend · v lock · Enter / Alt+c keep · Esc clear",
-                bar + 1
-            );
-        }
-    }
-
     pub(super) fn take_clear_marks(&mut self) {
         self.takes.visual_anchor = None;
         self.takes.mark_start = None;
@@ -90,20 +63,6 @@ impl App {
             GraphMode::Signal => (&mut view.graph_col, &mut view.graph_row),
             GraphMode::Composition => (&mut view.composition_col, &mut view.composition_row),
         }
-    }
-
-    pub(super) fn graph_toggle_mode(&mut self) {
-        self.view_state.graph_mode = match self.view_state.graph_mode {
-            GraphMode::Signal => GraphMode::Composition,
-            GraphMode::Composition => GraphMode::Signal,
-        };
-        self.status = match self.view_state.graph_mode {
-            GraphMode::Signal => "Signal Graph · sound from lanes to the master",
-            GraphMode::Composition => {
-                "Composition Graph · music from sources through transforms to lanes"
-            }
-        }
-        .into();
     }
 
     /// Move the shown graph's cursor horizontally (`col_delta`) or vertically (`row_delta`).
@@ -328,24 +287,9 @@ impl App {
         self.sync_view();
     }
 
-    pub(super) fn bank_toggle_mode(&mut self) {
-        self.view_state.bank_mode = match self.view_state.bank_mode {
-            BankMode::Launch => BankMode::Material,
-            BankMode::Material => BankMode::Launch,
-        };
-        self.status = match self.view_state.bank_mode {
-            BankMode::Launch => {
-                "Bank · Launchpad (hjkl lane/slot · Enter launch · v material)".into()
-            }
-            BankMode::Material => {
-                "Bank · Material library (j/k select · Enter open · v launch)".into()
-            }
-        };
-    }
-
     pub(super) fn bank_parts_empty_notice(&mut self) -> bool {
         if self.doc.project().lanes.is_empty() {
-            self.status = "No lanes yet · press a or n to create a lane".into();
+            self.status = "No lanes yet · press C or Cmd/Ctrl+N to create a lane".into();
             true
         } else {
             false
@@ -411,7 +355,7 @@ impl App {
                 at,
             })
         } else {
-            self.status = "No launch slots on this lane · press a or n to add".into();
+            self.status = "No launch slots on this lane · press C to add".into();
             Ok(Outcome::default())
         }
     }
@@ -440,7 +384,7 @@ impl App {
                 node: entry.node,
             })
         } else {
-            self.status = "No launch slot on this lane · press a to add".into();
+            self.status = "No launch slot on this lane · press C to add".into();
             Ok(Outcome::default())
         }
     }

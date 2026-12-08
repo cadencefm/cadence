@@ -400,7 +400,7 @@ impl App {
             searching: false,
             cursor: current_idx,
         });
-        self.status = "Placement context · j/k select · Enter applies · Esc cancels".into();
+        self.status = "Placement context · ↑/↓ select · Enter applies · Esc cancels".into();
         Ok(Outcome::default())
     }
 
@@ -829,7 +829,7 @@ impl App {
         });
         self.status = match quick_digit_range(count) {
             Some(digits) => {
-                format!("Add module · j/k select · {digits} or Enter add · Esc cancel")
+                format!("Add module · ↑/↓ select · {digits} or Enter add · Esc cancel")
             }
             None => "Add module · Esc cancel".into(),
         };
@@ -1245,7 +1245,7 @@ impl App {
             cursor: 0,
         });
         self.status = format!(
-            "Bind parameter to M{} · / fuzzy search · j/k select · Enter binds · Esc cancel",
+            "Bind parameter to M{} · / fuzzy search · ↑/↓ select · Enter binds · Esc cancel",
             usize::from(slot) + 1
         );
         Ok(Outcome::default())
@@ -1308,7 +1308,7 @@ impl App {
             cursor: 0,
             current: None,
         });
-        self.status = format!("Add Graph connection · j/k select · {choose} choose · Esc cancel");
+        self.status = format!("Add Graph connection · ↑/↓ select · {choose} choose · Esc cancel");
         Ok(Outcome::default())
     }
 
@@ -1411,7 +1411,7 @@ impl App {
             searching: false,
             cursor: current as usize,
         });
-        self.status = format!("{title} · j/k select · Enter connect · / filter · Esc cancel");
+        self.status = format!("{title} · ↑/↓ select · Enter connect · / filter · Esc cancel");
         Ok(Outcome::default())
     }
 
@@ -1819,7 +1819,7 @@ impl App {
             searching: false,
             cursor: current as usize,
         });
-        self.status = format!("{title} · j/k select · Enter apply · / filter · Esc cancel");
+        self.status = format!("{title} · ↑/↓ select · Enter apply · / filter · Esc cancel");
         Ok(Outcome::default())
     }
 
@@ -1856,7 +1856,7 @@ impl App {
             searching: false,
             cursor: current as usize,
         });
-        self.status = "AUDIO INPUT DEVICE · j/k select · Enter save · / filter · Esc cancel".into();
+        self.status = "AUDIO INPUT DEVICE · ↑/↓ select · Enter save · / filter · Esc cancel".into();
         Ok(Outcome::default())
     }
 
@@ -1896,7 +1896,7 @@ impl App {
             searching: false,
             cursor: current as usize,
         });
-        self.status = "AUDIO SAMPLE RATE · j/k select · Enter apply · / filter · Esc cancel".into();
+        self.status = "AUDIO SAMPLE RATE · ↑/↓ select · Enter apply · / filter · Esc cancel".into();
         Ok(Outcome::default())
     }
 
@@ -1942,7 +1942,7 @@ impl App {
             searching: false,
             cursor: current as usize,
         });
-        self.status = "AUDIO BUFFER SIZE · j/k select · Enter apply · / filter · Esc cancel".into();
+        self.status = "AUDIO BUFFER SIZE · ↑/↓ select · Enter apply · / filter · Esc cancel".into();
         Ok(Outcome::default())
     }
 
@@ -2088,12 +2088,10 @@ impl App {
                 return Ok(out);
             }
             KeyCode::Char('/') => picker.searching = true,
-            KeyCode::Char('j') | KeyCode::Down => {
-                picker.cursor = (picker.cursor + 1).min(count.saturating_sub(1))
-            }
-            KeyCode::Char('k') | KeyCode::Up => picker.cursor = picker.cursor.saturating_sub(1),
-            KeyCode::Char('g') => picker.cursor = 0,
-            KeyCode::Char('$' | 'G') | KeyCode::End => picker.cursor = count.saturating_sub(1),
+            KeyCode::Down => picker.cursor = (picker.cursor + 1).min(count.saturating_sub(1)),
+            KeyCode::Up => picker.cursor = picker.cursor.saturating_sub(1),
+            KeyCode::Home => picker.cursor = 0,
+            KeyCode::End => picker.cursor = count.saturating_sub(1),
             KeyCode::PageUp => picker.cursor = picker.cursor.saturating_sub(6),
             KeyCode::PageDown => picker.cursor = (picker.cursor + 6).min(count.saturating_sub(1)),
             KeyCode::Char(c @ '1'..='9') => {

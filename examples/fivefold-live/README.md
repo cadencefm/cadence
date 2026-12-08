@@ -28,7 +28,7 @@ target/release/cadence --project examples/fivefold-live/project.json --sample-ro
 
 ## The project
 
-Fivefold Current's arrangement spans nine sections over 60 bars. [setup.keys.jsonl](setup.keys.jsonl) sets the `Two-bar Lift` node to `restart` phase on the `Lift` lane (`i1`) and configures live edit timing (`edits: "launch"`, or `tE` interactively) so song edits during playback land on the next bar boundary.
+Fivefold Current's arrangement spans nine sections over 60 bars. [setup.keys.jsonl](setup.keys.jsonl) sets the `Two-bar Lift` node to `restart` phase on the `Lift` lane (`i1`) and configures live edit timing (`edits: "launch"`, or `t → r → d` interactively) so song edits during playback land on the next bar boundary.
 
 The number row addresses the sections:
 
@@ -59,11 +59,11 @@ Each lane holds its launchable nodes in song order (plus any configured phase ov
 
 ## The performance
 
-`tf` makes the view follow playback, `tl` loops `Seed` (the section under the cursor), and `tr` arms take recording. `gj` (or `Ctrl+Shift+j`) turns the keyboard into Jam mode, and the armed take recorder captures every gesture into a take. Every gesture happens mid-bar: a section key lands at the end of the current pass; lane launches, releases, mutes, and edits land on the next downbeat.
+`tf` makes the view follow playback, `te` loops `Seed` (the section under the cursor), and `tr` arms take recording. `Cmd+j` / `Ctrl+j` turns the keyboard into Jam mode, and the armed take recorder captures every gesture into a take. Every gesture happens mid-bar: a section key lands at the end of the current pass; lane launches, releases, mutes, and edits land on the next downbeat.
 
 | Bar | Keys | What happens |
 | --- | --- | --- |
-| 1 | `tf` `tl` `tr`, `gj`, Space | Seed loops with take recording armed: the five-step acid cell alone |
+| 1 | `tf` `te` `tr`, `Ctrl+j`, Space | Seed loops with take recording armed: the five-step acid cell alone |
 | 5 | `2` | Pulse: 55 Hz kick and sidechain pumping enter |
 | 9 | `3` | Weight: the tonic offbeat bass locks in |
 | 14 | `u2` | The eighths clap build plays over Weight |
@@ -74,13 +74,13 @@ Each lane holds its launchable nodes in song order (plus any configured phase ov
 | 33 | `6` | Current: rolling bass under the edited harmony |
 | 36, 38 | `e` Alt-m, `e` Alt-m | The stereo air layer drops out for two bars, then returns |
 | 41 | `7` | Crest: full-energy climax with clap throws |
-| 44 | `undo` (`Ctrl+z` / `u`) | The harmony edit is undone cleanly on the bar |
+| 44 | `undo` (`Cmd+z` / `Ctrl+z`) | The harmony edit is undone cleanly on the bar |
 | 49 | `8` | Landing: withdraws to acid cell, kick, and bass |
 | 57 | `9` | Afterglow: one pass of delay and reverb tails, then `save_take` writes [takes/set.take.jsonl](takes/set.take.jsonl) |
 
 ## Performance Macros (`M1`–`M4`)
 
-Four performance macros are pre-mapped for real-time shaping in the **Macros Deck (`gk`)** or Jam mode without colliding with the arrangement's 60-bar cutoff and bass modulations:
+Four performance macros are pre-mapped for real-time shaping in the **Macros Deck (`g → d → k`)** or Jam mode without colliding with the arrangement's 60-bar cutoff and bass modulations:
 
 | Macro | Name | Rest | What it shapes |
 | --- | --- | --- | --- |

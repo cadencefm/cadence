@@ -1447,14 +1447,6 @@ impl App {
         let idx = state.cursor.min(entries.len().saturating_sub(1));
         let action = entries[idx].action.clone();
         let had_tutorial = self.overlays.has_tutorial_in_stack();
-        if self.input.workspace_mode == crate::state::WorkspaceMode::Edit
-            && !matches!(
-                action,
-                PaletteAction::OpenTutorial | PaletteAction::OpenHelp
-            )
-        {
-            self.input.workspace_mode = crate::state::WorkspaceMode::Normal;
-        }
         let result = self.execute_palette_action(action);
         if had_tutorial {
             if let Ok(ref out) = result {
@@ -1794,18 +1786,10 @@ impl App {
             PaletteAction::OpenInspect => {
                 self.help_ui.overlay_scroll = 0;
                 self.open_sheet_overlay(crate::state::ActiveOverlay::Inspect);
-                self.status = "Inspect · j/k scroll · Esc close".into();
+                self.status = "Inspect · ↑/↓ scroll · Esc close".into();
                 Ok(Outcome::default())
             }
-            PaletteAction::NewProject => {
-                if self.dirty() {
-                    self.open_confirm_overlay(ConfirmAction::New(None));
-                    self.status =
-                        "Unsaved changes · y / Enter discard and start new · Esc cancel".into();
-                    return Ok(Outcome::default());
-                }
-                self.apply(Action::New { title: None })
-            }
+            PaletteAction::NewProject => self.request_new_project(),
             PaletteAction::Workflow(kind) => self.begin_workflow(kind),
             PaletteAction::QuickAddEffect(kind) => self.apply(Action::AddEffect {
                 channel: self.selected_channel,

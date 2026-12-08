@@ -108,23 +108,21 @@ impl App {
     pub(super) fn describe_follow(&mut self) {
         self.status = match self.follow.mode() {
             FollowMode::Off => "Follow off · viewport uses editing position",
-            FollowMode::Active => {
-                "Follow on · viewport tracks playhead · move hands off here · tf toggles"
-            }
-            FollowMode::Suspended => "Follow suspended at playhead · tf resumes",
+            FollowMode::Active => "Follow on · viewport tracks playhead · T Pie toggles",
+            FollowMode::Suspended => "Follow suspended at playhead · T Pie resumes",
         }
         .into();
     }
 
-    /// Seed the active workspace's editing cursor from the current playhead position
-    /// before suspending Follow via manual navigation, so the viewport hands off
+    /// Seed the target deck's editing cursor from the current playhead position
+    /// before suspending Follow via manual scroll/pan/navigation, so the viewport hands off
     /// seamlessly at the playhead instead of snapping back to an old parked cursor.
-    pub(super) fn seed_cursor_from_playhead(&mut self) {
+    pub(crate) fn seed_cursor_from_playhead_for_deck(&mut self, deck: crate::layout::DeckKind) {
         if !self.follow.active() || self.is_jam() {
             return;
         }
-        match self.focused_canvas() {
-            Some(Workspace::Arrange) => {
+        match deck {
+            crate::layout::DeckKind::Arrange => {
                 if let PlaybackClock::Song { step } = self.playback_clock(self.transport.step) {
                     let horizon = self.doc.project().arrangement_steps().max(1);
                     let heard = step.rem_euclid(horizon as f64).floor() as u32;
@@ -137,7 +135,7 @@ impl App {
                     self.select_at_cursor();
                 }
             }
-            Some(Workspace::Pattern) => {
+            crate::layout::DeckKind::Pattern => {
                 if let Some(step) = self
                     .pattern_view_page(self.transport.step)
                     .and_then(|page| page.anchor)
@@ -146,7 +144,18 @@ impl App {
                     self.cursor = step.min(max_step);
                 }
             }
-            Some(Workspace::Mixer) | None => {}
+            _ => {}
+        }
+    }
+
+    pub(super) fn seed_cursor_from_playhead(&mut self) {
+        let deck = match self.focused_canvas() {
+            Some(Workspace::Arrange) => Some(crate::layout::DeckKind::Arrange),
+            Some(Workspace::Pattern) => Some(crate::layout::DeckKind::Pattern),
+            Some(Workspace::Mixer) | None => None,
+        };
+        if let Some(d) = deck {
+            self.seed_cursor_from_playhead_for_deck(d);
         }
     }
 

@@ -860,7 +860,7 @@ fn filter_groove_bank_stepping_browser_fork_and_save_end_to_end() {
     };
     assert_eq!(fp_at_23.env_pattern, 23);
 
-    // In EDIT mode on Pattern control, pressing `l` at 23 stays at 23 (does not step into empty 24!).
+    // Stepping discrete Pattern selector upward at 23 stays at 23 (does not step into empty 24!).
     let pat_ctrl_idx = app
         .control_descriptors()
         .iter()
@@ -875,7 +875,11 @@ fn filter_groove_bank_stepping_browser_fork_and_save_end_to_end() {
         })
         .expect("EnvPattern control");
     app.select_control(pat_ctrl_idx);
-    app.press_keys(["e", "k", "Esc"]).unwrap();
+    app.apply_pointer_op(cadence_app::PointerOp::NudgeControlRow {
+        row: pat_ctrl_idx,
+        delta: 1,
+    })
+    .unwrap();
     let fp_after_step = match app.effect(filter_id).unwrap().1.kind {
         EffectKind::Filter(fp) => fp,
         _ => unreachable!(),
@@ -922,9 +926,9 @@ fn filter_groove_bank_stepping_browser_fork_and_save_end_to_end() {
     };
     assert_eq!(restored_fp.env_pattern, 23);
 
-    // 3. Reopen via `P`, search for 32nd-note groove "shutter" (slot 16), press Enter -> single undoable commit!
+    // 3. Reopen via `Q -> Groove Browser`, search for 32nd-note groove "shutter" (slot 16), press Enter -> single undoable commit!
     app.press_keys([
-        cadence_app::KeyStep::text("P/shutter"),
+        cadence_app::KeyStep::text("qg/shutter"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("Enter"),
     ])
@@ -960,7 +964,7 @@ fn filter_groove_bank_stepping_browser_fork_and_save_end_to_end() {
     // 4. Fork bank groove 16 (`16 Trance Shutter`, res=32, len=16) -> editable project Node!
     //    Verify single atomic undo step AND bit-identical compile_filter_node round-trip!
     let rev_before_fork = app.revision();
-    app.press_keys(["f"]).unwrap();
+    app.press_keys(["d"]).unwrap();
     assert_eq!(app.revision(), rev_before_fork + 1);
     let forked_fp = match app.effect(filter_id).unwrap().1.kind {
         EffectKind::Filter(fp) => fp,
@@ -1084,7 +1088,18 @@ fn filter_groove_bank_stepping_browser_fork_and_save_end_to_end() {
         })
         .unwrap();
     disk_app.select_control(pat_idx);
-    disk_app.press_keys(["e", "k", "k", "Esc"]).unwrap();
+    disk_app
+        .apply_pointer_op(cadence_app::PointerOp::NudgeControlRow {
+            row: pat_idx,
+            delta: 1,
+        })
+        .unwrap();
+    disk_app
+        .apply_pointer_op(cadence_app::PointerOp::NudgeControlRow {
+            row: pat_idx,
+            delta: 1,
+        })
+        .unwrap();
     let stepped_55 = match disk_app.effect(disk_flt).unwrap().1.kind {
         EffectKind::Filter(fp) => fp.env_pattern,
         _ => unreachable!(),
@@ -1173,7 +1188,7 @@ fn filter_groove_browser_preserves_clean_dirty_flag_and_cancels_on_alt_jam_and_k
     assert!(!app.dirty(), "fresh project must start clean");
 
     // 1. Live preview on a clean document must NOT mark App::dirty() (no false `[+]` badge).
-    app.press_keys(["P", "j"]).unwrap();
+    app.press_keys(["q", "g", "Down"]).unwrap();
     assert!(app.groove_browser_view().is_some());
     let preview_slot = match app.audio_project().mixer.master.inserts[0].kind {
         EffectKind::Filter(fp) => fp.env_pattern,
@@ -1238,7 +1253,7 @@ fn filter_groove_browser_preserves_clean_dirty_flag_and_cancels_on_alt_jam_and_k
 
     // 4. Alt+* chords (`Alt+c`, `Alt+Enter`) are gated out while Groove Browser is open so they
     //    cannot preempt the modal or strand uncommitted previews; `Esc` restores slot 15 cleanly.
-    app.press_keys(["P", "j"]).unwrap();
+    app.press_keys(["q", "g", "Down"]).unwrap();
     assert!(app.groove_browser_view().is_some());
     assert_eq!(
         match app.audio_project().mixer.master.inserts[0].kind {

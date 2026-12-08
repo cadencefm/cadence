@@ -2,10 +2,7 @@
 //! `InstrumentParam::Zone`), Rack zone inspector pages, cycle-checked `Group → Group`
 //! bus routing, `ParamAddress::Send` modulation, and unified parameter operations.
 use cadence_app::view::{DeckView, GraphEdgeKind, GraphTarget};
-use cadence_app::{
-    Action, App, ChainSite, ControlTarget, DeckKind, Detail, KeyCode, KeyEvent, KeyEventKind,
-    KeyModifiers, MemoryHostIo, RackTab,
-};
+use cadence_app::{Action, App, ChainSite, ControlTarget, DeckKind, Detail, MemoryHostIo, RackTab};
 use cadence_core::dsp::EnvMode;
 use cadence_core::material::{
     Edit, InstrumentInstance, Lane, LiveFlags, Modulation, Node, NodeBody, Placement, Project,
@@ -889,16 +886,16 @@ fn rack_zone_inspector_panel_pages_and_undo_coalescing() {
     app.open_instrument(10).unwrap();
     assert_eq!(app.rack_ui().tab, RackTab::Panel);
 
-    // Cycle 3 Eurorack tabs cleanly with zero-pinky `L` / `H`: Panel -> Patchbay -> Zones -> Panel!
-    app.press_keys(["L"]).unwrap();
+    // Switch across all 3 Eurorack tabs cleanly via `V` Lens Pie: Panel -> Patchbay -> Zones -> Panel!
+    app.press_keys(["v", "e"]).unwrap();
     assert_eq!(app.rack_ui().tab, RackTab::Patchbay);
-    app.press_keys(["L"]).unwrap();
+    app.press_keys(["v", "r"]).unwrap();
     assert_eq!(app.rack_ui().tab, RackTab::Zones);
-    app.press_keys(["L"]).unwrap();
+    app.press_keys(["v", "w"]).unwrap();
     assert_eq!(app.rack_ui().tab, RackTab::Panel);
 
     // Step from Rack overview (pill 0) -> VCO (pill 1) -> Filter (pill 2) on BD zone (`z1`) and verify Drive control!
-    app.press_keys(["l", "l"]).unwrap();
+    app.set_rack_panel_slot(2);
     let drive_addr = ParamAddress::Module {
         instrument: 10,
         zone: 1,
@@ -912,7 +909,7 @@ fn rack_zone_inspector_panel_pages_and_undo_coalescing() {
         .expect("Drive control on BD Filter Panel");
     app.select_control(drive_idx);
 
-    // Undo coalescing on repeat nudges inside EDIT: 1 fresh press + 3 repeat presses => ONE undo step!
+    // Undo coalescing on continuous pointer drag: 4 drag updates => ONE undo step!
     let read_drive = |app: &App| {
         app.instrument(10)
             .unwrap()
@@ -925,34 +922,31 @@ fn rack_zone_inspector_panel_pages_and_undo_coalescing() {
             .unwrap()
     };
     let base_drive = read_drive(&app);
-    app.press_keys(["e"]).unwrap();
-    app.handle_key(KeyEvent {
-        code: KeyCode::Char('k'),
-        modifiers: KeyModifiers::NONE,
-        kind: KeyEventKind::Press,
-    })
-    .unwrap();
-    for _ in 0..3 {
-        app.handle_key(KeyEvent {
-            code: KeyCode::Char('k'),
-            modifiers: KeyModifiers::NONE,
-            kind: KeyEventKind::Repeat,
+    let base_norm = app.read_param_normalized(drive_addr).unwrap();
+    app.begin_pointer_drag();
+    for step in 1..=4 {
+        app.apply_pointer_op(cadence_app::PointerOp::SetParamNormalized {
+            address: drive_addr,
+            norm: (base_norm + step as f32 * 0.04).min(1.0),
         })
         .unwrap();
     }
+    app.end_pointer_drag();
     let nudged_drive = read_drive(&app);
     assert!(nudged_drive > base_drive + 0.02);
-    app.press_keys(["u", "Esc"]).unwrap();
+    app.press_keys(["Ctrl+z"]).unwrap();
     let undone_drive = read_drive(&app);
     assert!(
         (undone_drive - base_drive).abs() < 1e-5,
         "Coalesced Rack module param edits must revert in one undo step"
     );
 
-    // Switch to Zones tab (`H`), move to SMP zone (`l`), switch to Panel (`L`) on SMP zone!
-    app.press_keys(["H"]).unwrap();
+    // Switch to Zones tab (`v r`), select SMP zone (`SelectRackZone`), switch to Panel (`v w`) on SMP zone!
+    app.press_keys(["v", "r"]).unwrap();
     assert_eq!(app.rack_ui().tab, RackTab::Zones);
-    app.press_keys(["l", "L"]).unwrap();
+    app.apply_pointer_op(cadence_app::PointerOp::SelectRackZone(1))
+        .unwrap();
+    app.press_keys(["v", "w"]).unwrap();
     assert_eq!(app.rack_ui().tab, RackTab::Panel);
     assert_eq!(app.rack_ui().zone_cursor, 1);
 
@@ -990,8 +984,8 @@ fn rack_zone_inspector_panel_pages_and_undo_coalescing() {
         );
     }
 
-    // `H` cycles cleanly back from Panel -> Zones.
-    app.press_keys(["H"]).unwrap();
+    // `v r` switches cleanly back from Panel -> Zones.
+    app.press_keys(["v", "r"]).unwrap();
     assert_eq!(app.rack_ui().tab, RackTab::Zones);
 }
 
@@ -1301,14 +1295,11 @@ fn param_address_send_modulation_compilation_views_and_midi_cc() {
         .position(|c| c.group == "SENDS" && c.controlled)
         .expect("modulated Send row in Detail::Channel");
     app.select_control(send_row);
-    app.set_edit_mode(true).unwrap();
     app.press_keys(["Enter"]).unwrap();
     assert_eq!(app.mode_name(), "VALUE ENTRY");
     assert!(app.value_input_view().unwrap().subtitle.contains("SEND"));
     app.press_keys(["Esc"]).unwrap();
-    assert_eq!(app.mode_name(), "EDIT");
-    app.set_edit_mode(false).unwrap();
-    assert_eq!(app.mode_name(), "NORMAL");
+    assert_eq!(app.mode_name(), "STUDIO");
     app.apply(Action::SetParam {
         address: ParamAddress::Send {
             channel: ChannelRef::Channel(src_ch),
@@ -1367,7 +1358,7 @@ fn param_address_send_modulation_compilation_views_and_midi_cc() {
 }
 
 #[test]
-fn step_gate_reaches_64_step_ceiling_in_edit_mode() {
+fn step_gate_reaches_64_step_ceiling_on_pointer_resize() {
     let mut app = App::new_in_memory(Project::demo(), "gate_ceiling.json".into()).unwrap();
     app.apply(Action::CreateNode {
         name: Some("LongGate".into()),
@@ -1385,11 +1376,12 @@ fn step_gate_reaches_64_step_ceiling_in_edit_mode() {
         .unwrap()
         .id;
     app.apply(Action::SelectNode { node: node_id }).unwrap();
-    app.set_edit_mode(true).unwrap();
-    for _ in 0..260 {
-        app.press_keys(["l"]).unwrap();
-    }
-    app.set_edit_mode(false).unwrap();
+    app.apply_pointer_op(cadence_app::PointerOp::SetPatternNoteGate {
+        step: 0,
+        voice: 0,
+        gate: 80.0,
+    })
+    .unwrap();
     let node = app.node(node_id).unwrap();
     let gate = match &node.body {
         NodeBody::Notes { events, .. } => events[0].gate,

@@ -1,9 +1,8 @@
 //! Unified Capsule Radial keyboard grammar, pointer operations, and semantic command execution.
 
-use super::leaders::resolve_leader_chord;
 use super::{
     PatternNoteTweak, PlacementQuickWrap, RadialCommand, RadialLeader, RadialMenuState,
-    RadialOrigin, RadialPetalKind, RadialRing, RadialTarget, FINE_SCRUB_NORM_STEP,
+    RadialOrigin, RadialPetalKind, RadialRing, RadialTarget,
 };
 use crate::document::CoalesceKey;
 use crate::drafts::{Draft, WorkflowKind};
@@ -30,17 +29,24 @@ impl App {
         self.overlays.radial_mut()
     }
 
-    /// Summon the keyboard-anchored Capsule Radial (`;`) for whichever entity or parameter
-    /// currently owns keyboard focus.
+    /// Summon the Target/Context Pie (`Q`), targeting whatever entity or parameter knob/bar
+    /// is hovered under the cursor and falling back cleanly to the active deck's selection.
     pub fn open_radial_from_focus(&mut self) -> Result<Outcome> {
-        let target = self.radial_target_from_focus();
-        self.open_radial(target, RadialOrigin::Keyboard);
+        let (target, origin) = self.radial_target_from_hover_or_focus();
+        self.open_radial(target, origin);
         Ok(Outcome::default())
     }
 
-    /// Summon a global leader Capsule Radial (`g`, `t`, `z`, `v`, `Alt+Enter` Stage, `m` Interpolation).
+    /// Summon a global Cursor Pie (`G` Go, `T` Transport, `Z` Layout/Zoom, `V` Lens, `Alt+Enter` Stage)
+    /// anchored at the current mouse cursor when present (falling back to focused deck/window center).
     pub fn open_leader_radial(&mut self, leader: RadialLeader) {
-        self.open_radial(RadialTarget::Leader(leader), RadialOrigin::Keyboard);
+        let origin =
+            self.hovered_context()
+                .map_or(RadialOrigin::Keyboard, |h| RadialOrigin::Pointer {
+                    x: h.cursor_pos[0],
+                    y: h.cursor_pos[1],
+                });
+        self.open_radial(RadialTarget::Leader(leader), origin);
     }
 
     /// Open a Capsule Radial for an explicit [`RadialTarget`] and [`RadialOrigin`].
@@ -65,32 +71,43 @@ impl App {
             RadialTarget::Leader(l) => Some(l),
             _ => None,
         };
+        let saved_status = self
+            .radial()
+            .map_or_else(|| self.status.clone(), |r| r.saved_status.clone());
+        let prompt = match leader {
+            Some(RadialLeader::Stage) => {
+                "Staged change · F/Enter fire on boundary · X discard · Esc keep staging".into()
+            }
+            Some(_) => format!("{title} · flick & release or tap [tag] · Bksp up · Esc close"),
+            None if has_sculpt => format!(
+                "{title} · drag/←→ scrub · 0 reset · = exact · [tag] action · Bksp up · Esc close"
+            ),
+            None => format!("{title} · flick & release or tap [tag] · Bksp up · Esc close"),
+        };
         let state = RadialMenuState {
             target,
             origin,
             stack: vec![ring],
+            saved_status,
+            transient_prompt: prompt.clone(),
         };
         self.overlays
             .open_radial(ActiveOverlay::Radial(Box::new(state)));
-        self.status = match leader {
-            Some(RadialLeader::Stage) => {
-                "Staged change · Enter/f/S fire on the boundary · x discard · Esc keep staging"
-                    .into()
-            }
-            Some(RadialLeader::Go | RadialLeader::Window) => {
-                format!("{title} · press tag or ↑/↓/Tab · Enter run · Esc cancel")
-            }
-            Some(_) => format!("{title} · press tag or j/k · Enter run · Esc cancel"),
-            None if has_sculpt => format!(
-                "{title} · j/k move · h/l fine · H/L coarse · 0 reset · = exact · ; bind · Esc close"
-            ),
-            None => format!("{title} · j/k move · Enter/tag activate · Backspace up · Esc close"),
-        };
+        self.status = prompt;
     }
 
-    /// Cancel and close the entire open Capsule Radial immediately.
+    /// Cancel and close the entire open Capsule Radial immediately, restoring the pre-radial
+    /// status message if `self.status` still displays the radial's transient prompt.
     pub fn close_radial(&mut self) {
+        let restore = self
+            .overlays
+            .radial()
+            .filter(|r| self.status == r.transient_prompt)
+            .map(|r| r.saved_status.clone());
         self.overlays.close_radial();
+        if let Some(prev) = restore {
+            self.status = prev;
+        }
     }
 
     /// Pop one sub-ring up when nested (`Backspace`), or close the radial if at the root ring.
@@ -129,13 +146,13 @@ impl App {
         }
     }
 
-    /// Keyboard handler for `ResponderId::Radial`.
+    /// Unified keyboard handler for `ResponderId::Radial` across ALL Pies (`Q`, `G`, `T`, `Z`, `V`,
+    /// `Right-Click`, `Stage`, and nested sub-rings) with zero forked `root_leader` tables.
     pub(crate) fn handle_radial_key(&mut self, key: KeyEvent) -> Result<Outcome> {
         if key.modifiers.contains(KeyModifiers::CONTROL) {
             return Ok(Outcome::default());
         }
 
-        // `Alt+Enter` while `RadialLeader::Stage` is open fires staged changes immediately.
         if key.modifiers.contains(KeyModifiers::ALT) {
             if self.radial().and_then(RadialMenuState::leader) == Some(RadialLeader::Stage)
                 && key.code == KeyCode::Enter
@@ -145,153 +162,101 @@ impl App {
                     choice: StageChoice::Fire,
                 });
             }
-            // `Alt+h`/`Alt+l` (`Alt+Left`/`Alt+Right`) performs ultra-fine normalized scrubbing.
-            return match key.code {
-                KeyCode::Char('h') | KeyCode::Left => self.radial_scrub_focused(-1, false, true),
-                KeyCode::Char('l') | KeyCode::Right => self.radial_scrub_focused(1, false, true),
-                _ => Ok(Outcome::default()),
-            };
+            return Ok(Outcome::default());
         }
 
         let repeat = key.kind == KeyEventKind::Repeat;
-        let root_leader = self
-            .radial()
-            .filter(|r| r.stack.len() == 1)
-            .and_then(RadialMenuState::leader);
+        let in_stage = self.radial().and_then(RadialMenuState::leader) == Some(RadialLeader::Stage);
 
         if key.code == KeyCode::Esc {
             if !repeat {
-                if root_leader == Some(RadialLeader::Stage) {
-                    self.status = "Still staging · Alt+Enter or S finishes".into();
-                }
                 self.close_radial();
+                if in_stage {
+                    self.status = "Still staging · Alt+Enter finishes".into();
+                }
             }
             return Ok(Outcome::default());
         }
 
-        // On root Global Leader Radials (`g`, `t`, `z`, `v`, Stage, Interpolation), resolve
-        // 1-stroke 2-key muscle-memory chords first (`gj`, `gk`, `zh`/`zj`/`zk`/`zl`, `z0`, `z=`, `te`, etc.).
-        if let Some(leader) = root_leader {
-            if repeat {
-                return Ok(Outcome::default());
-            }
-            if let Some(cmd) = resolve_leader_chord(leader, key.code, self.arrange_ui.view) {
-                self.close_radial();
-                return self.execute_radial_command(cmd);
-            }
-            // Arrow keys / Tab still navigate petals visually on Leader Radials, and `j`/`k`
-            // navigates petals on leaders that don't bind `j`/`k` (`Transport`, `ArrangeViews`, `Stage`, `Interpolation`).
-            match key.code {
-                KeyCode::Down | KeyCode::Tab | KeyCode::Char('j') => {
-                    self.radial_step_cursor(1);
-                    return Ok(Outcome::default());
-                }
-                KeyCode::Up | KeyCode::BackTab | KeyCode::Char('k') => {
-                    self.radial_step_cursor(-1);
-                    return Ok(Outcome::default());
-                }
-                KeyCode::Enter | KeyCode::Char(' ') => {
-                    let cursor = self
+        // Single-tap left-hand `[tag]` resolution directly against the active `RadialRing`.
+        if let KeyCode::Char(c) = key.code {
+            if c != ' ' {
+                let matched = self
+                    .radial()
+                    .and_then(RadialMenuState::active_ring)
+                    .and_then(|ring| ring.match_char(c));
+                if let Some(idx) = matched {
+                    if repeat {
+                        return Ok(Outcome::default());
+                    }
+                    let was_focused = self
                         .radial()
                         .and_then(RadialMenuState::active_ring)
-                        .map_or(0, RadialRing::clamped_cursor);
-                    return self.activate_radial_petal(cursor);
-                }
-                KeyCode::Char(c) => {
-                    if let Some(idx) = self
-                        .radial()
-                        .and_then(RadialMenuState::active_ring)
-                        .and_then(|ring| ring.petals.iter().position(|p| p.tag == Some(c)))
+                        .is_some_and(|r| r.clamped_cursor() == idx);
+                    if let Some(ring) = self.radial_mut().and_then(RadialMenuState::active_ring_mut)
                     {
-                        return self.activate_radial_petal(idx);
+                        ring.cursor = idx;
                     }
-                    // Unbound key on a root Leader Radial cancels cleanly with leader hint.
-                    self.close_radial();
-                    match leader {
-                        RadialLeader::Transport => {
-                            self.status = "Transport cancelled · t shows actions".into();
+                    let sculpt_bind = self
+                        .radial()
+                        .and_then(RadialMenuState::active_ring)
+                        .and_then(|r| {
+                            r.petals.get(idx).map(|p| match &p.kind {
+                                RadialPetalKind::Sculpt {
+                                    address,
+                                    label_override,
+                                    ..
+                                } => (
+                                    true,
+                                    (!r.title.starts_with("BIND · ")).then(|| {
+                                        (
+                                            *address,
+                                            label_override
+                                                .clone()
+                                                .unwrap_or_else(|| p.label.clone()),
+                                        )
+                                    }),
+                                ),
+                                RadialPetalKind::NoteSculpt { .. } => (true, None),
+                                _ => (false, None),
+                            })
+                        });
+                    if let Some((true, bind_opt)) = sculpt_bind {
+                        if was_focused {
+                            if let Some((address, label)) = bind_opt {
+                                let bind_ring = self.build_param_bind_ring(address, &label);
+                                let prompt =
+                                    format!("BIND · {label} · tap [tag] · Bksp up · Esc close");
+                                if let Some(state) = self.radial_mut() {
+                                    state.stack.push(bind_ring);
+                                    state.transient_prompt = prompt.clone();
+                                }
+                                self.status = prompt;
+                            }
                         }
-                        RadialLeader::Window => {
-                            self.status = "Deck action cancelled · z shows choices".into();
-                        }
-                        RadialLeader::Stage => {
-                            self.status = "Still staging · Alt+Enter or S finishes".into();
-                        }
-                        RadialLeader::Go => {
-                            self.normalize_focus();
-                        }
-                        RadialLeader::ArrangeViews | RadialLeader::Interpolation => {}
+                        return Ok(Outcome::default());
                     }
-                    return Ok(Outcome::default());
-                }
-                _ => {
-                    self.close_radial();
-                    return Ok(Outcome::default());
+                    return self.activate_radial_petal(idx);
                 }
             }
         }
 
-        // Unified Element / Sub-Ring Capsule Radial Grammar:
-        // - `j/k` cycles petals
-        // - `h/l` fine & `H/L` coarse horizontal parameter scrub (NEVER navigates sub-rings!)
-        // - `0` resets focused parameter default (`0` reserved out of `SafeTag`)
-        // - `=/Enter` opens exact value entry on parameter petal (or dives/fires sub-ring/action)
-        // - `;` on a parameter petal pushes its Bind Sub-Ring (`Macro / MIDI Learn / Curve`), else closes
-        // - `Backspace` pops one sub-ring up
-        // - `<1-char SafeTag>` jumps to parameter petal or dives/fires sub-ring/action
         match key.code {
-            KeyCode::Char(';') => {
-                if repeat {
-                    return Ok(Outcome::default());
-                }
-                let bind_param = self
-                    .radial()
-                    .and_then(RadialMenuState::active_ring)
-                    .filter(|ring| !ring.title.starts_with("BIND · "))
-                    .and_then(RadialRing::focused_petal)
-                    .and_then(|p| match &p.kind {
-                        RadialPetalKind::Sculpt {
-                            address,
-                            label_override,
-                            ..
-                        } => Some((
-                            *address,
-                            label_override.clone().unwrap_or_else(|| p.label.clone()),
-                        )),
-                        _ => None,
-                    });
-                if let Some((address, label)) = bind_param {
-                    let bind_ring = self.build_param_bind_ring(address, &label);
-                    if let Some(state) = self.radial_mut() {
-                        state.stack.push(bind_ring);
-                    }
-                    self.status = format!(
-                        "BIND · {label} · m Macro · i MIDI Learn · c Curve · Backspace up · Esc close"
-                    );
-                } else {
-                    self.close_radial();
-                }
-                Ok(Outcome::default())
-            }
-            KeyCode::Char('j') | KeyCode::Down | KeyCode::Tab => {
+            KeyCode::Down | KeyCode::Tab => {
                 self.radial_step_cursor(1);
                 Ok(Outcome::default())
             }
-            KeyCode::Char('k') | KeyCode::Up | KeyCode::BackTab => {
+            KeyCode::Up | KeyCode::BackTab => {
                 self.radial_step_cursor(-1);
                 Ok(Outcome::default())
             }
-            KeyCode::Char('l') => self.radial_scrub_focused(1, false, false),
-            KeyCode::Char('L') => self.radial_scrub_focused(1, true, false),
             KeyCode::Right => {
                 let coarse = key.modifiers.contains(KeyModifiers::SHIFT);
-                self.radial_scrub_focused(1, coarse, false)
+                self.radial_scrub_focused(1, coarse)
             }
-            KeyCode::Char('h') => self.radial_scrub_focused(-1, false, false),
-            KeyCode::Char('H') => self.radial_scrub_focused(-1, true, false),
             KeyCode::Left => {
                 let coarse = key.modifiers.contains(KeyModifiers::SHIFT);
-                self.radial_scrub_focused(-1, coarse, false)
+                self.radial_scrub_focused(-1, coarse)
             }
             KeyCode::Char('0') => {
                 if repeat {
@@ -322,96 +287,106 @@ impl App {
                 self.radial_pop_or_close();
                 Ok(Outcome::default())
             }
-            KeyCode::Char(c) if !repeat => {
-                let hit_idx = self
-                    .radial()
-                    .and_then(RadialMenuState::active_ring)
-                    .and_then(|ring| ring.petals.iter().position(|p| p.tag == Some(c)));
-                if let Some(idx) = hit_idx {
-                    if let Some(ring) = self.radial_mut().and_then(RadialMenuState::active_ring_mut)
-                    {
-                        ring.cursor = idx;
-                    }
-                    let is_sculpt = self
-                        .radial()
-                        .and_then(RadialMenuState::active_ring)
-                        .and_then(|r| r.petals.get(idx))
-                        .is_some_and(|p| matches!(p.kind, RadialPetalKind::Sculpt { .. }));
-                    if is_sculpt {
-                        // Jumping to a parameter capsule via `<SafeTag>` parks focus for `h/l`, `0`, `=`, `;`.
-                        return Ok(Outcome::default());
-                    }
-                    return self.activate_radial_petal(idx);
+            _ => Ok(Outcome::default()),
+        }
+    }
+
+    fn focused_radial_sculpt_kind(&self) -> Option<RadialPetalKind> {
+        self.radial()
+            .and_then(RadialMenuState::active_ring)
+            .and_then(RadialRing::focused_petal)
+            .filter(|p| p.is_sculpt())
+            .map(|p| p.kind.clone())
+    }
+
+    fn radial_reset_focused_param(&mut self) -> Result<Outcome> {
+        match self.focused_radial_sculpt_kind() {
+            Some(RadialPetalKind::Sculpt {
+                address, disabled, ..
+            }) => {
+                if disabled {
+                    self.status = "Load a sample first before adjusting sample frame bounds".into();
+                    return Ok(Outcome::default());
                 }
-                Ok(Outcome::default())
+                self.reset_param_default(address)
+            }
+            Some(RadialPetalKind::NoteSculpt { step, field, .. }) => {
+                self.reset_note_sculpt_field(step, field)
             }
             _ => Ok(Outcome::default()),
         }
     }
 
-    fn focused_radial_sculpt_param(&self) -> Option<(ParamAddress, bool)> {
-        self.radial()
-            .and_then(RadialMenuState::active_ring)
-            .and_then(RadialRing::focused_petal)
-            .and_then(|p| match p.kind {
-                RadialPetalKind::Sculpt {
-                    address, disabled, ..
-                } => Some((address, disabled)),
-                _ => None,
-            })
-    }
-
-    fn radial_reset_focused_param(&mut self) -> Result<Outcome> {
-        let Some((addr, disabled)) = self.focused_radial_sculpt_param() else {
-            return Ok(Outcome::default());
-        };
-        if disabled {
-            self.status = "Load a sample first before adjusting sample frame bounds".into();
-            return Ok(Outcome::default());
-        }
-        self.reset_param_default(addr)
-    }
-
     fn radial_open_focused_exact_input(&mut self) -> Result<Outcome> {
-        let Some((addr, disabled)) = self.focused_radial_sculpt_param() else {
-            return Ok(Outcome::default());
-        };
-        if disabled {
-            self.status = "Load a sample first before entering sample frame bounds".into();
-            return Ok(Outcome::default());
+        match self.focused_radial_sculpt_kind() {
+            Some(RadialPetalKind::Sculpt {
+                address, disabled, ..
+            }) => {
+                if disabled {
+                    self.status = "Load a sample first before entering sample frame bounds".into();
+                    return Ok(Outcome::default());
+                }
+                self.begin_param_value_input(address, String::new())
+            }
+            Some(RadialPetalKind::NoteSculpt {
+                node_id,
+                step,
+                field,
+            }) => self.begin_note_sculpt_value_input(node_id, step, field),
+            _ => Ok(Outcome::default()),
         }
-        self.begin_param_value_input(addr, String::new())
     }
 
-    fn radial_scrub_focused(&mut self, dir: i8, coarse: bool, fine: bool) -> Result<Outcome> {
-        let Some((addr, disabled)) = self.focused_radial_sculpt_param() else {
-            return Ok(Outcome::default());
-        };
-        if disabled {
-            self.status = "Load a sample first before scrubbing sample frame bounds".into();
-            return Ok(Outcome::default());
+    fn radial_scrub_focused(&mut self, dir: i8, coarse: bool) -> Result<Outcome> {
+        match self.focused_radial_sculpt_kind() {
+            Some(RadialPetalKind::Sculpt {
+                address, disabled, ..
+            }) => {
+                if disabled {
+                    self.status = "Load a sample first before scrubbing sample frame bounds".into();
+                    return Ok(Outcome::default());
+                }
+                self.nudge_param(address, dir, coarse, true)
+            }
+            Some(RadialPetalKind::NoteSculpt {
+                node_id,
+                step,
+                field,
+            }) => self.nudge_note_sculpt_field(node_id, step, field, dir, coarse),
+            _ => Ok(Outcome::default()),
         }
-        if fine && !addr.is_discrete() {
-            let cur = self
-                .live
-                .live_value(addr)
-                .or_else(|| self.read_param_normalized(addr))
-                .unwrap_or(0.5);
-            let next = (cur + f32::from(dir) * FINE_SCRUB_NORM_STEP).clamp(0.0, 1.0);
-            return self.set_param_normalized_with_key(addr, next, Some(CoalesceKey::Param(addr)));
-        }
-        self.nudge_param(addr, dir, coarse, true)
     }
 
-    /// Directly scrub the `Sculpt` petal at `index` on the active ring to normalized `norm`
-    /// (`0.0..=1.0`), coalescing pointer drags into a single Undo transaction.
+    /// Read the live normalized (`0.0..=1.0`) position of an interactive `Sculpt` or `NoteSculpt`
+    /// petal at `index` on the active ring (`None` if disabled or not a sculpt petal).
+    pub fn radial_petal_scrub_norm(&self, index: usize) -> Option<f32> {
+        let petal = self.radial()?.active_ring()?.petals.get(index)?;
+        match petal.kind {
+            RadialPetalKind::Sculpt {
+                address,
+                disabled: false,
+                ..
+            } => Some(self.read_param_normalized(address).unwrap_or(0.5)),
+            RadialPetalKind::NoteSculpt {
+                node_id,
+                step,
+                field,
+            } => self
+                .read_note_sculpt_field(node_id, step, field)
+                .map(|(norm, _, _)| norm),
+            _ => None,
+        }
+    }
+
+    /// Directly scrub the `Sculpt` or `NoteSculpt` petal at `index` on the active ring to
+    /// normalized `norm` (`0.0..=1.0`), coalescing pointer drags into a single Undo transaction.
     pub(crate) fn scrub_radial_petal_norm(
         &mut self,
         index: usize,
         norm: f32,
         coalesce_key: CoalesceKey,
     ) -> Result<Outcome> {
-        let (addr, disabled) = {
+        let kind = {
             let Some(ring) = self.radial_mut().and_then(RadialMenuState::active_ring_mut) else {
                 return Ok(Outcome::default());
             };
@@ -419,24 +394,29 @@ impl App {
                 return Ok(Outcome::default());
             }
             ring.cursor = index;
-            match &ring.petals[index].kind {
-                RadialPetalKind::Sculpt {
-                    address, disabled, ..
-                } => (*address, *disabled),
-                _ => return Ok(Outcome::default()),
-            }
+            ring.petals[index].kind.clone()
         };
-        if disabled {
-            self.status = "Load a sample first before scrubbing sample frame bounds".into();
-            return Ok(Outcome::default());
+        match kind {
+            RadialPetalKind::Sculpt {
+                address, disabled, ..
+            } => {
+                if disabled {
+                    self.status = "Load a sample first before scrubbing sample frame bounds".into();
+                    return Ok(Outcome::default());
+                }
+                self.set_param_normalized_with_key(address, norm, Some(coalesce_key))
+            }
+            RadialPetalKind::NoteSculpt { step, field, .. } => {
+                self.set_note_sculpt_field_norm(step, field, norm, coalesce_key)
+            }
+            _ => Ok(Outcome::default()),
         }
-        self.set_param_normalized_with_key(addr, norm, Some(coalesce_key))
     }
 
     /// Activate the petal at `index` on the active [`RadialRing`]:
     /// - `Action`: closes the radial and executes the command
     /// - `SubRing`: pushes the child ring onto the sub-ring stack
-    /// - `Sculpt`: opens exact `ValueInput` stacked on top of the radial (`Esc`/`Enter` returns to radial)
+    /// - `Sculpt` / `NoteSculpt`: opens exact `ValueInput` stacked on top of the radial (`Esc`/`Enter` returns to radial)
     pub(crate) fn activate_radial_petal(&mut self, index: usize) -> Result<Outcome> {
         let petal = {
             let Some(ring) = self.radial_mut().and_then(RadialMenuState::active_ring_mut) else {
@@ -465,6 +445,11 @@ impl App {
                 }
                 self.begin_param_value_input(address, String::new())
             }
+            RadialPetalKind::NoteSculpt {
+                node_id,
+                step,
+                field,
+            } => self.begin_note_sculpt_value_input(node_id, step, field),
             RadialPetalKind::Action { command, .. } => {
                 // `ResetParamDefault` and `ExactParamInput` inside a `BIND ·` sub-ring keep
                 // or stack onto the radial cleanly!
@@ -527,6 +512,9 @@ impl App {
                 self.begin_wrap(ChainSite::Placement(placement_id))
             }
             RadialCommand::ForkPlacement { placement_id } => self.fork_for_placement(placement_id),
+            RadialCommand::ClearPlacementExceptions { placement_id } => {
+                self.clear_all_placement_exceptions(placement_id)
+            }
             RadialCommand::DuplicatePlacement {
                 lane_id,
                 placement_id,
@@ -574,6 +562,7 @@ impl App {
             RadialCommand::RenameLane { lane_id } => {
                 self.begin_workflow(WorkflowKind::RenameLane(lane_id))
             }
+            RadialCommand::ToggleFoldSharedLanes => self.toggle_fold_shared_lanes(),
             RadialCommand::DeleteLane { lane_id } => self.request_delete_lane(lane_id),
 
             // ── Arrange Section ──
@@ -586,10 +575,6 @@ impl App {
             RadialCommand::DeleteSection { section_id } => self.request_delete_section(section_id),
 
             // ── Pattern ──
-            RadialCommand::EnterEditMode => {
-                let scope = self.normal_scope();
-                self.enter_edit_mode(scope)
-            }
             RadialCommand::EditNodeDefinition { node_id } => {
                 Draft::edit(self.doc.project(), node_id).and_then(|d| self.begin_authoring(d))
             }
@@ -653,6 +638,29 @@ impl App {
                     }
                 }
             }
+            RadialCommand::InsertPatternNote { step } => {
+                let max_step = self.current_length().saturating_sub(1);
+                self.cursor = step.min(max_step);
+                self.stack_chord_voice()
+            }
+            RadialCommand::DeletePatternNote { step } => {
+                let max_step = self.current_length().saturating_sub(1);
+                self.cursor = step.min(max_step);
+                self.clamp_note_voice();
+                self.delete_selected_voice()
+            }
+            RadialCommand::FreezeNode { node_id } => {
+                self.selected_node = Some(node_id);
+                self.freeze_selected_node()
+            }
+            RadialCommand::InspectNode { node_id } => {
+                self.selected_node = Some(node_id);
+                self.help_ui.overlay_scroll = 0;
+                self.open_sheet_overlay(ActiveOverlay::Inspect);
+                self.status = "Inspect · ↑/↓ scroll · Esc close".into();
+                Ok(Outcome::default())
+            }
+            RadialCommand::DeleteNode { node_id } => self.request_delete_node(node_id),
 
             // ── Rack Module / Cable / Zone ──
             RadialCommand::RackAddModule {
@@ -670,6 +678,11 @@ impl App {
                 zone_id,
                 module_id,
             } => self.radial_toggle_pin_module(instrument_id, zone_id, module_id),
+            RadialCommand::RackRenameModule {
+                instrument_id,
+                zone_id,
+                module_id,
+            } => self.begin_rack_rename_module(instrument_id, zone_id, module_id),
             RadialCommand::OpenPresetBrowser { instrument_id } => {
                 self.selected_instrument = Some(instrument_id);
                 self.open_preset_browser()
@@ -719,12 +732,29 @@ impl App {
                 }
                 self.delete_active_rack_zone(instrument_id)
             }
+            RadialCommand::RouteInstrument { instrument_id } => {
+                self.open_graph_route_instrument_picker(instrument_id)
+            }
+            RadialCommand::DeleteInstrument { instrument_id } => {
+                self.request_delete_instrument(instrument_id)
+            }
 
             // ── Effect ──
             RadialCommand::ToggleEffectBypass { device_id } => self.toggle_effect_bypass(device_id),
             RadialCommand::OpenGrooveBrowser { device_id } => {
                 self.open_groove_browser_for(device_id)
             }
+            RadialCommand::ForkGroove { device_id } => {
+                self.detail = crate::Detail::Effect(device_id);
+                self.fork_active_filter_groove()
+            }
+            RadialCommand::MoveEffect { device_id, delta } => {
+                self.reorder_effect_in_channel(device_id, delta)
+            }
+            RadialCommand::MoveEffectChannel { device_id } => {
+                self.begin_workflow(WorkflowKind::MoveEffect(device_id))
+            }
+            RadialCommand::ShowModLinks => self.open_focused_links_menu(),
             RadialCommand::AddEffect { channel, kind } => self.apply(Action::AddEffect {
                 channel,
                 kind: kind.slug().into(),
@@ -744,6 +774,15 @@ impl App {
                     channel,
                     solo: !self.doc.flags().channel_solo(channel),
                 })
+            }
+            RadialCommand::OpenChannelDetail { channel } => {
+                self.open_channel(channel)?;
+                Ok(Outcome::default())
+            }
+            RadialCommand::AddChannel => self.begin_workflow(WorkflowKind::Channel),
+            RadialCommand::AddDuck { target } => {
+                self.selected_channel = target;
+                self.begin_workflow(WorkflowKind::Duck)
             }
             RadialCommand::CreateSend { channel } => {
                 self.selected_channel = channel;
@@ -773,6 +812,17 @@ impl App {
                 zone_id,
                 module_id,
             } => self.auto_slice_grid(instrument_id, zone_id, module_id),
+            RadialCommand::SampleRenameSlice {
+                instrument_id,
+                zone_id,
+                module_id,
+                slice_index: _,
+            } => self.begin_rename_active_slice(instrument_id, zone_id, module_id),
+            RadialCommand::SampleClearSlices {
+                instrument_id,
+                zone_id,
+                module_id,
+            } => self.clear_sample_slices(instrument_id, zone_id, module_id),
             RadialCommand::SampleProcess {
                 instrument_id,
                 zone_id,
@@ -1011,6 +1061,58 @@ impl App {
                 Ok(Outcome::default())
             }
             RadialCommand::SetArrangeView(view) => self.apply(Action::SetArrangeView { view }),
+            RadialCommand::SetRackTab(tab) => {
+                self.rack_ui.tab = tab;
+                self.control_cursor = 0;
+                self.status = format!("Rack · {}", tab.label());
+                Ok(Outcome::default())
+            }
+            RadialCommand::SetObjectStageMode(mode) => {
+                self.view_state.object_stage_mode = mode;
+                self.status = match mode {
+                    crate::ObjectStageMode::Orbit => "Stage · Conductor Orbit".into(),
+                    crate::ObjectStageMode::Roll => "Stage · Linear Roll".into(),
+                };
+                Ok(Outcome::default())
+            }
+            RadialCommand::SetGraphMode(mode) => {
+                self.view_state.graph_mode = mode;
+                self.status = match mode {
+                    GraphMode::Signal => "Graph · Signal Routing".into(),
+                    GraphMode::Composition => "Graph · Material Composition".into(),
+                };
+                Ok(Outcome::default())
+            }
+            RadialCommand::SetBankMode(mode) => {
+                self.view_state.bank_mode = mode;
+                self.go_to_deck(crate::layout::Deck::song(crate::layout::DeckKind::Bank));
+                self.status = match mode {
+                    BankMode::Launch => "Bank · Launch Matrix".into(),
+                    BankMode::Material => "Bank · Material Library".into(),
+                };
+                Ok(Outcome::default())
+            }
+            RadialCommand::SetDevicesTab(tab) => {
+                self.devices.tab = tab;
+                self.control_cursor = 0;
+                self.status = format!("Devices · {}", tab.label());
+                Ok(Outcome::default())
+            }
+            RadialCommand::TogglePhraseBloom => self.toggle_phrase_bloom_halo(None),
+            RadialCommand::TogglePatternEditScope => match self.scope {
+                crate::EditScope::Placement(_) => {
+                    self.set_scope(crate::EditScope::Definition);
+                    self.status = "Scope · Node Definition".into();
+                    Ok(Outcome::default())
+                }
+                crate::EditScope::Definition => self.apply(Action::OpenLocalScope {
+                    placement: self.selected_placement,
+                }),
+            },
+            RadialCommand::OpenSectionDetail { instance_id } => {
+                self.open_section_detail(instance_id, true);
+                Ok(Outcome::default())
+            }
             RadialCommand::FinishStaging(choice) => self.apply(Action::FinishStaging { choice }),
             RadialCommand::SetValueInterpolation(mode) => {
                 let id = self.selected_node.context("Select a value source")?;
@@ -1029,6 +1131,10 @@ impl App {
             RadialCommand::OpenPalette => {
                 self.open_palette(String::new());
                 Ok(Outcome::default())
+            }
+            RadialCommand::ToggleRackPin { address } => self.rack_toggle_pin_address(address),
+            RadialCommand::InvertMacroBinding { index, binding } => {
+                self.invert_macro_binding(index, binding)
             }
             RadialCommand::OpenHelp => {
                 self.open_help_overlay();
@@ -1262,7 +1368,7 @@ mod tests {
             RadialLeader::Go,
             RadialLeader::Transport,
             RadialLeader::Window,
-            RadialLeader::ArrangeViews,
+            RadialLeader::Lens,
             RadialLeader::Stage,
             RadialLeader::Interpolation,
         ] {
@@ -1270,21 +1376,20 @@ mod tests {
             verify_ring_invariants(&ring, false);
         }
 
-        // 2. `;` opens element Capsule Radial; `h/l` fine & `H/L` coarse scrub parameters without
-        //    pushing/popping sub-rings; `0` resets default; `=` opens inline crown ValueInput and
-        //    `Esc` returns to the radial; `;` on a Sculpt petal opens `BIND ·` sub-ring; `Backspace`
-        //    pops one ring; `Esc` cancels the whole radial.
+        // 2. `Q` opens element Capsule Radial; `Left/Right` fine & `Shift+Left/Right` coarse scrub
+        //    parameters without pushing/popping sub-rings; `0` resets default; `=` opens inline
+        //    crown ValueInput and `Esc` returns to the radial; `Q` on a Sculpt petal opens `BIND ·`
+        //    sub-ring; `Backspace` pops one ring; `Esc` cancels the whole radial.
         app.open_deck(DeckKind::Mixer).unwrap();
-        app.press_keys(["e"]).unwrap();
-        assert_eq!(app.active_responder(), ResponderId::InPlaceStageEdit);
+        assert_eq!(app.active_responder(), ResponderId::ActiveDeck);
 
-        // `?` Help opened from `Edit` preserves `Edit` on `Esc`!
+        // `?` Help opens cleanly and returns to modeless `STUDIO` on `Esc`.
         app.press_keys(["?"]).unwrap();
         assert_eq!(app.active_responder(), ResponderId::ModalSheet);
         app.press_keys(["Esc"]).unwrap();
-        assert_eq!(app.mode_name(), "EDIT");
+        assert_eq!(app.mode_name(), "STUDIO");
 
-        // Summon `;` radial on Mixer strip from `Edit`.
+        // Summon radial on Mixer strip.
         app.open_radial(
             RadialTarget::MixerChannel { channel: ch },
             RadialOrigin::Keyboard,
@@ -1296,19 +1401,22 @@ mod tests {
             param: ChannelParam::Gain,
         };
         let before_gain = app.read_param_normalized(gain_addr).unwrap();
-        app.press_keys(["h"]).unwrap();
+        app.press_keys(["Left"]).unwrap();
         let fine_gain = app.read_param_normalized(gain_addr).unwrap();
-        assert!(fine_gain < before_gain, "h must fine-scrub parameter down");
-        app.press_keys(["H"]).unwrap();
+        assert!(
+            fine_gain < before_gain,
+            "Left must fine-scrub parameter down"
+        );
+        app.press_keys(["Shift+Left"]).unwrap();
         let coarse_gain = app.read_param_normalized(gain_addr).unwrap();
         assert!(
             coarse_gain < fine_gain,
-            "H must coarse-scrub parameter down"
+            "Shift+Left must coarse-scrub parameter down"
         );
         assert_eq!(
             app.radial().unwrap().stack.len(),
             1,
-            "h/H must never pop or push rings"
+            "Left/Shift+Left must never pop or push rings"
         );
 
         // `0` resets to unity default (`0.0 dB`).
@@ -1319,7 +1427,7 @@ mod tests {
             "0 must reset fader to unity"
         );
 
-        // `=` stacks ValueInput inline on the radial crown; `Esc` returns to Radial (sole exception!).
+        // `=` stacks ValueInput inline on the radial crown; `Esc` returns to Radial.
         app.press_keys(["="]).unwrap();
         assert_eq!(app.active_responder(), ResponderId::ValueEntry);
         app.press_keys([KeyStep::text("-6")]).unwrap();
@@ -1333,8 +1441,8 @@ mod tests {
         app.press_keys(["Esc"]).unwrap();
         assert_eq!(app.active_responder(), ResponderId::Radial);
 
-        // `;` on focused Sculpt petal pushes `BIND ·` sub-ring; `Backspace` pops back to root ring.
-        app.press_keys([";"]).unwrap();
+        // `[1]` on focused Sculpt petal pushes `BIND ·` sub-ring; `Backspace` pops back to root ring.
+        app.press_keys(["1"]).unwrap();
         assert_eq!(app.radial().unwrap().stack.len(), 2);
         assert!(app
             .radial()
@@ -1346,13 +1454,13 @@ mod tests {
         app.press_keys(["Backspace"]).unwrap();
         assert_eq!(app.radial().unwrap().stack.len(), 1);
 
-        // `Esc` cancels the entire radial and preserves underlying `Edit` workspace mode!
+        // `Esc` cancels the entire radial and returns to modeless `STUDIO`.
         app.press_keys(["Esc"]).unwrap();
         assert!(app.radial().is_none());
-        assert_eq!(app.mode_name(), "EDIT");
+        assert_eq!(app.mode_name(), "STUDIO");
 
-        // 3. `SongProperties -> PickCycleBoundary` (`Esc` returns to `SongProperties`, not `Normal`!).
-        app.press_keys(["Esc", "g", "P"]).unwrap();
+        // 3. `SongProperties -> PickCycleBoundary` (`Esc` returns to `SongProperties`, not `STUDIO`!).
+        app.press_keys(["Ctrl+Shift+i"]).unwrap();
         assert_eq!(app.mode_name(), "SONG PROPS");
         app.open_cycle_boundary_picker().unwrap();
         assert_eq!(app.mode_name(), "PICK");
@@ -1363,12 +1471,13 @@ mod tests {
             "closing Picker stacked over SongProperties must return to SongProperties"
         );
         app.press_keys(["Esc"]).unwrap();
-        assert_eq!(app.mode_name(), "NORMAL");
+        assert_eq!(app.mode_name(), "STUDIO");
     }
 
     #[test]
     fn radial_focus_isolation_compose_tab_persistence_and_subring_hints() {
         use crate::layout::DeckKind;
+        use crate::pointer::{HoveredContext, HoveredEntity};
         use cadence_core::material::{NodeBody, Project};
         use cadence_core::mixer::ChannelParam;
         use cadence_core::music::{NoteEvent, Pitch};
@@ -1385,12 +1494,12 @@ mod tests {
         app.apply(Action::SelectNode { node: notes_id }).unwrap();
 
         // 1. Layout preset 3 (`Pattern + Instrument + Output`): Pattern owns focus while Instrument
-        //    is visible in `Spot::Working`. Entering `e` Phrase Bloom on Pattern and pressing `;`
+        //    is visible in `Spot::Working`. Toggling `c` Phrase Bloom on Pattern and pressing `q`
         //    must open `PatternStep`, never the unfocused Instrument's `FocusedParam`.
-        app.press_keys(["z", "3", "e"]).unwrap();
+        app.press_keys(["z", "d", "3", "c"]).unwrap();
         assert_eq!(app.focused_deck_kind(), Some(DeckKind::Pattern));
-        assert_eq!(app.mode_name(), "EDIT");
-        app.press_keys([";"]).unwrap();
+        assert_eq!(app.mode_name(), "COMPOSE");
+        app.press_keys(["q"]).unwrap();
         assert!(matches!(
             app.radial().map(|r| r.target),
             Some(RadialTarget::PatternStep { node_id, .. }) if node_id == notes_id
@@ -1398,19 +1507,35 @@ mod tests {
         app.press_keys(["Esc"]).unwrap();
 
         // 2. Persistent `Phrase Bloom` Compose Halo across keyboard `Tab` deck switches:
-        //    write a note with `u`, `Tab` away and back to Pattern, and verify `Edit` resumes
-        //    so `u` writes another continuation step instead of firing Undo.
-        app.press_keys(["u"]).unwrap();
+        //    write a note with `w` (Step ↑), `Tab` away and back to Pattern, and verify `COMPOSE`
+        //    resumes so `w` writes another continuation step instead of Mute.
+        app.press_keys(["w"]).unwrap();
         let rev_after_first_note = app.revision();
         app.press_keys(["Tab", "Tab"]).unwrap();
         assert_eq!(app.focused_deck_kind(), Some(DeckKind::Pattern));
-        assert_eq!(app.mode_name(), "EDIT");
-        app.press_keys(["u"]).unwrap();
+        assert_eq!(app.mode_name(), "COMPOSE");
+        app.press_keys(["w"]).unwrap();
         assert!(app.revision() > rev_after_first_note);
-        assert!(!app.status.contains("Undid"));
 
-        // 3. Inline Console Mix (`e` on Mixer): `;` opens `FocusedParam` for the active strip fader.
-        app.press_keys(["Esc", "g", "m", "e", ";"]).unwrap();
+        // 3. Hovering a Mixer strip fader and pressing `q` opens `FocusedParam` (Bind Pie) for Gain.
+        app.press_keys(["Esc", "4"]).unwrap();
+        let ch = app.selected_channel();
+        let gain_addr = ParamAddress::Channel {
+            channel: ch,
+            param: ChannelParam::Gain,
+        };
+        app.set_hovered_context(Some(HoveredContext {
+            cursor_pos: [320.0, 260.0],
+            spot: None,
+            deck: Some(DeckKind::Mixer),
+            entity: Some(HoveredEntity::MixerChannel {
+                channel: ch,
+                slot: Some(crate::MixerSlot::Fader),
+            }),
+            param: Some(gain_addr),
+            radial_target: Some(RadialTarget::FocusedParam { address: gain_addr }),
+        }));
+        app.press_keys(["q"]).unwrap();
         assert!(matches!(
             app.radial().map(|r| r.target),
             Some(RadialTarget::FocusedParam {
@@ -1420,10 +1545,11 @@ mod tests {
                 }
             })
         ));
-        app.press_keys(["Esc", "Esc"]).unwrap();
+        app.set_hovered_context(None);
+        app.press_keys(["Esc"]).unwrap();
 
-        // 4. Nested sub-ring inside `Go` leader (`g -> + -> D`) displays sub-ring navigation hints.
-        app.press_keys(["g", "+", "D"]).unwrap();
+        // 4. Nested sub-ring inside `Go` Pie (`g -> e` More Decks) displays `Bksp` sub-ring navigation hints.
+        app.press_keys(["g", "e"]).unwrap();
         assert!(app.radial().unwrap().stack.len() > 1);
         let hints = app.hints();
         assert!(
@@ -1432,7 +1558,7 @@ mod tests {
         );
         app.press_keys(["Esc"]).unwrap();
 
-        // 5. Creating a new note node and resetting document clears `pattern_compose`.
+        // 5. Creating a new note node and toggling `c` activates `pattern_compose`.
         app.apply(Action::CreateNode {
             name: Some("Fresh".into()),
             body: NodeBody::Notes {
@@ -1441,7 +1567,7 @@ mod tests {
             },
         })
         .unwrap();
-        app.press_keys(["g", "p", "e"]).unwrap();
+        app.press_keys(["2", "c"]).unwrap();
         assert!(app.view_state.pattern_compose.active);
         app.apply(Action::New { title: None }).unwrap();
         assert!(!app.view_state.pattern_compose.active);

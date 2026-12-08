@@ -483,8 +483,8 @@ fn free_time_count_in_rack_zone_and_record_workflow_dialog_all_work() {
     let stop_transport = app.apply(Action::Play { playing: false }).unwrap();
     dispatch(&mut app, &mut engine, &mut hooks, stop_transport);
 
-    // 4. `t A` opens the Record workflow dialog (`WorkflowKind::Record`) and Enter arms cleanly!
-    let dlg_out = press_merged(&mut app, ["t", "A"]);
+    // 4. `t r e` opens the Record workflow dialog (`WorkflowKind::Record`) and Enter arms cleanly!
+    let dlg_out = press_merged(&mut app, ["t", "r", "e"]);
     assert!(dlg_out.recording_command.is_none());
     assert_eq!(app.mode_name(), "WORKFLOW");
     let commit_out = press_merged(&mut app, ["Enter"]);
@@ -685,8 +685,8 @@ fn stopped_transport_recording_preserves_active_loop_region_across_quantized_and
         "expected actionable all-zeros microphone permission warning, got {:?}",
         app.status()
     );
-    // `B` on the opened Sampler Rack opens Sample Browser positioned on the recorded WAV!
-    let _ = press_merged(&mut app, ["B"]);
+    // `Ctrl+b` on the opened Sampler Rack opens Sample Browser positioned on the recorded WAV!
+    let _ = press_merged(&mut app, ["Ctrl+b"]);
     let bv = app.browser_view().expect("Sample Browser must open");
     let selected_label = bv
         .entries

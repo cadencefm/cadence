@@ -1,9 +1,10 @@
-//! `Phrase Bloom` Piano Roll & Persistent `e` Compose Halo operations on `NoteEvent` patterns:
-//! - 9-petal polar continuation ring (`uiopymnbr`: Step/Skip/5th/Oct ↑↓, Repeat, Rest)
-//! - Rational `960 PPQ` (`240` ticks/step) duration presets (`1..4`) & `.` dotted multiplier
+//! `Phrase Bloom` Piano Roll & Modeless Left-Hand Compose Halo operations on `NoteEvent` patterns:
+//! - 10-petal left-hand continuation ring (`W E R T` Step/Skip/5th/Oct ↑, `S D F G` Step/Skip/5th/Oct ↓,
+//!   `A` Repeat, `X` Rest)
+//! - Rational `960 PPQ` (`240` ticks/step) duration presets (`1..4` = `1/16..1/2`) & `.` dotted multiplier
 //! - `/` rational tuplet span subdivision (`÷2`, `÷3`, `÷4`, `÷5`)
 //! - `=` true span-merging tie
-//! - `c` extended diatonic chord voicings (`Single -> Triad -> 7th -> 9th -> Invert ↑ -> Single`)
+//! - `Z` extended diatonic chord voicings (`Single -> Triad -> 7th -> 9th -> Invert ↑ -> Single`)
 //! - `P`/`L`/`R` Neo-Riemannian parsimonious Tonnetz involutions
 //! - Sibling-lane pitched ghost note projection
 
@@ -12,9 +13,10 @@ use crate::{App, EditScope, Outcome};
 use anyhow::{bail, ensure, Context, Result};
 use cadence_core::material::{Edit, Id, NodeBody, NodeValue};
 use cadence_core::music::{
-    analyze_chord, format_tick_duration, note_name, step_midi_in_scale, transform_midi_chord_plr,
-    ChordTone, NeoRiemannianOp, NoteEvent, StepCondition, DEFAULT_GATE, DEFAULT_VELOCITY,
-    MAX_CHORD_TONES, MAX_GATE_STEPS, MIN_GATE_STEPS, TICKS_PER_BEAT, TICKS_PER_STEP,
+    analyze_chord, format_tick_duration, key_prefers_flats, note_name_in_key, step_midi_in_scale,
+    transform_midi_chord_plr, ChordTone, NeoRiemannianOp, NoteEvent, StepCondition, DEFAULT_GATE,
+    DEFAULT_VELOCITY, MAX_CHORD_TONES, MAX_GATE_STEPS, MIN_GATE_STEPS, TICKS_PER_BEAT,
+    TICKS_PER_STEP,
 };
 use serde::{Deserialize, Serialize};
 
@@ -28,6 +30,8 @@ pub const COMPOSE_DUR_EIGHTH_TICKS: u32 = TICKS_PER_STEP * 2;
 pub const COMPOSE_DUR_TRIPLET_TICKS: u32 = TICKS_PER_BEAT / 3;
 /// Quarter-note duration (`960` ticks = `4.0` steps).
 pub const COMPOSE_DUR_QUARTER_TICKS: u32 = TICKS_PER_BEAT;
+/// Half-note duration (`1920` ticks = `8.0` steps).
+pub const COMPOSE_DUR_HALF_TICKS: u32 = TICKS_PER_BEAT * 2;
 
 /// Polar continuation petal specification (`key`, `angle_deg`, `label`, `degree_delta`).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -38,59 +42,66 @@ pub struct ComposePetalSpec {
     pub degree_delta: Option<i16>,
 }
 
-/// Authoritative 9-petal polar `COMPOSE` continuation ring (`uiopymnbr`).
-pub const COMPOSE_PETAL_SPECS: [ComposePetalSpec; 9] = [
+/// Authoritative 10-petal left-hand `Phrase Bloom` continuation ring
+/// (`W E R T` ↑, `S D F G` ↓, `A` Repeat, `X` Rest).
+pub const COMPOSE_PETAL_SPECS: [ComposePetalSpec; 10] = [
     ComposePetalSpec {
-        key: 'u',
-        angle_deg: -118.0,
+        key: 'w',
+        angle_deg: -120.0,
         label: "Step ↑",
         degree_delta: Some(1),
     },
     ComposePetalSpec {
-        key: 'i',
-        angle_deg: -76.0,
+        key: 'e',
+        angle_deg: -84.0,
         label: "Skip ↑",
         degree_delta: Some(2),
     },
     ComposePetalSpec {
-        key: 'o',
-        angle_deg: -36.0,
+        key: 'r',
+        angle_deg: -48.0,
         label: "5th ↑",
         degree_delta: Some(4),
     },
     ComposePetalSpec {
-        key: 'p',
-        angle_deg: 6.0,
+        key: 't',
+        angle_deg: -14.0,
         label: "Oct ↑",
         degree_delta: Some(7),
     },
     ComposePetalSpec {
-        key: 'y',
+        key: 'a',
         angle_deg: -162.0,
         label: "Repeat",
         degree_delta: Some(0),
     },
     ComposePetalSpec {
-        key: 'b',
-        angle_deg: 46.0,
+        key: 'g',
+        angle_deg: 14.0,
+        label: "Oct ↓",
+        degree_delta: Some(-7),
+    },
+    ComposePetalSpec {
+        key: 'f',
+        angle_deg: 48.0,
         label: "5th ↓",
         degree_delta: Some(-4),
     },
     ComposePetalSpec {
-        key: 'n',
-        angle_deg: 86.0,
+        key: 'd',
+        angle_deg: 84.0,
         label: "Skip ↓",
         degree_delta: Some(-2),
     },
     ComposePetalSpec {
-        key: 'm',
-        angle_deg: 126.0,
+        key: 's',
+        angle_deg: 120.0,
         label: "Step ↓",
         degree_delta: Some(-1),
     },
     ComposePetalSpec {
-        key: 'r',
-        angle_deg: 180.0,
+        key: 'x',
+        angle_deg: 162.0,
         label: "Rest",
         degree_delta: None,
     },
@@ -164,15 +175,21 @@ pub fn expand_note_event_midi_pitches(ev: &NoteEvent, root_midi: u8, scale: &[i8
 
 /// Format a chord or single pitch preview string (`"E4"`, `"Am7"`, `"Dm9"`, `"C/E"`).
 pub fn format_pitches_preview(pitches: &[u8]) -> String {
+    format_pitches_preview_in_key(pitches, false)
+}
+
+/// Format a chord or single pitch preview string enharmonically for the active key
+/// (e.g., `"D♭4"` / `"D♭maj7"` in `F Minor` vs `"C♯4"` / `"C♯m"` in `E Major`).
+pub fn format_pitches_preview_in_key(pitches: &[u8], prefers_flats: bool) -> String {
     if pitches.is_empty() {
         return "Rest".into();
     }
     if pitches.len() == 1 {
-        return note_name(pitches[0]);
+        return note_name_in_key(pitches[0], prefers_flats);
     }
     analyze_chord(pitches)
-        .map(|c| c.name())
-        .unwrap_or_else(|| note_name(pitches[0]))
+        .map(|c| c.name_in_key(prefers_flats))
+        .unwrap_or_else(|| note_name_in_key(pitches[0], prefers_flats))
 }
 
 /// Step a slice of MIDI pitches diatonically in `(root_midi, scale)` (or across kit pads / semitones
@@ -488,13 +505,131 @@ impl App {
         Outcome::default()
     }
 
-    /// Handle `1..4` duration preset or `.` dotted multiplier inside `Phrase Bloom` Compose Mode.
+    /// Toggle (or force set) the modeless `Phrase Bloom` Left-Hand Compose Halo on Pattern `Notes`.
+    pub(crate) fn toggle_phrase_bloom_halo(&mut self, force: Option<bool>) -> Result<Outcome> {
+        let can_compose = self.normal_scope() == crate::commands::NormalScope::PatternNotes
+            && self.can_edit_current_node_notes();
+        if !can_compose {
+            self.view_state.pattern_compose.active = false;
+            self.view_state.pattern_compose.tuplet_split_prompt = false;
+            self.status = "Select an editable Notes pattern to toggle Phrase Bloom".into();
+            return Ok(Outcome::default());
+        }
+        let next = force.unwrap_or(!self.view_state.pattern_compose.active);
+        self.view_state.pattern_compose.active = next;
+        self.view_state.pattern_compose.tuplet_split_prompt = false;
+        if next {
+            self.status =
+                "COMPOSE · WERT ↑ · SDFG ↓ · A repeat · X rest · 1–4 dur · . dot · Z chord · C/Esc close"
+                    .into();
+        } else {
+            self.status = "Phrase Bloom halo closed".into();
+        }
+        Ok(Outcome::default())
+    }
+
+    /// Dispatch a stationary left-hand keystroke while the `Phrase Bloom` Compose Halo is active.
+    /// Returns `None` for non-compose keys (`Tab`, `` ` ``, `?`, `Space`, `Q`, `V`, `0`) so workspace
+    /// verbs and pies continue working seamlessly alongside the halo.
+    pub(crate) fn handle_phrase_bloom_key(
+        &mut self,
+        key: crate::KeyEvent,
+    ) -> Option<Result<Outcome>> {
+        use crate::{KeyCode, KeyEventKind, KeyModifiers};
+        if !self.is_compose_halo_active()
+            || key
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+        {
+            return None;
+        }
+        let repeat = key.kind == KeyEventKind::Repeat;
+        if self.view_state.pattern_compose.tuplet_split_prompt {
+            return match key.code {
+                KeyCode::Char(c @ '2'..='5') => Some(if repeat {
+                    Ok(Outcome::default())
+                } else {
+                    self.suspend_follow();
+                    self.apply_phrase_tuplet_split(c as u8 - b'0')
+                }),
+                KeyCode::Char('/' | 'c' | 'C') => {
+                    if !repeat {
+                        self.view_state.pattern_compose.tuplet_split_prompt = false;
+                        self.status = "Cancelled tuplet split".into();
+                    }
+                    Some(Ok(Outcome::default()))
+                }
+                _ => None,
+            };
+        }
+
+        let KeyCode::Char(c) = key.code else {
+            return None;
+        };
+        match c {
+            'w' | 'e' | 'r' | 't' | 's' | 'd' | 'f' | 'g' | 'a' | 'x' => {
+                self.suspend_follow();
+                Some(self.apply_compose_petal_char(c))
+            }
+            '1'..='4' | '.' => {
+                if !repeat {
+                    self.set_compose_duration_key(c);
+                }
+                Some(Ok(Outcome::default()))
+            }
+            '/' => {
+                if !repeat {
+                    let _ = self.toggle_tuplet_split_prompt();
+                }
+                Some(Ok(Outcome::default()))
+            }
+            '=' => Some(if repeat {
+                Ok(Outcome::default())
+            } else {
+                self.suspend_follow();
+                self.apply_phrase_tie_merge()
+            }),
+            'z' | 'Z' => Some(if repeat {
+                Ok(Outcome::default())
+            } else {
+                self.suspend_follow();
+                self.cycle_phrase_chord_voicing()
+            }),
+            'P' => Some(if repeat {
+                Ok(Outcome::default())
+            } else {
+                self.suspend_follow();
+                self.apply_phrase_plr(NeoRiemannianOp::Parallel)
+            }),
+            'L' => Some(if repeat {
+                Ok(Outcome::default())
+            } else {
+                self.suspend_follow();
+                self.apply_phrase_plr(NeoRiemannianOp::Leittonwechsel)
+            }),
+            'R' => Some(if repeat {
+                Ok(Outcome::default())
+            } else {
+                self.suspend_follow();
+                self.apply_phrase_plr(NeoRiemannianOp::Relative)
+            }),
+            'c' | 'C' => Some(if repeat {
+                Ok(Outcome::default())
+            } else {
+                self.toggle_phrase_bloom_halo(Some(false))
+            }),
+            _ => None,
+        }
+    }
+
+    /// Handle `1..4` (`1/16`, `1/8`, `1/4`, `1/2`) duration preset or `.` dotted multiplier
+    /// inside `Phrase Bloom` Compose Mode.
     pub fn set_compose_duration_key(&mut self, ch: char) -> bool {
         match ch {
             '1' => self.view_state.pattern_compose.base_dur_ticks = COMPOSE_DUR_SIXTEENTH_TICKS,
             '2' => self.view_state.pattern_compose.base_dur_ticks = COMPOSE_DUR_EIGHTH_TICKS,
-            '3' => self.view_state.pattern_compose.base_dur_ticks = COMPOSE_DUR_TRIPLET_TICKS,
-            '4' => self.view_state.pattern_compose.base_dur_ticks = COMPOSE_DUR_QUARTER_TICKS,
+            '3' => self.view_state.pattern_compose.base_dur_ticks = COMPOSE_DUR_QUARTER_TICKS,
+            '4' => self.view_state.pattern_compose.base_dur_ticks = COMPOSE_DUR_HALF_TICKS,
             '.' => {
                 self.view_state.pattern_compose.dotted = !self.view_state.pattern_compose.dotted;
             }
@@ -597,6 +732,7 @@ impl App {
             );
         };
 
+        let prefers_flats = key_prefers_flats(root_midi, &scale_vec);
         let stepped = step_voicing_pitches(
             &anchor_pitches,
             degree_delta,
@@ -605,7 +741,7 @@ impl App {
             kit_keys.as_deref(),
         );
         let primary_midi = stepped.first().copied().unwrap_or(fallback_midi);
-        let preview = format_pitches_preview(&stepped);
+        let preview = format_pitches_preview_in_key(&stepped, prefers_flats);
         let (write_step, write_offset) = tick_to_step_offset(write_start, period);
         let new_gate = ticks_to_gate(dur);
         let new_ev = self.build_note_event_from_midis(
@@ -889,7 +1025,9 @@ impl App {
             (next_pitches, DEFAULT_VELOCITY)
         };
 
-        let preview = format_pitches_preview(&voiced_pitches);
+        let (v_root, v_scale) = self.editing_key();
+        let preview =
+            format_pitches_preview_in_key(&voiced_pitches, key_prefers_flats(v_root, v_scale));
         if let Some(&first_m) = voiced_pitches.first() {
             self.view_state.pattern_compose.cursor_midi = first_m;
         }
@@ -922,13 +1060,14 @@ impl App {
 
         let (key_root, scale) = self.editing_key();
         let scale_vec = scale.to_vec();
+        let prefers_flats = key_prefers_flats(key_root, &scale_vec);
         let cur_pitches = expand_note_event_midi_pitches(&events[idx], key_root, &scale_vec);
-        let before_lbl = format_pitches_preview(&cur_pitches);
+        let before_lbl = format_pitches_preview_in_key(&cur_pitches, prefers_flats);
         let Some(transformed) = transform_midi_chord_plr(&cur_pitches, op) else {
             self.status = "Unable to apply P/L/R to current pitch set".into();
             return Ok(Outcome::default());
         };
-        let after_lbl = format_pitches_preview(&transformed);
+        let after_lbl = format_pitches_preview_in_key(&transformed, prefers_flats);
         let vel = events[idx].velocity;
         let gate = events[idx].gate;
         let mut replacement = self.build_note_event_from_midis(
@@ -974,9 +1113,7 @@ impl App {
                 self.input.workspace_mode,
                 crate::state::WorkspaceMode::Jam | crate::state::WorkspaceMode::Insert
             )
-            && (self.view_state.pattern_compose.active
-                || (self.pattern_canvas_focused()
-                    && self.input.workspace_mode == crate::state::WorkspaceMode::Edit));
+            && self.view_state.pattern_compose.active;
         if !compose_on {
             return None;
         }
@@ -1053,6 +1190,7 @@ impl App {
             dur_label.push('.');
         }
 
+        let prefers_flats = key_prefers_flats(root_midi, &scale_vec);
         let petals = COMPOSE_PETAL_SPECS
             .into_iter()
             .map(|spec| {
@@ -1065,7 +1203,7 @@ impl App {
                             &scale_vec,
                             kit_keys.as_deref(),
                         );
-                        let preview = format_pitches_preview(&stepped);
+                        let preview = format_pitches_preview_in_key(&stepped, prefers_flats);
                         (stepped, preview)
                     }
                     None => (Vec::new(), "Rest".into()),

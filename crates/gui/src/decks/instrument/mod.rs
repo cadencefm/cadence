@@ -23,12 +23,12 @@ mod tests;
 use crate::chrome::{
     deck_tab_bar_height, draw_deck_frame, draw_deck_tab_bar, DeckFrameSpec, DeckTabBarSpec,
 };
-use crate::decks::object::{draw_control_list_for, ControlHitDomain};
+use crate::decks::object::ControlHitDomain;
 pub(super) use crate::decks::vis::{draw_card_panel, draw_dry_scope_card};
 use crate::display::{DisplayList, Rect};
 use crate::hit::{HitTarget, RackHit};
 use crate::theme::{Color, Theme};
-use crate::widgets::{draw_param_pill_strip, param_pill_strip_height, Oscilloscope};
+use crate::widgets::{draw_param_pill_strip, Oscilloscope};
 use cadence_app::view::{
     InstrumentDeckView, InstrumentVisualView, ModuleKindTag, RackDeckView, RackTab, UiModeKind,
 };
@@ -76,14 +76,14 @@ pub fn draw_instrument_with_zoom(
         String::new()
     };
     let badge = if view.channel_name.is_empty() {
-        Some(format!("P presets · r rename{zoom_tag}"))
+        Some(format!("Q pie · R rename{zoom_tag}"))
     } else if area.w >= 560.0 {
         Some(format!(
-            "P presets · r rename  ·  → {}{zoom_tag}",
+            "Q pie · R rename  ·  → {}{zoom_tag}",
             view.channel_name
         ))
     } else {
-        Some(format!("P presets · → {}{zoom_tag}", view.channel_name))
+        Some(format!("Q pie · → {}{zoom_tag}", view.channel_name))
     };
     let title = format!("RACK  ·  {}", view.name);
     let inner = draw_deck_frame(
@@ -106,27 +106,16 @@ pub fn draw_instrument_with_zoom(
             draw_rack_deck(dl, inner, view, rack, zh, zv, focused, mode, theme);
         }
         InstrumentVisualView::Missing => {
-            if !view.controls.is_empty() && inner.h <= param_pill_strip_height(theme) + 24.0 {
-                draw_param_pill_strip(
-                    dl,
-                    inner,
-                    &view.controls,
-                    view.control_cursor,
-                    ControlHitDomain::Rack,
-                    focused,
-                    mode,
-                    theme,
-                );
-            } else {
-                draw_control_list_for(
-                    dl,
-                    inner,
-                    &view.controls,
-                    view.control_cursor,
-                    ControlHitDomain::Rack,
-                    theme,
-                );
-            }
+            draw_param_pill_strip(
+                dl,
+                inner,
+                &view.controls,
+                view.control_cursor,
+                ControlHitDomain::Rack,
+                focused,
+                mode,
+                theme,
+            );
         }
     });
 }
@@ -177,18 +166,17 @@ fn draw_rack_mode_bar(
         && rack.zone_count > 1
         && !rack.active_zone_name.is_empty())
     .then(|| format!("ZONE: {} ({}z)", rack.active_zone_name, rack.zone_count));
-    let edit_active = focused && mode == UiModeKind::Edit;
-    let hint = match (rack.active_tab, edit_active) {
-        (RackTab::Panel, true) => {
-            "h/l param pill · k/j adjust · [/] mod · 0 reset · = exact · ; bind · Esc normal"
+    let _ = (focused, mode);
+    let hint = match rack.active_tab {
+        RackTab::Panel => {
+            "Drag knobs / 2D plot · Shift+Drag 10× fine · E exact · 0 reset · Q bind pie · V tab"
         }
-        (RackTab::Panel, false) => "H/L tab · [/] mod · j/k param · e sculpt · ; menu · p pin",
-        (RackTab::Patchbay, true) => "h/l cable amt · j/k cable · c patch · x cut · Esc normal",
-        (RackTab::Patchbay, false) => {
-            "H/L tab · hjkl node · w/b cable · e edit · ; menu · c/C/x cable"
+        RackTab::Patchbay => {
+            "Drag port to patch · Drag cable knob · E exact · 0 reset · X cut · V tab"
         }
-        (RackTab::Zones, true) => "h/l adjust · j/k param · J/K reorder · ; bind · Esc normal",
-        (RackTab::Zones, false) => "H/L tab · h/l zone · j/k param · e edit · ; menu · a/d/x zone",
+        RackTab::Zones => {
+            "Drag knobs / 2D zones · C/D/X zone · E exact · 0 reset · Q bind pie · V tab"
+        }
     };
     let tab_labels: Vec<(&'static str, bool)> = rack
         .tabs
@@ -220,11 +208,6 @@ fn draw_rack_mode_bar(
 
 pub(super) fn module_tag_accent(tag: ModuleKindTag, theme: &Theme) -> Color {
     theme.module_tag_accent(tag)
-}
-
-pub(super) fn split_main_and_scope(area: Rect) -> (Rect, Option<Rect>) {
-    let scope_w = (area.w * 0.21).clamp(112.0, 172.0);
-    crate::decks::vis::split_side_card(area, 460.0, scope_w)
 }
 
 pub(super) fn draw_simple_card_header(
