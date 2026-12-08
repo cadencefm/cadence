@@ -254,7 +254,6 @@ pub(super) enum ValueInputTarget {
 pub(crate) struct ValueInput {
     target: ValueInputTarget,
     text: String,
-    pub(crate) return_mode: Mode,
     live_preview: Option<String>,
     error: Option<String>,
 }
@@ -302,10 +301,7 @@ impl App {
     }
 
     pub fn value_input_view(&self) -> Option<ValueInputView> {
-        let input = self
-            .modal
-            .value_input()
-            .filter(|_| self.input.mode == Mode::ValueInput)?;
+        let input = self.overlays.value_input()?;
         let (title, subtitle, units_hint, current_display) = match &input.target {
             ValueInputTarget::NodeValue {
                 node,
@@ -634,73 +630,21 @@ impl App {
         self.pattern_canvas_focused() && self.value_cursor().is_some()
     }
 
-    fn value_input_return_mode(&self) -> Mode {
-        match self.input.mode {
-            Mode::SongProperties => Mode::SongProperties,
-            Mode::Settings => Mode::Settings,
-            Mode::ContextMenu => Mode::ContextMenu,
-            Mode::Edit => Mode::Edit,
-            _ => Mode::Normal,
-        }
-    }
-
-    pub(crate) fn restore_after_value_input(
-        &mut self,
-        return_mode: Mode,
-        return_song_props: Option<crate::song_props::SongPropertiesState>,
-        return_context_menu: Option<Box<crate::context_menu::ContextMenuState>>,
-    ) {
-        if let Some(sp) = return_song_props {
-            self.modal = ActiveModal::SongProperties(sp);
-            self.input.mode = Mode::SongProperties;
-        } else if let Some(cm) = return_context_menu {
-            self.modal = ActiveModal::ContextMenu(cm);
-            self.input.mode = Mode::ContextMenu;
-        } else {
-            self.modal = ActiveModal::None;
-            self.input.mode = match return_mode {
-                Mode::SongProperties | Mode::ContextMenu => Mode::Normal,
-                other => other,
-            };
-        }
-    }
-
     fn open_value_input_state(
         &mut self,
         target: ValueInputTarget,
         initial: String,
-        return_mode: Mode,
         status: String,
     ) -> Result<Outcome> {
-        let return_song_props = self.modal.take_song_props();
-        let return_context_menu = self.modal.take_context_menu();
-        let return_mode = if return_context_menu.is_some() {
-            Mode::ContextMenu
-        } else if return_song_props.is_some() {
-            Mode::SongProperties
-        } else if return_mode == Mode::Normal && self.input.mode == Mode::Edit {
-            Mode::Edit
-        } else if matches!(return_mode, Mode::SongProperties | Mode::ContextMenu) {
-            Mode::Normal
-        } else {
-            return_mode
-        };
         let mut state = ValueInput {
             target,
             text: initial,
-            return_mode,
             live_preview: None,
             error: None,
         };
         self.refresh_value_input_validation(&mut state);
-        self.enter_modal(
-            Mode::ValueInput,
-            ActiveModal::ValueInput {
-                state: Box::new(state),
-                return_song_props,
-                return_context_menu,
-            },
-        );
+        self.input.count = None;
+        self.overlays.open_value_input(Box::new(state));
         self.status = status;
         Ok(self.release_held())
     }
@@ -720,7 +664,6 @@ impl App {
                 current_value: value.value,
             },
             initial,
-            Mode::Normal,
             "Exact value · Enter commits · Esc cancels".into(),
         )
     }
@@ -733,7 +676,6 @@ impl App {
         let (title, subtitle, current_display) = self.param_value_input_meta(address);
         let units_hint = self.param_units_hint(address);
         let status = format!("Exact {title} ({units_hint}) · Enter applies · Esc cancels");
-        let return_mode = self.value_input_return_mode();
         self.open_value_input_state(
             ValueInputTarget::Param {
                 address,
@@ -743,7 +685,6 @@ impl App {
                 units_hint,
             },
             initial,
-            return_mode,
             status,
         )
     }
@@ -791,7 +732,6 @@ impl App {
                 units_hint,
             },
             initial,
-            Mode::Normal,
             status,
         )
     }
@@ -816,7 +756,6 @@ impl App {
                 current_display: cur,
             },
             initial,
-            Mode::Normal,
             status,
         )
     }
@@ -843,7 +782,6 @@ impl App {
                 current_display: cur,
             },
             initial,
-            Mode::Normal,
             status,
         )
     }
@@ -874,7 +812,6 @@ impl App {
                 current_display: cur,
             },
             initial,
-            Mode::Normal,
             status,
         )
     }
@@ -908,7 +845,6 @@ impl App {
                 section_name,
             },
             initial,
-            Mode::Normal,
             status,
         )
     }
@@ -931,7 +867,6 @@ impl App {
                 current_length,
             },
             initial,
-            Mode::Normal,
             "Exact placement length (bars e.g. 4, or steps e.g. 24s) · Enter applies · Esc cancels"
                 .into(),
         )
@@ -955,7 +890,6 @@ impl App {
                 current_offset,
             },
             initial,
-            Mode::Normal,
             "Exact placement offset (steps) · Enter applies · Esc cancels".into(),
         )
     }
@@ -992,7 +926,6 @@ impl App {
                 units_hint,
             },
             initial,
-            Mode::Normal,
             status,
         )
     }
@@ -1037,7 +970,6 @@ impl App {
                 units_hint,
             },
             initial,
-            Mode::Normal,
             status,
         )
     }
@@ -1090,7 +1022,6 @@ impl App {
                 units_hint,
             },
             initial,
-            Mode::Normal,
             status,
         )
     }
@@ -1106,7 +1037,6 @@ impl App {
                 max_bars,
             },
             String::new(),
-            Mode::Normal,
             format!("Cue playback to bar (1..{max_bars}) · Enter cues · Esc cancels"),
         )
     }
@@ -1116,7 +1046,6 @@ impl App {
         self.open_value_input_state(
             ValueInputTarget::AudioLatencyTrim { current_ms },
             String::new(),
-            Mode::Normal,
             "Manual recording latency trim (-250..+250 ms) · Enter applies · Esc cancels".into(),
         )
     }
@@ -1141,18 +1070,15 @@ impl App {
                 current_offset,
             },
             String::new(),
-            Mode::Normal,
             "Exact sub-step offset (0..0.99 or fraction e.g. 1/3, 1/2, 2/3, 3/4) · Enter applies · Esc cancels".into(),
         )
     }
 
     pub(crate) fn begin_song_bpm_value_input(&mut self, initial: String) -> Result<Outcome> {
         let current_bpm = self.doc.project().bpm;
-        let return_mode = self.value_input_return_mode();
         self.open_value_input_state(
             ValueInputTarget::SongBpm { current_bpm },
             initial,
-            return_mode,
             "Exact tempo (20–300 BPM) · Enter applies · Esc cancels".into(),
         )
     }
@@ -1162,11 +1088,9 @@ impl App {
         initial: String,
     ) -> Result<Outcome> {
         let current = self.doc.project().time_signature;
-        let return_mode = self.value_input_return_mode();
         self.open_value_input_state(
             ValueInputTarget::SongTimeSignature { current },
             initial,
-            return_mode,
             "Time signature (e.g. 4/4, 3/4, 6/8, 7/8, 5/4) · Enter applies · Esc cancels".into(),
         )
     }
@@ -1190,7 +1114,6 @@ impl App {
                 current,
             },
             initial,
-            Mode::Normal,
             format!(
                 "{section_name} time signature (e.g. 7/8, 6/8, 3/4, or 'clear' to inherit) · Enter applies · Esc cancels"
             ),
@@ -1199,22 +1122,18 @@ impl App {
 
     pub(crate) fn begin_song_key_root_value_input(&mut self, initial: String) -> Result<Outcome> {
         let current_root = self.doc.project().root_midi;
-        let return_mode = self.value_input_return_mode();
         self.open_value_input_state(
             ValueInputTarget::SongKeyRoot { current_root },
             initial,
-            return_mode,
             "Exact key root (e.g. D4, F#3, 62) · Enter applies · Esc cancels".into(),
         )
     }
 
     pub(crate) fn begin_song_bars_value_input(&mut self, initial: String) -> Result<Outcome> {
         let current_bars = self.doc.project().bars;
-        let return_mode = self.value_input_return_mode();
         self.open_value_input_state(
             ValueInputTarget::SongBars { current_bars },
             initial,
-            return_mode,
             format!("Exact song length (1–{MAX_BARS} bars) · Enter applies · Esc cancels"),
         )
     }
@@ -1224,11 +1143,9 @@ impl App {
         initial: String,
     ) -> Result<Outcome> {
         let current_bpm = self.config.default_bpm;
-        let return_mode = self.value_input_return_mode();
         self.open_value_input_state(
             ValueInputTarget::SettingsDefaultBpm { current_bpm },
             initial,
-            return_mode,
             "Exact default tempo (20–300 BPM) · Enter applies · Esc cancels".into(),
         )
     }
@@ -1238,25 +1155,18 @@ impl App {
         initial: String,
     ) -> Result<Outcome> {
         let current_root = self.config.default_root_midi;
-        let return_mode = self.value_input_return_mode();
         self.open_value_input_state(
             ValueInputTarget::SettingsDefaultRoot { current_root },
             initial,
-            return_mode,
             "Exact default root (C1–C6 or MIDI 24–84) · Enter applies · Esc cancels".into(),
         )
     }
 
-    pub(crate) fn begin_late_tolerance_value_input(
-        &mut self,
-        initial: String,
-        return_mode: Mode,
-    ) -> Result<Outcome> {
+    pub(crate) fn begin_late_tolerance_value_input(&mut self, initial: String) -> Result<Outcome> {
         let current_steps = self.doc.project().timing.late_tolerance_steps;
         self.open_value_input_state(
             ValueInputTarget::SettingsLateTolerance { current_steps },
             initial,
-            return_mode,
             format!(
                 "Exact late tolerance (0–{} steps) · Enter applies · Esc cancels",
                 cadence_core::material::MAX_LATE_TOLERANCE
@@ -1280,7 +1190,6 @@ impl App {
                 source_summary,
             },
             initial,
-            Mode::Normal,
             "Save Filter Groove · type name (Ctrl+u clears) · Enter saves to bank · Esc cancels"
                 .into(),
         )
@@ -1335,7 +1244,6 @@ impl App {
                 units_hint,
             },
             String::new(),
-            Mode::Normal,
             format!("{title} ({default_display}) · type amount or Enter for default · Esc cancels"),
         )
     }
@@ -1362,7 +1270,6 @@ impl App {
                 current_name: current_name.clone(),
             },
             String::new(),
-            Mode::Normal,
             format!("Rename module '{current_name}' · Enter applies · Esc cancels"),
         )
     }
@@ -1392,7 +1299,6 @@ impl App {
                 current_label: current_label.clone(),
             },
             String::new(),
-            Mode::Normal,
             format!("Rename Quick Pin '{current_label}' · Enter applies · Esc cancels"),
         )
     }
@@ -1734,17 +1640,7 @@ impl App {
         if key.code == KeyCode::Esc
             || (key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c'))
         {
-            let (ret, sp, cm) =
-                self.modal
-                    .take_value_input()
-                    .map_or((Mode::Normal, None, None), |taken| {
-                        (
-                            taken.state.return_mode,
-                            taken.return_song_props,
-                            taken.return_context_menu,
-                        )
-                    });
-            self.restore_after_value_input(ret, sp, cm);
+            self.overlays.take_value_input();
             self.status = "Value entry cancelled".into();
             return Ok(Outcome::default());
         }
@@ -1758,23 +1654,19 @@ impl App {
                 return Ok(Outcome::default());
             }
             let input = self
-                .modal
+                .overlays
                 .value_input()
                 .context("Value entry missing")?
                 .clone();
             let result = self.commit_value_input(&input);
             return match result {
                 Ok(outcome) => {
-                    let (return_sp, return_cm) =
-                        self.modal.take_value_input().map_or((None, None), |taken| {
-                            (taken.return_song_props, taken.return_context_menu)
-                        });
-                    self.restore_after_value_input(input.return_mode, return_sp, return_cm);
+                    self.overlays.take_value_input();
                     Ok(outcome)
                 }
                 Err(error) => {
                     let message = format!("{error:#}");
-                    if let Some(v) = self.modal.value_input_mut() {
+                    if let Some(v) = self.overlays.value_input_mut() {
                         v.error = Some(message.clone());
                         v.live_preview = None;
                     }
@@ -1783,12 +1675,7 @@ impl App {
                 }
             };
         }
-        let Some(state::TakenValueInput {
-            mut state,
-            return_song_props,
-            return_context_menu,
-        }) = self.modal.take_value_input()
-        else {
+        let Some(mut state) = self.overlays.take_value_input() else {
             return Ok(Outcome::default());
         };
         let mut mutated = false;
@@ -1816,11 +1703,7 @@ impl App {
         if mutated {
             self.refresh_value_input_validation(&mut state);
         }
-        self.modal = ActiveModal::ValueInput {
-            state,
-            return_song_props,
-            return_context_menu,
-        };
+        self.overlays.open_value_input(state);
         Ok(Outcome::default())
     }
 
@@ -2369,7 +2252,6 @@ impl App {
                 current_label: current_label.clone(),
             },
             current_label,
-            Mode::Normal,
             format!(
                 "Rename Slice {} · Enter applies · Esc cancels",
                 slice_index + 1
@@ -2395,7 +2277,6 @@ impl App {
                 current_display,
             },
             String::new(),
-            Mode::Normal,
             format!("Exact {} · Enter applies · Esc cancels", field.label()),
         )
     }
@@ -2487,7 +2368,7 @@ impl App {
             }
         }
         self.clamp_note_voice();
-        self.status = if self.input.mode == Mode::Normal {
+        self.status = if self.is_normal() {
             format!(
                 "Step {} / offset {} · navigation only",
                 self.cursor + 1,
@@ -2581,11 +2462,11 @@ impl App {
         let point = self.value_cursor().context("Open a literal value source")?;
         if point.unit == ValueUnit::Degrees {
             self.status = "Degree offsets use Hold; normalized values also support Ramp".into();
+            Ok(Outcome::default())
         } else {
-            self.input.resume_mode = (self.input.mode == Mode::Edit).then_some(Mode::Edit);
-            self.input.mode = Mode::Interpolation;
+            self.open_leader_radial(crate::RadialLeader::Interpolation);
+            Ok(Outcome::default())
         }
-        Ok(Outcome::default())
     }
 
     pub(crate) fn set_value_mode(
@@ -2629,36 +2510,7 @@ impl App {
         Ok(out)
     }
 
-    pub(super) fn handle_value_mode(&mut self, key: KeyEvent) -> Result<Outcome> {
-        if key.kind == KeyEventKind::Repeat {
-            return Ok(Outcome::default());
-        }
-        if key
-            .modifiers
-            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
-        {
-            return Ok(Outcome::default());
-        }
-        let mode = match key.code {
-            KeyCode::Char('h') => Some(Some(ValueMode::Hold)),
-            KeyCode::Char('r') => Some(Some(ValueMode::Ramp)),
-            KeyCode::Char('m') => Some(None),
-            KeyCode::Enter | KeyCode::Esc => {
-                self.input.mode = self.take_resume_mode();
-                None
-            }
-            _ => None,
-        };
-        let Some(mode) = mode else {
-            return Ok(Outcome::default());
-        };
-        let id = self.selected_node.context("Select a value source")?;
-        let outcome = self.set_value_mode(id, mode)?;
-        self.input.mode = self.take_resume_mode();
-        Ok(outcome)
-    }
-
-    /// Slide an authored breakpoint in time in `Mode::Edit` (`h`/`l` ±1, `H`/`L` ±4), or move the step cursor
+    /// Slide an authored breakpoint in time in `Edit` mode (`h`/`l` ±1, `H`/`L` ±4), or move the step cursor
     /// when parked on an interpolated step.
     pub(super) fn slide_value_point(&mut self, delta: isize, coalesce: bool) -> Result<Outcome> {
         let point = self.value_cursor().context("Open a literal value source")?;
@@ -2998,7 +2850,7 @@ mod tests {
         assert_eq!(app.mode_name(), "VALUE ENTRY");
         app.press_keys(["1", "3", "0", "Enter"]).unwrap();
         assert_eq!(app.mode_name(), "NORMAL");
-        assert!(app.modal.song_props().is_none());
+        assert!(app.overlays.song_props().is_none());
         assert!((app.doc.project().bpm - 130.0).abs() < 1e-6);
 
         app.begin_song_bars_value_input(String::new()).unwrap();

@@ -307,7 +307,7 @@ impl App {
             );
         }
         let preset_id = self
-            .modal
+            .overlays
             .preset_browser()
             .and_then(|pb| pb.selected_item())
             .map(|item| item.id.clone());

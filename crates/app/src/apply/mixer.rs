@@ -129,7 +129,7 @@ impl App {
 
     pub(crate) fn request_delete_effect(&mut self, device: Id) -> Result<Outcome> {
         let msg = self.effect_delete_summary(device)?;
-        self.input.mode = Mode::Confirm(ConfirmAction::DeleteEffect(device));
+        self.open_confirm_overlay(ConfirmAction::DeleteEffect(device));
         self.status = format!("{msg} y confirm · Esc cancel");
         Ok(Outcome::default())
     }
@@ -423,7 +423,7 @@ impl App {
     pub(crate) fn request_delete_channel(&mut self, id: Id) -> Result<Outcome> {
         let (name, _, deps) = self.channel_delete_preflight(id)?;
         if deps > 0 {
-            self.input.mode = Mode::Confirm(ConfirmAction::DeleteChannel(id));
+            self.open_confirm_overlay(ConfirmAction::DeleteChannel(id));
             self.status = format!(
                 "Delete channel '{name}' ({deps} dependent{} will be cleaned up/rerouted)? y confirm · Esc cancel",
                 if deps == 1 { "" } else { "s" }

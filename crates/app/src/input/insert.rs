@@ -125,7 +125,7 @@ impl App {
         }
         self.cursor = (self.cursor + 1) % self.current_length().max(1);
         self.clamp_note_voice();
-        self.input.mode = Mode::Insert;
+        self.input.workspace_mode = crate::state::WorkspaceMode::Insert;
         Ok(out)
     }
 }

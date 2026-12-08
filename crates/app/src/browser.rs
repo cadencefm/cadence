@@ -1,7 +1,6 @@
 //! Bounded asynchronous sample browsing. Selection/decoding is session state;
 //! only explicit acceptance writes an instrument patch or a pending workflow.
 use super::*;
-use crate::state::SuspendedWorkflow;
 use std::sync::atomic::Ordering;
 use std::sync::{
     atomic::AtomicU64,
@@ -118,19 +117,16 @@ pub(super) struct BrowserState {
 }
 impl App {
     pub fn is_sample_browser(&self) -> bool {
-        self.input.mode == Mode::Browser && self.modal.browser().is_some()
+        self.overlays.browser().is_some()
     }
     pub fn browser_busy(&self) -> bool {
-        self.is_sample_browser() && self.modal.browser().is_some_and(|b| b.loading)
+        self.overlays.browser().is_some_and(|b| b.loading)
     }
     pub fn browser_accept_pending(&self) -> bool {
-        self.is_sample_browser() && self.modal.browser().is_some_and(|b| b.accept_when_ready)
+        self.overlays.browser().is_some_and(|b| b.accept_when_ready)
     }
     pub fn browser_view(&self) -> Option<BrowserView> {
-        let state = self
-            .modal
-            .browser()
-            .filter(|_| self.input.mode == Mode::Browser)?;
+        let state = self.overlays.browser()?;
         let selected = self.assets.library.cursor;
         let first = selected.saturating_sub(30);
         let entries = self
@@ -174,7 +170,7 @@ impl App {
             }
             BrowserTarget::Workflow => format!(
                 "Choose for {}",
-                self.modal
+                self.overlays
                     .browser_return_workflow()
                     .map_or("instrument draft".into(), |d| d
                         .sample_target_label(self.doc.project()))
@@ -279,7 +275,7 @@ impl App {
                 })
                 .and_then(|p| self.resolve_library_sample_path(p)),
             BrowserTarget::Workflow => self
-                .modal
+                .overlays
                 .workflow()
                 .and_then(|d| d.selected_sample())
                 .and_then(|(p, _)| self.resolve_library_sample_path(p)),
@@ -303,34 +299,26 @@ impl App {
                 self.assets.library.cursor = position;
             }
         }
-        let return_workflow = if matches!(target, BrowserTarget::Workflow) {
-            self.modal.take_workflow().map(|(draft, origin)| {
-                Box::new(SuspendedWorkflow {
-                    draft: *draft,
-                    origin,
-                })
-            })
-        } else {
-            None
-        };
         let origin = self.navigation();
-        self.modal = ActiveModal::Browser {
-            state: Box::new(BrowserState {
-                target,
-                origin,
-                searching: false,
-                selected_path: None,
-                sample: None,
-                error: None,
-                loading: false,
-                job: None,
-                submitted: false,
-                audition_when_ready: false,
-                accept_when_ready: false,
-            }),
-            return_workflow,
-        };
-        self.input.mode = Mode::Browser;
+        if matches!(
+            self.input.workspace_mode,
+            crate::state::WorkspaceMode::Edit | crate::state::WorkspaceMode::Insert
+        ) {
+            self.input.workspace_mode = crate::state::WorkspaceMode::Normal;
+        }
+        self.overlays.open_browser(Box::new(BrowserState {
+            target,
+            origin,
+            searching: false,
+            selected_path: None,
+            sample: None,
+            error: None,
+            loading: false,
+            job: None,
+            submitted: false,
+            audition_when_ready: false,
+            accept_when_ready: false,
+        }));
         self.input.count = None;
         self.refresh_browser_selection(false)?;
         let mut out = self.release_held();
@@ -349,7 +337,7 @@ impl App {
                 e.label.clone(),
             )
         });
-        let state = self.modal.browser_mut().context("Browser missing")?;
+        let state = self.overlays.browser_mut().context("Browser missing")?;
         if !force && selected.as_ref().map(|(p, _)| p) == state.selected_path.as_ref() {
             return Ok(());
         }
@@ -389,7 +377,7 @@ impl App {
         Ok(())
     }
     fn submit_browser_job(&mut self) {
-        let Some(state) = self.modal.browser() else {
+        let Some(state) = self.overlays.browser() else {
             return;
         };
         if !state.loading || state.submitted {
@@ -411,7 +399,7 @@ impl App {
         loader.active.store(job.token, Ordering::Release);
         match loader.tx.try_send(job) {
             Ok(()) => {
-                if let Some(state) = self.modal.browser_mut() {
+                if let Some(state) = self.overlays.browser_mut() {
                     state.submitted = true;
                 }
             }
@@ -427,7 +415,7 @@ impl App {
         if let Some(loader) = self.assets.browser_loader.take() {
             loader.active.store(0, Ordering::Release);
         }
-        if let Some(state) = self.modal.browser_mut() {
+        if let Some(state) = self.overlays.browser_mut() {
             if state.loading {
                 state.loading = false;
                 state.job = None;
@@ -452,12 +440,11 @@ impl App {
                         break;
                     }
                 };
-                if self.is_sample_browser()
-                    && self
-                        .modal
-                        .browser()
-                        .and_then(|b| b.job.as_ref())
-                        .is_some_and(|j| j.token == result.job.token && j.path == result.job.path)
+                if self
+                    .overlays
+                    .browser()
+                    .and_then(|b| b.job.as_ref())
+                    .is_some_and(|j| j.token == result.job.token && j.path == result.job.path)
                 {
                     ready = Some(result);
                 }
@@ -475,7 +462,7 @@ impl App {
             }
         }
         let mut out = Outcome::default();
-        if let (Some(result), Some(state)) = (ready, self.modal.browser_mut()) {
+        if let (Some(result), Some(state)) = (ready, self.overlays.browser_mut()) {
             state.loading = false;
             state.job = None;
             state.submitted = false;
@@ -534,25 +521,18 @@ impl App {
         if let Some(loader) = &self.assets.browser_loader {
             loader.active.store(0, Ordering::Release);
         }
-        if let Some(taken) = self.modal.take_browser() {
-            if matches!(taken.state.target, BrowserTarget::Workflow) {
-                if let Some(wf) = taken.return_workflow {
-                    let SuspendedWorkflow { draft, origin } = *wf;
-                    self.open_workflow_draft(draft, origin);
-                } else {
-                    self.input.mode = Mode::Normal;
-                    self.restore_navigation(taken.state.origin);
-                }
-            } else {
-                self.input.mode = Mode::Normal;
-                self.restore_navigation(taken.state.origin);
+        if let Some(taken) = self.overlays.take_browser() {
+            if !matches!(taken.target, BrowserTarget::Workflow)
+                || self.overlays.workflow().is_none()
+            {
+                self.restore_navigation(taken.origin);
             }
         }
         self.status = "Sample browsing cancelled · instrument unchanged".into();
         self.stop_preview_audition_silent()
     }
     pub(crate) fn accept_browser_selection(&mut self) -> Result<Outcome> {
-        let Some(state) = self.modal.browser_mut() else {
+        let Some(state) = self.overlays.browser_mut() else {
             return Ok(Outcome::default());
         };
         if state.loading {
@@ -628,9 +608,11 @@ impl App {
                         self.sync_loaded_samples();
                         out.samples_changed = true;
                     }
-                    let taken = self.modal.take_browser().context("Browser state missing")?;
-                    self.input.mode = Mode::Normal;
-                    self.restore_navigation(taken.state.origin);
+                    let taken = self
+                        .overlays
+                        .take_browser()
+                        .context("Browser state missing")?;
+                    self.restore_navigation(taken.origin);
                     if let Some(loader) = &self.assets.browser_loader {
                         loader.active.store(0, Ordering::Release);
                     }
@@ -639,7 +621,7 @@ impl App {
                     return Ok(out);
                 }
                 Err(error) => {
-                    if let Some(b) = self.modal.browser_mut() {
+                    if let Some(b) = self.overlays.browser_mut() {
                         b.error = Some(format!("{error:#}"));
                     }
                     return Ok(Outcome::default());
@@ -710,9 +692,11 @@ impl App {
                 Ok(mut out) => {
                     self.sync_loaded_samples();
                     out.samples_changed = true;
-                    let taken = self.modal.take_browser().context("Browser state missing")?;
-                    self.input.mode = Mode::Normal;
-                    self.restore_navigation(taken.state.origin);
+                    let taken = self
+                        .overlays
+                        .take_browser()
+                        .context("Browser state missing")?;
+                    self.restore_navigation(taken.origin);
                     self.rack_ui.zone_cursor = created_idx;
                     self.rack_ui.panel_slot = 0;
                     self.rack_ui.patchbay_cable_id = None;
@@ -729,22 +713,27 @@ impl App {
                     return Ok(out);
                 }
                 Err(error) => {
-                    if let Some(b) = self.modal.browser_mut() {
+                    if let Some(b) = self.overlays.browser_mut() {
                         b.error = Some(format!("{error:#}"));
                     }
                     return Ok(Outcome::default());
                 }
             }
         }
-        let taken = self.modal.take_browser().context("Browser state missing")?;
+        let taken = self
+            .overlays
+            .take_browser()
+            .context("Browser state missing")?;
         if let Some(loader) = &self.assets.browser_loader {
             loader.active.store(0, Ordering::Release);
         }
         let mut out = if matches!(target, BrowserTarget::Workflow) {
-            let SuspendedWorkflow { mut draft, origin } =
-                *taken.return_workflow.context("Instrument draft missing")?;
+            let (mut draft, origin) = self
+                .overlays
+                .take_workflow()
+                .context("Instrument draft missing")?;
             let next = draft.set_sample(self.doc.project(), path, entry.name);
-            self.open_workflow_draft(draft, origin);
+            self.open_workflow_draft(*draft, origin);
             self.apply_workflow_outcome(next)?
         } else {
             let draft = WorkflowDraft::instrument_with_sample(
@@ -754,7 +743,7 @@ impl App {
                 entry.name,
                 &self.assets.presets,
             );
-            self.open_workflow_draft(draft, Some(taken.state.origin));
+            self.open_workflow_draft(draft, Some(taken.origin));
             Outcome::default()
         };
         out.merge(self.stop_preview_audition_silent());
@@ -762,8 +751,8 @@ impl App {
     }
     pub(super) fn handle_browser(&mut self, key: KeyEvent) -> Result<Outcome> {
         if key.code == KeyCode::Esc {
-            if self.modal.browser().is_some_and(|b| b.searching) {
-                if let Some(b) = self.modal.browser_mut() {
+            if self.overlays.browser().is_some_and(|b| b.searching) {
+                if let Some(b) = self.overlays.browser_mut() {
                     b.searching = false;
                 }
                 return self.browser_query(String::new());
@@ -787,14 +776,14 @@ impl App {
         {
             return Ok(Outcome::default());
         }
-        let searching = self.modal.browser().is_some_and(|b| b.searching);
+        let searching = self.overlays.browser().is_some_and(|b| b.searching);
         if searching {
             if key.modifiers.contains(KeyModifiers::CONTROL) && key.code != KeyCode::Char('u') {
                 return Ok(Outcome::default());
             }
             match key.code {
                 KeyCode::Enter | KeyCode::Tab => {
-                    if let Some(b) = self.modal.browser_mut() {
+                    if let Some(b) = self.overlays.browser_mut() {
                         b.searching = false;
                     }
                 }
@@ -828,7 +817,7 @@ impl App {
         }
         match key.code {
             KeyCode::Char('/') => {
-                if let Some(b) = self.modal.browser_mut() {
+                if let Some(b) = self.overlays.browser_mut() {
                     b.searching = true;
                 }
             }
@@ -853,7 +842,7 @@ impl App {
             KeyCode::Enter => return self.accept_browser_selection(),
             KeyCode::Char('A') => {
                 let sample_and_info = {
-                    let Some(state) = self.modal.browser_mut() else {
+                    let Some(state) = self.overlays.browser_mut() else {
                         return Ok(Outcome::default());
                     };
                     if let Some(sample) = &state.sample {
@@ -909,12 +898,10 @@ impl App {
         if let Some(loader) = &self.assets.browser_loader {
             loader.active.store(0, Ordering::Release);
         }
-        if matches!(self.modal, ActiveModal::Browser { .. }) {
-            self.modal = ActiveModal::None;
-        }
+        self.overlays.take_browser();
     }
     pub(super) fn stop_pending_browser_audition(&mut self) {
-        if let Some(state) = self.modal.browser_mut() {
+        if let Some(state) = self.overlays.browser_mut() {
             state.audition_when_ready = false;
         }
     }

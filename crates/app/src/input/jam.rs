@@ -6,7 +6,7 @@ use super::*;
 
 impl App {
     pub fn is_jam(&self) -> bool {
-        self.input.mode == Mode::Jam
+        self.overlays.is_empty() && self.input.workspace_mode == crate::state::WorkspaceMode::Jam
     }
 
     /// The lane whose layer is open after a lane key.
@@ -27,7 +27,7 @@ impl App {
 
     pub(crate) fn enter_jam(&mut self) -> Outcome {
         self.dismiss_transient_modals();
-        self.input.mode = Mode::Jam;
+        self.input.workspace_mode = crate::state::WorkspaceMode::Jam;
         self.input.count = None;
         self.input.lane_layer = None;
         // Notes go to what you are on until a lane key names a lane.
@@ -52,7 +52,7 @@ impl App {
     }
 
     pub(crate) fn leave_jam(&mut self) -> Outcome {
-        self.input.mode = Mode::Normal;
+        self.input.workspace_mode = crate::state::WorkspaceMode::Normal;
         self.input.lane_layer = None;
         self.status = "Left Jam".into();
         let mut out = self.release_held();
@@ -100,13 +100,11 @@ impl App {
                 Ok(Outcome::default())
             }
             KeyCode::Char(':') => {
-                self.open_palette(String::new(), Some(Mode::Jam));
+                self.open_palette(String::new());
                 Ok(Outcome::default())
             }
             KeyCode::Char('?') => {
-                self.input.mode = Mode::Help;
-                self.input.resume_mode = Some(Mode::Jam);
-                self.help_ui.overlay_scroll = 0;
+                self.open_help_overlay();
                 Ok(Outcome::default())
             }
             KeyCode::Char(c) if octave_step(c).is_some() => {

@@ -225,24 +225,25 @@ pub enum PointerOp {
     },
     FocusOverlaySearch,
 
-    // ── Anchored Context & Sculpt Menu ──
-    OpenContextMenu {
-        target: ContextMenuTarget,
+    // ── Capsule Radial & In-Place Stage Mode ──
+    OpenRadial {
+        target: RadialTarget,
         anchor_x: f32,
         anchor_y: f32,
     },
-    HoverContextMenuItem {
+    HoverRadialPetal {
         index: usize,
     },
-    ActivateContextMenuItem {
+    ActivateRadialPetal {
         index: usize,
     },
-    ScrubContextMenuParam {
+    ScrubRadialPetal {
         index: usize,
         norm: f32,
     },
-    PopContextMenu,
-    CloseContextMenu,
+    PopRadial,
+    CloseRadial,
+    ToggleEditMode,
 
     // ── Scroll & Zoom ──
     ScrollDeck {
@@ -279,7 +280,7 @@ fn is_coalesced_drag_op(op: &PointerOp) -> bool {
             | PointerOp::SetSampleLoop { .. }
             | PointerOp::MoveSampleSlice { .. }
             | PointerOp::SetMacroValue { .. }
-            | PointerOp::ScrubContextMenuParam { .. }
+            | PointerOp::ScrubRadialPetal { .. }
     )
 }
 
@@ -359,13 +360,10 @@ impl App {
         }
     }
 
-    /// True whenever an exclusive modal sheet, value prompt, confirm dialog, or radial/context menu
+    /// True whenever an exclusive modal sheet, value prompt, confirm dialog, or capsule radial
     /// is open and must absorb wheel/pinch gestures without leaking into background decks.
     pub fn has_blocking_overlay(&self) -> bool {
-        !matches!(
-            self.input.mode,
-            Mode::Normal | Mode::Edit | Mode::Insert | Mode::Jam
-        )
+        !self.overlays.is_empty()
     }
 
     fn record_pointer_drag_edit(&mut self, out: &Outcome) {
@@ -636,120 +634,101 @@ impl App {
     }
 
     fn scroll_active_overlay(&mut self, dx: isize, dy: isize) -> bool {
+        let Some(top) = self.overlays.top() else {
+            return false;
+        };
         let delta = if dy != 0 { dy } else { dx };
-        match self.input.mode {
-            Mode::Help => {
+        match top {
+            ActiveOverlay::Help => {
                 let count = self.help_entry_count();
                 self.help_ui.overlay_scroll =
                     step_clamped(self.help_ui.overlay_scroll, delta, count);
-                true
             }
-            Mode::Inspect | Mode::Assets => {
+            ActiveOverlay::Inspect | ActiveOverlay::Assets => {
                 let count = self.inspect_overlay_lines().len();
                 self.help_ui.overlay_scroll =
                     step_clamped(self.help_ui.overlay_scroll, delta, count);
-                true
             }
-            Mode::Settings => {
+            ActiveOverlay::Settings => {
                 let count = self.settings_row_targets().len();
                 self.settings_ui.cursor = step_clamped(self.settings_ui.cursor, delta, count);
-                true
             }
-            Mode::SongProperties => {
-                if let Some(sp) = self.modal.song_props_mut() {
+            ActiveOverlay::SongProperties(_) => {
+                if let Some(sp) = self.overlays.song_props_mut() {
                     sp.cursor = step_clamped(sp.cursor, delta, SongPropRow::ALL.len());
                 }
-                true
             }
-            Mode::FileHub => {
-                if let Some(mut hub) = self.modal.take_file_hub() {
+            ActiveOverlay::FileHub(_) => {
+                if let Some(mut hub) = self.overlays.take_file_hub() {
                     let count = hub.row_count();
                     hub.cursor = step_clamped(hub.cursor, delta, count);
                     if hub.tab.is_list_tab() {
                         self.warm_file_hub_preview(&mut hub);
                     }
-                    self.modal = ActiveModal::FileHub(hub);
+                    self.open_sheet_overlay(ActiveOverlay::FileHub(hub));
                 }
-                true
             }
-            Mode::Browser => {
+            ActiveOverlay::Browser(_) => {
                 let _ = self.browser_move(delta);
-                true
             }
-            Mode::PresetBrowser => {
-                if let Some(pb) = self.modal.preset_browser_mut() {
+            ActiveOverlay::PresetBrowser(_) => {
+                if let Some(pb) = self.overlays.preset_browser_mut() {
                     let count = pb.visible_indices().len();
                     pb.cursor = step_clamped(pb.cursor, delta, count);
                 }
                 let _ = self.apply_preset_browser_preview();
-                true
             }
-            Mode::GrooveBrowser => {
-                if let Some(gb) = self.modal.groove_browser_mut() {
+            ActiveOverlay::GrooveBrowser(_) => {
+                if let Some(gb) = self.overlays.groove_browser_mut() {
                     let count = gb.visible_indices().len();
                     gb.cursor = step_clamped(gb.cursor, delta, count);
                 }
                 let _ = self.apply_groove_browser_preview();
-                true
             }
-            Mode::Pick => {
-                if let Some(picker) = self.modal.picker_mut() {
+            ActiveOverlay::Picker(_) => {
+                if let Some(picker) = self.overlays.picker_mut() {
                     picker.step_cursor(delta);
                 }
-                true
             }
-            Mode::Palette => {
+            ActiveOverlay::Palette(_) => {
                 self.move_palette_cursor(delta);
-                true
             }
-            Mode::ContextMenu => {
-                self.context_menu_step_cursor(delta);
-                true
+            ActiveOverlay::Radial(_) => {
+                self.radial_step_cursor(delta);
             }
-            Mode::Create => {
-                if let Some(c) = self.modal.create_cursor_mut() {
+            ActiveOverlay::Create { .. } => {
+                if let Some(c) = self.overlays.create_cursor_mut() {
                     *c = step_clamped(*c, delta, drafts::CREATE_CHOICES.len());
                 }
-                true
             }
-            Mode::Tutorial => {
+            ActiveOverlay::Tutorial => {
                 self.help_ui.tutorial_step =
                     step_clamped(self.help_ui.tutorial_step, delta, TUTORIAL.len());
-                true
             }
-            Mode::ArrangementInspect => {
+            ActiveOverlay::ArrangementInspect => {
                 let count = self
                     .arrangement_inspection()
                     .map_or(0, |view| view.sources.len());
                 self.arrange_ui.source_cursor =
                     step_clamped(self.arrange_ui.source_cursor, delta, count);
-                true
             }
-            Mode::Authoring => {
+            ActiveOverlay::Authoring { .. } => {
                 let project = self.doc.project().clone();
-                if let Some(draft) = self.modal.authoring_mut() {
+                if let Some(draft) = self.overlays.authoring_mut() {
                     draft.step_candidate(&project, delta);
                 }
-                true
             }
-            Mode::Workflow => {
+            ActiveOverlay::Workflow { .. } => {
                 let project = self.doc.project().clone();
-                if let Some(draft) = self.modal.workflow_mut() {
+                if let Some(draft) = self.overlays.workflow_mut() {
                     draft.step_candidate(&project, delta);
                 }
-                true
             }
-            Mode::Confirm(_)
-            | Mode::ValueInput
-            | Mode::Search(_)
-            | Mode::Go
-            | Mode::Transport
-            | Mode::Window
-            | Mode::ArrangeViews
-            | Mode::Stage
-            | Mode::Interpolation => true,
-            Mode::Normal | Mode::Edit | Mode::Insert | Mode::Jam => false,
+            ActiveOverlay::Confirm(_)
+            | ActiveOverlay::ValueInput(_)
+            | ActiveOverlay::Search { .. } => {}
         }
+        true
     }
 
     /// Apply one typed [`PointerOp`] through the session's authoritative controller paths.
@@ -773,8 +752,13 @@ impl App {
                     let prev = self.layout.focus();
                     self.stash_focused();
                     if self.layout.set_focus(spot) {
-                        if spot != prev && matches!(self.input.mode, Mode::Edit | Mode::Insert) {
-                            self.input.mode = Mode::Normal;
+                        if spot != prev
+                            && matches!(
+                                self.input.workspace_mode,
+                                state::WorkspaceMode::Edit | state::WorkspaceMode::Insert
+                            )
+                        {
+                            self.input.workspace_mode = state::WorkspaceMode::Normal;
                         }
                         self.load_focused();
                         if spot != prev {
@@ -1362,36 +1346,33 @@ impl App {
             }
             PointerOp::FocusOverlaySearch => self.pointer_focus_overlay_search(),
 
-            // ── Anchored Context & Sculpt Menu ──
-            PointerOp::OpenContextMenu {
+            // ── Capsule Radial & In-Place Stage Mode ──
+            PointerOp::OpenRadial {
                 target,
                 anchor_x,
                 anchor_y,
             } => {
-                self.open_context_menu(
+                self.open_radial(
                     target,
-                    ContextMenuOrigin::Pointer {
+                    RadialOrigin::Pointer {
                         x: anchor_x,
                         y: anchor_y,
                     },
                 );
                 Ok(Outcome::default())
             }
-            PointerOp::HoverContextMenuItem { index } => {
-                self.context_menu_hover_item(index);
+            PointerOp::HoverRadialPetal { index } => {
+                self.radial_hover_petal(index);
                 Ok(Outcome::default())
             }
-            PointerOp::ActivateContextMenuItem { index } => self.activate_context_menu_item(index),
-            PointerOp::ScrubContextMenuParam { index, norm } => {
+            PointerOp::ActivateRadialPetal { index } => self.activate_radial_petal(index),
+            PointerOp::ScrubRadialPetal { index, norm } => {
                 let addr = self
-                    .modal
-                    .context_menu()
-                    .and_then(crate::context_menu::ContextMenuState::active_page)
-                    .and_then(|p| p.entries.get(index))
-                    .and_then(|e| match e.kind {
-                        crate::context_menu::ContextMenuEntryKind::ParamBar { address, .. } => {
-                            Some(address)
-                        }
+                    .radial()
+                    .and_then(crate::radial::RadialMenuState::active_ring)
+                    .and_then(|r| r.petals.get(index))
+                    .and_then(|p| match p.kind {
+                        crate::radial::RadialPetalKind::Sculpt { address, .. } => Some(address),
                         _ => None,
                     });
                 let key = match addr {
@@ -1400,17 +1381,31 @@ impl App {
                         self.pointer_drag.gesture_id.max(1),
                     )),
                 };
-                let out = self.scrub_context_menu_param(index, norm, key)?;
+                let out = self.scrub_radial_petal_norm(index, norm, key)?;
                 self.record_pointer_drag_edit(&out);
                 Ok(out)
             }
-            PointerOp::PopContextMenu => {
-                self.context_menu_pop_page();
+            PointerOp::PopRadial => {
+                self.radial_pop_or_close();
                 Ok(Outcome::default())
             }
-            PointerOp::CloseContextMenu => {
-                self.close_context_menu();
+            PointerOp::CloseRadial => {
+                self.close_radial();
                 Ok(Outcome::default())
+            }
+            PointerOp::ToggleEditMode => {
+                if !self.overlays.is_empty() {
+                    return Ok(Outcome::default());
+                }
+                if self.is_edit() || self.is_insert() {
+                    self.input.workspace_mode = state::WorkspaceMode::Normal;
+                    self.status = "Normal mode".into();
+                    Ok(self.release_held())
+                } else if self.is_normal() {
+                    self.handle_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE))
+                } else {
+                    Ok(Outcome::default())
+                }
             }
 
             // ── Scroll & Zoom ──
@@ -1444,8 +1439,11 @@ impl App {
     // ── Private PointerOp Helpers ──
 
     fn pointer_open_deck(&mut self, kind: DeckKind) -> Result<Outcome> {
-        if matches!(self.input.mode, Mode::Edit | Mode::Insert) {
-            self.input.mode = Mode::Normal;
+        if matches!(
+            self.input.workspace_mode,
+            state::WorkspaceMode::Edit | state::WorkspaceMode::Insert
+        ) {
+            self.input.workspace_mode = state::WorkspaceMode::Normal;
         }
         match kind {
             DeckKind::Lane => {
@@ -1493,83 +1491,72 @@ impl App {
     }
 
     fn dismiss_active_overlay(&mut self) -> Result<Outcome> {
-        match self.input.mode {
-            Mode::PresetBrowser | Mode::GrooveBrowser => self.cancel_active_preview_browser(),
-            Mode::Browser => Ok(self.close_browser()),
-            Mode::Create | Mode::Workflow | Mode::Authoring => {
+        let Some(top) = self.overlays.top() else {
+            return Ok(Outcome::default());
+        };
+        match top {
+            ActiveOverlay::PresetBrowser(_) | ActiveOverlay::GrooveBrowser(_) => {
+                self.cancel_active_preview_browser()
+            }
+            ActiveOverlay::Browser(_) => Ok(self.close_browser()),
+            ActiveOverlay::Create { .. }
+            | ActiveOverlay::Workflow { .. }
+            | ActiveOverlay::Authoring { .. } => {
                 self.cancel_workflow_origin();
                 Ok(Outcome::default())
             }
-            Mode::Search(_) => {
-                if let Some(origin) = self.modal.take_search_origin() {
+            ActiveOverlay::Search { .. } => {
+                if let Some((_, Some(origin))) = self.overlays.take_search() {
                     self.restore_navigation(origin);
                 } else {
+                    self.overlays.take_search();
                     self.query.clear();
                 }
-                self.input.mode = Mode::Normal;
                 Ok(Outcome::default())
             }
-            Mode::ValueInput => {
-                let (ret, sp, cm) =
-                    self.modal
-                        .take_value_input()
-                        .map_or((Mode::Normal, None, None), |taken| {
-                            (
-                                taken.state.return_mode,
-                                taken.return_song_props,
-                                taken.return_context_menu,
-                            )
-                        });
-                self.restore_after_value_input(ret, sp, cm);
+            ActiveOverlay::ValueInput(_) => {
+                self.overlays.take_value_input();
                 Ok(Outcome::default())
             }
-            Mode::Pick => {
-                self.modal = ActiveModal::None;
-                self.input.mode = Mode::Normal;
+            ActiveOverlay::Picker(_) => {
+                self.overlays.take_picker();
                 if self.is_any_auditioning() {
                     self.stop_audition()
                 } else {
                     Ok(Outcome::default())
                 }
             }
-            Mode::Palette => {
-                self.modal = ActiveModal::None;
-                self.input.mode = self.take_resume_mode();
+            ActiveOverlay::Palette(_) => {
+                self.overlays.take_palette();
                 Ok(Outcome::default())
             }
-            Mode::ContextMenu => {
-                self.close_context_menu();
+            ActiveOverlay::Radial(_) => {
+                self.close_radial();
                 Ok(Outcome::default())
             }
-            Mode::FileHub | Mode::SongProperties => {
-                self.modal = ActiveModal::None;
-                self.input.mode = Mode::Normal;
+            ActiveOverlay::FileHub(_) | ActiveOverlay::SongProperties(_) => {
+                self.overlays.pop();
                 Ok(Outcome::default())
             }
-            Mode::Help | Mode::Inspect | Mode::Assets | Mode::Tutorial => {
-                self.help_ui.clear_search();
-                self.input.mode = self.take_resume_mode();
+            ActiveOverlay::Help
+            | ActiveOverlay::Inspect
+            | ActiveOverlay::Assets
+            | ActiveOverlay::Tutorial => {
+                self.help_ui.searching = false;
+                self.help_ui.query.clear();
+                self.overlays.pop();
                 Ok(Outcome::default())
             }
-            Mode::Settings => {
-                self.settings_ui.clear_editing();
-                self.input.mode = Mode::Normal;
+            ActiveOverlay::Settings => {
+                self.settings_ui.editing = None;
+                self.settings_ui.editing_values = false;
+                self.overlays.pop();
                 Ok(Outcome::default())
             }
-            Mode::Stage => self.apply(Action::FinishStaging {
-                choice: StageChoice::Discard,
-            }),
-            Mode::Confirm(_)
-            | Mode::Go
-            | Mode::Transport
-            | Mode::Window
-            | Mode::ArrangeViews
-            | Mode::ArrangementInspect
-            | Mode::Interpolation => {
-                self.input.mode = Mode::Normal;
+            ActiveOverlay::Confirm(_) | ActiveOverlay::ArrangementInspect => {
+                self.overlays.pop();
                 Ok(self.release_held())
             }
-            Mode::Normal | Mode::Edit | Mode::Insert | Mode::Jam => Ok(Outcome::default()),
         }
     }
 
@@ -2142,9 +2129,12 @@ impl App {
     }
 
     fn pointer_select_overlay_row(&mut self, row: usize, activate: bool) -> Result<Outcome> {
-        match self.input.mode {
-            Mode::Pick => {
-                if let Some(picker) = self.modal.picker_mut() {
+        let Some(top) = self.overlays.top() else {
+            return Ok(Outcome::default());
+        };
+        match top {
+            ActiveOverlay::Picker(_) => {
+                if let Some(picker) = self.overlays.picker_mut() {
                     picker.set_cursor(row);
                 }
                 if activate {
@@ -2153,12 +2143,12 @@ impl App {
                     Ok(Outcome::default())
                 }
             }
-            Mode::Palette => {
+            ActiveOverlay::Palette(_) => {
                 let count = self
-                    .modal
+                    .overlays
                     .palette()
                     .map_or(0, |p| self.filtered_palette_count(p));
-                if let Some(p) = self.modal.palette_mut() {
+                if let Some(p) = self.overlays.palette_mut() {
                     p.cursor = row.min(count.saturating_sub(1));
                 }
                 if activate {
@@ -2167,7 +2157,7 @@ impl App {
                     Ok(Outcome::default())
                 }
             }
-            Mode::Browser => {
+            ActiveOverlay::Browser(_) => {
                 let count = self.assets.library.filtered_count();
                 self.assets.library.cursor = row.min(count.saturating_sub(1));
                 self.refresh_browser_selection(false)?;
@@ -2177,8 +2167,8 @@ impl App {
                     Ok(self.stop_preview_audition_silent())
                 }
             }
-            Mode::PresetBrowser => {
-                if let Some(pb) = self.modal.preset_browser_mut() {
+            ActiveOverlay::PresetBrowser(_) => {
+                if let Some(pb) = self.overlays.preset_browser_mut() {
                     let count = pb.visible_indices().len();
                     pb.cursor = row.min(count.saturating_sub(1));
                 }
@@ -2188,8 +2178,8 @@ impl App {
                     self.apply_preset_browser_preview()
                 }
             }
-            Mode::GrooveBrowser => {
-                if let Some(gb) = self.modal.groove_browser_mut() {
+            ActiveOverlay::GrooveBrowser(_) => {
+                if let Some(gb) = self.overlays.groove_browser_mut() {
                     let count = gb.visible_indices().len();
                     gb.cursor = row.min(count.saturating_sub(1));
                 }
@@ -2199,7 +2189,7 @@ impl App {
                     self.apply_groove_browser_preview()
                 }
             }
-            Mode::Settings => {
+            ActiveOverlay::Settings => {
                 let targets = self.settings_row_targets();
                 if targets.is_empty() {
                     return Ok(Outcome::default());
@@ -2212,9 +2202,9 @@ impl App {
                     Ok(Outcome::default())
                 }
             }
-            Mode::SongProperties => {
+            ActiveOverlay::SongProperties(_) => {
                 let clamped = row.min(SongPropRow::ALL.len() - 1);
-                if let Some(sp) = self.modal.song_props_mut() {
+                if let Some(sp) = self.overlays.song_props_mut() {
                     sp.cursor = clamped;
                 }
                 if activate {
@@ -2223,14 +2213,14 @@ impl App {
                     Ok(Outcome::default())
                 }
             }
-            Mode::FileHub => {
-                if let Some(mut hub) = self.modal.take_file_hub() {
+            ActiveOverlay::FileHub(_) => {
+                if let Some(mut hub) = self.overlays.take_file_hub() {
                     let max_row = hub.row_count().saturating_sub(1);
                     hub.cursor = row.min(max_row);
                     if hub.tab.is_list_tab() {
                         self.warm_file_hub_preview(&mut hub);
                     }
-                    self.modal = ActiveModal::FileHub(hub);
+                    self.open_sheet_overlay(ActiveOverlay::FileHub(hub));
                 }
                 if activate {
                     self.handle_file_hub(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
@@ -2238,9 +2228,9 @@ impl App {
                     Ok(Outcome::default())
                 }
             }
-            Mode::Create => {
+            ActiveOverlay::Create { .. } => {
                 let max = drafts::CREATE_CHOICES.len().saturating_sub(1);
-                if let Some(c) = self.modal.create_cursor_mut() {
+                if let Some(c) = self.overlays.create_cursor_mut() {
                     *c = row.min(max);
                 }
                 if activate {
@@ -2249,21 +2239,21 @@ impl App {
                     Ok(Outcome::default())
                 }
             }
-            Mode::Help => {
+            ActiveOverlay::Help => {
                 let max = self.help_entry_count().saturating_sub(1);
                 self.help_ui.overlay_scroll = row.min(max);
                 Ok(Outcome::default())
             }
-            Mode::Inspect | Mode::Assets => {
+            ActiveOverlay::Inspect | ActiveOverlay::Assets => {
                 let max = self.inspect_overlay_lines().len().saturating_sub(1);
                 self.help_ui.overlay_scroll = row.min(max);
                 Ok(Outcome::default())
             }
-            Mode::Tutorial => {
+            ActiveOverlay::Tutorial => {
                 self.help_ui.tutorial_step = row.min(TUTORIAL.len().saturating_sub(1));
                 Ok(Outcome::default())
             }
-            Mode::ArrangementInspect => {
+            ActiveOverlay::ArrangementInspect => {
                 let count = self
                     .arrangement_inspection()
                     .map_or(0, |view| view.sources.len());
@@ -2278,10 +2268,10 @@ impl App {
                 }
                 Ok(Outcome::default())
             }
-            Mode::Authoring => {
+            ActiveOverlay::Authoring { .. } => {
                 let project = self.doc.project().clone();
                 let selected = self
-                    .modal
+                    .overlays
                     .authoring_mut()
                     .is_some_and(|draft| draft.select_candidate_row(&project, row));
                 if selected && activate {
@@ -2290,10 +2280,10 @@ impl App {
                     Ok(Outcome::default())
                 }
             }
-            Mode::Workflow => {
+            ActiveOverlay::Workflow { .. } => {
                 let project = self.doc.project().clone();
                 let selected = self
-                    .modal
+                    .overlays
                     .workflow_mut()
                     .is_some_and(|draft| draft.select_candidate_row(&project, row));
                 if selected && activate {
@@ -2302,72 +2292,65 @@ impl App {
                     Ok(Outcome::default())
                 }
             }
-            Mode::Go
-            | Mode::Transport
-            | Mode::Window
-            | Mode::ArrangeViews
-            | Mode::Stage
-            | Mode::Interpolation => {
+            ActiveOverlay::Radial(_) => {
+                self.radial_hover_petal(row);
                 if activate {
-                    if let Some((keys, _)) = self.hints().get(row) {
-                        if let Some(first_ch) = keys.chars().next() {
-                            return self.handle_key(KeyEvent::new(
-                                KeyCode::Char(first_ch),
-                                KeyModifiers::NONE,
-                            ));
-                        }
-                    }
+                    self.activate_radial_petal(row)
+                } else {
+                    Ok(Outcome::default())
                 }
-                Ok(Outcome::default())
             }
-            Mode::Confirm(_) => {
+            ActiveOverlay::Confirm(_) => {
                 if activate {
                     self.pointer_activate_overlay_button(row)
                 } else {
                     Ok(Outcome::default())
                 }
             }
-            _ => Ok(Outcome::default()),
+            ActiveOverlay::ValueInput(_) | ActiveOverlay::Search { .. } => Ok(Outcome::default()),
         }
     }
 
     fn pointer_focus_overlay_search(&mut self) -> Result<Outcome> {
-        match self.input.mode {
-            Mode::Browser => {
-                if let Some(b) = self.modal.browser_mut() {
+        let Some(top) = self.overlays.top() else {
+            return Ok(Outcome::default());
+        };
+        match top {
+            ActiveOverlay::Browser(_) => {
+                if let Some(b) = self.overlays.browser_mut() {
                     b.searching = true;
                 }
             }
-            Mode::PresetBrowser => {
-                if let Some(pb) = self.modal.preset_browser_mut() {
+            ActiveOverlay::PresetBrowser(_) => {
+                if let Some(pb) = self.overlays.preset_browser_mut() {
                     pb.searching = true;
                 }
             }
-            Mode::GrooveBrowser => {
-                if let Some(gb) = self.modal.groove_browser_mut() {
+            ActiveOverlay::GrooveBrowser(_) => {
+                if let Some(gb) = self.overlays.groove_browser_mut() {
                     gb.searching = true;
                 }
             }
-            Mode::Pick => {
+            ActiveOverlay::Picker(_) => {
                 let _ = self.handle_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE));
             }
-            Mode::Help => {
+            ActiveOverlay::Help => {
                 self.help_ui.searching = true;
             }
-            Mode::FileHub => {
-                if let Some(hub) = self.modal.file_hub_mut() {
+            ActiveOverlay::FileHub(_) => {
+                if let Some(hub) = self.overlays.file_hub_mut() {
                     if hub.tab.is_list_tab() {
                         hub.searching = true;
                     }
                 }
             }
-            Mode::Authoring => {
-                if let Some(draft) = self.modal.authoring_mut() {
+            ActiveOverlay::Authoring { .. } => {
+                if let Some(draft) = self.overlays.authoring_mut() {
                     let _ = draft.focus_search();
                 }
             }
-            Mode::Workflow => {
-                if let Some(draft) = self.modal.workflow_mut() {
+            ActiveOverlay::Workflow { .. } => {
+                if let Some(draft) = self.overlays.workflow_mut() {
                     let _ = draft.focus_search();
                 }
             }
@@ -2377,8 +2360,8 @@ impl App {
     }
 
     fn pointer_activate_overlay_button(&mut self, index: usize) -> Result<Outcome> {
-        match self.input.mode {
-            Mode::Confirm(ref action) => {
+        match self.overlays.top() {
+            Some(ActiveOverlay::Confirm(action)) => {
                 let act = action.clone();
                 if index == 0 {
                     self.handle_confirm_overlay(
@@ -2389,10 +2372,10 @@ impl App {
                     self.dismiss_active_overlay()
                 }
             }
-            Mode::FileHub if index == 0 => {
-                if let Some(hub) = self.modal.take_file_hub() {
+            Some(ActiveOverlay::FileHub(_)) if index == 0 => {
+                if let Some(hub) = self.overlays.take_file_hub() {
                     let out = self.request_file_hub_dialog(&hub);
-                    self.modal = ActiveModal::FileHub(hub);
+                    self.open_sheet_overlay(ActiveOverlay::FileHub(hub));
                     return Ok(out);
                 }
                 Ok(Outcome::default())
@@ -2402,25 +2385,25 @@ impl App {
     }
 
     fn pointer_select_overlay_tab(&mut self, tab: usize) -> Result<Outcome> {
-        match self.input.mode {
-            Mode::Help => {
+        match self.overlays.top() {
+            Some(ActiveOverlay::Help) => {
                 let max = crate::view::HelpTab::ALL.len().saturating_sub(1);
                 self.help_ui.tab = tab.min(max);
                 self.help_ui.overlay_scroll = 0;
                 Ok(Outcome::default())
             }
-            Mode::FileHub => {
+            Some(ActiveOverlay::FileHub(_)) => {
                 if let Some(&target_tab) = FileHubTab::ALL.get(tab) {
-                    if let Some(mut hub) = self.modal.take_file_hub() {
+                    if let Some(mut hub) = self.overlays.take_file_hub() {
                         self.switch_file_hub_tab(&mut hub, target_tab);
-                        self.modal = ActiveModal::FileHub(hub);
+                        self.open_sheet_overlay(ActiveOverlay::FileHub(hub));
                     }
                 }
                 Ok(Outcome::default())
             }
-            Mode::PresetBrowser => {
+            Some(ActiveOverlay::PresetBrowser(_)) => {
                 let max = preset_browser::PRESET_CATEGORIES.len().saturating_sub(1);
-                if let Some(pb) = self.modal.preset_browser_mut() {
+                if let Some(pb) = self.overlays.preset_browser_mut() {
                     pb.category_idx = tab.min(max);
                     pb.cursor = 0;
                     pb.clamp_cursor();
@@ -3232,15 +3215,18 @@ mod tests {
         assert_eq!(dlg_out.file_dialog, Some(FileDialogRequest::OpenProject));
         app.apply_pointer_op(PointerOp::SelectOverlayTab(2))
             .unwrap();
-        assert_eq!(app.modal.file_hub().map(|h| h.tab), Some(FileHubTab::Save));
+        assert_eq!(
+            app.overlays.file_hub().map(|h| h.tab),
+            Some(FileHubTab::Save)
+        );
         app.apply_pointer_op(PointerOp::SelectOverlayRow {
             row: 1,
             activate: false,
         })
         .unwrap();
-        assert_eq!(app.modal.file_hub().map(|h| h.cursor), Some(1));
+        assert_eq!(app.overlays.file_hub().map(|h| h.cursor), Some(1));
         app.apply_pointer_op(PointerOp::DismissOverlay).unwrap();
-        assert!(app.modal.file_hub().is_none());
+        assert!(app.overlays.file_hub().is_none());
 
         // PresetBrowser category tabs & dismiss
         let inst0 = app.project().instruments[0].id;
@@ -3256,13 +3242,13 @@ mod tests {
         assert!(app.preset_browser_view().is_none());
 
         // Confirm dialog ActionButton(1) cancels and ActionButton(0) confirms
-        app.input.mode = Mode::Confirm(ConfirmAction::Quit);
+        app.overlays.open_confirm(ConfirmAction::Quit);
         let cancel_out = app
             .apply_pointer_op(PointerOp::ActivateOverlayButton { index: 1 })
             .unwrap();
         assert!(!cancel_out.quit);
         assert!(!app.in_confirm_mode());
-        app.input.mode = Mode::Confirm(ConfirmAction::Quit);
+        app.overlays.open_confirm(ConfirmAction::Quit);
         let confirm_out = app
             .apply_pointer_op(PointerOp::ActivateOverlayButton { index: 0 })
             .unwrap();
@@ -3378,8 +3364,8 @@ mod tests {
         }
         let lane_10_id = app.project().lanes[10].id;
         let lane_10_name = app.project().lanes[10].name.clone();
-        app.apply_pointer_op(PointerOp::OpenContextMenu {
-            target: ContextMenuTarget::Bank {
+        app.apply_pointer_op(PointerOp::OpenRadial {
+            target: RadialTarget::Bank {
                 lane_idx: 10,
                 slot_idx: None,
             },
@@ -3387,35 +3373,34 @@ mod tests {
             anchor_y: 100.0,
         })
         .unwrap();
-        let page_title = app
-            .context_menu()
-            .and_then(|cm| cm.active_page())
+        let ring_title = app
+            .radial()
+            .and_then(|r| r.active_ring())
             .unwrap()
             .title
             .clone();
         assert!(
-            page_title.contains(&lane_10_name),
-            "Bank menu for lane_idx=10 must show {lane_10_name}, got {page_title}"
+            ring_title.contains(&lane_10_name),
+            "Bank radial for lane_idx=10 must show {lane_10_name}, got {ring_title}"
         );
         app.press_keys(["m"]).unwrap();
         assert!(app.effective_lane_muted(lane_10_id));
 
         // 3. Per-`(gesture_id, ParamAddress)` coalescing & ValueInput return_mode preservation.
         let ch = app.selected_channel;
-        app.apply_pointer_op(PointerOp::OpenContextMenu {
-            target: ContextMenuTarget::MixerChannel { channel: ch },
+        app.apply_pointer_op(PointerOp::OpenRadial {
+            target: RadialTarget::MixerChannel { channel: ch },
             anchor_x: 120.0,
             anchor_y: 120.0,
         })
         .unwrap();
-        app.press_keys(["s"]).unwrap();
         let rev_before = app.doc.revision();
-        app.apply_pointer_op(PointerOp::ScrubContextMenuParam {
+        app.apply_pointer_op(PointerOp::ScrubRadialPetal {
             index: 0,
             norm: 0.40,
         })
         .unwrap();
-        app.apply_pointer_op(PointerOp::ScrubContextMenuParam {
+        app.apply_pointer_op(PointerOp::ScrubRadialPetal {
             index: 1,
             norm: 0.75,
         })
@@ -3431,17 +3416,17 @@ mod tests {
             .unwrap();
         assert!((fader_norm - 0.40).abs() < 0.02);
 
-        // `=` on ParamBar opens ValueInput and returns to ContextMenu on Enter AND backdrop dismiss.
-        app.apply_pointer_op(PointerOp::OpenContextMenu {
-            target: ContextMenuTarget::MixerChannel { channel: ch },
+        // `=` on Sculpt petal opens ValueInput stacked over Radial and returns to Radial on backdrop dismiss.
+        app.apply_pointer_op(PointerOp::OpenRadial {
+            target: RadialTarget::MixerChannel { channel: ch },
             anchor_x: 120.0,
             anchor_y: 120.0,
         })
         .unwrap();
-        app.press_keys(["s", "="]).unwrap();
-        assert_eq!(app.input.mode, Mode::ValueInput);
+        app.press_keys(["="]).unwrap();
+        assert_eq!(app.mode_name(), "VALUE ENTRY");
         app.apply_pointer_op(PointerOp::DismissOverlay).unwrap();
-        assert_eq!(app.input.mode, Mode::ContextMenu);
+        assert_eq!(app.mode_name(), "RADIAL");
 
         // 4. Hard modal barrier blocks background ZoomDeck* & ScrollDeck while an overlay is open.
         app.arrange_ui.zoom = 1.0;
@@ -3459,7 +3444,7 @@ mod tests {
         .unwrap();
         assert!((app.arrange_ui.zoom - 1.0).abs() < 1e-6);
         assert_eq!(app.arrange_ui.step, step_before);
-        app.apply_pointer_op(PointerOp::CloseContextMenu).unwrap();
+        app.apply_pointer_op(PointerOp::CloseRadial).unwrap();
 
         // 5. Non-finite zoom sanitation & full zoom reset across New document boundary.
         app.arrange_ui.v_zoom = f32::NAN;

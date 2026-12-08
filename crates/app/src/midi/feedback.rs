@@ -99,7 +99,7 @@ impl App {
     /// Resolve up to 8 smart macro parameter targets for the user's current musical focus.
     pub fn focused_macro_targets(&self) -> Vec<(String, ParamAddress)> {
         // 0. If Song Properties is open, expose Song Conductor Tempo & Feel.
-        if self.input.mode == Mode::SongProperties {
+        if self.overlays.song_props().is_some() {
             return ConductorSlotParam::ALL
                 .iter()
                 .map(|&slot| {

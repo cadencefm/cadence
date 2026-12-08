@@ -15,18 +15,16 @@ impl App {
 
     /// Determine the most natural `MidiTarget` for 1-key MIDI Learn (`M`) based on current UI focus.
     pub fn learn_target_from_focus(&self) -> Option<(MidiTarget, String)> {
-        if self.input.mode == Mode::SongProperties {
-            if let Some(sp) = self.modal.song_props() {
-                let row = crate::song_props::SongPropRow::from_index(sp.cursor);
-                let slot = match row {
-                    crate::song_props::SongPropRow::Tempo => Some(ConductorSlotParam::Tempo),
-                    crate::song_props::SongPropRow::Feel => Some(ConductorSlotParam::Feel),
-                    _ => None,
-                };
-                if let Some(slot) = slot {
-                    let address = ParamAddress::Song { slot };
-                    return Some((MidiTarget::Param { address }, self.param_label(address)));
-                }
+        if let Some(sp) = self.overlays.song_props() {
+            let row = crate::song_props::SongPropRow::from_index(sp.cursor);
+            let slot = match row {
+                crate::song_props::SongPropRow::Tempo => Some(ConductorSlotParam::Tempo),
+                crate::song_props::SongPropRow::Feel => Some(ConductorSlotParam::Feel),
+                _ => None,
+            };
+            if let Some(slot) = slot {
+                let address = ParamAddress::Song { slot };
+                return Some((MidiTarget::Param { address }, self.param_label(address)));
             }
         }
         if self.macros_focused() {

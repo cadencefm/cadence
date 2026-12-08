@@ -738,8 +738,7 @@ impl App {
                     match entry.kind {
                         FileEntryKind::NewProject => {
                             if self.dirty() {
-                                self.modal = ActiveModal::None;
-                                self.input.mode = Mode::Confirm(ConfirmAction::New(None));
+                                self.open_confirm_overlay(ConfirmAction::New(None));
                                 self.status =
                                     "Unsaved changes · y / Enter discard and start new · Esc cancel"
                                         .into();
@@ -833,7 +832,7 @@ mod tests {
         app.open_file_hub(FileHubTab::Quick);
 
         let recent_labels: Vec<String> = app
-            .modal
+            .overlays
             .file_hub()
             .expect("file hub")
             .entries

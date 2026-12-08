@@ -89,11 +89,14 @@ impl App {
     /// Alt+Enter starts staging; when staging is empty it exits cleanly (matching `S`);
     /// when changes are staged it opens the Stage finish prompt (and a repeat Alt+Enter fires).
     fn toggle_staging(&mut self) -> Result<Outcome> {
+        let in_stage_radial = self
+            .radial()
+            .is_some_and(|r| r.leader() == Some(crate::RadialLeader::Stage));
         match self.staging.as_deref() {
             None => self.apply(Action::Stage),
             Some([]) => {
-                if self.input.mode == Mode::Stage {
-                    self.input.mode = self.take_resume_mode();
+                if in_stage_radial {
+                    self.close_radial();
                 }
                 let out = self.apply(Action::FinishStaging {
                     choice: StageChoice::Discard,
@@ -101,23 +104,14 @@ impl App {
                 self.status = "Exited staging".into();
                 Ok(out)
             }
-            Some(_) if self.input.mode == Mode::Stage => {
-                self.input.mode = self.take_resume_mode();
+            Some(_) if in_stage_radial => {
+                self.close_radial();
                 self.apply(Action::FinishStaging {
                     choice: StageChoice::Fire,
                 })
             }
             Some(_) => {
-                self.input.resume_mode = match self.input.mode {
-                    Mode::Jam => Some(Mode::Jam),
-                    Mode::Edit => Some(Mode::Edit),
-                    Mode::Insert => Some(Mode::Insert),
-                    _ => None,
-                };
-                self.input.mode = Mode::Stage;
-                self.status =
-                    "Staged change · Enter/f/S fire on the boundary · x discard · Esc keep staging"
-                        .into();
+                self.open_leader_radial(crate::RadialLeader::Stage);
                 Ok(Outcome::default())
             }
         }

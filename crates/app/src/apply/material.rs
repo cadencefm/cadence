@@ -1934,7 +1934,7 @@ impl App {
 
     pub(crate) fn request_delete_node(&mut self, id: Id) -> Result<Outcome> {
         let msg = self.node_delete_summary(id)?;
-        self.input.mode = Mode::Confirm(ConfirmAction::DeleteNode(id));
+        self.open_confirm_overlay(ConfirmAction::DeleteNode(id));
         self.status = format!("{msg} y confirm · Esc cancel");
         Ok(Outcome::default())
     }
@@ -2074,7 +2074,7 @@ impl App {
 
     pub(crate) fn request_delete_lane(&mut self, id: Id) -> Result<Outcome> {
         let msg = self.lane_delete_summary(id)?;
-        self.input.mode = Mode::Confirm(ConfirmAction::DeleteLane(id));
+        self.open_confirm_overlay(ConfirmAction::DeleteLane(id));
         self.status = format!("{msg} y confirm · Esc cancel");
         Ok(Outcome::default())
     }

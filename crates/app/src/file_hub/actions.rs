@@ -100,11 +100,11 @@ impl App {
         is_external_import: bool,
     ) -> Result<Outcome> {
         if self.dirty() {
-            self.close_modal_to(Mode::Confirm(if is_external_import {
+            self.open_confirm_overlay(if is_external_import {
                 ConfirmAction::ImportExternal(path)
             } else {
                 ConfirmAction::Open(path)
-            }));
+            });
             return Ok(Outcome::default());
         }
         let out = if is_external_import {
@@ -112,7 +112,7 @@ impl App {
         } else {
             self.apply(Action::Load { path })?
         };
-        self.close_modal();
+        self.overlays.take_file_hub();
         Ok(out)
     }
 
@@ -162,8 +162,7 @@ impl App {
     /// native Finder dialog), closing FileHub on success while preserving FileHub state on error.
     pub(super) fn load_file_hub_midi_profile(&mut self, path: &Path) -> Result<Outcome> {
         let out = self.load_midi_profile_from_path(path)?;
-        self.modal = ActiveModal::None;
-        self.input.mode = Mode::Normal;
+        self.overlays.take_file_hub();
         Ok(out)
     }
 
@@ -171,8 +170,7 @@ impl App {
     /// native Finder dialog), closing FileHub on success while preserving FileHub state on error.
     pub(super) fn load_file_hub_groove_bank(&mut self, path: &Path) -> Result<Outcome> {
         let out = self.load_filter_groove_bank_from_path(path)?;
-        self.modal = ActiveModal::None;
-        self.input.mode = Mode::Normal;
+        self.overlays.take_file_hub();
         Ok(out)
     }
 
@@ -185,7 +183,7 @@ impl App {
     }
 
     fn apply_export_dialog_result(&mut self, mode: ExportMode, path: PathBuf) -> Result<Outcome> {
-        let (scope, custom_bars, sample_rate) = self.modal.file_hub().map_or(
+        let (scope, custom_bars, sample_rate) = self.overlays.file_hub().map_or(
             (
                 ExportScopeKind::FullSong,
                 self.doc.project().bars as u32,
@@ -193,7 +191,7 @@ impl App {
             ),
             |h| (h.export_scope, h.export_custom_bars, h.export_sample_rate),
         );
-        if let Some(hub) = self.modal.file_hub_mut() {
+        if let Some(hub) = self.overlays.file_hub_mut() {
             hub.export_mode = mode;
             hub.export_dest = path.display().to_string();
         }
@@ -228,37 +226,36 @@ impl App {
                 }
             }
             FileDialogRequest::SaveProjectAs { .. } => {
-                if let Some(hub) = self.modal.file_hub_mut() {
+                if let Some(hub) = self.overlays.file_hub_mut() {
                     hub.save_as_path = path.display().to_string();
                 }
                 let out = self.apply(Action::Save { path })?;
-                self.input.mode = Mode::Normal;
-                self.modal = ActiveModal::None;
+                self.overlays.take_file_hub();
                 Ok(out)
             }
             FileDialogRequest::SaveBundleDir => {
-                if let Some(hub) = self.modal.file_hub_mut() {
+                if let Some(hub) = self.overlays.file_hub_mut() {
                     hub.bundle_dir = path.display().to_string();
                 }
                 self.save_portable_bundle_to(&path)?;
                 Ok(Outcome::default())
             }
             FileDialogRequest::SaveInstrumentPreset { .. } => {
-                if let Some(hub) = self.modal.file_hub_mut() {
+                if let Some(hub) = self.overlays.file_hub_mut() {
                     hub.preset_path = path.display().to_string();
                 }
                 self.save_active_instrument_preset(&path)?;
                 Ok(Outcome::default())
             }
             FileDialogRequest::SaveMidiProfile { .. } => {
-                if let Some(hub) = self.modal.file_hub_mut() {
+                if let Some(hub) = self.overlays.file_hub_mut() {
                     hub.midi_profile_path = path.display().to_string();
                 }
                 self.save_active_midi_profile(&path)?;
                 Ok(Outcome::default())
             }
             FileDialogRequest::SaveTake { .. } => {
-                if let Some(hub) = self.modal.file_hub_mut() {
+                if let Some(hub) = self.overlays.file_hub_mut() {
                     hub.take_path = path.display().to_string();
                 }
                 self.apply(Action::SaveTake { path: Some(path) })
@@ -299,8 +296,7 @@ impl App {
             .name
             .clone();
         let out = self.apply_loaded_instrument_preset(inst_id, preset)?;
-        self.modal = ActiveModal::None;
-        self.input.mode = Mode::Normal;
+        self.overlays.take_file_hub();
         if self.detail != Detail::Instrument(inst_id) || !self.deck_focused() {
             self.open_instrument(inst_id)?;
         }
@@ -459,13 +455,13 @@ impl App {
                         self.doc.save_path().clone()
                     };
                     let out = self.apply(Action::Save { path })?;
-                    self.input.mode = Mode::Normal;
+                    self.overlays.take_file_hub();
                     return Ok(out);
                 }
                 1 => {
                     let path = PathBuf::from(&hub.save_as_path);
                     let out = self.apply(Action::Save { path })?;
-                    self.input.mode = Mode::Normal;
+                    self.overlays.take_file_hub();
                     return Ok(out);
                 }
                 2 => {

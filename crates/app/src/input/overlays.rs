@@ -9,19 +9,17 @@ impl App {
     pub(crate) fn open_settings_overlay(&mut self) {
         self.settings_ui.cursor = 0;
         self.settings_ui.editing_values = false;
-        self.input.mode = Mode::Settings;
+        self.open_sheet_overlay(crate::state::ActiveOverlay::Settings);
     }
 
-    pub(super) fn handle_search_mode(
-        &mut self,
-        mut query: String,
-        key: KeyEvent,
-    ) -> Result<Outcome> {
+    pub(super) fn handle_search_overlay(&mut self, key: KeyEvent) -> Result<Outcome> {
+        let Some(mut query) = self.overlays.search_query().map(str::to_owned) else {
+            return Ok(Outcome::default());
+        };
         match key.code {
             KeyCode::Enter => {
                 self.query = query;
-                self.input.mode = Mode::Normal;
-                if let Some(origin) = self.modal.take_search_origin() {
+                if let Some((_, Some(origin))) = self.overlays.take_search() {
                     self.back.push(origin);
                     if self.back.len() > 32 {
                         self.back.remove(0);
@@ -46,7 +44,9 @@ impl App {
             }
             _ => {}
         }
-        self.input.mode = Mode::Search(query);
+        if let Some(slot) = self.overlays.search_query_mut() {
+            *slot = query;
+        }
         let first = self.visible_nodes().first().map(|n| n.id);
         if !self
             .visible_nodes()
@@ -62,6 +62,11 @@ impl App {
         let max_scroll = self.help_entry_count().saturating_sub(1);
         if self.help_ui.searching {
             match key.code {
+                KeyCode::Esc => {
+                    self.help_ui.searching = false;
+                    self.help_ui.query.clear();
+                    self.help_ui.overlay_scroll = 0;
+                }
                 KeyCode::Enter | KeyCode::Tab => self.help_ui.searching = false,
                 KeyCode::Backspace => {
                     self.help_ui.query.pop();
@@ -102,7 +107,7 @@ impl App {
             HelpVerb::Close => {
                 self.help_ui.searching = false;
                 self.help_ui.query.clear();
-                self.input.mode = self.take_resume_mode();
+                self.overlays.pop();
             }
             HelpVerb::StartSearch => {
                 self.help_ui.searching = true;
@@ -309,7 +314,7 @@ impl App {
                 return self.begin_settings_default_root_value_input(String::new());
             }
             SettingsRowTarget::Core(SettingsCoreRow::LateTolerance) => {
-                return self.begin_late_tolerance_value_input(String::new(), Mode::Settings);
+                return self.begin_late_tolerance_value_input(String::new());
             }
             SettingsRowTarget::Core(_) => {
                 return self.adjust_setting(1, false);
@@ -335,7 +340,7 @@ impl App {
         let max_scroll = self.inspect_overlay_lines().len().saturating_sub(1);
         match binding.verb {
             InspectVerb::ReloadSamples => {
-                if self.input.mode == Mode::Assets {
+                if self.show_assets() {
                     return self.apply(Action::ReloadSamples);
                 }
             }
@@ -373,10 +378,7 @@ impl App {
                 self.help_ui.tutorial_step = self.help_ui.tutorial_step.saturating_sub(1);
             }
             TutorialVerb::TryCommand => {
-                self.open_palette(
-                    TUTORIAL[self.help_ui.tutorial_step].2.into(),
-                    Some(Mode::Tutorial),
-                );
+                self.open_palette(TUTORIAL[self.help_ui.tutorial_step].2.into());
             }
         }
         Ok(Outcome::default())
@@ -398,7 +400,7 @@ impl App {
                 if !(matches!(action, ConfirmAction::Quit) && self.dirty()) {
                     return Ok(Outcome::default());
                 }
-                self.input.mode = Mode::Normal;
+                self.overlays.take_confirm();
                 if self.doc.is_untitled() {
                     self.open_file_hub(FileHubTab::Save);
                     return Ok(Outcome::default());
@@ -410,7 +412,7 @@ impl App {
                 Ok(out)
             }
             ConfirmVerb::Confirm => {
-                self.input.mode = Mode::Normal;
+                self.overlays.take_confirm();
                 match action {
                     ConfirmAction::Quit => Ok(Outcome {
                         quit: true,
@@ -421,7 +423,11 @@ impl App {
                     ConfirmAction::ImportExternal(path) => {
                         self.apply(Action::ImportExternal { path })
                     }
-                    ConfirmAction::LoadTake(path) => self.apply(Action::LoadTake { path }),
+                    ConfirmAction::LoadTake(path) => {
+                        let out = self.apply(Action::LoadTake { path })?;
+                        self.overlays.take_file_hub();
+                        Ok(out)
+                    }
                     ConfirmAction::DeleteChannel(channel) => {
                         self.apply(Action::DeleteChannel { channel })
                     }

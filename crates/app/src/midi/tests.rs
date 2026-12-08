@@ -561,7 +561,7 @@ fn midi_feedback_learn_and_add_mapping_cover_all_param_families_and_missing_chan
     // 4. ADD MIDI MAPPING picker includes all ParamAddress families (Rack, Zone, Module, Cable,
     //    Channel, Send, Effect, Node, Lane, Song, Section, plus ProjectMacro).
     app.open_midi_add_mapping_picker().unwrap();
-    let Some(picker) = app.modal.picker() else {
+    let Some(picker) = app.overlays.picker() else {
         panic!("expected ADD MIDI MAPPING picker");
     };
     let crate::picker::Purpose::MidiAddMapping { targets } = picker.purpose() else {

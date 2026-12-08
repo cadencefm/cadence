@@ -1323,6 +1323,64 @@ impl ParamAddress {
             None => true,
         }
     }
+
+    /// Short human-readable parameter name without parent entity prefix.
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::Rack { param, .. } => param.label(),
+            Self::Zone { param, .. } => param.label(),
+            Self::Module { param, .. } => param.label(),
+            Self::Cable { .. } => "Cable Amount",
+            Self::Channel { param, .. } => param.label(),
+            Self::Send { .. } => "Send",
+            Self::Effect { param, .. } => param.label(),
+            Self::Macro { .. } => "Macro",
+            Self::Node { param, .. } => param.label(),
+            Self::Lane { slot, .. } => slot.label(),
+            Self::Song { slot } | Self::Section { slot, .. } => slot.label(),
+        }
+    }
+
+    /// True when this parameter quantizes to discrete integer/choice/boolean/division steps.
+    pub fn is_discrete(self) -> bool {
+        match self {
+            Self::Rack { .. } => false,
+            Self::Zone { param, .. } => param.is_discrete(),
+            Self::Module { param, .. } => param.is_discrete(),
+            Self::Cable { .. }
+            | Self::Channel { .. }
+            | Self::Send { .. }
+            | Self::Macro { .. }
+            | Self::Song { .. }
+            | Self::Section { .. } => false,
+            Self::Effect { param, .. } => param.is_discrete(),
+            Self::Node { param, .. } => param.is_integer(),
+            Self::Lane { slot, .. } => slot.is_integer(),
+        }
+    }
+
+    /// True when this parameter's domain is sample-frame-indexed (`SampleStart`, `SampleEnd`, `LoopStart`, `LoopEnd`).
+    pub fn is_frame_based(self) -> bool {
+        matches!(self, Self::Module { param, .. } if param.is_frame_based())
+    }
+
+    /// True when this parameter's domain is symmetric around `0.0` (`norm == 0.5`),
+    /// such as stereo pan, bipolar cable attenuverter, transpose, fine tune, asymmetry, or EQ band gain.
+    pub fn is_bipolar(self) -> bool {
+        let is_sym = |(lo, hi): (f32, f32)| lo < 0.0 && (lo + hi).abs() < 1e-4;
+        match self {
+            Self::Rack { param, .. } => is_sym(param.range()),
+            Self::Zone { param, .. } => is_sym(param.range()),
+            Self::Module { param, .. } => !param.is_frame_based() && is_sym(param.range()),
+            Self::Cable { .. } => true,
+            Self::Channel { param, .. } => matches!(param, ChannelParam::Pan),
+            Self::Send { .. } | Self::Macro { .. } => false,
+            Self::Effect { param, .. } => !param.is_discrete() && is_sym(param.range()),
+            Self::Node { param, .. } => is_sym(param.bounds()),
+            Self::Lane { slot, .. } => is_sym(slot.bounds()),
+            Self::Song { slot } | Self::Section { slot, .. } => is_sym(slot.bounds()),
+        }
+    }
 }
 
 crate::define_choice_enum! {

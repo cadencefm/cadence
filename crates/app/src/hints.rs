@@ -667,49 +667,46 @@ pub const TUTORIAL: &[(&str, &str, &str)] = &[
 
 impl App {
     pub fn mode_name(&self) -> &'static str {
-        match self.input.mode {
-            Mode::Normal => "NORMAL",
-            Mode::Edit => "EDIT",
-            Mode::Insert => "STEP INSERT",
-            Mode::Jam => "JAM",
-            Mode::Stage => "STAGE",
-            Mode::Pick => "PICK",
-            Mode::ContextMenu => "CONTEXT MENU",
-            Mode::Authoring => "AUTHORING",
-            Mode::Create => "NEW",
-            Mode::Workflow => "WORKFLOW",
-            Mode::Browser => "SAMPLES",
-            Mode::PresetBrowser => "PRESETS",
-            Mode::GrooveBrowser => "FILTER GROOVES",
-            Mode::SongProperties if self.modal.song_props().is_some_and(|sp| sp.editing_values) => {
-                "SONG PROPS · EDIT"
-            }
-            Mode::SongProperties => "SONG PROPS",
-            Mode::ValueInput => "VALUE ENTRY",
-            Mode::Interpolation => "INTERPOLATION",
-            Mode::Palette => "PALETTE",
-            Mode::Search(_) => "SEARCH",
-            Mode::Go => "GO",
-            Mode::Transport => "TRANSPORT",
-            Mode::Window => "WINDOW",
-            Mode::Help => "HELP",
-            Mode::Settings if self.settings_ui.editing_values => "SETTINGS · EDIT",
-            Mode::Settings => "SETTINGS",
-            Mode::FileHub if self.modal.file_hub().is_some_and(|h| h.editing_export) => {
-                "FILES · EDIT"
-            }
-            Mode::FileHub => "FILES",
-            Mode::Inspect => "INSPECT",
-            Mode::Assets => "ASSETS",
-            Mode::Tutorial => "TUTORIAL",
-            Mode::Confirm(_) => "CONFIRM",
-            Mode::ArrangeViews => "ARRANGE VIEWS",
-            Mode::ArrangementInspect => "EVENT PROVENANCE",
+        use crate::state::{ActiveOverlay, WorkspaceMode};
+        match self.overlays.top() {
+            Some(ActiveOverlay::Confirm(_)) => "CONFIRM",
+            Some(ActiveOverlay::ValueInput(_)) => "VALUE ENTRY",
+            Some(ActiveOverlay::Radial(r)) => r.mode_name(),
+            Some(ActiveOverlay::Picker(_)) => "PICK",
+            Some(ActiveOverlay::Authoring { .. }) => "AUTHORING",
+            Some(ActiveOverlay::Create { .. }) => "NEW",
+            Some(ActiveOverlay::Workflow { .. }) => "WORKFLOW",
+            Some(ActiveOverlay::Browser(_)) => "SAMPLES",
+            Some(ActiveOverlay::PresetBrowser(_)) => "PRESETS",
+            Some(ActiveOverlay::GrooveBrowser(_)) => "FILTER GROOVES",
+            Some(ActiveOverlay::SongProperties(sp)) if sp.editing_values => "SONG PROPS · EDIT",
+            Some(ActiveOverlay::SongProperties(_)) => "SONG PROPS",
+            Some(ActiveOverlay::Palette(_)) => "PALETTE",
+            Some(ActiveOverlay::Search { .. }) => "SEARCH",
+            Some(ActiveOverlay::Help) => "HELP",
+            Some(ActiveOverlay::Settings) if self.settings_ui.editing_values => "SETTINGS · EDIT",
+            Some(ActiveOverlay::Settings) => "SETTINGS",
+            Some(ActiveOverlay::FileHub(h)) if h.editing_export => "FILES · EDIT",
+            Some(ActiveOverlay::FileHub(_)) => "FILES",
+            Some(ActiveOverlay::Inspect) => "INSPECT",
+            Some(ActiveOverlay::Assets) => "ASSETS",
+            Some(ActiveOverlay::Tutorial) => "TUTORIAL",
+            Some(ActiveOverlay::ArrangementInspect) => "EVENT PROVENANCE",
+            None => match self.input.workspace_mode {
+                WorkspaceMode::Normal => "NORMAL",
+                WorkspaceMode::Edit => "EDIT",
+                WorkspaceMode::Insert => "STEP INSERT",
+                WorkspaceMode::Jam => "JAM",
+            },
         }
     }
 
     pub fn hints(&self) -> Vec<(String, String)> {
-        if self.input.mode == Mode::Pick && !self.picker_searching() {
+        use crate::radial::RadialLeader;
+        use crate::state::{ActiveOverlay, WorkspaceMode};
+
+        if matches!(self.overlays.top(), Some(ActiveOverlay::Picker(_))) && !self.picker_searching()
+        {
             let choose = crate::picker::quick_digit_choose_hint(self.picker_visible_count());
             let esc = if !self.picker_query().is_empty() {
                 "clear filter"
@@ -727,47 +724,80 @@ impl App {
             items.push(("Esc".into(), esc.into()));
             return items;
         }
-        let pairs = match &self.input.mode {
-            Mode::Stage => vec![
-                ("Enter/f/S", "fire on boundary"),
-                ("x", "discard"),
-                ("Esc", "keep staging"),
-            ],
-            Mode::Jam if self.input.lane_layer.is_some() => vec![
-                ("1–9", "launch live override"),
-                ("lane key", "toggle override"),
-                ("Alt+x/c", "release/keep"),
-                ("other keys", "close layer"),
-                ("Esc", "back"),
-            ],
-            Mode::Jam if self.staging.is_some() => {
-                let mut hints = vec![("1–0", "section"), ("q–p", "stage lane")];
-                if self.jam_bank_count() > 1 {
-                    hints.push(("Tab", "bank"));
-                }
-                hints.extend([
-                    ("Enter", "fire staged"),
-                    ("Space", "play"),
-                    ("Esc", "leave"),
-                ]);
-                hints
+
+        let pairs: Vec<(&'static str, &'static str)> = match self.overlays.top() {
+            Some(ActiveOverlay::Confirm(ConfirmAction::Quit)) if self.dirty() => {
+                confirm_overlay_hints(true, self.doc.is_untitled())
             }
-            Mode::Jam => {
-                let mut hints = vec![("1–0", "section"), ("q–p", "lane")];
-                if self.jam_bank_count() > 1 {
-                    hints.push(("Tab", "bank"));
+            Some(ActiveOverlay::Confirm(_)) => confirm_overlay_hints(false, false),
+            Some(ActiveOverlay::ValueInput(_)) => vec![
+                ("Enter", "commit value"),
+                ("Esc", "cancel"),
+                ("Ctrl+u", "clear"),
+            ],
+            Some(ActiveOverlay::Radial(r)) => match r.leader() {
+                Some(RadialLeader::Stage) => vec![
+                    ("Enter/f/S", "fire on boundary"),
+                    ("x", "discard"),
+                    ("Esc", "keep staging"),
+                ],
+                Some(RadialLeader::Interpolation) => vec![
+                    ("h", "Hold"),
+                    ("r", "Ramp"),
+                    ("m", "node default"),
+                    ("Esc", "cancel"),
+                ],
+                Some(RadialLeader::Window) => {
+                    let mut items: Vec<(&'static str, &'static str)> =
+                        crate::keymap::WINDOW_PREFIX_BINDINGS
+                            .iter()
+                            .filter_map(|b| b.hint)
+                            .collect();
+                    items.push(("Esc", "cancel"));
+                    items
                 }
-                hints.extend([
-                    ("z–,", "notes"),
-                    ("Shift", "accent"),
-                    ("</>", "octave"),
-                    ("Alt+m/s/x/c", "mute/solo/rel/keep"),
-                    ("Bksp", "cancel queued"),
-                    ("Esc", "leave"),
-                ]);
-                hints
-            }
-            Mode::Create => vec![
+                Some(RadialLeader::ArrangeViews) => {
+                    let mut items: Vec<(&'static str, &'static str)> =
+                        crate::keymap::ARRANGE_VIEWS_PREFIX_BINDINGS
+                            .iter()
+                            .filter_map(|b| b.hint)
+                            .collect();
+                    items.push(("Esc", "cancel"));
+                    items
+                }
+                Some(RadialLeader::Transport) => {
+                    let mut items: Vec<(&'static str, &'static str)> =
+                        crate::keymap::TRANSPORT_PREFIX_BINDINGS
+                            .iter()
+                            .filter_map(|b| {
+                                let (k, desc) = b.hint?;
+                                if b.verb == crate::keymap::TransportVerb::ToggleTakeArmed
+                                    && self.takes.armed
+                                {
+                                    Some((k, "disarm take"))
+                                } else {
+                                    Some((k, desc))
+                                }
+                            })
+                            .collect();
+                    items.push(("Esc", "cancel"));
+                    items
+                }
+                Some(RadialLeader::Go) => crate::keymap::GO_PREFIX_BINDINGS
+                    .iter()
+                    .filter_map(|b| b.hint)
+                    .collect(),
+                None => vec![
+                    ("j/k", "move"),
+                    ("h/l H/L", "scrub"),
+                    ("0", "reset"),
+                    ("=/Enter", "exact/run"),
+                    (";", "bind/close"),
+                    ("Bksp", "up"),
+                    ("Esc", "close"),
+                ],
+            },
+            Some(ActiveOverlay::Create { .. }) => vec![
                 ("p", "placed lane"),
                 ("n/r/d/v/s/g/e/a", "node/derive"),
                 ("i/l/o/t", "song objects"),
@@ -775,8 +805,8 @@ impl App {
                 ("j/k", "select"),
                 ("Esc", "cancel"),
             ],
-            Mode::Browser => {
-                if self.modal.browser().is_some_and(|b| b.searching) {
+            Some(ActiveOverlay::Browser(b)) => {
+                if b.searching {
                     vec![
                         ("type", "filter"),
                         ("↑/↓", "select"),
@@ -802,7 +832,7 @@ impl App {
                     ]
                 }
             }
-            Mode::Workflow | Mode::Authoring => vec![
+            Some(ActiveOverlay::Workflow { .. } | ActiveOverlay::Authoring { .. }) => vec![
                 ("Enter", "accept field"),
                 ("Ctrl+Enter", "commit"),
                 ("j/k", "choose"),
@@ -810,8 +840,8 @@ impl App {
                 ("Shift+Tab", "back"),
                 ("Esc", "cancel"),
             ],
-            Mode::PresetBrowser => {
-                if self.modal.preset_browser().is_some_and(|p| p.searching) {
+            Some(ActiveOverlay::PresetBrowser(p)) => {
+                if p.searching {
                     vec![
                         ("type", "filter presets"),
                         ("↑/↓", "preview"),
@@ -831,11 +861,7 @@ impl App {
                         ("Enter", "load preset"),
                         (
                             "Esc",
-                            if self
-                                .modal
-                                .preset_browser()
-                                .is_some_and(|p| !p.query.is_empty())
-                            {
+                            if !p.query.is_empty() {
                                 "clear filter"
                             } else {
                                 "restore"
@@ -844,8 +870,8 @@ impl App {
                     ]
                 }
             }
-            Mode::GrooveBrowser => {
-                if self.modal.groove_browser().is_some_and(|g| g.searching) {
+            Some(ActiveOverlay::GrooveBrowser(g)) => {
+                if g.searching {
                     vec![
                         ("type", "filter grooves"),
                         ("↑/↓", "preview"),
@@ -864,11 +890,7 @@ impl App {
                         ("Enter", "load groove"),
                         (
                             "Esc",
-                            if self
-                                .modal
-                                .groove_browser()
-                                .is_some_and(|g| !g.query.is_empty())
-                            {
+                            if !g.query.is_empty() {
                                 "clear filter"
                             } else {
                                 "restore"
@@ -877,148 +899,67 @@ impl App {
                     ]
                 }
             }
-            Mode::SongProperties
-                if self
-                    .modal
-                    .song_props()
-                    .is_some_and(|sp| sp.title_buf.is_some()) =>
-            {
-                vec![
-                    ("type", "song title"),
-                    ("Enter", "rename"),
-                    ("Ctrl+u", "clear"),
-                    ("Esc", "cancel"),
-                ]
-            }
-            Mode::SongProperties if self.modal.song_props().is_some_and(|sp| sp.editing_values) => {
-                song_props_overlay_hints(true)
-            }
-            Mode::SongProperties => song_props_overlay_hints(false),
-            Mode::ValueInput => vec![
-                ("Enter", "commit value"),
-                ("Esc", "cancel"),
+            Some(ActiveOverlay::SongProperties(sp)) if sp.title_buf.is_some() => vec![
+                ("type", "song title"),
+                ("Enter", "rename"),
                 ("Ctrl+u", "clear"),
-            ],
-            Mode::Interpolation => vec![
-                ("h", "Hold"),
-                ("r", "Ramp"),
-                ("m", "toggle Hold/Ramp"),
-                ("Enter", "keep"),
                 ("Esc", "cancel"),
             ],
-            Mode::Palette => vec![
+            Some(ActiveOverlay::SongProperties(sp)) => song_props_overlay_hints(sp.editing_values),
+            Some(ActiveOverlay::Palette(_)) => vec![
                 ("type", "fuzzy search"),
                 ("↑/↓ Tab", "select"),
                 ("Enter", "run"),
                 ("Ctrl+u", "clear"),
                 ("Esc", "close"),
             ],
-            Mode::ContextMenu => vec![
-                ("j/k", "move"),
-                ("h/l", "scrub/sub"),
-                ("H/L", "coarse"),
-                ("Enter", "run/exact"),
-                ("Bksp", "reset/back"),
-                ("Esc/;", "close"),
-            ],
-            Mode::Window => {
-                let mut items: Vec<(&'static str, &'static str)> =
-                    crate::keymap::WINDOW_PREFIX_BINDINGS
-                        .iter()
-                        .filter_map(|b| b.hint)
-                        .collect();
-                items.push(("Esc", "cancel"));
-                items
-            }
-            Mode::Search(_) => vec![
+            Some(ActiveOverlay::Search { .. }) => vec![
                 ("type", "filter"),
                 ("↑/↓", "select"),
                 ("Enter", "keep"),
                 ("Esc", "clear"),
             ],
-            Mode::ArrangeViews => {
-                let mut items: Vec<(&'static str, &'static str)> =
-                    crate::keymap::ARRANGE_VIEWS_PREFIX_BINDINGS
-                        .iter()
-                        .filter_map(|b| b.hint)
-                        .collect();
-                items.push(("Esc", "cancel"));
-                items
-            }
-            Mode::ArrangementInspect => vec![
+            Some(ActiveOverlay::ArrangementInspect) => vec![
                 ("j/k", "source row"),
                 ("s/Enter", "follow source"),
                 ("o", "local occurrence"),
                 ("i", "instrument"),
                 ("Esc", "back"),
             ],
-            Mode::Transport => {
-                let mut items: Vec<(&'static str, &'static str)> =
-                    crate::keymap::TRANSPORT_PREFIX_BINDINGS
-                        .iter()
-                        .filter_map(|b| {
-                            let (k, desc) = b.hint?;
-                            if b.verb == crate::keymap::TransportVerb::ToggleTakeArmed
-                                && self.takes.armed
-                            {
-                                Some((k, "disarm take"))
-                            } else {
-                                Some((k, desc))
-                            }
-                        })
-                        .collect();
-                items.push(("Esc", "cancel"));
-                items
-            }
-            Mode::Go => crate::keymap::GO_PREFIX_BINDINGS
-                .iter()
-                .filter_map(|b| b.hint)
-                .collect(),
-            Mode::Help if self.help_ui.searching => vec![
+            Some(ActiveOverlay::Help) if self.help_ui.searching => vec![
                 ("type", "filter help"),
                 ("↑/↓", "scroll"),
                 ("Enter", "apply filter"),
                 ("Ctrl+u", "clear"),
                 ("Esc", "clear search"),
             ],
-            Mode::Help => help_overlay_hints(!self.help_ui.query.is_empty()),
-            Mode::Settings if self.settings_ui.editing.is_some() => vec![
+            Some(ActiveOverlay::Help) => help_overlay_hints(!self.help_ui.query.is_empty()),
+            Some(ActiveOverlay::Settings) if self.settings_ui.editing.is_some() => vec![
                 ("type", "folder path"),
                 ("Enter", "add dir"),
                 ("Ctrl+u", "clear"),
                 ("Esc", "cancel"),
             ],
-            Mode::Settings if self.settings_ui.editing_values => settings_overlay_hints(true),
-            Mode::Settings => settings_overlay_hints(false),
-            Mode::FileHub if self.modal.file_hub().is_some_and(|h| h.searching) => vec![
+            Some(ActiveOverlay::Settings) => {
+                settings_overlay_hints(self.settings_ui.editing_values)
+            }
+            Some(ActiveOverlay::FileHub(h)) if h.searching => vec![
                 ("type", "filter"),
                 ("↑/↓", "select"),
                 ("Enter", "apply filter"),
                 ("Ctrl+u", "clear"),
                 ("Esc", "clear search"),
             ],
-            Mode::FileHub
-                if self
-                    .modal
-                    .file_hub()
-                    .is_some_and(|h| h.editing_field.is_some()) =>
-            {
-                vec![
-                    ("type", "path"),
-                    ("Enter", "apply path"),
-                    ("Ctrl+u", "clear"),
-                    ("Esc", "cancel"),
-                ]
-            }
-            Mode::FileHub if self.modal.file_hub().is_some_and(|h| h.editing_export) => {
-                file_hub_export_hints(true)
-            }
-            Mode::FileHub => {
+            Some(ActiveOverlay::FileHub(h)) if h.editing_field.is_some() => vec![
+                ("type", "path"),
+                ("Enter", "apply path"),
+                ("Ctrl+u", "clear"),
+                ("Esc", "cancel"),
+            ],
+            Some(ActiveOverlay::FileHub(h)) if h.editing_export => file_hub_export_hints(true),
+            Some(ActiveOverlay::FileHub(h)) => {
                 use crate::file_hub::FileHubTab;
-                let (tab, has_query) = self
-                    .modal
-                    .file_hub()
-                    .map_or((FileHubTab::Quick, false), |h| (h.tab, !h.query.is_empty()));
+                let (tab, has_query) = (h.tab, !h.query.is_empty());
                 let mut items = vec![("H/L 1–5", "tab"), ("j/k", "select")];
                 match tab {
                     FileHubTab::Quick => {
@@ -1055,52 +996,83 @@ impl App {
                 ]);
                 items
             }
-            Mode::Inspect => inspect_overlay_hints(false),
-            Mode::Assets => inspect_overlay_hints(true),
-            Mode::Tutorial => tutorial_overlay_hints(),
-            Mode::Confirm(ConfirmAction::Quit) if self.dirty() => {
-                confirm_overlay_hints(true, self.doc.is_untitled())
-            }
-            Mode::Confirm(_) => confirm_overlay_hints(false, false),
-            Mode::Insert => vec![
-                ("1–8", "degree"),
-                ("z–,", "piano notes"),
-                ("Shift", "accent"),
-                ("</>", "octave"),
-                (".", "rest"),
-                ("Esc", "normal"),
-            ],
-            Mode::Pick if self.picker_searching() => vec![
+            Some(ActiveOverlay::Inspect) => inspect_overlay_hints(false),
+            Some(ActiveOverlay::Assets) => inspect_overlay_hints(true),
+            Some(ActiveOverlay::Tutorial) => tutorial_overlay_hints(),
+            Some(ActiveOverlay::Picker(_)) => vec![
                 ("type", "filter"),
                 ("↑/↓", "select"),
                 ("Enter", "apply filter"),
                 ("Ctrl+u", "clear"),
                 ("Esc", "clear search"),
             ],
-            Mode::Pick => unreachable!("non-searching Mode::Pick handled above"),
-            Mode::Edit => edit_hints_for_scope(self.normal_scope()),
-            Mode::Normal if self.staging.is_some() => vec![
-                ("S/Alt+Enter", "fire"),
-                ("u", "pop"),
-                ("Esc", "discard"),
-                ("Alt+m/s/x", "stage lane"),
-                ("Alt+1–0", "stage section"),
-            ],
-            Mode::Normal => {
-                let flags = NormalHintFlags {
-                    on_chain: matches!(
-                        self.selected_control().map(|c| c.target),
-                        Some(ControlTarget::Chain { .. })
-                    ),
-                    recording: self.recording.is_active(),
-                    visual_take: self.takes.visual_anchor.is_some(),
-                    take_armed: self.takes.armed,
-                    pattern_nudgable: self
-                        .selected_node_object()
-                        .is_some_and(|n| n.body.nudged(1, false).is_some()),
-                };
-                normal_hints_for_scope(self.normal_scope(), flags)
-            }
+            None => match self.input.workspace_mode {
+                WorkspaceMode::Jam if self.input.lane_layer.is_some() => vec![
+                    ("1–9", "launch live override"),
+                    ("lane key", "toggle override"),
+                    ("Alt+x/c", "release/keep"),
+                    ("other keys", "close layer"),
+                    ("Esc", "back"),
+                ],
+                WorkspaceMode::Jam if self.staging.is_some() => {
+                    let mut hints = vec![("1–0", "section"), ("q–p", "stage lane")];
+                    if self.jam_bank_count() > 1 {
+                        hints.push(("Tab", "bank"));
+                    }
+                    hints.extend([
+                        ("Enter", "fire staged"),
+                        ("Space", "play"),
+                        ("Esc", "leave"),
+                    ]);
+                    hints
+                }
+                WorkspaceMode::Jam => {
+                    let mut hints = vec![("1–0", "section"), ("q–p", "lane")];
+                    if self.jam_bank_count() > 1 {
+                        hints.push(("Tab", "bank"));
+                    }
+                    hints.extend([
+                        ("z–,", "notes"),
+                        ("Shift", "accent"),
+                        ("</>", "octave"),
+                        ("Alt+m/s/x/c", "mute/solo/rel/keep"),
+                        ("Bksp", "cancel queued"),
+                        ("Esc", "leave"),
+                    ]);
+                    hints
+                }
+                WorkspaceMode::Insert => vec![
+                    ("1–8", "degree"),
+                    ("z–,", "piano notes"),
+                    ("Shift", "accent"),
+                    ("</>", "octave"),
+                    (".", "rest"),
+                    ("Esc", "normal"),
+                ],
+                WorkspaceMode::Edit => edit_hints_for_scope(self.normal_scope()),
+                WorkspaceMode::Normal if self.staging.is_some() => vec![
+                    ("S/Alt+Enter", "fire"),
+                    ("u", "pop"),
+                    ("Esc", "discard"),
+                    ("Alt+m/s/x", "stage lane"),
+                    ("Alt+1–0", "stage section"),
+                ],
+                WorkspaceMode::Normal => {
+                    let flags = NormalHintFlags {
+                        on_chain: matches!(
+                            self.selected_control().map(|c| c.target),
+                            Some(ControlTarget::Chain { .. })
+                        ),
+                        recording: self.recording.is_active(),
+                        visual_take: self.takes.visual_anchor.is_some(),
+                        take_armed: self.takes.armed,
+                        pattern_nudgable: self
+                            .selected_node_object()
+                            .is_some_and(|n| n.body.nudged(1, false).is_some()),
+                    };
+                    normal_hints_for_scope(self.normal_scope(), flags)
+                }
+            },
         };
         pairs
             .into_iter()
@@ -1229,7 +1201,7 @@ mod tests {
 
         // Context picker does NOT support audition -> no ("A", "audition") hint.
         app.open_placement_context_picker(pl_id).unwrap();
-        assert_eq!(app.input.mode, Mode::Pick);
+        assert_eq!(app.mode_name(), "PICK");
         assert!(
             !app.hints().iter().any(|(k, d)| k == "A" && d == "audition"),
             "Placement context picker must not advertise audition"
@@ -1239,7 +1211,7 @@ mod tests {
 
         // Replace lane instrument picker DOES support audition -> ("A", "audition") shown.
         app.open_replace_lane_instrument(lane_id).unwrap();
-        assert_eq!(app.input.mode, Mode::Pick);
+        assert_eq!(app.mode_name(), "PICK");
         assert!(
             app.hints().iter().any(|(k, d)| k == "A" && d == "audition"),
             "Instrument picker must advertise audition"

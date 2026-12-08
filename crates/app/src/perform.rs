@@ -1,6 +1,6 @@
 //! Performing: launching nodes over the arrangement, live mute and solo,
 //! live parameter values, staging, and live edits on the single performance clock.
-use super::{Action, App, KeyCode, KeyEvent, Mode, Outcome};
+use super::{Action, App, Outcome};
 use anyhow::{ensure, Context, Result};
 use cadence_core::live::{beats_until_in, position_label_in, Change, Landed, StagedChange};
 use cadence_core::material::{
@@ -1280,7 +1280,7 @@ impl App {
             return Ok(Outcome::default());
         };
         if !self.takes.saved && !take.events.is_empty() {
-            self.input.mode = Mode::Confirm(super::ConfirmAction::DiscardTake);
+            self.open_confirm_overlay(super::ConfirmAction::DiscardTake);
             self.status = format!(
                 "Discard unsaved take ({} event{})? y/Enter confirm · Esc cancel",
                 take.events.len(),
@@ -1401,16 +1401,16 @@ impl App {
                 .is_some_and(|take| !take.events.is_empty())
     }
 
-    /// Guard interactive take loading behind `Mode::Confirm` whenever an unsaved take has
-    /// recorded events, closing any open FileHub modal cleanly.
+    /// Guard interactive take loading behind `Confirm` whenever an unsaved take has
+    /// recorded events, stacking above any open FileHub modal cleanly.
     pub(crate) fn load_or_confirm_take(&mut self, path: std::path::PathBuf) -> Result<Outcome> {
         if self.has_unsaved_take_events() {
-            self.close_modal_to(Mode::Confirm(super::ConfirmAction::LoadTake(path)));
+            self.open_confirm_overlay(super::ConfirmAction::LoadTake(path));
             self.status = "Unsaved take · y / Enter seal & load new take · Esc cancel".into();
             return Ok(Outcome::default());
         }
         let out = self.apply(Action::LoadTake { path })?;
-        self.close_modal();
+        self.overlays.take_file_hub();
         Ok(out)
     }
 
@@ -1637,23 +1637,6 @@ impl App {
             .active
             .as_ref()
             .map(|t| (t.start_step(), t.len()))
-    }
-
-    /// The finishing prefix after `Alt+Enter` while changes are staged.
-    pub(super) fn handle_stage_prefix(&mut self, key: KeyEvent) -> Result<Outcome> {
-        self.input.mode = self.take_resume_mode();
-        match key.code {
-            KeyCode::Enter | KeyCode::Char('f' | 'S') => self.apply(Action::FinishStaging {
-                choice: StageChoice::Fire,
-            }),
-            KeyCode::Char('x' | 'd') => self.apply(Action::FinishStaging {
-                choice: StageChoice::Discard,
-            }),
-            _ => {
-                self.status = "Still staging · Alt+Enter or S finishes".into();
-                Ok(Outcome::default())
-            }
-        }
     }
 
     /// MIDI input: MIDI Learn, universal MMC transport, profile/user CC/Note mappings,

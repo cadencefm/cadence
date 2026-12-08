@@ -109,7 +109,7 @@ impl App {
         let would_discard =
             self.midi.custom_profile.is_some() || !self.config.midi_mappings.is_empty();
         if would_discard {
-            self.input.mode = Mode::Confirm(ConfirmAction::SwitchMidiProfile(prof.id));
+            self.open_confirm_overlay(ConfirmAction::SwitchMidiProfile(prof.id));
             self.status = format!(
                 "Confirm switch to {} · y / Enter confirm · Esc cancel",
                 prof.name
@@ -338,7 +338,7 @@ impl App {
         if self.config.midi_mappings.is_empty() {
             self.status = "No user MIDI mappings to clear".into();
         } else {
-            self.input.mode = Mode::Confirm(ConfirmAction::ClearMidiMappings);
+            self.open_confirm_overlay(ConfirmAction::ClearMidiMappings);
             self.status = format!(
                 "Clear {} user MIDI mapping(s)? y / Enter confirm · Esc cancel",
                 self.config.midi_mappings.len()

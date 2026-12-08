@@ -592,7 +592,7 @@ impl App {
     pub(crate) fn begin_create(&mut self) -> Result<Outcome> {
         self.clear_entry_state();
         let origin = Some(self.navigation());
-        self.enter_modal(Mode::Create, ActiveModal::Create { cursor: 0, origin });
+        self.open_sheet_overlay(ActiveOverlay::Create { cursor: 0, origin });
         Ok(self.release_held())
     }
 
@@ -616,7 +616,7 @@ impl App {
                     detail: detail.into(),
                 })
                 .collect(),
-            selected: Some(self.modal.create_cursor().min(CREATE_CHOICES.len() - 1)),
+            selected: Some(self.overlays.create_cursor().min(CREATE_CHOICES.len() - 1)),
             summary: "Choose a type; the pending form is cancellable and commits once.".into(),
             preview: Vec::new(),
             error: None,
@@ -647,19 +647,19 @@ impl App {
         }
         let chosen = match key.code {
             KeyCode::Char('j') | KeyCode::Down => {
-                if let Some(c) = self.modal.create_cursor_mut() {
+                if let Some(c) = self.overlays.create_cursor_mut() {
                     *c = (*c + 1).min(CREATE_CHOICES.len() - 1);
                 }
                 None
             }
             KeyCode::Char('k') | KeyCode::Up => {
-                if let Some(c) = self.modal.create_cursor_mut() {
+                if let Some(c) = self.overlays.create_cursor_mut() {
                     *c = c.saturating_sub(1);
                 }
                 None
             }
             KeyCode::Enter => {
-                Some(CREATE_CHOICES[self.modal.create_cursor().min(CREATE_CHOICES.len() - 1)].0)
+                Some(CREATE_CHOICES[self.overlays.create_cursor().min(CREATE_CHOICES.len() - 1)].0)
             }
             KeyCode::Char(c) => {
                 let lower = c.to_ascii_lowercase();
@@ -671,19 +671,17 @@ impl App {
             _ => None,
         };
         if let Some(choice) = chosen {
-            let origin = self.modal.take_origin();
+            let origin = self.overlays.take_top_origin();
             if let Some(draft) = Draft::new_node_for_key(choice, self.doc.project()) {
-                self.modal = ActiveModal::Authoring {
+                self.open_sheet_overlay(ActiveOverlay::Authoring {
                     draft: Box::new(draft),
                     origin,
-                };
-                self.input.mode = Mode::Authoring;
+                });
             } else if choice == 'a' {
-                self.modal = ActiveModal::Authoring {
+                self.open_sheet_overlay(ActiveOverlay::Authoring {
                     draft: Box::new(Draft::derive(self.selected_node)),
                     origin,
-                };
-                self.input.mode = Mode::Authoring;
+                });
             } else {
                 let kind = match choice {
                     'i' => WorkflowKind::Instrument,
@@ -724,11 +722,10 @@ impl App {
                 kind.title()
             ),
         };
-        self.modal = ActiveModal::Workflow {
+        self.open_sheet_overlay(ActiveOverlay::Workflow {
             draft: Box::new(draft),
             origin,
-        };
-        self.input.mode = Mode::Workflow;
+        });
         self.status = status;
     }
 
@@ -750,10 +747,18 @@ impl App {
     }
 
     pub(crate) fn cancel_workflow_origin(&mut self) {
-        let origin = self.modal.take_origin();
-        self.modal = ActiveModal::None;
+        let origin = self.overlays.take_top_origin();
+        if matches!(
+            self.overlays.top(),
+            Some(
+                ActiveOverlay::Create { .. }
+                    | ActiveOverlay::Authoring { .. }
+                    | ActiveOverlay::Workflow { .. }
+            )
+        ) {
+            self.overlays.pop();
+        }
         self.input.count = None;
-        self.input.mode = Mode::Normal;
         if let Some(origin) = origin {
             self.restore_navigation(origin);
         }
@@ -761,9 +766,10 @@ impl App {
     }
 
     pub(crate) fn handle_workflow(&mut self, key: KeyEvent) -> Result<Outcome> {
-        let (mut draft, origin) = self.modal.take_workflow().context("Workflow missing")?;
+        let (mut draft, origin) = self.overlays.take_workflow().context("Workflow missing")?;
         let outcome = draft.handle_key(self.doc.project(), key);
-        self.modal = ActiveModal::Workflow { draft, origin };
+        self.overlays
+            .open_sheet(ActiveOverlay::Workflow { draft, origin });
         self.apply_workflow_outcome(outcome)
     }
 
@@ -801,10 +807,9 @@ impl App {
                 Ok(outcome) => Ok(outcome),
                 Err(error) => {
                     let message = format!("{error:#}");
-                    if let Some(draft) = self.modal.workflow_mut() {
+                    if let Some(draft) = self.overlays.workflow_mut() {
                         draft.set_error(message.clone());
                     }
-                    self.input.mode = Mode::Workflow;
                     self.status = message;
                     Ok(Outcome::default())
                 }
@@ -812,18 +817,14 @@ impl App {
         }
     }
 
-    /// Populate `DraftField::SampleFolder` on an active `Mode::Workflow` draft from a native OS
+    /// Populate `DraftField::SampleFolder` on an active `Workflow` draft from a native OS
     /// folder dialog selection.
     pub fn apply_workflow_sample_folder(&mut self, path: PathBuf) -> Result<Outcome> {
-        ensure!(
-            self.input.mode == Mode::Workflow,
-            "No active workflow draft awaiting a sample folder"
-        );
-        let display = path.to_string_lossy().into_owned();
         let draft = self
-            .modal
+            .overlays
             .workflow_mut()
-            .context("Workflow draft missing")?;
+            .context("No active workflow draft awaiting a sample folder")?;
+        let display = path.to_string_lossy().into_owned();
         ensure!(
             draft.active_field() == DraftField::SampleFolder,
             "Active workflow field is not SampleFolder"
@@ -839,8 +840,12 @@ impl App {
             outcome.merge(restored);
         }
         outcome.merge(self.stop_preview_audition_silent());
-        self.input.mode = Mode::Normal;
-        self.modal = ActiveModal::None;
+        if matches!(
+            self.overlays.top(),
+            Some(ActiveOverlay::Workflow { .. } | ActiveOverlay::Authoring { .. })
+        ) {
+            self.overlays.pop();
+        }
         Ok(outcome)
     }
 
@@ -849,7 +854,7 @@ impl App {
         // Delegate single-action workflows directly to their authoritative SPOT actions.
         match plan {
             WorkflowPlan::RenameInstrument { instrument, name } => {
-                if let Some(origin) = self.modal.take_origin() {
+                if let Some(origin) = self.overlays.take_top_origin() {
                     self.restore_navigation(origin);
                 }
                 let out = self.apply(Action::RenameInstrument {
@@ -859,7 +864,7 @@ impl App {
                 return self.finish_workflow_action(out);
             }
             WorkflowPlan::RenameLane { lane, name } => {
-                if let Some(origin) = self.modal.take_origin() {
+                if let Some(origin) = self.overlays.take_top_origin() {
                     self.restore_navigation(origin);
                 }
                 let out = self.apply(Action::RenameLane {
@@ -869,7 +874,7 @@ impl App {
                 return self.finish_workflow_action(out);
             }
             WorkflowPlan::EditLaunchable { lane, entry } => {
-                if let Some(origin) = self.modal.take_origin() {
+                if let Some(origin) = self.overlays.take_top_origin() {
                     self.restore_navigation(origin);
                 }
                 let out = self.apply(Action::AddLaunchable {
@@ -895,7 +900,7 @@ impl App {
                 start,
                 length,
             } => {
-                if let Some(origin) = self.modal.take_origin() {
+                if let Some(origin) = self.overlays.take_top_origin() {
                     self.restore_navigation(origin);
                 }
                 let out = self.apply(Action::FreezeNode {
@@ -907,7 +912,7 @@ impl App {
                 return self.finish_workflow_action(out);
             }
             WorkflowPlan::RenameChannel { channel, name } => {
-                if let Some(origin) = self.modal.take_origin() {
+                if let Some(origin) = self.overlays.take_top_origin() {
                     self.restore_navigation(origin);
                 }
                 let out = self.apply(Action::RenameChannel {
@@ -917,7 +922,7 @@ impl App {
                 return self.finish_workflow_action(out);
             }
             WorkflowPlan::RenameEffect { device, name } => {
-                if let Some(origin) = self.modal.take_origin() {
+                if let Some(origin) = self.overlays.take_top_origin() {
                     self.restore_navigation(origin);
                 }
                 let out = self.apply(Action::RenameEffect {
@@ -927,7 +932,7 @@ impl App {
                 return self.finish_workflow_action(out);
             }
             WorkflowPlan::RenameMacro { index, name } => {
-                if let Some(origin) = self.modal.take_origin() {
+                if let Some(origin) = self.overlays.take_top_origin() {
                     self.restore_navigation(origin);
                 }
                 let out = self.apply(Action::RenameMacro {
@@ -937,7 +942,7 @@ impl App {
                 return self.finish_workflow_action(out);
             }
             WorkflowPlan::Effect { channel, kind } => {
-                if let Some(origin) = self.modal.take_origin() {
+                if let Some(origin) = self.overlays.take_top_origin() {
                     self.restore_navigation(origin);
                 }
                 let out = self.apply(Action::AddEffect {
@@ -951,7 +956,7 @@ impl App {
                 channel,
                 position,
             } => {
-                if let Some(origin) = self.modal.take_origin() {
+                if let Some(origin) = self.overlays.take_top_origin() {
                     self.restore_navigation(origin);
                 }
                 let out = self.apply(Action::MoveEffect {
@@ -970,7 +975,7 @@ impl App {
                 target: ChannelChoice::Existing(ret_id),
                 amount,
             } if *amount <= 0.0001 => {
-                if let Some(origin) = self.modal.take_origin() {
+                if let Some(origin) = self.overlays.take_top_origin() {
                     self.restore_navigation(origin);
                 }
                 let out = self.apply(Action::SetChannelSend {
@@ -981,7 +986,7 @@ impl App {
                 return self.finish_workflow_action(out);
             }
             WorkflowPlan::ZoneImportFolder { instrument, folder } => {
-                if let Some(origin) = self.modal.take_origin() {
+                if let Some(origin) = self.overlays.take_top_origin() {
                     self.restore_navigation(origin);
                 }
                 let out = self.apply_zone_import_folder(Some(*instrument), folder.clone())?;
@@ -992,7 +997,7 @@ impl App {
                 name,
                 category,
             } => {
-                if let Some(origin) = self.modal.take_origin() {
+                if let Some(origin) = self.overlays.take_top_origin() {
                     self.restore_navigation(origin);
                 }
                 let slug = crate::bounce::slugify_bounce(name);
@@ -1015,7 +1020,7 @@ impl App {
                 create_lane,
                 target,
             } => {
-                if let Some(origin) = self.modal.take_origin() {
+                if let Some(origin) = self.overlays.take_top_origin() {
                     self.restore_navigation(origin);
                 }
                 let out = self.apply(Action::Bounce {
@@ -1033,7 +1038,7 @@ impl App {
                 place_in_arrange,
                 target,
             } => {
-                if let Some(origin) = self.modal.take_origin() {
+                if let Some(origin) = self.overlays.take_top_origin() {
                     self.restore_navigation(origin);
                 }
                 let out = self.apply(Action::StartAudioRecord {
@@ -1289,9 +1294,13 @@ impl App {
             outcome.merge(restored);
         }
         outcome.merge(self.stop_preview_audition_silent());
-        let origin = self.modal.take_origin();
-        self.modal = ActiveModal::None;
-        self.input.mode = Mode::Normal;
+        let origin = self.overlays.take_top_origin();
+        if matches!(
+            self.overlays.top(),
+            Some(ActiveOverlay::Workflow { .. } | ActiveOverlay::Authoring { .. })
+        ) {
+            self.overlays.pop();
+        }
         if let Some(origin) = origin {
             self.restore_navigation(origin);
         }
@@ -1328,7 +1337,7 @@ impl App {
             if selected.new_node && matches!(plan, WorkflowPlan::PlacedLane(_)) {
                 if let Some(node) = selected.node {
                     self.select_node(node)?;
-                    self.input.mode = Mode::Insert;
+                    self.input.workspace_mode = crate::state::WorkspaceMode::Insert;
                     self.status = "Lane created · enter notes · Esc returns to Normal".into();
                 }
             }
@@ -1350,7 +1359,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::CREATE_CHOICES;
-    use crate::{App, Mode, WorkflowKind};
+    use crate::{App, WorkflowKind};
     use cadence_core::material::Project;
     use std::collections::HashSet;
 
@@ -1390,18 +1399,18 @@ mod tests {
         let mut app = App::new_in_memory(Project::demo(), "wf-spot.json".into()).unwrap();
 
         app.open_bounce_dialog().unwrap();
-        assert_eq!(app.input.mode, Mode::Workflow);
+        assert_eq!(app.mode_name(), "WORKFLOW");
         assert_eq!(
-            app.modal.workflow().map(|w| w.kind()),
+            app.overlays.workflow().map(|w| w.kind()),
             Some(WorkflowKind::Bounce)
         );
         assert!(app.status.contains("Bounce · Enter bounces now"));
         assert!(app.status.contains("l arrange lane"));
 
         app.open_record_dialog().unwrap();
-        assert_eq!(app.input.mode, Mode::Workflow);
+        assert_eq!(app.mode_name(), "WORKFLOW");
         assert_eq!(
-            app.modal.workflow().map(|w| w.kind()),
+            app.overlays.workflow().map(|w| w.kind()),
             Some(WorkflowKind::Record)
         );
         assert!(app.status.contains("Record Audio · Enter starts now"));
@@ -1515,14 +1524,14 @@ mod tests {
         app.begin_workflow(WorkflowKind::PlacedLane).unwrap();
         app.handle_workflow(ctrl_enter).unwrap();
         assert_eq!(app.doc.project().lanes.len(), lanes_before + 1);
-        assert_eq!(app.input.mode, Mode::Insert);
+        assert_eq!(app.mode_name(), "STEP INSERT");
         let new_lane = app.doc.project().lanes.last().unwrap();
         assert_eq!(new_lane.placements.len(), 1);
         let inline_notes = app
             .node(new_lane.placements[0].node)
             .expect("inline Notes node survives GC");
         assert!(inline_notes.name.is_none());
-        app.input.mode = Mode::Normal;
+        app.input.workspace_mode = crate::state::WorkspaceMode::Normal;
 
         // 2. Section + EditSection commit and preserve all 4 ConductorSlots (key, harmony, tempo, feel).
         app.arrange_ui.step = next_free_step;

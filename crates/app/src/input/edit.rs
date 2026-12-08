@@ -39,7 +39,7 @@ impl App {
             }
         }
         self.input.count = None;
-        self.input.mode = Mode::Edit;
+        self.input.workspace_mode = crate::state::WorkspaceMode::Edit;
         self.status = match scope {
             NormalScope::ArrangePlacements => {
                 "EDIT Arrange · h/l move · j/k lane · ,/. resize · s silence · o/c/D sec · w wrap · Esc normal".into()
@@ -88,7 +88,7 @@ impl App {
     pub(super) fn handle_edit_key(&mut self, key: KeyEvent) -> Result<Outcome> {
         let scope = self.normal_scope();
         if !scope.supports_edit_mode() {
-            self.input.mode = Mode::Normal;
+            self.input.workspace_mode = crate::state::WorkspaceMode::Normal;
             return Ok(Outcome::default());
         }
         if self.count_digit(key) {
@@ -135,7 +135,7 @@ impl App {
                 }
             }
             EditVerb::Redo => Some(self.apply(Action::Redo)),
-            EditVerb::OpenContextMenu => Some(self.open_context_menu_from_focus()),
+            EditVerb::OpenContextMenu => Some(self.open_radial_from_focus()),
             EditVerb::RepeatLast => Some(self.repeat_last()),
             EditVerb::ToggleFromHere => {
                 self.from_here = !self.from_here;
@@ -156,12 +156,12 @@ impl App {
             EditVerb::ToggleMidiLearn => Some(Ok(self.toggle_midi_learn())),
             EditVerb::ToggleMidiRecord => Some(Ok(self.toggle_midi_record())),
             EditVerb::ExitAndCycleFocusNext => {
-                self.input.mode = Mode::Normal;
+                self.input.workspace_mode = crate::state::WorkspaceMode::Normal;
                 self.cycle_focus();
                 None
             }
             EditVerb::ExitAndCycleFocusPrev => {
-                self.input.mode = Mode::Normal;
+                self.input.workspace_mode = crate::state::WorkspaceMode::Normal;
                 self.cycle_decks(false);
                 None
             }
@@ -579,7 +579,7 @@ impl App {
                 self.clamp_macro_binding_cursor();
                 let slot = self.view_state.macro_cursor as u8;
                 if let Some(b_idx) = self.view_state.macro_binding_cursor {
-                    self.input.mode = Mode::Normal;
+                    self.input.workspace_mode = crate::state::WorkspaceMode::Normal;
                     self.jump_to_macro_binding_target(slot, b_idx)
                 } else {
                     self.begin_macro_value_input(slot, String::new())
@@ -611,7 +611,7 @@ impl App {
                 Ok(Outcome::default())
             }
             NormalScope::ArrangePlacements => {
-                self.input.mode = Mode::Normal;
+                self.input.workspace_mode = crate::state::WorkspaceMode::Normal;
                 self.open_current()
             }
             _ => self.open_current(),

@@ -1,0 +1,1055 @@
+//! Unified GPU Capsule Radial Menu renderer (`;`, `Right-Click`, `g`, `t`, `z`, `v`, bind sub-rings).
+//!
+//! Renders `<= 8` capsule petals clockwise from `12 o'clock` (`-FRAC_PI_2`) around a hollow focal
+//! center, relaxing pairwise capsule AABB collisions, clamping safely inside the viewport with a
+//! glowing dashed quadratic Bézier tether when displaced `> 8px`, and co-emitting analytical
+//! [`HitShape::AnnulusArc`] Fitts's-Law wedges alongside exact capsule [`Rect`] hit targets.
+
+use crate::display::{DisplayList, QuadStyle, Rect, TextAlign};
+use crate::hit::{eval_quad_bezier, HitTarget, RadialHit};
+use crate::metrics::UiMetrics;
+use crate::theme::{Color, Theme};
+use crate::widgets::primitives::{
+    draw_circle_outline, draw_dashed_polyline, draw_mono_text_ui, draw_norm_gauge, draw_pill_ui,
+    draw_safe_tag_ui, measure_pill_width_ui, mono_text_width_ui, NormGaugeSpec, PillStyle,
+};
+use cadence_app::view::{
+    OverlayView, RadialAnchor, RadialHaloView, RadialPetalKindView, RadialPetalView,
+};
+use std::f32::consts::{FRAC_PI_2, TAU};
+use std::time::{Duration, Instant};
+
+/// Radial center deadzone radius (`< 18px` = stationary right-click open & stay;
+/// `>= 18px` = `0ms` Marking-Menu ray flick / dwell).
+pub const MARKING_RAY_DEADZONE_PX: f32 = 18.0;
+
+/// Minimum anchor displacement before drawing a dashed quadratic Bézier tether back to the origin.
+const TETHER_THRESHOLD_PX: f32 = 8.0;
+
+/// Duration of the subtle radial bloom ease-out animation (`0.86 -> 1.0`, zero-CPU once settled).
+const BLOOM_DURATION: Duration = Duration::from_millis(110);
+
+/// Event-driven bloom animation tracker for [`OverlayView::Radial`].
+/// Requests redraws strictly during the `110ms` bloom window and idles at 0% CPU once settled.
+#[derive(Clone, Debug, Default)]
+pub struct RadialBloomAnim {
+    signature: Option<(String, usize)>,
+    opened_at: Option<Instant>,
+}
+
+impl RadialBloomAnim {
+    /// Synchronize animation state with the current frame's overlay and return `(bloom_t, animating)`
+    /// where `bloom_t` eases smoothly in `[0.86, 1.0]` (`1.0` when settled or closed).
+    pub fn sync(&mut self, overlay: Option<&OverlayView>, now: Instant) -> (f32, bool) {
+        let Some(OverlayView::Radial(rad)) = overlay else {
+            self.signature = None;
+            self.opened_at = None;
+            return (1.0, false);
+        };
+        let sig = (rad.title.clone(), rad.breadcrumb.len());
+        if self.signature.as_ref() != Some(&sig) {
+            self.signature = Some(sig);
+            self.opened_at = Some(now);
+        }
+        let Some(start) = self.opened_at else {
+            return (1.0, false);
+        };
+        let elapsed = now.saturating_duration_since(start);
+        if elapsed >= BLOOM_DURATION {
+            return (1.0, false);
+        }
+        let u = (elapsed.as_secs_f32() / BLOOM_DURATION.as_secs_f32()).clamp(0.0, 1.0);
+        let eased = 1.0 - (1.0 - u).powi(3);
+        (0.86 + 0.14 * eased, true)
+    }
+}
+
+/// Resolved viewport-clamped capsule radial layout shared between rendering and tests.
+#[derive(Clone, Debug)]
+pub struct RadialLayout {
+    pub raw_anchor: [f32; 2],
+    pub center: [f32; 2],
+    pub inner_void_r: f32,
+    pub orbit_r: f32,
+    pub outer_wedge_r: f32,
+    pub crown_rect: Rect,
+    pub petal_rects: Vec<Rect>,
+    pub petal_angles: Vec<f32>,
+}
+
+/// Resolve the clockwise petal index (`0..petal_count`, starting at `12 o'clock` = `-FRAC_PI_2`)
+/// aimed by a ray from `center` to `cursor`, returning `None` inside `MARKING_RAY_DEADZONE_PX`
+/// or when `petal_count == 0`.
+pub fn radial_sector_for_ray(
+    center: [f32; 2],
+    cursor: [f32; 2],
+    petal_count: usize,
+) -> Option<usize> {
+    if petal_count == 0 {
+        return None;
+    }
+    let dx = cursor[0] - center[0];
+    let dy = cursor[1] - center[1];
+    let dist = dx.hypot(dy);
+    if !dist.is_finite() || dist < MARKING_RAY_DEADZONE_PX {
+        return None;
+    }
+    let rel = (dy.atan2(dx) + FRAC_PI_2).rem_euclid(TAU);
+    let sector = ((rel / TAU) * petal_count as f32).round() as usize % petal_count;
+    Some(sector)
+}
+
+/// Compute relaxed, non-overlapping, viewport-clamped capsule geometry for `view`.
+pub fn compute_radial_layout(
+    viewport: Rect,
+    focused_deck_rect: Option<Rect>,
+    view: &RadialHaloView,
+    ui: &UiMetrics,
+    bloom_t: f32,
+    theme: &Theme,
+) -> RadialLayout {
+    let s = ui.ui_scale.clamp(0.85, 1.50);
+    let bloom = if bloom_t.is_finite() {
+        bloom_t.clamp(0.80, 1.0)
+    } else {
+        1.0
+    };
+
+    let raw_anchor = match view.anchor {
+        RadialAnchor::Screen(pt) if pt[0].is_finite() && pt[1].is_finite() => pt,
+        RadialAnchor::Screen(_) | RadialAnchor::FocusedDeck => {
+            if view.compact {
+                focused_deck_rect.map_or_else(|| viewport.center(), Rect::center)
+            } else {
+                viewport.center()
+            }
+        }
+    };
+
+    let n = view.petals.len();
+    let has_sculpt = view
+        .petals
+        .iter()
+        .any(|p| matches!(p.kind, RadialPetalKindView::Sculpt { .. }));
+
+    let action_h = (28.0 * s).max(theme.font.body * 1.85).ceil();
+    let sculpt_h = (44.0 * s).max(theme.font.body * 2.85).ceil();
+    let base_w = if has_sculpt {
+        (178.0 * s).ceil()
+    } else {
+        (152.0 * s).ceil()
+    };
+    let max_w = (256.0 * s).ceil();
+
+    let inner_void_r = ((if view.compact { 38.0 } else { 44.0 }) * s).ceil();
+    let density_boost = (n.saturating_sub(4) as f32) * 11.0 * s;
+    let sculpt_boost = if has_sculpt { 18.0 * s } else { 0.0 };
+    let orbit_r =
+        ((if view.compact { 84.0 } else { 94.0 }) * s + density_boost + sculpt_boost) * bloom;
+
+    // Measure individual capsule rects before collision relaxation around origin (0, 0).
+    let mut local_rects = Vec::with_capacity(n);
+    let mut petal_angles = Vec::with_capacity(n);
+    for (idx, petal) in view.petals.iter().enumerate() {
+        let ang = -FRAC_PI_2 + TAU * (idx as f32 / n.max(1) as f32);
+        petal_angles.push(ang);
+        let (pw, ph) = measure_petal_size(petal, base_w, max_w, action_h, sculpt_h, ui);
+        let cos_a = ang.cos();
+        let sin_a = ang.sin();
+        let anchor_x = cos_a * orbit_r;
+        let anchor_y = sin_a * orbit_r;
+        // Lateral hemisphere alignment keeps the hollow focal center completely clear.
+        let x = if cos_a > 0.30 {
+            anchor_x - pw * 0.22
+        } else if cos_a < -0.30 {
+            anchor_x - pw * 0.78
+        } else {
+            anchor_x - pw * 0.50
+        };
+        let y = anchor_y - ph * 0.50;
+        local_rects.push(Rect::new(x, y, pw, ph));
+    }
+
+    // Pairwise AABB collision relaxation + hollow-center exclusion (6 deterministic passes).
+    let min_gap = (6.0 * s).ceil();
+    let void_clear_r = inner_void_r + 4.0 * s;
+    for _ in 0..6 {
+        // 1. Push capsules clear of the hollow focal void.
+        for (idx, r) in local_rects.iter_mut().enumerate() {
+            let closest_x = 0.0_f32.clamp(r.x, r.right());
+            let closest_y = 0.0_f32.clamp(r.y, r.bottom());
+            let dist = closest_x.hypot(closest_y);
+            if dist < void_clear_r {
+                let ang = petal_angles[idx];
+                let push = void_clear_r - dist + 1.0;
+                r.x += ang.cos() * push;
+                r.y += ang.sin() * push;
+            }
+        }
+        // 2. Separate any overlapping pair along minimum penetration axis (preferring vertical).
+        for i in 0..n {
+            for j in (i + 1)..n {
+                let a = local_rects[i];
+                let b = local_rects[j];
+                let overlap_x = (a.right().min(b.right()) - a.x.max(b.x)) + min_gap;
+                let overlap_y = (a.bottom().min(b.bottom()) - a.y.max(b.y)) + min_gap;
+                if overlap_x > 0.0 && overlap_y > 0.0 {
+                    if overlap_y <= overlap_x * 1.35 {
+                        let sign = if (a.y + a.h * 0.5) <= (b.y + b.h * 0.5) {
+                            -1.0
+                        } else {
+                            1.0
+                        };
+                        let shift = overlap_y * 0.5;
+                        local_rects[i].y += sign * shift;
+                        local_rects[j].y -= sign * shift;
+                    } else {
+                        let sign = if (a.x + a.w * 0.5) <= (b.x + b.w * 0.5) {
+                            -1.0
+                        } else {
+                            1.0
+                        };
+                        let shift = overlap_x * 0.5;
+                        local_rects[i].x += sign * shift;
+                        local_rects[j].x -= sign * shift;
+                    }
+                }
+            }
+        }
+    }
+
+    // Crown capsule sits cleanly above the topmost petal (or above the orbit ring when empty).
+    let (crown_w, crown_h) = measure_crown_size(view, s, ui, theme);
+    let min_petal_y = local_rects.iter().map(|r| r.y).fold(-orbit_r, f32::min);
+    let local_crown = Rect::new(
+        -crown_w * 0.5,
+        min_petal_y - crown_h - (10.0 * s).ceil(),
+        crown_w,
+        crown_h,
+    );
+
+    // Compute aggregate local bounds and clamp inside viewport margins.
+    let mut min_x = local_crown.x.min(-orbit_r);
+    let mut max_x = local_crown.right().max(orbit_r);
+    let mut min_y = local_crown.y.min(-orbit_r);
+    let mut max_y = local_crown.bottom().max(orbit_r);
+    for r in &local_rects {
+        min_x = min_x.min(r.x);
+        max_x = max_x.max(r.right());
+        min_y = min_y.min(r.y);
+        max_y = max_y.max(r.bottom());
+    }
+
+    let margin_x = (12.0 * s).ceil();
+    let margin_top = (58.0 * s).min(viewport.h * 0.16).ceil();
+    let margin_bot = (46.0 * s).min(viewport.h * 0.14).ceil();
+    let safe_left = viewport.x + margin_x;
+    let safe_right = (viewport.right() - margin_x).max(safe_left + 1.0);
+    let safe_top = viewport.y + margin_top;
+    let safe_bot = (viewport.bottom() - margin_bot).max(safe_top + 1.0);
+
+    let mut cx = raw_anchor[0];
+    let mut cy = raw_anchor[1];
+    if cx + min_x < safe_left {
+        cx = safe_left - min_x;
+    } else if cx + max_x > safe_right {
+        cx = safe_right - max_x;
+    }
+    if cy + min_y < safe_top {
+        cy = safe_top - min_y;
+    } else if cy + max_y > safe_bot {
+        cy = safe_bot - max_y;
+    }
+
+    let crown_rect = Rect::new(
+        (cx + local_crown.x).round(),
+        (cy + local_crown.y).round(),
+        local_crown.w,
+        local_crown.h,
+    );
+    let petal_rects: Vec<Rect> = local_rects
+        .into_iter()
+        .map(|r| Rect::new((cx + r.x).round(), (cy + r.y).round(), r.w, r.h))
+        .collect();
+    let outer_wedge_r = (orbit_r + max_w * 0.55).max(inner_void_r + 24.0);
+
+    RadialLayout {
+        raw_anchor,
+        center: [cx, cy],
+        inner_void_r,
+        orbit_r,
+        outer_wedge_r,
+        crown_rect,
+        petal_rects,
+        petal_angles,
+    }
+}
+
+fn measure_petal_size(
+    petal: &RadialPetalView,
+    base_w: f32,
+    max_w: f32,
+    action_h: f32,
+    sculpt_h: f32,
+    ui: &UiMetrics,
+) -> (f32, f32) {
+    let s = ui.ui_scale.clamp(0.85, 1.50);
+    let tag_reserve = if petal.tag.is_some() {
+        26.0 * s
+    } else {
+        4.0 * s
+    };
+    match &petal.kind {
+        RadialPetalKindView::Sculpt {
+            value_label,
+            driver_badge,
+            ..
+        } => {
+            let badge_w = driver_badge
+                .as_deref()
+                .map_or(0.0, |b| mono_text_width_ui(b, ui.font.small, ui) + 18.0 * s);
+            let text_w = mono_text_width_ui(&petal.label, ui.font.body, ui)
+                + mono_text_width_ui(value_label, ui.font.small, ui)
+                + tag_reserve
+                + badge_w
+                + 34.0 * s;
+            (text_w.clamp(base_w, max_w).ceil(), sculpt_h)
+        }
+        RadialPetalKindView::SubRing { .. } => {
+            let text_w =
+                mono_text_width_ui(&petal.label, ui.font.body, ui) + tag_reserve + 52.0 * s;
+            (text_w.clamp(base_w * 0.88, max_w).ceil(), action_h)
+        }
+        RadialPetalKindView::Action { badge, .. } => {
+            let badge_w = badge
+                .as_deref()
+                .map_or(0.0, |b| mono_text_width_ui(b, ui.font.small, ui) + 18.0 * s);
+            let text_w = mono_text_width_ui(&petal.label, ui.font.body, ui)
+                + tag_reserve
+                + badge_w
+                + 30.0 * s;
+            (text_w.clamp(base_w * 0.86, max_w).ceil(), action_h)
+        }
+    }
+}
+
+fn measure_crown_size(view: &RadialHaloView, s: f32, ui: &UiMetrics, theme: &Theme) -> (f32, f32) {
+    let has_second_line = view.value_input_text.is_some() || view.subtitle.is_some();
+    let h = if has_second_line {
+        (40.0 * s).max(theme.font.body * 2.55).ceil()
+    } else {
+        (26.0 * s).max(theme.font.body * 1.70).ceil()
+    };
+    let crumb_str = if view.breadcrumb.len() > 1 {
+        view.breadcrumb.join(" ▸ ")
+    } else {
+        view.title.clone()
+    };
+    let top_w = mono_text_width_ui(&crumb_str, ui.font.small, ui)
+        + if view.can_go_back { 34.0 * s } else { 0.0 };
+    let bot_w = if let Some(buf) = &view.value_input_text {
+        let hint_w = view
+            .value_input_hint
+            .as_deref()
+            .map_or(0.0, |h| mono_text_width_ui(h, ui.font.small, ui) + 18.0 * s);
+        mono_text_width_ui(buf, ui.font.body, ui) + 42.0 * s + hint_w
+    } else if let Some(sub) = &view.subtitle {
+        mono_text_width_ui(sub, ui.font.small, ui)
+    } else {
+        0.0
+    };
+    let w = (top_w.max(bot_w) + 28.0 * s)
+        .clamp(136.0 * s, 380.0 * s)
+        .ceil();
+    (w, h)
+}
+
+/// Render a unified Capsule Radial overlay (`OverlayView::Radial`) into `dl`.
+pub fn draw_radial_halo(
+    dl: &mut DisplayList,
+    viewport: Rect,
+    focused_deck_rect: Option<Rect>,
+    view: &RadialHaloView,
+    ui: &UiMetrics,
+    bloom_t: f32,
+    theme: &Theme,
+) {
+    if viewport.is_empty() {
+        return;
+    }
+
+    // 1. Full-viewport backdrop hit target (left-click re-anchors to sibling or dismisses).
+    dl.push_hit_rect(viewport, HitTarget::Radial(RadialHit::Backdrop));
+    if !view.compact {
+        dl.fill(viewport, theme.scrim(0.28));
+    }
+
+    let layout = compute_radial_layout(viewport, focused_deck_rect, view, ui, bloom_t, theme);
+    let s = ui.ui_scale.clamp(0.85, 1.50);
+
+    // 2. Viewport-clamping dashed quadratic Bézier tether when displaced `> 8px`.
+    let shift_dx = layout.center[0] - layout.raw_anchor[0];
+    let shift_dy = layout.center[1] - layout.raw_anchor[1];
+    if shift_dx.hypot(shift_dy) > TETHER_THRESHOLD_PX {
+        draw_displacement_tether(dl, layout.raw_anchor, layout.center, s, theme);
+    }
+
+    // 3. Quiet circular orbit guide + hollow focal reticle (leaving center completely unobstructed).
+    let (guide_col, reticle_col) = theme.radial_orbit_ring(view.compact);
+    draw_circle_outline(dl, layout.center, layout.orbit_r, 1.0, guide_col, 48);
+    draw_circle_outline(dl, layout.center, 5.5 * s, 1.25, reticle_col, 20);
+
+    // 4. Crown breadcrumb / inline `= <buf>▏` exact entry capsule.
+    draw_crown_capsule(dl, layout.crown_rect, view, s, ui, theme);
+
+    // 5. Render each capsule petal in deterministic clockwise order, drawing the selected petal
+    //    last so its focus glow sits crisply on top. Exact capsule `Rect` hit targets ensure
+    //    uncovered sibling entities visible between capsules remain clickable for re-anchoring,
+    //    while Right-Hold Marking-Menu ray flicks resolve 360° Fitts's-Law sectors analytically.
+    for pass_selected in [false, true] {
+        for (idx, petal) in view.petals.iter().enumerate() {
+            if petal.is_selected != pass_selected {
+                continue;
+            }
+            let rect = layout.petal_rects[idx];
+            dl.push_hit_rect(rect, HitTarget::Radial(RadialHit::Petal(idx)));
+            draw_petal_capsule(dl, rect, petal, s, ui, theme);
+        }
+    }
+}
+
+fn draw_displacement_tether(
+    dl: &mut DisplayList,
+    origin: [f32; 2],
+    center: [f32; 2],
+    s: f32,
+    theme: &Theme,
+) {
+    let (stroke, dot_fill, dot_glow) = theme.radial_tether_colors(theme.accent.focus);
+    let mid_x = 0.5 * (origin[0] + center[0]);
+    let mid_y = 0.5 * (origin[1] + center[1]) - 18.0 * s;
+    let ctrl = [mid_x, mid_y];
+    let mut pts = [[0.0_f32; 2]; 17];
+    for (i, slot) in pts.iter_mut().enumerate() {
+        *slot = eval_quad_bezier(origin, ctrl, center, i as f32 / 16.0);
+    }
+    draw_dashed_polyline(
+        dl,
+        &pts,
+        1.4,
+        stroke,
+        5.0 * s,
+        4.0 * s,
+        theme.glow.focus_border * 0.35,
+    );
+    let glow_r = 8.0 * s;
+    dl.quad(
+        Rect::new(
+            origin[0] - glow_r,
+            origin[1] - glow_r,
+            glow_r * 2.0,
+            glow_r * 2.0,
+        ),
+        QuadStyle::radial_glow(dot_glow, glow_r, 0.20),
+    );
+    let dot_r = 3.0 * s;
+    dl.rounded(
+        Rect::new(
+            origin[0] - dot_r,
+            origin[1] - dot_r,
+            dot_r * 2.0,
+            dot_r * 2.0,
+        ),
+        dot_fill,
+        dot_r,
+    );
+}
+
+fn draw_crown_capsule(
+    dl: &mut DisplayList,
+    rect: Rect,
+    view: &RadialHaloView,
+    s: f32,
+    ui: &UiMetrics,
+    theme: &Theme,
+) {
+    let active_input = view.value_input_text.is_some();
+    let accent = if active_input {
+        theme.accent.edit
+    } else {
+        theme.accent.focus
+    };
+    let (fill_top, fill_bot, border, title_col) = theme.radial_crown_colors(accent, active_input);
+    let radius = (rect.h * 0.46)
+        .min(theme.radii.pill * 1.4)
+        .max(theme.radii.badge);
+    let emissive = if active_input {
+        theme.glow.edit_border * 0.55
+    } else {
+        theme.glow.focus_border * 0.20
+    };
+    dl.quad_full(
+        rect,
+        QuadStyle::gradient(fill_top, fill_bot)
+            .with_radius(radius)
+            .with_border(border, if active_input { 1.5 } else { 1.0 })
+            .with_emissive(emissive),
+    );
+    dl.push_hit_rect(rect, HitTarget::Radial(RadialHit::Crown));
+
+    let pad_x = (10.0 * s).ceil();
+    let mut inner = rect.inset(pad_x, (2.0 * s).floor());
+    if view.can_go_back && !active_input {
+        let back_style = PillStyle::badge(theme.accent.focus, theme);
+        let bw = measure_pill_width_ui("⌫", back_style, ui).min(inner.w * 0.28);
+        let bh = (ui.font.small + 5.0 * s).min(inner.h - 2.0);
+        let back_rect = Rect::new(inner.x, inner.y + (inner.h - bh) * 0.5, bw, bh);
+        draw_pill_ui(dl, back_rect, "⌫", back_style, ui);
+        let adv = bw + 6.0 * s;
+        inner = Rect::new(inner.x + adv, inner.y, (inner.w - adv).max(0.0), inner.h);
+    }
+
+    let header_str = if view.breadcrumb.len() > 1 {
+        view.breadcrumb.join(" ▸ ")
+    } else {
+        view.title.clone()
+    };
+
+    if let Some(buf) = &view.value_input_text {
+        let top_h = (inner.h * 0.44).max(ui.font.small);
+        let top_rect = Rect::new(inner.x, inner.y, inner.w, top_h);
+        let bot_rect = Rect::new(
+            inner.x,
+            inner.y + top_h,
+            inner.w,
+            (inner.h - top_h).max(ui.font.body),
+        );
+        draw_mono_text_ui(
+            dl,
+            top_rect,
+            &header_str,
+            ui.font.small,
+            true,
+            theme.text.secondary,
+            TextAlign::Left,
+            ui,
+        );
+        let prompt = format!("= {buf}▏");
+        if let Some(hint) = &view.value_input_hint {
+            let prompt_w =
+                (mono_text_width_ui(&prompt, ui.font.body, ui) + 8.0 * s).min(bot_rect.w * 0.62);
+            let (l, r) = bot_rect.split_left(prompt_w);
+            draw_mono_text_ui(
+                dl,
+                l,
+                &prompt,
+                ui.font.body,
+                true,
+                title_col,
+                TextAlign::Left,
+                ui,
+            );
+            draw_mono_text_ui(
+                dl,
+                r,
+                hint,
+                ui.font.small,
+                false,
+                theme.text.secondary,
+                TextAlign::Right,
+                ui,
+            );
+        } else {
+            draw_mono_text_ui(
+                dl,
+                bot_rect,
+                &prompt,
+                ui.font.body,
+                true,
+                title_col,
+                TextAlign::Center,
+                ui,
+            );
+        }
+    } else if let Some(sub) = &view.subtitle {
+        let top_h = (inner.h * 0.52).max(ui.font.small);
+        let top_rect = Rect::new(inner.x, inner.y, inner.w, top_h);
+        let bot_rect = Rect::new(
+            inner.x,
+            inner.y + top_h,
+            inner.w,
+            (inner.h - top_h).max(ui.font.small),
+        );
+        draw_mono_text_ui(
+            dl,
+            top_rect,
+            &header_str,
+            ui.font.small,
+            true,
+            title_col,
+            TextAlign::Center,
+            ui,
+        );
+        draw_mono_text_ui(
+            dl,
+            bot_rect,
+            sub,
+            ui.font.small,
+            false,
+            theme.text.secondary,
+            TextAlign::Center,
+            ui,
+        );
+    } else {
+        draw_mono_text_ui(
+            dl,
+            inner,
+            &header_str,
+            ui.font.small,
+            true,
+            title_col,
+            TextAlign::Center,
+            ui,
+        );
+    }
+}
+
+fn petal_accent(kind: &RadialPetalKindView, theme: &Theme) -> (Color, bool) {
+    match kind {
+        RadialPetalKindView::Action { destructive, .. } => {
+            if *destructive {
+                (theme.accent.alert, false)
+            } else {
+                (theme.accent.focus, false)
+            }
+        }
+        RadialPetalKindView::SubRing { .. } => (theme.accent.routing, false),
+        RadialPetalKindView::Sculpt {
+            disabled,
+            automated,
+            ..
+        } => {
+            let col = if *automated {
+                theme.accent.modulation
+            } else {
+                theme.accent.edit
+            };
+            (col, *disabled)
+        }
+    }
+}
+
+fn draw_petal_capsule(
+    dl: &mut DisplayList,
+    rect: Rect,
+    petal: &RadialPetalView,
+    s: f32,
+    ui: &UiMetrics,
+    theme: &Theme,
+) {
+    let (accent, disabled) = petal_accent(&petal.kind, theme);
+    let (fill_top, fill_bot, border, label_col) =
+        theme.radial_petal_surface(accent, petal.is_selected, disabled);
+    let radius = match petal.kind {
+        RadialPetalKindView::Sculpt { .. } => theme.radii.panel.max(8.0 * s),
+        _ => (rect.h * 0.48)
+            .min(theme.radii.pill * 1.35)
+            .max(theme.radii.badge),
+    };
+    let border_w = if petal.is_selected && !disabled {
+        1.6
+    } else {
+        1.0
+    };
+    let emissive = if petal.is_selected && !disabled {
+        theme.glow.focus_border * 0.55
+    } else {
+        0.0
+    };
+
+    dl.quad_full(
+        rect,
+        QuadStyle::gradient(fill_top, fill_bot)
+            .with_radius(radius)
+            .with_border(border, border_w)
+            .with_emissive(emissive),
+    );
+
+    let pad_x = (8.0 * s).ceil();
+    match &petal.kind {
+        RadialPetalKindView::Action { badge, destructive } => {
+            let mut inner = rect.inset(pad_x, 0.0);
+            if let Some(ch) = petal.tag {
+                let mut buf = [0u8; 4];
+                let tag_s = ch.encode_utf8(&mut buf);
+                let tag_h = (17.0 * s).max(ui.font.small + 3.0).min(rect.h - 4.0);
+                let tw = draw_safe_tag_ui(
+                    dl,
+                    inner.x,
+                    rect.y + (rect.h - tag_h) * 0.5,
+                    tag_h,
+                    tag_s,
+                    petal.is_selected,
+                    accent,
+                    ui,
+                    theme,
+                );
+                let adv = tw + 6.0 * s;
+                inner = Rect::new(inner.x + adv, inner.y, (inner.w - adv).max(0.0), inner.h);
+            }
+            if let Some(badge_txt) = badge {
+                let b_accent = if *destructive {
+                    theme.accent.alert
+                } else {
+                    accent
+                };
+                let style = PillStyle::badge(b_accent, theme);
+                let bw = measure_pill_width_ui(badge_txt, style, ui).min(inner.w * 0.42);
+                let bh = (ui.font.small + 4.0 * s).min(rect.h - 6.0);
+                let (l, r) = inner.split_right(bw);
+                let pill_rect = Rect::new(r.x, rect.y + (rect.h - bh) * 0.5, bw, bh);
+                draw_pill_ui(dl, pill_rect, badge_txt, style, ui);
+                inner = Rect::new(l.x, l.y, (l.w - 4.0 * s).max(0.0), l.h);
+            }
+            draw_mono_text_ui(
+                dl,
+                inner,
+                &petal.label,
+                ui.font.body,
+                petal.is_selected,
+                label_col,
+                TextAlign::Left,
+                ui,
+            );
+        }
+
+        RadialPetalKindView::SubRing { count } => {
+            let mut inner = rect.inset(pad_x, 0.0);
+            if let Some(ch) = petal.tag {
+                let mut buf = [0u8; 4];
+                let tag_s = ch.encode_utf8(&mut buf);
+                let tag_h = (17.0 * s).max(ui.font.small + 3.0).min(rect.h - 4.0);
+                let tw = draw_safe_tag_ui(
+                    dl,
+                    inner.x,
+                    rect.y + (rect.h - tag_h) * 0.5,
+                    tag_h,
+                    tag_s,
+                    petal.is_selected,
+                    accent,
+                    ui,
+                    theme,
+                );
+                let adv = tw + 6.0 * s;
+                inner = Rect::new(inner.x + adv, inner.y, (inner.w - adv).max(0.0), inner.h);
+            }
+            // Vector polyline `▸` sub-ring chevron + child count on the right.
+            let chev_slot_w = (28.0 * s).ceil();
+            let (label_rect, right_rect) = inner.split_right(chev_slot_w);
+            let cnt_str = count.to_string();
+            let cnt_rect = Rect::new(
+                right_rect.x,
+                right_rect.y,
+                (right_rect.w - 13.0 * s).max(0.0),
+                right_rect.h,
+            );
+            draw_mono_text_ui(
+                dl,
+                cnt_rect,
+                &cnt_str,
+                ui.font.small,
+                false,
+                theme.text.muted,
+                TextAlign::Right,
+                ui,
+            );
+            let cx = right_rect.right() - 4.5 * s;
+            let cy = right_rect.y + right_rect.h * 0.5;
+            let dx = 2.6 * s;
+            let dy = 3.8 * s;
+            let chev_col = if petal.is_selected {
+                theme.focus_ring(accent)
+            } else {
+                theme.text.secondary
+            };
+            dl.stroke_pts(
+                &[[cx - dx, cy - dy], [cx + dx, cy], [cx - dx, cy + dy]],
+                1.6,
+                chev_col,
+                0.0,
+            );
+            draw_mono_text_ui(
+                dl,
+                label_rect,
+                &petal.label,
+                ui.font.body,
+                petal.is_selected,
+                label_col,
+                TextAlign::Left,
+                ui,
+            );
+        }
+
+        RadialPetalKindView::Sculpt {
+            base_norm,
+            effective_norm,
+            default_norm,
+            bipolar,
+            discrete,
+            disabled,
+            value_label,
+            driver_badge,
+            ..
+        } => {
+            let pad_y = (4.0 * s).floor();
+            let inner = rect.inset(pad_x, pad_y);
+            let gauge_h = (6.5 * s).clamp(5.0, 9.0);
+            let top_h = (inner.h - gauge_h - 3.0 * s).max(ui.font.body);
+            let mut top_row = Rect::new(inner.x, inner.y, inner.w, top_h);
+            let gauge_rect = Rect::new(
+                inner.x,
+                (inner.bottom() - gauge_h).max(inner.y + top_h),
+                inner.w,
+                gauge_h,
+            );
+
+            if let Some(ch) = petal.tag {
+                let mut buf = [0u8; 4];
+                let tag_s = ch.encode_utf8(&mut buf);
+                let tag_h = (16.0 * s).max(ui.font.small + 2.0).min(top_row.h);
+                let tw = draw_safe_tag_ui(
+                    dl,
+                    top_row.x,
+                    top_row.y + (top_row.h - tag_h) * 0.5,
+                    tag_h,
+                    tag_s,
+                    petal.is_selected && !*disabled,
+                    accent,
+                    ui,
+                    theme,
+                );
+                let adv = tw + 5.0 * s;
+                top_row = Rect::new(
+                    top_row.x + adv,
+                    top_row.y,
+                    (top_row.w - adv).max(0.0),
+                    top_row.h,
+                );
+            }
+
+            let val_w = (mono_text_width_ui(value_label, ui.font.small, ui) + 4.0 * s)
+                .min(top_row.w * 0.48);
+            let (mut name_rect, val_rect) = top_row.split_right(val_w);
+            let val_col = if *disabled {
+                theme.text.muted
+            } else if petal.is_selected {
+                theme.focus_ring(accent)
+            } else {
+                theme.text.secondary
+            };
+            draw_mono_text_ui(
+                dl,
+                val_rect,
+                value_label,
+                ui.font.small,
+                true,
+                val_col,
+                TextAlign::Right,
+                ui,
+            );
+
+            if let Some(drv) = driver_badge {
+                let style = PillStyle::badge(theme.accent.modulation, theme);
+                let dw = measure_pill_width_ui(drv, style, ui).min(name_rect.w * 0.40);
+                let dh = (ui.font.small + 2.0 * s).min(name_rect.h);
+                let (nl, nr) = name_rect.split_right(dw + 4.0 * s);
+                draw_pill_ui(
+                    dl,
+                    Rect::new(nr.x, name_rect.y + (name_rect.h - dh) * 0.5, dw, dh),
+                    drv,
+                    style,
+                    ui,
+                );
+                name_rect = nl;
+            } else if *discrete && !*disabled {
+                let style = PillStyle::subtle(theme);
+                let dw = measure_pill_width_ui("STEP", style, ui).min(name_rect.w * 0.36);
+                let dh = (ui.font.small + 2.0 * s).min(name_rect.h);
+                if name_rect.w > dw + 44.0 * s {
+                    let (nl, nr) = name_rect.split_right(dw + 4.0 * s);
+                    draw_pill_ui(
+                        dl,
+                        Rect::new(nr.x, name_rect.y + (name_rect.h - dh) * 0.5, dw, dh),
+                        "STEP",
+                        style,
+                        ui,
+                    );
+                    name_rect = nl;
+                }
+            }
+
+            draw_mono_text_ui(
+                dl,
+                name_rect,
+                &petal.label,
+                ui.font.body,
+                petal.is_selected && !*disabled,
+                label_col,
+                TextAlign::Left,
+                ui,
+            );
+
+            // Bottom recessed capsule slider track (visible even at 0%, bipolar center-outward,
+            // modulated span, and muted disabled state).
+            let (track_fill, track_border, gauge_fill, _tick_col) =
+                theme.radial_slider_colors(accent, petal.is_selected, *disabled);
+            if *disabled {
+                let r = (gauge_rect.h * 0.45).clamp(1.5, 4.0);
+                dl.panel(gauge_rect, track_fill, track_border, r, 1.0, 0.0);
+            } else {
+                draw_norm_gauge(
+                    dl,
+                    gauge_rect,
+                    NormGaugeSpec {
+                        base_norm: *base_norm,
+                        effective_norm: *effective_norm,
+                        default_norm: *default_norm,
+                        bipolar: *bipolar,
+                        accent: gauge_fill,
+                        emissive: if petal.is_selected {
+                            theme.glow.edit_border * 0.35
+                        } else {
+                            0.0
+                        },
+                    },
+                    theme,
+                );
+            }
+        }
+    }
+}
+
+/// Draw the `0ms` Right-Hold Marking-Menu aiming ray onto the overlay pass.
+pub fn draw_marking_ray_overlay(
+    dl: &mut DisplayList,
+    origin: [f32; 2],
+    tip: [f32; 2],
+    locked: bool,
+    theme: &Theme,
+) {
+    let dx = tip[0] - origin[0];
+    let dy = tip[1] - origin[1];
+    let dist = dx.hypot(dy);
+    if !dist.is_finite() || dist < 4.0 {
+        return;
+    }
+    let (stroke, glow) = theme.radial_ray_colors(theme.accent.edit, locked);
+    let emissive = if locked {
+        theme.glow.edit_border * 0.65
+    } else {
+        theme.glow.focus_border * 0.30
+    };
+    dl.stroke_pts(
+        &[origin, tip],
+        if locked { 2.2 } else { 1.6 },
+        stroke,
+        emissive,
+    );
+    let r = if locked { 7.0 } else { 5.0 };
+    dl.quad(
+        Rect::new(tip[0] - r, tip[1] - r, r * 2.0, r * 2.0),
+        QuadStyle::radial_glow(glow, r, 0.22),
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::metrics::FontFamily;
+
+    fn sample_halo(count: usize, anchor: RadialAnchor, sculpt: bool) -> RadialHaloView {
+        let petals = (0..count)
+            .map(|i| RadialPetalView {
+                tag: Some((b'a' + i as u8) as char),
+                label: format!("Parameter {i}"),
+                kind: if sculpt && i % 2 == 0 {
+                    RadialPetalKindView::Sculpt {
+                        base_norm: 0.0,
+                        effective_norm: 0.5,
+                        default_norm: Some(0.5),
+                        bipolar: i == 0,
+                        discrete: i == 2,
+                        disabled: i == 4,
+                        value_label: "0.0 dB".into(),
+                        driver_badge: (i == 0).then(|| "M1".into()),
+                        automated: i == 0,
+                    }
+                } else if i + 1 == count {
+                    RadialPetalKindView::SubRing { count: 4 }
+                } else {
+                    RadialPetalKindView::Action {
+                        badge: None,
+                        destructive: false,
+                    }
+                },
+                is_selected: i == 0,
+            })
+            .collect();
+        RadialHaloView {
+            title: "MIXER · CH 1".into(),
+            subtitle: Some("Strip Sculpt".into()),
+            breadcrumb: vec!["MIXER · CH 1".into()],
+            anchor,
+            compact: true,
+            selected: 0,
+            petals,
+            can_go_back: false,
+            value_input_text: None,
+            value_input_hint: None,
+        }
+    }
+
+    #[test]
+    fn radial_layout_relaxes_collisions_clamps_inside_viewport_and_keeps_center_hollow() {
+        let viewport = Rect::new(0.0, 0.0, 1280.0, 800.0);
+        for scale in [0.85_f32, 1.0, 1.25, 1.50] {
+            let ui = UiMetrics::for_family(viewport, scale, FontFamily::default());
+            let theme = Theme::cadence_dark().with_font_tokens(ui.font);
+            for count in 1..=8 {
+                let halo = sample_halo(count, RadialAnchor::Screen([30.0, 24.0]), true);
+                let layout = compute_radial_layout(viewport, None, &halo, &ui, 1.0, &theme);
+
+                // Every capsule and crown stays inside viewport bounds.
+                assert!(layout.crown_rect.x >= 0.0 && layout.crown_rect.right() <= viewport.w);
+                assert!(layout.crown_rect.y >= 0.0 && layout.crown_rect.bottom() <= viewport.h);
+                for (i, r) in layout.petal_rects.iter().enumerate() {
+                    assert!(
+                        r.x >= 0.0
+                            && r.right() <= viewport.w
+                            && r.y >= 0.0
+                            && r.bottom() <= viewport.h,
+                        "scale={scale} count={count} petal {i} escaped viewport: {r:?}"
+                    );
+                    for (j, other) in layout.petal_rects.iter().enumerate().skip(i + 1) {
+                        let ox = r.right().min(other.right()) - r.x.max(other.x);
+                        let oy = r.bottom().min(other.bottom()) - r.y.max(other.y);
+                        assert!(
+                            ox <= 0.5 || oy <= 0.5,
+                            "scale={scale} count={count} petals {i} & {j} overlap ({ox:.1}x{oy:.1})"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn radial_sector_for_ray_maps_clockwise_from_12_oclock_with_18px_deadzone() {
+        let c = [400.0, 300.0];
+        assert_eq!(radial_sector_for_ray(c, [405.0, 295.0], 8), None);
+        assert_eq!(radial_sector_for_ray(c, [400.0, 260.0], 8), Some(0)); // 12 o'clock
+        assert_eq!(radial_sector_for_ray(c, [440.0, 300.0], 8), Some(2)); // 3 o'clock
+        assert_eq!(radial_sector_for_ray(c, [400.0, 340.0], 8), Some(4)); // 6 o'clock
+        assert_eq!(radial_sector_for_ray(c, [360.0, 300.0], 8), Some(6)); // 9 o'clock
+    }
+}

@@ -1,5 +1,6 @@
-//! Keyboard input state and routing.
+//! Keyboard input state and hierarchical responder routing.
 use super::*;
+use crate::state::WorkspaceMode;
 
 mod alt;
 mod decks;
@@ -13,15 +14,16 @@ mod normal;
 mod overlays;
 mod parse;
 mod prefixes;
+pub(crate) mod responder;
 mod route;
 
 pub(crate) use keyboard::midi_note;
 pub use parse::{format_key_stroke, normalize_shifted_key, parse_key_stroke};
 
-/// What the keyboard is doing: the mode, a pending count, held notes and the
-/// performance focus. Session state, never saved or undone.
+/// Base keyboard session state: workspace modality, pending count, held notes,
+/// and live performance bank/lane focus. Session state, never saved or undone.
 pub(super) struct Input {
-    pub(super) mode: Mode,
+    pub(super) workspace_mode: WorkspaceMode,
     /// A count typed before a command, such as the 4 in `4l`.
     pub(super) count: Option<usize>,
     /// Keys sounding notes: the key, its instrument and MIDI note.
@@ -38,14 +40,12 @@ pub(super) struct Input {
     pub(super) focused_lane: Option<Id>,
     /// Which bank of ten lanes and sections the performance keys address.
     pub(super) bank: usize,
-    /// Mode to return to when a transient modal/palette/prefix closes (`Jam`, `Tutorial`, etc.).
-    pub(super) resume_mode: Option<Mode>,
 }
 
 impl Default for Input {
     fn default() -> Self {
         Self {
-            mode: Mode::Normal,
+            workspace_mode: WorkspaceMode::Normal,
             count: None,
             held: Vec::new(),
             midi_held: Vec::new(),
@@ -53,7 +53,6 @@ impl Default for Input {
             lane_layer: None,
             focused_lane: None,
             bank: 0,
-            resume_mode: None,
         }
     }
 }

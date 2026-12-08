@@ -609,7 +609,7 @@ impl App {
 
     pub(crate) fn request_delete_section(&mut self, id: Id) -> Result<Outcome> {
         let msg = self.section_delete_summary(id)?;
-        self.input.mode = Mode::Confirm(ConfirmAction::DeleteSection(id));
+        self.open_confirm_overlay(ConfirmAction::DeleteSection(id));
         self.status = format!("{msg} y confirm · Esc cancel");
         Ok(Outcome::default())
     }

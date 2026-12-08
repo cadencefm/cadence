@@ -205,7 +205,7 @@ pub(super) struct Picker {
     items: Vec<(Id, String, String)>,
     current: Option<Id>,
     query: String,
-    searching: bool,
+    pub(crate) searching: bool,
     cursor: usize,
 }
 
@@ -1995,33 +1995,30 @@ impl App {
     }
 
     fn open_picker(&mut self, picker: Picker) {
-        self.modal = ActiveModal::Picker(Box::new(picker));
-        self.input.mode = Mode::Pick;
+        self.input.count = None;
+        self.overlays.open_picker(Box::new(picker));
     }
 
     pub fn picker_searching(&self) -> bool {
-        self.modal.picker().is_some_and(|p| p.searching)
+        self.overlays.picker().is_some_and(|p| p.searching)
     }
 
     pub fn picker_query(&self) -> &str {
-        self.modal.picker().map_or("", |p| p.query.as_str())
+        self.overlays.picker().map_or("", |p| p.query.as_str())
     }
 
     pub(crate) fn picker_visible_count(&self) -> usize {
-        self.modal.picker().map_or(0, |p| p.visible().len())
+        self.overlays.picker().map_or(0, |p| p.visible().len())
     }
 
     pub(crate) fn picker_supports_audition(&self) -> bool {
-        self.modal
+        self.overlays
             .picker()
             .is_some_and(|p| p.purpose.supports_audition())
     }
 
     pub fn picker_view(&self) -> Option<PickerView> {
-        let picker = self
-            .modal
-            .picker()
-            .filter(|_| self.input.mode == Mode::Pick)?;
+        let picker = self.overlays.picker()?;
         let visible = picker.visible();
         Some(PickerView {
             title: picker.title.clone(),
@@ -2039,7 +2036,7 @@ impl App {
     }
 
     pub(super) fn handle_picker(&mut self, key: KeyEvent) -> Result<Outcome> {
-        let Some(picker) = self.modal.picker_mut() else {
+        let Some(picker) = self.overlays.picker_mut() else {
             self.close_modal();
             return Ok(Outcome::default());
         };
@@ -2096,7 +2093,7 @@ impl App {
                     return Ok(Outcome::default());
                 }
                 let cancel_msg = self
-                    .modal
+                    .overlays
                     .picker()
                     .map_or("Cancelled", |p| p.purpose.cancel_message());
                 self.close_modal();
@@ -2123,7 +2120,7 @@ impl App {
             KeyCode::Char('0') => return self.choose_picked(Some(9)),
             KeyCode::Enter => return self.choose_picked(None),
             KeyCode::Char('A') => {
-                let Some(picker) = self.modal.picker() else {
+                let Some(picker) = self.overlays.picker() else {
                     return Ok(Outcome::default());
                 };
                 if !picker.purpose.supports_audition() {
@@ -2220,8 +2217,7 @@ impl App {
 
     pub(crate) fn choose_picked(&mut self, index: Option<usize>) -> Result<Outcome> {
         let chosen = {
-            let Some(picker) = self.modal.picker() else {
-                self.input.mode = Mode::Normal;
+            let Some(picker) = self.overlays.picker() else {
                 return Ok(Outcome::default());
             };
             let visible = picker.visible();
@@ -2243,8 +2239,7 @@ impl App {
                 }
             }
         };
-        let picker = self.modal.take_picker().context("No picker")?;
-        self.input.mode = Mode::Normal;
+        let picker = self.overlays.take_picker().context("No picker")?;
         let mut out = if self.is_any_auditioning() {
             self.stop_audition()?
         } else {

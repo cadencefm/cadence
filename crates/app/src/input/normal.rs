@@ -156,36 +156,37 @@ impl App {
             }
             NormalVerb::EnterEdit => Some(self.enter_edit_mode(scope)),
             NormalVerb::EnterArrangeViews => {
-                self.input.mode = Mode::ArrangeViews;
+                self.open_leader_radial(crate::RadialLeader::ArrangeViews);
                 None
             }
             NormalVerb::EnterGo => {
-                self.input.mode = Mode::Go;
+                self.open_leader_radial(crate::RadialLeader::Go);
                 None
             }
             NormalVerb::EnterTransport => {
-                self.input.mode = Mode::Transport;
+                self.open_leader_radial(crate::RadialLeader::Transport);
                 None
             }
             NormalVerb::EnterWindow => {
-                self.input.mode = Mode::Window;
+                self.open_leader_radial(crate::RadialLeader::Window);
                 None
             }
             NormalVerb::OpenPalette => {
-                self.open_palette(String::new(), None);
+                self.open_palette(String::new());
                 None
             }
             NormalVerb::OpenHelp => {
-                self.input.mode = Mode::Help;
-                self.help_ui.overlay_scroll = 0;
+                self.open_help_overlay();
                 None
             }
             NormalVerb::OpenSearch => {
                 let origin = Some(self.navigation());
-                self.modal = ActiveModal::Search { origin };
                 self.view_state.bank_mode = BankMode::Material;
                 self.show_deck(layout::Deck::song(layout::DeckKind::Bank));
-                self.input.mode = Mode::Search(String::new());
+                self.open_sheet_overlay(crate::state::ActiveOverlay::Search {
+                    query: String::new(),
+                    origin,
+                });
                 None
             }
             NormalVerb::TogglePlay => Some(self.toggle_play_or_stop_preview()),
@@ -203,7 +204,7 @@ impl App {
             NormalVerb::BeginCreate => Some(self.begin_create()),
             NormalVerb::BrowseSamples => Some(self.browse_samples()),
             NormalVerb::OpenLinksMenu => Some(self.open_focused_links_menu()),
-            NormalVerb::OpenContextMenu => Some(self.open_context_menu_from_focus()),
+            NormalVerb::OpenContextMenu => Some(self.open_radial_from_focus()),
             NormalVerb::RepeatLast => Some(self.repeat_last()),
             NormalVerb::ToggleSongLoop => Some(self.toggle_song_loop()),
             NormalVerb::BackspaceAction => Some(self.execute_backspace()),
@@ -538,7 +539,7 @@ impl App {
             NormalVerb::ForkPattern => Some(self.fork_selected_node()),
             NormalVerb::InspectPattern => {
                 self.help_ui.overlay_scroll = 0;
-                self.input.mode = Mode::Inspect;
+                self.open_sheet_overlay(crate::state::ActiveOverlay::Inspect);
                 self.status = "Inspect · j/k scroll · Esc close".into();
                 Some(Ok(Outcome::default()))
             }
@@ -1005,7 +1006,7 @@ impl App {
             self.sync_kit_octave_for_node(node_id, self.scope, false);
         }
         self.clamp_note_voice();
-        self.input.mode = Mode::Insert;
+        self.input.workspace_mode = crate::state::WorkspaceMode::Insert;
         self.status = "STEP INSERT · 1–8 degree · z–, notes · . rest · Esc normal".into();
         Ok(Outcome::default())
     }

@@ -22,7 +22,7 @@ pub mod widgets;
 use anyhow::{Context, Result};
 use cadence_app::{App, Outcome};
 use cadence_core::runtime::{AudioSnapshot, MidiMessage};
-use decks::populate_display_list;
+use decks::{populate_display_list, populate_display_list_animated};
 use display::{DisplayList, Rect};
 use gpu::GpuRenderer;
 use layout::compute_pane_metrics_scaled;
@@ -176,6 +176,8 @@ struct WindowGpu {
     surface_config: wgpu::SurfaceConfiguration,
     renderer: GpuRenderer,
     display_list: DisplayList,
+    radial_bloom: widgets::RadialBloomAnim,
+    bloom_animating: bool,
     hits_valid: bool,
     // Keep window last so `surface` drops before `window`.
     window: Arc<Window>,
@@ -247,6 +249,8 @@ impl WindowGpu {
             surface_config,
             renderer,
             display_list,
+            radial_bloom: widgets::RadialBloomAnim::default(),
+            bloom_animating: false,
             hits_valid: false,
             window,
         })
@@ -284,12 +288,17 @@ impl WindowGpu {
     ) -> Theme {
         let (logical_w, logical_h, scale) = self.viewport_info();
         let active_theme = Theme::from_id(frame.chrome.theme);
-        populate_display_list(
+        let (bloom_t, animating) = self
+            .radial_bloom
+            .sync(frame.overlay.as_ref(), Instant::now());
+        self.bloom_animating = animating;
+        populate_display_list_animated(
             &mut self.display_list,
             frame,
             logical_w,
             logical_h,
             scale,
+            bloom_t,
             &active_theme,
         );
         self.hits_valid = true;
@@ -1222,6 +1231,16 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
             event_loop.exit();
             return;
         }
+        if let Some(out) = self.pointer.poll_right_ray_dwell(Instant::now(), self.app) {
+            if let Err(err) = self.host.apply_outcome(self.app, &out) {
+                self.app.set_status(format!("Audio: {err:#}"));
+            }
+            if let Some(gpu) = &mut self.gpu {
+                gpu.hits_valid = false;
+            }
+            self.redraw_needed = true;
+            self.snapshot_for_redraw = false;
+        }
         let (snap, fetched_now) = self.take_or_fetch_wait_snapshot();
         let health_changed = fetched_now && self.app.audio_health_alert_changed(&snap.health);
         if health_changed {
@@ -1272,6 +1291,12 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
             return;
         }
         let now = Instant::now();
+        let bloom_active = self.gpu.as_ref().is_some_and(|g| g.bloom_animating);
+        let ray_deadline = self.pointer.next_right_ray_deadline(self.app);
+        let clamp_deadline = |target: Instant| match ray_deadline {
+            Some(d) => target.min(d),
+            None => target,
+        };
         if self.redraw_needed {
             let next = now + ACTIVE_FRAME_INTERVAL;
             self.next_frame_at = Some(next);
@@ -1280,8 +1305,8 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
             if let Some(gpu) = &self.gpu {
                 gpu.window.request_redraw();
             }
-            event_loop.set_control_flow(ControlFlow::WaitUntil(next));
-        } else if active_audio {
+            event_loop.set_control_flow(ControlFlow::WaitUntil(clamp_deadline(next)));
+        } else if active_audio || bloom_active {
             // Smooth ~60 Hz display pacing without pegging a CPU core via `ControlFlow::Poll`.
             let target = self.next_frame_at.unwrap_or(now);
             if now >= target {
@@ -1292,16 +1317,18 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
                 if let Some(gpu) = &self.gpu {
                     gpu.window.request_redraw();
                 }
-                event_loop.set_control_flow(ControlFlow::WaitUntil(next));
+                event_loop.set_control_flow(ControlFlow::WaitUntil(clamp_deadline(next)));
             } else {
                 self.cached_snapshot = Some(snap);
-                event_loop.set_control_flow(ControlFlow::WaitUntil(target));
+                event_loop.set_control_flow(ControlFlow::WaitUntil(clamp_deadline(target)));
             }
         } else {
             self.next_frame_at = None;
             self.cached_snapshot = Some(snap);
             // Near-zero idle CPU/GPU wakeups when stopped and silent.
-            event_loop.set_control_flow(ControlFlow::WaitUntil(now + Duration::from_millis(120)));
+            event_loop.set_control_flow(ControlFlow::WaitUntil(clamp_deadline(
+                now + Duration::from_millis(120),
+            )));
         }
     }
 }

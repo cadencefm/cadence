@@ -1,5 +1,5 @@
 //! Semantic Pattern deck view (sparse NoteEvents, Rhythm, Values, Variation, Apply transforms, smooth multi-use playheads).
-use crate::{kind_label, App, EditScope, Mode};
+use crate::{kind_label, App, EditScope};
 use cadence_core::material::{Boundary, Id, NodeBody, NodeType, NodeValue, Project, ValueUnit};
 use cadence_core::mixer::EffectKind;
 use cadence_core::music::{note_name, scale_label, NoteEvent};
@@ -916,8 +916,8 @@ impl App {
             page_start,
             page_steps,
             cursor,
-            insert_mode: focused && self.input.mode == Mode::Insert,
-            edit_mode: focused && self.input.mode == Mode::Edit,
+            insert_mode: focused && self.is_insert(),
+            edit_mode: focused && self.is_edit(),
             selected_voice,
             voice_readout,
             focused,

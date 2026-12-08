@@ -1445,7 +1445,7 @@ impl App {
         self.reset_layout();
         self.back.clear();
         self.dismiss_transient_modals();
-        self.input.mode = Mode::Normal;
+        self.input.workspace_mode = crate::state::WorkspaceMode::Normal;
         self.input.lane_layer = None;
         self.input.focused_lane = None;
         self.query.clear();

@@ -48,7 +48,7 @@ fn assert_failed_without_edit(app: &App, text: &str) {
     assert!(app.is_sample_browser());
     assert!(!app.browser_busy());
     assert!(!app.browser_accept_pending());
-    let state = app.modal.browser().unwrap();
+    let state = app.overlays.browser().unwrap();
     assert!(!state.audition_when_ready);
     assert!(state.sample.is_none());
     assert!(state
@@ -97,7 +97,7 @@ fn disconnected_submitted_worker_clears_acceptance_and_retry_recreates_worker() 
     });
     app.begin_sample_browser(BrowserTarget::NewSampler).unwrap();
     app.press_keys(["p", "Enter"]).unwrap();
-    assert!(app.modal.browser().unwrap().submitted);
+    assert!(app.overlays.browser().unwrap().submitted);
     drop(jobs);
     drop(results);
     app.poll_browser_updates().unwrap();

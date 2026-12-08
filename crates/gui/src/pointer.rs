@@ -8,21 +8,24 @@
 use crate::decks::build_display_list;
 use crate::display::{DisplayList, QuadStyle, Rect};
 use crate::hit::{
-    eval_quad_bezier, ArrangeHit, BankHit, ChromeHit, ContextMenuHit, DevicesHit, EffectHit,
-    EqBandKind, GraphHit, HitLayer, HitMap, HitShape, HitTarget, MacroHit, MixerHit, ObjectHit,
-    OverlayHit, PatternHit, RackHit, SampleHit,
+    eval_quad_bezier, ArrangeHit, BankHit, ChromeHit, DevicesHit, EffectHit, EqBandKind, GraphHit,
+    HitLayer, HitMap, HitShape, HitTarget, MacroHit, MixerHit, ObjectHit, OverlayHit, PatternHit,
+    RackHit, RadialHit, SampleHit,
 };
 use crate::theme::Theme;
-use crate::widgets::primitives::{draw_circle_outline, eval_cubic_bezier};
+use crate::widgets::primitives::{draw_arc_polyline, draw_circle_outline, eval_cubic_bezier};
+use crate::widgets::radial_halo::{
+    draw_marking_ray_overlay, radial_sector_for_ray, MARKING_RAY_DEADZONE_PX,
+};
 use cadence_app::layout::{DeckKind, Spot};
 use cadence_app::pointer::PointerOp;
 use cadence_app::view::{
-    ArrangeDeckView, ContextMenuItemKindView, ControlView, DeckView, EffectDeckView,
-    EffectVisualView, FrameView, InstrumentDeckView, InstrumentVisualView, MacrosDeckView,
-    MixerDeckView, MixerSlot, ModuleVisualView, OverlayView, PatternContentView, PatternDeckView,
+    ArrangeDeckView, ControlView, DeckView, EffectDeckView, EffectVisualView, FrameView,
+    InstrumentDeckView, InstrumentVisualView, MacrosDeckView, MixerDeckView, MixerSlot,
+    ModuleVisualView, OverlayView, PatternContentView, PatternDeckView, RadialPetalKindView,
     SampleDeckView,
 };
-use cadence_app::{App, ContextMenuTarget, Outcome};
+use cadence_app::{App, Outcome, RadialPetalKind, RadialTarget};
 use cadence_core::dsp::CHANNEL_GAIN_UNITY_NORM;
 use cadence_core::material::ValueUnit;
 use cadence_core::mixer::{ChannelParam, ChannelRef, EffectParam};
@@ -230,9 +233,14 @@ pub enum SyntheticPointerGesture {
     },
 }
 
-/// Anchored contextual menu request emitted on right-click.
+/// Dwell duration on a `▸` sub-ring petal during a Right-Hold Marking-Menu ray before chaining (`160 ms`).
+pub const SUB_RING_DWELL_DURATION: Duration = Duration::from_millis(160);
+/// Dwell duration on a `Sculpt` parameter petal during a Right-Hold Marking-Menu ray before latching live `Δx` scrub (`150 ms`).
+pub const SCULPT_SCRUB_DWELL_DURATION: Duration = Duration::from_millis(150);
+
+/// Anchored Capsule Radial request emitted on right-click or sibling re-anchoring.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ContextMenuRequest {
+pub struct RadialRequest {
     pub target: HitTarget,
     pub anchor_x: f32,
     pub anchor_y: f32,
@@ -244,8 +252,27 @@ pub struct PointerResult {
     pub outcome: Outcome,
     pub redraw: bool,
     pub cursor: PointerCursorKind,
-    pub context_menu: Option<ContextMenuRequest>,
+    pub radial: Option<RadialRequest>,
     pub hovered: Option<HitTarget>,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum RightRayGesture {
+    /// Aiming a `0ms` Marking-Menu ray from `center`; `< 18px` is stationary click deadzone.
+    Aiming {
+        center: [f32; 2],
+        current: [f32; 2],
+        aimed_petal: Option<usize>,
+        entered_at: Instant,
+    },
+    /// Latched into live horizontal `Δx` parameter scrubbing after `150ms` dwell on a `Sculpt` petal.
+    ScrubLatched {
+        origin: [f32; 2],
+        current: [f32; 2],
+        petal_index: usize,
+        last_x: f32,
+        norm: f32,
+    },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -369,7 +396,7 @@ enum Param1DKind {
     Pan(ChannelRef),
     Macro(u8),
     Param(ParamAddress),
-    ContextMenuParam(usize),
+    RadialPetal(usize),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -408,8 +435,9 @@ pub struct PointerController {
     cursor_pos: Option<[f32; 2]>,
     hovered: Option<HoverState>,
     active_drag: Option<ActiveDrag>,
+    right_ray: Option<RightRayGesture>,
     last_click: Option<(Instant, [f32; 2], HitTarget)>,
-    last_context_request: Option<ContextMenuRequest>,
+    last_radial_request: Option<RadialRequest>,
 }
 
 impl PointerController {
@@ -430,12 +458,13 @@ impl PointerController {
         self.hovered.map(|h| (h.target, h.bounds))
     }
 
-    /// True while a promoted drag gesture is actively tracking cursor movement.
+    /// True while a promoted drag gesture or latched Marking-Menu scrub is actively tracking cursor movement.
     #[inline]
     pub fn is_dragging(&self) -> bool {
         self.active_drag
             .as_ref()
             .is_some_and(ActiveDrag::is_promoted)
+            || self.right_ray.is_some()
     }
 
     /// True while dragging a live Rack patch cable from an output jack.
@@ -444,28 +473,86 @@ impl PointerController {
         matches!(self.active_drag, Some(ActiveDrag::PatchCable { .. }))
     }
 
-    /// Last emitted right-click [`ContextMenuRequest`], if any.
+    /// Last emitted right-click [`RadialRequest`], if any.
     #[inline]
-    pub fn last_context_request(&self) -> Option<ContextMenuRequest> {
-        self.last_context_request
+    pub fn last_radial_request(&self) -> Option<RadialRequest> {
+        self.last_radial_request
     }
 
-    /// Take and clear the pending right-click [`ContextMenuRequest`].
+    /// Take and clear the pending right-click [`RadialRequest`].
     #[inline]
-    pub fn take_context_request(&mut self) -> Option<ContextMenuRequest> {
-        self.last_context_request.take()
+    pub fn take_radial_request(&mut self) -> Option<RadialRequest> {
+        self.last_radial_request.take()
     }
 
-    /// Cancel any in-progress press or drag (e.g. on window focus loss) and close any
-    /// active Undo drag coalescing boundary cleanly.
-    pub fn cancel_active_drag(&mut self, app: &mut App) -> bool {
-        let Some(drag) = self.active_drag.take() else {
-            return false;
+    /// Next wake deadline if a Right-Hold Marking-Menu ray is dwelling on a `SubRing` (`160ms`)
+    /// or `Sculpt` (`150ms`) petal; `None` when idle (`0%` background CPU).
+    pub fn next_right_ray_deadline(&self, app: &App) -> Option<Instant> {
+        let RightRayGesture::Aiming {
+            aimed_petal: Some(idx),
+            entered_at,
+            ..
+        } = self.right_ray?
+        else {
+            return None;
         };
-        if drag.uses_undo_drag_session() {
-            app.end_pointer_drag();
+        let ring = app.radial()?.active_ring()?;
+        match &ring.petals.get(idx)?.kind {
+            RadialPetalKind::SubRing { .. } => Some(entered_at + SUB_RING_DWELL_DURATION),
+            RadialPetalKind::Sculpt {
+                disabled: false, ..
+            } => Some(entered_at + SCULPT_SCRUB_DWELL_DURATION),
+            _ => None,
         }
-        true
+    }
+
+    /// Advance Right-Hold Marking-Menu dwell timers when the cursor rests stationary on a `▸`
+    /// sub-ring or `Sculpt` parameter petal.
+    pub fn poll_right_ray_dwell(&mut self, now: Instant, app: &mut App) -> Option<Outcome> {
+        let RightRayGesture::Aiming {
+            center,
+            current,
+            aimed_petal: Some(idx),
+            entered_at,
+        } = self.right_ray?
+        else {
+            return None;
+        };
+        let mut outcome = Outcome::default();
+        let mut redraw = false;
+        if self.try_promote_right_ray_dwell(
+            now,
+            center,
+            current,
+            idx,
+            entered_at,
+            app,
+            &mut outcome,
+            &mut redraw,
+        ) {
+            Some(outcome)
+        } else {
+            None
+        }
+    }
+
+    /// Cancel any in-progress press, drag, or right-hold ray (e.g. on window focus loss or `Esc`)
+    /// and close any active Undo drag coalescing boundary cleanly.
+    pub fn cancel_active_drag(&mut self, app: &mut App) -> bool {
+        let mut cancelled = false;
+        if let Some(ray) = self.right_ray.take() {
+            if matches!(ray, RightRayGesture::ScrubLatched { .. }) {
+                app.end_pointer_drag();
+            }
+            cancelled = true;
+        }
+        if let Some(drag) = self.active_drag.take() {
+            if drag.uses_undo_drag_session() {
+                app.end_pointer_drag();
+            }
+            cancelled = true;
+        }
+        cancelled
     }
 
     /// Process one [`PointerEvent`] against the live `App`, last rendered `FrameView`,
@@ -495,8 +582,8 @@ impl PointerController {
             combined.outcome.merge(res.outcome);
             combined.redraw |= res.redraw;
             combined.cursor = res.cursor;
-            if res.context_menu.is_some() {
-                combined.context_menu = res.context_menu;
+            if res.radial.is_some() {
+                combined.radial = res.radial;
             }
             combined.hovered = res.hovered;
         };
@@ -645,7 +732,18 @@ impl PointerController {
             }) => Some((*source_pos, *current_pos, *snap_target)),
             _ => None,
         };
-        let hover_state = if patch_state.is_some() {
+        let ray_state = match self.right_ray {
+            Some(RightRayGesture::Aiming {
+                center, current, ..
+            }) if (current[0] - center[0]).hypot(current[1] - center[1]) >= 6.0 => {
+                Some((center, current, false))
+            }
+            Some(RightRayGesture::ScrubLatched {
+                origin, current, ..
+            }) => Some((origin, current, true)),
+            _ => None,
+        };
+        let hover_state = if patch_state.is_some() || ray_state.is_some() {
             None
         } else if let (false, Some([x, y])) = (dl.hits().entries().is_empty(), self.cursor_pos) {
             dl.hits()
@@ -662,7 +760,7 @@ impl PointerController {
             self.hovered.filter(|h| should_highlight_hover(h.target))
         };
 
-        if patch_state.is_none() && hover_state.is_none() {
+        if patch_state.is_none() && ray_state.is_none() && hover_state.is_none() {
             return;
         }
 
@@ -693,6 +791,10 @@ impl PointerController {
                 theme,
             );
         }
+
+        if let Some((origin, tip, locked)) = ray_state {
+            draw_marking_ray_overlay(dl, origin, tip, locked, theme);
+        }
     }
 
     fn handle_event_at(
@@ -714,7 +816,7 @@ impl PointerController {
                     outcome: Outcome::default(),
                     redraw: had_hover,
                     cursor: self.current_cursor(frame),
-                    context_menu: None,
+                    radial: None,
                     hovered: None,
                 }
             }
@@ -725,6 +827,10 @@ impl PointerController {
                 self.cursor_pos = Some([x, y]);
                 let hover_changed = self.update_hover(x, y, hits);
 
+                if self.right_ray.is_some() {
+                    return self.handle_right_ray_move(now, x, y, mods, app, frame, hits);
+                }
+
                 if self.active_drag.is_some() {
                     return self.handle_drag_move(x, y, mods, app, frame, hits);
                 }
@@ -732,21 +838,18 @@ impl PointerController {
                 let mut outcome = Outcome::default();
                 let mut redraw = hover_changed;
                 if let Some(HoverState {
-                    target:
-                        HitTarget::ContextMenu(
-                            ContextMenuHit::Item(index) | ContextMenuHit::ParamBar(index),
-                        ),
+                    target: HitTarget::Radial(RadialHit::Petal(index)),
                     ..
                 }) = self.hovered
                 {
                     let cursor_differs = match frame.overlay.as_ref() {
-                        Some(OverlayView::ContextMenu(cm)) => cm.cursor != index,
+                        Some(OverlayView::Radial(rad)) => rad.selected != index,
                         _ => false,
                     };
                     if hover_changed || cursor_differs {
                         apply_op(
                             app,
-                            PointerOp::HoverContextMenuItem { index },
+                            PointerOp::HoverRadialPetal { index },
                             &mut outcome,
                             &mut redraw,
                         );
@@ -757,7 +860,7 @@ impl PointerController {
                     outcome,
                     redraw,
                     cursor: self.current_cursor(frame),
-                    context_menu: None,
+                    radial: None,
                     hovered: self.hovered.map(|h| h.target),
                 }
             }
@@ -771,7 +874,7 @@ impl PointerController {
                     PointerButtonKind::Left => {
                         self.handle_left_down(x, y, mods, hover_changed, app, frame, hits)
                     }
-                    PointerButtonKind::Right => self.handle_right_down(x, y, app, frame, hits),
+                    PointerButtonKind::Right => self.handle_right_down(now, x, y, app, frame, hits),
                     PointerButtonKind::Middle
                     | PointerButtonKind::Back
                     | PointerButtonKind::Forward => self.idle_result(frame, hover_changed),
@@ -788,8 +891,10 @@ impl PointerController {
                     PointerButtonKind::Left => {
                         self.handle_left_up(now, x, y, mods, hover_changed, app, frame, hits)
                     }
-                    PointerButtonKind::Right
-                    | PointerButtonKind::Middle
+                    PointerButtonKind::Right => {
+                        self.handle_right_up(x, y, hover_changed, app, frame)
+                    }
+                    PointerButtonKind::Middle
                     | PointerButtonKind::Back
                     | PointerButtonKind::Forward => self.idle_result(frame, hover_changed),
                 }
@@ -824,7 +929,7 @@ impl PointerController {
             outcome: Outcome::default(),
             redraw,
             cursor: self.current_cursor(frame),
-            context_menu: None,
+            radial: None,
             hovered: self.hovered.map(|h| h.target),
         }
     }
@@ -908,7 +1013,7 @@ impl PointerController {
         // Focus the clicked deck before dispatching any deck-local controls.
         if !matches!(
             entry.target,
-            HitTarget::Overlay(_) | HitTarget::ContextMenu(_) | HitTarget::Chrome(_)
+            HitTarget::Overlay(_) | HitTarget::Radial(_) | HitTarget::Chrome(_)
         ) {
             if let Some(spot) = resolve_spot_at(x, y, entry.target, frame, hits) {
                 if spot != frame.focused {
@@ -930,7 +1035,7 @@ impl PointerController {
             outcome,
             redraw,
             cursor: self.current_cursor(frame),
-            context_menu: None,
+            radial: None,
             hovered: self.hovered.map(|h| h.target),
         }
     }
@@ -994,7 +1099,7 @@ impl PointerController {
             outcome,
             redraw,
             cursor: self.current_cursor(frame),
-            context_menu: None,
+            radial: None,
             hovered: self.hovered.map(|h| h.target),
         }
     }
@@ -1017,6 +1122,7 @@ impl PointerController {
 
         let mut outcome = Outcome::default();
         let mut redraw = hover_changed;
+        let mut radial_req = None;
 
         match drag {
             ActiveDrag::Pending {
@@ -1029,20 +1135,71 @@ impl PointerController {
                 let dist = (x - origin[0]).hypot(y - origin[1]);
                 let release_hit = hits.hit_test(x, y).map(|e| e.target);
                 if release_hit == Some(target) || dist <= DRAG_START_SLOP_PX {
-                    let is_double_click = self.consume_or_record_click(now, [x, y], target);
-                    dispatch_left_click(
-                        target,
-                        bounds,
-                        [x, y],
-                        is_double_click,
-                        app,
-                        frame,
-                        &mut outcome,
-                        &mut redraw,
-                    );
-                    if matches!(target, HitTarget::ContextMenu(ContextMenuHit::Backdrop)) {
-                        self.last_context_request = None;
+                    if matches!(target, HitTarget::Radial(RadialHit::Backdrop)) {
+                        // Sibling re-anchoring: single left-click on an uncovered sibling entity
+                        // re-anchors the open Capsule Radial directly to that sibling!
+                        let underlying = hits
+                            .hit_test_all(x, y)
+                            .into_iter()
+                            .find(|e| {
+                                !matches!(e.target, HitTarget::Overlay(_) | HitTarget::Radial(_))
+                            })
+                            .copied();
+                        if let Some(under) =
+                            underlying.filter(|u| is_reanchorable_sibling_hit(u.target))
+                        {
+                            self.focus_and_select_entity(
+                                x,
+                                y,
+                                under.target,
+                                under.bounds,
+                                frame,
+                                hits,
+                                app,
+                                &mut outcome,
+                                &mut redraw,
+                            );
+                            if let Some(rad_target) =
+                                radial_target_for_hit(under.target, app, frame)
+                            {
+                                apply_op(
+                                    app,
+                                    PointerOp::OpenRadial {
+                                        target: rad_target,
+                                        anchor_x: x,
+                                        anchor_y: y,
+                                    },
+                                    &mut outcome,
+                                    &mut redraw,
+                                );
+                                let req = RadialRequest {
+                                    target: under.target,
+                                    anchor_x: x,
+                                    anchor_y: y,
+                                };
+                                self.last_radial_request = Some(req);
+                                radial_req = Some(req);
+                            } else {
+                                apply_op(app, PointerOp::CloseRadial, &mut outcome, &mut redraw);
+                                self.last_radial_request = None;
+                            }
+                        } else {
+                            apply_op(app, PointerOp::CloseRadial, &mut outcome, &mut redraw);
+                            self.last_radial_request = None;
+                        }
                         redraw = true;
+                    } else {
+                        let is_double_click = self.consume_or_record_click(now, [x, y], target);
+                        dispatch_left_click(
+                            target,
+                            bounds,
+                            [x, y],
+                            is_double_click,
+                            app,
+                            frame,
+                            &mut outcome,
+                            &mut redraw,
+                        );
                     }
                 }
             }
@@ -1076,13 +1233,53 @@ impl PointerController {
             outcome,
             redraw,
             cursor: self.current_cursor(frame),
-            context_menu: None,
+            radial: radial_req,
             hovered: self.hovered.map(|h| h.target),
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn focus_and_select_entity(
+        &mut self,
+        x: f32,
+        y: f32,
+        effective_target: HitTarget,
+        effective_bounds: Rect,
+        frame: &FrameView,
+        hits: &HitMap,
+        app: &mut App,
+        outcome: &mut Outcome,
+        redraw: &mut bool,
+    ) {
+        match effective_target {
+            HitTarget::Chrome(ChromeHit::DeckBody { spot, .. } | ChromeHit::DeckFrame(spot)) => {
+                if spot != frame.focused {
+                    apply_op(app, PointerOp::FocusSpot(spot), outcome, redraw);
+                }
+            }
+            HitTarget::Overlay(_) | HitTarget::Radial(_) | HitTarget::Chrome(_) => {}
+            _ => {
+                if let Some(spot) = resolve_spot_at(x, y, effective_target, frame, hits) {
+                    if spot != frame.focused {
+                        apply_op(app, PointerOp::FocusSpot(spot), outcome, redraw);
+                    }
+                }
+            }
+        }
+        select_for_radial(
+            effective_target,
+            effective_bounds,
+            [x, y],
+            frame,
+            app,
+            outcome,
+            redraw,
+        );
+    }
+
     fn handle_right_down(
         &mut self,
+        now: Instant,
         x: f32,
         y: f32,
         app: &mut App,
@@ -1100,97 +1297,81 @@ impl PointerController {
         let (effective_target, effective_bounds) = match entry.target {
             HitTarget::Overlay(OverlayHit::Backdrop) => {
                 apply_op(app, PointerOp::DismissOverlay, &mut outcome, &mut redraw);
-                self.last_context_request = None;
+                self.last_radial_request = None;
                 return PointerResult {
                     outcome,
                     redraw,
                     cursor: self.current_cursor(frame),
-                    context_menu: None,
+                    radial: None,
                     hovered: self.hovered.map(|h| h.target),
                 };
             }
-            HitTarget::ContextMenu(ContextMenuHit::Backdrop) => {
+            HitTarget::Radial(RadialHit::Backdrop) => {
                 // Re-anchor cleanly if right-clicking a deck target underneath the backdrop;
-                // otherwise close the open menu.
+                // otherwise close the open radial.
                 let underlying = hits
                     .hit_test_all(x, y)
                     .into_iter()
-                    .find(|e| {
-                        !matches!(e.target, HitTarget::Overlay(_) | HitTarget::ContextMenu(_))
-                    })
+                    .find(|e| !matches!(e.target, HitTarget::Overlay(_) | HitTarget::Radial(_)))
                     .copied();
                 if let Some(under) = underlying {
                     (under.target, under.bounds)
                 } else {
-                    apply_op(app, PointerOp::CloseContextMenu, &mut outcome, &mut redraw);
-                    self.last_context_request = None;
+                    apply_op(app, PointerOp::CloseRadial, &mut outcome, &mut redraw);
+                    self.last_radial_request = None;
                     return PointerResult {
                         outcome,
                         redraw,
                         cursor: self.current_cursor(frame),
-                        context_menu: None,
+                        radial: None,
                         hovered: self.hovered.map(|h| h.target),
                     };
                 }
             }
-            HitTarget::ContextMenu(_) => {
-                apply_op(app, PointerOp::CloseContextMenu, &mut outcome, &mut redraw);
-                self.last_context_request = None;
+            HitTarget::Radial(_) => {
+                apply_op(app, PointerOp::CloseRadial, &mut outcome, &mut redraw);
+                self.last_radial_request = None;
                 return PointerResult {
                     outcome,
                     redraw,
                     cursor: self.current_cursor(frame),
-                    context_menu: None,
+                    radial: None,
                     hovered: self.hovered.map(|h| h.target),
                 };
             }
             other => (other, entry.bounds),
         };
 
-        // Focus clicked deck & select entity non-destructively before opening the anchored menu.
-        match effective_target {
-            HitTarget::Chrome(ChromeHit::DeckBody { spot, .. } | ChromeHit::DeckFrame(spot)) => {
-                if spot != frame.focused {
-                    apply_op(app, PointerOp::FocusSpot(spot), &mut outcome, &mut redraw);
-                }
-            }
-            HitTarget::Overlay(_) | HitTarget::ContextMenu(_) | HitTarget::Chrome(_) => {}
-            _ => {
-                if let Some(spot) = resolve_spot_at(x, y, effective_target, frame, hits) {
-                    if spot != frame.focused {
-                        apply_op(app, PointerOp::FocusSpot(spot), &mut outcome, &mut redraw);
-                    }
-                }
-            }
-        }
-        select_for_context_menu(
+        self.focus_and_select_entity(
+            x,
+            y,
             effective_target,
             effective_bounds,
-            [x, y],
             frame,
+            hits,
             app,
             &mut outcome,
             &mut redraw,
         );
 
-        let Some(cm_target) = context_menu_target_for_hit(effective_target, app, frame) else {
-            if matches!(frame.overlay, Some(OverlayView::ContextMenu(_))) {
-                apply_op(app, PointerOp::CloseContextMenu, &mut outcome, &mut redraw);
+        let Some(rad_target) = radial_target_for_hit(effective_target, app, frame) else {
+            if matches!(frame.overlay, Some(OverlayView::Radial(_))) || app.radial().is_some() {
+                apply_op(app, PointerOp::CloseRadial, &mut outcome, &mut redraw);
             }
-            self.last_context_request = None;
+            self.last_radial_request = None;
             return PointerResult {
                 outcome,
                 redraw,
                 cursor: self.current_cursor(frame),
-                context_menu: None,
+                radial: None,
                 hovered: self.hovered.map(|h| h.target),
             };
         };
 
         apply_op(
             app,
-            PointerOp::OpenContextMenu {
-                target: cm_target,
+            PointerOp::OpenRadial {
+                target: rad_target,
                 anchor_x: x,
                 anchor_y: y,
             },
@@ -1198,18 +1379,268 @@ impl PointerController {
             &mut redraw,
         );
 
-        let req = ContextMenuRequest {
+        // Arm `0ms` Marking-Menu ray from `[x, y]` immediately on Right-Down!
+        self.right_ray = Some(RightRayGesture::Aiming {
+            center: [x, y],
+            current: [x, y],
+            aimed_petal: None,
+            entered_at: now,
+        });
+
+        let req = RadialRequest {
             target: effective_target,
             anchor_x: x,
             anchor_y: y,
         };
-        self.last_context_request = Some(req);
+        self.last_radial_request = Some(req);
 
         PointerResult {
             outcome,
             redraw,
             cursor: self.current_cursor(frame),
-            context_menu: Some(req),
+            radial: Some(req),
+            hovered: self.hovered.map(|h| h.target),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn handle_right_ray_move(
+        &mut self,
+        now: Instant,
+        x: f32,
+        y: f32,
+        mods: PointerMods,
+        app: &mut App,
+        frame: &FrameView,
+        hits: &HitMap,
+    ) -> PointerResult {
+        let mut outcome = Outcome::default();
+        let mut redraw = true;
+
+        match self.right_ray {
+            Some(RightRayGesture::ScrubLatched {
+                origin,
+                petal_index,
+                last_x,
+                mut norm,
+                ..
+            }) => {
+                let dx = x - last_x;
+                let scale = mods.precision_scale();
+                if dx.abs() >= 1e-4 {
+                    let next = (norm + (dx * scale) / 180.0).clamp(0.0, 1.0);
+                    if (next - norm).abs() >= 1e-5 {
+                        norm = next;
+                        apply_op(
+                            app,
+                            PointerOp::ScrubRadialPetal {
+                                index: petal_index,
+                                norm,
+                            },
+                            &mut outcome,
+                            &mut redraw,
+                        );
+                    }
+                }
+                self.right_ray = Some(RightRayGesture::ScrubLatched {
+                    origin,
+                    current: [x, y],
+                    petal_index,
+                    last_x: x,
+                    norm,
+                });
+            }
+            Some(RightRayGesture::Aiming {
+                center,
+                aimed_petal,
+                mut entered_at,
+                ..
+            }) => {
+                let petal_count = app
+                    .radial()
+                    .and_then(|r| r.active_ring())
+                    .map_or(0, |ring| ring.petals.len());
+                let dist = (x - center[0]).hypot(y - center[1]);
+                let hit_petal = if dist >= MARKING_RAY_DEADZONE_PX {
+                    match hits.hit_test(x, y).map(|e| e.target) {
+                        Some(HitTarget::Radial(RadialHit::Petal(idx))) if idx < petal_count => {
+                            Some(idx)
+                        }
+                        _ => radial_sector_for_ray(center, [x, y], petal_count),
+                    }
+                } else {
+                    None
+                };
+
+                if hit_petal != aimed_petal {
+                    entered_at = now;
+                    if let Some(idx) = hit_petal {
+                        apply_op(
+                            app,
+                            PointerOp::HoverRadialPetal { index: idx },
+                            &mut outcome,
+                            &mut redraw,
+                        );
+                    }
+                }
+
+                self.right_ray = Some(RightRayGesture::Aiming {
+                    center,
+                    current: [x, y],
+                    aimed_petal: hit_petal,
+                    entered_at,
+                });
+
+                if let Some(idx) = hit_petal {
+                    let _ = self.try_promote_right_ray_dwell(
+                        now,
+                        center,
+                        [x, y],
+                        idx,
+                        entered_at,
+                        app,
+                        &mut outcome,
+                        &mut redraw,
+                    );
+                }
+            }
+            None => {}
+        }
+
+        PointerResult {
+            outcome,
+            redraw,
+            cursor: self.current_cursor(frame),
+            radial: None,
+            hovered: self.hovered.map(|h| h.target),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn try_promote_right_ray_dwell(
+        &mut self,
+        now: Instant,
+        center: [f32; 2],
+        current: [f32; 2],
+        idx: usize,
+        entered_at: Instant,
+        app: &mut App,
+        outcome: &mut Outcome,
+        redraw: &mut bool,
+    ) -> bool {
+        let elapsed = now.saturating_duration_since(entered_at);
+        let kind = app
+            .radial()
+            .and_then(|r| r.active_ring())
+            .and_then(|ring| ring.petals.get(idx))
+            .map(|p| match p.kind {
+                RadialPetalKind::SubRing { .. } => (true, None),
+                RadialPetalKind::Sculpt {
+                    address, disabled, ..
+                } if !disabled => (false, Some(address)),
+                _ => (false, None),
+            });
+        match kind {
+            Some((true, _)) if elapsed >= SUB_RING_DWELL_DURATION => {
+                // `~160ms` dwell on a `▸` sub-ring chains into the child ring and re-centers the ray!
+                apply_op(
+                    app,
+                    PointerOp::ActivateRadialPetal { index: idx },
+                    outcome,
+                    redraw,
+                );
+                self.right_ray = Some(RightRayGesture::Aiming {
+                    center: current,
+                    current,
+                    aimed_petal: None,
+                    entered_at: now,
+                });
+                *redraw = true;
+                true
+            }
+            Some((false, Some(address))) if elapsed >= SCULPT_SCRUB_DWELL_DURATION => {
+                // `~150ms` dwell on a `Sculpt` petal latches live horizontal `Δx` scrubbing in 1 stroke!
+                let cur_norm = app.read_param_normalized(address).unwrap_or(0.5);
+                app.begin_pointer_drag();
+                self.right_ray = Some(RightRayGesture::ScrubLatched {
+                    origin: center,
+                    current,
+                    petal_index: idx,
+                    last_x: current[0],
+                    norm: cur_norm,
+                });
+                *redraw = true;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn handle_right_up(
+        &mut self,
+        x: f32,
+        y: f32,
+        hover_changed: bool,
+        app: &mut App,
+        frame: &FrameView,
+    ) -> PointerResult {
+        let Some(ray) = self.right_ray.take() else {
+            return self.idle_result(frame, hover_changed);
+        };
+
+        let mut outcome = Outcome::default();
+        let mut redraw = true;
+
+        match ray {
+            RightRayGesture::ScrubLatched { .. } => {
+                app.end_pointer_drag();
+            }
+            RightRayGesture::Aiming {
+                center,
+                aimed_petal,
+                ..
+            } => {
+                let dist = (x - center[0]).hypot(y - center[1]);
+                if dist >= MARKING_RAY_DEADZONE_PX {
+                    let petal_count = app
+                        .radial()
+                        .and_then(|r| r.active_ring())
+                        .map_or(0, |ring| ring.petals.len());
+                    if let Some(idx) =
+                        aimed_petal.or_else(|| radial_sector_for_ray(center, [x, y], petal_count))
+                    {
+                        let is_sculpt = app
+                            .radial()
+                            .and_then(|r| r.active_ring())
+                            .and_then(|ring| ring.petals.get(idx))
+                            .is_some_and(|p| matches!(p.kind, RadialPetalKind::Sculpt { .. }));
+                        if is_sculpt {
+                            // Release on a Sculpt parameter petal parks focus for immediate scrub/keys.
+                            apply_op(
+                                app,
+                                PointerOp::HoverRadialPetal { index: idx },
+                                &mut outcome,
+                                &mut redraw,
+                            );
+                        } else {
+                            // Release on an Action fires & closes; release on a SubRing opens it.
+                            apply_op(
+                                app,
+                                PointerOp::ActivateRadialPetal { index: idx },
+                                &mut outcome,
+                                &mut redraw,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        PointerResult {
+            outcome,
+            redraw,
+            cursor: self.current_cursor(frame),
+            radial: None,
             hovered: self.hovered.map(|h| h.target),
         }
     }
@@ -1274,7 +1705,7 @@ impl PointerController {
             outcome,
             redraw,
             cursor: self.current_cursor(frame),
-            context_menu: None,
+            radial: None,
             hovered: self.hovered.map(|h| h.target),
         }
     }
@@ -1308,7 +1739,7 @@ impl PointerController {
             outcome,
             redraw,
             cursor: self.current_cursor(frame),
-            context_menu: None,
+            radial: None,
             hovered: self.hovered.map(|h| h.target),
         }
     }
@@ -1380,9 +1811,7 @@ fn should_highlight_hover(target: HitTarget) -> bool {
             | HitTarget::Sample(SampleHit::WaveformCanvas | SampleHit::MinimapCanvas)
             | HitTarget::Graph(GraphHit::Canvas)
             | HitTarget::Overlay(OverlayHit::Backdrop | OverlayHit::Card)
-            | HitTarget::ContextMenu(
-                ContextMenuHit::Backdrop | ContextMenuHit::Card | ContextMenuHit::Item(_)
-            )
+            | HitTarget::Radial(RadialHit::Backdrop | RadialHit::Crown)
     )
 }
 
@@ -1509,10 +1938,27 @@ fn cursor_for_target(target: HitTarget, frame: &FrameView) -> PointerCursorKind 
             | OverlayHit::Row(_)
             | OverlayHit::ActionButton(_) => PointerCursorKind::Pointer,
         },
-        HitTarget::ContextMenu(h) => match h {
-            ContextMenuHit::Backdrop | ContextMenuHit::Card => PointerCursorKind::Default,
-            ContextMenuHit::Item(_) => PointerCursorKind::Pointer,
-            ContextMenuHit::ParamBar(_) => PointerCursorKind::EwResize,
+        HitTarget::Radial(h) => match h {
+            RadialHit::Backdrop => PointerCursorKind::Default,
+            RadialHit::Crown => {
+                if matches!(
+                    frame.overlay.as_ref(),
+                    Some(OverlayView::Radial(r)) if r.can_go_back && r.value_input_text.is_none()
+                ) {
+                    PointerCursorKind::Pointer
+                } else {
+                    PointerCursorKind::Default
+                }
+            }
+            RadialHit::Petal(idx) => match frame.overlay.as_ref() {
+                Some(OverlayView::Radial(r)) => match r.petals.get(idx).map(|p| &p.kind) {
+                    Some(RadialPetalKindView::Sculpt {
+                        disabled: false, ..
+                    }) => PointerCursorKind::EwResize,
+                    _ => PointerCursorKind::Pointer,
+                },
+                _ => PointerCursorKind::Pointer,
+            },
         },
     }
 }
@@ -1531,7 +1977,7 @@ fn deck_kind_for_target(target: HitTarget) -> Option<DeckKind> {
         HitTarget::Macros(_) => Some(DeckKind::Macros),
         HitTarget::Devices(_) => Some(DeckKind::Midi),
         HitTarget::Object(_) => None,
-        HitTarget::Chrome(_) | HitTarget::Overlay(_) | HitTarget::ContextMenu(_) => None,
+        HitTarget::Chrome(_) | HitTarget::Overlay(_) | HitTarget::Radial(_) => None,
     }
 }
 
@@ -1757,7 +2203,17 @@ fn is_target_draggable(target: HitTarget, frame: &FrameView) -> bool {
         | HitTarget::Object(ObjectHit::ControlRow(_)) => {
             find_control_view(target, frame).is_some_and(control_view_is_draggable)
         }
-        HitTarget::ContextMenu(ContextMenuHit::ParamBar(_)) => true,
+        HitTarget::Radial(RadialHit::Petal(idx)) => matches!(
+            frame.overlay.as_ref(),
+            Some(OverlayView::Radial(r))
+                if matches!(
+                    r.petals.get(idx).map(|p| &p.kind),
+                    Some(RadialPetalKindView::Sculpt {
+                        disabled: false,
+                        ..
+                    })
+                )
+        ),
         _ => false,
     }
 }
@@ -2002,20 +2458,22 @@ fn promote_drag(
                 norm,
             })
         }
-        HitTarget::ContextMenu(ContextMenuHit::ParamBar(index)) => {
+        HitTarget::Radial(RadialHit::Petal(index)) => {
             let norm = match frame.overlay.as_ref() {
-                Some(OverlayView::ContextMenu(cm)) => {
-                    match cm.entries.get(index).map(|e| &e.kind) {
-                        Some(ContextMenuItemKindView::ParamBar { norm, .. }) => *norm,
-                        _ => return None,
-                    }
-                }
+                Some(OverlayView::Radial(rad)) => match rad.petals.get(index).map(|p| &p.kind) {
+                    Some(RadialPetalKindView::Sculpt {
+                        effective_norm,
+                        disabled: false,
+                        ..
+                    }) => *effective_norm,
+                    _ => return None,
+                },
                 _ => return None,
             };
             Some(ActiveDrag::Param1D {
-                kind: Param1DKind::ContextMenuParam(index),
+                kind: Param1DKind::RadialPetal(index),
                 axis: DragAxis::Horizontal,
-                span_px: bounds.w.clamp(60.0, 260.0),
+                span_px: bounds.w.clamp(90.0, 240.0),
                 last_pos: origin,
                 norm,
             })
@@ -2513,8 +2971,8 @@ fn step_active_drag(
                     address,
                     norm: next,
                 },
-                Param1DKind::ContextMenuParam(index) => {
-                    PointerOp::ScrubContextMenuParam { index, norm: next }
+                Param1DKind::RadialPetal(index) => {
+                    PointerOp::ScrubRadialPetal { index, norm: next }
                 }
             };
             apply_op(app, op, outcome, redraw);
@@ -3259,49 +3717,107 @@ fn dispatch_left_click(
             }
             OverlayHit::Card => {}
         },
-        HitTarget::ContextMenu(h) => match h {
-            ContextMenuHit::Backdrop => {
-                apply_op(app, PointerOp::CloseContextMenu, outcome, redraw);
+        HitTarget::Radial(h) => match h {
+            RadialHit::Backdrop => {
+                apply_op(app, PointerOp::CloseRadial, outcome, redraw);
             }
-            ContextMenuHit::Item(index) => {
-                apply_op(
-                    app,
-                    PointerOp::ActivateContextMenuItem { index },
-                    outcome,
-                    redraw,
+            RadialHit::Crown => {
+                if matches!(
+                    frame.overlay.as_ref(),
+                    Some(OverlayView::Radial(r)) if r.can_go_back && r.value_input_text.is_none()
+                ) {
+                    apply_op(app, PointerOp::PopRadial, outcome, redraw);
+                }
+            }
+            RadialHit::Petal(index) => {
+                let is_sculpt = matches!(
+                    frame.overlay.as_ref(),
+                    Some(OverlayView::Radial(r))
+                        if matches!(
+                            r.petals.get(index).map(|p| &p.kind),
+                            Some(RadialPetalKindView::Sculpt { .. })
+                        )
                 );
-            }
-            ContextMenuHit::ParamBar(index) => {
-                if is_double_click {
-                    apply_op(
-                        app,
-                        PointerOp::ActivateContextMenuItem { index },
-                        outcome,
-                        redraw,
-                    );
+                if is_sculpt {
+                    if is_double_click {
+                        apply_op(
+                            app,
+                            PointerOp::ActivateRadialPetal { index },
+                            outcome,
+                            redraw,
+                        );
+                    } else {
+                        apply_op(app, PointerOp::HoverRadialPetal { index }, outcome, redraw);
+                    }
                 } else {
                     apply_op(
                         app,
-                        PointerOp::HoverContextMenuItem { index },
+                        PointerOp::ActivateRadialPetal { index },
                         outcome,
                         redraw,
                     );
                 }
             }
-            ContextMenuHit::Card => {}
         },
     }
 }
 
 fn overlay_row_is_single_click_action(frame: &FrameView, row: usize) -> bool {
     match frame.overlay.as_ref() {
-        Some(OverlayView::Confirm { .. } | OverlayView::PrefixMenu { .. }) => true,
+        Some(OverlayView::Confirm { .. }) => true,
         Some(OverlayView::FileHub(hub)) => hub.rows.get(row).is_some_and(|r| r.is_action),
         _ => false,
     }
 }
 
-fn select_for_context_menu(
+fn is_reanchorable_sibling_hit(target: HitTarget) -> bool {
+    matches!(
+        target,
+        HitTarget::Arrange(
+            ArrangeHit::Placement { .. }
+                | ArrangeHit::PlacementResizeRight { .. }
+                | ArrangeHit::LaneHeader { .. }
+                | ArrangeHit::LaneMute { .. }
+                | ArrangeHit::LaneSolo { .. }
+                | ArrangeHit::SectionBand { .. }
+        ) | HitTarget::Pattern(
+            PatternHit::NoteBar { .. }
+                | PatternHit::NoteResizeRight { .. }
+                | PatternHit::VelocityStem { .. }
+                | PatternHit::RhythmPad { .. }
+                | PatternHit::ValuePoint { .. }
+                | PatternHit::SourceChip { .. }
+        ) | HitTarget::Rack(
+            RackHit::ModulePill(_)
+                | RackHit::ZonePill(_)
+                | RackHit::ZoneBlock { .. }
+                | RackHit::PatchbayNode { .. }
+                | RackHit::PatchbayPort { .. }
+                | RackHit::PatchbayCable { .. }
+                | RackHit::ControlRow(_)
+        ) | HitTarget::Effect(EffectHit::ControlRow(_))
+            | HitTarget::Mixer(
+                MixerHit::Strip(_)
+                    | MixerHit::Fader(_)
+                    | MixerHit::Pan(_)
+                    | MixerHit::Mute(_)
+                    | MixerHit::Solo(_)
+                    | MixerHit::DetailRow { .. }
+            )
+            | HitTarget::Sample(SampleHit::SliceFlag(_))
+            | HitTarget::Bank(
+                BankHit::LaunchSlot { .. } | BankHit::MaterialRow(_) | BankHit::SectionPill(_)
+            )
+            | HitTarget::Graph(
+                GraphHit::SignalNode { .. } | GraphHit::SignalCable(_) | GraphHit::CompNode { .. }
+            )
+            | HitTarget::Macros(MacroHit::Dial(_) | MacroHit::BindingRow { .. })
+            | HitTarget::Devices(DevicesHit::Row(_))
+            | HitTarget::Object(ObjectHit::ControlRow(_))
+    )
+}
+
+fn select_for_radial(
     target: HitTarget,
     bounds: Rect,
     pos: [f32; 2],
@@ -3526,11 +4042,7 @@ fn select_for_context_menu(
     }
 }
 
-fn context_menu_target_for_hit(
-    target: HitTarget,
-    app: &App,
-    frame: &FrameView,
-) -> Option<ContextMenuTarget> {
+fn radial_target_for_hit(target: HitTarget, app: &App, frame: &FrameView) -> Option<RadialTarget> {
     match target {
         HitTarget::Arrange(h) => match h {
             ArrangeHit::Placement {
@@ -3544,18 +4056,18 @@ fn context_menu_target_for_hit(
                 placement_id,
                 start_step,
                 ..
-            } => Some(ContextMenuTarget::ArrangePlacement {
+            } => Some(RadialTarget::ArrangePlacement {
                 lane_id,
                 placement_id,
                 start_step,
             }),
             ArrangeHit::LaneHeader { lane_id }
             | ArrangeHit::LaneMute { lane_id }
-            | ArrangeHit::LaneSolo { lane_id } => Some(ContextMenuTarget::ArrangeLane { lane_id }),
+            | ArrangeHit::LaneSolo { lane_id } => Some(RadialTarget::ArrangeLane { lane_id }),
             ArrangeHit::SectionBand { instance_id } => {
-                Some(ContextMenuTarget::ArrangeSection { instance_id })
+                Some(RadialTarget::ArrangeSection { instance_id })
             }
-            ArrangeHit::Ruler | ArrangeHit::TimelineBody => Some(ContextMenuTarget::DeckGeneric {
+            ArrangeHit::Ruler | ArrangeHit::TimelineBody => Some(RadialTarget::DeckGeneric {
                 deck: DeckKind::Arrange,
             }),
         },
@@ -3565,24 +4077,24 @@ fn context_menu_target_for_hit(
                 .or(app.selected_node());
             match h {
                 PatternHit::SourceChip { node_id } => {
-                    Some(ContextMenuTarget::PatternStep { node_id, step: 0 })
+                    Some(RadialTarget::PatternStep { node_id, step: 0 })
                 }
                 PatternHit::NoteBar { step, .. }
                 | PatternHit::NoteResizeRight { step, .. }
                 | PatternHit::VelocityStem { step, .. }
                 | PatternHit::RhythmPad { step }
                 | PatternHit::ValuePoint { index: step } => node_id
-                    .map(|id| ContextMenuTarget::PatternStep { node_id: id, step })
-                    .or(Some(ContextMenuTarget::DeckGeneric {
+                    .map(|id| RadialTarget::PatternStep { node_id: id, step })
+                    .or(Some(RadialTarget::DeckGeneric {
                         deck: DeckKind::Pattern,
                     })),
                 PatternHit::StepRuler | PatternHit::PianoRollBody | PatternHit::ValueCanvas => {
                     node_id
-                        .map(|id| ContextMenuTarget::PatternStep {
+                        .map(|id| RadialTarget::PatternStep {
                             node_id: id,
                             step: app.cursor(),
                         })
-                        .or(Some(ContextMenuTarget::DeckGeneric {
+                        .or(Some(RadialTarget::DeckGeneric {
                             deck: DeckKind::Pattern,
                         }))
                 }
@@ -3596,7 +4108,7 @@ fn context_menu_target_for_hit(
             });
             match h {
                 RackHit::PatchbayCable { cable_id } => {
-                    rack.map(|(inst_id, r)| ContextMenuTarget::RackCable {
+                    rack.map(|(inst_id, r)| RadialTarget::RackCable {
                         instrument_id: inst_id,
                         zone_id: r.active_zone_id,
                         cable_id,
@@ -3604,7 +4116,7 @@ fn context_menu_target_for_hit(
                 }
                 RackHit::PatchbayNode { module_id, .. }
                 | RackHit::PatchbayPort { module_id, .. } => {
-                    rack.map(|(inst_id, r)| ContextMenuTarget::RackModule {
+                    rack.map(|(inst_id, r)| RadialTarget::RackModule {
                         instrument_id: inst_id,
                         zone_id: r.active_zone_id,
                         module_id,
@@ -3614,46 +4126,43 @@ fn context_menu_target_for_hit(
                     r.modules
                         .get(slot)
                         .and_then(|m| m.module_id)
-                        .map(|module_id| ContextMenuTarget::RackModule {
+                        .map(|module_id| RadialTarget::RackModule {
                             instrument_id: inst_id,
                             zone_id: r.active_zone_id,
                             module_id,
                         })
-                        .or(Some(ContextMenuTarget::RackZone {
+                        .or(Some(RadialTarget::RackZone {
                             instrument_id: inst_id,
                             zone_id: r.active_zone_id,
                         }))
                 }),
                 RackHit::ZonePill(idx) => rack.and_then(|(inst_id, r)| {
-                    r.zones.get(idx).map(|z| ContextMenuTarget::RackZone {
+                    r.zones.get(idx).map(|z| RadialTarget::RackZone {
                         instrument_id: inst_id,
                         zone_id: z.id,
                     })
                 }),
-                RackHit::ZoneBlock { zone_id } => {
-                    rack.map(|(inst_id, _)| ContextMenuTarget::RackZone {
-                        instrument_id: inst_id,
-                        zone_id,
-                    })
-                }
+                RackHit::ZoneBlock { zone_id } => rack.map(|(inst_id, _)| RadialTarget::RackZone {
+                    instrument_id: inst_id,
+                    zone_id,
+                }),
                 RackHit::Tab(_)
                 | RackHit::ControlRow(_)
                 | RackHit::FilterHandle
-                | RackHit::EnvPoint(_) => Some(app.context_menu_target_from_focus()),
+                | RackHit::EnvPoint(_) => Some(app.radial_target_from_focus()),
             }
-            .or(Some(ContextMenuTarget::DeckGeneric {
+            .or(Some(RadialTarget::DeckGeneric {
                 deck: DeckKind::Instrument,
             }))
         }
         HitTarget::Effect(_) => find_effect_view(frame)
             .and_then(|fx| {
-                app.effect(fx.id)
-                    .map(|(channel, _)| ContextMenuTarget::Effect {
-                        channel,
-                        device_id: fx.id,
-                    })
+                app.effect(fx.id).map(|(channel, _)| RadialTarget::Effect {
+                    channel,
+                    device_id: fx.id,
+                })
             })
-            .or_else(|| Some(app.context_menu_target_from_focus())),
+            .or_else(|| Some(app.radial_target_from_focus())),
         HitTarget::Mixer(h) => match h {
             MixerHit::DetailRow {
                 channel,
@@ -3667,9 +4176,9 @@ fn context_menu_target_for_hit(
                         .map(|d| d.id),
                 };
                 if let Some(device_id) = device_id {
-                    Some(ContextMenuTarget::Effect { channel, device_id })
+                    Some(RadialTarget::Effect { channel, device_id })
                 } else {
-                    Some(ContextMenuTarget::MixerChannel { channel })
+                    Some(RadialTarget::MixerChannel { channel })
                 }
             }
             MixerHit::Strip(channel)
@@ -3677,9 +4186,7 @@ fn context_menu_target_for_hit(
             | MixerHit::Pan(channel)
             | MixerHit::Mute(channel)
             | MixerHit::Solo(channel)
-            | MixerHit::DetailRow { channel, .. } => {
-                Some(ContextMenuTarget::MixerChannel { channel })
-            }
+            | MixerHit::DetailRow { channel, .. } => Some(RadialTarget::MixerChannel { channel }),
         },
         HitTarget::Sample(h) => {
             let slice_index = match h {
@@ -3687,62 +4194,60 @@ fn context_menu_target_for_hit(
                 _ => None,
             };
             find_sample_view(frame)
-                .map(|s| ContextMenuTarget::Sample {
+                .map(|s| RadialTarget::Sample {
                     instrument_id: s.instrument_id,
                     zone_id: s.zone_id,
                     module_id: s.module_id,
                     slice_index,
                 })
-                .or(Some(ContextMenuTarget::DeckGeneric {
+                .or(Some(RadialTarget::DeckGeneric {
                     deck: DeckKind::Sample,
                 }))
         }
         HitTarget::Bank(h) => match h {
-            BankHit::LaunchSlot { lane_idx, slot_idx } => Some(ContextMenuTarget::Bank {
+            BankHit::LaunchSlot { lane_idx, slot_idx } => Some(RadialTarget::Bank {
                 lane_idx,
                 slot_idx: Some(slot_idx),
             }),
             BankHit::MaterialRow(_) => app
                 .selected_node()
-                .map(|node_id| ContextMenuTarget::PatternStep { node_id, step: 0 })
-                .or(Some(ContextMenuTarget::Bank {
+                .map(|node_id| RadialTarget::PatternStep { node_id, step: 0 })
+                .or(Some(RadialTarget::Bank {
                     lane_idx: app.view_state().bank_lane_idx,
                     slot_idx: None,
                 })),
-            BankHit::SectionPill(_) => Some(ContextMenuTarget::Bank {
+            BankHit::SectionPill(_) => Some(RadialTarget::Bank {
                 lane_idx: app.view_state().bank_lane_idx,
                 slot_idx: None,
             }),
         },
         HitTarget::Graph(h) => match h {
-            GraphHit::SignalNode { col, row } => Some(ContextMenuTarget::GraphNode {
+            GraphHit::SignalNode { col, row } => Some(RadialTarget::GraphNode {
                 is_composition: false,
                 col,
                 row,
             }),
-            GraphHit::CompNode { col, row } => Some(ContextMenuTarget::GraphNode {
+            GraphHit::CompNode { col, row } => Some(RadialTarget::GraphNode {
                 is_composition: true,
                 col,
                 row,
             }),
-            GraphHit::SignalCable(_) | GraphHit::Canvas => {
-                Some(app.context_menu_target_from_focus())
-            }
+            GraphHit::SignalCable(_) | GraphHit::Canvas => Some(app.radial_target_from_focus()),
         },
         HitTarget::Macros(h) => match h {
             MacroHit::Dial(index)
             | MacroHit::BindingRow {
                 macro_index: index, ..
-            } => Some(ContextMenuTarget::MacroSlot { index }),
+            } => Some(RadialTarget::MacroSlot { index }),
         },
-        HitTarget::Devices(_) => Some(ContextMenuTarget::DeckGeneric {
+        HitTarget::Devices(_) => Some(RadialTarget::DeckGeneric {
             deck: DeckKind::Midi,
         }),
-        HitTarget::Object(_) => Some(app.context_menu_target_from_focus()),
+        HitTarget::Object(_) => Some(app.radial_target_from_focus()),
         HitTarget::Chrome(ChromeHit::DeckBody { kind, .. }) => {
-            Some(ContextMenuTarget::DeckGeneric { deck: kind })
+            Some(RadialTarget::DeckGeneric { deck: kind })
         }
-        HitTarget::Chrome(_) | HitTarget::Overlay(_) | HitTarget::ContextMenu(_) => None,
+        HitTarget::Chrome(_) | HitTarget::Overlay(_) | HitTarget::Radial(_) => None,
     }
 }
 
@@ -3759,7 +4264,7 @@ fn draw_hover_halo(dl: &mut DisplayList, hover: HoverState, theme: &Theme) {
             | EffectHit::DriveHandle,
         )
         | HitTarget::Rack(RackHit::FilterHandle | RackHit::EnvPoint(_))
-        | HitTarget::ContextMenu(ContextMenuHit::ParamBar(_)) => theme.accent.edit,
+        | HitTarget::Radial(RadialHit::Petal(_)) => theme.accent.edit,
         _ => theme.accent.focus,
     };
     let ring = theme.focus_ring(accent);
@@ -3790,6 +4295,26 @@ fn draw_hover_halo(dl: &mut DisplayList, hover: HoverState, theme: &Theme) {
                 QuadStyle::radial_glow(ring.with_alpha(0.32), glow_r, 0.18),
             );
             draw_circle_outline(dl, center, radius + 1.5, 1.5, ring.with_alpha(0.86), 24);
+        }
+        HitShape::AnnulusArc {
+            center,
+            inner_r,
+            outer_r,
+            start_rad,
+            sweep_rad,
+        } => {
+            let mid_r = 0.5 * (inner_r + outer_r);
+            draw_arc_polyline(
+                dl,
+                center,
+                mid_r,
+                start_rad,
+                start_rad + sweep_rad,
+                2.0,
+                ring,
+                theme.glow.focus_border * 0.35,
+                18,
+            );
         }
         HitShape::QuadBezier { p0, p1, p2, .. } => {
             let mut pts = Vec::with_capacity(HOVER_CURVE_STEPS + 1);
@@ -4413,7 +4938,7 @@ mod tests {
     }
 
     #[test]
-    fn right_click_returns_anchored_context_menu_without_mutating_toggles() {
+    fn right_click_returns_anchored_radial_without_mutating_toggles() {
         let mut app = demo_app();
         let lane_id = app.project().lanes[0].id;
         assert!(!app.flags().lane_muted(lane_id));
@@ -4444,15 +4969,16 @@ mod tests {
             "right-click must not toggle mute"
         );
         assert_eq!(
-            res.context_menu,
-            Some(ContextMenuRequest {
+            res.radial,
+            Some(RadialRequest {
                 target: mute_target,
                 anchor_x: 51.0,
                 anchor_y: 131.0,
             })
         );
-        assert_eq!(ctrl.take_context_request(), res.context_menu);
-        assert_eq!(ctrl.last_context_request(), None);
+        assert_eq!(ctrl.take_radial_request(), res.radial);
+        assert_eq!(ctrl.last_radial_request(), None);
+        assert!(app.radial().is_some());
     }
 
     #[test]
@@ -4856,7 +5382,7 @@ mod tests {
     }
 
     #[test]
-    fn non_destructive_param_bar_click_piano_roll_zoom_hit_shift_wheel_and_hover_layer_sync() {
+    fn non_destructive_radial_petal_click_piano_roll_zoom_hit_shift_wheel_and_hover_layer_sync() {
         let mut app = demo_app();
         let ch = app.selected_channel();
         let gain_addr = ParamAddress::Channel {
@@ -4865,27 +5391,26 @@ mod tests {
         };
         let initial_gain = app.read_param_normalized(gain_addr).unwrap();
 
-        // 1. Single Left-Click on ContextMenuHit::ParamBar focuses row without jumping value.
-        app.apply_pointer_op(PointerOp::OpenContextMenu {
-            target: ContextMenuTarget::MixerChannel { channel: ch },
-            anchor_x: 200.0,
-            anchor_y: 200.0,
+        // 1. Single Left-Click on a Sculpt RadialHit::Petal focuses petal without jumping value.
+        app.apply_pointer_op(PointerOp::OpenRadial {
+            target: RadialTarget::MixerChannel { channel: ch },
+            anchor_x: 420.0,
+            anchor_y: 360.0,
         })
         .unwrap();
-        app.press_keys(["s", "j"]).unwrap();
         let frame = snapshot_frame(&app);
         let theme = Theme::from_id(frame.chrome.theme);
         let dl = build_display_list(&frame, 1440.0, 900.0, 1.0, &theme);
-        let bar0 = dl
+        let petal0 = dl
             .hits()
-            .find_target(HitTarget::ContextMenu(ContextMenuHit::ParamBar(0)))
-            .expect("ParamBar(0) hit target");
+            .find_target(HitTarget::Radial(RadialHit::Petal(0)))
+            .expect("RadialHit::Petal(0) hit target");
         let mut ctrl = PointerController::new();
         dispatch_pointer_gesture_on_frame(
             &mut ctrl,
             SyntheticPointerGesture::Click {
-                x: bar0.bounds.x + bar0.bounds.w * 0.92,
-                y: bar0.bounds.y + bar0.bounds.h * 0.5,
+                x: petal0.bounds.x + petal0.bounds.w * 0.92,
+                y: petal0.bounds.y + petal0.bounds.h * 0.5,
                 button: PointerButtonKind::Left,
                 mods: PointerMods::default(),
             },
@@ -4897,7 +5422,7 @@ mod tests {
         );
         assert!(
             (app.read_param_normalized(gain_addr).unwrap() - initial_gain).abs() < 1e-5,
-            "single Left-Click on ParamBar must select row without jumping parameter value"
+            "single Left-Click on a Sculpt petal must select petal without jumping parameter value"
         );
 
         // 2. Pinch & Ctrl+Wheel are blocked while an overlay is open, and closing the overlay never renders stale Overlay hover halo on Base.
@@ -4921,11 +5446,11 @@ mod tests {
         ctrl.sync_hover(base_dl.hits());
         ctrl.draw_pointer_overlays(&mut base_dl, &theme);
         assert!(
-            !matches!(ctrl.hovered(), Some((HitTarget::ContextMenu(_), _))),
-            "sync_hover after Esc must clear stale ContextMenu hover target"
+            !matches!(ctrl.hovered(), Some((HitTarget::Radial(_), _))),
+            "sync_hover after Esc must clear stale Radial hover target"
         );
 
-        // 3. Right-click on non-menu ChromeHit::PlayToggle returns context_menu: None.
+        // 3. Right-click on non-radial ChromeHit::PlayToggle returns radial: None.
         let play_hit = base_dl
             .hits()
             .find_target(HitTarget::Chrome(ChromeHit::PlayToggle))
@@ -4942,7 +5467,7 @@ mod tests {
             &base_frame,
             base_dl.hits(),
         );
-        assert!(right_res.context_menu.is_none());
+        assert!(right_res.radial.is_none());
 
         // 4. `Shift+Wheel` remaps 1D vertical wheel delta_y into horizontal Arrange scroll.
         let arrange_hit = base_dl
@@ -4980,5 +5505,146 @@ mod tests {
         let target_midi = 58;
         let row_center_y = layout.y_for_midi(target_midi) + layout.row_h * 0.5;
         assert_eq!(layout.midi_at_y(row_center_y), target_midi);
+    }
+
+    #[test]
+    fn marking_menu_ray_flick_sculpt_dwell_scrub_subring_chain_and_sibling_reanchor() {
+        let mut app = demo_app();
+        app.apply_pointer_op(PointerOp::OpenDeck(DeckKind::Mixer))
+            .unwrap();
+        let ch0 = ChannelRef::Channel(app.project().mixer.channels[0].id);
+        let ch_sibling = ChannelRef::Master;
+        let gain0_addr = ParamAddress::Channel {
+            channel: ch0,
+            param: ChannelParam::Gain,
+        };
+        let gain0_before = app.read_param_normalized(gain0_addr).unwrap();
+
+        let frame = snapshot_frame(&app);
+        let theme = Theme::from_id(frame.chrome.theme);
+        let dl = build_display_list(&frame, 1440.0, 900.0, 1.0, &theme);
+        let strip0 = dl
+            .hits()
+            .find_target(HitTarget::Mixer(MixerHit::Strip(ch0)))
+            .expect("MixerHit::Strip(ch0)");
+        let strip_sib = dl
+            .hits()
+            .find_target(HitTarget::Mixer(MixerHit::Strip(ch_sibling)))
+            .expect("MixerHit::Strip(Master)");
+        let [s0x, s0y] = strip0.shape.anchor_point();
+        let [s1x, s1y] = strip_sib.shape.anchor_point();
+
+        let mut ctrl = PointerController::new();
+        let t0 = Instant::now();
+
+        // 1. `0ms` Right-Down opens Radial immediately; sliding ray >= 18px upward to petal 0 (Fader Sculpt)
+        // and dwelling 150ms latches horizontal scrub in one continuous right-button stroke!
+        ctrl.handle_event_at(
+            t0,
+            PointerEvent::ButtonDown {
+                x: s0x,
+                y: s0y,
+                button: PointerButtonKind::Right,
+                mods: PointerMods::default(),
+            },
+            &mut app,
+            &frame,
+            dl.hits(),
+        );
+        assert!(app.radial().is_some());
+        let rad_frame = snapshot_frame(&app);
+        let rad_dl = build_display_list(&rad_frame, 1440.0, 900.0, 1.0, &theme);
+
+        // Slide straight up by 48px into sector 0 (Fader Sculpt petal).
+        ctrl.handle_event_at(
+            t0 + Duration::from_millis(10),
+            PointerEvent::Move {
+                x: s0x,
+                y: s0y - 48.0,
+                mods: PointerMods::default(),
+            },
+            &mut app,
+            &rad_frame,
+            rad_dl.hits(),
+        );
+        assert!(ctrl.next_right_ray_deadline(&app).is_some());
+
+        // Advance past 150ms dwell -> latches ScrubLatched!
+        let latch_time = t0 + Duration::from_millis(170);
+        let _ = ctrl.poll_right_ray_dwell(latch_time, &mut app);
+        assert_eq!(ctrl.next_right_ray_deadline(&app), None);
+
+        // Drag horizontally +72px while still holding Right button -> scrubs Fader gain smoothly!
+        ctrl.handle_event_at(
+            latch_time + Duration::from_millis(16),
+            PointerEvent::Move {
+                x: s0x + 72.0,
+                y: s0y - 48.0,
+                mods: PointerMods::default(),
+            },
+            &mut app,
+            &rad_frame,
+            rad_dl.hits(),
+        );
+        ctrl.handle_event_at(
+            latch_time + Duration::from_millis(32),
+            PointerEvent::ButtonUp {
+                x: s0x + 72.0,
+                y: s0y - 48.0,
+                button: PointerButtonKind::Right,
+                mods: PointerMods::default(),
+            },
+            &mut app,
+            &rad_frame,
+            rad_dl.hits(),
+        );
+        assert!(
+            app.read_param_normalized(gain0_addr).unwrap() > gain0_before + 0.15,
+            "1-stroke Right-Hold dwell + horizontal slide must scrub Fader gain"
+        );
+        // Single Undo reverts the entire right-hold scrub!
+        app.apply(Action::Undo).unwrap();
+        assert!((app.read_param_normalized(gain0_addr).unwrap() - gain0_before).abs() < 1e-4);
+
+        // 2. While the radial is open on ch0, single Left-Click on uncovered sibling strip ch1
+        // re-anchors the open radial directly to ch1 without requiring Esc first!
+        let open_frame = snapshot_frame(&app);
+        let open_dl = build_display_list(&open_frame, 1440.0, 900.0, 1.0, &theme);
+        let reanchor_res = ctrl.apply_synthetic_gesture(
+            SyntheticPointerGesture::Click {
+                x: s1x,
+                y: s1y,
+                button: PointerButtonKind::Left,
+                mods: PointerMods::default(),
+            },
+            &mut app,
+            &open_frame,
+            open_dl.hits(),
+        );
+        assert!(
+            app.radial().is_some(),
+            "radial must remain open and re-anchor to sibling strip"
+        );
+        assert_eq!(app.selected_channel(), ch_sibling);
+        assert!(reanchor_res.radial.is_some());
+
+        // 3. Single Left-Click on non-sibling empty Chrome (top bar) closes the radial cleanly.
+        let ch1_frame = snapshot_frame(&app);
+        let ch1_dl = build_display_list(&ch1_frame, 1440.0, 900.0, 1.0, &theme);
+        ctrl.apply_synthetic_gesture(
+            SyntheticPointerGesture::Click {
+                x: 8.0,
+                y: 8.0,
+                button: PointerButtonKind::Left,
+                mods: PointerMods::default(),
+            },
+            &mut app,
+            &ch1_frame,
+            ch1_dl.hits(),
+        );
+        assert!(
+            app.radial().is_none(),
+            "clicking empty chrome backdrop must close radial"
+        );
     }
 }

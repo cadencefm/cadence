@@ -1,5 +1,5 @@
-//! Floating performance HUDs & inspection overlays: WhichKey Prefix Menu, Jam HUD,
-//! Lane Layer HUD, Event Provenance Inspection, Inspect/Assets text viewer, and Tutorial.
+//! Floating performance HUDs & inspection overlays: Jam HUD, Lane Layer HUD,
+//! Event Provenance Inspection, Inspect/Assets text viewer, and Tutorial.
 use super::{
     draw_modal_sheet, draw_vertical_scrollbar, scroll_window_clamped, SCROLLBAR_RESERVE_PX,
 };
@@ -11,67 +11,6 @@ use crate::widgets::primitives::draw_glass_top_sheen;
 use cadence_app::view::{JamHudView, LaneLayerView};
 use cadence_app::EventInspectionView;
 use cadence_core::music::note_name;
-
-/// Crisp floating bottom-right WhichKey HUD for `g` / `t` / `z` / `v` / Stage prefixes.
-pub(super) fn draw_prefix_menu(
-    dl: &mut DisplayList,
-    viewport: Rect,
-    title: &str,
-    items: &[(String, String)],
-    theme: &Theme,
-) {
-    let cols = if items.len() > 6 && viewport.w >= 540.0 {
-        2
-    } else {
-        1
-    };
-    let rows = items.len().div_ceil(cols);
-    let max_w = (viewport.w - 32.0).max(180.0).min(viewport.w);
-    let w = (if cols == 2 { 520.0_f32 } else { 290.0_f32 }).min(max_w);
-    let h = (44.0 + rows as f32 * 24.0).min((viewport.h - 140.0).max(80.0));
-    let rect = Rect::new(
-        (viewport.right() - w - 16.0).max(viewport.x + 8.0),
-        (viewport.bottom() - h - 70.0).max(viewport.y + 8.0),
-        w,
-        h,
-    );
-    let inner = draw_modal_sheet(dl, rect, title, theme.accent.warning_key, theme);
-    dl.with_clip(inner, |dl| {
-        let col_w = inner.w / cols as f32;
-        let cw = theme.char_width(theme.font.small);
-        for (idx, (key, desc)) in items.iter().enumerate() {
-            let col = idx / rows.max(1);
-            let row = idx % rows.max(1);
-            let y = inner.y + row as f32 * 24.0;
-            let x = inner.x + col as f32 * col_w;
-            dl.push_hit_rect(
-                Rect::new(x, y, col_w, 24.0),
-                HitTarget::Overlay(OverlayHit::Row(idx)),
-            );
-            let kw = 64.0_f32.min(col_w * 0.35);
-            let krect = Rect::new(x, y + 2.0, kw, 20.0);
-            dl.rounded(krect, theme.surface.recessed, theme.radii.badge);
-            dl.text(
-                krect,
-                key.as_str(),
-                theme.font.small,
-                true,
-                theme.accent.warning_key,
-                TextAlign::Center,
-            );
-            let desc_w = (col_w - kw - 14.0).max(0.0);
-            let max_desc = (desc_w / cw).floor().max(4.0) as usize;
-            dl.text(
-                Rect::new(krect.right() + 8.0, y, desc_w, 24.0),
-                trim_label(desc.as_str(), max_desc),
-                theme.font.small,
-                false,
-                theme.text.primary,
-                TextAlign::Left,
-            );
-        }
-    });
-}
 
 pub(super) fn draw_event_inspection(
     dl: &mut DisplayList,

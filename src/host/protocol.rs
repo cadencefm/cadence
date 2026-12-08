@@ -283,7 +283,7 @@ impl PointerRequest {
 pub struct PointerOutcomeReport {
     pub cursor: String,
     pub hovered: Option<String>,
-    pub context_menu_target: Option<String>,
+    pub radial_target: Option<String>,
     pub redraw: bool,
 }
 
@@ -317,7 +317,7 @@ impl PointerDispatchResult {
             report: PointerOutcomeReport {
                 cursor: pointer_cursor_label(res.cursor).to_owned(),
                 hovered: res.hovered.map(|target| format!("{target:?}")),
-                context_menu_target: res.context_menu.map(|menu| format!("{:?}", menu.target)),
+                radial_target: res.radial.map(|rad| format!("{:?}", rad.target)),
                 redraw: res.redraw,
             },
         }
@@ -919,7 +919,7 @@ fn finish_state_response(
         response["pointer"] = serde_json::json!({
             "cursor": report.cursor,
             "hovered": report.hovered,
-            "context_menu_target": report.context_menu_target,
+            "radial_target": report.radial_target,
             "redraw": report.redraw,
         });
         response["quit"] = serde_json::json!(quit);

@@ -35,6 +35,27 @@ pub fn populate_display_list(
     scale_factor: f32,
     theme: &Theme,
 ) {
+    populate_display_list_animated(
+        dl,
+        frame,
+        logical_width,
+        logical_height,
+        scale_factor,
+        1.0,
+        theme,
+    );
+}
+
+/// Populate `dl` with explicit Capsule Radial bloom progress (`radial_bloom_t` in `[0.86, 1.0]`).
+pub fn populate_display_list_animated(
+    dl: &mut DisplayList,
+    frame: &FrameView,
+    logical_width: f32,
+    logical_height: f32,
+    scale_factor: f32,
+    radial_bloom_t: f32,
+    theme: &Theme,
+) {
     dl.reset(logical_width, logical_height, scale_factor);
     let viewport = Rect::new(0.0, 0.0, logical_width, logical_height);
     let ui = UiMetrics::for_family(viewport, frame.chrome.ui_scale, frame.chrome.font_family);
@@ -146,7 +167,19 @@ pub fn populate_display_list(
             draw_lane_layer_hud(dl, viewport, rects.footer.h + extra, layer, theme);
         }
         if let Some(overlay) = &frame.overlay {
-            draw_overlay(dl, viewport, overlay, theme);
+            let focused_deck_rect = rects
+                .decks
+                .iter()
+                .find_map(|(idx, r)| frame.decks.get(*idx).filter(|s| s.focused).map(|_| *r));
+            draw_overlay(
+                dl,
+                viewport,
+                focused_deck_rect,
+                overlay,
+                &ui,
+                radial_bloom_t,
+                theme,
+            );
         }
     }
 }

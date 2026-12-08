@@ -212,13 +212,12 @@ pub enum OverlayHit {
     ActionButton(usize),
 }
 
-/// Interactive targets inside floating context menus and inline parameter slider bars.
+/// Interactive targets inside floating Capsule Radials (`;`, `Right-Click`, `g`, `t`, `z`, `v`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum ContextMenuHit {
+pub enum RadialHit {
     Backdrop,
-    Card,
-    Item(usize),
-    ParamBar(usize),
+    Crown,
+    Petal(usize),
 }
 
 /// Typed interactive target emitted alongside visual geometry.
@@ -237,7 +236,7 @@ pub enum HitTarget {
     Devices(DevicesHit),
     Object(ObjectHit),
     Overlay(OverlayHit),
-    ContextMenu(ContextMenuHit),
+    Radial(RadialHit),
 }
 
 #[inline]
@@ -257,6 +256,14 @@ pub enum HitShape {
     Circle {
         center: [f32; 2],
         radius: f32,
+    },
+    /// Polar annulus-sector wedge (`inner_r..=outer_r`, clockwise from `start_rad` through `sweep_rad`).
+    AnnulusArc {
+        center: [f32; 2],
+        inner_r: f32,
+        outer_r: f32,
+        start_rad: f32,
+        sweep_rad: f32,
     },
     QuadBezier {
         p0: [f32; 2],
@@ -282,6 +289,22 @@ impl HitShape {
             HitShape::Rect(r) => !rect_is_finite(r) || r.is_empty(),
             HitShape::Circle { center, radius } => {
                 !pt_is_finite(center) || !radius.is_finite() || radius <= 0.0
+            }
+            HitShape::AnnulusArc {
+                center,
+                inner_r,
+                outer_r,
+                start_rad,
+                sweep_rad,
+            } => {
+                !pt_is_finite(center)
+                    || !inner_r.is_finite()
+                    || !outer_r.is_finite()
+                    || !start_rad.is_finite()
+                    || !sweep_rad.is_finite()
+                    || inner_r < 0.0
+                    || outer_r <= inner_r
+                    || sweep_rad <= 0.0
             }
             HitShape::QuadBezier {
                 p0,
@@ -325,6 +348,13 @@ impl HitShape {
                 radius * 2.0,
                 radius * 2.0,
             ),
+            HitShape::AnnulusArc {
+                center,
+                inner_r,
+                outer_r,
+                start_rad,
+                sweep_rad,
+            } => annulus_arc_bounds(center, inner_r, outer_r, start_rad, sweep_rad),
             HitShape::QuadBezier {
                 p0,
                 p1,
@@ -375,6 +405,24 @@ impl HitShape {
                 let dy = y - center[1];
                 dx * dx + dy * dy <= radius * radius
             }
+            HitShape::AnnulusArc {
+                center,
+                inner_r,
+                outer_r,
+                start_rad,
+                sweep_rad,
+            } => {
+                let dx = x - center[0];
+                let dy = y - center[1];
+                let dist_sq = dx * dx + dy * dy;
+                if dist_sq < inner_r * inner_r || dist_sq > outer_r * outer_r {
+                    return false;
+                }
+                if dist_sq <= 1e-12 {
+                    return inner_r <= 0.0;
+                }
+                annulus_arc_contains_angle(start_rad, sweep_rad, dy.atan2(dx))
+            }
             HitShape::QuadBezier {
                 p0,
                 p1,
@@ -408,6 +456,20 @@ impl HitShape {
         match *self {
             HitShape::Rect(r) => r.center(),
             HitShape::Circle { center, .. } => center,
+            HitShape::AnnulusArc {
+                center,
+                inner_r,
+                outer_r,
+                start_rad,
+                sweep_rad,
+            } => {
+                let mid_r = 0.5 * (inner_r + outer_r);
+                let mid_a = start_rad + 0.5 * sweep_rad.min(std::f32::consts::TAU);
+                [
+                    center[0] + mid_r * mid_a.cos(),
+                    center[1] + mid_r * mid_a.sin(),
+                ]
+            }
             HitShape::QuadBezier { p0, p1, p2, .. } => eval_quad_bezier(p0, p1, p2, 0.5),
             HitShape::CubicBezier { p0, p1, p2, p3, .. } => eval_cubic_bezier(p0, p1, p2, p3, 0.5),
         }
@@ -426,6 +488,47 @@ impl HitShape {
             }
             HitShape::Circle { center, radius } => {
                 ((x - center[0]).hypot(y - center[1]) - radius).max(0.0)
+            }
+            HitShape::AnnulusArc {
+                center,
+                inner_r,
+                outer_r,
+                start_rad,
+                sweep_rad,
+            } => {
+                if self.contains(x, y) {
+                    return 0.0;
+                }
+                let dx = x - center[0];
+                let dy = y - center[1];
+                let dist = dx.hypot(dy);
+                if dist > 1e-6 && annulus_arc_contains_angle(start_rad, sweep_rad, dy.atan2(dx)) {
+                    return if dist < inner_r {
+                        inner_r - dist
+                    } else {
+                        (dist - outer_r).max(0.0)
+                    };
+                }
+                let end_rad = start_rad + sweep_rad;
+                let s0 = [
+                    center[0] + inner_r * start_rad.cos(),
+                    center[1] + inner_r * start_rad.sin(),
+                ];
+                let s1 = [
+                    center[0] + outer_r * start_rad.cos(),
+                    center[1] + outer_r * start_rad.sin(),
+                ];
+                let e0 = [
+                    center[0] + inner_r * end_rad.cos(),
+                    center[1] + inner_r * end_rad.sin(),
+                ];
+                let e1 = [
+                    center[0] + outer_r * end_rad.cos(),
+                    center[1] + outer_r * end_rad.sin(),
+                ];
+                point_segment_dist_sq(s0, s1, [x, y])
+                    .min(point_segment_dist_sq(e0, e1, [x, y]))
+                    .sqrt()
             }
             HitShape::QuadBezier {
                 p0,
@@ -590,6 +693,69 @@ impl HitMap {
     }
 }
 
+#[inline]
+fn annulus_arc_contains_angle(start_rad: f32, sweep_rad: f32, angle: f32) -> bool {
+    if sweep_rad >= std::f32::consts::TAU - 1e-5 {
+        return true;
+    }
+    let rel = (angle - start_rad).rem_euclid(std::f32::consts::TAU);
+    rel <= sweep_rad + 1e-5
+}
+
+fn annulus_arc_bounds(
+    center: [f32; 2],
+    inner_r: f32,
+    outer_r: f32,
+    start_rad: f32,
+    sweep_rad: f32,
+) -> Rect {
+    if sweep_rad >= std::f32::consts::TAU - 1e-5 {
+        return Rect::new(
+            center[0] - outer_r,
+            center[1] - outer_r,
+            outer_r * 2.0,
+            outer_r * 2.0,
+        );
+    }
+    let end_rad = start_rad + sweep_rad;
+    let mut min_x = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    let mut include = |x: f32, y: f32| {
+        min_x = min_x.min(x);
+        max_x = max_x.max(x);
+        min_y = min_y.min(y);
+        max_y = max_y.max(y);
+    };
+    for &r in &[inner_r, outer_r] {
+        for &a in &[start_rad, end_rad] {
+            include(center[0] + r * a.cos(), center[1] + r * a.sin());
+        }
+    }
+    for &cardinal in &[
+        0.0_f32,
+        std::f32::consts::FRAC_PI_2,
+        std::f32::consts::PI,
+        3.0 * std::f32::consts::FRAC_PI_2,
+    ] {
+        if annulus_arc_contains_angle(start_rad, sweep_rad, cardinal) {
+            for &r in &[inner_r, outer_r] {
+                include(
+                    center[0] + r * cardinal.cos(),
+                    center[1] + r * cardinal.sin(),
+                );
+            }
+        }
+    }
+    Rect::new(
+        min_x,
+        min_y,
+        (max_x - min_x).max(0.0),
+        (max_y - min_y).max(0.0),
+    )
+}
+
 /// Evaluate quadratic Bézier `(p0, p1, p2)` at parameter `t` in `[0.0, 1.0]`.
 #[inline]
 pub fn eval_quad_bezier(p0: [f32; 2], p1: [f32; 2], p2: [f32; 2], t: f32) -> [f32; 2] {
@@ -743,7 +909,7 @@ mod tests {
             length_steps: 16,
         });
         let hover_handle = HitTarget::Effect(EffectHit::FilterCutoffHandle);
-        let menu_item = HitTarget::ContextMenu(ContextMenuHit::Item(2));
+        let menu_item = HitTarget::Radial(RadialHit::Petal(2));
         let top_base = HitTarget::Chrome(ChromeHit::PlayToggle);
 
         map.push(HitLayer::Base, HitShape::Rect(full), full, body);
@@ -1090,7 +1256,7 @@ mod tests {
             HitTarget::Devices(DevicesHit::Tab(DevicesTab::Audio)),
             HitTarget::Object(ObjectHit::ControlRow(0)),
             HitTarget::Overlay(OverlayHit::Backdrop),
-            HitTarget::ContextMenu(ContextMenuHit::ParamBar(0)),
+            HitTarget::Radial(RadialHit::Petal(0)),
         ];
         for t in targets {
             let copied: HitTarget = t;
@@ -1098,5 +1264,25 @@ mod tests {
             assert!(set.insert(t));
         }
         assert_eq!(set.len(), targets.len());
+    }
+
+    #[test]
+    fn hit_shape_annulus_arc_respects_hollow_center_and_clockwise_sector_wrap() {
+        // Top 12 o'clock petal wedge spanning -120° .. -60° (centered at -90° = -FRAC_PI_2).
+        let top_wedge = HitShape::AnnulusArc {
+            center: [200.0, 200.0],
+            inner_r: 40.0,
+            outer_r: 120.0,
+            start_rad: -2.0 * std::f32::consts::FRAC_PI_3,
+            sweep_rad: std::f32::consts::FRAC_PI_3,
+        };
+        // Hollow center (dist = 10 < 40) must NOT hit!
+        assert!(!top_wedge.contains(200.0, 190.0));
+        // Inside 12 o'clock wedge (dist = 80, angle = -90°): hits cleanly.
+        assert!(top_wedge.contains(200.0, 120.0));
+        // Outside outer radius (dist = 130 > 120): misses.
+        assert!(!top_wedge.contains(200.0, 70.0));
+        // Neighboring 3 o'clock sector (angle = 0°): misses.
+        assert!(!top_wedge.contains(280.0, 200.0));
     }
 }

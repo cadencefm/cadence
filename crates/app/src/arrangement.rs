@@ -383,7 +383,10 @@ impl App {
         self.arrange_canvas_focused() && self.arrange_ui.view != ArrangeView::Placements
     }
     pub fn is_arrangement_inspection(&self) -> bool {
-        self.input.mode == Mode::ArrangementInspect
+        matches!(
+            self.overlays.top(),
+            Some(crate::state::ActiveOverlay::ArrangementInspect)
+        )
     }
     pub fn arrange_page_steps(&self) -> usize {
         if let Some(steps) = self.arrange_ui.page_steps {
@@ -474,7 +477,13 @@ impl App {
     pub(super) fn set_arrange_view(&mut self, view: ArrangeView) -> Result<Outcome> {
         let selected = self.arrange_ui.event;
         self.show_workspace(Workspace::Arrange);
-        self.input.mode = Mode::Normal;
+        if matches!(
+            self.overlays.top(),
+            Some(crate::state::ActiveOverlay::Radial(_))
+        ) {
+            self.close_radial();
+        }
+        self.input.workspace_mode = crate::state::WorkspaceMode::Normal;
         self.arrange_ui.view = view;
         self.select_at_cursor();
         self.arrange_ui.event = selected;
@@ -581,29 +590,13 @@ impl App {
         self.normalize_arrangement_event();
         Ok(Outcome::default())
     }
-    pub(super) fn handle_arrange_views(&mut self, key: KeyEvent) -> Result<Outcome> {
-        if key.kind == KeyEventKind::Repeat {
-            return Ok(Outcome::default());
-        }
-        if key
-            .modifiers
-            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
-        {
-            return Ok(Outcome::default());
-        }
-        self.input.mode = Mode::Normal;
-        match crate::keymap::resolve_arrange_views_prefix(key.code, self.arrange_ui.view) {
-            Some(view) => self.apply(Action::SetArrangeView { view }),
-            None => Ok(Outcome::default()),
-        }
-    }
     pub(super) fn open_arrangement_inspection(&mut self) -> Result<Outcome> {
         let note = self
             .selected_arrangement_event()
             .context("No scheduled note at this song position · w/b finds note events")?;
         self.arrange_ui.event = Some(note.key);
         self.arrange_ui.source_cursor = 0;
-        self.input.mode = Mode::ArrangementInspect;
+        self.open_sheet_overlay(crate::state::ActiveOverlay::ArrangementInspect);
         Ok(self.release_held())
     }
     pub(super) fn inspect_arrangement_key(&self, key: EventKey) -> Result<ArrangementInspection> {
@@ -812,7 +805,9 @@ impl App {
             return Ok(Outcome::default());
         }
         match key.code {
-            KeyCode::Esc | KeyCode::Backspace => self.input.mode = Mode::Normal,
+            KeyCode::Esc | KeyCode::Backspace => {
+                self.close_modal();
+            }
             KeyCode::Char('j') | KeyCode::Down => {
                 let count = self
                     .arrangement_inspection()
@@ -863,7 +858,7 @@ impl App {
         let note = self.inspected_arrangement_event()?;
         self.push_back();
         self.suspend_follow();
-        self.input.mode = Mode::Normal;
+        self.close_modal();
         self.set_arrangement_event_context(&note);
         self.selected_node = Some(source.node);
         self.show_workspace(Workspace::Pattern);
@@ -882,7 +877,7 @@ impl App {
         let note = self.inspected_arrangement_event()?;
         self.push_back();
         self.suspend_follow();
-        self.input.mode = Mode::Normal;
+        self.close_modal();
         self.set_arrangement_event_context(&note);
         self.show_workspace(Workspace::Pattern);
         self.scope = EditScope::Placement(note.key.placement);
@@ -895,7 +890,7 @@ impl App {
     fn follow_arrangement_instrument(&mut self) -> Result<Outcome> {
         let note = self.inspected_arrangement_event()?;
         self.push_back();
-        self.input.mode = Mode::Normal;
+        self.close_modal();
         self.set_arrangement_event_context(&note);
         self.show_detail(Detail::Instrument(note.instrument));
         Ok(Outcome::default())

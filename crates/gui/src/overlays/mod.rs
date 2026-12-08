@@ -3,7 +3,6 @@
 //! Settings, File Hub, Inspect/Assets, Tutorial, WhichKey Prefix Menus, Jam HUD, and Lane Layer HUD.
 mod authoring;
 mod browser;
-mod context_menu;
 mod file_hub;
 mod groove_browser;
 mod help;
@@ -17,8 +16,10 @@ pub use hud::{draw_jam_hud, draw_lane_layer_hud};
 
 use crate::display::{trim_label, DisplayList, QuadStyle, Rect, TextAlign};
 use crate::hit::{HitTarget, OverlayHit};
+use crate::metrics::UiMetrics;
 use crate::theme::{Color, Theme};
 use crate::widgets::layout_stack::CardShell;
+use crate::widgets::radial_halo::draw_radial_halo;
 use cadence_app::view::OverlayView;
 
 /// Standard horizontal gutter width reserved for vertical scrollbars inside overflowing lists.
@@ -178,11 +179,26 @@ pub(super) fn draw_search_bar(
     }
 }
 
-pub fn draw_overlay(dl: &mut DisplayList, viewport: Rect, overlay: &OverlayView, theme: &Theme) {
+pub fn draw_overlay(
+    dl: &mut DisplayList,
+    viewport: Rect,
+    focused_deck_rect: Option<Rect>,
+    overlay: &OverlayView,
+    ui: &UiMetrics,
+    radial_bloom_t: f32,
+    theme: &Theme,
+) {
     match overlay {
-        OverlayView::PrefixMenu { title, items } => {
-            dl.push_hit_rect(viewport, HitTarget::Overlay(OverlayHit::Backdrop));
-            hud::draw_prefix_menu(dl, viewport, title, items, theme);
+        OverlayView::Radial(radial) => {
+            draw_radial_halo(
+                dl,
+                viewport,
+                focused_deck_rect,
+                radial,
+                ui,
+                radial_bloom_t,
+                theme,
+            );
         }
         OverlayView::Browser(browser) => {
             draw_scrim(dl, viewport, theme);
@@ -203,9 +219,6 @@ pub fn draw_overlay(dl: &mut DisplayList, viewport: Rect, overlay: &OverlayView,
         OverlayView::Palette(pal) => {
             draw_scrim(dl, viewport, theme);
             palette::draw_palette(dl, centered(viewport, 780.0, 510.0), pal, theme);
-        }
-        OverlayView::ContextMenu(cm) => {
-            context_menu::draw_context_menu(dl, viewport, cm, theme);
         }
         OverlayView::Authoring(draft) => {
             draw_scrim(dl, viewport, theme);
@@ -455,7 +468,16 @@ mod tests {
         };
         let mut dl = DisplayList::new(viewport.w, viewport.h, 1.0);
         dl.begin_overlay();
-        draw_overlay(&mut dl, viewport, &OverlayView::Authoring(draft), &theme);
+        let ui = UiMetrics::for_family(viewport, 1.0, cadence_app::view::FontFamily::IntelOneMono);
+        draw_overlay(
+            &mut dl,
+            viewport,
+            None,
+            &OverlayView::Authoring(draft),
+            &ui,
+            1.0,
+            &theme,
+        );
         let auth_texts: Vec<&str> = dl.overlay.texts.iter().map(|t| t.text.as_str()).collect();
         assert!(
             auth_texts.iter().any(|t| t.contains("Field11")),
@@ -483,7 +505,10 @@ mod tests {
         draw_overlay(
             &mut dl_p,
             Rect::new(0.0, 0.0, 1000.0, 420.0),
+            None,
             &OverlayView::Picker(picker),
+            &ui,
+            1.0,
             &theme,
         );
         let pick_texts: Vec<&str> = dl_p.overlay.texts.iter().map(|t| t.text.as_str()).collect();

@@ -56,8 +56,9 @@ pub use mixer::{
     mixer_detail_visible_rows_for_height, MixerChannelView, MixerDeckView, MixerRole,
 };
 pub use overlays::{
-    ContextMenuItemKindView, ContextMenuItemView, ContextMenuView, FileHubRowView, FileHubView,
-    HelpEntry, HelpTab, HelpView, OverlayView, SettingsRowView, SettingsView, HELP_ENTRIES,
+    FileHubRowView, FileHubView, HelpEntry, HelpTab, HelpView, OverlayView, RadialAnchor,
+    RadialHaloView, RadialPetalKindView, RadialPetalView, SettingsRowView, SettingsView,
+    HELP_ENTRIES,
 };
 pub use pattern::{
     PatternConsumerChip, PatternContentView, PatternDeckView, PatternNoteStep, PatternPlayhead,

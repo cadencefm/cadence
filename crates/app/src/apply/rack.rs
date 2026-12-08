@@ -121,7 +121,7 @@ impl App {
     pub(crate) fn request_delete_instrument(&mut self, id: Id) -> Result<Outcome> {
         let (name, detail) = self.instrument_delete_summary(id)?;
         let single_line = detail.replace('\n', " · ");
-        self.input.mode = Mode::Confirm(ConfirmAction::DeleteInstrument(id));
+        self.open_confirm_overlay(ConfirmAction::DeleteInstrument(id));
         self.status = format!("{single_line} · y/Enter confirm · Esc cancel ({name})");
         Ok(Outcome::default())
     }

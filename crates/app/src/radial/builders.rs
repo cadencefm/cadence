@@ -1,0 +1,2148 @@
+//! Unified Element & Per-Parameter Bind Radial builders across all schema v2 domain entities.
+
+use super::{
+    dynamic_petal_tag, PatternQuickTransform, PlacementQuickWrap, RadialCommand, RadialPetal,
+    RadialRing, RadialTarget,
+};
+use crate::layout::DeckKind;
+use crate::sample_deck::{active_slice_index_for_cursor, effective_sampler_bounds};
+use crate::{App, ControlTarget, Detail, MixerSlot, RackTab, SampleEditOp};
+use cadence_core::macros::{MacroControl, MAX_MACRO_BINDINGS, MAX_PROJECT_MACROS};
+use cadence_core::material::{Id, Node, NodeBody, NodeType};
+use cadence_core::mixer::{ChannelKind, ChannelParam, ChannelRef, EffectKind, EffectKindTag};
+use cadence_core::params::{ConductorSlotParam, InstrumentParam, ParamAddress, VoiceSlotParam};
+use cadence_core::rack::{ModuleKindTag, ModuleParam, RackParam, ZoneParam};
+
+const EFFECT_MENU_ORDER: [EffectKindTag; 8] = [
+    EffectKindTag::Eq,
+    EffectKindTag::Filter,
+    EffectKindTag::Compressor,
+    EffectKindTag::Drive,
+    EffectKindTag::Chorus,
+    EffectKindTag::Delay,
+    EffectKindTag::Reverb,
+    EffectKindTag::Limiter,
+];
+
+const fn effect_kind_tag_char(kind: EffectKindTag) -> char {
+    match kind {
+        EffectKindTag::Eq => 'e',
+        EffectKindTag::Filter => 'f',
+        EffectKindTag::Compressor => 'c',
+        EffectKindTag::Drive => 'd',
+        EffectKindTag::Chorus => 'u',
+        EffectKindTag::Delay => 'y',
+        EffectKindTag::Reverb => 'r',
+        EffectKindTag::Limiter => 'm',
+    }
+}
+
+const fn module_kind_tag_char(kind: ModuleKindTag) -> char {
+    match kind {
+        ModuleKindTag::Vco => 'v',
+        ModuleKindTag::Sampler => 's',
+        ModuleKindTag::Noise => 'n',
+        ModuleKindTag::Env => 'e',
+        ModuleKindTag::Lfo => 'o',
+        ModuleKindTag::Filter => 'f',
+        ModuleKindTag::Vca => 'a',
+        ModuleKindTag::Drive => 'd',
+        ModuleKindTag::LoFi => 'i',
+        ModuleKindTag::Resonator => 'r',
+        ModuleKindTag::Out => 'u',
+    }
+}
+
+fn add_effect_petals(channel: ChannelRef) -> Vec<RadialPetal> {
+    EFFECT_MENU_ORDER
+        .into_iter()
+        .map(|kind| {
+            RadialPetal::action(
+                effect_kind_tag_char(kind),
+                kind.label(),
+                RadialCommand::AddEffect { channel, kind },
+                Some(kind.short_tag().into()),
+                false,
+            )
+        })
+        .collect()
+}
+
+fn add_module_petals(instrument_id: Id, zone_id: u16) -> Vec<RadialPetal> {
+    ModuleKindTag::ADDABLE
+        .iter()
+        .copied()
+        .map(|kind| {
+            RadialPetal::action(
+                module_kind_tag_char(kind),
+                kind.label(),
+                RadialCommand::RackAddModule {
+                    instrument_id,
+                    zone_id,
+                    kind,
+                },
+                Some(kind.short_badge().into()),
+                false,
+            )
+        })
+        .collect()
+}
+
+impl App {
+    /// Resolve the authoritative [`RadialTarget`] for whichever deck and cursor currently own
+    /// keyboard focus (`;`).
+    pub fn radial_target_from_focus(&self) -> RadialTarget {
+        use crate::keymap::NormalScope;
+        if self.is_edit() {
+            if let Some(address) = self.focused_automatable_control_param() {
+                return RadialTarget::FocusedParam { address };
+            }
+        }
+        let scope = self.normal_scope();
+        match scope {
+            NormalScope::ArrangePlacements | NormalScope::ArrangeEvaluated => {
+                if let Some(pid) = self.selected_placement {
+                    if let Some(block) = self.block(pid) {
+                        return RadialTarget::ArrangePlacement {
+                            lane_id: block.lane,
+                            placement_id: pid,
+                            start_step: block.start_step().max(0) as u32,
+                        };
+                    }
+                }
+                if let Some(lane_id) = self.selected_lane.filter(|&id| self.lane(id).is_some()) {
+                    return RadialTarget::ArrangeLane { lane_id };
+                }
+                if let Some(sec) = self.section_at_cursor() {
+                    return RadialTarget::ArrangeSection {
+                        instance_id: sec.instance,
+                    };
+                }
+                RadialTarget::DeckGeneric {
+                    deck: DeckKind::Arrange,
+                }
+            }
+            NormalScope::PatternNotes
+            | NormalScope::PatternValues
+            | NormalScope::PatternRhythm
+            | NormalScope::PatternDerived
+            | NormalScope::PatternGenerator => {
+                if let Some(node_id) = self.selected_node.filter(|&id| self.node(id).is_some()) {
+                    RadialTarget::PatternStep {
+                        node_id,
+                        step: self.cursor,
+                    }
+                } else {
+                    RadialTarget::DeckGeneric {
+                        deck: DeckKind::Pattern,
+                    }
+                }
+            }
+            NormalScope::DetailInstrumentPanel
+            | NormalScope::DetailInstrumentPatchbay
+            | NormalScope::DetailInstrumentZones => {
+                let inst_id = self.detail_instrument().or(self.selected_instrument);
+                if let Some(instrument_id) = inst_id {
+                    if let Some(inst) = self.instrument(instrument_id) {
+                        let z_idx = self.active_zone_index(&inst.rack);
+                        if let Some(zone) = inst.rack.zones.get(z_idx) {
+                            let zone_id = zone.id;
+                            match self.rack_ui.tab {
+                                RackTab::Zones => {
+                                    return RadialTarget::RackZone {
+                                        instrument_id,
+                                        zone_id,
+                                    };
+                                }
+                                RackTab::Patchbay => {
+                                    if let Some(cable_id) = self
+                                        .rack_ui
+                                        .patchbay_cable_id
+                                        .filter(|&cid| zone.cable(cid).is_some())
+                                    {
+                                        return RadialTarget::RackCable {
+                                            instrument_id,
+                                            zone_id,
+                                            cable_id,
+                                        };
+                                    }
+                                    if let Some(module_id) = self
+                                        .focused_patchbay_module_in(zone)
+                                        .or_else(|| zone.modules.first().map(|m| m.id))
+                                    {
+                                        return RadialTarget::RackModule {
+                                            instrument_id,
+                                            zone_id,
+                                            module_id,
+                                        };
+                                    }
+                                }
+                                RackTab::Panel => {
+                                    if let Some(module_id) = self
+                                        .focused_rack_module_id(&inst.rack)
+                                        .or_else(|| zone.modules.first().map(|m| m.id))
+                                    {
+                                        return RadialTarget::RackModule {
+                                            instrument_id,
+                                            zone_id,
+                                            module_id,
+                                        };
+                                    }
+                                }
+                            }
+                            return RadialTarget::RackZone {
+                                instrument_id,
+                                zone_id,
+                            };
+                        }
+                    }
+                }
+                RadialTarget::DeckGeneric {
+                    deck: DeckKind::Instrument,
+                }
+            }
+            NormalScope::DetailEffect | NormalScope::DetailFilterEffect => {
+                if let Detail::Effect(device_id) = self.detail {
+                    if let Some((channel, _)) = self.effect(device_id) {
+                        return RadialTarget::Effect { channel, device_id };
+                    }
+                }
+                RadialTarget::DeckGeneric {
+                    deck: DeckKind::Effect,
+                }
+            }
+            NormalScope::Mixer => {
+                if let MixerSlot::Insert(idx) = self.view_state.mixer_slot {
+                    if let Some(device_id) = self.mixer_focused_insert(idx) {
+                        return RadialTarget::Effect {
+                            channel: self.selected_channel,
+                            device_id,
+                        };
+                    }
+                }
+                RadialTarget::MixerChannel {
+                    channel: self.selected_channel,
+                }
+            }
+            NormalScope::DetailChannel => {
+                let channel = match self.detail {
+                    Detail::Channel(ch) => ch,
+                    _ => self.selected_channel,
+                };
+                if let Some(&ControlTarget::Effect(device_id)) = self
+                    .control_descriptors()
+                    .get(self.control_cursor)
+                    .map(|c| &c.target)
+                {
+                    return RadialTarget::Effect { channel, device_id };
+                }
+                RadialTarget::MixerChannel { channel }
+            }
+            NormalScope::DetailPlacement => {
+                if let Detail::Placement(placement_id) = self.detail {
+                    if let Some(block) = self.block(placement_id) {
+                        return RadialTarget::ArrangePlacement {
+                            lane_id: block.lane,
+                            placement_id,
+                            start_step: block.start_step().max(0) as u32,
+                        };
+                    }
+                }
+                RadialTarget::DeckGeneric {
+                    deck: DeckKind::Placement,
+                }
+            }
+            NormalScope::DetailLane => {
+                if let Detail::Lane(lane_id) = self.detail {
+                    return RadialTarget::ArrangeLane { lane_id };
+                }
+                RadialTarget::DeckGeneric {
+                    deck: DeckKind::Lane,
+                }
+            }
+            NormalScope::Sample => {
+                if let Some((instrument_id, zone_id, module_id)) = self
+                    .focused_sample_target()
+                    .or_else(|| self.resolve_sample_deck_target())
+                {
+                    let slice_index = self
+                        .sampler_module_at(instrument_id, zone_id, module_id)
+                        .and_then(|smp| {
+                            let frames =
+                                self.module_sample_frames(instrument_id, zone_id, module_id);
+                            let (start, end) = effective_sampler_bounds(smp, frames);
+                            let regions = cadence_core::dsp::slice_regions(&smp.slices, start, end);
+                            active_slice_index_for_cursor(&regions, self.sample_ui.cursor_frame)
+                        });
+                    return RadialTarget::Sample {
+                        instrument_id,
+                        zone_id,
+                        module_id,
+                        slice_index,
+                    };
+                }
+                RadialTarget::DeckGeneric {
+                    deck: DeckKind::Sample,
+                }
+            }
+            NormalScope::BankLaunch => RadialTarget::Bank {
+                lane_idx: self.view_state.bank_lane_idx,
+                slot_idx: Some(self.view_state.bank_launch_idx),
+            },
+            NormalScope::BankMaterial => {
+                if let Some(node_id) = self.selected_node.filter(|&id| self.node(id).is_some()) {
+                    RadialTarget::PatternStep { node_id, step: 0 }
+                } else {
+                    RadialTarget::Bank {
+                        lane_idx: self.view_state.bank_lane_idx,
+                        slot_idx: None,
+                    }
+                }
+            }
+            NormalScope::GraphSignal => RadialTarget::GraphNode {
+                is_composition: false,
+                col: self.view_state.graph_col,
+                row: self.view_state.graph_row,
+            },
+            NormalScope::GraphComposition => RadialTarget::GraphNode {
+                is_composition: true,
+                col: self.view_state.composition_col,
+                row: self.view_state.composition_row,
+            },
+            NormalScope::Macros => RadialTarget::MacroSlot {
+                index: self
+                    .view_state
+                    .macro_cursor
+                    .min(MAX_PROJECT_MACROS.saturating_sub(1)) as u8,
+            },
+            NormalScope::Take => RadialTarget::DeckGeneric {
+                deck: DeckKind::Take,
+            },
+            NormalScope::DevicesAudio | NormalScope::DevicesMidi => RadialTarget::DeckGeneric {
+                deck: DeckKind::Midi,
+            },
+            NormalScope::Global => {
+                let deck = self
+                    .layout
+                    .deck(self.layout.focus())
+                    .map_or(DeckKind::Arrange, |d| d.kind);
+                RadialTarget::DeckGeneric { deck }
+            }
+        }
+    }
+
+    pub(crate) fn focused_automatable_control_param(&self) -> Option<ParamAddress> {
+        let controls = self.control_descriptors();
+        controls
+            .get(self.control_cursor)
+            .and_then(|c| match c.target {
+                ControlTarget::Param(addr) if addr.is_automatable() => Some(addr),
+                _ => None,
+            })
+    }
+
+    pub(crate) fn param_is_disabled_in_ui(&self, address: ParamAddress) -> bool {
+        match address {
+            ParamAddress::Module {
+                instrument,
+                zone,
+                module,
+                param,
+            } if param.is_frame_based() => self.module_sample_frames(instrument, zone, module) == 0,
+            _ => false,
+        }
+    }
+
+    /// Build the per-parameter `;` bind & actions sub-ring (`Assign Macro ▸`, `MIDI Learn`,
+    /// `Modulation Curve ▸`, `Unlink Modulations`, `Reset Default`, `Exact Value…`).
+    pub fn build_param_bind_ring(&self, address: ParamAddress, param_label: &str) -> RadialRing {
+        let disabled = self.param_is_disabled_in_ui(address);
+        let mut petals = vec![RadialPetal::sculpt(
+            Some('1'),
+            param_label,
+            address,
+            Some(param_label.into()),
+            disabled,
+        )];
+
+        if address.is_automatable() {
+            // 1. Assign Macro ▸ (`M1..M8` = 8 petals `1..8`, exact 8-petal ring fit!).
+            let macro_petals: Vec<RadialPetal> = (0..MAX_PROJECT_MACROS)
+                .map(|i| {
+                    let slot = i as u8;
+                    let tag = char::from_digit((i + 1) as u32, 10).unwrap_or('1');
+                    let (label, badge) = if let Some(mac) = self.doc.project().macro_control(slot) {
+                        let bound = mac.bindings.iter().any(|b| b.target == address);
+                        let b = if bound {
+                            Some("BOUND".into())
+                        } else if mac.bindings.len() >= MAX_MACRO_BINDINGS {
+                            Some("FULL".into())
+                        } else {
+                            None
+                        };
+                        (format!("M{} · {}", i + 1, mac.name), b)
+                    } else {
+                        (
+                            format!("M{} · {}", i + 1, MacroControl::default_name(slot)),
+                            None,
+                        )
+                    };
+                    RadialPetal::action(
+                        tag,
+                        label,
+                        RadialCommand::BindParamToMacro { address, slot },
+                        badge,
+                        false,
+                    )
+                })
+                .collect();
+            petals.push(RadialPetal::subring(
+                'm',
+                "Assign Macro",
+                format!("{param_label} · ASSIGN MACRO"),
+                macro_petals,
+            ));
+
+            // 2. MIDI Learn (`MidiTarget::Param` or `ProjectMacro`).
+            let learn_cmd = match address {
+                ParamAddress::Macro { index } => RadialCommand::MidiLearnMacro { index },
+                _ => RadialCommand::MidiLearnParam { address },
+            };
+            petals.push(RadialPetal::action(
+                'i',
+                "MIDI Learn",
+                learn_cmd,
+                Some("CC".into()),
+                false,
+            ));
+
+            // 3. Modulation Curve ▸ (existing `Values` nodes + `New Modulation…`).
+            let mut curve_petals: Vec<RadialPetal> = Vec::new();
+            curve_petals.push(RadialPetal::action(
+                'n',
+                "New Modulation…",
+                RadialCommand::AttachModulation {
+                    address,
+                    node: None,
+                },
+                Some("CURVE".into()),
+                false,
+            ));
+            for (idx, node) in self
+                .doc
+                .project()
+                .nodes
+                .iter()
+                .filter(|n| {
+                    self.doc.project().node_type(n.id).ok()
+                        == Some(NodeType::Values(
+                            cadence_core::material::ValueUnit::Normalized,
+                        ))
+                })
+                .enumerate()
+            {
+                curve_petals.push(RadialPetal::action(
+                    dynamic_petal_tag(idx).unwrap_or('v'),
+                    node.display_name(),
+                    RadialCommand::AttachModulation {
+                        address,
+                        node: Some(node.id),
+                    },
+                    None,
+                    false,
+                ));
+            }
+            petals.push(RadialPetal::subring(
+                'c',
+                "Modulation Curve",
+                format!("{param_label} · MODULATION"),
+                curve_petals,
+            ));
+
+            // 4. Unlink Modulations (when active modulations target `address`).
+            let mod_count = self
+                .doc
+                .project()
+                .modulations
+                .iter()
+                .filter(|m| m.target == address)
+                .count();
+            if mod_count > 0 {
+                petals.push(RadialPetal::action(
+                    'u',
+                    "Unlink Modulations",
+                    RadialCommand::UnlinkAllModulations { address },
+                    Some(format!("{mod_count}")),
+                    true,
+                ));
+            }
+        }
+
+        if !disabled {
+            petals.push(RadialPetal::action(
+                'r',
+                "Reset Default",
+                RadialCommand::ResetParamDefault { address },
+                Some("0".into()),
+                false,
+            ));
+            petals.push(RadialPetal::action(
+                'e',
+                "Exact Value…",
+                RadialCommand::ExactParamInput { address },
+                Some("=".into()),
+                false,
+            ));
+        }
+
+        RadialRing::new(
+            format!("BIND · {param_label}"),
+            Some(self.param_label(address)),
+            petals,
+        )
+    }
+
+    /// Build the root [`RadialRing`] (`<= 8` capsule petals) for any [`RadialTarget`].
+    pub fn build_radial_ring(&self, target: RadialTarget) -> RadialRing {
+        match target {
+            RadialTarget::Leader(leader) => self.build_leader_radial_ring(leader),
+            RadialTarget::FocusedParam { address } => {
+                let short = address.short_label();
+                self.build_param_bind_ring(address, short)
+            }
+            RadialTarget::ArrangePlacement {
+                lane_id,
+                placement_id,
+                start_step,
+            } => self.build_arrange_placement_ring(lane_id, placement_id, start_step),
+            RadialTarget::ArrangeLane { lane_id } => self.build_arrange_lane_ring(lane_id),
+            RadialTarget::ArrangeSection { instance_id } => {
+                self.build_arrange_section_ring(instance_id)
+            }
+            RadialTarget::PatternStep { node_id, step } => self.build_pattern_ring(node_id, step),
+            RadialTarget::RackModule {
+                instrument_id,
+                zone_id,
+                module_id,
+            } => self.build_rack_module_ring(instrument_id, zone_id, module_id),
+            RadialTarget::RackCable {
+                instrument_id,
+                zone_id,
+                cable_id,
+            } => self.build_rack_cable_ring(instrument_id, zone_id, cable_id),
+            RadialTarget::RackZone {
+                instrument_id,
+                zone_id,
+            } => self.build_rack_zone_ring(instrument_id, zone_id),
+            RadialTarget::Effect { channel, device_id } => {
+                self.build_effect_ring(channel, device_id)
+            }
+            RadialTarget::MixerChannel { channel } => self.build_mixer_channel_ring(channel),
+            RadialTarget::Sample {
+                instrument_id,
+                zone_id,
+                module_id,
+                slice_index,
+            } => self.build_sample_ring(instrument_id, zone_id, module_id, slice_index),
+            RadialTarget::Bank { lane_idx, slot_idx } => self.build_bank_ring(lane_idx, slot_idx),
+            RadialTarget::GraphNode {
+                is_composition,
+                col,
+                row,
+            } => self.build_graph_ring(is_composition, col, row),
+            RadialTarget::MacroSlot { index } => self.build_macro_ring(index),
+            RadialTarget::DeckGeneric { deck } => self.build_deck_generic_ring(deck),
+        }
+    }
+
+    fn build_arrange_placement_ring(
+        &self,
+        lane_id: Id,
+        placement_id: Id,
+        start_step: u32,
+    ) -> RadialRing {
+        let block = self.block(placement_id);
+        let play_item = block.as_ref().and_then(|b| b.as_play());
+        let is_silence = block.is_some() && play_item.is_none();
+        let lane = self.lane(lane_id);
+        let lane_name = lane.map_or_else(|| "Lane".to_string(), |l| l.name.clone());
+        let block_label = if is_silence {
+            "Silence".to_string()
+        } else {
+            play_item
+                .map(|p| self.node_name(p.node))
+                .unwrap_or_else(|| "Placement".to_string())
+        };
+        let bar = self
+            .doc
+            .project()
+            .bar_map()
+            .bar_at_step(u64::from(start_step))
+            .bar
+            + 1;
+
+        let mut petals = Vec::new();
+
+        // Primary Sculpt capsules directly on the root ring (Node transform params if present,
+        // plus Lane Transpose / Dynamics in `Sculpt Voice & Tone ▸`).
+        if let Some(play) = play_item {
+            if let Some(node) = self.node(play.node) {
+                for (i, &param) in node.body.supported_params().iter().take(2).enumerate() {
+                    let addr = ParamAddress::Node {
+                        node: node.id,
+                        param,
+                    };
+                    petals.push(RadialPetal::sculpt(
+                        dynamic_petal_tag(i),
+                        param.label(),
+                        addr,
+                        Some(param.label().into()),
+                        false,
+                    ));
+                }
+            }
+        }
+
+        let mut sculpt_sub = Vec::new();
+        let mut p_idx = 0usize;
+        if let Some(l) = lane {
+            for &slot in VoiceSlotParam::ALL {
+                let addr = ParamAddress::Lane { lane: l.id, slot };
+                sculpt_sub.push(RadialPetal::sculpt(
+                    dynamic_petal_tag(p_idx),
+                    format!("Lane {}", slot.label()),
+                    addr,
+                    Some(format!("Lane {}", slot.label())),
+                    false,
+                ));
+                p_idx += 1;
+            }
+            if self.instrument(l.instrument).is_some() {
+                for param in [
+                    RackParam::Cutoff,
+                    RackParam::Resonance,
+                    RackParam::Gain,
+                    RackParam::Pan,
+                ] {
+                    let addr = ParamAddress::Rack {
+                        instrument: l.instrument,
+                        param,
+                    };
+                    sculpt_sub.push(RadialPetal::sculpt(
+                        dynamic_petal_tag(p_idx),
+                        format!("Rack {}", param.label()),
+                        addr,
+                        Some(format!("Rack {}", param.label())),
+                        false,
+                    ));
+                    p_idx += 1;
+                }
+            }
+        }
+        if let Some(play) = play_item {
+            if let Some(node) = self.node(play.node) {
+                for &param in node.body.supported_params() {
+                    let addr = ParamAddress::Node {
+                        node: node.id,
+                        param,
+                    };
+                    sculpt_sub.push(RadialPetal::sculpt(
+                        dynamic_petal_tag(p_idx),
+                        format!("Node {}", param.label()),
+                        addr,
+                        Some(format!("Node {}", param.label())),
+                        false,
+                    ));
+                    p_idx += 1;
+                }
+            }
+        }
+
+        if !is_silence {
+            petals.push(RadialPetal::action(
+                'o',
+                "Open Pattern",
+                RadialCommand::OpenArrangePlacement {
+                    lane_id,
+                    placement_id,
+                    start_step,
+                },
+                Some("ENTER".into()),
+                false,
+            ));
+
+            let transform_petals = vec![
+                RadialPetal::action(
+                    'u',
+                    "Transpose +12 st",
+                    RadialCommand::WrapPlacement {
+                        placement_id,
+                        wrap: PlacementQuickWrap::TransposeUpOctave,
+                    },
+                    Some("+1 OCT".into()),
+                    false,
+                ),
+                RadialPetal::action(
+                    'n',
+                    "Transpose -12 st",
+                    RadialCommand::WrapPlacement {
+                        placement_id,
+                        wrap: PlacementQuickWrap::TransposeDownOctave,
+                    },
+                    Some("-1 OCT".into()),
+                    false,
+                ),
+                RadialPetal::action(
+                    'r',
+                    "Reverse",
+                    RadialCommand::WrapPlacement {
+                        placement_id,
+                        wrap: PlacementQuickWrap::Reverse,
+                    },
+                    Some("MIRROR".into()),
+                    false,
+                ),
+                RadialPetal::action(
+                    's',
+                    "Swing 18%",
+                    RadialCommand::WrapPlacement {
+                        placement_id,
+                        wrap: PlacementQuickWrap::Swing,
+                    },
+                    Some("GROOVE".into()),
+                    false,
+                ),
+                RadialPetal::action(
+                    'c',
+                    "Chance 75%",
+                    RadialCommand::WrapPlacement {
+                        placement_id,
+                        wrap: PlacementQuickWrap::Chance,
+                    },
+                    Some("PROB".into()),
+                    false,
+                ),
+                RadialPetal::action(
+                    '2',
+                    "Ratchet ×2",
+                    RadialCommand::WrapPlacement {
+                        placement_id,
+                        wrap: PlacementQuickWrap::RatchetDouble,
+                    },
+                    Some("SUBDIV".into()),
+                    false,
+                ),
+                RadialPetal::action(
+                    'w',
+                    "Custom Transform…",
+                    RadialCommand::OpenWrapPlacementForm { placement_id },
+                    Some("WRAP".into()),
+                    false,
+                ),
+            ];
+            petals.push(RadialPetal::subring(
+                't',
+                "Add Transform",
+                "PLACEMENT · TRANSFORM",
+                transform_petals,
+            ));
+        }
+
+        petals.push(RadialPetal::action(
+            'i',
+            "Inspect / Detail",
+            RadialCommand::InspectPlacement { placement_id },
+            Some("DECK".into()),
+            false,
+        ));
+
+        if !sculpt_sub.is_empty() && !is_silence {
+            petals.push(RadialPetal::subring(
+                's',
+                "Sculpt Params",
+                "PLACEMENT · SCULPT",
+                sculpt_sub,
+            ));
+        }
+
+        petals.push(RadialPetal::action(
+            'd',
+            "Duplicate",
+            RadialCommand::DuplicatePlacement {
+                lane_id,
+                placement_id,
+                start_step,
+            },
+            None,
+            false,
+        ));
+
+        if !is_silence {
+            let more_actions = vec![
+                RadialPetal::action(
+                    'f',
+                    "Fork Node",
+                    RadialCommand::ForkPlacement { placement_id },
+                    None,
+                    false,
+                ),
+                RadialPetal::action(
+                    'b',
+                    "Bounce Lane",
+                    RadialCommand::BounceLane { lane_id },
+                    Some("WAV".into()),
+                    false,
+                ),
+                RadialPetal::action(
+                    'z',
+                    "Reset Zoom",
+                    RadialCommand::ResetDeckZoom {
+                        deck: DeckKind::Arrange,
+                    },
+                    None,
+                    false,
+                ),
+            ];
+            petals.push(RadialPetal::subring(
+                'f',
+                "Fork & Bounce",
+                "PLACEMENT · ACTIONS",
+                more_actions,
+            ));
+        }
+
+        petals.push(RadialPetal::action(
+            'x',
+            "Delete Placement",
+            RadialCommand::DeletePlacement { placement_id },
+            None,
+            true,
+        ));
+
+        RadialRing::new(
+            format!("PLACEMENT · {block_label}"),
+            Some(format!("{lane_name} · Bar {bar}")),
+            petals,
+        )
+    }
+
+    fn build_arrange_lane_ring(&self, lane_id: Id) -> RadialRing {
+        let lane = self.lane(lane_id);
+        let lane_name = lane.map_or_else(|| format!("Lane #{lane_id}"), |l| l.name.clone());
+        let inst_id = lane.map(|l| l.instrument);
+        let inst_name = inst_id
+            .and_then(|id| self.instrument(id))
+            .map(|i| i.name.clone());
+        let muted = self.effective_lane_muted(lane_id);
+        let solo = self.effective_lane_solo(lane_id);
+
+        let mut petals = Vec::new();
+        let mut voice_sends = Vec::new();
+        let mut p_idx = 0usize;
+
+        if let Some(ch) = inst_id
+            .and_then(|id| self.instrument(id))
+            .map(|i| ChannelRef::Channel(i.channel))
+        {
+            petals.push(RadialPetal::sculpt(
+                Some('1'),
+                "Fader",
+                ParamAddress::Channel {
+                    channel: ch,
+                    param: ChannelParam::Gain,
+                },
+                Some("Fader".into()),
+                false,
+            ));
+            petals.push(RadialPetal::sculpt(
+                Some('2'),
+                "Pan",
+                ParamAddress::Channel {
+                    channel: ch,
+                    param: ChannelParam::Pan,
+                },
+                Some("Pan".into()),
+                false,
+            ));
+            if let ChannelRef::Channel(cid) = ch {
+                if let Some(c) = self.channel(cid) {
+                    for send in &c.sends {
+                        let dst = self.channel_name(ChannelRef::Channel(send.target));
+                        voice_sends.push(RadialPetal::sculpt(
+                            dynamic_petal_tag(p_idx),
+                            format!("Send → {dst}"),
+                            ParamAddress::Send {
+                                channel: ch,
+                                target: send.target,
+                            },
+                            Some(format!("Send → {dst}")),
+                            false,
+                        ));
+                        p_idx += 1;
+                    }
+                }
+            }
+        }
+        if lane.is_some() {
+            for &slot in VoiceSlotParam::ALL {
+                voice_sends.push(RadialPetal::sculpt(
+                    dynamic_petal_tag(p_idx),
+                    format!("Lane {}", slot.label()),
+                    ParamAddress::Lane {
+                        lane: lane_id,
+                        slot,
+                    },
+                    Some(format!("Lane {}", slot.label())),
+                    false,
+                ));
+                p_idx += 1;
+            }
+        }
+
+        petals.push(RadialPetal::action(
+            'm',
+            "Toggle Mute",
+            RadialCommand::ToggleLaneMute { lane_id },
+            Some(if muted { "MUTED" } else { "ACTIVE" }.into()),
+            false,
+        ));
+        petals.push(RadialPetal::action(
+            's',
+            "Toggle Solo",
+            RadialCommand::ToggleLaneSolo { lane_id },
+            Some(if solo { "SOLO" } else { "OFF" }.into()),
+            false,
+        ));
+        if let Some(instrument_id) = inst_id {
+            petals.push(RadialPetal::action(
+                'i',
+                "Instrument Rack",
+                RadialCommand::OpenInstrument { instrument_id },
+                inst_name.clone(),
+                false,
+            ));
+        }
+        if !voice_sends.is_empty() {
+            petals.push(RadialPetal::subring(
+                'v',
+                "Voice & Sends",
+                format!("LANE · {lane_name}"),
+                voice_sends,
+            ));
+        }
+        let util_petals = vec![
+            RadialPetal::action(
+                'a',
+                "Audition",
+                RadialCommand::AuditionLane { lane_id },
+                None,
+                false,
+            ),
+            RadialPetal::action(
+                'b',
+                "Bounce Lane",
+                RadialCommand::BounceLane { lane_id },
+                Some("WAV".into()),
+                false,
+            ),
+            RadialPetal::action(
+                'r',
+                "Rename Lane",
+                RadialCommand::RenameLane { lane_id },
+                None,
+                false,
+            ),
+            RadialPetal::action(
+                'z',
+                "Reset Zoom",
+                RadialCommand::ResetDeckZoom {
+                    deck: DeckKind::Arrange,
+                },
+                None,
+                false,
+            ),
+        ];
+        petals.push(RadialPetal::subring(
+            'b',
+            "Bounce & Edit",
+            format!("LANE · {lane_name}"),
+            util_petals,
+        ));
+        petals.push(RadialPetal::action(
+            'x',
+            "Delete Lane",
+            RadialCommand::DeleteLane { lane_id },
+            None,
+            true,
+        ));
+
+        RadialRing::new(
+            format!("LANE · {lane_name}"),
+            inst_name.map(|n| format!("Instrument: {n}")),
+            petals,
+        )
+    }
+
+    fn build_arrange_section_ring(&self, instance_id: Id) -> RadialRing {
+        let project = self.doc.project();
+        let inst = project.instance(instance_id);
+        let section_id = inst.map(|i| i.section).unwrap_or(0);
+        let sec = project.section(section_id);
+        let sec_name = sec.map_or_else(|| "Section".to_string(), |s| s.name.clone());
+        let subtitle = inst.map(|i| {
+            let bar = project.bar_map().bar_at_step(u64::from(i.start_step)).bar + 1;
+            format!("Instance @ Bar {bar}")
+        });
+
+        let mut petals = Vec::new();
+        if sec.is_some() {
+            petals.push(RadialPetal::sculpt(
+                Some('1'),
+                "Section Tempo",
+                ParamAddress::Section {
+                    section: section_id,
+                    slot: ConductorSlotParam::Tempo,
+                },
+                Some("Section Tempo".into()),
+                false,
+            ));
+            petals.push(RadialPetal::sculpt(
+                Some('2'),
+                "Section Feel",
+                ParamAddress::Section {
+                    section: section_id,
+                    slot: ConductorSlotParam::Feel,
+                },
+                Some("Section Feel".into()),
+                false,
+            ));
+        }
+
+        let song_conductor = vec![
+            RadialPetal::sculpt(
+                Some('1'),
+                "Song Tempo",
+                ParamAddress::Song {
+                    slot: ConductorSlotParam::Tempo,
+                },
+                Some("Song Tempo".into()),
+                false,
+            ),
+            RadialPetal::sculpt(
+                Some('2'),
+                "Song Feel",
+                ParamAddress::Song {
+                    slot: ConductorSlotParam::Feel,
+                },
+                Some("Song Feel".into()),
+                false,
+            ),
+        ];
+
+        petals.extend([
+            RadialPetal::subring('s', "Song Conductor", "SONG · CONDUCTOR", song_conductor),
+            RadialPetal::action(
+                'r',
+                "Edit Section",
+                RadialCommand::EditSection { section_id },
+                None,
+                false,
+            ),
+            RadialPetal::action(
+                'd',
+                "Duplicate Section",
+                RadialCommand::DuplicateSection { instance_id },
+                None,
+                false,
+            ),
+            RadialPetal::action(
+                'x',
+                "Delete Section",
+                RadialCommand::DeleteSection { section_id },
+                None,
+                true,
+            ),
+        ]);
+
+        RadialRing::new(format!("SECTION · {sec_name}"), subtitle, petals)
+    }
+
+    fn build_pattern_ring(&self, node_id: Id, step: usize) -> RadialRing {
+        let node = self.node(node_id);
+        let name = node.map_or_else(|| "Pattern".to_string(), Node::display_name);
+        let subtitle = Some(format!("Step {}", step + 1));
+        let node_ty = self.doc.project().node_type(node_id).ok();
+        let is_literal = node.is_some_and(|n| {
+            matches!(
+                n.body,
+                NodeBody::Notes { .. } | NodeBody::Rhythm { .. } | NodeBody::Values { .. }
+            )
+        });
+
+        let mut petals = Vec::new();
+        if let Some(n) = node {
+            let params = n.body.supported_params();
+            for (i, &param) in params.iter().take(3).enumerate() {
+                petals.push(RadialPetal::sculpt(
+                    dynamic_petal_tag(i),
+                    param.label(),
+                    ParamAddress::Node { node: n.id, param },
+                    Some(param.label().into()),
+                    false,
+                ));
+            }
+            if params.len() > 3 {
+                let more_params = params[3..]
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &param)| {
+                        RadialPetal::sculpt(
+                            dynamic_petal_tag(i),
+                            param.label(),
+                            ParamAddress::Node { node: n.id, param },
+                            Some(param.label().into()),
+                            false,
+                        )
+                    })
+                    .collect();
+                petals.push(RadialPetal::subring(
+                    's',
+                    "More Params",
+                    format!("SCULPT · {name}"),
+                    more_params,
+                ));
+            }
+        }
+
+        let mut transform_petals = Vec::new();
+        if node_ty == Some(NodeType::Notes) {
+            transform_petals.push(RadialPetal::action(
+                '+',
+                "Transpose +12",
+                RadialCommand::PatternTransform {
+                    node_id,
+                    op: PatternQuickTransform::Transpose(12),
+                },
+                Some("+1 OCT".into()),
+                false,
+            ));
+            transform_petals.push(RadialPetal::action(
+                '-',
+                "Transpose -12",
+                RadialCommand::PatternTransform {
+                    node_id,
+                    op: PatternQuickTransform::Transpose(-12),
+                },
+                Some("-1 OCT".into()),
+                false,
+            ));
+        }
+        if is_literal {
+            transform_petals.extend([
+                RadialPetal::action(
+                    'r',
+                    "Reverse",
+                    RadialCommand::PatternTransform {
+                        node_id,
+                        op: PatternQuickTransform::Reverse,
+                    },
+                    None,
+                    false,
+                ),
+                RadialPetal::action(
+                    'i',
+                    "Invert",
+                    RadialCommand::PatternTransform {
+                        node_id,
+                        op: PatternQuickTransform::Invert,
+                    },
+                    None,
+                    false,
+                ),
+                RadialPetal::action(
+                    'd',
+                    "Double Length",
+                    RadialCommand::PatternTransform {
+                        node_id,
+                        op: PatternQuickTransform::DoubleLength,
+                    },
+                    Some("×2".into()),
+                    false,
+                ),
+                RadialPetal::action(
+                    'v',
+                    "Halve Length",
+                    RadialCommand::PatternTransform {
+                        node_id,
+                        op: PatternQuickTransform::HalveLength,
+                    },
+                    Some("÷2".into()),
+                    false,
+                ),
+            ]);
+        }
+        transform_petals.push(RadialPetal::action(
+            'w',
+            "Add Transform…",
+            RadialCommand::DerivePattern { node_id },
+            Some("DERIVE".into()),
+            false,
+        ));
+
+        petals.extend([
+            RadialPetal::action(
+                'e',
+                "Edit Mode",
+                RadialCommand::EnterEditMode,
+                Some("EDIT".into()),
+                false,
+            ),
+            RadialPetal::subring('t', "Transform", "PATTERN · TRANSFORM", transform_petals),
+            RadialPetal::action(
+                'f',
+                "Fork Pattern",
+                RadialCommand::ForkNode { node_id },
+                None,
+                false,
+            ),
+            RadialPetal::action(
+                'a',
+                "Audition",
+                RadialCommand::AuditionNode { node_id },
+                None,
+                false,
+            ),
+            RadialPetal::action(
+                'z',
+                "Reset Zoom",
+                RadialCommand::ResetDeckZoom {
+                    deck: DeckKind::Pattern,
+                },
+                None,
+                false,
+            ),
+        ]);
+
+        RadialRing::new(format!("PATTERN · {name}"), subtitle, petals)
+    }
+
+    fn build_rack_module_ring(
+        &self,
+        instrument_id: Id,
+        zone_id: u16,
+        module_id: u16,
+    ) -> RadialRing {
+        let inst = self.instrument(instrument_id);
+        let zone = inst.and_then(|i| i.rack.zone(zone_id));
+        let module = zone.and_then(|z| z.module(module_id));
+        let inst_name = inst.map_or_else(|| "Rack".to_string(), |i| i.name.clone());
+        let mod_name = module.map_or_else(|| format!("Module #{module_id}"), |m| m.name.clone());
+        let tag = module.map(|m| m.kind.tag());
+
+        let mut all_sculpt = Vec::new();
+        if let Some(kind_tag) = tag {
+            for (i, &param) in kind_tag
+                .params()
+                .iter()
+                .filter(|p| p.is_automatable())
+                .enumerate()
+            {
+                let addr = ParamAddress::Module {
+                    instrument: instrument_id,
+                    zone: zone_id,
+                    module: module_id,
+                    param,
+                };
+                let disabled = self.param_is_disabled_in_ui(addr);
+                all_sculpt.push(RadialPetal::sculpt(
+                    dynamic_petal_tag(i),
+                    param.label(),
+                    addr,
+                    Some(param.label().into()),
+                    disabled,
+                ));
+            }
+        }
+
+        let is_pinned = inst.is_some_and(|i| {
+            i.rack.panel_pins.iter().any(|pin| {
+                matches!(
+                    pin.target,
+                    InstrumentParam::Module {
+                        zone: z,
+                        module: m,
+                        ..
+                    } if z == zone_id && m == module_id
+                )
+            })
+        });
+
+        let mut petals = Vec::new();
+        let inline_cap = if tag == Some(ModuleKindTag::Out) {
+            5
+        } else {
+            4
+        };
+        if all_sculpt.len() <= inline_cap {
+            petals.extend(all_sculpt);
+        } else {
+            let overflow: Vec<RadialPetal> = all_sculpt
+                .split_off(inline_cap - 1)
+                .into_iter()
+                .enumerate()
+                .map(|(i, mut p)| {
+                    p.tag = dynamic_petal_tag(i);
+                    p
+                })
+                .collect();
+            petals.extend(all_sculpt);
+            petals.push(RadialPetal::subring(
+                's',
+                "More Params",
+                format!("SCULPT · {mod_name}"),
+                overflow,
+            ));
+        }
+
+        petals.push(RadialPetal::subring(
+            'a',
+            "Add Module",
+            "ADD RACK MODULE",
+            add_module_petals(instrument_id, zone_id),
+        ));
+
+        let patch_actions = vec![
+            RadialPetal::action(
+                'p',
+                if is_pinned {
+                    "Unpin Quick Panel"
+                } else {
+                    "Pin Quick Panel"
+                },
+                RadialCommand::RackTogglePinModule {
+                    instrument_id,
+                    zone_id,
+                    module_id,
+                },
+                Some(if is_pinned { "PINNED" } else { "PIN" }.into()),
+                false,
+            ),
+            RadialPetal::action(
+                'b',
+                "Preset Browser",
+                RadialCommand::OpenPresetBrowser { instrument_id },
+                None,
+                false,
+            ),
+            RadialPetal::action(
+                'A',
+                "Audition",
+                RadialCommand::AuditionInstrument { instrument_id },
+                None,
+                false,
+            ),
+        ];
+        petals.push(RadialPetal::subring(
+            'p',
+            "Pin & Presets",
+            format!("RACK · {inst_name}"),
+            patch_actions,
+        ));
+
+        if tag != Some(ModuleKindTag::Out) {
+            petals.push(RadialPetal::action(
+                'x',
+                "Delete Module",
+                RadialCommand::RackRemoveModule {
+                    instrument_id,
+                    zone_id,
+                    module_id,
+                },
+                None,
+                true,
+            ));
+        }
+
+        RadialRing::new(
+            format!("MODULE · {mod_name}"),
+            Some(match tag {
+                Some(t) => format!("{inst_name} · {}", t.short_badge()),
+                None => inst_name,
+            }),
+            petals,
+        )
+    }
+
+    fn build_rack_cable_ring(&self, instrument_id: Id, zone_id: u16, cable_id: u16) -> RadialRing {
+        let addr = ParamAddress::Cable {
+            instrument: instrument_id,
+            zone: zone_id,
+            cable: cable_id,
+        };
+        let detail = self
+            .instrument(instrument_id)
+            .and_then(|i| i.rack.zone(zone_id))
+            .map(|z| self.describe_patchbay_cable(z, cable_id))
+            .unwrap_or_else(|| format!("Cable #{cable_id}"));
+
+        let petals = vec![
+            RadialPetal::sculpt(
+                Some('1'),
+                "Cable Amount",
+                addr,
+                Some("Cable Amount".into()),
+                false,
+            ),
+            RadialPetal::action(
+                'i',
+                "MIDI Learn",
+                RadialCommand::MidiLearnParam { address: addr },
+                Some("CC".into()),
+                false,
+            ),
+            RadialPetal::action(
+                'x',
+                "Cut Cable",
+                RadialCommand::RackDisconnectCable {
+                    instrument_id,
+                    zone_id,
+                    cable_id,
+                },
+                None,
+                true,
+            ),
+        ];
+
+        RadialRing::new("PATCH CABLE", Some(detail), petals)
+    }
+
+    fn build_rack_zone_ring(&self, instrument_id: Id, zone_id: u16) -> RadialRing {
+        let inst = self.instrument(instrument_id);
+        let zone = inst.and_then(|i| i.rack.zone(zone_id));
+        let inst_name = inst.map_or_else(|| "Rack".to_string(), |i| i.name.clone());
+        let zone_name = zone.map_or_else(|| format!("Zone #{zone_id}"), |z| z.name.clone());
+        let can_delete = inst.is_some_and(|i| i.rack.zones.len() > 1);
+
+        let rack_tone = vec![
+            RadialPetal::sculpt(
+                Some('1'),
+                "Rack Cutoff",
+                ParamAddress::Rack {
+                    instrument: instrument_id,
+                    param: RackParam::Cutoff,
+                },
+                Some("Rack Cutoff".into()),
+                false,
+            ),
+            RadialPetal::sculpt(
+                Some('2'),
+                "Rack Resonance",
+                ParamAddress::Rack {
+                    instrument: instrument_id,
+                    param: RackParam::Resonance,
+                },
+                Some("Rack Reso".into()),
+                false,
+            ),
+        ];
+
+        let sample_actions = vec![
+            RadialPetal::action(
+                'b',
+                "Sample Browser",
+                RadialCommand::BrowseSamples,
+                Some("WAV".into()),
+                false,
+            ),
+            RadialPetal::action(
+                'w',
+                "Open Sample Deck",
+                RadialCommand::RackOpenWaveform { instrument_id },
+                Some("WAVE".into()),
+                false,
+            ),
+        ];
+
+        let mut petals = vec![
+            RadialPetal::sculpt(
+                Some('1'),
+                "Zone Gain",
+                ParamAddress::Zone {
+                    instrument: instrument_id,
+                    zone: zone_id,
+                    param: ZoneParam::Gain,
+                },
+                Some("Gain".into()),
+                false,
+            ),
+            RadialPetal::sculpt(
+                Some('2'),
+                "Zone Pan",
+                ParamAddress::Zone {
+                    instrument: instrument_id,
+                    zone: zone_id,
+                    param: ZoneParam::Pan,
+                },
+                Some("Pan".into()),
+                false,
+            ),
+            RadialPetal::sculpt(
+                Some('3'),
+                "Glide",
+                ParamAddress::Zone {
+                    instrument: instrument_id,
+                    zone: zone_id,
+                    param: ZoneParam::Glide,
+                },
+                Some("Glide".into()),
+                false,
+            ),
+            RadialPetal::subring('t', "Rack Tone", format!("TONE · {inst_name}"), rack_tone),
+            RadialPetal::action(
+                'a',
+                "Add Zone",
+                RadialCommand::RackAddZone { instrument_id },
+                None,
+                false,
+            ),
+            RadialPetal::subring('w', "Sample / WAV", "ZONE · SAMPLE", sample_actions),
+        ];
+        if can_delete {
+            petals.push(RadialPetal::action(
+                'x',
+                "Delete Zone",
+                RadialCommand::RackDeleteZone {
+                    instrument_id,
+                    zone_id,
+                },
+                None,
+                true,
+            ));
+        }
+
+        RadialRing::new(format!("ZONE · {zone_name}"), Some(inst_name), petals)
+    }
+
+    fn build_effect_ring(&self, channel: ChannelRef, device_id: Id) -> RadialRing {
+        let dev = self.effect(device_id).map(|(_, d)| d);
+        let dev_name = dev.map_or_else(|| format!("FX #{device_id}"), |d| d.name.clone());
+        let bypassed = dev.is_some_and(|d| d.bypassed);
+        let is_filter = dev.is_some_and(|d| matches!(d.kind, EffectKind::Filter(_)));
+        let ch_name = self.channel_name(channel).to_string();
+
+        let mut all_sculpt = Vec::new();
+        if let Some(d) = dev {
+            for (i, &param) in d.kind.tag().params().iter().enumerate() {
+                let addr = ParamAddress::Effect {
+                    device: device_id,
+                    param,
+                };
+                if !addr.is_automatable() {
+                    continue;
+                }
+                all_sculpt.push(RadialPetal::sculpt(
+                    dynamic_petal_tag(i),
+                    param.label(),
+                    addr,
+                    Some(param.label().into()),
+                    false,
+                ));
+            }
+        }
+
+        let mut petals = Vec::new();
+        let inline_cap = if is_filter { 4 } else { 5 };
+        if all_sculpt.len() <= inline_cap {
+            petals.extend(all_sculpt);
+        } else {
+            let overflow: Vec<RadialPetal> = all_sculpt
+                .split_off(inline_cap - 1)
+                .into_iter()
+                .enumerate()
+                .map(|(i, mut p)| {
+                    p.tag = dynamic_petal_tag(i);
+                    p
+                })
+                .collect();
+            petals.extend(all_sculpt);
+            petals.push(RadialPetal::subring(
+                's',
+                "More Params",
+                format!("SCULPT · {dev_name}"),
+                overflow,
+            ));
+        }
+
+        petals.push(RadialPetal::action(
+            'm',
+            "Toggle Bypass",
+            RadialCommand::ToggleEffectBypass { device_id },
+            Some(if bypassed { "BYP" } else { "ON" }.into()),
+            false,
+        ));
+        if is_filter {
+            petals.push(RadialPetal::action(
+                'g',
+                "Groove Browser",
+                RadialCommand::OpenGrooveBrowser { device_id },
+                Some("GROOVE".into()),
+                false,
+            ));
+        }
+        petals.push(RadialPetal::subring(
+            'a',
+            "Add Effect",
+            format!("ADD FX · {ch_name}"),
+            add_effect_petals(channel),
+        ));
+        petals.push(RadialPetal::action(
+            'x',
+            "Delete Effect",
+            RadialCommand::DeleteEffect { device_id },
+            None,
+            true,
+        ));
+
+        RadialRing::new(format!("EFFECT · {dev_name}"), Some(ch_name), petals)
+    }
+
+    fn build_mixer_channel_ring(&self, channel: ChannelRef) -> RadialRing {
+        let ch_name = self.channel_name(channel).to_string();
+        let muted = self.doc.flags().channel_muted(channel);
+        let solo = self.doc.flags().channel_solo(channel);
+        let is_master = channel == ChannelRef::Master;
+        let can_send = matches!(
+            channel,
+            ChannelRef::Channel(id)
+                if self.channel(id).is_some_and(|c| c.kind != ChannelKind::Return)
+        );
+
+        let mut petals = vec![
+            RadialPetal::sculpt(
+                Some('1'),
+                "Fader",
+                ParamAddress::Channel {
+                    channel,
+                    param: ChannelParam::Gain,
+                },
+                Some("Fader".into()),
+                false,
+            ),
+            RadialPetal::sculpt(
+                Some('2'),
+                "Pan",
+                ParamAddress::Channel {
+                    channel,
+                    param: ChannelParam::Pan,
+                },
+                Some("Pan".into()),
+                false,
+            ),
+        ];
+
+        let mut send_petals = Vec::new();
+        if let ChannelRef::Channel(id) = channel {
+            if let Some(ch) = self.channel(id) {
+                for (i, send) in ch.sends.iter().enumerate() {
+                    let dst_name = self.channel_name(ChannelRef::Channel(send.target));
+                    send_petals.push(RadialPetal::sculpt(
+                        dynamic_petal_tag(i),
+                        format!("Send → {dst_name}"),
+                        ParamAddress::Send {
+                            channel,
+                            target: send.target,
+                        },
+                        Some(format!("Send → {dst_name}")),
+                        false,
+                    ));
+                }
+            }
+        }
+        if !send_petals.is_empty() {
+            petals.push(RadialPetal::subring(
+                's',
+                "Send Levels",
+                format!("SENDS · {ch_name}"),
+                send_petals,
+            ));
+        }
+
+        petals.push(RadialPetal::action(
+            'm',
+            "Toggle Mute",
+            RadialCommand::ToggleChannelMute { channel },
+            Some(if muted { "MUTED" } else { "ON" }.into()),
+            false,
+        ));
+        if !is_master {
+            petals.push(RadialPetal::action(
+                'o',
+                "Toggle Solo",
+                RadialCommand::ToggleChannelSolo { channel },
+                Some(if solo { "SOLO" } else { "OFF" }.into()),
+                false,
+            ));
+        }
+        petals.push(RadialPetal::subring(
+            'f',
+            "Add Insert FX",
+            format!("ADD INSERT FX · {ch_name}"),
+            add_effect_petals(channel),
+        ));
+
+        let mut bus_petals = Vec::new();
+        if can_send {
+            bus_petals.push(RadialPetal::action(
+                'w',
+                "Add Send",
+                RadialCommand::CreateSend { channel },
+                None,
+                false,
+            ));
+        }
+        if let ChannelRef::Channel(id) = channel {
+            bus_petals.push(RadialPetal::action(
+                'r',
+                "Route Output",
+                RadialCommand::RouteChannel { channel: id },
+                None,
+                false,
+            ));
+        }
+        bus_petals.push(RadialPetal::action(
+            'c',
+            "Clear Clips",
+            RadialCommand::ClearChannelMeters { channel },
+            None,
+            false,
+        ));
+        petals.push(RadialPetal::subring(
+            'r',
+            "Routing & Sends",
+            format!("ROUTING · {ch_name}"),
+            bus_petals,
+        ));
+
+        if let ChannelRef::Channel(id) = channel {
+            petals.push(RadialPetal::action(
+                'x',
+                "Delete Channel",
+                RadialCommand::DeleteChannel { channel: id },
+                None,
+                true,
+            ));
+        }
+
+        let role = match channel {
+            ChannelRef::Master => "Master Bus",
+            ChannelRef::Channel(id) => match self.channel(id).map(|c| c.kind) {
+                Some(ChannelKind::Audio) => "Audio Channel",
+                Some(ChannelKind::Group) => "Group Bus",
+                Some(ChannelKind::Return) => "Return Bus",
+                None => "Channel",
+            },
+        };
+
+        RadialRing::new(format!("MIXER · {ch_name}"), Some(role.into()), petals)
+    }
+
+    fn build_sample_ring(
+        &self,
+        instrument_id: Id,
+        zone_id: u16,
+        module_id: u16,
+        slice_index: Option<usize>,
+    ) -> RadialRing {
+        let inst_name = self
+            .instrument(instrument_id)
+            .map_or_else(|| "Sampler".to_string(), |i| i.name.clone());
+        let total_frames = self.module_sample_frames(instrument_id, zone_id, module_id);
+        let empty = total_frames == 0;
+        let subtitle = match slice_index {
+            Some(idx) => Some(format!("{inst_name} · Slice #{}", idx + 1)),
+            None if empty => Some(format!("{inst_name} · No sample loaded")),
+            None => Some(inst_name),
+        };
+
+        let mut petals = vec![
+            RadialPetal::sculpt(
+                Some('1'),
+                "Start Frame",
+                ParamAddress::Module {
+                    instrument: instrument_id,
+                    zone: zone_id,
+                    module: module_id,
+                    param: ModuleParam::SampleStart,
+                },
+                Some("Start".into()),
+                empty,
+            ),
+            RadialPetal::sculpt(
+                Some('2'),
+                "End Frame",
+                ParamAddress::Module {
+                    instrument: instrument_id,
+                    zone: zone_id,
+                    module: module_id,
+                    param: ModuleParam::SampleEnd,
+                },
+                Some("End".into()),
+                empty,
+            ),
+            RadialPetal::action(
+                'b',
+                "Sample Browser",
+                RadialCommand::SampleBrowseAssign,
+                Some("WAV".into()),
+                false,
+            ),
+        ];
+
+        if !empty {
+            let edit_wav_petals = vec![
+                RadialPetal::action(
+                    'n',
+                    "Normalize (-0.5 dBFS)",
+                    RadialCommand::SampleProcess {
+                        instrument_id,
+                        zone_id,
+                        module_id,
+                        op: SampleEditOp::Normalize { target_dbfs: -0.5 },
+                    },
+                    Some("WAV".into()),
+                    false,
+                ),
+                RadialPetal::action(
+                    't',
+                    "Trim to Crop Range",
+                    RadialCommand::SampleProcess {
+                        instrument_id,
+                        zone_id,
+                        module_id,
+                        op: SampleEditOp::Trim,
+                    },
+                    Some("WAV".into()),
+                    false,
+                ),
+                RadialPetal::action(
+                    'r',
+                    "Reverse Sample",
+                    RadialCommand::SampleProcess {
+                        instrument_id,
+                        zone_id,
+                        module_id,
+                        op: SampleEditOp::Reverse,
+                    },
+                    Some("WAV".into()),
+                    false,
+                ),
+                RadialPetal::action(
+                    'i',
+                    "Fade In",
+                    RadialCommand::SampleProcess {
+                        instrument_id,
+                        zone_id,
+                        module_id,
+                        op: SampleEditOp::FadeIn { duration_ms: None },
+                    },
+                    None,
+                    false,
+                ),
+                RadialPetal::action(
+                    'o',
+                    "Fade Out",
+                    RadialCommand::SampleProcess {
+                        instrument_id,
+                        zone_id,
+                        module_id,
+                        op: SampleEditOp::FadeOut { duration_ms: None },
+                    },
+                    None,
+                    false,
+                ),
+            ];
+
+            let kit_petals = vec![
+                RadialPetal::action(
+                    'p',
+                    "Build Pad Kit",
+                    RadialCommand::SampleBuildPadKit {
+                        instrument_id,
+                        zone_id,
+                        module_id,
+                    },
+                    Some("KIT".into()),
+                    false,
+                ),
+                RadialPetal::action(
+                    'w',
+                    "Write RIFF Metadata",
+                    RadialCommand::SampleWriteRiff {
+                        instrument_id,
+                        zone_id,
+                        module_id,
+                    },
+                    Some("RIFF".into()),
+                    false,
+                ),
+                RadialPetal::action(
+                    'z',
+                    "Reset Zoom",
+                    RadialCommand::ResetDeckZoom {
+                        deck: DeckKind::Sample,
+                    },
+                    None,
+                    false,
+                ),
+            ];
+
+            petals.extend([
+                RadialPetal::action(
+                    'a',
+                    "Audition Sample",
+                    RadialCommand::SampleAudition {
+                        instrument_id,
+                        zone_id,
+                        module_id,
+                    },
+                    None,
+                    false,
+                ),
+                RadialPetal::action(
+                    't',
+                    "Detect Transients",
+                    RadialCommand::SampleDetectTransients {
+                        instrument_id,
+                        zone_id,
+                        module_id,
+                    },
+                    Some("AUTO".into()),
+                    false,
+                ),
+                RadialPetal::action(
+                    'g',
+                    "Equal Grid Slice",
+                    RadialCommand::SampleEqualGridSlice {
+                        instrument_id,
+                        zone_id,
+                        module_id,
+                    },
+                    Some(format!("{}×", self.sample_ui.grid_divisions)),
+                    false,
+                ),
+                RadialPetal::subring('n', "Process WAV", "SAMPLE · PROCESS WAV", edit_wav_petals),
+                RadialPetal::subring('p', "Kit & RIFF", "SAMPLE · KIT & RIFF", kit_petals),
+            ]);
+        }
+
+        RadialRing::new("SAMPLE / SLICE", subtitle, petals)
+    }
+
+    fn build_bank_ring(&self, lane_idx: usize, slot_idx: Option<usize>) -> RadialRing {
+        let project_lanes = &self.doc.project().lanes;
+        let lane = project_lanes.get(lane_idx).or_else(|| project_lanes.last());
+        let lane_name = lane.map_or_else(|| "Bank".to_string(), |l| l.name.clone());
+        let muted = lane.is_some_and(|l| self.effective_lane_muted(l.id));
+        let solo = lane.is_some_and(|l| self.effective_lane_solo(l.id));
+        let subtitle = match slot_idx {
+            Some(s) => Some(format!("Slot {}", s + 1)),
+            None => Some("Launchpad".into()),
+        };
+
+        let petals = vec![
+            RadialPetal::action(
+                'o',
+                "Open Pattern",
+                RadialCommand::BankOpenPattern { lane_idx, slot_idx },
+                None,
+                false,
+            ),
+            RadialPetal::action(
+                'm',
+                "Toggle Lane Mute",
+                RadialCommand::BankToggleLaneMute { lane_idx },
+                Some(if muted { "MUTED" } else { "ON" }.into()),
+                false,
+            ),
+            RadialPetal::action(
+                's',
+                "Toggle Lane Solo",
+                RadialCommand::BankToggleLaneSolo { lane_idx },
+                Some(if solo { "SOLO" } else { "OFF" }.into()),
+                false,
+            ),
+            RadialPetal::action(
+                'a',
+                "Audition",
+                RadialCommand::BankAudition { lane_idx, slot_idx },
+                None,
+                false,
+            ),
+        ];
+
+        RadialRing::new(format!("BANK · {lane_name}"), subtitle, petals)
+    }
+
+    fn build_graph_ring(&self, is_composition: bool, col: usize, row: usize) -> RadialRing {
+        let title = if is_composition {
+            "COMPOSITION NODE".to_string()
+        } else {
+            "SIGNAL GRAPH NODE".to_string()
+        };
+        let subtitle = Some(format!("Col {} · Row {}", col + 1, row + 1));
+        let petals = vec![
+            RadialPetal::action(
+                'o',
+                "Open Node",
+                RadialCommand::GraphOpenNode {
+                    is_composition,
+                    col,
+                    row,
+                },
+                Some("ENTER".into()),
+                false,
+            ),
+            RadialPetal::action(
+                'm',
+                "Toggle Bypass",
+                RadialCommand::GraphToggleBypass {
+                    is_composition,
+                    col,
+                    row,
+                },
+                None,
+                false,
+            ),
+            RadialPetal::action(
+                'z',
+                "Reset Zoom",
+                RadialCommand::ResetDeckZoom {
+                    deck: DeckKind::Graph,
+                },
+                None,
+                false,
+            ),
+        ];
+
+        RadialRing::new(title, subtitle, petals)
+    }
+
+    fn build_macro_ring(&self, index: u8) -> RadialRing {
+        let slot_num = usize::from(index) + 1;
+        let mac_name = self.doc.project().macro_control(index).map_or_else(
+            || format!("M{slot_num}"),
+            |m| format!("M{slot_num} {}", m.name),
+        );
+        let addr = ParamAddress::Macro { index };
+
+        let petals = vec![
+            RadialPetal::sculpt(
+                Some('1'),
+                "Macro Value",
+                addr,
+                Some("Macro Value".into()),
+                false,
+            ),
+            RadialPetal::action(
+                'a',
+                "Add Binding",
+                RadialCommand::MacroAddBinding { index },
+                None,
+                false,
+            ),
+            RadialPetal::action(
+                'r',
+                "Rename Macro",
+                RadialCommand::RenameMacro { index },
+                None,
+                false,
+            ),
+            RadialPetal::action(
+                'i',
+                "MIDI Learn Macro",
+                RadialCommand::MidiLearnMacro { index },
+                Some("CC".into()),
+                false,
+            ),
+            RadialPetal::action(
+                'x',
+                "Clear Macro",
+                RadialCommand::ClearMacro { index },
+                None,
+                true,
+            ),
+        ];
+
+        RadialRing::new(
+            format!("MACRO · {mac_name}"),
+            Some("Project Macro".into()),
+            petals,
+        )
+    }
+
+    fn build_deck_generic_ring(&self, deck: DeckKind) -> RadialRing {
+        let mut petals = Vec::new();
+        if self.normal_scope().supports_edit_mode() {
+            petals.push(RadialPetal::action(
+                'e',
+                "Enter Edit Mode",
+                RadialCommand::EnterEditMode,
+                Some("EDIT".into()),
+                false,
+            ));
+        }
+        petals.push(RadialPetal::action(
+            'p',
+            "Action Palette",
+            RadialCommand::OpenPalette,
+            Some(":".into()),
+            false,
+        ));
+        if matches!(
+            deck,
+            DeckKind::Arrange | DeckKind::Pattern | DeckKind::Sample | DeckKind::Graph
+        ) || (deck == DeckKind::Instrument && self.rack_ui.tab == RackTab::Patchbay)
+        {
+            petals.push(RadialPetal::action(
+                'z',
+                "Reset Zoom",
+                RadialCommand::ResetDeckZoom { deck },
+                None,
+                false,
+            ));
+        }
+        if let Some(address) = self.focused_automatable_control_param() {
+            petals.push(RadialPetal::action(
+                'i',
+                "MIDI Learn",
+                RadialCommand::MidiLearnParam { address },
+                Some("CC".into()),
+                false,
+            ));
+        }
+        petals.push(RadialPetal::action(
+            'f',
+            if self.layout.zoomed() {
+                "Restore Split Layout"
+            } else {
+                "Zoom Deck Full-Screen"
+            },
+            RadialCommand::ToggleDeckZoom,
+            Some("zz".into()),
+            false,
+        ));
+        petals.push(RadialPetal::action(
+            '?',
+            "Open Guide",
+            RadialCommand::OpenHelp,
+            Some("HELP".into()),
+            false,
+        ));
+
+        RadialRing::new(
+            format!("{} RADIAL", deck.label().to_ascii_uppercase()),
+            None,
+            petals,
+        )
+    }
+}

@@ -45,7 +45,6 @@ mod arrangement;
 mod bounce;
 mod browser;
 mod clipboard;
-pub mod context_menu;
 mod controls;
 mod decks;
 mod devices;
@@ -74,6 +73,7 @@ pub mod pointer;
 mod preset_browser;
 mod preview;
 pub mod rack;
+pub mod radial;
 mod recording;
 mod sample_deck;
 mod sections;
@@ -89,11 +89,6 @@ pub use action::{Action, ChainSite, PlacedSound, Request, SampleEditOp};
 pub use arrangement::{ArrangeView, EventInspectionView, EventSourceView};
 pub use bounce::{BounceRequest, BounceScope, BounceTarget};
 pub use browser::{BrowserEntryView, BrowserView};
-pub use context_menu::{
-    is_safe_mnemonic, ContextMenuCommand, ContextMenuEntry, ContextMenuEntryKind,
-    ContextMenuOrigin, ContextMenuPage, ContextMenuState, ContextMenuTarget, PatternQuickTransform,
-    PlacementQuickWrap, SafeTag, RESERVED_NAV_TAGS,
-};
 pub use controls::{Control, ControlTarget};
 pub use devices::{
     format_buffer_latency, format_sample_rate, AudioDeckRow, AudioDevicesState, DevicesTab,
@@ -118,6 +113,11 @@ pub use pointer::{PointerDragSession, PointerOp};
 pub use preset_browser::{PresetBrowserItemView, PresetBrowserView};
 pub use preview::AUDITION_STOP_HINT;
 pub use rack::RackTab;
+pub use radial::{
+    cap_petals_with_overflow, is_safe_radial_tag, PatternQuickTransform, PlacementQuickWrap,
+    RadialCommand, RadialLeader, RadialMenuState, RadialOrigin, RadialPetal, RadialPetalKind,
+    RadialRing, RadialTarget, SafeTag, MAX_RADIAL_PETALS, RESERVED_RADIAL_TAGS,
+};
 pub use recording::{
     CompletedRecording, RecordingHostCommand, RecordingMode, RecordingRequest, RecordingState,
     StartRecordingOpts,
@@ -137,7 +137,7 @@ use cadence_core::arrangement_view::EventKey;
 pub use document::Document;
 use document::{absolute_parent_with_io, HistoryStep};
 use input::Input;
-use state::ActiveModal;
+use state::{ActiveOverlay, OverlayStack, WorkspaceMode};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -206,7 +206,7 @@ pub enum MixerSlot {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-enum ConfirmAction {
+pub(crate) enum ConfirmAction {
     Quit,
     New(Option<String>),
     Open(PathBuf),
@@ -221,46 +221,6 @@ enum ConfirmAction {
     DiscardTake,
     ClearMidiMappings,
     SwitchMidiProfile(String),
-}
-
-#[derive(Clone, Debug, PartialEq)]
-enum Mode {
-    Normal,
-    /// Home-row direct sculpting mode (`e` on any editable deck, `Esc` returns to `Normal`).
-    Edit,
-    /// Piano-keyboard Pattern step entry (`i` on editable Notes: `z-,`, `1-8`, `.`).
-    Insert,
-    Authoring,
-    Create,
-    Workflow,
-    Browser,
-    PresetBrowser,
-    GrooveBrowser,
-    SongProperties,
-    ValueInput,
-    Interpolation,
-    Palette,
-    Search(String),
-    Go,
-    Transport,
-    Window,
-    Help,
-    Settings,
-    FileHub,
-    Inspect,
-    Assets,
-    Tutorial,
-    Confirm(ConfirmAction),
-    ArrangeViews,
-    ArrangementInspect,
-    /// The keyboard as an instrument: sections, lanes and notes.
-    Jam,
-    /// Finishing a staged change: fire, save or discard.
-    Stage,
-    /// Choosing from a picker over the working deck.
-    Pick,
-    /// Anchored contextual & sculpt popover menu (`;` or pointer right-click).
-    ContextMenu,
 }
 #[derive(Clone, Copy, Debug)]
 struct ArrangeNav {
@@ -580,7 +540,7 @@ pub struct App {
     io: Arc<dyn HostIo>,
     input: Input,
     layout: layout::Layout,
-    modal: ActiveModal,
+    pub(crate) overlays: OverlayStack,
 
     // ── Session Infrastructure & Persisted Global Preferences ──
     clipboard: Option<clipboard::Clip>,
@@ -725,7 +685,7 @@ impl App {
             io,
             input: Input::default(),
             layout: Self::default_layout(),
-            modal: ActiveModal::None,
+            overlays: OverlayStack::default(),
             clipboard: None,
             back: Vec::new(),
             last_edit: None,
@@ -1129,7 +1089,11 @@ impl App {
         self.live.audition.is_some() || self.preview_audition.is_some()
     }
     pub fn has_pending_or_active_audition(&self) -> bool {
-        self.is_any_auditioning() || self.modal.browser().is_some_and(|b| b.audition_when_ready)
+        self.is_any_auditioning()
+            || self
+                .overlays
+                .browser()
+                .is_some_and(|b| b.audition_when_ready)
     }
     pub fn is_solo_auditioning(&self) -> bool {
         self.live.audition.is_some_and(|a| a.solo)
@@ -1226,96 +1190,104 @@ impl App {
         self.assets.samples.get(&sample_key)
     }
     pub fn dirty(&self) -> bool {
-        if let Some(original_dirty) = self.modal.preview_original_dirty() {
+        if let Some(original_dirty) = self.overlays.preview_original_dirty() {
             return original_dirty;
         }
         self.doc.dirty()
     }
     pub(crate) fn has_preview_browser(&self) -> bool {
-        self.modal.is_preview_browser()
+        self.overlays.is_preview_browser()
     }
     pub(crate) fn cancel_active_preview_browser(&mut self) -> Result<Outcome> {
-        match self.modal {
-            ActiveModal::PresetBrowser(_) => self.cancel_preset_browser(),
-            ActiveModal::GrooveBrowser(_) => self.cancel_groove_browser(),
+        match self.overlays.top() {
+            Some(ActiveOverlay::PresetBrowser(_)) => self.cancel_preset_browser(),
+            Some(ActiveOverlay::GrooveBrowser(_)) => self.cancel_groove_browser(),
             _ => Ok(Outcome::default()),
         }
     }
     pub fn command_line(&self) -> Option<&str> {
-        self.modal
-            .palette()
-            .filter(|_| self.input.mode == Mode::Palette)
-            .map(|p| p.query.as_str())
+        self.overlays.palette().map(|p| p.query.as_str())
     }
     pub fn authoring_view(&self) -> Option<DraftView> {
-        match self.input.mode {
-            Mode::Create => Some(self.create_view()),
-            Mode::Workflow => self
-                .modal
-                .workflow()
-                .map(|draft| draft.view(self.doc.project())),
-            Mode::Authoring => self
-                .modal
-                .authoring()
-                .map(|draft| draft.view(self.doc.project())),
+        match self.overlays.top() {
+            Some(ActiveOverlay::Create { .. }) => Some(self.create_view()),
+            Some(ActiveOverlay::Workflow { draft, .. }) => Some(draft.view(self.doc.project())),
+            Some(ActiveOverlay::Authoring { draft, .. }) => Some(draft.view(self.doc.project())),
             _ => None,
         }
     }
     pub fn is_authoring(&self) -> bool {
         matches!(
-            self.input.mode,
-            Mode::Create | Mode::Workflow | Mode::Authoring
+            self.overlays.top(),
+            Some(
+                ActiveOverlay::Create { .. }
+                    | ActiveOverlay::Workflow { .. }
+                    | ActiveOverlay::Authoring { .. }
+            )
         )
     }
     pub fn is_value_input(&self) -> bool {
-        self.input.mode == Mode::ValueInput && self.modal.value_input().is_some()
+        self.overlays.value_input().is_some()
     }
     pub fn pending_count(&self) -> Option<usize> {
         self.input.count
     }
     pub fn search_line(&self) -> Option<&str> {
-        match &self.input.mode {
-            Mode::Search(s) => Some(s),
-            _ => None,
-        }
+        self.overlays.search_query()
     }
     pub fn show_help(&self) -> bool {
-        self.input.mode == Mode::Help
+        matches!(self.overlays.top(), Some(ActiveOverlay::Help))
     }
     pub fn show_settings(&self) -> bool {
-        self.input.mode == Mode::Settings
+        matches!(self.overlays.top(), Some(ActiveOverlay::Settings))
+    }
+    #[inline]
+    pub fn is_edit(&self) -> bool {
+        self.overlays.is_empty() && self.input.workspace_mode == WorkspaceMode::Edit
+    }
+    #[inline]
+    pub fn is_insert(&self) -> bool {
+        self.overlays.is_empty() && self.input.workspace_mode == WorkspaceMode::Insert
+    }
+    #[inline]
+    pub fn is_normal(&self) -> bool {
+        self.overlays.is_empty() && self.input.workspace_mode == WorkspaceMode::Normal
     }
     pub fn ui_mode_kind(&self) -> view::UiModeKind {
-        match self.input.mode {
-            Mode::Edit => view::UiModeKind::Edit,
-            Mode::Settings if self.settings_ui.editing_values => view::UiModeKind::Edit,
-            Mode::SongProperties if self.modal.song_props().is_some_and(|sp| sp.editing_values) => {
+        match self.overlays.top() {
+            Some(ActiveOverlay::Settings) if self.settings_ui.editing_values => {
                 view::UiModeKind::Edit
             }
-            Mode::FileHub if self.modal.file_hub().is_some_and(|h| h.editing_export) => {
-                view::UiModeKind::Edit
+            Some(ActiveOverlay::SongProperties(sp)) if sp.editing_values => view::UiModeKind::Edit,
+            Some(ActiveOverlay::FileHub(h)) if h.editing_export => view::UiModeKind::Edit,
+            Some(ActiveOverlay::Radial(r)) if r.leader() == Some(RadialLeader::Stage) => {
+                view::UiModeKind::Jam
             }
-            Mode::Normal | Mode::Insert => view::UiModeKind::Normal,
-            Mode::Jam | Mode::Stage => view::UiModeKind::Jam,
-            _ => view::UiModeKind::Overlay,
+            Some(_) => view::UiModeKind::Overlay,
+            None => match self.input.workspace_mode {
+                WorkspaceMode::Edit => view::UiModeKind::Edit,
+                WorkspaceMode::Normal | WorkspaceMode::Insert => view::UiModeKind::Normal,
+                WorkspaceMode::Jam => view::UiModeKind::Jam,
+            },
         }
     }
     pub fn show_inspection(&self) -> bool {
-        matches!(self.input.mode, Mode::Inspect | Mode::Assets)
+        matches!(
+            self.overlays.top(),
+            Some(ActiveOverlay::Inspect | ActiveOverlay::Assets)
+        )
     }
     pub fn show_assets(&self) -> bool {
-        self.input.mode == Mode::Assets
+        matches!(self.overlays.top(), Some(ActiveOverlay::Assets))
     }
     pub fn show_tutorial(&self) -> bool {
-        self.input.mode == Mode::Tutorial
+        matches!(self.overlays.top(), Some(ActiveOverlay::Tutorial))
     }
     pub fn in_confirm_mode(&self) -> bool {
-        matches!(self.input.mode, Mode::Confirm(_))
+        self.overlays.confirm().is_some()
     }
     pub fn confirm_prompt(&self) -> Option<(&'static str, String)> {
-        let Mode::Confirm(action) = &self.input.mode else {
-            return None;
-        };
+        let action = self.overlays.confirm()?;
         Some(match action {
             ConfirmAction::Quit if self.dirty() && self.doc.is_untitled() => (
                 "UNSAVED MATERIAL",
@@ -1413,9 +1385,7 @@ impl App {
         })
     }
     pub fn confirm_detail(&self) -> Option<String> {
-        let Mode::Confirm(action) = &self.input.mode else {
-            return None;
-        };
+        let action = self.overlays.confirm()?;
         match action {
             ConfirmAction::DeleteInstrument(id) => self
                 .instrument_delete_summary(*id)
@@ -1425,10 +1395,12 @@ impl App {
         }
     }
     pub fn is_transport_prefix(&self) -> bool {
-        self.input.mode == Mode::Transport
+        self.radial()
+            .is_some_and(|r| r.leader() == Some(RadialLeader::Transport))
     }
     pub fn is_window_prefix(&self) -> bool {
-        self.input.mode == Mode::Window
+        self.radial()
+            .is_some_and(|r| r.leader() == Some(RadialLeader::Window))
     }
     pub fn deck_active(&self) -> bool {
         self.deck_visible() && self.detail != Detail::None
@@ -1481,11 +1453,7 @@ impl App {
         }
     }
     pub fn visible_nodes(&self) -> Vec<&Node> {
-        let query = if let Mode::Search(s) = &self.input.mode {
-            s
-        } else {
-            &self.query
-        };
+        let query = self.overlays.search_query().unwrap_or(self.query.as_str());
         let project = self.doc.project();
         let counts = project.pointer_counts();
         project
@@ -1963,7 +1931,6 @@ impl App {
         self.clear_entry_state();
         self.settings_ui.clear_editing();
         self.help_ui.clear_search();
-        self.input.resume_mode = None;
     }
 
     /// Single authoritative dirty-checked quit flow shared by Action Palette,
@@ -1977,34 +1944,53 @@ impl App {
         self.dismiss_transient_modals();
         out.merge(self.release_held());
         if self.dirty() {
-            self.input.mode = Mode::Confirm(ConfirmAction::Quit);
+            self.open_confirm_overlay(ConfirmAction::Quit);
         } else {
             out.quit = true;
         }
         out
     }
 
-    /// Atomically install an exclusive modal payload and its matching `Mode`,
-    /// clearing any pending numeric count prefix.
-    pub(crate) fn enter_modal(&mut self, mode: Mode, modal: ActiveModal) {
+    /// Open a destructive confirmation modal on [`OverlayStack`], exiting active in-place deck Edit mode.
+    pub(crate) fn open_confirm_overlay(&mut self, action: ConfirmAction) {
         self.input.count = None;
-        self.modal = modal;
-        self.input.mode = mode;
+        if matches!(
+            self.input.workspace_mode,
+            crate::state::WorkspaceMode::Edit | crate::state::WorkspaceMode::Insert
+        ) {
+            self.input.workspace_mode = crate::state::WorkspaceMode::Normal;
+        }
+        self.overlays.open_confirm(action);
     }
 
-    /// Clear any active modal payload and transition `Mode` to `next`.
-    pub(crate) fn close_modal_to(&mut self, next: Mode) {
-        self.modal = ActiveModal::None;
-        self.input.mode = next;
+    /// Open a top-level modal sheet on [`OverlayStack`], clearing any pending numeric count prefix
+    /// and exiting active in-place deck Edit mode (preserving Jam for preview browsers).
+    pub(crate) fn open_sheet_overlay(&mut self, overlay: ActiveOverlay) {
+        self.input.count = None;
+        if !matches!(overlay, ActiveOverlay::Help | ActiveOverlay::Tutorial)
+            && matches!(
+                self.input.workspace_mode,
+                crate::state::WorkspaceMode::Edit | crate::state::WorkspaceMode::Insert
+            )
+        {
+            self.input.workspace_mode = crate::state::WorkspaceMode::Normal;
+        }
+        self.overlays.open_sheet(overlay);
     }
 
-    /// Clear any active modal payload and return to `Mode::Normal`.
+    /// Open the Help (`?`) modal sheet while preserving `WorkspaceMode` (`Edit`, `Jam`, etc.)
+    /// and any base `Tutorial` session underneath!
+    pub(crate) fn open_help_overlay(&mut self) {
+        self.input.count = None;
+        self.help_ui.searching = false;
+        self.help_ui.query.clear();
+        self.help_ui.overlay_scroll = 0;
+        self.overlays.open_sheet(ActiveOverlay::Help);
+    }
+
+    /// Pop the top overlay frame from [`OverlayStack`].
     pub(crate) fn close_modal(&mut self) {
-        self.close_modal_to(Mode::Normal);
-    }
-
-    pub(crate) fn take_resume_mode(&mut self) -> Mode {
-        self.input.resume_mode.take().unwrap_or(Mode::Normal)
+        self.overlays.pop();
     }
 
     /// Adjust the focused core row in the Settings modal live.

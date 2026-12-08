@@ -225,6 +225,9 @@ impl App {
         let channel_name = self.channel_name(owner).to_string();
         let original_env_pattern = patch.env_pattern;
         let original_env_node_id = patch.env_node_id;
+        if self.detail != Detail::Effect(device_id) {
+            self.show_detail(Detail::Effect(device_id));
+        }
         let original_project = self.doc.project().clone();
         let original_flags = self.doc.flags().clone();
         let original_compiled = self.doc.compiled().clone();
@@ -236,7 +239,7 @@ impl App {
             .position(|g| g.id == original_env_pattern)
             .unwrap_or(0);
 
-        self.modal = ActiveModal::GrooveBrowser(Box::new(GrooveBrowserState {
+        self.open_sheet_overlay(ActiveOverlay::GrooveBrowser(Box::new(GrooveBrowserState {
             device_id,
             device_name: device_name.clone(),
             channel_name,
@@ -253,9 +256,7 @@ impl App {
             pre_search_query: String::new(),
             previewed_name: None,
             preview_error: None,
-        }));
-        self.input.count = None;
-        self.input.mode = Mode::GrooveBrowser;
+        })));
         let out = self.apply_groove_browser_preview()?;
         self.status = format!(
             "Filter Grooves · {device_name} · j/k live preview · / filter · f fork · s save · o bank · Enter load · Esc restore"
@@ -272,7 +273,7 @@ impl App {
             original_env_pattern,
             original_env_node_id,
             chosen,
-        )) = self.modal.groove_browser().map(|gb| {
+        )) = self.overlays.groove_browser().map(|gb| {
             (
                 gb.device_id,
                 gb.original_project.clone(),
@@ -307,7 +308,7 @@ impl App {
         match preview_res {
             Ok(()) => {
                 self.refresh_audio()?;
-                if let Some(gb) = self.modal.groove_browser_mut() {
+                if let Some(gb) = self.overlays.groove_browser_mut() {
                     gb.preview_error = None;
                     gb.previewed_name = if is_original {
                         None
@@ -327,7 +328,7 @@ impl App {
             }
             Err(err) => {
                 let msg = format!("{err:#}");
-                if let Some(gb) = self.modal.groove_browser_mut() {
+                if let Some(gb) = self.overlays.groove_browser_mut() {
                     gb.preview_error = Some(msg.clone());
                 }
                 self.status = format!("Groove preview unavailable: {msg}");
@@ -339,7 +340,7 @@ impl App {
     /// Cancel the Filter Groove Browser, restoring the exact original `Project` and audio state
     /// with ZERO undo stack entries and untouched `dirty()` / `revision()`.
     pub(crate) fn cancel_groove_browser(&mut self) -> Result<Outcome> {
-        let Some(gb) = self.modal.take_groove_browser() else {
+        let Some(gb) = self.overlays.take_groove_browser() else {
             return Ok(Outcome::default());
         };
         self.doc.restore_preview_snapshot(
@@ -348,7 +349,6 @@ impl App {
             gb.original_compiled,
         )?;
         self.refresh_audio()?;
-        self.input.mode = Mode::Normal;
         self.status = format!("Groove preview cancelled · restored {}", gb.device_name);
         Ok(Outcome {
             changed: true,
@@ -358,11 +358,11 @@ impl App {
 
     /// Commit the highlighted bank groove as ONE single clean undoable transaction.
     pub(crate) fn commit_groove_browser(&mut self) -> Result<Outcome> {
-        let Some(gb) = self.modal.take_groove_browser() else {
+        let Some(gb) = self.overlays.take_groove_browser() else {
             return Ok(Outcome::default());
         };
         let Some(selected) = gb.selected_item().cloned() else {
-            self.modal = ActiveModal::GrooveBrowser(gb);
+            self.open_sheet_overlay(ActiveOverlay::GrooveBrowser(gb));
             self.status = "No matching groove · Esc clears filter".into();
             return Ok(Outcome::default());
         };
@@ -371,7 +371,6 @@ impl App {
             &gb.original_flags,
             gb.original_compiled,
         )?;
-        self.input.mode = Mode::Normal;
 
         if selected.id == gb.original_env_pattern && gb.original_env_node_id.is_none() {
             self.refresh_audio()?;
@@ -397,11 +396,11 @@ impl App {
 
     /// Fork the currently highlighted groove inside the browser directly to an editable project Pattern.
     fn fork_from_groove_browser(&mut self) -> Result<Outcome> {
-        let Some(gb) = self.modal.take_groove_browser() else {
+        let Some(gb) = self.overlays.take_groove_browser() else {
             return Ok(Outcome::default());
         };
         let Some(selected) = gb.selected_item().cloned() else {
-            self.modal = ActiveModal::GrooveBrowser(gb);
+            self.open_sheet_overlay(ActiveOverlay::GrooveBrowser(gb));
             self.status = "No matching groove to fork · Esc clears filter".into();
             return Ok(Outcome::default());
         };
@@ -410,7 +409,6 @@ impl App {
             &gb.original_flags,
             gb.original_compiled,
         )?;
-        self.input.mode = Mode::Normal;
         self.fork_preset_into_filter(gb.device_id, &selected)
     }
 
@@ -421,7 +419,7 @@ impl App {
         }
         if key.modifiers.contains(KeyModifiers::CONTROL) {
             if key.code == KeyCode::Char('u') {
-                if let Some(gb) = self.modal.groove_browser_mut() {
+                if let Some(gb) = self.overlays.groove_browser_mut() {
                     if gb.searching {
                         gb.query.clear();
                         gb.cursor = 0;
@@ -433,18 +431,21 @@ impl App {
             return Ok(Outcome::default());
         }
 
-        let searching = self.modal.groove_browser().is_some_and(|gb| gb.searching);
+        let searching = self
+            .overlays
+            .groove_browser()
+            .is_some_and(|gb| gb.searching);
         if searching {
             match key.code {
                 KeyCode::Enter | KeyCode::Tab => {
-                    if let Some(gb) = self.modal.groove_browser_mut() {
+                    if let Some(gb) = self.overlays.groove_browser_mut() {
                         gb.searching = false;
                         gb.clamp_cursor();
                     }
                     return self.apply_groove_browser_preview();
                 }
                 KeyCode::Esc => {
-                    if let Some(gb) = self.modal.groove_browser_mut() {
+                    if let Some(gb) = self.overlays.groove_browser_mut() {
                         gb.query = gb.pre_search_query.clone();
                         gb.searching = false;
                         gb.cursor = 0;
@@ -453,20 +454,20 @@ impl App {
                     return self.apply_groove_browser_preview();
                 }
                 KeyCode::Up => {
-                    if let Some(gb) = self.modal.groove_browser_mut() {
+                    if let Some(gb) = self.overlays.groove_browser_mut() {
                         gb.cursor = gb.cursor.saturating_sub(1);
                     }
                     return self.apply_groove_browser_preview();
                 }
                 KeyCode::Down => {
-                    if let Some(gb) = self.modal.groove_browser_mut() {
+                    if let Some(gb) = self.overlays.groove_browser_mut() {
                         let max = gb.visible_indices().len().saturating_sub(1);
                         gb.cursor = (gb.cursor + 1).min(max);
                     }
                     return self.apply_groove_browser_preview();
                 }
                 KeyCode::Backspace => {
-                    if let Some(gb) = self.modal.groove_browser_mut() {
+                    if let Some(gb) = self.overlays.groove_browser_mut() {
                         gb.query.pop();
                         gb.cursor = 0;
                         gb.clamp_cursor();
@@ -474,7 +475,7 @@ impl App {
                     return self.apply_groove_browser_preview();
                 }
                 KeyCode::Char(c) if !c.is_control() => {
-                    if let Some(gb) = self.modal.groove_browser_mut() {
+                    if let Some(gb) = self.overlays.groove_browser_mut() {
                         if gb.query.len() < 64 {
                             gb.query.push(c);
                             gb.cursor = 0;
@@ -490,11 +491,11 @@ impl App {
         match key.code {
             KeyCode::Esc => {
                 let has_query = self
-                    .modal
+                    .overlays
                     .groove_browser()
                     .is_some_and(|gb| !gb.query.is_empty());
                 if has_query {
-                    if let Some(gb) = self.modal.groove_browser_mut() {
+                    if let Some(gb) = self.overlays.groove_browser_mut() {
                         gb.query.clear();
                         gb.cursor = 0;
                         gb.clamp_cursor();
@@ -504,7 +505,7 @@ impl App {
                 self.cancel_groove_browser()
             }
             KeyCode::Char('/') if !repeat => {
-                if let Some(gb) = self.modal.groove_browser_mut() {
+                if let Some(gb) = self.overlays.groove_browser_mut() {
                     gb.pre_search_query = gb.query.clone();
                     gb.searching = true;
                 }
@@ -512,38 +513,38 @@ impl App {
                 Ok(Outcome::default())
             }
             KeyCode::Char('j') | KeyCode::Down => {
-                if let Some(gb) = self.modal.groove_browser_mut() {
+                if let Some(gb) = self.overlays.groove_browser_mut() {
                     let max = gb.visible_indices().len().saturating_sub(1);
                     gb.cursor = (gb.cursor + 1).min(max);
                 }
                 self.apply_groove_browser_preview()
             }
             KeyCode::Char('k') | KeyCode::Up => {
-                if let Some(gb) = self.modal.groove_browser_mut() {
+                if let Some(gb) = self.overlays.groove_browser_mut() {
                     gb.cursor = gb.cursor.saturating_sub(1);
                 }
                 self.apply_groove_browser_preview()
             }
             KeyCode::Char('0' | 'g') => {
-                if let Some(gb) = self.modal.groove_browser_mut() {
+                if let Some(gb) = self.overlays.groove_browser_mut() {
                     gb.cursor = 0;
                 }
                 self.apply_groove_browser_preview()
             }
             KeyCode::Char('$' | 'G') | KeyCode::End => {
-                if let Some(gb) = self.modal.groove_browser_mut() {
+                if let Some(gb) = self.overlays.groove_browser_mut() {
                     gb.cursor = gb.visible_indices().len().saturating_sub(1);
                 }
                 self.apply_groove_browser_preview()
             }
             KeyCode::PageUp => {
-                if let Some(gb) = self.modal.groove_browser_mut() {
+                if let Some(gb) = self.overlays.groove_browser_mut() {
                     gb.cursor = gb.cursor.saturating_sub(6);
                 }
                 self.apply_groove_browser_preview()
             }
             KeyCode::PageDown => {
-                if let Some(gb) = self.modal.groove_browser_mut() {
+                if let Some(gb) = self.overlays.groove_browser_mut() {
                     let max = gb.visible_indices().len().saturating_sub(1);
                     gb.cursor = (gb.cursor + 6).min(max);
                 }
@@ -551,7 +552,7 @@ impl App {
             }
             KeyCode::Char('f') if !repeat => self.fork_from_groove_browser(),
             KeyCode::Char('s') if !repeat => {
-                let Some(device_id) = self.modal.groove_browser().map(|gb| gb.device_id) else {
+                let Some(device_id) = self.overlays.groove_browser().map(|gb| gb.device_id) else {
                     return Ok(Outcome::default());
                 };
                 // Restore the original untouched Filter state before opening Save Groove
@@ -573,10 +574,7 @@ impl App {
     }
 
     pub fn groove_browser_view(&self) -> Option<GrooveBrowserView> {
-        let gb = self
-            .modal
-            .groove_browser()
-            .filter(|_| self.input.mode == Mode::GrooveBrowser)?;
+        let gb = self.overlays.groove_browser()?;
         let vis = gb.visible_indices();
         let items: Vec<GrooveBrowserItemView> = vis
             .iter()

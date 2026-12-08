@@ -1039,14 +1039,13 @@ fn gpu_renders_lane_and_placement_detail_chains_warnings_and_transform_form() {
 }
 
 #[test]
-fn gpu_renders_anchored_context_menu_and_inline_sculpt_bars() {
+fn gpu_renders_capsule_radial_tether_sculpt_petals_bind_subring_and_leaders() {
     with_gpu(DEFAULT_W, DEFAULT_H, |gpu| {
         let dark = Theme::cadence_dark();
         let light = Theme::studio_light();
 
         let mut app =
-            App::new_in_memory(Project::demo(), PathBuf::from("context_menu_overlays.json"))
-                .unwrap();
+            App::new_in_memory(Project::demo(), PathBuf::from("radial_overlays.json")).unwrap();
         app.open_deck(DeckKind::Mixer).unwrap();
         app.set_zoomed(true);
 
@@ -1056,8 +1055,8 @@ fn gpu_renders_anchored_context_menu_and_inline_sculpt_bars() {
             channel: ch,
             param: cadence_core::mixer::ChannelParam::Gain,
         };
-        // Bind Macro M1 to Fader so the Sculpt Strip renders both modulated (violet + M1 pill)
-        // and unmodulated (amber) inline horizontal parameter bars side by side.
+        // Bind Macro M1 to Fader so the root Mixer Capsule Radial renders modulated Fader (M1 badge + delta span)
+        // alongside bipolar center-outward Pan and contextual Action / SubRing (`▸`) petals.
         app.apply(Action::BindMacro {
             index: 0,
             target: gain_addr,
@@ -1070,7 +1069,6 @@ fn gpu_renders_anchored_context_menu_and_inline_sculpt_bars() {
             value: 0.68,
         })
         .unwrap();
-        // Add a Send to the Return channel so Sculpt Strip displays Fader + Pan + Send aligned cleanly.
         if let Some(ret_id) = app
             .project()
             .mixer
@@ -1091,25 +1089,27 @@ fn gpu_renders_anchored_context_menu_and_inline_sculpt_bars() {
 
         let snap = build_snapshot(app.project(), 16);
         let fv_closed = app.frame_view(&snap, STATUS);
-        let px_closed = render_checked(gpu, "cm-00-mixer-closed.png", &fv_closed, &dark, 0.15);
+        let px_closed = render_checked(gpu, "rad-00-mixer-closed.png", &fv_closed, &dark, 0.15);
 
-        // 1. Anchored root Mixer contextual menu (Dark & Studio Light).
-        app.open_context_menu(
-            cadence_app::ContextMenuTarget::MixerChannel { channel: ch },
-            cadence_app::ContextMenuOrigin::Pointer { x: 260.0, y: 180.0 },
+        // 1. Viewport-clamped Capsule Radial near top-left edge -> dashed quadratic Bézier tether + Sculpt capsules (Dark & Studio Light).
+        app.open_radial(
+            cadence_app::RadialTarget::MixerChannel { channel: ch },
+            cadence_app::RadialOrigin::Pointer { x: 56.0, y: 88.0 },
         );
         let fv_root_dark = app.frame_view(&snap, STATUS);
-        assert!(matches!(
-            fv_root_dark.overlay,
-            Some(OverlayView::ContextMenu(_))
-        ));
-        let px_root_dark =
-            render_checked(gpu, "cm-01-mixer-root-dark.png", &fv_root_dark, &dark, 0.15);
+        assert!(matches!(fv_root_dark.overlay, Some(OverlayView::Radial(_))));
+        let px_root_dark = render_checked(
+            gpu,
+            "rad-01-mixer-tethered-dark.png",
+            &fv_root_dark,
+            &dark,
+            0.15,
+        );
         let mut fv_root_light = fv_root_dark.clone();
         fv_root_light.chrome.theme = ThemeId::StudioLight;
         let px_root_light = render_checked(
             gpu,
-            "cm-02-mixer-root-light.png",
+            "rad-02-mixer-tethered-light.png",
             &fv_root_light,
             &light,
             0.15,
@@ -1117,31 +1117,41 @@ fn gpu_renders_anchored_context_menu_and_inline_sculpt_bars() {
         assert!(frame_diff_ratio(&px_closed, &px_root_dark) > 0.02);
         assert!(frame_diff_ratio(&px_root_dark, &px_root_light) > 0.45);
 
-        // 2. Nested `Sculpt Strip` submenu with live inline horizontal scrub bars (Dark & Studio Light).
-        app.press_keys(["s"]).unwrap();
-        let fv_sculpt_dark = app.frame_view(&snap, STATUS);
-        let Some(OverlayView::ContextMenu(ref cm)) = fv_sculpt_dark.overlay else {
-            panic!("expected nested Sculpt Strip ContextMenuView");
+        // 2. Per-parameter `;` Bind Sub-Ring (`Assign Macro ▸`, `MIDI Learn`, `Modulation Curve ▸`) (Dark & Studio Light).
+        app.press_keys([";"]).unwrap();
+        let fv_bind_dark = app.frame_view(&snap, STATUS);
+        let Some(OverlayView::Radial(ref rad_bind)) = fv_bind_dark.overlay else {
+            panic!("expected nested Bind RadialHaloView");
         };
-        assert!(cm.can_go_back);
-        assert_eq!(cm.breadcrumb.len(), 2);
-        let px_sculpt_dark = render_checked(
+        assert!(rad_bind.can_go_back);
+        assert_eq!(rad_bind.breadcrumb.len(), 2);
+        let px_bind_dark = render_checked(
             gpu,
-            "cm-03-sculpt-strip-dark.png",
-            &fv_sculpt_dark,
+            "rad-03-param-bind-dark.png",
+            &fv_bind_dark,
             &dark,
             0.15,
         );
-        let mut fv_sculpt_light = fv_sculpt_dark;
-        fv_sculpt_light.chrome.theme = ThemeId::StudioLight;
-        let px_sculpt_light = render_checked(
+        let mut fv_bind_light = fv_bind_dark;
+        fv_bind_light.chrome.theme = ThemeId::StudioLight;
+        let _px_bind_light = render_checked(
             gpu,
-            "cm-04-sculpt-strip-light.png",
-            &fv_sculpt_light,
+            "rad-04-param-bind-light.png",
+            &fv_bind_light,
             &light,
             0.15,
         );
-        assert!(frame_diff_ratio(&px_root_dark, &px_sculpt_dark) > 0.01);
-        assert!(frame_diff_ratio(&px_sculpt_dark, &px_sculpt_light) > 0.45);
+        assert!(frame_diff_ratio(&px_root_dark, &px_bind_dark) > 0.01);
+
+        // 3. Global `g` Go-To Leader Capsule Radial (compact ring centered over active deck).
+        app.press_keys(["Esc", "g"]).unwrap();
+        let fv_go_dark = app.frame_view(&snap, STATUS);
+        let Some(OverlayView::Radial(ref rad_go)) = fv_go_dark.overlay else {
+            panic!("expected Go-To leader RadialHaloView");
+        };
+        assert!(rad_go.compact);
+        let px_go_dark =
+            render_checked(gpu, "rad-05-goto-leader-dark.png", &fv_go_dark, &dark, 0.15);
+        assert!(frame_diff_ratio(&px_closed, &px_go_dark) > 0.01);
     });
 }

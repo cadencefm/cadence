@@ -935,6 +935,142 @@ impl Theme {
             )
         }
     }
+
+    /// Polarity-aware `(orbit_guide_stroke, focal_reticle_stroke)` for Capsule Radial rings.
+    pub fn radial_orbit_ring(&self, compact: bool) -> (Color, Color) {
+        let guide_alpha = if self.is_light() {
+            if compact {
+                0.34
+            } else {
+                0.42
+            }
+        } else if compact {
+            0.28
+        } else {
+            0.36
+        };
+        let reticle_alpha = if self.is_light() { 0.52 } else { 0.46 };
+        (
+            self.border.subtle.with_alpha(guide_alpha),
+            self.accent.focus.with_alpha(reticle_alpha),
+        )
+    }
+
+    /// Polarity-aware `(dashed_stroke, anchor_dot_fill, anchor_dot_glow)` for clamped radial tethers.
+    pub fn radial_tether_colors(&self, accent: Color) -> (Color, Color, Color) {
+        let stroke = self
+            .focus_ring(accent)
+            .with_alpha(if self.is_light() { 0.62 } else { 0.56 });
+        let dot = self.focus_ring(accent);
+        let glow = accent.with_alpha(if self.is_light() { 0.24 } else { 0.34 });
+        (stroke, dot, glow)
+    }
+
+    /// Polarity-aware `(fill_top, fill_bottom, border, title_text)` for the radial crown capsule.
+    pub fn radial_crown_colors(
+        &self,
+        accent: Color,
+        active_input: bool,
+    ) -> (Color, Color, Color, Color) {
+        let (glass_top, glass_bot, glass_bdr) = self.glass_surface(0.96);
+        if active_input {
+            let top = self
+                .tint_surface(accent, if self.is_light() { 0.30 } else { 0.36 })
+                .with_alpha(0.97);
+            let bot = glass_bot;
+            let bdr = self.focus_ring(accent);
+            (top, bot, bdr, self.text.primary)
+        } else {
+            let bdr = glass_bdr.mix(
+                self.subtle_border(accent),
+                if self.is_light() { 0.55 } else { 0.48 },
+            );
+            (glass_top, glass_bot, bdr, self.text.primary)
+        }
+    }
+
+    /// Polarity-aware `(fill_top, fill_bottom, border, label_text)` for a Capsule Radial petal.
+    pub fn radial_petal_surface(
+        &self,
+        accent: Color,
+        selected: bool,
+        disabled: bool,
+    ) -> (Color, Color, Color, Color) {
+        if disabled {
+            let fill = self
+                .surface
+                .recessed
+                .with_alpha(if self.is_light() { 0.92 } else { 0.88 });
+            return (fill, fill, self.border.hairline, self.text.muted);
+        }
+        let (glass_top, glass_bot, _) = self.glass_surface(0.95);
+        if selected {
+            let top = self
+                .tint_surface(accent, if self.is_light() { 0.36 } else { 0.44 })
+                .with_alpha(0.97);
+            let bot = self
+                .tint_surface(accent, if self.is_light() { 0.18 } else { 0.24 })
+                .mix(glass_bot, 0.55)
+                .with_alpha(0.97);
+            let border = self.focus_ring(accent);
+            (top, bot, border, self.text.primary)
+        } else {
+            let top = glass_top.mix(
+                self.surface.elevated,
+                if self.is_light() { 0.35 } else { 0.25 },
+            );
+            let border = self.border.subtle;
+            (top, glass_bot, border, self.text.primary)
+        }
+    }
+
+    /// Polarity-aware `(recessed_track_fill, track_border, active_gauge_fill, base_tick_color)`
+    /// for capsule parameter sliders inside radials and stage pill strips.
+    pub fn radial_slider_colors(
+        &self,
+        accent: Color,
+        selected: bool,
+        disabled: bool,
+    ) -> (Color, Color, Color, Color) {
+        let track_fill = self.surface.canvas.mix(
+            self.surface.recessed,
+            if self.is_light() { 0.35 } else { 0.45 },
+        );
+        if disabled {
+            return (
+                track_fill,
+                self.border.hairline,
+                self.border.subtle,
+                self.text.muted,
+            );
+        }
+        let track_border = if selected {
+            self.subtle_border(accent)
+        } else {
+            self.border.subtle
+        };
+        let gauge_fill = if selected {
+            self.focus_ring(accent)
+        } else {
+            accent.mix(
+                self.surface.elevated,
+                if self.is_light() { 0.14 } else { 0.18 },
+            )
+        };
+        let tick = self.text.primary;
+        (track_fill, track_border, gauge_fill, tick)
+    }
+
+    /// Polarity-aware `(ray_stroke, tip_glow)` for the `0ms` Right-Hold Marking-Menu ray.
+    pub fn radial_ray_colors(&self, accent: Color, locked: bool) -> (Color, Color) {
+        let stroke = if locked {
+            self.focus_ring(accent)
+        } else {
+            accent.with_alpha(if self.is_light() { 0.66 } else { 0.62 })
+        };
+        let glow = accent.with_alpha(if locked { 0.36 } else { 0.20 });
+        (stroke, glow)
+    }
 }
 
 #[cfg(test)]
@@ -1076,6 +1212,21 @@ mod tests {
             assert!(contrast_ratio(theme.text.primary, glass_top) >= 4.5);
             assert!(contrast_ratio(theme.text.primary, glass_bot) >= 4.5);
             assert_ne!(glass_top, glass_border);
+
+            for selected in [false, true] {
+                let (ptop, pbot, _pbdr, ptxt) =
+                    theme.radial_petal_surface(theme.accent.edit, selected, false);
+                assert!(
+                    contrast_ratio(ptxt, ptop) >= 4.5 && contrast_ratio(ptxt, pbot) >= 4.5,
+                    "{name}: radial_petal_surface(selected={selected}) contrast < 4.5"
+                );
+                let (ctop, cbot, _cbdr, ctxt) =
+                    theme.radial_crown_colors(theme.accent.focus, selected);
+                assert!(
+                    contrast_ratio(ctxt, ctop) >= 4.5 && contrast_ratio(ctxt, cbot) >= 4.5,
+                    "{name}: radial_crown_colors(active={selected}) contrast < 4.5"
+                );
+            }
 
             // Meter RMS inner core must always be perceptually darker than its peak band
             // (including in StudioLight where surface.recessed is bright).

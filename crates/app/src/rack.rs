@@ -1683,10 +1683,10 @@ mod tests {
         // `a` opens Add Module picker -> pick item 1 (VCO) with Enter!
         let mods_before = app.instrument(inst_id).unwrap().rack.zones[0].modules.len();
         app.press_keys(["a"]).unwrap();
-        assert_eq!(app.input.mode, Mode::Pick);
+        assert_eq!(app.mode_name(), "PICK");
         app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
             .unwrap();
-        assert_eq!(app.input.mode, Mode::Normal);
+        assert_eq!(app.mode_name(), "NORMAL");
         assert_eq!(
             app.instrument(inst_id).unwrap().rack.zones[0].modules.len(),
             mods_before + 1
@@ -1702,13 +1702,13 @@ mod tests {
 
         // Cancel cable workflow at ValueInput step with Esc -> ZERO undo / revision change!
         app.press_keys(["c"]).unwrap();
-        assert_eq!(app.input.mode, Mode::Pick);
+        assert_eq!(app.mode_name(), "PICK");
         app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
             .unwrap();
-        assert_eq!(app.input.mode, Mode::ValueInput);
+        assert_eq!(app.mode_name(), "VALUE ENTRY");
         app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
             .unwrap();
-        assert_eq!(app.input.mode, Mode::Normal);
+        assert_eq!(app.mode_name(), "NORMAL");
         assert_eq!(app.doc.revision(), rev_before_cancel);
         assert_eq!(
             app.instrument(inst_id).unwrap().rack.zones[0].cables.len(),
@@ -1719,11 +1719,11 @@ mod tests {
         app.press_keys(["c"]).unwrap();
         app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
             .unwrap();
-        assert_eq!(app.input.mode, Mode::ValueInput);
+        assert_eq!(app.mode_name(), "VALUE ENTRY");
         app.press_keys(["7", "5", "%"]).unwrap();
         app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
             .unwrap();
-        assert_eq!(app.input.mode, Mode::Normal);
+        assert_eq!(app.mode_name(), "NORMAL");
         assert_eq!(
             app.instrument(inst_id).unwrap().rack.zones[0].cables.len(),
             cables_before + 1
@@ -1749,14 +1749,14 @@ mod tests {
             .unwrap()
             .amount;
         app.press_keys(["e", "l"]).unwrap();
-        assert_eq!(app.input.mode, Mode::Edit);
+        assert_eq!(app.mode_name(), "EDIT");
         let amt_after = app.instrument(inst_id).unwrap().rack.zones[0]
             .cable(sel_cid)
             .unwrap()
             .amount;
         assert_ne!(amt_before, amt_after);
         app.press_keys(["x", "Esc"]).unwrap();
-        assert_eq!(app.input.mode, Mode::Normal);
+        assert_eq!(app.mode_name(), "NORMAL");
         assert!(app.instrument(inst_id).unwrap().rack.zones[0]
             .cable(sel_cid)
             .is_none());
@@ -1932,7 +1932,7 @@ mod tests {
         // Esc restores exact original patch with ZERO undo entries and clean dirty flag!
         app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
             .unwrap();
-        assert_eq!(app.input.mode, Mode::Normal);
+        assert_eq!(app.mode_name(), "NORMAL");
         assert_eq!(app.instrument(inst_id).unwrap().rack, orig_rack);
         assert!(!app.dirty());
         assert_eq!(app.doc.revision(), orig_rev);
@@ -2172,14 +2172,14 @@ mod tests {
         app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
             .unwrap();
         assert_eq!(
-            app.input.mode,
-            Mode::Browser,
+            app.mode_name(),
+            "SAMPLES",
             "Enter on SamplePath must open Sample Browser"
         );
         assert_eq!(app.rack_ui.tab, RackTab::Zones);
         app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
             .unwrap();
-        assert_eq!(app.input.mode, Mode::Normal);
+        assert_eq!(app.mode_name(), "NORMAL");
 
         // 2. Enter on ZoneControl::Name opens inline ValueInput rename and commits cleanly.
         let name_idx = app
@@ -2199,14 +2199,14 @@ mod tests {
         app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
             .unwrap();
         assert_eq!(
-            app.input.mode,
-            Mode::ValueInput,
+            app.mode_name(),
+            "VALUE ENTRY",
             "Enter on ZoneControl::Name must open inline rename"
         );
         app.press_keys([crate::KeyStep::text("LeadZone")]).unwrap();
         app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
             .unwrap();
-        assert_eq!(app.input.mode, Mode::Normal);
+        assert_eq!(app.mode_name(), "NORMAL");
         assert_eq!(app.rack_ui.tab, RackTab::Zones);
         assert_eq!(
             app.instrument(inst_id).unwrap().rack.zones[0].name,

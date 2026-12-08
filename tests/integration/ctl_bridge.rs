@@ -1779,7 +1779,7 @@ fn headless_pointer_request_toggles_play_and_zooms_arrange_both_axes() {
         app.arrange_ui().v_zoom
     );
 
-    // 4. Right-click over Arrange timeline populates context_menu_target metadata.
+    // 4. Right-click over Arrange timeline populates radial_target metadata.
     let (rc_resp, _) = run_ptr(
         &mut app,
         &mut ctx,
@@ -1802,7 +1802,7 @@ fn headless_pointer_request_toggles_play_and_zooms_arrange_both_axes() {
             height: None,
         },
     );
-    assert!(rc_resp["pointer"]["context_menu_target"]
+    assert!(rc_resp["pointer"]["radial_target"]
         .as_str()
         .is_some_and(|t| !t.is_empty()));
 }

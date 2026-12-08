@@ -1,62 +1,83 @@
-//! Semantic modal overlays (Browser, Authoring/Workflow drafts, ValueInput, Picker,
-//! Event Provenance, Confirm, Tabbed & Searchable Help, Settings, Inspect/Assets,
-//! Tutorial, and Prefix key legends).
+//! Semantic modal overlays (Capsule Radial, Browser, Authoring/Workflow drafts,
+//! ValueInput, Picker, Event Provenance, Confirm, Tabbed & Searchable Help, Settings,
+//! File Hub, Inspect/Assets, and Tutorial).
 use crate::authoring::DraftView;
-use crate::context_menu::{ContextMenuEntryKind, ContextMenuOrigin};
+use crate::radial::{RadialOrigin, RadialPetalKind};
+use crate::state::ActiveOverlay;
 use crate::{
-    App, BrowserView, EventInspectionView, GrooveBrowserView, Mode, PaletteView, PickerView,
+    App, BrowserView, EventInspectionView, GrooveBrowserView, PaletteView, PickerView,
     PresetBrowserView, SongPropertiesView, ValueInputView, TUTORIAL,
 };
 use cadence_core::music::note_name;
 use cadence_core::params::{ParamAddress, VoiceSlotParam};
 use cadence_core::runtime::AudioSnapshot;
 
-/// Live semantic view of one row inside an anchored [`ContextMenuView`].
+/// Viewport anchoring mode for an open [`RadialHaloView`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RadialAnchor {
+    /// Keyboard-summoned radial centered over the active workspace / focused deck stage.
+    FocusedDeck,
+    /// Pointer-summoned radial anchored at logical viewport coordinates `[x, y]`.
+    Screen([f32; 2]),
+}
+
+/// Live semantic view of one capsule petal on an open [`RadialHaloView`] ring.
 #[derive(Clone, Debug, PartialEq)]
-pub enum ContextMenuItemKindView {
+pub enum RadialPetalKindView {
     Action {
         badge: Option<String>,
         destructive: bool,
     },
-    ParamBar {
-        norm: f32,
+    SubRing {
+        count: usize,
+    },
+    Sculpt {
+        base_norm: f32,
+        effective_norm: f32,
+        default_norm: Option<f32>,
+        bipolar: bool,
+        discrete: bool,
+        disabled: bool,
         value_label: String,
         driver_badge: Option<String>,
         automated: bool,
     },
-    SubMenu {
-        count: usize,
-    },
 }
 
-/// One projected row inside [`ContextMenuView`].
+/// One projected capsule petal on [`RadialHaloView`] (`<= 8` petals per ring).
 #[derive(Clone, Debug, PartialEq)]
-pub struct ContextMenuItemView {
+pub struct RadialPetalView {
     pub tag: Option<char>,
     pub label: String,
-    pub kind: ContextMenuItemKindView,
+    pub kind: RadialPetalKindView,
+    pub is_selected: bool,
 }
 
-/// Live projected snapshot of the active anchored contextual & sculpt menu (`Mode::ContextMenu`).
+/// Live projected snapshot of the unified Capsule Radial menu (`OverlayView::Radial`).
 #[derive(Clone, Debug, PartialEq)]
-pub struct ContextMenuView {
+pub struct RadialHaloView {
     pub title: String,
     pub subtitle: Option<String>,
     pub breadcrumb: Vec<String>,
-    pub anchor: Option<(f32, f32)>,
-    pub cursor: usize,
-    pub entries: Vec<ContextMenuItemView>,
+    pub anchor: RadialAnchor,
+    pub compact: bool,
+    pub selected: usize,
+    pub petals: Vec<RadialPetalView>,
     pub can_go_back: bool,
+    /// Inline exact value buffer when `=` `ValueInput` is stacked on top of the radial.
+    pub value_input_text: Option<String>,
+    /// Inline units/error/preview hint when `=` `ValueInput` is stacked on top of the radial.
+    pub value_input_hint: Option<String>,
 }
 
 #[derive(Clone, Debug)]
 pub enum OverlayView {
+    Radial(RadialHaloView),
     Browser(BrowserView),
     PresetBrowser(PresetBrowserView),
     GrooveBrowser(GrooveBrowserView),
     SongProperties(SongPropertiesView),
     Palette(PaletteView),
-    ContextMenu(ContextMenuView),
     Authoring(DraftView),
     ValueInput(ValueInputView),
     Picker(PickerView),
@@ -79,10 +100,6 @@ pub enum OverlayView {
         title: &'static str,
         body: &'static str,
         command: &'static str,
-    },
-    PrefixMenu {
-        title: &'static str,
-        items: Vec<(String, String)>,
     },
 }
 
@@ -772,7 +789,7 @@ impl App {
     }
 
     pub(crate) fn build_file_hub_view(&self) -> Option<FileHubView> {
-        let hub = self.modal.file_hub()?;
+        let hub = self.overlays.file_hub()?;
         let tabs = crate::FileHubTab::ALL
             .iter()
             .map(|&t| (t.label(), t == hub.tab))
@@ -1062,48 +1079,58 @@ impl App {
         text.lines().map(str::to_owned).collect()
     }
 
-    pub(crate) fn build_context_menu_view(
+    pub(crate) fn build_radial_halo_view(
         &self,
         snapshot: &AudioSnapshot,
-    ) -> Option<ContextMenuView> {
-        let state = self.context_menu()?;
-        let page = state.active_page()?;
+    ) -> Option<RadialHaloView> {
+        let (state, inline_val) = self.overlays.radial_with_inline_value_input()?;
+        let ring = state.active_ring()?;
         let query_time = self.live_query_time(snapshot);
         let mut cache = crate::view::live_params::LiveParamCache::default();
+        let selected = ring.clamped_cursor();
 
-        let entries = page
-            .entries
+        let petals = ring
+            .petals
             .iter()
-            .map(|entry| {
-                let (label, kind) = match &entry.kind {
-                    ContextMenuEntryKind::Action {
+            .enumerate()
+            .map(|(idx, petal)| {
+                let (label, kind) = match &petal.kind {
+                    RadialPetalKind::Action {
                         badge, destructive, ..
                     } => (
-                        entry.label.clone(),
-                        ContextMenuItemKindView::Action {
+                        petal.label.clone(),
+                        RadialPetalKindView::Action {
                             badge: badge.clone(),
                             destructive: *destructive,
                         },
                     ),
-                    ContextMenuEntryKind::SubMenu { entries, .. } => (
-                        entry.label.clone(),
-                        ContextMenuItemKindView::SubMenu {
-                            count: entries.len(),
-                        },
+                    RadialPetalKind::SubRing { petals: sub, .. } => (
+                        petal.label.clone(),
+                        RadialPetalKindView::SubRing { count: sub.len() },
                     ),
-                    ContextMenuEntryKind::ParamBar {
+                    RadialPetalKind::Sculpt {
                         address,
                         label_override,
+                        disabled,
                     } => {
-                        let (norm, value_label, is_dynamic) = if let ParamAddress::Channel {
+                        let default_norm = self
+                            .default_param_native(*address)
+                            .and_then(|v| self.normalized_for_native(*address, v));
+                        let (base_norm, effective_norm, value_label, is_dynamic) = if *disabled {
+                            (0.0, 0.0, "Empty".into(), false)
+                        } else if let ParamAddress::Channel {
                             channel,
                             param: cadence_core::mixer::ChannelParam::Gain,
                         } = *address
                         {
                             let base_gain = self.read_param_native(*address).unwrap_or(1.0);
+                            let base_n = cadence_core::mixer::ChannelParam::Gain
+                                .normalize(base_gain)
+                                .clamp(0.0, 1.0);
                             let (eff_gain, _scale, dynamic) = self
                                 .evaluate_effective_channel_gain_at(channel, base_gain, query_time);
                             (
+                                base_n,
                                 cadence_core::mixer::ChannelParam::Gain
                                     .normalize(eff_gain)
                                     .clamp(0.0, 1.0),
@@ -1114,14 +1141,12 @@ impl App {
                             let live_norm =
                                 self.evaluate_live_param_cached(*address, query_time, &mut cache);
                             let raw_native = self.read_param_native(*address);
-                            let base_norm = self
+                            let base_n = self
                                 .read_param_normalized(*address)
-                                .or_else(|| {
-                                    self.default_param_native(*address)
-                                        .and_then(|v| self.normalized_for_native(*address, v))
-                                })
-                                .unwrap_or(0.0);
-                            let norm = live_norm.unwrap_or(base_norm).clamp(0.0, 1.0);
+                                .or(default_norm)
+                                .unwrap_or(0.0)
+                                .clamp(0.0, 1.0);
+                            let eff_n = live_norm.unwrap_or(base_n).clamp(0.0, 1.0);
                             let is_inherited_unset = live_norm.is_none()
                                 && raw_native.is_none()
                                 && matches!(
@@ -1139,20 +1164,25 @@ impl App {
                             } else if let Some(native) = raw_native {
                                 self.format_param(*address, native)
                             } else {
-                                self.format_param_normalized_value(*address, norm)
+                                self.format_param_normalized_value(*address, eff_n)
                             };
-                            (norm, value_label, live_norm.is_some())
+                            (base_n, eff_n, value_label, live_norm.is_some())
                         };
                         let pills = self.param_driver_pills_cached(*address, &mut cache);
                         let automated = is_dynamic || !pills.is_empty();
                         let driver_badge = pills.into_iter().next();
                         let display_label = label_override
                             .clone()
-                            .unwrap_or_else(|| entry.label.clone());
+                            .unwrap_or_else(|| petal.label.clone());
                         (
                             display_label,
-                            ContextMenuItemKindView::ParamBar {
-                                norm,
+                            RadialPetalKindView::Sculpt {
+                                base_norm,
+                                effective_norm,
+                                default_norm,
+                                bipolar: address.is_bipolar(),
+                                discrete: address.is_discrete(),
+                                disabled: *disabled,
                                 value_label,
                                 driver_badge,
                                 automated,
@@ -1160,118 +1190,114 @@ impl App {
                         )
                     }
                 };
-                ContextMenuItemView {
-                    tag: entry.tag,
+                RadialPetalView {
+                    tag: petal.tag,
                     label,
                     kind,
+                    is_selected: idx == selected,
                 }
             })
             .collect();
 
-        let anchor = match state.origin {
-            ContextMenuOrigin::Keyboard => None,
-            ContextMenuOrigin::Pointer { x, y } => Some((x, y)),
+        let (anchor, compact) = match state.origin {
+            RadialOrigin::Keyboard => (RadialAnchor::FocusedDeck, state.leader().is_some()),
+            RadialOrigin::Pointer { x, y } => (RadialAnchor::Screen([x, y]), true),
         };
 
-        Some(ContextMenuView {
-            title: page.title.clone(),
-            subtitle: page.subtitle.clone(),
+        let (value_input_text, value_input_hint) = if inline_val.is_some() {
+            if let Some(viv) = self.value_input_view() {
+                let hint = viv.error.or(viv.live_preview).unwrap_or(viv.units_hint);
+                (Some(viv.input), Some(hint))
+            } else {
+                (None, None)
+            }
+        } else {
+            (None, None)
+        };
+
+        Some(RadialHaloView {
+            title: state.crown_title(),
+            subtitle: ring.subtitle.clone(),
             breadcrumb: state.breadcrumb(),
             anchor,
-            cursor: page.clamped_cursor(),
-            entries,
+            compact,
+            selected,
+            petals,
             can_go_back: state.can_go_back(),
+            value_input_text,
+            value_input_hint,
         })
     }
 
     pub(super) fn build_overlay_view(&self, snapshot: &AudioSnapshot) -> Option<OverlayView> {
-        if let Some((title, fallback)) = self.confirm_prompt() {
-            let message = self
-                .confirm_detail()
-                .unwrap_or_else(|| fallback.to_string());
-            return Some(OverlayView::Confirm { title, message });
-        }
-        if let Some(cm) = self.build_context_menu_view(snapshot) {
-            return Some(OverlayView::ContextMenu(cm));
-        }
-        if self.input.mode == Mode::FileHub {
-            if let Some(hub) = self.build_file_hub_view() {
-                return Some(OverlayView::FileHub(hub));
+        match self.overlays.top()? {
+            ActiveOverlay::Confirm(_) => {
+                let (title, fallback) = self.confirm_prompt()?;
+                let message = self
+                    .confirm_detail()
+                    .unwrap_or_else(|| fallback.to_string());
+                Some(OverlayView::Confirm { title, message })
             }
-        }
-        if let Some(pb) = self.preset_browser_view() {
-            return Some(OverlayView::PresetBrowser(pb));
-        }
-        if let Some(gb) = self.groove_browser_view() {
-            return Some(OverlayView::GrooveBrowser(gb));
-        }
-        if let Some(sp) = self.song_properties_view() {
-            return Some(OverlayView::SongProperties(sp));
-        }
-        if let Some(pal) = self.palette_view() {
-            return Some(OverlayView::Palette(pal));
-        }
-        if let Some(browser) = self.browser_view() {
-            return Some(OverlayView::Browser(browser));
-        }
-        if let Some(draft) = self.authoring_view() {
-            return Some(OverlayView::Authoring(draft));
-        }
-        if let Some(input) = self.value_input_view() {
-            return Some(OverlayView::ValueInput(input));
-        }
-        if let Some(picker) = self.picker_view() {
-            return Some(OverlayView::Picker(picker));
-        }
-        if self.is_arrangement_inspection() {
-            if let Some(insp) = self.arrangement_inspection() {
-                return Some(OverlayView::EventInspection(insp));
-            }
-        }
-        if self.show_settings() {
-            return Some(OverlayView::Settings(self.build_settings_view()));
-        }
-        if self.show_help() {
-            return Some(OverlayView::Help(self.build_help_view()));
-        }
-        if self.show_inspection() || self.show_assets() {
-            let lines = self.inspect_overlay_lines();
-            let max_scroll = lines.len().saturating_sub(1);
-            return Some(OverlayView::Inspect {
-                title: if self.show_assets() {
-                    "ASSETS · paths / readiness"
+            ActiveOverlay::Radial(_) => self
+                .build_radial_halo_view(snapshot)
+                .map(OverlayView::Radial),
+            ActiveOverlay::ValueInput(_) => {
+                if self.overlays.radial_with_inline_value_input().is_some() {
+                    self.build_radial_halo_view(snapshot)
+                        .map(OverlayView::Radial)
                 } else {
-                    "INSPECT · definitions / references / scope"
-                },
-                lines,
-                scroll: self.help_ui.overlay_scroll.min(max_scroll),
-            });
-        }
-        if self.show_tutorial() {
-            let idx = self
-                .help_ui
-                .tutorial_step
-                .min(TUTORIAL.len().saturating_sub(1));
-            let (title, body, command) = TUTORIAL[idx];
-            return Some(OverlayView::Tutorial {
-                step: idx + 1,
-                total: TUTORIAL.len(),
-                title,
-                body,
-                command,
-            });
-        }
-        match self.input.mode {
-            Mode::Go
-            | Mode::Transport
-            | Mode::Window
-            | Mode::ArrangeViews
-            | Mode::Stage
-            | Mode::Interpolation => Some(OverlayView::PrefixMenu {
-                title: self.mode_name(),
-                items: self.hints(),
-            }),
-            _ => None,
+                    self.value_input_view().map(OverlayView::ValueInput)
+                }
+            }
+            ActiveOverlay::FileHub(_) => self.build_file_hub_view().map(OverlayView::FileHub),
+            ActiveOverlay::PresetBrowser(_) => {
+                self.preset_browser_view().map(OverlayView::PresetBrowser)
+            }
+            ActiveOverlay::GrooveBrowser(_) => {
+                self.groove_browser_view().map(OverlayView::GrooveBrowser)
+            }
+            ActiveOverlay::SongProperties(_) => {
+                self.song_properties_view().map(OverlayView::SongProperties)
+            }
+            ActiveOverlay::Palette(_) => self.palette_view().map(OverlayView::Palette),
+            ActiveOverlay::Browser(_) => self.browser_view().map(OverlayView::Browser),
+            ActiveOverlay::Create { .. }
+            | ActiveOverlay::Workflow { .. }
+            | ActiveOverlay::Authoring { .. } => self.authoring_view().map(OverlayView::Authoring),
+            ActiveOverlay::Picker(_) => self.picker_view().map(OverlayView::Picker),
+            ActiveOverlay::ArrangementInspect => self
+                .arrangement_inspection()
+                .map(OverlayView::EventInspection),
+            ActiveOverlay::Settings => Some(OverlayView::Settings(self.build_settings_view())),
+            ActiveOverlay::Help => Some(OverlayView::Help(self.build_help_view())),
+            ActiveOverlay::Inspect | ActiveOverlay::Assets => {
+                let lines = self.inspect_overlay_lines();
+                let max_scroll = lines.len().saturating_sub(1);
+                Some(OverlayView::Inspect {
+                    title: if self.show_assets() {
+                        "ASSETS · paths / readiness"
+                    } else {
+                        "INSPECT · definitions / references / scope"
+                    },
+                    lines,
+                    scroll: self.help_ui.overlay_scroll.min(max_scroll),
+                })
+            }
+            ActiveOverlay::Tutorial => {
+                let idx = self
+                    .help_ui
+                    .tutorial_step
+                    .min(TUTORIAL.len().saturating_sub(1));
+                let (title, body, command) = TUTORIAL[idx];
+                Some(OverlayView::Tutorial {
+                    step: idx + 1,
+                    total: TUTORIAL.len(),
+                    title,
+                    body,
+                    command,
+                })
+            }
+            ActiveOverlay::Search { .. } => None,
         }
     }
 }

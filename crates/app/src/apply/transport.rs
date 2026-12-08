@@ -35,8 +35,15 @@ impl App {
     pub(super) fn apply_stop(&mut self) -> Result<Outcome> {
         self.input.count = None;
         self.stop_pending_browser_audition();
-        if matches!(self.input.mode, Mode::Go | Mode::Transport | Mode::Window) {
-            self.input.mode = Mode::Normal;
+        if self.radial().and_then(|r| r.leader()).is_some_and(|l| {
+            matches!(
+                l,
+                crate::RadialLeader::Go
+                    | crate::RadialLeader::Transport
+                    | crate::RadialLeader::Window
+            )
+        }) {
+            self.close_radial();
         }
         let mut out = self.release_held();
         self.handle_recording_on_transport_stop(&mut out);
@@ -87,8 +94,11 @@ impl App {
             self.takes.growing_keeps.clear();
             self.takes.growing_keep_revision = None;
             self.staging = None;
-            if self.input.mode == Mode::Stage {
-                self.input.mode = Mode::Normal;
+            if self
+                .radial()
+                .is_some_and(|r| r.leader() == Some(crate::RadialLeader::Stage))
+            {
+                self.close_radial();
             }
             self.finish_active_take()?;
             self.live.active_mut().clear();

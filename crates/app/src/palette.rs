@@ -239,14 +239,12 @@ fn score_token(needle: &str, haystack: &str) -> Option<i32> {
 
 impl App {
     /// Open the Fuzzy Action Palette (`:` or `Ctrl+Shift+p`), optionally pre-populated with `initial`.
-    pub(crate) fn open_palette(&mut self, initial: String, resume_mode: Option<Mode>) {
-        self.modal = ActiveModal::Palette(Box::new(PaletteState {
+    pub(crate) fn open_palette(&mut self, initial: String) {
+        self.input.count = None;
+        self.overlays.open_palette(Box::new(PaletteState {
             query: initial,
             cursor: 0,
         }));
-        self.input.count = None;
-        self.input.resume_mode = resume_mode;
-        self.input.mode = Mode::Palette;
     }
 
     fn focused_live_value_target(&self) -> Option<ParamAddress> {
@@ -2042,10 +2040,7 @@ impl App {
     }
 
     pub fn palette_view(&self) -> Option<PaletteView> {
-        let state = self
-            .modal
-            .palette()
-            .filter(|_| self.input.mode == Mode::Palette)?;
+        let state = self.overlays.palette()?;
         let entries = self.filtered_palette_entries(state);
         let cursor = if entries.is_empty() {
             0
@@ -2078,8 +2073,7 @@ impl App {
             return Ok(Outcome::default());
         }
         if key.code == KeyCode::Esc {
-            let resume = self.take_resume_mode();
-            self.close_modal_to(resume);
+            self.overlays.take_palette();
             self.status = "Action Palette closed".into();
             return Ok(Outcome::default());
         }
@@ -2087,7 +2081,7 @@ impl App {
         if key.modifiers.contains(KeyModifiers::CONTROL) {
             match key.code {
                 KeyCode::Char('u') => {
-                    if let Some(p) = self.modal.palette_mut() {
+                    if let Some(p) = self.overlays.palette_mut() {
                         p.query.clear();
                         p.cursor = 0;
                     }
@@ -2121,14 +2115,14 @@ impl App {
                 self.activate_palette_selection()
             }
             KeyCode::Backspace => {
-                if let Some(p) = self.modal.palette_mut() {
+                if let Some(p) = self.overlays.palette_mut() {
                     p.query.pop();
                     p.cursor = 0;
                 }
                 Ok(Outcome::default())
             }
             KeyCode::Char(c) if !c.is_control() => {
-                if let Some(p) = self.modal.palette_mut() {
+                if let Some(p) = self.overlays.palette_mut() {
                     if p.query.len() < 2048 {
                         p.query.push(c);
                         p.cursor = 0;
@@ -2141,22 +2135,11 @@ impl App {
     }
 
     pub(crate) fn activate_palette_selection(&mut self) -> Result<Outcome> {
-        let Some(state) = self.modal.take_palette() else {
-            self.input.mode = Mode::Normal;
+        let Some(state) = self.overlays.take_palette() else {
             return Ok(Outcome::default());
         };
         let entries = self.filtered_palette_entries(&state);
-        let resume = self.input.resume_mode.take();
-        self.input.mode = if resume == Some(Mode::Jam) {
-            Mode::Jam
-        } else {
-            Mode::Normal
-        };
-
         if entries.is_empty() {
-            if let Some(mode) = resume {
-                self.input.mode = mode;
-            }
             let q = state.query.trim();
             if !q.is_empty() {
                 self.status = format!("No matching action for '{q}'");
@@ -2166,40 +2149,36 @@ impl App {
 
         let idx = state.cursor.min(entries.len().saturating_sub(1));
         let action = entries[idx].action.clone();
-        let result = self.execute_palette_action(action.clone());
-        if matches!(
-            action,
-            PaletteAction::OpenTutorial | PaletteAction::OpenHelp
-        ) && matches!(resume, Some(Mode::Edit | Mode::Jam))
+        let had_tutorial = self.overlays.has_tutorial_in_stack();
+        if self.input.workspace_mode == crate::state::WorkspaceMode::Edit
+            && !matches!(
+                action,
+                PaletteAction::OpenTutorial | PaletteAction::OpenHelp
+            )
         {
-            self.input.resume_mode = resume;
-        } else if resume == Some(Mode::Tutorial) {
+            self.input.workspace_mode = crate::state::WorkspaceMode::Normal;
+        }
+        let result = self.execute_palette_action(action);
+        if had_tutorial {
             if let Ok(ref out) = result {
                 if !out.quit {
                     self.help_ui.tutorial_step =
                         (self.help_ui.tutorial_step + 1).min(TUTORIAL.len().saturating_sub(1));
-                    if matches!(self.input.mode, Mode::Normal | Mode::Tutorial) {
-                        self.input.mode = Mode::Tutorial;
-                    } else {
-                        self.input.resume_mode = Some(Mode::Tutorial);
-                    }
                 }
-            } else if self.input.mode == Mode::Normal {
-                self.input.mode = Mode::Tutorial;
             }
         }
         result
     }
 
     pub(crate) fn move_palette_cursor(&mut self, delta: isize) {
-        let Some(state) = self.modal.palette() else {
+        let Some(state) = self.overlays.palette() else {
             return;
         };
         let len = self.filtered_palette_entries(state).len();
         if len == 0 {
             return;
         }
-        if let Some(p) = self.modal.palette_mut() {
+        if let Some(p) = self.overlays.palette_mut() {
             let next = (p.cursor as isize + delta).rem_euclid(len as isize) as usize;
             p.cursor = next;
         }
@@ -2517,13 +2496,13 @@ impl App {
             }
             PaletteAction::OpenInspect => {
                 self.help_ui.overlay_scroll = 0;
-                self.input.mode = Mode::Inspect;
+                self.open_sheet_overlay(crate::state::ActiveOverlay::Inspect);
                 self.status = "Inspect · j/k scroll · Esc close".into();
                 Ok(Outcome::default())
             }
             PaletteAction::NewProject => {
                 if self.dirty() {
-                    self.input.mode = Mode::Confirm(ConfirmAction::New(None));
+                    self.open_confirm_overlay(ConfirmAction::New(None));
                     self.status =
                         "Unsaved changes · y / Enter discard and start new · Esc cancel".into();
                     return Ok(Outcome::default());
@@ -2549,14 +2528,14 @@ impl App {
                 Ok(Outcome::default())
             }
             PaletteAction::OpenSettings => {
-                self.settings_ui.cursor = 0;
-                self.input.mode = Mode::Settings;
+                self.open_settings_overlay();
                 Ok(Outcome::default())
             }
             PaletteAction::OpenSettingsRow(row) => {
                 let max = self.settings_row_targets().len().saturating_sub(1);
                 self.settings_ui.cursor = row.index().min(max);
-                self.input.mode = Mode::Settings;
+                self.settings_ui.editing_values = false;
+                self.open_sheet_overlay(crate::state::ActiveOverlay::Settings);
                 Ok(Outcome::default())
             }
             PaletteAction::ToggleKeyHints => {
@@ -2583,20 +2562,17 @@ impl App {
                 Ok(Outcome::default())
             }
             PaletteAction::OpenHelp => {
-                self.help_ui.searching = false;
-                self.help_ui.query.clear();
-                self.help_ui.overlay_scroll = 0;
-                self.input.mode = Mode::Help;
+                self.open_help_overlay();
                 Ok(Outcome::default())
             }
             PaletteAction::OpenAssets => {
                 self.help_ui.overlay_scroll = 0;
-                self.input.mode = Mode::Assets;
+                self.open_sheet_overlay(crate::state::ActiveOverlay::Assets);
                 Ok(Outcome::default())
             }
             PaletteAction::OpenTutorial => {
                 self.help_ui.tutorial_step = 0;
-                self.input.mode = Mode::Tutorial;
+                self.open_sheet_overlay(crate::state::ActiveOverlay::Tutorial);
                 Ok(Outcome::default())
             }
             PaletteAction::Quit => Ok(self.request_quit()),

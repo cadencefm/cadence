@@ -368,7 +368,7 @@ impl App {
             .position(|e| e.preset.patch == original_patch)
             .unwrap_or(0);
 
-        self.modal = ActiveModal::PresetBrowser(Box::new(PresetBrowserState {
+        self.open_sheet_overlay(ActiveOverlay::PresetBrowser(Box::new(PresetBrowserState {
             instrument_id: inst_id,
             instrument_name: instrument_name.clone(),
             original_project,
@@ -385,9 +385,7 @@ impl App {
             pre_search_query: String::new(),
             previewed_name: None,
             preview_error: None,
-        }));
-        self.input.count = None;
-        self.input.mode = Mode::PresetBrowser;
+        })));
         let out = self.apply_preset_browser_preview()?;
         self.status = format!(
             "Presets · {} (RACK) · h/l category · j/k preview · s save · R reload · A audition · Enter load · Esc restore",
@@ -399,7 +397,7 @@ impl App {
     /// Open the File Hub Save tab pre-focused on row 3 (`Save Active Instrument Preset`).
     pub(crate) fn open_save_preset_flow(&mut self) {
         self.open_file_hub(FileHubTab::Save);
-        if let Some(hub) = self.modal.file_hub_mut() {
+        if let Some(hub) = self.overlays.any_file_hub_mut() {
             hub.cursor = 3;
         }
         self.status =
@@ -451,7 +449,7 @@ impl App {
             self.doc.project().root_midi.clamp(36, 72)
         };
         let preset_id = self
-            .modal
+            .overlays
             .preset_browser()
             .and_then(|pb| pb.selected_item())
             .map(|item| item.id.clone());
@@ -470,7 +468,7 @@ impl App {
             original_compiled,
             original_patch,
             chosen,
-        )) = self.modal.preset_browser().map(|pb| {
+        )) = self.overlays.preset_browser().map(|pb| {
             (
                 pb.instrument_id,
                 pb.original_project.clone(),
@@ -512,7 +510,7 @@ impl App {
                 self.rack_ui.zone_cursor = target_patch.clamp_zone_index(self.rack_ui.zone_cursor);
                 self.clamp_rack_state(&target_patch);
                 self.refresh_audio()?;
-                if let Some(pb) = self.modal.preset_browser_mut() {
+                if let Some(pb) = self.overlays.preset_browser_mut() {
                     pb.preview_error = None;
                     pb.previewed_name = if target_patch == original_patch {
                         None
@@ -536,7 +534,7 @@ impl App {
             }
             Err(err) => {
                 let msg = format!("{err:#}");
-                if let Some(pb) = self.modal.preset_browser_mut() {
+                if let Some(pb) = self.overlays.preset_browser_mut() {
                     pb.preview_error = Some(msg.clone());
                 }
                 self.status = format!("Preview unavailable: {msg}");
@@ -549,7 +547,7 @@ impl App {
     /// zone/module/cable modulations, parameter links, and macro bindings) + audio/sample state
     /// with ZERO undo stack entries and unchanged `dirty()` / `revision()`.
     pub(crate) fn cancel_preset_browser(&mut self) -> Result<Outcome> {
-        let Some(pb) = self.modal.take_preset_browser() else {
+        let Some(pb) = self.overlays.take_preset_browser() else {
             return Ok(Outcome::default());
         };
         let previous = self.doc.project().clone();
@@ -564,7 +562,6 @@ impl App {
             self.sync_loaded_samples();
         }
         self.refresh_audio()?;
-        self.input.mode = Mode::Normal;
         self.status = format!("Preset preview cancelled · restored {}", pb.instrument_name);
         let mut out = Outcome {
             changed: true,
@@ -579,11 +576,11 @@ impl App {
 
     /// Commit the highlighted preset as ONE single clean undoable transaction.
     pub(crate) fn commit_preset_browser(&mut self) -> Result<Outcome> {
-        let Some(pb) = self.modal.take_preset_browser() else {
+        let Some(pb) = self.overlays.take_preset_browser() else {
             return Ok(Outcome::default());
         };
         let Some(selected) = pb.selected_item().cloned() else {
-            self.modal = ActiveModal::PresetBrowser(pb);
+            self.open_sheet_overlay(ActiveOverlay::PresetBrowser(pb));
             self.status = "No matching preset · Esc clears filter".into();
             return Ok(Outcome::default());
         };
@@ -597,7 +594,6 @@ impl App {
         )?;
         self.rack_ui = pb.original_rack_ui;
 
-        self.input.mode = Mode::Normal;
         if selected.preset.patch == pb.original_patch {
             let samples_changed =
                 document::sample_bindings_changed(&prev_preview, self.doc.project());
@@ -634,7 +630,7 @@ impl App {
         }
         if key.modifiers.contains(KeyModifiers::CONTROL) {
             if key.code == KeyCode::Char('u') {
-                if let Some(pb) = self.modal.preset_browser_mut() {
+                if let Some(pb) = self.overlays.preset_browser_mut() {
                     if pb.searching {
                         pb.query.clear();
                         pb.cursor = 0;
@@ -646,18 +642,21 @@ impl App {
             return Ok(Outcome::default());
         }
 
-        let searching = self.modal.preset_browser().is_some_and(|pb| pb.searching);
+        let searching = self
+            .overlays
+            .preset_browser()
+            .is_some_and(|pb| pb.searching);
         if searching {
             match key.code {
                 KeyCode::Enter | KeyCode::Tab => {
-                    if let Some(pb) = self.modal.preset_browser_mut() {
+                    if let Some(pb) = self.overlays.preset_browser_mut() {
                         pb.searching = false;
                         pb.clamp_cursor();
                     }
                     return self.apply_preset_browser_preview();
                 }
                 KeyCode::Esc => {
-                    if let Some(pb) = self.modal.preset_browser_mut() {
+                    if let Some(pb) = self.overlays.preset_browser_mut() {
                         pb.query = pb.pre_search_query.clone();
                         pb.searching = false;
                         pb.cursor = 0;
@@ -666,20 +665,20 @@ impl App {
                     return self.apply_preset_browser_preview();
                 }
                 KeyCode::Up => {
-                    if let Some(pb) = self.modal.preset_browser_mut() {
+                    if let Some(pb) = self.overlays.preset_browser_mut() {
                         pb.cursor = pb.cursor.saturating_sub(1);
                     }
                     return self.apply_preset_browser_preview();
                 }
                 KeyCode::Down => {
-                    if let Some(pb) = self.modal.preset_browser_mut() {
+                    if let Some(pb) = self.overlays.preset_browser_mut() {
                         let max = pb.visible_indices().len().saturating_sub(1);
                         pb.cursor = (pb.cursor + 1).min(max);
                     }
                     return self.apply_preset_browser_preview();
                 }
                 KeyCode::Backspace => {
-                    if let Some(pb) = self.modal.preset_browser_mut() {
+                    if let Some(pb) = self.overlays.preset_browser_mut() {
                         pb.query.pop();
                         pb.cursor = 0;
                         pb.clamp_cursor();
@@ -687,7 +686,7 @@ impl App {
                     return self.apply_preset_browser_preview();
                 }
                 KeyCode::Char(c) if !c.is_control() => {
-                    if let Some(pb) = self.modal.preset_browser_mut() {
+                    if let Some(pb) = self.overlays.preset_browser_mut() {
                         if pb.query.len() < 64 {
                             pb.query.push(c);
                             pb.cursor = 0;
@@ -703,11 +702,11 @@ impl App {
         match key.code {
             KeyCode::Esc => {
                 let has_query = self
-                    .modal
+                    .overlays
                     .preset_browser()
                     .is_some_and(|pb| !pb.query.is_empty());
                 if has_query {
-                    if let Some(pb) = self.modal.preset_browser_mut() {
+                    if let Some(pb) = self.overlays.preset_browser_mut() {
                         pb.query.clear();
                         pb.cursor = 0;
                         pb.clamp_cursor();
@@ -717,7 +716,7 @@ impl App {
                 self.cancel_preset_browser()
             }
             KeyCode::Char('/') if !repeat => {
-                if let Some(pb) = self.modal.preset_browser_mut() {
+                if let Some(pb) = self.overlays.preset_browser_mut() {
                     pb.pre_search_query = pb.query.clone();
                     pb.searching = true;
                 }
@@ -725,7 +724,7 @@ impl App {
                 Ok(Outcome::default())
             }
             KeyCode::Char('h' | 'H') | KeyCode::Left | KeyCode::BackTab => {
-                if let Some(pb) = self.modal.preset_browser_mut() {
+                if let Some(pb) = self.overlays.preset_browser_mut() {
                     let len = PRESET_CATEGORIES.len();
                     pb.category_idx = (pb.category_idx + len - 1) % len;
                     pb.cursor = 0;
@@ -734,7 +733,7 @@ impl App {
                 self.apply_preset_browser_preview()
             }
             KeyCode::Char('l' | 'L') | KeyCode::Right | KeyCode::Tab => {
-                if let Some(pb) = self.modal.preset_browser_mut() {
+                if let Some(pb) = self.overlays.preset_browser_mut() {
                     pb.category_idx = (pb.category_idx + 1) % PRESET_CATEGORIES.len();
                     pb.cursor = 0;
                     pb.clamp_cursor();
@@ -742,38 +741,38 @@ impl App {
                 self.apply_preset_browser_preview()
             }
             KeyCode::Char('j') | KeyCode::Down => {
-                if let Some(pb) = self.modal.preset_browser_mut() {
+                if let Some(pb) = self.overlays.preset_browser_mut() {
                     let max = pb.visible_indices().len().saturating_sub(1);
                     pb.cursor = (pb.cursor + 1).min(max);
                 }
                 self.apply_preset_browser_preview()
             }
             KeyCode::Char('k') | KeyCode::Up => {
-                if let Some(pb) = self.modal.preset_browser_mut() {
+                if let Some(pb) = self.overlays.preset_browser_mut() {
                     pb.cursor = pb.cursor.saturating_sub(1);
                 }
                 self.apply_preset_browser_preview()
             }
             KeyCode::Char('0' | 'g') => {
-                if let Some(pb) = self.modal.preset_browser_mut() {
+                if let Some(pb) = self.overlays.preset_browser_mut() {
                     pb.cursor = 0;
                 }
                 self.apply_preset_browser_preview()
             }
             KeyCode::Char('$' | 'G') | KeyCode::End => {
-                if let Some(pb) = self.modal.preset_browser_mut() {
+                if let Some(pb) = self.overlays.preset_browser_mut() {
                     pb.cursor = pb.visible_indices().len().saturating_sub(1);
                 }
                 self.apply_preset_browser_preview()
             }
             KeyCode::PageUp => {
-                if let Some(pb) = self.modal.preset_browser_mut() {
+                if let Some(pb) = self.overlays.preset_browser_mut() {
                     pb.cursor = pb.cursor.saturating_sub(6);
                 }
                 self.apply_preset_browser_preview()
             }
             KeyCode::PageDown => {
-                if let Some(pb) = self.modal.preset_browser_mut() {
+                if let Some(pb) = self.overlays.preset_browser_mut() {
                     let max = pb.visible_indices().len().saturating_sub(1);
                     pb.cursor = (pb.cursor + 6).min(max);
                 }
@@ -781,12 +780,12 @@ impl App {
             }
             KeyCode::Char('R') if !repeat => {
                 let prev_selected_id = self
-                    .modal
+                    .overlays
                     .preset_browser()
                     .and_then(|pb| pb.selected_item().map(|i| i.id.clone()));
                 let count = self.reload_presets_with_status();
                 let entries = build_preset_browser_entries(&self.assets.presets);
-                if let Some(pb) = self.modal.preset_browser_mut() {
+                if let Some(pb) = self.overlays.preset_browser_mut() {
                     pb.all_entries = entries;
                     if let Some(prev_id) = prev_selected_id {
                         let vis = pb.visible_indices();
@@ -806,7 +805,8 @@ impl App {
                 Ok(out)
             }
             KeyCode::Char('s') if !repeat => {
-                let Some(inst_id) = self.modal.preset_browser().map(|pb| pb.instrument_id) else {
+                let Some(inst_id) = self.overlays.preset_browser().map(|pb| pb.instrument_id)
+                else {
                     return Ok(Outcome::default());
                 };
                 // Restore the original untouched instrument patch before opening Save Preset
@@ -817,7 +817,8 @@ impl App {
                 Ok(out)
             }
             KeyCode::Char('A') if !repeat => {
-                let Some(inst_id) = self.modal.preset_browser().map(|pb| pb.instrument_id) else {
+                let Some(inst_id) = self.overlays.preset_browser().map(|pb| pb.instrument_id)
+                else {
                     return Ok(Outcome::default());
                 };
                 self.audition_instrument_preview(inst_id)
@@ -829,10 +830,7 @@ impl App {
     }
 
     pub fn preset_browser_view(&self) -> Option<PresetBrowserView> {
-        let pb = self
-            .modal
-            .preset_browser()
-            .filter(|_| self.input.mode == Mode::PresetBrowser)?;
+        let pb = self.overlays.preset_browser()?;
         let vis = pb.visible_indices();
         let items: Vec<PresetBrowserItemView> = vis
             .iter()

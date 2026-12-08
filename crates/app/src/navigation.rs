@@ -11,7 +11,7 @@ impl App {
                 event: self.arrange_ui.event,
                 pitch_anchor: self.arrange_ui.pitch_anchor,
                 source_cursor: self.arrange_ui.source_cursor,
-                inspecting: self.input.mode == Mode::ArrangementInspect,
+                inspecting: self.is_arrangement_inspection(),
             },
             selection: SelectionNav {
                 scope: self.scope,
@@ -50,7 +50,7 @@ impl App {
         self.arrange_ui.pitch_lane = n.selection.lane;
         self.arrange_ui.source_cursor = n.arrange.source_cursor;
         if n.arrange.inspecting {
-            self.input.mode = Mode::ArrangementInspect;
+            self.open_sheet_overlay(crate::state::ActiveOverlay::ArrangementInspect);
         }
         self.scope = n.selection.scope;
         self.selected_node = n.selection.node;
@@ -88,7 +88,7 @@ impl App {
             return;
         }
         self.suspend_follow();
-        if matches!(self.scope, EditScope::Placement(_)) && !self.modal.has_search_origin() {
+        if matches!(self.scope, EditScope::Placement(_)) && !self.overlays.has_search_origin() {
             self.push_back();
         }
         self.selected_node = node;
@@ -701,7 +701,7 @@ impl App {
         }
         let max_scroll = self.help_entry_count().saturating_sub(1);
         self.help_ui.overlay_scroll = scroll.min(max_scroll);
-        self.input.mode = Mode::Help;
+        self.overlays.open_sheet(crate::state::ActiveOverlay::Help);
     }
 
     pub fn open_song_properties_view(&mut self, row: SongPropRow, edit_title: bool) {
@@ -717,7 +717,7 @@ impl App {
     }
 
     pub fn open_palette_view(&mut self, query: impl Into<String>) {
-        self.open_palette(query.into(), None);
+        self.open_palette(query.into());
     }
 
     pub fn open_sample_edit_picker_view(&mut self) -> Result<Outcome> {
@@ -734,39 +734,39 @@ impl App {
 
     pub fn set_edit_mode(&mut self, enabled: bool) -> Result<Outcome> {
         if enabled {
-            match self.input.mode {
-                Mode::Settings => {
+            match self.overlays.top_mut() {
+                Some(crate::state::ActiveOverlay::Settings) => {
                     self.settings_ui.editing_values = true;
                     Ok(Outcome::default())
                 }
-                Mode::SongProperties => {
-                    if let Some(sp) = self.modal.song_props_mut() {
-                        sp.editing_values = true;
-                    }
+                Some(crate::state::ActiveOverlay::SongProperties(sp)) => {
+                    sp.editing_values = true;
                     Ok(Outcome::default())
                 }
-                Mode::Edit => Ok(Outcome::default()),
-                _ => {
+                Some(_) => Ok(Outcome::default()),
+                None if self.input.workspace_mode == crate::state::WorkspaceMode::Edit => {
+                    Ok(Outcome::default())
+                }
+                None => {
                     let scope = self.normal_scope();
                     self.enter_edit_mode(scope)
                 }
             }
         } else {
-            match self.input.mode {
-                Mode::Edit => {
-                    self.input.mode = Mode::Normal;
+            match self.overlays.top_mut() {
+                Some(crate::state::ActiveOverlay::Settings) => {
+                    self.settings_ui.editing_values = false;
+                }
+                Some(crate::state::ActiveOverlay::SongProperties(sp)) => {
+                    sp.editing_values = false;
+                }
+                Some(_) => {}
+                None if self.input.workspace_mode == crate::state::WorkspaceMode::Edit => {
+                    self.input.workspace_mode = crate::state::WorkspaceMode::Normal;
                     self.input.count = None;
                     self.status = "Normal mode".into();
                 }
-                Mode::Settings => {
-                    self.settings_ui.editing_values = false;
-                }
-                Mode::SongProperties => {
-                    if let Some(sp) = self.modal.song_props_mut() {
-                        sp.editing_values = false;
-                    }
-                }
-                _ => {}
+                None => {}
             }
             Ok(Outcome::default())
         }

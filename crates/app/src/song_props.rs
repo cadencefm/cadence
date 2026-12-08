@@ -96,7 +96,7 @@ impl App {
             self.status =
                 "Song Properties · j/k row · e edit values · Enter exact · Esc close".into();
         }
-        self.enter_modal(Mode::SongProperties, ActiveModal::SongProperties(state));
+        self.open_sheet_overlay(crate::state::ActiveOverlay::SongProperties(state));
     }
 
     /// What every lane inherits at `song_step`, for the chrome line: `follows Harmony ·
@@ -161,10 +161,7 @@ impl App {
     }
 
     pub fn song_properties_view(&self) -> Option<SongPropertiesView> {
-        if self.input.mode != Mode::SongProperties {
-            return None;
-        }
-        let state = self.modal.song_props()?;
+        let state = self.overlays.song_props()?;
         let p = self.doc.project();
         let rows = SongPropRow::ALL
             .into_iter()
@@ -301,7 +298,7 @@ impl App {
         coarse: bool,
         coalesce: bool,
     ) -> Result<Outcome> {
-        let row = SongPropRow::from_index(self.modal.song_props().map_or(0, |sp| sp.cursor));
+        let row = SongPropRow::from_index(self.overlays.song_props().map_or(0, |sp| sp.cursor));
         let p = self.doc.project();
         match row {
             SongPropRow::Title => Ok(Outcome::default()),
@@ -438,7 +435,7 @@ impl App {
     }
 
     fn reset_song_property(&mut self) -> Result<Outcome> {
-        let row = SongPropRow::from_index(self.modal.song_props().map_or(0, |sp| sp.cursor));
+        let row = SongPropRow::from_index(self.overlays.song_props().map_or(0, |sp| sp.cursor));
         let defaults = Project::default();
         let p = self.doc.project();
         match row {
@@ -534,7 +531,7 @@ impl App {
     pub(super) fn handle_song_properties(&mut self, key: KeyEvent) -> Result<Outcome> {
         let repeat = key.kind == KeyEventKind::Repeat;
         if let Some(mut buf) = self
-            .modal
+            .overlays
             .song_props_mut()
             .and_then(|sp| sp.title_buf.take())
         {
@@ -548,7 +545,7 @@ impl App {
                         match drafts::form::validate_printable_name("Song title", &buf, 120) {
                             Ok(valid) => valid,
                             Err(err) => {
-                                if let Some(sp) = self.modal.song_props_mut() {
+                                if let Some(sp) = self.overlays.song_props_mut() {
                                     sp.title_buf = Some(buf);
                                 }
                                 self.status = format!("{err:#}");
@@ -580,7 +577,7 @@ impl App {
                 }
                 _ => {}
             }
-            if let Some(sp) = self.modal.song_props_mut() {
+            if let Some(sp) = self.overlays.song_props_mut() {
                 sp.title_buf = Some(buf);
             }
             return Ok(Outcome::default());
@@ -595,7 +592,7 @@ impl App {
         }
 
         if key.code == KeyCode::Esc {
-            if let Some(sp) = self.modal.song_props_mut() {
+            if let Some(sp) = self.overlays.song_props_mut() {
                 if sp.editing_values {
                     sp.editing_values = false;
                     self.status = "Song Properties · browse mode".into();
@@ -611,7 +608,7 @@ impl App {
         let groups = SongPropRow::ALL.map(SongPropRow::group);
 
         let Some((cursor, editing_values)) = self
-            .modal
+            .overlays
             .song_props()
             .map(|sp| (sp.cursor, sp.editing_values))
         else {
@@ -635,7 +632,7 @@ impl App {
             SongPropsVerb::Undo => return self.apply(Action::Undo),
             SongPropsVerb::Redo => return self.apply(Action::Redo),
             SongPropsVerb::EnterEdit => {
-                if let Some(sp) = self.modal.song_props_mut() {
+                if let Some(sp) = self.overlays.song_props_mut() {
                     sp.editing_values = true;
                 }
                 self.status =
@@ -643,45 +640,45 @@ impl App {
                         .into();
             }
             SongPropsVerb::NextRow => {
-                if let Some(sp) = self.modal.song_props_mut() {
+                if let Some(sp) = self.overlays.song_props_mut() {
                     sp.cursor = (sp.cursor + 1).min(max_idx);
                 }
             }
             SongPropsVerb::PrevRow => {
-                if let Some(sp) = self.modal.song_props_mut() {
+                if let Some(sp) = self.overlays.song_props_mut() {
                     sp.cursor = sp.cursor.saturating_sub(1);
                 }
             }
             SongPropsVerb::FirstRow => {
-                if let Some(sp) = self.modal.song_props_mut() {
+                if let Some(sp) = self.overlays.song_props_mut() {
                     sp.cursor = 0;
                 }
             }
             SongPropsVerb::LastRow => {
-                if let Some(sp) = self.modal.song_props_mut() {
+                if let Some(sp) = self.overlays.song_props_mut() {
                     sp.cursor = max_idx;
                 }
             }
             SongPropsVerb::PageUp => {
-                if let Some(sp) = self.modal.song_props_mut() {
+                if let Some(sp) = self.overlays.song_props_mut() {
                     sp.cursor = sp.cursor.saturating_sub(6);
                 }
             }
             SongPropsVerb::PageDown => {
-                if let Some(sp) = self.modal.song_props_mut() {
+                if let Some(sp) = self.overlays.song_props_mut() {
                     sp.cursor = (sp.cursor + 6).min(max_idx);
                 }
             }
             SongPropsVerb::NextGroup => {
                 if let Some(next) = crate::jump_group_index(&groups, cursor, true) {
-                    if let Some(sp) = self.modal.song_props_mut() {
+                    if let Some(sp) = self.overlays.song_props_mut() {
                         sp.cursor = next;
                     }
                 }
             }
             SongPropsVerb::PrevGroup => {
                 if let Some(next) = crate::jump_group_index(&groups, cursor, false) {
-                    if let Some(sp) = self.modal.song_props_mut() {
+                    if let Some(sp) = self.overlays.song_props_mut() {
                         sp.cursor = next;
                     }
                 }
@@ -704,7 +701,7 @@ impl App {
         match active_row {
             SongPropRow::Title => {
                 let title = self.doc.project().title.clone();
-                if let Some(sp) = self.modal.song_props_mut() {
+                if let Some(sp) = self.overlays.song_props_mut() {
                     sp.title_buf = Some(title);
                 }
                 self.status = "Rename Song · Enter saves · Ctrl+u clear · Esc cancels".into();
@@ -714,9 +711,7 @@ impl App {
             SongPropRow::TimeSignature => self.begin_song_time_signature_value_input(String::new()),
             SongPropRow::KeyRoot => self.begin_song_key_root_value_input(String::new()),
             SongPropRow::Bars => self.begin_song_bars_value_input(String::new()),
-            SongPropRow::LateTolerance => {
-                self.begin_late_tolerance_value_input(String::new(), Mode::SongProperties)
-            }
+            SongPropRow::LateTolerance => self.begin_late_tolerance_value_input(String::new()),
             _ => self.adjust_song_property(1, false, false),
         }
     }

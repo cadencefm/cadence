@@ -5,27 +5,26 @@ impl App {
     pub(crate) fn begin_authoring(&mut self, draft: Draft) -> Result<Outcome> {
         let origin = Some(self.navigation());
         self.clear_browser();
-        self.modal = ActiveModal::Authoring {
+        self.input.workspace_mode = crate::state::WorkspaceMode::Normal;
+        self.open_sheet_overlay(crate::state::ActiveOverlay::Authoring {
             draft: Box::new(draft),
             origin,
-        };
-        self.input.count = None;
-        self.input.mode = Mode::Authoring;
+        });
         Ok(self.release_held())
     }
 
     pub(crate) fn handle_authoring(&mut self, key: KeyEvent) -> Result<Outcome> {
         let (mut draft, origin) = self
-            .modal
+            .overlays
             .take_authoring()
             .context("Authoring draft missing")?;
         match draft.handle_key(self.doc.project(), key) {
             DraftOutcome::Continue => {
-                self.modal = ActiveModal::Authoring { draft, origin };
+                self.overlays
+                    .open_sheet(crate::state::ActiveOverlay::Authoring { draft, origin });
                 Ok(Outcome::default())
             }
             DraftOutcome::Cancel => {
-                self.input.mode = Mode::Normal;
                 if let Some(origin) = origin {
                     self.restore_navigation(origin);
                 }
@@ -36,7 +35,6 @@ impl App {
                 let target = submission.target;
                 match self.commit_authoring(submission) {
                     Ok(outcome) => {
-                        self.input.mode = Mode::Normal;
                         if let Some(id) = target {
                             self.select_node(id)?;
                         }
@@ -44,8 +42,8 @@ impl App {
                     }
                     Err(error) => {
                         draft.set_error(format!("{error:#}"));
-                        self.modal = ActiveModal::Authoring { draft, origin };
-                        self.input.mode = Mode::Authoring;
+                        self.overlays
+                            .open_sheet(crate::state::ActiveOverlay::Authoring { draft, origin });
                         Ok(Outcome::default())
                     }
                 }

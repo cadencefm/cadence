@@ -31,10 +31,10 @@ use cadence_gui::decks::build_display_list;
 use cadence_gui::display::DisplayList;
 use cadence_gui::hit::{
     ArrangeHit, BankHit, ChromeHit, EffectHit, EqBandKind, GraphHit, HitEntry, HitTarget, MacroHit,
-    MixerHit, OverlayHit, PatternHit, RackHit, SampleHit,
+    MixerHit, OverlayHit, PatternHit, RackHit, RadialHit, SampleHit,
 };
 use cadence_gui::pointer::{
-    ContextMenuRequest, PointerButtonKind, PointerController, PointerMods, PointerResult,
+    PointerButtonKind, PointerController, PointerMods, PointerResult, RadialRequest,
     SyntheticPointerGesture, FINE_PRECISION_SCALE,
 };
 use cadence_gui::theme::Theme;
@@ -1659,7 +1659,7 @@ fn overlays_preset_browser_tabs_backdrop_isolation_file_hub_finder_and_confirm()
 }
 
 #[test]
-fn right_click_context_menu_anchors_without_mutating_toggles() {
+fn right_click_radial_anchors_without_mutating_toggles() {
     let mut app = demo_app("right_click_dispatch");
     app.set_zoomed(true);
     let mut ctrl = PointerController::new();
@@ -1686,19 +1686,19 @@ fn right_click_context_menu_anchors_without_mutating_toggles() {
         "right-clicking LaneMute must never toggle mute"
     );
     assert_eq!(
-        res.context_menu,
-        Some(ContextMenuRequest {
+        res.radial,
+        Some(RadialRequest {
             target: mute_target,
             anchor_x: mx,
             anchor_y: my,
         })
     );
-    assert_eq!(ctrl.take_context_request(), res.context_menu);
+    assert_eq!(ctrl.take_radial_request(), res.radial);
 }
 
 #[test]
-fn right_click_mixer_sculpt_strip_drag_scrubs_fader_with_single_undo_and_backdrop_closes() {
-    let mut app = demo_app("context_menu_pointer_scrub");
+fn right_click_mixer_radial_petal_drag_scrubs_fader_with_single_undo_and_crown_pops_back() {
+    let mut app = demo_app("radial_pointer_scrub");
     app.open_deck(DeckKind::Mixer).unwrap();
     app.set_zoomed(true);
     let mut ctrl = PointerController::new();
@@ -1711,7 +1711,7 @@ fn right_click_mixer_sculpt_strip_drag_scrubs_fader_with_single_undo_and_backdro
     };
     let gain_before = app.read_param_native(gain_addr).unwrap();
 
-    // 1. Right-click on the channel strip opens the anchored Context Menu.
+    // 1. Right-click on the channel strip opens the anchored Capsule Radial with Sculpt + Action petals together.
     let (frame, dl) = render_frame(&app);
     let strip_target = HitTarget::Mixer(MixerHit::Strip(ch));
     let [sx, sy] = visible_hit_point(&dl, strip_target);
@@ -1725,25 +1725,35 @@ fn right_click_mixer_sculpt_strip_drag_scrubs_fader_with_single_undo_and_backdro
         &frame,
         dl.hits(),
     );
-    assert!(rc.context_menu.is_some());
-    assert_eq!(app.mode_name(), "CONTEXT MENU");
+    assert!(rc.radial.is_some());
+    assert_eq!(app.mode_name(), "RADIAL");
 
     let (frame_root, dl_root) = render_frame(&app);
-    let Some(OverlayView::ContextMenu(ref cm_root)) = frame_root.overlay else {
-        panic!("expected OverlayView::ContextMenu after right-click");
+    let Some(OverlayView::Radial(ref rad_root)) = frame_root.overlay else {
+        panic!("expected OverlayView::Radial after right-click");
     };
-    assert_eq!(cm_root.anchor, Some((sx, sy)));
-    assert_eq!(cm_root.entries[0].label, "Sculpt Strip");
-
-    // 2. Hover row 1 (`Toggle Mute`) moves cursor without activating.
-    let [item1_x, item1_y] = visible_hit_point(
-        &dl_root,
-        HitTarget::ContextMenu(cadence_gui::hit::ContextMenuHit::Item(1)),
+    assert_eq!(
+        rad_root.anchor,
+        cadence_app::view::RadialAnchor::Screen([sx, sy])
     );
+    assert_eq!(rad_root.petals[0].label, "Fader");
+    assert_eq!(rad_root.petals[1].label, "Pan");
+
+    // 2. Hover Action petal 2 (`Toggle Mute`) moves cursor without activating and shows Pointer cursor.
+    let mute_entry = dl_root
+        .hits()
+        .entries()
+        .iter()
+        .find(|e| {
+            e.target == HitTarget::Radial(RadialHit::Petal(2))
+                && matches!(e.shape, cadence_gui::hit::HitShape::Rect(_))
+        })
+        .expect("Toggle Mute capsule rect hit");
+    let [item2_x, item2_y] = mute_entry.bounds.center();
     let mv = ctrl.apply_synthetic_gesture(
         SyntheticPointerGesture::Move {
-            x: item1_x,
-            y: item1_y,
+            x: item2_x,
+            y: item2_y,
             mods: PointerMods::default(),
         },
         &mut app,
@@ -1751,37 +1761,22 @@ fn right_click_mixer_sculpt_strip_drag_scrubs_fader_with_single_undo_and_backdro
         dl_root.hits(),
     );
     assert_eq!(mv.cursor, cadence_gui::pointer::PointerCursorKind::Pointer);
-    assert_eq!(app.context_menu().unwrap().active_page().unwrap().cursor, 1);
+    assert_eq!(app.radial().unwrap().active_ring().unwrap().cursor, 2);
 
-    // 3. Click row 0 (`Sculpt Strip`) drills into the nested inline ParamBar page.
-    let (frame_root2, dl_root2) = render_frame(&app);
-    let [item0_x, item0_y] = visible_hit_point(
-        &dl_root2,
-        HitTarget::ContextMenu(cadence_gui::hit::ContextMenuHit::Item(0)),
-    );
-    ctrl.apply_synthetic_gesture(
-        SyntheticPointerGesture::Click {
-            x: item0_x,
-            y: item0_y,
-            button: PointerButtonKind::Left,
-            mods: PointerMods::default(),
-        },
-        &mut app,
-        &frame_root2,
-        dl_root2.hits(),
-    );
-    assert_eq!(app.context_menu().unwrap().stack.len(), 2);
-
-    // 4. Horizontal drag on inline Fader ParamBar (index 0) updates channel gain in ONE Undo step.
+    // 3. Horizontal drag directly on root Fader Sculpt petal (index 0) updates channel gain in ONE Undo step.
     let (frame_sculpt, dl_sculpt) = render_frame(&app);
-    let bar_target = HitTarget::ContextMenu(cadence_gui::hit::ContextMenuHit::ParamBar(0));
-    let bar_entry = dl_sculpt
+    let fader_entry = dl_sculpt
         .hits()
-        .find_target(bar_target)
-        .expect("Fader ParamBar hit entry");
-    let bar_y = bar_entry.bounds.center()[1];
-    let from_x = bar_entry.bounds.x + bar_entry.bounds.w * 0.70;
-    let to_x = bar_entry.bounds.x + bar_entry.bounds.w * 0.25;
+        .entries()
+        .iter()
+        .find(|e| {
+            e.target == HitTarget::Radial(RadialHit::Petal(0))
+                && matches!(e.shape, cadence_gui::hit::HitShape::Rect(_))
+        })
+        .expect("Fader Sculpt capsule rect hit");
+    let bar_y = fader_entry.bounds.center()[1];
+    let from_x = fader_entry.bounds.x + fader_entry.bounds.w * 0.72;
+    let to_x = fader_entry.bounds.x + fader_entry.bounds.w * 0.22;
 
     let drag_res = ctrl.apply_synthetic_gesture(
         SyntheticPointerGesture::Drag {
@@ -1801,26 +1796,36 @@ fn right_click_mixer_sculpt_strip_drag_scrubs_fader_with_single_undo_and_backdro
     let gain_after_drag = app.read_param_native(gain_addr).unwrap();
     assert!(
         gain_after_drag < gain_before - 0.1,
-        "dragging Fader ParamBar left must lower gain: before={gain_before}, after={gain_after_drag}"
+        "dragging Fader Sculpt capsule left must lower gain: before={gain_before}, after={gain_after_drag}"
     );
 
-    // 5. Click Backdrop closes the Context Menu cleanly.
-    let (frame_after, dl_after) = render_frame(&app);
-    let card_bounds = dl_after
+    // 4. Press `;` on the focused Fader Sculpt petal to open its Bind sub-ring, then click Crown to pop back!
+    app.press_keys([";"]).unwrap();
+    assert_eq!(app.radial().unwrap().stack.len(), 2);
+    let (frame_bind, dl_bind) = render_frame(&app);
+    let crown_entry = dl_bind
         .hits()
-        .find_target(HitTarget::ContextMenu(
-            cadence_gui::hit::ContextMenuHit::Card,
-        ))
-        .expect("ContextMenu Card hit entry")
-        .bounds;
-    let outside_x = if card_bounds.x > 24.0 {
-        12.0
-    } else {
-        card_bounds.right() + 24.0
-    };
+        .find_target(HitTarget::Radial(RadialHit::Crown))
+        .expect("Radial Crown hit entry");
+    let [cx, cy] = crown_entry.bounds.center();
     ctrl.apply_synthetic_gesture(
         SyntheticPointerGesture::Click {
-            x: outside_x,
+            x: cx,
+            y: cy,
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &frame_bind,
+        dl_bind.hits(),
+    );
+    assert_eq!(app.radial().unwrap().stack.len(), 1);
+
+    // 5. Click empty Chrome backdrop closes the Radial cleanly.
+    let (frame_after, dl_after) = render_frame(&app);
+    ctrl.apply_synthetic_gesture(
+        SyntheticPointerGesture::Click {
+            x: 12.0,
             y: 12.0,
             button: PointerButtonKind::Left,
             mods: PointerMods::default(),
@@ -1830,7 +1835,7 @@ fn right_click_mixer_sculpt_strip_drag_scrubs_fader_with_single_undo_and_backdro
         dl_after.hits(),
     );
     assert_eq!(app.mode_name(), "NORMAL");
-    assert!(app.context_menu().is_none());
+    assert!(app.radial().is_none());
 
     // 6. Single Undo restores the exact pre-drag Fader gain (confirming all 8 drag frames
     // coalesced into ONE Undo entry) and leaves nothing further to undo.
@@ -1841,6 +1846,6 @@ fn right_click_mixer_sculpt_strip_drag_scrubs_fader_with_single_undo_and_backdro
     );
     assert!(
         !app.apply(Action::Undo).unwrap().changed,
-        "no residual undo entries should remain from the coalesced ParamBar drag"
+        "no residual undo entries should remain from the coalesced Sculpt petal drag"
     );
 }

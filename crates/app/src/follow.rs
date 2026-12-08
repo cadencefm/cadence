@@ -1,5 +1,5 @@
 //! Session viewport following never changes the musical editing coordinates.
-use super::{App, EditScope, KeyCode, KeyEvent, Mode, Workspace};
+use super::{App, EditScope, KeyCode, KeyEvent, Workspace};
 use cadence_core::follow::{arrange_page, FollowMode, FollowPage};
 use cadence_core::material::{Edit, Id, Project, MAX_BARS};
 use cadence_core::playback::{LiveProjection, PlaybackClock, PlaybackRequest, PlaybackScope};
@@ -167,7 +167,7 @@ impl App {
         if ws == Workspace::Mixer || key.modifiers.contains(crate::KeyModifiers::ALT) {
             return;
         }
-        if self.input.mode == Mode::Edit {
+        if self.is_edit() {
             let edit_nav = matches!(key.code, KeyCode::Char('w' | 'b' | '{' | '}'))
                 && ws == Workspace::Pattern;
             let edit_sculpt = matches!(
