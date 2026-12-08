@@ -119,11 +119,7 @@ pub fn compute_radial_layout(
     let raw_anchor = match view.anchor {
         RadialAnchor::Screen(pt) if pt[0].is_finite() && pt[1].is_finite() => pt,
         RadialAnchor::Screen(_) | RadialAnchor::FocusedDeck => {
-            if view.compact {
-                focused_deck_rect.map_or_else(|| viewport.center(), Rect::center)
-            } else {
-                viewport.center()
-            }
+            focused_deck_rect.map_or_else(|| viewport.center(), Rect::center)
         }
     };
 
@@ -133,20 +129,34 @@ pub fn compute_radial_layout(
         .iter()
         .any(|p| matches!(p.kind, RadialPetalKindView::Sculpt { .. }));
 
-    let action_h = (28.0 * s).max(theme.font.body * 1.85).ceil();
-    let sculpt_h = (44.0 * s).max(theme.font.body * 2.85).ceil();
-    let base_w = if has_sculpt {
-        (178.0 * s).ceil()
-    } else {
-        (152.0 * s).ceil()
-    };
-    let max_w = (256.0 * s).ceil();
+    // Adaptively scale down radial orbit & capsule extents when `viewport` is compact relative to `ui_scale`
+    // (e.g. `800x520` minimum window at `150%` UI scale) so all capsules and the crown fit cleanly on screen.
+    let fit_v = ((viewport.h - 24.0).max(240.0) / (460.0 * s)).clamp(0.54, 1.0);
+    let fit_h = ((viewport.w - 24.0).max(320.0) / (680.0 * s)).clamp(0.58, 1.0);
+    let fit = fit_v.min(fit_h);
+    let es = s * fit;
 
-    let inner_void_r = ((if view.compact { 38.0 } else { 44.0 }) * s).ceil();
-    let density_boost = (n.saturating_sub(4) as f32) * 11.0 * s;
-    let sculpt_boost = if has_sculpt { 18.0 * s } else { 0.0 };
-    let orbit_r =
-        ((if view.compact { 84.0 } else { 94.0 }) * s + density_boost + sculpt_boost) * bloom;
+    let action_h = (28.0 * es)
+        .max((theme.font.body * 1.65).min(28.0 * s))
+        .ceil();
+    let sculpt_h = (44.0 * es)
+        .max((theme.font.body * 2.55).min(44.0 * s))
+        .ceil();
+    let max_w = ((256.0 * es).min((viewport.w * 0.34).max(128.0))).ceil();
+    let base_w = (if has_sculpt {
+        (178.0 * es).ceil()
+    } else {
+        (152.0 * es).ceil()
+    })
+    .min(max_w);
+
+    let inner_void_r = ((if view.compact { 38.0 } else { 44.0 }) * es).ceil();
+    let density_boost = (n.saturating_sub(4) as f32) * 11.0 * es;
+    let sculpt_boost = if has_sculpt { 18.0 * es } else { 0.0 };
+    let max_orbit_y = ((viewport.h - sculpt_h * 2.0 - 72.0 * fit) * 0.5).max(inner_void_r + 18.0);
+    let orbit_r = (((if view.compact { 84.0 } else { 94.0 }) * es + density_boost + sculpt_boost)
+        .min(max_orbit_y))
+        * bloom;
 
     // Measure individual capsule rects before collision relaxation around origin (0, 0).
     let mut local_rects = Vec::with_capacity(n);
@@ -172,8 +182,8 @@ pub fn compute_radial_layout(
     }
 
     // Pairwise AABB collision relaxation + hollow-center exclusion (6 deterministic passes).
-    let min_gap = (6.0 * s).ceil();
-    let void_clear_r = inner_void_r + 4.0 * s;
+    let min_gap = (6.0 * es).max(4.0).ceil();
+    let void_clear_r = inner_void_r + 4.0 * es;
     for _ in 0..6 {
         // 1. Push capsules clear of the hollow focal void.
         for (idx, r) in local_rects.iter_mut().enumerate() {
@@ -220,11 +230,11 @@ pub fn compute_radial_layout(
     }
 
     // Crown capsule sits cleanly above the topmost petal (or above the orbit ring when empty).
-    let (crown_w, crown_h) = measure_crown_size(view, s, ui, theme);
+    let (crown_w, crown_h) = measure_crown_size(view, es, ui, theme, viewport.w);
     let min_petal_y = local_rects.iter().map(|r| r.y).fold(-orbit_r, f32::min);
     let local_crown = Rect::new(
         -crown_w * 0.5,
-        min_petal_y - crown_h - (10.0 * s).ceil(),
+        min_petal_y - crown_h - (8.0 * es).max(5.0).ceil(),
         crown_w,
         crown_h,
     );
@@ -241,37 +251,100 @@ pub fn compute_radial_layout(
         max_y = max_y.max(r.bottom());
     }
 
-    let margin_x = (12.0 * s).ceil();
-    let margin_top = (58.0 * s).min(viewport.h * 0.16).ceil();
-    let margin_bot = (46.0 * s).min(viewport.h * 0.14).ceil();
+    let outer_pad = 6.0_f32;
+    let outer_left = viewport.x + outer_pad;
+    let outer_right = (viewport.right() - outer_pad).max(outer_left + 1.0);
+    let outer_top = viewport.y + outer_pad;
+    let outer_bot = (viewport.bottom() - outer_pad).max(outer_top + 1.0);
+
+    let margin_x = (12.0 * es).ceil();
+    let margin_top = (58.0 * es).min(viewport.h * 0.12).ceil();
+    let margin_bot = (46.0 * es).min(viewport.h * 0.11).ceil();
     let safe_left = viewport.x + margin_x;
     let safe_right = (viewport.right() - margin_x).max(safe_left + 1.0);
     let safe_top = viewport.y + margin_top;
     let safe_bot = (viewport.bottom() - margin_bot).max(safe_top + 1.0);
 
-    let mut cx = raw_anchor[0];
-    let mut cy = raw_anchor[1];
-    if cx + min_x < safe_left {
-        cx = safe_left - min_x;
-    } else if cx + max_x > safe_right {
-        cx = safe_right - max_x;
-    }
-    if cy + min_y < safe_top {
-        cy = safe_top - min_y;
-    } else if cy + max_y > safe_bot {
-        cy = safe_bot - max_y;
-    }
+    let span_w = max_x - min_x;
+    let span_h = max_y - min_y;
+    let cx = if span_w <= safe_right - safe_left {
+        raw_anchor[0].clamp(safe_left - min_x, safe_right - max_x)
+    } else if span_w <= outer_right - outer_left {
+        raw_anchor[0].clamp(outer_left - min_x, outer_right - max_x)
+    } else {
+        0.5 * (outer_left + outer_right) - 0.5 * (min_x + max_x)
+    };
+    let cy = if span_h <= safe_bot - safe_top {
+        raw_anchor[1].clamp(safe_top - min_y, safe_bot - max_y)
+    } else if span_h <= outer_bot - outer_top {
+        raw_anchor[1].clamp(outer_top - min_y, outer_bot - max_y)
+    } else {
+        0.5 * (outer_top + outer_bot) - 0.5 * (min_y + max_y)
+    };
 
-    let crown_rect = Rect::new(
-        (cx + local_crown.x).round(),
-        (cy + local_crown.y).round(),
+    let clamp_rect_in_viewport = |r: Rect| -> Rect {
+        let w = r.w.min((outer_right - outer_left).max(1.0));
+        let h = r.h.min((outer_bot - outer_top).max(1.0));
+        let x = r.x.clamp(outer_left, (outer_right - w).max(outer_left));
+        let y = r.y.clamp(outer_top, (outer_bot - h).max(outer_top));
+        Rect::new(x.round(), y.round(), w, h)
+    };
+
+    let crown_rect = clamp_rect_in_viewport(Rect::new(
+        cx + local_crown.x,
+        cy + local_crown.y,
         local_crown.w,
         local_crown.h,
-    );
-    let petal_rects: Vec<Rect> = local_rects
+    ));
+    let mut petal_rects: Vec<Rect> = local_rects
         .into_iter()
-        .map(|r| Rect::new((cx + r.x).round(), (cy + r.y).round(), r.w, r.h))
+        .map(|r| clamp_rect_in_viewport(Rect::new(cx + r.x, cy + r.y, r.w, r.h)))
         .collect();
+
+    // Final viewport-bounded separation pass in case extreme outer-edge clamping nudged any capsule inward.
+    for _ in 0..4 {
+        for r in &mut petal_rects {
+            let inter_c = r.expand(2.0).intersect(crown_rect.expand(2.0));
+            if !inter_c.is_empty() {
+                r.y = (crown_rect.bottom() + 4.0)
+                    .min((outer_bot - r.h).max(outer_top))
+                    .round();
+            }
+        }
+        for i in 0..n {
+            for j in (i + 1)..n {
+                let a = petal_rects[i];
+                let b = petal_rects[j];
+                let ox = (a.right().min(b.right()) - a.x.max(b.x)) + 4.0;
+                let oy = (a.bottom().min(b.bottom()) - a.y.max(b.y)) + 4.0;
+                if ox > 0.0 && oy > 0.0 {
+                    if oy <= ox * 1.25 {
+                        let sign = if (a.y + a.h * 0.5) <= (b.y + b.h * 0.5) {
+                            -1.0
+                        } else {
+                            1.0
+                        };
+                        let shift = oy * 0.5;
+                        petal_rects[i] =
+                            clamp_rect_in_viewport(Rect::new(a.x, a.y + sign * shift, a.w, a.h));
+                        petal_rects[j] =
+                            clamp_rect_in_viewport(Rect::new(b.x, b.y - sign * shift, b.w, b.h));
+                    } else {
+                        let sign = if (a.x + a.w * 0.5) <= (b.x + b.w * 0.5) {
+                            -1.0
+                        } else {
+                            1.0
+                        };
+                        let shift = ox * 0.5;
+                        petal_rects[i] =
+                            clamp_rect_in_viewport(Rect::new(a.x + sign * shift, a.y, a.w, a.h));
+                        petal_rects[j] =
+                            clamp_rect_in_viewport(Rect::new(b.x - sign * shift, b.y, b.w, b.h));
+                    }
+                }
+            }
+        }
+    }
     let outer_wedge_r = (orbit_r + max_w * 0.55).max(inner_void_r + 24.0);
 
     RadialLayout {
@@ -334,12 +407,22 @@ fn measure_petal_size(
     }
 }
 
-fn measure_crown_size(view: &RadialHaloView, s: f32, ui: &UiMetrics, theme: &Theme) -> (f32, f32) {
+fn measure_crown_size(
+    view: &RadialHaloView,
+    s: f32,
+    ui: &UiMetrics,
+    theme: &Theme,
+    viewport_w: f32,
+) -> (f32, f32) {
     let has_second_line = view.value_input_text.is_some() || view.subtitle.is_some();
     let h = if has_second_line {
-        (40.0 * s).max(theme.font.body * 2.55).ceil()
+        (40.0 * s)
+            .max((theme.font.body * 2.35).min(40.0 * ui.ui_scale))
+            .ceil()
     } else {
-        (26.0 * s).max(theme.font.body * 1.70).ceil()
+        (26.0 * s)
+            .max((theme.font.body * 1.55).min(26.0 * ui.ui_scale))
+            .ceil()
     };
     let crumb_str = if view.breadcrumb.len() > 1 {
         view.breadcrumb.join(" ▸ ")
@@ -359,8 +442,9 @@ fn measure_crown_size(view: &RadialHaloView, s: f32, ui: &UiMetrics, theme: &The
     } else {
         0.0
     };
+    let max_crown_w = (380.0 * s).min((viewport_w - 24.0).max(160.0));
     let w = (top_w.max(bot_w) + 28.0 * s)
-        .clamp(136.0 * s, 380.0 * s)
+        .clamp((136.0 * s).min(max_crown_w), max_crown_w)
         .ceil();
     (w, h)
 }
@@ -1048,5 +1132,40 @@ mod tests {
         assert_eq!(radial_sector_for_ray(c, [440.0, 300.0], 8), Some(2)); // 3 o'clock
         assert_eq!(radial_sector_for_ray(c, [400.0, 340.0], 8), Some(4)); // 6 o'clock
         assert_eq!(radial_sector_for_ray(c, [360.0, 300.0], 8), Some(6)); // 9 o'clock
+    }
+
+    #[test]
+    fn radial_layout_anchors_to_focused_deck_and_fits_min_window_at_150_ui_scale() {
+        let viewport = Rect::new(0.0, 0.0, 800.0, 520.0);
+        let focused_deck = Rect::new(8.0, 260.0, 520.0, 200.0);
+        let ui = UiMetrics::for_family(viewport, 1.50, FontFamily::default());
+        let theme = Theme::studio_light().with_font_tokens(ui.font);
+        let mut halo = sample_halo(8, RadialAnchor::FocusedDeck, true);
+        halo.compact = false;
+        let layout = compute_radial_layout(viewport, Some(focused_deck), &halo, &ui, 1.0, &theme);
+
+        assert_eq!(layout.raw_anchor, focused_deck.center());
+        assert!(
+            layout.crown_rect.x >= 0.0
+                && layout.crown_rect.right() <= viewport.w
+                && layout.crown_rect.y >= 0.0
+                && layout.crown_rect.bottom() <= viewport.h,
+            "crown escaped 800x520 @ 150% viewport: {:?}",
+            layout.crown_rect
+        );
+        for (i, r) in layout.petal_rects.iter().enumerate() {
+            assert!(
+                r.x >= 0.0 && r.right() <= viewport.w && r.y >= 0.0 && r.bottom() <= viewport.h,
+                "petal {i} escaped 800x520 @ 150% viewport: {r:?}"
+            );
+            for (j, other) in layout.petal_rects.iter().enumerate().skip(i + 1) {
+                let ox = r.right().min(other.right()) - r.x.max(other.x);
+                let oy = r.bottom().min(other.bottom()) - r.y.max(other.y);
+                assert!(
+                    ox <= 0.5 || oy <= 0.5,
+                    "800x520 @ 150% petals {i} & {j} overlap ({ox:.1}x{oy:.1})"
+                );
+            }
+        }
     }
 }

@@ -53,10 +53,21 @@ impl PointerController {
             // raw `dy` mice (Linux/Windows) and OS-swapped `dx` devices (macOS).
             let raw = if dx.abs() >= dy.abs() { dx } else { dy };
             let horiz = -raw;
-            PointerOp::ScrollDeck {
-                deck,
-                delta_x: horiz,
-                delta_y: 0.0,
+            let over_rack_param_pills = hits
+                .hit_test(x, y)
+                .is_some_and(|e| matches!(e.target, HitTarget::Rack(RackHit::ControlRow(_))));
+            if over_rack_param_pills {
+                PointerOp::ScrollDeck {
+                    deck,
+                    delta_x: 0.0,
+                    delta_y: horiz,
+                }
+            } else {
+                PointerOp::ScrollDeck {
+                    deck,
+                    delta_x: horiz,
+                    delta_y: 0.0,
+                }
             }
         } else {
             PointerOp::ScrollDeck {

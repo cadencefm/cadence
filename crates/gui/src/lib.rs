@@ -613,7 +613,7 @@ impl FrameCapture for LiveFrameCapture<'_> {
                 .window
                 .set_cursor(res.cursor.to_winit_cursor_icon());
         }
-        if res.outcome.changed {
+        if res.outcome.changed || res.redraw {
             self.gpu.hits_valid = false;
         }
         Some(res)
@@ -965,7 +965,9 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
                     return;
                 }
                 if polled.redraw {
-                    if let Some((lw, lh)) = self.gpu.as_ref().map(WindowGpu::logical_size) {
+                    if let Some(gpu) = &mut self.gpu {
+                        gpu.hits_valid = false;
+                        let (lw, lh) = gpu.logical_size();
                         self.update_viewport_metrics(lw, lh);
                     }
                     self.redraw_needed = true;
@@ -1109,6 +1111,10 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
                 }
             }
             WindowEvent::Resized(size) => {
+                if self.pointer.cancel_active_drag(self.app) {
+                    self.set_cursor_if_changed(PointerCursorKind::Default);
+                }
+                self.scroll_px_accum = [0.0, 0.0];
                 let logical_size = if let Some(gpu) = &mut self.gpu {
                     gpu.resize(size.width, size.height);
                     if size.width > 0 && size.height > 0 {
@@ -1128,6 +1134,10 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
                 self.redraw_needed = true;
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                if self.pointer.cancel_active_drag(self.app) {
+                    self.set_cursor_if_changed(PointerCursorKind::Default);
+                }
+                self.scroll_px_accum = [0.0, 0.0];
                 let logical_size = if let Some(gpu) = &mut self.gpu {
                     let size = gpu.window.inner_size();
                     gpu.resize(size.width, size.height);

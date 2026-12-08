@@ -1657,6 +1657,167 @@ fn draw_notes_roll(
     }
 }
 
+struct PhraseComposeHaloGeometry {
+    rcx: f32,
+    rcy: f32,
+    ring_rx: f32,
+    ring_ry: f32,
+    dur_rect: Rect,
+    petal_rects: Vec<Rect>,
+    top_lines: Vec<String>,
+}
+
+fn compute_phrase_compose_halo_geometry(
+    pitch_grid: Rect,
+    comp: &ComposeContinuationView,
+    note_head: [f32; 2],
+    theme: &Theme,
+) -> PhraseComposeHaloGeometry {
+    let safe_roll = pitch_grid.inset(4.0, 4.0);
+    let ph = 26.0_f32
+        .min((pitch_grid.h * 0.20).max(20.0))
+        .min((safe_roll.h * 0.24).max(18.0));
+    let top_fz = (theme.font.small - 1.0).max(8.5);
+    let sub_fz = (theme.font.small - 2.5).max(7.5);
+    let top_cw = theme.char_width(top_fz);
+    let sub_cw = theme.char_width(sub_fz);
+
+    let ring_ry = 86.0_f32
+        .min((safe_roll.h - ph - 8.0).max(40.0) * 0.48)
+        .max(38.0);
+    let ring_rx = (ring_ry * 1.75 + 28.0)
+        .min((safe_roll.w * 0.30).max(88.0))
+        .max(ring_ry + 18.0);
+
+    let pad_x = (ring_rx + 78.0).min(safe_roll.w * 0.48);
+    let pad_y = (ring_ry + ph * 0.55 + 4.0).min(safe_roll.h * 0.48);
+    let rcx = note_head[0].clamp(
+        (safe_roll.x + pad_x).min(safe_roll.center()[0]),
+        (safe_roll.right() - pad_x).max(safe_roll.center()[0]),
+    );
+    let rcy = note_head[1].clamp(
+        (safe_roll.y + pad_y).min(safe_roll.center()[1]),
+        (safe_roll.bottom() - pad_y).max(safe_roll.center()[1]),
+    );
+
+    let dur_txt = &comp.dur_label;
+    let dur_font = (theme.font.small - 2.0).max(8.5);
+    let dur_w = (dur_txt.chars().count() as f32 * theme.char_width(dur_font) + 12.0).max(34.0);
+    let dur_rect = Rect::new(rcx - dur_w * 0.5, rcy - 8.5, dur_w, 17.0);
+
+    let mut rects: Vec<Rect> = Vec::with_capacity(comp.petals.len());
+    let mut top_lines: Vec<String> = Vec::with_capacity(comp.petals.len());
+    let max_pw = (safe_roll.w * 0.22).clamp(72.0, 104.0);
+
+    for petal in &comp.petals {
+        let top_txt = format!("[{}] {}", petal.key, petal.preview_label);
+        let w_top = top_txt.chars().count() as f32 * top_cw;
+        let w_sub = petal.label.chars().count() as f32 * sub_cw;
+        let pw = (w_top.max(w_sub) + 12.0).clamp(66.0, max_pw);
+        let rad = petal.angle_deg.to_radians();
+        let cos_a = rad.cos();
+        let sin_a = rad.sin();
+        let ax = rcx + ring_rx * cos_a;
+        let ay = rcy + ring_ry * sin_a;
+        let raw_x = if cos_a > 0.25 {
+            ax - pw * 0.22
+        } else if cos_a < -0.25 {
+            ax - pw * 0.78
+        } else {
+            ax - pw * 0.50
+        };
+        let px = raw_x.clamp(safe_roll.x, (safe_roll.right() - pw).max(safe_roll.x));
+        let py = (ay - ph * 0.5).clamp(safe_roll.y, (safe_roll.bottom() - ph).max(safe_roll.y));
+        rects.push(Rect::new(px, py, pw, ph));
+        top_lines.push(top_txt);
+    }
+
+    let head_clear = Rect::new(note_head[0] - 14.0, note_head[1] - 8.0, 28.0, 16.0);
+    let center_clear = dur_rect.expand(4.0);
+    let gap = 3.0_f32;
+
+    for _ in 0..14 {
+        for i in 0..rects.len() {
+            for avoid in [center_clear, head_clear] {
+                let inter = rects[i].intersect(avoid);
+                if !inter.is_empty() {
+                    let dx_norm = inter.w / rects[i].w.max(1.0);
+                    let dy_norm = inter.h / rects[i].h.max(1.0);
+                    if dx_norm <= dy_norm {
+                        let sign = if rects[i].center()[0] < avoid.center()[0] {
+                            -1.0
+                        } else {
+                            1.0
+                        };
+                        let pw = rects[i].w;
+                        rects[i].x = (rects[i].x + sign * (inter.w + 3.0))
+                            .clamp(safe_roll.x, (safe_roll.right() - pw).max(safe_roll.x));
+                    } else {
+                        let sign = if rects[i].center()[1] < avoid.center()[1] {
+                            -1.0
+                        } else {
+                            1.0
+                        };
+                        rects[i].y = (rects[i].y + sign * (inter.h + 3.0))
+                            .clamp(safe_roll.y, (safe_roll.bottom() - ph).max(safe_roll.y));
+                    }
+                }
+            }
+
+            for j in (i + 1)..rects.len() {
+                let a = rects[i];
+                let b = rects[j];
+                let ox = (a.right().min(b.right()) - a.x.max(b.x)) + gap;
+                let oy = (a.bottom().min(b.bottom()) - a.y.max(b.y)) + gap;
+                if ox > 0.0 && oy > 0.0 {
+                    let avg_w = 0.5 * (a.w + b.w).max(1.0);
+                    let avg_h = 0.5 * (a.h + b.h).max(1.0);
+                    let y_pinned = (a.y <= safe_roll.y + 0.5
+                        && b.bottom() >= safe_roll.bottom() - 0.5)
+                        || (b.y <= safe_roll.y + 0.5 && a.bottom() >= safe_roll.bottom() - 0.5)
+                        || (a.y <= safe_roll.y + 0.5 && b.y <= safe_roll.y + 0.5)
+                        || (a.bottom() >= safe_roll.bottom() - 0.5
+                            && b.bottom() >= safe_roll.bottom() - 0.5);
+                    let prefer_x = y_pinned || (ox / avg_w) <= (oy / avg_h) * 1.15;
+                    if prefer_x {
+                        let push = ox * 0.55;
+                        let sign = if a.center()[0] <= b.center()[0] {
+                            -1.0
+                        } else {
+                            1.0
+                        };
+                        rects[i].x = (a.x + sign * push)
+                            .clamp(safe_roll.x, (safe_roll.right() - a.w).max(safe_roll.x));
+                        rects[j].x = (b.x - sign * push)
+                            .clamp(safe_roll.x, (safe_roll.right() - b.w).max(safe_roll.x));
+                    } else {
+                        let push = oy * 0.55;
+                        let sign = if a.center()[1] <= b.center()[1] {
+                            -1.0
+                        } else {
+                            1.0
+                        };
+                        rects[i].y = (a.y + sign * push)
+                            .clamp(safe_roll.y, (safe_roll.bottom() - ph).max(safe_roll.y));
+                        rects[j].y = (b.y - sign * push)
+                            .clamp(safe_roll.y, (safe_roll.bottom() - ph).max(safe_roll.y));
+                    }
+                }
+            }
+        }
+    }
+
+    PhraseComposeHaloGeometry {
+        rcx,
+        rcy,
+        ring_rx,
+        ring_ry,
+        dur_rect,
+        petal_rects: rects,
+        top_lines,
+    }
+}
+
 fn draw_phrase_compose_halo(
     dl: &mut DisplayList,
     pitch_grid: Rect,
@@ -1667,23 +1828,12 @@ fn draw_phrase_compose_halo(
     if pitch_grid.w < 160.0 || pitch_grid.h < 72.0 || comp.petals.is_empty() {
         return;
     }
-    let ring_r = 88.0_f32
-        .min(pitch_grid.h * 0.34)
-        .min(pitch_grid.w * 0.22)
-        .max(52.0);
-    let pad_x = ring_r + 48.0;
-    let pad_y = ring_r + 18.0;
-    let rcx = note_head[0].clamp(
-        (pitch_grid.x + pad_x).min(pitch_grid.center()[0]),
-        (pitch_grid.right() - pad_x).max(pitch_grid.center()[0]),
-    );
-    let rcy = note_head[1].clamp(
-        (pitch_grid.y + pad_y).min(pitch_grid.center()[1]),
-        (pitch_grid.bottom() - pad_y).max(pitch_grid.center()[1]),
-    );
+    let geom = compute_phrase_compose_halo_geometry(pitch_grid, comp, note_head, theme);
+    let rcx = geom.rcx;
+    let rcy = geom.rcy;
 
     dl.with_clip(pitch_grid, |dl| {
-        let aura_r = ring_r * 1.15;
+        let aura_r = geom.ring_rx.max(geom.ring_ry) * 1.05;
         dl.quad(
             Rect::new(rcx - aura_r, rcy - aura_r, aura_r * 2.0, aura_r * 2.0),
             QuadStyle::radial_glow(theme.dimmed(theme.accent.edit, 0.10), aura_r, 0.0),
@@ -1702,7 +1852,7 @@ fn draw_phrase_compose_halo(
             );
         }
 
-        let dash_count = 32usize;
+        let dash_count = 36usize;
         let dash_step = TAU / dash_count as f32;
         let dash_arc = dash_step * 0.45;
         let orbit_col = theme.dimmed(theme.accent.edit, 0.42);
@@ -1711,8 +1861,14 @@ fn draw_phrase_compose_halo(
             let a1 = a0 + dash_arc;
             dl.polyline(
                 &[
-                    (rcx + ring_r * a0.cos(), rcy + ring_r * a0.sin()),
-                    (rcx + ring_r * a1.cos(), rcy + ring_r * a1.sin()),
+                    (
+                        rcx + geom.ring_rx * 0.88 * a0.cos(),
+                        rcy + geom.ring_ry * 0.92 * a0.sin(),
+                    ),
+                    (
+                        rcx + geom.ring_rx * 0.88 * a1.cos(),
+                        rcy + geom.ring_ry * 0.92 * a1.sin(),
+                    ),
                 ],
                 1.1,
                 orbit_col,
@@ -1724,8 +1880,7 @@ fn draw_phrase_compose_halo(
         // Center duration badge pill (`1/16`, `1/12T`, `3/16.`).
         let dur_txt = &comp.dur_label;
         let dur_font = (theme.font.small - 2.0).max(8.5);
-        let dur_w = (dur_txt.chars().count() as f32 * theme.char_width(dur_font) + 12.0).max(34.0);
-        let dur_rect = Rect::new(rcx - dur_w * 0.5, rcy - 8.5, dur_w, 17.0);
+        let dur_rect = geom.dur_rect;
         let (dbg, dborder, dfg) = theme.pill_colors(theme.accent.edit, true);
         dl.panel(dur_rect, dbg, dborder, 8.5, 1.0, 0.12);
         dl.text(
@@ -1737,87 +1892,23 @@ fn draw_phrase_compose_halo(
             TextAlign::Center,
         );
 
-        let safe_roll = pitch_grid.inset(4.0, 4.0);
-        let ph = 28.0_f32.min((pitch_grid.h * 0.26).max(22.0));
-        let top_fz = (theme.font.small - 1.0).max(9.0);
-        let sub_fz = (theme.font.small - 2.5).max(8.0);
-        let top_cw = theme.char_width(top_fz);
-        let sub_cw = theme.char_width(sub_fz);
-
-        let mut rects: Vec<Rect> = Vec::with_capacity(comp.petals.len());
-        let mut top_lines: Vec<String> = Vec::with_capacity(comp.petals.len());
-        let mut colors: Vec<Color> = Vec::with_capacity(comp.petals.len());
-
-        for petal in &comp.petals {
-            let top_txt = format!("[{}] {}", petal.key, petal.preview_label);
-            let w_top = top_txt.chars().count() as f32 * top_cw;
-            let w_sub = petal.label.chars().count() as f32 * sub_cw;
-            let pw = (w_top.max(w_sub) + 14.0).clamp(72.0, 108.0);
-            let rad = petal.angle_deg.to_radians();
-            let px = (rcx + (ring_r * 1.12) * rad.cos() - pw * 0.5)
-                .clamp(safe_roll.x, (safe_roll.right() - pw).max(safe_roll.x));
-            let py = (rcy + (ring_r * 1.05) * rad.sin() - ph * 0.5)
-                .clamp(safe_roll.y, (safe_roll.bottom() - ph).max(safe_roll.y));
-            let pcol = match petal.degree_delta {
+        let top_fz = (theme.font.small - 1.0).max(8.5);
+        let sub_fz = (theme.font.small - 2.5).max(7.5);
+        let rects = &geom.petal_rects;
+        let ph = rects.first().map_or(24.0, |r| r.h);
+        let top_lines = &geom.top_lines;
+        let colors: Vec<Color> = comp
+            .petals
+            .iter()
+            .map(|petal| match petal.degree_delta {
                 None => theme.badges.bypass,
                 Some(0) => theme.accent.focus,
                 Some(1 | 2) => theme.accent.routing,
                 Some(4 | -4) => theme.accent.playhead,
                 Some(d) if d >= 7 => theme.accent.modulation,
                 Some(_) => theme.accent.edit,
-            };
-            rects.push(Rect::new(px, py, pw, ph));
-            top_lines.push(top_txt);
-            colors.push(pcol);
-        }
-
-        let head_clear = Rect::new(note_head[0] - 18.0, note_head[1] - 9.0, 36.0, 18.0);
-        for _ in 0..10 {
-            for i in 0..rects.len() {
-                let inter_h = rects[i].intersect(head_clear);
-                if !inter_h.is_empty() {
-                    let dy = if rects[i].center()[1] <= note_head[1] {
-                        -(inter_h.h + 4.0)
-                    } else {
-                        inter_h.h + 4.0
-                    };
-                    rects[i].y = (rects[i].y + dy)
-                        .clamp(safe_roll.y, (safe_roll.bottom() - ph).max(safe_roll.y));
-                }
-                for j in (i + 1)..rects.len() {
-                    let inter = rects[i].expand(3.5).intersect(rects[j].expand(3.5));
-                    if !inter.is_empty() {
-                        if inter.w < inter.h {
-                            let push = inter.w * 0.52;
-                            let sign = if rects[i].center()[0] <= rects[j].center()[0] {
-                                -1.0
-                            } else {
-                                1.0
-                            };
-                            rects[i].x = (rects[i].x + sign * push).clamp(
-                                safe_roll.x,
-                                (safe_roll.right() - rects[i].w).max(safe_roll.x),
-                            );
-                            rects[j].x = (rects[j].x - sign * push).clamp(
-                                safe_roll.x,
-                                (safe_roll.right() - rects[j].w).max(safe_roll.x),
-                            );
-                        } else {
-                            let push = inter.h * 0.52;
-                            let sign = if rects[i].center()[1] <= rects[j].center()[1] {
-                                -1.0
-                            } else {
-                                1.0
-                            };
-                            rects[i].y = (rects[i].y + sign * push)
-                                .clamp(safe_roll.y, (safe_roll.bottom() - ph).max(safe_roll.y));
-                            rects[j].y = (rects[j].y - sign * push)
-                                .clamp(safe_roll.y, (safe_roll.bottom() - ph).max(safe_roll.y));
-                        }
-                    }
-                }
-            }
-        }
+            })
+            .collect();
 
         for (idx, pr) in rects.iter().enumerate() {
             let [pcx, pcy] = pr.center();
@@ -3254,5 +3345,67 @@ mod tests {
             .hits
             .find_target(HitTarget::Pattern(PatternHit::HarmonyOp(0)))
             .is_some());
+
+        // Verify all 9 `Phrase Bloom` petals and center duration badge separate without overlap
+        // across left, center, and right edge anchors even on a compact 145px-tall split roll.
+        let compact_roll = Rect::new(44.0, 64.0, 1180.0, 145.0);
+        let petals: Vec<cadence_app::view::ComposePetalView> =
+            cadence_app::phrase_bloom::COMPOSE_PETAL_SPECS
+                .iter()
+                .map(|s| cadence_app::view::ComposePetalView {
+                    key: s.key,
+                    angle_deg: s.angle_deg,
+                    label: s.label,
+                    degree_delta: s.degree_delta,
+                    preview_label: if s.degree_delta.is_some() {
+                        "G#dim".into()
+                    } else {
+                        "Rest".into()
+                    },
+                    target_pitches: vec![68, 71, 74],
+                })
+                .collect();
+        let comp = ComposeContinuationView {
+            anchor_step_rel: Some(0),
+            anchor_offset: 0.0,
+            anchor_midi: 60,
+            dur_ticks: 240,
+            dur_label: "1/16".into(),
+            dotted: false,
+            petals,
+        };
+        for anchor_x in [
+            compact_roll.x + 12.0,
+            compact_roll.center()[0],
+            compact_roll.right() - 12.0,
+        ] {
+            let geom = compute_phrase_compose_halo_geometry(
+                compact_roll,
+                &comp,
+                [anchor_x, compact_roll.center()[1]],
+                &theme,
+            );
+            for (i, r) in geom.petal_rects.iter().enumerate() {
+                assert!(
+                    r.x >= compact_roll.x
+                        && r.right() <= compact_roll.right()
+                        && r.y >= compact_roll.y
+                        && r.bottom() <= compact_roll.bottom(),
+                    "anchor_x={anchor_x} petal {i} escaped roll: {r:?}"
+                );
+                assert!(
+                    r.intersect(geom.dur_rect).is_empty(),
+                    "anchor_x={anchor_x} petal {i} overlapped center duration badge: {r:?} vs {:?}",
+                    geom.dur_rect
+                );
+                for (j, other) in geom.petal_rects.iter().enumerate().skip(i + 1) {
+                    let inter = r.intersect(*other);
+                    assert!(
+                        inter.w <= 0.5 || inter.h <= 0.5,
+                        "anchor_x={anchor_x} petals {i} & {j} overlap: {inter:?}"
+                    );
+                }
+            }
+        }
     }
 }

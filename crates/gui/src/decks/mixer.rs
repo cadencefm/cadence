@@ -1100,8 +1100,9 @@ fn draw_strip(
 
     // Stereo vertical -60..+6 dBFS studio VU meter (peak + RMS + pre-fader + optional bus correlation)
     // + Fader + optional dynamics GrMeter.
-    if meters_region.h >= 36.0 {
-        let mf = meters_region.inset(3.0, 4.0);
+    if meters_region.h >= 20.0 {
+        let v_inset = if meters_region.h >= 36.0 { 4.0 } else { 2.0 };
+        let mf = meters_region.inset(3.0, v_inset);
         let stereo_meter_w = 22.0;
         let meter_to_fader = 9.0;
         let fader_w = 10.0;

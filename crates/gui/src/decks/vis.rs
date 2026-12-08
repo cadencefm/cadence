@@ -200,29 +200,73 @@ pub(crate) fn draw_handle_callout_pill(
     bypassed: bool,
     theme: &Theme,
 ) {
+    let mut placed = Vec::new();
+    let _ = draw_handle_callout_pill_avoiding(
+        dl,
+        plot,
+        handle,
+        label,
+        accent,
+        bypassed,
+        &mut placed,
+        theme,
+    );
+}
+
+/// Draw a floating readout callout pill anchored above or below `handle` without overlapping
+/// any previously placed callout rects in `placed` (trying the opposite vertical side of `handle`
+/// first before eliding).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_handle_callout_pill_avoiding(
+    dl: &mut DisplayList,
+    plot: Rect,
+    handle: [f32; 2],
+    label: &str,
+    accent: Color,
+    bypassed: bool,
+    placed: &mut Vec<Rect>,
+    theme: &Theme,
+) -> Option<Rect> {
     if label.is_empty()
         || plot.w < 112.0
         || plot.h < 38.0
         || !handle[0].is_finite()
         || !handle[1].is_finite()
     {
-        return;
+        return None;
     }
     let tag_font = (theme.font.small - 2.0).max(8.5);
     let cw = theme.char_width(tag_font);
     let tag_w = (label.chars().count() as f32 * cw + 10.0).min((plot.w - 8.0).max(36.0));
-    let tag_h = 15.0;
+    let tag_h = (tag_font + 5.0).max(15.0);
     let tag_x = (handle[0] - tag_w * 0.5)
         .clamp(plot.x + 4.0, (plot.right() - tag_w - 4.0).max(plot.x + 4.0));
-    let tag_y = if handle[1] - plot.y >= tag_h + 10.0 {
-        handle[1] - tag_h - 8.0
+    let above_y = handle[1] - tag_h - 8.0;
+    let below_y = handle[1] + 9.0;
+    let can_above = above_y >= plot.y + 2.0;
+    let can_below = below_y + tag_h <= plot.bottom() - 2.0;
+
+    let candidates: [Option<f32>; 2] = if can_above {
+        [Some(above_y), can_below.then_some(below_y)]
     } else {
-        (handle[1] + 9.0).min(plot.bottom() - tag_h - 3.0)
+        [
+            Some(below_y.min((plot.bottom() - tag_h - 3.0).max(plot.y + 2.0))),
+            (handle[1] - plot.y >= tag_h + 4.0)
+                .then_some((handle[1] - tag_h - 4.0).max(plot.y + 2.0)),
+        ]
     };
-    let tag_rect = Rect::new(tag_x, tag_y, tag_w, tag_h);
+
+    let chosen = candidates.into_iter().flatten().find_map(|y| {
+        let rect = Rect::new(tag_x, y, tag_w, tag_h);
+        placed
+            .iter()
+            .all(|prev| prev.expand(3.0).intersect(rect).is_empty())
+            .then_some(rect)
+    })?;
+
     let col = if bypassed { theme.text.muted } else { accent };
     dl.panel(
-        tag_rect,
+        chosen,
         theme.translucent_overlay(0.94),
         theme.subtle_border(col),
         theme.radii.badge,
@@ -231,13 +275,15 @@ pub(crate) fn draw_handle_callout_pill(
     );
     let max_chars = ((tag_w - 6.0) / cw).max(1.0) as usize;
     dl.text(
-        tag_rect,
+        chosen,
         trim_label(label, max_chars),
         tag_font,
         true,
         col,
         TextAlign::Center,
     );
+    placed.push(chosen);
+    Some(chosen)
 }
 
 /// Draw a crisp glowing 2D control handle ring (analytical radial optical halo +

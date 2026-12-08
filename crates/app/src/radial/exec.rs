@@ -77,6 +77,9 @@ impl App {
                 "Staged change · Enter/f/S fire on the boundary · x discard · Esc keep staging"
                     .into()
             }
+            Some(RadialLeader::Go | RadialLeader::Window) => {
+                format!("{title} · press tag or ↑/↓/Tab · Enter run · Esc cancel")
+            }
             Some(_) => format!("{title} · press tag or j/k · Enter run · Esc cancel"),
             None if has_sculpt => format!(
                 "{title} · j/k move · h/l fine · H/L coarse · 0 reset · = exact · ; bind · Esc close"
@@ -1361,5 +1364,86 @@ mod tests {
         );
         app.press_keys(["Esc"]).unwrap();
         assert_eq!(app.mode_name(), "NORMAL");
+    }
+
+    #[test]
+    fn radial_focus_isolation_compose_tab_persistence_and_subring_hints() {
+        use crate::layout::DeckKind;
+        use cadence_core::material::{NodeBody, Project};
+        use cadence_core::mixer::ChannelParam;
+        use cadence_core::music::{NoteEvent, Pitch};
+
+        let mut app =
+            App::new_in_memory(Project::demo(), std::path::PathBuf::from("focus.json")).unwrap();
+        let notes_id = app
+            .project()
+            .nodes
+            .iter()
+            .find(|n| matches!(n.body, NodeBody::Notes { .. }))
+            .unwrap()
+            .id;
+        app.apply(Action::SelectNode { node: notes_id }).unwrap();
+
+        // 1. Layout preset 3 (`Pattern + Instrument + Output`): Pattern owns focus while Instrument
+        //    is visible in `Spot::Working`. Entering `e` Phrase Bloom on Pattern and pressing `;`
+        //    must open `PatternStep`, never the unfocused Instrument's `FocusedParam`.
+        app.press_keys(["z", "3", "e"]).unwrap();
+        assert_eq!(app.focused_deck_kind(), Some(DeckKind::Pattern));
+        assert_eq!(app.mode_name(), "EDIT");
+        app.press_keys([";"]).unwrap();
+        assert!(matches!(
+            app.radial().map(|r| r.target),
+            Some(RadialTarget::PatternStep { node_id, .. }) if node_id == notes_id
+        ));
+        app.press_keys(["Esc"]).unwrap();
+
+        // 2. Persistent `Phrase Bloom` Compose Halo across keyboard `Tab` deck switches:
+        //    write a note with `u`, `Tab` away and back to Pattern, and verify `Edit` resumes
+        //    so `u` writes another continuation step instead of firing Undo.
+        app.press_keys(["u"]).unwrap();
+        let rev_after_first_note = app.revision();
+        app.press_keys(["Tab", "Tab"]).unwrap();
+        assert_eq!(app.focused_deck_kind(), Some(DeckKind::Pattern));
+        assert_eq!(app.mode_name(), "EDIT");
+        app.press_keys(["u"]).unwrap();
+        assert!(app.revision() > rev_after_first_note);
+        assert!(!app.status.contains("Undid"));
+
+        // 3. Inline Console Mix (`e` on Mixer): `;` opens `FocusedParam` for the active strip fader.
+        app.press_keys(["Esc", "g", "m", "e", ";"]).unwrap();
+        assert!(matches!(
+            app.radial().map(|r| r.target),
+            Some(RadialTarget::FocusedParam {
+                address: ParamAddress::Channel {
+                    param: ChannelParam::Gain,
+                    ..
+                }
+            })
+        ));
+        app.press_keys(["Esc", "Esc"]).unwrap();
+
+        // 4. Nested sub-ring inside `Go` leader (`g -> + -> D`) displays sub-ring navigation hints.
+        app.press_keys(["g", "+", "D"]).unwrap();
+        assert!(app.radial().unwrap().stack.len() > 1);
+        let hints = app.hints();
+        assert!(
+            hints.iter().any(|(k, _)| k == "Bksp"),
+            "leader sub-ring hints must advertise Backspace up, got {hints:?}"
+        );
+        app.press_keys(["Esc"]).unwrap();
+
+        // 5. Creating a new note node and resetting document clears `pattern_compose`.
+        app.apply(Action::CreateNode {
+            name: Some("Fresh".into()),
+            body: NodeBody::Notes {
+                length_steps: 4,
+                events: vec![NoteEvent::note(0, Pitch::degree(1))],
+            },
+        })
+        .unwrap();
+        app.press_keys(["g", "p", "e"]).unwrap();
+        assert!(app.view_state.pattern_compose.active);
+        app.apply(Action::New { title: None }).unwrap();
+        assert!(!app.view_state.pattern_compose.active);
     }
 }

@@ -8,7 +8,7 @@
 //! - Sibling-lane pitched ghost note projection
 
 use crate::view::{ComposeContinuationView, ComposePetalView, GhostNoteView};
-use crate::{Action, App, EditScope, Outcome};
+use crate::{App, EditScope, Outcome};
 use anyhow::{bail, ensure, Context, Result};
 use cadence_core::material::{Edit, Id, NodeBody, NodeValue};
 use cadence_core::music::{
@@ -969,10 +969,14 @@ impl App {
         cursor: usize,
         period: usize,
     ) -> Option<ComposeContinuationView> {
-        let compose_on = self.view_state.pattern_compose.active
-            || (self.pattern_canvas_focused()
-                && self.overlays.is_empty()
-                && self.input.workspace_mode == crate::state::WorkspaceMode::Edit);
+        let compose_on = self.overlays.is_empty()
+            && !matches!(
+                self.input.workspace_mode,
+                crate::state::WorkspaceMode::Jam | crate::state::WorkspaceMode::Insert
+            )
+            && (self.view_state.pattern_compose.active
+                || (self.pattern_canvas_focused()
+                    && self.input.workspace_mode == crate::state::WorkspaceMode::Edit));
         if !compose_on {
             return None;
         }
@@ -1209,16 +1213,5 @@ impl App {
             }
         }
         ghosts
-    }
-
-    /// Cycle through editable Note patterns across lanes (`[` / `]` or lane/material switch)
-    /// without dropping an active `Phrase Bloom` Compose Halo.
-    pub fn apply_action_preserving_compose(&mut self, action: Action) -> Result<Outcome> {
-        let was_compose = self.view_state.pattern_compose.active;
-        let out = self.apply(action)?;
-        if was_compose {
-            self.view_state.pattern_compose.active = true;
-        }
-        Ok(out)
     }
 }

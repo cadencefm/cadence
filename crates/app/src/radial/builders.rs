@@ -332,13 +332,101 @@ impl App {
     }
 
     pub fn focused_automatable_control_param(&self) -> Option<ParamAddress> {
-        let controls = self.control_descriptors();
-        controls
-            .get(self.control_cursor)
-            .and_then(|c| match c.target {
-                ControlTarget::Param(addr) if addr.is_automatable() => Some(addr),
-                _ => None,
-            })
+        if self.deck_focused() {
+            if let Detail::Instrument(inst_id) = self.detail {
+                if self.rack_ui.tab == RackTab::Patchbay {
+                    return self
+                        .active_rack_zone(inst_id)
+                        .zip(self.rack_ui.patchbay_cable_id)
+                        .filter(|(zone, cid)| zone.cable(*cid).is_some())
+                        .map(|(zone, cable)| ParamAddress::Cable {
+                            instrument: inst_id,
+                            zone: zone.id,
+                            cable,
+                        });
+                }
+            }
+            let controls = self.control_descriptors();
+            return controls
+                .get(self.control_cursor)
+                .and_then(|c| match c.target {
+                    ControlTarget::Param(addr)
+                    | ControlTarget::SectionValue { address: addr, .. }
+                    | ControlTarget::InstanceValue { address: addr, .. }
+                        if addr.is_automatable() =>
+                    {
+                        Some(addr)
+                    }
+                    ControlTarget::SongFeel => Some(ParamAddress::Song {
+                        slot: ConductorSlotParam::Feel,
+                    }),
+                    _ => None,
+                });
+        }
+        if self.mixer_canvas_focused() {
+            let ch = self.selected_channel;
+            return match self.view_state.mixer_slot {
+                MixerSlot::Fader => Some(ParamAddress::Channel {
+                    channel: ch,
+                    param: ChannelParam::Gain,
+                }),
+                MixerSlot::Pan => Some(ParamAddress::Channel {
+                    channel: ch,
+                    param: ChannelParam::Pan,
+                }),
+                MixerSlot::Send(idx) => {
+                    self.mixer_focused_send(idx)
+                        .map(|(ch_id, target)| ParamAddress::Send {
+                            channel: ChannelRef::Channel(ch_id),
+                            target,
+                        })
+                }
+                MixerSlot::Insert(_) | MixerSlot::Output | MixerSlot::Duck(_) => None,
+            };
+        }
+        if self.sample_deck_focused() {
+            if self.sample_ui.toolbar_field == crate::state::SampleToolbarField::LoopXfade {
+                if let Some((instrument, zone, module)) = self
+                    .focused_sample_target()
+                    .or_else(|| self.resolve_sample_deck_target())
+                {
+                    return Some(ParamAddress::Module {
+                        instrument,
+                        zone,
+                        module,
+                        param: ModuleParam::LoopXfade,
+                    });
+                }
+            }
+            return None;
+        }
+        if self.pattern_canvas_focused()
+            && self.scope == EditScope::Definition
+            && !self.value_canvas()
+            && !self.can_edit_current_node_notes()
+        {
+            if let Some(node) = self.selected_node_object() {
+                if let Some(param) = node.body.primary_node_param() {
+                    return Some(ParamAddress::Node {
+                        node: node.id,
+                        param,
+                    });
+                }
+            }
+        }
+        if self.graph_focused() && self.view_state.graph_mode == crate::GraphMode::Composition {
+            if let Some(crate::view::CompositionTarget::Node(node_id)) =
+                self.selected_composition_target()
+            {
+                if let Some(param) = self.node(node_id).and_then(|n| n.body.primary_node_param()) {
+                    return Some(ParamAddress::Node {
+                        node: node_id,
+                        param,
+                    });
+                }
+            }
+        }
+        None
     }
 
     pub(crate) fn param_is_disabled_in_ui(&self, address: ParamAddress) -> bool {
@@ -2420,8 +2508,47 @@ impl App {
     }
 
     fn build_deck_generic_ring(&self, deck: DeckKind) -> RadialRing {
+        if deck == DeckKind::Output {
+            let petals = vec![
+                RadialPetal::action(
+                    'c',
+                    "Clear Clips",
+                    RadialCommand::TransportClearMeters,
+                    Some("tC".into()),
+                    false,
+                ),
+                RadialPetal::action(
+                    'o',
+                    "Hide Output Monitor",
+                    RadialCommand::GoDeck(DeckKind::Output),
+                    Some("go".into()),
+                    false,
+                ),
+                RadialPetal::action(
+                    'p',
+                    "Action Palette",
+                    RadialCommand::OpenPalette,
+                    Some(":".into()),
+                    false,
+                ),
+                RadialPetal::action(
+                    '?',
+                    "Open Guide",
+                    RadialCommand::OpenHelp,
+                    Some("HELP".into()),
+                    false,
+                ),
+            ];
+            return RadialRing::new(
+                "OUTPUT RADIAL",
+                Some("Master Output Monitor".into()),
+                petals,
+            );
+        }
+
         let mut petals = Vec::new();
-        if self.normal_scope().supports_edit_mode() {
+        let is_focused_deck = deck.focusable() && self.focused_deck_kind() == Some(deck);
+        if is_focused_deck && self.normal_scope().supports_edit_mode() {
             petals.push(RadialPetal::action(
                 'e',
                 "Enter Edit Mode",
@@ -2450,26 +2577,30 @@ impl App {
                 false,
             ));
         }
-        if let Some(address) = self.focused_automatable_control_param() {
+        if is_focused_deck {
+            if let Some(address) = self.focused_automatable_control_param() {
+                petals.push(RadialPetal::action(
+                    'i',
+                    "MIDI Learn",
+                    RadialCommand::MidiLearnParam { address },
+                    Some("CC".into()),
+                    false,
+                ));
+            }
+        }
+        if deck.focusable() {
             petals.push(RadialPetal::action(
-                'i',
-                "MIDI Learn",
-                RadialCommand::MidiLearnParam { address },
-                Some("CC".into()),
+                'f',
+                if self.layout.zoomed() {
+                    "Restore Split Layout"
+                } else {
+                    "Zoom Deck Full-Screen"
+                },
+                RadialCommand::ToggleDeckZoom,
+                Some("zz".into()),
                 false,
             ));
         }
-        petals.push(RadialPetal::action(
-            'f',
-            if self.layout.zoomed() {
-                "Restore Split Layout"
-            } else {
-                "Zoom Deck Full-Screen"
-            },
-            RadialCommand::ToggleDeckZoom,
-            Some("zz".into()),
-            false,
-        ));
         petals.push(RadialPetal::action(
             '?',
             "Open Guide",

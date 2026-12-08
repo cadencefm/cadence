@@ -3,7 +3,7 @@
 use super::super::{draw_badge_header, draw_card_panel};
 use crate::decks::vis::{
     draw_control_handle, draw_curve_corridor, draw_freq_ticks_and_grid, draw_handle_callout_pill,
-    draw_log_freq_grid, draw_zero_db_line,
+    draw_handle_callout_pill_avoiding, draw_log_freq_grid, draw_zero_db_line,
 };
 use crate::display::{build_curve_pts, sample_curve_y, trim_label, DisplayList, Rect, TextAlign};
 use crate::hit::{HitTarget, RackHit};
@@ -517,7 +517,7 @@ pub(super) fn draw_env_plot(
 
         let min_dx = (plot.w * 0.035).clamp(6.0, 14.0);
         let nodes = extract_env_breakpoints(&pts, min_dx);
-        let mut last_callout_x = f32::NEG_INFINITY;
+        let mut placed_callouts = Vec::with_capacity(nodes.len());
         for (idx, &(px, py)) in nodes.iter().enumerate() {
             if base_y - py > 3.0 {
                 dl.fill(
@@ -536,18 +536,18 @@ pub(super) fn draw_env_plot(
                 theme,
             );
             dl.push_hit_circle([px, py], 9.0, HitTarget::Rack(RackHit::EnvPoint(idx)));
-            if let Some(tag) = stage_callouts.get(idx).filter(|s| !s.is_empty()) {
-                if plot.w >= 210.0 && px - last_callout_x >= 72.0 {
-                    draw_handle_callout_pill(
+            if plot.w >= 210.0 {
+                if let Some(tag) = stage_callouts.get(idx).filter(|s| !s.is_empty()) {
+                    draw_handle_callout_pill_avoiding(
                         dl,
                         plot,
                         [px, py],
                         tag,
                         theme.accent.playhead,
                         false,
+                        &mut placed_callouts,
                         theme,
                     );
-                    last_callout_x = px;
                 }
             }
         }

@@ -119,7 +119,7 @@ impl App {
         Some(Deck::new(kind, target))
     }
 
-    fn deck_detail(deck: &Deck) -> Detail {
+    pub(crate) fn deck_detail(deck: &Deck) -> Detail {
         match deck.target {
             Target::Instrument(id) => Detail::Instrument(id),
             Target::Placement(id) => Detail::Placement(id),
@@ -391,6 +391,19 @@ impl App {
             }
             (kind, _) if kind.is_object() => self.control_cursor = deck.state.control_cursor,
             _ => {}
+        }
+        self.sync_compose_mode_for_focused_deck();
+    }
+
+    /// Resume `WorkspaceMode::Edit` automatically whenever keyboard or pointer focus
+    /// arrives on Pattern `Notes` while the persistent `Phrase Bloom` Compose Halo is active.
+    pub(crate) fn sync_compose_mode_for_focused_deck(&mut self) {
+        if self.view_state.pattern_compose.active
+            && self.overlays.is_empty()
+            && self.input.workspace_mode == crate::state::WorkspaceMode::Normal
+            && self.normal_scope() == crate::commands::NormalScope::PatternNotes
+        {
+            self.input.workspace_mode = crate::state::WorkspaceMode::Edit;
         }
     }
 

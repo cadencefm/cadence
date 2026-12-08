@@ -1702,7 +1702,24 @@ pub(super) fn radial_target_for_hit(
         }),
         HitTarget::Object(_) => Some(app.radial_target_from_focus()),
         HitTarget::Chrome(ChromeHit::DeckBody { kind, .. }) => {
-            Some(RadialTarget::DeckGeneric { deck: kind })
+            if kind == DeckKind::Output {
+                Some(RadialTarget::DeckGeneric {
+                    deck: DeckKind::Output,
+                })
+            } else {
+                Some(app.radial_target_from_focus())
+            }
+        }
+        HitTarget::Chrome(ChromeHit::DeckFrame(spot)) => {
+            frame.decks.iter().find(|p| p.spot == spot).map(|p| {
+                if p.kind == DeckKind::Output {
+                    RadialTarget::DeckGeneric {
+                        deck: DeckKind::Output,
+                    }
+                } else {
+                    app.radial_target_from_focus()
+                }
+            })
         }
         HitTarget::Chrome(_) | HitTarget::Overlay(_) | HitTarget::Radial(_) => None,
     }

@@ -215,7 +215,17 @@ impl App {
                 self.graph_move_cursor(dx, dy);
             }
             DeckKind::Instrument => {
-                let inst_id = self.detail_instrument().or(self.selected_instrument);
+                let spot_inst = self
+                    .layout
+                    .find_kind(DeckKind::Instrument)
+                    .and_then(|s| self.layout.deck(s))
+                    .and_then(|d| match d.target {
+                        crate::layout::Target::Instrument(id) => Some(id),
+                        _ => None,
+                    });
+                let inst_id = spot_inst
+                    .or_else(|| self.detail_instrument())
+                    .or(self.selected_instrument);
                 match self.rack_ui.tab {
                     RackTab::Patchbay => {
                         if let Some(id) = inst_id {
@@ -234,10 +244,7 @@ impl App {
                             }
                         }
                         if dy != 0 {
-                            let count = self.control_descriptors().len();
-                            if count > 0 {
-                                self.control_cursor = step_clamped(self.control_cursor, dy, count);
-                            }
+                            self.scroll_object_deck_control_cursor(DeckKind::Instrument, dy);
                         }
                     }
                     RackTab::Zones => {
@@ -247,20 +254,14 @@ impl App {
                             }
                         }
                         if dy != 0 {
-                            let count = self.control_descriptors().len();
-                            if count > 0 {
-                                self.control_cursor = step_clamped(self.control_cursor, dy, count);
-                            }
+                            self.scroll_object_deck_control_cursor(DeckKind::Instrument, dy);
                         }
                     }
                 }
             }
             DeckKind::Effect | DeckKind::Placement | DeckKind::Lane | DeckKind::Channel => {
                 let delta = if dy != 0 { dy } else { dx };
-                let count = self.control_descriptors().len();
-                if count > 0 {
-                    self.control_cursor = step_clamped(self.control_cursor, delta, count);
-                }
+                self.scroll_object_deck_control_cursor(deck, delta);
             }
             DeckKind::Macros => {
                 if dx != 0 {
@@ -282,6 +283,32 @@ impl App {
                 }
             }
             DeckKind::Output => {}
+        }
+    }
+
+    fn scroll_object_deck_control_cursor(&mut self, deck: DeckKind, delta: isize) {
+        if delta == 0 {
+            return;
+        }
+        if self.focused_deck_kind() == Some(deck) {
+            let count = self.control_descriptors().len();
+            if count > 0 {
+                self.control_cursor = step_clamped(self.control_cursor, delta, count);
+            }
+            return;
+        }
+        let Some(spot) = self.layout.find_kind(deck) else {
+            return;
+        };
+        let Some(spot_deck) = self.layout.deck(spot).copied() else {
+            return;
+        };
+        let detail = Self::deck_detail(&spot_deck);
+        let count = self.control_descriptors_for(detail).len();
+        if count > 0 {
+            if let Some(d_mut) = self.layout.deck_mut(spot) {
+                d_mut.state.control_cursor = step_clamped(d_mut.state.control_cursor, delta, count);
+            }
         }
     }
 

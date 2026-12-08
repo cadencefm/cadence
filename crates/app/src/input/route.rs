@@ -8,6 +8,8 @@ impl App {
         self.clear_browser();
         self.overlays.clear();
         self.input.workspace_mode = WorkspaceMode::Normal;
+        self.view_state.pattern_compose.active = false;
+        self.view_state.pattern_compose.tuplet_split_prompt = false;
         self.input.count = None;
     }
 
@@ -110,6 +112,8 @@ impl App {
                 }
                 self.dismiss_transient_modals();
                 self.input.workspace_mode = WorkspaceMode::Normal;
+                self.view_state.pattern_compose.active = false;
+                self.view_state.pattern_compose.tuplet_split_prompt = false;
                 self.status = "Cancelled".into();
                 let mut out = self.release_held();
                 if self.has_preview_audition() {

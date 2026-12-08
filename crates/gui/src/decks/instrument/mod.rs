@@ -145,7 +145,7 @@ fn draw_rack_deck(
 ) {
     // Top bar: Mode Tabs (`Panel | Patchbay | Zones`) + active zone badge (when multi-zone) + hints.
     let (tab_bar, body) = area.split_top(deck_tab_bar_height(theme));
-    draw_rack_mode_bar(dl, tab_bar, rack, theme);
+    draw_rack_mode_bar(dl, tab_bar, rack, focused, mode, theme);
 
     if body.h < 44.0 {
         return;
@@ -165,15 +165,30 @@ fn draw_rack_deck(
     }
 }
 
-fn draw_rack_mode_bar(dl: &mut DisplayList, bar: Rect, rack: &RackDeckView, theme: &Theme) {
+fn draw_rack_mode_bar(
+    dl: &mut DisplayList,
+    bar: Rect,
+    rack: &RackDeckView,
+    focused: bool,
+    mode: UiModeKind,
+    theme: &Theme,
+) {
     let zone_badge = (rack.active_tab != RackTab::Zones
         && rack.zone_count > 1
         && !rack.active_zone_name.is_empty())
     .then(|| format!("ZONE: {} ({}z)", rack.active_zone_name, rack.zone_count));
-    let hint = match rack.active_tab {
-        RackTab::Panel => "H/L tab · h/l mod · j/k param · e sculpt · ; menu · p pin",
-        RackTab::Patchbay => "H/L tab · hjkl node · w/b cable · e edit · ; menu · c/C/x cable",
-        RackTab::Zones => "H/L tab · h/l zone · j/k param · e edit · ; menu · a/d/x zone",
+    let edit_active = focused && mode == UiModeKind::Edit;
+    let hint = match (rack.active_tab, edit_active) {
+        (RackTab::Panel, true) => {
+            "h/l param pill · k/j adjust · [/] mod · 0 reset · = exact · ; bind · Esc normal"
+        }
+        (RackTab::Panel, false) => "H/L tab · [/] mod · j/k param · e sculpt · ; menu · p pin",
+        (RackTab::Patchbay, true) => "h/l cable amt · j/k cable · c patch · x cut · Esc normal",
+        (RackTab::Patchbay, false) => {
+            "H/L tab · hjkl node · w/b cable · e edit · ; menu · c/C/x cable"
+        }
+        (RackTab::Zones, true) => "h/l adjust · j/k param · J/K reorder · ; bind · Esc normal",
+        (RackTab::Zones, false) => "H/L tab · h/l zone · j/k param · e edit · ; menu · a/d/x zone",
     };
     let tab_labels: Vec<(&'static str, bool)> = rack
         .tabs

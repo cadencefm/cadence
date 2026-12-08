@@ -447,6 +447,11 @@ impl LiveListenJob {
     /// Collect live speaker output from the lock-free tap ring, resample cleanly to
     /// `sample_rate`, write stereo 16-bit WAV atomically, and return structured telemetry.
     pub fn execute(self) -> (serde_json::Value, bool) {
+        self.execute_with_cancel(None)
+    }
+
+    /// Execute live audio tap capture while aborting promptly if `cancel` becomes `true`.
+    pub fn execute_with_cancel(self, cancel: Option<&AtomicBool>) -> (serde_json::Value, bool) {
         let id = self.id.clone();
         let revision = self.revision;
         let _guard = self.guard;
@@ -459,6 +464,9 @@ impl LiveListenJob {
             tap.start();
             let deadline = Instant::now() + Duration::from_secs_f64(self.seconds + 3.0);
             while captured.len() < target_src_frames && Instant::now() < deadline {
+                if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+                    bail!("Live audio tap capture cancelled by host shutdown");
+                }
                 dropped_frames = dropped_frames.saturating_add(tap.drain(&mut captured));
                 if !tap.is_alive() {
                     break;
@@ -1649,13 +1657,28 @@ fn run_live_listen_with_ticks(
     audio: &mut AudioRuntime,
     job: LiveListenJob,
 ) -> Result<(serde_json::Value, bool)> {
+    struct LiveListenWorkerGuard {
+        cancel: Arc<AtomicBool>,
+        handle: Option<std::thread::JoinHandle<()>>,
+    }
+    impl Drop for LiveListenWorkerGuard {
+        fn drop(&mut self) {
+            self.cancel.store(true, Ordering::Release);
+            if let Some(handle) = self.handle.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+
     let req_id = job.request_id().cloned();
     let rev = app.revision();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let worker_cancel = Arc::clone(&cancel);
     let (done_tx, done_rx) = mpsc::sync_channel::<(serde_json::Value, bool)>(1);
     let handle = match std::thread::Builder::new()
         .name("cadence-stdio-live-listen".into())
         .spawn(move || {
-            let _ = done_tx.send(job.execute());
+            let _ = done_tx.send(job.execute_with_cancel(Some(&worker_cancel)));
         }) {
         Ok(handle) => handle,
         Err(err) => {
@@ -1668,6 +1691,10 @@ fn run_live_listen_with_ticks(
                 true,
             ));
         }
+    };
+    let mut guard = LiveListenWorkerGuard {
+        cancel,
+        handle: Some(handle),
     };
     let result = loop {
         tick_live(app, audio)?;
@@ -1682,7 +1709,9 @@ fn run_live_listen_with_ticks(
             }
         }
     };
-    let _ = handle.join();
+    if let Some(handle) = guard.handle.take() {
+        let _ = handle.join();
+    }
     Ok(result)
 }
 
@@ -2316,5 +2345,57 @@ mod tests {
         assert_eq!(in_resp["ok"], false);
         assert_eq!(in_resp["error"], "input open failed");
         assert_eq!(in_resp["audio_error"], "input open failed");
+    }
+
+    #[test]
+    fn live_listen_job_aborts_immediately_when_cancel_flag_is_set() {
+        let mut app = App::new_in_memory(
+            cadence_core::material::Project::demo(),
+            PathBuf::from("cancel_listen.json"),
+        )
+        .unwrap();
+        let mut audio = AudioRuntime::start(app.audio_project().clone(), true).unwrap();
+        let mut hooks = HeadlessOutcomeHooks;
+        let busy = Arc::new(AtomicBool::new(false));
+        let ear =
+            std::env::temp_dir().join(format!("cadence-cancel-test-{}.wav", std::process::id()));
+        let mut ctx = HostRequestContext {
+            audio: Some(&mut audio),
+            default_ear_path: ear.clone(),
+            default_eye_path: PathBuf::from("unused.png"),
+            live_tap_busy: Some(&busy),
+            capture_screenshot: None,
+        };
+        let out = execute_host_request(
+            &mut app,
+            HostRequest {
+                id: Some(serde_json::json!("live-cancel")),
+                listen: Some(ListenRequest::Live {
+                    seconds: 20.0,
+                    sample_rate: 24_000,
+                    out_path: Some(ear.clone()),
+                }),
+                ..HostRequest::default()
+            },
+            &mut ctx,
+            &mut hooks,
+        );
+        let HostRequestOutcome::DeferredLiveListen(job) = out else {
+            panic!("expected DeferredLiveListen");
+        };
+        assert!(busy.load(Ordering::Acquire));
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker_cancel = Arc::clone(&cancel);
+        let started = Instant::now();
+        let handle = std::thread::spawn(move || job.execute_with_cancel(Some(&worker_cancel)));
+        std::thread::sleep(Duration::from_millis(25));
+        cancel.store(true, Ordering::Release);
+        let (resp, failed) = handle.join().unwrap();
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert!(failed);
+        assert_eq!(resp["ok"], false);
+        assert!(!busy.load(Ordering::Acquire));
+        let _ = std::fs::remove_file(&ear);
     }
 }

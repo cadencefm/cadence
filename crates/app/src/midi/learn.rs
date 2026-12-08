@@ -168,6 +168,27 @@ impl App {
                 format!("{} Gain", self.channel_name(ch)),
             ));
         }
+        if self.sample_deck_focused() {
+            if let Some((instrument, zone, module)) = self
+                .focused_sample_target()
+                .or_else(|| self.resolve_sample_deck_target())
+            {
+                let param = if self.sample_ui.toolbar_field
+                    == crate::state::SampleToolbarField::LoopXfade
+                {
+                    cadence_core::rack::ModuleParam::LoopXfade
+                } else {
+                    cadence_core::rack::ModuleParam::SampleStart
+                };
+                let address = ParamAddress::Module {
+                    instrument,
+                    zone,
+                    module,
+                    param,
+                };
+                return Some((MidiTarget::Param { address }, self.param_label(address)));
+            }
+        }
         if self.bank_focused() && self.view_state.bank_mode == BankMode::Launch {
             let lane_index = self
                 .view_state

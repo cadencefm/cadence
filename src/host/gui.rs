@@ -26,20 +26,20 @@ const AUDIO_HOTPLUG_POLL_INTERVAL: Duration = Duration::from_millis(1500);
 const MAX_HOTPLUG_BACKOFF: Duration = Duration::from_secs(10);
 
 struct HotplugProbeWorker {
-    req_tx: mpsc::SyncSender<Option<AudioHotplugProbeSpec>>,
-    res_rx: mpsc::Receiver<Option<AudioDeviceChange>>,
+    req_tx: Option<mpsc::SyncSender<AudioHotplugProbeSpec>>,
+    res_rx: Option<mpsc::Receiver<Option<AudioDeviceChange>>>,
     pending: bool,
     thread: Option<JoinHandle<()>>,
 }
 
 impl HotplugProbeWorker {
     fn spawn() -> Self {
-        let (req_tx, req_rx) = mpsc::sync_channel::<Option<AudioHotplugProbeSpec>>(1);
+        let (req_tx, req_rx) = mpsc::sync_channel::<AudioHotplugProbeSpec>(1);
         let (res_tx, res_rx) = mpsc::sync_channel::<Option<AudioDeviceChange>>(1);
         let thread = thread::Builder::new()
             .name("cadence-audio-hotplug".into())
             .spawn(move || {
-                while let Ok(Some(spec)) = req_rx.recv() {
+                while let Ok(spec) = req_rx.recv() {
                     let change = probe_audio_device_change(&spec);
                     if res_tx.send(change).is_err() {
                         break;
@@ -48,8 +48,8 @@ impl HotplugProbeWorker {
             })
             .ok();
         Self {
-            req_tx,
-            res_rx,
+            req_tx: Some(req_tx),
+            res_rx: Some(res_rx),
             pending: false,
             thread,
         }
@@ -60,13 +60,19 @@ impl HotplugProbeWorker {
     }
 
     fn request(&mut self, spec: AudioHotplugProbeSpec) {
-        if self.thread.is_some() && !self.pending && self.req_tx.try_send(Some(spec)).is_ok() {
+        if self.thread.is_some()
+            && !self.pending
+            && self
+                .req_tx
+                .as_ref()
+                .is_some_and(|tx| tx.try_send(spec).is_ok())
+        {
             self.pending = true;
         }
     }
 
     fn poll_result(&mut self) -> Option<Option<AudioDeviceChange>> {
-        match self.res_rx.try_recv() {
+        match self.res_rx.as_ref()?.try_recv() {
             Ok(res) => {
                 self.pending = false;
                 Some(res)
@@ -78,7 +84,8 @@ impl HotplugProbeWorker {
 
 impl Drop for HotplugProbeWorker {
     fn drop(&mut self) {
-        let _ = self.req_tx.try_send(None);
+        self.req_tx.take();
+        self.res_rx.take();
         if let Some(handle) = self.thread.take() {
             let _ = handle.join();
         }

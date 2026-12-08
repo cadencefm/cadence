@@ -1,7 +1,7 @@
 //! Parametric Studio EQ response visualizer for the GPU Effect deck.
 use super::{
     build_curve_pts, draw_card_header, draw_card_panel, draw_control_handle, draw_curve_corridor,
-    draw_freq_ticks_and_grid, draw_handle_callout_pill, sample_curve_y,
+    draw_freq_ticks_and_grid, draw_handle_callout_pill_avoiding, sample_curve_y,
 };
 use crate::display::{DisplayList, Rect, TextAlign};
 use crate::hit::{EffectHit, EqBandKind, HitTarget};
@@ -271,53 +271,55 @@ pub(super) fn draw_eq_visual(
             HitTarget::Effect(EffectHit::EqBandHandle(EqBandKind::Mid)),
         );
 
-        draw_handle_callout_pill(
+        let mut placed_callouts = Vec::with_capacity(4);
+        draw_handle_callout_pill_avoiding(
             dl,
             plot,
             [mid_x, mid_y],
             mid_callout,
             mid_col,
             bypassed,
+            &mut placed_callouts,
             theme,
         );
 
-        if let Some(hp_tag) = hp_callout.as_deref().filter(|_| (mid_x - hx).abs() > 86.0) {
-            draw_handle_callout_pill(
+        if let Some(hp_tag) = hp_callout.as_deref() {
+            draw_handle_callout_pill_avoiding(
                 dl,
                 plot,
                 [hx, hy],
                 hp_tag,
                 theme.accent.warning_key,
                 bypassed,
+                &mut placed_callouts,
                 theme,
             );
         }
         let lx = plot.x + plot.w * band_norms[0].clamp(0.0, 1.0);
         let ly = sample_curve_y(curve_db, band_norms[0], bounds, plot);
-        if low_db.abs() >= 0.1
-            && (mid_x - lx).abs() > 86.0
-            && (!hpf_active || (lx - hx).abs() > 74.0)
-        {
-            draw_handle_callout_pill(
+        if low_db.abs() >= 0.1 {
+            draw_handle_callout_pill_avoiding(
                 dl,
                 plot,
                 [lx, ly],
                 &format!("L {low_db:+.1}dB"),
                 theme.accent.routing,
                 bypassed,
+                &mut placed_callouts,
                 theme,
             );
         }
         let hix = plot.x + plot.w * band_norms[2].clamp(0.0, 1.0);
         let hiy = sample_curve_y(curve_db, band_norms[2], bounds, plot);
-        if high_db.abs() >= 0.1 && (hix - mid_x).abs() > 86.0 {
-            draw_handle_callout_pill(
+        if high_db.abs() >= 0.1 {
+            draw_handle_callout_pill_avoiding(
                 dl,
                 plot,
                 [hix, hiy],
                 &format!("H {high_db:+.1}dB"),
                 theme.accent.playhead,
                 bypassed,
+                &mut placed_callouts,
                 theme,
             );
         }

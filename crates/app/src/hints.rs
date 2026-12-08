@@ -768,7 +768,7 @@ impl App {
                 ("Esc", "cancel"),
                 ("Ctrl+u", "clear"),
             ],
-            Some(ActiveOverlay::Radial(r)) => match r.leader() {
+            Some(ActiveOverlay::Radial(r)) => match r.leader().filter(|_| r.stack.len() == 1) {
                 Some(RadialLeader::Stage) => vec![
                     ("Enter/f/S", "fire on boundary"),
                     ("x", "discard"),

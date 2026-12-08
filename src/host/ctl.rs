@@ -322,10 +322,11 @@ mod unix_impl {
                     HostRequestOutcome::DeferredLiveListen(job) => {
                         let req_id = job.request_id().cloned();
                         let worker_tx = pending.reply_tx.clone();
+                        let worker_cancel = Arc::clone(&self.shutdown);
                         let spawned = thread::Builder::new()
                             .name("cadence-live-listen".into())
                             .spawn(move || {
-                                let (response, _) = job.execute();
+                                let (response, _) = job.execute_with_cancel(Some(&worker_cancel));
                                 let _ = worker_tx.send(response);
                             });
                         match spawned {

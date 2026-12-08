@@ -14,10 +14,6 @@ impl App {
             let prev = self.layout.focus();
             self.stash_focused();
             if self.layout.set_focus(spot) {
-                let target_is_pattern = self
-                    .layout
-                    .deck(spot)
-                    .is_some_and(|d| d.kind == DeckKind::Pattern);
                 if spot != prev
                     && matches!(
                         self.input.workspace_mode,
@@ -27,12 +23,6 @@ impl App {
                     self.input.workspace_mode = state::WorkspaceMode::Normal;
                 }
                 self.load_focused();
-                if target_is_pattern
-                    && self.view_state.pattern_compose.active
-                    && self.normal_scope() == crate::commands::NormalScope::PatternNotes
-                {
-                    self.input.workspace_mode = state::WorkspaceMode::Edit;
-                }
                 if spot != prev {
                     self.reset_midi_pickup();
                 }

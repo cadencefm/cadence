@@ -28,6 +28,8 @@ impl App {
     pub(crate) fn enter_jam(&mut self) -> Outcome {
         self.dismiss_transient_modals();
         self.input.workspace_mode = crate::state::WorkspaceMode::Jam;
+        self.view_state.pattern_compose.active = false;
+        self.view_state.pattern_compose.tuplet_split_prompt = false;
         self.input.count = None;
         self.input.lane_layer = None;
         // Notes go to what you are on until a lane key names a lane.
