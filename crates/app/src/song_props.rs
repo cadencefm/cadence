@@ -4,7 +4,7 @@
 //! Timing — all landing cleanly on the `u` undo stack.
 use super::*;
 use cadence_core::material::{EditTiming, MAX_BARS, MAX_LATE_TOLERANCE};
-use cadence_core::music::{cycle_scale, note_name, scale_label, EndRule};
+use cadence_core::music::{cycle_scale, key_prefers_flats, note_name_in_key, scale_label, EndRule};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SongPropRow {
@@ -193,7 +193,11 @@ impl App {
                     ),
                     SongPropRow::KeyRoot => (
                         "Key Root",
-                        format!("{} (MIDI {})", note_name(p.root_midi), p.root_midi),
+                        format!(
+                            "{} (MIDI {})",
+                            note_name_in_key(p.root_midi, key_prefers_flats(p.root_midi, &p.scale)),
+                            p.root_midi
+                        ),
                         "Tonic pitch class & octave (←/→ ±1 st · Enter exact)",
                         true,
                     ),
@@ -281,7 +285,7 @@ impl App {
             p.title,
             p.bpm,
             p.time_signature,
-            note_name(p.root_midi),
+            note_name_in_key(p.root_midi, key_prefers_flats(p.root_midi, &p.scale)),
             scale_label(&p.scale),
             p.bars
         );
@@ -329,7 +333,11 @@ impl App {
                 let delta = i16::from(direction) * if coarse { 12 } else { 1 };
                 let root_midi = (i16::from(p.root_midi) + delta).clamp(0, 127) as u8;
                 let scale = p.scale.clone();
-                let label = format!("Key → {} {}", note_name(root_midi), scale_label(&scale));
+                let label = format!(
+                    "Key → {} {}",
+                    note_name_in_key(root_midi, key_prefers_flats(root_midi, &scale)),
+                    scale_label(&scale)
+                );
                 self.commit_coalesced(
                     vec![Edit::SetKey { root_midi, scale }],
                     label,
@@ -346,7 +354,11 @@ impl App {
                     spec = cycle_scale(current, direction);
                 }
                 let root_midi = p.root_midi;
-                let label = format!("Key → {} {}", note_name(root_midi), spec.label);
+                let label = format!(
+                    "Key → {} {}",
+                    note_name_in_key(root_midi, key_prefers_flats(root_midi, spec.intervals)),
+                    spec.label
+                );
                 self.commit_coalesced(
                     vec![Edit::SetKey {
                         root_midi,
@@ -455,7 +467,10 @@ impl App {
                 let scale = p.scale.clone();
                 let label = format!(
                     "Reset Key Root → {} {}",
-                    note_name(defaults.root_midi),
+                    note_name_in_key(
+                        defaults.root_midi,
+                        key_prefers_flats(defaults.root_midi, &scale)
+                    ),
                     scale_label(&scale)
                 );
                 self.commit(
@@ -470,7 +485,7 @@ impl App {
                 let root_midi = p.root_midi;
                 let label = format!(
                     "Reset Scale → {} {}",
-                    note_name(root_midi),
+                    note_name_in_key(root_midi, key_prefers_flats(root_midi, &defaults.scale)),
                     scale_label(&defaults.scale)
                 );
                 self.commit(

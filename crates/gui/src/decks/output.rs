@@ -24,7 +24,7 @@ pub fn draw_output(dl: &mut DisplayList, area: Rect, view: &OutputDeckView, them
         area,
         &DeckFrameSpec {
             title: view.title,
-            right_badge: Some("G → O hide · T → X clear clips"),
+            right_badge: Some("G → E → 5 hide · T → S → F clear clips"),
             accent: frame_accent,
             focused: false,
             mode: UiModeKind::Normal,

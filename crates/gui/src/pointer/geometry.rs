@@ -5,7 +5,7 @@ pub(super) fn should_highlight_hover(target: HitTarget) -> bool {
     !matches!(
         target,
         HitTarget::Chrome(ChromeHit::DeckFrame(_) | ChromeHit::DeckBody { .. })
-            | HitTarget::Arrange(ArrangeHit::TimelineBody)
+            | HitTarget::Arrange(ArrangeHit::TimelineBody | ArrangeHit::LaneTimelineRow { .. })
             | HitTarget::Pattern(PatternHit::PianoRollBody)
             | HitTarget::Sample(SampleHit::WaveformCanvas | SampleHit::MinimapCanvas)
             | HitTarget::Graph(GraphHit::Canvas)
@@ -35,7 +35,9 @@ pub(super) fn cursor_for_target(target: HitTarget, frame: &FrameView) -> Pointer
             | ArrangeHit::LaneSolo { .. } => PointerCursorKind::Pointer,
             ArrangeHit::Placement { .. } => PointerCursorKind::Grab,
             ArrangeHit::PlacementResizeRight { .. } => PointerCursorKind::EwResize,
-            ArrangeHit::TimelineBody => PointerCursorKind::Default,
+            ArrangeHit::TimelineBody | ArrangeHit::LaneTimelineRow { .. } => {
+                PointerCursorKind::Default
+            }
         },
         HitTarget::Pattern(h) => match h {
             PatternHit::StepRuler
@@ -470,6 +472,22 @@ pub(super) fn arrange_step_at_x(bounds: Rect, x: f32, view: &ArrangeDeckView) ->
     (view.page_start_step + rel.min(steps - 1)) as u32
 }
 
+pub(super) fn resolve_arrange_lane_row_at(
+    lane_id: u64,
+    bounds: Rect,
+    x: f32,
+    frame: &FrameView,
+) -> Option<(u32, Option<(u64, u32)>)> {
+    let arr = find_arrange_view(frame)?;
+    let step = arrange_step_at_x(bounds, x, arr);
+    let lane = arr.lanes.iter().find(|l| l.id == lane_id)?;
+    let pl = lane
+        .placements
+        .iter()
+        .find(|p| step >= p.start_step && step < p.start_step.saturating_add(p.length_steps));
+    Some((step, pl.map(|p| (p.id, p.start_step))))
+}
+
 pub(super) fn arrange_px_per_step(
     hits: &HitMap,
     fallback_bounds: Rect,
@@ -720,8 +738,9 @@ pub(super) fn build_hovered_context(
     let spot = hover.and_then(|h| resolve_spot_at(pos[0], pos[1], h.target, frame, hits));
     let deck = resolve_deck_at(pos[0], pos[1], frame, hits);
     let param = hover.and_then(|h| primary_param_for_hit(h.target, app, frame));
-    let radial_target = hover
-        .and_then(|h| super::click::radial_target_for_hit_with_param(h.target, param, app, frame));
+    let radial_target = hover.and_then(|h| {
+        super::click::radial_target_for_hit_with_param(h.target, h.bounds, pos, param, app, frame)
+    });
 
     let entity = hover.and_then(|h| match h.target {
         HitTarget::Arrange(
@@ -747,6 +766,18 @@ pub(super) fn build_hovered_context(
             | ArrangeHit::LaneMute { lane_id }
             | ArrangeHit::LaneSolo { lane_id },
         ) => Some(HoveredEntity::ArrangeLane { lane_id }),
+        HitTarget::Arrange(ArrangeHit::LaneTimelineRow { lane_id }) => {
+            match resolve_arrange_lane_row_at(lane_id, h.bounds, pos[0], frame) {
+                Some((_, Some((placement_id, start_step)))) => {
+                    Some(HoveredEntity::ArrangePlacement {
+                        lane_id,
+                        placement_id,
+                        start_step,
+                    })
+                }
+                _ => Some(HoveredEntity::ArrangeLane { lane_id }),
+            }
+        }
         HitTarget::Arrange(ArrangeHit::SectionBand { instance_id }) => {
             Some(HoveredEntity::ArrangeSection { instance_id })
         }
@@ -803,15 +834,27 @@ pub(super) fn build_hovered_context(
                             zone_id: r.active_zone_id,
                             module_id,
                             panel_slot: Some(slot),
+                            patchbay_pos: None,
                         })
                 }),
-                RackHit::PatchbayNode { module_id, .. }
-                | RackHit::PatchbayPort { module_id, .. } => {
+                RackHit::PatchbayNode {
+                    col,
+                    row,
+                    module_id,
+                } => rack.map(|(inst_id, r)| HoveredEntity::RackModule {
+                    instrument_id: inst_id,
+                    zone_id: r.active_zone_id,
+                    module_id,
+                    panel_slot: None,
+                    patchbay_pos: Some((col, row)),
+                }),
+                RackHit::PatchbayPort { module_id, .. } => {
                     rack.map(|(inst_id, r)| HoveredEntity::RackModule {
                         instrument_id: inst_id,
                         zone_id: r.active_zone_id,
                         module_id,
                         panel_slot: None,
+                        patchbay_pos: None,
                     })
                 }
                 RackHit::ZonePill(zone_idx) => rack.and_then(|(inst_id, r)| {
@@ -896,6 +939,10 @@ pub(super) fn build_hovered_context(
                 ),
             })
         }
+        HitTarget::Sample(SampleHit::ToolbarField(field_idx)) => {
+            Some(HoveredEntity::SampleToolbar { field_idx })
+        }
+        HitTarget::Devices(DevicesHit::Row(row)) => Some(HoveredEntity::DevicesRow { row }),
         HitTarget::Bank(BankHit::SectionPill(index)) => Some(HoveredEntity::BankSection { index }),
         HitTarget::Bank(BankHit::LaunchSlot { lane_idx, slot_idx }) => {
             Some(HoveredEntity::BankSlot { lane_idx, slot_idx })
@@ -935,6 +982,9 @@ pub(super) fn build_hovered_context(
                 start_step,
             }
         }),
+        HitTarget::Object(ObjectHit::OrbitPhaseHandle { placement_id, .. }) => {
+            Some(HoveredEntity::OrbitPhase { placement_id })
+        }
         _ => None,
     });
 

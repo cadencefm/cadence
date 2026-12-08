@@ -161,14 +161,20 @@ impl App {
             }
             HoveredEntity::RackModule {
                 instrument_id,
-                panel_slot: Some(slot),
+                panel_slot,
+                patchbay_pos,
                 ..
             } => {
                 if self.detail == Detail::Instrument(instrument_id) {
-                    self.set_rack_panel_slot(slot);
+                    if let Some(slot) = panel_slot {
+                        self.set_rack_panel_slot(slot);
+                    } else if let Some((col, row)) = patchbay_pos {
+                        self.rack_ui.patchbay_col = col;
+                        self.rack_ui.patchbay_row = row;
+                        self.rack_ui.patchbay_cable_id = None;
+                    }
                 }
             }
-            HoveredEntity::RackModule { .. } => {}
             HoveredEntity::RackZone {
                 instrument_id,
                 zone_idx,
@@ -261,6 +267,23 @@ impl App {
                 self.takes.cursor_bar = bar_index.min(max_bar);
                 self.sync_take_visual_marks();
             }
+            HoveredEntity::SampleToolbar { field_idx } => {
+                if let Some(&field) = crate::state::SampleToolbarField::ALL.get(field_idx) {
+                    self.sample_ui.toolbar_field = field;
+                }
+            }
+            HoveredEntity::DevicesRow { row } => match self.devices.tab {
+                DevicesTab::Audio => {
+                    let total = crate::AudioDeckRow::ALL.len();
+                    self.devices.cursor = row.min(total.saturating_sub(1));
+                }
+                DevicesTab::Midi => {
+                    let total =
+                        crate::midi::MidiDeckRow::COUNT + self.effective_midi_mappings().len();
+                    self.midi.cursor = row.min(total.saturating_sub(1));
+                }
+            },
+            HoveredEntity::OrbitPhase { .. } => {}
         }
     }
 
@@ -535,6 +558,15 @@ impl App {
                 ) {
                     return self.detail_toggle_chain_bypass();
                 }
+                if let Some(ControlTarget::ControlStage { stage, .. }) =
+                    self.selected_control().map(|c| c.target)
+                {
+                    let bypassed = self.node(stage).is_some_and(|n| n.body.is_bypassed());
+                    return Some(self.apply(Action::SetNodeBypass {
+                        node: stage,
+                        bypassed: !bypassed,
+                    }));
+                }
                 let Detail::Placement(pid) = self.detail else {
                     return None;
                 };
@@ -739,7 +771,17 @@ impl App {
 
     fn execute_hover_reset_default(&mut self) -> Option<Result<Outcome>> {
         let hovered_param = self.view_state.hovered.and_then(|h| h.param);
+        let hovered_entity = self.view_state.hovered.and_then(|h| h.entity);
         self.sync_hovered_selection_for_action();
+
+        if let Some(HoveredEntity::OrbitPhase { placement_id }) = hovered_entity {
+            return Some(
+                self.apply_pointer_op(crate::pointer::PointerOp::SetPlacementOffset {
+                    placement_id,
+                    offset_steps: 0,
+                }),
+            );
+        }
 
         if let Some(address) = hovered_param {
             return Some(self.reset_param_default(address));
@@ -1024,16 +1066,36 @@ impl App {
                     self.reset_deck_zoom(layout::DeckKind::Arrange);
                 }
             }
+            Some(layout::DeckKind::Pattern) => {
+                let length = self.current_length().max(1);
+                let default_steps = length.clamp(1, 16);
+                if length > default_steps && (self.view_state.pattern_zoom - 1.0).abs() <= 0.02 {
+                    let fit_steps = length.min(64);
+                    self.view_state.pattern_zoom = default_steps as f32 / fit_steps as f32;
+                    self.view_state.pattern_v_zoom = 1.0;
+                    self.view_state.pattern_pitch_scroll = 0;
+                    self.status = format!("Pattern fit · {fit_steps} steps");
+                } else {
+                    self.reset_deck_zoom(layout::DeckKind::Pattern);
+                }
+            }
             Some(
-                deck @ (layout::DeckKind::Pattern
+                deck @ (layout::DeckKind::Instrument
                 | layout::DeckKind::Sample
                 | layout::DeckKind::Graph),
             ) => self.reset_deck_zoom(deck),
-            Some(layout::DeckKind::Instrument) if self.rack_ui.tab == RackTab::Patchbay => {
-                self.reset_deck_zoom(layout::DeckKind::Instrument);
+            Some(layout::DeckKind::Mixer) => {
+                self.view_state.mixer_scroll = 0;
+                self.view_state.mixer_detail_scroll = 0;
+                self.status = "Mixer scroll reset".into();
+            }
+            Some(layout::DeckKind::Bank) => {
+                self.view_state.bank_material_scroll = 0;
+                self.view_state.bank_lane_scroll = 0;
+                self.status = "Bank scroll reset".into();
             }
             _ => {
-                self.toggle_deck_zoom();
+                self.status = "Zoom fit · 100%".into();
             }
         }
     }

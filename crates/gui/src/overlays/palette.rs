@@ -22,7 +22,7 @@ pub(super) fn draw_palette(dl: &mut DisplayList, rect: Rect, view: &PaletteView,
     let inner = draw_modal_sheet(
         dl,
         rect,
-        "ACTION PALETTE  ·  : / Ctrl+Shift+p",
+        "ACTION PALETTE  ·  ` / Cmd+K / :",
         theme.accent.focus,
         theme,
     );

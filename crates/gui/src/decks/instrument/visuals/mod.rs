@@ -62,10 +62,10 @@ pub(in crate::decks::instrument) fn draw_corner_dry_scope_inset(
     live_waveform: &[f32],
     theme: &Theme,
 ) {
-    if plot.w < 260.0 || plot.h < 84.0 {
+    if plot.w < 176.0 || plot.h < 84.0 {
         return;
     }
-    let inset_w = (plot.w * 0.17).clamp(98.0, 144.0);
+    let inset_w = (plot.w * 0.22).clamp(92.0, 144.0);
     let inset_h = (plot.h * 0.24).clamp(38.0, 56.0);
     let inset_rect = Rect::new(plot.right() - inset_w - 6.0, plot.y + 6.0, inset_w, inset_h);
     let peak = live_waveform.iter().fold(
@@ -197,9 +197,8 @@ fn draw_pinned_overview(
         Osc,
         Filter,
         Env,
-        Scope,
     }
-    let mut slots = Vec::with_capacity(4);
+    let mut slots = Vec::with_capacity(3);
     if osc_label.is_some() && osc_curve.len() >= 2 {
         slots.push(Slot::Osc);
     }
@@ -209,24 +208,39 @@ fn draw_pinned_overview(
     if env_label.is_some() && env_curve.len() >= 2 {
         slots.push(Slot::Env);
     }
-    slots.push(Slot::Scope);
+
+    let pin_badge = (*pin_count > 0).then(|| format!("{pin_count} PINS"));
+    if slots.is_empty() {
+        draw_module_card_with_scope(dl, area, live_waveform, theme, |dl, hdr, _plot| {
+            draw_simple_card_header(
+                dl,
+                hdr,
+                "QUICK OVERVIEW",
+                pin_badge.as_deref(),
+                theme.accent.focus,
+                theme,
+            );
+        });
+        return;
+    }
 
     let gap = 6.0;
     let count = slots.len();
     let card_w = (area.w - gap * count.saturating_sub(1) as f32) / count as f32;
-    let pin_badge = (*pin_count > 0).then(|| format!("{pin_count} PINS"));
 
     for (idx, slot) in slots.into_iter().enumerate() {
+        let is_last = idx + 1 == count;
         let rect = Rect::new(area.x + idx as f32 * (card_w + gap), area.y, card_w, area.h);
+        let right_badge = if is_last { pin_badge.as_deref() } else { None };
+        let inner = draw_card_panel(dl, rect, theme);
+        let (hdr, plot) = inner.split_top(16.0);
         match slot {
             Slot::Osc => {
-                let inner = draw_card_panel(dl, rect, theme);
-                let (hdr, plot) = inner.split_top(16.0);
                 draw_simple_card_header(
                     dl,
                     hdr,
                     osc_label.as_deref().unwrap_or("VCO"),
-                    None,
+                    right_badge,
                     theme.accent.routing,
                     theme,
                 );
@@ -241,13 +255,11 @@ fn draw_pinned_overview(
                 );
             }
             Slot::Filter => {
-                let inner = draw_card_panel(dl, rect, theme);
-                let (hdr, plot) = inner.split_top(16.0);
                 draw_simple_card_header(
                     dl,
                     hdr,
                     filter_label.as_deref().unwrap_or("FILTER"),
-                    None,
+                    right_badge,
                     theme.accent.warning_key,
                     theme,
                 );
@@ -265,29 +277,19 @@ fn draw_pinned_overview(
                 );
             }
             Slot::Env => {
-                let inner = draw_card_panel(dl, rect, theme);
-                let (hdr, plot) = inner.split_top(16.0);
                 draw_simple_card_header(
                     dl,
                     hdr,
                     env_label.as_deref().unwrap_or("ENV"),
-                    None,
+                    right_badge,
                     theme.accent.playhead,
                     theme,
                 );
                 draw_env_plot(dl, plot, env_curve, &[], theme);
             }
-            Slot::Scope => {
-                draw_dry_scope_card(
-                    dl,
-                    rect,
-                    "DRY SCOPE",
-                    pin_badge.as_deref(),
-                    live_waveform,
-                    theme.accent.focus,
-                    theme,
-                );
-            }
+        }
+        if is_last {
+            draw_corner_dry_scope_inset(dl, plot, live_waveform, theme);
         }
     }
 }
@@ -373,8 +375,8 @@ fn draw_sampler_visual(dl: &mut DisplayList, area: Rect, visual: &ModuleVisualVi
         let title = match (custom.is_empty(), sample_name) {
             (true, Some(sn)) => sn.clone(),
             (false, Some(sn)) => format!("{custom} · {sn}"),
-            (true, None) => "NO SAMPLE · press B to browse".into(),
-            (false, None) => format!("{custom} · NO SAMPLE · press B to browse"),
+            (true, None) => "NO SAMPLE · Cmd/Ctrl+B to browse".into(),
+            (false, None) => format!("{custom} · NO SAMPLE · Cmd/Ctrl+B to browse"),
         };
         let right_sum = sample_name
             .as_ref()

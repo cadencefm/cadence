@@ -1185,6 +1185,9 @@ impl App {
             RadialTarget::MacroSlot { index } => Some(FocusedEntityAnchor::MacroDial(
                 (*index).min(MAX_PROJECT_MACROS.saturating_sub(1) as u8),
             )),
+            RadialTarget::ChainStage { .. } => {
+                Some(FocusedEntityAnchor::ObjectControlRow(self.control_cursor))
+            }
             RadialTarget::FocusedParam { .. } => match scope {
                 NormalScope::Mixer => Some(FocusedEntityAnchor::MixerSlot {
                     channel: self.selected_channel,

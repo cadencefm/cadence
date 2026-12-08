@@ -1,12 +1,12 @@
 //! Compressor & Brickwall Limiter transfer-curve + Gain Reduction visualizers.
 use super::{
     draw_card_header, draw_card_panel, draw_gr_meter_panel, draw_handle_callout_pill,
-    draw_meter_bar_row, split_side_card, GrMeterSpec, TransferPlot,
+    split_side_card, GrMeterSpec, TransferPlot,
 };
 use crate::display::{DisplayList, Rect, TextAlign};
 use crate::theme::Theme;
 use cadence_app::view::effect::{COMP_TRANSFER_MAX_DB, COMP_TRANSFER_MIN_DB};
-use cadence_app::view::{EffectParam, EffectVisualView};
+use cadence_app::view::EffectVisualView;
 
 pub(super) fn draw_compressor_visual(
     dl: &mut DisplayList,
@@ -24,40 +24,23 @@ pub(super) fn draw_compressor_visual(
         gr_hold_db,
         threshold_db,
         ratio,
-        attack_ms,
-        release_ms,
         makeup_db,
-        mix,
         summary,
         ..
     } = visual
     else {
         return;
     };
-    let (
-        threshold_norm,
-        knee_span,
-        gain_reduction_db,
-        gr_hold_db,
-        threshold_db,
-        ratio,
-        attack_ms,
-        release_ms,
-        makeup_db,
-        mix,
-    ) = (
+    let (threshold_norm, knee_span, gain_reduction_db, gr_hold_db, threshold_db, ratio, makeup_db) = (
         *threshold_norm,
         *knee_span,
         *gain_reduction_db,
         *gr_hold_db,
         *threshold_db,
         *ratio,
-        *attack_ms,
-        *release_ms,
         *makeup_db,
-        *mix,
     );
-    let gr_w = (area.w * 0.36).clamp(196.0, 316.0);
+    let gr_w = (area.w * 0.16).clamp(96.0, 132.0);
     let (left_card, right_card) = split_side_card(area, gr_w);
 
     // Left: Input-vs-Output dB Transfer Curve (-48..+6 dB float headroom).
@@ -238,9 +221,9 @@ pub(super) fn draw_compressor_visual(
         }
     }
 
-    // Right: Live Gain Reduction (GR) Meter + Dynamics Telemetry.
+    // Right: Dedicated Live Gain Reduction (GR) Meter Strip.
     if let Some(rcard) = right_card {
-        let info_col = draw_gr_meter_panel(
+        draw_gr_meter_panel(
             dl,
             rcard,
             &GrMeterSpec {
@@ -252,52 +235,6 @@ pub(super) fn draw_compressor_visual(
             },
             theme,
         );
-        let info = info_col.inset(6.0, 1.0);
-        if info.w >= 64.0 && info.h >= 56.0 {
-            let gap = if info.h < 78.0 { 1.5 } else { 2.0 };
-            let row_h = ((info.h - gap * 3.0) / 4.0).clamp(15.0, 26.0);
-            let atk_rel = if attack_ms < 10.0 {
-                format!("{attack_ms:.1}/{release_ms:.0}ms")
-            } else {
-                format!("{attack_ms:.0}/{release_ms:.0}ms")
-            };
-            draw_meter_bar_row(
-                dl,
-                Rect::new(info.x, info.y, info.w, row_h),
-                "Ratio",
-                &format!("{ratio:.1}:1"),
-                EffectParam::Ratio.normalize(ratio),
-                theme.accent.warning_key,
-                theme,
-            );
-            draw_meter_bar_row(
-                dl,
-                Rect::new(info.x, info.y + (row_h + gap), info.w, row_h),
-                "Atk / Rel",
-                &atk_rel,
-                EffectParam::Release.normalize(release_ms),
-                theme.accent.routing,
-                theme,
-            );
-            draw_meter_bar_row(
-                dl,
-                Rect::new(info.x, info.y + (row_h + gap) * 2.0, info.w, row_h),
-                "Makeup",
-                &format!("{makeup_db:+.1} dB"),
-                EffectParam::Makeup.normalize(makeup_db),
-                theme.accent.playhead,
-                theme,
-            );
-            draw_meter_bar_row(
-                dl,
-                Rect::new(info.x, info.y + (row_h + gap) * 3.0, info.w, row_h),
-                "Mix",
-                &format!("{:.0}%", mix * 100.0),
-                mix,
-                theme.accent.focus,
-                theme,
-            );
-        }
     }
 }
 
@@ -311,38 +248,26 @@ pub(super) fn draw_limiter_visual(
     let EffectVisualView::Limiter {
         ceiling_db,
         input_drive_db,
-        release_ms,
-        mix,
         transfer_curve,
         gain_reduction_db,
         gr_hold_db,
         modulated,
         ceiling_norm,
         summary,
+        ..
     } = visual
     else {
         return;
     };
-    let (
-        ceiling_db,
-        input_drive_db,
-        release_ms,
-        mix,
-        gain_reduction_db,
-        gr_hold_db,
-        modulated,
-        ceiling_norm,
-    ) = (
+    let (ceiling_db, input_drive_db, gain_reduction_db, gr_hold_db, modulated, ceiling_norm) = (
         *ceiling_db,
         *input_drive_db,
-        *release_ms,
-        *mix,
         *gain_reduction_db,
         *gr_hold_db,
         *modulated,
         *ceiling_norm,
     );
-    let gr_w = (area.w * 0.36).clamp(196.0, 316.0);
+    let gr_w = (area.w * 0.16).clamp(96.0, 132.0);
     let (left_card, right_card) = split_side_card(area, gr_w);
 
     // Left: Brickwall Limiter Transfer Curve + Ceiling Line (-48..0 dB).
@@ -462,9 +387,9 @@ pub(super) fn draw_limiter_visual(
         }
     }
 
-    // Right: Live Gain Reduction (GR) Bar Meter + Limiter Telemetry.
+    // Right: Dedicated Live Gain Reduction (GR) Meter Strip.
     if let Some(rcard) = right_card {
-        let info_col = draw_gr_meter_panel(
+        draw_gr_meter_panel(
             dl,
             rcard,
             &GrMeterSpec {
@@ -476,71 +401,5 @@ pub(super) fn draw_limiter_visual(
             },
             theme,
         );
-        let info = info_col.inset(6.0, 1.0);
-        if info.w >= 64.0 && info.h >= 34.0 {
-            let rel_norm = EffectParam::Release.normalize(release_ms);
-            if info.h >= 56.0 {
-                let gap = if info.h < 78.0 { 1.5 } else { 2.0 };
-                let row_h = ((info.h - gap * 3.0) / 4.0).clamp(15.0, 26.0);
-                draw_meter_bar_row(
-                    dl,
-                    Rect::new(info.x, info.y, info.w, row_h),
-                    "Ceiling",
-                    &format!("{ceiling_db:.1} dB"),
-                    EffectParam::Ceiling.normalize(ceiling_db),
-                    theme.accent.alert,
-                    theme,
-                );
-                draw_meter_bar_row(
-                    dl,
-                    Rect::new(info.x, info.y + (row_h + gap), info.w, row_h),
-                    "In Drive",
-                    &format!("+{input_drive_db:.1} dB"),
-                    EffectParam::InputDrive.normalize(input_drive_db),
-                    theme.accent.warning_key,
-                    theme,
-                );
-                draw_meter_bar_row(
-                    dl,
-                    Rect::new(info.x, info.y + (row_h + gap) * 2.0, info.w, row_h),
-                    "Release",
-                    &format!("{release_ms:.0} ms"),
-                    rel_norm,
-                    theme.accent.routing,
-                    theme,
-                );
-                draw_meter_bar_row(
-                    dl,
-                    Rect::new(info.x, info.y + (row_h + gap) * 3.0, info.w, row_h),
-                    "Mix",
-                    &format!("{:.0}%", mix * 100.0),
-                    mix,
-                    theme.accent.focus,
-                    theme,
-                );
-            } else {
-                // Compact split pane: show the two primary mastering readouts cleanly.
-                let gap = 2.0;
-                let row_h = ((info.h - gap) * 0.5).clamp(16.0, 24.0);
-                draw_meter_bar_row(
-                    dl,
-                    Rect::new(info.x, info.y, info.w, row_h),
-                    "Ceiling",
-                    &format!("{ceiling_db:.1} dB"),
-                    EffectParam::Ceiling.normalize(ceiling_db),
-                    theme.accent.alert,
-                    theme,
-                );
-                draw_meter_bar_row(
-                    dl,
-                    Rect::new(info.x, info.y + row_h + gap, info.w, row_h),
-                    "In Drive",
-                    &format!("+{input_drive_db:.1} dB"),
-                    EffectParam::InputDrive.normalize(input_drive_db),
-                    theme.accent.warning_key,
-                    theme,
-                );
-            }
-        }
     }
 }

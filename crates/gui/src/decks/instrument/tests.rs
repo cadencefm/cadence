@@ -1004,13 +1004,30 @@ fn pinned_quick_overview_dry_scope_renders_vertical_deflection_for_live_waveform
     );
     assert_eq!(dl_flat.current_clip(), dl_flat.viewport);
 
-    // The 4th card in PinnedOverview (`x >= area.w * 0.72`) is DRY SCOPE: verify its curve
-    // vertices span a substantially wider vertical extent with live audio than with flat 0.0.
-    let scope_y_span = |dl: &DisplayList| -> f32 {
+    // Pinned module plots now span the full stage width (`x >= area.w * 0.90`), while
+    // DRY SCOPE renders as a compact top-right corner inset whose trace deflects vertically
+    // when live audio is active (`theme.accent.focus`) vs flat (`theme.dimmed(muted, 0.55)`).
+    assert!(
+        dl_flat
+            .base
+            .curve_vertices
+            .iter()
+            .any(|v| v.pos[0] >= area.w * 0.90 && v.pos[1] >= area.h * 0.65),
+        "PinnedOverview module plots must span full width instead of reserving a 25% DRY SCOPE column"
+    );
+    let active_col = theme.accent.focus.to_linear();
+    let flat_col = theme.dimmed(theme.text.muted, 0.55).to_linear();
+    let color_matches = |c: [f32; 4], target: [f32; 4]| -> bool {
+        (c[0] - target[0]).abs() < 1e-4
+            && (c[1] - target[1]).abs() < 1e-4
+            && (c[2] - target[2]).abs() < 1e-4
+            && (c[3] - target[3]).abs() < 1e-4
+    };
+    let scope_y_span = |dl: &DisplayList, col: [f32; 4]| -> f32 {
         let mut min_y = f32::INFINITY;
         let mut max_y = f32::NEG_INFINITY;
         for v in &dl.base.curve_vertices {
-            if v.pos[0] >= area.w * 0.72 {
+            if v.pos[0] >= area.w * 0.80 && color_matches(v.color, col) {
                 min_y = min_y.min(v.pos[1]);
                 max_y = max_y.max(v.pos[1]);
             }
@@ -1021,11 +1038,11 @@ fn pinned_quick_overview_dry_scope_renders_vertical_deflection_for_live_waveform
             0.0
         }
     };
-    let active_span = scope_y_span(&dl_active);
-    let flat_span = scope_y_span(&dl_flat);
+    let active_span = scope_y_span(&dl_active, active_col);
+    let flat_span = scope_y_span(&dl_flat, flat_col);
     assert!(
         active_span > flat_span + 15.0,
-        "non-zero live_waveform in PINS Quick DRY SCOPE must deflect vertically (active={active_span:.1}px vs flat={flat_span:.1}px)"
+        "non-zero live_waveform in PINS Quick corner DRY SCOPE inset must deflect vertically (active={active_span:.1}px vs flat={flat_span:.1}px)"
     );
 }
 

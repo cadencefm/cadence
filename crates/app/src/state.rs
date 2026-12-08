@@ -1121,6 +1121,14 @@ pub struct ViewState {
     pub bank_mode: BankMode,
     pub bank_lane_idx: usize,
     pub bank_launch_idx: usize,
+    /// Stable top visible row index in `BANK · MATERIAL` (never recentered on mouse click).
+    pub bank_material_scroll: usize,
+    /// True when keyboard cursor movement should edge-scroll `bank_material_scroll` to keep selection visible.
+    pub bank_material_follow_selection: bool,
+    /// Stable top visible lane row index in `BANK · LAUNCH` (never recentered on mouse click).
+    pub bank_lane_scroll: usize,
+    /// True when keyboard cursor movement should edge-scroll `bank_lane_scroll` to keep selection visible.
+    pub bank_lane_follow_selection: bool,
     /// Which graph the Graph deck (`gG`) shows; `v` switches.
     pub graph_mode: crate::GraphMode,
     /// Selected column (`0..5`) and row in the Signal Graph.
@@ -1158,6 +1166,10 @@ impl Default for ViewState {
             bank_mode: BankMode::Material,
             bank_lane_idx: 0,
             bank_launch_idx: 0,
+            bank_material_scroll: 0,
+            bank_material_follow_selection: true,
+            bank_lane_scroll: 0,
+            bank_lane_follow_selection: true,
             graph_mode: crate::GraphMode::Signal,
             graph_col: 0,
             graph_row: 0,

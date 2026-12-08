@@ -923,7 +923,7 @@ impl App {
             .last_launch(lane)
             .filter(|e| self.node(e.node).is_some())
             .or_else(|| self.lane(lane).and_then(|l| l.launch.first().copied()))
-            .context("This lane has no launch slots; press a in Bank (gb) to add one")?;
+            .context("This lane has no launch slots; press C in Bank (5) to add one")?;
         self.launch(lane, entry, at)
     }
 
@@ -944,7 +944,7 @@ impl App {
             self.status = if self.live.pending.is_empty() {
                 "Nothing pending".into()
             } else {
-                "Pending song edits stay; use u to undo them".into()
+                "Pending song edits stay; use Cmd/Ctrl+Z to undo them".into()
             };
             return Ok(Outcome::default());
         }
@@ -1260,13 +1260,13 @@ impl App {
         if armed {
             if self.live.playing && !self.is_solo_auditioning() {
                 self.ensure_take_open()?;
-                self.status = "Take recording started · tr disarms & seals".into();
+                self.status = "Take recording started · T → R → T disarms & seals".into();
             } else {
-                self.status = "Take armed · Space starts recording · tr disarms".into();
+                self.status = "Take armed · Space starts recording · T → R → T disarms".into();
             }
         } else if self.takes.active.is_some() {
             self.finish_active_take()?;
-            self.status = "Take disarmed & sealed · gt views take".into();
+            self.status = "Take disarmed & sealed · G → E → 3 views take".into();
         } else {
             self.status = "Take disarmed".into();
         }

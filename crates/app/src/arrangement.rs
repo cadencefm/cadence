@@ -441,7 +441,7 @@ impl App {
         self.select_at_cursor();
         self.arrange_ui.event = selected;
         self.normalize_arrangement_event();
-        self.status = format!("Arrange · {} · v chooses view", view.label());
+        self.status = format!("Arrange · {} · V chooses view", view.label());
         Ok(Outcome::default())
     }
     pub(super) fn select_arrangement_event(&mut self, key: EventKey) -> Result<Outcome> {

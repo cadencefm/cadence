@@ -372,7 +372,7 @@ impl App {
     pub(crate) fn collect_editable_phrase_events(&self) -> Result<(usize, Vec<NoteEvent>)> {
         ensure!(
             self.can_edit_current_node_notes(),
-            "Open a literal note source or variation (Enter/gs) or local occurrence (o from Placement)"
+            "Open a literal note source or variation (Enter) or local occurrence (from Placement)"
         );
         let node_id = self.selected_node.context("Select a note pattern")?;
         let period = self.current_length().max(1);

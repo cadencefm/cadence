@@ -1,7 +1,7 @@
 //! Hierarchical scoped `ResponderStack` replacing modal `Mode` × `ActiveModal` dispatch.
 //!
 //! Ordered top-down responder chain:
-//! `Confirm -> ValueEntry -> SheetTextCapture -> GlobalEmergency -> Radial -> ModalSheet -> Jam -> StepInsert -> ActiveDeck -> GlobalLeader`.
+//! `Confirm -> ValueEntry -> SheetTextCapture -> GlobalEmergency -> Radial -> ModalSheet -> Jam -> StepInsert -> ActiveDeck`.
 
 use super::*;
 use crate::state::{ActiveOverlay, WorkspaceMode};
@@ -18,11 +18,10 @@ pub enum ResponderId {
     Jam,
     StepInsert,
     ActiveDeck,
-    GlobalLeader,
 }
 
 /// Authoritative ordered responder stack evaluated on every physical/scripted keystroke.
-pub(crate) const RESPONDER_STACK: [ResponderId; 10] = [
+pub(crate) const RESPONDER_STACK: [ResponderId; 9] = [
     ResponderId::Confirm,
     ResponderId::ValueEntry,
     ResponderId::SheetTextCapture,
@@ -32,7 +31,6 @@ pub(crate) const RESPONDER_STACK: [ResponderId; 10] = [
     ResponderId::Jam,
     ResponderId::StepInsert,
     ResponderId::ActiveDeck,
-    ResponderId::GlobalLeader,
 ];
 
 /// Outcome of evaluating one stage in [`RESPONDER_STACK`].
@@ -289,46 +287,6 @@ impl App {
                     return ResponderDecision::Consumed(res);
                 }
                 ResponderDecision::Consumed(self.handle_normal_key(key))
-            }
-
-            ResponderId::GlobalLeader => {
-                if key.kind == KeyEventKind::Repeat
-                    || key
-                        .modifiers
-                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
-                {
-                    return ResponderDecision::Pass;
-                }
-                match key.code {
-                    KeyCode::Char('?') => {
-                        self.open_help_overlay();
-                        ResponderDecision::Consumed(Ok(Outcome::default()))
-                    }
-                    KeyCode::Char('`' | ':') => {
-                        self.open_palette(String::new());
-                        ResponderDecision::Consumed(Ok(Outcome::default()))
-                    }
-                    KeyCode::Char('q' | 'Q') => {
-                        ResponderDecision::Consumed(self.open_radial_from_focus())
-                    }
-                    KeyCode::Char('g' | 'G') => {
-                        self.open_leader_radial(crate::RadialLeader::Go);
-                        ResponderDecision::Consumed(Ok(Outcome::default()))
-                    }
-                    KeyCode::Char('t' | 'T') => {
-                        self.open_leader_radial(crate::RadialLeader::Transport);
-                        ResponderDecision::Consumed(Ok(Outcome::default()))
-                    }
-                    KeyCode::Char('z' | 'Z') => {
-                        self.open_leader_radial(crate::RadialLeader::Window);
-                        ResponderDecision::Consumed(Ok(Outcome::default()))
-                    }
-                    KeyCode::Char('v' | 'V') => {
-                        self.open_leader_radial(crate::RadialLeader::Lens);
-                        ResponderDecision::Consumed(Ok(Outcome::default()))
-                    }
-                    _ => ResponderDecision::Pass,
-                }
             }
         }
     }

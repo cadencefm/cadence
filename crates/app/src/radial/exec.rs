@@ -33,6 +33,7 @@ impl App {
     /// is hovered under the cursor and falling back cleanly to the active deck's selection.
     pub fn open_radial_from_focus(&mut self) -> Result<Outcome> {
         let (target, origin) = self.radial_target_from_hover_or_focus();
+        self.sync_hovered_selection_for_action();
         self.open_radial(target, origin);
         Ok(Outcome::default())
     }
@@ -40,6 +41,11 @@ impl App {
     /// Summon a global Cursor Pie (`G` Go, `T` Transport, `Z` Layout/Zoom, `V` Lens, `Alt+Enter` Stage)
     /// anchored at the current mouse cursor when present (falling back to focused deck/window center).
     pub fn open_leader_radial(&mut self, leader: RadialLeader) {
+        if leader == RadialLeader::Lens {
+            if let Some(spot) = self.hovered_context().and_then(|h| h.spot) {
+                self.focus_spot_if_focusable(spot);
+            }
+        }
         let origin =
             self.hovered_context()
                 .map_or(RadialOrigin::Keyboard, |h| RadialOrigin::Pointer {
@@ -775,6 +781,22 @@ impl App {
                     solo: !self.doc.flags().channel_solo(channel),
                 })
             }
+            RadialCommand::OpenChainStage { node_id } => {
+                self.select_node(node_id)?;
+                Ok(Outcome::default())
+            }
+            RadialCommand::ToggleChainStageBypass { node_id } => {
+                let bypassed = self.node(node_id).is_some_and(|n| n.body.is_bypassed());
+                self.apply(Action::SetNodeBypass {
+                    node: node_id,
+                    bypassed: !bypassed,
+                })
+            }
+            RadialCommand::WrapChainStage { site } => self.begin_wrap(site),
+            RadialCommand::UnwrapChainStage { site, node_id } => self.apply(Action::Unwrap {
+                site,
+                stage: node_id,
+            }),
             RadialCommand::OpenChannelDetail { channel } => {
                 self.open_channel(channel)?;
                 Ok(Outcome::default())

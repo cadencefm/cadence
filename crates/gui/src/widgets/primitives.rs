@@ -67,20 +67,6 @@ pub struct PillStyle {
 }
 
 impl PillStyle {
-    pub fn subtle(theme: &Theme) -> Self {
-        Self {
-            fill: theme.surface.recessed,
-            border: theme.border.hairline,
-            text_color: theme.text.secondary,
-            font_size: theme.font.small,
-            bold: false,
-            radius: theme.radii.pill,
-            border_width: 1.0,
-            emissive: 0.0,
-            pad_x: 7.0,
-        }
-    }
-
     pub fn badge(accent: Color, theme: &Theme) -> Self {
         let (fill, border, text_color) = theme.pill_colors(accent, false);
         Self {

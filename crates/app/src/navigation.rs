@@ -163,7 +163,7 @@ impl App {
         self.source_cursor = next;
         if let Some(src) = self.node(sources[next]) {
             self.status = format!(
-                "Source {}/{}: {} ({}) · Enter/gs opens",
+                "Source {}/{}: {} ({}) · Enter opens",
                 next + 1,
                 sources.len(),
                 src.display_name(),
@@ -184,11 +184,18 @@ impl App {
                     let count = self.doc.project().lanes.len();
                     if count > 0 {
                         self.view_state.bank_lane_idx = if end { count - 1 } else { 0 };
+                        self.view_state.bank_lane_follow_selection = true;
+                        self.view_state.bank_lane_scroll = if end { count } else { 0 };
                         self.sync_bank_part_selection();
                     }
                 } else {
-                    let nodes = self.visible_nodes();
-                    let node = if end { nodes.last() } else { nodes.first() }.map(|n| n.id);
+                    let (node, total) = {
+                        let nodes = self.visible_nodes();
+                        let picked = if end { nodes.last() } else { nodes.first() }.map(|n| n.id);
+                        (picked, nodes.len())
+                    };
+                    self.view_state.bank_material_follow_selection = true;
+                    self.view_state.bank_material_scroll = if end { total } else { 0 };
                     self.select_library_node(node);
                 }
             }
@@ -653,7 +660,16 @@ impl App {
             Some(layout::DeckKind::Bank) => {
                 let ids: Vec<_> = self.visible_nodes().iter().map(|n| n.id).collect();
                 if let Some(id) = move_id(self.selected_node, &ids, delta) {
+                    let idx = ids.iter().position(|&cand| cand == id);
+                    self.view_state.bank_material_follow_selection = true;
+                    self.view_state.bank_material_scroll = crate::view::mixer_detail_scroll_window(
+                        idx,
+                        ids.len(),
+                        5,
+                        self.view_state.bank_material_scroll,
+                    );
                     self.select_library_node(Some(id));
+                    self.follow_deck();
                 }
                 return;
             }

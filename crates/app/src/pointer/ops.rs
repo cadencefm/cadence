@@ -102,6 +102,10 @@ impl App {
                 lane: lane_id,
                 muted: !self.effective_lane_muted(lane_id),
             }),
+            PointerOp::OpenArrangeLane { lane_id } => {
+                self.open_lane(lane_id)?;
+                Ok(Outcome::default())
+            }
             PointerOp::ToggleLaneSolo { lane_id } => self.apply(Action::SetLaneSolo {
                 lane: lane_id,
                 solo: !self.effective_lane_solo(lane_id),
@@ -595,6 +599,8 @@ impl App {
                 else {
                     return Ok(Outcome::default());
                 };
+                self.view_state.bank_mode = BankMode::Launch;
+                self.view_state.bank_lane_follow_selection = false;
                 self.view_state.bank_lane_idx = lane_idx;
                 self.view_state.bank_launch_idx = slot_idx;
                 self.sync_bank_part_selection();
@@ -608,6 +614,8 @@ impl App {
                 Ok(Outcome::default())
             }
             PointerOp::SelectBankMaterial { index, open } => {
+                self.view_state.bank_mode = BankMode::Material;
+                self.view_state.bank_material_follow_selection = false;
                 if let Some(node_id) = self.visible_nodes().get(index).map(|n| n.id) {
                     if open {
                         self.select_node(node_id)?;
@@ -827,15 +835,13 @@ impl App {
                 if let Some(block) = self.block(placement_id) {
                     let start = block.start_step().max(0) as u32;
                     self.select_arrange_placement(lane_id, placement_id, start);
-                    if open {
-                        if matches!(self.detail, Detail::Section(_)) {
-                            self.open_placement(placement_id)?;
-                        } else if let BlockKind::Play { placement, .. } = block.kind {
+                    if open && self.detail == Detail::Placement(placement_id) {
+                        if let BlockKind::Play { placement, .. } = block.kind {
                             self.select_node(placement.node)?;
                         } else {
                             self.open_placement(placement_id)?;
                         }
-                    } else if !matches!(self.detail, Detail::Section(_)) {
+                    } else {
                         self.open_placement(placement_id)?;
                     }
                 }

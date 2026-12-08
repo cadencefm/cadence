@@ -933,7 +933,7 @@ impl App {
                     return self.begin_wrap_control(site, None);
                 }
                 self.status =
-                    "This chain stage has no automatable parameter · press d to wrap".into();
+                    "This chain stage has no automatable parameter · press C to wrap".into();
                 Ok(Outcome::default())
             }
             ControlTarget::SectionValue { section, address } => {

@@ -345,7 +345,7 @@ impl App {
     /// Open the unified Rack Instrument Preset Browser for the focused/selected instrument.
     pub(crate) fn open_preset_browser(&mut self) -> Result<Outcome> {
         let Some(inst_id) = self.active_instrument().or(self.selected_instrument) else {
-            self.status = "Select an instrument first · gi opens Instrument deck".into();
+            self.status = "Select an instrument first · 3 opens Rack deck".into();
             return Ok(Outcome::default());
         };
         let inst = self
@@ -429,7 +429,7 @@ impl App {
             });
             if !any_loaded {
                 self.status =
-                    format!("{inst_name} has no loaded sample · press B to open Sample Browser");
+                    format!("{inst_name} has no loaded sample · Cmd/Ctrl+B opens Sample Browser");
                 return Ok(Outcome::default());
             }
         }

@@ -9,8 +9,8 @@ use crate::widgets::primitives::{
     draw_dashed_rect_outline, draw_dashed_segment, draw_glass_top_sheen, eval_cubic_bezier,
 };
 use cadence_app::view::{
-    midi_note_str, ComposeContinuationView, GhostNoteView, PatternContentView, PatternDeckView,
-    PatternPlayhead, PlaybackUse, SourcePreviewKind, UiModeKind, ValueUnit,
+    midi_note_str_in_key, ComposeContinuationView, GhostNoteView, PatternContentView,
+    PatternDeckView, PatternPlayhead, PlaybackUse, SourcePreviewKind, UiModeKind, ValueUnit,
 };
 use std::f32::consts::TAU;
 
@@ -191,7 +191,7 @@ pub fn draw_pattern_with_zoom_and_scroll(
         if view.empty {
             dl.text(
                 inner.inset(12.0, 12.0),
-                "No pattern selected  ·  press nn for notes, nr for rhythm, nv for values, or gb to browse Bank",
+                "No pattern selected  ·  press C to create material, or 5 to browse Bank",
                 theme.font.body,
                 false,
                 theme.text.muted,
@@ -1075,7 +1075,10 @@ fn draw_notes_roll(
                         let max_c = ((lbl_rect.w - 4.0) / theme.char_width(font_sz))
                             .floor()
                             .max(3.0) as usize;
-                        let raw = format!("{} {zone_name}", midi_note_str(midi));
+                        let raw = format!(
+                            "{} {zone_name}",
+                            midi_note_str_in_key(midi, view.prefers_flats)
+                        );
                         let highlighted =
                             active_zone_midi == Some(midi) || root_zone_midi == Some(midi);
                         dl.text(
@@ -1099,7 +1102,7 @@ fn draw_notes_roll(
                             (gutter_w - 6.0).max(8.0),
                             row_h.max(13.0),
                         ),
-                        midi_note_str(midi),
+                        midi_note_str_in_key(midi, view.prefers_flats),
                         (theme.font.small - 1.0).min(row_h * 0.85).max(8.5),
                         false,
                         theme.text.muted,
@@ -1109,7 +1112,7 @@ fn draw_notes_roll(
             } else if row_h >= 12.0 || pc == view.root_pc || pc == 0 {
                 dl.text(
                     Rect::new(roll_body.x + 2.0, y, gutter_w - 6.0, row_h.max(13.0)),
-                    midi_note_str(midi),
+                    midi_note_str_in_key(midi, view.prefers_flats),
                     (theme.font.small - 1.0).min(row_h * 0.85).max(8.5),
                     pc == view.root_pc,
                     if pc == view.root_pc {
@@ -2708,6 +2711,7 @@ mod tests {
             scale_name: "Minor",
             scale_short_name: "min",
             root_pc: 0,
+            prefers_flats: false,
             scale_pcs: [true; 12],
             playback_status: "∥ PAUSED".into(),
             playheads: Vec::new(),

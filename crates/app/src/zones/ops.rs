@@ -433,7 +433,7 @@ impl App {
         let preset_name = preset.name.clone();
         ensure!(
             preset.patch.zones.len() == 1,
-            "Cannot load multi-zone preset '{preset_name}' into a single zone (press P on the Rack instrument to browse multi-zone presets)"
+            "Cannot load multi-zone preset '{preset_name}' into a single zone (press Cmd/Ctrl+P on the Rack instrument to browse multi-zone presets)"
         );
         let src_zone = preset
             .patch

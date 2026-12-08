@@ -428,3 +428,199 @@ fn always_live_pointer_controls_coalesce_drags_and_bind_macros_and_links_cleanly
     assert_eq!(app.mode_name(), "STUDIO");
     assert_eq!(app.revision(), rev_before_links);
 }
+
+#[test]
+fn conductor_orbit_isolates_sections_evaluates_pickups_exposes_chain_stage_pie_and_keeps_fit_zoom_split_safe(
+) {
+    let (_dir, mut app) = temp_demo_app("orbit_and_stage_pie.json");
+
+    // 1. Out-of-section `selected_placement` isolation:
+    //    Select placement 3 (`Bass` at steps 64..256 in section `Motion`, instance 2),
+    //    then open `Detail::Section` for `Seed` (instance 1, steps 0..64).
+    app.apply_pointer_op(PointerOp::SelectArrangePlacement {
+        lane_id: 2,
+        placement_id: 3,
+        start_step: 64,
+    })
+    .unwrap();
+    app.apply_pointer_op(PointerOp::OpenArrangeSection { instance_id: 1 })
+        .unwrap();
+    assert_eq!(app.focused_deck_kind(), Some(DeckKind::Section));
+    {
+        let fv = snap_view(&app);
+        let obj = fv
+            .decks
+            .iter()
+            .find_map(|d| match &d.view {
+                DeckView::Object(o) => Some(o),
+                _ => None,
+            })
+            .expect("Seed Section ObjectDeckView");
+        let orbit = obj.orbit.as_ref().expect("Seed ConductorOrbitView");
+        assert!(
+            orbit.rings.iter().all(|r| r.placement_id != 3 && !r.is_hero),
+            "Seed section orbit must exclude out-of-section placement 3 and render section peers without hero hijack: {:?}",
+            orbit.rings
+        );
+        assert!(
+            orbit.rings.iter().any(|r| r.placement_id == 1),
+            "Seed section orbit must include active placement 1"
+        );
+    }
+
+    // 2. Negative pickup note inclusion & section phase-frame alignment:
+    //    Slide placement 2 (`Lead` at start_step = 64 in section `Motion`) to `offset_steps = -2`
+    //    so its pickup begins at step 62 (before section start 64), then inspect `Motion` (instance 2).
+    app.apply_pointer_op(PointerOp::SetPlacementOffset {
+        placement_id: 2,
+        offset_steps: -2,
+    })
+    .unwrap();
+    app.apply_pointer_op(PointerOp::OpenArrangeSection { instance_id: 2 })
+        .unwrap();
+    {
+        let fv = snap_view(&app);
+        let obj = fv
+            .decks
+            .iter()
+            .find_map(|d| match &d.view {
+                DeckView::Object(o) => Some(o),
+                _ => None,
+            })
+            .expect("Motion Section ObjectDeckView");
+        let orbit = obj.orbit.as_ref().expect("Motion ConductorOrbitView");
+        let lead_ring = orbit
+            .rings
+            .iter()
+            .find(|r| r.placement_id == 2)
+            .expect("Lead ring in Motion orbit");
+        assert_eq!(lead_ring.offset_steps, -2);
+        assert!(
+            !lead_ring.notes.is_empty(),
+            "negative-offset placement ring must evaluate and display notes in section phase frame"
+        );
+        assert!(
+            lead_ring
+                .notes
+                .iter()
+                .all(|n| (0.0..1.0).contains(&n.angle_norm)),
+            "all orbit note angles must normalize cleanly into [0.0, 1.0)"
+        );
+    }
+
+    // 3. `Detail::Placement` Chain Stage Pie (`RadialTarget::ChainStage`) & 1-click stage opening:
+    //    Placement 2 plays derived node 9; its chain pills expose `RadialTarget::ChainStage`.
+    app.open_placement(2).unwrap();
+    assert_eq!(app.focused_deck_kind(), Some(DeckKind::Placement));
+    let transform_row = {
+        let fv = snap_view(&app);
+        let obj = fv
+            .decks
+            .iter()
+            .find_map(|d| match &d.view {
+                DeckView::Object(o) => Some(o),
+                _ => None,
+            })
+            .expect("Placement 2 ObjectDeckView");
+        obj.chain_pills
+            .iter()
+            .find(|p| p.kind == cadence_app::view::ObjectChainPillKind::Stage)
+            .expect("transform stage pill on placement 2")
+            .control_index
+    };
+    let stage_target = app
+        .radial_target_for_object_control(transform_row)
+        .expect("ChainStage radial target for transform pill");
+    assert!(
+        matches!(stage_target, RadialTarget::ChainStage { .. }),
+        "transform chain pill must resolve to RadialTarget::ChainStage, got {stage_target:?}"
+    );
+    app.open_radial(stage_target, cadence_app::RadialOrigin::Keyboard);
+    let stage_ring = app.radial().unwrap().active_ring().unwrap();
+    assert!(
+        stage_ring
+            .petals
+            .iter()
+            .any(|p| p.label.contains("Open in Pattern")),
+        "ChainStage pie must offer Open in Pattern: {:?}",
+        stage_ring.petals
+    );
+    assert!(
+        stage_ring
+            .petals
+            .iter()
+            .any(|p| p.label.contains("Bypass") || p.label.contains("Enable")),
+        "ChainStage pie must offer Stage Bypass/Enable"
+    );
+    app.press_keys(["Esc"]).unwrap();
+
+    // Single-click (`SelectControlRow` on chain item via pointer) opens Pattern directly!
+    app.apply_pointer_op(PointerOp::SelectControlRow(transform_row))
+        .unwrap();
+    app.apply_pointer_op(PointerOp::OpenFocusedControl).unwrap();
+    assert_eq!(app.focused_deck_kind(), Some(DeckKind::Pattern));
+
+    // 4. `F` (`Fit / Frame Zoom`) on non-zoomable or zoomed split panes NEVER maximizes/hides split panes!
+    app.press_keys(["z", "d", "4"]).unwrap();
+    let panes_before = snap_view(&app).decks.len();
+    assert!(panes_before >= 2, "Mix preset must show split panes");
+    app.press_keys(["4"]).unwrap();
+    assert_eq!(app.focused_deck_kind(), Some(DeckKind::Mixer));
+    app.press_keys(["f"]).unwrap();
+    assert_eq!(
+        snap_view(&app).decks.len(),
+        panes_before,
+        "`F` on Mixer must reset scroll without maximizing the pane or hiding split siblings"
+    );
+
+    // 5. Action Palette indexes all project Material Nodes (`Open Pattern: <name>`) and Sections (`Open Section: ~<name>`),
+    //    even while Bank has a restrictive `/search` filter active!
+    app.press_keys([
+        "/", "z", "z", "z", "n", "o", "m", "a", "t", "c", "h", "Enter",
+    ])
+    .unwrap();
+    app.press_keys(["`"]).unwrap();
+    let pal_fv = snap_view(&app);
+    let Some(cadence_app::view::OverlayView::Palette(pal)) = pal_fv.overlay else {
+        panic!("expected Palette overlay");
+    };
+    let all_node_titles: Vec<String> = app
+        .project()
+        .nodes
+        .iter()
+        .map(|n| format!("Open Pattern: {}", n.display_name()))
+        .collect();
+    // Querying `"Open Pattern:"` finds every project Material node regardless of Bank `/search` filter.
+    drop(pal);
+    for ch in "Open Pattern:".chars() {
+        app.press_keys([ch.to_string()]).unwrap();
+    }
+    let pal_pat = match snap_view(&app).overlay {
+        Some(cadence_app::view::OverlayView::Palette(p)) => p,
+        _ => panic!("expected Palette overlay"),
+    };
+    for expected in &all_node_titles {
+        assert!(
+            pal_pat.items.iter().any(|it| &it.label == expected),
+            "Palette must index `{expected}` independent of Bank search filter, got {:?}",
+            pal_pat.items.iter().map(|i| &i.label).collect::<Vec<_>>()
+        );
+    }
+    app.press_keys(["Esc", "`"]).unwrap();
+    for ch in "Open Section: ~Seed".chars() {
+        app.press_keys([ch.to_string()]).unwrap();
+    }
+    let pal_sec = match snap_view(&app).overlay {
+        Some(cadence_app::view::OverlayView::Palette(p)) => p,
+        _ => panic!("expected Palette overlay"),
+    };
+    assert!(
+        pal_sec
+            .items
+            .iter()
+            .any(|it| it.label == "Open Section: ~Seed"),
+        "Palette must index `Open Section: ~Seed`"
+    );
+    app.press_keys(["Enter"]).unwrap();
+    assert_eq!(app.focused_deck_kind(), Some(DeckKind::Section));
+}

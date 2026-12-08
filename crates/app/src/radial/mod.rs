@@ -9,7 +9,7 @@ mod leaders;
 
 use crate::drafts::WorkflowKind;
 use crate::layout::DeckKind;
-use crate::{ArrangeView, SampleEditOp, StageChoice};
+use crate::{ArrangeView, ChainSite, SampleEditOp, StageChoice};
 use cadence_core::material::Id;
 use cadence_core::mixer::{ChannelRef, EffectKindTag};
 use cadence_core::params::{ParamAddress, ValueMode};
@@ -180,6 +180,11 @@ pub enum RadialTarget {
     MacroSlot {
         index: u8,
     },
+    ChainStage {
+        site: ChainSite,
+        node_id: Id,
+        curve_id: Option<Id>,
+    },
     FocusedParam {
         address: ParamAddress,
     },
@@ -275,6 +280,21 @@ pub enum RadialCommand {
     },
     DeletePlacement {
         placement_id: Id,
+    },
+
+    // ── Chain Stage ──
+    OpenChainStage {
+        node_id: Id,
+    },
+    ToggleChainStageBypass {
+        node_id: Id,
+    },
+    WrapChainStage {
+        site: ChainSite,
+    },
+    UnwrapChainStage {
+        site: ChainSite,
+        node_id: Id,
     },
 
     // ── Arrange Lane ──

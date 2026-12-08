@@ -253,6 +253,7 @@ pub fn run_gui(app: &mut App, host: &mut dyn HostBridge, options: &GuiOptions) -
         cached_snapshot: None,
         snapshot_phase: SnapshotCachePhase::Idle,
         was_active_audio: false,
+        suppressed_pie_key: None,
         error: None,
     };
     event_loop
@@ -659,6 +660,9 @@ struct GuiApp<'a> {
     /// Tracks previous `about_to_wait` active-audio state so every `true -> false` falling edge
     /// triggers one guaranteed settled redraw (clearing scopes, peak holds, and badges cleanly).
     was_active_audio: bool,
+    /// Physical pie key (`q`/`g`/`t`/`z`/`v`) held down since `begin_key_pie` so `Repeat` and
+    /// trailing `Release` events never leak into an overlay opened mid-hold (e.g. clicking `"Exact Value"`).
+    suppressed_pie_key: Option<char>,
     error: Option<anyhow::Error>,
 }
 
@@ -1083,13 +1087,27 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
             }
             WindowEvent::Focused(false) => {
                 self.modifiers = ModifiersState::empty();
+                self.suppressed_pie_key = None;
+                let had_key_pie = self.pointer.active_pie_key().is_some();
                 if self.pointer.cancel_active_drag(self.app) {
                     self.set_cursor_if_changed(PointerCursorKind::Default);
+                }
+                if had_key_pie {
+                    self.app.close_radial();
+                    if let Some(gpu) = &mut self.gpu {
+                        gpu.hits_valid = false;
+                    }
                 }
                 self.scroll_px_accum = [0.0, 0.0];
                 let release = self.app.release_held();
                 let _ = self.host.apply_outcome(self.app, &release);
                 self.redraw_needed = true;
+                self.invalidate_pending_redraw_snapshot();
+                if !self.is_hidden() {
+                    if let Some(gpu) = &self.gpu {
+                        gpu.window.request_redraw();
+                    }
+                }
             }
             WindowEvent::Focused(true) => {
                 self.occluded = false;
@@ -1300,6 +1318,7 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
                         match key.kind {
                             cadence_app::keys::KeyEventKind::Repeat => return,
                             cadence_app::keys::KeyEventKind::Release => {
+                                self.suppressed_pie_key = None;
                                 if self.ensure_pointer_frame(false) {
                                     let res = {
                                         let Some(frame) = self.last_frame.as_ref() else {
@@ -1335,7 +1354,19 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
                             }
                             cadence_app::keys::KeyEventKind::Press => {}
                         }
-                    } else if key.kind == cadence_app::keys::KeyEventKind::Press
+                    } else if self.suppressed_pie_key == Some(lower) {
+                        match key.kind {
+                            cadence_app::keys::KeyEventKind::Repeat => return,
+                            cadence_app::keys::KeyEventKind::Release => {
+                                self.suppressed_pie_key = None;
+                                return;
+                            }
+                            cadence_app::keys::KeyEventKind::Press => {
+                                self.suppressed_pie_key = None;
+                            }
+                        }
+                    }
+                    if key.kind == cadence_app::keys::KeyEventKind::Press
                         && !key.modifiers.intersects(
                             cadence_app::keys::KeyModifiers::CONTROL
                                 | cadence_app::keys::KeyModifiers::ALT,
@@ -1344,6 +1375,7 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
                         && self.app.can_open_workspace_pie_key(lower)
                         && self.ensure_pointer_frame(true)
                     {
+                        self.suppressed_pie_key = Some(lower);
                         let fallback_center = self.gpu.as_ref().map_or([720.0, 450.0], |g| {
                             let (lw, lh) = g.logical_size();
                             [lw * 0.5, lh * 0.5]
@@ -1640,6 +1672,7 @@ mod tests {
             cached_snapshot: None,
             snapshot_phase: SnapshotCachePhase::Idle,
             was_active_audio: false,
+            suppressed_pie_key: None,
             error: None,
         };
 
@@ -1694,6 +1727,7 @@ mod tests {
             cached_snapshot: None,
             snapshot_phase: SnapshotCachePhase::Idle,
             was_active_audio: false,
+            suppressed_pie_key: None,
             error: None,
         };
 

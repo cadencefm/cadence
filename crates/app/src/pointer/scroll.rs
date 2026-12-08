@@ -183,37 +183,49 @@ impl App {
                     self.step_mixer_slot(dy, false);
                 }
             }
-            DeckKind::Bank => match self.view_state.bank_mode {
-                BankMode::Launch => {
-                    if dy != 0 {
-                        let steps = dy.unsigned_abs();
-                        let dir = if dy > 0 { 1 } else { -1 };
-                        for _ in 0..steps {
-                            self.bank_parts_step_lane(dir);
+            DeckKind::Bank => {
+                let effective_mode = match self.view_state.hovered.as_ref().and_then(|h| h.entity) {
+                    Some(HoveredEntity::BankMaterial { .. }) => BankMode::Material,
+                    Some(HoveredEntity::BankSlot { .. }) => BankMode::Launch,
+                    _ => self.view_state.bank_mode,
+                };
+                match effective_mode {
+                    BankMode::Launch => {
+                        if dy != 0 {
+                            let lane_count = self.doc.project().lanes.len();
+                            if lane_count > 0 {
+                                self.suspend_follow();
+                                self.view_state.bank_lane_follow_selection = false;
+                                self.view_state.bank_lane_scroll = step_clamped(
+                                    self.view_state.bank_lane_scroll,
+                                    dy,
+                                    lane_count.saturating_sub(1),
+                                );
+                            }
+                        }
+                        if dx != 0 {
+                            let steps = dx.unsigned_abs();
+                            let dir = if dx > 0 { 1 } else { -1 };
+                            for _ in 0..steps {
+                                self.bank_parts_step_part(dir);
+                            }
                         }
                     }
-                    if dx != 0 {
-                        let steps = dx.unsigned_abs();
-                        let dir = if dx > 0 { 1 } else { -1 };
-                        for _ in 0..steps {
-                            self.bank_parts_step_part(dir);
+                    BankMode::Material => {
+                        let delta = if dy != 0 { dy } else { dx };
+                        let total = self.visible_nodes().len();
+                        if total > 0 && delta != 0 {
+                            self.suspend_follow();
+                            self.view_state.bank_material_follow_selection = false;
+                            self.view_state.bank_material_scroll = step_clamped(
+                                self.view_state.bank_material_scroll,
+                                delta,
+                                total.saturating_sub(1),
+                            );
                         }
                     }
                 }
-                BankMode::Material => {
-                    let delta = if dy != 0 { dy } else { dx };
-                    let ids: Vec<Id> = self.visible_nodes().iter().map(|n| n.id).collect();
-                    if !ids.is_empty() {
-                        let cur = self
-                            .selected_node
-                            .and_then(|sel| ids.iter().position(|&id| id == sel))
-                            .unwrap_or(0);
-                        let next = step_clamped(cur, delta, ids.len());
-                        self.select_library_node(Some(ids[next]));
-                        self.follow_deck();
-                    }
-                }
-            },
+            }
             DeckKind::Graph => {
                 self.graph_move_cursor(dx, dy);
             }

@@ -975,8 +975,8 @@ impl App {
             .map(|norm| self.format_param_normalized_value(address, norm));
         let drivers = labels.join(", ");
         Some(match live {
-            Some(val) => format!(" · driven by {drivers} ({val}) · gk adjusts macro"),
-            None => format!(" · driven by {drivers} · gk adjusts macro"),
+            Some(val) => format!(" · driven by {drivers} ({val}) · G → E → 1 adjusts macro"),
+            None => format!(" · driven by {drivers} · G → E → 1 adjusts macro"),
         })
     }
 
@@ -1713,7 +1713,7 @@ mod tests {
         app.nudge_param(cutoff_addr, 1, true, false).unwrap();
         assert!(
             app.status.contains(&format!(
-                "driven by M1 Acid Sweep ({expected_live}) · gk adjusts macro"
+                "driven by M1 Acid Sweep ({expected_live}) · G → E → 1 adjusts macro"
             )),
             "macro-bound nudge must explain overriding macro and live value, got: {}",
             app.status

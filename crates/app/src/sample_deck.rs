@@ -1438,7 +1438,7 @@ impl App {
             .context("Load a sample before slicing to a Rack kit")?;
         ensure!(
             !source_smp.slices.is_empty(),
-            "No slice markers yet · press e then d (auto), D (grid), or s (split) first"
+            "No slice markers yet · use Q → Detect Transients, Equal Grid, or C split first"
         );
         let frames = sample.frames;
         let (crop_start, crop_end) = effective_sampler_bounds(&source_smp, frames);
@@ -1952,7 +1952,7 @@ impl App {
                 .cursor_frame
                 .min(new_frames.saturating_sub(1));
         }
-        self.status = format!("{label} (u undoes)");
+        self.status = format!("{label} (Cmd/Ctrl+Z undoes)");
         out.samples_changed = true;
         Ok(out)
     }

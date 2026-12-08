@@ -589,7 +589,7 @@ impl App {
         let out = self.commit(edits, label)?;
         self.selected_node = Some(base_id);
         self.status = format!(
-            "Forked '{}' → editable node '{base_name}' (gp edits · u undoes)",
+            "Forked '{}' → editable node '{base_name}' (2 edits · Cmd/Ctrl+Z undoes)",
             preset.name
         );
         Ok(out)

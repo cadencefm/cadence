@@ -180,6 +180,10 @@ pub(super) fn draw_overview_with_zoom(
         let pitch_span = f32::from((hi - lo).max(4));
 
         let row_tl = Rect::new(geom.timeline_x, y, geom.timeline_w, row_h);
+        dl.push_hit_rect(
+            row_tl,
+            HitTarget::Arrange(ArrangeHit::LaneTimelineRow { lane_id: lane.id }),
+        );
         dl.with_clip(row_tl, |dl| {
             draw_vertical_time_grid(dl, row_tl, view, geom, theme);
 
@@ -384,6 +388,7 @@ mod tests {
             }],
             pitch_range: (48, 72),
             root_pc: 0,
+            prefers_flats: false,
             scale_pcs: [true; 12],
             provenance: None,
         };

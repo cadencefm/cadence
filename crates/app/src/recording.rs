@@ -393,10 +393,10 @@ impl App {
 
         self.status = match mode {
             RecordingMode::Free => {
-                format!("● Recording {instrument_name} (free) · t a finishes")
+                format!("● Recording {instrument_name} (free) · T → R → R finishes")
             }
             RecordingMode::CountIn => format!(
-                "○ Count-in armed for {instrument_name} · punches in at {} · t a cancels",
+                "○ Count-in armed for {instrument_name} · punches in at {} · T → R → R cancels",
                 self.transport_step_position_label(punch_in_abs_step)
             ),
             RecordingMode::Quantized => {
@@ -412,13 +412,13 @@ impl App {
                         ((end_bar.saturating_sub(start_bar)) + 1) as u64
                     };
                     format!(
-                        "○ Armed {instrument_name} ({bars} bar{}) · punches in at {} · t a cancels",
+                        "○ Armed {instrument_name} ({bars} bar{}) · punches in at {} · T → R → R cancels",
                         if bars == 1 { "" } else { "s" },
                         self.transport_step_position_label(punch_in_abs_step)
                     )
                 } else {
                     format!(
-                        "○ Armed {instrument_name} · punches in at {} · t a cancels",
+                        "○ Armed {instrument_name} · punches in at {} · T → R → R cancels",
                         self.transport_step_position_label(punch_in_abs_step)
                     )
                 }
@@ -591,8 +591,10 @@ impl App {
             if prev == CapturePhase::Armed && inp.capture_phase == CapturePhase::Recording {
                 self.recording.phase = CapturePhase::Recording;
                 if let Some(req) = &self.recording.active_request {
-                    self.status =
-                        format!("● Recording {}… · t a or Space stops", req.instrument_name);
+                    self.status = format!(
+                        "● Recording {}… · T → R → R or Space stops",
+                        req.instrument_name
+                    );
                 }
             } else if prev == CapturePhase::Recording
                 && inp.capture_phase == CapturePhase::Finishing

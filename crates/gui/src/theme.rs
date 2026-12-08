@@ -1035,9 +1035,9 @@ impl Theme {
         }
     }
 
-    /// Subtle translucent backdrop scrim rendered behind all open Capsule Radials (`;`, `Right-Click`, `g`, `t`, `z`, `v`).
+    /// Translucent backdrop scrim rendered behind all open Capsule Radials (`Q`, `Right-Click`, `G`, `T`, `Z`, `V`).
     pub fn radial_scrim(&self) -> Color {
-        self.scrim(if self.is_light() { 0.20 } else { 0.28 })
+        self.scrim(if self.is_light() { 0.42 } else { 0.50 })
     }
 
     /// Polarity-aware `(orbit_guide_stroke, focal_reticle_stroke)` for Capsule Radial rings.
@@ -1080,8 +1080,8 @@ impl Theme {
             .surface
             .recessed
             .mix(
-                self.surface.elevated,
-                if self.is_light() { 0.74 } else { 0.58 },
+                self.surface.overlay,
+                if self.is_light() { 0.78 } else { 0.68 },
             )
             .with_alpha(1.0);
         if active_input {
@@ -1093,8 +1093,8 @@ impl Theme {
         } else {
             let top = self
                 .surface
-                .elevated
-                .mix(accent, if self.is_light() { 0.08 } else { 0.10 })
+                .overlay
+                .mix(accent, if self.is_light() { 0.08 } else { 0.12 })
                 .with_alpha(1.0);
             let bdr = self.subtle_border(accent);
             (top, base_bot, bdr, self.text.primary)
@@ -1103,8 +1103,8 @@ impl Theme {
 
     /// Polarity-aware `(fill_top, fill_bottom, border, label_text)` for a Capsule Radial petal.
     ///
-    /// Both selected and unselected petals use 100% opaque elevated fills (`alpha = 1.0`) so bright
-    /// underlying graphics (Macro dials, Bode curves, faders) never bleed through the capsule body,
+    /// Both selected and unselected petals use 100% opaque elevated popover fills (`alpha = 1.0`)
+    /// so bright underlying graphics and white knob readouts never bleed through the capsule body,
     /// and every unselected petal carries a crisp semantic `accent`-derived outline.
     pub fn radial_petal_surface(
         &self,
@@ -1120,8 +1120,8 @@ impl Theme {
             .surface
             .recessed
             .mix(
-                self.surface.elevated,
-                if self.is_light() { 0.74 } else { 0.58 },
+                self.surface.overlay,
+                if self.is_light() { 0.78 } else { 0.68 },
             )
             .with_alpha(1.0);
         if selected {
@@ -1137,8 +1137,8 @@ impl Theme {
         } else {
             let top = self
                 .surface
-                .elevated
-                .mix(accent, if self.is_light() { 0.08 } else { 0.11 })
+                .overlay
+                .mix(accent, if self.is_light() { 0.08 } else { 0.13 })
                 .with_alpha(1.0);
             let border = self.subtle_border(accent);
             (top, base_bot, border, self.text.primary)

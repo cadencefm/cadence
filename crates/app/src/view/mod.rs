@@ -43,7 +43,10 @@ pub use cadence_core::dsp::{
 pub use cadence_core::follow::FollowMode;
 pub use cadence_core::material::{PhaseMode, ValueUnit};
 pub use cadence_core::mixer::{ChannelParam, ChannelRef, DelayMode, DriveMode, EffectParam};
-pub use cadence_core::music::{midi_note_str, NeoRiemannianOp, MIDI_NOTE_NAMES};
+pub use cadence_core::music::{
+    midi_note_str, midi_note_str_in_key, NeoRiemannianOp, MIDI_NOTE_NAMES, MIDI_NOTE_NAMES_FLAT,
+    MIDI_NOTE_NAMES_SHARP,
+};
 pub use cadence_core::params::ParamAddress;
 pub use cadence_core::playback::PlaybackUse;
 pub use cadence_core::rack::{ModuleKindTag, ModuleParam, SampleLoopMode};
@@ -59,11 +62,11 @@ pub use effect::{DelayTapView, EffectDeckView, EffectVisualView, FilterEnvVisual
 pub(crate) use graph::GraphCable;
 pub use graph::{GraphColumn, GraphDeckView, GraphEdge, GraphEdgeKind, GraphNode, GraphTarget};
 pub use instrument::{
-    ConductorOrbitRing, ConductorOrbitView, ControlDriverPillKind, ControlView, InstrumentDeckView,
-    InstrumentVisualView, ModuleVisualView, ObjectChainPillView, ObjectDeckView, ObjectPreviewNote,
-    ObjectPreviewView, OrbitNoteDot, OutputDeckView, PatchbayCableKind, PatchbayCableView,
-    PatchbayColumnView, PatchbayDeckView, PatchbayNodeView, RackDeckView, RackModulePillView,
-    RackZoneSourceKind, RackZoneView,
+    ChannelFlowSummary, ConductorOrbitRing, ConductorOrbitView, ControlDriverPillKind, ControlView,
+    InstrumentDeckView, InstrumentVisualView, ModuleVisualView, ObjectChainPillKind,
+    ObjectChainPillView, ObjectDeckView, ObjectPreviewNote, ObjectPreviewView, OrbitNoteDot,
+    OutputDeckView, PatchbayCableKind, PatchbayCableView, PatchbayColumnView, PatchbayDeckView,
+    PatchbayNodeView, RackDeckView, RackModulePillView, RackZoneSourceKind, RackZoneView,
 };
 pub(crate) use live_params::Driven;
 pub use macros::{MacroBindingView, MacroSlotView, MacroTargetKind, MacrosDeckView};
@@ -223,7 +226,7 @@ impl FreqAxisView {
 use crate::layout::{Deck, DeckKind, Shape, Spot, Target};
 use crate::{App, Detail, EditScope, LANE_KEYS, SECTION_KEYS};
 use cadence_core::live::Change;
-use cadence_core::music::{note_name, scale_label, EndRule};
+use cadence_core::music::{scale_label, EndRule};
 
 /// Vertical, pitch-scroll, and graph zoom factors for scalable decks (`Arrange`, `Pattern`, `Sample`, `Graph`, `Patchbay`).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -724,7 +727,10 @@ impl App {
             bar: bar as u64,
             beat: beat as u64,
             substep: substep as u64,
-            root_note: note_name(key_root),
+            root_note: cadence_core::music::note_name_in_key(
+                key_root,
+                cadence_core::music::key_prefers_flats(key_root, key_scale),
+            ),
             scale_name: scale_label(key_scale),
             song_context: self.song_context_label(song_step),
             loop_label: loop_text,

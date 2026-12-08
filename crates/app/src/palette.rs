@@ -1,7 +1,7 @@
-//! Fuzzy Action Palette (`:` and `Ctrl+Shift+p` -> `Mode::Palette`).
+//! Fuzzy Action Palette (`` ` `` / `Cmd+K` / `:` -> `ActiveOverlay::Palette`).
 use super::*;
 use cadence_core::config::ThemeId;
-use cadence_core::music::{note_name, scale_label};
+use cadence_core::music::{key_prefers_flats, note_name_in_key, scale_label};
 
 /// Semantic accent tone for an Action Palette category pill.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -173,6 +173,7 @@ enum PaletteAction {
     WrapTransform,
     ExtractRhythm,
     ExtractContour,
+    OpenSection(Id),
     OpenNode(Id),
     OpenInstrument(Id),
     OpenChannel(ChannelRef),
@@ -385,6 +386,7 @@ impl App {
         }
 
         // 1. Song / Project Properties
+        let song_root = note_name_in_key(p.root_midi, key_prefers_flats(p.root_midi, &p.scale));
         push(
             &mut entries,
             "SONG",
@@ -393,12 +395,12 @@ impl App {
                 "{} · {:.0} BPM · {} {} · {} bars",
                 p.title,
                 p.bpm,
-                note_name(p.root_midi),
+                song_root,
                 scale_label(&p.scale),
                 p.bars
             ),
             "project properties tempo bpm key scale bars end rule timing",
-            "gP / Ctrl+Shift+i",
+            "Cmd/Ctrl+I · G → F → R",
             PaletteAction::SongProperties {
                 row: song_props::SongPropRow::Title,
                 edit: false,
@@ -408,13 +410,9 @@ impl App {
             &mut entries,
             "SONG",
             "Set Song Key & Scale",
-            format!(
-                "Currently {} {}",
-                note_name(p.root_midi),
-                scale_label(&p.scale)
-            ),
+            format!("Currently {} {}", song_root, scale_label(&p.scale)),
             "song key scale root major minor dorian phrygian lydian mixolydian blues chromatic",
-            "gP",
+            "Cmd/Ctrl+I",
             PaletteAction::SongProperties {
                 row: song_props::SongPropRow::KeyRoot,
                 edit: false,
@@ -426,7 +424,7 @@ impl App {
             "Set Tempo (BPM)",
             format!("Currently {:.1} BPM", p.bpm),
             "song tempo bpm speed",
-            "gP",
+            "Cmd/Ctrl+I",
             PaletteAction::SongProperties {
                 row: song_props::SongPropRow::Tempo,
                 edit: false,
@@ -438,7 +436,7 @@ impl App {
             "Set Song Length (Bars)",
             format!("Currently {} bars", p.bars),
             "song length bars arrangement duration",
-            "gP",
+            "Cmd/Ctrl+I",
             PaletteAction::SongProperties {
                 row: song_props::SongPropRow::Bars,
                 edit: false,
@@ -450,7 +448,7 @@ impl App {
             "Rename Song",
             format!("Currently '{}'", p.title),
             "song title rename project",
-            "gP",
+            "Cmd/Ctrl+I",
             PaletteAction::SongProperties {
                 row: song_props::SongPropRow::Title,
                 edit: true,
@@ -474,7 +472,7 @@ impl App {
             "Browse Instrument Presets",
             format!("Live non-destructive preview on {active_inst_label}"),
             "preset browser presets patch sound load",
-            "P",
+            "3: Q → Presets",
             PaletteAction::BrowsePresets,
         );
         if let Some(last) = entries.last_mut() {
@@ -486,7 +484,7 @@ impl App {
             "Save Instrument Preset",
             format!("Save {active_inst_label} to disk"),
             "save preset export patch json",
-            "P: s / gf → Save",
+            "Cmd/Ctrl+Shift+S",
             PaletteAction::SavePreset,
         );
         push(
@@ -495,7 +493,7 @@ impl App {
             "Rename Instrument",
             format!("Rename {active_inst_label}"),
             "rename instrument sound",
-            "r",
+            "R",
             PaletteAction::RenameInstrument,
         );
         push(
@@ -504,7 +502,7 @@ impl App {
             "Delete Instrument",
             format!("Delete {active_inst_label} (with dependency confirmation)"),
             "delete remove instrument rack sound",
-            "gi: X",
+            "3: Shift+X",
             PaletteAction::DeleteInstrument,
         );
         // Static commands from the authoritative declarative `COMMANDS` registry
@@ -544,7 +542,7 @@ impl App {
             },
             "Toggle take recording on playback",
             "arm take disarm record performance",
-            "tr",
+            "T → R → T",
             PaletteAction::ToggleTakeArmed,
         );
         push(
@@ -553,7 +551,7 @@ impl App {
             "Cycle Song End Rule",
             format!("Currently {:?}", p.end),
             "end rule loop stop continue",
-            "te",
+            "T → D",
             PaletteAction::CycleEndRule,
         );
 
@@ -568,7 +566,7 @@ impl App {
                 "Replace Placement Node",
                 "Swap the node played by the focused placement",
                 "replace placement node pattern swap",
-                "r",
+                "R",
                 PaletteAction::ReplacePlacement(pid, verbs::Replace::Node),
             );
             push(
@@ -577,7 +575,7 @@ impl App {
                 "Replace Placement Instrument / Sound",
                 "Swap the instrument played by the focused placement's lane",
                 "replace placement instrument sound swap",
-                "r (on Instrument)",
+                "R (on Instrument)",
                 PaletteAction::ReplacePlacement(pid, verbs::Replace::Instrument),
             );
             let ctx_desc = self
@@ -590,7 +588,7 @@ impl App {
                 "Set Placement Context",
                 format!("{ctx_desc} · Follow, Own, or specific section instance"),
                 "placement context follow own instance harmony key tempo feel",
-                "Detail: Enter",
+                "Click / E",
                 PaletteAction::SetPlacementContext(pid),
             );
         }
@@ -639,7 +637,7 @@ impl App {
             "Silence Lane at Cursor",
             silence_detail,
             "silence lane mute gap block rest section override arrange",
-            "e: s",
+            "Palette",
             PaletteAction::SilenceLaneAtCursor,
         );
         let fold_detail = self
@@ -669,7 +667,7 @@ impl App {
             "Fold / Unfold Shared Instrument Lanes",
             fold_detail,
             "fold unfold collapse expand shared instrument lanes arrange group",
-            "f",
+            "1: Q → F → F",
             PaletteAction::ToggleFoldSharedLanes,
         );
         push(
@@ -708,7 +706,7 @@ impl App {
             "Rename Channel",
             format!("Rename {}", self.channel_name(self.selected_channel)),
             "rename channel mixer bus strip",
-            "gm: r",
+            "4: R",
             PaletteAction::RenameChannel,
         );
         push(
@@ -720,7 +718,7 @@ impl App {
                 self.channel_name(self.selected_channel)
             ),
             "add effect fx insert plugin",
-            "nf",
+            "4: C",
             PaletteAction::Workflow(WorkflowKind::Effect),
         );
         for (fx_kind, fx_label, fx_detail) in [
@@ -770,7 +768,7 @@ impl App {
                     self.channel_name(self.selected_channel)
                 ),
                 format!("fx effect insert {fx_kind} {fx_detail}"),
-                "nf",
+                "4: C",
                 PaletteAction::QuickAddEffect(fx_kind),
             );
         }
@@ -783,7 +781,7 @@ impl App {
                 self.assets.filter_grooves.len()
             ),
             "filter groove browser picker pcf rhythmic envelope pattern",
-            "P",
+            "FX: E / Q",
             PaletteAction::BrowseFilterGrooves,
         );
         push(
@@ -792,7 +790,7 @@ impl App {
             "Open Instrument Deck",
             format!("Inspect {active_inst_label}"),
             "deck instrument rack synth sampler kit modular sound",
-            "gi / Ctrl+i",
+            "3",
             PaletteAction::GoInstrument,
         );
         push(
@@ -805,7 +803,7 @@ impl App {
             },
             "Open or close the floating live performance keyboard & launch surface",
             "toggle jam live keyboard perform surface",
-            "gj",
+            "Cmd/Ctrl+J",
             PaletteAction::ToggleJam,
         );
         push(
@@ -818,7 +816,7 @@ impl App {
             },
             "Start synchronized multi-lane staging or open Stage finish prompt",
             "stage staging fire synchronized live launch",
-            "S / Alt+Enter",
+            "Alt+Enter",
             PaletteAction::ToggleStage,
         );
         let live_val_count = self.live.live_values().len();
@@ -915,7 +913,7 @@ impl App {
                 "Currently hidden · show contextual footer shortcut hints"
             },
             "toggle contextual key hints tips footer bar",
-            "g,",
+            "Cmd/Ctrl+,",
             PaletteAction::ToggleKeyHints,
         );
         push(
@@ -928,7 +926,7 @@ impl App {
                 "Currently hidden · show DSP CPU pill beside FINAL"
             },
             "toggle top bar dsp cpu load meter chrome monitoring",
-            "g,",
+            "Cmd/Ctrl+,",
             PaletteAction::ToggleTopBarCpu,
         );
         push(
@@ -940,7 +938,7 @@ impl App {
                 self.config.top_bar_meter.label()
             ),
             "cycle top bar stereo meter compact final chrome output hidden",
-            "g,",
+            "Cmd/Ctrl+,",
             PaletteAction::CycleTopBarMeter,
         );
         push(
@@ -953,7 +951,7 @@ impl App {
                 "Currently hidden · show vertical per-lane meter pills in Arrange"
             },
             "toggle arrange lane meters vertical gutter level monitoring",
-            "g,",
+            "Cmd/Ctrl+,",
             PaletteAction::ToggleArrangeLaneMeters,
         );
         let default_scale_lbl = cadence_core::music::named_scale(&self.config.default_scale)
@@ -965,7 +963,7 @@ impl App {
             "Default New-Project Scale",
             format!("Currently {default_scale_lbl} · edit in Settings"),
             "default scale new project settings key",
-            "g,",
+            "Cmd/Ctrl+,",
             PaletteAction::OpenSettingsRow(SettingsCoreRow::DefaultScale),
         );
         if self.can_edit_current_node_notes() {
@@ -978,7 +976,7 @@ impl App {
                     self.cursor + 1
                 ),
                 "substep offset micro timing flam triplet swing nudge fraction pattern note",
-                "e: (/)/n",
+                "2: Q",
                 PaletteAction::SetNoteSubStepOffset,
             );
         }
@@ -992,7 +990,7 @@ impl App {
                 p.time_signature.steps_per_bar()
             ),
             "time signature meter bars beats compound 3/4 4/4 5/4 6/8 7/8 9/8 12/8",
-            "gP",
+            "Cmd/Ctrl+I",
             PaletteAction::SetSongTimeSignature,
         );
 
@@ -1018,6 +1016,18 @@ impl App {
             push(
                 &mut entries,
                 "SECTION",
+                format!("Open Section: ~{}", sec.name),
+                format!("Open Conductor Orbit & section inspector · {len_bars} bars · {placed}"),
+                format!(
+                    "open section inspect detail orbit ~{} {}",
+                    sec.name, sec.name
+                ),
+                "Section",
+                PaletteAction::OpenSection(sec.id),
+            );
+            push(
+                &mut entries,
+                "SECTION",
                 format!("Jump Section: {}", sec.name),
                 format!("{len_bars} bars · {placed}"),
                 format!("jump section goto {}", sec.name),
@@ -1030,7 +1040,7 @@ impl App {
                 format!("Loop Section: {}", sec.name),
                 format!("Loop its next {len_bars} bars · {placed}"),
                 format!("loop section repeat {}", sec.name),
-                "tl",
+                "T → E",
                 PaletteAction::LoopSection(sec.id),
             );
             // What can be done with the section at the Arrange cursor's bar.
@@ -1046,7 +1056,7 @@ impl App {
                     format!("Capture Into Section: {}", sec.name),
                     "Take what the song plays under it here; every instance plays it",
                     format!("capture section own take {}", sec.name),
-                    "e: c",
+                    "Palette",
                     PaletteAction::CaptureSection(sec.id),
                 );
                 if self.section_block_at_cursor().is_some() {
@@ -1056,7 +1066,7 @@ impl App {
                         format!("Make This Block This {}'s Own", sec.name),
                         "Edits then stay on this instance only; Scope or x reverts to every instance",
                         format!("own vary override instance block {}", sec.name),
-                        "e: o",
+                        "Palette",
                         PaletteAction::OwnSectionBlock,
                     );
                 }
@@ -1067,7 +1077,7 @@ impl App {
                         format!("Revert This Block To Every {}", sec.name),
                         "Remove this instance's override so the section's shared block plays again",
                         format!("revert shared section block override {}", sec.name),
-                        "e: o",
+                        "Palette",
                         PaletteAction::RevertSectionBlock(block.id()),
                     );
                 }
@@ -1086,7 +1096,7 @@ impl App {
                     format!("Detach Section Here: {}", sec.name),
                     "These bars become the song's own placements again",
                     format!("detach section unfold edit {}", sec.name),
-                    "e: D",
+                    "Palette",
                     PaletteAction::DetachSection(sec.id),
                 );
                 push(
@@ -1173,16 +1183,21 @@ impl App {
                 PaletteAction::SetSectionTimeSignature(sec.id),
             );
         }
-        for node in self.visible_nodes() {
+        let node_counts = p.pointer_counts();
+        for node in p
+            .nodes
+            .iter()
+            .filter(|n| n.is_named() || node_counts.get(&n.id).copied().unwrap_or(0) >= 2)
+        {
             let name = node.display_name();
             let lbl = node.body.label();
             push(
                 &mut entries,
-                "NODE",
-                format!("Open Node: {name}"),
+                "PATTERN",
+                format!("Open Pattern: {name}"),
                 format!("{} · {}", lbl, node.body.summary()),
-                format!("open node pattern material {name} {lbl}"),
-                "gp",
+                format!("open pattern node material {name} {lbl}"),
+                "2",
                 PaletteAction::OpenNode(node.id),
             );
         }
@@ -1199,7 +1214,7 @@ impl App {
                     self.channel_name(ChannelRef::Channel(inst.channel))
                 ),
                 format!("open instrument rack sound {} {rack_desc}", inst.name),
-                "gi",
+                "3",
                 PaletteAction::OpenInstrument(inst.id),
             );
         }
@@ -1233,7 +1248,7 @@ impl App {
                 format!("Open Channel: {ch_name}"),
                 detail,
                 format!("open channel mixer strip bus {ch_name}"),
-                "gm",
+                "4",
                 PaletteAction::OpenChannel(ch_ref),
             );
         }
@@ -1279,7 +1294,7 @@ impl App {
                     if lane.launch.len() == 1 { "" } else { "s" }
                 ),
                 format!("open lane track arrange {} {inst_name}", lane.name),
-                "ga",
+                "1",
                 PaletteAction::OpenLane(lane.id),
             );
             push(
@@ -1301,7 +1316,7 @@ impl App {
                 format!("Open Modulation: {}", m.name),
                 format!("{node} → {target}"),
                 format!("open edit modulation automation {} {node} {target}", m.name),
-                "e",
+                "2",
                 PaletteAction::OpenModulation(m.id),
             );
         }
@@ -1925,6 +1940,10 @@ impl App {
                     .active_node_for_extract()
                     .context("Select a Notes node to extract contour from")?;
                 self.apply(Action::ExtractContour { source, name: None })
+            }
+            PaletteAction::OpenSection(id) => {
+                self.open_section_detail(id, true);
+                Ok(Outcome::default())
             }
             PaletteAction::OpenNode(id) => {
                 self.select_node(id)?;

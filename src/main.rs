@@ -22,8 +22,8 @@ use std::{
 #[command(
     name = "cadence",
     version,
-    about = "A GPU-accelerated, keyboard-driven modal musical instrument",
-    long_about = "A modal musical workspace with independent nodes, retained transforms, arrangement lanes, sections, and a native mixer. Literal and composed material share the same editor and action interface. Run with no arguments for the demo, or --empty to build from scratch. Press ? for the guide."
+    about = "A GPU-accelerated, bimanual modeless musical instrument",
+    long_about = "A modeless musical workspace with independent nodes, retained transforms, arrangement lanes, sections, and a native mixer. Literal and composed material share the same editor and action interface. Run with no arguments for the demo, or --empty to build from scratch. Press ? for the guide."
 )]
 struct Args {
     #[command(subcommand)]

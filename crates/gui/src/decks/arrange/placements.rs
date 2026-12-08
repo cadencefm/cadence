@@ -32,7 +32,7 @@ pub(super) fn draw_placements_with_zoom(
     if view.lanes.is_empty() {
         dl.text(
             body.inset(12.0, 12.0),
-            "No lanes yet  ·  press np for a placed lane, or n for creation menu",
+            "No lanes yet  ·  press C to create a placed lane or material",
             theme.font.body,
             false,
             theme.text.muted,

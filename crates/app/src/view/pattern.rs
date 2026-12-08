@@ -44,6 +44,7 @@ pub struct PatternDeckView {
     pub scale_name: &'static str,
     pub scale_short_name: &'static str,
     pub root_pc: u8,
+    pub prefers_flats: bool,
     pub scale_pcs: [bool; 12],
     pub playback_status: String,
     pub playheads: Vec<PatternPlayhead>,
@@ -361,6 +362,7 @@ impl App {
             }
         };
         let (key_root, key_scale) = key_for_step(cursor);
+        let prefers_flats = key_prefers_flats(key_root, key_scale);
         let root_pc = key_root % 12;
         let mut scale_pcs = [false; 12];
         for &interval in key_scale {
@@ -394,10 +396,11 @@ impl App {
                 selected_voice: 0,
                 voice_readout: None,
                 focused,
-                root_note: note_name_in_key(key_root, key_prefers_flats(key_root, key_scale)),
+                root_note: note_name_in_key(key_root, prefers_flats),
                 scale_name: scale_label(key_scale),
                 scale_short_name: scale_short_label(key_scale),
                 root_pc,
+                prefers_flats,
                 scale_pcs,
                 playback_status: String::new(),
                 playheads: Vec::new(),
@@ -1017,10 +1020,11 @@ impl App {
             selected_voice,
             voice_readout,
             focused,
-            root_note: note_name_in_key(key_root, key_prefers_flats(key_root, key_scale)),
+            root_note: note_name_in_key(key_root, prefers_flats),
             scale_name: scale_label(key_scale),
             scale_short_name: scale_short_label(key_scale),
             root_pc,
+            prefers_flats,
             scale_pcs,
             playback_status,
             playheads,

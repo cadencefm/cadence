@@ -544,7 +544,7 @@ fn draw_bindings_panel(dl: &mut DisplayList, area: Rect, slot: &MacroSlotView, t
         dl.text(
             rows_rect,
             format!(
-                "No parameter bindings on M{idx1} · press a to bind a parameter · r to rename · e for modulation"
+                "No parameter bindings on M{idx1} · press C to bind a parameter · R to rename · E exact value"
             ),
             theme.font.small,
             false,

@@ -1619,3 +1619,456 @@ fn key_hold_cursor_pie_flick_tap_park_alt_reset_alt_duplicate_and_conductor_orbi
     );
     assert_eq!(app.project().lanes[0].placements[0].offset_steps, 0);
 }
+
+#[test]
+fn bank_material_click_and_double_click_never_jump_scroll_and_preview_then_open_pattern() {
+    let mut app = demo_app();
+    let theme = Theme::cadence_dark();
+    let mut ctrl = PointerController::new();
+
+    // Ensure >= 9 material nodes exist (`Project::demo()` has 9 nodes), open Pattern in the
+    // unpinned Working spot while Bank is pinned on the right in `BankMode::Material`, and focus Arrange.
+    assert!(app.project().nodes.len() >= 9);
+    let initial_node = app.project().nodes[0].id;
+    app.apply(Action::SelectNode { node: initial_node })
+        .unwrap();
+    app.open_deck(DeckKind::Pattern).unwrap();
+    app.open_deck(DeckKind::Bank).unwrap();
+    app.press_keys(["v", "e"]).unwrap();
+    app.press_keys(["1"]).unwrap();
+    assert_eq!(app.focused_deck_kind(), Some(DeckKind::Arrange));
+
+    let f0 = snapshot_frame(&app);
+    let dl0 = build_display_list(&f0, 1440.0, 900.0, 1.0, &theme);
+    let mat_rows_before: Vec<(usize, Rect)> = dl0
+        .hits()
+        .entries()
+        .iter()
+        .filter_map(|e| match e.target {
+            HitTarget::Bank(BankHit::MaterialRow(idx)) => Some((idx, e.bounds)),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        mat_rows_before.len() >= 4,
+        "expected >= 4 visible BankHit::MaterialRow targets, got {:?}",
+        mat_rows_before
+    );
+    // Pick a lower visible row (`pos >= 3`) that previously triggered `centered_window_start` scroll jumps!
+    let &(clicked_idx, clicked_rect) = mat_rows_before
+        .get(3)
+        .unwrap_or_else(|| mat_rows_before.last().unwrap());
+    let expected_node_id = app.project().nodes[clicked_idx].id;
+    let [cx, cy] = clicked_rect.center();
+
+    // Click 1: selects `expected_node_id` AND updates the open Working `Pattern` pane immediately
+    // WITHOUT shifting any `BankHit::MaterialRow` y-position under the cursor!
+    ctrl.apply_synthetic_gesture(
+        SyntheticPointerGesture::Click {
+            x: cx,
+            y: cy,
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &f0,
+        dl0.hits(),
+    );
+    assert_eq!(app.selected_node(), Some(expected_node_id));
+
+    let f1 = snapshot_frame(&app);
+    let pat_preview_id = f1
+        .decks
+        .iter()
+        .find_map(|d| match &d.view {
+            DeckView::Pattern(p) => p.node_id,
+            _ => None,
+        })
+        .expect("open Working Pattern deck must preview clicked Material node");
+    assert_eq!(
+        pat_preview_id, expected_node_id,
+        "single-clicking Bank MaterialRow must immediately preview that node in an open Working Pattern pane"
+    );
+
+    let dl1 = build_display_list(&f1, 1440.0, 900.0, 1.0, &theme);
+    let mat_rows_after: Vec<(usize, Rect)> = dl1
+        .hits()
+        .entries()
+        .iter()
+        .filter_map(|e| match e.target {
+            HitTarget::Bank(BankHit::MaterialRow(idx)) => Some((idx, e.bounds)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        mat_rows_after, mat_rows_before,
+        "BANK · MATERIAL rows must NEVER shift vertically under the cursor on single-click"
+    );
+
+    // Click 2 at the EXACT same `(cx, cy)` within double-click window opens & focuses `Deck::Pattern`
+    // on `expected_node_id` (never landing 2 rows away!).
+    ctrl.apply_synthetic_gesture(
+        SyntheticPointerGesture::Click {
+            x: cx,
+            y: cy,
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &f1,
+        dl1.hits(),
+    );
+    assert_eq!(app.focused_deck_kind(), Some(DeckKind::Pattern));
+    assert_eq!(app.selected_node(), Some(expected_node_id));
+}
+
+#[test]
+fn arrange_overview_and_roll_resolve_hovered_placement_and_lane_for_q_right_click_mute_and_solo() {
+    let mut app = demo_app();
+    let theme = Theme::cadence_dark();
+    let mut ctrl = PointerController::new();
+
+    // 1. Switch Arrange to `Evaluated Overview` (`v -> e`).
+    //    In `Project::demo()`, lane 2 (`Bass`, id=2) has NO placement at steps `0..64` and a placement
+    //    (id=3) at steps `64..256`, while lane 1 (`Lead`, id=1) has placement 1 at `0..64`!
+    app.press_keys(["1"]).unwrap();
+    app.press_keys(["v", "e"]).unwrap();
+    let f_ov = snapshot_frame(&app);
+    let dl_ov = build_display_list(&f_ov, 1440.0, 900.0, 1.0, &theme);
+
+    let lead_row = dl_ov
+        .hits()
+        .find_target(HitTarget::Arrange(ArrangeHit::LaneTimelineRow {
+            lane_id: 1,
+        }))
+        .expect("Overview LaneTimelineRow for lane 1");
+    let bass_row = dl_ov
+        .hits()
+        .find_target(HitTarget::Arrange(ArrangeHit::LaneTimelineRow {
+            lane_id: 2,
+        }))
+        .expect("Overview LaneTimelineRow for lane 2");
+
+    // Near the left edge (`x = bounds.x + 12.0`, inside bar 1 / steps `0..16`):
+    // - Lane 1 resolves to `ArrangePlacement { lane_id: 1, placement_id: 1, start_step: 0 }`!
+    // - Lane 2 (empty in `0..64`) resolves to `ArrangeLane { lane_id: 2 }`!
+    let lead_x = lead_row.bounds.x + 12.0;
+    let lead_y = lead_row.bounds.center()[1];
+    ctrl.handle_event(
+        PointerEvent::Move {
+            x: lead_x,
+            y: lead_y,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &f_ov,
+        dl_ov.hits(),
+    );
+    ctrl.sync_hover_with_app(&mut app, &f_ov, dl_ov.hits());
+    assert_eq!(
+        app.hovered_context().and_then(|h| h.radial_target),
+        Some(cadence_app::RadialTarget::ArrangePlacement {
+            lane_id: 1,
+            placement_id: 1,
+            start_step: 0,
+        })
+    );
+    app.press_keys(["q"]).unwrap();
+    assert_eq!(
+        app.radial().map(|r| r.target),
+        Some(cadence_app::RadialTarget::ArrangePlacement {
+            lane_id: 1,
+            placement_id: 1,
+            start_step: 0,
+        }),
+        "`Q` over an Overview placement span must open Placement Pie instead of generic ARRANGE RADIAL"
+    );
+    app.press_keys(["Esc"]).unwrap();
+
+    let bass_empty_x = bass_row.bounds.x + 12.0;
+    let bass_y = bass_row.bounds.center()[1];
+    ctrl.handle_event(
+        PointerEvent::Move {
+            x: bass_empty_x,
+            y: bass_y,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &f_ov,
+        dl_ov.hits(),
+    );
+    ctrl.sync_hover_with_app(&mut app, &f_ov, dl_ov.hits());
+    assert_eq!(
+        app.hovered_context().and_then(|h| h.radial_target),
+        Some(cadence_app::RadialTarget::ArrangeLane { lane_id: 2 })
+    );
+    // Hovering lane 2 in Overview and pressing `W` / `S` mutes and solos lane 2!
+    assert!(!app.flags().lane_muted(2));
+    app.press_keys(["w"]).unwrap();
+    assert!(app.flags().lane_muted(2));
+    app.press_keys(["w"]).unwrap();
+    assert!(!app.flags().lane_muted(2));
+
+    // 2. Switch Arrange to `Lane Roll` (`v -> r`) on lane 1 and verify hover/Right-Click over bar 1
+    //    resolves `ArrangePlacement { lane_id: 1, placement_id: 1, start_step: 0 }`!
+    app.apply_pointer_op(PointerOp::SelectArrangeLane { lane_id: 1 })
+        .unwrap();
+    app.press_keys(["v", "r"]).unwrap();
+    let f_roll = snapshot_frame(&app);
+    let dl_roll = build_display_list(&f_roll, 1440.0, 900.0, 1.0, &theme);
+    let roll_row = dl_roll
+        .hits()
+        .find_target(HitTarget::Arrange(ArrangeHit::LaneTimelineRow {
+            lane_id: 1,
+        }))
+        .expect("Lane Roll LaneTimelineRow for lane 1");
+    let rx = roll_row.bounds.x + 16.0;
+    let ry = roll_row.bounds.center()[1];
+    dispatch_pointer_gesture_on_frame(
+        &mut ctrl,
+        SyntheticPointerGesture::Click {
+            x: rx,
+            y: ry,
+            button: PointerButtonKind::Right,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &f_roll,
+        1440.0,
+        900.0,
+        1.0,
+    );
+    assert_eq!(
+        app.radial().map(|r| r.target),
+        Some(cadence_app::RadialTarget::ArrangePlacement {
+            lane_id: 1,
+            placement_id: 1,
+            start_step: 0,
+        }),
+        "Right-Click on Lane Roll placement span must open Placement Pie"
+    );
+    app.press_keys(["Esc"]).unwrap();
+}
+
+#[test]
+fn pie_key_ray_ignores_stray_right_release_and_macro_dial_hover_q_matches_right_click() {
+    let mut app = demo_app();
+    let theme = Theme::cadence_dark();
+    let mut ctrl = PointerController::new();
+
+    // 1. Start a `PieKey` hold (`G` Go Pie), flick >= 28px so a sector is aimed, then inject a
+    //    stray `ButtonUp::Right` before releasing `'g'`: the key-pie ray must stay alive!
+    let f0 = snapshot_frame(&app);
+    let dl0 = build_display_list(&f0, 1440.0, 900.0, 1.0, &theme);
+    ctrl.handle_event(
+        PointerEvent::Move {
+            x: 600.0,
+            y: 420.0,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &f0,
+        dl0.hits(),
+    );
+    ctrl.sync_hover_with_app(&mut app, &f0, dl0.hits());
+    ctrl.begin_key_pie('g', &mut app, &f0, dl0.hits(), [720.0, 450.0]);
+    assert_eq!(ctrl.active_pie_key(), Some('g'));
+    assert!(app.radial().is_some());
+
+    let f_pie = snapshot_frame(&app);
+    let dl_pie = build_display_list(&f_pie, 1440.0, 900.0, 1.0, &theme);
+    ctrl.handle_event(
+        PointerEvent::Move {
+            x: 600.0,
+            y: 372.0,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &f_pie,
+        dl_pie.hits(),
+    );
+    // Stray right mouse button release while `'g'` is still held:
+    ctrl.handle_event(
+        PointerEvent::ButtonUp {
+            x: 600.0,
+            y: 372.0,
+            button: PointerButtonKind::Right,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &f_pie,
+        dl_pie.hits(),
+    );
+    assert!(
+        ctrl.active_pie_key() == Some('g') && app.radial().is_some(),
+        "stray Right ButtonUp must NOT steal or terminate an active PieKey hold"
+    );
+    let f_pie2 = snapshot_frame(&app);
+    let _ = ctrl.finish_key_pie('g', &mut app, &f_pie2);
+    assert_eq!(ctrl.active_pie_key(), None);
+    assert!(app.radial().is_none());
+
+    // 2. On `DeckKind::Macros`, hovering `MacroHit::Dial(2)` and pressing `Q` opens
+    //    `RadialTarget::MacroSlot { index: 2 }` — matching `Right-Click`!
+    app.open_deck(DeckKind::Macros).unwrap();
+    let fm = snapshot_frame(&app);
+    let dlm = build_display_list(&fm, 1440.0, 900.0, 1.0, &theme);
+    let dial2 = dlm
+        .hits()
+        .find_target(HitTarget::Macros(MacroHit::Dial(2)))
+        .expect("MacroHit::Dial(2)");
+    let [dx, dy] = dial2.bounds.center();
+    ctrl.handle_event(
+        PointerEvent::Move {
+            x: dx,
+            y: dy,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &fm,
+        dlm.hits(),
+    );
+    ctrl.sync_hover_with_app(&mut app, &fm, dlm.hits());
+    app.press_keys(["q"]).unwrap();
+    assert_eq!(
+        app.radial().map(|r| r.target),
+        Some(cadence_app::RadialTarget::MacroSlot { index: 2 }),
+        "`Q` over MacroHit::Dial(2) must open MacroSlot Pie matching Right-Click"
+    );
+    app.press_keys(["Esc"]).unwrap();
+}
+
+#[test]
+fn piano_roll_ruler_enharmonics_orbit_leader_lines_and_radial_badges_render_cleanly() {
+    let mut app = demo_app();
+    let theme = Theme::cadence_dark();
+
+    // 1. Piano Roll pitch ruler spells pure flats in `F3 Minor` and pure sharps in `E3 Major`.
+    let notes_id = app
+        .project()
+        .nodes
+        .iter()
+        .find(|n| matches!(n.body, cadence_core::material::NodeBody::Notes { .. }))
+        .unwrap()
+        .id;
+    app.apply(Action::SelectNode { node: notes_id }).unwrap();
+    app.open_deck(DeckKind::Pattern).unwrap();
+    app.press_keys(["z", "s"]).unwrap(); // Only Pattern pane so Base texts come purely from Chrome + Pattern
+
+    app.apply(Action::SetKey {
+        root_midi: 53, // F3 Minor -> prefers flats (`Db`, `Eb`, `Gb`, `Ab`, `Bb`)
+        scale: cadence_core::music::named_scale("minor").unwrap(),
+    })
+    .unwrap();
+    let f_flat = snapshot_frame(&app);
+    let dl_flat = build_display_list(&f_flat, 1440.0, 900.0, 1.0, &theme);
+    let flat_texts: Vec<&str> = dl_flat.base.texts.iter().map(|t| t.text.as_str()).collect();
+    assert!(
+        flat_texts
+            .iter()
+            .any(|t| t.starts_with("D♭") || t.starts_with("A♭")),
+        "Piano Roll in F Minor must render flat pitch ruler labels, got {flat_texts:?}"
+    );
+    assert!(
+        flat_texts.iter().all(|t| !t.contains('♯')),
+        "Piano Roll in F Minor must not mix sharp pitch ruler labels: {flat_texts:?}"
+    );
+
+    app.apply(Action::SetKey {
+        root_midi: 52, // E3 Major -> prefers sharps (`C#`, `D#`, `F#`, `G#`, `A#`)
+        scale: cadence_core::music::named_scale("major").unwrap(),
+    })
+    .unwrap();
+    let f_sharp = snapshot_frame(&app);
+    let dl_sharp = build_display_list(&f_sharp, 1440.0, 900.0, 1.0, &theme);
+    let sharp_texts: Vec<&str> = dl_sharp
+        .base
+        .texts
+        .iter()
+        .map(|t| t.text.as_str())
+        .collect();
+    assert!(
+        sharp_texts
+            .iter()
+            .any(|t| t.starts_with("F♯") || t.starts_with("C♯")),
+        "Piano Roll in E Major must render sharp pitch ruler labels, got {sharp_texts:?}"
+    );
+    assert!(
+        sharp_texts.iter().all(|t| !t.contains('♭')),
+        "Piano Roll in E Major must not mix flat pitch ruler labels: {sharp_texts:?}"
+    );
+
+    // 2. `LENS · RACK` renders full `"ACTIVE"` badge without `"ACTI…"` ellipsis truncation,
+    //    and Rack VCO discrete `Wave` sculpt petal omits redundant `"STEP"` badge!
+    let inst_id = app.project().instruments[0].id;
+    app.open_instrument(inst_id).unwrap();
+    app.press_keys(["v"]).unwrap();
+    let f_lens = snapshot_frame(&app);
+    let dl_lens = build_display_list(&f_lens, 1440.0, 900.0, 1.0, &theme);
+    let lens_texts: Vec<&str> = dl_lens
+        .overlay
+        .texts
+        .iter()
+        .map(|t| t.text.as_str())
+        .collect();
+    assert!(
+        lens_texts.contains(&"ACTIVE"),
+        "LENS · RACK must render untruncated `ACTIVE` badge, got {lens_texts:?}"
+    );
+    assert!(
+        lens_texts.iter().all(|t| !t.contains('…')),
+        "LENS · RACK must have zero truncated ellipsis text runs: {lens_texts:?}"
+    );
+    app.press_keys(["Esc"]).unwrap();
+
+    let zone_id = app.project().instruments[0].rack.zones[0].id;
+    let vco_id = app.project().instruments[0].rack.zones[0]
+        .modules
+        .iter()
+        .find(|m| matches!(m.kind, cadence_core::rack::ModuleKind::Vco(_)))
+        .unwrap()
+        .id;
+    app.open_radial(
+        cadence_app::RadialTarget::RackModule {
+            instrument_id: inst_id,
+            zone_id,
+            module_id: vco_id,
+        },
+        cadence_app::RadialOrigin::Keyboard,
+    );
+    let f_vco = snapshot_frame(&app);
+    let dl_vco = build_display_list(&f_vco, 1440.0, 900.0, 1.0, &theme);
+    let vco_texts: Vec<&str> = dl_vco
+        .overlay
+        .texts
+        .iter()
+        .map(|t| t.text.as_str())
+        .collect();
+    assert!(
+        !vco_texts.contains(&"STEP") && vco_texts.iter().all(|t| !t.starts_with("ST…")),
+        "discrete radial sculpt capsules must omit redundant/truncated `STEP` badge: {vco_texts:?}"
+    );
+    app.press_keys(["Esc"]).unwrap();
+
+    // 3. `Detail::Section` (`Motion`, 3 concurrent lanes) renders `Conductor Orbit` callout pills
+    //    and angled leader-line curve strokes with balanced clip stacks.
+    app.apply_pointer_op(PointerOp::OpenArrangeSection { instance_id: 2 })
+        .unwrap();
+    let f_orbit = snapshot_frame(&app);
+    let dl_orbit = build_display_list(&f_orbit, 1440.0, 900.0, 1.0, &theme);
+    assert_eq!(dl_orbit.current_clip(), dl_orbit.viewport);
+    let pill_hits = dl_orbit
+        .hits()
+        .entries()
+        .iter()
+        .filter(|e| matches!(e.target, HitTarget::Object(ObjectHit::OrbitPartPill { .. })))
+        .count();
+    assert_eq!(
+        pill_hits, 3,
+        "Motion section Conductor Orbit must emit 3 clickable OrbitPartPill callouts"
+    );
+    assert!(
+        dl_orbit.base.curve_vertices.len() > 60,
+        "Motion section Conductor Orbit must emit ring arcs, phase rays, and callout leader lines"
+    );
+}

@@ -57,9 +57,13 @@ impl PointerController {
                                 &mut outcome,
                                 &mut redraw,
                             );
-                            if let Some(rad_target) =
-                                radial_target_for_hit(under.target, app, frame)
-                            {
+                            if let Some(rad_target) = radial_target_for_hit(
+                                under.target,
+                                under.bounds,
+                                [x, y],
+                                app,
+                                frame,
+                            ) {
                                 apply_op(
                                     app,
                                     PointerOp::OpenRadial {
@@ -299,7 +303,9 @@ impl PointerController {
             &mut redraw,
         );
 
-        let Some(rad_target) = radial_target_for_hit(effective_target, app, frame) else {
+        let Some(rad_target) =
+            radial_target_for_hit(effective_target, effective_bounds, [x, y], app, frame)
+        else {
             if matches!(frame.overlay, Some(OverlayView::Radial(_))) || app.radial().is_some() {
                 apply_op(app, PointerOp::CloseRadial, &mut outcome, &mut redraw);
             }
@@ -377,7 +383,7 @@ impl PointerController {
             outcome,
             redraw,
         );
-        let rad_target = radial_target_for_hit(entry.target, app, frame)?;
+        let rad_target = radial_target_for_hit(entry.target, entry.bounds, [x, y], app, frame)?;
         apply_op(
             app,
             PointerOp::OpenRadial {
@@ -445,8 +451,9 @@ impl PointerController {
                     &mut outcome,
                     &mut redraw,
                 );
-                let rad_target = radial_target_for_hit(entry.target, app, frame)
-                    .unwrap_or_else(|| app.radial_target_from_focus());
+                let rad_target =
+                    radial_target_for_hit(entry.target, entry.bounds, [x, y], app, frame)
+                        .unwrap_or_else(|| app.radial_target_from_focus());
                 apply_op(
                     app,
                     PointerOp::OpenRadial {
@@ -871,6 +878,29 @@ pub(super) fn dispatch_left_click(
                 );
                 return;
             }
+            HitTarget::Arrange(ArrangeHit::LaneHeader { lane_id }) => {
+                apply_op(app, PointerOp::OpenArrangeLane { lane_id }, outcome, redraw);
+                return;
+            }
+            HitTarget::Arrange(ArrangeHit::LaneTimelineRow { lane_id }) => {
+                if let Some((_, Some((placement_id, start_step)))) =
+                    resolve_arrange_lane_row_at(lane_id, bounds, pos[0], frame)
+                {
+                    apply_op(
+                        app,
+                        PointerOp::OpenArrangePlacement {
+                            lane_id,
+                            placement_id,
+                            start_step,
+                        },
+                        outcome,
+                        redraw,
+                    );
+                } else {
+                    apply_op(app, PointerOp::OpenArrangeLane { lane_id }, outcome, redraw);
+                }
+                return;
+            }
             HitTarget::Pattern(PatternHit::NoteBar { step, midi, .. }) => {
                 apply_op(
                     app,
@@ -1220,6 +1250,14 @@ pub(super) fn dispatch_left_click(
         }
     }
 
+    if let HitTarget::Object(ObjectHit::ControlRow(row)) = target {
+        if find_control_view(target, frame).is_some_and(|c| c.is_chain_item) {
+            apply_op(app, PointerOp::SelectControlRow(row), outcome, redraw);
+            apply_op(app, PointerOp::OpenFocusedControl, outcome, redraw);
+            return;
+        }
+    }
+
     if select_hit_entity(target, bounds, pos, mods, frame, app, outcome, redraw) {
         return;
     }
@@ -1522,6 +1560,7 @@ pub(super) fn is_reanchorable_sibling_hit(target: HitTarget) -> bool {
             ArrangeHit::Placement { .. }
                 | ArrangeHit::PlacementResizeRight { .. }
                 | ArrangeHit::LaneHeader { .. }
+                | ArrangeHit::LaneTimelineRow { .. }
                 | ArrangeHit::LaneMute { .. }
                 | ArrangeHit::LaneSolo { .. }
                 | ArrangeHit::SectionBand { .. }
@@ -1599,6 +1638,41 @@ pub(super) fn select_hit_entity(
                 outcome,
                 redraw,
             );
+            true
+        }
+        HitTarget::Arrange(ArrangeHit::LaneTimelineRow { lane_id }) => {
+            match resolve_arrange_lane_row_at(lane_id, bounds, pos[0], frame) {
+                Some((step, Some((placement_id, start_step)))) => {
+                    apply_op(
+                        app,
+                        PointerOp::SelectArrangePlacement {
+                            lane_id,
+                            placement_id,
+                            start_step,
+                        },
+                        outcome,
+                        redraw,
+                    );
+                    apply_op(app, PointerOp::SeekArrangeStep { step }, outcome, redraw);
+                }
+                Some((step, None)) => {
+                    apply_op(
+                        app,
+                        PointerOp::SelectArrangeLane { lane_id },
+                        outcome,
+                        redraw,
+                    );
+                    apply_op(app, PointerOp::SeekArrangeStep { step }, outcome, redraw);
+                }
+                None => {
+                    apply_op(
+                        app,
+                        PointerOp::SelectArrangeLane { lane_id },
+                        outcome,
+                        redraw,
+                    );
+                }
+            }
             true
         }
         HitTarget::Arrange(
@@ -1879,15 +1953,19 @@ pub(super) fn select_for_radial(
 
 pub(super) fn radial_target_for_hit(
     target: HitTarget,
+    bounds: Rect,
+    pos: [f32; 2],
     app: &App,
     frame: &FrameView,
 ) -> Option<RadialTarget> {
     let param = primary_param_for_hit(target, app, frame);
-    radial_target_for_hit_with_param(target, param, app, frame)
+    radial_target_for_hit_with_param(target, bounds, pos, param, app, frame)
 }
 
 pub(super) fn radial_target_for_hit_with_param(
     target: HitTarget,
+    bounds: Rect,
+    pos: [f32; 2],
     explicit_param: Option<ParamAddress>,
     app: &App,
     frame: &FrameView,
@@ -1910,6 +1988,18 @@ pub(super) fn radial_target_for_hit_with_param(
                 placement_id,
                 start_step,
             }),
+            ArrangeHit::LaneTimelineRow { lane_id } => {
+                match resolve_arrange_lane_row_at(lane_id, bounds, pos[0], frame) {
+                    Some((_, Some((placement_id, start_step)))) => {
+                        Some(RadialTarget::ArrangePlacement {
+                            lane_id,
+                            placement_id,
+                            start_step,
+                        })
+                    }
+                    _ => Some(RadialTarget::ArrangeLane { lane_id }),
+                }
+            }
             ArrangeHit::LaneHeader { lane_id }
             | ArrangeHit::LaneMute { lane_id }
             | ArrangeHit::LaneSolo { lane_id } => Some(RadialTarget::ArrangeLane { lane_id }),
@@ -2002,9 +2092,7 @@ pub(super) fn radial_target_for_hit_with_param(
                     zone_id,
                 }),
                 RackHit::ControlRow(_) => {
-                    if let Some(address) =
-                        explicit_param.or_else(|| app.focused_automatable_control_param())
-                    {
+                    if let Some(address) = explicit_param {
                         Some(RadialTarget::FocusedParam { address })
                     } else {
                         Some(app.radial_target_from_focus())
@@ -2019,9 +2107,7 @@ pub(super) fn radial_target_for_hit_with_param(
             }))
         }
         HitTarget::Effect(EffectHit::ControlRow(_)) => {
-            if let Some(address) =
-                explicit_param.or_else(|| app.focused_automatable_control_param())
-            {
+            if let Some(address) = explicit_param {
                 Some(RadialTarget::FocusedParam { address })
             } else {
                 find_effect_view(frame)
@@ -2104,17 +2190,23 @@ pub(super) fn radial_target_for_hit_with_param(
                 lane_idx,
                 slot_idx: Some(slot_idx),
             }),
-            BankHit::MaterialRow(_) => app
-                .selected_node()
-                .map(|node_id| RadialTarget::PatternStep { node_id, step: 0 })
+            BankHit::MaterialRow(index) => app
+                .radial_target_for_bank_material(index)
+                .or_else(|| {
+                    app.selected_node()
+                        .map(|node_id| RadialTarget::PatternStep { node_id, step: 0 })
+                })
                 .or(Some(RadialTarget::Bank {
                     lane_idx: app.view_state().bank_lane_idx,
                     slot_idx: None,
                 })),
-            BankHit::SectionPill(_) => Some(RadialTarget::Bank {
-                lane_idx: app.view_state().bank_lane_idx,
-                slot_idx: None,
-            }),
+            BankHit::SectionPill(index) => {
+                app.radial_target_for_bank_section(index)
+                    .or(Some(RadialTarget::Bank {
+                        lane_idx: app.view_state().bank_lane_idx,
+                        slot_idx: None,
+                    }))
+            }
         },
         HitTarget::Graph(h) => match h {
             GraphHit::SignalNode { col, row } => Some(RadialTarget::GraphNode {
@@ -2141,15 +2233,10 @@ pub(super) fn radial_target_for_hit_with_param(
         HitTarget::Take(_) => Some(RadialTarget::DeckGeneric {
             deck: DeckKind::Take,
         }),
-        HitTarget::Object(ObjectHit::ControlRow(_)) => {
-            if let Some(address) =
-                explicit_param.or_else(|| app.focused_automatable_control_param())
-            {
-                Some(RadialTarget::FocusedParam { address })
-            } else {
-                Some(app.radial_target_from_focus())
-            }
-        }
+        HitTarget::Object(ObjectHit::ControlRow(row)) => app
+            .radial_target_for_object_control(row)
+            .or_else(|| explicit_param.map(|address| RadialTarget::FocusedParam { address }))
+            .or_else(|| Some(app.radial_target_from_focus())),
         HitTarget::Object(ObjectHit::OrbitPartPill {
             lane_id,
             placement_id,

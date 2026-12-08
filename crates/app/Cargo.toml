@@ -3,7 +3,7 @@ name = "cadence-app"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Frontend-neutral modal session controller, authoring drafts, and deck view models for Cadence"
+description = "Frontend-neutral modeless session controller, authoring drafts, and deck view models for Cadence"
 
 [features]
 default = []

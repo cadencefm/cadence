@@ -987,7 +987,10 @@ fn draw_audio_input_card(dl: &mut DisplayList, area: Rect, input: &AudioInputVie
             } else if cy + 14.0 <= inner.bottom() {
                 dl.text(
                     Rect::new(body.x, cy, body.w, 14.0),
-                    trim_label("t a record/stop · t A dialog · t i cycle monitor", max_c),
+                    trim_label(
+                        "T → R → R record/stop · T → R → E dialog · T → R → W monitor",
+                        max_c,
+                    ),
                     mfont,
                     false,
                     theme.text.muted,
@@ -996,7 +999,7 @@ fn draw_audio_input_card(dl: &mut DisplayList, area: Rect, input: &AudioInputVie
             }
         } else {
             for line in wrap_lines(
-                "Select an Input device on the left to enable live level metering, monitoring (t i), and 24-bit WAV recording (t a / t A).",
+                "Select an Input device on the left to enable live level metering, monitoring (T → R → W), and 24-bit WAV recording (T → R → R / E).",
                 max_c,
                 3,
             ) {

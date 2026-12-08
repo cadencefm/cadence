@@ -409,7 +409,7 @@ impl App {
     }
 
     pub fn inspect_assets(&self) -> serde_json::Value {
-        serde_json::json!({"ready":self.ready(),"issues":self.sample_issues(),"required":self.required_sample_issues(),"repair":"Select an instrument, press B to assign a sample, then press r in Sample Assets (or Reload Project Samples in Palette)"})
+        serde_json::json!({"ready":self.ready(),"issues":self.sample_issues(),"required":self.required_sample_issues(),"repair":"Select an instrument, press Cmd/Ctrl+B to assign a sample, then press r in Sample Assets (or Reload Project Samples in Palette)"})
     }
 
     pub fn inspect(&self, node: Option<Id>) -> serde_json::Value {
@@ -495,12 +495,12 @@ impl App {
             if smp.path.is_none() {
                 if zone_count <= 1 {
                     bail!(
-                        "Rack '{}' has no sample assigned · press B to assign a WAV",
+                        "Rack '{}' has no sample assigned · press Cmd/Ctrl+B to assign a WAV",
                         inst.name
                     );
                 }
                 bail!(
-                    "Rack '{}' zone '{}' has no sample assigned · press B to assign a WAV",
+                    "Rack '{}' zone '{}' has no sample assigned · press Cmd/Ctrl+B to assign a WAV",
                     inst.name,
                     zone.name
                 );

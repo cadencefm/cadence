@@ -138,7 +138,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Browse Sample Library",
         "Audition and assign audio samples",
         "samples browser audio wav kit",
-        "Cmd/Ctrl+B · G → C",
+        "Cmd/Ctrl+B · G → F → S",
         StaticPaletteOp::BrowseSamples,
     ),
     cmd(
@@ -240,7 +240,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Stop & Return to Start",
         "Stop transport and reset playhead to bar 1",
         "stop reset home rewind",
-        "T → W / Home",
+        "T → S → S / Home",
         StaticPaletteOp::Stop,
     ),
     cmd(
@@ -267,7 +267,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Toggle Follow Playhead",
         "Auto-scroll workspace with playback",
         "follow playhead scroll",
-        "T → F",
+        "T → W",
         StaticPaletteOp::ToggleFollow,
     ),
     cmd(
@@ -276,7 +276,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Bounce Selection to Audio Sample",
         "Render selection offline into a Sampler instrument",
         "bounce resample wav freeze audio",
-        "T → D",
+        "T → R → D",
         StaticPaletteOp::BounceSelection,
     ),
     cmd(
@@ -285,7 +285,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Record Audio Input (Toggle Arm / Stop)",
         "Arm quantized audio input capture or stop & save 24-bit WAV",
         "record rec audio mic input sample capture",
-        "T → A → W",
+        "T → R → R",
         StaticPaletteOp::ToggleAudioRecord,
     ),
     cmd(
@@ -294,7 +294,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Record Audio Input Dialog",
         "Configure mode (quantized/count-in/free), bars, target, and name",
         "record rec audio dialog zone bars countin free",
-        "T → A → E",
+        "T → R → E",
         StaticPaletteOp::OpenRecordDialog,
     ),
     cmd(
@@ -303,7 +303,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Cycle Audio Input Monitor (Off / Auto / On)",
         "Toggle live software input monitoring in the audio engine",
         "monitor input mic audio live listen",
-        "T → A → R",
+        "T → R → W",
         StaticPaletteOp::CycleInputMonitor,
     ),
     cmd(
@@ -548,7 +548,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Clear Clipped Meters",
         "Clear peak and clip holds across all channels and Master",
         "clear clips meters peak hold hot reset mixer output",
-        "T → C",
+        "T → S → F",
         StaticPaletteOp::ClearMeters,
     ),
     // Decks & Layouts
@@ -603,7 +603,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Open Take Deck",
         "Focus workspace deck",
         "deck take performance recording",
-        "G → A",
+        "G → E → 3",
         StaticPaletteOp::GoDeck(DeckKind::Take),
     ),
     cmd(
@@ -612,7 +612,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Open Signal Graph",
         "Focus workspace deck",
         "deck graph routing cables modular",
-        "G → S",
+        "G → E → 2",
         StaticPaletteOp::GoDeck(DeckKind::Graph),
     ),
     cmd(
@@ -621,7 +621,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Open Macros Deck",
         "Focus workspace deck",
         "deck macros dials m1 m8",
-        "G → E",
+        "G → E → 1",
         StaticPaletteOp::GoDeck(DeckKind::Macros),
     ),
     cmd(
@@ -630,7 +630,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Devices · Audio",
         "Configure audio output, input, sample rate, buffer size & engine health",
         "deck devices audio interface output input cue sample rate buffer latency health cpu xruns",
-        "G → D",
+        "G → E → 4",
         StaticPaletteOp::GoDevices(DevicesTab::Audio),
     ),
     cmd(
@@ -639,7 +639,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Open MIDI Deck",
         "Focus Devices · MIDI controller deck",
         "deck devices midi controller learn cc ports profile",
-        "G → D → V",
+        "G → E → 4 · V → E",
         StaticPaletteOp::GoDevices(DevicesTab::Midi),
     ),
     cmd(
@@ -675,7 +675,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Toggle Output Monitor Scope",
         "Show or hide final output waveform & peak meters",
         "output monitor scope meter",
-        "G → Z",
+        "G → E → 5",
         StaticPaletteOp::ToggleOutputMonitor,
     ),
     cmd(
@@ -684,7 +684,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Layout: Compose",
         "Arrange + Pattern",
         "layout workspace preset Layout: Compose",
-        "Z → 1",
+        "Z → D → 1",
         StaticPaletteOp::LayoutPreset(1),
     ),
     cmd(
@@ -693,7 +693,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Layout: Perform",
         "Arrange + Bank + Output",
         "layout workspace preset Layout: Perform",
-        "Z → 2",
+        "Z → D → 2",
         StaticPaletteOp::LayoutPreset(2),
     ),
     cmd(
@@ -702,7 +702,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Layout: Sound Design",
         "Pattern + Instrument + Output",
         "layout workspace preset Layout: Sound Design",
-        "Z → 3",
+        "Z → D → 3",
         StaticPaletteOp::LayoutPreset(3),
     ),
     cmd(
@@ -711,7 +711,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Layout: Mix",
         "Arrange + Mixer + Output",
         "layout workspace preset Layout: Mix",
-        "Z → 4",
+        "Z → D → 4",
         StaticPaletteOp::LayoutPreset(4),
     ),
     cmd(
@@ -720,7 +720,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Toggle Zoom Focused Deck",
         "Expand or restore active deck full-screen",
         "zoom fullscreen maximize deck",
-        "Z → W",
+        "Z → Z",
         StaticPaletteOp::ToggleZoom,
     ),
     cmd(
@@ -883,7 +883,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         "Settings & Live Timing",
         "Configure theme, hints, default scale, sample/preset dirs, take arming",
         "settings preferences config directories",
-        "Cmd/Ctrl+, · G → F → S",
+        "Cmd/Ctrl+, · G → F → C",
         StaticPaletteOp::OpenSettings,
     ),
     cmd(
@@ -1013,7 +1013,7 @@ pub const HELP_ENTRIES: &[HelpEntry] = &[
     HelpEntry {
         tab: HelpTab::Navigate,
         category: "LAYOUT & ZOOM",
-        keys: "Z pie (1–4 presets · W max · E pin · R close · A only) · F fit · Ctrl+=/−/0",
+        keys: "Z pie (Z max · W pin · E next · X close · S only · D → 1–4 presets) · F fit · Ctrl+=/−/0",
         summary: "Layout presets (Compose/Perform/Sound/Mix) · maximize/pin/close/only panes via Z Cursor Pie · F frames full song/wave/pattern",
     },
     HelpEntry {
@@ -1714,6 +1714,82 @@ mod tests {
         for target in targets {
             let ring = app.build_radial_ring(target);
             assert_ring(&ring, &format!("{target:?}"));
+        }
+    }
+
+    #[test]
+    fn command_catalog_leader_radial_paths_match_authoritative_pie_trees() {
+        use crate::radial::{RadialLeader, RadialPetalKind};
+        use crate::App;
+        use cadence_core::material::Project;
+        use std::path::PathBuf;
+
+        let app =
+            App::new_in_memory(Project::demo(), PathBuf::from("catalog_pie_paths.json")).unwrap();
+        for spec in COMMANDS {
+            for clause in spec.shortcut.split(" · ") {
+                for alt in clause.split(" / ") {
+                    let parts: Vec<&str> = alt.split(" → ").map(str::trim).collect();
+                    if parts.len() < 2 {
+                        continue;
+                    }
+                    let leader = match parts[0] {
+                        "G" => RadialLeader::Go,
+                        "T" => RadialLeader::Transport,
+                        "Z" => RadialLeader::Window,
+                        _ => continue,
+                    };
+                    let root = app.build_leader_radial_ring(leader);
+                    let mut cur_title = root.title;
+                    let mut cur_petals = root.petals;
+                    for (depth, step_str) in parts[1..].iter().enumerate() {
+                        assert_eq!(
+                            step_str.chars().count(),
+                            1,
+                            "command `{}` radial step `{step_str}` in `{}` must be a 1-char SafeTag",
+                            spec.id,
+                            spec.shortcut
+                        );
+                        let tag = step_str.chars().next().unwrap().to_ascii_lowercase();
+                        let petal = cur_petals
+                            .iter()
+                            .find(|p| p.tag == Some(tag))
+                            .unwrap_or_else(|| {
+                                panic!(
+                                    "command `{}` shortcut `{}` missing tag `{tag}` in ring `{}`",
+                                    spec.id, spec.shortcut, cur_title
+                                )
+                            })
+                            .clone();
+                        let is_last = depth + 2 == parts.len();
+                        match petal.kind {
+                            RadialPetalKind::SubRing {
+                                title: sub_title,
+                                petals: sub_petals,
+                            } => {
+                                assert!(
+                                    !is_last,
+                                    "command `{}` shortcut `{}` stopped on SubRing `{}` instead of an Action",
+                                    spec.id, spec.shortcut, sub_title
+                                );
+                                cur_title = sub_title;
+                                cur_petals = sub_petals;
+                            }
+                            RadialPetalKind::Action { .. } => {
+                                assert!(
+                                    is_last,
+                                    "command `{}` shortcut `{}` traversed past Action petal `{}`",
+                                    spec.id, spec.shortcut, petal.label
+                                );
+                            }
+                            other => panic!(
+                                "command `{}` shortcut `{}` hit non-action petal `{other:?}`",
+                                spec.id, spec.shortcut
+                            ),
+                        }
+                    }
+                }
+            }
         }
     }
 }

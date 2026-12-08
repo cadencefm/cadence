@@ -1106,7 +1106,7 @@ fn palette_static_and_dynamic_entries_cover_all_actions() {
         "Rename Lane",
         "Rename Channel",
         "Rename Effect",
-        "Open Node:",
+        "Open Pattern:",
         "Open Channel:",
         "Open Effect: WarmthDrive",
         "Open Lane:",

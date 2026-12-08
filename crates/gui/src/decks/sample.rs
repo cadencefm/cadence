@@ -254,7 +254,8 @@ fn draw_empty_state(dl: &mut DisplayList, inner: Rect, view: &SampleDeckView, th
     let msg = if let Some(err) = &view.load_error {
         format!("Sample error: {err}")
     } else {
-        "No audio file assigned · press B to browse samples or ta to record hardware input".into()
+        "No audio file assigned · press Cmd/Ctrl+B to browse samples or T → R → R to record input"
+            .into()
     };
     dl.text(
         body,
@@ -1333,14 +1334,14 @@ fn draw_recording_monitor(
                 format!("{punch}  ·  {sr_khz:.1}kHz 24-bit WAV")
             }
             CapturePhase::Idle => format!(
-                "Live hardware input ready  ·  {sr_khz:.1}kHz  ·  press ta to record into Sampler"
+                "Live hardware input ready  ·  {sr_khz:.1}kHz  ·  T → R → R records into Sampler"
             ),
         };
         let right_hint = match rec.phase {
-            CapturePhase::Recording => "ta / Space stop & save  ·  ti monitor",
+            CapturePhase::Recording => "T → R → R / Space stop & save  ·  T → R → W monitor",
             CapturePhase::Finishing => "Finalizing 24-bit WAV…",
-            CapturePhase::Armed => "ta cancel  ·  ti monitor  ·  tA options",
-            CapturePhase::Idle => "ta record  ·  tA options  ·  ti monitor  ·  B browse",
+            CapturePhase::Armed => "T → R → R cancel  ·  T → R → W monitor  ·  T → R → E options",
+            CapturePhase::Idle => "T → R → R rec  ·  T → R → E dialog  ·  Cmd/Ctrl+B browse",
         };
         let hint_w = (right_hint.chars().count() as f32 * theme.char_width(theme.font.small - 0.5)
             + 8.0)

@@ -305,7 +305,7 @@ impl App {
             });
             ensure!(
                 any_loaded,
-                "Zone '{}' sample is unavailable · press B to assign a WAV",
+                "Zone '{}' sample is unavailable · press Cmd/Ctrl+B to assign a WAV",
                 zone_name
             );
         }

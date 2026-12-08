@@ -47,6 +47,8 @@ impl App {
         if let Some(slot) = self.overlays.search_query_mut() {
             *slot = query;
         }
+        self.view_state.bank_material_scroll = 0;
+        self.view_state.bank_material_follow_selection = true;
         let first = self.visible_nodes().first().map(|n| n.id);
         if !self
             .visible_nodes()

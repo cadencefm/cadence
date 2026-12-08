@@ -33,7 +33,7 @@ pub fn draw_bank(
         format!("◇ STAGED ({n}) · S fire")
     } else if area.w >= 480.0 {
         format!(
-            "{} · {} defs · v switch",
+            "{} · {} defs · V switch",
             if view.mode == BankMode::Launch {
                 "LAUNCH"
             } else {
@@ -289,7 +289,7 @@ pub fn draw_bank(
             dl.text(
                 Rect::new(inner.x, y + 6.0, inner.w, 40.0),
                 if view.total_patterns == 0 {
-                    "No material yet · press n to create"
+                    "No material yet · press C to create"
                 } else {
                     "No matching material · Esc clears"
                 },
@@ -312,8 +312,17 @@ pub fn draw_bank(
         } else {
             inner.w
         };
-        let sel_idx = view.patterns.iter().position(|p| p.selected).unwrap_or(0);
-        let first = centered_window_start(sel_idx, total_pats, visible);
+        let sel_idx = view.patterns.iter().position(|p| p.selected);
+        let first = if view.material_follow_selection {
+            cadence_app::view::mixer_detail_scroll_window(
+                sel_idx,
+                total_pats,
+                visible,
+                view.material_scroll,
+            )
+        } else {
+            view.material_scroll.min(total_pats.saturating_sub(visible))
+        };
         let pill_font = (theme.font.small - 1.5).max(8.5);
         let pill_cw = theme.char_width(pill_font);
         for (vis_idx, pat) in view.patterns.iter().skip(first).take(visible).enumerate() {
@@ -537,7 +546,7 @@ fn draw_bank_parts_rows(
     if view.lanes.is_empty() {
         dl.text(
             Rect::new(area.x, y + 8.0, area.w, 22.0),
-            "No lanes yet · press a or n to create a lane",
+            "No lanes yet · press C to create a lane",
             theme.font.small,
             false,
             theme.text.muted,
@@ -566,7 +575,17 @@ fn draw_bank_parts_rows(
     } else {
         cards_w
     };
-    let first_lane = centered_window_start(view.selected_lane_idx, total_lanes, avail_lanes);
+    let first_lane = if view.lane_follow_selection {
+        cadence_app::view::mixer_detail_scroll_window(
+            Some(view.selected_lane_idx),
+            total_lanes,
+            avail_lanes,
+            view.lane_scroll,
+        )
+    } else {
+        view.lane_scroll
+            .min(total_lanes.saturating_sub(avail_lanes))
+    };
 
     for (li, lane) in view
         .lanes
@@ -1524,6 +1543,10 @@ mod tests {
             staging_count: None,
             selected_lane_idx: 0,
             selected_launch_idx: 0,
+            material_scroll: 0,
+            material_follow_selection: true,
+            lane_scroll: 0,
+            lane_follow_selection: true,
             section_bank: 0,
             section_bank_count: 1,
             sections: Vec::new(),

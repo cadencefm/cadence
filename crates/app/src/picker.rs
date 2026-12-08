@@ -1482,7 +1482,7 @@ impl App {
             .context("Sampler module missing")?;
         ensure!(
             !smp.slices.is_empty(),
-            "No slice markers yet · press e then d (auto), D (grid), or s (split) first"
+            "No slice markers yet · use Q → Detect Transients, Equal Grid, or C split first"
         );
         let sample = self
             .loaded_sample_for(instrument, zone, module)
@@ -1541,14 +1541,14 @@ impl App {
             .context("Sampler module missing")?;
         let sample = self
             .loaded_sample_for(instrument, zone, module)
-            .context("Load a sample first (press B)")?;
+            .context("Load a sample first (Cmd/Ctrl+B)")?;
         let total = sample.frames;
         let sr = sample.sample_rate.max(8_000);
         let (crop_start, crop_end) = crate::sample_deck::effective_sampler_bounds(smp, total);
         let has_crop = crop_start > 0 || crop_end < total;
         let trim_desc = if has_crop {
             let dur = crate::sample_deck::format_sample_time(crop_end - crop_start, sr);
-            format!("Crop ({dur}) → new WAV (u undoes)")
+            format!("Crop ({dur}) → new WAV (Cmd/Ctrl+Z undoes)")
         } else {
             "Set crop bounds in e Edit ([ / ]) first to trim".into()
         };
@@ -1603,7 +1603,10 @@ impl App {
                 zone,
                 module,
             },
-            title: format!("OFFLINE SAMPLE EDIT · {} (new WAV · u undoes)", sample.name),
+            title: format!(
+                "OFFLINE SAMPLE EDIT · {} (new WAV · Cmd/Ctrl+Z undoes)",
+                sample.name
+            ),
             items,
             current: Some(if has_crop { 0 } else { 1 }),
             query: String::new(),

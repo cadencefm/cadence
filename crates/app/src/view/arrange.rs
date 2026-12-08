@@ -6,7 +6,7 @@ use cadence_core::material::{
     SectionInstance, Sheet, ValueUnit, VoiceSlots,
 };
 use cadence_core::mixer::ChannelRef;
-use cadence_core::music::note_name;
+use cadence_core::music::{key_prefers_flats, note_name_in_key};
 use cadence_core::params::ParamAddress;
 use cadence_core::runtime::AudioSnapshot;
 use std::collections::HashSet;
@@ -168,6 +168,7 @@ pub struct ArrangeEvaluatedView {
     pub notes: Vec<ArrangeEvalNote>,
     pub pitch_range: (u8, u8),
     pub root_pc: u8,
+    pub prefers_flats: bool,
     pub scale_pcs: [bool; 12],
     pub provenance: Option<EventInspectionView>,
 }
@@ -517,6 +518,7 @@ impl App {
             let selected_event = self.selected_arrangement_event().map(|n| n.key);
             let key_step = self.live_query_time(snapshot).max(0.0).floor() as u64;
             let (key_root, key_scale) = project.key_at(key_step);
+            let prefers_flats = key_prefers_flats(key_root, key_scale);
             let root_pc = key_root % 12;
             let mut scale_pcs = [false; 12];
             for &interval in key_scale {
@@ -560,7 +562,7 @@ impl App {
                         offset: n.offset,
                         gate: n.gate,
                         midi: n.midi,
-                        note_name: note_name(n.midi),
+                        note_name: note_name_in_key(n.midi, prefers_flats),
                         velocity: n.velocity,
                         lane_id,
                         lane_index,
@@ -645,7 +647,7 @@ impl App {
                             offset: note.offset.clamp(0.0, 0.9999),
                             gate: note.gate,
                             midi: note.midi,
-                            note_name: note_name(note.midi),
+                            note_name: note_name_in_key(note.midi, prefers_flats),
                             velocity: note.velocity,
                             lane_id: row_lane_id,
                             lane_index: row_lane_index,
@@ -677,6 +679,7 @@ impl App {
                 notes,
                 pitch_range,
                 root_pc,
+                prefers_flats,
                 scale_pcs,
                 provenance,
             })

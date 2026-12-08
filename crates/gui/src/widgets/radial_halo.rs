@@ -356,7 +356,7 @@ pub fn compute_radial_layout_with_hits(
     for (idx, petal) in view.petals.iter().enumerate() {
         let ang = -FRAC_PI_2 + TAU * (idx as f32 / n.max(1) as f32);
         petal_angles.push(ang);
-        let (pw, ph) = measure_petal_size(petal, base_w, max_w, action_h, sculpt_h, ui);
+        let (pw, ph) = measure_petal_size(petal, base_w, max_w, action_h, sculpt_h, ui, theme);
         let cos_a = ang.cos();
         let sin_a = ang.sin();
         let anchor_x = cos_a * orbit_r;
@@ -558,10 +558,11 @@ fn measure_petal_size(
     action_h: f32,
     sculpt_h: f32,
     ui: &UiMetrics,
+    theme: &Theme,
 ) -> (f32, f32) {
     let s = ui.ui_scale.clamp(0.85, 1.50);
     let tag_reserve = if petal.tag.is_some() {
-        26.0 * s
+        28.0 * s
     } else {
         4.0 * s
     };
@@ -571,9 +572,10 @@ fn measure_petal_size(
             driver_badge,
             ..
         } => {
-            let badge_w = driver_badge
-                .as_deref()
-                .map_or(0.0, |b| mono_text_width_ui(b, ui.font.small, ui) + 18.0 * s);
+            let badge_w = driver_badge.as_deref().map_or(0.0, |b| {
+                measure_pill_width_ui(b, PillStyle::badge(theme.accent.modulation, theme), ui)
+                    + 6.0 * s
+            });
             let text_w = mono_text_width_ui(&petal.label, ui.font.body, ui)
                 + mono_text_width_ui(value_label, ui.font.small, ui)
                 + tag_reserve
@@ -586,14 +588,19 @@ fn measure_petal_size(
                 mono_text_width_ui(&petal.label, ui.font.body, ui) + tag_reserve + 52.0 * s;
             (text_w.clamp(base_w * 0.88, max_w).ceil(), action_h)
         }
-        RadialPetalKindView::Action { badge, .. } => {
-            let badge_w = badge
-                .as_deref()
-                .map_or(0.0, |b| mono_text_width_ui(b, ui.font.small, ui) + 18.0 * s);
+        RadialPetalKindView::Action { badge, destructive } => {
+            let badge_w = badge.as_deref().map_or(0.0, |b| {
+                let b_accent = if *destructive {
+                    theme.accent.alert
+                } else {
+                    theme.accent.focus
+                };
+                measure_pill_width_ui(b, PillStyle::badge(b_accent, theme), ui) + 6.0 * s
+            });
             let text_w = mono_text_width_ui(&petal.label, ui.font.body, ui)
                 + tag_reserve
                 + badge_w
-                + 30.0 * s;
+                + 28.0 * s;
             (text_w.clamp(base_w * 0.86, max_w).ceil(), action_h)
         }
     }
@@ -989,7 +996,11 @@ fn draw_petal_capsule(
                     accent
                 };
                 let style = PillStyle::badge(b_accent, theme);
-                let bw = measure_pill_width_ui(badge_txt, style, ui).min(dock.center().w * 0.42);
+                let avail_w = dock.center().w;
+                let label_need =
+                    mono_text_width_ui(&petal.label, ui.font.body, ui).min(avail_w * 0.56);
+                let bw = measure_pill_width_ui(badge_txt, style, ui)
+                    .min((avail_w - label_need - 6.0 * s).max(avail_w * 0.44));
                 let bh = (ui.font.small + 4.0 * s).min(rect.h - 6.0);
                 let r = dock.right(bw);
                 let _ = dock.right(4.0 * s);
@@ -1079,7 +1090,6 @@ fn draw_petal_capsule(
             effective_norm,
             default_norm,
             bipolar,
-            discrete,
             disabled,
             value_label,
             driver_badge,
@@ -1142,7 +1152,10 @@ fn draw_petal_capsule(
 
             if let Some(drv) = driver_badge {
                 let style = PillStyle::badge(theme.accent.modulation, theme);
-                let dw = measure_pill_width_ui(drv, style, ui).min(name_rect.w * 0.40);
+                let label_need =
+                    mono_text_width_ui(&petal.label, ui.font.body, ui).min(name_rect.w * 0.56);
+                let dw = measure_pill_width_ui(drv, style, ui)
+                    .min((name_rect.w - label_need - 4.0 * s).max(name_rect.w * 0.42));
                 let dh = (ui.font.small + 2.0 * s).min(name_rect.h);
                 let (nl, nr) = name_rect.split_right(dw + 4.0 * s);
                 draw_pill_ui(
@@ -1153,21 +1166,6 @@ fn draw_petal_capsule(
                     ui,
                 );
                 name_rect = nl;
-            } else if *discrete && !*disabled {
-                let style = PillStyle::subtle(theme);
-                let dw = measure_pill_width_ui("STEP", style, ui).min(name_rect.w * 0.36);
-                let dh = (ui.font.small + 2.0 * s).min(name_rect.h);
-                if name_rect.w > dw + 44.0 * s {
-                    let (nl, nr) = name_rect.split_right(dw + 4.0 * s);
-                    draw_pill_ui(
-                        dl,
-                        Rect::new(nr.x, name_rect.y + (name_rect.h - dh) * 0.5, dw, dh),
-                        "STEP",
-                        style,
-                        ui,
-                    );
-                    name_rect = nl;
-                }
             }
 
             draw_mono_text_ui(

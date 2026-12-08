@@ -895,18 +895,21 @@ pub fn step_midi_in_scale(midi: u8, degree_delta: i16, root_midi: u8, scale: &[i
     out_midi.clamp(0, 127) as u8
 }
 
-/// Canonical chromatic pitch-class display name (`0 = "C"` .. `11 = "B"`).
+/// Key-neutral chromatic pitch-class display name (`0 = "C"` .. `11 = "B"`).
 #[inline]
 pub const fn pitch_class_name(pc: u8) -> &'static str {
-    pitch_class_name_in_key(pc, false)
+    const NEUTRAL_NAMES: [&str; 12] = [
+        "C", "C♯", "D", "E♭", "E", "F", "F♯", "G", "A♭", "A", "B♭", "B",
+    ];
+    NEUTRAL_NAMES[(pc % 12) as usize]
 }
 
-/// Key-aware enharmonic pitch-class display name (`D♭`/`G♭` when `prefers_flats` is true,
-/// `C♯`/`F♯` otherwise).
+/// Key-aware enharmonic pitch-class display name (consistent flats `D♭`/`E♭`/`G♭`/`A♭`/`B♭` when
+/// `prefers_flats` is true; consistent sharps `C♯`/`D♯`/`F♯`/`G♯`/`A♯` when `prefers_flats` is false).
 #[inline]
 pub const fn pitch_class_name_in_key(pc: u8, prefers_flats: bool) -> &'static str {
     const SHARP_NAMES: [&str; 12] = [
-        "C", "C♯", "D", "E♭", "E", "F", "F♯", "G", "A♭", "A", "B♭", "B",
+        "C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B",
     ];
     const FLAT_NAMES: [&str; 12] = [
         "C", "D♭", "D", "E♭", "E", "F", "G♭", "G", "A♭", "A", "B♭", "B",
@@ -969,14 +972,51 @@ pub const MIDI_NOTE_NAMES: [&str; 128] = [
     "F♯8", "G8", "A♭8", "A8", "B♭8", "B8", "C9", "C♯9", "D9", "E♭9", "E9", "F9", "F♯9", "G9",
 ];
 
+/// Authoritative sharp-key static display names for all 128 MIDI note numbers (`0..=127`, `C♯`/`D♯`/`F♯`/`G♯`/`A♯`).
+pub const MIDI_NOTE_NAMES_SHARP: [&str; 128] = [
+    "C-1", "C♯-1", "D-1", "D♯-1", "E-1", "F-1", "F♯-1", "G-1", "G♯-1", "A-1", "A♯-1", "B-1", "C0",
+    "C♯0", "D0", "D♯0", "E0", "F0", "F♯0", "G0", "G♯0", "A0", "A♯0", "B0", "C1", "C♯1", "D1",
+    "D♯1", "E1", "F1", "F♯1", "G1", "G♯1", "A1", "A♯1", "B1", "C2", "C♯2", "D2", "D♯2", "E2", "F2",
+    "F♯2", "G2", "G♯2", "A2", "A♯2", "B2", "C3", "C♯3", "D3", "D♯3", "E3", "F3", "F♯3", "G3",
+    "G♯3", "A3", "A♯3", "B3", "C4", "C♯4", "D4", "D♯4", "E4", "F4", "F♯4", "G4", "G♯4", "A4",
+    "A♯4", "B4", "C5", "C♯5", "D5", "D♯5", "E5", "F5", "F♯5", "G5", "G♯5", "A5", "A♯5", "B5", "C6",
+    "C♯6", "D6", "D♯6", "E6", "F6", "F♯6", "G6", "G♯6", "A6", "A♯6", "B6", "C7", "C♯7", "D7",
+    "D♯7", "E7", "F7", "F♯7", "G7", "G♯7", "A7", "A♯7", "B7", "C8", "C♯8", "D8", "D♯8", "E8", "F8",
+    "F♯8", "G8", "G♯8", "A8", "A♯8", "B8", "C9", "C♯9", "D9", "D♯9", "E9", "F9", "F♯9", "G9",
+];
+
+/// Authoritative flat-key static display names for all 128 MIDI note numbers (`0..=127`, `D♭`/`E♭`/`G♭`/`A♭`/`B♭`).
+pub const MIDI_NOTE_NAMES_FLAT: [&str; 128] = [
+    "C-1", "D♭-1", "D-1", "E♭-1", "E-1", "F-1", "G♭-1", "G-1", "A♭-1", "A-1", "B♭-1", "B-1", "C0",
+    "D♭0", "D0", "E♭0", "E0", "F0", "G♭0", "G0", "A♭0", "A0", "B♭0", "B0", "C1", "D♭1", "D1",
+    "E♭1", "E1", "F1", "G♭1", "G1", "A♭1", "A1", "B♭1", "B1", "C2", "D♭2", "D2", "E♭2", "E2", "F2",
+    "G♭2", "G2", "A♭2", "A2", "B♭2", "B2", "C3", "D♭3", "D3", "E♭3", "E3", "F3", "G♭3", "G3",
+    "A♭3", "A3", "B♭3", "B3", "C4", "D♭4", "D4", "E♭4", "E4", "F4", "G♭4", "G4", "A♭4", "A4",
+    "B♭4", "B4", "C5", "D♭5", "D5", "E♭5", "E5", "F5", "G♭5", "G5", "A♭5", "A5", "B♭5", "B5", "C6",
+    "D♭6", "D6", "E♭6", "E6", "F6", "G♭6", "G6", "A♭6", "A6", "B♭6", "B6", "C7", "D♭7", "D7",
+    "E♭7", "E7", "F7", "G♭7", "G7", "A♭7", "A7", "B♭7", "B7", "C8", "D♭8", "D8", "E♭8", "E8", "F8",
+    "G♭8", "G8", "A♭8", "A8", "B♭8", "B8", "C9", "D♭9", "D9", "E♭9", "E9", "F9", "G♭9", "G9",
+];
+
 #[inline]
 pub const fn midi_note_str(midi: u8) -> &'static str {
     MIDI_NOTE_NAMES[(midi & 0x7F) as usize]
 }
 
+#[inline]
+pub const fn midi_note_str_in_key(midi: u8, prefers_flats: bool) -> &'static str {
+    let idx = (midi & 0x7F) as usize;
+    if prefers_flats {
+        MIDI_NOTE_NAMES_FLAT[idx]
+    } else {
+        MIDI_NOTE_NAMES_SHARP[idx]
+    }
+}
+
 pub fn note_name(midi: u8) -> String {
-    if let Some(&name) = MIDI_NOTE_NAMES.get(midi as usize) {
-        return name.to_owned();
+    let idx = usize::from(midi);
+    if idx < 128 {
+        return midi_note_str(midi).to_owned();
     }
     format!(
         "{}{}",
@@ -986,14 +1026,14 @@ pub fn note_name(midi: u8) -> String {
 }
 
 pub fn note_name_in_key(midi: u8, prefers_flats: bool) -> String {
-    if !prefers_flats {
-        return note_name(midi);
+    let idx = usize::from(midi);
+    if idx < 128 {
+        return midi_note_str_in_key(midi, prefers_flats).to_owned();
     }
-    let clamped = midi.min(127);
     format!(
         "{}{}",
-        pitch_class_name_in_key(clamped % 12, true),
-        i16::from(clamped) / 12 - 1
+        pitch_class_name_in_key(midi % 12, prefers_flats),
+        i16::from(midi) / 12 - 1
     )
 }
 
@@ -2138,8 +2178,18 @@ mod tests {
 
         assert_eq!(note_name_in_key(61, true), "D♭4");
         assert_eq!(note_name_in_key(61, false), "C♯4");
+        assert_eq!(note_name_in_key(63, true), "E♭4");
+        assert_eq!(note_name_in_key(63, false), "D♯4");
         assert_eq!(note_name_in_key(66, true), "G♭4");
         assert_eq!(note_name_in_key(66, false), "F♯4");
+        assert_eq!(note_name_in_key(68, true), "A♭4");
+        assert_eq!(note_name_in_key(68, false), "G♯4");
+        assert_eq!(note_name_in_key(70, true), "B♭4");
+        assert_eq!(note_name_in_key(70, false), "A♯4");
+        assert_eq!(midi_note_str_in_key(61, true), "D♭4");
+        assert_eq!(midi_note_str_in_key(61, false), "C♯4");
+        assert_eq!(midi_note_str_in_key(68, true), "A♭4");
+        assert_eq!(midi_note_str_in_key(68, false), "G♯4");
 
         let db_maj7 = analyze_chord(&[61, 65, 68, 72]).expect("Dbmaj7");
         assert_eq!(db_maj7.name_in_key(true), "D♭maj7");

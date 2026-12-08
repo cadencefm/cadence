@@ -18,8 +18,8 @@ use crate::widgets::{
     draw_param_pill_strip, param_knob_grid_height, pill_scroll_window, CardShell, HStack, VStack,
 };
 use cadence_app::view::{
-    ConductorOrbitRing, ConductorOrbitView, ControlView, ObjectChainPillView, ObjectDeckView,
-    ObjectPreviewView, ObjectStageMode, UiModeKind,
+    ConductorOrbitRing, ConductorOrbitView, ControlView, ObjectChainPillKind, ObjectChainPillView,
+    ObjectDeckView, ObjectPreviewView, ObjectStageMode, UiModeKind,
 };
 use std::f32::consts::{FRAC_PI_2, TAU};
 
@@ -250,12 +250,15 @@ fn draw_chain_pill_ribbon(
                 theme.badges.warning
             } else if p.bypassed {
                 theme.badges.bypass
-            } else if p.tag == "FX" || p.tag == "NOTES" || p.tag == "RHYTHM" {
-                theme.accent.focus
-            } else if p.tag == "MACRO" || p.tag == "MOD" || p.tag == "CTRL" {
-                theme.accent.modulation
             } else {
-                theme.accent.routing
+                match p.kind {
+                    ObjectChainPillKind::Effect | ObjectChainPillKind::Source => theme.accent.focus,
+                    ObjectChainPillKind::Macro
+                    | ObjectChainPillKind::Modulation
+                    | ObjectChainPillKind::Control => theme.accent.modulation,
+                    ObjectChainPillKind::Stage | ObjectChainPillKind::Duck => theme.accent.routing,
+                    ObjectChainPillKind::Link => theme.badges.pointer,
+                }
             };
 
             let (bg, border, _) = theme.pill_colors(accent, p.selected);
@@ -694,9 +697,16 @@ fn draw_conductor_orbit(
             );
         }
 
-        // 5. Left & Right margin Clickable Part Callout Pills (`[1b] Drums · Kick`).
+        // 5. Left & Right margin Clickable Part Callout Pills (`[1b] Drums · Kick`) + leader lines.
         if callout_w >= 96.0 {
-            draw_orbit_callouts(dl, body, callout_w, &orbit.rings, theme);
+            draw_orbit_callouts(
+                dl,
+                body,
+                callout_w,
+                (cx, cy, inner_r, outer_r),
+                &orbit.rings,
+                theme,
+            );
         }
     });
 }
@@ -705,6 +715,7 @@ fn draw_orbit_callouts(
     dl: &mut DisplayList,
     body: Rect,
     callout_w: f32,
+    (cx, cy, inner_r, outer_r): (f32, f32, f32, f32),
     rings: &[ConductorOrbitRing],
     theme: &Theme,
 ) {
@@ -714,6 +725,7 @@ fn draw_orbit_callouts(
     let badge_font = (theme.font.small - 2.0).max(8.5);
     let cw = theme.char_width(font);
     let bcw = theme.char_width(badge_font);
+    let ring_count = rings.len();
 
     let mut left_y = body.y + 4.0;
     let mut right_y = body.y + 4.0;
@@ -736,6 +748,47 @@ fn draw_orbit_callouts(
         } else {
             theme.track_color(idx)
         };
+
+        // Subtle colored angled leader line connecting this callout pill to its concentric ring radius.
+        let frac = if ring_count <= 1 {
+            0.78
+        } else {
+            idx as f32 / (ring_count - 1) as f32
+        };
+        let r = inner_r + (outer_r - inner_r) * frac;
+        let pill_y = pr.y + pr.h * 0.5;
+        let sin_a = ((pill_y - cy) / r.max(12.0)).clamp(-0.78, 0.78);
+        let cos_a = (1.0 - sin_a * sin_a).max(0.0).sqrt();
+        let rx = if on_left {
+            cx - r * cos_a
+        } else {
+            cx + r * cos_a
+        };
+        let ry = cy + r * sin_a;
+        let pill_edge_x = if on_left {
+            pr.right() + 1.5
+        } else {
+            pr.x - 1.5
+        };
+        if (on_left && rx > pill_edge_x + 4.0) || (!on_left && rx < pill_edge_x - 4.0) {
+            let elbow_x = if on_left {
+                (pill_edge_x + 10.0).min(rx - 3.0)
+            } else {
+                (pill_edge_x - 10.0).max(rx + 3.0)
+            };
+            dl.polyline(
+                &[(pill_edge_x, pill_y), (elbow_x, pill_y), (rx, ry)],
+                if ring.is_hero { 1.35 } else { 1.05 },
+                theme.dimmed(accent, if ring.is_hero { 0.64 } else { 0.38 }),
+                0.0,
+                None,
+            );
+            dl.rounded(
+                Rect::new(rx - 2.2, ry - 2.2, 4.4, 4.4),
+                theme.dimmed(accent, if ring.is_hero { 0.85 } else { 0.58 }),
+                2.2,
+            );
+        }
         let (bg, border, _) = theme.pill_colors(accent, ring.is_hero);
         dl.panel(
             pr,
@@ -799,18 +852,27 @@ fn draw_channel_signal_stage(
     let content = shell.draw(dl, area, theme);
 
     dl.with_clip(area.inset(1.0, 1.0), |dl| {
-        let fx_count = view.chain_pills.iter().filter(|p| p.tag == "FX").count();
-        let duck_count = view.chain_pills.iter().filter(|p| p.tag == "DUCK").count();
-        let send_count = view
-            .controls
-            .iter()
-            .filter(|c| c.module == "SENDS")
-            .count();
-        let out_lbl = view
-            .controls
-            .iter()
-            .find(|c| c.label == "Output")
-            .map_or("Master", |c| c.display.as_str());
+        let (fx_count, send_count, duck_count, out_lbl) =
+            match view.channel_flow_summary.as_ref() {
+                Some(sum) => (
+                    sum.fx_count,
+                    sum.send_count,
+                    sum.duck_count,
+                    sum.output_label.as_str(),
+                ),
+                None => (
+                    view.chain_pills
+                        .iter()
+                        .filter(|p| p.kind == ObjectChainPillKind::Effect)
+                        .count(),
+                    0,
+                    view.chain_pills
+                        .iter()
+                        .filter(|p| p.kind == ObjectChainPillKind::Duck)
+                        .count(),
+                    "Master",
+                ),
+            };
 
         let header_h = 18.0_f32.min(content.h);
         let (hdr, body) = content.split_top(header_h);
@@ -1345,6 +1407,7 @@ mod tests {
         let chain_pills = vec![
             ObjectChainPillView {
                 control_index: 3,
+                kind: ObjectChainPillKind::Stage,
                 tag: "FOLLOW".into(),
                 label: "Follow".into(),
                 detail: "Chord".into(),
@@ -1355,6 +1418,7 @@ mod tests {
             },
             ObjectChainPillView {
                 control_index: 4,
+                kind: ObjectChainPillKind::Control,
                 tag: "CTRL".into(),
                 label: "Vel".into(),
                 detail: "cutoff".into(),
@@ -1451,6 +1515,7 @@ mod tests {
             control_cursor: 0,
             stage_mode: ObjectStageMode::Orbit,
             chain_pills,
+            channel_flow_summary: None,
             can_wrap_chain: true,
             wrap_button_label: "+ Wrap",
             orbit: Some(orbit),
@@ -1524,6 +1589,7 @@ mod tests {
             control_cursor: 0,
             stage_mode: ObjectStageMode::Roll,
             chain_pills: Vec::new(),
+            channel_flow_summary: None,
             can_wrap_chain: false,
             wrap_button_label: "",
             orbit: None,

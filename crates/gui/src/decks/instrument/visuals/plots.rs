@@ -589,7 +589,7 @@ pub(super) fn draw_sampler_plot(
         if peaks.is_empty() {
             dl.text(
                 plot,
-                "No audio loaded · press B to browse samples",
+                "No audio loaded · press Cmd/Ctrl+B to browse samples",
                 theme.font.small - 1.0,
                 false,
                 theme.text.muted,

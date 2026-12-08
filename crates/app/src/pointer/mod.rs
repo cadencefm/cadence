@@ -59,6 +59,7 @@ pub enum HoveredEntity {
         zone_id: u16,
         module_id: u16,
         panel_slot: Option<usize>,
+        patchbay_pos: Option<(usize, usize)>,
     },
     RackZone {
         instrument_id: Id,
@@ -122,6 +123,15 @@ pub enum HoveredEntity {
     TakeBar {
         bar_index: usize,
     },
+    SampleToolbar {
+        field_idx: usize,
+    },
+    DevicesRow {
+        row: usize,
+    },
+    OrbitPhase {
+        placement_id: Id,
+    },
 }
 
 /// Frontend-neutral live pointer hover snapshot synced on pointer motion so single-key
@@ -160,6 +170,9 @@ pub enum PointerOp {
         instance_id: Id,
     },
     SelectArrangeLane {
+        lane_id: Id,
+    },
+    OpenArrangeLane {
         lane_id: Id,
     },
     ToggleLaneMute {

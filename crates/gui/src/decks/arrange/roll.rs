@@ -1,9 +1,10 @@
 //! Single-lane evaluated chromatic/folded note roll for the GPU Arrange deck.
 use super::{draw_vertical_time_grid, normalize_arrange_v_zoom, TimelineGeom};
 use crate::display::{trim_label, DisplayList, QuadStyle, Rect, TextAlign};
+use crate::hit::{ArrangeHit, HitTarget};
 use crate::theme::Theme;
 use crate::widgets::primitives::draw_glass_top_sheen;
-use cadence_app::view::{midi_note_str, ArrangeDeckView, ArrangeEvaluatedView};
+use cadence_app::view::{midi_note_str_in_key, ArrangeDeckView, ArrangeEvaluatedView};
 
 pub(super) fn draw_roll(
     dl: &mut DisplayList,
@@ -49,7 +50,7 @@ pub(super) fn draw_roll(
         if row_h >= 12.0 || pc == eval.root_pc || pc == 0 {
             dl.text(
                 Rect::new(body.x + 4.0, y, geom.gutter_w - 8.0, row_h.max(13.0)),
-                midi_note_str(midi),
+                midi_note_str_in_key(midi, eval.prefers_flats),
                 (theme.font.small - 1.0).min(row_h * 0.85).max(8.5),
                 pc == eval.root_pc,
                 if pc == eval.root_pc {
@@ -63,6 +64,21 @@ pub(super) fn draw_roll(
     }
 
     let tl_clip = Rect::new(geom.timeline_x, body.y, geom.timeline_w, body.h);
+    if let Some(lane) = view
+        .lanes
+        .iter()
+        .find(|l| l.selected)
+        .or_else(|| view.lanes.first())
+    {
+        dl.push_hit_rect(
+            Rect::new(body.x, body.y, geom.gutter_w, body.h),
+            HitTarget::Arrange(ArrangeHit::LaneHeader { lane_id: lane.id }),
+        );
+        dl.push_hit_rect(
+            tl_clip,
+            HitTarget::Arrange(ArrangeHit::LaneTimelineRow { lane_id: lane.id }),
+        );
+    }
     dl.with_clip(tl_clip, |dl| {
         draw_vertical_time_grid(dl, body, view, geom, theme);
 

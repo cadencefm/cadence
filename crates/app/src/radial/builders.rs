@@ -99,7 +99,11 @@ impl App {
                 y: hov.cursor_pos[1],
             };
             if let Some(address) = hov.param {
-                return (RadialTarget::FocusedParam { address }, origin);
+                let target = match address {
+                    ParamAddress::Macro { index } => RadialTarget::MacroSlot { index },
+                    _ => RadialTarget::FocusedParam { address },
+                };
+                return (target, origin);
             }
             if let Some(target) = hov.radial_target {
                 return (target, origin);
@@ -114,6 +118,89 @@ impl App {
                 }
             });
         (self.radial_target_from_focus(), origin)
+    }
+
+    /// Resolve the authoritative [`RadialTarget`] for a specific `ObjectHit::ControlRow(row)`
+    /// without mutating `self.control_cursor` during hover inspection.
+    pub fn radial_target_for_object_control(&self, row: usize) -> Option<RadialTarget> {
+        let ctrl = self.control_descriptors().into_iter().nth(row)?;
+        match ctrl.target {
+            ControlTarget::Chain { node, site } => Some(RadialTarget::ChainStage {
+                site,
+                node_id: node,
+                curve_id: None,
+            }),
+            ControlTarget::ControlStage { stage, curve } => self
+                .sole_reader_site(stage)
+                .ok()
+                .or_else(|| self.outer_chain_site_for_detail())
+                .map(|site| RadialTarget::ChainStage {
+                    site,
+                    node_id: stage,
+                    curve_id: Some(curve),
+                }),
+            ControlTarget::Effect(device_id) => self
+                .effect(device_id)
+                .map(|(channel, _)| RadialTarget::Effect { channel, device_id }),
+            ControlTarget::Param(address)
+            | ControlTarget::SectionValue { address, .. }
+            | ControlTarget::InstanceValue { address, .. }
+                if address.is_automatable() =>
+            {
+                Some(RadialTarget::FocusedParam { address })
+            }
+            ControlTarget::SongFeel => Some(RadialTarget::FocusedParam {
+                address: ParamAddress::Song {
+                    slot: ConductorSlotParam::Feel,
+                },
+            }),
+            ControlTarget::Lane(lane_id)
+            | ControlTarget::LaneMute(lane_id)
+            | ControlTarget::LaneSolo(lane_id) => Some(RadialTarget::ArrangeLane { lane_id }),
+            ControlTarget::Placement(placement_id) => {
+                self.block(placement_id)
+                    .map(|b| RadialTarget::ArrangePlacement {
+                        lane_id: b.lane,
+                        placement_id,
+                        start_step: b.start_step().max(0) as u32,
+                    })
+            }
+            ControlTarget::Macro(index) | ControlTarget::MacroBinding { index, .. } => {
+                Some(RadialTarget::MacroSlot { index })
+            }
+            ControlTarget::Instrument(instrument_id) => self
+                .instrument(instrument_id)
+                .and_then(|i| i.rack.zones.first())
+                .map(|z| RadialTarget::RackZone {
+                    instrument_id,
+                    zone_id: z.id,
+                }),
+            ControlTarget::Node(node_id)
+            | ControlTarget::SongHarmony(node_id)
+            | ControlTarget::ModulationLink { node: node_id, .. } => {
+                Some(RadialTarget::PatternStep { node_id, step: 0 })
+            }
+            _ => None,
+        }
+    }
+
+    /// Resolve the authoritative [`RadialTarget`] for `BankHit::MaterialRow(index)` by row index.
+    pub fn radial_target_for_bank_material(&self, index: usize) -> Option<RadialTarget> {
+        self.visible_nodes()
+            .get(index)
+            .map(|n| RadialTarget::PatternStep {
+                node_id: n.id,
+                step: 0,
+            })
+    }
+
+    /// Resolve the authoritative [`RadialTarget`] for `BankHit::SectionPill(index)` by pill index.
+    pub fn radial_target_for_bank_section(&self, index: usize) -> Option<RadialTarget> {
+        let section_id = self.effective_bank_sections().get(index).copied()?;
+        self.resolve_placed_section_for_id(section_id)
+            .map(|placed| RadialTarget::ArrangeSection {
+                instance_id: placed.instance,
+            })
     }
 
     /// Resolve the authoritative [`RadialTarget`] for whichever deck and cursor currently own focus.
@@ -260,6 +347,33 @@ impl App {
                 RadialTarget::MixerChannel { channel }
             }
             NormalScope::DetailPlacement => {
+                match self
+                    .control_descriptors()
+                    .get(self.control_cursor)
+                    .map(|c| c.target.clone())
+                {
+                    Some(ControlTarget::Chain { node, site }) => {
+                        return RadialTarget::ChainStage {
+                            site,
+                            node_id: node,
+                            curve_id: None,
+                        };
+                    }
+                    Some(ControlTarget::ControlStage { stage, curve }) => {
+                        if let Some(site) = self
+                            .sole_reader_site(stage)
+                            .ok()
+                            .or_else(|| self.outer_chain_site_for_detail())
+                        {
+                            return RadialTarget::ChainStage {
+                                site,
+                                node_id: stage,
+                                curve_id: Some(curve),
+                            };
+                        }
+                    }
+                    _ => {}
+                }
                 if let Detail::Placement(placement_id) = self.detail {
                     if let Some(block) = self.block(placement_id) {
                         return RadialTarget::ArrangePlacement {
@@ -286,6 +400,33 @@ impl App {
                 }
             }
             NormalScope::DetailLane => {
+                match self
+                    .control_descriptors()
+                    .get(self.control_cursor)
+                    .map(|c| c.target.clone())
+                {
+                    Some(ControlTarget::Chain { node, site }) => {
+                        return RadialTarget::ChainStage {
+                            site,
+                            node_id: node,
+                            curve_id: None,
+                        };
+                    }
+                    Some(ControlTarget::ControlStage { stage, curve }) => {
+                        if let Some(site) = self
+                            .sole_reader_site(stage)
+                            .ok()
+                            .or_else(|| self.outer_chain_site_for_detail())
+                        {
+                            return RadialTarget::ChainStage {
+                                site,
+                                node_id: stage,
+                                curve_id: Some(curve),
+                            };
+                        }
+                    }
+                    _ => {}
+                }
                 if let Detail::Lane(lane_id) = self.detail {
                     return RadialTarget::ArrangeLane { lane_id };
                 }
@@ -688,8 +829,97 @@ impl App {
                 row,
             } => self.build_graph_ring(is_composition, col, row),
             RadialTarget::MacroSlot { index } => self.build_macro_ring(index),
+            RadialTarget::ChainStage {
+                site,
+                node_id,
+                curve_id,
+            } => self.build_chain_stage_ring(site, node_id, curve_id),
             RadialTarget::DeckGeneric { deck } => self.build_deck_generic_ring(deck),
         }
+    }
+
+    fn build_chain_stage_ring(
+        &self,
+        site: crate::ChainSite,
+        node_id: Id,
+        curve_id: Option<Id>,
+    ) -> RadialRing {
+        let project = self.doc.project();
+        let stage_node = project.node(node_id);
+        let open_id = curve_id.unwrap_or(node_id);
+        let param_node = project.node(open_id);
+        let stage_name = stage_node.map_or_else(|| "Stage".to_string(), Node::display_name);
+        let subtitle = stage_node.map(|n| n.body.summary());
+
+        let mut petals = Vec::new();
+        if let Some(pn) = param_node {
+            for (i, &param) in pn.body.supported_params().iter().take(2).enumerate() {
+                petals.push(RadialPetal::sculpt(
+                    dynamic_petal_tag(i),
+                    param.label(),
+                    ParamAddress::Node { node: pn.id, param },
+                    Some(param.label().into()),
+                    false,
+                ));
+            }
+            if let Some(primary) = pn.body.primary_node_param() {
+                let bind_addr = ParamAddress::Node {
+                    node: pn.id,
+                    param: primary,
+                };
+                let bind_ring = self.build_param_bind_ring(bind_addr, primary.label());
+                petals.push(RadialPetal::subring(
+                    't',
+                    "Bind Param",
+                    format!("BIND · {}", primary.label()),
+                    bind_ring.petals,
+                ));
+            }
+        }
+
+        petals.push(RadialPetal::action(
+            'e',
+            "Open in Pattern",
+            RadialCommand::OpenChainStage { node_id: open_id },
+            Some("EDIT".into()),
+            false,
+        ));
+
+        if let Some(NodeBody::Apply { op, bypassed, .. }) = stage_node.map(|n| &n.body) {
+            if op.can_bypass() {
+                petals.push(RadialPetal::action(
+                    'w',
+                    if *bypassed {
+                        "Enable Stage"
+                    } else {
+                        "Bypass Stage"
+                    },
+                    RadialCommand::ToggleChainStageBypass { node_id },
+                    Some(if *bypassed { "BYP" } else { "ON" }.into()),
+                    false,
+                ));
+            }
+        }
+
+        petals.push(RadialPetal::action(
+            'c',
+            "Wrap Transform…",
+            RadialCommand::WrapChainStage { site },
+            Some("WRAP".into()),
+            false,
+        ));
+
+        if stage_node.is_some_and(|n| matches!(n.body, NodeBody::Apply { .. })) {
+            petals.push(RadialPetal::action(
+                'x',
+                "Unwrap Stage",
+                RadialCommand::UnwrapChainStage { site, node_id },
+                None,
+                true,
+            ));
+        }
+
+        RadialRing::new(format!("STAGE · {stage_name}"), subtitle, petals)
     }
 
     fn build_arrange_placement_ring(

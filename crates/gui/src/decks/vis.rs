@@ -467,52 +467,6 @@ pub(crate) fn draw_zero_db_line(
     zero_y
 }
 
-/// Draw a stacked label/value readout above a glowing horizontal normalized meter bar.
-pub(crate) fn draw_meter_bar_row(
-    dl: &mut DisplayList,
-    rect: Rect,
-    label: &str,
-    value_text: &str,
-    norm: f32,
-    color: Color,
-    theme: &Theme,
-) {
-    if rect.h < 16.0 || rect.w < 40.0 {
-        return;
-    }
-    let font_sz = theme.font.small - 1.5;
-    let label_h = (rect.h - 6.0).clamp(11.0, 13.0);
-    let (top, bot) = rect.split_top(label_h);
-    dl.text(
-        top,
-        label,
-        font_sz,
-        false,
-        theme.text.muted,
-        TextAlign::Left,
-    );
-    dl.text(
-        top,
-        value_text,
-        font_sz,
-        true,
-        theme.text.primary,
-        TextAlign::Right,
-    );
-    let bar_h = if rect.h < 22.0 { 4.0 } else { 5.0 };
-    let track = Rect::new(bot.x, bot.y + 1.0, bot.w, bar_h);
-    dl.rounded(track, theme.meter.track_bg, bar_h * 0.5);
-    let fw = (track.w * norm.clamp(0.0, 1.0)).max(0.0);
-    if fw > 0.5 {
-        dl.rounded_glow(
-            Rect::new(track.x, track.y, fw, track.h),
-            color,
-            bar_h * 0.5,
-            0.20,
-        );
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

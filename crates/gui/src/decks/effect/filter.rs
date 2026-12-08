@@ -1,13 +1,12 @@
 //! Rhythmic Filter / PCF frequency response and step-envelope visualizer for the GPU Effect deck.
 use super::{
     build_curve_pts, draw_card_header, draw_card_panel, draw_control_handle, draw_curve_corridor,
-    draw_freq_ticks_and_grid, draw_handle_callout_pill, draw_meter_bar_row, sample_curve_y,
-    split_side_card,
+    draw_freq_ticks_and_grid, draw_handle_callout_pill, sample_curve_y, split_side_card,
 };
 use crate::display::{DisplayList, Rect, TextAlign};
 use crate::hit::{EffectHit, HitTarget};
 use crate::theme::{Color, Theme};
-use cadence_app::view::{EffectParam, EffectVisualView, FilterEnvVisual};
+use cadence_app::view::{EffectVisualView, FilterEnvVisual};
 
 pub(super) fn draw_filter_visual(
     dl: &mut DisplayList,
@@ -18,10 +17,6 @@ pub(super) fn draw_filter_visual(
 ) {
     let EffectVisualView::Filter {
         freq_axis,
-        mode_label,
-        resonance,
-        drive,
-        mix,
         curve_db,
         mod_curve_db,
         cutoff_norm,
@@ -35,21 +30,17 @@ pub(super) fn draw_filter_visual(
     else {
         return;
     };
-    let (resonance, drive, mix, mod_curve_db, cutoff_norm, mod_cutoff_norm, env) = (
-        *resonance,
-        *drive,
-        *mix,
+    let (mod_curve_db, cutoff_norm, mod_cutoff_norm, env) = (
         mod_curve_db.as_deref(),
         *cutoff_norm,
         *mod_cutoff_norm,
         env.as_ref(),
     );
-    let side_w = if env.is_some() {
-        (area.w * 0.42).clamp(210.0, 360.0)
+    let (left_card, right_card) = if env.is_some() {
+        split_side_card(area, (area.w * 0.42).clamp(210.0, 360.0))
     } else {
-        (area.w * 0.25).clamp(150.0, 224.0)
+        (area, None)
     };
-    let (left_card, right_card) = split_side_card(area, side_w);
 
     let inner = draw_card_panel(dl, left_card, theme);
     let (hdr, body) = inner.split_top(18.0);
@@ -223,63 +214,24 @@ pub(super) fn draw_filter_visual(
         }
     }
 
-    if let Some(rcard) = right_card {
+    if let (Some(rcard), Some(ev)) = (right_card, env) {
         let rinner = draw_card_panel(dl, rcard, theme);
         let (rhdr, rbody) = rinner.split_top(18.0);
-        if let Some(ev) = env {
-            let env_col = if bypassed {
-                theme.text.muted
-            } else if ev.env_amount < 0.0 {
-                theme.accent.alert
-            } else {
-                theme.accent.modulation
-            };
-            let badge = format!(
-                "{} · 1/{} · {}st",
-                ev.source_label,
-                ev.resolution,
-                ev.steps.len()
-            );
-            draw_card_header(dl, rhdr, "RHYTHMIC ENV", &badge, env_col, theme);
-            draw_filter_env_steps(dl, rbody, ev, env_col, bypassed, theme);
+        let env_col = if bypassed {
+            theme.text.muted
+        } else if ev.env_amount < 0.0 {
+            theme.accent.alert
         } else {
-            draw_card_header(
-                dl,
-                rhdr,
-                "TOPOLOGY",
-                mode_label,
-                theme.accent.routing,
-                theme,
-            );
-            let row_h = ((rbody.h - 10.0) / 3.0).clamp(20.0, 34.0);
-            draw_meter_bar_row(
-                dl,
-                Rect::new(rbody.x, rbody.y + 4.0, rbody.w, row_h),
-                "Resonance",
-                &format!("{:.0}%", resonance * 100.0),
-                EffectParam::Resonance.normalize(resonance),
-                theme.accent.warning_key,
-                theme,
-            );
-            draw_meter_bar_row(
-                dl,
-                Rect::new(rbody.x, rbody.y + 4.0 + row_h + 4.0, rbody.w, row_h),
-                "Pre-Drive",
-                &format!("{:.0}%", drive * 100.0),
-                drive,
-                theme.accent.alert,
-                theme,
-            );
-            draw_meter_bar_row(
-                dl,
-                Rect::new(rbody.x, rbody.y + 4.0 + (row_h + 4.0) * 2.0, rbody.w, row_h),
-                "Wet Mix",
-                &format!("{:.0}%", mix * 100.0),
-                mix,
-                theme.accent.focus,
-                theme,
-            );
-        }
+            theme.accent.modulation
+        };
+        let badge = format!(
+            "{} · 1/{} · {}st",
+            ev.source_label,
+            ev.resolution,
+            ev.steps.len()
+        );
+        draw_card_header(dl, rhdr, "RHYTHMIC ENV", &badge, env_col, theme);
+        draw_filter_env_steps(dl, rbody, ev, env_col, bypassed, theme);
     }
 }
 

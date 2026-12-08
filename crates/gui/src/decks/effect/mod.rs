@@ -13,7 +13,7 @@ use crate::chrome::{draw_deck_frame_with_badge_hit, DeckFrameSpec};
 use crate::decks::object::ControlHitDomain;
 pub(super) use crate::decks::vis::{
     draw_card_panel, draw_control_handle, draw_curve_corridor, draw_freq_ticks_and_grid,
-    draw_handle_callout_pill, draw_handle_callout_pill_avoiding, draw_meter_bar_row,
+    draw_handle_callout_pill, draw_handle_callout_pill_avoiding,
 };
 pub(super) use crate::display::{build_curve_pts, sample_curve_y};
 use crate::display::{DisplayList, Rect, TextAlign};
@@ -283,13 +283,12 @@ pub(super) struct GrMeterSpec {
 
 /// Shared right-hand Gain Reduction (`0..-24 dB`) panel composing unified
 /// [`crate::widgets::studio::GrMeter`] alongside calibrated dB scale ticks.
-/// Returns the telemetry column rect to the right of the meter.
 pub(super) fn draw_gr_meter_panel(
     dl: &mut DisplayList,
     card: Rect,
     spec: &GrMeterSpec,
     theme: &Theme,
-) -> Rect {
+) {
     let GrMeterSpec {
         gain_reduction_db,
         gr_hold_db,
@@ -302,7 +301,7 @@ pub(super) fn draw_gr_meter_panel(
     let active_gr = !bypassed && (gain_reduction_db > 0.05 || gr_hold_db > 0.05);
     let gr_label = if !active_gr {
         "0.0 dB".into()
-    } else if gr_hold_db > gain_reduction_db + 0.15 {
+    } else if gr_hold_db > gain_reduction_db + 0.15 && card.w >= 120.0 {
         format!("-{gain_reduction_db:.1} (pk -{gr_hold_db:.1})")
     } else {
         format!("-{gain_reduction_db:.1} dB")
@@ -316,13 +315,25 @@ pub(super) fn draw_gr_meter_panel(
     } else {
         theme.text.muted
     };
-    draw_card_header(dl, rhdr, "GAIN REDUCTION", &gr_label, gr_col, theme);
+    let title = if card.w >= 140.0 {
+        "GAIN REDUCTION"
+    } else {
+        "GR"
+    };
+    draw_card_header(dl, rhdr, title, &gr_label, gr_col, theme);
 
-    let (meter_col, info_col) = rbody.split_left(68.0);
-    let meter_area = meter_col.inset(2.0, 2.0);
+    let meter_area = rbody.inset(4.0, 2.0);
     if meter_area.h >= 36.0 {
-        let (scale_col, bar_col) = meter_area.split_left(28.0);
-        let track = Rect::new(bar_col.x + 6.0, bar_col.y, 18.0, bar_col.h);
+        let strip_w = 56.0_f32.min(meter_area.w);
+        let strip_x = meter_area.x + ((meter_area.w - strip_w) * 0.5).max(0.0);
+        let strip = Rect::new(strip_x, meter_area.y, strip_w, meter_area.h);
+        let (scale_col, bar_col) = strip.split_left(28.0);
+        let track = Rect::new(
+            bar_col.x + 6.0,
+            bar_col.y,
+            18.0_f32.min((bar_col.w - 6.0).max(6.0)),
+            bar_col.h,
+        );
         let (live_gr, live_hold) = if bypassed {
             (0.0, 0.0)
         } else {
@@ -363,7 +374,6 @@ pub(super) fn draw_gr_meter_panel(
             }
         }
     }
-    info_col
 }
 
 /// Shared normalized `[0, 1] x [0, 1]` transfer-curve coordinate helper for dynamics plots.

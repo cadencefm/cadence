@@ -70,6 +70,9 @@ pub enum ArrangeHit {
         start_step: u32,
         length_steps: u32,
     },
+    LaneTimelineRow {
+        lane_id: u64,
+    },
     TimelineBody,
 }
 

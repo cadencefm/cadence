@@ -20,7 +20,7 @@ pub fn draw_take(
         if view.take_armed {
             "TAKE ARM · Space starts recording".into()
         } else {
-            "UNARMED · tr arms take recording".into()
+            "UNARMED · T → R → T arms take recording".into()
         }
     } else {
         let rec = if view.take_capped {
@@ -69,9 +69,9 @@ pub fn draw_take(
                 .floor()
                 .max(12.0) as usize;
             let msg = if view.take_armed {
-                "Take recording is armed. Press Space to record your performance, or tr to disarm."
+                "Take recording is armed. Press Space to record your performance, or T → R → T to disarm."
             } else {
-                "Take recording is unarmed by default. Press tr to arm before pressing Space."
+                "Take recording is unarmed by default. Use T → R → T to arm before pressing Space."
             };
             dl.text(
                 inner.inset(12.0, 12.0),

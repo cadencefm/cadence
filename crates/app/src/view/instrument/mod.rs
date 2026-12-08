@@ -431,10 +431,34 @@ pub struct ObjectPreviewView {
     pub exception_bars: Vec<(u32, usize)>,
 }
 
+/// Semantic category of an [`ObjectChainPillView`] for pure `FrameView` styling.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ObjectChainPillKind {
+    Source,
+    #[default]
+    Stage,
+    Link,
+    Effect,
+    Duck,
+    Modulation,
+    Macro,
+    Control,
+}
+
+/// Precomputed signal bus summary for `Detail::Channel` (`draw_channel_signal_stage`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ChannelFlowSummary {
+    pub fx_count: usize,
+    pub send_count: usize,
+    pub duck_count: usize,
+    pub output_label: String,
+}
+
 /// One clickable stage pill in an Object deck's horizontal Signal / Transform / Insert Chain Ribbon.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ObjectChainPillView {
     pub control_index: usize,
+    pub kind: ObjectChainPillKind,
     pub tag: String,
     pub label: String,
     pub detail: String,
@@ -498,6 +522,7 @@ pub struct ObjectDeckView {
     pub control_cursor: usize,
     pub stage_mode: crate::ObjectStageMode,
     pub chain_pills: Vec<ObjectChainPillView>,
+    pub channel_flow_summary: Option<ChannelFlowSummary>,
     pub can_wrap_chain: bool,
     pub wrap_button_label: &'static str,
     pub orbit: Option<ConductorOrbitView>,
@@ -1331,22 +1356,43 @@ impl App {
             if !cv.is_chain_item {
                 continue;
             }
-            let (tag, label, detail_str) = match &raw.target {
+            let (pill_kind, tag, label, detail_str) = match &raw.target {
                 crate::ControlTarget::Chain { node: node_id, .. } => {
-                    let kind_tag = project.node(*node_id).map_or("STAGE", |n| match &n.body {
-                        NodeBody::Notes { .. } => "NOTES",
-                        NodeBody::Rhythm { .. } => "RHYTHM",
-                        NodeBody::Values { .. } | NodeBody::SeededValues { .. } => "VALUES",
-                        NodeBody::Euclidean { .. } => "EUCLID",
-                        NodeBody::Variation { .. } => "VARY",
-                        NodeBody::Apply { op, .. } => op.label(),
-                    });
-                    (kind_tag.to_string(), cv.label.clone(), cv.display.clone())
+                    let (pill_kind, kind_tag) =
+                        project
+                            .node(*node_id)
+                            .map_or((ObjectChainPillKind::Stage, "STAGE"), |n| match &n.body {
+                                NodeBody::Notes { .. } => (ObjectChainPillKind::Source, "NOTES"),
+                                NodeBody::Rhythm { .. } => (ObjectChainPillKind::Source, "RHYTHM"),
+                                NodeBody::Values { .. } | NodeBody::SeededValues { .. } => {
+                                    (ObjectChainPillKind::Stage, "VALUES")
+                                }
+                                NodeBody::Euclidean { .. } => {
+                                    (ObjectChainPillKind::Stage, "EUCLID")
+                                }
+                                NodeBody::Variation { .. } => (ObjectChainPillKind::Stage, "VARY"),
+                                NodeBody::Apply { op, .. } => {
+                                    (ObjectChainPillKind::Stage, op.label())
+                                }
+                            });
+                    let concise = cv
+                        .display
+                        .strip_prefix(kind_tag)
+                        .map(str::trim_start)
+                        .unwrap_or(cv.display.as_str())
+                        .to_string();
+                    (
+                        pill_kind,
+                        kind_tag.to_uppercase(),
+                        cv.label.clone(),
+                        concise,
+                    )
                 }
                 crate::ControlTarget::Effect(dev_id) => {
                     let bypassed = self.effect(*dev_id).is_some_and(|(_, d)| d.bypassed);
                     chain_pills.push(ObjectChainPillView {
                         control_index: cv.control_index,
+                        kind: ObjectChainPillKind::Effect,
                         tag: "FX".into(),
                         label: cv.label.clone(),
                         detail: cv.display.clone(),
@@ -1357,29 +1403,60 @@ impl App {
                     });
                     continue;
                 }
-                crate::ControlTarget::Duck(_) => {
-                    ("DUCK".into(), cv.label.clone(), cv.display.clone())
-                }
-                crate::ControlTarget::ModulationLink { .. } => {
-                    ("MOD".into(), cv.label.clone(), cv.display.clone())
-                }
-                crate::ControlTarget::MacroBinding { .. } => {
-                    ("MACRO".into(), cv.label.clone(), cv.display.clone())
-                }
-                crate::ControlTarget::ControlStage { .. } => {
-                    ("CTRL".into(), cv.label.clone(), cv.display.clone())
-                }
-                crate::ControlTarget::SongHarmony(_) | crate::ControlTarget::SongFeel => {
-                    ("SONG".into(), cv.label.clone(), cv.display.clone())
-                }
-                crate::ControlTarget::Lane(_) => ("LANE".into(), cv.display.clone(), String::new()),
-                crate::ControlTarget::Node(_) => {
-                    ("NODE".into(), cv.label.clone(), cv.display.clone())
-                }
-                crate::ControlTarget::Placement(_) => {
-                    ("EXC".into(), cv.label.clone(), cv.display.clone())
-                }
-                _ => (cv.module.into(), cv.label.clone(), cv.display.clone()),
+                crate::ControlTarget::Duck(_) => (
+                    ObjectChainPillKind::Duck,
+                    "DUCK".into(),
+                    cv.label.clone(),
+                    cv.display.clone(),
+                ),
+                crate::ControlTarget::ModulationLink { .. } => (
+                    ObjectChainPillKind::Modulation,
+                    "MOD".into(),
+                    cv.label.clone(),
+                    cv.display.clone(),
+                ),
+                crate::ControlTarget::MacroBinding { .. } => (
+                    ObjectChainPillKind::Macro,
+                    "MACRO".into(),
+                    cv.label.clone(),
+                    cv.display.clone(),
+                ),
+                crate::ControlTarget::ControlStage { .. } => (
+                    ObjectChainPillKind::Control,
+                    "CTRL".into(),
+                    cv.label.clone(),
+                    cv.display.clone(),
+                ),
+                crate::ControlTarget::SongHarmony(_) | crate::ControlTarget::SongFeel => (
+                    ObjectChainPillKind::Link,
+                    "SONG".into(),
+                    cv.label.clone(),
+                    cv.display.clone(),
+                ),
+                crate::ControlTarget::Lane(_) => (
+                    ObjectChainPillKind::Link,
+                    "LANE".into(),
+                    cv.display.clone(),
+                    String::new(),
+                ),
+                crate::ControlTarget::Node(_) => (
+                    ObjectChainPillKind::Link,
+                    "NODE".into(),
+                    cv.label.clone(),
+                    cv.display.clone(),
+                ),
+                crate::ControlTarget::Placement(_) => (
+                    ObjectChainPillKind::Link,
+                    "EXC".into(),
+                    cv.label.clone(),
+                    cv.display.clone(),
+                ),
+                _ => (
+                    ObjectChainPillKind::Stage,
+                    cv.module.into(),
+                    cv.label.clone(),
+                    cv.display.clone(),
+                ),
             };
             let shared_badge = cv.driver_pills.iter().find(|p| p.starts_with('×')).cloned();
             let warning = cv
@@ -1387,6 +1464,7 @@ impl App {
                 .contains(&ControlDriverPillKind::Warning);
             chain_pills.push(ObjectChainPillView {
                 control_index: cv.control_index,
+                kind: pill_kind,
                 tag,
                 label,
                 detail: detail_str,
@@ -1396,6 +1474,33 @@ impl App {
                 selected: cv.selected,
             });
         }
+        let channel_flow_summary = match detail {
+            Detail::Channel(ch_ref) => {
+                let duck_count = project.ducks.iter().filter(|d| d.target == ch_ref).count();
+                let (fx_count, send_count, output_label) = match ch_ref {
+                    ChannelRef::Master => {
+                        (project.mixer.master.inserts.len(), 0, "DAC / WAV".into())
+                    }
+                    ChannelRef::Channel(cid) => self.channel(cid).map_or_else(
+                        || (0, 0, "Master".into()),
+                        |ch| {
+                            (
+                                ch.inserts.len(),
+                                ch.sends.len(),
+                                self.channel_name(ch.output).to_string(),
+                            )
+                        },
+                    ),
+                };
+                Some(ChannelFlowSummary {
+                    fx_count,
+                    send_count,
+                    duck_count,
+                    output_label,
+                })
+            }
+            _ => None,
+        };
         let (can_wrap_chain, wrap_button_label) = match detail {
             Detail::Placement(id) => (
                 self.block(id).and_then(|b| b.as_play().cloned()).is_some(),
@@ -1413,6 +1518,7 @@ impl App {
             control_cursor,
             stage_mode: self.view_state.object_stage_mode,
             chain_pills,
+            channel_flow_summary,
             can_wrap_chain,
             wrap_button_label,
             orbit,
@@ -1431,6 +1537,8 @@ impl App {
         let block_meter = project.time_signature_at(block.start_step().max(0) as u64);
         let BlockKind::Play { placement, .. } = &block.kind else {
             let length_steps = block.length_steps();
+            let (kr, ks) = project.key_at(block.start_step().max(0) as u64);
+            let pf = cadence_core::music::key_prefers_flats(kr, ks);
             return ObjectPreviewView {
                 header: format!("SILENCE · {length_steps} steps · blocks lower sheets"),
                 total_steps: length_steps.max(1),
@@ -1438,9 +1546,9 @@ impl App {
                 steps_per_beat: block_meter.steps_per_beat() as u8,
                 min_midi: 48,
                 max_midi: 72,
-                min_note: cadence_core::music::midi_note_str(48),
-                mid_note: cadence_core::music::midi_note_str(60),
-                max_note: cadence_core::music::midi_note_str(72),
+                min_note: cadence_core::music::midi_note_str_in_key(48, pf),
+                mid_note: cadence_core::music::midi_note_str_in_key(60, pf),
+                max_note: cadence_core::music::midi_note_str_in_key(72, pf),
                 notes: Vec::new(),
                 playhead_step: None,
                 is_silence: true,
@@ -1459,7 +1567,8 @@ impl App {
 
         if audible_until <= audible_from {
             let total_steps = placement.length_steps.clamp(1, OBJECT_PREVIEW_MAX_STEPS);
-            let fallback_root = project.key_at(u64::from(self.arrange_ui.step)).0;
+            let (fallback_root, fallback_scale) = project.key_at(u64::from(self.arrange_ui.step));
+            let pf = cadence_core::music::key_prefers_flats(fallback_root, fallback_scale);
             let (min_midi, max_midi) = preview_pitch_range(&[], fallback_root);
             let hi = max_midi.max(min_midi.saturating_add(1));
             let mid = ((u16::from(min_midi) + u16::from(hi)) / 2) as u8;
@@ -1470,9 +1579,9 @@ impl App {
                 steps_per_beat: block_meter.steps_per_beat() as u8,
                 min_midi,
                 max_midi,
-                min_note: cadence_core::music::midi_note_str(min_midi),
-                mid_note: cadence_core::music::midi_note_str(mid),
-                max_note: cadence_core::music::midi_note_str(hi),
+                min_note: cadence_core::music::midi_note_str_in_key(min_midi, pf),
+                mid_note: cadence_core::music::midi_note_str_in_key(mid, pf),
+                max_note: cadence_core::music::midi_note_str_in_key(hi, pf),
                 notes: Vec::new(),
                 playhead_step: None,
                 is_silence: false,
@@ -1582,7 +1691,9 @@ impl App {
 
         let conductor_owner =
             project.conductor_owner(u64::from(window_start), placement.context, owner);
-        let fallback_root = project.key_for(u64::from(window_start), conductor_owner).0;
+        let (fallback_root, fallback_scale) =
+            project.key_for(u64::from(window_start), conductor_owner);
+        let pf = cadence_core::music::key_prefers_flats(fallback_root, fallback_scale);
         let (min_midi, max_midi) = preview_pitch_range(&notes, fallback_root);
         let note_label = format_note_count(notes.len());
         let header = if window_steps < audible_len {
@@ -1631,9 +1742,9 @@ impl App {
             steps_per_beat: window_meter.steps_per_beat() as u8,
             min_midi,
             max_midi,
-            min_note: cadence_core::music::midi_note_str(min_midi),
-            mid_note: cadence_core::music::midi_note_str(mid),
-            max_note: cadence_core::music::midi_note_str(hi),
+            min_note: cadence_core::music::midi_note_str_in_key(min_midi, pf),
+            mid_note: cadence_core::music::midi_note_str_in_key(mid, pf),
+            max_note: cadence_core::music::midi_note_str_in_key(hi, pf),
             notes,
             playhead_step,
             is_silence: false,
@@ -1736,7 +1847,8 @@ impl App {
             None
         };
 
-        let fallback_root = project.key_at(song_origin).0;
+        let (fallback_root, fallback_scale) = project.key_at(song_origin);
+        let pf = cadence_core::music::key_prefers_flats(fallback_root, fallback_scale);
         let (min_midi, max_midi) = preview_pitch_range(&notes, fallback_root);
         let note_label = format_note_count(notes.len());
         let header = if period > u64::from(OBJECT_PREVIEW_MAX_STEPS) {
@@ -1769,9 +1881,9 @@ impl App {
             steps_per_beat: origin_meter.steps_per_beat() as u8,
             min_midi,
             max_midi,
-            min_note: cadence_core::music::midi_note_str(min_midi),
-            mid_note: cadence_core::music::midi_note_str(mid),
-            max_note: cadence_core::music::midi_note_str(hi),
+            min_note: cadence_core::music::midi_note_str_in_key(min_midi, pf),
+            mid_note: cadence_core::music::midi_note_str_in_key(mid, pf),
+            max_note: cadence_core::music::midi_note_str_in_key(hi, pf),
             notes,
             playhead_step,
             is_silence: false,
@@ -1815,7 +1927,8 @@ impl App {
         } else {
             None
         };
-        let fallback_root = project.key_at(u64::from(window_start)).0;
+        let (fallback_root, fallback_scale) = project.key_at(u64::from(window_start));
+        let pf = cadence_core::music::key_prefers_flats(fallback_root, fallback_scale);
         let (min_midi, max_midi) = preview_pitch_range(&notes, fallback_root);
         let hi = max_midi.max(min_midi.saturating_add(1));
         let mid = ((u16::from(min_midi) + u16::from(hi)) / 2) as u8;
@@ -1830,9 +1943,9 @@ impl App {
             steps_per_beat: meter.steps_per_beat() as u8,
             min_midi,
             max_midi,
-            min_note: cadence_core::music::midi_note_str(min_midi),
-            mid_note: cadence_core::music::midi_note_str(mid),
-            max_note: cadence_core::music::midi_note_str(hi),
+            min_note: cadence_core::music::midi_note_str_in_key(min_midi, pf),
+            mid_note: cadence_core::music::midi_note_str_in_key(mid, pf),
+            max_note: cadence_core::music::midi_note_str_in_key(hi, pf),
             notes,
             playhead_step,
             is_silence: false,
@@ -1874,12 +1987,11 @@ impl App {
         placed: &crate::sections::PlacedSection,
         snapshot: &AudioSnapshot,
     ) -> ConductorOrbitView {
-        let hero_block = self.selected_placement.and_then(|pid| self.block(pid));
         self.build_orbit_for_window(
             placed.start_step,
             placed.length_steps.max(1),
             Some(placed.name.clone()),
-            hero_block.as_ref(),
+            None,
             snapshot,
         )
     }
@@ -1972,7 +2084,7 @@ impl App {
             };
 
             let audible_from = block.start_step().max(0) as u32;
-            let eval_start = audible_from.max(window_start);
+            let eval_start = audible_from;
             let mut raw_notes = Vec::new();
             evaluate_placement_window(
                 project,
@@ -1991,10 +2103,13 @@ impl App {
             let max_midi = raw_notes.iter().map(|n| n.midi).max().unwrap_or(min_midi);
             let midi_span = f32::from(max_midi.saturating_sub(min_midi).max(1));
             let cycle_f = cycle_steps as f32;
+            let cycle_f64 = f64::from(cycle_steps);
+            let eval_offset_from_window = f64::from(eval_start) - f64::from(window_start);
             let notes: Vec<OrbitNoteDot> = raw_notes
                 .into_iter()
                 .map(|n| OrbitNoteDot {
-                    angle_norm: (n.step / cycle_f).rem_euclid(1.0),
+                    angle_norm: ((eval_offset_from_window + f64::from(n.step)) / cycle_f64)
+                        .rem_euclid(1.0) as f32,
                     gate_norm: (n.gate / cycle_f).clamp(1.0 / (cycle_f * 4.0), 0.98),
                     midi: n.midi,
                     pitch_norm: if max_midi == min_midi {
@@ -2014,9 +2129,8 @@ impl App {
                 let active_here = sheets
                     .at(lane.id, pos.floor() as u64)
                     .is_some_and(|p| p.id() == placement.id);
-                active_here.then(|| {
-                    ((pos - f64::from(eval_start)) / f64::from(cycle_steps)).rem_euclid(1.0) as f32
-                })
+                active_here
+                    .then(|| ((pos - f64::from(window_start)) / cycle_f64).rem_euclid(1.0) as f32)
             });
 
             let phase_angle_norm = (*offset_steps as f32 / cycle_f).rem_euclid(1.0);

@@ -306,22 +306,6 @@ impl App {
         Some((lane.id, lane.instrument, lane.launch.clone()))
     }
 
-    pub(crate) fn bank_parts_step_lane(&mut self, delta: isize) {
-        if self.bank_parts_empty_notice() {
-            return;
-        }
-        let lane_count = self.doc.project().lanes.len();
-        self.view_state.bank_lane_idx = self.view_state.bank_lane_idx.min(lane_count - 1);
-        if delta > 0 {
-            if self.view_state.bank_lane_idx + 1 < lane_count {
-                self.view_state.bank_lane_idx += 1;
-            }
-        } else if delta < 0 {
-            self.view_state.bank_lane_idx = self.view_state.bank_lane_idx.saturating_sub(1);
-        }
-        self.sync_bank_part_selection();
-    }
-
     pub(crate) fn bank_parts_step_part(&mut self, delta: isize) {
         let Some((_, _, slots)) = self.bank_parts_active_lane() else {
             return;

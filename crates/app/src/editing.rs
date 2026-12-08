@@ -670,7 +670,7 @@ impl App {
     pub(crate) fn stack_chord_voice(&mut self) -> Result<Outcome> {
         ensure!(
             self.can_edit_current_node_notes(),
-            "Open a literal note source or variation (Enter/gs) or local occurrence (o from Placement)"
+            "Open a literal note source or variation (Enter) or local occurrence (from Placement)"
         );
         let mut events = self.current_notes()?;
         let step_u32 = self.cursor as u32;

@@ -1123,7 +1123,14 @@ impl PointerController {
                         self.handle_left_up(now, x, y, mods, hover_changed, app, frame, hits)
                     }
                     PointerButtonKind::Right => {
-                        self.handle_right_up(x, y, hover_changed, app, frame)
+                        if self
+                            .right_ray
+                            .is_some_and(|r| r.trigger() == RayTrigger::RightButton)
+                        {
+                            self.handle_right_up(x, y, hover_changed, app, frame)
+                        } else {
+                            self.idle_result(frame, hover_changed)
+                        }
                     }
                     PointerButtonKind::Middle => {
                         self.handle_middle_up(x, y, hover_changed, app, frame, hits)

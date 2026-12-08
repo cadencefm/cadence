@@ -532,7 +532,7 @@ impl App {
                 Some(RadialLeader::Interpolation) => vec![
                     ("w", "Hold"),
                     ("e", "Ramp"),
-                    ("s", "node default"),
+                    ("r", "node default"),
                     ("Esc", "cancel"),
                 ],
                 Some(_) => vec![
