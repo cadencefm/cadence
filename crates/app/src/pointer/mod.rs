@@ -1,0 +1,352 @@
+//! Typed pointer controller layer (`PointerOp`, `PointerDragSession`, `App::apply_pointer_op`)
+//! and deck scroll dispatch with single-gesture coalesced Undo.
+//!
+//! Frontends translate hit-tested clicks, drags, double-clicks, wheel scrolls, and pinch gestures
+//! into pure [`PointerOp`] values and route every mutation through [`App::apply_pointer_op`],
+//! reusing the exact same validation, follow, staging, live-riding, and Undo invariants as
+//! keyboard and MIDI actions.
+use crate::document::CoalesceKey;
+use crate::layout::{DeckKind, Spot};
+use crate::sample_deck::{sample_deck_window, SAMPLE_MIN_VISIBLE_FRAMES};
+use crate::*;
+use cadence_core::macros::MAX_PROJECT_MACROS;
+use cadence_core::rack::cable_default_amount;
+
+/// Tracks an active continuous pointer drag gesture so every mouse-move frame collapses into
+/// a single Undo transaction while consecutive separate drags remain distinct Undo steps.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PointerDragSession {
+    /// True while a drag gesture opened by [`App::begin_pointer_drag`] is in progress.
+    pub active: bool,
+    /// Monotonic gesture generation incremented on every [`App::begin_pointer_drag`].
+    pub gesture_id: u64,
+    /// Number of document edits committed during the current active gesture.
+    pub edits_committed: usize,
+}
+
+/// Typed, frontend-neutral pointer operation covering workspace chrome, every deck, and overlays.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PointerOp {
+    // ── Chrome & Focus ──
+    TogglePlay,
+    ClearClips,
+    CycleFollow,
+    FocusSpot(Spot),
+    OpenDeck(DeckKind),
+    ActivateTrailCrumb(usize),
+    DismissOverlay,
+
+    // ── Arrange ──
+    SeekArrangeStep {
+        step: u32,
+    },
+    SelectArrangeSection {
+        instance_id: Id,
+    },
+    SelectArrangeLane {
+        lane_id: Id,
+    },
+    ToggleLaneMute {
+        lane_id: Id,
+    },
+    ToggleLaneSolo {
+        lane_id: Id,
+    },
+    SelectArrangePlacement {
+        lane_id: Id,
+        placement_id: Id,
+        start_step: u32,
+    },
+    OpenArrangePlacement {
+        lane_id: Id,
+        placement_id: Id,
+        start_step: u32,
+    },
+    MoveArrangePlacement {
+        lane_id: Id,
+        placement_id: Id,
+        new_start_step: u32,
+    },
+    ResizeArrangePlacement {
+        lane_id: Id,
+        placement_id: Id,
+        new_length_steps: u32,
+    },
+
+    // ── Pattern ──
+    SelectPatternStep {
+        step: usize,
+    },
+    TogglePatternNote {
+        step: usize,
+        midi: u8,
+    },
+    SetPatternNoteGate {
+        step: usize,
+        voice: usize,
+        gate: f32,
+    },
+    SetPatternNoteVelocity {
+        step: usize,
+        voice: usize,
+        velocity: f32,
+    },
+    ToggleRhythmStep {
+        step: usize,
+    },
+    SetValuePoint {
+        index: usize,
+        value: f32,
+    },
+    OpenSourceNode {
+        node_id: Id,
+    },
+
+    // ── Rack & Effect ──
+    SelectRackTab(RackTab),
+    SelectRackModule(usize),
+    SelectRackZone(usize),
+    SelectRackCable(u16),
+    SelectPatchbayNode {
+        col: usize,
+        row: usize,
+        open: bool,
+    },
+    ConnectRackCable {
+        from_module: u16,
+        to_module: u16,
+    },
+    DisconnectRackCable {
+        cable_id: u16,
+    },
+    SelectControlRow(usize),
+    SetParamNormalized {
+        address: ParamAddress,
+        norm: f32,
+    },
+    SetParamPairNormalized {
+        a: (ParamAddress, f32),
+        b: (ParamAddress, f32),
+    },
+    ToggleFocusedEffectBypass,
+
+    // ── Mixer ──
+    SelectMixerChannel(ChannelRef),
+    SelectMixerSlot(MixerSlot),
+    SetChannelFader {
+        channel: ChannelRef,
+        norm: f32,
+    },
+    SetChannelPan {
+        channel: ChannelRef,
+        norm: f32,
+    },
+    ToggleChannelMute(ChannelRef),
+    ToggleChannelSolo(ChannelRef),
+    OpenChannelInsert {
+        channel: ChannelRef,
+        slot: usize,
+    },
+
+    // ── Sample ──
+    SetSampleCursor {
+        frame: usize,
+    },
+    SetSampleCrop {
+        start: Option<usize>,
+        end: Option<usize>,
+    },
+    SetSampleLoop {
+        start: Option<usize>,
+        end: Option<usize>,
+    },
+    SelectSampleSlice {
+        index: usize,
+    },
+    MoveSampleSlice {
+        index: usize,
+        frame: usize,
+    },
+    SelectSampleToolbar(usize),
+
+    // ── Bank, Macros, Graphs, Devices, Overlays ──
+    LaunchBankSection {
+        index: usize,
+    },
+    LaunchBankSlot {
+        lane_idx: usize,
+        slot_idx: usize,
+    },
+    SelectBankMaterial {
+        index: usize,
+        open: bool,
+    },
+    SelectMacro {
+        index: u8,
+    },
+    SetMacroValue {
+        index: u8,
+        value: f32,
+    },
+    SelectMacroBinding {
+        index: u8,
+        binding: usize,
+    },
+    SelectGraphNode {
+        col: usize,
+        row: usize,
+        open: bool,
+    },
+    SelectSignalCable {
+        index: usize,
+    },
+    SelectCompositionNode {
+        col: usize,
+        row: usize,
+        open: bool,
+    },
+    SelectDevicesTab(DevicesTab),
+    SelectDevicesRow {
+        row: usize,
+        activate: bool,
+    },
+    SelectOverlayRow {
+        row: usize,
+        activate: bool,
+    },
+    SelectOverlayTab(usize),
+    ActivateOverlayButton {
+        index: usize,
+    },
+    FocusOverlaySearch,
+
+    // ── Capsule Radial & In-Place Stage Mode ──
+    OpenRadial {
+        target: RadialTarget,
+        anchor_x: f32,
+        anchor_y: f32,
+    },
+    HoverRadialPetal {
+        index: usize,
+    },
+    ActivateRadialPetal {
+        index: usize,
+    },
+    ScrubRadialPetal {
+        index: usize,
+        norm: f32,
+    },
+    PopRadial,
+    CloseRadial,
+    ToggleEditMode,
+
+    // ── Scroll & Zoom ──
+    ScrollDeck {
+        deck: DeckKind,
+        delta_x: f32,
+        delta_y: f32,
+    },
+    ZoomDeckHorizontal {
+        deck: DeckKind,
+        factor: f32,
+    },
+    ZoomDeckVertical {
+        deck: DeckKind,
+        factor: f32,
+    },
+    ResetDeckZoom {
+        deck: DeckKind,
+    },
+}
+
+fn is_coalesced_drag_op(op: &PointerOp) -> bool {
+    matches!(
+        op,
+        PointerOp::MoveArrangePlacement { .. }
+            | PointerOp::ResizeArrangePlacement { .. }
+            | PointerOp::SetPatternNoteGate { .. }
+            | PointerOp::SetPatternNoteVelocity { .. }
+            | PointerOp::SetValuePoint { .. }
+            | PointerOp::SetParamNormalized { .. }
+            | PointerOp::SetParamPairNormalized { .. }
+            | PointerOp::SetChannelFader { .. }
+            | PointerOp::SetChannelPan { .. }
+            | PointerOp::SetSampleCrop { .. }
+            | PointerOp::SetSampleLoop { .. }
+            | PointerOp::MoveSampleSlice { .. }
+            | PointerOp::SetMacroValue { .. }
+            | PointerOp::ScrubRadialPetal { .. }
+    )
+}
+
+mod ops;
+mod scroll;
+#[cfg(test)]
+mod tests;
+
+impl App {
+    /// Inspect the current pointer drag session state.
+    pub fn pointer_drag_session(&self) -> PointerDragSession {
+        self.pointer_drag
+    }
+
+    /// Begin a continuous pointer drag gesture. Every coalescable pointer mutation applied
+    /// before [`Self::end_pointer_drag`] collapses into a single Undo transaction.
+    pub fn begin_pointer_drag(&mut self) {
+        self.pointer_drag.gesture_id = self.pointer_drag.gesture_id.wrapping_add(1).max(1);
+        self.pointer_drag.active = true;
+        self.pointer_drag.edits_committed = 0;
+        self.doc.break_coalesce();
+    }
+
+    /// End the active pointer drag gesture and close its Undo coalescing boundary so the next
+    /// drag or edit starts a distinct Undo entry.
+    pub fn end_pointer_drag(&mut self) {
+        self.pointer_drag.active = false;
+        self.pointer_drag.edits_committed = 0;
+        self.doc.break_coalesce();
+    }
+
+    fn pointer_coalesce_key(&self, fallback: CoalesceKey) -> CoalesceKey {
+        if self.pointer_drag.active {
+            CoalesceKey::PointerDrag(self.pointer_drag.gesture_id)
+        } else {
+            fallback
+        }
+    }
+
+    fn pointer_param_coalesce_key(&self, address: ParamAddress) -> CoalesceKey {
+        if self.pointer_drag.active {
+            CoalesceKey::PointerParamDrag {
+                gesture_id: self.pointer_drag.gesture_id,
+                address,
+            }
+        } else {
+            CoalesceKey::Param(address)
+        }
+    }
+
+    fn pointer_param_pair_coalesce_key(&self, a: ParamAddress, b: ParamAddress) -> CoalesceKey {
+        if self.pointer_drag.active {
+            CoalesceKey::PointerParamPairDrag {
+                gesture_id: self.pointer_drag.gesture_id,
+                a,
+                b,
+            }
+        } else {
+            CoalesceKey::ParamPair(a, b)
+        }
+    }
+
+    /// True whenever an exclusive modal sheet, value prompt, confirm dialog, or capsule radial
+    /// is open and must absorb wheel/pinch gestures without leaking into background decks.
+    pub fn has_blocking_overlay(&self) -> bool {
+        !self.overlays.is_empty()
+    }
+
+    fn record_pointer_drag_edit(&mut self, out: &Outcome) {
+        if self.pointer_drag.active && out.changed {
+            self.pointer_drag.edits_committed = self.pointer_drag.edits_committed.saturating_add(1);
+        }
+    }
+}

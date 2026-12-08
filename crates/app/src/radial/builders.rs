@@ -92,7 +92,7 @@ impl App {
     /// Resolve the authoritative [`RadialTarget`] for whichever deck and cursor currently own
     /// keyboard focus (`;`).
     pub fn radial_target_from_focus(&self) -> RadialTarget {
-        use crate::keymap::NormalScope;
+        use crate::commands::NormalScope;
         if self.is_edit() {
             if let Some(address) = self.focused_automatable_control_param() {
                 return RadialTarget::FocusedParam { address };

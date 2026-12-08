@@ -2,8 +2,8 @@
 
 use super::leaders::resolve_leader_chord;
 use super::{
-    PatternQuickTransform, PlacementQuickWrap, RadialCommand, RadialLeader, RadialMenuState,
-    RadialOrigin, RadialPetalKind, RadialRing, RadialTarget, FINE_SCRUB_NORM_STEP,
+    PlacementQuickWrap, RadialCommand, RadialLeader, RadialMenuState, RadialOrigin,
+    RadialPetalKind, RadialRing, RadialTarget, FINE_SCRUB_NORM_STEP,
 };
 use crate::document::CoalesceKey;
 use crate::drafts::{Draft, WorkflowKind};
@@ -12,14 +12,10 @@ use crate::{
     Action, App, BankMode, BounceScope, ChainSite, Detail, FileHubTab, GraphMode, KeyCode,
     KeyEvent, KeyEventKind, KeyModifiers, Outcome, StageChoice,
 };
-use anyhow::{bail, ensure, Context, Result};
-use cadence_core::material::{
-    Edit, Id, Node, NodeBody, NodeType, TransformOp, ValuePoint, ValueUnit, MAX_BARS,
-    MAX_LITERAL_STEPS,
-};
+use anyhow::{ensure, Context, Result};
+use cadence_core::material::{Id, Node, NodeBody, TransformOp, MAX_BARS};
 use cadence_core::midi_map::MidiTarget;
 use cadence_core::mixer::ChannelRef;
-use cadence_core::music::{NoteEvent, Pitch};
 use cadence_core::params::{InstrumentParam, ParamAddress};
 use cadence_core::rack::PanelPin;
 
@@ -1125,231 +1121,6 @@ impl App {
                 Ok(Outcome::default())
             }
         }
-    }
-
-    pub(crate) fn apply_pattern_quick_transform(
-        &mut self,
-        node_id: Id,
-        op: PatternQuickTransform,
-    ) -> Result<Outcome> {
-        let mut node = self.node(node_id).context("Pattern node missing")?.clone();
-        let scale_len = self.doc.project().scale.len().max(1) as i16;
-        let mut clamp_cursor_to: Option<usize> = None;
-
-        let label = match (&mut node.body, op) {
-            (
-                NodeBody::Notes {
-                    length_steps,
-                    events,
-                },
-                PatternQuickTransform::Transpose(semi),
-            ) => {
-                let shift_pitch = |p: &mut Pitch| match p {
-                    Pitch::Midi(m) => {
-                        *m = (*m as i16 + i16::from(semi)).clamp(0, 127) as u8;
-                    }
-                    Pitch::Degree { degree, .. } => {
-                        let octaves = i16::from(semi) / 12;
-                        if octaves != 0 {
-                            *degree = degree
-                                .saturating_add(octaves.saturating_mul(scale_len))
-                                .clamp(-63, 63);
-                        } else {
-                            *degree = degree.saturating_add(i16::from(semi)).clamp(-63, 63);
-                        }
-                    }
-                };
-                for ev in events.iter_mut() {
-                    shift_pitch(&mut ev.pitch);
-                    for tone in &mut ev.chord {
-                        shift_pitch(&mut tone.pitch);
-                    }
-                }
-                let _ = length_steps;
-                format!("Transposed '{}' {semi:+} st", node.display_name())
-            }
-            (
-                NodeBody::Notes {
-                    length_steps,
-                    events,
-                },
-                PatternQuickTransform::Reverse,
-            ) => {
-                let len = (*length_steps).max(1);
-                for ev in events.iter_mut() {
-                    ev.step = len.saturating_sub(1).saturating_sub(ev.step.min(len - 1));
-                }
-                events.sort_by(|a, b| {
-                    a.step
-                        .cmp(&b.step)
-                        .then_with(|| a.offset.total_cmp(&b.offset))
-                });
-                format!("Reversed '{}'", node.display_name())
-            }
-            (NodeBody::Notes { events, .. }, PatternQuickTransform::Invert) => {
-                if let Some(first_pitch) = events.first().map(|e| e.pitch) {
-                    let pivot_midi = self.editing_midi_of(first_pitch);
-                    let pivot_deg = match first_pitch {
-                        Pitch::Degree { degree, .. } => Some(degree),
-                        Pitch::Midi(_) => None,
-                    };
-                    let invert_pitch = |p: &mut Pitch| match (*p, pivot_deg) {
-                        (Pitch::Degree { degree, accidental }, Some(pdeg)) => {
-                            *p = Pitch::Degree {
-                                degree: (pdeg.saturating_mul(2).saturating_sub(degree))
-                                    .clamp(-63, 63),
-                                accidental: accidental.saturating_neg().clamp(-2, 2),
-                            };
-                        }
-                        _ => {
-                            let m = self.editing_midi_of(*p);
-                            let mirrored =
-                                (i16::from(pivot_midi) * 2 - i16::from(m)).clamp(0, 127) as u8;
-                            *p = Pitch::Midi(mirrored);
-                        }
-                    };
-                    for ev in events.iter_mut() {
-                        invert_pitch(&mut ev.pitch);
-                        for tone in &mut ev.chord {
-                            invert_pitch(&mut tone.pitch);
-                        }
-                    }
-                }
-                format!("Inverted '{}'", node.display_name())
-            }
-            (
-                NodeBody::Notes {
-                    length_steps,
-                    events,
-                },
-                PatternQuickTransform::DoubleLength,
-            ) => {
-                let old_len = (*length_steps).max(1);
-                let new_len = old_len.saturating_mul(2);
-                ensure!(
-                    new_len as usize <= MAX_LITERAL_STEPS,
-                    "Doubled length exceeds {MAX_LITERAL_STEPS}-step limit"
-                );
-                let extra: Vec<NoteEvent> = events
-                    .iter()
-                    .map(|e| {
-                        let mut c = e.clone();
-                        c.step = c.step.saturating_add(old_len);
-                        c
-                    })
-                    .collect();
-                events.extend(extra);
-                *length_steps = new_len;
-                format!("Doubled '{}' to {new_len} steps", node.display_name())
-            }
-            (
-                NodeBody::Notes {
-                    length_steps,
-                    events,
-                },
-                PatternQuickTransform::HalveLength,
-            ) => {
-                let new_len = (*length_steps / 2).max(1);
-                events.retain(|e| e.step < new_len);
-                *length_steps = new_len;
-                clamp_cursor_to = Some(new_len as usize);
-                format!("Halved '{}' to {new_len} steps", node.display_name())
-            }
-            (NodeBody::Rhythm { steps }, PatternQuickTransform::Reverse) => {
-                steps.reverse();
-                format!("Reversed '{}'", node.display_name())
-            }
-            (NodeBody::Rhythm { steps }, PatternQuickTransform::Invert) => {
-                for hit in steps.iter_mut() {
-                    *hit = !*hit;
-                }
-                format!("Inverted '{}'", node.display_name())
-            }
-            (NodeBody::Rhythm { steps }, PatternQuickTransform::DoubleLength) => {
-                let new_len = steps.len().saturating_mul(2);
-                ensure!(
-                    new_len <= MAX_LITERAL_STEPS,
-                    "Doubled length exceeds {MAX_LITERAL_STEPS}-step limit"
-                );
-                let copy = steps.clone();
-                steps.extend(copy);
-                format!("Doubled '{}' to {new_len} steps", node.display_name())
-            }
-            (NodeBody::Rhythm { steps }, PatternQuickTransform::HalveLength) => {
-                let new_len = (steps.len() / 2).max(1);
-                steps.truncate(new_len);
-                clamp_cursor_to = Some(new_len);
-                format!("Halved '{}' to {new_len} steps", node.display_name())
-            }
-            (NodeBody::Values { period, points, .. }, PatternQuickTransform::Reverse) => {
-                let len = (*period).max(1);
-                for pt in points.iter_mut() {
-                    pt.step = len.saturating_sub(1).saturating_sub(pt.step.min(len - 1));
-                }
-                points.sort_by_key(|p| p.step);
-                format!("Reversed '{}'", node.display_name())
-            }
-            (NodeBody::Values { unit, points, .. }, PatternQuickTransform::Invert) => {
-                for pt in points.iter_mut() {
-                    pt.value = match unit {
-                        ValueUnit::Normalized => (1.0 - pt.value).clamp(0.0, 1.0),
-                        ValueUnit::Degrees => (-pt.value).clamp(-63.0, 63.0),
-                    };
-                }
-                format!("Inverted '{}'", node.display_name())
-            }
-            (NodeBody::Values { period, points, .. }, PatternQuickTransform::DoubleLength) => {
-                let old_len = (*period).max(1);
-                let new_len = old_len.saturating_mul(2);
-                ensure!(
-                    new_len as usize <= MAX_LITERAL_STEPS,
-                    "Doubled length exceeds {MAX_LITERAL_STEPS}-step limit"
-                );
-                let extra: Vec<ValuePoint> = points
-                    .iter()
-                    .map(|p| ValuePoint {
-                        step: p.step.saturating_add(old_len),
-                        value: p.value,
-                    })
-                    .collect();
-                points.extend(extra);
-                *period = new_len;
-                format!("Doubled '{}' to {new_len} steps", node.display_name())
-            }
-            (NodeBody::Values { period, points, .. }, PatternQuickTransform::HalveLength) => {
-                let new_len = (*period / 2).max(1);
-                points.retain(|p| p.step < new_len);
-                if points.is_empty() {
-                    points.push(ValuePoint {
-                        step: 0,
-                        value: 0.0,
-                    });
-                }
-                *period = new_len;
-                clamp_cursor_to = Some(new_len as usize);
-                format!("Halved '{}' to {new_len} steps", node.display_name())
-            }
-            (_, PatternQuickTransform::Transpose(semi))
-                if self.doc.project().node_type(node_id).ok() == Some(NodeType::Notes) =>
-            {
-                return self.apply(Action::Wrap {
-                    site: ChainSite::Node(node_id),
-                    transform: TransformOp::Transpose {
-                        semitones: i16::from(semi),
-                    },
-                    side: Vec::new(),
-                    name: None,
-                });
-            }
-            _ => bail!("Quick transform applies to literal Notes, Rhythm, or Values patterns"),
-        };
-
-        let out = self.commit(vec![Edit::PutNode { node }], label)?;
-        if let Some(new_len) = clamp_cursor_to {
-            self.cursor = self.cursor.min(new_len.saturating_sub(1));
-            self.note_voice = 0;
-        }
-        Ok(out)
     }
 }
 

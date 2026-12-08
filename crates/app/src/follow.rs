@@ -1,5 +1,5 @@
 //! Session viewport following never changes the musical editing coordinates.
-use super::{App, EditScope, KeyCode, KeyEvent, Workspace};
+use super::{App, EditScope, KeyEvent, Workspace};
 use cadence_core::follow::{arrange_page, FollowMode, FollowPage};
 use cadence_core::material::{Edit, Id, Project, MAX_BARS};
 use cadence_core::playback::{LiveProjection, PlaybackClock, PlaybackRequest, PlaybackScope};
@@ -164,77 +164,16 @@ impl App {
         let Some(ws) = self.focused_canvas() else {
             return;
         };
-        if ws == Workspace::Mixer || key.modifiers.contains(crate::KeyModifiers::ALT) {
+        let Some(intent) = self.resolve_workspace_intent(key) else {
             return;
-        }
-        if self.is_edit() {
-            let edit_nav = matches!(key.code, KeyCode::Char('w' | 'b' | '{' | '}'))
-                && ws == Workspace::Pattern;
-            let edit_sculpt = matches!(
-                key.code,
-                KeyCode::Char(
-                    'h' | 'j'
-                        | 'k'
-                        | 'l'
-                        | 'H'
-                        | 'J'
-                        | 'K'
-                        | 'L'
-                        | ','
-                        | '.'
-                        | '<'
-                        | '>'
-                        | 'x'
-                        | 'X'
-                        | 'i'
-                        | 'o'
-                        | 'm'
-                        | 'c'
-                        | 'C'
-                        | '['
-                        | ']'
-                        | '#'
-                        | 'd'
-                        | '@'
-                ) | KeyCode::Left
-                    | KeyCode::Right
-                    | KeyCode::Up
-                    | KeyCode::Down
-                    | KeyCode::Backspace
-                    | KeyCode::Enter
-            );
-            if edit_nav {
-                self.seed_cursor_from_playhead();
-                self.suspend_follow();
-            } else if edit_sculpt {
-                self.suspend_follow();
-            }
-            return;
-        }
-        let relative_nav = matches!(
-            key.code,
-            KeyCode::Char('h' | 'j' | 'k' | 'l' | 'H' | 'L' | '{' | '}')
-                | KeyCode::Left
-                | KeyCode::Right
-                | KeyCode::Up
-                | KeyCode::Down
-                | KeyCode::PageUp
-                | KeyCode::PageDown
-        ) || (matches!(key.code, KeyCode::Char('w' | 'b'))
-            && (ws == Workspace::Pattern || self.evaluated_arrange_canvas()));
-        let absolute_nav = matches!(key.code, KeyCode::Char('0' | '$' | 'G') | KeyCode::End);
-        let editing = match ws {
-            Workspace::Pattern => {
-                matches!(key.code, KeyCode::Char('x' | 'X' | 'i' | '@'))
-                    || (self.value_canvas() && key.code == KeyCode::Enter)
-            }
-            Workspace::Arrange | Workspace::Mixer => false,
         };
-        if relative_nav || absolute_nav || editing {
-            if relative_nav {
+        match intent.follow_effect(ws, self.evaluated_arrange_canvas(), self.value_canvas()) {
+            crate::commands::FollowEffect::Keep => {}
+            crate::commands::FollowEffect::Suspend => self.suspend_follow(),
+            crate::commands::FollowEffect::SeedAndSuspend => {
                 self.seed_cursor_from_playhead();
+                self.suspend_follow();
             }
-            self.suspend_follow();
         }
     }
 }
@@ -244,6 +183,7 @@ impl App {
 pub(super) fn material_changed(before: &Project, after: &Project) -> bool {
     before.nodes != after.nodes
         || before.bars != after.bars
+        || before.time_signature != after.time_signature
         || before.root_midi != after.root_midi
         || before.scale != after.scale
         || before.harmony != after.harmony

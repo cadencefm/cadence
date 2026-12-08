@@ -4,6 +4,16 @@ use crate::*;
 use cadence_core::music::parse_root_midi;
 use cadence_core::rack::{module_sample_key, ModuleKind, MAX_CHOKE_GROUPS};
 
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum ParsedZoneField {
+    Name(String),
+    LowMidi(u8),
+    HighMidi(u8),
+    LowVel(f32),
+    HighVel(f32),
+    ChokeGroup(Option<u8>),
+}
+
 fn parse_midi_token(raw: &str) -> Result<u8> {
     let trimmed = raw.trim();
     if let Ok(midi) = trimmed.parse::<u8>() {
@@ -68,39 +78,46 @@ impl App {
         Ok(Outcome::default())
     }
 
-    /// Preview/validate text input for a structural Rack zone field (SPOT for `Mode::ValueInput`).
-    pub(crate) fn preview_zone_field_text(
+    /// Parse and validate text input for a structural Rack zone field (SPOT for `ValueInput`).
+    pub(crate) fn parse_zone_field_text(
         &self,
         id: Id,
         field: ZoneControl,
         raw: &str,
-    ) -> Result<String> {
+    ) -> Result<(ParsedZoneField, String)> {
         let trimmed = raw.trim();
         ensure!(self.instrument(id).is_some(), "Instrument missing");
         match field {
             ZoneControl::Name => {
-                ensure!(
-                    !trimmed.is_empty()
-                        && trimmed.chars().count() <= 32
-                        && !trimmed.chars().any(char::is_control),
-                    "Zone name must be 1–32 printable characters"
-                );
-                Ok(trimmed.to_string())
+                let clean = crate::drafts::form::validate_printable_name("Zone", trimmed, 32)?;
+                Ok((ParsedZoneField::Name(clean.clone()), clean))
             }
-            ZoneControl::LowMidi | ZoneControl::HighMidi => {
+            ZoneControl::LowMidi => {
                 let midi = parse_midi_token(trimmed)?;
-                Ok(format_midi_note(midi))
+                Ok((ParsedZoneField::LowMidi(midi), format_midi_note(midi)))
             }
-            ZoneControl::LowVel | ZoneControl::HighVel => {
+            ZoneControl::HighMidi => {
+                let midi = parse_midi_token(trimmed)?;
+                Ok((ParsedZoneField::HighMidi(midi), format_midi_note(midi)))
+            }
+            ZoneControl::LowVel => {
                 let vel = parse_velocity_token(trimmed)?;
-                Ok(format!("{:.0}%", vel * 100.0))
+                Ok((ParsedZoneField::LowVel(vel), format!("{:.0}%", vel * 100.0)))
+            }
+            ZoneControl::HighVel => {
+                let vel = parse_velocity_token(trimmed)?;
+                Ok((
+                    ParsedZoneField::HighVel(vel),
+                    format!("{:.0}%", vel * 100.0),
+                ))
             }
             ZoneControl::ChokeGroup => {
                 let group = parse_choke_token(trimmed)?;
-                Ok(match group {
+                let preview = match group {
                     None => "None".into(),
                     Some(g) => format!("Group {g}"),
-                })
+                };
+                Ok((ParsedZoneField::ChokeGroup(group), preview))
             }
             ZoneControl::SamplePath => {
                 bail!("Control does not accept direct text entry")
@@ -108,31 +125,22 @@ impl App {
         }
     }
 
-    /// Commit validated text input for a structural Rack zone field (SPOT for `Mode::ValueInput`).
-    pub(crate) fn apply_zone_field_text(
+    /// Commit a pre-validated `ParsedZoneField` to the active Rack zone.
+    pub(crate) fn commit_parsed_zone_field(
         &mut self,
         id: Id,
-        field: ZoneControl,
-        raw: &str,
+        parsed: ParsedZoneField,
     ) -> Result<Outcome> {
-        let trimmed = raw.trim();
         let mut rack = self.clone_rack_patch(id)?;
         ensure!(!rack.zones.is_empty(), "Rack has no zones");
         let idx = rack.clamp_zone_index(self.rack_ui.zone_cursor);
         let zone = &mut rack.zones[idx];
-        let label = match field {
-            ZoneControl::Name => {
-                ensure!(
-                    !trimmed.is_empty()
-                        && trimmed.chars().count() <= 32
-                        && !trimmed.chars().any(char::is_control),
-                    "Zone name must be 1–32 printable characters"
-                );
-                zone.name = trimmed.to_string();
+        let label = match parsed {
+            ParsedZoneField::Name(clean) => {
+                zone.name = clean;
                 format!("Renamed zone z{} → {}", zone.id, zone.name)
             }
-            ZoneControl::LowMidi => {
-                let midi = parse_midi_token(trimmed)?;
+            ParsedZoneField::LowMidi(midi) => {
                 zone.set_low_midi(midi);
                 format!(
                     "Zone {} MIDI Low → {}",
@@ -140,8 +148,7 @@ impl App {
                     format_midi_note(zone.low_midi)
                 )
             }
-            ZoneControl::HighMidi => {
-                let midi = parse_midi_token(trimmed)?;
+            ParsedZoneField::HighMidi(midi) => {
                 zone.set_high_midi(midi);
                 format!(
                     "Zone {} MIDI High → {}",
@@ -149,13 +156,11 @@ impl App {
                     format_midi_note(zone.high_midi)
                 )
             }
-            ZoneControl::LowVel => {
-                let vel = parse_velocity_token(trimmed)?;
+            ParsedZoneField::LowVel(vel) => {
                 zone.set_low_vel(vel);
                 format!("Zone {} Vel Low → {:.0}%", zone.name, zone.low_vel * 100.0)
             }
-            ZoneControl::HighVel => {
-                let vel = parse_velocity_token(trimmed)?;
+            ParsedZoneField::HighVel(vel) => {
                 zone.set_high_vel(vel);
                 format!(
                     "Zone {} Vel High → {:.0}%",
@@ -163,8 +168,7 @@ impl App {
                     zone.high_vel * 100.0
                 )
             }
-            ZoneControl::ChokeGroup => {
-                let group = parse_choke_token(trimmed)?;
+            ParsedZoneField::ChokeGroup(group) => {
                 zone.set_choke_group(group)?;
                 format!(
                     "Zone {} Choke → {}",
@@ -175,7 +179,6 @@ impl App {
                     }
                 )
             }
-            ZoneControl::SamplePath => unreachable!(),
         };
         zone.validate()?;
         self.commit(vec![Edit::UpdateRackPatch { id, rack }], label)

@@ -89,6 +89,14 @@ pub struct ValueInputView {
 }
 
 #[derive(Clone, Debug)]
+pub(crate) struct ValueInputPrompt {
+    pub title: String,
+    pub subtitle: String,
+    pub units_hint: String,
+    pub current_display: String,
+}
+
+#[derive(Clone, Debug)]
 pub(super) enum ValueInputTarget {
     NodeValue {
         node: Id,
@@ -96,117 +104,61 @@ pub(super) enum ValueInputTarget {
         unit: ValueUnit,
         current_value: f32,
     },
-    NoteOffset {
-        step: usize,
-        current_offset: f32,
-    },
+    NoteOffset,
     Param {
         address: ParamAddress,
-        title: String,
-        subtitle: String,
-        current_display: String,
-        units_hint: &'static str,
     },
     ZoneField {
         instrument: Id,
         field: ZoneControl,
-        title: String,
-        subtitle: String,
-        current_display: String,
-        units_hint: &'static str,
     },
     Macro {
         index: u8,
-        title: String,
-        current_display: String,
     },
     DuckDepth {
         duck: Id,
-        title: String,
-        current_display: String,
     },
     DuckRecovery {
         duck: Id,
-        title: String,
-        current_display: String,
     },
     PlacementStart {
         placement: Id,
-        title: String,
-        current_display: String,
-        section_name: Option<String>,
     },
     PlacementLength {
         placement: Id,
-        title: String,
-        current_length: u32,
     },
     PlacementOffset {
         placement: Id,
-        title: String,
-        current_offset: i32,
     },
     PlacementVoice {
         placement: Id,
         slot: VoiceSlotParam,
-        title: String,
-        current_display: String,
-        units_hint: &'static str,
     },
     SectionValue {
         section: Id,
         address: ParamAddress,
-        title: String,
-        subtitle: String,
-        current_display: String,
-        units_hint: &'static str,
     },
     InstanceValue {
         instance: Id,
         address: ParamAddress,
-        title: String,
-        subtitle: String,
-        current_display: String,
-        units_hint: &'static str,
     },
     CueBar {
-        current_bar: usize,
         max_bars: usize,
     },
-    AudioLatencyTrim {
-        current_ms: f32,
-    },
-    SongBpm {
-        current_bpm: f64,
-    },
-    SongTimeSignature {
-        current: TimeSignature,
-    },
+    AudioLatencyTrim,
+    SongBpm,
+    SongTimeSignature,
     SectionTimeSignature {
         section: Id,
-        section_name: String,
-        current: Option<TimeSignature>,
     },
-    SongKeyRoot {
-        current_root: u8,
-    },
-    SongBars {
-        current_bars: usize,
-    },
-    SettingsDefaultBpm {
-        current_bpm: f64,
-    },
-    SettingsDefaultRoot {
-        current_root: u8,
-    },
-    SettingsLateTolerance {
-        current_steps: u32,
-    },
+    SongKeyRoot,
+    SongBars,
+    SettingsDefaultBpm,
+    SettingsDefaultRoot,
+    SettingsLateTolerance,
     SaveFilterGroove {
         device: Id,
         compiled: cadence_core::filter_patterns::CompiledFilterPattern,
-        suggested_id: u8,
-        source_summary: String,
     },
     RackConnectCable {
         instrument: Id,
@@ -216,43 +168,143 @@ pub(super) enum ValueInputTarget {
         to_port: InPort,
         to_kind: ModuleKindTag,
         default_amount: f32,
-        title: String,
-        subtitle: String,
-        current_display: String,
-        units_hint: &'static str,
     },
     RackRenameModule {
         instrument: Id,
         zone: u16,
         module: u16,
-        title: String,
-        subtitle: String,
-        current_name: String,
     },
     RackRenamePin {
         instrument: Id,
         pin_index: usize,
         target: cadence_core::params::InstrumentParam,
-        title: String,
-        subtitle: String,
-        current_label: String,
     },
     SampleSliceLabel {
         instrument: Id,
         zone: u16,
         module: u16,
         slice_index: usize,
-        current_label: String,
     },
     SampleToolbar {
         field: SampleToolbarField,
-        current_display: String,
     },
+}
+
+enum ParsedValueOp {
+    KeepCurrent(Option<String>),
+    NodeValue {
+        node: Id,
+        step: usize,
+        unit: ValueUnit,
+        value: f32,
+    },
+    NoteOffset(f32),
+    Param {
+        address: ParamAddress,
+        native: f32,
+    },
+    ZoneField {
+        instrument: Id,
+        parsed: crate::zones::ParsedZoneField,
+    },
+    Macro {
+        index: u8,
+        value: f32,
+    },
+    DuckDepth {
+        duck: Id,
+        depth: f32,
+    },
+    DuckRecovery {
+        duck: Id,
+        ms: f32,
+    },
+    PlacementStart {
+        placement: Id,
+        start_step: i32,
+    },
+    PlacementLength {
+        placement: Id,
+        resize: i64,
+    },
+    PlacementOffset {
+        placement: Id,
+        offset: i32,
+    },
+    PlacementVoice {
+        placement: Id,
+        slot: VoiceSlotParam,
+        value: Option<f32>,
+    },
+    SectionValue {
+        section: Id,
+        address: ParamAddress,
+        value: Option<f32>,
+    },
+    InstanceValue {
+        instance: Id,
+        address: ParamAddress,
+        value: Option<f32>,
+    },
+    CueBar(usize),
+    AudioLatencyTrim(f32),
+    SongBpm(f64),
+    SongTimeSignature(TimeSignature),
+    SectionTimeSignature {
+        section: Id,
+        time_signature: Option<TimeSignature>,
+    },
+    SongKeyRoot(u8),
+    SongBars(usize),
+    SettingsDefaultBpm(f64),
+    SettingsDefaultRoot(u8),
+    SettingsLateTolerance(u32),
+    SaveFilterGroove {
+        device: Id,
+        compiled: cadence_core::filter_patterns::CompiledFilterPattern,
+        raw_name: String,
+    },
+    RackConnectCable {
+        instrument: Id,
+        zone: u16,
+        from_module: u16,
+        to_module: u16,
+        to_port: InPort,
+        amount: f32,
+    },
+    RackRenameModule {
+        instrument: Id,
+        zone: u16,
+        module: u16,
+        name: String,
+    },
+    RackRenamePin {
+        instrument: Id,
+        pin_index: usize,
+        target: cadence_core::params::InstrumentParam,
+        label: String,
+    },
+    SampleSliceLabel {
+        instrument: Id,
+        zone: u16,
+        module: u16,
+        slice_index: usize,
+        label: Option<String>,
+    },
+    SampleToolbarSensitivity(f32),
+    SampleToolbarMinGap(f32),
+    SampleToolbarGridDivisions(usize),
+}
+
+struct ParsedValueInput {
+    preview: Option<String>,
+    op: ParsedValueOp,
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct ValueInput {
     target: ValueInputTarget,
+    prompt: ValueInputPrompt,
     text: String,
     live_preview: Option<String>,
     error: Option<String>,
@@ -302,324 +354,17 @@ impl App {
 
     pub fn value_input_view(&self) -> Option<ValueInputView> {
         let input = self.overlays.value_input()?;
-        let (title, subtitle, units_hint, current_display) = match &input.target {
-            ValueInputTarget::NodeValue {
-                node,
-                step,
-                unit,
-                current_value,
-            } => {
-                let name = self
-                    .node(*node)
-                    .map_or_else(|| "Missing source".into(), |n| n.display_name());
-                let hint = if *unit == ValueUnit::Degrees {
-                    "DEGREES · integer offset (e.g. -2, +4)".into()
-                } else {
-                    "NORMALIZED · 0–1 or 0%–100%".into()
-                };
-                (
-                    name,
-                    format!("Offset {step} / Step {}", step + 1),
-                    hint,
-                    format!("{current_value:.3}"),
-                )
-            }
-            ValueInputTarget::NoteOffset {
-                step,
-                current_offset,
-            } => (
-                "Sub-Step Offset".into(),
-                format!("PATTERN STEP {}", step + 1),
-                "0..0.99 or fraction (e.g. 0, 1/4, 1/3, 1/2, 2/3, 3/4, 0.15)".into(),
-                crate::editing::format_sub_step_offset(*current_offset),
-            ),
-            ValueInputTarget::Param {
-                title,
-                subtitle,
-                current_display,
-                units_hint,
-                ..
-            } => (
-                title.clone(),
-                subtitle.clone(),
-                (*units_hint).into(),
-                current_display.clone(),
-            ),
-            ValueInputTarget::ZoneField {
-                title,
-                subtitle,
-                current_display,
-                units_hint,
-                ..
-            } => (
-                title.clone(),
-                subtitle.clone(),
-                (*units_hint).into(),
-                current_display.clone(),
-            ),
-            ValueInputTarget::Macro {
-                title,
-                current_display,
-                ..
-            } => (
-                title.clone(),
-                "MACRO DIAL".into(),
-                "0–100% (e.g. 60, 60%, or 0.6)".into(),
-                current_display.clone(),
-            ),
-            ValueInputTarget::DuckDepth {
-                title,
-                current_display,
-                ..
-            } => (
-                title.clone(),
-                "SIDECHAIN DUCK DEPTH".into(),
-                "0–100% (e.g. 65, 65%, or 0.65)".into(),
-                current_display.clone(),
-            ),
-            ValueInputTarget::DuckRecovery {
-                title,
-                current_display,
-                ..
-            } => (
-                title.clone(),
-                "SIDECHAIN DUCK RECOVERY".into(),
-                "10..2000 ms (e.g. 120ms, 0.25s)".into(),
-                current_display.clone(),
-            ),
-            ValueInputTarget::PlacementStart {
-                title,
-                current_display,
-                section_name,
-                ..
-            } => {
-                let hint = match section_name {
-                    Some(sec) => {
-                        format!(
-                            "bar (1..{MAX_BARS}), step (17s), or pickup before {sec} (-4s, -1b)"
-                        )
-                    }
-                    None => format!("1-based bar (1..{MAX_BARS} or 2b) or step (17s)"),
-                };
-                (
-                    title.clone(),
-                    "PLACEMENT START POSITION".into(),
-                    hint,
-                    current_display.clone(),
-                )
-            }
-            ValueInputTarget::PlacementLength {
-                title,
-                current_length,
-                ..
-            } => (
-                title.clone(),
-                "PLACEMENT LENGTH".into(),
-                "whole bars (2 or 2b) or steps (24s, min 4s)".into(),
-                format!("{current_length} steps"),
-            ),
-            ValueInputTarget::PlacementOffset {
-                title,
-                current_offset,
-                ..
-            } => (
-                title.clone(),
-                "PLACEMENT PHASE OFFSET".into(),
-                "signed integer steps (-1048576..1048576)".into(),
-                format!("{current_offset:+} steps"),
-            ),
-            ValueInputTarget::PlacementVoice {
-                title,
-                slot,
-                current_display,
-                units_hint,
-                ..
-            } => (
-                title.clone(),
-                format!("PLACEMENT {}", slot.label().to_ascii_uppercase()),
-                format!("{units_hint} · or 'clear'"),
-                current_display.clone(),
-            ),
-            ValueInputTarget::SectionValue {
-                title,
-                subtitle,
-                current_display,
-                units_hint,
-                ..
-            }
-            | ValueInputTarget::InstanceValue {
-                title,
-                subtitle,
-                current_display,
-                units_hint,
-                ..
-            } => (
-                title.clone(),
-                subtitle.clone(),
-                format!("{units_hint} · or 'clear' to unpin"),
-                current_display.clone(),
-            ),
-            ValueInputTarget::CueBar {
-                current_bar,
-                max_bars,
-            } => (
-                "Cue Playback to Bar".into(),
-                "TRANSPORT CUE".into(),
-                format!("1-based bar number (1..{max_bars})"),
-                format!("Bar {current_bar}"),
-            ),
-            ValueInputTarget::AudioLatencyTrim { current_ms } => (
-                "Recording Latency Trim".into(),
-                "AUDIO INPUT & RECORDING".into(),
-                "-250..+250 ms (positive trims earlier, negative pads)".into(),
-                format!("{current_ms:+.1} ms"),
-            ),
-            ValueInputTarget::SongBpm { current_bpm } => (
-                "Tempo (BPM)".into(),
-                "SONG PROPERTIES".into(),
-                "20..300 BPM (e.g. 128, 136.5)".into(),
-                format!("{current_bpm:.1} BPM"),
-            ),
-            ValueInputTarget::SongTimeSignature { current } => (
-                "Time Signature".into(),
-                "SONG PROPERTIES".into(),
-                "N/D meter (e.g. 4/4, 3/4, 6/8, 7/8, 5/4)".into(),
-                format!(
-                    "{} ({} steps/bar)",
-                    current.label(),
-                    current.steps_per_bar()
-                ),
-            ),
-            ValueInputTarget::SectionTimeSignature {
-                section_name,
-                current,
-                ..
-            } => (
-                format!("{section_name} · Meter"),
-                "SECTION TIME SIGNATURE".into(),
-                "N/D meter (e.g. 7/8, 6/8, 3/4) · or 'clear' to inherit song meter".into(),
-                match current {
-                    Some(ts) => format!("{} ({} steps/bar)", ts.label(), ts.steps_per_bar()),
-                    None => format!("Inherit ({})", self.doc.project().time_signature.label()),
-                },
-            ),
-            ValueInputTarget::SongKeyRoot { current_root } => (
-                "Key Root".into(),
-                "SONG PROPERTIES".into(),
-                "Note name (C4, F#3, Bb2) or MIDI 0–127".into(),
-                format!("{} (MIDI {current_root})", note_name(*current_root)),
-            ),
-            ValueInputTarget::SongBars { current_bars } => (
-                "Arrangement Length".into(),
-                "SONG PROPERTIES".into(),
-                format!("whole bars (1..{MAX_BARS})"),
-                format!("{current_bars} bars"),
-            ),
-            ValueInputTarget::SettingsDefaultBpm { current_bpm } => (
-                "Default New-Song Tempo".into(),
-                "SETTINGS".into(),
-                "20..300 BPM (e.g. 124, 138)".into(),
-                format!("{current_bpm:.0} BPM"),
-            ),
-            ValueInputTarget::SettingsDefaultRoot { current_root } => (
-                "Default New-Song Key".into(),
-                "SETTINGS".into(),
-                "Note name (C1–C6, e.g. D4, F3) or MIDI 24–84".into(),
-                format!("{} (MIDI {current_root})", note_name(*current_root)),
-            ),
-            ValueInputTarget::SettingsLateTolerance { current_steps } => (
-                "Late Tolerance".into(),
-                "SETTINGS · LIVE TIMING".into(),
-                format!("0..{} steps", cadence_core::material::MAX_LATE_TOLERANCE),
-                format!(
-                    "{current_steps} step{}",
-                    if *current_steps == 1 { "" } else { "s" }
-                ),
-            ),
-            ValueInputTarget::SaveFilterGroove {
-                suggested_id,
-                source_summary,
-                ..
-            } => (
-                "Save Filter Groove to Bank".into(),
-                "FILTER GROOVE BANK  ·  presets/filter_grooves.json".into(),
-                format!(
-                    "Name (auto slot {:02}) or 'NN Name' to target slot 00–127",
-                    suggested_id
-                ),
-                source_summary.clone(),
-            ),
-            ValueInputTarget::RackConnectCable {
-                title,
-                subtitle,
-                current_display,
-                units_hint,
-                ..
-            } => (
-                title.clone(),
-                subtitle.clone(),
-                (*units_hint).into(),
-                current_display.clone(),
-            ),
-            ValueInputTarget::RackRenameModule {
-                title,
-                subtitle,
-                current_name,
-                ..
-            } => (
-                title.clone(),
-                subtitle.clone(),
-                "1–32 printable characters".into(),
-                current_name.clone(),
-            ),
-            ValueInputTarget::RackRenamePin {
-                title,
-                subtitle,
-                current_label,
-                ..
-            } => (
-                title.clone(),
-                subtitle.clone(),
-                "1–32 printable characters (Quick Panel label)".into(),
-                current_label.clone(),
-            ),
-            ValueInputTarget::SampleSliceLabel {
-                slice_index,
-                current_label,
-                ..
-            } => (
-                format!("Rename Slice {}", slice_index + 1),
-                "SAMPLE DECK  ·  RIFF cue/labl slice label".into(),
-                "1–48 printable characters (empty clears label)".into(),
-                if current_label.is_empty() {
-                    format!("Slice {:02}", slice_index + 1)
-                } else {
-                    current_label.clone()
-                },
-            ),
-            ValueInputTarget::SampleToolbar {
-                field,
-                current_display,
-            } => {
-                let hint = match field {
-                    SampleToolbarField::Sensitivity => "5–100% (e.g. 60, 60%, or 0.6)",
-                    SampleToolbarField::MinGap => "10..500 ms (refractory gap)",
-                    SampleToolbarField::GridDivisions => "2..32 equal divisions",
-                    _ => "Value",
-                };
-                (
-                    format!("Sample · {}", field.label()),
-                    "SAMPLE DECK  ·  Slicing parameter".into(),
-                    hint.into(),
-                    current_display.clone(),
-                )
-            }
+        let title = if let ValueInputTarget::NodeValue { node, .. } = &input.target {
+            self.node(*node)
+                .map_or_else(|| "Missing source".into(), |n| n.display_name())
+        } else {
+            input.prompt.title.clone()
         };
         Some(ValueInputView {
             title,
-            subtitle,
-            units_hint,
-            current_display,
+            subtitle: input.prompt.subtitle.clone(),
+            units_hint: input.prompt.units_hint.clone(),
+            current_display: input.prompt.current_display.clone(),
             input: input.text.clone(),
             live_preview: input.live_preview.clone(),
             error: input.error.clone(),
@@ -633,11 +378,13 @@ impl App {
     fn open_value_input_state(
         &mut self,
         target: ValueInputTarget,
+        prompt: ValueInputPrompt,
         initial: String,
         status: String,
     ) -> Result<Outcome> {
         let mut state = ValueInput {
             target,
+            prompt,
             text: initial,
             live_preview: None,
             error: None,
@@ -656,12 +403,26 @@ impl App {
     pub(super) fn begin_value_input_with(&mut self, initial: String) -> Result<Outcome> {
         let value = self.value_cursor().context("Open a literal value source")?;
         ensure!(self.value_canvas(), "Focus the value canvas first");
+        let title = self
+            .node(value.node)
+            .map_or_else(|| "Missing source".into(), |n| n.display_name());
+        let units_hint = if value.unit == ValueUnit::Degrees {
+            "DEGREES · integer offset (e.g. -2, +4)".into()
+        } else {
+            "NORMALIZED · 0–1 or 0%–100%".into()
+        };
         self.open_value_input_state(
             ValueInputTarget::NodeValue {
                 node: value.node,
                 step: value.offset,
                 unit: value.unit,
                 current_value: value.value,
+            },
+            ValueInputPrompt {
+                title,
+                subtitle: format!("Offset {} / Step {}", value.offset, value.offset + 1),
+                units_hint,
+                current_display: format!("{:.3}", value.value),
             },
             initial,
             "Exact value · Enter commits · Esc cancels".into(),
@@ -677,12 +438,12 @@ impl App {
         let units_hint = self.param_units_hint(address);
         let status = format!("Exact {title} ({units_hint}) · Enter applies · Esc cancels");
         self.open_value_input_state(
-            ValueInputTarget::Param {
-                address,
+            ValueInputTarget::Param { address },
+            ValueInputPrompt {
                 title,
                 subtitle,
+                units_hint: units_hint.into(),
                 current_display,
-                units_hint,
             },
             initial,
             status,
@@ -723,13 +484,12 @@ impl App {
             .unwrap_or_else(|| (field.label().into(), "ZONE".into(), "—".into()));
         let status = format!("Exact {title} ({units_hint}) · Enter applies · Esc cancels");
         self.open_value_input_state(
-            ValueInputTarget::ZoneField {
-                instrument,
-                field,
+            ValueInputTarget::ZoneField { instrument, field },
+            ValueInputPrompt {
                 title,
                 subtitle,
+                units_hint: units_hint.into(),
                 current_display,
-                units_hint,
             },
             initial,
             status,
@@ -750,9 +510,11 @@ impl App {
         let title = format!("M{} · {name}", usize::from(index) + 1);
         let status = format!("Exact {title} (0–100%) · Enter applies · Esc cancels");
         self.open_value_input_state(
-            ValueInputTarget::Macro {
-                index,
+            ValueInputTarget::Macro { index },
+            ValueInputPrompt {
                 title,
+                subtitle: "MACRO DIAL".into(),
+                units_hint: "0–100% (e.g. 60, 60%, or 0.6)".into(),
                 current_display: cur,
             },
             initial,
@@ -776,9 +538,11 @@ impl App {
         let cur = format!("{:.0}%", d.depth * 100.0);
         let status = format!("Exact {title} (0–100%) · Enter applies · Esc cancels");
         self.open_value_input_state(
-            ValueInputTarget::DuckDepth {
-                duck,
+            ValueInputTarget::DuckDepth { duck },
+            ValueInputPrompt {
                 title,
+                subtitle: "SIDECHAIN DUCK DEPTH".into(),
+                units_hint: "0–100% (e.g. 65, 65%, or 0.65)".into(),
                 current_display: cur,
             },
             initial,
@@ -806,9 +570,11 @@ impl App {
             cadence_core::mixer::DUCK_RECOVERY_MAX_MS
         );
         self.open_value_input_state(
-            ValueInputTarget::DuckRecovery {
-                duck,
+            ValueInputTarget::DuckRecovery { duck },
+            ValueInputPrompt {
                 title,
+                subtitle: "SIDECHAIN DUCK RECOVERY".into(),
+                units_hint: "10..2000 ms (e.g. 120ms, 0.25s)".into(),
                 current_display: cur,
             },
             initial,
@@ -828,21 +594,26 @@ impl App {
         };
         let current_display = self.format_placement_starts(block.start_step(), block.home);
         let section_name = self.placed_section_of(block.home).map(|p| p.name);
-        let status = match &section_name {
-            Some(sec) => format!(
-                "Exact placement start (bar e.g. 2, step e.g. 17s, or pickup e.g. -4s before {sec}) · Enter applies · Esc cancels"
+        let (units_hint, status) = match &section_name {
+            Some(sec) => (
+                format!("bar (1..{MAX_BARS}), step (17s), or pickup before {sec} (-4s, -1b)"),
+                format!(
+                    "Exact placement start (bar e.g. 2, step e.g. 17s, or pickup e.g. -4s before {sec}) · Enter applies · Esc cancels"
+                ),
             ),
-            None => {
+            None => (
+                format!("1-based bar (1..{MAX_BARS} or 2b) or step (17s)"),
                 "Exact placement start (bar e.g. 2, or step e.g. 17s) · Enter applies · Esc cancels"
-                    .into()
-            }
+                    .into(),
+            ),
         };
         self.open_value_input_state(
-            ValueInputTarget::PlacementStart {
-                placement,
+            ValueInputTarget::PlacementStart { placement },
+            ValueInputPrompt {
                 title: format!("{node_name} Start"),
+                subtitle: "PLACEMENT START POSITION".into(),
+                units_hint,
                 current_display,
-                section_name,
             },
             initial,
             status,
@@ -861,10 +632,12 @@ impl App {
         };
         let current_length = block.length_steps();
         self.open_value_input_state(
-            ValueInputTarget::PlacementLength {
-                placement,
+            ValueInputTarget::PlacementLength { placement },
+            ValueInputPrompt {
                 title: format!("{node_name} Length"),
-                current_length,
+                subtitle: "PLACEMENT LENGTH".into(),
+                units_hint: "whole bars (2 or 2b) or steps (24s, min 4s)".into(),
+                current_display: format!("{current_length} steps"),
             },
             initial,
             "Exact placement length (bars e.g. 4, or steps e.g. 24s) · Enter applies · Esc cancels"
@@ -884,10 +657,12 @@ impl App {
         let node_name = self.node_name(pl.node);
         let current_offset = block.offset_steps().unwrap_or(0);
         self.open_value_input_state(
-            ValueInputTarget::PlacementOffset {
-                placement,
+            ValueInputTarget::PlacementOffset { placement },
+            ValueInputPrompt {
                 title: format!("{node_name} Offset"),
-                current_offset,
+                subtitle: "PLACEMENT PHASE OFFSET".into(),
+                units_hint: "signed integer steps (-1048576..1048576)".into(),
+                current_display: format!("{current_offset:+} steps"),
             },
             initial,
             "Exact placement offset (steps) · Enter applies · Esc cancels".into(),
@@ -918,12 +693,12 @@ impl App {
         let title = format!("{node_name} · {}", slot.label());
         let status = format!("Exact {title} ({units_hint}) · Enter applies · Esc cancels");
         self.open_value_input_state(
-            ValueInputTarget::PlacementVoice {
-                placement,
-                slot,
+            ValueInputTarget::PlacementVoice { placement, slot },
+            ValueInputPrompt {
                 title,
+                subtitle: format!("PLACEMENT {}", slot.label().to_ascii_uppercase()),
+                units_hint: format!("{units_hint} · or 'clear'"),
                 current_display,
-                units_hint,
             },
             initial,
             status,
@@ -961,13 +736,12 @@ impl App {
             "Pin {title} ({units_hint}, or 'clear' to unpin) · Enter applies · Esc cancels"
         );
         self.open_value_input_state(
-            ValueInputTarget::SectionValue {
-                section,
-                address,
+            ValueInputTarget::SectionValue { section, address },
+            ValueInputPrompt {
                 title,
                 subtitle: format!("SECTION PINNED VALUE · {sec_name}"),
+                units_hint: format!("{units_hint} · or 'clear' to unpin"),
                 current_display,
-                units_hint,
             },
             initial,
             status,
@@ -1013,13 +787,12 @@ impl App {
             "Pin {title} ({units_hint}, or 'clear' to unpin) · Enter applies · Esc cancels"
         );
         self.open_value_input_state(
-            ValueInputTarget::InstanceValue {
-                instance,
-                address,
+            ValueInputTarget::InstanceValue { instance, address },
+            ValueInputPrompt {
                 title,
                 subtitle: format!("INSTANCE PINNED VALUE · {inst_label}"),
+                units_hint: format!("{units_hint} · or 'clear' to unpin"),
                 current_display,
-                units_hint,
             },
             initial,
             status,
@@ -1032,9 +805,12 @@ impl App {
         let current_bar =
             (project.bar_map().bar_at_step(self.song_step_heard()).bar + 1).min(max_bars);
         self.open_value_input_state(
-            ValueInputTarget::CueBar {
-                current_bar,
-                max_bars,
+            ValueInputTarget::CueBar { max_bars },
+            ValueInputPrompt {
+                title: "Cue Playback to Bar".into(),
+                subtitle: "TRANSPORT CUE".into(),
+                units_hint: format!("1-based bar number (1..{max_bars})"),
+                current_display: format!("Bar {current_bar}"),
             },
             String::new(),
             format!("Cue playback to bar (1..{max_bars}) · Enter cues · Esc cancels"),
@@ -1044,7 +820,13 @@ impl App {
     pub(crate) fn begin_audio_latency_trim_value_input(&mut self) -> Result<Outcome> {
         let current_ms = self.config.audio_input_latency_ms;
         self.open_value_input_state(
-            ValueInputTarget::AudioLatencyTrim { current_ms },
+            ValueInputTarget::AudioLatencyTrim,
+            ValueInputPrompt {
+                title: "Recording Latency Trim".into(),
+                subtitle: "AUDIO INPUT & RECORDING".into(),
+                units_hint: "-250..+250 ms (positive trims earlier, negative pads)".into(),
+                current_display: format!("{current_ms:+.1} ms"),
+            },
             String::new(),
             "Manual recording latency trim (-250..+250 ms) · Enter applies · Esc cancels".into(),
         )
@@ -1065,9 +847,12 @@ impl App {
             .get(self.note_voice.min(voices.len().saturating_sub(1)))
             .map_or(events[0].offset, |v| v.offset);
         self.open_value_input_state(
-            ValueInputTarget::NoteOffset {
-                step: self.cursor,
-                current_offset,
+            ValueInputTarget::NoteOffset,
+            ValueInputPrompt {
+                title: "Sub-Step Offset".into(),
+                subtitle: format!("PATTERN STEP {}", self.cursor + 1),
+                units_hint: "0..0.99 or fraction (e.g. 0, 1/4, 1/3, 1/2, 2/3, 3/4, 0.15)".into(),
+                current_display: crate::editing::format_sub_step_offset(current_offset),
             },
             String::new(),
             "Exact sub-step offset (0..0.99 or fraction e.g. 1/3, 1/2, 2/3, 3/4) · Enter applies · Esc cancels".into(),
@@ -1077,7 +862,13 @@ impl App {
     pub(crate) fn begin_song_bpm_value_input(&mut self, initial: String) -> Result<Outcome> {
         let current_bpm = self.doc.project().bpm;
         self.open_value_input_state(
-            ValueInputTarget::SongBpm { current_bpm },
+            ValueInputTarget::SongBpm,
+            ValueInputPrompt {
+                title: "Tempo (BPM)".into(),
+                subtitle: "SONG PROPERTIES".into(),
+                units_hint: "20..300 BPM (e.g. 128, 136.5)".into(),
+                current_display: format!("{current_bpm:.1} BPM"),
+            },
             initial,
             "Exact tempo (20–300 BPM) · Enter applies · Esc cancels".into(),
         )
@@ -1089,7 +880,17 @@ impl App {
     ) -> Result<Outcome> {
         let current = self.doc.project().time_signature;
         self.open_value_input_state(
-            ValueInputTarget::SongTimeSignature { current },
+            ValueInputTarget::SongTimeSignature,
+            ValueInputPrompt {
+                title: "Time Signature".into(),
+                subtitle: "SONG PROPERTIES".into(),
+                units_hint: "N/D meter (e.g. 4/4, 3/4, 6/8, 7/8, 5/4)".into(),
+                current_display: format!(
+                    "{} ({} steps/bar)",
+                    current.label(),
+                    current.steps_per_bar()
+                ),
+            },
             initial,
             "Time signature (e.g. 4/4, 3/4, 6/8, 7/8, 5/4) · Enter applies · Esc cancels".into(),
         )
@@ -1106,12 +907,18 @@ impl App {
             .section(section)
             .context("Section missing")?;
         let section_name = sec.name.clone();
-        let current = sec.conductor.time_signature;
+        let current_display = match sec.conductor.time_signature {
+            Some(ts) => format!("{} ({} steps/bar)", ts.label(), ts.steps_per_bar()),
+            None => format!("Inherit ({})", self.doc.project().time_signature.label()),
+        };
         self.open_value_input_state(
-            ValueInputTarget::SectionTimeSignature {
-                section,
-                section_name: section_name.clone(),
-                current,
+            ValueInputTarget::SectionTimeSignature { section },
+            ValueInputPrompt {
+                title: format!("{section_name} · Meter"),
+                subtitle: "SECTION TIME SIGNATURE".into(),
+                units_hint: "N/D meter (e.g. 7/8, 6/8, 3/4) · or 'clear' to inherit song meter"
+                    .into(),
+                current_display,
             },
             initial,
             format!(
@@ -1123,7 +930,13 @@ impl App {
     pub(crate) fn begin_song_key_root_value_input(&mut self, initial: String) -> Result<Outcome> {
         let current_root = self.doc.project().root_midi;
         self.open_value_input_state(
-            ValueInputTarget::SongKeyRoot { current_root },
+            ValueInputTarget::SongKeyRoot,
+            ValueInputPrompt {
+                title: "Key Root".into(),
+                subtitle: "SONG PROPERTIES".into(),
+                units_hint: "Note name (C4, F#3, Bb2) or MIDI 0–127".into(),
+                current_display: format!("{} (MIDI {current_root})", note_name(current_root)),
+            },
             initial,
             "Exact key root (e.g. D4, F#3, 62) · Enter applies · Esc cancels".into(),
         )
@@ -1132,7 +945,13 @@ impl App {
     pub(crate) fn begin_song_bars_value_input(&mut self, initial: String) -> Result<Outcome> {
         let current_bars = self.doc.project().bars;
         self.open_value_input_state(
-            ValueInputTarget::SongBars { current_bars },
+            ValueInputTarget::SongBars,
+            ValueInputPrompt {
+                title: "Arrangement Length".into(),
+                subtitle: "SONG PROPERTIES".into(),
+                units_hint: format!("whole bars (1..{MAX_BARS})"),
+                current_display: format!("{current_bars} bars"),
+            },
             initial,
             format!("Exact song length (1–{MAX_BARS} bars) · Enter applies · Esc cancels"),
         )
@@ -1144,7 +963,13 @@ impl App {
     ) -> Result<Outcome> {
         let current_bpm = self.config.default_bpm;
         self.open_value_input_state(
-            ValueInputTarget::SettingsDefaultBpm { current_bpm },
+            ValueInputTarget::SettingsDefaultBpm,
+            ValueInputPrompt {
+                title: "Default New-Song Tempo".into(),
+                subtitle: "SETTINGS".into(),
+                units_hint: "20..300 BPM (e.g. 124, 138)".into(),
+                current_display: format!("{current_bpm:.0} BPM"),
+            },
             initial,
             "Exact default tempo (20–300 BPM) · Enter applies · Esc cancels".into(),
         )
@@ -1156,7 +981,13 @@ impl App {
     ) -> Result<Outcome> {
         let current_root = self.config.default_root_midi;
         self.open_value_input_state(
-            ValueInputTarget::SettingsDefaultRoot { current_root },
+            ValueInputTarget::SettingsDefaultRoot,
+            ValueInputPrompt {
+                title: "Default New-Song Key".into(),
+                subtitle: "SETTINGS".into(),
+                units_hint: "Note name (C1–C6, e.g. D4, F3) or MIDI 24–84".into(),
+                current_display: format!("{} (MIDI {current_root})", note_name(current_root)),
+            },
             initial,
             "Exact default root (C1–C6 or MIDI 24–84) · Enter applies · Esc cancels".into(),
         )
@@ -1165,7 +996,16 @@ impl App {
     pub(crate) fn begin_late_tolerance_value_input(&mut self, initial: String) -> Result<Outcome> {
         let current_steps = self.doc.project().timing.late_tolerance_steps;
         self.open_value_input_state(
-            ValueInputTarget::SettingsLateTolerance { current_steps },
+            ValueInputTarget::SettingsLateTolerance,
+            ValueInputPrompt {
+                title: "Late Tolerance".into(),
+                subtitle: "SETTINGS · LIVE TIMING".into(),
+                units_hint: format!("0..{} steps", cadence_core::material::MAX_LATE_TOLERANCE),
+                current_display: format!(
+                    "{current_steps} step{}",
+                    if current_steps == 1 { "" } else { "s" }
+                ),
+            },
             initial,
             format!(
                 "Exact late tolerance (0–{} steps) · Enter applies · Esc cancels",
@@ -1183,11 +1023,15 @@ impl App {
         initial: String,
     ) -> Result<Outcome> {
         self.open_value_input_state(
-            ValueInputTarget::SaveFilterGroove {
-                device,
-                compiled,
-                suggested_id,
-                source_summary,
+            ValueInputTarget::SaveFilterGroove { device, compiled },
+            ValueInputPrompt {
+                title: "Save Filter Groove to Bank".into(),
+                subtitle: "FILTER GROOVE BANK  ·  presets/filter_grooves.json".into(),
+                units_hint: format!(
+                    "Name (auto slot {:02}) or 'NN Name' to target slot 00–127",
+                    suggested_id
+                ),
+                current_display: source_summary,
             },
             initial,
             "Save Filter Groove · type name (Ctrl+u clears) · Enter saves to bank · Esc cancels"
@@ -1238,10 +1082,12 @@ impl App {
                 to_port,
                 to_kind,
                 default_amount,
+            },
+            ValueInputPrompt {
                 title: title.clone(),
                 subtitle,
+                units_hint: units_hint.into(),
                 current_display: format!("default {default_display}"),
-                units_hint,
             },
             String::new(),
             format!("{title} ({default_display}) · type amount or Enter for default · Esc cancels"),
@@ -1265,9 +1111,12 @@ impl App {
                 instrument,
                 zone,
                 module,
+            },
+            ValueInputPrompt {
                 title,
                 subtitle,
-                current_name: current_name.clone(),
+                units_hint: "1–32 printable characters".into(),
+                current_display: current_name.clone(),
             },
             String::new(),
             format!("Rename module '{current_name}' · Enter applies · Esc cancels"),
@@ -1294,9 +1143,12 @@ impl App {
                 instrument,
                 pin_index,
                 target,
+            },
+            ValueInputPrompt {
                 title,
                 subtitle,
-                current_label: current_label.clone(),
+                units_hint: "1–32 printable characters (Quick Panel label)".into(),
+                current_display: current_label.clone(),
             },
             String::new(),
             format!("Rename Quick Pin '{current_label}' · Enter applies · Esc cancels"),
@@ -1351,38 +1203,118 @@ impl App {
         Ok(start_i32)
     }
 
-    fn preview_value_input(&self, target: &ValueInputTarget, raw: &str) -> Result<Option<String>> {
+    /// Single authoritative parser, validator, and live-preview formatter across all
+    /// `ValueInputTarget` domains (shared by keystroke live validation and `Enter` commit).
+    fn parse_value_input(
+        &self,
+        target: &ValueInputTarget,
+        raw: &str,
+        for_commit: bool,
+    ) -> Result<ParsedValueInput> {
         let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            return Ok(None);
-        }
+        let keep = |status: Option<String>| {
+            Ok(ParsedValueInput {
+                preview: None,
+                op: ParsedValueOp::KeepCurrent(status),
+            })
+        };
         match target {
-            ValueInputTarget::NodeValue { unit, .. } => {
-                let v = parse_node_value_input(*unit, trimmed)?;
-                if *unit == ValueUnit::Normalized {
-                    Ok(Some(format!("{:.3} ({:.0}%)", v, v * 100.0)))
-                } else {
-                    Ok(Some(format!("{:+.0} deg", v)))
+            ValueInputTarget::NodeValue {
+                node,
+                step,
+                unit,
+                current_value,
+            } => {
+                if trimmed.is_empty() {
+                    return Ok(ParsedValueInput {
+                        preview: None,
+                        op: ParsedValueOp::NodeValue {
+                            node: *node,
+                            step: *step,
+                            unit: *unit,
+                            value: *current_value,
+                        },
+                    });
                 }
+                let value = parse_node_value_input(*unit, trimmed)?;
+                let preview = if *unit == ValueUnit::Normalized {
+                    format!("{:.3} ({:.0}%)", value, value * 100.0)
+                } else {
+                    format!("{:+.0} deg", value)
+                };
+                Ok(ParsedValueInput {
+                    preview: Some(preview),
+                    op: ParsedValueOp::NodeValue {
+                        node: *node,
+                        step: *step,
+                        unit: *unit,
+                        value,
+                    },
+                })
             }
-            ValueInputTarget::NoteOffset { .. } => {
+            ValueInputTarget::NoteOffset => {
+                if trimmed.is_empty() {
+                    return keep(Some("Kept current sub-step offset".into()));
+                }
                 let offset = crate::editing::parse_sub_step_offset(trimmed)?;
-                Ok(Some(crate::editing::format_sub_step_offset(offset)))
+                Ok(ParsedValueInput {
+                    preview: Some(crate::editing::format_sub_step_offset(offset)),
+                    op: ParsedValueOp::NoteOffset(offset),
+                })
             }
-            ValueInputTarget::Param { address, .. } => {
+            ValueInputTarget::Param { address } => {
+                if trimmed.is_empty() {
+                    return keep(Some("Kept current value".into()));
+                }
                 let native = self.parse_param_native(*address, trimmed)?;
-                Ok(Some(self.describe_param(*address, native)))
+                Ok(ParsedValueInput {
+                    preview: Some(self.describe_param(*address, native)),
+                    op: ParsedValueOp::Param {
+                        address: *address,
+                        native,
+                    },
+                })
             }
-            ValueInputTarget::ZoneField {
-                instrument, field, ..
-            } => self
-                .preview_zone_field_text(*instrument, *field, trimmed)
-                .map(Some),
-            ValueInputTarget::Macro { .. } | ValueInputTarget::DuckDepth { .. } => {
-                let v = parse_percent(trimmed)?;
-                Ok(Some(format!("{:.0}%", v * 100.0)))
+            ValueInputTarget::ZoneField { instrument, field } => {
+                if trimmed.is_empty() {
+                    return keep(Some("Kept current zone value".into()));
+                }
+                let (parsed, preview) = self.parse_zone_field_text(*instrument, *field, trimmed)?;
+                Ok(ParsedValueInput {
+                    preview: Some(preview),
+                    op: ParsedValueOp::ZoneField {
+                        instrument: *instrument,
+                        parsed,
+                    },
+                })
             }
-            ValueInputTarget::DuckRecovery { .. } => {
+            ValueInputTarget::Macro { index } => {
+                if trimmed.is_empty() {
+                    return keep(Some("Kept current macro value".into()));
+                }
+                let value = parse_percent(trimmed)?;
+                Ok(ParsedValueInput {
+                    preview: Some(format!("{:.0}%", value * 100.0)),
+                    op: ParsedValueOp::Macro {
+                        index: *index,
+                        value,
+                    },
+                })
+            }
+            ValueInputTarget::DuckDepth { duck } => {
+                if trimmed.is_empty() {
+                    return keep(Some("Kept current duck depth".into()));
+                }
+                let depth = parse_percent(trimmed)?;
+                Ok(ParsedValueInput {
+                    preview: Some(format!("{:.0}%", depth * 100.0)),
+                    op: ParsedValueOp::DuckDepth { duck: *duck, depth },
+                })
+            }
+            ValueInputTarget::DuckRecovery { duck } => {
+                if trimmed.is_empty() {
+                    return keep(Some("Kept current duck recovery".into()));
+                }
                 let ms = crate::param_ops::parse_ms(trimmed)?;
                 ensure!(
                     ms.is_finite()
@@ -1393,14 +1325,29 @@ impl App {
                     cadence_core::mixer::DUCK_RECOVERY_MIN_MS,
                     cadence_core::mixer::DUCK_RECOVERY_MAX_MS
                 );
-                Ok(Some(format!("{ms:.0}ms")))
+                Ok(ParsedValueInput {
+                    preview: Some(format!("{ms:.0}ms")),
+                    op: ParsedValueOp::DuckRecovery { duck: *duck, ms },
+                })
             }
-            ValueInputTarget::PlacementStart { placement, .. } => {
-                let start_i32 = self.resolve_placement_start_input(*placement, trimmed)?;
+            ValueInputTarget::PlacementStart { placement } => {
+                if trimmed.is_empty() {
+                    return keep(Some("Kept current placement start".into()));
+                }
+                let start_step = self.resolve_placement_start_input(*placement, trimmed)?;
                 let block = self.block(*placement).context("Placement missing")?;
-                Ok(Some(self.format_placement_starts(start_i32, block.home)))
+                Ok(ParsedValueInput {
+                    preview: Some(self.format_placement_starts(start_step, block.home)),
+                    op: ParsedValueOp::PlacementStart {
+                        placement: *placement,
+                        start_step,
+                    },
+                })
             }
-            ValueInputTarget::PlacementLength { placement, .. } => {
+            ValueInputTarget::PlacementLength { placement } => {
+                if trimmed.is_empty() {
+                    return keep(Some("Kept current placement length".into()));
+                }
                 let block = self.block(*placement).context("Placement missing")?;
                 let meter = self.block_time_signature(&block);
                 let length = drafts::form::parse_bar_duration_steps(trimmed, meter)?;
@@ -1420,7 +1367,7 @@ impl App {
                     "Placement cannot extend past the {MAX_BARS}-bar arrangement limit"
                 );
                 let spb = meter.steps_per_bar() as u32;
-                let label = if length.is_multiple_of(spb) {
+                let preview = if length.is_multiple_of(spb) {
                     let bars = length / spb;
                     format!(
                         "{bars} bar{} ({length} steps)",
@@ -1429,9 +1376,19 @@ impl App {
                 } else {
                     format!("{length} steps")
                 };
-                Ok(Some(label))
+                let resize = i64::from(length) - i64::from(block.length_steps());
+                Ok(ParsedValueInput {
+                    preview: Some(preview),
+                    op: ParsedValueOp::PlacementLength {
+                        placement: *placement,
+                        resize,
+                    },
+                })
             }
-            ValueInputTarget::PlacementOffset { .. } => {
+            ValueInputTarget::PlacementOffset { placement } => {
+                if trimmed.is_empty() {
+                    return keep(Some("Kept current placement offset".into()));
+                }
                 let offset: i32 = trimmed
                     .parse()
                     .context("Enter a signed integer step offset")?;
@@ -1439,33 +1396,93 @@ impl App {
                     offset.unsigned_abs() <= 1_048_576,
                     "Offset must be within ±1048576 steps"
                 );
-                Ok(Some(format!("{offset:+} steps")))
+                Ok(ParsedValueInput {
+                    preview: Some(format!("{offset:+} steps")),
+                    op: ParsedValueOp::PlacementOffset {
+                        placement: *placement,
+                        offset,
+                    },
+                })
             }
-            ValueInputTarget::PlacementVoice { slot, .. } => {
-                if is_clear_keyword(trimmed) {
-                    return Ok(Some("Reset to inherited/default".into()));
+            ValueInputTarget::PlacementVoice { placement, slot } => {
+                if trimmed.is_empty() {
+                    return keep(Some(format!(
+                        "Kept current placement {}",
+                        slot.label().to_lowercase()
+                    )));
                 }
-                let v = slot.parse_native(trimmed)?;
-                Ok(Some(slot.format_native(v)))
+                let (value, preview) = if is_clear_keyword(trimmed) {
+                    (None, "Reset to inherited/default".into())
+                } else {
+                    let v = slot.parse_native(trimmed)?;
+                    (Some(v), slot.format_native(v))
+                };
+                Ok(ParsedValueInput {
+                    preview: Some(preview),
+                    op: ParsedValueOp::PlacementVoice {
+                        placement: *placement,
+                        slot: *slot,
+                        value,
+                    },
+                })
             }
-            ValueInputTarget::SectionValue { address, .. }
-            | ValueInputTarget::InstanceValue { address, .. } => {
-                if is_clear_keyword(trimmed) {
-                    return Ok(Some("Unpin (inherit)".into()));
+            ValueInputTarget::SectionValue { section, address } => {
+                if trimmed.is_empty() {
+                    return keep(Some("Kept current section value".into()));
                 }
-                let native = self.parse_param_native(*address, trimmed)?;
-                Ok(Some(self.describe_param(*address, native)))
+                let (value, preview) = if is_clear_keyword(trimmed) {
+                    (None, "Unpin (inherit)".into())
+                } else {
+                    let native = self.parse_param_native(*address, trimmed)?;
+                    (Some(native), self.describe_param(*address, native))
+                };
+                Ok(ParsedValueInput {
+                    preview: Some(preview),
+                    op: ParsedValueOp::SectionValue {
+                        section: *section,
+                        address: *address,
+                        value,
+                    },
+                })
             }
-            ValueInputTarget::CueBar { max_bars, .. } => {
+            ValueInputTarget::InstanceValue { instance, address } => {
+                if trimmed.is_empty() {
+                    return keep(Some("Kept current instance value".into()));
+                }
+                let (value, preview) = if is_clear_keyword(trimmed) {
+                    (None, "Unpin (inherit)".into())
+                } else {
+                    let native = self.parse_param_native(*address, trimmed)?;
+                    (Some(native), self.describe_param(*address, native))
+                };
+                Ok(ParsedValueInput {
+                    preview: Some(preview),
+                    op: ParsedValueOp::InstanceValue {
+                        instance: *instance,
+                        address: *address,
+                        value,
+                    },
+                })
+            }
+            ValueInputTarget::CueBar { max_bars } => {
+                if trimmed.is_empty() {
+                    return keep(Some("Playback position unchanged".into()));
+                }
                 let bar: usize = trimmed
                     .trim_start_matches(['b', 'B'])
                     .trim()
                     .parse()
                     .context("Enter a 1-based bar number")?;
                 ensure!((1..=*max_bars).contains(&bar), "Bar must be 1..{max_bars}");
-                Ok(Some(format!("Cue → Bar {bar}")))
+                Ok(ParsedValueInput {
+                    preview: Some(format!("Cue → Bar {bar}")),
+                    op: ParsedValueOp::CueBar(bar),
+                })
             }
-            ValueInputTarget::AudioLatencyTrim { .. } => {
+            ValueInputTarget::AudioLatencyTrim => {
+                if trimmed.is_empty() {
+                    return keep(None);
+                }
                 let ms = crate::param_ops::parse_ms(trimmed)?;
                 ensure!(
                     (cadence_core::runtime::MIN_AUDIO_LATENCY_TRIM_MS
@@ -1473,9 +1490,15 @@ impl App {
                         .contains(&ms),
                     "Latency trim must be -250..+250 ms"
                 );
-                Ok(Some(format!("{ms:+.1} ms")))
+                Ok(ParsedValueInput {
+                    preview: Some(format!("{ms:+.1} ms")),
+                    op: ParsedValueOp::AudioLatencyTrim(ms),
+                })
             }
-            ValueInputTarget::SongBpm { .. } => {
+            ValueInputTarget::SongBpm => {
+                if trimmed.is_empty() {
+                    return keep(None);
+                }
                 let bpm: f64 = trimmed
                     .trim_end_matches("bpm")
                     .trim_end_matches("BPM")
@@ -1486,29 +1509,48 @@ impl App {
                     bpm.is_finite() && (20.0..=300.0).contains(&bpm),
                     "Tempo must be 20..300 BPM"
                 );
-                Ok(Some(format!("{bpm:.1} BPM")))
+                Ok(ParsedValueInput {
+                    preview: Some(format!("{bpm:.1} BPM")),
+                    op: ParsedValueOp::SongBpm(bpm),
+                })
             }
-            ValueInputTarget::SongTimeSignature { .. } => {
-                let ts = TimeSignature::parse(trimmed)?;
-                Ok(Some(format!(
-                    "{} ({} steps/bar)",
-                    ts.label(),
-                    ts.steps_per_bar()
-                )))
-            }
-            ValueInputTarget::SectionTimeSignature { .. } => {
-                if is_clear_keyword(trimmed) || trimmed.eq_ignore_ascii_case("song") {
-                    let song = self.doc.project().time_signature;
-                    return Ok(Some(format!("Inherit ({})", song.label())));
+            ValueInputTarget::SongTimeSignature => {
+                if trimmed.is_empty() {
+                    return keep(None);
                 }
                 let ts = TimeSignature::parse(trimmed)?;
-                Ok(Some(format!(
-                    "{} ({} steps/bar)",
-                    ts.label(),
-                    ts.steps_per_bar()
-                )))
+                Ok(ParsedValueInput {
+                    preview: Some(format!("{} ({} steps/bar)", ts.label(), ts.steps_per_bar())),
+                    op: ParsedValueOp::SongTimeSignature(ts),
+                })
             }
-            ValueInputTarget::SongKeyRoot { .. } => {
+            ValueInputTarget::SectionTimeSignature { section } => {
+                if trimmed.is_empty() {
+                    return keep(Some("Kept current section meter".into()));
+                }
+                let (time_signature, preview) =
+                    if is_clear_keyword(trimmed) || trimmed.eq_ignore_ascii_case("song") {
+                        let song = self.doc.project().time_signature;
+                        (None, format!("Inherit ({})", song.label()))
+                    } else {
+                        let ts = TimeSignature::parse(trimmed)?;
+                        (
+                            Some(ts),
+                            format!("{} ({} steps/bar)", ts.label(), ts.steps_per_bar()),
+                        )
+                    };
+                Ok(ParsedValueInput {
+                    preview: Some(preview),
+                    op: ParsedValueOp::SectionTimeSignature {
+                        section: *section,
+                        time_signature,
+                    },
+                })
+            }
+            ValueInputTarget::SongKeyRoot => {
+                if trimmed.is_empty() {
+                    return keep(None);
+                }
                 let midi = if let Ok(n) = trimmed.parse::<u8>() {
                     ensure!(n <= 127, "MIDI note must be 0..127");
                     n
@@ -1516,9 +1558,15 @@ impl App {
                     parse_root_midi(trimmed)
                         .context("Enter note name (e.g. D4, F#3) or MIDI 0–127")?
                 };
-                Ok(Some(format!("{} (MIDI {midi})", note_name(midi))))
+                Ok(ParsedValueInput {
+                    preview: Some(format!("{} (MIDI {midi})", note_name(midi))),
+                    op: ParsedValueOp::SongKeyRoot(midi),
+                })
             }
-            ValueInputTarget::SongBars { .. } => {
+            ValueInputTarget::SongBars => {
+                if trimmed.is_empty() {
+                    return keep(None);
+                }
                 let bars: usize = trimmed
                     .trim_end_matches("bars")
                     .trim_end_matches("bar")
@@ -1530,10 +1578,16 @@ impl App {
                     "Song length must be 1..{MAX_BARS} bars"
                 );
                 let steps = self.doc.project().bar_map().bar_start(bars);
-                Ok(Some(format!("{bars} bars ({steps} steps)")))
+                Ok(ParsedValueInput {
+                    preview: Some(format!("{bars} bars ({steps} steps)")),
+                    op: ParsedValueOp::SongBars(bars),
+                })
             }
-            ValueInputTarget::SettingsDefaultBpm { .. } => {
+            ValueInputTarget::SettingsDefaultBpm => {
                 use cadence_core::config::{MAX_DEFAULT_BPM, MIN_DEFAULT_BPM};
+                if trimmed.is_empty() {
+                    return keep(None);
+                }
                 let bpm: f64 = trimmed
                     .trim_end_matches("bpm")
                     .trim_end_matches("BPM")
@@ -1544,10 +1598,16 @@ impl App {
                     bpm.is_finite() && (MIN_DEFAULT_BPM..=MAX_DEFAULT_BPM).contains(&bpm),
                     "Default tempo must be {MIN_DEFAULT_BPM}..{MAX_DEFAULT_BPM} BPM"
                 );
-                Ok(Some(format!("{bpm:.0} BPM")))
+                Ok(ParsedValueInput {
+                    preview: Some(format!("{bpm:.0} BPM")),
+                    op: ParsedValueOp::SettingsDefaultBpm(bpm),
+                })
             }
-            ValueInputTarget::SettingsDefaultRoot { .. } => {
+            ValueInputTarget::SettingsDefaultRoot => {
                 use cadence_core::config::{MAX_DEFAULT_ROOT_MIDI, MIN_DEFAULT_ROOT_MIDI};
+                if trimmed.is_empty() {
+                    return keep(None);
+                }
                 let midi = if let Ok(n) = trimmed.parse::<u8>() {
                     n
                 } else {
@@ -1558,75 +1618,175 @@ impl App {
                     (MIN_DEFAULT_ROOT_MIDI..=MAX_DEFAULT_ROOT_MIDI).contains(&midi),
                     "Default root must be MIDI {MIN_DEFAULT_ROOT_MIDI}..{MAX_DEFAULT_ROOT_MIDI} (C1–C6)"
                 );
-                Ok(Some(format!("{} (MIDI {midi})", note_name(midi))))
+                Ok(ParsedValueInput {
+                    preview: Some(format!("{} (MIDI {midi})", note_name(midi))),
+                    op: ParsedValueOp::SettingsDefaultRoot(midi),
+                })
             }
-            ValueInputTarget::SettingsLateTolerance { .. } => {
+            ValueInputTarget::SettingsLateTolerance => {
+                if trimmed.is_empty() {
+                    return keep(None);
+                }
                 let steps = parse_late_tolerance_steps(trimmed)?;
-                Ok(Some(format!(
-                    "{steps} step{}",
-                    if steps == 1 { "" } else { "s" }
-                )))
+                Ok(ParsedValueInput {
+                    preview: Some(format!("{steps} step{}", if steps == 1 { "" } else { "s" })),
+                    op: ParsedValueOp::SettingsLateTolerance(steps),
+                })
             }
-            ValueInputTarget::SaveFilterGroove { compiled, .. } => {
+            ValueInputTarget::SaveFilterGroove { device, compiled } => {
+                if trimmed.is_empty() && !for_commit {
+                    return keep(None);
+                }
                 let (id, preset, _, replacing) =
                     self.plan_save_filter_groove(*compiled, trimmed)?;
                 let verb = if replacing { "Update" } else { "Save" };
-                Ok(Some(format!(
-                    "{verb} slot {id:02} → '{}' (1/{} · {}st)",
-                    preset.name, preset.resolution, preset.length
-                )))
+                Ok(ParsedValueInput {
+                    preview: Some(format!(
+                        "{verb} slot {id:02} → '{}' (1/{} · {}st)",
+                        preset.name, preset.resolution, preset.length
+                    )),
+                    op: ParsedValueOp::SaveFilterGroove {
+                        device: *device,
+                        compiled: *compiled,
+                        raw_name: trimmed.to_string(),
+                    },
+                })
             }
             ValueInputTarget::RackConnectCable {
-                to_kind, to_port, ..
+                instrument,
+                zone,
+                from_module,
+                to_module,
+                to_port,
+                to_kind,
+                default_amount,
             } => {
-                let amount = cadence_core::rack::parse_cable_amount(*to_kind, *to_port, trimmed)?;
-                Ok(Some(cadence_core::rack::format_cable_amount(
-                    *to_kind, *to_port, amount,
-                )))
+                let (amount, preview) = if trimmed.is_empty() {
+                    (*default_amount, None)
+                } else {
+                    let amt = cadence_core::rack::parse_cable_amount(*to_kind, *to_port, trimmed)?;
+                    (
+                        amt,
+                        Some(cadence_core::rack::format_cable_amount(
+                            *to_kind, *to_port, amt,
+                        )),
+                    )
+                };
+                Ok(ParsedValueInput {
+                    preview,
+                    op: ParsedValueOp::RackConnectCable {
+                        instrument: *instrument,
+                        zone: *zone,
+                        from_module: *from_module,
+                        to_module: *to_module,
+                        to_port: *to_port,
+                        amount,
+                    },
+                })
             }
-            ValueInputTarget::RackRenameModule { .. } => {
-                let clean = drafts::form::validate_printable_name("Module", trimmed, 32)?;
-                Ok(Some(clean))
-            }
-            ValueInputTarget::RackRenamePin { .. } => {
-                let clean = drafts::form::validate_printable_name("Pin label", trimmed, 32)?;
-                Ok(Some(clean))
-            }
-            ValueInputTarget::SampleSliceLabel { .. } => {
+            ValueInputTarget::RackRenameModule {
+                instrument,
+                zone,
+                module,
+            } => {
                 if trimmed.is_empty() {
-                    return Ok(Some("(clear label)".into()));
+                    return keep(Some("Kept current module name".into()));
                 }
-                let clean = drafts::form::validate_printable_name("Slice label", trimmed, 48)?;
-                Ok(Some(clean))
+                let clean = drafts::form::validate_printable_name("Module", trimmed, 32)?;
+                Ok(ParsedValueInput {
+                    preview: Some(clean.clone()),
+                    op: ParsedValueOp::RackRenameModule {
+                        instrument: *instrument,
+                        zone: *zone,
+                        module: *module,
+                        name: clean,
+                    },
+                })
             }
-            ValueInputTarget::SampleToolbar { field, .. } => match field {
-                SampleToolbarField::Sensitivity => {
-                    let norm = parse_sample_sensitivity(trimmed)?;
-                    Ok(Some(format!("{:.0}%", norm * 100.0)))
+            ValueInputTarget::RackRenamePin {
+                instrument,
+                pin_index,
+                target,
+            } => {
+                if trimmed.is_empty() {
+                    return keep(Some("Kept current Quick Pin label".into()));
                 }
-                SampleToolbarField::MinGap => {
-                    let v: f32 = trimmed
-                        .trim_end_matches("ms")
-                        .trim()
-                        .parse()
-                        .context("Enter 10..500 ms")?;
-                    ensure!((10.0..=500.0).contains(&v), "Min gap must be 10..500 ms");
-                    Ok(Some(format!("{v:.0}ms")))
+                let clean = drafts::form::validate_printable_name("Pin label", trimmed, 32)?;
+                Ok(ParsedValueInput {
+                    preview: Some(clean.clone()),
+                    op: ParsedValueOp::RackRenamePin {
+                        instrument: *instrument,
+                        pin_index: *pin_index,
+                        target: *target,
+                        label: clean,
+                    },
+                })
+            }
+            ValueInputTarget::SampleSliceLabel {
+                instrument,
+                zone,
+                module,
+                slice_index,
+            } => {
+                let (label, preview) = if trimmed.is_empty() {
+                    (None, None)
+                } else {
+                    let clean = drafts::form::validate_printable_name("Slice label", trimmed, 48)?;
+                    (Some(clean.clone()), Some(clean))
+                };
+                Ok(ParsedValueInput {
+                    preview,
+                    op: ParsedValueOp::SampleSliceLabel {
+                        instrument: *instrument,
+                        zone: *zone,
+                        module: *module,
+                        slice_index: *slice_index,
+                        label,
+                    },
+                })
+            }
+            ValueInputTarget::SampleToolbar { field } => {
+                if trimmed.is_empty() {
+                    return keep(None);
                 }
-                SampleToolbarField::GridDivisions => {
-                    let n: usize = trimmed.parse().context("Enter integer 2..32")?;
-                    ensure!((2..=32).contains(&n), "Grid divisions must be 2..32");
-                    Ok(Some(format!("{n} slices")))
+                match field {
+                    SampleToolbarField::Sensitivity => {
+                        let norm = parse_sample_sensitivity(trimmed)?;
+                        Ok(ParsedValueInput {
+                            preview: Some(format!("{:.0}%", norm * 100.0)),
+                            op: ParsedValueOp::SampleToolbarSensitivity(norm),
+                        })
+                    }
+                    SampleToolbarField::MinGap => {
+                        let v: f32 = trimmed
+                            .trim_end_matches("ms")
+                            .trim()
+                            .parse()
+                            .context("Enter 10..500 ms")?;
+                        ensure!((10.0..=500.0).contains(&v), "Min gap must be 10..500 ms");
+                        Ok(ParsedValueInput {
+                            preview: Some(format!("{v:.0}ms")),
+                            op: ParsedValueOp::SampleToolbarMinGap(v),
+                        })
+                    }
+                    SampleToolbarField::GridDivisions => {
+                        let n: usize = trimmed.parse().context("Enter integer 2..32")?;
+                        ensure!((2..=32).contains(&n), "Grid divisions must be 2..32");
+                        Ok(ParsedValueInput {
+                            preview: Some(format!("{n} slices")),
+                            op: ParsedValueOp::SampleToolbarGridDivisions(n),
+                        })
+                    }
+                    _ => keep(None),
                 }
-                _ => Ok(None),
-            },
+            }
         }
     }
 
     fn refresh_value_input_validation(&self, state: &mut ValueInput) {
-        match self.preview_value_input(&state.target, &state.text) {
-            Ok(preview) => {
-                state.live_preview = preview;
+        match self.parse_value_input(&state.target, &state.text, false) {
+            Ok(parsed) => {
+                state.live_preview = parsed.preview;
                 state.error = None;
             }
             Err(err) => {
@@ -1708,28 +1868,33 @@ impl App {
     }
 
     fn commit_value_input(&mut self, input: &ValueInput) -> Result<Outcome> {
-        let trimmed = input.text.trim();
-        match &input.target {
-            ValueInputTarget::NodeValue {
+        let parsed = self.parse_value_input(&input.target, &input.text, true)?;
+        self.apply_parsed_value_op(parsed.op)
+    }
+
+    fn apply_parsed_value_op(&mut self, op: ParsedValueOp) -> Result<Outcome> {
+        match op {
+            ParsedValueOp::KeepCurrent(status) => {
+                if let Some(msg) = status {
+                    self.status = msg;
+                }
+                Ok(Outcome::default())
+            }
+            ParsedValueOp::NodeValue {
                 node,
                 step,
                 unit,
-                current_value,
+                value,
             } => {
-                let value = if trimmed.is_empty() {
-                    *current_value
-                } else {
-                    parse_node_value_input(*unit, trimmed)?
-                };
                 ensure!(
-                    self.node(*node).is_some_and(
-                        |n| matches!(&n.body, NodeBody::Values { unit: u, .. } if u == unit)
+                    self.node(node).is_some_and(
+                        |n| matches!(&n.body, NodeBody::Values { unit: u, .. } if *u == unit)
                     ),
                     "The value source changed; cancel and reopen the field"
                 );
                 let edit = Edit::SetValue {
-                    node: *node,
-                    step: *step as u32,
+                    node,
+                    step: step as u32,
                     value: Some(value),
                 };
                 let outcome = self.apply(Action::Edit { edit: edit.clone() })?;
@@ -1739,285 +1904,131 @@ impl App {
                 self.status = format!("Value committed at step {} / offset {step}", step + 1);
                 Ok(outcome)
             }
-            ValueInputTarget::NoteOffset { .. } => {
-                if trimmed.is_empty() {
-                    self.status = "Kept current sub-step offset".into();
-                    return Ok(Outcome::default());
-                }
-                let offset = crate::editing::parse_sub_step_offset(trimmed)?;
-                self.set_selected_voice_offset(offset)
-            }
-            ValueInputTarget::Param { address, .. } => {
-                if trimmed.is_empty() {
-                    self.status = "Kept current value".into();
-                    return Ok(Outcome::default());
-                }
-                let native = self.parse_param_native(*address, trimmed)?;
-                // A value typed into a control that a curve drives rides it.
-                if let Some(target) = self.driven_target(*address) {
+            ParsedValueOp::NoteOffset(offset) => self.set_selected_voice_offset(offset),
+            ParsedValueOp::Param { address, native } => {
+                if let Some(target) = self.driven_target(address) {
                     let norm = self
-                        .normalized_for_native(*address, native)
+                        .normalized_for_native(address, native)
                         .context("That value has no position on the control")?;
-                    let (_, name) = self.format_macro_target(*address);
+                    let (_, name) = self.format_macro_target(address);
                     return self.ride(target, &name, norm);
                 }
                 let out = self.apply(Action::SetParam {
-                    address: *address,
+                    address,
                     value: native,
                 })?;
-                self.append_macro_override_status(*address);
+                self.append_macro_override_status(address);
                 Ok(out)
             }
-            ValueInputTarget::ZoneField {
-                instrument, field, ..
-            } => {
-                if trimmed.is_empty() {
-                    self.status = "Kept current zone value".into();
-                    return Ok(Outcome::default());
-                }
-                self.apply_zone_field_text(*instrument, *field, trimmed)
+            ParsedValueOp::ZoneField { instrument, parsed } => {
+                self.commit_parsed_zone_field(instrument, parsed)
             }
-            ValueInputTarget::Macro { index, .. } => {
-                if trimmed.is_empty() {
-                    self.status = "Kept current macro value".into();
-                    return Ok(Outcome::default());
-                }
-                let val = parse_percent(trimmed)?;
-                self.set_macro_by_hand(*index, val, false)
-            }
-            ValueInputTarget::DuckDepth { duck, .. } => {
-                if trimmed.is_empty() {
-                    self.status = "Kept current duck depth".into();
-                    return Ok(Outcome::default());
-                }
-                let depth = parse_percent(trimmed)?;
+            ParsedValueOp::Macro { index, value } => self.set_macro_by_hand(index, value, false),
+            ParsedValueOp::DuckDepth { duck, depth } => {
                 let mut updated = self
                     .doc
                     .project()
                     .ducks
                     .iter()
-                    .find(|d| d.id == *duck)
+                    .find(|d| d.id == duck)
                     .context("Duck missing")?
                     .clone();
                 updated.depth = depth;
                 let label = format!("{} depth → {:.0}%", updated.name, updated.depth * 100.0);
                 self.commit(vec![Edit::PutDuck { duck: updated }], label)
             }
-            ValueInputTarget::DuckRecovery { duck, .. } => {
-                if trimmed.is_empty() {
-                    self.status = "Kept current duck recovery".into();
-                    return Ok(Outcome::default());
-                }
-                let ms = crate::param_ops::parse_ms(trimmed)?;
-                ensure!(
-                    ms.is_finite()
-                        && (cadence_core::mixer::DUCK_RECOVERY_MIN_MS
-                            ..=cadence_core::mixer::DUCK_RECOVERY_MAX_MS)
-                            .contains(&ms),
-                    "Duck recovery must be {:.0}..{:.0} ms",
-                    cadence_core::mixer::DUCK_RECOVERY_MIN_MS,
-                    cadence_core::mixer::DUCK_RECOVERY_MAX_MS
-                );
+            ParsedValueOp::DuckRecovery { duck, ms } => {
                 let mut updated = self
                     .doc
                     .project()
                     .ducks
                     .iter()
-                    .find(|d| d.id == *duck)
+                    .find(|d| d.id == duck)
                     .context("Duck missing")?
                     .clone();
                 updated.recovery_ms = ms;
                 let label = format!("{} recovery → {:.0}ms", updated.name, updated.recovery_ms);
                 self.commit(vec![Edit::PutDuck { duck: updated }], label)
             }
-            ValueInputTarget::PlacementStart { placement, .. } => {
-                if trimmed.is_empty() {
-                    self.status = "Kept current placement start".into();
-                    return Ok(Outcome::default());
-                }
-                let start_i32 = self.resolve_placement_start_input(*placement, trimmed)?;
-                let block = self.block(*placement).context("Placement missing")?;
-                if start_i32 == block.start_step() {
+            ParsedValueOp::PlacementStart {
+                placement,
+                start_step,
+            } => {
+                let block = self.block(placement).context("Placement missing")?;
+                if start_step == block.start_step() {
                     self.status = "Kept current placement start".into();
                     return Ok(Outcome::default());
                 }
                 let length = i64::from(block.length_steps());
-                self.set_placement_span(*placement, i64::from(start_i32), length, true, true, false)
+                self.set_placement_span(placement, i64::from(start_step), length, true, true, false)
             }
-            ValueInputTarget::PlacementLength { placement, .. } => {
-                if trimmed.is_empty() {
-                    self.status = "Kept current placement length".into();
-                    return Ok(Outcome::default());
-                }
-                let block = self.block(*placement).context("Placement missing")?;
-                let meter = self.block_time_signature(&block);
-                let length = drafts::form::parse_bar_duration_steps(trimmed, meter)?;
-                let current_length = block.length_steps();
-                let resize = i64::from(length) - i64::from(current_length);
+            ParsedValueOp::PlacementLength { placement, resize } => {
                 if resize == 0 {
                     self.status = "Kept current placement length".into();
                     return Ok(Outcome::default());
                 }
-                self.reshape_placement(*placement, 0, resize, false)
+                self.reshape_placement(placement, 0, resize, false)
             }
-            ValueInputTarget::PlacementOffset { placement, .. } => {
-                if trimmed.is_empty() {
-                    self.status = "Kept current placement offset".into();
-                    return Ok(Outcome::default());
-                }
-                let offset: i32 = trimmed
-                    .parse()
-                    .context("Enter a signed integer step offset")?;
-                ensure!(
-                    offset.unsigned_abs() <= 1_048_576,
-                    "Offset must be within ±1048576 steps"
-                );
+            ParsedValueOp::PlacementOffset { placement, offset } => {
                 let phase = self
-                    .block(*placement)
+                    .block(placement)
                     .context("Placement missing")?
                     .phase()
                     .context("Silence block has no offset")?;
                 self.commit(
-                    vec![self.put_placement_clock(*placement, phase, offset)?],
+                    vec![self.put_placement_clock(placement, phase, offset)?],
                     format!("Placement offset → {offset:+} steps"),
                 )
             }
-            ValueInputTarget::PlacementVoice {
-                placement, slot, ..
+            ParsedValueOp::PlacementVoice {
+                placement,
+                slot,
+                value,
             } => {
-                if trimmed.is_empty() {
-                    self.status = format!("Kept current placement {}", slot.label().to_lowercase());
-                    return Ok(Outcome::default());
-                }
-                let (lane, mut pl) = self.placement(*placement).context("Placement missing")?;
+                let (lane, mut pl) = self.placement(placement).context("Placement missing")?;
                 let lane_id = lane.id;
-                let (next, label) = if is_clear_keyword(trimmed) {
-                    (None, format!("Reset placement {} → default", slot.label()))
-                } else {
-                    let v = slot.parse_native(trimmed)?;
-                    (
-                        Some(v),
-                        format!("Placement {} → {}", slot.label(), slot.format_native(v)),
-                    )
+                let label = match value {
+                    Some(v) => format!("Placement {} → {}", slot.label(), slot.format_native(v)),
+                    None => format!("Reset placement {} → default", slot.label()),
                 };
-                pl.voice.set_slot(*slot, next)?;
+                pl.voice.set_slot(slot, value)?;
                 self.commit(vec![self.put_placement(lane_id, pl)?], label)
             }
-            ValueInputTarget::SectionValue {
-                section, address, ..
-            } => {
-                if trimmed.is_empty() {
-                    self.status = "Kept current section value".into();
-                    return Ok(Outcome::default());
-                }
-                let value = if is_clear_keyword(trimmed) {
-                    None
-                } else {
-                    Some(self.parse_param_native(*address, trimmed)?)
-                };
-                self.apply(Action::SetSectionValue {
-                    section: *section,
-                    address: *address,
-                    value,
-                })
-            }
-            ValueInputTarget::InstanceValue {
-                instance, address, ..
-            } => {
-                if trimmed.is_empty() {
-                    self.status = "Kept current instance value".into();
-                    return Ok(Outcome::default());
-                }
-                let value = if is_clear_keyword(trimmed) {
-                    None
-                } else {
-                    Some(self.parse_param_native(*address, trimmed)?)
-                };
-                self.apply(Action::SetInstanceValue {
-                    instance: *instance,
-                    address: *address,
-                    value,
-                })
-            }
-            ValueInputTarget::CueBar { max_bars, .. } => {
-                if trimmed.is_empty() {
-                    self.status = "Playback position unchanged".into();
-                    return Ok(Outcome::default());
-                }
-                let bar: usize = trimmed
-                    .trim_start_matches(['b', 'B'])
-                    .trim()
-                    .parse()
-                    .context("Enter a 1-based bar number")?;
-                ensure!((1..=*max_bars).contains(&bar), "Bar must be 1..{max_bars}");
-                self.apply(Action::CueBar { bar: bar - 1 })
-            }
-            ValueInputTarget::AudioLatencyTrim { .. } => {
-                if trimmed.is_empty() {
-                    return Ok(Outcome::default());
-                }
-                let ms = crate::param_ops::parse_ms(trimmed)?;
-                ensure!(
-                    (cadence_core::runtime::MIN_AUDIO_LATENCY_TRIM_MS
-                        ..=cadence_core::runtime::MAX_AUDIO_LATENCY_TRIM_MS)
-                        .contains(&ms),
-                    "Latency trim must be -250..+250 ms"
-                );
-                Ok(self.set_audio_latency_trim_ms(ms))
-            }
-            ValueInputTarget::SongBpm { .. } => {
-                if trimmed.is_empty() {
-                    return Ok(Outcome::default());
-                }
-                let bpm: f64 = trimmed
-                    .trim_end_matches("bpm")
-                    .trim_end_matches("BPM")
-                    .trim()
-                    .parse()
-                    .context("Enter BPM between 20 and 300")?;
-                ensure!(
-                    bpm.is_finite() && (20.0..=300.0).contains(&bpm),
-                    "Tempo must be 20..300 BPM"
-                );
-                self.commit(
-                    vec![Edit::SetTempo { bpm }],
-                    format!("Tempo → {bpm:.1} BPM"),
-                )
-            }
-            ValueInputTarget::SongTimeSignature { .. } => {
-                if trimmed.is_empty() {
-                    return Ok(Outcome::default());
-                }
-                let time_signature = TimeSignature::parse(trimmed)?;
+            ParsedValueOp::SectionValue {
+                section,
+                address,
+                value,
+            } => self.apply(Action::SetSectionValue {
+                section,
+                address,
+                value,
+            }),
+            ParsedValueOp::InstanceValue {
+                instance,
+                address,
+                value,
+            } => self.apply(Action::SetInstanceValue {
+                instance,
+                address,
+                value,
+            }),
+            ParsedValueOp::CueBar(bar) => self.apply(Action::CueBar { bar: bar - 1 }),
+            ParsedValueOp::AudioLatencyTrim(ms) => Ok(self.set_audio_latency_trim_ms(ms)),
+            ParsedValueOp::SongBpm(bpm) => self.commit(
+                vec![Edit::SetTempo { bpm }],
+                format!("Tempo → {bpm:.1} BPM"),
+            ),
+            ParsedValueOp::SongTimeSignature(time_signature) => {
                 self.apply(Action::SetTimeSignature { time_signature })
             }
-            ValueInputTarget::SectionTimeSignature { section, .. } => {
-                if trimmed.is_empty() {
-                    self.status = "Kept current section meter".into();
-                    return Ok(Outcome::default());
-                }
-                let time_signature =
-                    if is_clear_keyword(trimmed) || trimmed.eq_ignore_ascii_case("song") {
-                        None
-                    } else {
-                        Some(TimeSignature::parse(trimmed)?)
-                    };
-                self.apply(Action::SetSectionTimeSignature {
-                    section: *section,
-                    time_signature,
-                })
-            }
-            ValueInputTarget::SongKeyRoot { .. } => {
-                if trimmed.is_empty() {
-                    return Ok(Outcome::default());
-                }
-                let root_midi = if let Ok(n) = trimmed.parse::<u8>() {
-                    ensure!(n <= 127, "MIDI note must be 0..127");
-                    n
-                } else {
-                    parse_root_midi(trimmed)
-                        .context("Enter note name (e.g. D4, F#3) or MIDI 0–127")?
-                };
+            ParsedValueOp::SectionTimeSignature {
+                section,
+                time_signature,
+            } => self.apply(Action::SetSectionTimeSignature {
+                section,
+                time_signature,
+            }),
+            ParsedValueOp::SongKeyRoot(root_midi) => {
                 let scale = self.doc.project().scale.clone();
                 let label = format!(
                     "Key → {} {}",
@@ -2026,70 +2037,23 @@ impl App {
                 );
                 self.commit(vec![Edit::SetKey { root_midi, scale }], label)
             }
-            ValueInputTarget::SongBars { .. } => {
-                if trimmed.is_empty() {
-                    return Ok(Outcome::default());
-                }
-                let bars: usize = trimmed
-                    .trim_end_matches("bars")
-                    .trim_end_matches("bar")
-                    .trim()
-                    .parse()
-                    .context("Enter a positive whole number of bars")?;
-                ensure!(
-                    (1..=MAX_BARS).contains(&bars),
-                    "Song length must be 1..{MAX_BARS} bars"
-                );
-                self.commit(
-                    vec![Edit::SetBars { bars }],
-                    format!("Arrangement length → {bars} bars"),
-                )
-            }
-            ValueInputTarget::SettingsDefaultBpm { .. } => {
-                use cadence_core::config::{MAX_DEFAULT_BPM, MIN_DEFAULT_BPM};
-                if trimmed.is_empty() {
-                    return Ok(Outcome::default());
-                }
-                let bpm: f64 = trimmed
-                    .trim_end_matches("bpm")
-                    .trim_end_matches("BPM")
-                    .trim()
-                    .parse()
-                    .context("Enter BPM between 20 and 300")?;
-                ensure!(
-                    bpm.is_finite() && (MIN_DEFAULT_BPM..=MAX_DEFAULT_BPM).contains(&bpm),
-                    "Default tempo must be {MIN_DEFAULT_BPM}..{MAX_DEFAULT_BPM} BPM"
-                );
+            ParsedValueOp::SongBars(bars) => self.commit(
+                vec![Edit::SetBars { bars }],
+                format!("Arrangement length → {bars} bars"),
+            ),
+            ParsedValueOp::SettingsDefaultBpm(bpm) => {
                 self.config.default_bpm = bpm;
                 self.settings_ui.config_dirty = true;
                 self.status = format!("Default new-song BPM: {:.0}", self.config.default_bpm);
                 Ok(Outcome::default())
             }
-            ValueInputTarget::SettingsDefaultRoot { .. } => {
-                use cadence_core::config::{MAX_DEFAULT_ROOT_MIDI, MIN_DEFAULT_ROOT_MIDI};
-                if trimmed.is_empty() {
-                    return Ok(Outcome::default());
-                }
-                let midi = if let Ok(n) = trimmed.parse::<u8>() {
-                    n
-                } else {
-                    parse_root_midi(trimmed)
-                        .context("Enter note name (e.g. D4, F3) or MIDI 24–84")?
-                };
-                ensure!(
-                    (MIN_DEFAULT_ROOT_MIDI..=MAX_DEFAULT_ROOT_MIDI).contains(&midi),
-                    "Default root must be MIDI {MIN_DEFAULT_ROOT_MIDI}..{MAX_DEFAULT_ROOT_MIDI} (C1–C6)"
-                );
+            ParsedValueOp::SettingsDefaultRoot(midi) => {
                 self.config.default_root_midi = midi;
                 self.settings_ui.config_dirty = true;
                 self.status = format!("Default new-song key: {}", note_name(midi));
                 Ok(Outcome::default())
             }
-            ValueInputTarget::SettingsLateTolerance { .. } => {
-                if trimmed.is_empty() {
-                    return Ok(Outcome::default());
-                }
-                let steps = parse_late_tolerance_steps(trimmed)?;
+            ParsedValueOp::SettingsLateTolerance(steps) => {
                 let mut timing = self.doc.project().timing;
                 timing.late_tolerance_steps = steps;
                 self.commit(
@@ -2100,136 +2064,93 @@ impl App {
                     ),
                 )
             }
-            ValueInputTarget::SaveFilterGroove {
-                device, compiled, ..
-            } => self.commit_save_filter_groove(*device, *compiled, trimmed),
-            ValueInputTarget::RackConnectCable {
+            ParsedValueOp::SaveFilterGroove {
+                device,
+                compiled,
+                raw_name,
+            } => self.commit_save_filter_groove(device, compiled, &raw_name),
+            ParsedValueOp::RackConnectCable {
                 instrument,
                 zone,
                 from_module,
                 to_module,
                 to_port,
-                to_kind,
-                default_amount,
-                ..
-            } => {
-                let amount = if trimmed.is_empty() {
-                    *default_amount
-                } else {
-                    cadence_core::rack::parse_cable_amount(*to_kind, *to_port, trimmed)?
-                };
-                self.apply(Action::RackConnectCable {
-                    instrument: *instrument,
-                    zone: *zone,
-                    from_module: *from_module,
-                    to_module: *to_module,
-                    to_port: *to_port,
-                    amount,
-                })
-            }
-            ValueInputTarget::RackRenameModule {
+                amount,
+            } => self.apply(Action::RackConnectCable {
+                instrument,
+                zone,
+                from_module,
+                to_module,
+                to_port,
+                amount,
+            }),
+            ParsedValueOp::RackRenameModule {
                 instrument,
                 zone,
                 module,
-                ..
-            } => {
-                if trimmed.is_empty() {
-                    self.status = "Kept current module name".into();
-                    return Ok(Outcome::default());
-                }
-                let clean = drafts::form::validate_printable_name("Module", trimmed, 32)?;
-                self.apply(Action::RackRenameModule {
-                    instrument: *instrument,
-                    zone: *zone,
-                    module: *module,
-                    name: clean,
-                })
-            }
-            ValueInputTarget::RackRenamePin {
+                name,
+            } => self.apply(Action::RackRenameModule {
+                instrument,
+                zone,
+                module,
+                name,
+            }),
+            ParsedValueOp::RackRenamePin {
                 instrument,
                 pin_index,
                 target,
-                ..
+                label,
             } => {
-                if trimmed.is_empty() {
-                    self.status = "Kept current Quick Pin label".into();
-                    return Ok(Outcome::default());
-                }
-                let clean = drafts::form::validate_printable_name("Pin label", trimmed, 32)?;
                 let pin = cadence_core::rack::PanelPin {
-                    target: *target,
-                    label: clean.clone(),
+                    target,
+                    label: label.clone(),
                 };
                 self.commit(
                     vec![Edit::PinPanelControl {
-                        instrument: *instrument,
+                        instrument,
                         pin,
-                        index: Some(*pin_index),
+                        index: Some(pin_index),
                     }],
-                    format!("Renamed Quick Pin → '{clean}'"),
+                    format!("Renamed Quick Pin → '{label}'"),
                 )
             }
-            ValueInputTarget::SampleSliceLabel {
+            ParsedValueOp::SampleSliceLabel {
                 instrument,
                 zone,
                 module,
                 slice_index,
-                ..
+                label,
             } => {
                 let smp = self
-                    .sampler_module_at(*instrument, *zone, *module)
+                    .sampler_module_at(instrument, zone, module)
                     .context("Sampler module missing")?
                     .clone();
                 let mut slices = smp.slices;
-                ensure!(*slice_index < slices.len(), "Slice marker missing");
-                let label = if trimmed.is_empty() {
-                    None
-                } else {
-                    Some(drafts::form::validate_printable_name(
-                        "Slice label",
-                        trimmed,
-                        48,
-                    )?)
-                };
-                slices[*slice_index].label = label;
+                ensure!(slice_index < slices.len(), "Slice marker missing");
+                slices[slice_index].label = label;
                 self.apply(Action::SetSamplerSlices {
-                    instrument: *instrument,
-                    zone: *zone,
-                    module: *module,
+                    instrument,
+                    zone,
+                    module,
                     slices,
                 })
             }
-            ValueInputTarget::SampleToolbar { field, .. } => {
-                if trimmed.is_empty() {
-                    return Ok(Outcome::default());
-                }
-                match field {
-                    SampleToolbarField::Sensitivity => {
-                        let norm = parse_sample_sensitivity(trimmed)?;
-                        self.sample_ui.sensitivity = norm;
-                        self.status = format!(
-                            "Transient sensitivity → {:.0}% · press d to re-slice",
-                            norm * 100.0
-                        );
-                    }
-                    SampleToolbarField::MinGap => {
-                        let v: f32 = trimmed
-                            .trim_end_matches("ms")
-                            .trim()
-                            .parse()
-                            .context("Enter 10..500 ms")?;
-                        ensure!((10.0..=500.0).contains(&v), "Min gap must be 10..500 ms");
-                        self.sample_ui.min_gap_ms = v;
-                        self.status = format!("Transient min gap → {v:.0}ms · press d to re-slice");
-                    }
-                    SampleToolbarField::GridDivisions => {
-                        let n: usize = trimmed.parse().context("Enter integer 2..32")?;
-                        ensure!((2..=32).contains(&n), "Grid divisions must be 2..32");
-                        self.sample_ui.grid_divisions = n;
-                        self.status = format!("Grid divisions → {n} · press D to grid-slice");
-                    }
-                    _ => {}
-                }
+            ParsedValueOp::SampleToolbarSensitivity(norm) => {
+                self.sample_ui.sensitivity = norm;
+                self.status = format!(
+                    "Transient sensitivity → {:.0}% · press d to re-slice",
+                    norm * 100.0
+                );
+                Ok(Outcome::default())
+            }
+            ParsedValueOp::SampleToolbarMinGap(v) => {
+                self.sample_ui.min_gap_ms = v;
+                self.status = format!("Transient min gap → {v:.0}ms · press d to re-slice");
+                Ok(Outcome::default())
+            }
+            ParsedValueOp::SampleToolbarGridDivisions(n) => {
+                self.sample_ui.grid_divisions = n;
+                self.status = format!("Grid divisions → {n} · press D to grid-slice");
                 Ok(Outcome::default())
             }
         }
@@ -2243,13 +2164,23 @@ impl App {
         slice_index: usize,
         current_label: String,
     ) -> Result<Outcome> {
+        let current_display = if current_label.is_empty() {
+            format!("Slice {:02}", slice_index + 1)
+        } else {
+            current_label.clone()
+        };
         self.open_value_input_state(
             ValueInputTarget::SampleSliceLabel {
                 instrument,
                 zone,
                 module,
                 slice_index,
-                current_label: current_label.clone(),
+            },
+            ValueInputPrompt {
+                title: format!("Rename Slice {}", slice_index + 1),
+                subtitle: "SAMPLE DECK  ·  RIFF cue/labl slice label".into(),
+                units_hint: "1–48 printable characters (empty clears label)".into(),
+                current_display,
             },
             current_label,
             format!(
@@ -2263,17 +2194,27 @@ impl App {
         &mut self,
         field: SampleToolbarField,
     ) -> Result<Outcome> {
-        let current_display = match field {
-            SampleToolbarField::Sensitivity => {
-                format!("{:.0}%", self.sample_ui.sensitivity * 100.0)
-            }
-            SampleToolbarField::MinGap => format!("{:.0}ms", self.sample_ui.min_gap_ms),
-            SampleToolbarField::GridDivisions => format!("{}", self.sample_ui.grid_divisions),
-            _ => String::new(),
+        let (current_display, units_hint) = match field {
+            SampleToolbarField::Sensitivity => (
+                format!("{:.0}%", self.sample_ui.sensitivity * 100.0),
+                "5–100% (e.g. 60, 60%, or 0.6)",
+            ),
+            SampleToolbarField::MinGap => (
+                format!("{:.0}ms", self.sample_ui.min_gap_ms),
+                "10..500 ms (refractory gap)",
+            ),
+            SampleToolbarField::GridDivisions => (
+                format!("{}", self.sample_ui.grid_divisions),
+                "2..32 equal divisions",
+            ),
+            _ => (String::new(), "Value"),
         };
         self.open_value_input_state(
-            ValueInputTarget::SampleToolbar {
-                field,
+            ValueInputTarget::SampleToolbar { field },
+            ValueInputPrompt {
+                title: format!("Sample · {}", field.label()),
+                subtitle: "SAMPLE DECK  ·  Slicing parameter".into(),
+                units_hint: units_hint.into(),
                 current_display,
             },
             String::new(),

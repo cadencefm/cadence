@@ -5,7 +5,7 @@
 //! `Alt` modifiers, while `Space` (play/pause), `u`/`U` (undo/redo), and the `Alt` live layer
 //! remain active.
 use super::*;
-use crate::keymap::{self, EditVerb, NormalScope};
+use crate::commands::{self as keymap, EditVerb, NormalScope};
 
 impl App {
     /// Enter `Mode::Edit` from `Mode::Normal` (or open the scope's dedicated editor).
@@ -135,7 +135,7 @@ impl App {
                 }
             }
             EditVerb::Redo => Some(self.apply(Action::Redo)),
-            EditVerb::OpenContextMenu => Some(self.open_radial_from_focus()),
+            EditVerb::OpenRadial => Some(self.open_radial_from_focus()),
             EditVerb::RepeatLast => Some(self.repeat_last()),
             EditVerb::ToggleFromHere => {
                 self.from_here = !self.from_here;

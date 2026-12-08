@@ -2,6 +2,7 @@
 //! category filtering (`All` / `Synth` / `Sampler` / `Drums` / `Kit` / `Modular`), universal `/` search,
 //! live audition (`A`), and single-transaction undoable commit on `Enter` / zero-trace restore on `Esc`.
 use super::*;
+use crate::preview_browser::{FilterListKeyOutcome, FilterListState, PreviewSession};
 use cadence_core::music::note_name;
 use cadence_core::params::format_hz;
 use cadence_core::presets::InstrumentPreset;
@@ -44,23 +45,19 @@ pub(crate) struct PresetBrowserItem {
 }
 
 #[derive(Clone, Debug)]
+pub(crate) struct OriginalPresetState {
+    pub patch: RackPatch,
+    pub rack_ui: RackUiState,
+}
+
+#[derive(Clone, Debug)]
 pub(crate) struct PresetBrowserState {
     pub instrument_id: Id,
     pub instrument_name: String,
-    pub original_project: Project,
-    pub original_flags: LiveFlags,
-    pub original_compiled: ScoreWindow,
-    pub original_patch: RackPatch,
-    pub original_rack_ui: RackUiState,
-    pub original_dirty: bool,
+    pub session: PreviewSession<OriginalPresetState>,
     pub all_entries: Vec<PresetBrowserItem>,
     pub category_idx: usize,
-    pub cursor: usize,
-    pub query: String,
-    pub searching: bool,
-    pub pre_search_query: String,
-    pub previewed_name: Option<String>,
-    pub preview_error: Option<String>,
+    pub list: FilterListState,
 }
 
 fn matches_preset_category(item: &PresetBrowserItem, category: &str) -> bool {
@@ -117,8 +114,8 @@ impl PresetBrowserState {
             .unwrap_or("All")
     }
 
-    pub(crate) fn visible_indices(&self) -> Vec<usize> {
-        let q = self.query.trim();
+    pub(crate) fn visible_indices_for_query(&self, raw_query: &str) -> Vec<usize> {
+        let q = raw_query.trim();
         let cat = self.active_category();
         self.all_entries
             .iter()
@@ -138,18 +135,18 @@ impl PresetBrowserState {
             .collect()
     }
 
+    pub(crate) fn visible_indices(&self) -> Vec<usize> {
+        self.visible_indices_for_query(&self.list.query)
+    }
+
     pub(crate) fn selected_item(&self) -> Option<&PresetBrowserItem> {
         let vis = self.visible_indices();
-        vis.get(self.cursor).map(|&idx| &self.all_entries[idx])
+        vis.get(self.list.cursor).map(|&idx| &self.all_entries[idx])
     }
 
     pub(crate) fn clamp_cursor(&mut self) {
         let count = self.visible_indices().len();
-        self.cursor = if count == 0 {
-            0
-        } else {
-            self.cursor.min(count - 1)
-        };
+        self.list.clamp_cursor(count);
     }
 }
 
@@ -355,11 +352,13 @@ impl App {
             .context("Selected instrument is missing")?;
         let instrument_name = inst.name.clone();
         let original_patch = inst.rack.clone();
-        let original_project = self.doc.project().clone();
-        let original_flags = self.doc.flags().clone();
-        let original_compiled = self.doc.compiled().clone();
-        let original_rack_ui = self.rack_ui;
-        let original_dirty = self.doc.dirty();
+        let session = PreviewSession::capture(
+            &self.doc,
+            OriginalPresetState {
+                patch: original_patch.clone(),
+                rack_ui: self.rack_ui,
+            },
+        );
 
         let all_entries = build_preset_browser_entries(&self.assets.presets);
 
@@ -371,20 +370,10 @@ impl App {
         self.open_sheet_overlay(ActiveOverlay::PresetBrowser(Box::new(PresetBrowserState {
             instrument_id: inst_id,
             instrument_name: instrument_name.clone(),
-            original_project,
-            original_flags,
-            original_compiled,
-            original_patch,
-            original_rack_ui,
-            original_dirty,
+            session,
             all_entries,
             category_idx: 0,
-            cursor: initial_cursor,
-            query: String::new(),
-            searching: false,
-            pre_search_query: String::new(),
-            previewed_name: None,
-            preview_error: None,
+            list: FilterListState::new(initial_cursor),
         })));
         let out = self.apply_preset_browser_preview()?;
         self.status = format!(
@@ -461,41 +450,31 @@ impl App {
     /// always branching from the untouched `original_project` snapshot so zone/module
     /// pruning during preview never leaks across previews or mutates the real document.
     pub(crate) fn apply_preset_browser_preview(&mut self) -> Result<Outcome> {
-        let Some((
-            inst_id,
-            original_project,
-            original_flags,
-            original_compiled,
-            original_patch,
-            chosen,
-        )) = self.overlays.preset_browser().map(|pb| {
+        let Some((inst_id, session, chosen)) = self.overlays.preset_browser().map(|pb| {
             (
                 pb.instrument_id,
-                pb.original_project.clone(),
-                pb.original_flags.clone(),
-                pb.original_compiled.clone(),
-                pb.original_patch.clone(),
+                pb.session.clone(),
                 pb.selected_item()
                     .map(|i| (i.name.clone(), i.preset.patch.clone())),
             )
-        })
-        else {
+        }) else {
             return Ok(Outcome::default());
         };
+        let original_patch = &session.original_state.patch;
         let (target_name, target_patch) = match chosen {
             Some((name, patch)) => (Some(name), patch),
             None => (None, original_patch.clone()),
         };
 
         let previous = self.doc.project().clone();
-        let preview_res = if target_patch == original_patch {
-            self.doc
-                .restore_preview_snapshot(original_project, &original_flags, original_compiled)
+        let is_original = target_patch == *original_patch;
+        let preview_res = if is_original {
+            session.restore_into(&mut self.doc)
         } else {
             self.doc.preview_instrument_patch_from(
-                &original_project,
-                &original_flags,
-                &original_compiled,
+                &session.original_project,
+                &session.original_flags,
+                &session.original_compiled,
                 inst_id,
                 target_patch.clone(),
             )
@@ -511,12 +490,7 @@ impl App {
                 self.clamp_rack_state(&target_patch);
                 self.refresh_audio()?;
                 if let Some(pb) = self.overlays.preset_browser_mut() {
-                    pb.preview_error = None;
-                    pb.previewed_name = if target_patch == original_patch {
-                        None
-                    } else {
-                        target_name.clone()
-                    };
+                    pb.session.record_preview(is_original, target_name.clone());
                 }
                 if let Some(name) = target_name {
                     self.status =
@@ -535,7 +509,7 @@ impl App {
             Err(err) => {
                 let msg = format!("{err:#}");
                 if let Some(pb) = self.overlays.preset_browser_mut() {
-                    pb.preview_error = Some(msg.clone());
+                    pb.session.record_error(msg.clone());
                 }
                 self.status = format!("Preview unavailable: {msg}");
                 Ok(Outcome::default())
@@ -551,12 +525,8 @@ impl App {
             return Ok(Outcome::default());
         };
         let previous = self.doc.project().clone();
-        self.doc.restore_preview_snapshot(
-            pb.original_project,
-            &pb.original_flags,
-            pb.original_compiled,
-        )?;
-        self.rack_ui = pb.original_rack_ui;
+        let orig = pb.session.consume_restore_into(&mut self.doc)?;
+        self.rack_ui = orig.rack_ui;
         let samples_changed = document::sample_bindings_changed(&previous, self.doc.project());
         if samples_changed {
             self.sync_loaded_samples();
@@ -584,17 +554,11 @@ impl App {
             self.status = "No matching preset · Esc clears filter".into();
             return Ok(Outcome::default());
         };
-        // Restore the exact original project snapshot silently first so the single committed
-        // transaction records the full unpruned `original_project` on the undo stack cleanly.
         let prev_preview = self.doc.project().clone();
-        self.doc.restore_preview_snapshot(
-            pb.original_project,
-            &pb.original_flags,
-            pb.original_compiled,
-        )?;
-        self.rack_ui = pb.original_rack_ui;
+        let orig = pb.session.consume_restore_into(&mut self.doc)?;
+        self.rack_ui = orig.rack_ui;
 
-        if selected.preset.patch == pb.original_patch {
+        if selected.preset.patch == orig.patch {
             let samples_changed =
                 document::sample_bindings_changed(&prev_preview, self.doc.project());
             if samples_changed {
@@ -624,110 +588,50 @@ impl App {
     }
 
     pub(super) fn handle_preset_browser(&mut self, key: KeyEvent) -> Result<Outcome> {
-        let repeat = key.kind == KeyEventKind::Repeat;
-        if key.modifiers.contains(KeyModifiers::ALT) {
+        let list_outcome = if let Some(pb) = self.overlays.preset_browser_mut() {
+            let cat = pb.active_category();
+            let entries = pb.all_entries.clone();
+            pb.list.handle_key(key, |q| {
+                let qt = q.trim();
+                entries
+                    .iter()
+                    .filter(|item| {
+                        matches_preset_category(item, cat)
+                            && (qt.is_empty()
+                                || matches_query(
+                                    qt,
+                                    &format!(
+                                        "{} {} {} {}",
+                                        item.name, item.category, item.id, item.summary
+                                    ),
+                                ))
+                    })
+                    .count()
+            })
+        } else {
             return Ok(Outcome::default());
-        }
-        if key.modifiers.contains(KeyModifiers::CONTROL) {
-            if key.code == KeyCode::Char('u') {
-                if let Some(pb) = self.overlays.preset_browser_mut() {
-                    if pb.searching {
-                        pb.query.clear();
-                        pb.cursor = 0;
-                        pb.clamp_cursor();
-                        return self.apply_preset_browser_preview();
-                    }
-                }
-            }
-            return Ok(Outcome::default());
-        }
+        };
 
-        let searching = self
-            .overlays
-            .preset_browser()
-            .is_some_and(|pb| pb.searching);
-        if searching {
-            match key.code {
-                KeyCode::Enter | KeyCode::Tab => {
-                    if let Some(pb) = self.overlays.preset_browser_mut() {
-                        pb.searching = false;
-                        pb.clamp_cursor();
-                    }
-                    return self.apply_preset_browser_preview();
-                }
-                KeyCode::Esc => {
-                    if let Some(pb) = self.overlays.preset_browser_mut() {
-                        pb.query = pb.pre_search_query.clone();
-                        pb.searching = false;
-                        pb.cursor = 0;
-                        pb.clamp_cursor();
-                    }
-                    return self.apply_preset_browser_preview();
-                }
-                KeyCode::Up => {
-                    if let Some(pb) = self.overlays.preset_browser_mut() {
-                        pb.cursor = pb.cursor.saturating_sub(1);
-                    }
-                    return self.apply_preset_browser_preview();
-                }
-                KeyCode::Down => {
-                    if let Some(pb) = self.overlays.preset_browser_mut() {
-                        let max = pb.visible_indices().len().saturating_sub(1);
-                        pb.cursor = (pb.cursor + 1).min(max);
-                    }
-                    return self.apply_preset_browser_preview();
-                }
-                KeyCode::Backspace => {
-                    if let Some(pb) = self.overlays.preset_browser_mut() {
-                        pb.query.pop();
-                        pb.cursor = 0;
-                        pb.clamp_cursor();
-                    }
-                    return self.apply_preset_browser_preview();
-                }
-                KeyCode::Char(c) if !c.is_control() => {
-                    if let Some(pb) = self.overlays.preset_browser_mut() {
-                        if pb.query.len() < 64 {
-                            pb.query.push(c);
-                            pb.cursor = 0;
-                            pb.clamp_cursor();
-                        }
-                    }
-                    return self.apply_preset_browser_preview();
-                }
-                _ => return Ok(Outcome::default()),
-            }
-        }
-
-        match key.code {
-            KeyCode::Esc => {
-                let has_query = self
-                    .overlays
-                    .preset_browser()
-                    .is_some_and(|pb| !pb.query.is_empty());
-                if has_query {
-                    if let Some(pb) = self.overlays.preset_browser_mut() {
-                        pb.query.clear();
-                        pb.cursor = 0;
-                        pb.clamp_cursor();
-                    }
-                    return self.apply_preset_browser_preview();
-                }
-                self.cancel_preset_browser()
-            }
-            KeyCode::Char('/') if !repeat => {
-                if let Some(pb) = self.overlays.preset_browser_mut() {
-                    pb.pre_search_query = pb.query.clone();
-                    pb.searching = true;
-                }
+        match list_outcome {
+            FilterListKeyOutcome::Ignored => return Ok(Outcome::default()),
+            FilterListKeyOutcome::SearchStarted => {
                 self.status = "Filter presets · Enter applies · Esc restores".into();
-                Ok(Outcome::default())
+                return Ok(Outcome::default());
             }
+            FilterListKeyOutcome::PreviewChanged => return self.apply_preset_browser_preview(),
+            FilterListKeyOutcome::ToggleTransport => return self.toggle_play_or_stop_preview(),
+            FilterListKeyOutcome::CommitBrowser => return self.commit_preset_browser(),
+            FilterListKeyOutcome::CancelBrowser => return self.cancel_preset_browser(),
+            FilterListKeyOutcome::Unhandled => {}
+        }
+
+        let repeat = key.kind == KeyEventKind::Repeat;
+        match key.code {
             KeyCode::Char('h' | 'H') | KeyCode::Left | KeyCode::BackTab => {
                 if let Some(pb) = self.overlays.preset_browser_mut() {
                     let len = PRESET_CATEGORIES.len();
                     pb.category_idx = (pb.category_idx + len - 1) % len;
-                    pb.cursor = 0;
+                    pb.list.cursor = 0;
                     pb.clamp_cursor();
                 }
                 self.apply_preset_browser_preview()
@@ -735,46 +639,8 @@ impl App {
             KeyCode::Char('l' | 'L') | KeyCode::Right | KeyCode::Tab => {
                 if let Some(pb) = self.overlays.preset_browser_mut() {
                     pb.category_idx = (pb.category_idx + 1) % PRESET_CATEGORIES.len();
-                    pb.cursor = 0;
+                    pb.list.cursor = 0;
                     pb.clamp_cursor();
-                }
-                self.apply_preset_browser_preview()
-            }
-            KeyCode::Char('j') | KeyCode::Down => {
-                if let Some(pb) = self.overlays.preset_browser_mut() {
-                    let max = pb.visible_indices().len().saturating_sub(1);
-                    pb.cursor = (pb.cursor + 1).min(max);
-                }
-                self.apply_preset_browser_preview()
-            }
-            KeyCode::Char('k') | KeyCode::Up => {
-                if let Some(pb) = self.overlays.preset_browser_mut() {
-                    pb.cursor = pb.cursor.saturating_sub(1);
-                }
-                self.apply_preset_browser_preview()
-            }
-            KeyCode::Char('0' | 'g') => {
-                if let Some(pb) = self.overlays.preset_browser_mut() {
-                    pb.cursor = 0;
-                }
-                self.apply_preset_browser_preview()
-            }
-            KeyCode::Char('$' | 'G') | KeyCode::End => {
-                if let Some(pb) = self.overlays.preset_browser_mut() {
-                    pb.cursor = pb.visible_indices().len().saturating_sub(1);
-                }
-                self.apply_preset_browser_preview()
-            }
-            KeyCode::PageUp => {
-                if let Some(pb) = self.overlays.preset_browser_mut() {
-                    pb.cursor = pb.cursor.saturating_sub(6);
-                }
-                self.apply_preset_browser_preview()
-            }
-            KeyCode::PageDown => {
-                if let Some(pb) = self.overlays.preset_browser_mut() {
-                    let max = pb.visible_indices().len().saturating_sub(1);
-                    pb.cursor = (pb.cursor + 6).min(max);
                 }
                 self.apply_preset_browser_preview()
             }
@@ -793,7 +659,7 @@ impl App {
                             .iter()
                             .position(|&idx| pb.all_entries[idx].id == prev_id)
                         {
-                            pb.cursor = pos;
+                            pb.list.cursor = pos;
                         }
                     }
                     pb.clamp_cursor();
@@ -809,8 +675,6 @@ impl App {
                 else {
                     return Ok(Outcome::default());
                 };
-                // Restore the original untouched instrument patch before opening Save Preset
-                // so the user saves their own Rack patch rather than a transient browse preview.
                 let mut out = self.cancel_preset_browser()?;
                 let wf_out = self.begin_workflow(WorkflowKind::SavePreset(inst_id))?;
                 out.merge(wf_out);
@@ -823,8 +687,6 @@ impl App {
                 };
                 self.audition_instrument_preview(inst_id)
             }
-            KeyCode::Char(' ') if !repeat => self.toggle_play_or_stop_preview(),
-            KeyCode::Enter if !repeat => self.commit_preset_browser(),
             _ => Ok(Outcome::default()),
         }
     }
@@ -841,8 +703,8 @@ impl App {
                     name: item.name.clone(),
                     category: item.category.clone(),
                     summary: item.summary.clone(),
-                    is_original: item.preset.patch == pb.original_patch,
-                    selected: row_idx == pb.cursor,
+                    is_original: item.preset.patch == pb.session.original_state.patch,
+                    selected: row_idx == pb.list.cursor,
                 }
             })
             .collect();
@@ -860,13 +722,13 @@ impl App {
             engine_label: "RACK",
             categories,
             active_category: pb.active_category(),
-            query: pb.query.clone(),
-            searching: pb.searching,
-            live_preview_name: pb.previewed_name.clone(),
-            preview_error: pb.preview_error.clone(),
+            query: pb.list.query.clone(),
+            searching: pb.list.searching,
+            live_preview_name: pb.session.previewed_name.clone(),
+            preview_error: pb.session.preview_error.clone(),
             total_count: pb.all_entries.len(),
             items,
-            cursor: pb.cursor,
+            cursor: pb.list.cursor,
             selected_details,
         })
     }

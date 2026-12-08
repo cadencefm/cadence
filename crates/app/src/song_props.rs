@@ -616,18 +616,18 @@ impl App {
         };
         let active_row = SongPropRow::from_index(cursor);
         let sub_mode = if editing_values {
-            crate::keymap::OverlaySubMode::Edit
+            crate::commands::OverlaySubMode::Edit
         } else {
-            crate::keymap::OverlaySubMode::Browse
+            crate::commands::OverlaySubMode::Browse
         };
-        let Some(binding) = crate::keymap::resolve_song_props_binding(sub_mode, key.code) else {
+        let Some(binding) = crate::commands::resolve_song_props_binding(sub_mode, key.code) else {
             return Ok(Outcome::default());
         };
         if repeat && !binding.repeatable {
             return Ok(Outcome::default());
         }
 
-        use crate::keymap::SongPropsVerb;
+        use crate::commands::SongPropsVerb;
         match binding.verb {
             SongPropsVerb::Undo => return self.apply(Action::Undo),
             SongPropsVerb::Redo => return self.apply(Action::Redo),

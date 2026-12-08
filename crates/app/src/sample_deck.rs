@@ -634,50 +634,92 @@ impl App {
         module: u16,
         is_end: bool,
     ) -> Result<Outcome> {
-        let smp = self
-            .sampler_module_at(inst, zone, module)
-            .context("Sampler module missing")?
-            .clone();
         let sample = self
             .loaded_sample_for(inst, zone, module)
             .context("Load a sample first (press B)")?;
         ensure!(sample.frames > 16, "Sample is too short to crop");
-        let (cur_start, cur_end) = effective_sampler_bounds(&smp, sample.frames);
         let cursor = self.sample_ui.cursor_frame.min(sample.frames - 1);
-        if is_end {
-            let min_end = (cur_start + 16).min(sample.frames);
-            let snapped = self.maybe_snap_frame(&sample, cursor, min_end, sample.frames);
-            let new_end = snapped.clamp(min_end, sample.frames);
-            let stored = if new_end >= sample.frames { 0 } else { new_end };
-            self.sample_ui.cursor_frame = new_end.min(sample.frames - 1);
-            self.apply(Action::SetSamplerRegion {
-                instrument: inst,
-                zone,
-                module,
-                sample_start: None,
-                sample_end: Some(stored),
-                loop_mode: None,
-                loop_start: None,
-                loop_end: None,
-                loop_xfade_ms: None,
-            })
+        let (start, end) = if is_end {
+            (None, Some(cursor))
         } else {
-            let max_start = cur_end.saturating_sub(16);
-            let snapped = self.maybe_snap_frame(&sample, cursor, 0, max_start);
-            let new_start = snapped.min(max_start);
-            self.sample_ui.cursor_frame = new_start;
-            self.apply(Action::SetSamplerRegion {
-                instrument: inst,
-                zone,
-                module,
-                sample_start: Some(new_start),
-                sample_end: None,
-                loop_mode: None,
-                loop_start: None,
-                loop_end: None,
-                loop_xfade_ms: None,
-            })
+            (Some(cursor), None)
+        };
+        self.set_sample_crop_bounds(inst, zone, module, start, end, true, true, None)
+    }
+
+    /// Single-point-of-truth crop-bound clamping (`min_span = 16`, optional zero-crossing snap,
+    /// `0` full-length sentinel on `sample_end`, optional cursor follow, and optional Undo coalescing).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn set_sample_crop_bounds(
+        &mut self,
+        inst: Id,
+        zone: u16,
+        module: u16,
+        start: Option<usize>,
+        end: Option<usize>,
+        snap_zero: bool,
+        update_cursor: bool,
+        coalesce: Option<(CoalesceKey, bool)>,
+    ) -> Result<Outcome> {
+        let smp = self
+            .sampler_module_at(inst, zone, module)
+            .context("Sampler module missing")?
+            .clone();
+        let sample = self.loaded_sample_for(inst, zone, module);
+        let frames = sample.as_ref().map_or(0, |s| s.frames);
+        let (cur_start, cur_end) = if frames > 0 {
+            effective_sampler_bounds(&smp, frames)
+        } else {
+            (smp.sample_start, smp.sample_end)
+        };
+        let min_span = if frames > 16 { 16 } else { 1 };
+        let new_start = start.map(|s| {
+            if frames > 0 {
+                let max_s = cur_end.saturating_sub(min_span);
+                let clamped = s.min(max_s);
+                if snap_zero {
+                    sample
+                        .as_ref()
+                        .map_or(clamped, |buf| self.maybe_snap_frame(buf, clamped, 0, max_s))
+                } else {
+                    clamped
+                }
+            } else {
+                s
+            }
+        });
+        let eff_start = new_start.unwrap_or(cur_start);
+        let mut cursor_next = new_start;
+        let new_end = end.map(|e| {
+            if frames > 0 {
+                let min_e = eff_start.saturating_add(min_span).min(frames);
+                let raw = e.clamp(min_e, frames);
+                let snapped = if snap_zero {
+                    sample
+                        .as_ref()
+                        .map_or(raw, |buf| self.maybe_snap_frame(buf, raw, min_e, frames))
+                } else {
+                    raw
+                };
+                cursor_next = Some(snapped.min(frames - 1));
+                if snapped >= frames {
+                    0
+                } else {
+                    snapped
+                }
+            } else {
+                cursor_next = Some(e);
+                e
+            }
+        });
+        if update_cursor {
+            if let Some(c) = cursor_next {
+                self.sample_ui.cursor_frame = c;
+            }
         }
+        self.set_sampler_region_with_coalesce(
+            inst, zone, module, new_start, new_end, None, None, None, None, coalesce,
+        )
     }
 
     pub(crate) fn set_sample_loop_from_cursor(
@@ -687,60 +729,115 @@ impl App {
         module: u16,
         is_end: bool,
     ) -> Result<Outcome> {
-        let smp = self
-            .sampler_module_at(inst, zone, module)
-            .context("Sampler module missing")?
-            .clone();
         let sample = self
             .loaded_sample_for(inst, zone, module)
             .context("Load a sample first (press B)")?;
         ensure!(sample.frames > 16, "Sample is too short to loop");
-        let (start_b, end_b) = effective_sampler_bounds(&smp, sample.frames);
-        let cur_ls = smp.loop_start.clamp(start_b, end_b.saturating_sub(16));
-        let cur_le = if smp.loop_end == 0 {
-            end_b
-        } else {
-            smp.loop_end.clamp(cur_ls + 16, end_b)
-        };
         let cursor = self.sample_ui.cursor_frame.min(sample.frames - 1);
-        let enable_mode = if smp.loop_mode == SampleLoopMode::Off {
-            Some(SampleLoopMode::Forward)
+        let (start, end) = if is_end {
+            (None, Some(cursor))
         } else {
-            None
+            (Some(cursor), None)
         };
-        if is_end {
-            let min_le = (cur_ls + 16).min(end_b);
-            let snapped = self.maybe_snap_frame(&sample, cursor, min_le, end_b);
-            let new_le = snapped.clamp(min_le, end_b);
-            self.sample_ui.cursor_frame = new_le.min(sample.frames - 1);
-            self.apply(Action::SetSamplerRegion {
-                instrument: inst,
-                zone,
-                module,
-                sample_start: None,
-                sample_end: None,
-                loop_mode: enable_mode,
-                loop_start: None,
-                loop_end: Some(new_le),
-                loop_xfade_ms: None,
-            })
+        self.set_sample_loop_bounds(inst, zone, module, start, end, true, true, None)
+    }
+
+    /// Single-point-of-truth loop-bound clamping (`min_span = 16` inside active crop bounds,
+    /// optional zero-crossing snap, automatic `SampleLoopMode::Off -> Forward` activation,
+    /// optional cursor follow, and optional Undo coalescing).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn set_sample_loop_bounds(
+        &mut self,
+        inst: Id,
+        zone: u16,
+        module: u16,
+        start: Option<usize>,
+        end: Option<usize>,
+        snap_zero: bool,
+        update_cursor: bool,
+        coalesce: Option<(CoalesceKey, bool)>,
+    ) -> Result<Outcome> {
+        let smp = self
+            .sampler_module_at(inst, zone, module)
+            .context("Sampler module missing")?
+            .clone();
+        let sample = self.loaded_sample_for(inst, zone, module);
+        let frames = sample.as_ref().map_or(0, |s| s.frames);
+        let (start_b, end_b) = if frames > 0 {
+            effective_sampler_bounds(&smp, frames)
         } else {
-            let max_ls = cur_le.saturating_sub(16).max(start_b);
-            let snapped = self.maybe_snap_frame(&sample, cursor, start_b, max_ls);
-            let new_ls = snapped.clamp(start_b, max_ls);
-            self.sample_ui.cursor_frame = new_ls;
-            self.apply(Action::SetSamplerRegion {
-                instrument: inst,
-                zone,
-                module,
-                sample_start: None,
-                sample_end: None,
-                loop_mode: enable_mode,
-                loop_start: Some(new_ls),
-                loop_end: Some(cur_le),
-                loop_xfade_ms: None,
-            })
+            (smp.sample_start, smp.sample_end)
+        };
+        let min_span = if frames > 16 { 16 } else { 1 };
+        let cur_ls = if frames > 0 {
+            smp.loop_start
+                .clamp(start_b, end_b.saturating_sub(min_span))
+        } else {
+            smp.loop_start
+        };
+        let cur_le = if frames > 0 {
+            if smp.loop_end == 0 {
+                end_b
+            } else {
+                smp.loop_end
+                    .clamp(cur_ls.saturating_add(min_span).min(end_b), end_b)
+            }
+        } else {
+            smp.loop_end
+        };
+        let new_ls = start.map(|s| {
+            if frames > 0 {
+                let max_ls = cur_le.saturating_sub(min_span).max(start_b);
+                let clamped = s.clamp(start_b, max_ls);
+                if snap_zero {
+                    sample.as_ref().map_or(clamped, |buf| {
+                        self.maybe_snap_frame(buf, clamped, start_b, max_ls)
+                    })
+                } else {
+                    clamped
+                }
+            } else {
+                s
+            }
+        });
+        let eff_ls = new_ls.unwrap_or(cur_ls);
+        let mut cursor_next = new_ls;
+        let new_le = end.map(|e| {
+            if frames > 0 {
+                let min_le = eff_ls.saturating_add(min_span).min(end_b);
+                let clamped = e.clamp(min_le, end_b);
+                let snapped = if snap_zero {
+                    sample.as_ref().map_or(clamped, |buf| {
+                        self.maybe_snap_frame(buf, clamped, min_le, end_b)
+                    })
+                } else {
+                    clamped
+                };
+                cursor_next = Some(snapped.min(frames - 1));
+                snapped
+            } else {
+                cursor_next = Some(e);
+                e
+            }
+        });
+        if update_cursor {
+            if let Some(c) = cursor_next {
+                self.sample_ui.cursor_frame = c;
+            }
         }
+        let enable_mode = (smp.loop_mode == SampleLoopMode::Off).then_some(SampleLoopMode::Forward);
+        self.set_sampler_region_with_coalesce(
+            inst,
+            zone,
+            module,
+            None,
+            None,
+            enable_mode,
+            new_ls,
+            new_le.or_else(|| (new_ls.is_some() && frames > 0).then_some(cur_le)),
+            None,
+            coalesce,
+        )
     }
 
     pub(crate) fn cycle_sample_loop_mode(
@@ -1191,7 +1288,6 @@ impl App {
             return Ok(Outcome::default());
         }
         let frames = sample.frames;
-        let (start, end) = effective_sampler_bounds(&smp, frames);
         let (vs, ve) = sample_deck_window(
             self.sample_ui.cursor_frame,
             frames,
@@ -1213,48 +1309,19 @@ impl App {
             .map(|(i, _)| i)
             .unwrap_or(0);
         let cur_frame = smp.slices[idx].frame;
-        let min_f = if idx == 0 {
-            start
-        } else {
-            smp.slices[idx - 1].frame.saturating_add(16)
-        };
-        let max_f = if idx + 1 < smp.slices.len() {
-            smp.slices[idx + 1].frame.saturating_sub(16)
-        } else {
-            end.saturating_sub(16)
-        };
-        if min_f > max_f {
-            return Ok(Outcome::default());
-        }
-        let raw_next = if dir < 0 {
+        let target_frame = if dir < 0 {
             cur_frame.saturating_sub(step)
         } else {
             cur_frame.saturating_add(step)
-        }
-        .clamp(min_f, max_f);
-        let next_frame = if self.sample_ui.snap_zero && !repeat {
-            self.maybe_snap_frame(&sample, raw_next, min_f, max_f)
-        } else {
-            raw_next
         };
-        if next_frame == cur_frame {
-            return Ok(Outcome::default());
-        }
-        self.sample_ui.cursor_frame = next_frame;
-        let (nvs, _) = sample_deck_window(next_frame, frames, self.sample_ui.zoom, vs);
-        self.sample_ui.view_start_frame = nvs;
-        let time_str = format_sample_time(next_frame, sample.sample_rate);
-        self.commit_sampler_edit(
+        self.move_sample_slice_to_frame(
             inst,
             zone,
             module,
-            |s| {
-                if let Some(sl) = s.slices.get_mut(idx) {
-                    sl.frame = next_frame;
-                }
-                normalize_slices(&mut s.slices, Some(frames));
-            },
-            format!("Moved slice {} → {time_str} (f{next_frame})", idx + 1),
+            idx,
+            target_frame,
+            self.sample_ui.snap_zero && !repeat,
+            true,
             Some((
                 CoalesceKey::SampleSliceMove {
                     instrument: inst,
@@ -1264,6 +1331,89 @@ impl App {
                 },
                 repeat,
             )),
+        )
+    }
+
+    /// Single-point-of-truth slice marker clamping (`±16` frame minimum spacing against crop bounds
+    /// and adjacent slice markers, optional zero-crossing snap, cursor/viewport follow,
+    /// `normalize_slices`, and optional Undo coalescing).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn move_sample_slice_to_frame(
+        &mut self,
+        inst: Id,
+        zone: u16,
+        module: u16,
+        index: usize,
+        frame: usize,
+        snap_zero: bool,
+        skip_noop: bool,
+        coalesce: Option<(CoalesceKey, bool)>,
+    ) -> Result<Outcome> {
+        let smp = self
+            .sampler_module_at(inst, zone, module)
+            .context("Sampler module missing")?
+            .clone();
+        if index >= smp.slices.len() {
+            return Ok(Outcome::default());
+        }
+        let sample = self.loaded_sample_for(inst, zone, module);
+        let frames = sample.as_ref().map_or(0, |s| s.frames);
+        let sr = sample.as_ref().map_or(0, |s| s.sample_rate);
+        let (start, end) = if frames > 0 {
+            effective_sampler_bounds(&smp, frames)
+        } else {
+            (smp.sample_start, usize::MAX)
+        };
+        let min_f = if index == 0 {
+            start
+        } else {
+            smp.slices[index - 1].frame.saturating_add(16)
+        };
+        let max_f = if index + 1 < smp.slices.len() {
+            smp.slices[index + 1].frame.saturating_sub(16)
+        } else if frames > 0 {
+            end.saturating_sub(16)
+        } else {
+            usize::MAX
+        };
+        if min_f > max_f {
+            return Ok(Outcome::default());
+        }
+        let raw_next = frame.clamp(min_f, max_f);
+        let next_frame = if snap_zero {
+            sample.as_ref().map_or(raw_next, |buf| {
+                self.maybe_snap_frame(buf, raw_next, min_f, max_f)
+            })
+        } else {
+            raw_next
+        };
+        if skip_noop && next_frame == smp.slices[index].frame {
+            return Ok(Outcome::default());
+        }
+        self.sample_ui.cursor_frame = next_frame;
+        if frames > 0 {
+            let (nvs, _) = sample_deck_window(
+                next_frame,
+                frames,
+                self.sample_ui.zoom,
+                self.sample_ui.view_start_frame,
+            );
+            self.sample_ui.view_start_frame = nvs;
+        }
+        let time_str = format_sample_time(next_frame, sr);
+        let frames_opt = (frames > 0).then_some(frames);
+        self.commit_sampler_edit(
+            inst,
+            zone,
+            module,
+            |s| {
+                if let Some(sl) = s.slices.get_mut(index) {
+                    sl.frame = next_frame;
+                }
+                normalize_slices(&mut s.slices, frames_opt);
+            },
+            format!("Moved slice {} → {time_str} (f{next_frame})", index + 1),
+            coalesce,
         )
     }
 

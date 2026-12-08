@@ -1117,7 +1117,7 @@ impl App {
         self.commit_param_with_key(address, value, label, CoalesceKey::Param(address), coalesce)
     }
 
-    fn build_param_edits(
+    pub(crate) fn build_param_edits(
         &self,
         address: ParamAddress,
         value: f32,

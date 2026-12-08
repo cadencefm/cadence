@@ -70,8 +70,8 @@ impl App {
                 | ActiveOverlay::Workflow { .. },
             ) => true,
             Some(ActiveOverlay::Browser(b)) => b.searching,
-            Some(ActiveOverlay::PresetBrowser(pb)) => pb.searching,
-            Some(ActiveOverlay::GrooveBrowser(gb)) => gb.searching,
+            Some(ActiveOverlay::PresetBrowser(pb)) => pb.list.searching,
+            Some(ActiveOverlay::GrooveBrowser(gb)) => gb.list.searching,
             Some(ActiveOverlay::Picker(p)) => p.searching,
             Some(ActiveOverlay::FileHub(h)) => h.searching || h.editing_field.is_some(),
             Some(ActiveOverlay::SongProperties(sp)) => sp.title_buf.is_some(),
@@ -113,13 +113,13 @@ impl App {
                 });
             }
             if key.modifiers.contains(KeyModifiers::CONTROL) {
-                let (norm, shifted) = crate::keymap::normalize_chord_key(key);
+                let (norm, shifted) = crate::commands::normalize_chord_key(key);
                 if !shifted && norm == KeyCode::Char('c') {
                     if key.kind == KeyEventKind::Repeat {
                         return ResponderDecision::Consumed(Ok(Outcome::default()));
                     }
                     return ResponderDecision::Consumed(
-                        self.execute_chord_verb(crate::keymap::ChordVerb::CancelOrQuit),
+                        self.execute_chord_verb(crate::commands::ChordVerb::CancelOrQuit),
                     );
                 }
             }
@@ -163,7 +163,7 @@ impl App {
                 // Allow global chords valid for this overlay (e.g. `Ctrl+Shift+J` in preview browsers).
                 if key.modifiers.contains(KeyModifiers::CONTROL) {
                     let ctx = self.chord_context();
-                    if let Some(binding) = crate::keymap::resolve_chord_binding(ctx, key) {
+                    if let Some(binding) = crate::commands::resolve_chord_binding(ctx, key) {
                         if key.kind == KeyEventKind::Repeat && !binding.repeatable {
                             return ResponderDecision::Consumed(Ok(Outcome::default()));
                         }
@@ -194,7 +194,7 @@ impl App {
                 // 2. Global `Ctrl` / `Ctrl+Shift` chords allowed in the current chord context.
                 if key.modifiers.contains(KeyModifiers::CONTROL) {
                     let ctx = self.chord_context();
-                    if let Some(binding) = crate::keymap::resolve_chord_binding(ctx, key) {
+                    if let Some(binding) = crate::commands::resolve_chord_binding(ctx, key) {
                         if key.kind == KeyEventKind::Repeat && !binding.repeatable {
                             return ResponderDecision::Consumed(Ok(Outcome::default()));
                         }
@@ -326,7 +326,7 @@ impl App {
             Some(ActiveOverlay::ArrangementInspect) => self.handle_arrangement_inspection(key),
             Some(ActiveOverlay::Search { .. }) => {
                 if key.modifiers.contains(KeyModifiers::CONTROL)
-                    && crate::keymap::normalize_chord_key(key) != (KeyCode::Char('u'), false)
+                    && crate::commands::normalize_chord_key(key) != (KeyCode::Char('u'), false)
                 {
                     return Ok(Outcome::default());
                 }
@@ -338,7 +338,7 @@ impl App {
             Some(ActiveOverlay::Help) => {
                 if key.modifiers.contains(KeyModifiers::CONTROL)
                     && !(self.help_ui.searching
-                        && crate::keymap::normalize_chord_key(key) == (KeyCode::Char('u'), false))
+                        && crate::commands::normalize_chord_key(key) == (KeyCode::Char('u'), false))
                 {
                     return Ok(Outcome::default());
                 }
@@ -350,7 +350,7 @@ impl App {
             Some(ActiveOverlay::Settings) => {
                 if key.modifiers.contains(KeyModifiers::CONTROL)
                     && !(self.settings_ui.editing.is_some()
-                        && crate::keymap::normalize_chord_key(key) == (KeyCode::Char('u'), false))
+                        && crate::commands::normalize_chord_key(key) == (KeyCode::Char('u'), false))
                 {
                     return Ok(Outcome::default());
                 }

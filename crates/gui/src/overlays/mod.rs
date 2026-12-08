@@ -11,6 +11,7 @@ mod palette;
 mod preset_browser;
 mod settings;
 mod song_props;
+mod split_browser;
 
 pub use hud::{draw_jam_hud, draw_lane_layer_hud};
 

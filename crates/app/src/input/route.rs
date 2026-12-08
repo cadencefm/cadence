@@ -72,8 +72,8 @@ impl App {
         self.evaluate_responder_stack(key, sustain_notes)
     }
 
-    pub(crate) fn chord_context(&self) -> crate::keymap::ChordContext {
-        use crate::keymap::ChordContext;
+    pub(crate) fn chord_context(&self) -> crate::commands::ChordContext {
+        use crate::commands::ChordContext;
         match self.overlays.top() {
             Some(ActiveOverlay::Help) => ChordContext::Help,
             Some(ActiveOverlay::Settings) => ChordContext::Settings,
@@ -92,8 +92,11 @@ impl App {
         }
     }
 
-    pub(crate) fn execute_chord_verb(&mut self, verb: crate::keymap::ChordVerb) -> Result<Outcome> {
-        use crate::keymap::ChordVerb;
+    pub(crate) fn execute_chord_verb(
+        &mut self,
+        verb: crate::commands::ChordVerb,
+    ) -> Result<Outcome> {
+        use crate::commands::ChordVerb;
         match verb {
             ChordVerb::CancelOrQuit => {
                 if self.overlays.is_empty() && self.input.workspace_mode == WorkspaceMode::Normal {

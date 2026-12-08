@@ -2,6 +2,7 @@
 mod edit;
 mod ops;
 
+pub(crate) use edit::ParsedZoneField;
 pub(crate) use ops::{next_free_midi, AddZoneTemplate};
 
 use crate::*;

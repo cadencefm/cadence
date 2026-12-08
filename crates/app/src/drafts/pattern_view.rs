@@ -1,6 +1,6 @@
 //! Projection, miniature dependency-graph preview, control-target diagnostics, and shortcut tests for `Draft`.
 use super::form::{
-    DraftCandidate, DraftField, DraftFieldView, DraftInput, DraftView, INLINE_SIDE_PLACEHOLDER_ID,
+    DraftCandidate, DraftField, DraftFieldView, DraftView, INLINE_SIDE_PLACEHOLDER_ID,
 };
 use super::pattern::{Draft, NewKind, Operation};
 use crate::ChainSite;
@@ -95,7 +95,7 @@ impl Draft {
             }
         }
         if self.field.is_reference() && candidates.is_empty() {
-            summary = if self.query.is_empty() {
+            summary = if self.input.query.is_empty() {
                 format!(
                     "No compatible {}. Esc returns to create material first.",
                     self.field.label().to_lowercase()
@@ -104,12 +104,12 @@ impl Draft {
                 "No matching sources. Esc clears the filter; choose only a visible result.".into()
             };
         }
-        let esc_label = if self.searching || !self.query.is_empty() {
+        let esc_label = if self.input.searching || !self.input.query.is_empty() {
             "clear filter"
         } else {
             "cancel"
         };
-        let hints = if self.field.is_reference() && self.searching {
+        let hints = if self.field.is_reference() && self.input.searching {
             vec![
                 ("type", "filter"),
                 ("↑/↓", "select"),
@@ -159,7 +159,7 @@ impl Draft {
             vec![
                 (
                     "type",
-                    if self.replace_on_type {
+                    if self.input.replace_on_type {
                         "replace selected text"
                     } else {
                         "edit text"
@@ -210,30 +210,16 @@ impl Draft {
             fields,
             field: self.field,
             field_label: self.field.label().into(),
-            input: if self.field.is_reference() {
-                DraftInput::Reference
-            } else if self.field.is_choice() {
-                DraftInput::Choice
-            } else if matches!(
-                self.field,
-                DraftField::Name
-                    | DraftField::ControlTarget
-                    | DraftField::LowMidi
-                    | DraftField::HighMidi
-            ) {
-                DraftInput::Text
-            } else {
-                DraftInput::Number
-            },
+            input: self.field.pattern_input_kind(),
             text: self.text().unwrap_or("").into(),
-            replace_on_type: self.replace_on_type,
-            query: self.query.clone(),
-            searching: self.searching,
+            replace_on_type: self.input.replace_on_type,
+            query: self.input.query.clone(),
+            searching: self.input.searching,
             candidates,
             selected,
             summary,
             preview,
-            error: self.error.clone(),
+            error: self.input.error.clone(),
             hints,
         }
     }
@@ -254,7 +240,7 @@ impl Draft {
 
     fn control_target_diagnostic(&self, project: &Project) -> Option<String> {
         let inst = self.wrap_instrument(project)?;
-        let raw = self.control_target.trim();
+        let raw = self.transform.control_target.trim();
         if raw.is_empty() {
             return Some(format!(
                 "Enter a pin or parameter name on {} (e.g. cutoff, resonance, Module.param)",
@@ -301,7 +287,7 @@ impl Draft {
 
     fn field_value(&self, project: &Project, field: DraftField) -> String {
         match field {
-            DraftField::Kind => match self.kind {
+            DraftField::Kind => match self.generator.kind {
                 NewKind::Notes => "Notes",
                 NewKind::Rhythm => "Rhythm",
                 NewKind::Degrees => "Degrees / Hold",
@@ -311,7 +297,7 @@ impl Draft {
                 NewKind::Euclidean => "Euclidean rhythm",
             }
             .into(),
-            DraftField::Operation => match self.operation {
+            DraftField::Operation => match self.transform.operation {
                 Operation::Follow => "Follow",
                 Operation::Mask => "Mask",
                 Operation::Transpose => "Transpose",
@@ -333,19 +319,19 @@ impl Draft {
                 Operation::Variation => "Variation",
             }
             .into(),
-            DraftField::Interpolation => if self.interpolation == ValueMode::Hold {
+            DraftField::Interpolation => if self.generator.interpolation == ValueMode::Hold {
                 "Hold"
             } else {
                 "Ramp"
             }
             .into(),
-            DraftField::ValueUnit => if self.kind == NewKind::SeedDegrees {
+            DraftField::ValueUnit => if self.generator.kind == NewKind::SeedDegrees {
                 "Degrees"
             } else {
                 "Normalized"
             }
             .into(),
-            DraftField::ArpMode => self.arp_mode.label().into(),
+            DraftField::ArpMode => self.transform.arp_mode.label().into(),
             DraftField::Name if self.name.trim().is_empty() && self.names_itself() => {
                 "automatic".into()
             }
@@ -353,29 +339,29 @@ impl Draft {
                 "inline (unnamed)".into()
             }
             DraftField::Name => self.name.clone(),
-            DraftField::Period => self.period.clone(),
-            DraftField::Pulses => self.pulses.clone(),
-            DraftField::Rotation => self.rotation.clone(),
-            DraftField::Seed => self.seed.clone(),
-            DraftField::Minimum => self.minimum.clone(),
-            DraftField::Maximum => self.maximum.clone(),
-            DraftField::Semitones => self.semitones.clone(),
-            DraftField::VelocityScale => self.velocity_scale.clone(),
-            DraftField::ControlTarget => self.control_target.clone(),
-            DraftField::DegreeOffset => self.degree_offset.clone(),
-            DraftField::Velocity => self.velocity.clone(),
-            DraftField::Gate => self.gate.clone(),
-            DraftField::TimeNum => self.time_num.clone(),
-            DraftField::TimeDen => self.time_den.clone(),
-            DraftField::SwingAmount => self.swing_amount.clone(),
-            DraftField::RatchetCount => self.ratchet_count.clone(),
-            DraftField::ShiftSteps => self.shift_steps.clone(),
-            DraftField::Probability => self.probability.clone(),
-            DraftField::EveryInterval => self.every_interval.clone(),
-            DraftField::ArpRate => self.arp_rate.clone(),
-            DraftField::LowMidi => self.low_midi.clone(),
-            DraftField::HighMidi => self.high_midi.clone(),
-            DraftField::GateSource => self.gate_source.map_or_else(
+            DraftField::Period => self.generator.period.clone(),
+            DraftField::Pulses => self.generator.pulses.clone(),
+            DraftField::Rotation => self.generator.rotation.clone(),
+            DraftField::Seed => self.generator.seed.clone(),
+            DraftField::Minimum => self.generator.minimum.clone(),
+            DraftField::Maximum => self.generator.maximum.clone(),
+            DraftField::Semitones => self.transform.semitones.clone(),
+            DraftField::VelocityScale => self.transform.velocity_scale.clone(),
+            DraftField::ControlTarget => self.transform.control_target.clone(),
+            DraftField::DegreeOffset => self.transform.degree_offset.clone(),
+            DraftField::Velocity => self.transform.velocity.clone(),
+            DraftField::Gate => self.transform.gate.clone(),
+            DraftField::TimeNum => self.transform.time_num.clone(),
+            DraftField::TimeDen => self.transform.time_den.clone(),
+            DraftField::SwingAmount => self.transform.swing_amount.clone(),
+            DraftField::RatchetCount => self.transform.ratchet_count.clone(),
+            DraftField::ShiftSteps => self.transform.shift_steps.clone(),
+            DraftField::Probability => self.transform.probability.clone(),
+            DraftField::EveryInterval => self.transform.every_interval.clone(),
+            DraftField::ArpRate => self.transform.arp_rate.clone(),
+            DraftField::LowMidi => self.transform.low_midi.clone(),
+            DraftField::HighMidi => self.transform.high_midi.clone(),
+            DraftField::GateSource => self.links.gate_source.map_or_else(
                 || "None (keep source)".into(),
                 |id| {
                     project
@@ -384,10 +370,11 @@ impl Draft {
                 },
             ),
             DraftField::ExtraNodes => {
-                if self.extra_nodes.is_empty() {
+                if self.links.extra_nodes.is_empty() {
                     "None (2 nodes)".into()
                 } else {
-                    self.extra_nodes
+                    self.links
+                        .extra_nodes
                         .iter()
                         .map(|&id| {
                             project

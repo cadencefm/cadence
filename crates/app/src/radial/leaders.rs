@@ -415,7 +415,7 @@ pub(crate) fn resolve_leader_chord(
     code: KeyCode,
     current_arrange_view: ArrangeView,
 ) -> Option<RadialCommand> {
-    use crate::keymap::{
+    use crate::commands::{
         resolve_arrange_views_prefix, resolve_go_prefix, resolve_transport_prefix,
         resolve_window_prefix, GoVerb, TransportVerb, WindowVerb,
     };

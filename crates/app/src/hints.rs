@@ -1,6 +1,6 @@
 //! Mode names, contextual key hints and the tutorial.
 use super::*;
-use crate::keymap::NormalScope;
+use crate::commands::NormalScope;
 
 /// Dynamic view flags that select sub-variant labels within a [`NormalScope`]'s hint bar.
 #[derive(Clone, Copy, Debug, Default)]
@@ -749,7 +749,7 @@ impl App {
                 ],
                 Some(RadialLeader::Window) => {
                     let mut items: Vec<(&'static str, &'static str)> =
-                        crate::keymap::WINDOW_PREFIX_BINDINGS
+                        crate::commands::WINDOW_PREFIX_BINDINGS
                             .iter()
                             .filter_map(|b| b.hint)
                             .collect();
@@ -758,7 +758,7 @@ impl App {
                 }
                 Some(RadialLeader::ArrangeViews) => {
                     let mut items: Vec<(&'static str, &'static str)> =
-                        crate::keymap::ARRANGE_VIEWS_PREFIX_BINDINGS
+                        crate::commands::ARRANGE_VIEWS_PREFIX_BINDINGS
                             .iter()
                             .filter_map(|b| b.hint)
                             .collect();
@@ -767,11 +767,11 @@ impl App {
                 }
                 Some(RadialLeader::Transport) => {
                     let mut items: Vec<(&'static str, &'static str)> =
-                        crate::keymap::TRANSPORT_PREFIX_BINDINGS
+                        crate::commands::TRANSPORT_PREFIX_BINDINGS
                             .iter()
                             .filter_map(|b| {
                                 let (k, desc) = b.hint?;
-                                if b.verb == crate::keymap::TransportVerb::ToggleTakeArmed
+                                if b.verb == crate::commands::TransportVerb::ToggleTakeArmed
                                     && self.takes.armed
                                 {
                                     Some((k, "disarm take"))
@@ -783,7 +783,7 @@ impl App {
                     items.push(("Esc", "cancel"));
                     items
                 }
-                Some(RadialLeader::Go) => crate::keymap::GO_PREFIX_BINDINGS
+                Some(RadialLeader::Go) => crate::commands::GO_PREFIX_BINDINGS
                     .iter()
                     .filter_map(|b| b.hint)
                     .collect(),
@@ -841,7 +841,7 @@ impl App {
                 ("Esc", "cancel"),
             ],
             Some(ActiveOverlay::PresetBrowser(p)) => {
-                if p.searching {
+                if p.list.searching {
                     vec![
                         ("type", "filter presets"),
                         ("↑/↓", "preview"),
@@ -861,7 +861,7 @@ impl App {
                         ("Enter", "load preset"),
                         (
                             "Esc",
-                            if !p.query.is_empty() {
+                            if !p.list.query.is_empty() {
                                 "clear filter"
                             } else {
                                 "restore"
@@ -871,7 +871,7 @@ impl App {
                 }
             }
             Some(ActiveOverlay::GrooveBrowser(g)) => {
-                if g.searching {
+                if g.list.searching {
                     vec![
                         ("type", "filter grooves"),
                         ("↑/↓", "preview"),
@@ -890,7 +890,7 @@ impl App {
                         ("Enter", "load groove"),
                         (
                             "Esc",
-                            if !g.query.is_empty() {
+                            if !g.list.query.is_empty() {
                                 "clear filter"
                             } else {
                                 "restore"

@@ -1,8 +1,8 @@
 //! Modal overlay and line-editor key handlers (`Search`, `Help`, `Settings`, `Inspect`,
 //! `Assets`, `Tutorial`, `Confirm`) driven by declarative tables in [`crate::keymap`].
 use super::*;
-use crate::keymap::{
-    self, ConfirmVerb, HelpVerb, InspectVerb, OverlaySubMode, SettingsVerb, TutorialVerb,
+use crate::commands::{
+    self as keymap, ConfirmVerb, HelpVerb, InspectVerb, OverlaySubMode, SettingsVerb, TutorialVerb,
 };
 
 impl App {

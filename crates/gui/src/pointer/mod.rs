@@ -1,0 +1,1189 @@
+//! Immediate-mode pointer controller (`PointerController`), synthetic gesture runner,
+//! and live hover & drag-to-patch GPU overlay renderer over co-emitted [`HitMap`] geometry.
+//!
+//! All state mutations flow strictly through [`App::apply_pointer_op`],
+//! [`App::begin_pointer_drag`], and [`App::end_pointer_drag`] so live `winit` events,
+//! control-socket pointer gestures, and tests share one authoritative state machine.
+
+use crate::decks::build_display_list;
+use crate::display::{DisplayList, QuadStyle, Rect};
+use crate::hit::{
+    eval_quad_bezier, ArrangeHit, BankHit, ChromeHit, DevicesHit, EffectHit, EqBandKind, GraphHit,
+    HitLayer, HitMap, HitShape, HitTarget, MacroHit, MixerHit, ObjectHit, OverlayHit, PatternHit,
+    RackHit, RadialHit, SampleHit,
+};
+use crate::theme::Theme;
+use crate::widgets::primitives::{draw_arc_polyline, draw_circle_outline, eval_cubic_bezier};
+use crate::widgets::radial_halo::{
+    draw_marking_ray_overlay, radial_sector_for_ray, MARKING_RAY_DEADZONE_PX,
+};
+use cadence_app::layout::{DeckKind, Spot};
+use cadence_app::pointer::PointerOp;
+use cadence_app::view::{
+    ArrangeDeckView, ControlView, DeckView, EffectDeckView, EffectVisualView, FrameView,
+    InstrumentDeckView, InstrumentVisualView, MacrosDeckView, MixerDeckView, MixerSlot,
+    ModuleVisualView, OverlayView, PatternContentView, PatternDeckView, RadialPetalKindView,
+    SampleDeckView,
+};
+use cadence_app::{App, Outcome, RadialPetalKind, RadialTarget};
+use cadence_core::dsp::CHANNEL_GAIN_UNITY_NORM;
+use cadence_core::material::ValueUnit;
+use cadence_core::mixer::{ChannelParam, ChannelRef, EffectParam};
+use cadence_core::params::ParamAddress;
+use cadence_core::rack::{ModuleKindTag, ModuleParam};
+use std::time::{Duration, Instant};
+use winit::event::MouseButton;
+use winit::keyboard::ModifiersState;
+use winit::window::CursorIcon;
+
+/// Maximum elapsed time between two left-clicks to register a double-click (`320 ms`).
+mod click;
+mod drag;
+mod geometry;
+mod scroll;
+#[cfg(test)]
+mod tests;
+
+use self::geometry::*;
+
+pub const DOUBLE_CLICK_MAX_DURATION: Duration = Duration::from_millis(320);
+/// Maximum logical cursor travel between two left-clicks to register a double-click (`6.0 px`).
+pub const DOUBLE_CLICK_MAX_DIST_PX: f32 = 6.0;
+/// Minimum logical cursor travel before a left press promotes into an active drag (`3.0 px`).
+pub const DRAG_START_SLOP_PX: f32 = 3.0;
+/// Fine-precision drag multiplier when `Shift` is held (`0.2×`).
+pub const FINE_PRECISION_SCALE: f32 = 0.2;
+/// Magnetic input-port snap radius for drag-to-patch cable authoring (`18.0 px`).
+pub const MAGNETIC_PORT_SNAP_RADIUS_PX: f32 = 18.0;
+/// Logical pixel scroll divisor translating trackpad `PixelDelta` into discrete wheel lines.
+pub const WHEEL_PIXEL_PER_LINE: f32 = 36.0;
+/// Maximum wheel line step clamp per event (`±6.0` lines).
+pub const MAX_WHEEL_STEPS: f32 = 6.0;
+/// Full-scale vertical 1D fader/dial drag travel in logical pixels (`180.0 px`).
+pub const FADER_VERTICAL_SENSITIVITY_PX: f32 = 180.0;
+
+const WHEEL_ZOOM_BASE_FACTOR: f32 = 1.15;
+const PINCH_MIN_FACTOR: f32 = 0.5;
+const PINCH_MAX_FACTOR: f32 = 2.0;
+const HANDLE_2D_X_SENSITIVITY_PX: f32 = 220.0;
+const HANDLE_2D_Y_SENSITIVITY_PX: f32 = 160.0;
+const DIAL_HORIZ_WEIGHT: f32 = 0.65;
+const SYNTHETIC_DRAG_MIN_STEPS: usize = 4;
+const PATCH_CORD_CURVE_STEPS: usize = 28;
+const HOVER_CURVE_STEPS: usize = 24;
+
+/// Mouse button normalized across `winit` events and synthetic pointer gestures.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PointerButtonKind {
+    Left,
+    Right,
+    Middle,
+    Back,
+    Forward,
+}
+
+impl PointerButtonKind {
+    /// Map a `winit` [`MouseButton`] to [`PointerButtonKind`].
+    pub const fn from_winit(button: MouseButton) -> Option<Self> {
+        match button {
+            MouseButton::Left => Some(Self::Left),
+            MouseButton::Right => Some(Self::Right),
+            MouseButton::Middle => Some(Self::Middle),
+            MouseButton::Back => Some(Self::Back),
+            MouseButton::Forward => Some(Self::Forward),
+            MouseButton::Other(_) => None,
+        }
+    }
+}
+
+/// Keyboard modifier flags normalized across `winit` events and synthetic pointer gestures.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct PointerMods {
+    pub shift: bool,
+    pub ctrl: bool,
+    pub alt: bool,
+    pub meta: bool,
+}
+
+impl PointerMods {
+    /// Construct [`PointerMods`] from `winit`'s [`ModifiersState`].
+    #[inline]
+    pub fn from_winit(mods: ModifiersState) -> Self {
+        Self {
+            shift: mods.shift_key(),
+            ctrl: mods.control_key(),
+            alt: mods.alt_key(),
+            meta: mods.super_key(),
+        }
+    }
+
+    /// Fine-precision scale factor (`0.2` when `Shift` is held, `1.0` otherwise).
+    #[inline]
+    pub const fn precision_scale(self) -> f32 {
+        if self.shift {
+            FINE_PRECISION_SCALE
+        } else {
+            1.0
+        }
+    }
+}
+
+/// Semantic cursor hint returned by [`PointerController`] and mapped onto OS window cursors.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum PointerCursorKind {
+    #[default]
+    Default,
+    Pointer,
+    EwResize,
+    NsResize,
+    Grab,
+    Grabbing,
+    Crosshair,
+}
+
+impl PointerCursorKind {
+    /// Convert this semantic cursor hint into a `winit` [`CursorIcon`].
+    #[inline]
+    pub const fn to_winit_cursor_icon(self) -> CursorIcon {
+        match self {
+            Self::Default => CursorIcon::Default,
+            Self::Pointer => CursorIcon::Pointer,
+            Self::EwResize => CursorIcon::EwResize,
+            Self::NsResize => CursorIcon::NsResize,
+            Self::Grab => CursorIcon::Grab,
+            Self::Grabbing => CursorIcon::Grabbing,
+            Self::Crosshair => CursorIcon::Crosshair,
+        }
+    }
+}
+
+/// Logical-coordinate pointer event consumed by [`PointerController::handle_event`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PointerEvent {
+    Move {
+        x: f32,
+        y: f32,
+        mods: PointerMods,
+    },
+    ButtonDown {
+        x: f32,
+        y: f32,
+        button: PointerButtonKind,
+        mods: PointerMods,
+    },
+    ButtonUp {
+        x: f32,
+        y: f32,
+        button: PointerButtonKind,
+        mods: PointerMods,
+    },
+    Wheel {
+        x: f32,
+        y: f32,
+        delta_x: f32,
+        delta_y: f32,
+        mods: PointerMods,
+    },
+    Pinch {
+        x: f32,
+        y: f32,
+        delta: f32,
+        mods: PointerMods,
+    },
+    Leave,
+}
+
+/// High-level atomic pointer gesture executed through the production [`PointerController`]
+/// state machine (shared by control-socket requests and automated tests).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SyntheticPointerGesture {
+    Move {
+        x: f32,
+        y: f32,
+        mods: PointerMods,
+    },
+    Click {
+        x: f32,
+        y: f32,
+        button: PointerButtonKind,
+        mods: PointerMods,
+    },
+    DoubleClick {
+        x: f32,
+        y: f32,
+        mods: PointerMods,
+    },
+    RightClick {
+        x: f32,
+        y: f32,
+        mods: PointerMods,
+    },
+    Drag {
+        from_x: f32,
+        from_y: f32,
+        to_x: f32,
+        to_y: f32,
+        button: PointerButtonKind,
+        mods: PointerMods,
+        steps: usize,
+    },
+    Wheel {
+        x: f32,
+        y: f32,
+        delta_x: f32,
+        delta_y: f32,
+        mods: PointerMods,
+    },
+    Pinch {
+        x: f32,
+        y: f32,
+        delta: f32,
+        mods: PointerMods,
+    },
+}
+
+/// Dwell duration on a `▸` sub-ring petal during a Right-Hold Marking-Menu ray before chaining (`160 ms`).
+pub const SUB_RING_DWELL_DURATION: Duration = Duration::from_millis(160);
+/// Dwell duration on a `Sculpt` parameter petal during a Right-Hold Marking-Menu ray before latching live `Δx` scrub (`150 ms`).
+pub const SCULPT_SCRUB_DWELL_DURATION: Duration = Duration::from_millis(150);
+
+/// Anchored Capsule Radial request emitted on right-click or sibling re-anchoring.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RadialRequest {
+    pub target: HitTarget,
+    pub anchor_x: f32,
+    pub anchor_y: f32,
+}
+
+/// Structured result of processing one pointer event or synthetic gesture.
+#[derive(Clone, Debug, Default)]
+pub struct PointerResult {
+    pub outcome: Outcome,
+    pub redraw: bool,
+    pub cursor: PointerCursorKind,
+    pub radial: Option<RadialRequest>,
+    pub hovered: Option<HitTarget>,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum RightRayGesture {
+    /// Aiming a `0ms` Marking-Menu ray from `center`; `< 18px` is stationary click deadzone.
+    Aiming {
+        center: [f32; 2],
+        current: [f32; 2],
+        aimed_petal: Option<usize>,
+        entered_at: Instant,
+    },
+    /// Latched into live horizontal `Δx` parameter scrubbing after `150ms` dwell on a `Sculpt` petal.
+    ScrubLatched {
+        origin: [f32; 2],
+        current: [f32; 2],
+        petal_index: usize,
+        last_x: f32,
+        norm: f32,
+    },
+}
+
+#[derive(Clone, Copy, Debug)]
+struct HoverState {
+    target: HitTarget,
+    bounds: Rect,
+    shape: HitShape,
+    clip: Rect,
+    layer: HitLayer,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum DragAxis {
+    Horizontal,
+    Vertical,
+    Dial,
+}
+
+#[derive(Clone, Debug)]
+enum ActiveDrag {
+    /// Left button is pressed and waiting to cross [`DRAG_START_SLOP_PX`] before promoting.
+    Pending {
+        target: HitTarget,
+        bounds: Rect,
+        shape: HitShape,
+        origin: [f32; 2],
+        draggable: bool,
+    },
+    /// Continuous 1D parameter drag (`SetChannelFader`, `SetChannelPan`, `SetMacroValue`, `SetParamNormalized`).
+    Param1D {
+        kind: Param1DKind,
+        axis: DragAxis,
+        span_px: f32,
+        last_pos: [f32; 2],
+        norm: f32,
+    },
+    /// Continuous 2D parameter pair drag (`SetParamPairNormalized`).
+    Param2D {
+        addr_x: ParamAddress,
+        addr_y: ParamAddress,
+        span_x_px: f32,
+        span_y_px: f32,
+        last_pos: [f32; 2],
+        norm_x: f32,
+        norm_y: f32,
+    },
+    /// Arrange timeline playhead ruler scrub.
+    ArrangeRulerScrub {
+        bounds: Rect,
+        last_step: Option<u32>,
+    },
+    /// Arrange placement horizontal move or right-edge resize.
+    ArrangePlacement {
+        lane_id: u64,
+        placement_id: u64,
+        resize: bool,
+        px_per_step: f32,
+        last_pos: [f32; 2],
+        accum_steps: f64,
+        last_sent: u32,
+    },
+    /// Pattern step ruler scrub.
+    PatternRulerScrub {
+        bounds: Rect,
+        last_step: Option<usize>,
+    },
+    /// Pattern note gate drag (`NoteResizeRight`).
+    PatternNoteGate {
+        step: usize,
+        voice: usize,
+        px_per_step: f32,
+        last_pos: [f32; 2],
+        gate: f32,
+    },
+    /// Pattern velocity stem vertical drag (`VelocityStem`).
+    PatternVelocity {
+        step: usize,
+        voice: usize,
+        span_px: f32,
+        last_pos: [f32; 2],
+        velocity: f32,
+    },
+    /// Pattern single breakpoint vertical drag (`ValuePoint`).
+    PatternValuePoint {
+        index: usize,
+        unit: ValueUnit,
+        range: (f32, f32),
+        span_px: f32,
+        last_pos: [f32; 2],
+        value: f32,
+    },
+    /// Pattern freehand value curve paint (`ValueCanvas`).
+    PatternValueCanvas { bounds: Rect },
+    /// Sample waveform / minimap cursor scrub.
+    SampleCursorScrub {
+        bounds: Rect,
+        full_range: bool,
+        last_frame: Option<usize>,
+    },
+    /// Sample crop / loop / slice marker horizontal drag.
+    SampleMarker {
+        kind: SampleMarkerKind,
+        frames_per_px: f64,
+        total_frames: usize,
+        last_pos: [f32; 2],
+        accum_frame: f64,
+        last_sent: usize,
+    },
+    /// Modular Rack magnetic drag-to-patch cable authoring from an output port.
+    PatchCable {
+        from_module: u16,
+        source_pos: [f32; 2],
+        current_pos: [f32; 2],
+        snap_target: Option<(u16, [f32; 2])>,
+    },
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Param1DKind {
+    Fader(ChannelRef),
+    Pan(ChannelRef),
+    Macro(u8),
+    Param(ParamAddress),
+    RadialPetal(usize),
+}
+
+#[derive(Clone, Copy, Debug)]
+enum SampleMarkerKind {
+    CropStart,
+    CropEnd,
+    LoopStart,
+    LoopEnd,
+    Slice(usize),
+}
+
+impl ActiveDrag {
+    fn is_promoted(&self) -> bool {
+        !matches!(self, Self::Pending { .. })
+    }
+
+    fn uses_undo_drag_session(&self) -> bool {
+        matches!(
+            self,
+            Self::Param1D { .. }
+                | Self::Param2D { .. }
+                | Self::ArrangePlacement { .. }
+                | Self::PatternNoteGate { .. }
+                | Self::PatternVelocity { .. }
+                | Self::PatternValuePoint { .. }
+                | Self::PatternValueCanvas { .. }
+                | Self::SampleMarker { .. }
+        )
+    }
+}
+
+/// Immediate-mode mouse & trackpad state machine shared by the live `winit` frontend
+/// and headless/control-socket pointer gestures.
+#[derive(Debug, Default)]
+pub struct PointerController {
+    cursor_pos: Option<[f32; 2]>,
+    hovered: Option<HoverState>,
+    active_drag: Option<ActiveDrag>,
+    right_ray: Option<RightRayGesture>,
+    last_click: Option<(Instant, [f32; 2], HitTarget)>,
+    last_radial_request: Option<RadialRequest>,
+}
+
+impl PointerController {
+    /// Construct a fresh idle [`PointerController`].
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Last known cursor position in logical viewport coordinates.
+    #[inline]
+    pub fn cursor_pos(&self) -> Option<[f32; 2]> {
+        self.cursor_pos
+    }
+
+    /// Currently hovered `(HitTarget, Rect)` under the cursor, if any.
+    #[inline]
+    pub fn hovered(&self) -> Option<(HitTarget, Rect)> {
+        self.hovered.map(|h| (h.target, h.bounds))
+    }
+
+    /// True while a promoted drag gesture or latched Marking-Menu scrub is actively tracking cursor movement.
+    #[inline]
+    pub fn is_dragging(&self) -> bool {
+        self.active_drag
+            .as_ref()
+            .is_some_and(ActiveDrag::is_promoted)
+            || self.right_ray.is_some()
+    }
+
+    /// True while dragging a live Rack patch cable from an output jack.
+    #[inline]
+    pub fn is_patching(&self) -> bool {
+        matches!(self.active_drag, Some(ActiveDrag::PatchCable { .. }))
+    }
+
+    /// Last emitted right-click [`RadialRequest`], if any.
+    #[inline]
+    pub fn last_radial_request(&self) -> Option<RadialRequest> {
+        self.last_radial_request
+    }
+
+    /// Take and clear the pending right-click [`RadialRequest`].
+    #[inline]
+    pub fn take_radial_request(&mut self) -> Option<RadialRequest> {
+        self.last_radial_request.take()
+    }
+
+    /// Next wake deadline if a Right-Hold Marking-Menu ray is dwelling on a `SubRing` (`160ms`)
+    /// or `Sculpt` (`150ms`) petal; `None` when idle (`0%` background CPU).
+    pub fn next_right_ray_deadline(&self, app: &App) -> Option<Instant> {
+        let RightRayGesture::Aiming {
+            aimed_petal: Some(idx),
+            entered_at,
+            ..
+        } = self.right_ray?
+        else {
+            return None;
+        };
+        let ring = app.radial()?.active_ring()?;
+        match &ring.petals.get(idx)?.kind {
+            RadialPetalKind::SubRing { .. } => Some(entered_at + SUB_RING_DWELL_DURATION),
+            RadialPetalKind::Sculpt {
+                disabled: false, ..
+            } => Some(entered_at + SCULPT_SCRUB_DWELL_DURATION),
+            _ => None,
+        }
+    }
+
+    /// Advance Right-Hold Marking-Menu dwell timers when the cursor rests stationary on a `▸`
+    /// sub-ring or `Sculpt` parameter petal.
+    pub fn poll_right_ray_dwell(&mut self, now: Instant, app: &mut App) -> Option<Outcome> {
+        let RightRayGesture::Aiming {
+            center,
+            current,
+            aimed_petal: Some(idx),
+            entered_at,
+        } = self.right_ray?
+        else {
+            return None;
+        };
+        let mut outcome = Outcome::default();
+        let mut redraw = false;
+        if self.try_promote_right_ray_dwell(
+            now,
+            center,
+            current,
+            idx,
+            entered_at,
+            app,
+            &mut outcome,
+            &mut redraw,
+        ) {
+            Some(outcome)
+        } else {
+            None
+        }
+    }
+
+    /// Cancel any in-progress press, drag, or right-hold ray (e.g. on window focus loss or `Esc`)
+    /// and close any active Undo drag coalescing boundary cleanly.
+    pub fn cancel_active_drag(&mut self, app: &mut App) -> bool {
+        let mut cancelled = false;
+        if let Some(ray) = self.right_ray.take() {
+            if matches!(ray, RightRayGesture::ScrubLatched { .. }) {
+                app.end_pointer_drag();
+            }
+            cancelled = true;
+        }
+        if let Some(drag) = self.active_drag.take() {
+            if drag.uses_undo_drag_session() {
+                app.end_pointer_drag();
+            }
+            cancelled = true;
+        }
+        cancelled
+    }
+
+    /// Process one [`PointerEvent`] against the live `App`, last rendered `FrameView`,
+    /// and its co-emitted [`HitMap`].
+    pub fn handle_event(
+        &mut self,
+        event: PointerEvent,
+        app: &mut App,
+        frame: &FrameView,
+        hits: &HitMap,
+    ) -> PointerResult {
+        self.handle_event_at(Instant::now(), event, app, frame, hits)
+    }
+
+    /// Execute one [`SyntheticPointerGesture`] through the exact same state machine as live events.
+    pub fn apply_synthetic_gesture(
+        &mut self,
+        gesture: SyntheticPointerGesture,
+        app: &mut App,
+        frame: &FrameView,
+        hits: &HitMap,
+    ) -> PointerResult {
+        let now = Instant::now();
+        let mut combined = PointerResult::default();
+        let mut run = |ctrl: &mut Self, ev: PointerEvent| {
+            let res = ctrl.handle_event_at(now, ev, app, frame, hits);
+            combined.outcome.merge(res.outcome);
+            combined.redraw |= res.redraw;
+            combined.cursor = res.cursor;
+            if res.radial.is_some() {
+                combined.radial = res.radial;
+            }
+            combined.hovered = res.hovered;
+        };
+
+        match gesture {
+            SyntheticPointerGesture::Move { x, y, mods } => {
+                run(self, PointerEvent::Move { x, y, mods });
+            }
+            SyntheticPointerGesture::Click { x, y, button, mods } => {
+                run(self, PointerEvent::Move { x, y, mods });
+                run(self, PointerEvent::ButtonDown { x, y, button, mods });
+                run(self, PointerEvent::ButtonUp { x, y, button, mods });
+            }
+            SyntheticPointerGesture::DoubleClick { x, y, mods } => {
+                run(self, PointerEvent::Move { x, y, mods });
+                for _ in 0..2 {
+                    run(
+                        self,
+                        PointerEvent::ButtonDown {
+                            x,
+                            y,
+                            button: PointerButtonKind::Left,
+                            mods,
+                        },
+                    );
+                    run(
+                        self,
+                        PointerEvent::ButtonUp {
+                            x,
+                            y,
+                            button: PointerButtonKind::Left,
+                            mods,
+                        },
+                    );
+                }
+            }
+            SyntheticPointerGesture::RightClick { x, y, mods } => {
+                run(self, PointerEvent::Move { x, y, mods });
+                run(
+                    self,
+                    PointerEvent::ButtonDown {
+                        x,
+                        y,
+                        button: PointerButtonKind::Right,
+                        mods,
+                    },
+                );
+                run(
+                    self,
+                    PointerEvent::ButtonUp {
+                        x,
+                        y,
+                        button: PointerButtonKind::Right,
+                        mods,
+                    },
+                );
+            }
+            SyntheticPointerGesture::Drag {
+                from_x,
+                from_y,
+                to_x,
+                to_y,
+                button,
+                mods,
+                steps,
+            } => {
+                let n = steps.max(SYNTHETIC_DRAG_MIN_STEPS);
+                run(
+                    self,
+                    PointerEvent::Move {
+                        x: from_x,
+                        y: from_y,
+                        mods,
+                    },
+                );
+                run(
+                    self,
+                    PointerEvent::ButtonDown {
+                        x: from_x,
+                        y: from_y,
+                        button,
+                        mods,
+                    },
+                );
+                for i in 1..=n {
+                    let t = i as f32 / n as f32;
+                    let x = from_x + (to_x - from_x) * t;
+                    let y = from_y + (to_y - from_y) * t;
+                    run(self, PointerEvent::Move { x, y, mods });
+                }
+                run(
+                    self,
+                    PointerEvent::ButtonUp {
+                        x: to_x,
+                        y: to_y,
+                        button,
+                        mods,
+                    },
+                );
+            }
+            SyntheticPointerGesture::Wheel {
+                x,
+                y,
+                delta_x,
+                delta_y,
+                mods,
+            } => {
+                run(self, PointerEvent::Move { x, y, mods });
+                run(
+                    self,
+                    PointerEvent::Wheel {
+                        x,
+                        y,
+                        delta_x,
+                        delta_y,
+                        mods,
+                    },
+                );
+            }
+            SyntheticPointerGesture::Pinch { x, y, delta, mods } => {
+                run(self, PointerEvent::Move { x, y, mods });
+                run(self, PointerEvent::Pinch { x, y, delta, mods });
+            }
+        }
+        combined
+    }
+
+    /// Render crisp floating hover halos and active magnetic drag-to-patch cubic Bézier cables
+    /// into `dl` strictly using semantic `&Theme` tokens.
+    /// Re-synchronize cached hover state against a freshly rebuilt [`HitMap`] so hover halos never
+    /// linger at stale positions or across closed overlay layers after `Esc`, scroll, zoom, or resize.
+    pub fn sync_hover(&mut self, hits: &HitMap) -> bool {
+        match self.cursor_pos {
+            Some([x, y]) if x.is_finite() && y.is_finite() => self.update_hover(x, y, hits),
+            _ => self.hovered.take().is_some(),
+        }
+    }
+
+    pub fn draw_pointer_overlays(&self, dl: &mut DisplayList, theme: &Theme) {
+        let patch_state = match &self.active_drag {
+            Some(ActiveDrag::PatchCable {
+                source_pos,
+                current_pos,
+                snap_target,
+                ..
+            }) => Some((*source_pos, *current_pos, *snap_target)),
+            _ => None,
+        };
+        let ray_state = match self.right_ray {
+            Some(RightRayGesture::Aiming {
+                center, current, ..
+            }) if (current[0] - center[0]).hypot(current[1] - center[1]) >= 6.0 => {
+                Some((center, current, false))
+            }
+            Some(RightRayGesture::ScrubLatched {
+                origin, current, ..
+            }) => Some((origin, current, true)),
+            _ => None,
+        };
+        let hover_state = if patch_state.is_some() || ray_state.is_some() {
+            None
+        } else if let (false, Some([x, y])) = (dl.hits().entries().is_empty(), self.cursor_pos) {
+            dl.hits()
+                .hit_test(x, y)
+                .map(|entry| HoverState {
+                    target: entry.target,
+                    bounds: entry.bounds,
+                    shape: entry.shape,
+                    clip: entry.clip,
+                    layer: entry.layer,
+                })
+                .filter(|h| should_highlight_hover(h.target))
+        } else {
+            self.hovered.filter(|h| should_highlight_hover(h.target))
+        };
+
+        if patch_state.is_none() && ray_state.is_none() && hover_state.is_none() {
+            return;
+        }
+
+        // Transition Base -> BaseFloat so hover halos and live patch cords draw cleanly above
+        // deck content; when an Overlay is already open, draw directly on top of the Overlay layer.
+        let current_layer = dl.current_hit_layer();
+        if current_layer == HitLayer::Base {
+            dl.begin_base_float();
+        }
+
+        if let Some(hover) = hover_state {
+            let expected_layer = match current_layer {
+                HitLayer::Overlay => HitLayer::Overlay,
+                HitLayer::Base | HitLayer::BaseFloat => HitLayer::Base,
+            };
+            if hover.layer == expected_layer && !hover.clip.is_empty() && !hover.shape.is_empty() {
+                draw_hover_halo(dl, hover, theme);
+            }
+        }
+
+        if let Some((source_pos, current_pos, snap_target)) = patch_state {
+            draw_patch_cord_overlay(
+                dl,
+                dl.viewport,
+                source_pos,
+                current_pos,
+                snap_target.map(|(_, pt)| pt),
+                theme,
+            );
+        }
+
+        if let Some((origin, tip, locked)) = ray_state {
+            draw_marking_ray_overlay(dl, origin, tip, locked, theme);
+        }
+    }
+
+    fn handle_event_at(
+        &mut self,
+        now: Instant,
+        event: PointerEvent,
+        app: &mut App,
+        frame: &FrameView,
+        hits: &HitMap,
+    ) -> PointerResult {
+        match event {
+            PointerEvent::Leave => {
+                let had_hover = self
+                    .hovered
+                    .take()
+                    .is_some_and(|h| should_highlight_hover(h.target));
+                self.cursor_pos = None;
+                PointerResult {
+                    outcome: Outcome::default(),
+                    redraw: had_hover,
+                    cursor: self.current_cursor(frame),
+                    radial: None,
+                    hovered: None,
+                }
+            }
+            PointerEvent::Move { x, y, mods } => {
+                if !x.is_finite() || !y.is_finite() {
+                    return self.idle_result(frame, false);
+                }
+                self.cursor_pos = Some([x, y]);
+                let hover_changed = self.update_hover(x, y, hits);
+
+                if self.right_ray.is_some() {
+                    return self.handle_right_ray_move(now, x, y, mods, app, frame, hits);
+                }
+
+                if self.active_drag.is_some() {
+                    return self.handle_drag_move(x, y, mods, app, frame, hits);
+                }
+
+                let mut outcome = Outcome::default();
+                let mut redraw = hover_changed;
+                if let Some(HoverState {
+                    target: HitTarget::Radial(RadialHit::Petal(index)),
+                    ..
+                }) = self.hovered
+                {
+                    let cursor_differs = match frame.overlay.as_ref() {
+                        Some(OverlayView::Radial(rad)) => rad.selected != index,
+                        _ => false,
+                    };
+                    if hover_changed || cursor_differs {
+                        apply_op(
+                            app,
+                            PointerOp::HoverRadialPetal { index },
+                            &mut outcome,
+                            &mut redraw,
+                        );
+                    }
+                }
+
+                PointerResult {
+                    outcome,
+                    redraw,
+                    cursor: self.current_cursor(frame),
+                    radial: None,
+                    hovered: self.hovered.map(|h| h.target),
+                }
+            }
+            PointerEvent::ButtonDown { x, y, button, mods } => {
+                if !x.is_finite() || !y.is_finite() {
+                    return self.idle_result(frame, false);
+                }
+                self.cursor_pos = Some([x, y]);
+                let hover_changed = self.update_hover(x, y, hits);
+                match button {
+                    PointerButtonKind::Left => {
+                        self.handle_left_down(x, y, mods, hover_changed, app, frame, hits)
+                    }
+                    PointerButtonKind::Right => self.handle_right_down(now, x, y, app, frame, hits),
+                    PointerButtonKind::Middle
+                    | PointerButtonKind::Back
+                    | PointerButtonKind::Forward => self.idle_result(frame, hover_changed),
+                }
+            }
+            PointerEvent::ButtonUp { x, y, button, mods } => {
+                if !x.is_finite() || !y.is_finite() {
+                    let cancelled = self.cancel_active_drag(app);
+                    return self.idle_result(frame, cancelled);
+                }
+                self.cursor_pos = Some([x, y]);
+                let hover_changed = self.update_hover(x, y, hits);
+                match button {
+                    PointerButtonKind::Left => {
+                        self.handle_left_up(now, x, y, mods, hover_changed, app, frame, hits)
+                    }
+                    PointerButtonKind::Right => {
+                        self.handle_right_up(x, y, hover_changed, app, frame)
+                    }
+                    PointerButtonKind::Middle
+                    | PointerButtonKind::Back
+                    | PointerButtonKind::Forward => self.idle_result(frame, hover_changed),
+                }
+            }
+            PointerEvent::Wheel {
+                x,
+                y,
+                delta_x,
+                delta_y,
+                mods,
+            } => {
+                if !x.is_finite() || !y.is_finite() {
+                    return self.idle_result(frame, false);
+                }
+                self.cursor_pos = Some([x, y]);
+                let _ = self.update_hover(x, y, hits);
+                self.handle_wheel(x, y, delta_x, delta_y, mods, app, frame, hits)
+            }
+            PointerEvent::Pinch { x, y, delta, mods } => {
+                if !x.is_finite() || !y.is_finite() || !delta.is_finite() {
+                    return self.idle_result(frame, false);
+                }
+                self.cursor_pos = Some([x, y]);
+                let _ = self.update_hover(x, y, hits);
+                self.handle_pinch([x, y], delta, mods, app, frame, hits)
+            }
+        }
+    }
+
+    fn idle_result(&self, frame: &FrameView, redraw: bool) -> PointerResult {
+        PointerResult {
+            outcome: Outcome::default(),
+            redraw,
+            cursor: self.current_cursor(frame),
+            radial: None,
+            hovered: self.hovered.map(|h| h.target),
+        }
+    }
+
+    fn update_hover(&mut self, x: f32, y: f32, hits: &HitMap) -> bool {
+        let prev = self.hovered;
+        let next = hits.hit_test(x, y).map(|entry| HoverState {
+            target: entry.target,
+            bounds: entry.bounds,
+            shape: entry.shape,
+            clip: entry.clip,
+            layer: entry.layer,
+        });
+        self.hovered = next;
+        let prev_hl = prev.filter(|h| should_highlight_hover(h.target));
+        let next_hl = next.filter(|h| should_highlight_hover(h.target));
+        match (prev_hl, next_hl) {
+            (None, None) => false,
+            (Some(a), Some(b)) => a.target != b.target || a.bounds != b.bounds,
+            _ => true,
+        }
+    }
+
+    fn current_cursor(&self, frame: &FrameView) -> PointerCursorKind {
+        if let Some(drag) = &self.active_drag {
+            match drag {
+                ActiveDrag::Pending { target, .. } => cursor_for_target(*target, frame),
+                ActiveDrag::Param1D { axis, .. } => match axis {
+                    DragAxis::Horizontal => PointerCursorKind::EwResize,
+                    DragAxis::Vertical | DragAxis::Dial => PointerCursorKind::NsResize,
+                },
+                ActiveDrag::Param2D { .. } | ActiveDrag::PatternValueCanvas { .. } => {
+                    PointerCursorKind::Crosshair
+                }
+                ActiveDrag::ArrangeRulerScrub { .. }
+                | ActiveDrag::PatternRulerScrub { .. }
+                | ActiveDrag::SampleCursorScrub { .. } => PointerCursorKind::EwResize,
+                ActiveDrag::ArrangePlacement { resize, .. } => {
+                    if *resize {
+                        PointerCursorKind::EwResize
+                    } else {
+                        PointerCursorKind::Grabbing
+                    }
+                }
+                ActiveDrag::PatternNoteGate { .. } | ActiveDrag::SampleMarker { .. } => {
+                    PointerCursorKind::EwResize
+                }
+                ActiveDrag::PatternVelocity { .. } | ActiveDrag::PatternValuePoint { .. } => {
+                    PointerCursorKind::NsResize
+                }
+                ActiveDrag::PatchCable { .. } => PointerCursorKind::Grabbing,
+            }
+        } else if let Some(h) = self.hovered {
+            cursor_for_target(h.target, frame)
+        } else {
+            PointerCursorKind::Default
+        }
+    }
+}
+
+/// Build a [`DisplayList`] for `frame` at the given viewport geometry and dispatch one
+/// [`SyntheticPointerGesture`] through `controller` against its co-emitted [`HitMap`].
+pub fn dispatch_pointer_gesture_on_frame(
+    controller: &mut PointerController,
+    gesture: SyntheticPointerGesture,
+    app: &mut App,
+    frame: &FrameView,
+    logical_width: f32,
+    logical_height: f32,
+    scale_factor: f32,
+) -> PointerResult {
+    let theme = Theme::from_id(frame.chrome.theme);
+    let dl = build_display_list(frame, logical_width, logical_height, scale_factor, &theme);
+    controller.apply_synthetic_gesture(gesture, app, frame, dl.hits())
+}
+
+// ── Internal Routing & Resolution Helpers ─────────────────────────────────────
+
+fn apply_op(app: &mut App, op: PointerOp, outcome: &mut Outcome, redraw: &mut bool) {
+    match app.apply_pointer_op(op) {
+        Ok(out) => {
+            outcome.merge(out);
+            *redraw = true;
+        }
+        Err(err) => {
+            app.set_status(format!("{err:#}"));
+            *redraw = true;
+        }
+    }
+}
+
+// ── GPU Hover Halo & Magnetic Drag-to-Patch Overlay Rendering ─────────────────
+
+fn draw_hover_halo(dl: &mut DisplayList, hover: HoverState, theme: &Theme) {
+    let accent = match hover.target {
+        HitTarget::Rack(RackHit::PatchbayPort { .. } | RackHit::PatchbayCable { .. })
+        | HitTarget::Graph(GraphHit::SignalCable(_)) => theme.accent.routing,
+        HitTarget::Effect(
+            EffectHit::FilterCutoffHandle
+            | EffectHit::EqBandHandle(_)
+            | EffectHit::DynamicsThresholdHandle
+            | EffectHit::DriveHandle,
+        )
+        | HitTarget::Rack(RackHit::FilterHandle | RackHit::EnvPoint(_))
+        | HitTarget::Radial(RadialHit::Petal(_)) => theme.accent.edit,
+        _ => theme.accent.focus,
+    };
+    let ring = theme.focus_ring(accent);
+    let border = theme.subtle_border(accent).with_alpha(0.72);
+    let wash = theme.translucent_tint(accent, 0.24);
+
+    dl.with_clip(hover.clip, |dl| match hover.shape {
+        HitShape::Rect(rect) => {
+            let radius = theme.radii.badge.min(rect.h * 0.45).max(1.5);
+            dl.panel(
+                rect,
+                wash,
+                border,
+                radius,
+                1.0,
+                theme.glow.focus_border * 0.35,
+            );
+        }
+        HitShape::Circle { center, radius } => {
+            let glow_r = (radius + 5.0).max(8.0);
+            dl.quad(
+                Rect::new(
+                    center[0] - glow_r,
+                    center[1] - glow_r,
+                    glow_r * 2.0,
+                    glow_r * 2.0,
+                ),
+                QuadStyle::radial_glow(ring.with_alpha(0.32), glow_r, 0.18),
+            );
+            draw_circle_outline(dl, center, radius + 1.5, 1.5, ring.with_alpha(0.86), 24);
+        }
+        HitShape::AnnulusArc {
+            center,
+            inner_r,
+            outer_r,
+            start_rad,
+            sweep_rad,
+        } => {
+            let mid_r = 0.5 * (inner_r + outer_r);
+            draw_arc_polyline(
+                dl,
+                center,
+                mid_r,
+                start_rad,
+                start_rad + sweep_rad,
+                2.0,
+                ring,
+                theme.glow.focus_border * 0.35,
+                18,
+            );
+        }
+        HitShape::QuadBezier { p0, p1, p2, .. } => {
+            let mut pts = Vec::with_capacity(HOVER_CURVE_STEPS + 1);
+            for i in 0..=HOVER_CURVE_STEPS {
+                let t = i as f32 / HOVER_CURVE_STEPS as f32;
+                pts.push(eval_quad_bezier(p0, p1, p2, t));
+            }
+            dl.stroke_pts(
+                &pts,
+                4.2,
+                ring.with_alpha(0.34),
+                theme.glow.focus_border * 0.5,
+            );
+        }
+        HitShape::CubicBezier { p0, p1, p2, p3, .. } => {
+            let mut pts = Vec::with_capacity(HOVER_CURVE_STEPS + 1);
+            for i in 0..=HOVER_CURVE_STEPS {
+                let t = i as f32 / HOVER_CURVE_STEPS as f32;
+                pts.push(eval_cubic_bezier(p0, p1, p2, p3, t));
+            }
+            dl.stroke_pts(
+                &pts,
+                4.2,
+                ring.with_alpha(0.34),
+                theme.glow.focus_border * 0.5,
+            );
+        }
+    });
+}
+
+fn draw_patch_cord_overlay(
+    dl: &mut DisplayList,
+    viewport: Rect,
+    source_pos: [f32; 2],
+    cursor_pos: [f32; 2],
+    snap_point: Option<[f32; 2]>,
+    theme: &Theme,
+) {
+    if viewport.is_empty() {
+        return;
+    }
+    dl.with_clip(viewport, |dl| {
+        let end_pos = snap_point.unwrap_or(cursor_pos);
+        let col = if snap_point.is_some() {
+            theme.accent.playhead
+        } else {
+            theme.accent.routing
+        };
+
+        // Magnetic capture halo and crisp snap target ring when locked onto an input jack.
+        if let Some(snap_pt) = snap_point {
+            let r = MAGNETIC_PORT_SNAP_RADIUS_PX;
+            dl.quad(
+                Rect::new(snap_pt[0] - r, snap_pt[1] - r, r * 2.0, r * 2.0),
+                QuadStyle::radial_glow(col.with_alpha(0.42), r, 0.28),
+            );
+            draw_circle_outline(dl, snap_pt, 9.0, 1.8, theme.focus_ring(col), 24);
+        }
+
+        // Smooth horizontal-tangent cubic Bézier patch cable with gentle physical sag.
+        let p0 = source_pos;
+        let p3 = end_pos;
+        let dx = p3[0] - p0[0];
+        let dy = p3[1] - p0[1];
+        let dist = dx.hypot(dy);
+        let tangent = (dx.abs() * 0.45).max((dist * 0.28).clamp(24.0, 120.0));
+        let sag = (dist * 0.08).clamp(0.0, 28.0);
+        let c1 = [p0[0] + tangent, p0[1] + sag];
+        let c2 = [p3[0] - tangent, p3[1] + sag];
+
+        let mut pts = Vec::with_capacity(PATCH_CORD_CURVE_STEPS + 1);
+        for i in 0..=PATCH_CORD_CURVE_STEPS {
+            let t = i as f32 / PATCH_CORD_CURVE_STEPS as f32;
+            pts.push(eval_cubic_bezier(p0, c1, c2, p3, t));
+        }
+
+        dl.stroke_pts(&pts, 5.4, col.with_alpha(0.24), 0.0);
+        dl.stroke_pts(&pts, 2.2, col.with_alpha(0.96), theme.glow.playhead * 0.65);
+
+        let src_r = 4.0;
+        dl.rounded(
+            Rect::new(p0[0] - src_r, p0[1] - src_r, src_r * 2.0, src_r * 2.0),
+            col,
+            src_r,
+        );
+        let dst_r = 4.4;
+        dl.rounded(
+            Rect::new(p3[0] - dst_r, p3[1] - dst_r, dst_r * 2.0, dst_r * 2.0),
+            theme.text.primary.mix(col, 0.55),
+            dst_r,
+        );
+    });
+}

@@ -477,6 +477,7 @@ impl WorkflowDraft {
             match field {
                 DraftField::NodeLength => {
                     let n: usize = self
+                        .placement
                         .node_length
                         .trim()
                         .parse()
@@ -487,19 +488,19 @@ impl WorkflowDraft {
                     );
                 }
                 DraftField::VoiceTranspose => {
-                    parse_voice_transpose(&self.voice_transpose)?;
+                    parse_voice_transpose(&self.placement.voice_transpose)?;
                 }
                 DraftField::VoiceDynamics => {
-                    parse_voice_dynamics(&self.voice_dynamics)?;
+                    parse_voice_dynamics(&self.placement.voice_dynamics)?;
                 }
                 DraftField::Start => {
                     let bar_map = project.bar_map();
                     if matches!(self.kind, WorkflowKind::FreezeNode(_)) {
-                        let pos = parse_position_in(&self.start, &bar_map)?;
+                        let pos = parse_position_in(&self.placement.start, &bar_map)?;
                         ensure!(pos <= 1_048_576, "Freeze start step is out of range");
                     } else {
                         ensure!(
-                            parse_position_in(&self.start, &bar_map)?
+                            parse_position_in(&self.placement.start, &bar_map)?
                                 < project.arrangement_steps() as u32,
                             "Start is outside the arrangement"
                         );
@@ -507,9 +508,9 @@ impl WorkflowDraft {
                 }
                 DraftField::Duration => {
                     let bar_map = project.bar_map();
-                    let start = parse_position_in(&self.start, &bar_map)?;
+                    let start = parse_position_in(&self.placement.start, &bar_map)?;
                     let meter = self.effective_meter(project, start);
-                    let length = parse_bar_duration_steps(&self.duration, meter)?;
+                    let length = parse_bar_duration_steps(&self.placement.duration, meter)?;
                     let label = if matches!(
                         self.kind,
                         WorkflowKind::Section | WorkflowKind::EditSection(_)
@@ -527,24 +528,24 @@ impl WorkflowDraft {
                 }
                 DraftField::SectionKey => {
                     parse_section_key(
-                        &self.section_key,
+                        &self.section.key,
                         &project.scale,
-                        self.section_key_custom_scale.as_deref(),
+                        self.section.key_custom_scale.as_deref(),
                     )?;
                 }
                 DraftField::SectionTempo => {
-                    parse_section_tempo(&self.section_tempo)?;
+                    parse_section_tempo(&self.section.tempo)?;
                 }
                 DraftField::SectionFeel => {
-                    parse_section_feel(&self.section_feel)?;
+                    parse_section_feel(&self.section.feel)?;
                 }
                 DraftField::SectionTimeSignature => {
-                    let ts = parse_section_time_signature(&self.section_time_signature)?;
+                    let ts = parse_section_time_signature(&self.section.time_signature)?;
                     let bar_map = project.bar_map();
-                    if let Ok(start) = parse_position_in(&self.start, &bar_map) {
+                    if let Ok(start) = parse_position_in(&self.placement.start, &bar_map) {
                         let meter =
                             ts.unwrap_or_else(|| project.time_signature_at(u64::from(start)));
-                        let length = parse_bar_duration_steps(&self.duration, meter)?;
+                        let length = parse_bar_duration_steps(&self.placement.duration, meter)?;
                         ensure!(
                             start
                                 .checked_add(length)
@@ -555,6 +556,7 @@ impl WorkflowDraft {
                 }
                 DraftField::Offset => {
                     let offset: i32 = self
+                        .placement
                         .offset
                         .trim()
                         .parse()
@@ -566,6 +568,7 @@ impl WorkflowDraft {
                 }
                 DraftField::EffectSlot => {
                     let slot: usize = self
+                        .mixer
                         .effect_slot
                         .trim()
                         .parse()
@@ -575,7 +578,7 @@ impl WorkflowDraft {
                         return Ok(());
                     };
                     let owner = project.device(device_id).map(|(c, _)| c);
-                    let dest = self.effect_channel;
+                    let dest = self.mixer.effect_channel;
                     let count = channel_insert_count(project, dest).unwrap_or(0);
                     let max_slot = if owner == Some(dest) {
                         count.max(1)
@@ -588,15 +591,15 @@ impl WorkflowDraft {
                     );
                 }
                 DraftField::SendAmount => {
-                    if !self.send_amount.trim().eq_ignore_ascii_case("off") {
-                        parse_percent(&self.send_amount)?;
+                    if !self.mixer.send_amount.trim().eq_ignore_ascii_case("off") {
+                        parse_percent(&self.mixer.send_amount)?;
                     }
                 }
                 DraftField::DuckDepth => {
-                    parse_percent(&self.duck_depth)?;
+                    parse_percent(&self.mixer.duck_depth)?;
                 }
                 DraftField::DuckRecovery => {
-                    let ms = crate::param_ops::parse_ms(&self.duck_recovery)?;
+                    let ms = crate::param_ops::parse_ms(&self.mixer.duck_recovery)?;
                     ensure!(
                         (cadence_core::mixer::DUCK_RECOVERY_MIN_MS
                             ..=cadence_core::mixer::DUCK_RECOVERY_MAX_MS)
@@ -607,7 +610,7 @@ impl WorkflowDraft {
                     );
                 }
                 DraftField::Sample => {
-                    if let Some((p, _)) = &self.sample {
+                    if let Some((p, _)) = &self.sound.sample {
                         ensure!(!p.trim().is_empty(), "Sample path cannot be empty");
                     }
                     let current = self.selected_choice(DraftField::Sample);
@@ -620,12 +623,12 @@ impl WorkflowDraft {
                 }
                 DraftField::SampleFolder => {
                     ensure!(
-                        !self.sample_folder.trim().is_empty(),
+                        !self.sound.sample_folder.trim().is_empty(),
                         "Enter a sample folder path (relative to project or sample root)"
                     );
                 }
                 DraftField::BounceRange => {
-                    let tok = self.bounce_range.trim().to_string();
+                    let tok = self.capture.range.trim().to_string();
                     let (start_bar, end_bar, _) = parse_bar_range(&[tok])?;
                     let max_bars = project.bars.max(1);
                     ensure!(
@@ -634,11 +637,11 @@ impl WorkflowDraft {
                     );
                 }
                 DraftField::BounceZoneMidi => {
-                    parse_zone_midi_token(&self.bounce_zone_midi)
+                    parse_zone_midi_token(&self.capture.zone_midi)
                         .context("Enter MIDI note 0..127 or note name (e.g. C5, F#2)")?;
                 }
                 DraftField::RecordBars => {
-                    let trimmed = self.record_bars.trim();
+                    let trimmed = self.capture.record_bars.trim();
                     if !trimmed.is_empty()
                         && !trimmed.eq_ignore_ascii_case("open")
                         && !trimmed.eq_ignore_ascii_case("auto")
@@ -689,8 +692,9 @@ impl WorkflowDraft {
             WorkflowKind::AddLaunchable(lane) => WorkflowPlan::AddLaunchable {
                 lane,
                 node: self.node_choice()?,
-                phase: self.phase,
+                phase: self.placement.phase,
                 offset_steps: self
+                    .placement
                     .offset
                     .trim()
                     .parse()
@@ -700,8 +704,9 @@ impl WorkflowDraft {
                 lane,
                 entry: Launchable {
                     node,
-                    phase: self.phase,
+                    phase: self.placement.phase,
                     offset_steps: self
+                        .placement
                         .offset
                         .trim()
                         .parse()
@@ -711,8 +716,12 @@ impl WorkflowDraft {
             WorkflowKind::FreezeNode(node) => WorkflowPlan::FreezeNode {
                 node,
                 name: self.name.trim().into(),
-                start: i64::from(parse_position_in(&self.start, &project.bar_map())?),
+                start: i64::from(parse_position_in(
+                    &self.placement.start,
+                    &project.bar_map(),
+                )?),
                 length: self
+                    .placement
                     .node_length
                     .trim()
                     .parse()
@@ -721,7 +730,7 @@ impl WorkflowDraft {
             WorkflowKind::Place => WorkflowPlan::Place(self.placement_spec(project)?),
             WorkflowKind::PlacedLane => WorkflowPlan::PlacedLane(self.placement_spec(project)?),
             WorkflowKind::Section => {
-                let start_step = parse_position_in(&self.start, &project.bar_map())?;
+                let start_step = parse_position_in(&self.placement.start, &project.bar_map())?;
                 let conductor = self.section_conductor(project)?;
                 let meter = conductor
                     .time_signature
@@ -731,12 +740,12 @@ impl WorkflowDraft {
                     instance: None,
                     name: self.name.trim().into(),
                     start_step,
-                    length_steps: parse_bar_duration_steps(&self.duration, meter)?,
+                    length_steps: parse_bar_duration_steps(&self.placement.duration, meter)?,
                     conductor,
                 }
             }
             WorkflowKind::EditSection(id) => {
-                let start_step = parse_position_in(&self.start, &project.bar_map())?;
+                let start_step = parse_position_in(&self.placement.start, &project.bar_map())?;
                 let conductor = self.section_conductor(project)?;
                 let meter = conductor
                     .time_signature
@@ -747,17 +756,17 @@ impl WorkflowDraft {
                         .map(|instance| instance.id),
                     name: self.name.trim().into(),
                     start_step,
-                    length_steps: parse_bar_duration_steps(&self.duration, meter)?,
+                    length_steps: parse_bar_duration_steps(&self.placement.duration, meter)?,
                     conductor,
                 }
             }
             WorkflowKind::Channel => WorkflowPlan::Channel {
                 name: self.name.trim().into(),
-                kind: self.channel_kind,
-                output: if self.channel_kind == ChannelKind::Return {
+                kind: self.mixer.channel_kind,
+                output: if self.mixer.channel_kind == ChannelKind::Return {
                     ChannelRef::Master
                 } else {
-                    self.channel_output
+                    self.mixer.channel_output
                 },
             },
             WorkflowKind::RenameChannel(channel) => WorkflowPlan::RenameChannel {
@@ -769,24 +778,24 @@ impl WorkflowDraft {
                 name: self.name.trim().into(),
             },
             WorkflowKind::Effect => WorkflowPlan::Effect {
-                channel: self.effect_channel,
-                kind: self.effect_kind.into(),
+                channel: self.mixer.effect_channel,
+                kind: self.mixer.effect_kind.into(),
             },
             WorkflowKind::RenameEffect(device) => WorkflowPlan::RenameEffect {
                 device,
                 name: self.name.trim().into(),
             },
             WorkflowKind::MoveEffect(device) => {
-                let slot: usize = self.effect_slot.trim().parse()?;
+                let slot: usize = self.mixer.effect_slot.trim().parse()?;
                 WorkflowPlan::MoveEffect {
                     device,
-                    channel: self.effect_channel,
+                    channel: self.mixer.effect_channel,
                     position: slot.saturating_sub(1),
                 }
             }
             WorkflowKind::Send => {
-                let source = self.send_source.context("Choose a source channel")?;
-                let target = match self.send_target.context("Choose a Return channel")? {
+                let source = self.mixer.send_source.context("Choose a source channel")?;
+                let target = match self.mixer.send_target.context("Choose a Return channel")? {
                     RefChoice::Existing(id) => ChannelChoice::Existing(id),
                     RefChoice::New => ChannelChoice::New {
                         name: self
@@ -795,10 +804,10 @@ impl WorkflowDraft {
                             .into(),
                     },
                 };
-                let amount = if self.send_amount.trim().eq_ignore_ascii_case("off") {
+                let amount = if self.mixer.send_amount.trim().eq_ignore_ascii_case("off") {
                     0.0
                 } else {
-                    parse_percent(&self.send_amount)?
+                    parse_percent(&self.mixer.send_amount)?
                 };
                 WorkflowPlan::Send {
                     source,
@@ -810,33 +819,40 @@ impl WorkflowDraft {
                 id: None,
                 name: self.name.trim().into(),
                 source_lane: self
+                    .mixer
                     .duck_source
                     .context("Choose a sidechain trigger lane")?,
-                target: self.duck_target,
-                depth: parse_percent(&self.duck_depth)?,
-                recovery_ms: crate::param_ops::parse_ms(&self.duck_recovery)?,
+                target: self.mixer.duck_target,
+                depth: parse_percent(&self.mixer.duck_depth)?,
+                recovery_ms: crate::param_ops::parse_ms(&self.mixer.duck_recovery)?,
             },
             WorkflowKind::EditDuck(id) => WorkflowPlan::Duck {
                 id: Some(id),
                 name: self.name.trim().into(),
                 source_lane: self
+                    .mixer
                     .duck_source
                     .context("Choose a sidechain trigger lane")?,
-                target: self.duck_target,
-                depth: parse_percent(&self.duck_depth)?,
-                recovery_ms: crate::param_ops::parse_ms(&self.duck_recovery)?,
+                target: self.mixer.duck_target,
+                depth: parse_percent(&self.mixer.duck_depth)?,
+                recovery_ms: crate::param_ops::parse_ms(&self.mixer.duck_recovery)?,
             },
             WorkflowKind::Modulation | WorkflowKind::EditModulation(_) => {
                 let edit_id = match self.kind {
                     WorkflowKind::EditModulation(id) => Some(id),
                     _ => None,
                 };
-                let node = match self.mod_node.context("Choose a normalized Values curve")? {
+                let node = match self
+                    .modulation
+                    .node
+                    .context("Choose a normalized Values curve")?
+                {
                     RefChoice::Existing(id) => ModNodeChoice::Existing(id),
                     RefChoice::New => ModNodeChoice::NewValues { name: None },
                 };
                 let target = self
-                    .mod_target
+                    .modulation
+                    .target
                     .context("Choose a modulation target and parameter")?;
                 WorkflowPlan::Modulation {
                     id: edit_id,
@@ -847,28 +863,29 @@ impl WorkflowDraft {
             }
             WorkflowKind::ZoneImportFolder(instrument) => WorkflowPlan::ZoneImportFolder {
                 instrument,
-                folder: self.sample_folder.trim().into(),
+                folder: self.sound.sample_folder.trim().into(),
             },
             WorkflowKind::SavePreset(instrument) => WorkflowPlan::SavePreset {
                 instrument,
                 name: self.name.trim().into(),
-                category: self.preset_category.to_string(),
+                category: self.sound.preset_category.to_string(),
             },
             WorkflowKind::Bounce => {
-                let scope = match self.bounce_scope_kind {
+                let scope = match self.capture.scope_kind {
                     BounceScopeKind::Lane => {
                         let lane_id = self
-                            .bounce_lane
+                            .capture
+                            .lane
                             .context("Choose a Lane to bounce (or switch Scope to Range)")?;
                         BounceScope::Lane(lane_id)
                     }
                     BounceScopeKind::Node => {
-                        let node_id = self.bounce_node.context("Choose a Notes node to bounce")?;
+                        let node_id = self.capture.node.context("Choose a Notes node to bounce")?;
                         BounceScope::Node(node_id)
                     }
                     BounceScopeKind::Range => {
                         let (start_bar, end_bar, _) =
-                            parse_bar_range(&[self.bounce_range.trim().to_string()])?;
+                            parse_bar_range(&[self.capture.range.trim().to_string()])?;
                         BounceScope::Range { start_bar, end_bar }
                     }
                 };
@@ -880,7 +897,7 @@ impl WorkflowDraft {
                 WorkflowPlan::Bounce {
                     scope,
                     name,
-                    create_lane: self.bounce_create_lane,
+                    create_lane: self.capture.create_lane,
                     target,
                 }
             }
@@ -890,7 +907,7 @@ impl WorkflowDraft {
                     (!trimmed.is_empty()).then(|| trimmed.to_string())
                 };
                 let bars = {
-                    let trimmed = self.record_bars.trim();
+                    let trimmed = self.capture.record_bars.trim();
                     if trimmed.is_empty()
                         || trimmed.eq_ignore_ascii_case("open")
                         || trimmed.eq_ignore_ascii_case("auto")
@@ -912,10 +929,10 @@ impl WorkflowDraft {
                 };
                 let target = self.bounce_target_spec(project, name.clone())?;
                 WorkflowPlan::Record {
-                    mode: self.record_mode,
+                    mode: self.capture.record_mode,
                     bars,
                     name,
-                    place_in_arrange: self.bounce_create_lane,
+                    place_in_arrange: self.capture.create_lane,
                     target,
                 }
             }
@@ -929,16 +946,17 @@ impl WorkflowDraft {
         project: &Project,
         zone_name: Option<String>,
     ) -> Result<BounceTarget> {
-        Ok(match self.bounce_target_kind {
+        Ok(match self.capture.target_kind {
             BounceTargetKind::NewSampler => BounceTarget::NewSampler,
             BounceTargetKind::ReplaceZone => {
                 let inst_id = self
-                    .bounce_zone_instrument
+                    .capture
+                    .zone_instrument
                     .context("Choose a target Rack instrument")?;
                 let inst = project
                     .instrument(inst_id)
                     .context("Target Rack instrument missing")?;
-                let z_idx = inst.rack.clamp_zone_index(self.bounce_zone_index);
+                let z_idx = inst.rack.clamp_zone_index(self.capture.zone_index);
                 BounceTarget::RackZone {
                     instrument: inst_id,
                     zone_index: Some(z_idx),
@@ -948,9 +966,10 @@ impl WorkflowDraft {
             }
             BounceTargetKind::NewZoneMidi => {
                 let inst_id = self
-                    .bounce_zone_instrument
+                    .capture
+                    .zone_instrument
                     .context("Choose a target Rack instrument")?;
-                let midi = parse_zone_midi_token(&self.bounce_zone_midi)
+                let midi = parse_zone_midi_token(&self.capture.zone_midi)
                     .context("Enter MIDI note 0..127 or note name (e.g. C5)")?;
                 BounceTarget::RackZone {
                     instrument: inst_id,
@@ -965,40 +984,40 @@ impl WorkflowDraft {
     fn section_conductor(&self, project: &Project) -> Result<ConductorSlots> {
         Ok(ConductorSlots {
             key: parse_section_key(
-                &self.section_key,
+                &self.section.key,
                 &project.scale,
-                self.section_key_custom_scale.as_deref(),
+                self.section.key_custom_scale.as_deref(),
             )?,
-            harmony: self.section_harmony,
-            tempo: parse_section_tempo(&self.section_tempo)?,
-            feel: parse_section_feel(&self.section_feel)?,
-            time_signature: parse_section_time_signature(&self.section_time_signature)?,
+            harmony: self.section.harmony,
+            tempo: parse_section_tempo(&self.section.tempo)?,
+            feel: parse_section_feel(&self.section.feel)?,
+            time_signature: parse_section_time_signature(&self.section.time_signature)?,
         })
     }
 
     fn node_choice(&self) -> Result<NodeChoice> {
-        match self.node.context("Choose note material")? {
+        match self.placement.node.context("Choose note material")? {
             RefChoice::Existing(id) => Ok(NodeChoice::Existing(id)),
             RefChoice::New => Ok(NodeChoice::NewNotes {
                 // In-place creation produces an unnamed 1-pointer inline node.
                 name: None,
-                length: self.node_length.trim().parse()?,
+                length: self.placement.node_length.trim().parse()?,
             }),
         }
     }
 
     fn instrument_spec(&self, project: &Project) -> Result<InstrumentSpec> {
-        let sound = match self.rack_template {
-            RackTemplate::Synth => match &self.preset {
+        let sound = match self.sound.rack_template {
+            RackTemplate::Synth => match &self.sound.preset {
                 Some(id) => SoundChoice::Preset(id.clone()),
                 None => SoundChoice::Template(RackTemplate::Synth),
             },
-            RackTemplate::Modular => match &self.preset {
+            RackTemplate::Modular => match &self.sound.preset {
                 Some(id) => SoundChoice::Preset(id.clone()),
                 None => SoundChoice::Template(RackTemplate::Modular),
             },
-            RackTemplate::Sampler => match &self.sampler_source {
-                SamplerSourceChoice::SelectedSample => match &self.sample {
+            RackTemplate::Sampler => match &self.sound.sampler_source {
+                SamplerSourceChoice::SelectedSample => match &self.sound.sample {
                     Some((path, label)) => SoundChoice::Sampler {
                         path: Some(path.clone()),
                         label: Some(label.clone()),
@@ -1010,11 +1029,11 @@ impl WorkflowDraft {
                 }
                 SamplerSourceChoice::Preset(id) => SoundChoice::Preset(id.clone()),
             },
-            RackTemplate::Kit => match &self.kit_source {
+            RackTemplate::Kit => match &self.sound.kit_source {
                 KitSourceChoice::Blank => SoundChoice::Template(RackTemplate::Kit),
                 KitSourceChoice::Preset(kit) => SoundChoice::Preset(kit.clone()),
                 KitSourceChoice::Folder => {
-                    let path = self.sample_folder.trim().to_string();
+                    let path = self.sound.sample_folder.trim().to_string();
                     ensure!(!path.is_empty(), "Enter a sample folder path");
                     let label = std::path::Path::new(&path)
                         .file_name()
@@ -1026,7 +1045,7 @@ impl WorkflowDraft {
                 }
             },
         };
-        let channel = match self.channel.context("Choose an Audio destination")? {
+        let channel = match self.sound.channel.context("Choose an Audio destination")? {
             RefChoice::Existing(id) => ChannelChoice::Existing(id),
             RefChoice::New => ChannelChoice::New {
                 name: self
@@ -1043,12 +1062,12 @@ impl WorkflowDraft {
     }
 
     fn lane_spec(&self, project: &Project) -> Result<LaneSpec> {
-        let instrument = match self.instrument.context("Choose an instrument")? {
+        let instrument = match self.sound.instrument.context("Choose an instrument")? {
             RefChoice::Existing(id) => InstrumentChoice::Existing(id),
             RefChoice::New => InstrumentChoice::New(self.instrument_spec(project)?),
         };
-        let transpose = parse_voice_transpose(&self.voice_transpose)?;
-        let dynamics = parse_voice_dynamics(&self.voice_dynamics)?;
+        let transpose = parse_voice_transpose(&self.placement.voice_transpose)?;
+        let dynamics = parse_voice_dynamics(&self.placement.voice_dynamics)?;
         let voice = VoiceSlots {
             transpose: (transpose != 0).then_some(transpose),
             dynamics: ((dynamics - 1.0).abs() > 1e-4).then_some(dynamics),
@@ -1066,21 +1085,21 @@ impl WorkflowDraft {
         let lane = if self.kind == WorkflowKind::PlacedLane {
             LaneChoice::New(self.lane_spec(project)?)
         } else {
-            match self.lane.context("Choose a lane")? {
+            match self.placement.lane.context("Choose a lane")? {
                 RefChoice::Existing(id) => LaneChoice::Existing(id),
                 RefChoice::New => LaneChoice::New(self.lane_spec(project)?),
             }
         };
         let bar_map = project.bar_map();
-        let start_step = parse_position_in(&self.start, &bar_map)?;
+        let start_step = parse_position_in(&self.placement.start, &bar_map)?;
         let meter = project.time_signature_at(u64::from(start_step));
         Ok(PlacementSpec {
             node,
             lane,
             start_step,
-            length_steps: parse_bar_duration_steps(&self.duration, meter)?,
-            phase: self.phase,
-            offset_steps: self.offset.trim().parse()?,
+            length_steps: parse_bar_duration_steps(&self.placement.duration, meter)?,
+            phase: self.placement.phase,
+            offset_steps: self.placement.offset.trim().parse()?,
         })
     }
 }

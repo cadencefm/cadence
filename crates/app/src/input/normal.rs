@@ -3,7 +3,7 @@
 //! Strict invariant: in `Mode::Normal`, `h`/`j`/`k`/`l`, Arrows, `{`/`}`, `H`/`L`, and `w`/`b`
 //! only navigate/select and never mutate project or config state.
 use super::*;
-use crate::keymap::{self, NormalScope, NormalVerb};
+use crate::commands::{self as keymap, NormalScope, NormalVerb};
 
 impl App {
     /// Classify the currently focused Normal-mode context into one canonical [`NormalScope`].
@@ -204,7 +204,7 @@ impl App {
             NormalVerb::BeginCreate => Some(self.begin_create()),
             NormalVerb::BrowseSamples => Some(self.browse_samples()),
             NormalVerb::OpenLinksMenu => Some(self.open_focused_links_menu()),
-            NormalVerb::OpenContextMenu => Some(self.open_radial_from_focus()),
+            NormalVerb::OpenRadial => Some(self.open_radial_from_focus()),
             NormalVerb::RepeatLast => Some(self.repeat_last()),
             NormalVerb::ToggleSongLoop => Some(self.toggle_song_loop()),
             NormalVerb::BackspaceAction => Some(self.execute_backspace()),

@@ -238,6 +238,67 @@ fn voice_pitch_mut(events: &mut [NoteEvent], slot: StepVoiceSlot) -> Option<&mut
     }
 }
 
+fn slot_gate(events: &[NoteEvent], slot: StepVoiceSlot) -> Result<f32> {
+    match slot {
+        StepVoiceSlot::Event(idx) => Ok(events.get(idx).context("Event missing")?.gate),
+        StepVoiceSlot::Chord { event, tone } => Ok(events
+            .get(event)
+            .and_then(|ev| ev.chord.get(tone))
+            .context("Chord voice missing")?
+            .gate),
+    }
+}
+
+fn write_slot_gate(events: &mut [NoteEvent], slot: StepVoiceSlot, raw_gate: f32) -> Result<()> {
+    let clamped = ((raw_gate * 100.0).round() / 100.0)
+        .clamp(param_ops::MIN_STEP_GATE, param_ops::MAX_STEP_GATE);
+    match slot {
+        StepVoiceSlot::Event(idx) => {
+            events.get_mut(idx).context("Event missing")?.gate = clamped;
+        }
+        StepVoiceSlot::Chord { event, tone } => {
+            events
+                .get_mut(event)
+                .and_then(|ev| ev.chord.get_mut(tone))
+                .context("Chord voice missing")?
+                .gate = clamped;
+        }
+    }
+    Ok(())
+}
+
+fn slot_velocity(events: &[NoteEvent], slot: StepVoiceSlot) -> Result<f32> {
+    match slot {
+        StepVoiceSlot::Event(idx) => Ok(events.get(idx).context("Event missing")?.velocity),
+        StepVoiceSlot::Chord { event, tone } => Ok(events
+            .get(event)
+            .and_then(|ev| ev.chord.get(tone))
+            .context("Chord voice missing")?
+            .velocity),
+    }
+}
+
+fn write_slot_velocity(
+    events: &mut [NoteEvent],
+    slot: StepVoiceSlot,
+    raw_velocity: f32,
+) -> Result<()> {
+    let clamped = ((raw_velocity * 100.0).round() / 100.0).clamp(0.05, 1.0);
+    match slot {
+        StepVoiceSlot::Event(idx) => {
+            events.get_mut(idx).context("Event missing")?.velocity = clamped;
+        }
+        StepVoiceSlot::Chord { event, tone } => {
+            events
+                .get_mut(event)
+                .and_then(|ev| ev.chord.get_mut(tone))
+                .context("Chord voice missing")?
+                .velocity = clamped;
+        }
+    }
+    Ok(())
+}
+
 impl App {
     /// True when notes are being written for a kit, so note names and piano keys write fixed
     /// notes: the selected instrument answers each of its zones on a single key.
@@ -948,21 +1009,8 @@ impl App {
         let Some(slot) = self.selected_slot_in(&events) else {
             return Ok(Outcome::default());
         };
-        match slot {
-            StepVoiceSlot::Event(idx) => {
-                let ev = events.get_mut(idx).context("Event missing")?;
-                ev.gate = (((ev.gate + delta_steps) * 100.0).round() / 100.0)
-                    .clamp(param_ops::MIN_STEP_GATE, param_ops::MAX_STEP_GATE);
-            }
-            StepVoiceSlot::Chord { event, tone } => {
-                let c = events
-                    .get_mut(event)
-                    .and_then(|ev| ev.chord.get_mut(tone))
-                    .context("Chord voice missing")?;
-                c.gate = (((c.gate + delta_steps) * 100.0).round() / 100.0)
-                    .clamp(param_ops::MIN_STEP_GATE, param_ops::MAX_STEP_GATE);
-            }
-        }
+        let next_gate = slot_gate(&events, slot)? + delta_steps;
+        write_slot_gate(&mut events, slot, next_gate)?;
         let out = self.commit_step_coalesced(events.clone(), coalesce)?;
         self.retrack_slot(&events, slot);
         Ok(out)
@@ -982,21 +1030,393 @@ impl App {
         let Some(slot) = self.selected_slot_in(&events) else {
             return Ok(Outcome::default());
         };
-        match slot {
-            StepVoiceSlot::Event(idx) => {
-                let ev = events.get_mut(idx).context("Event missing")?;
-                ev.velocity = (((ev.velocity + delta) * 100.0).round() / 100.0).clamp(0.05, 1.0);
-            }
-            StepVoiceSlot::Chord { event, tone } => {
-                let c = events
-                    .get_mut(event)
-                    .and_then(|ev| ev.chord.get_mut(tone))
-                    .context("Chord voice missing")?;
-                c.velocity = (((c.velocity + delta) * 100.0).round() / 100.0).clamp(0.05, 1.0);
-            }
-        }
+        let next_vel = slot_velocity(&events, slot)? + delta;
+        write_slot_velocity(&mut events, slot, next_vel)?;
         let out = self.commit_step_coalesced(events.clone(), coalesce)?;
         self.retrack_slot(&events, slot);
+        Ok(out)
+    }
+
+    /// Select an existing voice at `(step, midi)` (auditioning it) or insert/stack a new voice
+    /// on `step` with `DEFAULT_VELOCITY` and `DEFAULT_GATE`.
+    pub(crate) fn select_or_insert_step_note(&mut self, step: usize, midi: u8) -> Result<Outcome> {
+        self.suspend_follow();
+        let max_step = self.current_length().saturating_sub(1);
+        self.cursor = step.min(max_step);
+        if !self.can_edit_current_node_notes() {
+            self.clamp_note_voice();
+            self.status = "Derived material is read-only · open a source or freeze to edit".into();
+            return Ok(Outcome::default());
+        }
+        let mut events = self.current_notes()?;
+        let (root_midi, scale) = self.editing_key();
+        let voices = step_voices_sorted_in_key(root_midi, scale, &events);
+        if let Some(pos) = voices.iter().position(|v| v.midi == midi) {
+            self.note_voice = pos;
+            let vel = voices[pos].velocity;
+            if let Some(readout) = format_voice_readout(&voices, pos) {
+                self.status = format!("Step {} · {readout}", self.cursor + 1);
+            }
+            let mut out = Outcome::default();
+            self.attach_note_audition(&mut out, midi, vel);
+            return Ok(out);
+        }
+        let pitch = self.pitch_for_midi(midi);
+        let step_u32 = self.cursor as u32;
+        let target_slot = if events.is_empty() {
+            events.push(
+                NoteEvent::note(step_u32, pitch)
+                    .with_velocity(DEFAULT_VELOCITY)
+                    .with_gate(DEFAULT_GATE),
+            );
+            StepVoiceSlot::Event(0)
+        } else {
+            ensure!(
+                events[0].chord.len() < MAX_CHORD_TONES,
+                "Event already has maximum {} chord voices",
+                MAX_CHORD_TONES + 1
+            );
+            events[0].chord.push(cadence_core::music::ChordTone {
+                pitch,
+                velocity: DEFAULT_VELOCITY,
+                gate: DEFAULT_GATE,
+            });
+            StepVoiceSlot::Chord {
+                event: 0,
+                tone: events[0].chord.len() - 1,
+            }
+        };
+        let edit = self.edits_for_current_notes(events.clone())?;
+        let mut out = self.apply(Action::Edit { edit })?;
+        self.attach_note_audition(&mut out, midi, DEFAULT_VELOCITY);
+        self.retrack_slot(&events, target_slot);
+        Ok(out)
+    }
+
+    /// Set the exact gate length of pitch-sorted `voice` on `step`, coalesced under `key`.
+    pub(crate) fn set_step_voice_gate_with_key(
+        &mut self,
+        step: usize,
+        voice: usize,
+        gate: f32,
+        key: document::CoalesceKey,
+    ) -> Result<Outcome> {
+        ensure!(gate.is_finite(), "Gate must be finite");
+        self.suspend_follow();
+        let max_step = self.current_length().saturating_sub(1);
+        self.cursor = step.min(max_step);
+        if !self.can_edit_current_node_notes() {
+            return Ok(Outcome::default());
+        }
+        let mut events = self.current_notes()?;
+        let (root_midi, scale) = self.editing_key();
+        let voices = step_voices_sorted_in_key(root_midi, scale, &events);
+        let Some(&target_voice) = voices.get(voice) else {
+            return Ok(Outcome::default());
+        };
+        self.note_voice = voice;
+        write_slot_gate(&mut events, target_voice.slot, gate)?;
+        let out = self.commit_step_coalesced_with_key(events.clone(), key, true)?;
+        self.retrack_slot(&events, target_voice.slot);
+        Ok(out)
+    }
+
+    /// Set the exact velocity of pitch-sorted `voice` on `step`, coalesced under `key`.
+    pub(crate) fn set_step_voice_velocity_with_key(
+        &mut self,
+        step: usize,
+        voice: usize,
+        velocity: f32,
+        key: document::CoalesceKey,
+    ) -> Result<Outcome> {
+        ensure!(velocity.is_finite(), "Velocity must be finite");
+        self.suspend_follow();
+        let max_step = self.current_length().saturating_sub(1);
+        self.cursor = step.min(max_step);
+        if !self.can_edit_current_node_notes() {
+            return Ok(Outcome::default());
+        }
+        let mut events = self.current_notes()?;
+        let (root_midi, scale) = self.editing_key();
+        let voices = step_voices_sorted_in_key(root_midi, scale, &events);
+        let Some(&target_voice) = voices.get(voice) else {
+            return Ok(Outcome::default());
+        };
+        self.note_voice = voice;
+        write_slot_velocity(&mut events, target_voice.slot, velocity)?;
+        let out = self.commit_step_coalesced_with_key(events.clone(), key, true)?;
+        self.retrack_slot(&events, target_voice.slot);
+        Ok(out)
+    }
+
+    /// Set a `NodeBody::Values` point at `index`, clamping/quantizing according to the node's
+    /// `ValueUnit` (`0.0..=1.0` for `Normalized`, integer `-63..=63` for `Degrees`).
+    pub(crate) fn set_value_point_with_key(
+        &mut self,
+        index: usize,
+        value: f32,
+        key: document::CoalesceKey,
+    ) -> Result<Outcome> {
+        ensure!(value.is_finite(), "Value must be finite");
+        self.suspend_follow();
+        let Some(node_id) = self.selected_node else {
+            return Ok(Outcome::default());
+        };
+        let Some((unit, period)) = self.node(node_id).and_then(|n| match &n.body {
+            NodeBody::Values { unit, period, .. } => Some((*unit, *period as usize)),
+            _ => None,
+        }) else {
+            return Ok(Outcome::default());
+        };
+        let step = index.min(period.saturating_sub(1));
+        self.cursor = step;
+        let clamped = match unit {
+            ValueUnit::Normalized => value.clamp(0.0, 1.0),
+            ValueUnit::Degrees => value.round().clamp(-63.0, 63.0),
+        };
+        let label = format!("Step {} value → {clamped:.2}", step + 1);
+        self.commit_coalesced(
+            vec![Edit::SetValue {
+                node: node_id,
+                step: step as u32,
+                value: Some(clamped),
+            }],
+            label,
+            key,
+            true,
+        )
+    }
+
+    /// Apply a quick pattern transform (`Transpose`, `Reverse`, `Invert`, `DoubleLength`,
+    /// `HalveLength`) across literal `Notes`, `Rhythm`, and `Values` nodes (or wrap derived
+    /// `Notes` nodes on `Transpose`), preserving scale-degree pitches on `Invert` and clamping
+    /// `cursor` on `HalveLength`.
+    pub(crate) fn apply_pattern_quick_transform(
+        &mut self,
+        node_id: Id,
+        op: crate::radial::PatternQuickTransform,
+    ) -> Result<Outcome> {
+        use crate::radial::PatternQuickTransform;
+        use crate::ChainSite;
+        use cadence_core::material::{NodeType, ValuePoint, MAX_LITERAL_STEPS};
+
+        let mut node = self.node(node_id).context("Pattern node missing")?.clone();
+        let scale_len = self.doc.project().scale.len().max(1) as i16;
+        let mut clamp_cursor_to: Option<usize> = None;
+
+        let label = match (&mut node.body, op) {
+            (
+                NodeBody::Notes {
+                    length_steps,
+                    events,
+                },
+                PatternQuickTransform::Transpose(semi),
+            ) => {
+                let shift_pitch = |p: &mut Pitch| match p {
+                    Pitch::Midi(m) => {
+                        *m = (*m as i16 + i16::from(semi)).clamp(0, 127) as u8;
+                    }
+                    Pitch::Degree { degree, .. } => {
+                        let octaves = i16::from(semi) / 12;
+                        if octaves != 0 {
+                            *degree = degree
+                                .saturating_add(octaves.saturating_mul(scale_len))
+                                .clamp(-63, 63);
+                        } else {
+                            *degree = degree.saturating_add(i16::from(semi)).clamp(-63, 63);
+                        }
+                    }
+                };
+                for ev in events.iter_mut() {
+                    shift_pitch(&mut ev.pitch);
+                    for tone in &mut ev.chord {
+                        shift_pitch(&mut tone.pitch);
+                    }
+                }
+                let _ = length_steps;
+                format!("Transposed '{}' {semi:+} st", node.display_name())
+            }
+            (
+                NodeBody::Notes {
+                    length_steps,
+                    events,
+                },
+                PatternQuickTransform::Reverse,
+            ) => {
+                let len = (*length_steps).max(1);
+                for ev in events.iter_mut() {
+                    ev.step = len.saturating_sub(1).saturating_sub(ev.step.min(len - 1));
+                }
+                events.sort_by(|a, b| {
+                    a.step
+                        .cmp(&b.step)
+                        .then_with(|| a.offset.total_cmp(&b.offset))
+                });
+                format!("Reversed '{}'", node.display_name())
+            }
+            (NodeBody::Notes { events, .. }, PatternQuickTransform::Invert) => {
+                if let Some(first_pitch) = events.first().map(|e| e.pitch) {
+                    let pivot_midi = self.editing_midi_of(first_pitch);
+                    let pivot_deg = match first_pitch {
+                        Pitch::Degree { degree, .. } => Some(degree),
+                        Pitch::Midi(_) => None,
+                    };
+                    let invert_pitch = |p: &mut Pitch| match (*p, pivot_deg) {
+                        (Pitch::Degree { degree, accidental }, Some(pdeg)) => {
+                            *p = Pitch::Degree {
+                                degree: (pdeg.saturating_mul(2).saturating_sub(degree))
+                                    .clamp(-63, 63),
+                                accidental: accidental.saturating_neg().clamp(-2, 2),
+                            };
+                        }
+                        _ => {
+                            let m = self.editing_midi_of(*p);
+                            let mirrored =
+                                (i16::from(pivot_midi) * 2 - i16::from(m)).clamp(0, 127) as u8;
+                            *p = Pitch::Midi(mirrored);
+                        }
+                    };
+                    for ev in events.iter_mut() {
+                        invert_pitch(&mut ev.pitch);
+                        for tone in &mut ev.chord {
+                            invert_pitch(&mut tone.pitch);
+                        }
+                    }
+                }
+                format!("Inverted '{}'", node.display_name())
+            }
+            (
+                NodeBody::Notes {
+                    length_steps,
+                    events,
+                },
+                PatternQuickTransform::DoubleLength,
+            ) => {
+                let old_len = (*length_steps).max(1);
+                let new_len = old_len.saturating_mul(2);
+                ensure!(
+                    new_len as usize <= MAX_LITERAL_STEPS,
+                    "Doubled length exceeds {MAX_LITERAL_STEPS}-step limit"
+                );
+                let extra: Vec<NoteEvent> = events
+                    .iter()
+                    .map(|e| {
+                        let mut c = e.clone();
+                        c.step = c.step.saturating_add(old_len);
+                        c
+                    })
+                    .collect();
+                events.extend(extra);
+                *length_steps = new_len;
+                format!("Doubled '{}' to {new_len} steps", node.display_name())
+            }
+            (
+                NodeBody::Notes {
+                    length_steps,
+                    events,
+                },
+                PatternQuickTransform::HalveLength,
+            ) => {
+                let new_len = (*length_steps / 2).max(1);
+                events.retain(|e| e.step < new_len);
+                *length_steps = new_len;
+                clamp_cursor_to = Some(new_len as usize);
+                format!("Halved '{}' to {new_len} steps", node.display_name())
+            }
+            (NodeBody::Rhythm { steps }, PatternQuickTransform::Reverse) => {
+                steps.reverse();
+                format!("Reversed '{}'", node.display_name())
+            }
+            (NodeBody::Rhythm { steps }, PatternQuickTransform::Invert) => {
+                for hit in steps.iter_mut() {
+                    *hit = !*hit;
+                }
+                format!("Inverted '{}'", node.display_name())
+            }
+            (NodeBody::Rhythm { steps }, PatternQuickTransform::DoubleLength) => {
+                let new_len = steps.len().saturating_mul(2);
+                ensure!(
+                    new_len <= MAX_LITERAL_STEPS,
+                    "Doubled length exceeds {MAX_LITERAL_STEPS}-step limit"
+                );
+                let copy = steps.clone();
+                steps.extend(copy);
+                format!("Doubled '{}' to {new_len} steps", node.display_name())
+            }
+            (NodeBody::Rhythm { steps }, PatternQuickTransform::HalveLength) => {
+                let new_len = (steps.len() / 2).max(1);
+                steps.truncate(new_len);
+                clamp_cursor_to = Some(new_len);
+                format!("Halved '{}' to {new_len} steps", node.display_name())
+            }
+            (NodeBody::Values { period, points, .. }, PatternQuickTransform::Reverse) => {
+                let len = (*period).max(1);
+                for pt in points.iter_mut() {
+                    pt.step = len.saturating_sub(1).saturating_sub(pt.step.min(len - 1));
+                }
+                points.sort_by_key(|p| p.step);
+                format!("Reversed '{}'", node.display_name())
+            }
+            (NodeBody::Values { unit, points, .. }, PatternQuickTransform::Invert) => {
+                for pt in points.iter_mut() {
+                    pt.value = match unit {
+                        ValueUnit::Normalized => (1.0 - pt.value).clamp(0.0, 1.0),
+                        ValueUnit::Degrees => (-pt.value).clamp(-63.0, 63.0),
+                    };
+                }
+                format!("Inverted '{}'", node.display_name())
+            }
+            (NodeBody::Values { period, points, .. }, PatternQuickTransform::DoubleLength) => {
+                let old_len = (*period).max(1);
+                let new_len = old_len.saturating_mul(2);
+                ensure!(
+                    new_len as usize <= MAX_LITERAL_STEPS,
+                    "Doubled length exceeds {MAX_LITERAL_STEPS}-step limit"
+                );
+                let extra: Vec<ValuePoint> = points
+                    .iter()
+                    .map(|p| ValuePoint {
+                        step: p.step.saturating_add(old_len),
+                        value: p.value,
+                    })
+                    .collect();
+                points.extend(extra);
+                *period = new_len;
+                format!("Doubled '{}' to {new_len} steps", node.display_name())
+            }
+            (NodeBody::Values { period, points, .. }, PatternQuickTransform::HalveLength) => {
+                let new_len = (*period / 2).max(1);
+                points.retain(|p| p.step < new_len);
+                if points.is_empty() {
+                    points.push(ValuePoint {
+                        step: 0,
+                        value: 0.0,
+                    });
+                }
+                *period = new_len;
+                clamp_cursor_to = Some(new_len as usize);
+                format!("Halved '{}' to {new_len} steps", node.display_name())
+            }
+            (_, PatternQuickTransform::Transpose(semi))
+                if self.doc.project().node_type(node_id).ok() == Some(NodeType::Notes) =>
+            {
+                return self.apply(Action::Wrap {
+                    site: ChainSite::Node(node_id),
+                    transform: TransformOp::Transpose {
+                        semitones: i16::from(semi),
+                    },
+                    side: Vec::new(),
+                    name: None,
+                });
+            }
+            _ => bail!("Quick transform applies to literal Notes, Rhythm, or Values patterns"),
+        };
+
+        let out = self.commit(vec![Edit::PutNode { node }], label)?;
+        if let Some(new_len) = clamp_cursor_to {
+            self.cursor = self.cursor.min(new_len.saturating_sub(1));
+            self.note_voice = 0;
+        }
         Ok(out)
     }
 

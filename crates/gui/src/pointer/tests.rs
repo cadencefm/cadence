@@ -1,0 +1,1235 @@
+use super::*;
+use cadence_app::view::RackTab;
+use cadence_app::Action;
+use cadence_core::material::Project;
+use cadence_core::runtime::AudioSnapshot;
+use std::path::PathBuf;
+
+fn demo_app() -> App {
+    App::new_in_memory(Project::demo(), PathBuf::from("pointer_ctrl_test.json")).unwrap()
+}
+
+fn snapshot_frame(app: &App) -> FrameView {
+    app.frame_view(&AudioSnapshot::default(), "ready")
+}
+
+#[test]
+fn pointer_mods_from_winit_and_precision_scale() {
+    let none = PointerMods::from_winit(ModifiersState::empty());
+    assert!(!none.shift && !none.ctrl && !none.alt && !none.meta);
+    assert!((none.precision_scale() - 1.0).abs() < 1e-6);
+
+    let all = PointerMods::from_winit(
+        ModifiersState::SHIFT
+            | ModifiersState::CONTROL
+            | ModifiersState::ALT
+            | ModifiersState::SUPER,
+    );
+    assert!(all.shift && all.ctrl && all.alt && all.meta);
+    assert!((all.precision_scale() - FINE_PRECISION_SCALE).abs() < 1e-6);
+
+    assert_eq!(
+        PointerCursorKind::EwResize.to_winit_cursor_icon(),
+        CursorIcon::EwResize
+    );
+    assert_eq!(
+        PointerCursorKind::Grabbing.to_winit_cursor_icon(),
+        CursorIcon::Grabbing
+    );
+    assert_eq!(
+        PointerCursorKind::Crosshair.to_winit_cursor_icon(),
+        CursorIcon::Crosshair
+    );
+    assert_eq!(
+        PointerButtonKind::from_winit(MouseButton::Left),
+        Some(PointerButtonKind::Left)
+    );
+    assert_eq!(
+        PointerButtonKind::from_winit(MouseButton::Right),
+        Some(PointerButtonKind::Right)
+    );
+    assert_eq!(PointerButtonKind::from_winit(MouseButton::Other(9)), None);
+}
+
+#[test]
+fn double_click_window_and_distance_thresholds() {
+    let mut app = demo_app();
+    let frame = snapshot_frame(&app);
+    let full = Rect::new(0.0, 0.0, 1200.0, 800.0);
+
+    let (pl_lane, pl_id, pl_start, pl_len) = app
+        .project()
+        .lanes
+        .iter()
+        .find_map(|l| {
+            l.placements
+                .first()
+                .map(|p| (l.id, p.id, p.start_step as u32, p.length_steps))
+        })
+        .expect("demo placement");
+    let target = HitTarget::Arrange(ArrangeHit::Placement {
+        lane_id: pl_lane,
+        placement_id: pl_id,
+        start_step: pl_start,
+        length_steps: pl_len,
+    });
+    let mut hits = HitMap::default();
+    hits.push(
+        HitLayer::Base,
+        HitShape::Rect(Rect::new(100.0, 100.0, 120.0, 32.0)),
+        full,
+        target,
+    );
+
+    let mut ctrl = PointerController::new();
+    let t0 = Instant::now();
+    let click_at = |ctrl: &mut PointerController, app: &mut App, t: Instant, x: f32, y: f32| {
+        ctrl.handle_event_at(
+            t,
+            PointerEvent::ButtonDown {
+                x,
+                y,
+                button: PointerButtonKind::Left,
+                mods: PointerMods::default(),
+            },
+            app,
+            &frame,
+            &hits,
+        );
+        ctrl.handle_event_at(
+            t,
+            PointerEvent::ButtonUp {
+                x,
+                y,
+                button: PointerButtonKind::Left,
+                mods: PointerMods::default(),
+            },
+            app,
+            &frame,
+            &hits,
+        )
+    };
+
+    // Two clicks separated by > 320 ms stay single-clicks (Arrange remains focused).
+    click_at(&mut ctrl, &mut app, t0, 120.0, 112.0);
+    assert_eq!(app.focused_deck_kind(), Some(DeckKind::Arrange));
+    click_at(
+        &mut ctrl,
+        &mut app,
+        t0 + DOUBLE_CLICK_MAX_DURATION + Duration::from_millis(5),
+        120.0,
+        112.0,
+    );
+    assert_eq!(app.focused_deck_kind(), Some(DeckKind::Arrange));
+
+    // Two clicks within 320 ms but > 6.0 px apart do NOT register as a double-click.
+    click_at(
+        &mut ctrl,
+        &mut app,
+        t0 + Duration::from_millis(450),
+        120.0 + DOUBLE_CLICK_MAX_DIST_PX + 2.0,
+        112.0,
+    );
+    assert_eq!(app.focused_deck_kind(), Some(DeckKind::Arrange));
+
+    // Two clicks within 320 ms and <= 6.0 px open the placement into Pattern deck.
+    let t_fast = t0 + Duration::from_millis(500);
+    click_at(&mut ctrl, &mut app, t_fast, 130.0, 112.0);
+    click_at(
+        &mut ctrl,
+        &mut app,
+        t_fast + Duration::from_millis(120),
+        133.0,
+        114.0,
+    );
+    assert_eq!(app.focused_deck_kind(), Some(DeckKind::Pattern));
+}
+
+#[test]
+fn drag_slop_promotion_shift_fine_precision_and_single_undo() {
+    let mut app = demo_app();
+    app.apply_pointer_op(PointerOp::OpenDeck(DeckKind::Mixer))
+        .unwrap();
+    let ch = ChannelRef::Channel(app.project().mixer.channels[0].id);
+    let gain_addr = ParamAddress::Channel {
+        channel: ch,
+        param: ChannelParam::Gain,
+    };
+    app.apply_pointer_op(PointerOp::SetChannelFader {
+        channel: ch,
+        norm: 0.5,
+    })
+    .unwrap();
+    let start_norm = app.read_param_normalized(gain_addr).unwrap();
+    let frame = snapshot_frame(&app);
+
+    let full = Rect::new(0.0, 0.0, 1200.0, 800.0);
+    let fader_rect = Rect::new(100.0, 100.0, 28.0, 200.0);
+    let mut hits = HitMap::default();
+    hits.push(
+        HitLayer::Base,
+        HitShape::Rect(fader_rect),
+        full,
+        HitTarget::Mixer(MixerHit::Fader(ch)),
+    );
+
+    let mut ctrl = PointerController::new();
+
+    // Hover over fader reports NsResize cursor.
+    let hover_res = ctrl.handle_event(
+        PointerEvent::Move {
+            x: 114.0,
+            y: 200.0,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &frame,
+        &hits,
+    );
+    assert_eq!(hover_res.cursor, PointerCursorKind::NsResize);
+    assert_eq!(
+        hover_res.hovered,
+        Some(HitTarget::Mixer(MixerHit::Fader(ch)))
+    );
+
+    // Sub-slop movement (< 3.0 px) must NOT promote a drag or mutate fader gain.
+    ctrl.handle_event(
+        PointerEvent::ButtonDown {
+            x: 114.0,
+            y: 200.0,
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &frame,
+        &hits,
+    );
+    ctrl.handle_event(
+        PointerEvent::Move {
+            x: 114.0,
+            y: 198.0,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &frame,
+        &hits,
+    );
+    assert!(!ctrl.is_dragging());
+    assert!(!app.pointer_drag_session().active);
+    ctrl.handle_event(
+        PointerEvent::ButtonUp {
+            x: 114.0,
+            y: 198.0,
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &frame,
+        &hits,
+    );
+    assert!((app.read_param_normalized(gain_addr).unwrap() - start_norm).abs() < 1e-4);
+
+    // Full multi-step drag upward by 60 px without Shift -> coalesced single Undo step.
+    let drag_res = ctrl.apply_synthetic_gesture(
+        SyntheticPointerGesture::Drag {
+            from_x: 114.0,
+            from_y: 200.0,
+            to_x: 114.0,
+            to_y: 140.0,
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+            steps: 6,
+        },
+        &mut app,
+        &frame,
+        &hits,
+    );
+    assert!(drag_res.outcome.changed);
+    assert!(!ctrl.is_dragging());
+    assert!(!app.pointer_drag_session().active);
+    let coarse_delta = app.read_param_normalized(gain_addr).unwrap() - start_norm;
+    assert!(
+        coarse_delta > 0.25,
+        "expected +0.30 norm delta, got {coarse_delta}"
+    );
+
+    // Single Undo reverts the entire 6-step drag cleanly!
+    app.apply(Action::Undo).unwrap();
+    assert!((app.read_param_normalized(gain_addr).unwrap() - start_norm).abs() < 1e-4);
+
+    // Identical 60 px drag WITH Shift held moves exactly `0.2x` as far!
+    ctrl.apply_synthetic_gesture(
+        SyntheticPointerGesture::Drag {
+            from_x: 114.0,
+            from_y: 200.0,
+            to_x: 114.0,
+            to_y: 140.0,
+            button: PointerButtonKind::Left,
+            mods: PointerMods {
+                shift: true,
+                ..PointerMods::default()
+            },
+            steps: 6,
+        },
+        &mut app,
+        &frame,
+        &hits,
+    );
+    let fine_delta = app.read_param_normalized(gain_addr).unwrap() - start_norm;
+    let ratio = fine_delta / coarse_delta;
+    assert!(
+        (ratio - FINE_PRECISION_SCALE).abs() < 0.03,
+        "expected Shift fine-precision ratio ~0.2, got {ratio:.3} (fine={fine_delta:.4}, coarse={coarse_delta:.4})"
+    );
+}
+
+#[test]
+fn magnetic_patchbay_port_snapping_and_overlay_rendering() {
+    let mut app = demo_app();
+    let inst_id = app.project().instruments[0].id;
+    app.open_instrument(inst_id).unwrap();
+    app.apply_pointer_op(PointerOp::SelectRackTab(RackTab::Patchbay))
+        .unwrap();
+    let frame = snapshot_frame(&app);
+
+    let (from_mod, to_mod) = match &find_instrument_view(&frame).unwrap().visual {
+        InstrumentVisualView::Rack(rack) => {
+            let src = rack
+                .patchbay
+                .nodes
+                .iter()
+                .find(|n| n.has_output && n.kind == ModuleKindTag::Lfo)
+                .or_else(|| rack.patchbay.nodes.iter().find(|n| n.has_output))
+                .expect("output module")
+                .module_id;
+            let dst = rack
+                .patchbay
+                .nodes
+                .iter()
+                .find(|n| n.module_id != src && !n.incoming_ports.is_empty())
+                .expect("input module")
+                .module_id;
+            (src, dst)
+        }
+        InstrumentVisualView::Missing => panic!("expected rack visual"),
+    };
+
+    let full = Rect::new(0.0, 0.0, 1200.0, 800.0);
+    let mut hits = HitMap::default();
+    hits.push(
+        HitLayer::Base,
+        HitShape::Circle {
+            center: [200.0, 200.0],
+            radius: 8.0,
+        },
+        full,
+        HitTarget::Rack(RackHit::PatchbayPort {
+            module_id: from_mod,
+            is_output: true,
+        }),
+    );
+    hits.push(
+        HitLayer::Base,
+        HitShape::Circle {
+            center: [420.0, 260.0],
+            radius: 8.0,
+        },
+        full,
+        HitTarget::Rack(RackHit::PatchbayPort {
+            module_id: to_mod,
+            is_output: false,
+        }),
+    );
+
+    let cables_before = match &find_instrument_view(&frame).unwrap().visual {
+        InstrumentVisualView::Rack(r) => r.patchbay.cables.len(),
+        InstrumentVisualView::Missing => 0,
+    };
+
+    let mut ctrl = PointerController::new();
+    // Start drag from output port and stop OUTSIDE snap radius (> 18 px): must NOT connect.
+    ctrl.apply_synthetic_gesture(
+        SyntheticPointerGesture::Drag {
+            from_x: 200.0,
+            from_y: 200.0,
+            to_x: 420.0,
+            to_y: 260.0 + MAGNETIC_PORT_SNAP_RADIUS_PX + 10.0,
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+            steps: 4,
+        },
+        &mut app,
+        &frame,
+        &hits,
+    );
+    let after_miss = snapshot_frame(&app);
+    let cables_after_miss = match &find_instrument_view(&after_miss).unwrap().visual {
+        InstrumentVisualView::Rack(r) => r.patchbay.cables.len(),
+        InstrumentVisualView::Missing => 0,
+    };
+    assert_eq!(cables_after_miss, cables_before);
+
+    // Start drag and move within <= 18 px magnetic radius -> snaps & renders glowing cord.
+    ctrl.handle_event(
+        PointerEvent::ButtonDown {
+            x: 200.0,
+            y: 200.0,
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &frame,
+        &hits,
+    );
+    let mid_res = ctrl.handle_event(
+        PointerEvent::Move {
+            x: 420.0 + 10.0,
+            y: 260.0 + 10.0, // dist = 14.14 px <= 18.0 px
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &frame,
+        &hits,
+    );
+    assert!(ctrl.is_patching());
+    assert_eq!(mid_res.cursor, PointerCursorKind::Grabbing);
+
+    let theme = Theme::cadence_dark();
+    let mut dl = DisplayList::new(1200.0, 800.0, 1.0);
+    ctrl.draw_pointer_overlays(&mut dl, &theme);
+    assert_eq!(dl.clip_depth(), 1);
+    assert!(
+        !dl.base_float.curve_vertices.is_empty(),
+        "live cubic Bézier patch cord must emit curve vertices on base_float"
+    );
+    assert!(
+        !dl.base_float.quads.is_empty(),
+        "magnetic snap halo & plug dots must emit quads on base_float"
+    );
+
+    // Releasing while snapped connects the Rack cable cleanly.
+    let up_res = ctrl.handle_event(
+        PointerEvent::ButtonUp {
+            x: 420.0 + 10.0,
+            y: 260.0 + 10.0,
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &frame,
+        &hits,
+    );
+    assert!(!ctrl.is_patching());
+    assert!(up_res.outcome.changed);
+    let after_hit = snapshot_frame(&app);
+    let cables_after_hit = match &find_instrument_view(&after_hit).unwrap().visual {
+        InstrumentVisualView::Rack(r) => r.patchbay.cables.len(),
+        InstrumentVisualView::Missing => 0,
+    };
+    assert_eq!(cables_after_hit, cables_before + 1);
+}
+
+#[test]
+fn wheel_zoom_modifier_routing_and_pinch_dispatch() {
+    let mut app = demo_app();
+    let frame = snapshot_frame(&app);
+    let full = Rect::new(0.0, 0.0, 1200.0, 800.0);
+    let mut hits = HitMap::default();
+    hits.push(
+        HitLayer::Base,
+        HitShape::Rect(full),
+        full,
+        HitTarget::Chrome(ChromeHit::DeckBody {
+            spot: Spot::Pinned(0),
+            kind: DeckKind::Arrange,
+        }),
+    );
+
+    let mut ctrl = PointerController::new();
+    let h_before = find_arrange_view(&frame).unwrap().zoom;
+    let v_before = frame.deck_zoom.arrange_v;
+
+    // Ctrl+Wheel zooms horizontally.
+    ctrl.apply_synthetic_gesture(
+        SyntheticPointerGesture::Wheel {
+            x: 400.0,
+            y: 300.0,
+            delta_x: 0.0,
+            delta_y: 2.0,
+            mods: PointerMods {
+                ctrl: true,
+                ..PointerMods::default()
+            },
+        },
+        &mut app,
+        &frame,
+        &hits,
+    );
+    let after_h = snapshot_frame(&app);
+    assert!(find_arrange_view(&after_h).unwrap().zoom > h_before);
+
+    // Alt/Option+Wheel zooms vertically.
+    ctrl.apply_synthetic_gesture(
+        SyntheticPointerGesture::Wheel {
+            x: 400.0,
+            y: 300.0,
+            delta_x: 0.0,
+            delta_y: 2.0,
+            mods: PointerMods {
+                alt: true,
+                ..PointerMods::default()
+            },
+        },
+        &mut app,
+        &after_h,
+        &hits,
+    );
+    let after_v = snapshot_frame(&app);
+    assert!(after_v.deck_zoom.arrange_v > v_before);
+
+    // Pinch gesture zooms horizontally.
+    let h_pre_pinch = find_arrange_view(&after_v).unwrap().zoom;
+    ctrl.apply_synthetic_gesture(
+        SyntheticPointerGesture::Pinch {
+            x: 400.0,
+            y: 300.0,
+            delta: 0.35,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &after_v,
+        &hits,
+    );
+    let after_pinch = snapshot_frame(&app);
+    assert!(find_arrange_view(&after_pinch).unwrap().zoom > h_pre_pinch);
+
+    // Plain Wheel scrolls Arrange lanes downward (negative winit delta_y -> +1 row).
+    let lane_before = find_arrange_view(&after_pinch).unwrap().selected_lane;
+    ctrl.apply_synthetic_gesture(
+        SyntheticPointerGesture::Wheel {
+            x: 400.0,
+            y: 300.0,
+            delta_x: 0.0,
+            delta_y: -1.0,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &after_pinch,
+        &hits,
+    );
+    let after_scroll = snapshot_frame(&app);
+    assert_ne!(
+        find_arrange_view(&after_scroll).unwrap().selected_lane,
+        lane_before
+    );
+}
+
+#[test]
+fn right_click_returns_anchored_radial_without_mutating_toggles() {
+    let mut app = demo_app();
+    let lane_id = app.project().lanes[0].id;
+    assert!(!app.flags().lane_muted(lane_id));
+    let frame = snapshot_frame(&app);
+    let full = Rect::new(0.0, 0.0, 1200.0, 800.0);
+    let mut hits = HitMap::default();
+    let mute_target = HitTarget::Arrange(ArrangeHit::LaneMute { lane_id });
+    hits.push(
+        HitLayer::Base,
+        HitShape::Rect(Rect::new(40.0, 120.0, 22.0, 22.0)),
+        full,
+        mute_target,
+    );
+
+    let mut ctrl = PointerController::new();
+    let res = ctrl.apply_synthetic_gesture(
+        SyntheticPointerGesture::RightClick {
+            x: 51.0,
+            y: 131.0,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &frame,
+        &hits,
+    );
+    assert!(
+        !app.flags().lane_muted(lane_id),
+        "right-click must not toggle mute"
+    );
+    assert_eq!(
+        res.radial,
+        Some(RadialRequest {
+            target: mute_target,
+            anchor_x: 51.0,
+            anchor_y: 131.0,
+        })
+    );
+    assert_eq!(ctrl.take_radial_request(), res.radial);
+    assert_eq!(ctrl.last_radial_request(), None);
+    assert!(app.radial().is_some());
+}
+
+#[test]
+fn effect_2d_eq_handle_drag_updates_freq_and_gain_atomically() {
+    let mut app = demo_app();
+    let ch = ChannelRef::Channel(app.project().mixer.channels[0].id);
+    app.apply(Action::AddEffect {
+        channel: ch,
+        kind: "eq".into(),
+    })
+    .unwrap();
+    let eq_id = app.project().mixer.channels[0].inserts.last().unwrap().id;
+    app.open_effect(eq_id).unwrap();
+    let frame = snapshot_frame(&app);
+
+    let addr_freq = ParamAddress::Effect {
+        device: eq_id,
+        param: EffectParam::MidFreq,
+    };
+    let addr_gain = ParamAddress::Effect {
+        device: eq_id,
+        param: EffectParam::Mid,
+    };
+    let freq_before = app.read_param_normalized(addr_freq).unwrap();
+    let gain_before = app.read_param_normalized(addr_gain).unwrap();
+
+    let full = Rect::new(0.0, 0.0, 1200.0, 800.0);
+    let mut hits = HitMap::default();
+    hits.push(
+        HitLayer::Base,
+        HitShape::Circle {
+            center: [300.0, 220.0],
+            radius: 12.0,
+        },
+        full,
+        HitTarget::Effect(EffectHit::EqBandHandle(EqBandKind::Mid)),
+    );
+
+    let mut ctrl = PointerController::new();
+    let res = ctrl.apply_synthetic_gesture(
+        SyntheticPointerGesture::Drag {
+            from_x: 300.0,
+            from_y: 220.0,
+            to_x: 366.0, // +66 px right -> higher MidFreq
+            to_y: 172.0, // +48 px up -> higher Mid gain
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+            steps: 6,
+        },
+        &mut app,
+        &frame,
+        &hits,
+    );
+    assert!(res.outcome.changed);
+    assert!(app.read_param_normalized(addr_freq).unwrap() > freq_before + 0.15);
+    assert!(app.read_param_normalized(addr_gain).unwrap() > gain_before + 0.15);
+
+    // One Undo reverses both MidFreq and Mid gain atomically.
+    app.apply(Action::Undo).unwrap();
+    assert!((app.read_param_normalized(addr_freq).unwrap() - freq_before).abs() < 1e-4);
+    assert!((app.read_param_normalized(addr_gain).unwrap() - gain_before).abs() < 1e-4);
+}
+
+#[test]
+fn patchbay_node_double_click_opens_module_in_panel_tab() {
+    let mut app = demo_app();
+    let inst_id = app.project().instruments[0].id;
+    app.open_instrument(inst_id).unwrap();
+    app.apply_pointer_op(PointerOp::SelectRackTab(RackTab::Patchbay))
+        .unwrap();
+    let frame = snapshot_frame(&app);
+    let target_node = match &find_instrument_view(&frame).unwrap().visual {
+        InstrumentVisualView::Rack(r) => r.patchbay.nodes.last().unwrap().clone(),
+        InstrumentVisualView::Missing => panic!("expected rack"),
+    };
+
+    let full = Rect::new(0.0, 0.0, 1200.0, 800.0);
+    let mut hits = HitMap::default();
+    hits.push(
+        HitLayer::Base,
+        HitShape::Rect(Rect::new(300.0, 200.0, 110.0, 48.0)),
+        full,
+        HitTarget::Rack(RackHit::PatchbayNode {
+            col: target_node.col,
+            row: target_node.row,
+            module_id: target_node.module_id,
+        }),
+    );
+
+    let mut ctrl = PointerController::new();
+    ctrl.apply_synthetic_gesture(
+        SyntheticPointerGesture::DoubleClick {
+            x: 340.0,
+            y: 224.0,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &frame,
+        &hits,
+    );
+    let after = snapshot_frame(&app);
+    let InstrumentVisualView::Rack(rack) = &find_instrument_view(&after).unwrap().visual else {
+        panic!("expected rack");
+    };
+    assert_eq!(rack.active_tab, RackTab::Panel);
+    assert!(rack
+        .modules
+        .iter()
+        .any(|m| m.active && m.module_id == Some(target_node.module_id)));
+}
+
+#[test]
+fn arrange_placement_move_and_resize_coalesce_into_single_undo_steps() {
+    let mut app = demo_app();
+    let (pl_lane, pl_id, pl_start, pl_len) = app
+        .project()
+        .lanes
+        .iter()
+        .find_map(|l| {
+            l.placements
+                .iter()
+                .max_by_key(|p| p.start_step + p.length_steps as i32)
+                .map(|p| (l.id, p.id, p.start_step as u32, p.length_steps))
+        })
+        .expect("demo placement");
+    let frame = snapshot_frame(&app);
+    let arrange = find_arrange_view(&frame).unwrap();
+    let px_per_step = 10.0_f32;
+    let timeline_w = arrange.page_steps as f32 * px_per_step;
+    let full = Rect::new(0.0, 0.0, timeline_w + 100.0, 600.0);
+
+    let mut hits = HitMap::default();
+    hits.push(
+        HitLayer::Base,
+        HitShape::Rect(Rect::new(50.0, 60.0, timeline_w, 300.0)),
+        full,
+        HitTarget::Arrange(ArrangeHit::TimelineBody),
+    );
+    hits.push(
+        HitLayer::Base,
+        HitShape::Rect(Rect::new(100.0, 100.0, pl_len as f32 * px_per_step, 32.0)),
+        full,
+        HitTarget::Arrange(ArrangeHit::Placement {
+            lane_id: pl_lane,
+            placement_id: pl_id,
+            start_step: pl_start,
+            length_steps: pl_len,
+        }),
+    );
+    hits.push(
+        HitLayer::Base,
+        HitShape::Rect(Rect::new(
+            100.0 + pl_len as f32 * px_per_step - 8.0,
+            100.0,
+            8.0,
+            32.0,
+        )),
+        full,
+        HitTarget::Arrange(ArrangeHit::PlacementResizeRight {
+            lane_id: pl_lane,
+            placement_id: pl_id,
+            start_step: pl_start,
+            length_steps: pl_len,
+        }),
+    );
+
+    let find_placement = |app: &App, id: u64| -> (i32, u32) {
+        app.project()
+            .lanes
+            .iter()
+            .find_map(|l| {
+                l.placements
+                    .iter()
+                    .find(|p| p.id == id)
+                    .map(|p| (p.start_step, p.length_steps))
+            })
+            .expect("placement present")
+    };
+
+    let mut ctrl = PointerController::new();
+    // Move placement right by +80 px (+8 steps at 10 px/step) across 8 steps.
+    let move_res = ctrl.apply_synthetic_gesture(
+        SyntheticPointerGesture::Drag {
+            from_x: 120.0,
+            from_y: 116.0,
+            to_x: 200.0,
+            to_y: 116.0,
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+            steps: 8,
+        },
+        &mut app,
+        &frame,
+        &hits,
+    );
+    assert!(move_res.outcome.changed);
+    assert_eq!(find_placement(&app, pl_id).0, (pl_start + 8) as i32);
+    app.apply(Action::Undo).unwrap();
+    assert_eq!(find_placement(&app, pl_id).0, pl_start as i32);
+
+    // Resize right edge by +40 px (+4 steps) across 4 steps.
+    let edge_x = 100.0 + pl_len as f32 * px_per_step - 4.0;
+    let resize_res = ctrl.apply_synthetic_gesture(
+        SyntheticPointerGesture::Drag {
+            from_x: edge_x,
+            from_y: 116.0,
+            to_x: edge_x + 40.0,
+            to_y: 116.0,
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+            steps: 4,
+        },
+        &mut app,
+        &frame,
+        &hits,
+    );
+    assert!(resize_res.outcome.changed);
+    assert_eq!(find_placement(&app, pl_id).1, pl_len + 4);
+    app.apply(Action::Undo).unwrap();
+    assert_eq!(find_placement(&app, pl_id).1, pl_len);
+}
+
+#[test]
+fn control_row_and_macro_dial_scrub_and_hover_overlay_balance() {
+    let mut app = demo_app();
+    app.apply_pointer_op(PointerOp::OpenDeck(DeckKind::Macros))
+        .unwrap();
+    let frame = snapshot_frame(&app);
+    let full = Rect::new(0.0, 0.0, 1200.0, 800.0);
+    let mut hits = HitMap::default();
+    let dial_rect = Rect::new(60.0, 100.0, 96.0, 96.0);
+    hits.push(
+        HitLayer::Base,
+        HitShape::Rect(dial_rect),
+        full,
+        HitTarget::Macros(MacroHit::Dial(0)),
+    );
+    let macro_addr = ParamAddress::Macro { index: 0 };
+    let macro_before = app.read_param_normalized(macro_addr).unwrap_or(0.0);
+
+    let mut ctrl = PointerController::new();
+    let hover = ctrl.handle_event(
+        PointerEvent::Move {
+            x: 108.0,
+            y: 148.0,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &frame,
+        &hits,
+    );
+    assert!(hover.redraw);
+    assert_eq!(hover.cursor, PointerCursorKind::NsResize);
+
+    // Hover halo renders cleanly onto base_float without leaking clips.
+    let theme = Theme::cadence_dark();
+    let mut dl = DisplayList::new(1200.0, 800.0, 1.0);
+    ctrl.draw_pointer_overlays(&mut dl, &theme);
+    assert_eq!(dl.clip_depth(), 1);
+    assert!(!dl.base_float.quads.is_empty());
+
+    // Drag macro dial upward by 90 px -> increases M1 cleanly.
+    ctrl.apply_synthetic_gesture(
+        SyntheticPointerGesture::Drag {
+            from_x: 108.0,
+            from_y: 148.0,
+            to_x: 108.0,
+            to_y: 58.0,
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+            steps: 5,
+        },
+        &mut app,
+        &frame,
+        &hits,
+    );
+    let macro_after = app.read_param_normalized(macro_addr).unwrap();
+    assert!(
+        macro_after > macro_before + 0.35 || (macro_before > 0.65 && macro_after >= 0.99),
+        "expected M1 dial drag to move value upward (before={macro_before}, after={macro_after})"
+    );
+
+    // Overlay-layer hover halo renders on Overlay layer cleanly without calling begin_base_float.
+    let mut ov_hits = HitMap::default();
+    ov_hits.push(
+        HitLayer::Overlay,
+        HitShape::Rect(Rect::new(200.0, 200.0, 300.0, 26.0)),
+        full,
+        HitTarget::Overlay(OverlayHit::Row(0)),
+    );
+    ctrl.handle_event(
+        PointerEvent::Move {
+            x: 240.0,
+            y: 212.0,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &frame,
+        &ov_hits,
+    );
+    let mut ov_dl = DisplayList::new(1200.0, 800.0, 1.0);
+    ov_dl.begin_overlay();
+    ctrl.draw_pointer_overlays(&mut ov_dl, &theme);
+    assert_eq!(ov_dl.clip_depth(), 1);
+    assert!(!ov_dl.overlay.quads.is_empty());
+
+    // `Leave` clears hover state and requests redraw.
+    let leave_res = ctrl.handle_event(PointerEvent::Leave, &mut app, &frame, &ov_hits);
+    assert!(leave_res.redraw);
+    assert_eq!(ctrl.hovered(), None);
+    assert_eq!(ctrl.cursor_pos(), None);
+}
+
+#[test]
+fn chrome_click_and_overlay_backdrop_dismiss_and_non_finite_rect_guard() {
+    assert!(Rect::new(f32::NAN, 0.0, 20.0, 20.0).is_empty());
+    assert!(Rect::new(0.0, 0.0, f32::INFINITY, 20.0).is_empty());
+
+    let mut app = demo_app();
+    assert!(!app.playing());
+    let frame = snapshot_frame(&app);
+    let full = Rect::new(0.0, 0.0, 1200.0, 800.0);
+    let mut hits = HitMap::default();
+    hits.push(
+        HitLayer::Base,
+        HitShape::Rect(Rect::new(10.0, 6.0, 48.0, 22.0)),
+        full,
+        HitTarget::Chrome(ChromeHit::PlayToggle),
+    );
+
+    let mut ctrl = PointerController::new();
+    ctrl.apply_synthetic_gesture(
+        SyntheticPointerGesture::Click {
+            x: 24.0,
+            y: 16.0,
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &frame,
+        &hits,
+    );
+    assert!(app.playing());
+
+    // Open Help overlay and dismiss by clicking Backdrop.
+    app.open_help_view(None, 0);
+    let help_frame = snapshot_frame(&app);
+    assert!(help_frame.overlay.is_some());
+    let mut ov_hits = HitMap::default();
+    ov_hits.push(
+        HitLayer::Overlay,
+        HitShape::Rect(full),
+        full,
+        HitTarget::Overlay(OverlayHit::Backdrop),
+    );
+    ctrl.apply_synthetic_gesture(
+        SyntheticPointerGesture::Click {
+            x: 12.0,
+            y: 12.0,
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &help_frame,
+        &ov_hits,
+    );
+    assert!(snapshot_frame(&app).overlay.is_none());
+}
+
+#[test]
+fn dispatch_pointer_gesture_on_frame_exercises_live_display_list_hits() {
+    let mut app = demo_app();
+    assert!(!app.playing());
+    let frame = snapshot_frame(&app);
+    let theme = Theme::from_id(frame.chrome.theme);
+    let dl = build_display_list(&frame, 1440.0, 900.0, 1.0, &theme);
+    let play_entry = dl
+        .hits()
+        .find_target(HitTarget::Chrome(ChromeHit::PlayToggle))
+        .expect("chrome emits PlayToggle hit target");
+    let [px, py] = play_entry.shape.anchor_point();
+
+    let mut ctrl = PointerController::new();
+    let res = dispatch_pointer_gesture_on_frame(
+        &mut ctrl,
+        SyntheticPointerGesture::Click {
+            x: px,
+            y: py,
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &frame,
+        1440.0,
+        900.0,
+        1.0,
+    );
+    assert!(app.playing());
+    assert!(res.redraw);
+    assert_eq!(res.hovered, Some(HitTarget::Chrome(ChromeHit::PlayToggle)));
+}
+
+#[test]
+fn non_destructive_radial_petal_click_piano_roll_zoom_hit_shift_wheel_and_hover_layer_sync() {
+    let mut app = demo_app();
+    let ch = app.selected_channel();
+    let gain_addr = ParamAddress::Channel {
+        channel: ch,
+        param: ChannelParam::Gain,
+    };
+    let initial_gain = app.read_param_normalized(gain_addr).unwrap();
+
+    // 1. Single Left-Click on a Sculpt RadialHit::Petal focuses petal without jumping value.
+    app.apply_pointer_op(PointerOp::OpenRadial {
+        target: RadialTarget::MixerChannel { channel: ch },
+        anchor_x: 420.0,
+        anchor_y: 360.0,
+    })
+    .unwrap();
+    let frame = snapshot_frame(&app);
+    let theme = Theme::from_id(frame.chrome.theme);
+    let dl = build_display_list(&frame, 1440.0, 900.0, 1.0, &theme);
+    let petal0 = dl
+        .hits()
+        .find_target(HitTarget::Radial(RadialHit::Petal(0)))
+        .expect("RadialHit::Petal(0) hit target");
+    let mut ctrl = PointerController::new();
+    dispatch_pointer_gesture_on_frame(
+        &mut ctrl,
+        SyntheticPointerGesture::Click {
+            x: petal0.bounds.x + petal0.bounds.w * 0.92,
+            y: petal0.bounds.y + petal0.bounds.h * 0.5,
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &frame,
+        1440.0,
+        900.0,
+        1.0,
+    );
+    assert!(
+        (app.read_param_normalized(gain_addr).unwrap() - initial_gain).abs() < 1e-5,
+        "single Left-Click on a Sculpt petal must select petal without jumping parameter value"
+    );
+
+    // 2. Pinch & Ctrl+Wheel are blocked while an overlay is open, and closing the overlay never renders stale Overlay hover halo on Base.
+    let zoom_before = app.arrange_ui().zoom;
+    ctrl.handle_event(
+        PointerEvent::Pinch {
+            x: 400.0,
+            y: 300.0,
+            delta: 0.4,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &frame,
+        dl.hits(),
+    );
+    assert!((app.arrange_ui().zoom - zoom_before).abs() < 1e-6);
+
+    app.press_keys(["Esc"]).unwrap();
+    let base_frame = snapshot_frame(&app);
+    let mut base_dl = build_display_list(&base_frame, 1440.0, 900.0, 1.0, &theme);
+    ctrl.sync_hover(base_dl.hits());
+    ctrl.draw_pointer_overlays(&mut base_dl, &theme);
+    assert!(
+        !matches!(ctrl.hovered(), Some((HitTarget::Radial(_), _))),
+        "sync_hover after Esc must clear stale Radial hover target"
+    );
+
+    // 3. Right-click on non-radial ChromeHit::PlayToggle returns radial: None.
+    let play_hit = base_dl
+        .hits()
+        .find_target(HitTarget::Chrome(ChromeHit::PlayToggle))
+        .unwrap();
+    let [px, py] = play_hit.shape.anchor_point();
+    let right_res = ctrl.handle_event(
+        PointerEvent::ButtonDown {
+            x: px,
+            y: py,
+            button: PointerButtonKind::Right,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &base_frame,
+        base_dl.hits(),
+    );
+    assert!(right_res.radial.is_none());
+
+    // 4. `Shift+Wheel` remaps 1D vertical wheel delta_y into horizontal Arrange scroll.
+    let arrange_hit = base_dl
+        .hits()
+        .find_target(HitTarget::Arrange(ArrangeHit::TimelineBody))
+        .or_else(|| {
+            base_dl
+                .hits()
+                .find_target(HitTarget::Arrange(ArrangeHit::Ruler))
+        })
+        .unwrap();
+    let [ax, ay] = arrange_hit.shape.anchor_point();
+    let step0 = app.arrange_ui().step;
+    ctrl.handle_event(
+        PointerEvent::Wheel {
+            x: ax,
+            y: ay,
+            delta_x: 0.0,
+            delta_y: -2.0,
+            mods: PointerMods {
+                shift: true,
+                ..PointerMods::default()
+            },
+        },
+        &mut app,
+        &base_frame,
+        base_dl.hits(),
+    );
+    assert!(app.arrange_ui().step > step0);
+
+    // 5. PianoRollPitchLayout matches zoomed & scrolled row geometry for pattern_midi_at_y.
+    let grid = Rect::new(100.0, 200.0, 400.0, 100.0);
+    let layout = crate::decks::pattern::PianoRollPitchLayout::new((48, 72), grid, 2.0, Some(60), 2);
+    let target_midi = 58;
+    let row_center_y = layout.y_for_midi(target_midi) + layout.row_h * 0.5;
+    assert_eq!(layout.midi_at_y(row_center_y), target_midi);
+}
+
+#[test]
+fn marking_menu_ray_flick_sculpt_dwell_scrub_subring_chain_and_sibling_reanchor() {
+    let mut app = demo_app();
+    app.apply_pointer_op(PointerOp::OpenDeck(DeckKind::Mixer))
+        .unwrap();
+    let ch0 = ChannelRef::Channel(app.project().mixer.channels[0].id);
+    let ch_sibling = ChannelRef::Master;
+    let gain0_addr = ParamAddress::Channel {
+        channel: ch0,
+        param: ChannelParam::Gain,
+    };
+    let gain0_before = app.read_param_normalized(gain0_addr).unwrap();
+
+    let frame = snapshot_frame(&app);
+    let theme = Theme::from_id(frame.chrome.theme);
+    let dl = build_display_list(&frame, 1440.0, 900.0, 1.0, &theme);
+    let strip0 = dl
+        .hits()
+        .find_target(HitTarget::Mixer(MixerHit::Strip(ch0)))
+        .expect("MixerHit::Strip(ch0)");
+    let strip_sib = dl
+        .hits()
+        .find_target(HitTarget::Mixer(MixerHit::Strip(ch_sibling)))
+        .expect("MixerHit::Strip(Master)");
+    let [s0x, s0y] = strip0.shape.anchor_point();
+    let [s1x, s1y] = strip_sib.shape.anchor_point();
+
+    let mut ctrl = PointerController::new();
+    let t0 = Instant::now();
+
+    // 1. `0ms` Right-Down opens Radial immediately; sliding ray >= 18px upward to petal 0 (Fader Sculpt)
+    // and dwelling 150ms latches horizontal scrub in one continuous right-button stroke!
+    ctrl.handle_event_at(
+        t0,
+        PointerEvent::ButtonDown {
+            x: s0x,
+            y: s0y,
+            button: PointerButtonKind::Right,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &frame,
+        dl.hits(),
+    );
+    assert!(app.radial().is_some());
+    let rad_frame = snapshot_frame(&app);
+    let rad_dl = build_display_list(&rad_frame, 1440.0, 900.0, 1.0, &theme);
+
+    // Slide straight up by 48px into sector 0 (Fader Sculpt petal).
+    ctrl.handle_event_at(
+        t0 + Duration::from_millis(10),
+        PointerEvent::Move {
+            x: s0x,
+            y: s0y - 48.0,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &rad_frame,
+        rad_dl.hits(),
+    );
+    assert!(ctrl.next_right_ray_deadline(&app).is_some());
+
+    // Advance past 150ms dwell -> latches ScrubLatched!
+    let latch_time = t0 + Duration::from_millis(170);
+    let _ = ctrl.poll_right_ray_dwell(latch_time, &mut app);
+    assert_eq!(ctrl.next_right_ray_deadline(&app), None);
+
+    // Drag horizontally +72px while still holding Right button -> scrubs Fader gain smoothly!
+    ctrl.handle_event_at(
+        latch_time + Duration::from_millis(16),
+        PointerEvent::Move {
+            x: s0x + 72.0,
+            y: s0y - 48.0,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &rad_frame,
+        rad_dl.hits(),
+    );
+    ctrl.handle_event_at(
+        latch_time + Duration::from_millis(32),
+        PointerEvent::ButtonUp {
+            x: s0x + 72.0,
+            y: s0y - 48.0,
+            button: PointerButtonKind::Right,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &rad_frame,
+        rad_dl.hits(),
+    );
+    assert!(
+        app.read_param_normalized(gain0_addr).unwrap() > gain0_before + 0.15,
+        "1-stroke Right-Hold dwell + horizontal slide must scrub Fader gain"
+    );
+    // Single Undo reverts the entire right-hold scrub!
+    app.apply(Action::Undo).unwrap();
+    assert!((app.read_param_normalized(gain0_addr).unwrap() - gain0_before).abs() < 1e-4);
+
+    // 2. While the radial is open on ch0, single Left-Click on uncovered sibling strip ch1
+    // re-anchors the open radial directly to ch1 without requiring Esc first!
+    let open_frame = snapshot_frame(&app);
+    let open_dl = build_display_list(&open_frame, 1440.0, 900.0, 1.0, &theme);
+    let reanchor_res = ctrl.apply_synthetic_gesture(
+        SyntheticPointerGesture::Click {
+            x: s1x,
+            y: s1y,
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &open_frame,
+        open_dl.hits(),
+    );
+    assert!(
+        app.radial().is_some(),
+        "radial must remain open and re-anchor to sibling strip"
+    );
+    assert_eq!(app.selected_channel(), ch_sibling);
+    assert!(reanchor_res.radial.is_some());
+
+    // 3. Single Left-Click on non-sibling empty Chrome (top bar) closes the radial cleanly.
+    let ch1_frame = snapshot_frame(&app);
+    let ch1_dl = build_display_list(&ch1_frame, 1440.0, 900.0, 1.0, &theme);
+    ctrl.apply_synthetic_gesture(
+        SyntheticPointerGesture::Click {
+            x: 8.0,
+            y: 8.0,
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &ch1_frame,
+        ch1_dl.hits(),
+    );
+    assert!(
+        app.radial().is_none(),
+        "clicking empty chrome backdrop must close radial"
+    );
+}

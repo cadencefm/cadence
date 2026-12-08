@@ -309,6 +309,130 @@ impl DraftField {
             Self::Kind | Self::Operation | Self::Interpolation | Self::ValueUnit | Self::ArpMode
         )
     }
+
+    pub(super) fn workflow_input_kind(self) -> DraftInput {
+        if is_picker(self) {
+            if matches!(
+                self,
+                Self::InstrumentKind
+                    | Self::Sample
+                    | Self::KitSource
+                    | Self::Phase
+                    | Self::ChannelKind
+                    | Self::EffectKind
+                    | Self::PresetCategory
+                    | Self::BounceAction
+                    | Self::BounceScope
+                    | Self::BounceTarget
+                    | Self::BounceCreateLane
+                    | Self::RecordAction
+                    | Self::RecordMode
+            ) {
+                DraftInput::Choice
+            } else {
+                DraftInput::Reference
+            }
+        } else if is_name(self)
+            || matches!(
+                self,
+                Self::SampleFolder
+                    | Self::SectionKey
+                    | Self::SectionTempo
+                    | Self::SectionFeel
+                    | Self::SectionTimeSignature
+                    | Self::BounceRange
+                    | Self::BounceZoneMidi
+                    | Self::RecordBars
+            )
+        {
+            DraftInput::Text
+        } else {
+            DraftInput::Number
+        }
+    }
+
+    pub(super) fn pattern_input_kind(self) -> DraftInput {
+        if self.is_reference() {
+            DraftInput::Reference
+        } else if self.is_choice() {
+            DraftInput::Choice
+        } else if matches!(
+            self,
+            Self::Name | Self::ControlTarget | Self::LowMidi | Self::HighMidi
+        ) {
+            DraftInput::Text
+        } else {
+            DraftInput::Number
+        }
+    }
+}
+
+/// Shared modal form text-entry and candidate-filter state composed by `WorkflowDraft`
+/// and `Draft` (`pattern.rs`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct FormInputState {
+    pub query: String,
+    pub searching: bool,
+    pub replace_on_type: bool,
+    pub name_edited: bool,
+    pub duration_edited: bool,
+    pub slot_edited: bool,
+    pub error: Option<String>,
+}
+
+impl FormInputState {
+    pub(super) fn reset_on_enter(&mut self) {
+        self.query.clear();
+        self.searching = false;
+        self.error = None;
+    }
+
+    pub(super) fn begin_search(&mut self) {
+        self.query.clear();
+        self.searching = true;
+        self.error = None;
+    }
+
+    pub(super) fn clear_search(&mut self) {
+        self.query.clear();
+        self.searching = false;
+        self.error = None;
+    }
+
+    pub(super) fn clear_text(&mut self, text: &mut String, mark_name_edited: bool) {
+        text.clear();
+        self.replace_on_type = false;
+        if mark_name_edited {
+            self.name_edited = true;
+        }
+        self.error = None;
+    }
+
+    pub(super) fn backspace_text(&mut self, text: &mut String, mark_name_edited: bool) {
+        if self.replace_on_type {
+            text.clear();
+        } else {
+            text.pop();
+        }
+        if mark_name_edited {
+            self.name_edited = true;
+        }
+        self.replace_on_type = false;
+        self.error = None;
+    }
+
+    pub(super) fn push_text_char(&mut self, text: &mut String, c: char, max_chars: usize) {
+        if self.replace_on_type {
+            text.clear();
+        }
+        if text.chars().count() < max_chars {
+            text.push(c);
+            self.error = None;
+        } else {
+            self.error = Some(format!("Input is limited to {max_chars} characters"));
+        }
+        self.replace_on_type = false;
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

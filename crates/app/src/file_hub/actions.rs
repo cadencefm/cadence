@@ -413,13 +413,13 @@ impl App {
         key: KeyEvent,
     ) -> Result<Outcome> {
         const ROWS: usize = 6;
-        let Some(binding) = crate::keymap::resolve_file_hub_save_binding(key.code) else {
+        let Some(binding) = crate::commands::resolve_file_hub_save_binding(key.code) else {
             return Ok(Outcome::default());
         };
         if key.kind == KeyEventKind::Repeat && !binding.repeatable {
             return Ok(Outcome::default());
         }
-        use crate::keymap::FileHubSaveVerb;
+        use crate::commands::FileHubSaveVerb;
         match binding.verb {
             FileHubSaveVerb::PrevTab => {
                 hub.tab = hub.tab.cycle(-1);
@@ -494,11 +494,11 @@ impl App {
     ) -> Result<Outcome> {
         const ROWS: usize = 5;
         let sub_mode = if hub.editing_export {
-            crate::keymap::OverlaySubMode::Edit
+            crate::commands::OverlaySubMode::Edit
         } else {
-            crate::keymap::OverlaySubMode::Browse
+            crate::commands::OverlaySubMode::Browse
         };
-        let Some(binding) = crate::keymap::resolve_file_hub_export_binding(sub_mode, key.code)
+        let Some(binding) = crate::commands::resolve_file_hub_export_binding(sub_mode, key.code)
         else {
             return Ok(Outcome::default());
         };
@@ -511,7 +511,7 @@ impl App {
             2 => hub.cycle_export_sample_rate(dir),
             _ => {}
         };
-        use crate::keymap::FileHubExportVerb;
+        use crate::commands::FileHubExportVerb;
         match binding.verb {
             FileHubExportVerb::NextRow => {
                 hub.cursor = (hub.cursor + 1).min(ROWS - 1);

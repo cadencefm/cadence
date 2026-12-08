@@ -1444,7 +1444,7 @@ mod tests {
             app.doc.project(),
             KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL),
         ) else {
-            panic!("Control wrap submission failed: {:?}", draft.error);
+            panic!("Control wrap submission failed: {:?}", draft.input.error);
         };
         assert_eq!(sub.name, None);
         assert_eq!(sub.inline_sides.len(), 1);
@@ -1485,7 +1485,10 @@ mod tests {
             app.doc.project(),
             KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL),
         ) else {
-            panic!("Variation wrap submission failed: {:?}", var_draft.error);
+            panic!(
+                "Variation wrap submission failed: {:?}",
+                var_draft.input.error
+            );
         };
         assert_eq!(var_sub.name, None);
         app.commit_authoring(var_sub).unwrap();

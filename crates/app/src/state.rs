@@ -248,8 +248,8 @@ impl OverlayStack {
 
     pub(crate) fn preview_original_dirty(&self) -> Option<bool> {
         self.stack.iter().rev().find_map(|o| match o {
-            ActiveOverlay::PresetBrowser(pb) => Some(pb.original_dirty),
-            ActiveOverlay::GrooveBrowser(gb) => Some(gb.original_dirty),
+            ActiveOverlay::PresetBrowser(pb) => Some(pb.session.original_dirty),
+            ActiveOverlay::GrooveBrowser(gb) => Some(gb.session.original_dirty),
             _ => None,
         })
     }

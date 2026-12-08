@@ -968,6 +968,97 @@ impl App {
         Ok(out)
     }
 
+    /// Single-point-of-truth normalized (`0.0..=1.0`) 2D parameter-pair write (e.g. XY Bode/EQ/ADSR
+    /// plot handles), sharing atomic parameter side effects, live-ride precedence, Undo coalescing,
+    /// and deduplicated Macro-override status suffixing with [`Self::set_param_normalized_with_key`].
+    pub(crate) fn set_param_pair_normalized_with_key(
+        &mut self,
+        a: (ParamAddress, f32),
+        b: (ParamAddress, f32),
+        key: document::CoalesceKey,
+    ) -> Result<Outcome> {
+        let (addr_a, norm_a) = a;
+        let (addr_b, norm_b) = b;
+        ensure!(
+            norm_a.is_finite() && norm_b.is_finite(),
+            "Parameter values must be finite"
+        );
+        let clamped_a = norm_a.clamp(0.0, 1.0);
+        let clamped_b = norm_b.clamp(0.0, 1.0);
+        if addr_a == addr_b {
+            return self.set_param_normalized_with_key(addr_b, clamped_b, Some(key));
+        }
+        let (native_a, name_a, val_a) = self.resolve_param_normalized_display(addr_a, clamped_a)?;
+        let (native_b, name_b, val_b) = self.resolve_param_normalized_display(addr_b, clamped_b)?;
+
+        let driven_a =
+            self.driven_target(addr_a).is_some() || self.live.live_value(addr_a).is_some();
+        let driven_b =
+            self.driven_target(addr_b).is_some() || self.live.live_value(addr_b).is_some();
+
+        let mut out = Outcome::default();
+        let mut edits = Vec::with_capacity(2);
+        if driven_a {
+            out.merge(self.ride(addr_a, &name_a, clamped_a)?);
+        } else {
+            let (param_edits, _) =
+                self.build_param_edits(addr_a, native_a, format!("{name_a} {val_a}"))?;
+            edits.extend(param_edits);
+        }
+        if driven_b {
+            out.merge(self.ride(addr_b, &name_b, clamped_b)?);
+        } else {
+            let (param_edits, _) =
+                self.build_param_edits(addr_b, native_b, format!("{name_b} {val_b}"))?;
+            edits.extend(param_edits);
+        }
+        if !edits.is_empty() {
+            let label = format!("{name_a} {val_a} · {name_b} {val_b}");
+            let committed = self.commit_coalesced(edits, label, key, true)?;
+            let suffix_a = (!driven_a)
+                .then(|| self.macro_override_status_suffix(addr_a))
+                .flatten();
+            let suffix_b = (!driven_b)
+                .then(|| self.macro_override_status_suffix(addr_b))
+                .flatten();
+            if let Some(ref sa) = suffix_a {
+                self.status.push_str(sa);
+            }
+            if let Some(ref sb) = suffix_b {
+                if suffix_a.as_deref() != Some(sb.as_str()) {
+                    self.status.push_str(sb);
+                }
+            }
+            out.merge(committed);
+        }
+        Ok(out)
+    }
+
+    /// Single-point-of-truth normalized (`0.0..=1.0`) Project Macro (`M1..M8`) write across
+    /// pointer dials, keyboard/inline sculpt, and external controllers.
+    pub(crate) fn set_macro_normalized_with_key(
+        &mut self,
+        index: u8,
+        value: f32,
+        key: Option<document::CoalesceKey>,
+    ) -> Result<Outcome> {
+        ensure!(value.is_finite(), "Macro value must be finite");
+        ensure!(
+            usize::from(index) < cadence_core::material::MAX_PROJECT_MACROS,
+            "Macro slot must be 1..={}",
+            cadence_core::material::MAX_PROJECT_MACROS
+        );
+        let clamped = value.clamp(0.0, 1.0);
+        let target = ParamAddress::Macro { index };
+        if self.doc.project().is_driven(target) || self.live.live_value(target).is_some() {
+            return self.set_macro_by_hand(index, clamped, true);
+        }
+        match key {
+            Some(k) => self.commit_macro_value_with_key(index, clamped, k, true),
+            None => self.commit_macro_value(index, clamped, false),
+        }
+    }
+
     /// Nudge any `ParamAddress` (all 12 variants) by one fine/coarse step and commit cleanly.
     pub(crate) fn nudge_param(
         &mut self,

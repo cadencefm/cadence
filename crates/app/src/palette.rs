@@ -158,6 +158,79 @@ enum PaletteAction {
     ReplacePlacement(Id, verbs::Replace),
 }
 
+impl PaletteAction {
+    const fn from_static_op(op: crate::commands::StaticPaletteOp) -> Self {
+        use crate::commands::StaticPaletteOp as Op;
+        match op {
+            Op::ReloadPresets => Self::ReloadPresets,
+            Op::ReloadSamples => Self::ReloadSamples,
+            Op::BrowseSamples => Self::BrowseSamples,
+            Op::SampleAutoSlice => Self::SampleAutoSlice,
+            Op::SampleGridSlice => Self::SampleGridSlice,
+            Op::SampleSliceToKit => Self::SampleSliceToKit,
+            Op::SampleWriteRiffMeta => Self::SampleWriteRiffMeta,
+            Op::SampleProcess(edit) => Self::SampleProcess(edit),
+            Op::Workflow(kind) => Self::Workflow(kind),
+            Op::Stop => Self::Stop,
+            Op::DiscardTake => Self::DiscardTake,
+            Op::ToggleLoop => Self::ToggleLoop,
+            Op::ToggleFollow => Self::ToggleFollow,
+            Op::BounceSelection => Self::BounceSelection,
+            Op::ToggleAudioRecord => Self::ToggleAudioRecord,
+            Op::OpenRecordDialog => Self::OpenRecordDialog,
+            Op::CycleInputMonitor => Self::CycleInputMonitor,
+            Op::CreateNode => Self::CreateNode,
+            Op::DeriveNode => Self::DeriveNode,
+            Op::WrapTransform => Self::WrapTransform,
+            Op::AddControlTransform => Self::AddControlTransform,
+            Op::AddVelocityTransform => Self::AddVelocityTransform,
+            Op::ToggleTransformBypass => Self::ToggleTransformBypass,
+            Op::VaryNode => Self::VaryNode,
+            Op::DetachNode => Self::DetachNode,
+            Op::RenameNode => Self::RenameNode,
+            Op::RenameLane => Self::RenameLane,
+            Op::RenameEffect => Self::RenameEffect,
+            Op::ForkFilterGroove => Self::ForkFilterGroove,
+            Op::SaveFilterGroove => Self::SaveFilterGroove,
+            Op::LoadFilterGrooveBank => Self::LoadFilterGrooveBank,
+            Op::ClearMeters => Self::ClearMeters,
+            Op::GoDeck(kind) => Self::GoDeck(kind),
+            Op::GoDevices(tab) => Self::GoDevices(tab),
+            Op::AudioPanic => Self::AudioPanic,
+            Op::RestartAudio => Self::RestartAudio,
+            Op::RescanAudio => Self::RescanAudio,
+            Op::ToggleOutputMonitor => Self::ToggleOutputMonitor,
+            Op::LayoutPreset(p) => Self::LayoutPreset(p),
+            Op::ToggleZoom => Self::ToggleZoom,
+            Op::ZoomViewIn => Self::ZoomViewIn,
+            Op::ZoomViewOut => Self::ZoomViewOut,
+            Op::ZoomViewReset => Self::ZoomViewReset,
+            Op::NewProject => Self::NewProject,
+            Op::OpenFileHub(tab) => Self::OpenFileHub(tab),
+            Op::SaveMidiProfileHub => Self::SaveMidiProfileHub,
+            Op::LoadMidiProfileHub => Self::LoadMidiProfileHub,
+            Op::CueBar => Self::CueBar,
+            Op::KeepFocusedOverride => Self::KeepFocusedOverride,
+            Op::KeepAllOverrides => Self::KeepAllOverrides,
+            Op::ReleaseFocusedLane => Self::ReleaseFocusedLane,
+            Op::ReleaseAllLanes => Self::ReleaseAllLanes,
+            Op::CancelAllPending => Self::CancelAllPending,
+            Op::ForkNode => Self::ForkNode,
+            Op::FreezeNode => Self::FreezeNode,
+            Op::DeleteNode => Self::DeleteNode,
+            Op::OpenInspect => Self::OpenInspect,
+            Op::OpenSettings => Self::OpenSettings,
+            Op::SetTheme(theme) => Self::SetTheme(theme),
+            Op::OpenHelp => Self::OpenHelp,
+            Op::OpenAssets => Self::OpenAssets,
+            Op::OpenTutorial => Self::OpenTutorial,
+            Op::Quit => Self::Quit,
+            Op::Undo => Self::Undo,
+            Op::Redo => Self::Redo,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 struct PaletteEntry {
     category: &'static str,
@@ -409,125 +482,18 @@ impl App {
             "gi: X",
             PaletteAction::DeleteInstrument,
         );
-        push(
-            &mut entries,
-            "SOUND",
-            "Reload External Presets",
-            "Rescan configured preset directories and filter groove banks",
-            "reload rescan refresh external presets catalog grooves",
-            "P: R / gf Import: R",
-            PaletteAction::ReloadPresets,
-        );
-        push(
-            &mut entries,
-            "SOUND",
-            "Reload Project Samples",
-            "Invalidate sample cache and reload all project audio files from disk",
-            "reload rescan refresh project samples wav audio assets",
-            "Assets: r",
-            PaletteAction::ReloadSamples,
-        );
-        push(
-            &mut entries,
-            "SOUND",
-            "Browse Sample Library",
-            "Audition and assign audio samples",
-            "samples browser audio wav kit",
-            "B / gS / Ctrl+Shift+b",
-            PaletteAction::BrowseSamples,
-        );
-        push(
-            &mut entries,
-            "SOUND",
-            "Auto-Slice Sample Transients",
-            "Detect percussive onsets and place slice markers in Sample deck",
-            "slice auto transient onset detect chop drum break beat",
-            "Sample e: d",
-            PaletteAction::SampleAutoSlice,
-        );
-        push(
-            &mut entries,
-            "SOUND",
-            "Grid-Slice Sample Regions",
-            "Divide cropped sample into equal zero-crossing-snapped slices",
-            "slice grid equal divisions chop loop sample",
-            "Sample e: D",
-            PaletteAction::SampleGridSlice,
-        );
-        push(
-            &mut entries,
-            "SOUND",
-            "Slice Sample to Rack Kit",
-            "Convert slice markers into a chromatic multi-zone Rack Kit (+ optional Pattern)",
-            "slice kit zones drum pads chop convert pattern",
-            "Sample: K",
-            PaletteAction::SampleSliceToKit,
-        );
-        push(
-            &mut entries,
-            "SOUND",
-            "Write Sample RIFF Cue/Loop Metadata",
-            "Losslessly save slice cues and loop bounds into source WAV file",
-            "sample riff cue labl smpl inst write save metadata wav",
-            "Sample: W",
-            PaletteAction::SampleWriteRiffMeta,
-        );
-        push(
-            &mut entries,
-            "SOUND",
-            "Trim Sample Crop to New WAV",
-            "Write cropped sample region into a new portable WAV in samples/ (undoable)",
-            "sample trim crop cut export wav offline edit",
-            "Sample: T",
-            PaletteAction::SampleProcess(SampleEditOp::Trim),
-        );
-        push(
-            &mut entries,
-            "SOUND",
-            "Normalize Sample Peak (-0.5 dBFS)",
-            "Stereo-linked peak normalization into a new portable WAV in samples/",
-            "sample normalize norm gain loud peak wav offline edit",
-            "Sample: N",
-            PaletteAction::SampleProcess(SampleEditOp::Normalize {
-                target_dbfs: cadence_core::dsp::DEFAULT_NORMALIZE_TARGET_DBFS,
-            }),
-        );
-        push(
-            &mut entries,
-            "SOUND",
-            "Reverse Sample Audio & Slices",
-            "Reverse audio frames, crop bounds, loop points, and slices into a new WAV",
-            "sample reverse rev backwards flip wav offline edit",
-            "Sample: E",
-            PaletteAction::SampleProcess(SampleEditOp::Reverse),
-        );
-        push(
-            &mut entries,
-            "SOUND",
-            "Fade In Sample",
-            "Apply raised-cosine (Hann) fade-in to active crop into a new portable WAV",
-            "sample fade in ramp attack smooth wav offline edit",
-            "Sample: E",
-            PaletteAction::SampleProcess(SampleEditOp::FadeIn { duration_ms: None }),
-        );
-        push(
-            &mut entries,
-            "SOUND",
-            "Fade Out Sample",
-            "Apply raised-cosine (Hann) fade-out to active crop into a new portable WAV",
-            "sample fade out tail decay smooth wav offline edit",
-            "Sample: E",
-            PaletteAction::SampleProcess(SampleEditOp::FadeOut { duration_ms: None }),
-        );
-        push(
-            &mut entries,
-            "SOUND",
-            "New Instrument",
-            "Create unified Rack instrument (Synth, Sampler, Kit, or Modular)",
-            "new create instrument rack synth sampler kit modular",
-            "ni",
-            PaletteAction::Workflow(WorkflowKind::Instrument),
-        );
+        // Static commands from the authoritative declarative `COMMANDS` registry
+        for spec in crate::commands::COMMANDS {
+            entries.push(PaletteEntry {
+                category: spec.category,
+                label: spec.label.to_owned(),
+                detail: spec.detail.to_owned(),
+                keywords: format!("{} {}", spec.id, spec.keywords),
+                shortcut: spec.shortcut,
+                priority: spec.priority,
+                action: PaletteAction::from_static_op(spec.op),
+            });
+        }
 
         // 3. Transport & Takes
         push(
@@ -546,15 +512,6 @@ impl App {
         push(
             &mut entries,
             "TRANSPORT",
-            "Stop & Return to Start",
-            "Stop transport and reset playhead to bar 1",
-            "stop reset home rewind",
-            "ts / Home",
-            PaletteAction::Stop,
-        );
-        push(
-            &mut entries,
-            "TRANSPORT",
             if self.takes.armed {
                 "Disarm Take Recording"
             } else {
@@ -568,74 +525,11 @@ impl App {
         push(
             &mut entries,
             "TRANSPORT",
-            "Discard Active Take",
-            "Clear current unsaved performance take",
-            "discard take delete clear",
-            "gt X",
-            PaletteAction::DiscardTake,
-        );
-        push(
-            &mut entries,
-            "TRANSPORT",
-            "Toggle Loop Region",
-            "Enable or disable song loop",
-            "loop cycle repeat",
-            "\\",
-            PaletteAction::ToggleLoop,
-        );
-        push(
-            &mut entries,
-            "TRANSPORT",
-            "Toggle Follow Playhead",
-            "Auto-scroll workspace with playback",
-            "follow playhead scroll",
-            "tf",
-            PaletteAction::ToggleFollow,
-        );
-        push(
-            &mut entries,
-            "TRANSPORT",
             "Cycle Song End Rule",
             format!("Currently {:?}", p.end),
             "end rule loop stop continue",
             "te",
             PaletteAction::CycleEndRule,
-        );
-        push(
-            &mut entries,
-            "TRANSPORT",
-            "Bounce Selection to Audio Sample",
-            "Render selection offline into a Sampler instrument",
-            "bounce resample wav freeze audio",
-            "tb",
-            PaletteAction::BounceSelection,
-        );
-        push(
-            &mut entries,
-            "TRANSPORT",
-            "Record Audio Input (Toggle Arm / Stop)",
-            "Arm quantized audio input capture or stop & save 24-bit WAV",
-            "record rec audio mic input sample capture",
-            "ta",
-            PaletteAction::ToggleAudioRecord,
-        );
-        push(
-            &mut entries,
-            "TRANSPORT",
-            "Record Audio Input Dialog",
-            "Configure mode (quantized/count-in/free), bars, target, and name",
-            "record rec audio dialog zone bars countin free",
-            "tA",
-            PaletteAction::OpenRecordDialog,
-        );
-        push(
-            &mut entries,
-            "TRANSPORT",
-            "Cycle Audio Input Monitor (Off / Auto / On)",
-            "Toggle live software input monitoring in the audio engine",
-            "monitor input mic audio live listen",
-            "ti",
-            PaletteAction::CycleInputMonitor,
         );
 
         // 4. Authoring & Mixing Workflows
@@ -675,78 +569,6 @@ impl App {
                 PaletteAction::SetPlacementContext(pid),
             );
         }
-        push(
-            &mut entries,
-            "AUTHOR",
-            "New Node",
-            "Create Notes, Rhythm, Values, or Euclidean material node",
-            "new create node pattern notes rhythm values euclid",
-            "n",
-            PaletteAction::CreateNode,
-        );
-        push(
-            &mut entries,
-            "AUTHOR",
-            "Derive Node",
-            "Create derived node from existing material",
-            "derive transform node pattern transpose mask arp swing velocity control",
-            "d",
-            PaletteAction::DeriveNode,
-        );
-        push(
-            &mut entries,
-            "AUTHOR",
-            "Wrap / Add Transform",
-            "Insert a non-destructive transform onto the active Arrange, Bank, Lane, or Pattern chain",
-            "wrap add transform chain derive transpose shift swing mask arp chance rangefold velocity control arrange bank pattern",
-            "e: w / d",
-            PaletteAction::WrapTransform,
-        );
-        push(
-            &mut entries,
-            "AUTHOR",
-            "Add Control Transform",
-            "Attach a per-note normalized curve (TransformOp::Control) onto the active chain",
-            "add control transform curve per-note parameter automation wrap chain",
-            "Palette",
-            PaletteAction::AddControlTransform,
-        );
-        push(
-            &mut entries,
-            "AUTHOR",
-            "Add Velocity Transform",
-            "Wrap the active chain with a Velocity dynamics stage (TransformOp::Velocity)",
-            "add velocity transform dynamics scale wrap chain",
-            "Palette",
-            PaletteAction::AddVelocityTransform,
-        );
-        push(
-            &mut entries,
-            "AUTHOR",
-            "Toggle Transform Bypass",
-            "Bypass or re-enable the focused transform stage without removing it from the chain",
-            "toggle transform bypass mute disable enable chain stage",
-            "b",
-            PaletteAction::ToggleTransformBypass,
-        );
-        push(
-            &mut entries,
-            "AUTHOR",
-            "Vary Node",
-            "Create a Variation following the base node (untouched steps keep following base)",
-            "vary variation node derive sparse override follow base",
-            "Palette",
-            PaletteAction::VaryNode,
-        );
-        push(
-            &mut entries,
-            "AUTHOR",
-            "Detach Node",
-            "Materialize a Variation or derived node into an independent literal copy",
-            "detach node materialize decouple literal independent",
-            "Palette",
-            PaletteAction::DetachNode,
-        );
         let extract_target_name = self
             .active_node_for_extract()
             .and_then(|id| self.node(id))
@@ -857,84 +679,12 @@ impl App {
         );
         push(
             &mut entries,
-            "AUTHOR",
-            "New Lane",
-            "Add an arrangement lane bound to an instrument",
-            "new lane track instrument",
-            "nl",
-            PaletteAction::Workflow(WorkflowKind::Lane),
-        );
-        push(
-            &mut entries,
-            "AUTHOR",
-            "Place Node on Arrangement",
-            "Schedule a node onto a lane",
-            "place node pattern arrangement clip",
-            "no",
-            PaletteAction::Workflow(WorkflowKind::Place),
-        );
-        push(
-            &mut entries,
-            "AUTHOR",
-            "New Placed Lane",
-            "Create Node, Instrument, Lane, and Arrangement placement in one workflow",
-            "new placed lane quick create track clip arrangement",
-            "np",
-            PaletteAction::Workflow(WorkflowKind::PlacedLane),
-        );
-        push(
-            &mut entries,
-            "AUTHOR",
-            "Rename Node",
-            "Edit the selected node's name and metadata",
-            "rename edit node pattern material",
-            "gp: r",
-            PaletteAction::RenameNode,
-        );
-        push(
-            &mut entries,
-            "AUTHOR",
-            "Rename Lane",
-            "Rename the selected arrangement lane",
-            "rename lane track",
-            "ga: r",
-            PaletteAction::RenameLane,
-        );
-        push(
-            &mut entries,
             "MIXER",
             "Rename Channel",
             format!("Rename {}", self.channel_name(self.selected_channel)),
             "rename channel mixer bus strip",
             "gm: r",
             PaletteAction::RenameChannel,
-        );
-        push(
-            &mut entries,
-            "MIXER",
-            "Rename Effect",
-            "Rename the focused or active insert effect device",
-            "rename effect fx insert",
-            "FX: r",
-            PaletteAction::RenameEffect,
-        );
-        push(
-            &mut entries,
-            "AUTHOR",
-            "New Section",
-            "Define a named musical section",
-            "new section marker verse chorus drop",
-            "nt",
-            PaletteAction::Workflow(WorkflowKind::Section),
-        );
-        push(
-            &mut entries,
-            "MIXER",
-            "New Mixer Channel",
-            "Add an Audio, Group, or Return channel",
-            "new channel bus group return",
-            "nc",
-            PaletteAction::Workflow(WorkflowKind::Channel),
         );
         push(
             &mut entries,
@@ -1013,331 +763,12 @@ impl App {
         );
         push(
             &mut entries,
-            "FX",
-            "Fork Filter Groove to Pattern",
-            "Extract active Filter groove into an editable project Pattern",
-            "fork filter groove pattern extract edit values",
-            "f",
-            PaletteAction::ForkFilterGroove,
-        );
-        push(
-            &mut entries,
-            "FX",
-            "Save Filter Groove to Bank",
-            "Export active Filter groove into presets/filter_grooves.json",
-            "save export filter groove bank json custom share",
-            "Palette",
-            PaletteAction::SaveFilterGroove,
-        );
-        push(
-            &mut entries,
-            "FX",
-            "Load Filter Groove Bank",
-            "Pick any filter_grooves.json or *.grooves.json bank file (File Hub / Finder)",
-            "load import open filter groove bank json file picker custom",
-            "P: o",
-            PaletteAction::LoadFilterGrooveBank,
-        );
-        push(
-            &mut entries,
-            "MIXER",
-            "Add Channel Send",
-            "Route an audio/group channel to a Return bus",
-            "send return aux reverb delay bus",
-            "nw",
-            PaletteAction::Workflow(WorkflowKind::Send),
-        );
-        push(
-            &mut entries,
-            "MIXER",
-            "Add Sidechain Duck",
-            "Configure lane-triggered sidechain ducking",
-            "duck sidechain pump kick lane",
-            "nu",
-            PaletteAction::Workflow(WorkflowKind::Duck),
-        );
-        push(
-            &mut entries,
-            "MIXER",
-            "Add Global Modulation",
-            "Automate any Rack, FX, mixer, macro, or score parameter",
-            "mod modulation automation curve node lane section song",
-            "ny",
-            PaletteAction::Workflow(WorkflowKind::Modulation),
-        );
-        push(
-            &mut entries,
-            "MIXER",
-            "Clear Clipped Meters",
-            "Clear peak and clip holds across all channels and Master",
-            "clear clips meters peak hold hot reset mixer output",
-            "C / tC",
-            PaletteAction::ClearMeters,
-        );
-
-        // 5. Decks & Layouts
-        for (label, kw, sc, kind) in [
-            (
-                "Open Arrange Deck",
-                "deck arrange timeline song",
-                "ga / Ctrl+a",
-                layout::DeckKind::Arrange,
-            ),
-            (
-                "Open Bank Launchpad",
-                "deck bank clips launchpad material",
-                "gb / Ctrl+b",
-                layout::DeckKind::Bank,
-            ),
-            (
-                "Open Pattern Deck",
-                "deck pattern piano roll notes values",
-                "gp / Ctrl+p",
-                layout::DeckKind::Pattern,
-            ),
-            (
-                "Open Sample / Waveform Deck",
-                "deck sample waveform slice chop cue riff loop crop",
-                "gw",
-                layout::DeckKind::Sample,
-            ),
-            (
-                "Open Mixer Deck",
-                "deck mixer console faders strips",
-                "gm / Ctrl+m",
-                layout::DeckKind::Mixer,
-            ),
-            (
-                "Open Take Deck",
-                "deck take performance recording",
-                "gt / Ctrl+t",
-                layout::DeckKind::Take,
-            ),
-            (
-                "Open Signal Graph",
-                "deck graph routing cables modular",
-                "gG / Ctrl+g",
-                layout::DeckKind::Graph,
-            ),
-            (
-                "Open Macros Deck",
-                "deck macros dials m1 m8",
-                "gk / Ctrl+k",
-                layout::DeckKind::Macros,
-            ),
-        ] {
-            push(
-                &mut entries,
-                "DECK",
-                label,
-                "Focus workspace deck",
-                kw,
-                sc,
-                PaletteAction::GoDeck(kind),
-            );
-        }
-        push(
-            &mut entries,
-            "DECK",
-            "Devices · Audio",
-            "Configure audio output, input, sample rate, buffer size & engine health",
-            "deck devices audio interface output input cue sample rate buffer latency health cpu xruns",
-            "gd / Ctrl+d",
-            PaletteAction::GoDevices(DevicesTab::Audio),
-        );
-        push(
-            &mut entries,
-            "DECK",
-            "Open MIDI Deck",
-            "Focus Devices · MIDI controller deck",
-            "deck devices midi controller learn cc ports profile",
-            "gd / Ctrl+d",
-            PaletteAction::GoDevices(DevicesTab::Midi),
-        );
-        push(
-            &mut entries,
-            "AUDIO",
-            "Audio Panic (Silence All)",
-            "Immediately silence ringing voices & FX tails and clear overload latch",
-            "audio panic silence all notes off reset overload stop tails",
-            "Ctrl+d → Panic",
-            PaletteAction::AudioPanic,
-        );
-        push(
-            &mut entries,
-            "AUDIO",
-            "Restart Audio Engine",
-            "Reopen the active hardware audio stream with current device settings",
-            "audio restart engine stream recover device interface",
-            "Ctrl+d → Restart",
-            PaletteAction::RestartAudio,
-        );
-        push(
-            &mut entries,
-            "AUDIO",
-            "Rescan Audio & MIDI Devices",
-            "Re-enumerate hot-plugged OS audio interfaces and MIDI ports",
-            "audio midi rescan devices ports refresh hotplug",
-            "Ctrl+d: r",
-            PaletteAction::RescanAudio,
-        );
-        push(
-            &mut entries,
             "DECK",
             "Open Instrument Deck",
             format!("Inspect {active_inst_label}"),
             "deck instrument rack synth sampler kit modular sound",
             "gi / Ctrl+i",
             PaletteAction::GoInstrument,
-        );
-        push(
-            &mut entries,
-            "DECK",
-            "Toggle Output Monitor Scope",
-            "Show or hide final output waveform & peak meters",
-            "output monitor scope meter",
-            "go / Ctrl+o",
-            PaletteAction::ToggleOutputMonitor,
-        );
-        for (preset, name, desc, sc) in [
-            (1, "Layout: Compose", "Arrange + Pattern", "z1"),
-            (2, "Layout: Perform", "Arrange + Bank + Output", "z2"),
-            (
-                3,
-                "Layout: Sound Design",
-                "Pattern + Instrument + Output",
-                "z3",
-            ),
-            (4, "Layout: Mix", "Arrange + Mixer + Output", "z4"),
-        ] {
-            push(
-                &mut entries,
-                "LAYOUT",
-                name,
-                desc,
-                format!("layout workspace preset {name}"),
-                sc,
-                PaletteAction::LayoutPreset(preset),
-            );
-        }
-        push(
-            &mut entries,
-            "LAYOUT",
-            "Toggle Zoom Focused Deck",
-            "Expand or restore active deck full-screen",
-            "zoom fullscreen maximize deck",
-            "zz",
-            PaletteAction::ToggleZoom,
-        );
-        push(
-            &mut entries,
-            "LAYOUT",
-            "Zoom Timeline In",
-            "Zoom in horizontal bars/steps in Arrange or Pattern",
-            "zoom in timeline bars steps arrange pattern overview roll",
-            "z= / Ctrl+=",
-            PaletteAction::ZoomViewIn,
-        );
-        push(
-            &mut entries,
-            "LAYOUT",
-            "Zoom Timeline Out",
-            "Zoom out horizontal bars/steps in Arrange or Pattern",
-            "zoom out timeline bars steps arrange pattern overview roll",
-            "z- / Ctrl+-",
-            PaletteAction::ZoomViewOut,
-        );
-        push(
-            &mut entries,
-            "LAYOUT",
-            "Reset Timeline Zoom (100%)",
-            "Reset Arrange or Pattern horizontal zoom back to 100%",
-            "zoom reset default 100 timeline arrange pattern",
-            "z0 / Ctrl+0",
-            PaletteAction::ZoomViewReset,
-        );
-
-        // 6. Files, Live Performance, Theme, Settings & History
-        push(
-            &mut entries,
-            "FILE",
-            "New Blank Project",
-            "Create an empty Cadence project using Settings defaults",
-            "new blank empty project start fresh",
-            "gf → NEW",
-            PaletteAction::NewProject,
-        );
-        push(
-            &mut entries,
-            "FILE",
-            "Open File Hub (Quick Open / Recent)",
-            "Start a blank project or open recent projects, examples, and takes",
-            "file hub open project load recent examples quick takes",
-            "gf / Ctrl+Shift+o",
-            PaletteAction::OpenFileHub(FileHubTab::Quick),
-        );
-        push(
-            &mut entries,
-            "FILE",
-            "Browse Files & Folders",
-            "Navigate directories, portable bundles, projects, and .rbs files on disk",
-            "browse files folders directory filesystem open bundle",
-            "gf → 2 Browse",
-            PaletteAction::OpenFileHub(FileHubTab::Browse),
-        );
-        push(
-            &mut entries,
-            "FILE",
-            "Import… (.rbs / Preset / MIDI / Take)",
-            "Open File Hub Import tab for ReBirth .rbs, Instrument Presets, MIDI Profiles, or Takes",
-            "import rbs preset midi profile take file hub",
-            "gf → 4 Import",
-            PaletteAction::OpenFileHub(FileHubTab::Import),
-        );
-        push(
-            &mut entries,
-            "FILE",
-            "Save Project / Save As / Bundle",
-            "Save project, portable bundle, preset, or MIDI profile",
-            "save as bundle write project",
-            "Ctrl+Shift+s",
-            PaletteAction::OpenFileHub(FileHubTab::Save),
-        );
-        push(
-            &mut entries,
-            "FILE",
-            "Save Active MIDI Profile",
-            "Export active controller profile and user MIDI Learn mappings to .midi.json",
-            "save export midi profile custom controller json",
-            "gd MIDI: Ctrl+Shift+s",
-            PaletteAction::SaveMidiProfileHub,
-        );
-        push(
-            &mut entries,
-            "FILE",
-            "Load Custom MIDI Profile",
-            "Import a custom .midi.json controller profile via File Hub",
-            "load import midi profile custom controller json",
-            "gd: Profile Enter",
-            PaletteAction::LoadMidiProfileHub,
-        );
-        push(
-            &mut entries,
-            "FILE",
-            "Export WAV / Stems",
-            "Render 16-bit PCM master WAV and per-channel stems",
-            "export wav stems render audio mixdown 16-bit pcm",
-            "Ctrl+Shift+e",
-            PaletteAction::OpenFileHub(FileHubTab::Export),
-        );
-        push(
-            &mut entries,
-            "TRANSPORT",
-            "Cue Playback to Bar…",
-            "Jump or cue transport playback directly to a 1-based bar number",
-            "cue bar jump goto playhead transport",
-            "tg",
-            PaletteAction::CueBar,
         );
         push(
             &mut entries,
@@ -1364,51 +795,6 @@ impl App {
             "stage staging fire synchronized live launch",
             "S / Alt+Enter",
             PaletteAction::ToggleStage,
-        );
-        push(
-            &mut entries,
-            "LIVE",
-            "Keep Focused Live Override",
-            "Commit the focused lane's live override (or Take selection) into the arrangement",
-            "keep commit override focused lane live",
-            "Alt+c",
-            PaletteAction::KeepFocusedOverride,
-        );
-        push(
-            &mut entries,
-            "LIVE",
-            "Keep All Live Overrides",
-            "Atomically commit all active live lane overrides into the arrangement",
-            "keep all commit overrides live arrangement",
-            "Alt+C",
-            PaletteAction::KeepAllOverrides,
-        );
-        push(
-            &mut entries,
-            "LIVE",
-            "Release Focused Lane Override",
-            "Release the focused lane back to the authored arrangement",
-            "release focused lane override live",
-            "Alt+x",
-            PaletteAction::ReleaseFocusedLane,
-        );
-        push(
-            &mut entries,
-            "LIVE",
-            "Release All Lane Overrides",
-            "Release every live lane override back to the authored arrangement",
-            "release all lanes overrides live",
-            "Alt+X",
-            PaletteAction::ReleaseAllLanes,
-        );
-        push(
-            &mut entries,
-            "LIVE",
-            "Cancel All Pending Live Changes",
-            "Cancel every queued lane launch, release, flag, or section jump",
-            "cancel pending live queue clear all",
-            "tX",
-            PaletteAction::CancelAllPending,
         );
         let live_val_count = self.live.live_values().len();
         let focused_live_desc = self.focused_live_value_target().map_or_else(
@@ -1496,51 +882,6 @@ impl App {
         );
         push(
             &mut entries,
-            "CREATE",
-            "Fork Selected Node",
-            "Duplicate the selected node into an independent copy keeping its upstream inputs",
-            "fork node pattern clone duplicate material",
-            "f (Pattern)",
-            PaletteAction::ForkNode,
-        );
-        push(
-            &mut entries,
-            "CREATE",
-            "Freeze Node to Literal…",
-            "Bake a derived, Variation, Euclidean, or Seeded node into editable steps",
-            "freeze bake flatten literal node pattern",
-            "F (Pattern)",
-            PaletteAction::FreezeNode,
-        );
-        push(
-            &mut entries,
-            "CREATE",
-            "Delete Selected Node…",
-            "Remove the selected node with dependency confirmation",
-            "delete remove node pattern material",
-            "X (Material)",
-            PaletteAction::DeleteNode,
-        );
-        push(
-            &mut entries,
-            "APP",
-            "Inspect Node Dependencies",
-            "View full node dependency graph, consumers, and provenance",
-            "inspect dependencies consumers material graph node pattern",
-            "I (Pattern)",
-            PaletteAction::OpenInspect,
-        );
-        push(
-            &mut entries,
-            "APP",
-            "Settings & Live Timing",
-            "Configure theme, hints, default scale, sample/preset dirs, take arming",
-            "settings preferences config directories",
-            "g, / Ctrl+,",
-            PaletteAction::OpenSettings,
-        );
-        push(
-            &mut entries,
             "APP",
             "Toggle Contextual Key Hints",
             if self.view_state.tips {
@@ -1602,76 +943,6 @@ impl App {
             "g,",
             PaletteAction::OpenSettingsRow(SettingsCoreRow::DefaultScale),
         );
-        for theme in [
-            ThemeId::CadenceDark,
-            ThemeId::MidnightNeon,
-            ThemeId::StudioLight,
-        ] {
-            push(
-                &mut entries,
-                "THEME",
-                format!("Theme: {}", theme.label()),
-                "Switch UI color theme immediately",
-                format!("theme appearance color dark light neon {}", theme.label()),
-                "g,",
-                PaletteAction::SetTheme(theme),
-            );
-        }
-        push(
-            &mut entries,
-            "APP",
-            "Keyboard Help & Cheatsheet",
-            "Searchable reference of all decks, keys, and commands",
-            "help cheatsheet keys bindings manual",
-            "? / Ctrl+Shift+/",
-            PaletteAction::OpenHelp,
-        );
-        push(
-            &mut entries,
-            "APP",
-            "Inspect Sample Assets & Readiness",
-            "Audit sample paths and missing audio files",
-            "assets samples readiness check missing",
-            "Palette",
-            PaletteAction::OpenAssets,
-        );
-        push(
-            &mut entries,
-            "APP",
-            "Interactive Tutorial",
-            "Guided 10-step material-first walkthrough",
-            "tutorial walkthrough guide learn",
-            "Palette",
-            PaletteAction::OpenTutorial,
-        );
-        push(
-            &mut entries,
-            "APP",
-            "Quit Cadence",
-            "Exit Cadence (prompts if unsaved changes exist)",
-            "quit exit close leave bye q",
-            "Ctrl+c",
-            PaletteAction::Quit,
-        );
-        push(
-            &mut entries,
-            "EDIT",
-            "Undo Last Change",
-            "Step backward in undo history",
-            "undo revert",
-            "u / Ctrl+z",
-            PaletteAction::Undo,
-        );
-        push(
-            &mut entries,
-            "EDIT",
-            "Redo Change",
-            "Step forward in redo history",
-            "redo",
-            "U / Ctrl+Shift+z",
-            PaletteAction::Redo,
-        );
-
         if self.can_edit_current_node_notes() {
             push(
                 &mut entries,
