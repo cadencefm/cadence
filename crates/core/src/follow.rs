@@ -11,27 +11,19 @@ use crate::playback::{
     PlaybackRequest, PlaybackScope,
 };
 use anyhow::{ensure, Result};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::collections::{HashMap, VecDeque};
 
 pub const PATTERN_PAGE_STEPS: usize = 16;
 const MAX_ANCHORS: usize = MAX_NODES + MAX_PLACEMENTS;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum FollowMode {
-    #[default]
-    Off,
-    Active,
-    Suspended,
-}
-impl FollowMode {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Off => "Follow off",
-            Self::Active => "Follow on",
-            Self::Suspended => "Follow suspended",
-        }
+crate::define_choice_enum! {
+    #[derive(Default)]
+    pub enum FollowMode [array] {
+        #[default]
+        Off => ("off", "Follow off"),
+        Active => ("active", "Follow on", ["on"]),
+        Suspended => ("suspended", "Follow suspended"),
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]

@@ -589,103 +589,81 @@ impl RackActivityTelemetry {
     /// Peak output magnitude for `module_id` (`0.0` if absent or non-finite).
     #[inline]
     pub fn module_peak(&self, module_id: u16) -> f32 {
-        let count = usize::from(self.module_count).min(MAX_MODULES_PER_ZONE);
-        for i in 0..count {
-            if self.module_ids[i] == module_id {
-                let peak = self.module_peaks[i];
-                return if peak.is_finite() { peak.max(0.0) } else { 0.0 };
-            }
-        }
-        0.0
+        lookup_tracked_peak(
+            &self.module_ids,
+            &self.module_peaks,
+            self.module_count,
+            MAX_MODULES_PER_ZONE,
+            module_id,
+        )
     }
 
     /// Peak signal magnitude carried on `cable_id` (`0.0` if absent or non-finite).
     #[inline]
     pub fn cable_peak(&self, cable_id: u16) -> f32 {
-        let count = usize::from(self.cable_count).min(MAX_CABLES_PER_ZONE);
-        for i in 0..count {
-            if self.cable_ids[i] == cable_id {
-                let peak = self.cable_peaks[i];
-                return if peak.is_finite() { peak.max(0.0) } else { 0.0 };
-            }
-        }
-        0.0
+        lookup_tracked_peak(
+            &self.cable_ids,
+            &self.cable_peaks,
+            self.cable_count,
+            MAX_CABLES_PER_ZONE,
+            cable_id,
+        )
     }
 
     /// Record or raise `module_id`'s peak magnitude in place (zero allocations).
     #[inline]
     pub fn merge_module_peak(&mut self, module_id: u16, peak: f32) {
-        let sanitized = if peak.is_finite() { peak.max(0.0) } else { 0.0 };
-        let count = usize::from(self.module_count).min(MAX_MODULES_PER_ZONE);
-        for i in 0..count {
-            if self.module_ids[i] == module_id {
-                if sanitized > self.module_peaks[i] {
-                    self.module_peaks[i] = sanitized;
-                }
-                return;
-            }
-        }
-        if count < MAX_MODULES_PER_ZONE {
-            self.module_ids[count] = module_id;
-            self.module_peaks[count] = sanitized;
-            self.module_count = (count + 1) as u8;
-        }
+        upsert_tracked_peak(
+            &mut self.module_ids,
+            &mut self.module_peaks,
+            &mut self.module_count,
+            MAX_MODULES_PER_ZONE,
+            module_id,
+            peak,
+            true,
+        );
     }
 
     /// Record or raise `cable_id`'s peak magnitude in place (zero allocations).
     #[inline]
     pub fn merge_cable_peak(&mut self, cable_id: u16, peak: f32) {
-        let sanitized = if peak.is_finite() { peak.max(0.0) } else { 0.0 };
-        let count = usize::from(self.cable_count).min(MAX_CABLES_PER_ZONE);
-        for i in 0..count {
-            if self.cable_ids[i] == cable_id {
-                if sanitized > self.cable_peaks[i] {
-                    self.cable_peaks[i] = sanitized;
-                }
-                return;
-            }
-        }
-        if count < MAX_CABLES_PER_ZONE {
-            self.cable_ids[count] = cable_id;
-            self.cable_peaks[count] = sanitized;
-            self.cable_count = (count + 1) as u8;
-        }
+        upsert_tracked_peak(
+            &mut self.cable_ids,
+            &mut self.cable_peaks,
+            &mut self.cable_count,
+            MAX_CABLES_PER_ZONE,
+            cable_id,
+            peak,
+            true,
+        );
     }
 
     /// Set `module_id`'s peak magnitude directly (overwriting any existing value).
     #[inline]
     pub fn set_module_peak(&mut self, module_id: u16, peak: f32) {
-        let sanitized = if peak.is_finite() { peak.max(0.0) } else { 0.0 };
-        let count = usize::from(self.module_count).min(MAX_MODULES_PER_ZONE);
-        for i in 0..count {
-            if self.module_ids[i] == module_id {
-                self.module_peaks[i] = sanitized;
-                return;
-            }
-        }
-        if count < MAX_MODULES_PER_ZONE {
-            self.module_ids[count] = module_id;
-            self.module_peaks[count] = sanitized;
-            self.module_count = (count + 1) as u8;
-        }
+        upsert_tracked_peak(
+            &mut self.module_ids,
+            &mut self.module_peaks,
+            &mut self.module_count,
+            MAX_MODULES_PER_ZONE,
+            module_id,
+            peak,
+            false,
+        );
     }
 
     /// Set `cable_id`'s peak magnitude directly (overwriting any existing value).
     #[inline]
     pub fn set_cable_peak(&mut self, cable_id: u16, peak: f32) {
-        let sanitized = if peak.is_finite() { peak.max(0.0) } else { 0.0 };
-        let count = usize::from(self.cable_count).min(MAX_CABLES_PER_ZONE);
-        for i in 0..count {
-            if self.cable_ids[i] == cable_id {
-                self.cable_peaks[i] = sanitized;
-                return;
-            }
-        }
-        if count < MAX_CABLES_PER_ZONE {
-            self.cable_ids[count] = cable_id;
-            self.cable_peaks[count] = sanitized;
-            self.cable_count = (count + 1) as u8;
-        }
+        upsert_tracked_peak(
+            &mut self.cable_ids,
+            &mut self.cable_peaks,
+            &mut self.cable_count,
+            MAX_CABLES_PER_ZONE,
+            cable_id,
+            peak,
+            false,
+        );
     }
 
     /// Apply uniform exponential decay across all tracked module and cable peaks,
@@ -698,23 +676,9 @@ impl RackActivityTelemetry {
             0.0
         };
         let mc = usize::from(self.module_count).min(MAX_MODULES_PER_ZONE);
-        for peak in &mut self.module_peaks[..mc] {
-            let next = *peak * f;
-            *peak = if next < floor || !next.is_finite() {
-                0.0
-            } else {
-                next
-            };
-        }
+        decay_tracked_peaks(&mut self.module_peaks[..mc], f, floor);
         let cc = usize::from(self.cable_count).min(MAX_CABLES_PER_ZONE);
-        for peak in &mut self.cable_peaks[..cc] {
-            let next = *peak * f;
-            *peak = if next < floor || !next.is_finite() {
-                0.0
-            } else {
-                next
-            };
-        }
+        decay_tracked_peaks(&mut self.cable_peaks[..cc], f, floor);
     }
 
     /// Merge all module and cable peaks from `other` (preserving max per ID) when
@@ -731,6 +695,57 @@ impl RackActivityTelemetry {
         for i in 0..cc {
             self.merge_cable_peak(other.cable_ids[i], other.cable_peaks[i]);
         }
+    }
+}
+
+#[inline]
+fn lookup_tracked_peak(ids: &[u16], peaks: &[f32], count: u8, cap: usize, target_id: u16) -> f32 {
+    let n = usize::from(count).min(cap);
+    for i in 0..n {
+        if ids[i] == target_id {
+            let peak = peaks[i];
+            return if peak.is_finite() { peak.max(0.0) } else { 0.0 };
+        }
+    }
+    0.0
+}
+
+#[inline]
+fn upsert_tracked_peak(
+    ids: &mut [u16],
+    peaks: &mut [f32],
+    count: &mut u8,
+    cap: usize,
+    target_id: u16,
+    peak: f32,
+    merge_max: bool,
+) {
+    let sanitized = if peak.is_finite() { peak.max(0.0) } else { 0.0 };
+    let n = usize::from(*count).min(cap);
+    for i in 0..n {
+        if ids[i] == target_id {
+            if !merge_max || sanitized > peaks[i] {
+                peaks[i] = sanitized;
+            }
+            return;
+        }
+    }
+    if n < cap {
+        ids[n] = target_id;
+        peaks[n] = sanitized;
+        *count = (n + 1) as u8;
+    }
+}
+
+#[inline]
+fn decay_tracked_peaks(peaks: &mut [f32], factor: f32, floor: f32) {
+    for peak in peaks {
+        let next = *peak * factor;
+        *peak = if next < floor || !next.is_finite() {
+            0.0
+        } else {
+            next
+        };
     }
 }
 

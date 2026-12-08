@@ -523,7 +523,7 @@ fn keys_in_graph_take_midi_and_macros_never_leak_into_arrange_pattern_or_mixer()
 
     // 3. Devices · MIDI Deck (`gd`): unhandled keys never mutate Arrange/Pattern/Mixer.
     app.press_keys(["g", "d"]).unwrap();
-    assert!(app.midi_focused());
+    assert!(app.devices_focused());
     app.press_keys([cadence_app::KeyStep::text("xms=HL")])
         .unwrap();
     assert_eq!(total_placements(&app), initial_placements);

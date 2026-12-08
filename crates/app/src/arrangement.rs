@@ -7,6 +7,7 @@ use cadence_core::arrangement_view::{
 pub(super) struct CachedArrangementInspection {
     revision: u64,
     key: EventKey,
+    flags: LiveFlags,
     result: std::result::Result<ArrangementInspection, String>,
 }
 
@@ -601,10 +602,11 @@ impl App {
     }
     pub(super) fn inspect_arrangement_key(&self, key: EventKey) -> Result<ArrangementInspection> {
         let mut cached = self.arrange_ui.inspection_cache.borrow_mut();
-        if let Some(entry) = cached
-            .as_ref()
-            .filter(|entry| entry.revision == self.doc.revision() && entry.key == key)
-        {
+        if let Some(entry) = cached.as_ref().filter(|entry| {
+            entry.revision == self.doc.revision()
+                && entry.key == key
+                && entry.flags == *self.doc.flags()
+        }) {
             return entry.result.clone().map_err(anyhow::Error::msg);
         }
         let result = arrangement_view::inspect_event(
@@ -617,6 +619,7 @@ impl App {
         *cached = Some(CachedArrangementInspection {
             revision: self.doc.revision(),
             key,
+            flags: self.doc.flags().clone(),
             result: result.clone(),
         });
         result.map_err(anyhow::Error::msg)

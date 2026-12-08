@@ -382,7 +382,7 @@ fn global_ctrl_and_ctrl_shift_chords_dispatch_cleanly_and_swallow_unbound_ctrl()
     assert!(app.graph_focused());
 
     send(&mut app, KeyCode::Char('d'), ctrl);
-    assert!(app.midi_focused());
+    assert!(app.devices_focused());
 
     let out_before = snap_view(&app)
         .decks

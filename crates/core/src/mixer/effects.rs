@@ -589,12 +589,7 @@ impl EffectDevice {
             param.name(),
             self.name
         );
-        let (lo, hi) = param.range();
-        ensure!(
-            value.is_finite() && (lo..=hi).contains(&value),
-            "{} must be within {lo}..{hi}",
-            param.label()
-        );
+        param.validate_native(value)?;
         param.write_kind_native(&mut self.kind, value);
         Ok(())
     }
@@ -663,6 +658,13 @@ impl EffectDevice {
             ParameterUnit::Milliseconds => {
                 if param == EffectParam::EnvDecay {
                     nudge_log(current, direction, 1.12, 1.4, coarse).round()
+                } else if param.is_logarithmic() {
+                    let raw = nudge_log(current, direction, 1.12, 1.4, coarse);
+                    if raw < 10.0 {
+                        (raw * 10.0).round() / 10.0
+                    } else {
+                        raw.round()
+                    }
                 } else {
                     nudge_quantized(current, direction, 1.0, 1.0, 10.0, coarse)
                 }
@@ -711,26 +713,16 @@ impl EffectDevice {
         &self,
         format_norm: impl Fn(EffectParam, f32) -> String,
     ) -> Vec<EffectParamDescriptor> {
-        let defaults = self.kind.tag().default_device(0);
         self.params()
             .iter()
             .filter_map(|&param| {
-                let (native_min, native_max) = param.range();
-                let normalized = self.read_normalized(param)?;
-                let native_default = defaults.native_value(param)?;
                 let native_value = self.native_value(param)?;
+                let normalized = param.normalize(native_value);
                 Some(EffectParamDescriptor {
                     param,
-                    name: param.name(),
-                    unit: param.unit(),
-                    native_min,
-                    native_max,
-                    native_default,
                     native_value,
                     normalized,
                     formatted: format_norm(param, normalized),
-                    automatable: true,
-                    per_note_automation: false,
                 })
             })
             .collect()

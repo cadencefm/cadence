@@ -15,6 +15,30 @@ use anyhow::{anyhow, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
+/// Unified parameter metadata shared by instrument Rack and Sample views.
+#[derive(Clone, Debug)]
+pub struct ParamDescriptor {
+    pub id: usize,
+    pub module: &'static str,
+    pub name: &'static str,
+    pub display: String,
+    /// `0.0..=1.0` normalized value for rendering sliders/gauges.
+    pub normalized: f32,
+}
+
+/// Validate a human-authored entity name: non-empty after trimming, bounded total character
+/// length (`1..=max_chars`, preventing unbounded whitespace-padding payloads), and free of
+/// control characters.
+pub fn validate_entity_name(name: &str, max_chars: usize, kind: &str) -> Result<()> {
+    ensure!(
+        !name.trim().is_empty()
+            && name.chars().count() <= max_chars
+            && !name.chars().any(char::is_control),
+        "{kind} name must be 1..={max_chars} printable characters"
+    );
+    Ok(())
+}
+
 /// Normalize a user-entered choice or parameter token for case- and separator-insensitive matching.
 pub fn normalize_choice_token(input: &str) -> String {
     input

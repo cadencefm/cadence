@@ -17,7 +17,7 @@ impl App {
                 GraphMode::Composition => NormalScope::GraphComposition,
             };
         }
-        if self.midi_focused() {
+        if self.devices_focused() {
             return match self.devices.tab {
                 DevicesTab::Audio => NormalScope::DevicesAudio,
                 DevicesTab::Midi => NormalScope::DevicesMidi,

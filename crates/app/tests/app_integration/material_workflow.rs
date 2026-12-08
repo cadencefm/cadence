@@ -235,13 +235,13 @@ fn sources_stay_shared_and_local_exceptions_are_placement_relative_and_undoable(
     assert_eq!(app.placement(placement).unwrap().1.exceptions[0].step, 0);
     let local = app.current_value(0).unwrap();
     assert_ne!(local, before);
-    app.press_keys(["e", ">", ",", ",", "Esc"]).unwrap();
+    app.press_keys(["e", ">", "Esc"]).unwrap();
     let NodeValue::Notes(events) = app.current_value(0).unwrap() else {
         panic!()
     };
     let n = &events[0];
     assert_eq!(n.pitch, Pitch::degree(10));
-    assert!((n.velocity - 0.75).abs() < 1e-6);
+    assert!((n.velocity - 0.85).abs() < 1e-6);
     app.apply(Action::Undo).unwrap();
     assert_eq!(app.current_value(0).unwrap(), local);
     app.apply(Action::Edit {

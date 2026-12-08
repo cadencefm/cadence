@@ -657,7 +657,7 @@ impl GuiApp<'_> {
         let active_audio = snap.has_visual_activity()
             || self.app.has_pending_or_active_audition()
             || (snap.input.status == cadence_core::runtime::AudioInputStatus::Running
-                && self.app.midi_focused())
+                && self.app.devices_focused())
             || self.app.recording().is_active()
             || self.app.browser_busy();
         let falling_edge = self.was_active_audio && !active_audio;

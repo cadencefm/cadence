@@ -204,22 +204,12 @@ impl FilterEnvPreset {
             "Filter groove {} step velocities must be 0..=127",
             self.id
         );
-        let name = self.name.trim();
-        ensure!(
-            !name.is_empty()
-                && name.chars().count() <= 80
-                && !self.name.chars().any(char::is_control),
-            "Filter groove {} name must be 1..=80 printable characters",
-            self.id
-        );
-        let category = self.category.trim();
-        ensure!(
-            !category.is_empty()
-                && category.chars().count() <= 40
-                && !self.category.chars().any(char::is_control),
-            "Filter groove {} category must be 1..=40 printable characters",
-            self.id
-        );
+        crate::params::validate_entity_name(&self.name, 80, &format!("Filter groove {}", self.id))?;
+        crate::params::validate_entity_name(
+            &self.category,
+            40,
+            &format!("Filter groove {} category", self.id),
+        )?;
         Ok(())
     }
 

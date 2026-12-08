@@ -96,13 +96,7 @@ impl MacroControl {
             self.index,
             MAX_PROJECT_MACROS
         );
-        let trimmed = self.name.trim();
-        ensure!(
-            !trimmed.is_empty()
-                && trimmed.chars().count() <= MAX_MACRO_NAME_LEN
-                && !self.name.chars().any(char::is_control),
-            "Macro name must be 1..={MAX_MACRO_NAME_LEN} printable characters"
-        );
+        crate::params::validate_entity_name(&self.name, MAX_MACRO_NAME_LEN, "Macro")?;
         ensure!(
             self.value.is_finite() && (0.0..=1.0).contains(&self.value),
             "Macro {} value must be finite and within 0.0..=1.0",

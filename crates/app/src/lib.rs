@@ -25,7 +25,7 @@ use std::{
     sync::Arc,
 };
 const HISTORY_LIMIT: usize = 128;
-const MAX_PROJECT_BYTES: u64 = 16 * 1024 * 1024;
+pub use cadence_core::store::MAX_PROJECT_BYTES;
 
 pub use cadence_core::material::{
     ArpMode, Boundary, ConductorSlots, Consumer, ContextMode, Edit, EditTiming, EventOrigin, Id,

@@ -1,6 +1,6 @@
 //! Sub-step multi-event (`EvaluatedEvent`) and rhythm-offset node evaluation.
 
-use super::eval::{shift_degrees, EvalMemo};
+use super::eval::{reverse_step_pair_i64, shift_degrees, timescale_window, EvalMemo};
 use super::{
     ArpMode, EvalContext, Id, NodeBody, NodeType, Project, TransformOp, ARP_RATE, MAX_DEPTH,
     RATCHET_COUNT, SWING_AMOUNT, VELOCITY_SCALE,
@@ -14,6 +14,27 @@ struct ArpTone {
     pitch: music::Pitch,
     velocity: f32,
     controls: Vec<(String, f32)>,
+}
+
+/// When a `Swing` or `Ratchet` transform carries an event from `prev_ctx` (`song_step - 1`)
+/// across a key boundary into `ctx` (`song_step`), freeze any unresolved scale-degree pitches
+/// against `prev_ctx`'s key so downstream compilation does not re-interpret them in `ctx`'s key.
+fn bake_carryover_key_if_changed(
+    prev_ctx: &EvalContext<'_>,
+    ctx: &EvalContext<'_>,
+    event: &mut NoteEvent,
+) {
+    if prev_ctx.root_midi == ctx.root_midi && prev_ctx.scale == ctx.scale {
+        return;
+    }
+    if matches!(event.pitch, music::Pitch::Degree { .. }) {
+        event.pitch = music::Pitch::Midi(prev_ctx.midi_of(event.pitch));
+    }
+    for tone in &mut event.chord {
+        if matches!(tone.pitch, music::Pitch::Degree { .. }) {
+            tone.pitch = music::Pitch::Midi(prev_ctx.midi_of(tone.pitch));
+        }
+    }
 }
 
 impl Project {
@@ -178,13 +199,8 @@ impl Project {
                 }
                 match op {
                     TransformOp::TimeScale { num, den } => {
-                        let n = f64::from((*num).max(1));
-                        let d = f64::from((*den).max(1));
-                        let rate = n / d;
-                        let src_start = (time as f64 * n) / d;
-                        let src_end = ((time + 1) as f64 * n) / d;
-                        let first_step = (src_start - 1e-6).floor() as i64;
-                        let last_step = (src_end - 1e-6).floor() as i64;
+                        let (rate, src_start, src_end, first_step, last_step) =
+                            timescale_window(time, *num, *den);
                         let mut tmp = Vec::with_capacity(4);
                         for st in first_step..=last_step {
                             tmp.clear();
@@ -220,11 +236,8 @@ impl Project {
                         )?;
                     }
                     TransformOp::Reverse => {
-                        let period = self.cached_node_period(*main, memo)? as i64;
-                        let cycle = time.div_euclid(period);
-                        let idx = time.rem_euclid(period);
-                        let rev_zero = cycle * period + (period - 1 - idx);
-                        let rev_frac = cycle * period + (period - 2 - idx).rem_euclid(period);
+                        let period = self.cached_node_period(*main, memo)?;
+                        let (rev_zero, rev_frac) = reverse_step_pair_i64(time, period);
                         let mut tmp = Vec::with_capacity(4);
                         if rev_zero == rev_frac {
                             self.evaluate_rhythm_offsets_memoized(
@@ -433,7 +446,12 @@ impl Project {
                         )?;
                         for ev in &mut out[start..] {
                             let offset = self
-                                .value_inner(values, time as f64 + f64::from(ev.offset))?
+                                .value_inner_at(
+                                    values,
+                                    time as f64 + f64::from(ev.offset),
+                                    ctx.song_step,
+                                    ctx.live_values,
+                                )?
                                 .round() as i16;
                             shift_degrees(&mut ev.event, offset);
                         }
@@ -514,13 +532,17 @@ impl Project {
                         )?;
                         for ev in &mut out[start..] {
                             let t = time as f64 + f64::from(ev.offset);
-                            let v = self.value_inner(velocity, t)?.clamp(0.0, 1.0);
+                            let v = self
+                                .value_inner_at(velocity, t, ctx.song_step, ctx.live_values)?
+                                .clamp(0.0, 1.0);
                             ev.event.velocity = (ev.event.velocity * v).clamp(0.01, 1.0);
                             for tone in &mut ev.event.chord {
                                 tone.velocity = (tone.velocity * v).clamp(0.01, 1.0);
                             }
                             if let Some(g_id) = gate {
-                                let g = self.value_inner(g_id, t)?.clamp(0.05, 1.0);
+                                let g = self
+                                    .value_inner_at(g_id, t, ctx.song_step, ctx.live_values)?
+                                    .clamp(0.05, 1.0);
                                 ev.event.gate = (ev.event.gate * g * 2.0)
                                     .clamp(music::MIN_GATE_STEPS, music::MAX_GATE_STEPS);
                                 for tone in &mut ev.event.chord {
@@ -545,7 +567,12 @@ impl Project {
                         )?;
                         for ev in &mut out[start..] {
                             let val = self
-                                .value_inner(curve, time as f64 + f64::from(ev.offset))?
+                                .value_inner_at(
+                                    curve,
+                                    time as f64 + f64::from(ev.offset),
+                                    ctx.song_step,
+                                    ctx.live_values,
+                                )?
                                 .clamp(0.0, 1.0);
                             ev.controls.push((target.clone(), val));
                         }
@@ -583,7 +610,12 @@ impl Project {
                         )?;
                         for offset in offsets {
                             let degree = (self
-                                .value_inner(*main, time as f64 + f64::from(offset))?
+                                .value_inner_at(
+                                    *main,
+                                    time as f64 + f64::from(offset),
+                                    ctx.song_step,
+                                    ctx.live_values,
+                                )?
                                 .round() as i32
                                 + i32::from(deg_off)
                                 + 1)
@@ -602,13 +634,8 @@ impl Project {
                         }
                     }
                     TransformOp::TimeScale { num, den } => {
-                        let n = f64::from((*num).max(1));
-                        let d = f64::from((*den).max(1));
-                        let rate = n / d;
-                        let src_start = (time as f64 * n) / d;
-                        let src_end = ((time + 1) as f64 * n) / d;
-                        let first_step = (src_start - 1e-6).floor() as i64;
-                        let last_step = (src_end - 1e-6).floor() as i64;
+                        let (rate, src_start, src_end, first_step, last_step) =
+                            timescale_window(time, *num, *den);
                         let mut tmp = Vec::with_capacity(4);
                         for st in first_step..=last_step {
                             tmp.clear();
@@ -673,18 +700,7 @@ impl Project {
                                 }
                             }
                         } else {
-                            let prev_ctx_opt = match ctx.song_step {
-                                Some(s) => s.checked_sub(1).map(|prev_step| {
-                                    self.context_for(
-                                        prev_step,
-                                        self.conductor_at(prev_step),
-                                        self.inheritance(*main),
-                                        ctx.live_values,
-                                    )
-                                }),
-                                None => (time > 0).then_some(*ctx),
-                            };
-                            if let Some(prev_ctx) = prev_ctx_opt {
+                            if let Some(prev_ctx) = self.prev_step_eval_context(ctx, *main, time) {
                                 let prev_shift = self
                                     .effective_node_param(
                                         &prev_ctx,
@@ -709,6 +725,11 @@ impl Project {
                                             let off = ((shifted - 1.0) as f32).clamp(0.0, 0.9999);
                                             ev.offset = off;
                                             ev.event.offset = off;
+                                            bake_carryover_key_if_changed(
+                                                &prev_ctx,
+                                                ctx,
+                                                &mut ev.event,
+                                            );
                                             out.push(ev);
                                         }
                                     }
@@ -777,18 +798,7 @@ impl Project {
                                 }
                             };
                         let mut tmp = Vec::with_capacity(4);
-                        let prev_ctx_opt = match ctx.song_step {
-                            Some(s) => s.checked_sub(1).map(|prev_step| {
-                                self.context_for(
-                                    prev_step,
-                                    self.conductor_at(prev_step),
-                                    self.inheritance(*main),
-                                    ctx.live_values,
-                                )
-                            }),
-                            None => (time > 0).then_some(*ctx),
-                        };
-                        if let Some(prev_ctx) = prev_ctx_opt {
+                        if let Some(prev_ctx) = self.prev_step_eval_context(ctx, *main, time) {
                             let prev_n = resolve_count(&prev_ctx);
                             if prev_n > 1 {
                                 self.evaluate_notes_events_memoized(
@@ -799,7 +809,8 @@ impl Project {
                                     memo,
                                     &mut tmp,
                                 )?;
-                                for ev in tmp.drain(..) {
+                                for mut ev in tmp.drain(..) {
+                                    bake_carryover_key_if_changed(&prev_ctx, ctx, &mut ev.event);
                                     emit_ratchet(ev, prev_n, true, out);
                                 }
                             }
@@ -831,11 +842,8 @@ impl Project {
                         )?;
                     }
                     TransformOp::Reverse => {
-                        let period = self.cached_node_period(*main, memo)? as i64;
-                        let cycle = time.div_euclid(period);
-                        let idx = time.rem_euclid(period);
-                        let rev_zero = cycle * period + (period - 1 - idx);
-                        let rev_frac = cycle * period + (period - 2 - idx).rem_euclid(period);
+                        let period = self.cached_node_period(*main, memo)?;
+                        let (rev_zero, rev_frac) = reverse_step_pair_i64(time, period);
                         let mut tmp = Vec::with_capacity(4);
                         if rev_zero == rev_frac {
                             self.evaluate_notes_events_memoized(

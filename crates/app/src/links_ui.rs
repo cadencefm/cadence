@@ -1148,9 +1148,11 @@ impl App {
         if let Some((inst_id, inst_param)) = address.as_instrument() {
             if let Some(inst) = self.instrument(inst_id) {
                 let rack = &inst.rack;
-                for (stage_id, target_name, curve_id, bypassed) in
-                    self.instrument_control_stages(inst_id)
-                {
+                for stage in self.instrument_control_stages(inst_id) {
+                    let stage_id = stage.stage_id;
+                    let target_name = stage.target_name;
+                    let curve_id = stage.curve_id;
+                    let bypassed = stage.bypassed;
                     if resolve_control_for_rack(&target_name, rack).ok() == Some(inst_param) {
                         let cname = self.node_name(curve_id);
                         entries.push((

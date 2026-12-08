@@ -720,7 +720,7 @@ fn picker_out_of_range_digit_draft_slash_search_mod_command_and_midi_repeat_guar
 
     // 4. MIDI deck key-repeat guard in Mode::Edit prevents cycling device/profile/toggle rows on repeat.
     app.press_keys(["g", "d"]).unwrap();
-    assert!(app.midi_focused());
+    assert!(app.devices_focused());
     app.midi_mut().cursor = 4; // Pickup row (boolean toggle)
     let pickup_before = app.config().midi_pickup;
     app.press_keys(["e"]).unwrap();

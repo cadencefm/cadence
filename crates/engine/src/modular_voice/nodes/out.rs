@@ -168,6 +168,6 @@ impl VoiceModule for OutNode {
 
     #[inline]
     fn is_tail_quiet(&self, _resonator_banks: &[ModalResonator]) -> bool {
-        self.dc_blocker.quiet()
+        self.dc_blocker.quiet_for_voice_retire()
     }
 }

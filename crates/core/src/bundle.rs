@@ -5,12 +5,10 @@ use crate::material::{write_document_json, Project};
 use crate::mixer::LiveFlags;
 use crate::rack::{module_sample_key, ModuleSampleKey};
 use crate::sampler::{SampleLibrary, MAX_SAMPLE_FILE_BYTES};
-use crate::store::write_atomic;
+use crate::store::{write_atomic, MAX_PROJECT_BYTES};
 use anyhow::{bail, ensure, Context, Result};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-
-const MAX_BUNDLE_PROJECT_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BundleReport {
@@ -196,7 +194,7 @@ pub fn save_portable_bundle(
 
     bundled.validate()?;
     let project_path = target_dir.join("project.json");
-    write_atomic(&project_path, MAX_BUNDLE_PROJECT_BYTES, |buf| {
+    write_atomic(&project_path, MAX_PROJECT_BYTES, |buf| {
         write_document_json(&mut *buf, &bundled, flags)
     })?;
 

@@ -843,7 +843,11 @@ impl LfoModule {
     #[inline]
     pub fn effective_hz(&self, bpm: f64) -> f64 {
         if self.sync {
-            (bpm.clamp(20.0, 300.0) / 15.0) / f64::from(self.division_steps.max(0.25))
+            let safe_bpm = bpm.clamp(
+                crate::dsp::math::MIN_TEMPO_BPM,
+                crate::dsp::math::MAX_TEMPO_BPM,
+            );
+            (safe_bpm / 15.0) / f64::from(self.division_steps.max(0.25))
         } else {
             f64::from(self.rate_hz)
         }
@@ -1167,198 +1171,154 @@ impl ModuleKind {
         }
         Ok(())
     }
+}
 
-    pub fn read_native(&self, param: ModuleParam) -> Option<f32> {
-        match (self, param) {
-            // VCO
-            (Self::Vco(m), ModuleParam::Waveform) => Some(m.waveform.to_index() as f32),
-            (Self::Vco(m), ModuleParam::Tune) => Some(m.tune_semitones),
-            (Self::Vco(m), ModuleParam::Fine) => Some(m.fine_cents),
-            (Self::Vco(m), ModuleParam::PulseWidth) => Some(m.pulse_width),
-            (Self::Vco(m), ModuleParam::Phase) => Some(m.phase_deg),
-            (Self::Vco(m), ModuleParam::Level) => Some(m.level),
-            (Self::Vco(m), ModuleParam::VcoPitchTrack) => Some(m.pitch_tracking.to_index() as f32),
-            (Self::Vco(m), ModuleParam::FixedHz) => Some(m.fixed_hz),
-            (Self::Vco(m), ModuleParam::UnisonVoices) => Some(f32::from(m.unison_voices)),
-            (Self::Vco(m), ModuleParam::UnisonDetune) => Some(m.unison_detune_cents),
-            (Self::Vco(m), ModuleParam::UnisonWidth) => Some(m.unison_width),
-            // Sampler
-            (Self::Sampler(m), p) => m.read_native(p),
-            // Noise
-            (Self::Noise(m), ModuleParam::NoiseColor) => Some(m.color.to_index() as f32),
-            (Self::Noise(m), ModuleParam::HighpassHz) => Some(m.highpass_hz),
-            (Self::Noise(m), ModuleParam::LowpassHz) => Some(m.lowpass_hz),
-            (Self::Noise(m), ModuleParam::Level) => Some(m.level),
-            // Env
-            (Self::Env(m), ModuleParam::EnvMode) => Some(m.mode.to_index() as f32),
-            (Self::Env(m), ModuleParam::Attack) => Some(m.attack_ms),
-            (Self::Env(m), ModuleParam::Hold) => Some(m.hold_ms),
-            (Self::Env(m), ModuleParam::Decay) => Some(m.decay_ms),
-            (Self::Env(m), ModuleParam::Sustain) => Some(m.sustain),
-            (Self::Env(m), ModuleParam::Release) => Some(m.release_ms),
-            (Self::Env(m), ModuleParam::TriggerMode) => Some(m.trigger_mode.to_index() as f32),
-            (Self::Env(m), ModuleParam::DelayMs) => Some(m.delay_ms),
-            (Self::Env(m), ModuleParam::Bursts) => Some(f32::from(m.bursts)),
-            (Self::Env(m), ModuleParam::BurstSpacingMs) => Some(m.burst_spacing_ms),
-            // LFO
-            (Self::Lfo(m), ModuleParam::LfoShape) => Some(m.shape.to_index() as f32),
-            (Self::Lfo(m), ModuleParam::LfoRate) => Some(m.rate_hz),
-            (Self::Lfo(m), ModuleParam::LfoSync) => Some(if m.sync { 1.0 } else { 0.0 }),
-            (Self::Lfo(m), ModuleParam::LfoDivision) => Some(m.division_steps),
-            (Self::Lfo(m), ModuleParam::LfoRetrigger) => Some(if m.retrigger { 1.0 } else { 0.0 }),
-            (Self::Lfo(m), ModuleParam::LfoBipolar) => Some(if m.bipolar { 1.0 } else { 0.0 }),
-            // Filter
-            (Self::Filter(m), ModuleParam::FilterMode) => Some(m.mode.to_index() as f32),
-            (Self::Filter(m), ModuleParam::Cutoff) => Some(m.cutoff_hz),
-            (Self::Filter(m), ModuleParam::Resonance) => Some(m.resonance),
-            (Self::Filter(m), ModuleParam::Drive) => Some(m.drive),
-            (Self::Filter(m), ModuleParam::KeyTrack) => Some(m.key_tracking),
-            (Self::Filter(m), ModuleParam::VelAmount) => Some(m.vel_amount),
-            (Self::Filter(m), ModuleParam::Mix) => Some(m.mix),
-            // VCA
-            (Self::Vca(m), ModuleParam::VcaGain) => Some(m.gain),
-            (Self::Vca(m), ModuleParam::VcaBias) => Some(m.bias),
-            // Drive
-            (Self::Drive(m), ModuleParam::DriveMode) => Some(m.mode.to_index() as f32),
-            (Self::Drive(m), ModuleParam::Drive) => Some(m.drive),
-            (Self::Drive(m), ModuleParam::Asymmetry) => Some(m.asymmetry),
-            (Self::Drive(m), ModuleParam::ToneHz) => Some(m.tone_hz),
-            (Self::Drive(m), ModuleParam::OutputDb) => Some(m.output_db),
-            (Self::Drive(m), ModuleParam::Mix) => Some(m.mix),
-            // LoFi
-            (Self::LoFi(m), ModuleParam::Bits) => Some(m.bits),
-            (Self::LoFi(m), ModuleParam::SampleRateHz) => Some(m.rate_hz),
-            (Self::LoFi(m), ModuleParam::Mix) => Some(m.mix),
-            // Resonator
-            (Self::Resonator(m), ModuleParam::ResonatorMode) => Some(m.mode.to_index() as f32),
-            (Self::Resonator(m), ModuleParam::VcoPitchTrack) => {
-                Some(m.pitch_tracking.to_index() as f32)
+macro_rules! impl_module_params {
+    (
+        $(
+            $variant:ident {
+                $( $param:ident => $field:ident : $kind:tt $( ($enum_ty:ty) )? ),+ $(,)?
             }
-            (Self::Resonator(m), ModuleParam::Tune) => Some(m.tune_semitones),
-            (Self::Resonator(m), ModuleParam::Fine) => Some(m.fine_cents),
-            (Self::Resonator(m), ModuleParam::FixedHz) => Some(m.fixed_hz),
-            (Self::Resonator(m), ModuleParam::Structure) => Some(m.structure),
-            (Self::Resonator(m), ModuleParam::ResonatorDecay) => Some(m.decay_ms),
-            (Self::Resonator(m), ModuleParam::Brightness) => Some(m.brightness),
-            (Self::Resonator(m), ModuleParam::Position) => Some(m.position),
-            (Self::Resonator(m), ModuleParam::Mix) => Some(m.mix),
-            // Out
-            (Self::Out(m), ModuleParam::GainDb) => Some(m.gain_db),
-            (Self::Out(m), ModuleParam::Pan) => Some(m.pan),
-            (Self::Out(m), ModuleParam::Spread) => Some(m.spread),
-            _ => None,
-        }
-    }
+        ),+ $(,)?
+    ) => {
+        impl ModuleKind {
+            pub fn read_native(&self, param: ModuleParam) -> Option<f32> {
+                if let Self::Sampler(m) = self {
+                    return m.read_native(param);
+                }
+                match (self, param) {
+                    $(
+                        $(
+                            (Self::$variant(m), ModuleParam::$param) => {
+                                Some(impl_module_params!(@read (m.$field), $kind $( ($enum_ty) )?))
+                            }
+                        )+
+                    )+
+                    _ => None,
+                }
+            }
 
-    pub fn write_native(&mut self, param: ModuleParam, value: f32) -> Result<()> {
-        if let Self::Sampler(m) = self {
-            return m.write_native(param, value);
+            pub fn write_native(&mut self, param: ModuleParam, value: f32) -> Result<()> {
+                if let Self::Sampler(m) = self {
+                    return m.write_native(param, value);
+                }
+                ensure!(
+                    self.supports_param(param),
+                    "{} module does not support parameter {}",
+                    self.label(),
+                    param.label()
+                );
+                param.validate_native(value)?;
+                match (self, param) {
+                    $(
+                        $(
+                            (Self::$variant(m), ModuleParam::$param) => {
+                                m.$field = impl_module_params!(@write value, $kind $( ($enum_ty) )?);
+                            }
+                        )+
+                    )+
+                    _ => bail!("Unsupported module parameter"),
+                }
+                Ok(())
+            }
         }
-        ensure!(
-            self.supports_param(param),
-            "{} module does not support parameter {}",
-            self.label(),
-            param.label()
-        );
-        param.validate_native(value)?;
-        match (self, param) {
-            // VCO
-            (Self::Vco(m), ModuleParam::Waveform) => {
-                m.waveform = Waveform::from_index(value.round().max(0.0) as usize)
-            }
-            (Self::Vco(m), ModuleParam::Tune) => m.tune_semitones = value,
-            (Self::Vco(m), ModuleParam::Fine) => m.fine_cents = value,
-            (Self::Vco(m), ModuleParam::PulseWidth) => m.pulse_width = value,
-            (Self::Vco(m), ModuleParam::Phase) => m.phase_deg = value,
-            (Self::Vco(m), ModuleParam::Level) => m.level = value,
-            (Self::Vco(m), ModuleParam::VcoPitchTrack) => {
-                m.pitch_tracking = PitchTracking::from_index(value.round().max(0.0) as usize)
-            }
-            (Self::Vco(m), ModuleParam::FixedHz) => m.fixed_hz = value,
-            (Self::Vco(m), ModuleParam::UnisonVoices) => m.unison_voices = value.round() as u8,
-            (Self::Vco(m), ModuleParam::UnisonDetune) => m.unison_detune_cents = value,
-            (Self::Vco(m), ModuleParam::UnisonWidth) => m.unison_width = value,
-            // Noise
-            (Self::Noise(m), ModuleParam::NoiseColor) => {
-                m.color = NoiseColor::from_index(value.round().max(0.0) as usize)
-            }
-            (Self::Noise(m), ModuleParam::HighpassHz) => m.highpass_hz = value,
-            (Self::Noise(m), ModuleParam::LowpassHz) => m.lowpass_hz = value,
-            (Self::Noise(m), ModuleParam::Level) => m.level = value,
-            // Env
-            (Self::Env(m), ModuleParam::EnvMode) => {
-                m.mode = EnvMode::from_index(value.round().max(0.0) as usize)
-            }
-            (Self::Env(m), ModuleParam::Attack) => m.attack_ms = value,
-            (Self::Env(m), ModuleParam::Hold) => m.hold_ms = value,
-            (Self::Env(m), ModuleParam::Decay) => m.decay_ms = value,
-            (Self::Env(m), ModuleParam::Sustain) => m.sustain = value,
-            (Self::Env(m), ModuleParam::Release) => m.release_ms = value,
-            (Self::Env(m), ModuleParam::TriggerMode) => {
-                m.trigger_mode = TriggerMode::from_index(value.round().max(0.0) as usize)
-            }
-            (Self::Env(m), ModuleParam::DelayMs) => m.delay_ms = value,
-            (Self::Env(m), ModuleParam::Bursts) => m.bursts = value.round() as u8,
-            (Self::Env(m), ModuleParam::BurstSpacingMs) => m.burst_spacing_ms = value,
-            // LFO
-            (Self::Lfo(m), ModuleParam::LfoShape) => {
-                m.shape = LfoShape::from_index(value.round().max(0.0) as usize)
-            }
-            (Self::Lfo(m), ModuleParam::LfoRate) => m.rate_hz = value,
-            (Self::Lfo(m), ModuleParam::LfoSync) => m.sync = value >= 0.5,
-            (Self::Lfo(m), ModuleParam::LfoDivision) => m.division_steps = value,
-            (Self::Lfo(m), ModuleParam::LfoRetrigger) => m.retrigger = value >= 0.5,
-            (Self::Lfo(m), ModuleParam::LfoBipolar) => m.bipolar = value >= 0.5,
-            // Filter
-            (Self::Filter(m), ModuleParam::FilterMode) => {
-                m.mode = FilterMode::from_index(value.round().max(0.0) as usize)
-            }
-            (Self::Filter(m), ModuleParam::Cutoff) => m.cutoff_hz = value,
-            (Self::Filter(m), ModuleParam::Resonance) => m.resonance = value,
-            (Self::Filter(m), ModuleParam::Drive) => m.drive = value,
-            (Self::Filter(m), ModuleParam::KeyTrack) => m.key_tracking = value,
-            (Self::Filter(m), ModuleParam::VelAmount) => m.vel_amount = value,
-            (Self::Filter(m), ModuleParam::Mix) => m.mix = value,
-            // VCA
-            (Self::Vca(m), ModuleParam::VcaGain) => m.gain = value,
-            (Self::Vca(m), ModuleParam::VcaBias) => m.bias = value,
-            // Drive
-            (Self::Drive(m), ModuleParam::DriveMode) => {
-                m.mode = DriveMode::from_index(value.round().max(0.0) as usize)
-            }
-            (Self::Drive(m), ModuleParam::Drive) => m.drive = value,
-            (Self::Drive(m), ModuleParam::Asymmetry) => m.asymmetry = value,
-            (Self::Drive(m), ModuleParam::ToneHz) => m.tone_hz = value,
-            (Self::Drive(m), ModuleParam::OutputDb) => m.output_db = value,
-            (Self::Drive(m), ModuleParam::Mix) => m.mix = value,
-            // LoFi
-            (Self::LoFi(m), ModuleParam::Bits) => m.bits = value,
-            (Self::LoFi(m), ModuleParam::SampleRateHz) => m.rate_hz = value,
-            (Self::LoFi(m), ModuleParam::Mix) => m.mix = value,
-            // Resonator
-            (Self::Resonator(m), ModuleParam::ResonatorMode) => {
-                m.mode = ResonatorMode::from_index(value.round().max(0.0) as usize)
-            }
-            (Self::Resonator(m), ModuleParam::VcoPitchTrack) => {
-                m.pitch_tracking = PitchTracking::from_index(value.round().max(0.0) as usize)
-            }
-            (Self::Resonator(m), ModuleParam::Tune) => m.tune_semitones = value,
-            (Self::Resonator(m), ModuleParam::Fine) => m.fine_cents = value,
-            (Self::Resonator(m), ModuleParam::FixedHz) => m.fixed_hz = value,
-            (Self::Resonator(m), ModuleParam::Structure) => m.structure = value,
-            (Self::Resonator(m), ModuleParam::ResonatorDecay) => m.decay_ms = value,
-            (Self::Resonator(m), ModuleParam::Brightness) => m.brightness = value,
-            (Self::Resonator(m), ModuleParam::Position) => m.position = value,
-            (Self::Resonator(m), ModuleParam::Mix) => m.mix = value,
-            // Out
-            (Self::Out(m), ModuleParam::GainDb) => m.gain_db = value,
-            (Self::Out(m), ModuleParam::Pan) => m.pan = value,
-            (Self::Out(m), ModuleParam::Spread) => m.spread = value,
-            _ => bail!("Unsupported module parameter"),
-        }
-        Ok(())
-    }
+    };
+    (@read $val:expr, f32) => { $val };
+    (@read $val:expr, u8) => { f32::from($val) };
+    (@read $val:expr, bool) => { if $val { 1.0 } else { 0.0 } };
+    (@read $val:expr, choice($enum_ty:ty)) => { $val.to_index() as f32 };
+    (@write $val:expr, f32) => { $val };
+    (@write $val:expr, u8) => { $val.round() as u8 };
+    (@write $val:expr, bool) => { $val >= 0.5 };
+    (@write $val:expr, choice($enum_ty:ty)) => { <$enum_ty>::from_index($val.round().max(0.0) as usize) };
+}
 
+impl_module_params! {
+    Vco {
+        Waveform      => waveform : choice(Waveform),
+        Tune          => tune_semitones : f32,
+        Fine          => fine_cents : f32,
+        PulseWidth    => pulse_width : f32,
+        Phase         => phase_deg : f32,
+        Level         => level : f32,
+        VcoPitchTrack => pitch_tracking : choice(PitchTracking),
+        FixedHz       => fixed_hz : f32,
+        UnisonVoices  => unison_voices : u8,
+        UnisonDetune  => unison_detune_cents : f32,
+        UnisonWidth   => unison_width : f32,
+    },
+    Noise {
+        NoiseColor => color : choice(NoiseColor),
+        HighpassHz => highpass_hz : f32,
+        LowpassHz  => lowpass_hz : f32,
+        Level      => level : f32,
+    },
+    Env {
+        EnvMode        => mode : choice(EnvMode),
+        Attack         => attack_ms : f32,
+        Hold           => hold_ms : f32,
+        Decay          => decay_ms : f32,
+        Sustain        => sustain : f32,
+        Release        => release_ms : f32,
+        TriggerMode    => trigger_mode : choice(TriggerMode),
+        DelayMs        => delay_ms : f32,
+        Bursts         => bursts : u8,
+        BurstSpacingMs => burst_spacing_ms : f32,
+    },
+    Lfo {
+        LfoShape     => shape : choice(LfoShape),
+        LfoRate      => rate_hz : f32,
+        LfoSync      => sync : bool,
+        LfoDivision  => division_steps : f32,
+        LfoRetrigger => retrigger : bool,
+        LfoBipolar   => bipolar : bool,
+    },
+    Filter {
+        FilterMode => mode : choice(FilterMode),
+        Cutoff     => cutoff_hz : f32,
+        Resonance  => resonance : f32,
+        Drive      => drive : f32,
+        KeyTrack   => key_tracking : f32,
+        VelAmount  => vel_amount : f32,
+        Mix        => mix : f32,
+    },
+    Vca {
+        VcaGain => gain : f32,
+        VcaBias => bias : f32,
+    },
+    Drive {
+        DriveMode => mode : choice(DriveMode),
+        Drive     => drive : f32,
+        Asymmetry => asymmetry : f32,
+        ToneHz    => tone_hz : f32,
+        OutputDb  => output_db : f32,
+        Mix       => mix : f32,
+    },
+    LoFi {
+        Bits         => bits : f32,
+        SampleRateHz => rate_hz : f32,
+        Mix          => mix : f32,
+    },
+    Resonator {
+        ResonatorMode  => mode : choice(ResonatorMode),
+        VcoPitchTrack  => pitch_tracking : choice(PitchTracking),
+        Tune           => tune_semitones : f32,
+        Fine           => fine_cents : f32,
+        FixedHz        => fixed_hz : f32,
+        Structure      => structure : f32,
+        ResonatorDecay => decay_ms : f32,
+        Brightness     => brightness : f32,
+        Position       => position : f32,
+        Mix            => mix : f32,
+    },
+    Out {
+        GainDb => gain_db : f32,
+        Pan    => pan : f32,
+        Spread => spread : f32,
+    },
+}
+
+impl ModuleKind {
     pub fn read_normalized(&self, param: ModuleParam, total_frames: usize) -> Option<f32> {
         if let Self::Sampler(smp) = self {
             if param.is_frame_based() {

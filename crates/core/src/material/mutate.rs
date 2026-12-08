@@ -164,17 +164,15 @@ impl Project {
         Ok(())
     }
 
-    fn channel_inserts_mut(&mut self, channel: ChannelRef) -> Result<&mut Vec<EffectDevice>> {
-        match channel {
-            ChannelRef::Master => Ok(&mut self.mixer.master.inserts),
-            ChannelRef::Channel(id) => self
-                .mixer
-                .channels
-                .iter_mut()
-                .find(|c| c.id == id)
-                .map(|c| &mut c.inserts)
-                .with_context(|| format!("Channel #{id} does not exist")),
-        }
+    fn require_channel_inserts_mut(
+        &mut self,
+        channel: ChannelRef,
+    ) -> Result<&mut Vec<EffectDevice>> {
+        self.channel_inserts_mut(channel)
+            .with_context(|| match channel {
+                ChannelRef::Master => "Master channel does not exist".to_string(),
+                ChannelRef::Channel(id) => format!("Channel #{id} does not exist"),
+            })
     }
 
     fn remove_device_owned(&mut self, device: Id) -> Option<EffectDevice> {
@@ -284,7 +282,8 @@ impl Project {
         Ok(compiled)
     }
 
-    pub fn apply_edit_only(&mut self, edit: &Edit) -> Result<()> {
+    #[cfg(test)]
+    pub(crate) fn apply_edit_only(&mut self, edit: &Edit) -> Result<()> {
         self.mutate(edit)
     }
 
@@ -1062,7 +1061,7 @@ impl Project {
                     "Effect device #{} already exists",
                     device.id
                 );
-                let inserts = self.channel_inserts_mut(*channel)?;
+                let inserts = self.require_channel_inserts_mut(*channel)?;
                 match index {
                     Some(at) => {
                         ensure!(
@@ -1092,7 +1091,7 @@ impl Project {
                 let dev = self
                     .remove_device_owned(*device)
                     .with_context(|| format!("Effect device #{device} does not exist"))?;
-                let inserts = self.channel_inserts_mut(*target_channel)?;
+                let inserts = self.require_channel_inserts_mut(*target_channel)?;
                 match target_slot {
                     Some(slot) => {
                         ensure!(

@@ -1032,7 +1032,7 @@ fn midi_deck_device_profile_navigation_crud_confirm_and_persistence() {
 
     // Push Arrange onto trail then open Devices · MIDI Deck (`gd`).
     keys(&mut app, [cadence_app::KeyStep::text("gagd")]);
-    assert!(app.midi_focused());
+    assert!(app.devices_focused());
 
     // 1. DEVICE & PROFILE vertical group (rows 0..5) above MAPPINGS (5..):
     //    bare `h`/`l` strictly no-op; `j`/`k` walks rows smoothly; `w`/`b` jumps groups; `0`/`G` jump ends.
@@ -1091,7 +1091,7 @@ fn midi_deck_device_profile_navigation_crud_confirm_and_persistence() {
         "`t` must open global Transport prefix on gd"
     );
     keys(&mut app, ["Esc"]);
-    assert!(app.midi_focused());
+    assert!(app.devices_focused());
     // `Backspace` invokes global back (unzooms `zz`) instead of cycling Pads or deleting mappings.
     keys(&mut app, ["z", "z"]);
     assert!(app.workspace_zoomed());
@@ -1101,7 +1101,7 @@ fn midi_deck_device_profile_navigation_crud_confirm_and_persistence() {
         "`Backspace` must restore global back navigation (unzoom) on gd"
     );
     assert_eq!(app.config().midi_pad_mode, pad_before);
-    assert!(app.midi_focused());
+    assert!(app.devices_focused());
 
     // 3. `Mode::Edit` (`e` + `h`/`l`) cycles values on DEVICE & PROFILE; `Enter` opens pickers / toggles Pickup.
     keys(&mut app, ["0", "Enter"]);

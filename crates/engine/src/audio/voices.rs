@@ -77,6 +77,27 @@ pub(super) struct Voice {
     pub(super) last_output: [f32; 2],
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct VoiceActivation {
+    pub(super) origin: VoiceOrigin,
+    pub(super) track: u8,
+    pub(super) track_id: u64,
+    pub(super) zone_id: u16,
+    pub(super) rack_locks: u8,
+    pub(super) zone_locks: u8,
+    pub(super) rack_gain_db: f32,
+    pub(super) rack_pan: f32,
+    pub(super) rack_tune: f32,
+    pub(super) rack_cutoff_hz: f32,
+    pub(super) rack_resonance: f32,
+    pub(super) zone_gain_db: f32,
+    pub(super) zone_pan: f32,
+    pub(super) live_key: Option<u8>,
+    pub(super) choke_group: u8,
+    pub(super) gate: u32,
+    pub(super) preserve_last_output: bool,
+}
+
 impl Voice {
     /// Allocate an inactive voice slot with its heap-boxed [`ModularVoice`].
     pub(super) fn new_inactive(sample_rate: f64) -> Self {
@@ -118,6 +139,33 @@ impl Voice {
             age: 0,
             gate: 1,
             last_output: [0.0; 2],
+        }
+    }
+
+    /// Cohesive trigger/retarget metadata commit onto an allocated voice slot.
+    #[inline]
+    pub(super) fn activate(&mut self, spec: VoiceActivation) {
+        self.active = true;
+        self.origin = spec.origin;
+        self.audition_stopped = false;
+        self.track = spec.track;
+        self.track_id = spec.track_id;
+        self.zone_id = spec.zone_id;
+        self.rack_locks = spec.rack_locks;
+        self.zone_locks = spec.zone_locks;
+        self.rack_gain_db = spec.rack_gain_db;
+        self.rack_pan = spec.rack_pan;
+        self.rack_tune = spec.rack_tune;
+        self.rack_cutoff_hz = spec.rack_cutoff_hz;
+        self.rack_resonance = spec.rack_resonance;
+        self.zone_gain_db = spec.zone_gain_db;
+        self.zone_pan = spec.zone_pan;
+        self.live_key = spec.live_key;
+        self.choke_group = spec.choke_group;
+        self.age = 0;
+        self.gate = spec.gate;
+        if !spec.preserve_last_output {
+            self.last_output = [0.0; 2];
         }
     }
 

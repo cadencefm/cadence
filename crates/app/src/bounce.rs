@@ -770,7 +770,6 @@ impl App {
                 rack.zones.push(zone);
                 (rack.zones.len() - 1, zid, mid)
             };
-            let zlabel = rack.zones[z_idx].name.clone();
             let mut out = self.commit(
                 vec![Edit::UpdateRackPatch { id: *inst_id, rack }],
                 spec.status_summary.clone(),
@@ -778,10 +777,9 @@ impl App {
             self.assets
                 .samples
                 .insert(module_sample_key(*inst_id, z_id, mod_id), sample);
-            self.assets.issues.retain(|issue| {
-                !(issue.instrument_id == *inst_id
-                    && issue.instrument_name == format!("{inst_name} [{zlabel}]"))
-            });
+            self.assets
+                .issues
+                .retain(|issue| !(issue.instrument_id == *inst_id && issue.zone_id == Some(z_id)));
             self.rack_ui.zone_cursor = z_idx;
             if stay_on_sample_deck {
                 self.sample_ui.cursor_frame = 0;

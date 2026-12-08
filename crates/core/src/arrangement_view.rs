@@ -17,7 +17,7 @@ use std::collections::{HashMap, HashSet};
 /// Up to 128 visible bars (2048 sixteenth-steps) so wide zoom levels never truncate.
 pub const MAX_VISIBLE_STEPS: usize = 2048;
 /// Maximum authored note/chord gate in sixteenth-steps.
-pub const MAX_GATE_STEPS: u32 = 64;
+pub const MAX_GATE_STEPS: u32 = crate::music::MAX_GATE_STEPS as u32;
 /// Generous visible-note budget with ample headroom for wide zoom, chords, and sub-step ratchets/arps.
 pub const MAX_VISIBLE_NOTES: usize =
     MAX_LANES * (MAX_VISIBLE_STEPS + MAX_GATE_STEPS as usize) * (MAX_CHORD_TONES + 1) * 3;
@@ -434,14 +434,16 @@ pub fn inspect_event(
     let note =
         event_by_key(project, compiled, flags, key)?.context("Scheduled event no longer exists")?;
     let mut sources = Vec::new();
-    SourceTracer::new(project, &mut sources).trace(TraceNode {
-        node: note.node,
-        parent: None,
-        role: "Material",
-        depth: 0,
-        time: note.pattern_time,
-        displaced: note.local_exception,
-    })?;
+    SourceTracer::new(project, Some(u64::from(note.key.song_step)), &mut sources).trace(
+        TraceNode {
+            node: note.node,
+            parent: None,
+            role: "Material",
+            depth: 0,
+            time: note.pattern_time,
+            displaced: note.local_exception,
+        },
+    )?;
     Ok(ArrangementInspection { note, sources })
 }
 
@@ -623,14 +625,20 @@ struct TraceNode<'a> {
 
 struct SourceTracer<'a> {
     project: &'a Project,
+    song_step: Option<u64>,
     visited: HashSet<Id>,
     sources: &'a mut Vec<SourcePoint>,
 }
 
 impl<'a> SourceTracer<'a> {
-    fn new(project: &'a Project, sources: &'a mut Vec<SourcePoint>) -> Self {
+    fn new(
+        project: &'a Project,
+        song_step: Option<u64>,
+        sources: &'a mut Vec<SourcePoint>,
+    ) -> Self {
         Self {
             project,
+            song_step,
             visited: HashSet::new(),
             sources,
         }
@@ -692,12 +700,23 @@ impl<'a> SourceTracer<'a> {
                 main,
                 ..
             } => {
+                let effective_steps = self
+                    .project
+                    .effective_node_param_at(
+                        self.song_step,
+                        &[],
+                        node,
+                        crate::params::NodeParam::ShiftSteps,
+                        *steps as f32,
+                        0,
+                    )
+                    .round() as i32;
                 self.trace(TraceNode {
                     node: *main,
                     parent: Some(node),
                     role: "Shifted",
                     depth: depth + 1,
-                    time: time - i64::from(*steps),
+                    time: time - i64::from(effective_steps),
                     displaced,
                 })?;
             }
@@ -706,10 +725,8 @@ impl<'a> SourceTracer<'a> {
                 main,
                 ..
             } => {
-                let src_period = self.project.node_period(*main)? as i64;
-                let cycle = time.div_euclid(src_period);
-                let idx = time.rem_euclid(src_period);
-                let rev = cycle * src_period + (src_period - 1 - idx);
+                let src_period = self.project.node_period(*main)?;
+                let rev = crate::material::eval::reverse_step_i64(time, src_period);
                 self.trace(TraceNode {
                     node: *main,
                     parent: Some(node),
@@ -724,8 +741,7 @@ impl<'a> SourceTracer<'a> {
                 main,
                 ..
             } => {
-                let scaled = (i128::from(time) * i128::from((*num).max(1)))
-                    .div_euclid(i128::from((*den).max(1))) as i64;
+                let scaled = crate::material::eval::timescale_step_i64(time, *num, *den);
                 self.trace(TraceNode {
                     node: *main,
                     parent: Some(node),
@@ -741,25 +757,7 @@ impl<'a> SourceTracer<'a> {
                 side,
                 ..
             } => {
-                let mut children = Vec::with_capacity(1 + side.len());
-                children.push(*main);
-                children.extend_from_slice(side);
-                let mut periods = Vec::with_capacity(children.len());
-                let mut total = 0i64;
-                for &child in &children {
-                    let p = self.project.node_period(child)? as i64;
-                    periods.push(p);
-                    total += p;
-                }
-                let rem = time.rem_euclid(total.max(1));
-                let mut acc = 0i64;
-                for (&child, &p) in children.iter().zip(&periods) {
-                    let child_time = if rem >= acc && rem < acc + p {
-                        rem - acc
-                    } else {
-                        time - acc
-                    };
-                    acc += p;
+                for (child, child_time) in self.project.concat_child_times(*main, side, time)? {
                     self.trace(TraceNode {
                         node: child,
                         parent: Some(node),

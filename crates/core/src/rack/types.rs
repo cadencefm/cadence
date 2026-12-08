@@ -225,6 +225,7 @@ impl UpdatePolicy {
 pub enum Unit {
     Plain,
     Percent,
+    BipolarPercent,
     Hz,
     Ms,
     Semitones,
@@ -457,13 +458,7 @@ impl RackModule {
 
     pub fn validate(&self) -> Result<()> {
         ensure!(self.id > 0, "Module ID must be nonzero");
-        let trimmed = self.name.trim();
-        ensure!(
-            !trimmed.is_empty()
-                && trimmed.chars().count() <= 32
-                && !self.name.chars().any(char::is_control),
-            "Module name must be 1..=32 printable characters"
-        );
+        crate::params::validate_entity_name(&self.name, 32, "Module")?;
         self.kind
             .validate()
             .with_context(|| format!("Module '{}' (#{})", self.name, self.id))
@@ -849,13 +844,7 @@ impl RackZone {
 
     pub fn validate(&self) -> Result<()> {
         ensure!(self.id > 0, "Zone ID must be nonzero");
-        let trimmed = self.name.trim();
-        ensure!(
-            !trimmed.is_empty()
-                && trimmed.chars().count() <= 32
-                && !self.name.chars().any(char::is_control),
-            "Zone name must be 1..=32 printable characters"
-        );
+        crate::params::validate_entity_name(&self.name, 32, "Zone")?;
         ensure!(
             self.low_midi <= self.high_midi && self.high_midi <= 127 && self.root_midi <= 127,
             "Zone '{}' MIDI range must satisfy 0 <= low <= high <= 127",
@@ -1163,13 +1152,14 @@ impl RackPatch {
             .map(|idx| self.zones[idx].id)
     }
 
-    /// Find a zone's slice index by `z<id>`, 1-based positional index, or case-insensitive name.
+    /// Find a zone's slice index by `z<id>`, stable `<zone_id>` (falling back to 1-based
+    /// positional index if no zone bears that ID), or case-insensitive name.
     pub fn find_zone(&self, query: &str) -> Option<usize> {
         let trimmed = query.trim();
         if trimmed.is_empty() {
             return None;
         }
-        if let Some(id) = self.parse_z_prefixed_zone_id(trimmed) {
+        if let Some(id) = self.explicit_zone_id(trimmed) {
             return self.zone_index(id);
         }
         if trimmed.bytes().all(|b| b.is_ascii_digit()) {

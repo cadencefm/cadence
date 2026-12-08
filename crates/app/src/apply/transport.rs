@@ -101,7 +101,7 @@ impl App {
                 self.close_radial();
             }
             self.finish_active_take()?;
-            self.live.active_mut().clear();
+            self.live.clear_active();
             self.live.pending.clear();
             self.sync_flags_from_live()?;
             self.live.audition = None;

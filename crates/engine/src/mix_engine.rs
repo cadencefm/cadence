@@ -534,8 +534,8 @@ impl ActiveEffect {
     pub(crate) fn new(tag: EffectKindTag, sample_rate: u32) -> Self {
         let sr = f64::from(sample_rate);
         match tag {
-            EffectKindTag::Delay => Self::Delay(Box::new(Delay::new(sample_rate))),
-            EffectKindTag::Reverb => Self::Reverb(Box::new(Reverb::new(sample_rate))),
+            EffectKindTag::Delay => Self::Delay(Box::new(Delay::new(sr))),
+            EffectKindTag::Reverb => Self::Reverb(Box::new(Reverb::new(sr))),
             EffectKindTag::Eq => Self::Eq(Box::new(Eq::new(sr))),
             EffectKindTag::Chorus => Self::Chorus(Box::new(Chorus::new(sr))),
             EffectKindTag::Drive => Self::Drive(Box::new(Drive::new(sr))),

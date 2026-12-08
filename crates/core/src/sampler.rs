@@ -4,7 +4,7 @@
 
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
@@ -238,16 +238,12 @@ impl SamplePreview {
     }
 }
 
-/// Unified parameter metadata shared by instrument Rack and Sample views.
-#[derive(Clone, Debug)]
-pub struct ParamDescriptor {
-    pub id: usize,
-    pub module: &'static str,
-    pub name: &'static str,
-    pub display: String,
-    /// `0.0..=1.0` normalized value for rendering sliders/gauges.
-    pub normalized: f32,
-}
+pub use crate::params::ParamDescriptor;
+
+/// Authoritative list of supported audio sample file extensions (ordered longest-first so
+/// suffix stripping matches `"aiff"` before `"aif"`).
+pub const SUPPORTED_SAMPLE_EXTENSIONS: &[&str] =
+    &["aiff", "flac", "wav", "ogg", "mp3", "aif", "wv"];
 
 struct RiffParse {
     fmt_tag: Option<u16>,
@@ -670,8 +666,11 @@ pub fn encode_wav_with_metadata_bytes(
     meta: &SampleMetadata,
 ) -> Result<Vec<u8>> {
     ensure!(
-        (8_000..=192_000).contains(&sample_rate),
-        "WAV sample rate {sample_rate} must be within 8000..=192000 Hz"
+        (crate::runtime::MIN_AUDIO_SAMPLE_RATE..=crate::runtime::MAX_AUDIO_SAMPLE_RATE)
+            .contains(&sample_rate),
+        "WAV sample rate {sample_rate} must be within {}..={} Hz",
+        crate::runtime::MIN_AUDIO_SAMPLE_RATE,
+        crate::runtime::MAX_AUDIO_SAMPLE_RATE
     );
     ensure!(!left.is_empty(), "Cannot write zero-frame WAV file");
     if let Some(r) = right {
@@ -892,8 +891,9 @@ fn decode_wavpack(
 
     let decoded = wavicle::decode_stream(&bytes[..end])
         .map_err(|e| anyhow::anyhow!("WavPack decode error: {e:?}"))?;
+    let ch = decoded.channels as usize;
     ensure!(
-        decoded.channels == 1 || decoded.channels == 2,
+        ch >= 1,
         "Unsupported WavPack channel count {}",
         decoded.channels
     );
@@ -912,16 +912,16 @@ fn decode_wavpack(
         }
     };
 
-    let (left, right) = if decoded.channels == 1 {
+    let (left, right) = if ch == 1 {
         let l: Vec<f32> = decoded.samples.into_iter().map(convert).collect();
         (l, None)
     } else {
-        let frames = decoded.samples.len() / 2;
+        let frames = decoded.samples.len() / ch;
         let mut l = Vec::with_capacity(frames);
         let mut r = Vec::with_capacity(frames);
-        for &[left_raw, right_raw] in decoded.samples.as_chunks::<2>().0 {
-            l.push(convert(left_raw));
-            r.push(convert(right_raw));
+        for frame in decoded.samples.chunks_exact(ch) {
+            l.push(convert(frame[0]));
+            r.push(convert(frame[1]));
         }
         (l, Some(r))
     };
@@ -1123,6 +1123,7 @@ pub struct SampleEntry {
     pub category: String,
     pub name: String,
     pub path: PathBuf,
+    canonical_path: PathBuf,
     search_key: String,
 }
 
@@ -1132,6 +1133,7 @@ pub struct SampleLibrary {
     global_roots: Vec<(Option<String>, PathBuf)>,
     project_dir: Option<PathBuf>,
     entries: Vec<SampleEntry>,
+    canonical_index: HashMap<PathBuf, usize>,
     filtered: Vec<usize>,
     pub query: String,
     pub cursor: usize,
@@ -1212,7 +1214,7 @@ impl SampleLibrary {
             push_unique(Some("demo"), demo_dir.join("samples"));
         }
 
-        if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        if let Some(home) = crate::store::home_dir() {
             for rel in [Path::new("Music").join("Samples"), PathBuf::from("Samples")] {
                 let dir = home.join(rel);
                 if dir.is_dir() {
@@ -1226,6 +1228,7 @@ impl SampleLibrary {
             project_dir: None,
             roots,
             entries: Vec::new(),
+            canonical_index: HashMap::new(),
             filtered: Vec::new(),
             query: String::new(),
             cursor: 0,
@@ -1257,6 +1260,7 @@ impl SampleLibrary {
             global_roots: unique,
             project_dir: None,
             entries: Vec::new(),
+            canonical_index: HashMap::new(),
             filtered: Vec::new(),
             query: String::new(),
             cursor: 0,
@@ -1297,6 +1301,7 @@ impl SampleLibrary {
             global_roots: Vec::new(),
             project_dir: Some(project_dir),
             entries: Vec::new(),
+            canonical_index: HashMap::new(),
             filtered: Vec::new(),
             query: String::new(),
             cursor: 0,
@@ -1443,7 +1448,12 @@ impl SampleLibrary {
         self.entries.get(idx)
     }
 
-    fn build_entry(prefix: Option<&str>, root: &Path, child: PathBuf) -> SampleEntry {
+    fn build_entry(
+        prefix: Option<&str>,
+        root: &Path,
+        child: PathBuf,
+        canonical_path: PathBuf,
+    ) -> SampleEntry {
         let rel = child.strip_prefix(root).unwrap_or(&child);
         let rel_str = rel.to_string_lossy().replace('\\', "/");
         let label = match prefix {
@@ -1469,7 +1479,18 @@ impl SampleLibrary {
             category,
             name,
             path: child,
+            canonical_path,
             search_key,
+        }
+    }
+
+    fn rebuild_canonical_index(&mut self) {
+        self.canonical_index.clear();
+        self.canonical_index.reserve(self.entries.len());
+        for (idx, entry) in self.entries.iter().enumerate() {
+            self.canonical_index
+                .entry(entry.canonical_path.clone())
+                .or_insert(idx);
         }
     }
 
@@ -1483,15 +1504,16 @@ impl SampleLibrary {
         self.cache.remove(&canonical);
         self.cache_order.retain(|p| p != &canonical);
 
+        // `self.roots` are already canonicalized upon registration.
         let entry = self
             .roots
             .iter()
             .find_map(|(prefix, root)| {
-                let root_canon = root.canonicalize().unwrap_or_else(|_| root.clone());
-                if canonical.starts_with(&root_canon) {
+                if canonical.starts_with(root) {
                     Some(Self::build_entry(
                         prefix.as_deref(),
-                        &root_canon,
+                        root,
+                        canonical.clone(),
                         canonical.clone(),
                     ))
                 } else if path.starts_with(root) {
@@ -1499,6 +1521,7 @@ impl SampleLibrary {
                         prefix.as_deref(),
                         root,
                         path.to_path_buf(),
+                        canonical.clone(),
                     ))
                 } else {
                     None
@@ -1507,23 +1530,18 @@ impl SampleLibrary {
             .unwrap_or_else(|| {
                 let fallback_root = self
                     .project_dir
-                    .as_deref()
-                    .and_then(|d| d.canonicalize().ok().or_else(|| Some(d.to_path_buf())))
+                    .clone()
                     .or_else(|| canonical.parent().map(Path::to_path_buf))
                     .unwrap_or_default();
-                Self::build_entry(None, &fallback_root, canonical.clone())
+                Self::build_entry(None, &fallback_root, canonical.clone(), canonical.clone())
             });
 
-        self.entries.retain(|existing| {
-            existing.path != entry.path
-                && existing
-                    .path
-                    .canonicalize()
-                    .map_or(true, |c| c != canonical)
-        });
+        self.entries
+            .retain(|existing| existing.path != entry.path && existing.canonical_path != canonical);
         self.entries.push(entry);
         self.entries
             .sort_by(|a, b| a.label.cmp(&b.label).then(a.path.cmp(&b.path)));
+        self.rebuild_canonical_index();
         self.update_filter();
         true
     }
@@ -1534,58 +1552,35 @@ impl SampleLibrary {
 
     fn rescan_with_limits(&mut self, max_entries: usize, max_items: usize) {
         self.entries.clear();
+        self.canonical_index.clear();
         self.index_truncated = false;
-        let mut visited = HashSet::new();
-        let mut scanned = 0usize;
-        'roots: for (prefix, root) in &self.roots {
-            let mut stack = vec![root.clone()];
-            while let Some(dir) = stack.pop() {
-                let Ok(real_dir) = dir.canonicalize() else {
-                    continue;
-                };
-                if !visited.insert(real_dir) {
-                    continue;
+        let mut walker = crate::store::BoundedFileWalker::new(max_items);
+        let mut hit_entry_limit = false;
+        for (prefix, root) in &self.roots {
+            let flow = walker.walk_root(root, |child, canonical_child| {
+                if !is_supported_sample_ext(&child) {
+                    return std::ops::ControlFlow::Continue(());
                 }
-                let Ok(read_dir) = fs::read_dir(&dir) else {
-                    continue;
-                };
-                let remaining = max_items.saturating_sub(scanned);
-                let mut children: Vec<PathBuf> = read_dir
-                    .flatten()
-                    .take(remaining.saturating_add(1))
-                    .map(|entry| entry.path())
-                    .collect();
-                if children.len() > remaining {
-                    children.truncate(remaining);
-                    self.index_truncated = true;
+                if self.entries.len() >= max_entries {
+                    hit_entry_limit = true;
+                    return std::ops::ControlFlow::Break(());
                 }
-                scanned = scanned.saturating_add(children.len());
-                children.sort();
-                for child in children {
-                    // Directory symlinks can cycle or escape the selected catalog.
-                    // Explicit symlink roots were canonicalized when registered.
-                    let Ok(meta) = fs::symlink_metadata(&child) else {
-                        continue;
-                    };
-                    if meta.file_type().is_dir() {
-                        stack.push(child);
-                    } else if child.is_file() && is_supported_sample_ext(&child) {
-                        if self.entries.len() >= max_entries {
-                            self.index_truncated = true;
-                            break 'roots;
-                        }
-                        self.entries
-                            .push(Self::build_entry(prefix.as_deref(), root, child));
-                    }
-                }
-                if scanned >= max_items {
-                    self.index_truncated = true;
-                    break 'roots;
-                }
+                self.entries.push(Self::build_entry(
+                    prefix.as_deref(),
+                    root,
+                    child,
+                    canonical_child,
+                ));
+                std::ops::ControlFlow::Continue(())
+            });
+            if flow.is_break() {
+                break;
             }
         }
+        self.index_truncated = hit_entry_limit || walker.hit_item_limit;
         self.entries
             .sort_by(|a, b| a.label.cmp(&b.label).then(a.path.cmp(&b.path)));
+        self.rebuild_canonical_index();
         self.update_filter();
     }
 
@@ -1688,12 +1683,10 @@ impl SampleLibrary {
         let canonical = resolved
             .canonicalize()
             .unwrap_or_else(|_| resolved.to_path_buf());
-        if let Some(entry) = self
-            .entries
-            .iter()
-            .find(|e| e.path.canonicalize().unwrap_or_else(|_| e.path.clone()) == canonical)
-        {
-            return Some(entry.label.clone());
+        if let Some(&idx) = self.canonical_index.get(&canonical) {
+            if let Some(entry) = self.entries.get(idx) {
+                return Some(entry.label.clone());
+            }
         }
         for (prefix, root) in &self.global_roots {
             if let Ok(rel) = canonical.strip_prefix(root) {
@@ -1824,10 +1817,16 @@ impl SampleLibrary {
                 .map(|s| s.to_string_lossy().to_ascii_lowercase());
             na.cmp(&nb).then_with(|| a.cmp(b))
         });
-        ensure!(
-            !files.is_empty(),
-            "No supported audio samples (.wav, .wv, .flac, .ogg, .mp3, .aif, .aiff) found in '{folder}'"
-        );
+        if files.is_empty() {
+            let exts: Vec<String> = SUPPORTED_SAMPLE_EXTENSIONS
+                .iter()
+                .map(|e| format!(".{e}"))
+                .collect();
+            anyhow::bail!(
+                "No supported audio samples ({}) found in '{folder}'",
+                exts.join(", ")
+            );
+        }
         Ok(files
             .into_iter()
             .map(|path| {
@@ -1864,10 +1863,10 @@ pub fn parse_filename_midi(name: &str) -> Option<u8> {
 
 fn strip_audio_ext_dot(name: &str) -> &str {
     if let Some((stem, ext)) = name.rsplit_once('.') {
-        if matches!(
-            ext.to_ascii_lowercase().as_str(),
-            "wav" | "wv" | "flac" | "ogg" | "mp3" | "aif" | "aiff"
-        ) && !stem.is_empty()
+        if !stem.is_empty()
+            && SUPPORTED_SAMPLE_EXTENSIONS
+                .iter()
+                .any(|s| ext.eq_ignore_ascii_case(s))
         {
             return stem;
         }
@@ -1877,7 +1876,7 @@ fn strip_audio_ext_dot(name: &str) -> &str {
 
 fn strip_glued_audio_suffix(tok: &str) -> &str {
     let lower = tok.to_ascii_lowercase();
-    for suffix in ["aiff", "flac", "wav", "ogg", "mp3", "aif", "wv"] {
+    for &suffix in SUPPORTED_SAMPLE_EXTENSIONS {
         if lower.ends_with(suffix) && tok.len() > suffix.len() {
             let prefix = &tok[..tok.len() - suffix.len()];
             if prefix.chars().last().is_some_and(|c| c.is_ascii_digit()) {
@@ -1915,43 +1914,7 @@ fn parse_note_chunk(chunk: &str) -> Option<u8> {
 
 fn parse_exact_note_token(raw: &str) -> Option<u8> {
     let tok = strip_glued_audio_suffix(raw.trim());
-    let mut chars = tok.chars().peekable();
-    let letter = chars.next()?;
-    let base: i32 = match letter.to_ascii_uppercase() {
-        'C' => 0,
-        'D' => 2,
-        'E' => 4,
-        'F' => 5,
-        'G' => 7,
-        'A' => 9,
-        'B' => 11,
-        _ => return None,
-    };
-    let accidental: i32 = match chars.peek().copied() {
-        Some('#' | '♯') => {
-            chars.next();
-            1
-        }
-        Some('b' | '♭') => {
-            chars.next();
-            -1
-        }
-        _ => 0,
-    };
-    let oct_str: String = chars.collect();
-    if oct_str.is_empty() {
-        return None;
-    }
-    // Only allow strict scientific octaves `-1` or single digit `0..=9` (rejects `A440`, `C12`, etc.).
-    let octave: i32 = if oct_str == "-1" {
-        -1
-    } else if oct_str.len() == 1 && oct_str.as_bytes()[0].is_ascii_digit() {
-        i32::from(oct_str.as_bytes()[0] - b'0')
-    } else {
-        return None;
-    };
-    let midi = (octave + 1) * 12 + base + accidental;
-    (0..=127).contains(&midi).then_some(midi as u8)
+    crate::music::parse_scientific_pitch(tok, true)
 }
 
 fn sample_cache_bytes(sample: &SampleData) -> usize {
@@ -1972,10 +1935,9 @@ pub fn is_supported_sample_ext(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
         .is_some_and(|ext| {
-            matches!(
-                ext.to_ascii_lowercase().as_str(),
-                "wav" | "wv" | "flac" | "ogg" | "mp3" | "aif" | "aiff"
-            )
+            SUPPORTED_SAMPLE_EXTENSIONS
+                .iter()
+                .any(|s| ext.eq_ignore_ascii_case(s))
         })
 }
 

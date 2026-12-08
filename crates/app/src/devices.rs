@@ -23,7 +23,6 @@ pub enum AudioDeckRow {
     Output,
     SampleRate,
     BufferSize,
-    CueOut,
     Input,
     InputMode,
     InputMonitor,
@@ -34,11 +33,10 @@ pub enum AudioDeckRow {
 }
 
 impl AudioDeckRow {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 10] = [
         Self::Output,
         Self::SampleRate,
         Self::BufferSize,
-        Self::CueOut,
         Self::Input,
         Self::InputMode,
         Self::InputMonitor,
@@ -48,8 +46,7 @@ impl AudioDeckRow {
         Self::RescanDevices,
     ];
 
-    pub const GROUPS: [&'static str; 11] = [
-        "AUDIO INTERFACE",
+    pub const GROUPS: [&'static str; 10] = [
         "AUDIO INTERFACE",
         "AUDIO INTERFACE",
         "AUDIO INTERFACE",
@@ -68,7 +65,7 @@ impl AudioDeckRow {
 
     pub fn group(self) -> &'static str {
         match self {
-            Self::Output | Self::SampleRate | Self::BufferSize | Self::CueOut => "AUDIO INTERFACE",
+            Self::Output | Self::SampleRate | Self::BufferSize => "AUDIO INTERFACE",
             Self::Input | Self::InputMode | Self::InputMonitor | Self::LatencyTrim => {
                 "AUDIO INPUT & RECORDING"
             }
@@ -81,7 +78,6 @@ impl AudioDeckRow {
             Self::Output => "Output",
             Self::SampleRate => "Sample Rate",
             Self::BufferSize => "Buffer Size",
-            Self::CueOut => "Cue Out",
             Self::Input => "Input",
             Self::InputMode => "Input Mode",
             Self::InputMonitor => "Input Monitor",
@@ -368,17 +364,6 @@ impl App {
         Outcome::default()
     }
 
-    pub(crate) fn set_audio_cue_choice(&mut self, next: Option<String>) -> Outcome {
-        self.config.audio_cue_device = next.clone();
-        self.settings_ui.config_dirty = true;
-        self.maybe_persist_config();
-        self.status = match &next {
-            Some(name) => format!("Cue Out → {name} (reserved · future cue bus)"),
-            None => "Cue Out → Off".into(),
-        };
-        Outcome::default()
-    }
-
     pub(crate) fn set_audio_sample_rate_choice(&mut self, next: Option<u32>) -> Outcome {
         self.config.audio_sample_rate = next;
         self.settings_ui.config_dirty = true;
@@ -510,21 +495,6 @@ impl App {
                 let next = self.config.audio_input_latency_ms + dir as f32;
                 Ok(self.set_audio_latency_trim_ms(next))
             }
-            AudioDeckRow::CueOut => {
-                let names: Vec<String> = self
-                    .devices
-                    .inventory
-                    .outputs
-                    .iter()
-                    .map(|d| d.name.clone())
-                    .collect();
-                if names.is_empty() && self.config.audio_cue_device.is_none() {
-                    self.status = "No audio outputs discovered · press r to rescan".into();
-                    return Ok(Outcome::default());
-                }
-                let next = cycle_optional(&names, self.config.audio_cue_device.as_ref(), dir);
-                Ok(self.set_audio_cue_choice(next))
-            }
             AudioDeckRow::SampleRate => {
                 let rates = self.available_sample_rates();
                 let next = cycle_optional(&rates, self.config.audio_sample_rate.as_ref(), dir);
@@ -557,7 +527,6 @@ impl App {
                 Ok(self.set_audio_input_monitor_choice(InputMonitorMode::Off))
             }
             AudioDeckRow::LatencyTrim => Ok(self.set_audio_latency_trim_ms(0.0)),
-            AudioDeckRow::CueOut => Ok(self.set_audio_cue_choice(None)),
             AudioDeckRow::SampleRate => Ok(self.set_audio_sample_rate_choice(None)),
             AudioDeckRow::BufferSize => Ok(self.set_audio_buffer_size_choice(None)),
             AudioDeckRow::AudioPanic | AudioDeckRow::RestartAudio | AudioDeckRow::RescanDevices => {
@@ -574,7 +543,7 @@ impl App {
             return Ok(Outcome::default());
         };
         match row {
-            AudioDeckRow::Output => self.open_audio_output_picker(false),
+            AudioDeckRow::Output => self.open_audio_output_picker(),
             AudioDeckRow::Input => self.open_audio_input_picker(),
             AudioDeckRow::InputMode => {
                 let next = self.config.audio_input_mode.cycle(1);
@@ -585,7 +554,6 @@ impl App {
                 Ok(self.set_audio_input_monitor_choice(next))
             }
             AudioDeckRow::LatencyTrim => self.begin_audio_latency_trim_value_input(),
-            AudioDeckRow::CueOut => self.open_audio_output_picker(true),
             AudioDeckRow::SampleRate => self.open_audio_sample_rate_picker(),
             AudioDeckRow::BufferSize => self.open_audio_buffer_size_picker(),
             AudioDeckRow::AudioPanic => self.apply(Action::AudioPanic),

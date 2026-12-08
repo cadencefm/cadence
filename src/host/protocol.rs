@@ -727,8 +727,12 @@ fn execute_listen_bars(
         "Listen range {start_bar}..{end_bar} exceeds maximum {MAX_LISTEN_BARS} bars"
     );
     ensure!(
-        (8_000..=192_000).contains(&sample_rate),
-        "Listen sample_rate must be between 8000 and 192000 Hz"
+        (cadence_core::runtime::MIN_AUDIO_SAMPLE_RATE
+            ..=cadence_core::runtime::MAX_AUDIO_SAMPLE_RATE)
+            .contains(&sample_rate),
+        "Listen sample_rate must be between {} and {} Hz",
+        cadence_core::runtime::MIN_AUDIO_SAMPLE_RATE,
+        cadence_core::runtime::MAX_AUDIO_SAMPLE_RATE
     );
 
     let flags = apply_temporary_solo_flags(app, solo)?;
@@ -1475,12 +1479,19 @@ pub fn execute_host_request(
                         failed: true,
                     };
                 }
-                if !(8_000..=192_000).contains(&sample_rate) {
+                if !(cadence_core::runtime::MIN_AUDIO_SAMPLE_RATE
+                    ..=cadence_core::runtime::MAX_AUDIO_SAMPLE_RATE)
+                    .contains(&sample_rate)
+                {
                     return HostRequestOutcome::Immediate {
                         response: error_response(
                             id,
                             app.revision(),
-                            "listen sample_rate must be between 8000 and 192000 Hz",
+                            format!(
+                                "listen sample_rate must be between {} and {} Hz",
+                                cadence_core::runtime::MIN_AUDIO_SAMPLE_RATE,
+                                cadence_core::runtime::MAX_AUDIO_SAMPLE_RATE
+                            ),
                         ),
                         mutated: false,
                         quit: false,

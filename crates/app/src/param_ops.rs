@@ -726,6 +726,7 @@ impl App {
                 Unit::Note => "MIDI 0–127 or note name (e.g. C3, F#4)",
                 Unit::Bits => "bits (2..24)",
                 Unit::Percent => "0..1 or 0%..100%",
+                Unit::BipolarPercent => "-1..+1 or -100%..+100%",
                 Unit::Plain => {
                     if param.is_discrete() {
                         "named mode or index"
@@ -1233,13 +1234,8 @@ impl App {
     /// directly from `cadence-core`.
     pub(crate) fn default_param_native(&self, address: ParamAddress) -> Option<f32> {
         match address {
-            ParamAddress::Rack { param, .. } => {
-                Some(param.read_native(&RackPatch::default_synth()))
-            }
-            ParamAddress::Zone { param, .. } => RackPatch::default_synth()
-                .zones
-                .first()
-                .map(|z| param.read_native(z)),
+            ParamAddress::Rack { param, .. } => Some(param.default_native()),
+            ParamAddress::Zone { param, .. } => Some(param.default_native()),
             ParamAddress::Module {
                 instrument,
                 zone,

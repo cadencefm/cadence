@@ -796,7 +796,7 @@ fn gpu_renders_devices_midi_and_audio_health_states() {
             })
             .expect("Devices Audio view");
         assert_eq!(audio_dv.active_tab, DevicesTab::Audio);
-        assert_eq!(audio_dv.audio.rows.len(), 11);
+        assert_eq!(audio_dv.audio.rows.len(), 10);
         assert_eq!(fv_audio_ok.chrome.recording_phase, CapturePhase::Recording);
         assert!(fv_audio_ok.chrome.input_monitoring);
 

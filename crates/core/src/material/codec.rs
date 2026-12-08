@@ -1,8 +1,13 @@
 //! Flat JSON document serialization and deserialization for `Project` + `LiveFlags`.
 
-use super::{LiveFlags, Project};
+use super::{
+    Id, InstrumentInstance, Lane, LiveFlags, LiveTiming, MacroControl, MixerGraph, Modulation,
+    Node, Project, Section, SectionInstance,
+};
+use crate::mixer::Duck;
+use crate::music::{EndRule, TimeSignature};
 use anyhow::{Context, Result};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// Serialize an authored `Project` and its live mute/solo `LiveFlags` into one
 /// flat JSON document in struct field order, omitting `flags` when empty.
@@ -27,17 +32,68 @@ pub fn write_document_json(buf: &mut Vec<u8>, project: &Project, flags: &LiveFla
     Ok(())
 }
 
+/// Typed single-pass wire representation of a persisted Cadence `.json` document
+/// (`Project` fields + optional `flags`), avoiding intermediate `serde_json::Value` DOM trees
+/// while enforcing `deny_unknown_fields` across both project and flag payloads.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProjectFile {
+    version: u32,
+    title: String,
+    bpm: f64,
+    time_signature: TimeSignature,
+    root_midi: u8,
+    scale: Vec<i8>,
+    bars: usize,
+    #[serde(default)]
+    harmony: Option<Id>,
+    #[serde(default)]
+    feel: Option<f32>,
+    nodes: Vec<Node>,
+    instruments: Vec<InstrumentInstance>,
+    lanes: Vec<Lane>,
+    sections: Vec<Section>,
+    instances: Vec<SectionInstance>,
+    mixer: MixerGraph,
+    ducks: Vec<Duck>,
+    modulations: Vec<Modulation>,
+    #[serde(default)]
+    macros: Vec<MacroControl>,
+    #[serde(default)]
+    timing: LiveTiming,
+    end: EndRule,
+    #[serde(default)]
+    flags: LiveFlags,
+}
+
 /// Deserialize a flat JSON document into `(Project, LiveFlags)`, rejecting any
 /// unknown fields or invalid flag references.
 pub fn parse_document_json(bytes: &[u8]) -> Result<(Project, LiveFlags)> {
-    let mut map: serde_json::Map<String, serde_json::Value> =
+    let parsed: ProjectFile =
         serde_json::from_slice(bytes).context("Invalid retained-material project")?;
-    let flags: LiveFlags = match map.remove("flags") {
-        Some(raw) => serde_json::from_value(raw).context("Invalid live flags")?,
-        None => LiveFlags::default(),
+    let flags = parsed.flags;
+    let project = Project {
+        version: parsed.version,
+        title: parsed.title,
+        bpm: parsed.bpm,
+        time_signature: parsed.time_signature,
+        root_midi: parsed.root_midi,
+        scale: parsed.scale,
+        bars: parsed.bars,
+        harmony: parsed.harmony,
+        feel: parsed.feel,
+        nodes: parsed.nodes,
+        instruments: parsed.instruments,
+        lanes: parsed.lanes,
+        sections: parsed.sections,
+        instances: parsed.instances,
+        mixer: parsed.mixer,
+        ducks: parsed.ducks,
+        modulations: parsed.modulations,
+        macros: parsed.macros,
+        timing: parsed.timing,
+        end: parsed.end,
     };
-    let project: Project = serde_json::from_value(serde_json::Value::Object(map))
-        .context("Invalid retained-material project")?;
     project.validate()?;
     project.validate_flags(&flags)?;
     Ok((project, flags))

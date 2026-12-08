@@ -308,17 +308,21 @@ impl App {
             .is_some_and(|instrument| instrument.rack.is_kit())
     }
 
-    /// Resolve the musical key `(root_midi, scale)` active for the current editing scope,
-    /// placement, or section via `project.key_for(song_step, owner)`.
-    pub(crate) fn editing_key(&self) -> (u8, &[i8]) {
-        let project = self.doc.project();
+    /// Resolve a conductor-scoped property (`key_for`, `time_signature_for`, etc.) active for the
+    /// current editing scope, placement, or uniquely-referenced section.
+    fn resolve_editing_conductor<'a, T: PartialEq>(
+        &'a self,
+        project: &'a Project,
+        song_default: T,
+        query: impl Fn(&'a Project, u64, cadence_core::material::ConductorAnchor) -> T,
+    ) -> T {
         if let EditScope::Placement(pid) = self.scope {
             if let Some(block) = self.block(pid) {
                 if let Some(pl) = block.as_play() {
                     let song_step = (i64::from(pl.start_step) + self.cursor as i64).max(0) as u64;
                     let owner =
                         project.conductor_owner(song_step, pl.context, block.home.instance());
-                    return project.key_for(song_step, owner);
+                    return query(project, song_step, owner);
                 }
             }
         }
@@ -335,16 +339,13 @@ impl App {
                                 pl.context,
                                 block.home.instance(),
                             );
-                            return project.key_for(song_step, owner);
+                            return query(project, song_step, owner);
                         }
                     }
                 }
             }
-            // If every placement referencing/deriving this node resolves to one common key
-            // (for example, a motif used only inside a modulated Chorus), honor that key.
             let sheets = project.sheets();
-            let mut common_key: Option<(u8, &[i8])> = None;
-            let mut saw_any = false;
+            let mut common: Option<T> = None;
             for lane in &project.lanes {
                 for played in sheets.lane(lane.id) {
                     let Some(pl) = played.as_play() else {
@@ -355,85 +356,37 @@ impl App {
                     }
                     let song_step = u64::from(played.from);
                     let owner = project.conductor_owner(song_step, pl.context, played.instance);
-                    let key = project.key_for(song_step, owner);
-                    saw_any = true;
-                    match common_key {
-                        None => common_key = Some(key),
-                        Some(prev) if prev == key => {}
-                        Some(_) => return (project.root_midi, project.scale.as_slice()),
+                    let val = query(project, song_step, owner);
+                    match &common {
+                        None => common = Some(val),
+                        Some(prev) if *prev == val => {}
+                        Some(_) => return song_default,
                     }
                 }
             }
-            if saw_any {
-                if let Some(key) = common_key {
-                    return key;
-                }
+            if let Some(val) = common {
+                return val;
             }
         }
-        (project.root_midi, project.scale.as_slice())
+        song_default
+    }
+
+    /// Resolve the musical key `(root_midi, scale)` active for the current editing scope,
+    /// placement, or section via `project.key_for(song_step, owner)`.
+    pub(crate) fn editing_key(&self) -> (u8, &[i8]) {
+        let project = self.doc.project();
+        self.resolve_editing_conductor(
+            project,
+            (project.root_midi, project.scale.as_slice()),
+            Project::key_for,
+        )
     }
 
     /// Resolve the time signature active for the current editing scope, placement, or section
     /// via `project.time_signature_for(song_step, owner)`.
     pub(crate) fn editing_time_signature(&self) -> cadence_core::music::TimeSignature {
         let project = self.doc.project();
-        if let EditScope::Placement(pid) = self.scope {
-            if let Some(block) = self.block(pid) {
-                if let Some(pl) = block.as_play() {
-                    let song_step = (i64::from(pl.start_step) + self.cursor as i64).max(0) as u64;
-                    let owner =
-                        project.conductor_owner(song_step, pl.context, block.home.instance());
-                    return project.time_signature_for(song_step, owner);
-                }
-            }
-        }
-        if let Some(node_id) = self.selected_node {
-            if let Some(pid) = self.selected_placement {
-                if let Some(block) = self.block(pid) {
-                    if let Some(pl) = block.as_play() {
-                        if pl.node == node_id || project.derives_from(pl.node, node_id) {
-                            let local = (self.cursor as i64)
-                                .min(i64::from(pl.length_steps.saturating_sub(1)));
-                            let song_step = (i64::from(pl.start_step) + local).max(0) as u64;
-                            let owner = project.conductor_owner(
-                                song_step,
-                                pl.context,
-                                block.home.instance(),
-                            );
-                            return project.time_signature_for(song_step, owner);
-                        }
-                    }
-                }
-            }
-            let sheets = project.sheets();
-            let mut common_meter: Option<cadence_core::music::TimeSignature> = None;
-            let mut saw_any = false;
-            for lane in &project.lanes {
-                for played in sheets.lane(lane.id) {
-                    let Some(pl) = played.as_play() else {
-                        continue;
-                    };
-                    if pl.node != node_id && !project.derives_from(pl.node, node_id) {
-                        continue;
-                    }
-                    let song_step = u64::from(played.from);
-                    let owner = project.conductor_owner(song_step, pl.context, played.instance);
-                    let meter = project.time_signature_for(song_step, owner);
-                    saw_any = true;
-                    match common_meter {
-                        None => common_meter = Some(meter),
-                        Some(prev) if prev == meter => {}
-                        Some(_) => return project.time_signature,
-                    }
-                }
-            }
-            if saw_any {
-                if let Some(meter) = common_meter {
-                    return meter;
-                }
-            }
-        }
-        project.time_signature
+        self.resolve_editing_conductor(project, project.time_signature, Project::time_signature_for)
     }
 
     /// MIDI note corresponding to `pitch` in the active editing key.

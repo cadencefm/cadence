@@ -1534,8 +1534,22 @@ impl App {
                 node(*id),
                 if *bypassed { "bypassed" } else { "active" }
             ),
-            Edit::AddLaunchable { .. } => "Added launch slot to lane".into(),
-            Edit::DropLaunchable { .. } => "Dropped launch slot from lane".into(),
+            Edit::ResizeNode { node: id, length } => {
+                format!("Resized {} → {length} steps", node(*id))
+            }
+            Edit::RemoveNode { id } => format!("Deleted {}", node(*id)),
+            Edit::AddLaunchable { lane, entry } => format!(
+                "Added {} launch slot to {}",
+                node(entry.node),
+                self.lane(*lane)
+                    .map_or_else(|| format!("lane {lane}"), |l| l.name.clone())
+            ),
+            Edit::DropLaunchable { lane, node: nid } => format!(
+                "Dropped {} launch slot from {}",
+                node(*nid),
+                self.lane(*lane)
+                    .map_or_else(|| format!("lane {lane}"), |l| l.name.clone())
+            ),
             Edit::SetException {
                 placement,
                 step,
@@ -1554,9 +1568,24 @@ impl App {
                 self.lane(*lane)
                     .map_or_else(|| format!("lane {lane}"), |l| l.name.clone())
             ),
-            Edit::RemovePlacement { .. } => "Removed placement".into(),
+            Edit::RemovePlacement { id } => match self.placement(*id) {
+                Some((lane, pl)) => format!("Removed {} from {}", node(pl.node), lane.name),
+                None => format!("Removed placement #{id}"),
+            },
             Edit::PutLane { lane } => format!("Edited lane {}", lane.name),
+            Edit::RemoveLane { id } => format!(
+                "Deleted lane {}",
+                self.lane(*id)
+                    .map_or_else(|| format!("#{id}"), |l| l.name.clone())
+            ),
             Edit::PutSection { section } => format!("Edited section {}", section.name),
+            Edit::RemoveSection { id } => format!(
+                "Deleted section {}",
+                self.doc
+                    .project()
+                    .section(*id)
+                    .map_or_else(|| format!("#{id}"), |s| s.name.clone())
+            ),
             Edit::PutInstance { instance } => format!(
                 "Placed {} at bar {}",
                 self.doc
@@ -1570,7 +1599,62 @@ impl App {
                     .bar
                     + 1
             ),
-            Edit::RemoveInstance { .. } => "Took a section off the song".into(),
+            Edit::RemoveInstance { id } => {
+                let label = self
+                    .doc
+                    .project()
+                    .instances
+                    .iter()
+                    .find(|inst| inst.id == *id)
+                    .and_then(|inst| {
+                        self.doc.project().section(inst.section).map(|sec| {
+                            let bar = self
+                                .doc
+                                .project()
+                                .bar_map()
+                                .bar_at_step(u64::from(inst.start_step))
+                                .bar
+                                + 1;
+                            format!("Removed {} at bar {bar}", sec.name)
+                        })
+                    });
+                label.unwrap_or_else(|| format!("Removed section instance #{id}"))
+            }
+            Edit::RemoveInstrument { id } => format!(
+                "Deleted instrument {}",
+                self.instrument(*id)
+                    .map_or_else(|| format!("#{id}"), |i| i.name.clone())
+            ),
+            Edit::RemoveChannel { id } => format!(
+                "Deleted channel {}",
+                self.doc
+                    .project()
+                    .channel(*id)
+                    .map_or_else(|| format!("#{id}"), |c| c.name.clone())
+            ),
+            Edit::RemoveEffect { device } => format!(
+                "Deleted effect {}",
+                self.effect(*device)
+                    .map_or_else(|| format!("#{device}"), |(_, d)| d.name.clone())
+            ),
+            Edit::RemoveModulation { id } => format!(
+                "Deleted modulation {}",
+                self.doc
+                    .project()
+                    .modulations
+                    .iter()
+                    .find(|m| m.id == *id)
+                    .map_or_else(|| format!("#{id}"), |m| m.name.clone())
+            ),
+            Edit::RemoveDuck { id } => format!(
+                "Deleted duck {}",
+                self.doc
+                    .project()
+                    .ducks
+                    .iter()
+                    .find(|d| d.id == *id)
+                    .map_or_else(|| format!("#{id}"), |d| d.name.clone())
+            ),
             Edit::SetSectionValue {
                 section,
                 address,

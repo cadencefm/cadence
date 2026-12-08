@@ -1360,7 +1360,7 @@ fn global_ctrl_decks_ctrl_shift_modals_jam_alt_live_layer_and_bank_isolation() {
     send_mod(&mut app, KeyCode::Char('g'), KeyModifiers::CONTROL);
     assert!(app.graph_focused(), "Ctrl+g focuses Signal Graph deck");
     send_mod(&mut app, KeyCode::Char('d'), KeyModifiers::CONTROL);
-    assert!(app.midi_focused(), "Ctrl+d focuses MIDI deck");
+    assert!(app.devices_focused(), "Ctrl+d focuses MIDI deck");
 
     // Ctrl+o toggles Output monitor dock!
     let out_was_open = snap_view(&app)

@@ -115,7 +115,7 @@ define_effect_params! {
     Drive      => ("drive",       "Drive",      0.0,    1.0,                                Ratio,            lin),
     Tone       => ("tone",        "Tone",       DRIVE_MIN_TONE_HZ,   DRIVE_MAX_TONE_HZ,                  Hertz,            log),
     Output     => ("output",      "Output",     DRIVE_MIN_OUTPUT_DB, DRIVE_MAX_OUTPUT_DB,                Decibels,         lin),
-    FilterMode => ("mode",        "Mode",       0.0,    (FilterMode::ALL.len() - 1) as f32, FilterMode,       lin, ["filter_mode", "filtermode"]),
+    FilterMode => ("filter_mode", "Mode",      0.0,    (FilterMode::ALL.len() - 1) as f32, FilterMode,       lin, ["filtermode"]),
     Cutoff     => ("cutoff",      "Cutoff",     20.0,   18000.0,                            Hertz,            log, ["freq", "frequency"]),
     Resonance  => ("resonance",   "Resonance",  0.0,    0.95,                               Ratio,            lin, ["res", "q"]),
     Threshold  => ("threshold",   "Threshold",  -48.0,  0.0,                                Decibels,         lin, ["thresh"]),
@@ -195,6 +195,11 @@ impl EffectParam {
         self.spec().label
     }
 
+    #[inline]
+    pub fn is_logarithmic(self) -> bool {
+        self.spec().log
+    }
+
     pub fn is_discrete(self) -> bool {
         matches!(
             self.unit(),
@@ -203,6 +208,23 @@ impl EffectParam {
                 | ParameterUnit::DriveMode
                 | ParameterUnit::FilterPattern
         )
+    }
+
+    pub fn validate_native(self, value: f32) -> Result<()> {
+        let (lo, hi) = self.range();
+        ensure!(
+            value.is_finite() && (lo..=hi).contains(&value),
+            "{} must be within {lo}..{hi}",
+            self.label()
+        );
+        if self.is_discrete() {
+            ensure!(
+                (value - value.round()).abs() <= 1e-4,
+                "{} expects a whole discrete value",
+                self.label()
+            );
+        }
+        Ok(())
     }
 
     pub fn parse_for_kind(kind: &EffectKind, input: &str) -> Option<Self> {
@@ -249,7 +271,12 @@ impl EffectParam {
         if s.log {
             norm_to_log(n, s.min, s.max)
         } else {
-            (s.min + n * (s.max - s.min)).clamp(s.min, s.max)
+            let raw = s.min + n * (s.max - s.min);
+            if self.is_discrete() {
+                raw.round().clamp(s.min, s.max)
+            } else {
+                raw.clamp(s.min, s.max)
+            }
         }
     }
 
@@ -446,14 +473,7 @@ impl EffectParam {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct EffectParamDescriptor {
     pub param: EffectParam,
-    pub name: &'static str,
-    pub unit: ParameterUnit,
-    pub native_min: f32,
-    pub native_max: f32,
-    pub native_default: f32,
     pub native_value: f32,
     pub normalized: f32,
     pub formatted: String,
-    pub automatable: bool,
-    pub per_note_automation: bool,
 }

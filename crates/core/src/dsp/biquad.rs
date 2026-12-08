@@ -553,6 +553,9 @@ impl Default for DcBlocker {
 
 impl DcBlocker {
     pub const CUTOFF_HZ: f64 = 12.0;
+    /// `-96.5 dBFS` voice-retirement floor (below 16-bit LSB) so stopped voices release in
+    /// `< 85 ms` instead of holding active polyphony slots ~214 ms down to `1e-7`.
+    pub const VOICE_RETIRE_FLOOR_F64: f64 = 1.5e-5;
 
     pub fn new(sample_rate: f64) -> Self {
         let mut blocker = Self {
@@ -607,6 +610,19 @@ impl DcBlocker {
     pub fn quiet(&self) -> bool {
         self.x1.iter().all(|v| v.abs() < TAIL_SILENCE_FLOOR_F64)
             && self.y1.iter().all(|v| v.abs() < TAIL_SILENCE_FLOOR_F64)
+    }
+
+    /// Whether both channels have settled below [`Self::VOICE_RETIRE_FLOOR_F64`] (`1.5e-5`)
+    /// for retiring stopped modular voices without lingering 200+ ms on the 12 Hz pole.
+    #[inline]
+    pub fn quiet_for_voice_retire(&self) -> bool {
+        self.x1
+            .iter()
+            .all(|v| v.abs() < Self::VOICE_RETIRE_FLOOR_F64)
+            && self
+                .y1
+                .iter()
+                .all(|v| v.abs() < Self::VOICE_RETIRE_FLOOR_F64)
     }
 }
 

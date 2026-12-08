@@ -160,8 +160,8 @@ pub struct Reverb {
 impl Reverb {
     const SIZE_XFADE_SEC: f64 = 0.015;
 
-    pub fn new(sample_rate: u32) -> Self {
-        let sr = sanitize_sample_rate(f64::from(sample_rate.clamp(8_000, 384_000)));
+    pub fn new(sample_rate: f64) -> Self {
+        let sr = sanitize_sample_rate(sample_rate);
         let line_cap = (sr * 0.115).ceil() as usize;
         let predelay_cap = (sr * 0.125).ceil() as usize;
         let diff_cap = (sr * 0.008).ceil() as usize;
@@ -639,7 +639,7 @@ mod tests {
     #[test]
     fn diffusers_are_distinct_primes_with_exact_unity_magnitude_at_44k_48k_96k() {
         for sr in [44_100u32, 48_000, 96_000] {
-            let verb = Reverb::new(sr);
+            let verb = Reverb::new(f64::from(sr));
             let diffs = verb.diffuser_lengths();
             let fdn = verb.fdn_lengths();
             for &d in &diffs {
@@ -682,7 +682,7 @@ mod tests {
     #[test]
     fn reverb_tail_decays_cleanly_across_sample_rates_with_zero_nans() {
         for sr in [44_100u32, 48_000, 96_000] {
-            let mut short = Reverb::new(sr);
+            let mut short = Reverb::new(f64::from(sr));
             short.set_parameters(ReverbPatch {
                 decay_seconds: 0.4,
                 damping_hz: 12_000.0,
@@ -690,7 +690,7 @@ mod tests {
                 mix: 1.0,
                 ..ReverbPatch::default()
             });
-            let mut long = Reverb::new(sr);
+            let mut long = Reverb::new(f64::from(sr));
             long.set_parameters(ReverbPatch {
                 decay_seconds: 3.0,
                 damping_hz: 12_000.0,
@@ -732,7 +732,7 @@ mod tests {
         for sr in [44_100u32, 48_000, 96_000, 192_000] {
             // 1. Uncorrelated wet output preserves RMS across width = 0.0 .. 1.0 without -6 dB loss.
             let measure_rms = |width: f32| -> f64 {
-                let mut verb = Reverb::new(sr);
+                let mut verb = Reverb::new(f64::from(sr));
                 verb.set_parameters(ReverbPatch {
                     size: 0.5,
                     decay_seconds: 1.0,
@@ -759,7 +759,7 @@ mod tests {
             );
 
             // 2. Bypassed reverb drains its tail naturally to idle, then un-bypasses cleanly.
-            let mut verb = Reverb::new(sr);
+            let mut verb = Reverb::new(f64::from(sr));
             verb.set_parameters(ReverbPatch {
                 size: 0.2,
                 decay_seconds: 0.12,
@@ -805,7 +805,7 @@ mod tests {
     fn reverb_damping_smooths_logarithmically_across_sample_rates() {
         for sr in [44_100u32, 48_000, 96_000, 192_000] {
             let sr_f = f64::from(sr);
-            let mut verb = Reverb::new(sr);
+            let mut verb = Reverb::new(sr_f);
             let start_hz = 500.0_f32;
             let target_hz = 12_500.0_f32;
             verb.set_parameters(ReverbPatch {
@@ -868,7 +868,7 @@ mod tests {
     #[test]
     fn reverb_predelay_subframe_sweep_crosses_one_frame_without_click() {
         let sr = 48_000u32;
-        let mut verb = Reverb::new(sr);
+        let mut verb = Reverb::new(f64::from(sr));
         verb.set_parameters(ReverbPatch {
             predelay_ms: 0.0,
             mix: 1.0,

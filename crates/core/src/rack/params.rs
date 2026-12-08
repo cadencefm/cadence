@@ -133,6 +133,16 @@ impl RackParam {
         true
     }
 
+    pub const fn default_native(self) -> f32 {
+        match self {
+            Self::Gain => 0.0,
+            Self::Pan => 0.0,
+            Self::Tune => 0.0,
+            Self::Cutoff => 20_000.0,
+            Self::Resonance => 0.0,
+        }
+    }
+
     pub fn normalize(self, native: f32) -> f32 {
         if !native.is_finite() {
             return 0.0;
@@ -283,6 +293,19 @@ define_zone_params! {
 impl ZoneParam {
     pub fn is_automatable(self) -> bool {
         self.policy() != UpdatePolicy::Structural
+    }
+
+    pub const fn default_native(self) -> f32 {
+        match self {
+            Self::Gain => 0.0,
+            Self::Pan => 0.0,
+            Self::VoiceMode => 0.0,
+            Self::Legato => 0.0,
+            Self::Glide => 0.0,
+            Self::PitchTracking => 0.0,
+            Self::PhaseReset => 0.0,
+            Self::RootMidi => 60.0,
+        }
     }
 
     pub fn is_discrete(self) -> bool {
@@ -644,7 +667,7 @@ define_module_params! {
     VcaBias        => ("vca_bias",         "Bias",          Continuous, (Linear 0.0, 1.0),                                   Percent),
     // Drive (48..52)
     DriveMode      => ("drive_mode",       "Mode",          OnTrigger,  (Choice DriveMode),                                  Plain),
-    Asymmetry      => ("asymmetry",        "Asymmetry",     Continuous, (Linear -1.0, 1.0),                                  Percent),
+    Asymmetry      => ("asymmetry",        "Asymmetry",     Continuous, (Linear -1.0, 1.0),                                  BipolarPercent),
     ToneHz         => ("tone_hz",          "Tone",          Continuous, (Log DRIVE_MIN_TONE_HZ, DRIVE_MAX_TONE_HZ),          Hz),
     OutputDb       => ("output_db",        "Output",        Continuous, (Linear DRIVE_MIN_OUTPUT_DB, DRIVE_MAX_OUTPUT_DB),   Db),
     // LoFi (52..54)
@@ -820,6 +843,13 @@ impl ModuleParam {
         }
         match self.unit() {
             Unit::Percent => format!("{:.0}%", v * 100.0),
+            Unit::BipolarPercent => {
+                if v.abs() < 0.005 {
+                    "0%".into()
+                } else {
+                    format!("{:+.0}%", v * 100.0)
+                }
+            }
             Unit::Hz => {
                 if self == Self::LfoRate {
                     format!("{v:.2} Hz")
@@ -1009,9 +1039,19 @@ impl ModuleParam {
                 self.validate_native(v)?;
                 return Ok(v);
             }
-            Unit::Percent => {
+            Unit::Percent | Unit::BipolarPercent => {
                 let v = parse_percent_or_unit(raw)
                     .with_context(|| format!("Invalid value for {}", self.label()))?;
+                self.validate_native(v)?;
+                return Ok(v);
+            }
+            Unit::Hz => {
+                let v = parse_hz(raw)?;
+                self.validate_native(v)?;
+                return Ok(v);
+            }
+            Unit::Ms => {
+                let v = parse_ms(raw)?;
                 self.validate_native(v)?;
                 return Ok(v);
             }
@@ -1031,17 +1071,13 @@ impl ModuleParam {
         }
 
         let compact = raw.to_ascii_lowercase().replace(' ', "");
-        const UNITS: [(&str, f32, Unit); 11] = [
+        const UNITS: [(&str, f32, Unit); 7] = [
             ("cents", 1.0, Unit::Cents),
-            ("khz", 1000.0, Unit::Hz),
             ("deg", 1.0, Unit::Degrees),
             ("oct", 1.0, Unit::Octaves),
-            ("hz", 1.0, Unit::Hz),
-            ("ms", 1.0, Unit::Ms),
             ("st", 1.0, Unit::Semitones),
             ("ct", 1.0, Unit::Cents),
             ("°", 1.0, Unit::Degrees),
-            ("s", 1000.0, Unit::Ms),
             ("%", 0.01, Unit::Percent),
         ];
         let mut number = compact.as_str();

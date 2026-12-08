@@ -15,6 +15,8 @@ use std::sync::Arc;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct SampleIssue {
     pub instrument_id: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub zone_id: Option<u16>,
     pub instrument_name: String,
     pub path: Option<String>,
     pub message: String,
@@ -103,6 +105,7 @@ pub fn load_project_samples_with(
             };
             report.issues.push(SampleIssue {
                 instrument_id: inst.id,
+                zone_id: Some(zone_id),
                 instrument_name: issue_label(&inst.name, zone_count, &zone.name),
                 path: path.map(str::to_string),
                 message,
@@ -176,6 +179,7 @@ pub fn ensure_sample_bank_ready(score: &ScoreWindow, bank: &SampleBank) -> Resul
             if let Some(message) = message {
                 issues.push(SampleIssue {
                     instrument_id: inst.id,
+                    zone_id: Some(zone_id),
                     instrument_name: issue_label(&inst.name, zone_count, &zone.name),
                     path,
                     message: message.to_string(),

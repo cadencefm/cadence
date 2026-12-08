@@ -9,13 +9,7 @@ use anyhow::{bail, ensure, Context, Result};
 use std::collections::HashSet;
 
 pub(super) fn validate_name(name: &str, kind: &str) -> Result<()> {
-    ensure!(
-        !name.trim().is_empty()
-            && name.chars().count() <= 80
-            && !name.chars().any(char::is_control),
-        "{kind} name must contain 1..80 printable characters"
-    );
-    Ok(())
+    crate::params::validate_entity_name(name, 80, kind)
 }
 
 /// Returns true if routing Group `start_id` to `first_hop` forms a Group routing cycle.

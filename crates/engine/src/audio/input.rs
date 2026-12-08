@@ -189,21 +189,25 @@ pub(super) fn process_input_slice<T: InputSample>(
 
     state.configure(sample_rate);
     shared
-        .input_buffer_frames
+        .input
+        .buffer_frames
         .store(frames as u32, Ordering::Relaxed);
     shared
-        .input_sample_rate
+        .input
+        .sample_rate
         .store(sample_rate, Ordering::Relaxed);
     shared
-        .input_channels
+        .input
+        .channels
         .store(channels.min(u16::MAX as usize) as u16, Ordering::Relaxed);
     shared
-        .input_status
+        .input
+        .status
         .store(AudioInputStatus::Running as u8, Ordering::Release);
 
-    if shared.input_clear_meters.swap(false, Ordering::AcqRel) {
+    if shared.input.clear_meters.swap(false, Ordering::AcqRel) {
         state.clear();
-        shared.input_clipped.store(false, Ordering::Relaxed);
+        shared.input.clipped.store(false, Ordering::Relaxed);
     }
 
     let mode = AudioInputMode::from_u8(shared.input_mode.load(Ordering::Relaxed));
@@ -228,14 +232,15 @@ pub(super) fn process_input_slice<T: InputSample>(
             CapturePhase::Armed | CapturePhase::Recording | CapturePhase::Finishing
         ),
     };
-    if shared.input_monitoring_active.load(Ordering::Relaxed) != monitoring {
+    if shared.input.monitoring_active.load(Ordering::Relaxed) != monitoring {
         shared
-            .input_monitoring_active
+            .input
+            .monitoring_active
             .store(monitoring, Ordering::Release);
     }
 
-    let mut cap_write = shared.capture_write.load(Ordering::Relaxed);
-    let cap_read = shared.capture_read.load(Ordering::Acquire);
+    let mut cap_write = shared.capture_spsc.tx.write.load(Ordering::Relaxed);
+    let cap_read = shared.capture_spsc.rx.read.load(Ordering::Acquire);
     let mut cap_written_delta = 0_u64;
     let mut cap_dropped_delta = 0_u64;
     let mut tail_remaining = if phase == CapturePhase::Finishing {
@@ -244,9 +249,9 @@ pub(super) fn process_input_slice<T: InputSample>(
         0
     };
 
-    let mut mon_write = shared.monitor_write.load(Ordering::Relaxed);
-    let mon_read = shared.monitor_read.load(Ordering::Acquire);
-    let mut wave_write = shared.input_wave_write.load(Ordering::Relaxed) % WAVE_SAMPLES;
+    let mut mon_write = shared.monitor_spsc.tx.write.load(Ordering::Relaxed);
+    let mon_read = shared.monitor_spsc.rx.read.load(Ordering::Acquire);
+    let mut wave_write = shared.input.wave_write.load(Ordering::Relaxed) % WAVE_SAMPLES;
     let mut wave_dirty = false;
     let mut any_nonzero = false;
 
@@ -303,14 +308,22 @@ pub(super) fn process_input_slice<T: InputSample>(
     }
 
     if cap_written_delta > 0 {
-        shared.capture_write.store(cap_write, Ordering::Release);
         shared
-            .capture_frames_written
+            .capture_spsc
+            .tx
+            .write
+            .store(cap_write, Ordering::Release);
+        shared
+            .capture_spsc
+            .tx
+            .frames_written
             .fetch_add(cap_written_delta, Ordering::Release);
     }
     if cap_dropped_delta > 0 {
         shared
-            .capture_dropped
+            .capture_spsc
+            .tx
+            .dropped
             .fetch_add(cap_dropped_delta, Ordering::Relaxed);
     }
     if phase == CapturePhase::Finishing {
@@ -327,24 +340,29 @@ pub(super) fn process_input_slice<T: InputSample>(
         }
     }
     if monitoring {
-        shared.monitor_write.store(mon_write, Ordering::Release);
+        shared
+            .monitor_spsc
+            .tx
+            .write
+            .store(mon_write, Ordering::Release);
     }
     if wave_dirty {
-        shared.input_wave_write.store(wave_write, Ordering::Release);
+        shared.input.wave_write.store(wave_write, Ordering::Release);
     }
 
-    shared.input_peak[0].store(state.peak[0].to_bits(), Ordering::Relaxed);
-    shared.input_peak[1].store(state.peak[1].to_bits(), Ordering::Relaxed);
-    shared.input_peak_hold[0].store(state.peak_hold[0].value().to_bits(), Ordering::Relaxed);
-    shared.input_peak_hold[1].store(state.peak_hold[1].value().to_bits(), Ordering::Relaxed);
+    shared.input.peak[0].store(state.peak[0].to_bits(), Ordering::Relaxed);
+    shared.input.peak[1].store(state.peak[1].to_bits(), Ordering::Relaxed);
+    shared.input.peak_hold[0].store(state.peak_hold[0].value().to_bits(), Ordering::Relaxed);
+    shared.input.peak_hold[1].store(state.peak_hold[1].value().to_bits(), Ordering::Relaxed);
     if state.clipped {
-        shared.input_clipped.store(true, Ordering::Relaxed);
+        shared.input.clipped.store(true, Ordering::Relaxed);
     }
     shared
-        .input_frames_seen
+        .input
+        .frames_seen
         .fetch_add(frames as u64, Ordering::Relaxed);
     if any_nonzero {
-        shared.input_nonzero_seen.store(true, Ordering::Relaxed);
+        shared.input.nonzero_seen.store(true, Ordering::Relaxed);
     }
 }
 
@@ -412,11 +430,11 @@ impl InputMonitorDrain {
         if out.is_empty() {
             return false;
         }
-        let want_monitor = shared.input_monitoring_active.load(Ordering::Acquire);
+        let want_monitor = shared.input.monitoring_active.load(Ordering::Acquire);
         if !want_monitor && self.active_gain <= 0.0 {
-            let write = shared.monitor_write.load(Ordering::Acquire);
-            if shared.monitor_read.load(Ordering::Relaxed) != write {
-                shared.monitor_read.store(write, Ordering::Release);
+            let write = shared.monitor_spsc.tx.write.load(Ordering::Acquire);
+            if shared.monitor_spsc.rx.read.load(Ordering::Relaxed) != write {
+                shared.monitor_spsc.rx.read.store(write, Ordering::Release);
             }
             self.primed = false;
             out.fill([0.0, 0.0]);
@@ -425,7 +443,7 @@ impl InputMonitorDrain {
 
         let out_sr = sanitize_sample_rate(output_sample_rate);
         let ramp_step = (1.0 / (out_sr * MONITOR_RAMP_SEC).round().max(1.0)) as f32;
-        let in_sr_raw = shared.input_sample_rate.load(Ordering::Relaxed);
+        let in_sr_raw = shared.input.sample_rate.load(Ordering::Relaxed);
         let in_sr_f = if in_sr_raw >= MIN_AUDIO_SAMPLE_RATE {
             f64::from(in_sr_raw.min(MAX_AUDIO_SAMPLE_RATE))
         } else {
@@ -436,13 +454,13 @@ impl InputMonitorDrain {
         } else {
             1.0
         };
-        let in_buf = u64::from(shared.input_buffer_frames.load(Ordering::Relaxed));
+        let in_buf = u64::from(shared.input.buffer_frames.load(Ordering::Relaxed));
         let out_buf_in =
-            (f64::from(shared.buffer_frames.load(Ordering::Relaxed)) * step).ceil() as u64;
+            (f64::from(shared.output.buffer_frames.load(Ordering::Relaxed)) * step).ceil() as u64;
         let (high_water, target_depth) = monitor_watermarks(in_sr_f, in_buf.max(out_buf_in));
 
-        let mut read = shared.monitor_read.load(Ordering::Relaxed);
-        let write = shared.monitor_write.load(Ordering::Acquire);
+        let mut read = shared.monitor_spsc.rx.read.load(Ordering::Relaxed);
+        let write = shared.monitor_spsc.tx.write.load(Ordering::Acquire);
 
         // Guard against clock drift between separate input & output audio hardware once per sub-block.
         if write.wrapping_sub(read) > high_water {
@@ -515,7 +533,7 @@ impl InputMonitorDrain {
             ];
         }
 
-        shared.monitor_read.store(read, Ordering::Release);
+        shared.monitor_spsc.rx.read.store(read, Ordering::Release);
         true
     }
 }
@@ -678,10 +696,12 @@ pub(super) fn build_input_stream_for_format(
                 },
                 move |err| {
                     err_shared
-                        .input_status
+                        .input
+                        .status
                         .store(AudioInputStatus::Failed as u8, Ordering::Release);
                     err_shared
-                        .input_monitoring_active
+                        .input
+                        .monitoring_active
                         .store(false, Ordering::Release);
                     err_shared.set_input_last_error(Some(format!("Audio input error: {err}")));
                 },

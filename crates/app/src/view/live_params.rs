@@ -15,7 +15,7 @@
 use crate::App;
 use cadence_core::dsp::MAX_CHANNEL_GAIN;
 use cadence_core::macros::MacroControl;
-use cadence_core::material::{Id, NodeBody, PhaseMode, TransformOp};
+use cadence_core::material::{Id, PhaseMode};
 use cadence_core::mixer::{ChannelParam, ChannelRef};
 use cadence_core::params::{resolve_control_for_rack, InstrumentParam, ParamAddress};
 use cadence_core::runtime::AudioSnapshot;
@@ -237,59 +237,25 @@ impl App {
         }
         let project = self.project();
         for &(root_id, pat_time) in active_roots {
-            let mut pending = vec![root_id];
-            let mut seen = HashSet::new();
-            while let Some(node_id) = pending.pop() {
-                if !seen.insert(node_id) {
-                    continue;
-                }
-                let Some(node) = project.node(node_id) else {
-                    continue;
-                };
-                match &node.body {
-                    NodeBody::Apply {
-                        op,
-                        bypassed,
-                        main,
-                        side,
-                    } => {
-                        if *bypassed && op.can_bypass() {
-                            pending.push(*main);
-                            continue;
-                        }
-                        if let TransformOp::Control { target } = op {
-                            if let (Ok(param), Some(&curve_id)) =
-                                (resolve_control_for_rack(target, rack), side.first())
+            crate::controls::walk_chain_control_stages(
+                project,
+                std::iter::once(root_id),
+                false,
+                |_stage_id, target, curve_id, _bypassed| {
+                    if let Ok(param) = resolve_control_for_rack(target, rack) {
+                        if let std::collections::hash_map::Entry::Vacant(e) = out.entry(param) {
+                            if let Some(val) = project
+                                .value_at(curve_id, pat_time)
+                                .ok()
+                                .filter(|v| v.is_finite())
+                                .map(|v| v.clamp(0.0, 1.0))
                             {
-                                if let std::collections::hash_map::Entry::Vacant(e) =
-                                    out.entry(param)
-                                {
-                                    if let Some(val) = project
-                                        .value_at(curve_id, pat_time)
-                                        .ok()
-                                        .filter(|v| v.is_finite())
-                                        .map(|v| v.clamp(0.0, 1.0))
-                                    {
-                                        e.insert(val);
-                                    }
-                                }
+                                e.insert(val);
                             }
                         }
-                        if matches!(
-                            op,
-                            TransformOp::Every { .. } | TransformOp::Concat | TransformOp::Stack
-                        ) {
-                            // Push side before main so DFS visits main before side branches.
-                            for &s in side.iter().rev() {
-                                pending.push(s);
-                            }
-                        }
-                        pending.push(*main);
                     }
-                    NodeBody::Variation { base, .. } => pending.push(*base),
-                    _ => {}
-                }
-            }
+                },
+            );
         }
     }
 
@@ -304,7 +270,7 @@ impl App {
         };
         let rack = &inst.rack;
         for lane in project.lanes.iter().filter(|l| l.instrument == inst_id) {
-            let mut pending: Vec<Id> = lane
+            let roots = lane
                 .placements
                 .iter()
                 .map(|p| p.node)
@@ -314,45 +280,18 @@ impl App {
                         .sheet_items()
                         .filter(|item| item.lane() == lane.id)
                         .filter_map(|item| item.as_play().map(|p| p.node)),
-                )
-                .collect();
-            let mut seen = HashSet::new();
+                );
             let mut lane_targets: HashSet<InstrumentParam> = HashSet::new();
-            while let Some(node_id) = pending.pop() {
-                if !seen.insert(node_id) {
-                    continue;
-                }
-                let Some(node) = project.node(node_id) else {
-                    continue;
-                };
-                match &node.body {
-                    NodeBody::Apply {
-                        op,
-                        bypassed,
-                        main,
-                        side,
-                    } => {
-                        if *bypassed && op.can_bypass() {
-                            pending.push(*main);
-                            continue;
-                        }
-                        if let TransformOp::Control { target } = op {
-                            if let Ok(param) = resolve_control_for_rack(target, rack) {
-                                lane_targets.insert(param);
-                            }
-                        }
-                        pending.push(*main);
-                        if matches!(
-                            op,
-                            TransformOp::Every { .. } | TransformOp::Concat | TransformOp::Stack
-                        ) {
-                            pending.extend_from_slice(side);
-                        }
+            crate::controls::walk_chain_control_stages(
+                project,
+                roots,
+                false,
+                |_stage_id, target, _curve_id, _bypassed| {
+                    if let Ok(param) = resolve_control_for_rack(target, rack) {
+                        lane_targets.insert(param);
                     }
-                    NodeBody::Variation { base, .. } => pending.push(*base),
-                    _ => {}
-                }
-            }
+                },
+            );
             if !lane_targets.is_empty() {
                 let pill = format!("Ctrl:{}", lane.name);
                 for param in lane_targets {

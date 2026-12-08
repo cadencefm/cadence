@@ -43,6 +43,10 @@ pub const MAX_SENDS: usize = 4;
 pub const MAX_MIXER_AUTOMATIONS: usize = 256;
 pub const MAX_DELAY_SECONDS: f64 = 12.0;
 
+/// Compiled runtime mixer snapshot inside a [`crate::score::ScoreWindow`] (as distinct from
+/// the authored [`crate::material::MixerGraph`] topology on [`crate::material::Project`]).
+pub type CompiledMixer = Mixer;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Mixer {
     pub master: MasterChannel,
@@ -104,6 +108,27 @@ impl Mixer {
 
     pub fn channel_mut(&mut self, id: u64) -> Option<&mut Channel> {
         self.channels.iter_mut().find(|c| c.id == id)
+    }
+
+    pub fn channel_strip(&self, channel: ChannelRef) -> Option<&ChannelStrip> {
+        match channel {
+            ChannelRef::Master => Some(&self.master.strip),
+            ChannelRef::Channel(id) => self.channel(id).map(|c| &c.strip),
+        }
+    }
+
+    pub fn channel_inserts(&self, channel: ChannelRef) -> Option<&[EffectDevice]> {
+        match channel {
+            ChannelRef::Master => Some(self.master.inserts.as_slice()),
+            ChannelRef::Channel(id) => self.channel(id).map(|c| c.inserts.as_slice()),
+        }
+    }
+
+    pub fn channel_name(&self, channel: ChannelRef) -> Option<&str> {
+        match channel {
+            ChannelRef::Master => Some("Master"),
+            ChannelRef::Channel(id) => self.channel(id).map(|c| c.name.as_str()),
+        }
     }
 
     /// Iterate over every insert effect device across all channels and Master.

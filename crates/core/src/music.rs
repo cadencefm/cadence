@@ -265,17 +265,22 @@ impl std::fmt::Display for TimeSignature {
     }
 }
 
-/// What song playback does at the end of the arrangement.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum EndRule {
-    /// Return to the start.
-    #[default]
-    Loop,
-    /// Stop and return to the start.
-    Stop,
-    /// Keep the clock running past the end; nothing authored plays there.
-    Continue,
+crate::define_choice_enum! {
+    /// What song playback does at the end of the arrangement.
+    ///
+    /// Note on `EndRule::Stop`: when song transport reaches the end of the arrangement,
+    /// transport halts (`playing = false`) and active sequencer/one-shot voices enter a
+    /// click-free fast release rather than ringing unboundedly past the stopped transport.
+    #[derive(Default)]
+    pub enum EndRule [array] {
+        /// Return to the start.
+        #[default]
+        Loop => ("loop", "loop"),
+        /// Stop and return to the start.
+        Stop => ("stop", "stop"),
+        /// Keep the clock running past the end; nothing authored plays there.
+        Continue => ("continue", "continue"),
+    }
 }
 
 impl EndRule {
@@ -283,30 +288,9 @@ impl EndRule {
         *self == EndRule::Loop
     }
 
-    pub fn label(self) -> &'static str {
-        match self {
-            EndRule::Loop => "loop",
-            EndRule::Stop => "stop",
-            EndRule::Continue => "continue",
-        }
-    }
-
-    pub fn parse(text: &str) -> Option<Self> {
-        match text {
-            "loop" => Some(EndRule::Loop),
-            "stop" => Some(EndRule::Stop),
-            "continue" => Some(EndRule::Continue),
-            _ => None,
-        }
-    }
-
     /// The next rule, for a key that cycles them.
     pub fn next(self) -> Self {
-        match self {
-            EndRule::Loop => EndRule::Stop,
-            EndRule::Stop => EndRule::Continue,
-            EndRule::Continue => EndRule::Loop,
-        }
+        self.cycle(1)
     }
 }
 
@@ -1725,7 +1709,12 @@ fn parse_duration_with_units(
     count.checked_mul(per).context("Duration overflow")
 }
 
-pub fn parse_root_midi(input: &str) -> Option<u8> {
+/// Parse a scientific pitch token (`C4`, `F#3`, `Db5`, `C-1`, or bare `C` when `!require_octave`)
+/// into a MIDI note number (`0..=127`).
+///
+/// When `require_octave` is `true`, only explicit scientific octaves (`-1` or single-digit `0..=9`)
+/// are accepted so filenames/words like `Cello`, `Brass`, or `A440` never produce false matches.
+pub fn parse_scientific_pitch(input: &str, require_octave: bool) -> Option<u8> {
     let trimmed = input.trim();
     if trimmed.is_empty() {
         return None;
@@ -1755,12 +1744,27 @@ pub fn parse_root_midi(input: &str) -> Option<u8> {
     };
     let rest: String = chars.collect();
     let octave: i32 = if rest.is_empty() {
+        if require_octave {
+            return None;
+        }
         4
+    } else if require_octave {
+        if rest == "-1" {
+            -1
+        } else if rest.len() == 1 && rest.as_bytes()[0].is_ascii_digit() {
+            i32::from(rest.as_bytes()[0] - b'0')
+        } else {
+            return None;
+        }
     } else {
         rest.parse().ok()?
     };
     let midi = (octave + 1) * 12 + base + accidental;
     (0..=127).contains(&midi).then_some(midi as u8)
+}
+
+pub fn parse_root_midi(input: &str) -> Option<u8> {
+    parse_scientific_pitch(input, false)
 }
 
 pub fn validate_note_event(event: &NoteEvent) -> Result<()> {

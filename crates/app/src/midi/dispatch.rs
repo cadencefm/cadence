@@ -373,7 +373,7 @@ impl App {
                 );
                 line1 = format!("M{} {name}", self.view_state.macro_cursor + 1);
                 line2 = format!("{:.0}%", val * 100.0);
-            } else if self.midi_focused() && self.devices.tab == DevicesTab::Audio {
+            } else if self.devices_focused() && self.devices.tab == DevicesTab::Audio {
                 let total = AudioDeckRow::ALL.len();
                 self.devices.cursor = if down {
                     (self.devices.cursor + steps).min(total - 1)
@@ -384,7 +384,7 @@ impl App {
                     line1 = "Audio Device".into();
                     line2 = row.label().into();
                 }
-            } else if self.midi_focused() {
+            } else if self.devices_focused() {
                 let mappings = self.effective_midi_mappings();
                 let total = super::MidiDeckRow::COUNT + mappings.len();
                 self.midi.cursor = if down {
@@ -492,7 +492,7 @@ impl App {
             MidiTransportAction::ConfirmControl => {
                 if self.macros_focused() {
                     self.toggle_midi_learn()
-                } else if self.midi_focused() {
+                } else if self.devices_focused() {
                     if self.devices.tab == DevicesTab::Audio {
                         self.activate_audio_deck_row()?
                     } else {

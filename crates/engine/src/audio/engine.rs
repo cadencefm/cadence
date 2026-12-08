@@ -110,13 +110,14 @@ impl Engine {
         shared.publish_input_tracks(&project);
         shared.sample_rate.store(sample_rate, Ordering::Release);
         shared.sync_prepared_effects(&project, sample_rate);
-        shared.pdc_latency_frames.store(
+        shared.output.pdc_latency_frames.store(
             mixer.total_output_latency_frames().min(u32::MAX as usize) as u32,
             Ordering::Release,
         );
         let sr = f64::from(sample_rate);
         let initial_bpm = bpm_for_step(&project, start_step);
         shared
+            .output
             .active_bpm_bits
             .store(initial_bpm.to_bits(), Ordering::Release);
         let project_generation = shared.input_generation.load(Ordering::Acquire);
@@ -162,9 +163,14 @@ impl Engine {
         }
         engine
             .shared
+            .output
             .step_position
             .store(pack_step_position(start_step, 0.0), Ordering::Release);
-        engine.shared.next_step.store(start_step, Ordering::Release);
+        engine
+            .shared
+            .output
+            .next_step
+            .store(start_step, Ordering::Release);
         engine.publish_scope_tracks(true);
         engine.publish_mixer_meters();
         engine.update_control_block(false);
@@ -210,6 +216,7 @@ impl Engine {
         if (bpm - self.active_bpm).abs() > 1e-9 || !self.active_bpm.is_finite() {
             self.active_bpm = bpm;
             self.shared
+                .output
                 .active_bpm_bits
                 .store(bpm.to_bits(), Ordering::Release);
         }
@@ -291,7 +298,7 @@ impl Engine {
                 &mut self.publication.prepared_effects,
                 &mut self.publication.retired_effects,
             );
-            self.shared.pdc_latency_frames.store(
+            self.shared.output.pdc_latency_frames.store(
                 self.mixer
                     .total_output_latency_frames()
                     .min(u32::MAX as usize) as u32,
@@ -302,7 +309,10 @@ impl Engine {
                 self.voice_pool.clear_all();
                 self.voice_pool.clear_held_notes();
                 self.scheduler.clear_pending();
-                self.shared.audition_active.store(false, Ordering::Release);
+                self.shared
+                    .output
+                    .audition_active
+                    .store(false, Ordering::Release);
             }
             self.voice_pool.remap_tracks(&self.project);
             self.set_active_bpm(bpm_for_step(&self.project, self.current_tempo_step()));
@@ -316,6 +326,7 @@ impl Engine {
         // Explicit Release fence after opening odd increment ensures weak-memory readers
         // never observe torn payload writes ahead of the generation bump.
         self.shared
+            .output
             .mixer_meter_generation
             .fetch_add(1, Ordering::Relaxed);
         fence(Ordering::Release);
@@ -342,16 +353,23 @@ impl Engine {
         }
         self.shared.rack_activity.write(&self.rack_activity);
         self.shared
+            .output
             .mixer_meter_generation
             .fetch_add(1, Ordering::Release);
     }
 
     fn publish_scope_tracks(&mut self, boundary: bool) {
-        let previous_count = self.shared.track_count.load(Ordering::Relaxed);
-        self.shared.scope_generation.fetch_add(1, Ordering::Relaxed);
+        let previous_count = self.shared.output.track_count.load(Ordering::Relaxed);
+        self.shared
+            .output
+            .scope_generation
+            .fetch_add(1, Ordering::Relaxed);
         fence(Ordering::Release);
         if boundary {
-            self.shared.track_wave_write.store(0, Ordering::Relaxed);
+            self.shared
+                .output
+                .track_wave_write
+                .store(0, Ordering::Relaxed);
         }
         for index in 0..MAX_INSTRUMENTS {
             let id = self
@@ -372,9 +390,13 @@ impl Engine {
             self.shared.track_ids[index].store(id, Ordering::Relaxed);
         }
         self.shared
+            .output
             .track_count
             .store(self.project.instruments.len(), Ordering::Release);
-        self.shared.scope_generation.fetch_add(1, Ordering::Release);
+        self.shared
+            .output
+            .scope_generation
+            .fetch_add(1, Ordering::Release);
     }
 
     /// Strictly RT-safe, zero-allocation emergency silence: clears active voices,
@@ -413,21 +435,35 @@ impl Engine {
         for sample in self.shared.waveform.iter() {
             sample.store(0.0_f32.to_bits(), Ordering::Relaxed);
         }
-        self.shared.wave_write.store(0, Ordering::Release);
-        self.shared.scope_generation.fetch_add(1, Ordering::Relaxed);
+        self.shared.output.wave_write.store(0, Ordering::Release);
+        self.shared
+            .output
+            .scope_generation
+            .fetch_add(1, Ordering::Relaxed);
         fence(Ordering::Release);
         for track in self.shared.track_waveform.iter() {
             for sample in track {
                 sample.store(0.0_f32.to_bits(), Ordering::Relaxed);
             }
         }
-        self.shared.track_wave_write.store(0, Ordering::Relaxed);
-        self.shared.scope_generation.fetch_add(1, Ordering::Release);
-        self.shared.peak.store(0.0_f32.to_bits(), Ordering::Relaxed);
         self.shared
+            .output
+            .track_wave_write
+            .store(0, Ordering::Relaxed);
+        self.shared
+            .output
+            .scope_generation
+            .fetch_add(1, Ordering::Release);
+        self.shared
+            .output
+            .peak
+            .store(0.0_f32.to_bits(), Ordering::Relaxed);
+        self.shared
+            .output
             .peak_left
             .store(0.0_f32.to_bits(), Ordering::Relaxed);
         self.shared
+            .output
             .peak_right
             .store(0.0_f32.to_bits(), Ordering::Relaxed);
         self.clear_rack_activity_peaks();
@@ -453,9 +489,13 @@ impl Engine {
         self.control_counter = 0;
         self.silence_in_place_up_to(Some(sequence));
         self.shared
+            .output
             .step_position
             .store(pack_step_position(start_step, 0.0), Ordering::Release);
-        self.shared.next_step.store(start_step, Ordering::Release);
+        self.shared
+            .output
+            .next_step
+            .store(start_step, Ordering::Release);
     }
 
     /// Seek to `step` without killing ringing voices or effect tails.
@@ -465,9 +505,10 @@ impl Engine {
         self.set_active_bpm(bpm_for_step(&self.project, step));
         self.control_counter = 0;
         self.shared
+            .output
             .step_position
             .store(pack_step_position(step, 0.0), Ordering::Release);
-        self.shared.next_step.store(step, Ordering::Release);
+        self.shared.output.next_step.store(step, Ordering::Release);
     }
 
     /// Evaluate and snap mixer & effect smoothers to the active step immediately
@@ -598,6 +639,7 @@ impl Engine {
             self.voice_pool.release_all_live();
         }
         self.shared
+            .output
             .audition_active
             .store(self.voice_pool.has_active_audition(), Ordering::Release);
     }
@@ -626,6 +668,7 @@ impl Engine {
         if tag == 6 {
             self.trigger_audition();
             self.shared
+                .output
                 .audition_active
                 .store(self.voice_pool.has_active_audition(), Ordering::Release);
             self.shared
@@ -680,6 +723,7 @@ impl Engine {
                 self.voice_pool
                     .trigger_instrument_audition(&ctx, track_idx, midi, velocity, seed);
                 self.shared
+                    .output
                     .audition_active
                     .store(self.voice_pool.has_active_audition(), Ordering::Release);
                 self.shared
@@ -692,7 +736,7 @@ impl Engine {
                 self.voice_pool.handle_live_note_on(&ctx, note, seed);
             }
             3 => {
-                if self.shared.overload_tripped.load(Ordering::Acquire) {
+                if self.shared.output.overload_tripped.load(Ordering::Acquire) {
                     return;
                 }
                 let ctx = trigger_ctx!(self);
@@ -713,6 +757,7 @@ impl Engine {
     fn update_control_block(&mut self, playing: bool) {
         let (last_abs_step, frac) = self.scheduler.step_position(playing);
         self.shared
+            .output
             .step_position
             .store(pack_step_position(last_abs_step, frac), Ordering::Release);
         let abs_pos = last_abs_step as f64 + frac;
@@ -731,6 +776,7 @@ impl Engine {
                 let punch_in = self.shared.capture_punch_in_step.load(Ordering::Acquire);
                 if !quantized || step >= punch_in {
                     self.shared
+                        .output
                         .capture_start_step
                         .store(step, Ordering::Release);
                     let _ = self.shared.capture_phase.compare_exchange(
@@ -760,10 +806,11 @@ impl Engine {
             return;
         }
         self.shared
+            .output
             .capture_end_step
             .store(end_step, Ordering::Release);
         let input_running =
-            AudioInputStatus::from_u8(self.shared.input_status.load(Ordering::Acquire))
+            AudioInputStatus::from_u8(self.shared.input.status.load(Ordering::Acquire))
                 == AudioInputStatus::Running;
         let next = if input_running && self.shared.capture_tail_frames.load(Ordering::Acquire) > 0 {
             CapturePhase::Finishing
@@ -791,9 +838,10 @@ impl Engine {
                 self.control_counter = 0;
                 self.shared.playing.store(false, Ordering::Release);
                 self.shared
+                    .output
                     .step_position
                     .store(pack_step_position(stop, 0.0), Ordering::Release);
-                self.shared.next_step.store(stop, Ordering::Release);
+                self.shared.output.next_step.store(stop, Ordering::Release);
                 return;
             }
             StepAction::Trigger(step) => {
@@ -805,6 +853,7 @@ impl Engine {
         }
 
         self.shared
+            .output
             .next_step
             .store(self.play_step, Ordering::Release);
         self.control_counter = 0;
@@ -812,6 +861,7 @@ impl Engine {
 
     fn trigger_song_step(&mut self, abs_step: u64) {
         self.shared
+            .output
             .step_position
             .store(pack_step_position(abs_step, 0.0), Ordering::Release);
         let step_seconds = step_seconds_for_bpm(self.active_bpm);
@@ -821,7 +871,7 @@ impl Engine {
             abs_step,
             step_seconds,
             self.sample_rate,
-            &self.shared.event_overflows,
+            &self.shared.output.event_overflows,
             |event, locks, seed, mod_pos| {
                 if let Some(binding) = event.lane_id {
                     self.mixer.trigger_lane(binding);
@@ -926,6 +976,7 @@ impl Engine {
             rack_tel,
         );
         self.shared
+            .output
             .audition_active
             .store(self.voice_pool.has_active_audition(), Ordering::Release);
         let mut mon_buf = [[0.0_f32; 2]; AUDIO_SUB_BLOCK_FRAMES];
@@ -949,8 +1000,8 @@ impl Engine {
 
         // Lock-free SPSC stereo tap ring (zero overhead when disabled).
         if self.shared.tap_enabled.load(Ordering::Relaxed) {
-            let mut write = self.shared.tap_write.load(Ordering::Relaxed);
-            let read = self.shared.tap_read.load(Ordering::Acquire);
+            let mut write = self.shared.tap_spsc.tx.write.load(Ordering::Relaxed);
+            let read = self.shared.tap_spsc.rx.read.load(Ordering::Acquire);
             let free =
                 (AUDIO_TAP_CAPACITY as u64).saturating_sub(write.wrapping_sub(read)) as usize;
             let to_write = n.min(free);
@@ -961,11 +1012,17 @@ impl Engine {
                 write = write.wrapping_add(1);
             }
             if to_write > 0 {
-                self.shared.tap_write.store(write, Ordering::Release);
+                self.shared
+                    .tap_spsc
+                    .tx
+                    .write
+                    .store(write, Ordering::Release);
             }
             if to_write < n {
                 self.shared
-                    .tap_dropped
+                    .tap_spsc
+                    .tx
+                    .dropped
                     .fetch_add((n - to_write) as u64, Ordering::Relaxed);
             }
         }
@@ -973,8 +1030,8 @@ impl Engine {
         // Peak-preserving signed-max waveform downsample at ~1_500 Hz across sample rates
         // for both Master (`waveform`) and per-instrument dry scopes (`track_waveform`).
         let scope_mask = self.voice_block.scope_active_mask;
-        let mut wave_write = self.shared.wave_write.load(Ordering::Relaxed);
-        let mut track_wave_write = self.shared.track_wave_write.load(Ordering::Relaxed);
+        let mut wave_write = self.shared.output.wave_write.load(Ordering::Relaxed);
+        let mut track_wave_write = self.shared.output.track_wave_write.load(Ordering::Relaxed);
         let mut wave_dirty = false;
         for (frame_idx, &frame) in out[..n].iter().enumerate() {
             let mono_sample = stereo_mid_f32(frame);
@@ -1007,8 +1064,12 @@ impl Engine {
             }
         }
         if wave_dirty {
-            self.shared.wave_write.store(wave_write, Ordering::Release);
             self.shared
+                .output
+                .wave_write
+                .store(wave_write, Ordering::Release);
+            self.shared
+                .output
                 .track_wave_write
                 .store(track_wave_write, Ordering::Release);
         }
@@ -1020,11 +1081,16 @@ impl Engine {
         if next_meter >= stride {
             let [level_left, level_right] = self.mixer.master_output_peaks();
             let level = level_left.max(level_right);
-            self.shared.peak.store(level.to_bits(), Ordering::Relaxed);
             self.shared
+                .output
+                .peak
+                .store(level.to_bits(), Ordering::Relaxed);
+            self.shared
+                .output
                 .peak_left
                 .store(level_left.to_bits(), Ordering::Relaxed);
             self.shared
+                .output
                 .peak_right
                 .store(level_right.to_bits(), Ordering::Relaxed);
             self.publish_mixer_meters();

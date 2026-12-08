@@ -7107,3 +7107,156 @@ fn resolve_param_at_composes_fader_trim_and_multiplicative_channel_gain_scale() 
         .unwrap();
     assert!((nat_live - 0.4).abs() < 1e-5, "got {nat_live}");
 }
+
+#[test]
+fn values_shift_honors_dynamic_shift_steps_and_swing_carryover_respects_context_mode() {
+    use crate::material::{
+        ContextMode, InstrumentInstance, Item, Key, Lane, Modulation, Node, NodeBody, Placement,
+        Section, SectionInstance, TransformOp, ValuePoint, ValueUnit,
+    };
+    use crate::mixer::{Channel, ChannelKind, ChannelParam, ChannelRef, LiveFlags};
+    use crate::music::NoteEvent;
+    use crate::params::{NodeParam, ParamAddress, ValueMode};
+    use crate::rack::RackPatch;
+
+    // 1. Dynamic `NodeParam::ShiftSteps` override shifts `Values` nodes.
+    let mut p = Project::empty();
+    p.bars = 1;
+    p.mixer
+        .channels
+        .push(Channel::new(1, ChannelKind::Audio, "Lead"));
+    p.instruments.push(InstrumentInstance {
+        id: 1,
+        name: "Lead".into(),
+        rack: RackPatch::default_synth(),
+        channel: 1,
+    });
+    // Curve: 0.2 at steps 0..4, 0.9 at steps 4..8.
+    p.nodes.push(Node::named(
+        10,
+        "BaseCurve",
+        NodeBody::Values {
+            unit: ValueUnit::Normalized,
+            period: 8,
+            mode: ValueMode::Hold,
+            points: vec![
+                ValuePoint {
+                    step: 0,
+                    value: 0.2,
+                },
+                ValuePoint {
+                    step: 4,
+                    value: 0.9,
+                },
+            ],
+        },
+    ));
+    p.nodes.push(Node::named(
+        11,
+        "ShiftedCurve",
+        NodeBody::Apply {
+            op: TransformOp::Shift { steps: 0 },
+            bypassed: false,
+            main: 10,
+            side: Vec::new(),
+        },
+    ));
+    let pan_addr = ParamAddress::Channel {
+        channel: ChannelRef::Channel(1),
+        param: ChannelParam::Pan,
+    };
+    p.modulations.push(Modulation {
+        id: 1,
+        name: "PanShift".into(),
+        target: pan_addr,
+        node: 11,
+    });
+    let shift_addr = ParamAddress::Node {
+        node: 11,
+        param: NodeParam::ShiftSteps,
+    };
+
+    // Unshifted at step 4 -> 0.9.
+    let unshifted = p.resolve_param_at(pan_addr, Some(4), &[]).unwrap();
+    assert!((unshifted - 0.9).abs() < 1e-5, "got {unshifted}");
+
+    // Live override shifting by +4 steps delays the 0.9 segment so step 4 reads step 0 (0.2).
+    let shift_plus_4_norm = p.normalize_param_native(shift_addr, 4.0).unwrap();
+    let shifted_live = p
+        .resolve_param_at(pan_addr, Some(4), &[(shift_addr, shift_plus_4_norm)])
+        .unwrap();
+    assert!(
+        (shifted_live - 0.2).abs() < 1e-5,
+        "dynamic ShiftSteps live override must shift Values node: got {shifted_live}"
+    );
+
+    // 2. `Swing` carry-over across a section pickup boundary (`step 15 -> step 16`) honors
+    //    `ContextMode::Own` vs `ContextMode::Follow` on `prev_ctx`.
+    let mut sp = Project::empty();
+    sp.bars = 2;
+    sp.root_midi = 60; // Song root = C4 (60)
+    sp.mixer
+        .channels
+        .push(Channel::new(1, ChannelKind::Audio, "Keys"));
+    sp.instruments.push(InstrumentInstance {
+        id: 1,
+        name: "Keys".into(),
+        rack: RackPatch::default_synth(),
+        channel: 1,
+    });
+    sp.lanes.push(Lane::new(1, "Keys", 1));
+    // Odd step 15 with sub-step offset 0.8 + Swing 0.35 = 1.15 carries over into step 16.
+    sp.nodes.push(Node::named(
+        22,
+        "PickupOdd",
+        NodeBody::Notes {
+            length_steps: 16,
+            events: vec![NoteEvent::degree(15, 1).with_offset(0.8)],
+        },
+    ));
+    sp.nodes.push(Node::named(
+        23,
+        "SwungPickup",
+        NodeBody::Apply {
+            op: TransformOp::Swing { amount: 0.35 },
+            bypassed: false,
+            main: 22,
+            side: Vec::new(),
+        },
+    ));
+    // Section 1 starts at step 16 (`16..32`) with conductor `root_midi = 67` (G4)
+    // and a 1-step pickup item (`start_step: -1, length_steps: 5` -> song steps `15..20`).
+    let mut sec = Section::new(1, "Chorus", 16);
+    sec.conductor.key = Some(Key {
+        root_midi: 67,
+        scale: sp.scale.clone(),
+    });
+    let mut pickup_pl = Placement::new(1, 23, -1, 5);
+    pickup_pl.context = ContextMode::Own;
+    sec.items.push(Item::Play {
+        lane: 1,
+        placement: pickup_pl,
+    });
+    sp.sections.push(sec);
+    sp.instances.push(SectionInstance::new(1, 1, 16));
+
+    // Under `ContextMode::Own`, the pickup step 15 belongs to Chorus (`root_midi = 67`),
+    // so when swing pushes it into step 16 its `prev_ctx` resolves degree 1 as G4 (67).
+    let score_own = sp.compile_with_flags(&LiveFlags::default()).unwrap();
+    let (s16, e16) = score_own.step_ranges[16];
+    assert_eq!(
+        e16 - s16,
+        1,
+        "swung pickup step 15 must carry over into step 16"
+    );
+    assert_eq!(score_own.events[s16 as usize].midi, 67);
+
+    // Under `ContextMode::Follow`, pickup step 15 precedes Chorus and reads Song root C4 (60).
+    if let Item::Play { placement, .. } = &mut sp.sections[0].items[0] {
+        placement.context = ContextMode::Follow;
+    }
+    let score_follow = sp.compile_with_flags(&LiveFlags::default()).unwrap();
+    let (s16_f, e16_f) = score_follow.step_ranges[16];
+    assert_eq!(e16_f - s16_f, 1);
+    assert_eq!(score_follow.events[s16_f as usize].midi, 60);
+}

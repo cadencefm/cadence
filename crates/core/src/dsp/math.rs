@@ -932,10 +932,15 @@ pub fn quantize_pcm_i16(sample: f32) -> i16 {
     (sanitize_sample(sample).clamp(-1.0, 1.0) * f32::from(i16::MAX)).round() as i16
 }
 
+/// Authoritative musical tempo bounds (`20.0..=300.0 BPM`) shared across DSP, score, and config.
+pub const MIN_TEMPO_BPM: f64 = 20.0;
+pub const MAX_TEMPO_BPM: f64 = 300.0;
+pub const DEFAULT_TEMPO_BPM: f64 = 120.0;
+
 /// Duration in seconds of one 16th-note step (`15.0 / bpm`) for `bpm` clamped to `20..=300 BPM`.
 #[inline]
 pub fn step_seconds_at_bpm(bpm: f64) -> f64 {
-    let clamped = sanitize_clamp_f64(bpm, 20.0, 300.0, 120.0);
+    let clamped = sanitize_clamp_f64(bpm, MIN_TEMPO_BPM, MAX_TEMPO_BPM, DEFAULT_TEMPO_BPM);
     15.0 / clamped
 }
 

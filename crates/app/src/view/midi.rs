@@ -679,13 +679,6 @@ impl App {
             None => "Manual offset on top of hardware buffer latency · Enter exact".into(),
         };
 
-        let cue_value = self
-            .config
-            .audio_cue_device
-            .clone()
-            .unwrap_or_else(|| "Off".into());
-        let cue_detail = "Reserved · future cue bus · e edit: h/l cycle · Enter pick".to_string();
-
         let rate_value = match self.config.audio_sample_rate {
             Some(sr) => format_sample_rate(sr),
             None => "Auto (Device)".into(),
@@ -750,11 +743,6 @@ impl App {
                         latency_trim_value.clone(),
                         latency_trim_detail.clone(),
                         self.config.audio_input_latency_ms.abs() > 0.01,
-                    ),
-                    AudioDeckRow::CueOut => (
-                        cue_value.clone(),
-                        cue_detail.clone(),
-                        self.config.audio_cue_device.is_some(),
                     ),
                     AudioDeckRow::SampleRate => (
                         rate_value.clone(),

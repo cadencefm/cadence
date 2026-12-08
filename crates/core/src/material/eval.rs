@@ -22,6 +22,8 @@ pub struct EvalContext<'a> {
     pub scale: &'a [i8],
     pub harmony: i16,
     pub song_step: Option<u64>,
+    pub context_mode: ContextMode,
+    pub sheet_owner: Option<InstanceAt>,
     pub live_values: &'a [(ParamAddress, f32)],
 }
 
@@ -479,8 +481,9 @@ impl Project {
         live_values: &[(ParamAddress, f32)],
     ) -> Option<f32> {
         if address.is_channel_gain() && self.driver(address).is_some() {
-            let scale = lookup_live_value(live_values, address)
-                .or_else(|| song_step.and_then(|step| self.direct_mod_at(address, step)));
+            let scale = lookup_live_value(live_values, address).or_else(|| {
+                song_step.and_then(|step| self.direct_mod_at(address, step, live_values))
+            });
             let has_section = song_step
                 .and_then(|step| self.section_value_at(address, step))
                 .is_some();
@@ -500,7 +503,7 @@ impl Project {
             return self.denormalize_param(address, norm);
         }
         if let Some(step) = song_step {
-            if let Some(norm) = self.direct_mod_at(address, step) {
+            if let Some(norm) = self.direct_mod_at(address, step, live_values) {
                 return self.denormalize_param(address, norm);
             }
             if let Some(native) = self.section_value_at(address, step) {
@@ -527,10 +530,31 @@ impl Project {
         inherits: Inheritance,
         live_values: &'a [(ParamAddress, f32)],
     ) -> EvalContext<'a> {
+        self.context_for_placement(
+            song_step,
+            ContextMode::Follow,
+            None,
+            anchor,
+            inherits,
+            live_values,
+        )
+    }
+
+    /// Context for a placement or item sounding at `song_step`, preserving its authored
+    /// `context_mode` and `sheet_owner` across preceding-step `Swing`/`Ratchet` carry-over.
+    pub fn context_for_placement<'a>(
+        &'a self,
+        song_step: u64,
+        context_mode: ContextMode,
+        sheet_owner: Option<InstanceAt>,
+        anchor: ConductorAnchor,
+        inherits: Inheritance,
+        live_values: &'a [(ParamAddress, f32)],
+    ) -> EvalContext<'a> {
         let (root_midi, scale) = self.key_for(song_step, anchor);
         let harmony = match self.harmony_for(song_step, anchor) {
             Some((curve, time)) if inherits.harmony => self
-                .value_inner(curve, time as f64)
+                .value_inner_at(curve, time as f64, Some(song_step), live_values)
                 .map_or(0, |degrees| degrees.round() as i16),
             _ => 0,
         };
@@ -539,7 +563,34 @@ impl Project {
             scale,
             harmony,
             song_step: Some(song_step),
+            context_mode,
+            sheet_owner,
             live_values,
+        }
+    }
+
+    /// Resolve the preceding-step evaluation context (`time - 1`, `song_step - 1`) for
+    /// `Swing`/`Ratchet` carry-over, honoring `ctx.context_mode` (`Follow`, `Own`, or
+    /// `Instance`) across section boundaries.
+    pub(super) fn prev_step_eval_context<'a>(
+        &'a self,
+        ctx: &EvalContext<'a>,
+        child: Id,
+        time: i64,
+    ) -> Option<EvalContext<'a>> {
+        match ctx.song_step {
+            Some(s) => s.checked_sub(1).map(|prev_step| {
+                let anchor = self.conductor_owner(prev_step, ctx.context_mode, ctx.sheet_owner);
+                self.context_for_placement(
+                    prev_step,
+                    ctx.context_mode,
+                    ctx.sheet_owner,
+                    anchor,
+                    self.inheritance(child),
+                    ctx.live_values,
+                )
+            }),
+            None => (time > 0).then_some(*ctx),
         }
     }
 
@@ -550,6 +601,8 @@ impl Project {
             scale: &self.scale,
             harmony: 0,
             song_step: None,
+            context_mode: ContextMode::Follow,
+            sheet_owner: None,
             live_values: &[],
         }
     }
@@ -667,33 +720,76 @@ impl Project {
         }
     }
 
-    /// Normalize a native-unit `value` for `address` into `0.0..=1.0`.
-    pub fn normalize_param_native(&self, address: ParamAddress, native: f32) -> Option<f32> {
+    /// True when `address` refers to an existing entity and supported parameter in this project.
+    pub fn param_address_exists(&self, address: ParamAddress) -> bool {
         match address {
-            ParamAddress::Rack { instrument, param } => {
-                self.instrument(instrument)?;
-                Some(param.normalize(native))
-            }
+            ParamAddress::Rack { instrument, .. } => self.instrument(instrument).is_some(),
             ParamAddress::Zone {
-                instrument,
-                zone,
-                param,
-            } => {
-                self.instrument(instrument)?.rack.zone(zone)?;
-                Some(param.normalize(native))
-            }
+                instrument, zone, ..
+            } => self
+                .instrument(instrument)
+                .and_then(|i| i.rack.zone(zone))
+                .is_some(),
             ParamAddress::Module {
                 instrument,
                 zone,
                 module,
                 param,
-            } => {
-                self.instrument(instrument)?
-                    .rack
-                    .zone(zone)?
-                    .module(module)?;
-                param.normalize_with_frames(native, 0)
+            } => self
+                .instrument(instrument)
+                .and_then(|i| i.rack.zone(zone))
+                .and_then(|z| z.module(module))
+                .is_some_and(|m| m.kind.supports_param(param)),
+            ParamAddress::Cable {
+                instrument,
+                zone,
+                cable,
+            } => self
+                .instrument(instrument)
+                .and_then(|i| i.rack.zone(zone))
+                .and_then(|z| {
+                    let c = z.cable(cable)?;
+                    z.module(c.to_module)
+                })
+                .is_some(),
+            ParamAddress::Channel { channel, .. } => match channel {
+                ChannelRef::Master => true,
+                ChannelRef::Channel(id) => self.channel(id).is_some(),
+            },
+            ParamAddress::Send { channel, target } => {
+                let ChannelRef::Channel(id) = channel else {
+                    return false;
+                };
+                self.channel(id)
+                    .is_some_and(|src| src.kind != ChannelKind::Return)
+                    && self
+                        .channel(target)
+                        .is_some_and(|dst| dst.kind == ChannelKind::Return)
             }
+            ParamAddress::Effect { device, param } => self
+                .device(device)
+                .is_some_and(|(_, dev)| dev.supports_param(param)),
+            ParamAddress::Macro { index } => self.macro_control(index).is_some(),
+            ParamAddress::Node { node, param } => self
+                .node(node)
+                .and_then(|n| n.body.read_param(param))
+                .is_some(),
+            ParamAddress::Lane { lane, .. } => self.lane(lane).is_some(),
+            ParamAddress::Placement { placement, .. } => self.any_placement(placement).is_some(),
+            ParamAddress::Song { .. } => true,
+            ParamAddress::Section { section, .. } => self.section(section).is_some(),
+        }
+    }
+
+    /// Normalize a native-unit `value` for `address` into `0.0..=1.0`.
+    pub fn normalize_param_native(&self, address: ParamAddress, native: f32) -> Option<f32> {
+        if !self.param_address_exists(address) {
+            return None;
+        }
+        match address {
+            ParamAddress::Rack { param, .. } => Some(param.normalize(native)),
+            ParamAddress::Zone { param, .. } => Some(param.normalize(native)),
+            ParamAddress::Module { param, .. } => param.normalize_with_frames(native, 0),
             ParamAddress::Cable {
                 instrument,
                 zone,
@@ -731,17 +827,10 @@ impl Project {
         native: f32,
         total_frames: usize,
     ) -> Option<f32> {
-        if let ParamAddress::Module {
-            instrument,
-            zone,
-            module,
-            param,
-        } = address
-        {
-            self.instrument(instrument)?
-                .rack
-                .zone(zone)?
-                .module(module)?;
+        if !self.param_address_exists(address) {
+            return None;
+        }
+        if let ParamAddress::Module { param, .. } = address {
             return param.normalize_with_frames(native, total_frames);
         }
         self.normalize_param_native(address, native)
@@ -760,31 +849,13 @@ impl Project {
         norm: f32,
         total_frames: usize,
     ) -> Option<f32> {
+        if !self.param_address_exists(address) {
+            return None;
+        }
         match address {
-            ParamAddress::Rack { instrument, param } => {
-                self.instrument(instrument)?;
-                Some(param.denormalize(norm))
-            }
-            ParamAddress::Zone {
-                instrument,
-                zone,
-                param,
-            } => {
-                self.instrument(instrument)?.rack.zone(zone)?;
-                Some(param.denormalize(norm))
-            }
-            ParamAddress::Module {
-                instrument,
-                zone,
-                module,
-                param,
-            } => {
-                self.instrument(instrument)?
-                    .rack
-                    .zone(zone)?
-                    .module(module)?;
-                param.denormalize_with_frames(norm, total_frames)
-            }
+            ParamAddress::Rack { param, .. } => Some(param.denormalize(norm)),
+            ParamAddress::Zone { param, .. } => Some(param.denormalize(norm)),
+            ParamAddress::Module { param, .. } => param.denormalize_with_frames(norm, total_frames),
             ParamAddress::Cable {
                 instrument,
                 zone,
@@ -814,12 +885,36 @@ impl Project {
         }
     }
 
-    fn direct_mod_at(&self, address: ParamAddress, song_step: u64) -> Option<f32> {
+    fn direct_mod_at(
+        &self,
+        address: ParamAddress,
+        song_step: u64,
+        live_values: &[(ParamAddress, f32)],
+    ) -> Option<f32> {
+        self.direct_mod_at_depth(address, song_step, live_values, 0)
+    }
+
+    fn direct_mod_at_depth(
+        &self,
+        address: ParamAddress,
+        song_step: u64,
+        live_values: &[(ParamAddress, f32)],
+        depth: usize,
+    ) -> Option<f32> {
+        if depth >= MAX_DEPTH {
+            return None;
+        }
         let m = self.driver(address)?;
-        self.value_inner(m.node, song_step as f64)
-            .ok()
-            .filter(|v| v.is_finite())
-            .map(|v| v.clamp(0.0, 1.0))
+        self.value_inner_depth(
+            m.node,
+            song_step as f64,
+            Some(song_step),
+            live_values,
+            depth + 1,
+        )
+        .ok()
+        .filter(|v| v.is_finite())
+        .map(|v| v.clamp(0.0, 1.0))
     }
 
     fn macro_fanout_at(
@@ -865,7 +960,9 @@ impl Project {
             let trim =
                 self.resolve_channel_fader_trim_native_at(address, song_step, live_values)?;
             let scale = lookup_live_value(live_values, address)
-                .or_else(|| song_step.and_then(|step| self.direct_mod_at(address, step)))
+                .or_else(|| {
+                    song_step.and_then(|step| self.direct_mod_at(address, step, live_values))
+                })
                 .unwrap_or(1.0);
             let effective = (trim * scale).clamp(0.0, crate::mixer::MAX_CHANNEL_GAIN);
             return Some(ChannelParam::Gain.normalize(effective));
@@ -874,7 +971,7 @@ impl Project {
             return Some(norm);
         }
         if let Some(step) = song_step {
-            if let Some(norm) = self.direct_mod_at(address, step) {
+            if let Some(norm) = self.direct_mod_at(address, step, live_values) {
                 return Some(norm);
             }
             if let Some(native) = self.section_value_at(address, step) {
@@ -917,15 +1014,27 @@ impl Project {
         param: NodeParam,
         written: f32,
     ) -> f32 {
+        self.effective_node_param_at(ctx.song_step, ctx.live_values, node, param, written, 0)
+    }
+
+    pub(crate) fn effective_node_param_at(
+        &self,
+        song_step: Option<u64>,
+        live_values: &[(ParamAddress, f32)],
+        node: Id,
+        param: NodeParam,
+        written: f32,
+        depth: usize,
+    ) -> f32 {
         let addr = ParamAddress::Node { node, param };
-        if !ctx.live_values.is_empty() {
-            if let Some(norm) = lookup_live_value(ctx.live_values, addr) {
+        if !live_values.is_empty() {
+            if let Some(norm) = lookup_live_value(live_values, addr) {
                 return param.denormalize(norm);
             }
         }
-        if let Some(step) = ctx.song_step {
+        if let Some(step) = song_step {
             if !self.modulations.is_empty() {
-                if let Some(norm) = self.direct_mod_at(addr, step) {
+                if let Some(norm) = self.direct_mod_at_depth(addr, step, live_values, depth) {
                     return param.denormalize(norm);
                 }
             }
@@ -935,8 +1044,8 @@ impl Project {
                 }
             }
         }
-        if !self.macros.is_empty() {
-            if let Some(norm) = self.macro_fanout_at(addr, ctx.song_step, ctx.live_values) {
+        if !self.macros.is_empty() && depth < MAX_DEPTH {
+            if let Some(norm) = self.macro_fanout_at(addr, song_step, live_values) {
                 return param.denormalize(norm);
             }
         }
@@ -1018,7 +1127,12 @@ impl Project {
             return Ok(value);
         }
         if matches!(ntype, NodeType::Values(_)) {
-            let value = NodeValue::Value(self.value_inner(id, time as f64)?);
+            let value = NodeValue::Value(self.value_inner_at(
+                id,
+                time as f64,
+                ctx.song_step,
+                ctx.live_values,
+            )?);
             if depth > 0 {
                 memo.node_values.insert(key, value.clone());
             }
@@ -1079,10 +1193,8 @@ impl Project {
                             )?
                         }
                         TransformOp::Reverse => {
-                            let period = self.cached_node_period(*main, memo)? as i64;
-                            let cycle = time.div_euclid(period);
-                            let idx = time.rem_euclid(period);
-                            let rev = cycle * period + (period - 1 - idx);
+                            let period = self.cached_node_period(*main, memo)?;
+                            let rev = reverse_step_i64(time, period);
                             self.evaluate_memoized(ctx, *main, rev, depth + 1, memo)?
                         }
                         TransformOp::Chance { probability, seed } => {
@@ -1147,10 +1259,27 @@ impl Project {
     }
 
     pub(crate) fn value_inner(&self, id: Id, time: f64) -> Result<f32> {
-        self.value_inner_depth(id, time, 0)
+        self.value_inner_depth(id, time, None, &[], 0)
     }
 
-    fn value_inner_depth(&self, id: Id, time: f64, depth: usize) -> Result<f32> {
+    pub(crate) fn value_inner_at(
+        &self,
+        id: Id,
+        time: f64,
+        song_step: Option<u64>,
+        live_values: &[(ParamAddress, f32)],
+    ) -> Result<f32> {
+        self.value_inner_depth(id, time, song_step, live_values, 0)
+    }
+
+    fn value_inner_depth(
+        &self,
+        id: Id,
+        time: f64,
+        song_step: Option<u64>,
+        live_values: &[(ParamAddress, f32)],
+        depth: usize,
+    ) -> Result<f32> {
         ensure!(depth < MAX_DEPTH, "Node depth exceeds {MAX_DEPTH}");
         let node = self.node(id).context("Value source is missing")?;
         match &node.body {
@@ -1186,28 +1315,45 @@ impl Project {
                 side,
             } => {
                 if *bypassed && op.can_bypass() {
-                    return self.value_inner_depth(*main, time, depth + 1);
+                    return self.value_inner_depth(*main, time, song_step, live_values, depth + 1);
                 }
                 match op {
                     TransformOp::Shift { steps } => {
-                        self.value_inner_depth(*main, time - f64::from(*steps), depth + 1)
+                        let effective_steps = self
+                            .effective_node_param_at(
+                                song_step,
+                                live_values,
+                                id,
+                                NodeParam::ShiftSteps,
+                                *steps as f32,
+                                depth + 1,
+                            )
+                            .round();
+                        self.value_inner_depth(
+                            *main,
+                            time - f64::from(effective_steps),
+                            song_step,
+                            live_values,
+                            depth + 1,
+                        )
                     }
-                    TransformOp::TimeScale { num, den } => {
-                        let rate = f64::from((*num).max(1)) / f64::from((*den).max(1));
-                        self.value_inner_depth(*main, time * rate, depth + 1)
-                    }
+                    TransformOp::TimeScale { num, den } => self.value_inner_depth(
+                        *main,
+                        timescale_time_f64(time, *num, *den),
+                        song_step,
+                        live_values,
+                        depth + 1,
+                    ),
                     TransformOp::Reverse => {
-                        let period = self.node_period(*main)? as f64;
-                        let cycle = (time / period).floor();
-                        let idx = time.rem_euclid(period);
-                        let rev_in_period = if self.value_mode(*main)? == ValueMode::Ramp {
-                            (period - 1.0 - idx).rem_euclid(period)
-                        } else {
-                            let step = idx.floor();
-                            let frac = idx - step;
-                            (period - 1.0 - step).rem_euclid(period) + frac
-                        };
-                        self.value_inner_depth(*main, cycle * period + rev_in_period, depth + 1)
+                        let period = self.node_period(*main)?;
+                        let is_ramp = self.value_mode(*main)? == ValueMode::Ramp;
+                        self.value_inner_depth(
+                            *main,
+                            reverse_time_f64(time, period, is_ramp),
+                            song_step,
+                            live_values,
+                            depth + 1,
+                        )
                     }
                     TransformOp::Every { interval } => {
                         let alt = *side
@@ -1215,11 +1361,11 @@ impl Project {
                             .context("Every transform requires an alternative side node")?;
                         let target =
                             self.resolve_every_target(*interval, *main, alt, time.floor() as i64)?;
-                        self.value_inner_depth(target, time, depth + 1)
+                        self.value_inner_depth(target, time, song_step, live_values, depth + 1)
                     }
                     TransformOp::Concat => {
                         let (chosen, rem) = self.resolve_concat_time(*main, side, time)?;
-                        self.value_inner_depth(chosen, rem, depth + 1)
+                        self.value_inner_depth(chosen, rem, song_step, live_values, depth + 1)
                     }
                     _ => bail!("Expected a value node"),
                 }
@@ -1382,7 +1528,7 @@ impl Project {
         })
     }
 
-    pub(super) fn resolve_every_target(
+    pub(crate) fn resolve_every_target(
         &self,
         interval: u16,
         base: Id,
@@ -1433,7 +1579,12 @@ impl Project {
         Ok((main, rem))
     }
 
-    fn resolve_concat_time(&self, main: Id, side: &[Id], time: f64) -> Result<(Id, f64)> {
+    pub(crate) fn resolve_concat_time(
+        &self,
+        main: Id,
+        side: &[Id],
+        time: f64,
+    ) -> Result<(Id, f64)> {
         let mut periods = Vec::with_capacity(1 + side.len());
         let mut total = 0.0_f64;
         for id in std::iter::once(main).chain(side.iter().copied()) {
@@ -1449,6 +1600,36 @@ impl Project {
             rem -= p;
         }
         Ok((main, rem))
+    }
+
+    /// Map an integer clock `time` onto every child `(child_id, child_time)` of a `Concat` node.
+    pub(crate) fn concat_child_times(
+        &self,
+        main: Id,
+        side: &[Id],
+        time: i64,
+    ) -> Result<Vec<(Id, i64)>> {
+        let count = 1 + side.len();
+        let mut periods = Vec::with_capacity(count);
+        let mut total = 0i64;
+        for child in std::iter::once(main).chain(side.iter().copied()) {
+            let p = self.node_period(child)? as i64;
+            periods.push((child, p));
+            total += p;
+        }
+        let rem = time.rem_euclid(total.max(1));
+        let mut acc = 0i64;
+        let mut out = Vec::with_capacity(count);
+        for (child, p) in periods {
+            let child_time = if rem >= acc && rem < acc + p {
+                rem - acc
+            } else {
+                time - acc
+            };
+            acc += p;
+            out.push((child, child_time));
+        }
+        Ok(out)
     }
 
     /// Visit every incoming pointer to a node across placements (Song/Section/Instance),
@@ -1990,12 +2171,73 @@ pub(super) fn shift_degrees(event: &mut NoteEvent, offset: i16) {
     }
 }
 
-fn every_target_for_period(interval: u16, base: Id, alt: Id, period: i64, step_time: i64) -> Id {
-    let cycle = step_time.div_euclid(period);
+pub(crate) fn every_target_for_period(
+    interval: u16,
+    base: Id,
+    alt: Id,
+    period: i64,
+    step_time: i64,
+) -> Id {
+    let cycle = step_time.div_euclid(period.max(1));
     let iv = i64::from(interval.max(1));
     if cycle.rem_euclid(iv) == iv - 1 {
         alt
     } else {
         base
     }
+}
+
+#[inline]
+pub(crate) fn reverse_step_i64(time: i64, period: u64) -> i64 {
+    let p = (period.max(1)) as i64;
+    let cycle = time.div_euclid(p);
+    let idx = time.rem_euclid(p);
+    cycle * p + (p - 1 - idx)
+}
+
+#[inline]
+pub(crate) fn reverse_step_pair_i64(time: i64, period: u64) -> (i64, i64) {
+    let p = (period.max(1)) as i64;
+    let cycle = time.div_euclid(p);
+    let idx = time.rem_euclid(p);
+    let rev_zero = cycle * p + (p - 1 - idx);
+    let rev_frac = cycle * p + (p - 2 - idx).rem_euclid(p);
+    (rev_zero, rev_frac)
+}
+
+#[inline]
+pub(crate) fn reverse_time_f64(time: f64, period: u64, ramp: bool) -> f64 {
+    let p = (period.max(1)) as f64;
+    let cycle = (time / p).floor();
+    let idx = time.rem_euclid(p);
+    let rev_in_period = if ramp {
+        (p - 1.0 - idx).rem_euclid(p)
+    } else {
+        let step = idx.floor();
+        let frac = idx - step;
+        (p - 1.0 - step).rem_euclid(p) + frac
+    };
+    cycle * p + rev_in_period
+}
+
+#[inline]
+pub(crate) fn timescale_step_i64(time: i64, num: u16, den: u16) -> i64 {
+    (i128::from(time) * i128::from(num.max(1))).div_euclid(i128::from(den.max(1))) as i64
+}
+
+#[inline]
+pub(crate) fn timescale_time_f64(time: f64, num: u16, den: u16) -> f64 {
+    (time * f64::from(num.max(1))) / f64::from(den.max(1))
+}
+
+#[inline]
+pub(crate) fn timescale_window(time: i64, num: u16, den: u16) -> (f64, f64, f64, i64, i64) {
+    let n = f64::from(num.max(1));
+    let d = f64::from(den.max(1));
+    let rate = n / d;
+    let src_start = (time as f64 * n) / d;
+    let src_end = ((time + 1) as f64 * n) / d;
+    let first_step = (src_start - 1e-6).floor() as i64;
+    let last_step = (src_end - 1e-6).floor() as i64;
+    (rate, src_start, src_end, first_step, last_step)
 }

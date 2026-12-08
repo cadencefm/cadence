@@ -16,7 +16,8 @@ use std::{
 
 static ATOMIC_COUNTER: AtomicU64 = AtomicU64::new(0);
 static TAKE_COUNTER: AtomicU64 = AtomicU64::new(0);
-pub const MAX_RECOVERY_BYTES: u64 = 16 * 1024 * 1024;
+pub const MAX_PROJECT_BYTES: u64 = 16 * 1024 * 1024;
+pub const MAX_RECOVERY_BYTES: u64 = MAX_PROJECT_BYTES;
 pub const DEFAULT_UNKEPT_TAKES: usize = 20;
 
 /// Read a file up to `max_bytes`, failing before allocating unbounded memory.
@@ -132,6 +133,90 @@ pub fn read_dir_entries(path: &Path) -> Result<Vec<DirEntryInfo>> {
         });
     }
     Ok(entries)
+}
+
+/// Shared symlink-cycle-safe, item-bounded recursive directory walker used by
+/// [`crate::presets::PresetCatalog`] and [`crate::sampler::SampleLibrary`].
+///
+/// Tracks canonicalized visited directories across roots so cyclic symlinks or
+/// overlapping search roots are never re-entered, caps total directory entries
+/// inspected across all roots to `max_items`, and yields each regular/symlinked
+/// file along with its resolved canonical path without redundant per-file `canonicalize`
+/// syscalls for regular files.
+pub(crate) struct BoundedFileWalker {
+    visited_dirs: std::collections::HashSet<PathBuf>,
+    scanned_items: usize,
+    max_items: usize,
+    pub(crate) hit_item_limit: bool,
+}
+
+impl BoundedFileWalker {
+    pub(crate) fn new(max_items: usize) -> Self {
+        Self {
+            visited_dirs: std::collections::HashSet::new(),
+            scanned_items: 0,
+            max_items,
+            hit_item_limit: false,
+        }
+    }
+
+    /// Walk `root` in deterministic lexicographic order, calling `on_file(path, canonical_path)`.
+    /// Returning `std::ops::ControlFlow::Break(())` stops traversal immediately.
+    pub(crate) fn walk_root(
+        &mut self,
+        root: &Path,
+        mut on_file: impl FnMut(PathBuf, PathBuf) -> std::ops::ControlFlow<()>,
+    ) -> std::ops::ControlFlow<()> {
+        let mut stack = vec![root.to_path_buf()];
+        while let Some(dir) = stack.pop() {
+            let Ok(real_dir) = dir.canonicalize() else {
+                continue;
+            };
+            if !self.visited_dirs.insert(real_dir.clone()) {
+                continue;
+            }
+            let Ok(read_dir) = fs::read_dir(&dir) else {
+                continue;
+            };
+            let remaining = self.max_items.saturating_sub(self.scanned_items);
+            let mut children: Vec<PathBuf> = read_dir
+                .flatten()
+                .take(remaining.saturating_add(1))
+                .map(|entry| entry.path())
+                .collect();
+            let hit_limit_here = children.len() > remaining;
+            if hit_limit_here {
+                children.truncate(remaining);
+                self.hit_item_limit = true;
+            }
+            self.scanned_items = self.scanned_items.saturating_add(children.len());
+            children.sort();
+            for child in children {
+                let Ok(meta) = fs::symlink_metadata(&child) else {
+                    continue;
+                };
+                if meta.file_type().is_dir() {
+                    stack.push(child);
+                } else if child.is_file() {
+                    let canonical_child = if meta.file_type().is_symlink() {
+                        child.canonicalize().unwrap_or_else(|_| child.clone())
+                    } else if let Some(fname) = child.file_name() {
+                        real_dir.join(fname)
+                    } else {
+                        child.clone()
+                    };
+                    if on_file(child, canonical_child).is_break() {
+                        return std::ops::ControlFlow::Break(());
+                    }
+                }
+            }
+            if hit_limit_here || self.scanned_items >= self.max_items {
+                self.hit_item_limit = true;
+                return std::ops::ControlFlow::Break(());
+            }
+        }
+        std::ops::ControlFlow::Continue(())
+    }
 }
 
 /// Write raw `payload` bytes atomically through a sibling temp file, refusing

@@ -92,10 +92,10 @@ fn resolve_loop_bounds(
 /// crossfaded `PingPong` looping.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SamplerCursor {
-    pub pos: f64,
-    pub pingpong_dir: f64,
-    pub pingpong_entered: bool,
-    pub playing: bool,
+    pos: f64,
+    pingpong_dir: f64,
+    pingpong_entered: bool,
+    playing: bool,
 }
 
 impl Default for SamplerCursor {
@@ -126,6 +126,12 @@ impl SamplerCursor {
     #[inline]
     pub const fn is_playing(self) -> bool {
         self.playing
+    }
+
+    /// Current source-frame position of the playback head.
+    #[inline]
+    pub const fn position(self) -> f64 {
+        self.pos
     }
 
     #[inline]

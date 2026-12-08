@@ -783,9 +783,18 @@ impl Project {
         let ctx = match source.song_step {
             Some(song_step) => {
                 let owner = self.conductor_owner(song_step, context, source.owner);
-                self.context_for(song_step, owner, inherits, live_values)
+                self.context_for_placement(
+                    song_step,
+                    context,
+                    source.owner,
+                    owner,
+                    inherits,
+                    live_values,
+                )
             }
             None => EvalContext {
+                context_mode: context,
+                sheet_owner: source.owner,
                 live_values,
                 ..self.definition_context()
             },
@@ -1264,7 +1273,7 @@ fn write_sound_automation_into<'a>(
                 } else {
                     statics
                 };
-                let raw = source.value_inner(m.node, step as f64)?;
+                let raw = source.value_inner_at(m.node, step as f64, song_step_opt, live)?;
                 if raw.is_finite() {
                     raw.clamp(0.0, 1.0)
                 } else {

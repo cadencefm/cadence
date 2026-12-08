@@ -2,7 +2,7 @@
 
 use super::{BarMap, LiveTiming, MacroControl};
 use crate::mixer::{
-    Channel, ChannelRef, ChannelSend, Duck, EffectDevice, EffectKind, MasterChannel,
+    Channel, ChannelRef, ChannelSend, ChannelStrip, Duck, EffectDevice, EffectKind, MasterChannel,
 };
 use crate::music::{EndRule, NoteEvent, StepChange, TimeSignature};
 use crate::params::{
@@ -43,7 +43,8 @@ pub const ARP_RATE: RangeInclusive<u8> = 1..=4;
 pub const TRANSPOSE_SEMITONES: RangeInclusive<i16> = -96..=96;
 pub const DEGREE_OFFSET: RangeInclusive<i16> = -63..=63;
 pub const VELOCITY_SCALE: RangeInclusive<f32> = 0.0..=2.0;
-pub const TEMPO_BPM: RangeInclusive<f64> = 20.0..=300.0;
+pub const TEMPO_BPM: RangeInclusive<f64> =
+    crate::dsp::math::MIN_TEMPO_BPM..=crate::dsp::math::MAX_TEMPO_BPM;
 pub const SHIFT_STEPS: RangeInclusive<i32> = -64..=64;
 
 pub type Id = u64;
@@ -170,41 +171,12 @@ pub struct ValuePoint {
     pub value: f32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ArpMode {
-    Up,
-    Down,
-    UpDown,
-    Random,
-}
-
-impl ArpMode {
-    pub const ALL: [Self; 4] = [Self::Up, Self::Down, Self::UpDown, Self::Random];
-
-    pub fn parse(s: &str) -> Option<Self> {
-        match s.trim().to_ascii_lowercase().as_str() {
-            "up" | "u" => Some(Self::Up),
-            "down" | "dn" | "d" => Some(Self::Down),
-            "updown" | "up_down" | "ud" | "pingpong" => Some(Self::UpDown),
-            "random" | "rand" | "rnd" | "r" => Some(Self::Random),
-            _ => None,
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Up => "up",
-            Self::Down => "down",
-            Self::UpDown => "up-down",
-            Self::Random => "random",
-        }
-    }
-
-    pub fn cycle(self, delta: i32) -> Self {
-        let idx = Self::ALL.iter().position(|&m| m == self).unwrap_or(0) as isize;
-        let len = Self::ALL.len() as isize;
-        Self::ALL[(idx + delta as isize).rem_euclid(len) as usize]
+crate::define_choice_enum! {
+    pub enum ArpMode [array] {
+        Up => ("up", "up", ["u"]),
+        Down => ("down", "down", ["dn", "d"]),
+        UpDown => ("up_down", "up-down", ["updown", "ud", "pingpong"]),
+        Random => ("random", "random", ["rand", "rnd", "r"]),
     }
 }
 
@@ -351,26 +323,17 @@ pub struct InstrumentInstance {
     pub channel: Id,
 }
 
-/// The clock a placement or launch slot reads its node on.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PhaseMode {
-    /// Counts on the song's clock, so the material keeps its place against the song.
-    #[default]
-    Song,
-    /// Counts from the first step of the section instance, so every instance sounds the same.
-    Section,
-    /// Counts from the placement's or launch's own first step.
-    Restart,
-}
-
-impl PhaseMode {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Song => "Song",
-            Self::Section => "Section",
-            Self::Restart => "Restart",
-        }
+crate::define_choice_enum! {
+    /// The clock a placement or launch slot reads its node on.
+    #[derive(Default)]
+    pub enum PhaseMode [array] {
+        /// Counts on the song's clock, so the material keeps its place against the song.
+        #[default]
+        Song => ("song", "Song"),
+        /// Counts from the first step of the section instance, so every instance sounds the same.
+        Section => ("section", "Section", ["sec"]),
+        /// Counts from the placement's or launch's own first step.
+        Restart => ("restart", "Restart", ["rst"]),
     }
 }
 
@@ -378,14 +341,12 @@ impl std::str::FromStr for PhaseMode {
     type Err = anyhow::Error;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s.trim().to_ascii_lowercase().as_str() {
-            "song" => Ok(Self::Song),
-            "section" | "sec" => Ok(Self::Section),
-            "restart" | "rst" => Ok(Self::Restart),
-            other => {
-                anyhow::bail!("Unknown phase mode '{other}'; expected song, section, or restart")
-            }
-        }
+        Self::parse(s).ok_or_else(|| {
+            anyhow::anyhow!(
+                "Unknown phase mode '{}'; expected song, section, or restart",
+                s.trim()
+            )
+        })
     }
 }
 
@@ -1190,23 +1151,17 @@ impl TransformOp {
     /// increments inside its bounds. `None` when the transform has no scalar nudge parameter.
     pub fn nudged(&self, direction: i32, coarse: bool) -> Option<Self> {
         let mut next = self.clone();
+        if let Some(param) = self.primary_node_param() {
+            if param == NodeParam::RangeLow {
+                return None;
+            }
+            let current = self.read_param(param)?;
+            let dir = direction.clamp(-1, 1) as i8;
+            let stepped = param.nudge_native(current, dir, coarse);
+            next.write_param(param, stepped).ok()?;
+            return Some(next);
+        }
         match &mut next {
-            Self::Transpose { semitones } => {
-                *semitones = step_int(
-                    *semitones,
-                    direction,
-                    if coarse { 12 } else { 1 },
-                    &TRANSPOSE_SEMITONES,
-                );
-            }
-            Self::Velocity { scale } => {
-                *scale = step_unit(
-                    *scale,
-                    direction,
-                    if coarse { 0.20 } else { 0.05 },
-                    &VELOCITY_SCALE,
-                );
-            }
             Self::TimeScale { num, .. } => {
                 *num = step_int(
                     *num,
@@ -1214,33 +1169,7 @@ impl TransformOp {
                     if coarse { 4 } else { 1 },
                     &TIME_SCALE_FACTOR,
                 );
-            }
-            Self::Swing { amount } => {
-                *amount = step_unit(
-                    *amount,
-                    direction,
-                    if coarse { 0.05 } else { 0.01 },
-                    &SWING_AMOUNT,
-                );
-            }
-            Self::Ratchet { count } => {
-                *count = step_int(
-                    *count,
-                    direction,
-                    if coarse { 2 } else { 1 },
-                    &RATCHET_COUNT,
-                );
-            }
-            Self::Shift { steps } => {
-                *steps = step_int(*steps, direction, if coarse { 4 } else { 1 }, &SHIFT_STEPS);
-            }
-            Self::Chance { probability, .. } => {
-                *probability = step_unit(
-                    *probability,
-                    direction,
-                    if coarse { 0.15 } else { 0.05 },
-                    &CHANCE_PROBABILITY,
-                );
+                Some(next)
             }
             Self::Every { interval } => {
                 *interval = step_int(
@@ -1249,19 +1178,10 @@ impl TransformOp {
                     if coarse { 4 } else { 1 },
                     &EVERY_INTERVAL,
                 );
+                Some(next)
             }
-            Self::Arp { rate, .. } => *rate = step_int(*rate, direction, 1, &ARP_RATE),
-            Self::NotesFromValues { degree_offset, .. } => {
-                *degree_offset = step_int(
-                    *degree_offset,
-                    direction,
-                    if coarse { 7 } else { 1 },
-                    &DEGREE_OFFSET,
-                );
-            }
-            _ => return None,
+            _ => None,
         }
-        Some(next)
     }
 
     /// Automatable [`NodeParam`]s exposed by this transform.
@@ -1345,11 +1265,35 @@ impl TransformOp {
             (Self::Arp { rate, .. }, NodeParam::ArpRate) => {
                 *rate = value.round() as u8;
             }
-            (Self::RangeFold { low_midi, .. }, NodeParam::RangeLow) => {
-                *low_midi = value.round() as u8;
+            (
+                Self::RangeFold {
+                    low_midi,
+                    high_midi,
+                },
+                NodeParam::RangeLow,
+            ) => {
+                let next_low = value.round() as u8;
+                anyhow::ensure!(
+                    next_low <= *high_midi,
+                    "RangeFold low_midi ({next_low}) cannot exceed high_midi ({})",
+                    *high_midi
+                );
+                *low_midi = next_low;
             }
-            (Self::RangeFold { high_midi, .. }, NodeParam::RangeHigh) => {
-                *high_midi = value.round() as u8;
+            (
+                Self::RangeFold {
+                    low_midi,
+                    high_midi,
+                },
+                NodeParam::RangeHigh,
+            ) => {
+                let next_high = value.round() as u8;
+                anyhow::ensure!(
+                    *low_midi <= next_high,
+                    "RangeFold high_midi ({next_high}) cannot fall below low_midi ({})",
+                    *low_midi
+                );
+                *high_midi = next_high;
             }
             (Self::NotesFromValues { degree_offset, .. }, NodeParam::DegreeOffset) => {
                 *degree_offset = value.round() as i16;
@@ -1887,6 +1831,46 @@ impl Project {
         self.mixer.channels.iter_mut().find(|x| x.id == id)
     }
 
+    /// Resolve a [`ChannelStrip`] for either [`ChannelRef::Master`] or [`ChannelRef::Channel`].
+    pub fn channel_strip(&self, channel: ChannelRef) -> Option<&ChannelStrip> {
+        match channel {
+            ChannelRef::Master => Some(&self.mixer.master.strip),
+            ChannelRef::Channel(id) => self.channel(id).map(|c| &c.strip),
+        }
+    }
+
+    /// Mutably resolve a [`ChannelStrip`] for either [`ChannelRef::Master`] or [`ChannelRef::Channel`].
+    pub fn channel_strip_mut(&mut self, channel: ChannelRef) -> Option<&mut ChannelStrip> {
+        match channel {
+            ChannelRef::Master => Some(&mut self.mixer.master.strip),
+            ChannelRef::Channel(id) => self.channel_mut(id).map(|c| &mut c.strip),
+        }
+    }
+
+    /// Resolve the insert effect chain slice for either [`ChannelRef::Master`] or [`ChannelRef::Channel`].
+    pub fn channel_inserts(&self, channel: ChannelRef) -> Option<&[EffectDevice]> {
+        match channel {
+            ChannelRef::Master => Some(self.mixer.master.inserts.as_slice()),
+            ChannelRef::Channel(id) => self.channel(id).map(|c| c.inserts.as_slice()),
+        }
+    }
+
+    /// Mutably resolve the insert effect chain `Vec` for either [`ChannelRef::Master`] or [`ChannelRef::Channel`].
+    pub fn channel_inserts_mut(&mut self, channel: ChannelRef) -> Option<&mut Vec<EffectDevice>> {
+        match channel {
+            ChannelRef::Master => Some(&mut self.mixer.master.inserts),
+            ChannelRef::Channel(id) => self.channel_mut(id).map(|c| &mut c.inserts),
+        }
+    }
+
+    /// Resolve the human-readable display name for `channel` (`"Master"` or the channel's authored name).
+    pub fn channel_name(&self, channel: ChannelRef) -> Option<&str> {
+        match channel {
+            ChannelRef::Master => Some("Master"),
+            ChannelRef::Channel(id) => self.channel(id).map(|c| c.name.as_str()),
+        }
+    }
+
     /// Iterate over every mixer insert effect device across all channels and Master.
     pub fn all_inserts(&self) -> impl Iterator<Item = &EffectDevice> {
         self.mixer.all_inserts()
@@ -1920,13 +1904,6 @@ impl Project {
 
     pub fn device_mut(&mut self, id: Id) -> Option<&mut EffectDevice> {
         self.all_inserts_mut().find(|d| d.id == id)
-    }
-
-    pub fn channel_name(&self, channel: ChannelRef) -> Option<&str> {
-        match channel {
-            ChannelRef::Master => Some("Master"),
-            ChannelRef::Channel(id) => self.channel(id).map(|c| c.name.as_str()),
-        }
     }
 
     pub fn macro_control(&self, index: u8) -> Option<&MacroControl> {
@@ -2002,12 +1979,6 @@ where
     let high: i64 = (*bounds.end()).into();
     let moved = value.into() + i64::from(direction) * i64::from(size);
     T::try_from(moved.clamp(low, high)).unwrap_or(value)
-}
-
-/// Move a unit-range parameter `direction * size`, rounded to whole percent, inside `bounds`.
-fn step_unit(value: f32, direction: i32, size: f32, bounds: &RangeInclusive<f32>) -> f32 {
-    let moved = value + direction as f32 * size;
-    ((moved * 100.0).round() / 100.0).clamp(*bounds.start(), *bounds.end())
 }
 
 #[cfg(test)]

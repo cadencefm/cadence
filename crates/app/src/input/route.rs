@@ -173,7 +173,7 @@ impl App {
             ChordVerb::OpenSaveAs => {
                 if self.take_focused() {
                     self.open_file_hub_for_take_save();
-                } else if self.midi_focused() && self.devices.tab == DevicesTab::Midi {
+                } else if self.devices_focused() && self.devices.tab == DevicesTab::Midi {
                     self.open_file_hub_for_midi_profile_save();
                 } else {
                     self.open_file_hub(FileHubTab::Save);
@@ -199,7 +199,7 @@ impl App {
                 Ok(Outcome::default())
             }
             ChordVerb::SaveActive => {
-                if self.midi_focused() {
+                if self.devices_focused() {
                     self.save_config()?;
                     return Ok(Outcome::default());
                 }

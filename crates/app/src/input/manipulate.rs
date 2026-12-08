@@ -119,7 +119,7 @@ impl App {
         if self.sample_deck_focused() {
             return self.nudge_sample_deck(direction, coarse, repeat);
         }
-        if self.midi_focused() {
+        if self.devices_focused() {
             if repeat {
                 return Ok(Outcome::default());
             }
@@ -175,7 +175,7 @@ impl App {
         if self.sample_deck_focused() {
             return self.reset_sample_deck_focused();
         }
-        if self.midi_focused() {
+        if self.devices_focused() {
             return if self.devices.tab == DevicesTab::Audio {
                 self.reset_audio_deck_row()
             } else {

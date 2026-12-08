@@ -468,72 +468,119 @@ impl App {
             _ => None,
         }
     }
+}
 
-    /// Collect all `TransformOp::Control` stages reachable from lanes naming `instrument_id`.
+/// Walk reachable `TransformOp::Control` stages in main-before-side DFS order from `roots`.
+/// When `include_bypassed` is `false`, bypassed bypassable stages are skipped cleanly while
+/// traversing into their `main` input (matching compiler evaluation semantics).
+pub(crate) fn walk_chain_control_stages(
+    project: &Project,
+    roots: impl IntoIterator<Item = Id>,
+    include_bypassed: bool,
+    mut on_control: impl FnMut(Id, &str, Id, bool),
+) {
+    let mut pending: Vec<Id> = roots.into_iter().collect();
+    pending.reverse();
+    let mut seen = HashSet::new();
+    while let Some(node_id) = pending.pop() {
+        if !seen.insert(node_id) {
+            continue;
+        }
+        let Some(node) = project.node(node_id) else {
+            continue;
+        };
+        match &node.body {
+            NodeBody::Apply {
+                op,
+                bypassed,
+                main,
+                side,
+            } => {
+                if *bypassed && op.can_bypass() && !include_bypassed {
+                    pending.push(*main);
+                    continue;
+                }
+                if let TransformOp::Control { target } = op {
+                    if let Some(&curve) = side.first() {
+                        on_control(node.id, target.as_str(), curve, *bypassed);
+                    }
+                }
+                if matches!(
+                    op,
+                    TransformOp::Every { .. } | TransformOp::Concat | TransformOp::Stack
+                ) {
+                    // Push side before main so LIFO pop visits main before side branches.
+                    for &s in side.iter().rev() {
+                        pending.push(s);
+                    }
+                }
+                pending.push(*main);
+            }
+            NodeBody::Variation { base, .. } => pending.push(*base),
+            _ => {}
+        }
+    }
+}
+
+/// Descendant `TransformOp::Control` stage reachable from lanes naming an instrument.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct InstrumentControlStage {
+    pub stage_id: Id,
+    pub target_name: String,
+    pub curve_id: Id,
+    pub bypassed: bool,
+    /// Ordered unique lane names that route through this control stage.
+    pub lane_names: Vec<String>,
+}
+
+impl App {
+    /// Collect all `TransformOp::Control` stages reachable from lanes naming `instrument_id`,
+    /// recording lane provenance so duplicate `Control · <target>` rows can be disambiguated.
     pub(crate) fn instrument_control_stages(
         &self,
         instrument_id: Id,
-    ) -> Vec<(Id, String, Id, bool)> {
+    ) -> Vec<InstrumentControlStage> {
         let project = self.doc.project();
-        let mut lane_ids: Vec<Id> = project
+        let mut by_stage: std::collections::BTreeMap<Id, InstrumentControlStage> =
+            std::collections::BTreeMap::new();
+        for lane in project
             .lanes
             .iter()
             .filter(|l| l.instrument == instrument_id)
-            .map(|l| l.id)
-            .collect();
-        if lane_ids.is_empty() {
-            return Vec::new();
-        }
-        lane_ids.sort_unstable();
-        let mut pending: Vec<Id> = Vec::new();
-        for lane in &project.lanes {
-            if lane.instrument == instrument_id {
-                pending.extend(lane.placements.iter().map(|p| p.node));
-                pending.extend(lane.launch.iter().map(|l| l.node));
-            }
-        }
-        for item in project.sheet_items() {
-            if lane_ids.binary_search(&item.lane()).is_ok() {
-                if let Some(pl) = item.as_play() {
-                    pending.push(pl.node);
-                }
-            }
-        }
-        let mut seen = HashSet::new();
-        let mut out = Vec::new();
-        while let Some(node_id) = pending.pop() {
-            if !seen.insert(node_id) {
-                continue;
-            }
-            let Some(node) = project.node(node_id) else {
-                continue;
-            };
-            match &node.body {
-                NodeBody::Apply {
-                    op,
-                    bypassed,
-                    main,
-                    side,
-                } => {
-                    if let TransformOp::Control { target } = op {
-                        if let Some(&curve) = side.first() {
-                            out.push((node.id, target.clone(), curve, *bypassed));
-                        }
+        {
+            let roots = lane
+                .placements
+                .iter()
+                .map(|p| p.node)
+                .chain(lane.launch.iter().map(|l| l.node))
+                .chain(
+                    project
+                        .sheet_items()
+                        .filter(|item| item.lane() == lane.id)
+                        .filter_map(|item| item.as_play().map(|p| p.node)),
+                );
+            walk_chain_control_stages(
+                project,
+                roots,
+                true,
+                |stage_id, target, curve_id, bypassed| {
+                    let entry =
+                        by_stage
+                            .entry(stage_id)
+                            .or_insert_with(|| InstrumentControlStage {
+                                stage_id,
+                                target_name: target.to_string(),
+                                curve_id,
+                                bypassed,
+                                lane_names: Vec::new(),
+                            });
+                    if !entry.lane_names.contains(&lane.name) {
+                        entry.lane_names.push(lane.name.clone());
                     }
-                    pending.push(*main);
-                    if matches!(
-                        op,
-                        TransformOp::Every { .. } | TransformOp::Concat | TransformOp::Stack
-                    ) {
-                        pending.extend_from_slice(side);
-                    }
-                }
-                NodeBody::Variation { base, .. } => pending.push(*base),
-                _ => {}
-            }
+                },
+            );
         }
-        out.sort_by_key(|(id, _, _, _)| *id);
-        out
+        by_stage.into_values().collect()
     }
 
     fn push_chain_controls(
@@ -881,26 +928,43 @@ impl App {
                             },
                         ));
                     }
-                    for (stage_id, target_name, curve_id, bypassed) in
-                        self.instrument_control_stages(id)
-                    {
-                        let warn = match resolve_control_for_rack(&target_name, rack) {
+                    let stages = self.instrument_control_stages(id);
+                    for stage in &stages {
+                        let dup_count = stages
+                            .iter()
+                            .filter(|s| s.target_name.eq_ignore_ascii_case(&stage.target_name))
+                            .count();
+                        let warn = match resolve_control_for_rack(&stage.target_name, rack) {
                             Ok(_) => "",
                             Err(ControlResolveError::NotFound) => " ⚠",
                             Err(ControlResolveError::Ambiguous(_)) => " ⚠?",
                         };
+                        let origin_suffix = if dup_count > 1 {
+                            if let Some(stage_name) =
+                                self.node(stage.stage_id).and_then(Node::name_str)
+                            {
+                                format!(" · {stage_name}")
+                            } else if !stage.lane_names.is_empty() {
+                                format!(" · {}", stage.lane_names.join("/"))
+                            } else {
+                                format!(" · #{}", stage.stage_id)
+                            }
+                        } else {
+                            String::new()
+                        };
                         let label = format!(
-                            "Control · {target_name}{warn}{}",
-                            if bypassed { " (bypassed)" } else { "" }
+                            "Control · {}{origin_suffix}{warn}{}",
+                            stage.target_name,
+                            if stage.bypassed { " (bypassed)" } else { "" }
                         );
                         result.push(text(
                             "LINKS",
                             &label,
-                            self.node(curve_id)
+                            self.node(stage.curve_id)
                                 .map_or_else(|| "Missing".into(), Node::display_name),
                             ControlTarget::ControlStage {
-                                stage: stage_id,
-                                curve: curve_id,
+                                stage: stage.stage_id,
+                                curve: stage.curve_id,
                             },
                         ));
                     }
@@ -2204,6 +2268,14 @@ impl App {
                     label,
                 )
             }
+            ControlTarget::FilterEnvSource(id) => self.apply(Action::SetFilterEnvSource {
+                device: id,
+                node: None,
+            }),
+            ControlTarget::ChannelOutput(id) => self.apply(Action::SetChannelOutput {
+                channel: id,
+                output: ChannelRef::Master,
+            }),
             _ => Ok(Outcome::default()),
         }
     }

@@ -125,7 +125,6 @@ pub(super) enum Purpose {
         targets: Vec<(cadence_core::midi_map::MidiTarget, String)>,
     },
     AudioOutput {
-        cue: bool,
         devices: Vec<Option<String>>,
     },
     AudioInput {
@@ -1782,22 +1781,14 @@ impl App {
         Ok(Outcome::default())
     }
 
-    pub(crate) fn open_audio_output_picker(&mut self, cue: bool) -> Result<Outcome> {
+    pub(crate) fn open_audio_output_picker(&mut self) -> Result<Outcome> {
         let mut devices: Vec<Option<String>> = vec![None];
         let mut items: Vec<(Id, String, String)> = Vec::new();
-        if cue {
-            items.push((
-                0,
-                "Off".into(),
-                "Disable dedicated cue output (reserved · future cue bus)".into(),
-            ));
-        } else {
-            let detail = match &self.devices.inventory.active_output {
-                Some(active) => format!("Follow OS default output (active: {active})"),
-                None => "Follow OS default audio output device".into(),
-            };
-            items.push((0, "System Default".into(), detail));
-        }
+        let detail = match &self.devices.inventory.active_output {
+            Some(active) => format!("Follow OS default output (active: {active})"),
+            None => "Follow OS default audio output device".into(),
+        };
+        items.push((0, "System Default".into(), detail));
         for dev in &self.devices.inventory.outputs {
             let idx = devices.len() as Id;
             let mut tags = vec![format!("{} ch", dev.channels)];
@@ -1807,29 +1798,20 @@ impl App {
             if dev.is_default {
                 tags.push("OS Default".into());
             }
-            if !cue && self.devices.inventory.active_output.as_deref() == Some(dev.name.as_str()) {
+            if self.devices.inventory.active_output.as_deref() == Some(dev.name.as_str()) {
                 tags.push("Active".into());
             }
             devices.push(Some(dev.name.clone()));
             items.push((idx, dev.name.clone(), tags.join(" · ")));
         }
-        let selected_name = if cue {
-            &self.config.audio_cue_device
-        } else {
-            &self.config.audio_output_device
-        };
         let current = devices
             .iter()
-            .position(|d| d == selected_name)
+            .position(|d| d == &self.config.audio_output_device)
             .map(|i| i as Id)
             .unwrap_or(0);
-        let title = if cue {
-            "AUDIO CUE OUTPUT"
-        } else {
-            "AUDIO OUTPUT DEVICE"
-        };
+        let title = "AUDIO OUTPUT DEVICE";
         self.open_picker(Picker {
-            purpose: Purpose::AudioOutput { cue, devices },
+            purpose: Purpose::AudioOutput { devices },
             title: title.into(),
             items,
             current: Some(current),
@@ -2525,16 +2507,12 @@ impl App {
                     .context("MIDI mapping target missing")?;
                 self.arm_midi_learn_target(target, label)
             }
-            Purpose::AudioOutput { cue, devices } => {
+            Purpose::AudioOutput { devices } => {
                 let dev = devices
                     .get(chosen as usize)
                     .cloned()
                     .context("Audio output choice missing")?;
-                if cue {
-                    self.set_audio_cue_choice(dev)
-                } else {
-                    self.set_audio_output_choice(dev)
-                }
+                self.set_audio_output_choice(dev)
             }
             Purpose::AudioInput { devices } => {
                 let dev = devices

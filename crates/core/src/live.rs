@@ -210,14 +210,14 @@ impl Performance {
         &self.state.active
     }
 
-    pub fn active_mut(&mut self) -> &mut Vec<Override> {
-        &mut self.state.active
+    pub fn clear_active(&mut self) {
+        self.state.active.clear();
     }
 
     pub fn heard_segment(&self) -> Segment {
         self.state
             .timeline
-            .expect("performance always has an active timeline segment")
+            .unwrap_or_else(|| Segment::new(0, 0, None, self.state.project.end))
     }
 
     pub fn timeline(&self) -> &Timeline {

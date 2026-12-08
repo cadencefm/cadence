@@ -20,8 +20,8 @@ pub const MIN_WINDOW_WIDTH: u32 = 800;
 pub const MIN_WINDOW_HEIGHT: u32 = 520;
 pub const MAX_WINDOW_WIDTH: u32 = 7680;
 pub const MAX_WINDOW_HEIGHT: u32 = 4320;
-pub const MIN_DEFAULT_BPM: f64 = 20.0;
-pub const MAX_DEFAULT_BPM: f64 = 300.0;
+pub const MIN_DEFAULT_BPM: f64 = crate::dsp::math::MIN_TEMPO_BPM;
+pub const MAX_DEFAULT_BPM: f64 = crate::dsp::math::MAX_TEMPO_BPM;
 pub const MIN_DEFAULT_ROOT_MIDI: u8 = 24;
 pub const MAX_DEFAULT_ROOT_MIDI: u8 = 84;
 pub const UI_SCALE_MIN: f32 = 0.85;
@@ -116,9 +116,6 @@ pub struct UserConfig {
     /// hardware input + output buffer compensation.
     #[serde(default)]
     pub audio_input_latency_ms: f32,
-    /// Preferred dedicated cue output device name (`None` = Off; reserved for future cue bus).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub audio_cue_device: Option<String>,
     /// Preferred audio output sample rate in Hz (`None` = Device Default).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio_sample_rate: Option<u32>,
@@ -207,7 +204,6 @@ impl Default for UserConfig {
             audio_input_mode: AudioInputMode::Stereo,
             audio_input_monitor: InputMonitorMode::Off,
             audio_input_latency_ms: 0.0,
-            audio_cue_device: None,
             audio_sample_rate: None,
             audio_buffer_size: None,
             midi_in_port: None,
@@ -323,14 +319,14 @@ impl UserConfig {
         );
         if let Some(w) = self.window_width {
             ensure!(
-                (320..=16384).contains(&w),
-                "window_width must be 320..=16384"
+                (MIN_WINDOW_WIDTH..=MAX_WINDOW_WIDTH).contains(&w),
+                "window_width must be {MIN_WINDOW_WIDTH}..={MAX_WINDOW_WIDTH}"
             );
         }
         if let Some(h) = self.window_height {
             ensure!(
-                (240..=16384).contains(&h),
-                "window_height must be 240..=16384"
+                (MIN_WINDOW_HEIGHT..=MAX_WINDOW_HEIGHT).contains(&h),
+                "window_height must be {MIN_WINDOW_HEIGHT}..={MAX_WINDOW_HEIGHT}"
             );
         }
         ensure!(
@@ -479,7 +475,6 @@ mod tests {
             audio_input_mode: AudioInputMode::MonoLeft,
             audio_input_monitor: InputMonitorMode::Auto,
             audio_input_latency_ms: -4.5,
-            audio_cue_device: Some("Headphones".into()),
             audio_sample_rate: Some(48_000),
             audio_buffer_size: Some(512),
             midi_in_port: Some("Minilab3 MIDI".into()),

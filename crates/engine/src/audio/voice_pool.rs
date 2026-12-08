@@ -342,7 +342,9 @@ impl VoicePool {
 
     pub(super) fn release_all_live(&mut self) {
         for &slot_u16 in &self.active_voices[..self.active_voice_count] {
-            let voice = &mut self.voices[slot_u16 as usize];
+            let Some(voice) = self.voices.get_mut(slot_u16 as usize) else {
+                continue;
+            };
             if voice.live_key.is_some() {
                 voice.force_release();
             }
@@ -354,7 +356,9 @@ impl VoicePool {
     pub(super) fn remap_tracks(&mut self, project: &ScoreWindow) {
         self.controls_dirty = true;
         for &slot_u16 in &self.active_voices[..self.active_voice_count] {
-            let voice = &mut self.voices[slot_u16 as usize];
+            let Some(voice) = self.voices.get_mut(slot_u16 as usize) else {
+                continue;
+            };
             if !voice.active || voice.track == PREVIEW_TRACK {
                 continue;
             }
@@ -487,7 +491,7 @@ impl VoicePool {
     fn allocate_voice_slot(&mut self, sample_rate: f64) -> usize {
         if let Some(slot) = (0..VOICES)
             .map(|offset| (self.voice_cursor + offset) % VOICES)
-            .find(|&index| !self.voices[index].active)
+            .find(|&index| self.voices.get(index).is_some_and(|v| !v.active))
         {
             self.voice_cursor = (slot + 1) % VOICES;
             return slot;
@@ -545,7 +549,9 @@ impl VoicePool {
     /// Choke all active voices on `track_id` whose `choke_group` bit is set in `choke_mask`.
     fn choke_active(&mut self, track_id: u64, choke_mask: u16, sample_rate: f64) {
         for &slot_u16 in &self.active_voices[..self.active_voice_count] {
-            let voice = &mut self.voices[slot_u16 as usize];
+            let Some(voice) = self.voices.get_mut(slot_u16 as usize) else {
+                continue;
+            };
             if voice.active
                 && voice.track_id == track_id
                 && voice.choke_group > 0
@@ -570,8 +576,9 @@ impl VoicePool {
             .copied()
             .map(usize::from)
             .find(|&idx| {
-                let v = &self.voices[idx];
-                v.active && v.track_id == track_id && v.zone_id == zone_id && !v.is_releasing()
+                self.voices.get(idx).is_some_and(|v| {
+                    v.active && v.track_id == track_id && v.zone_id == zone_id && !v.is_releasing()
+                })
             })
             .or_else(|| {
                 self.active_voices[..self.active_voice_count]
@@ -579,14 +586,17 @@ impl VoicePool {
                     .copied()
                     .map(usize::from)
                     .find(|&idx| {
-                        let v = &self.voices[idx];
-                        v.active && v.track_id == track_id && v.zone_id == zone_id
+                        self.voices.get(idx).is_some_and(|v| {
+                            v.active && v.track_id == track_id && v.zone_id == zone_id
+                        })
                     })
             })?;
 
         for &idx_u16 in &self.active_voices[..self.active_voice_count] {
             let index = usize::from(idx_u16);
-            let voice = &mut self.voices[index];
+            let Some(voice) = self.voices.get_mut(index) else {
+                continue;
+            };
             if index != mono_slot
                 && voice.active
                 && voice.track_id == track_id
@@ -595,27 +605,35 @@ impl VoicePool {
                 voice.force_release();
             }
         }
-        let v = &self.voices[mono_slot];
+        let v = self.voices.get(mono_slot)?;
         let legato =
             legato_enabled && !v.is_releasing() && (v.live_key.is_some() || v.age < v.gate);
         Some((mono_slot, legato))
     }
 
     fn activate_preview_voice(&mut self, slot: usize, zone_id: u16, gate: u32) {
-        let voice = &mut self.voices[slot];
-        voice.active = true;
-        voice.origin = VoiceOrigin::Audition;
-        voice.audition_stopped = false;
-        voice.track = PREVIEW_TRACK;
-        voice.track_id = 0;
-        voice.zone_id = zone_id;
-        voice.rack_locks = 0;
-        voice.zone_locks = 0;
-        voice.live_key = None;
-        voice.choke_group = 0;
-        voice.age = 0;
-        voice.gate = gate;
-        voice.last_output = [0.0; 2];
+        let Some(voice) = self.voices.get_mut(slot) else {
+            return;
+        };
+        voice.activate(super::voices::VoiceActivation {
+            origin: VoiceOrigin::Audition,
+            track: PREVIEW_TRACK,
+            track_id: 0,
+            zone_id,
+            rack_locks: 0,
+            zone_locks: 0,
+            rack_gain_db: 0.0,
+            rack_pan: 0.0,
+            rack_tune: 0.0,
+            rack_cutoff_hz: 20_000.0,
+            rack_resonance: 0.0,
+            zone_gain_db: 0.0,
+            zone_pan: 0.0,
+            live_key: None,
+            choke_group: 0,
+            gate,
+            preserve_last_output: false,
+        });
         self.track_active_slot(slot);
     }
 
@@ -649,7 +667,9 @@ impl VoicePool {
                     clock_seconds,
                     glide_from_pitch: None,
                 };
-                let voice = &mut self.voices[slot];
+                let Some(voice) = self.voices.get_mut(slot) else {
+                    return;
+                };
                 voice.modular.begin_trigger_from_zone(&ZoneTriggerSpec {
                     inst_id: 0,
                     zone,
@@ -709,7 +729,9 @@ impl VoicePool {
                         glide_from_pitch: None,
                     };
                     let slot = self.allocate_voice_slot(sr);
-                    let voice = &mut self.voices[slot];
+                    let Some(voice) = self.voices.get_mut(slot) else {
+                        continue;
+                    };
                     voice.modular.begin_trigger_from_zone(&ZoneTriggerSpec {
                         inst_id: 0,
                         zone,
@@ -1086,7 +1108,9 @@ impl VoicePool {
         };
 
         let idx_u8 = req.inst_index as u8;
-        let voice = &mut self.voices[slot];
+        let Some(voice) = self.voices.get_mut(slot) else {
+            return;
+        };
         let same_topology = voice.modular.begin_trigger_from_zone(&ZoneTriggerSpec {
             inst_id: track_id,
             zone,
@@ -1164,28 +1188,25 @@ impl VoicePool {
             .modular
             .finalize_trigger(start, is_retarget && same_topology, legato);
         let mono_target_pitch = is_mono_zone.then(|| voice.modular.target_note_pitch());
-        voice.active = true;
-        voice.origin = req.origin;
-        voice.audition_stopped = false;
-        voice.track = idx_u8;
-        voice.track_id = track_id;
-        voice.zone_id = zone_id;
-        voice.rack_locks = rack_locks;
-        voice.zone_locks = zone_locks;
-        voice.rack_gain_db = rack_bus.gain_db;
-        voice.rack_pan = rack_bus.pan;
-        voice.rack_tune = rack_bus.tune;
-        voice.rack_cutoff_hz = rack_bus.cutoff;
-        voice.rack_resonance = rack_bus.resonance;
-        voice.zone_gain_db = zone_state.gain_db;
-        voice.zone_pan = zone_state.pan;
-        voice.live_key = req.live_key;
-        voice.choke_group = zone_choke;
-        voice.age = 0;
-        voice.gate = gate_frames.unwrap_or(u32::MAX);
-        if !is_retarget {
-            voice.last_output = [0.0; 2];
-        }
+        voice.activate(super::voices::VoiceActivation {
+            origin: req.origin,
+            track: idx_u8,
+            track_id,
+            zone_id,
+            rack_locks,
+            zone_locks,
+            rack_gain_db: rack_bus.gain_db,
+            rack_pan: rack_bus.pan,
+            rack_tune: rack_bus.tune,
+            rack_cutoff_hz: rack_bus.cutoff,
+            rack_resonance: rack_bus.resonance,
+            zone_gain_db: zone_state.gain_db,
+            zone_pan: zone_state.pan,
+            live_key: req.live_key,
+            choke_group: zone_choke,
+            gate: gate_frames.unwrap_or(u32::MAX),
+            preserve_last_output: is_retarget,
+        });
 
         let gain_lin = db_to_lin(rack_bus.gain_db + zone_state.gain_db);
         if is_retarget && legato {
@@ -1225,7 +1246,9 @@ impl VoicePool {
         }
         if bpm_changed {
             for &slot_u16 in &self.active_voices[..self.active_voice_count] {
-                let voice = &mut self.voices[slot_u16 as usize];
+                let Some(voice) = self.voices.get_mut(slot_u16 as usize) else {
+                    continue;
+                };
                 if voice.active {
                     voice.modular.set_bpm(bpm);
                 }
@@ -1234,7 +1257,9 @@ impl VoicePool {
 
         let mut active_tracks_mask = 0u32;
         for &slot_u16 in &self.active_voices[..self.active_voice_count] {
-            let voice = &self.voices[slot_u16 as usize];
+            let Some(voice) = self.voices.get(slot_u16 as usize) else {
+                continue;
+            };
             if voice.active && (voice.track as usize) < MAX_INSTRUMENTS {
                 active_tracks_mask |= 1u32 << voice.track;
             }
@@ -1297,7 +1322,9 @@ impl VoicePool {
             }
 
             for &slot_u16 in &self.active_voices[..self.active_voice_count] {
-                let voice = &mut self.voices[slot_u16 as usize];
+                let Some(voice) = self.voices.get_mut(slot_u16 as usize) else {
+                    continue;
+                };
                 if !voice.active || voice.track != idx_u8 {
                     continue;
                 }

@@ -169,6 +169,7 @@ pub fn pattern_playback_live(
                     node,
                     request.node,
                     time,
+                    None,
                     0,
                     &roots,
                     &mut projected,
@@ -216,6 +217,7 @@ pub fn pattern_playback_live(
                                     ov.entry.node,
                                     request.node,
                                     pt,
+                                    song_time.map(|st| st.floor() as u64),
                                     0,
                                     &roots,
                                     &mut projected,
@@ -271,6 +273,7 @@ pub fn pattern_playback_live(
                             place.node,
                             request.node,
                             pattern_time,
+                            Some(time.floor() as u64),
                             0,
                             &roots,
                             &mut projected,
@@ -296,6 +299,7 @@ pub fn pattern_playback_live(
                             aud.node,
                             request.node,
                             aud_time,
+                            None,
                             0,
                             &roots,
                             &mut projected,
@@ -308,6 +312,7 @@ pub fn pattern_playback_live(
                     }
                 }
                 if let Some(time) = song_time {
+                    let at_step = Some(time.floor() as u64);
                     if let Some((harmony_node, h_step)) = project.harmony_at(time.floor() as u64) {
                         if roots.contains(&harmony_node) {
                             let h_time = h_step as f64 + (time - time.floor());
@@ -317,6 +322,7 @@ pub fn pattern_playback_live(
                                 harmony_node,
                                 request.node,
                                 h_time,
+                                at_step,
                                 0,
                                 &roots,
                                 &mut projected,
@@ -336,6 +342,7 @@ pub fn pattern_playback_live(
                                 modulation.node,
                                 request.node,
                                 time,
+                                at_step,
                                 0,
                                 &roots,
                                 &mut projected,
@@ -357,6 +364,7 @@ pub fn pattern_playback_live(
                                         env_pat,
                                         request.node,
                                         time,
+                                        at_step,
                                         0,
                                         &roots,
                                         &mut projected,
@@ -383,11 +391,13 @@ pub fn pattern_playback_live(
 /// Propagate an incoming fractional clock `time` from root node `from` down to
 /// `target`, transforming through temporal operators (`Shift`, `Reverse`, `TimeScale`,
 /// `Concat`, `Every`) and deduplicating identical projected clocks across diamond DAGs.
+#[allow(clippy::too_many_arguments)]
 fn project_clock_to_target(
     project: &Project,
     from: Id,
     target: Id,
     time: f64,
+    song_step: Option<u64>,
     depth: usize,
     ancestors: &HashSet<Id>,
     out: &mut Vec<f64>,
@@ -410,18 +420,38 @@ fn project_clock_to_target(
             main,
             ..
         } if op.can_bypass() => {
-            project_clock_to_target(project, *main, target, time, depth + 1, ancestors, out)?;
+            project_clock_to_target(
+                project,
+                *main,
+                target,
+                time,
+                song_step,
+                depth + 1,
+                ancestors,
+                out,
+            )?;
         }
         NodeBody::Apply {
             op: TransformOp::Shift { steps },
             main,
             ..
         } => {
+            let effective_steps = project
+                .effective_node_param_at(
+                    song_step,
+                    &[],
+                    from,
+                    crate::params::NodeParam::ShiftSteps,
+                    *steps as f32,
+                    0,
+                )
+                .round();
             project_clock_to_target(
                 project,
                 *main,
                 target,
-                time - f64::from(*steps),
+                time - f64::from(effective_steps),
+                song_step,
                 depth + 1,
                 ancestors,
                 out,
@@ -432,21 +462,39 @@ fn project_clock_to_target(
             main,
             ..
         } => {
-            let p = project.node_period(*main)? as f64;
-            let cycle = (time / p).floor();
-            let idx = time.rem_euclid(p);
-            let step = idx.floor();
-            let frac = idx - step;
-            let rev_time = cycle * p + (p - 1.0 - step) + frac;
-            project_clock_to_target(project, *main, target, rev_time, depth + 1, ancestors, out)?;
+            let p = project.node_period(*main)?;
+            let is_ramp = matches!(
+                project.node_type(*main)?,
+                crate::material::NodeType::Values(_)
+            ) && project.value_mode(*main)? == crate::params::ValueMode::Ramp;
+            let rev_time = crate::material::eval::reverse_time_f64(time, p, is_ramp);
+            project_clock_to_target(
+                project,
+                *main,
+                target,
+                rev_time,
+                song_step,
+                depth + 1,
+                ancestors,
+                out,
+            )?;
         }
         NodeBody::Apply {
             op: TransformOp::TimeScale { num, den },
             main,
             ..
         } => {
-            let scaled = (time * f64::from((*num).max(1))) / f64::from((*den).max(1));
-            project_clock_to_target(project, *main, target, scaled, depth + 1, ancestors, out)?;
+            let scaled = crate::material::eval::timescale_time_f64(time, *num, *den);
+            project_clock_to_target(
+                project,
+                *main,
+                target,
+                scaled,
+                song_step,
+                depth + 1,
+                ancestors,
+                out,
+            )?;
         }
         NodeBody::Apply {
             op: TransformOp::Every { interval },
@@ -454,14 +502,22 @@ fn project_clock_to_target(
             side,
             ..
         } => {
-            let period = project.node_period(*main)? as i64;
-            let cycle = (time.floor() as i64).div_euclid(period);
-            let chosen = if cycle.rem_euclid(i64::from(*interval)) == i64::from(*interval) - 1 {
-                side.first().copied().unwrap_or(*main)
-            } else {
-                *main
+            let chosen = match side.first().copied() {
+                Some(alt) => {
+                    project.resolve_every_target(*interval, *main, alt, time.floor() as i64)?
+                }
+                None => *main,
             };
-            project_clock_to_target(project, chosen, target, time, depth + 1, ancestors, out)?;
+            project_clock_to_target(
+                project,
+                chosen,
+                target,
+                time,
+                song_step,
+                depth + 1,
+                ancestors,
+                out,
+            )?;
         }
         NodeBody::Apply {
             op: TransformOp::Concat,
@@ -469,26 +525,17 @@ fn project_clock_to_target(
             side,
             ..
         } => {
-            let mut parts = Vec::with_capacity(1 + side.len());
-            parts.push(*main);
-            parts.extend_from_slice(side);
-            let mut periods = Vec::with_capacity(parts.len());
-            let mut total = 0.0_f64;
-            for &part in &parts {
-                let p = project.node_period(part)? as f64;
-                periods.push(p);
-                total += p;
-            }
-            let mut rem = time.rem_euclid(total.max(1.0));
-            let mut chosen = parts[0];
-            for (&part, &p) in parts.iter().zip(&periods) {
-                if rem < p {
-                    chosen = part;
-                    break;
-                }
-                rem -= p;
-            }
-            project_clock_to_target(project, chosen, target, rem, depth + 1, ancestors, out)?;
+            let (chosen, rem) = project.resolve_concat_time(*main, side, time)?;
+            project_clock_to_target(
+                project,
+                chosen,
+                target,
+                rem,
+                song_step,
+                depth + 1,
+                ancestors,
+                out,
+            )?;
         }
         other => {
             for source in other.sources() {
@@ -498,6 +545,7 @@ fn project_clock_to_target(
                         source,
                         target,
                         time,
+                        song_step,
                         depth + 1,
                         ancestors,
                         out,

@@ -10,7 +10,6 @@ use crate::store;
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 /// Maximum external preset JSON file size (512 KiB — safely bounded for 32-zone Racks).
@@ -287,89 +286,56 @@ impl PresetCatalog {
     fn rescan_with_limits(&mut self, max_files: usize, max_items: usize) {
         self.entries.clear();
         self.warnings.clear();
-        let mut visited_dirs: HashSet<PathBuf> = HashSet::new();
+        let mut walker = store::BoundedFileWalker::new(max_items);
         let mut seen_ids: HashSet<String> = HashSet::new();
-        let mut scanned_items = 0usize;
+        let mut hit_file_limit = false;
 
-        'roots: for root in &self.roots {
-            let mut stack = vec![root.clone()];
-            while let Some(dir) = stack.pop() {
-                let Ok(real_dir) = dir.canonicalize() else {
-                    continue;
-                };
-                if !visited_dirs.insert(real_dir) {
-                    continue;
+        for root in &self.roots {
+            let flow = walker.walk_root(root, |child, _canonical| {
+                let is_json = child
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("json"));
+                if !is_json || crate::filter_patterns::is_filter_groove_bank_path(&child) {
+                    return std::ops::ControlFlow::Continue(());
                 }
-                let Ok(read_dir) = fs::read_dir(&dir) else {
-                    continue;
-                };
-                let remaining = max_items.saturating_sub(scanned_items);
-                let mut children: Vec<PathBuf> = read_dir
-                    .flatten()
-                    .take(remaining.saturating_add(1))
-                    .map(|e| e.path())
-                    .collect();
-                let hit_item_limit = children.len() > remaining;
-                if hit_item_limit {
-                    children.truncate(remaining);
+                if self.entries.len() >= max_files {
+                    hit_file_limit = true;
+                    return std::ops::ControlFlow::Break(());
                 }
-                scanned_items = scanned_items.saturating_add(children.len());
-                children.sort();
-                for child in children {
-                    let Ok(meta) = fs::symlink_metadata(&child) else {
-                        continue;
-                    };
-                    if meta.file_type().is_dir() {
-                        stack.push(child);
-                        continue;
+                match InstrumentPreset::load(&child) {
+                    Ok(preset) => {
+                        let id = preset_id_from_path(&child);
+                        if seen_ids.insert(id.clone()) {
+                            self.entries.push(PresetEntry {
+                                id,
+                                name: preset.name,
+                                category: preset.category,
+                                path: child,
+                                patch: preset.patch,
+                            });
+                        }
                     }
-                    if !child.is_file() {
-                        continue;
-                    }
-                    let is_json = child
-                        .extension()
-                        .and_then(|e| e.to_str())
-                        .is_some_and(|e| e.eq_ignore_ascii_case("json"));
-                    if !is_json {
-                        continue;
-                    }
-                    // Skip external rhythmic filter groove bank JSONs (loaded by `filter_patterns`).
-                    if crate::filter_patterns::is_filter_groove_bank_path(&child) {
-                        continue;
-                    }
-                    if self.entries.len() >= max_files {
+                    Err(err) => {
                         self.warnings.push(format!(
-                            "Preset catalog reached limit ({max_files} presets)"
+                            "Skipped invalid preset {}: {err:#}",
+                            child.display()
                         ));
-                        break 'roots;
-                    }
-                    match InstrumentPreset::load(&child) {
-                        Ok(preset) => {
-                            let id = preset_id_from_path(&child);
-                            if seen_ids.insert(id.clone()) {
-                                self.entries.push(PresetEntry {
-                                    id,
-                                    name: preset.name,
-                                    category: preset.category,
-                                    path: child,
-                                    patch: preset.patch,
-                                });
-                            }
-                        }
-                        Err(err) => {
-                            self.warnings.push(format!(
-                                "Skipped invalid preset {}: {err:#}",
-                                child.display()
-                            ));
-                        }
                     }
                 }
-                if hit_item_limit {
-                    self.warnings
-                        .push(format!("Preset scan reached item limit ({max_items})"));
-                    break 'roots;
-                }
+                std::ops::ControlFlow::Continue(())
+            });
+            if flow.is_break() {
+                break;
             }
+        }
+        if hit_file_limit {
+            self.warnings.push(format!(
+                "Preset catalog reached limit ({max_files} presets)"
+            ));
+        } else if walker.hit_item_limit {
+            self.warnings
+                .push(format!("Preset scan reached item limit ({max_items})"));
         }
 
         self.entries.sort_by(|a, b| {
@@ -501,6 +467,7 @@ impl PresetCatalog {
 mod tests {
     use super::*;
     use crate::rack::{ModuleParam, RackZone};
+    use std::fs;
 
     #[test]
     fn instrument_preset_roundtrips_rack_templates_and_preserves_file_on_invalid_save() {

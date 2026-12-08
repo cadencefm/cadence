@@ -7,7 +7,7 @@ mod codec;
 mod compile;
 pub use compile::{ControlWarning, ControlWarningKind, SoundingNote};
 mod demo;
-mod eval;
+pub(crate) mod eval;
 mod eval_events;
 mod live;
 mod meter;

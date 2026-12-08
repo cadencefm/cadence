@@ -381,8 +381,12 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
 
     if let (Some(out_samples), Some(out_preset)) = (opts.out_samples, opts.out_preset) {
         ensure!(
-            (8_000..=192_000).contains(&opts.sample_rate),
-            "Sample rate must be between 8000 and 192000 Hz"
+            (cadence_core::runtime::MIN_AUDIO_SAMPLE_RATE
+                ..=cadence_core::runtime::MAX_AUDIO_SAMPLE_RATE)
+                .contains(&opts.sample_rate),
+            "Sample rate must be between {} and {} Hz",
+            cadence_core::runtime::MIN_AUDIO_SAMPLE_RATE,
+            cadence_core::runtime::MAX_AUDIO_SAMPLE_RATE
         );
         let preset_dir = out_preset.parent().filter(|p| !p.as_os_str().is_empty());
         // Fail fast before rendering audio or creating output directories if sample locators would be non-portable.

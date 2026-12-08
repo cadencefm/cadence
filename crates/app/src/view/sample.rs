@@ -209,7 +209,29 @@ impl App {
                     .punch_out_abs_step
                     .filter(|&end| end > req.punch_in_abs_step)
                     .map(|end| {
-                        (end - req.punch_in_abs_step) as f64 * self.doc.compiled().step_seconds()
+                        let project = self.doc.project();
+                        let horizon = project.arrangement_steps().max(1) as u64;
+                        let span = end - req.punch_in_abs_step;
+                        let full_loops = span / horizon;
+                        let rem = span % horizon;
+                        let loop_secs = if full_loops > 0 {
+                            (0..horizon)
+                                .map(|s| 60.0 / (project.tempo_at(s, &[]).max(1.0) * 4.0))
+                                .sum::<f64>()
+                                * (full_loops as f64)
+                        } else {
+                            0.0
+                        };
+                        let rem_secs: f64 = (0..rem)
+                            .map(|offset| {
+                                let abs_step = req.punch_in_abs_step + offset;
+                                let song_step = self
+                                    .song_position_opt(abs_step)
+                                    .unwrap_or(abs_step % horizon);
+                                60.0 / (project.tempo_at(song_step, &[]).max(1.0) * 4.0)
+                            })
+                            .sum();
+                        loop_secs + rem_secs
                     });
                 let punch = (phase == CapturePhase::Armed)
                     .then(|| self.transport_step_position_label(req.punch_in_abs_step));

@@ -41,7 +41,7 @@ impl App {
                 format!("M{} · {name}", slot + 1),
             ));
         }
-        if self.midi_focused() {
+        if self.devices_focused() {
             if self.devices.tab == DevicesTab::Midi {
                 let mappings = self.effective_midi_mappings();
                 if let Some(map_idx) = self.midi.cursor.checked_sub(super::MidiDeckRow::COUNT) {
@@ -246,9 +246,9 @@ impl App {
             return out;
         }
         let Some((target, label)) = self.learn_target_from_focus() else {
-            self.status = if self.midi_focused() && self.devices.tab == DevicesTab::Audio {
+            self.status = if self.devices_focused() && self.devices.tab == DevicesTab::Audio {
                 "Switch to MIDI tab (H/L) or focus a parameter to MIDI Learn".into()
-            } else if self.midi_focused() {
+            } else if self.devices_focused() {
                 "Focus a mapping row to re-learn, or press a to add a MIDI mapping".into()
             } else {
                 "Focus a parameter, mixer strip, or bank launch slot to MIDI Learn".into()
