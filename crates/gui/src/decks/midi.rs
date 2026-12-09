@@ -104,8 +104,8 @@ fn draw_devices_mode_bar(
     theme: &Theme,
 ) {
     let hint = match view.active_tab {
-        DevicesTab::Audio => "Click/Enter pick/run · R rescan · V MIDI tab · Cmd/Ctrl+S save",
-        DevicesTab::Midi => "Click/Enter pick/learn · C add · X del · R rescan · V Audio tab",
+        DevicesTab::Audio => "Click row to pick / run · R rescan · V MIDI tab · Cmd/Ctrl+S save",
+        DevicesTab::Midi => "Click row to pick / learn · C add · X del · R rescan · V Audio tab",
     };
     let tab_labels: [(&'static str, bool); 2] = view.tabs.map(|(_, label, active)| (label, active));
     let tab_hits: Vec<HitTarget> = view
@@ -231,7 +231,7 @@ fn draw_audio_inspector_panel(
     dl.text(
         hint_left,
         trim_label(
-            "Click/Enter pick/run · R rescan · V MIDI tab · Cmd/Ctrl+S save",
+            "Click row to pick / run · R rescan · V MIDI tab · Cmd/Ctrl+S save",
             max_h,
         ),
         theme.font.small - 1.0,
@@ -250,15 +250,15 @@ fn draw_audio_inspector_panel(
 }
 
 fn draw_audio_row(dl: &mut DisplayList, r: Rect, row: &AudioDeckRowView, cw: f32, theme: &Theme) {
-    let (row_bg, _, _) = theme.row_colors(row.selected, false);
-    if row.selected {
+    if row.active_edit {
+        let (row_bg, _, _) = theme.row_colors(true, true);
         dl.panel(
             r,
             row_bg,
-            theme.focus_ring(theme.accent.focus),
+            theme.focus_ring(theme.accent.edit),
             theme.radii.badge,
-            1.1,
-            0.12,
+            1.3,
+            theme.glow.edit_border * 0.45,
         );
     } else {
         dl.panel(
@@ -283,8 +283,8 @@ fn draw_audio_row(dl: &mut DisplayList, r: Rect, row: &AudioDeckRowView, cw: f32
         trim_label(row.label, (lbl_w / cw).max(6.0) as usize),
         theme.font.small,
         true,
-        if row.selected {
-            theme.accent.focus
+        if row.active_edit {
+            theme.accent.edit
         } else {
             theme.text.secondary
         },
@@ -304,14 +304,9 @@ fn draw_audio_row(dl: &mut DisplayList, r: Rect, row: &AudioDeckRowView, cw: f32
             }
             AudioActionTone::Routing => theme.accent.routing,
         };
-        if row.selected || row.active {
+        if row.active {
             let (bg, _, fg) = theme.pill_colors(action_accent, false);
-            (
-                bg,
-                theme.focus_ring(action_accent),
-                fg,
-                if row.selected { 0.14 } else { 0.08 },
-            )
+            (bg, theme.focus_ring(action_accent), fg, 0.08)
         } else {
             (
                 theme.tint_surface(action_accent, 0.32),
@@ -320,9 +315,9 @@ fn draw_audio_row(dl: &mut DisplayList, r: Rect, row: &AudioDeckRowView, cw: f32
                 0.0,
             )
         }
-    } else if row.selected {
-        let (bg, _, fg) = theme.pill_colors(theme.accent.focus, false);
-        (bg, theme.focus_ring(theme.accent.focus), fg, 0.10)
+    } else if row.active_edit {
+        let (bg, _, fg) = theme.pill_colors(theme.accent.edit, true);
+        (bg, theme.focus_ring(theme.accent.edit), fg, 0.16)
     } else if row.active {
         (
             theme.tint_surface(theme.accent.playhead, 0.35),
@@ -352,7 +347,7 @@ fn draw_audio_row(dl: &mut DisplayList, r: Rect, row: &AudioDeckRowView, cw: f32
         val_pill.inset(6.0, 0.0),
         trim_label(&row.value, ((val_pill.w - 12.0) / val_cw).max(6.0) as usize),
         theme.font.small - 0.5,
-        row.selected || row.active || row.actionable,
+        row.active_edit || row.active || row.actionable,
         pill_text,
         if row.actionable {
             TextAlign::Center
@@ -1559,7 +1554,7 @@ fn draw_inspector_panel(
                     dl.text(
                         Rect::new(r.x + 6.0, r.y, r.w - 12.0, r.h),
                         trim_label(
-                            "No mappings · press a to add a MIDI mapping, M on any parameter to Learn, or switch Profile",
+                            "No mappings · press C to add a MIDI mapping, M on any parameter to Learn, or click Profile",
                             max_c,
                         ),
                         theme.font.small,
@@ -1590,7 +1585,7 @@ fn draw_inspector_panel(
     dl.text(
         hint_left,
         trim_label(
-            "Click/Enter pick/learn · C add · X/Shift+X del/clear · R rescan · Cmd/Ctrl+S save",
+            "Click row to pick / learn · C add · X/Shift+X del/clear · R rescan · Cmd/Ctrl+S save",
             max_h,
         ),
         theme.font.small - 1.0,
@@ -1609,15 +1604,14 @@ fn draw_inspector_panel(
 }
 
 fn draw_device_row(dl: &mut DisplayList, r: Rect, row: &MidiDeviceRowView, cw: f32, theme: &Theme) {
-    let (row_bg, _, _) = theme.row_colors(row.selected, false);
-    if row.selected {
+    if row.alert {
         dl.panel(
             r,
-            row_bg,
-            theme.focus_ring(theme.accent.focus),
+            theme.tint_surface(theme.accent.alert, 0.22),
+            theme.subtle_border(theme.accent.alert),
             theme.radii.badge,
             1.1,
-            0.12,
+            0.08,
         );
     } else {
         dl.panel(
@@ -1642,8 +1636,8 @@ fn draw_device_row(dl: &mut DisplayList, r: Rect, row: &MidiDeviceRowView, cw: f
         row.label,
         theme.font.small,
         true,
-        if row.selected {
-            theme.accent.focus
+        if row.alert {
+            theme.accent.alert
         } else {
             theme.text.secondary
         },
@@ -1654,9 +1648,6 @@ fn draw_device_row(dl: &mut DisplayList, r: Rect, row: &MidiDeviceRowView, cw: f
     let (vbg, vbdr, vfg) = if row.alert {
         let (bg, _, fg) = theme.pill_colors(theme.accent.alert, false);
         (bg, theme.focus_ring(theme.accent.alert), fg)
-    } else if row.selected {
-        let (bg, _, fg) = theme.pill_colors(theme.accent.focus, false);
-        (bg, theme.focus_ring(theme.accent.focus), fg)
     } else if row.active {
         (
             theme.tint_surface(theme.accent.playhead, 0.35),
@@ -1676,7 +1667,7 @@ fn draw_device_row(dl: &mut DisplayList, r: Rect, row: &MidiDeviceRowView, cw: f
         vbdr,
         theme.radii.badge,
         1.0,
-        if row.selected || row.alert { 0.14 } else { 0.0 },
+        if row.alert { 0.14 } else { 0.0 },
     );
     let val_display = if row.alert {
         format!("! {}", row.value)
@@ -1687,7 +1678,7 @@ fn draw_device_row(dl: &mut DisplayList, r: Rect, row: &MidiDeviceRowView, cw: f
         val_pill.inset(6.0, 0.0),
         trim_label(&val_display, ((val_pill.w - 12.0) / cw).max(6.0) as usize),
         theme.font.small - 0.5,
-        row.selected || row.active || row.alert,
+        row.active || row.alert,
         vfg,
         TextAlign::Left,
     );
@@ -1727,16 +1718,6 @@ fn draw_mapping_row(
             1.2,
             0.25,
         );
-    } else if row.selected {
-        let (sbg, _, _) = theme.row_colors(true, false);
-        dl.panel(
-            r,
-            sbg,
-            theme.focus_ring(theme.accent.focus),
-            theme.radii.badge,
-            1.1,
-            0.12,
-        );
     } else if idx % 2 == 1 {
         dl.rounded(
             r,
@@ -1759,7 +1740,7 @@ fn draw_mapping_row(
             trim_label(&row.source, (src_w / cw) as usize)
         },
         theme.font.small,
-        row.selected || row.learning,
+        row.learning,
         if row.learning {
             theme.accent.warning_key
         } else {
@@ -1779,7 +1760,7 @@ fn draw_mapping_row(
         Rect::new(r.x + 12.0 + src_w + mode_w, r.y, tgt_w, r.h),
         trim_label(&row.target, (tgt_w / cw) as usize),
         theme.font.small,
-        row.selected,
+        row.learning,
         theme.text.primary,
         TextAlign::Left,
     );
@@ -1881,7 +1862,7 @@ fn draw_log_panel(dl: &mut DisplayList, area: Rect, view: &MidiDeckView, theme: 
             if ly + 14.0 <= ei.bottom() + 2.0 {
                 dl.text(
                     Rect::new(ei.x, ly + 2.0, ei.w, 14.0),
-                    trim_label("Press r to rescan or Enter on OUT to reconnect", max_c),
+                    trim_label("Click OUT to reconnect or press R to rescan", max_c),
                     efont,
                     false,
                     theme.accent.alert,

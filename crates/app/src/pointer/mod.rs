@@ -474,6 +474,9 @@ pub enum PointerOp {
         row: usize,
         activate: bool,
     },
+    ResetOverlayRow {
+        row: usize,
+    },
     SelectOverlayTab(usize),
     ActivateOverlayButton {
         index: usize,

@@ -220,7 +220,7 @@ pub(super) fn draw_settings(
         dl.text(
             hint_row,
             trim_label(
-                "↑/↓ row · Tab group · ←/→ adjust · 0/Bksp reset · Enter exact · a/x dir · F Finder · Cmd/Ctrl+S save · Esc",
+                "Click to cycle / edit · ←/→ adjust · Alt-Click or 0 reset · a/x dir · F Finder · Cmd/Ctrl+S save · Esc close",
                 max_h,
             ),
             theme.font.small,

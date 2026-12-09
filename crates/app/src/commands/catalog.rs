@@ -1204,13 +1204,13 @@ pub const HELP_ENTRIES: &[HelpEntry] = &[
     HelpEntry {
         tab: HelpTab::FilesCli,
         category: "SONG PROPS",
-        keys: "Ctrl+i · G → F → R · ↑/↓ row · ←/→ adjust · Enter exact/rename · Bksp reset · Ctrl+z undo",
+        keys: "Cmd/Ctrl+I · G → F → R · Click cycle/edit · ←/→ adjust · Alt-Click/0 reset · Cmd/Ctrl+Z undo",
         summary: "Edit song Title, Tempo, Time Signature, Key Root, Scale (13 scales), Harmony, Feel, Length (Bars), End Rule & Live Timing on the undo stack",
     },
     HelpEntry {
         tab: HelpTab::FilesCli,
         category: "SETTINGS",
-        keys: "Ctrl+, · G → F → C · ↑/↓ row · ←/→ adjust · Enter exact/toggle · a/x dir · F Finder · r defaults · Ctrl+s save",
+        keys: "Cmd/Ctrl+, · G → F → C · Click cycle/edit · ←/→ adjust · Alt-Click/0 reset · a/x dir · F Finder · Cmd/Ctrl+S save",
         summary: "Theme (Cadence Dark / Midnight Neon / Studio Light) · UI Scale (85%–150%) · layout · hints · follow · sample_dirs/preset_dirs",
     },
     HelpEntry {

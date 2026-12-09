@@ -367,7 +367,7 @@ impl App {
                     crate::SettingsCoreRow::Preset => (
                         "Startup Layout",
                         preset_name.to_string(),
-                        "Default deck layout preset applied on launch (z1–z4)",
+                        "Default deck layout preset applied on launch (Click to cycle)",
                     ),
                     crate::SettingsCoreRow::Monitor => (
                         "Output Monitor",
@@ -376,7 +376,7 @@ impl App {
                         } else {
                             "Hidden".into()
                         },
-                        "Show the Final Output oscilloscope & peak meter strip (go / Ctrl+o)",
+                        "Show the Final Output oscilloscope & peak meter strip (Cmd/Ctrl+O)",
                     ),
                     crate::SettingsCoreRow::TopBarCpu => (
                         "Top-Bar DSP CPU",
@@ -427,7 +427,7 @@ impl App {
                     crate::SettingsCoreRow::DefaultBpm => (
                         "Default Tempo",
                         format!("{:.0} BPM", self.config.default_bpm),
-                        "Starting BPM (20–300) for new blank projects · Enter exact",
+                        "Starting BPM (20–300) for new blank projects · Click for exact",
                     ),
                     crate::SettingsCoreRow::DefaultRoot => (
                         "Default Key",
@@ -436,17 +436,17 @@ impl App {
                             note_name(self.config.default_root_midi),
                             self.config.default_root_midi
                         ),
-                        "Starting root note (C1–C6 / MIDI 24–84) for new projects · Enter exact",
+                        "Starting root note (C1–C6 / MIDI 24–84) for new projects · Click for exact",
                     ),
                     crate::SettingsCoreRow::DefaultScale => (
                         "Default Scale",
                         default_scale_label.clone(),
-                        "Starting scale (13 named scales) for new blank projects",
+                        "Starting scale (13 named scales) for new blank projects · Click to cycle",
                     ),
                     crate::SettingsCoreRow::LaunchQuantize => (
                         "Launch Quantize",
                         self.project().timing.launch.label(self.project()),
-                        "now/beat/bar/bars/cycle · c picks Cycle node · T pie",
+                        "now/beat/bar/bars/cycle · Click to cycle · c picks Cycle node",
                     ),
                     crate::SettingsCoreRow::EditTiming => (
                         "Live Edit Timing",
@@ -456,7 +456,7 @@ impl App {
                                 "Follow Launch Quantize".into()
                             }
                         },
-                        "When live edits land while playing (T pie toggles live)",
+                        "When live edits land while playing (Click to toggle · T pie)",
                     ),
                     crate::SettingsCoreRow::LateTolerance => (
                         "Late Tolerance",
@@ -469,7 +469,7 @@ impl App {
                                 "s"
                             }
                         ),
-                        "Steps after a boundary still caught as on-time (0–4 · Enter exact)",
+                        "Steps after a boundary still caught as on-time (0–4 · Click for exact)",
                     ),
                 };
                 SettingsRowView {
@@ -493,7 +493,7 @@ impl App {
                 format!("{} custom · [a] Add", self.config.sample_dirs.len())
             },
             value_is_path: false,
-            detail: "a / Enter add folder path · F Finder folder · auto-rescans Sample Browser"
+            detail: "Click or press a to add folder path · F Finder folder · auto-rescans Sample Browser"
                 .into(),
             selected: false,
             adjustable: false,
@@ -518,7 +518,7 @@ impl App {
                 format!("{} custom · [a] Add", self.config.preset_dirs.len())
             },
             value_is_path: false,
-            detail: "a / Enter add folder path · F Finder folder · auto-reloads Preset Catalog"
+            detail: "Click or press a to add folder path · F Finder folder · auto-reloads Preset Catalog"
                 .into(),
             selected: false,
             adjustable: false,

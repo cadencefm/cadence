@@ -40,6 +40,7 @@ use cadence_gui::pointer::{
 use cadence_gui::theme::Theme;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 const VIEWPORT_W: f32 = 1440.0;
 const VIEWPORT_H: f32 = 900.0;
@@ -2942,5 +2943,512 @@ fn shift_drag_marquee_overlay_multi_note_and_multi_placement_drag_and_alt_duplic
         app.project(),
         &proj_before_dup,
         "Alt + Left-Drag multi-placement duplicate must commit as 1 atomic Undo entry"
+    );
+}
+
+#[test]
+fn discrete_switch_single_click_folded_lane_group_drag_rigid_note_clamp_ghosts_and_narrow_routing_pod(
+) {
+    let mut app = demo_app("discrete_switches_folded_lanes_and_ghosts");
+    let mut ctrl = PointerController::new();
+    let alt_mods = PointerMods {
+        alt: true,
+        ..PointerMods::default()
+    };
+
+    // 1. Single-clicking a discrete `ParamAddress` switch (`Waveform` on VCO) steps cleanly on EVERY click
+    //    (even rapid consecutive clicks within double-click window without hijacking into ValueInput!).
+    let inst_id = app.project().instruments[0].id;
+    app.open_instrument(inst_id).unwrap();
+    app.apply_pointer_op(PointerOp::SelectRackModule(1))
+        .unwrap();
+    let (f_vco, dl_vco) = render_frame(&app);
+    let iv_vco = f_vco
+        .decks
+        .iter()
+        .find_map(|d| match &d.view {
+            DeckView::Instrument(iv) => Some(iv),
+            _ => None,
+        })
+        .unwrap();
+    let wave_ctrl = iv_vco
+        .controls
+        .iter()
+        .find(|c| c.discrete && c.steppable && c.address.is_some())
+        .expect("discrete steppable ParamAddress switch on focused Rack module");
+    let wave_addr = wave_ctrl.address.unwrap();
+    let wave_idx = wave_ctrl.control_index;
+    let wave_norm0 = app.read_param_normalized(wave_addr).unwrap();
+    let [wx, wy] = visible_hit_point(&dl_vco, HitTarget::Rack(RackHit::ControlRow(wave_idx)));
+
+    let t0 = Instant::now();
+    ctrl.handle_event_at(
+        t0,
+        PointerEvent::ButtonDown {
+            x: wx + 12.0,
+            y: wy,
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &f_vco,
+        dl_vco.hits(),
+    );
+    ctrl.handle_event_at(
+        t0 + Duration::from_millis(20),
+        PointerEvent::ButtonUp {
+            x: wx + 12.0,
+            y: wy,
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &f_vco,
+        dl_vco.hits(),
+    );
+    let wave_norm1 = app.read_param_normalized(wave_addr).unwrap();
+    assert!(
+        (wave_norm1 - wave_norm0).abs() > 1e-4,
+        "single Left-Click on discrete ParamAddress switch must step immediately"
+    );
+    // Rapid second click 60ms later must keep stepping rather than opening ValueInput!
+    let (f_vco2, dl_vco2) = render_frame(&app);
+    ctrl.handle_event_at(
+        t0 + Duration::from_millis(80),
+        PointerEvent::ButtonDown {
+            x: wx + 12.0,
+            y: wy,
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &f_vco2,
+        dl_vco2.hits(),
+    );
+    ctrl.handle_event_at(
+        t0 + Duration::from_millis(100),
+        PointerEvent::ButtonUp {
+            x: wx + 12.0,
+            y: wy,
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &f_vco2,
+        dl_vco2.hits(),
+    );
+    assert!(
+        !matches!(render_frame(&app).0.overlay, Some(OverlayView::ValueInput(_))),
+        "rapid clicks on discrete steppable switch must continue stepping instead of opening ValueInput"
+    );
+
+    // 2. Active rotary knob drag locks highlight onto the dragged knob even when cursor moves 120px away.
+    let cont_ctrl = iv_vco
+        .controls
+        .iter()
+        .find(|c| !c.discrete && c.normalized.is_some() && c.address.is_some())
+        .expect("continuous rotary knob on VCO");
+    let cont_target = HitTarget::Rack(RackHit::ControlRow(cont_ctrl.control_index));
+    let [kx, ky] = visible_hit_point(&dl_vco2, cont_target);
+    ctrl.handle_event(
+        PointerEvent::ButtonDown {
+            x: kx,
+            y: ky,
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &f_vco2,
+        dl_vco2.hits(),
+    );
+    ctrl.handle_event(
+        PointerEvent::Move {
+            x: kx + 90.0,
+            y: ky - 110.0,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &f_vco2,
+        dl_vco2.hits(),
+    );
+    assert!(ctrl.is_dragging());
+    let (f_drag, mut dl_drag) = render_frame(&app);
+    let float_before = dl_drag.base_float.quads.len();
+    ctrl.draw_pointer_overlays(&mut dl_drag, &Theme::from_id(f_drag.chrome.theme));
+    assert!(
+        dl_drag.base_float.quads.len() > float_before,
+        "active knob drag must keep highlight locked onto the dragged knob when cursor leaves cell"
+    );
+    ctrl.handle_event(
+        PointerEvent::ButtonUp {
+            x: kx + 90.0,
+            y: ky - 110.0,
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &f_drag,
+        dl_drag.hits(),
+    );
+
+    // 3. `Rack → Out` renders zero horizontal parameter bars (`GAIN` / `SPREAD`) and preserves
+    //    `PATCH SENDS & ROUTING` + 1-click `Bus Out` picker even in narrow (< 460px) viewports!
+    let out_slot = {
+        let InstrumentVisualView::Rack(rv) = &iv_vco.visual else {
+            unreachable!();
+        };
+        rv.modules
+            .iter()
+            .position(|m| m.kind == Some(cadence_core::rack::ModuleKindTag::Out))
+            .expect("Out module pill")
+    };
+    app.apply_pointer_op(PointerOp::SelectRackModule(out_slot))
+        .unwrap();
+    let (_, dl_out_wide) = render_frame(&app);
+    assert!(
+        !dl_out_wide.base.texts.iter().any(|t| t.text == "GAIN")
+            && !dl_out_wide.base.texts.iter().any(|t| t.text == "SPREAD"),
+        "Rack Out visualizer must render 2D Stereo Soundstage with zero legacy GAIN/SPREAD parameter bars"
+    );
+    let f_narrow = app.frame_view(&AudioSnapshot::default(), STATUS_LINE);
+    let theme_narrow = Theme::from_id(f_narrow.chrome.theme);
+    let dl_narrow = build_display_list(&f_narrow, 760.0, 900.0, 1.0, &theme_narrow);
+    let iv_out = f_narrow
+        .decks
+        .iter()
+        .find_map(|d| match &d.view {
+            DeckView::Instrument(iv) => Some(iv),
+            _ => None,
+        })
+        .unwrap();
+    let bus_ctrl = iv_out
+        .controls
+        .iter()
+        .find(|c| c.module == "ROUTING" && c.label == "Output")
+        .expect("Bus Out routing control on Out module");
+    let bus_hit = HitTarget::Rack(RackHit::ControlRow(bus_ctrl.control_index));
+    assert!(
+        dl_narrow.hits().find_target(bus_hit).is_some(),
+        "narrow (< 460px) focused Rack stage must fold PATCH SENDS & ROUTING + Bus Out into bottom pods without dropping hit targets"
+    );
+    let expected_ch = app.project().instrument(inst_id).unwrap().channel;
+    let [bx, by] = visible_hit_point(&dl_narrow, bus_hit);
+    ctrl.apply_synthetic_gesture(
+        SyntheticPointerGesture::Click {
+            x: bx,
+            y: by,
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &f_narrow,
+        dl_narrow.hits(),
+    );
+    assert_eq!(
+        app.detail(),
+        cadence_app::Detail::Channel(ChannelRef::Channel(expected_ch)),
+        "single Left-Click on Bus Out control must open routed mixer channel detail immediately"
+    );
+    app.open_instrument(inst_id).unwrap();
+    app.apply_pointer_op(PointerOp::SelectRackModule(1))
+        .unwrap();
+
+    // 4. `Right-Click` on a bindable Sculpt radial slider opens `BIND ·` cleanly WITHOUT leaving
+    //    a mis-centered `right_ray` armed (`ctrl.is_dragging() == false`).
+    let (f_rad0, dl_rad0) = render_frame(&app);
+    let [rkx, rky] = visible_hit_point(&dl_rad0, cont_target);
+    ctrl.apply_synthetic_gesture(
+        SyntheticPointerGesture::Click {
+            x: rkx,
+            y: rky,
+            button: PointerButtonKind::Right,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &f_rad0,
+        dl_rad0.hits(),
+    );
+    let (f_rad1, dl_rad1) = render_frame(&app);
+    let [p0x, p0y] = visible_hit_point(&dl_rad1, HitTarget::Radial(RadialHit::Petal(0)));
+    ctrl.apply_synthetic_gesture(
+        SyntheticPointerGesture::Click {
+            x: p0x,
+            y: p0y,
+            button: PointerButtonKind::Right,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &f_rad1,
+        dl_rad1.hits(),
+    );
+    assert!(
+        !ctrl.is_dragging(),
+        "Right-Click on Sculpt petal must park BIND sub-ring cleanly without arming a mis-centered ray"
+    );
+    app.press_keys(["Esc"]).unwrap();
+
+    // 5. Rigid `PatternMultiNote` left-wall clamping + direction reversal without offset hysteresis,
+    //    plus `Alt + Left-Drag` mid-drag ghost preview quads!
+    app.apply(Action::CreateNode {
+        name: Some("Clamp Pair".into()),
+        body: NodeBody::Notes {
+            length_steps: 16,
+            events: vec![
+                cadence_core::music::NoteEvent {
+                    step: 2,
+                    pitch: cadence_core::music::Pitch::Midi(64),
+                    velocity: 0.8,
+                    gate: 0.8,
+                    ..cadence_core::music::NoteEvent::default()
+                },
+                cadence_core::music::NoteEvent {
+                    step: 6,
+                    pitch: cadence_core::music::Pitch::Midi(67),
+                    velocity: 0.8,
+                    gate: 0.8,
+                    ..cadence_core::music::NoteEvent::default()
+                },
+            ],
+        },
+    })
+    .unwrap();
+    app.open_deck(DeckKind::Pattern).unwrap();
+    app.apply_pointer_op(PointerOp::MarqueeSelectPatternNotes {
+        start_step: 0,
+        end_step: 8,
+        min_midi: 60,
+        max_midi: 72,
+    })
+    .unwrap();
+    let (f_pat, dl_pat) = render_frame(&app);
+    let roll = dl_pat
+        .hits()
+        .find_target(HitTarget::Pattern(PatternHit::PianoRollBody))
+        .unwrap()
+        .bounds;
+    let step_w = roll.w / 16.0;
+    let right_note = find_first_entry(&dl_pat, |e| {
+        matches!(
+            e.target,
+            HitTarget::Pattern(PatternHit::NoteBar {
+                step: 6,
+                midi: 67,
+                ..
+            })
+        )
+    });
+    let [nx, ny] = [
+        right_note.bounds.x + step_w * 0.4,
+        right_note.bounds.y + right_note.bounds.h * 0.5,
+    ];
+    // Grab step 6, drag far left past step 0 (`roll.x - 2.0 * step_w` => raw step -2, raw_ds = -8),
+    // clamping group `(2, 6)` at `(0, 4)`, then reverse right to cursor step 5 (`raw_ds = -1` => `(1, 5)`).
+    ctrl.handle_event(
+        PointerEvent::ButtonDown {
+            x: nx,
+            y: ny,
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &f_pat,
+        dl_pat.hits(),
+    );
+    ctrl.handle_event(
+        PointerEvent::Move {
+            x: roll.x - step_w * 2.0,
+            y: ny,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &f_pat,
+        dl_pat.hits(),
+    );
+    let clamped_steps: Vec<usize> = app
+        .view_state()
+        .pattern_selection
+        .selected_notes
+        .iter()
+        .map(|&(s, _)| s)
+        .collect();
+    assert_eq!(clamped_steps, vec![0, 4]);
+    let (f_pat_clamped, dl_pat_clamped) = render_frame(&app);
+    ctrl.handle_event(
+        PointerEvent::Move {
+            x: roll.x + step_w * 5.4,
+            y: ny,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &f_pat_clamped,
+        dl_pat_clamped.hits(),
+    );
+    let reversed_steps: Vec<usize> = app
+        .view_state()
+        .pattern_selection
+        .selected_notes
+        .iter()
+        .map(|&(s, _)| s)
+        .collect();
+    assert_eq!(
+        reversed_steps,
+        vec![1, 5],
+        "reversing from left-wall clamp must preserve rigid grab offset under cursor step 5"
+    );
+    ctrl.handle_event(
+        PointerEvent::ButtonUp {
+            x: roll.x + step_w * 5.4,
+            y: ny,
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &f_pat_clamped,
+        dl_pat_clamped.hits(),
+    );
+
+    // `Alt + Left-Drag` on selected multi-notes renders translucent ghost preview quads mid-drag!
+    let (f_ghost0, dl_ghost0) = render_frame(&app);
+    let moved_right_note = find_first_entry(&dl_ghost0, |e| {
+        matches!(
+            e.target,
+            HitTarget::Pattern(PatternHit::NoteBar {
+                step: 5,
+                midi: 67,
+                ..
+            })
+        )
+    });
+    let [gx, gy] = [
+        moved_right_note.bounds.x + step_w * 0.4,
+        moved_right_note.bounds.y + moved_right_note.bounds.h * 0.5,
+    ];
+    ctrl.handle_event(
+        PointerEvent::ButtonDown {
+            x: gx,
+            y: gy,
+            button: PointerButtonKind::Left,
+            mods: alt_mods,
+        },
+        &mut app,
+        &f_ghost0,
+        dl_ghost0.hits(),
+    );
+    ctrl.handle_event(
+        PointerEvent::Move {
+            x: gx + step_w * 3.0,
+            y: gy,
+            mods: alt_mods,
+        },
+        &mut app,
+        &f_ghost0,
+        dl_ghost0.hits(),
+    );
+    let (f_ghost1, mut dl_ghost1) = render_frame(&app);
+    let ghost_quads_before = dl_ghost1.base_float.quads.len();
+    ctrl.draw_pointer_overlays(&mut dl_ghost1, &Theme::from_id(f_ghost1.chrome.theme));
+    assert!(
+        dl_ghost1.base_float.quads.len() >= ghost_quads_before + 2,
+        "Alt + Left-Drag multi-note duplication must render translucent ghost quads for all selected notes mid-drag"
+    );
+    ctrl.cancel_active_drag(&mut app);
+
+    // 6. Folded shared-instrument Arrange lanes (`toggle_instrument_lanes_folded`): horizontal multi-placement
+    //    `Left-Drag` shifts placements in time while preserving each placement's distinct underlying `lane_id`!
+    let clamp_node = app.selected_node().unwrap();
+    app.apply(Action::Edit {
+        edit: Edit::SetBars { bars: 32 },
+    })
+    .unwrap();
+    let shared_inst = app.project().lanes[0].instrument;
+    let lane_a = app.project().lanes[0].id;
+    app.apply(Action::CreateLane {
+        name: "Lead Layer B".into(),
+        instrument: shared_inst,
+    })
+    .unwrap();
+    let lane_b = app.selected_lane().unwrap();
+    let pid_a = 9_701;
+    let pid_b = 9_702;
+    app.apply(Action::Edit {
+        edit: Edit::PutPlacement {
+            lane: lane_a,
+            placement: cadence_core::material::Placement::new(pid_a, clamp_node, 256, 16),
+        },
+    })
+    .unwrap();
+    app.apply(Action::Edit {
+        edit: Edit::PutPlacement {
+            lane: lane_b,
+            placement: cadence_core::material::Placement::new(pid_b, clamp_node, 272, 16),
+        },
+    })
+    .unwrap();
+    app.open_deck(DeckKind::Arrange).unwrap();
+    app.apply_pointer_op(PointerOp::SelectArrangeLane { lane_id: lane_a })
+        .unwrap();
+    // Fold the shared-instrument group (`toggle_fold_shared_lanes`) into row 0 (`folded_count == Some(2)`)!
+    app.toggle_fold_shared_lanes().unwrap();
+    app.apply_pointer_op(PointerOp::MarqueeSelectArrange {
+        start_row: 0,
+        end_row: 0,
+        start_step: 256,
+        end_step: 287,
+    })
+    .unwrap();
+    assert!(
+        app.view_state()
+            .arrange_selection
+            .selected_placements
+            .contains(&pid_a)
+            && app
+                .view_state()
+                .arrange_selection
+                .selected_placements
+                .contains(&pid_b)
+    );
+    // Scroll Arrange to bar 16 (step 256) so `pid_a` is visible on the folded row, then drag +1 bar!
+    app.apply_pointer_op(PointerOp::ScrollDeck {
+        deck: DeckKind::Arrange,
+        delta_x: 16.0,
+        delta_y: 0.0,
+    })
+    .unwrap();
+    let (f_fold, dl_fold) = render_frame(&app);
+    assert_eq!(find_arrange_view(&f_fold).lanes[0].folded_count, Some(2));
+    let tl_fold = dl_fold
+        .hits()
+        .find_target(HitTarget::Arrange(ArrangeHit::TimelineBody))
+        .unwrap()
+        .bounds;
+    let pid_a_entry = find_first_entry(&dl_fold, |e| {
+        matches!(
+            e.target,
+            HitTarget::Arrange(ArrangeHit::Placement { placement_id, .. }) if placement_id == pid_a
+        )
+    });
+    let one_bar_px = tl_fold.w / 16.0;
+    drag_target(
+        &mut ctrl,
+        &mut app,
+        (&f_fold, &dl_fold),
+        pid_a_entry.target,
+        [one_bar_px, 0.0],
+        PointerMods::default(),
+        4,
+    );
+    assert_eq!(
+        app.block(pid_a).map(|b| b.lane),
+        Some(lane_a),
+        "horizontal multi-placement drag must keep pid_a on lane_a"
+    );
+    assert_eq!(
+        app.block(pid_b).map(|b| b.lane),
+        Some(lane_b),
+        "horizontal multi-placement drag must keep pid_b on lane_b without collapsing onto lane_a"
+    );
+    assert!(
+        app.block(pid_a).unwrap().start_step() > 256
+            && app.block(pid_b).unwrap().start_step() > 272
     );
 }

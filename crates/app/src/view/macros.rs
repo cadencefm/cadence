@@ -90,6 +90,7 @@ pub struct MacroSlotView {
     pub live_value: bool,
     pub midi_badge: Option<String>,
     pub learning: bool,
+    pub active_edit: bool,
     pub selected: bool,
     pub bindings: Vec<MacroBindingView>,
 }
@@ -129,6 +130,7 @@ impl App {
             let mod_pattern_name = live_mod.map(|driven| driven.curve);
             let midi_badge = self.midi_badge_for_macro(slot_i);
             let learning = self.is_macro_learning(slot_i);
+            let active_edit = self.value_input_matches_control(&crate::ControlTarget::Macro(index));
             let selected = slot_i == selected_index;
 
             if let Some(mac) = project.macro_control(index) {
@@ -168,6 +170,7 @@ impl App {
                     live_value,
                     midi_badge,
                     learning,
+                    active_edit,
                     selected,
                     bindings,
                 });
@@ -182,6 +185,7 @@ impl App {
                     live_value,
                     midi_badge,
                     learning,
+                    active_edit,
                     selected,
                     bindings: Vec::new(),
                 });

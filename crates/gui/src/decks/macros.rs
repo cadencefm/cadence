@@ -78,8 +78,7 @@ pub fn draw_macros_with_scroll(
         };
         let (console_rect, lower_raw) = body.split_top(console_h);
 
-        let dial_focused = focused && view.selected_binding.is_none();
-        draw_macro_console(dl, console_rect, view, strip_scroll, dial_focused, theme);
+        draw_macro_console(dl, console_rect, view, strip_scroll, focused, theme);
 
         if lower_raw.h >= 72.0 {
             let bindings_rect = Rect::new(
@@ -145,7 +144,7 @@ fn draw_macro_console(
     area: Rect,
     view: &MacrosDeckView,
     strip_scroll: Option<usize>,
-    dial_focused: bool,
+    deck_focused: bool,
     theme: &Theme,
 ) {
     const MIN_CARD_W: f32 = 100.0;
@@ -228,7 +227,7 @@ fn draw_macro_console(
             card_w,
             card_h,
         );
-        draw_macro_card(dl, rect, slot, slot.selected && dial_focused, theme);
+        draw_macro_card(dl, rect, slot, slot.active_edit && deck_focused, theme);
     }
 }
 
@@ -236,14 +235,14 @@ fn draw_macro_card(
     dl: &mut DisplayList,
     rect: Rect,
     slot: &MacroSlotView,
-    dial_focused: bool,
+    active_edit: bool,
     theme: &Theme,
 ) {
     let accent = theme.track_color(usize::from(slot.index));
     let automated = slot.effective_value.is_some();
     let border_col = if slot.learning {
         theme.focus_ring(theme.accent.warning_key)
-    } else if dial_focused {
+    } else if active_edit {
         theme.focus_ring(theme.accent.focus)
     } else if slot.selected {
         theme.subtle_border(accent)
@@ -254,24 +253,26 @@ fn draw_macro_card(
     } else {
         theme.border.subtle
     };
-    let border_w = if slot.selected || slot.learning {
+    let border_w = if active_edit || slot.learning {
         1.8
+    } else if slot.selected {
+        1.2
     } else {
         1.0
     };
     let glow = if slot.learning {
         0.34
-    } else if dial_focused {
+    } else if active_edit {
         0.26
     } else if slot.selected {
-        0.14
+        0.08
     } else if automated {
         0.12
     } else {
         0.0
     };
 
-    let inner = if slot.learning || slot.selected || dial_focused || automated {
+    let inner = if slot.learning || slot.selected || active_edit || automated {
         let tint_accent = if slot.learning {
             theme.accent.warning_key
         } else if automated && !slot.selected {
@@ -280,7 +281,7 @@ fn draw_macro_card(
             accent
         };
         let (fill_top, fill_bot, _) =
-            theme.card_surface(tint_accent, true, dial_focused || slot.learning);
+            theme.card_surface(tint_accent, true, active_edit || slot.learning);
         let shadow = Rect::new(rect.x - 0.5, rect.y + 2.0, rect.w + 1.0, rect.h + 0.25);
         dl.rounded(shadow, theme.scrim(0.18), theme.radii.panel + 0.5);
         dl.quad_full(
@@ -907,6 +908,7 @@ mod tests {
                     live_value: false,
                     midi_badge: None,
                     learning: false,
+                    active_edit: false,
                     selected: usize::from(i) == selected_slot,
                     bindings,
                 }

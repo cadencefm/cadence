@@ -26,10 +26,9 @@ pub(super) fn draw_panel_tab(
     let mod_row_h = theme.scale_px(26.0).clamp(22.0, 32.0);
     let is_quick = matches!(rack.visual, ModuleVisualView::PinnedOverview { .. })
         || !rack.quick_cards.is_empty();
-    let pill_scroll = if is_quick { 0 } else { rack_strip_scroll };
     if !rack.modules.is_empty() && stack.fits(84.0) {
         let pr = stack.take(mod_row_h);
-        draw_module_pill_strip(dl, pr, &rack.modules, pill_scroll, theme);
+        draw_module_pill_strip(dl, pr, &rack.modules, rack_strip_scroll, theme);
         stack.spacer(3.0);
     }
 

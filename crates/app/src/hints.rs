@@ -235,13 +235,13 @@ pub(crate) fn normal_hints_for_scope(
             ("V / Q", "signal / pie"),
         ],
         NormalScope::DevicesAudio => vec![
-            ("Click / Enter", "pick / run"),
+            ("Click", "pick / run"),
             ("R", "rescan"),
             ("V", "MIDI tab"),
             ("Cmd/Ctrl+S", "save"),
         ],
         NormalScope::DevicesMidi => vec![
-            ("Click / Enter", "pick / learn"),
+            ("Click", "pick / learn"),
             ("C / X", "add / del map"),
             ("R", "rescan"),
             ("V", "Audio tab"),
@@ -258,52 +258,25 @@ pub(crate) fn normal_hints_for_scope(
 }
 
 pub(crate) fn settings_overlay_hints(editing_values: bool) -> Vec<(&'static str, &'static str)> {
-    if editing_values {
-        vec![
-            ("←/→", "adjust"),
-            ("↑/↓", "row"),
-            ("Tab", "group"),
-            ("Bksp", "reset"),
-            ("Enter", "exact/toggle"),
-            ("Cmd/Ctrl+S", "save"),
-            ("Esc", "browse"),
-        ]
-    } else {
-        vec![
-            ("↑/↓", "row"),
-            ("Tab", "group"),
-            ("←/→", "adjust"),
-            ("Enter", "exact/toggle"),
-            ("a / x", "add/del dir"),
-            ("F", "Finder"),
-            ("Cmd/Ctrl+S", "save"),
-            ("r", "defaults"),
-            ("Esc", "close"),
-        ]
-    }
+    vec![
+        ("Click", "cycle / edit"),
+        ("←/→", "adjust"),
+        ("Alt-Click / 0", "reset"),
+        ("a / x", "add/del dir"),
+        ("F", "Finder"),
+        ("Cmd/Ctrl+S", "save"),
+        ("Esc", if editing_values { "browse" } else { "close" }),
+    ]
 }
 
 pub(crate) fn song_props_overlay_hints(editing_values: bool) -> Vec<(&'static str, &'static str)> {
-    if editing_values {
-        vec![
-            ("←/→", "adjust"),
-            ("↑/↓", "row"),
-            ("Tab", "group"),
-            ("Bksp", "reset"),
-            ("Enter", "exact/rename"),
-            ("Cmd/Ctrl+Z", "undo"),
-            ("Esc", "browse"),
-        ]
-    } else {
-        vec![
-            ("↑/↓", "row"),
-            ("Tab", "group"),
-            ("←/→", "adjust"),
-            ("Enter", "exact/rename"),
-            ("Cmd/Ctrl+Z", "undo"),
-            ("Esc", "close"),
-        ]
-    }
+    vec![
+        ("Click", "cycle / edit"),
+        ("←/→", "adjust"),
+        ("Alt-Click / 0", "reset"),
+        ("Cmd/Ctrl+Z", "undo"),
+        ("Esc", if editing_values { "browse" } else { "close" }),
+    ]
 }
 
 pub(crate) fn help_overlay_hints(has_query: bool) -> Vec<(&'static str, &'static str)> {

@@ -223,6 +223,7 @@ fn base_rack_view(tab: RackTab, visual: ModuleVisualView) -> InstrumentDeckView 
             core_pods: Vec::new(),
             routing_pod: None,
             bus_out_control: None,
+            zone_pods: Vec::new(),
             patchbay: pb,
             zones,
             selected_zone_summary: "ZONE 1/2 · BD · C1..C1 · 6m/7c".into(),
@@ -780,11 +781,9 @@ fn empty_zones_fallback_and_compact_card_height_balance_clips() {
     );
     assert_eq!(dl_empty.current_clip(), dl_empty.viewport);
     assert!(dl_empty.base.texts.iter().any(|t| t.text == "0 ZONES"));
-    assert!(dl_empty
-        .base
-        .texts
-        .iter()
-        .any(|t| t.text.contains("No zones · press C to add a zone")));
+    assert!(dl_empty.base.texts.iter().any(|t| t
+        .text
+        .contains("No zones · Click + or press C to add a zone")));
 
     // 2. Compact viewport where overview card height < 120 px and body height < 120 px omits pill strip
     //    cleanly while rendering the zone map and balancing clips.

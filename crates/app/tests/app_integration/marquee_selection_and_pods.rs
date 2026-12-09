@@ -970,3 +970,242 @@ fn arrange_2d_multi_placement_box_copy_paste_exceptions_clamp_cut_delete_duplica
                 .any(|p| p.start_step == 304)
     );
 }
+
+#[test]
+fn zones_semantic_pods_scale_degree_box_paste_sub_bar_placement_paste_and_alt_overlay_reset() {
+    let mut app = demo_app();
+    let inst_id = app.project().instruments[0].id;
+    app.open_instrument(inst_id).unwrap();
+
+    // 1. `RackTab::Zones` partitions all non-chain Zone / Voice / Rack / Routing controls into
+    //    `ZONE RANGE & SAMPLE` | `VOICE & FILTER` | `OUTPUT` bottom semantic pods.
+    app.apply_pointer_op(PointerOp::SelectRackTab(RackTab::Zones))
+        .unwrap();
+    let fv_zones = snap_view(&app);
+    let iv_zones = fv_zones
+        .decks
+        .iter()
+        .find_map(|d| match &d.view {
+            DeckView::Instrument(iv) => Some(iv),
+            _ => None,
+        })
+        .expect("InstrumentDeckView on Zones tab");
+    let InstrumentVisualView::Rack(rv_zones) = &iv_zones.visual else {
+        panic!("expected Rack visual");
+    };
+    let zone_pod_titles: Vec<&str> = rv_zones.zone_pods.iter().map(|p| p.title).collect();
+    assert_eq!(
+        zone_pod_titles,
+        vec!["ZONE RANGE & SAMPLE", "VOICE & FILTER", "OUTPUT"]
+    );
+    let zone_pod_ctrl_count: usize = rv_zones.zone_pods.iter().map(|p| p.controls.len()).sum();
+    let non_chain_count = iv_zones
+        .controls
+        .iter()
+        .filter(|c| !c.is_chain_item)
+        .count();
+    assert_eq!(zone_pod_ctrl_count, non_chain_count);
+
+    // 2. Idle `Macros` and `Devices · Audio` views expose zero passive `active_edit` focus rings,
+    //    and `Devices · Audio` action rows use clean pointer-first button labels.
+    app.open_deck(DeckKind::Macros).unwrap();
+    let fv_mac = snap_view(&app);
+    let mv = fv_mac
+        .decks
+        .iter()
+        .find_map(|d| match &d.view {
+            DeckView::Macros(m) => Some(m),
+            _ => None,
+        })
+        .expect("MacrosDeckView");
+    assert!(
+        mv.slots.iter().all(|s| !s.active_edit),
+        "idle Macros deck must have zero active_edit focus borders"
+    );
+
+    app.open_deck(DeckKind::Midi).unwrap();
+    app.apply_pointer_op(PointerOp::SelectDevicesTab(
+        cadence_app::view::DevicesTab::Audio,
+    ))
+    .unwrap();
+    let fv_aud = snap_view(&app);
+    let aud = fv_aud
+        .decks
+        .iter()
+        .find_map(|d| match &d.view {
+            DeckView::Midi(m) => Some(&m.audio),
+            _ => None,
+        })
+        .expect("AudioDeckView");
+    assert!(aud.rows.iter().all(|r| !r.active_edit));
+    let action_values: Vec<&str> = aud
+        .rows
+        .iter()
+        .filter(|r| r.actionable)
+        .map(|r| r.value.as_str())
+        .collect();
+    assert_eq!(
+        action_values,
+        vec!["Silence All", "Restart Stream", "Rescan OS"]
+    );
+
+    // Clicking Input Mode row (index 4) cycles channel routing in 1 click; clicking Latency Trim row (index 6)
+    // opens exact ValueInput and lights `active_edit` strictly on row 6.
+    let mode_before = aud.rows[4].value.clone();
+    app.apply_pointer_op(PointerOp::SelectDevicesRow {
+        row: 4,
+        activate: true,
+    })
+    .unwrap();
+    app.apply_pointer_op(PointerOp::SelectDevicesRow {
+        row: 6,
+        activate: true,
+    })
+    .unwrap();
+    let fv_aud_edit = snap_view(&app);
+    let aud_edit = fv_aud_edit
+        .decks
+        .iter()
+        .find_map(|d| match &d.view {
+            DeckView::Midi(m) => Some(&m.audio),
+            _ => None,
+        })
+        .unwrap();
+    assert_ne!(aud_edit.rows[4].value, mode_before);
+    assert!(aud_edit.rows[6].active_edit);
+    assert!(aud_edit
+        .rows
+        .iter()
+        .enumerate()
+        .all(|(i, r)| (i == 6) == r.active_edit));
+    app.press_keys(["Esc"]).unwrap();
+
+    // 3. Scale-degree `NotesBox` copy/paste at a chromatic target MIDI pitch keeps `selected_notes`
+    //    synchronized with the authored pitch so immediate multi-note nudging moves every pasted note.
+    app.apply(Action::CreateNode {
+        name: Some("Degree Phrase".into()),
+        body: NodeBody::Notes {
+            length_steps: 16,
+            events: vec![NoteEvent::degree(0, 0), NoteEvent::degree(2, 2)],
+        },
+    })
+    .unwrap();
+    let deg_node = app.selected_node().unwrap();
+    app.open_deck(DeckKind::Pattern).unwrap();
+    app.apply_pointer_op(PointerOp::MarqueeSelectPatternNotes {
+        start_step: 0,
+        end_step: 3,
+        min_midi: 0,
+        max_midi: 127,
+    })
+    .unwrap();
+    assert_eq!(app.view_state().pattern_selection.selected_notes.len(), 2);
+    app.press_keys(["Ctrl+c"]).unwrap();
+    // Target step 8 at MIDI 61 (chromatic C#4 in D minor / C minor) -> paste + move +1 step!
+    app.apply_pointer_op(PointerOp::ClickPatternNoteCell {
+        step: 8,
+        midi: 61,
+        voice: None,
+    })
+    .unwrap();
+    app.press_keys(["Ctrl+v"]).unwrap();
+    assert_eq!(app.view_state().pattern_selection.selected_notes.len(), 2);
+    app.apply_pointer_op(PointerOp::MovePatternMultiNotes {
+        delta_step: 1,
+        delta_midi: 0,
+    })
+    .unwrap();
+    let NodeBody::Notes { events, .. } = &app.project().node(deg_node).unwrap().body else {
+        unreachable!();
+    };
+    assert!(
+        events.iter().any(|e| e.step == 9) && events.iter().any(|e| e.step == 11),
+        "pasted scale-degree notes must move cleanly to steps 9 and 11, got {events:?}"
+    );
+
+    // 4. Sub-bar `Arrange` `Clip::Placements` paste honors exact `SeekArrangeStep` without bar-snapping.
+    app.apply(Action::Edit {
+        edit: Edit::SetBars { bars: 32 },
+    })
+    .unwrap();
+    let lane0 = app.project().lanes[0].id;
+    let pl0_id = 9_401;
+    app.apply(Action::Edit {
+        edit: Edit::PutPlacement {
+            lane: lane0,
+            placement: Placement::new(pl0_id, deg_node, 256, 8),
+        },
+    })
+    .unwrap();
+    app.open_deck(DeckKind::Arrange).unwrap();
+    app.apply_pointer_op(PointerOp::MarqueeSelectArrange {
+        start_row: 0,
+        end_row: 0,
+        start_step: 256,
+        end_step: 263,
+    })
+    .unwrap();
+    app.press_keys(["Ctrl+c"]).unwrap();
+    app.press_keys(["Esc"]).unwrap();
+    assert!(!app.has_arrange_multi_selection());
+    app.apply_pointer_op(PointerOp::SelectArrangeLane { lane_id: lane0 })
+        .unwrap();
+    // Seek to non-bar-aligned step 276 (bar 17 + 4 steps) and paste!
+    app.apply_pointer_op(PointerOp::SeekArrangeStep { step: 276 })
+        .unwrap();
+    app.press_keys(["Ctrl+v"]).unwrap();
+    assert!(
+        app.project()
+            .lane(lane0)
+            .unwrap()
+            .placements
+            .iter()
+            .any(|p| p.start_step == 276),
+        "Clip::Placements paste at sub-bar cursor step 276 must land at exact step 276"
+    );
+
+    // 5. `ResetOverlayRow` (`Alt+Click`) resets Song Properties & Settings rows, and clicking a
+    //    `FileHub` row while search is active activates the row in 1 click.
+    let default_bpm = cadence_core::material::Project::default().bpm;
+    app.press_keys(["Ctrl+i"]).unwrap();
+    app.apply_pointer_op(PointerOp::SelectOverlayRow {
+        row: 1,
+        activate: false,
+    })
+    .unwrap();
+    app.press_keys(["Right", "Right", "Right"]).unwrap();
+    assert!((app.project().bpm - default_bpm).abs() > 1.0);
+    app.apply_pointer_op(PointerOp::ResetOverlayRow { row: 1 })
+        .unwrap();
+    assert!((app.project().bpm - default_bpm).abs() < 1e-3);
+    app.press_keys(["Esc"]).unwrap();
+
+    app.open_settings_view();
+    // Adjust UI Scale row (index 2) upward, then Alt-reset it back to 100% (1.0).
+    app.apply_pointer_op(PointerOp::SelectOverlayRow {
+        row: 2,
+        activate: true,
+    })
+    .unwrap();
+    assert!((app.config().ui_scale - 1.0).abs() > 0.01);
+    app.apply_pointer_op(PointerOp::ResetOverlayRow { row: 2 })
+        .unwrap();
+    assert!((app.config().ui_scale - 1.0).abs() < 1e-3);
+    app.press_keys(["Esc"]).unwrap();
+
+    // Open FileHub Save tab, enter `/` search mode, then 1-click row 0 -> clears search & activates row!
+    app.open_file_hub(cadence_app::FileHubTab::Save);
+    app.press_keys(["/"]).unwrap();
+    app.apply_pointer_op(PointerOp::SelectOverlayRow {
+        row: 0,
+        activate: true,
+    })
+    .unwrap();
+    let fv_hub = snap_view(&app);
+    if let Some(OverlayView::FileHub(hv)) = fv_hub.overlay {
+        assert!(
+            !hv.searching,
+            "clicking a FileHub row must exit search focus"
+        );
+    }
+}

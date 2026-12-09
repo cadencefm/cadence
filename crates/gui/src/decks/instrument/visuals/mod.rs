@@ -4,13 +4,10 @@ mod plots;
 
 use self::plots::{
     draw_bipolar_transfer_plot, draw_env_plot, draw_filter_plot, draw_noise_band_plot,
-    draw_out_summary_card, draw_resonator_plot, draw_sampler_plot, draw_vca_transfer_plot,
-    draw_wave_plot, OutSummarySpec, SamplerPlotSpec,
+    draw_out_soundstage_plot, draw_resonator_plot, draw_sampler_plot, draw_vca_transfer_plot,
+    draw_wave_plot, OutSoundstageSpec, SamplerPlotSpec,
 };
-use super::{
-    draw_badge_header, draw_card_panel, draw_dry_scope_card, draw_simple_card_header,
-    module_tag_accent,
-};
+use super::{draw_badge_header, draw_card_panel, draw_simple_card_header, module_tag_accent};
 use crate::display::{DisplayList, Rect, TextAlign};
 use crate::theme::{Color, Theme};
 use crate::widgets::Oscilloscope;
@@ -245,8 +242,28 @@ pub(in crate::decks::instrument) fn draw_quick_card_plot(
                 draw_corner_dry_scope_inset(dl, plot, live_waveform, theme);
             }
         }
-        ModuleVisualView::Out { live_waveform, .. }
-        | ModuleVisualView::PinnedOverview { live_waveform, .. } => {
+        ModuleVisualView::Out {
+            gain_db,
+            pan,
+            pan_label,
+            spread,
+            live_waveform,
+            ..
+        } => {
+            draw_out_soundstage_plot(
+                dl,
+                plot,
+                &OutSoundstageSpec {
+                    gain_db: *gain_db,
+                    pan: *pan,
+                    pan_label,
+                    spread: *spread,
+                    live_waveform,
+                },
+                theme,
+            );
+        }
+        ModuleVisualView::PinnedOverview { live_waveform, .. } => {
             Oscilloscope::new(live_waveform, theme.accent.focus)
                 .stroke_width(1.4)
                 .fill_alpha(Some(0.10))
@@ -972,44 +989,37 @@ fn draw_out_visual(dl: &mut DisplayList, area: Rect, visual: &ModuleVisualView, 
         return;
     };
 
-    let (summary_card, scope_card) = if area.w >= 460.0 {
-        let left_w = (area.w * 0.40).clamp(210.0, 380.0);
-        let (l, r) = area.split_left(left_w);
-        (
-            Some(l),
-            Rect::new(r.x + 6.0, r.y, (r.w - 6.0).max(0.0), r.h),
-        )
-    } else {
-        (None, area)
-    };
-    if let Some(scard) = summary_card {
-        draw_out_summary_card(
+    let accent = module_tag_accent(ModuleKindTag::Out, theme);
+    let gain_badge = format!("{gain_db:+.1} dB");
+    let pan_badge = format!("Pan {pan_label}");
+    let spread_badge = format!("Width {:.0}%", spread * 100.0);
+    let right_summary = (!voice_summary.is_empty()).then_some(voice_summary.as_str());
+    draw_module_card_with_scope(dl, area, live_waveform, theme, |dl, hdr, plot| {
+        draw_badge_header(
             dl,
-            scard,
-            &OutSummarySpec {
-                label: name,
+            hdr,
+            &[
+                ("OUT", accent),
+                (gain_badge.as_str(), accent),
+                (pan_badge.as_str(), theme.accent.warning_key),
+                (spread_badge.as_str(), theme.accent.routing),
+            ],
+            non_redundant_name(name, "Out"),
+            right_summary,
+            accent,
+            theme,
+        );
+        draw_out_soundstage_plot(
+            dl,
+            plot,
+            &OutSoundstageSpec {
                 gain_db: *gain_db,
                 pan: *pan,
                 pan_label,
                 spread: *spread,
-                voice_summary,
+                live_waveform,
             },
             theme,
         );
-    }
-    let right_badge = summary_card.is_none().then(|| {
-        format!(
-            "{name} · {gain_db:+.1} dB · {pan_label} · spread {:.0}%",
-            spread * 100.0
-        )
     });
-    draw_dry_scope_card(
-        dl,
-        scope_card,
-        "DRY SCOPE",
-        right_badge.as_deref(),
-        live_waveform,
-        theme.accent.focus,
-        theme,
-    );
 }

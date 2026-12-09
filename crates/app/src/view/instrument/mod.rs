@@ -110,6 +110,7 @@ pub struct RackDeckView {
     pub core_pods: Vec<ControlPodView>,
     pub routing_pod: Option<ControlPodView>,
     pub bus_out_control: Option<ControlView>,
+    pub zone_pods: Vec<ControlPodView>,
     pub patchbay: PatchbayDeckView,
     pub zones: Vec<RackZoneView>,
     pub selected_zone_summary: String,
@@ -1236,6 +1237,12 @@ impl App {
             )
         };
 
+        let zone_pods = if active_tab == RackTab::Zones {
+            pods::build_zone_pods(&controls)
+        } else {
+            Vec::new()
+        };
+
         let kit_name = if rack.kit_name.is_empty() {
             inst.name.clone()
         } else {
@@ -1262,6 +1269,7 @@ impl App {
                 core_pods,
                 routing_pod,
                 bus_out_control,
+                zone_pods,
                 patchbay,
                 zones: zone_views,
                 selected_zone_summary,

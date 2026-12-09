@@ -1905,7 +1905,7 @@ mod tests {
         app.open_instrument(inst_id).unwrap();
         app.rack_ui.tab = RackTab::Zones;
 
-        // 1. Enter on ZoneControl::SamplePath opens Sample Browser (`<add Sampler> (Enter)`).
+        // 1. Activating ZoneControl::SamplePath opens Sample Browser (`+ Add Sampler`).
         let sample_idx = app
             .control_descriptors()
             .iter()

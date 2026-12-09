@@ -8,6 +8,7 @@ use cadence_core::mixer::{EffectKind, EffectParam};
 use cadence_core::params::{format_hz, format_pan, InstrumentParam, ParamAddress, RackParam};
 use cadence_core::rack::{
     ModuleKind, ModuleKindTag, ModuleParam, PitchTracking, RackModule, RackPatch, RackZone,
+    ZoneParam,
 };
 use cadence_core::runtime::AudioSnapshot;
 
@@ -611,6 +612,83 @@ pub(super) fn build_focused_module_pods(
     };
 
     (core_pods, routing_pod, bus_out)
+}
+
+/// Partition the `Rack · Zones` tab controls into labeled bottom semantic pods
+/// (`ZONE RANGE & SAMPLE` | `VOICE & FILTER` | `OUTPUT`) below the 2D Zone Map.
+pub(super) fn build_zone_pods(controls: &[ControlView]) -> Vec<ControlPodView> {
+    let mut zone_range: Vec<ControlView> = Vec::new();
+    let mut voice_filter: Vec<ControlView> = Vec::new();
+    let mut output_pod: Vec<ControlView> = Vec::new();
+
+    for ctrl in controls {
+        if ctrl.is_chain_item {
+            continue;
+        }
+        if ctrl.module == "ROUTING" && ctrl.label == "Output" {
+            let mut bus_cv = ctrl.clone();
+            bus_cv.label = "Bus Out".into();
+            output_pod.push(bus_cv);
+            continue;
+        }
+        match ctrl.address {
+            Some(ParamAddress::Zone {
+                param: ZoneParam::Gain | ZoneParam::Pan,
+                ..
+            }) => {
+                output_pod.push(ctrl.clone());
+            }
+            Some(ParamAddress::Rack {
+                param: RackParam::Gain,
+                ..
+            }) => {
+                let mut cv = ctrl.clone();
+                cv.label = "Rack Gain".into();
+                output_pod.push(cv);
+            }
+            Some(ParamAddress::Rack {
+                param: RackParam::Pan,
+                ..
+            }) => {
+                let mut cv = ctrl.clone();
+                cv.label = "Rack Pan".into();
+                output_pod.push(cv);
+            }
+            Some(ParamAddress::Rack {
+                param: RackParam::Tune | RackParam::Cutoff | RackParam::Resonance,
+                ..
+            }) => {
+                voice_filter.push(ctrl.clone());
+            }
+            _ if ctrl.module == "VOICE" => {
+                voice_filter.push(ctrl.clone());
+            }
+            _ => {
+                zone_range.push(ctrl.clone());
+            }
+        }
+    }
+
+    let mut pods = Vec::with_capacity(3);
+    if !zone_range.is_empty() {
+        pods.push(ControlPodView {
+            title: "ZONE RANGE & SAMPLE",
+            controls: zone_range,
+        });
+    }
+    if !voice_filter.is_empty() {
+        pods.push(ControlPodView {
+            title: "VOICE & FILTER",
+            controls: voice_filter,
+        });
+    }
+    if !output_pod.is_empty() {
+        pods.push(ControlPodView {
+            title: "OUTPUT",
+            controls: output_pod,
+        });
+    }
+    pods
 }
 
 fn effect_param_pod_slot(kind: &EffectKind, param: EffectParam) -> (&'static str, usize) {

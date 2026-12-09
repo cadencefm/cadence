@@ -1,12 +1,11 @@
-//! MIDI Controller Deck (`Ctrl+D`) key handling and deck UI.
+//! MIDI Controller Deck (`Cmd/Ctrl+D`) key handling and deck UI.
 //!
 //! Layout contract (`docs/spec/decks-and-interaction.md` §4B & §4D):
 //! - `DEVICE & PROFILE` vertical group (rows `0..5`: `IN`, `OUT`, `Profile`, `Pads`, `Pickup`)
 //!   directly above `MAPPINGS` (`5..5 + len`).
-//! - `j`/`k` walks smoothly across both groups; `w`/`b` jumps between groups; bare `h`/`l` is no-op.
-//! - `e` enters `Mode::Edit` (`h`/`l` cycle values, `Backspace` resets); `Enter` opens port/profile/mode
-//!   picker (or toggles Pickup / arms MIDI Learn on mapping rows).
-//! - Global `t` (Transport prefix), `i`, and `Backspace` are never shadowed on the MIDI Devices tab.
+//! - `↑`/`↓` walks smoothly across both groups; `Tab` jumps between groups; `←`/`→` cycles values.
+//! - Direct 1-click or `Enter` opens port/profile/mode picker (or toggles Pickup / arms MIDI Learn
+//!   on mapping rows); `0` resets.
 use super::MidiDeckRow;
 use crate::*;
 use cadence_core::midi_map::{MidiFeedback, MidiPadMode, MidiProfile, MidiValueMode};
@@ -241,7 +240,8 @@ impl App {
                 self.status = format!("Removed user mapping: {label}");
             } else {
                 self.status =
-                    "Built-in profile mapping · press Enter to re-learn or switch Profile".into();
+                    "Built-in profile mapping · Click or press Enter to re-learn or switch Profile"
+                        .into();
             }
         }
     }

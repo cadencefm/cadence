@@ -385,14 +385,11 @@ impl App {
                     .selected_lane
                     .and_then(|lid| project.lanes.iter().position(|l| l.id == lid))
                     .unwrap_or(0);
-                let bar_map = project.bar_map();
                 let target_step = if after && self.has_arrange_multi_selection() {
                     self.view_state.arrange_selection.box_steps.map_or(
                         self.arrange_ui.step.saturating_add(span_steps),
                         |(s0, _)| s0.saturating_add(span_steps),
                     )
-                } else if after {
-                    bar_map.snap_bar_down(u64::from(self.arrange_ui.step)) as u32
                 } else {
                     self.arrange_ui.step
                 };

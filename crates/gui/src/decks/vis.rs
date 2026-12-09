@@ -8,7 +8,7 @@
 //! RGBA outside [`crate::theme`].
 use crate::display::{sample_curve_y, trim_label, DisplayList, QuadStyle, Rect, TextAlign};
 use crate::theme::{Color, Theme};
-use crate::widgets::{CardShell, Oscilloscope};
+use crate::widgets::CardShell;
 use cadence_app::view::FreqAxisView;
 
 /// Split a visualizer row into a primary left card and an optional right-side
@@ -159,38 +159,6 @@ pub(crate) fn draw_badge_header(
                 theme,
             );
         }
-    });
-}
-
-/// Draw a unified stage-glass live dry oscilloscope card composing [`Oscilloscope`]
-/// (trigger-locked rising-zero-crossing phosphor scope with silence floor and ±6 dB graticules).
-pub(crate) fn draw_dry_scope_card(
-    dl: &mut DisplayList,
-    rect: Rect,
-    title: &str,
-    right_badge: Option<&str>,
-    waveform: &[f32],
-    color: Color,
-    theme: &Theme,
-) {
-    let inner = draw_card_panel(dl, rect, theme);
-    if inner.is_empty() {
-        return;
-    }
-    let (hdr, body) = inner.split_top(16.0);
-    draw_card_header(dl, hdr, title, right_badge, color, true, theme);
-    let plot = Rect::new(body.x, body.y + 2.0, body.w, (body.h - 2.0).max(0.0));
-    if plot.is_empty() {
-        return;
-    }
-    dl.with_clip(plot, |dl| {
-        Oscilloscope::new(waveform, color)
-            .stroke_width(1.35)
-            .fill_alpha(Some(0.10))
-            .framed(true)
-            .show_graticules(false)
-            .trigger_lock(true)
-            .draw(dl, plot, theme);
     });
 }
 
@@ -520,15 +488,29 @@ mod tests {
                 );
             });
 
-            draw_dry_scope_card(
+            let right_inner = draw_card_panel(&mut dl, right, &theme);
+            let (rhdr, rplot) = right_inner.split_top(16.0);
+            draw_badge_header(
                 &mut dl,
-                right,
-                "DRY SCOPE",
+                rhdr,
+                &[("OUT", theme.accent.focus)],
+                "Soundstage",
                 Some("2 PINS"),
-                &wave,
                 theme.accent.focus,
+                false,
                 &theme,
             );
+            draw_handle_callout_pill(
+                &mut dl,
+                rplot,
+                [rplot.x + rplot.w * 0.5, rplot.y + rplot.h * 0.5],
+                "+0.0 dB · C",
+                theme.accent.focus,
+                false,
+                &theme,
+            );
+            let pts = crate::display::build_curve_pts(&wave, [-1.0, 1.0], rplot);
+            dl.polyline(&pts, 1.5, theme.accent.focus, 0.2, None);
 
             assert_eq!(dl.clip_depth(), 1);
             assert_eq!(dl.current_clip(), dl.viewport);

@@ -893,6 +893,7 @@ impl App {
             PointerOp::SelectOverlayRow { row, activate } => {
                 self.pointer_select_overlay_row(row, activate)
             }
+            PointerOp::ResetOverlayRow { row } => self.pointer_reset_overlay_row(row),
             PointerOp::SelectOverlayTab(tab) => self.pointer_select_overlay_tab(tab),
             PointerOp::ActivateOverlayButton { index } => {
                 self.pointer_activate_overlay_button(index)
@@ -1523,7 +1524,12 @@ impl App {
             ActiveOverlay::FileHub(_) => {
                 if let Some(mut hub) = self.overlays.take_file_hub() {
                     let max_row = hub.row_count().saturating_sub(1);
-                    hub.cursor = row.min(max_row);
+                    let next_row = row.min(max_row);
+                    if hub.cursor != next_row {
+                        hub.editing_field = None;
+                    }
+                    hub.searching = false;
+                    hub.cursor = next_row;
                     if hub.tab.is_list_tab() {
                         self.warm_file_hub_preview(&mut hub);
                     }
@@ -1615,6 +1621,35 @@ impl App {
                 }
             }
             ActiveOverlay::ValueInput(_) | ActiveOverlay::Search { .. } => Ok(Outcome::default()),
+        }
+    }
+
+    fn pointer_reset_overlay_row(&mut self, row: usize) -> Result<Outcome> {
+        let Some(top) = self.overlays.top() else {
+            return Ok(Outcome::default());
+        };
+        match top {
+            ActiveOverlay::Settings => {
+                let targets = self.settings_row_targets();
+                if targets.is_empty() {
+                    return Ok(Outcome::default());
+                }
+                let clamped = row.min(targets.len() - 1);
+                self.settings_ui.cursor = clamped;
+                if matches!(targets[clamped], crate::SettingsRowTarget::Core(_)) {
+                    self.reset_focused_setting()
+                } else {
+                    Ok(Outcome::default())
+                }
+            }
+            ActiveOverlay::SongProperties(_) => {
+                let clamped = row.min(SongPropRow::ALL.len() - 1);
+                if let Some(sp) = self.overlays.song_props_mut() {
+                    sp.cursor = clamped;
+                }
+                self.reset_song_property()
+            }
+            _ => Ok(Outcome::default()),
         }
     }
 

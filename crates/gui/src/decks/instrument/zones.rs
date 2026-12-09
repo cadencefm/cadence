@@ -1,23 +1,26 @@
-//! Instrument `Zones` tab: scrollable horizontal Zone pill strip (`h`/`l` zone, `e` + `J`/`K`
-//! reorder), compact top horizontal Live Parameter Pill Strip, and full-stage 2D Key × Velocity
-//! zone map with integrated chromatic piano strip + quiet `DRY SCOPE` inset.
+//! Instrument `Zones` tab: scrollable horizontal Zone pill strip, primary upper-stage
+//! 2D Key × Velocity zone map with integrated chromatic piano strip + quiet `DRY SCOPE` inset,
+//! and labeled bottom semantic control pods (`ZONE RANGE & SAMPLE` | `VOICE & FILTER` | `OUTPUT`).
+use super::cards::{draw_semantic_pods_row, semantic_pods_height};
 use super::visuals::draw_corner_dry_scope_inset;
 use super::{draw_badge_header, draw_card_panel, draw_simple_card_header};
 use crate::decks::object::ControlHitDomain;
 use crate::display::{trim_label, DisplayList, QuadStyle, Rect, TextAlign};
 use crate::hit::{HitTarget, RackHit};
 use crate::theme::{Color, Theme};
-use crate::widgets::{draw_param_pill_strip, param_knob_grid_height, pill_scroll_window};
+use crate::widgets::pill_scroll_window;
 use cadence_app::view::{
-    midi_note_str, ControlView, InstrumentDeckView, RackDeckView, RackZoneSourceKind, RackZoneView,
-    UiModeKind,
+    midi_note_str, ControlPodView, ControlView, InstrumentDeckView, RackDeckView,
+    RackZoneSourceKind, RackZoneView, UiModeKind,
 };
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn draw_zones_tab(
     dl: &mut DisplayList,
     body: Rect,
     view: &InstrumentDeckView,
     rack: &RackDeckView,
+    rack_strip_scroll: usize,
     focused: bool,
     mode: UiModeKind,
     theme: &Theme,
@@ -30,34 +33,48 @@ pub(super) fn draw_zones_tab(
         (None, body)
     };
 
+    let _ = mode;
     if let Some(pr) = pill_row {
-        draw_zone_pill_strip(dl, pr, &rack.zones, theme);
+        draw_zone_pill_strip(dl, pr, &rack.zones, rack_strip_scroll, theme);
     }
 
-    let knob_controls: Vec<ControlView> = view
-        .controls
-        .iter()
-        .filter(|c| !c.is_chain_item)
-        .cloned()
-        .collect();
-    let param_h = param_knob_grid_height(knob_controls.len(), after_zones.w, after_zones.h, theme);
-    let vis_area = if !knob_controls.is_empty() && param_h > 0.0 && after_zones.h >= param_h + 72.0
-    {
-        let (param_row, stage) = after_zones.split_top(param_h);
-        draw_param_pill_strip(
-            dl,
-            param_row,
-            &knob_controls,
-            view.control_cursor,
-            ControlHitDomain::Rack,
-            focused,
-            mode,
-            theme,
-        );
-        Rect::new(stage.x, stage.y + 4.0, stage.w, (stage.h - 4.0).max(0.0))
+    let fallback_pods: Vec<ControlPodView>;
+    let pods_slice: &[ControlPodView] = if !rack.zone_pods.is_empty() {
+        &rack.zone_pods
     } else {
-        after_zones
+        let knob_controls: Vec<ControlView> = view
+            .controls
+            .iter()
+            .filter(|c| !c.is_chain_item)
+            .cloned()
+            .collect();
+        fallback_pods = if knob_controls.is_empty() {
+            Vec::new()
+        } else {
+            vec![ControlPodView {
+                title: "ZONE CONTROLS",
+                controls: knob_controls,
+            }]
+        };
+        &fallback_pods
     };
+
+    let pods_h = semantic_pods_height(pods_slice, after_zones.w, after_zones.h, theme);
+    let (vis_area, pods_area) =
+        if !pods_slice.is_empty() && pods_h > 0.0 && after_zones.h >= pods_h + 72.0 {
+            let vh = (after_zones.h - pods_h - 5.0).max(64.0);
+            (
+                Rect::new(after_zones.x, after_zones.y, after_zones.w, vh),
+                Some(Rect::new(
+                    after_zones.x,
+                    after_zones.y + vh + 5.0,
+                    after_zones.w,
+                    pods_h,
+                )),
+            )
+        } else {
+            (after_zones, None)
+        };
 
     draw_active_zone_overview_card(
         dl,
@@ -67,6 +84,17 @@ pub(super) fn draw_zones_tab(
         &rack.live_waveform,
         theme,
     );
+
+    if let Some(p_rect) = pods_area {
+        draw_semantic_pods_row(
+            dl,
+            p_rect,
+            pods_slice,
+            ControlHitDomain::Rack,
+            focused,
+            theme,
+        );
+    }
 }
 
 fn zone_source_accent(z: &RackZoneView, theme: &Theme) -> Color {
@@ -86,7 +114,13 @@ fn compact_pill_note_tag(z: &RackZoneView) -> String {
     }
 }
 
-fn draw_zone_pill_strip(dl: &mut DisplayList, row: Rect, zones: &[RackZoneView], theme: &Theme) {
+fn draw_zone_pill_strip(
+    dl: &mut DisplayList,
+    row: Rect,
+    zones: &[RackZoneView],
+    rack_strip_scroll: usize,
+    theme: &Theme,
+) {
     if row.is_empty() || zones.is_empty() {
         return;
     }
@@ -110,7 +144,11 @@ fn draw_zone_pill_strip(dl: &mut DisplayList, row: Rect, zones: &[RackZoneView],
                 (tag_w + lbl_w + choke_w + 18.0).clamp(62.0, 196.0)
             })
             .collect();
-        let active_idx = zones.iter().position(|z| z.selected).unwrap_or(0);
+        let active_idx = if rack_strip_scroll > 0 {
+            rack_strip_scroll.min(zones.len().saturating_sub(1))
+        } else {
+            zones.iter().position(|z| z.selected).unwrap_or(0)
+        };
         let (start, end) = pill_scroll_window(&widths, active_idx, row.w, gap);
 
         let mut x = row.x;
@@ -261,7 +299,7 @@ fn draw_active_zone_overview_card(
         );
         dl.text(
             body,
-            "No zones · press C to add a zone",
+            "No zones · Click + or press C to add a zone",
             theme.font.small,
             false,
             theme.text.muted,

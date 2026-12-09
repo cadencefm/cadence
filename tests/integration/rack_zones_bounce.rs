@@ -672,7 +672,7 @@ fn sampler_source_row_and_rack_zone_sample_open_sample_browser() {
             module: 1,
         } if instrument == samp_id
     ));
-    assert_eq!(controls[0].display, "(none · Enter to browse)");
+    assert_eq!(controls[0].display, "(Click Browse…)");
 
     app.select_control(0);
     app.press_keys(["Enter"]).unwrap();
@@ -736,10 +736,7 @@ fn sampler_source_row_and_rack_zone_sample_open_sample_browser() {
     assert_eq!(app.rack_ui().tab, RackTab::Zones);
 
     let path_idx = find_control_index(&app, ZoneControl::SamplePath);
-    assert_eq!(
-        app.control_descriptors()[path_idx].display,
-        "<add Sampler> (Enter)"
-    );
+    assert_eq!(app.control_descriptors()[path_idx].display, "+ Add Sampler");
     assert!(app.instrument(kit_id).unwrap().rack.zones[z_idx]
         .modules
         .iter()

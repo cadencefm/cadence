@@ -114,6 +114,18 @@ impl PointerController {
                 if promoted.uses_undo_drag_session() {
                     app.begin_pointer_drag();
                 }
+                self.drag_highlight_target = (!matches!(
+                    promoted,
+                    ActiveDrag::MarqueeSelect { .. }
+                        | ActiveDrag::PatchCable { .. }
+                        | ActiveDrag::ArrangeRulerScrub { .. }
+                        | ActiveDrag::PatternRulerScrub { .. }
+                        | ActiveDrag::SampleCursorScrub { .. }
+                        | ActiveDrag::PatternValueCanvas { .. }
+                        | ActiveDrag::ArrangeMultiPlacement { .. }
+                        | ActiveDrag::PatternMultiNote { .. }
+                ))
+                .then_some(target);
                 self.active_drag = Some(promoted);
                 redraw = true;
             } else {
@@ -570,26 +582,43 @@ pub(super) fn promote_drag(
                 {
                     let project = app.project();
                     let mut items = Vec::with_capacity(arr.selected_placements.len());
-                    for row in &arr.lanes {
-                        for pl in &row.placements {
-                            if arr.selected_placements.binary_search(&pl.id).is_ok()
-                                && !items.iter().any(|&(id, _, _)| id == pl.id)
+                    for &pid in &arr.selected_placements {
+                        if let Some(block) = app.block(pid) {
+                            if let Some(lane_idx) =
+                                project.lanes.iter().position(|l| l.id == block.lane)
                             {
-                                let lane_idx = project
-                                    .lanes
-                                    .iter()
-                                    .position(|l| l.id == row.id)
-                                    .unwrap_or(row.index);
-                                items.push((pl.id, lane_idx, pl.start_step));
+                                items.push((pid, lane_idx, block.start_step().max(0) as u32));
                             }
                         }
                     }
                     if items.len() > 1 {
-                        let origin_row_idx =
-                            arr.lanes.iter().position(|l| l.id == lane_id).unwrap_or(0);
+                        let origin_row_idx = arr
+                            .lanes
+                            .iter()
+                            .position(|l| {
+                                l.id == lane_id || l.placements.iter().any(|p| p.id == placement_id)
+                            })
+                            .unwrap_or(0);
+                        let origin_primary_lane_idx = arr
+                            .lanes
+                            .get(origin_row_idx)
+                            .and_then(|r| project.lanes.iter().position(|l| l.id == r.id))
+                            .unwrap_or(0);
+                        let origin_row_y = arr
+                            .lanes
+                            .get(origin_row_idx)
+                            .and_then(|r| {
+                                hits.find_target(HitTarget::Arrange(ArrangeHit::LaneTimelineRow {
+                                    lane_id: r.id,
+                                }))
+                            })
+                            .map(|e| e.bounds.y);
                         return Some(ActiveDrag::ArrangeMultiPlacement {
                             items,
                             origin_row_idx,
+                            origin_primary_lane_idx,
+                            origin_row_y,
+                            cur_row_y: origin_row_y,
                             px_per_step,
                             last_pos: origin,
                             accum_steps: 0.0,
@@ -635,15 +664,58 @@ pub(super) fn promote_drag(
             let body_bounds = hits
                 .find_target(HitTarget::Pattern(PatternHit::PianoRollBody))
                 .map_or(bounds, |e| e.bounds);
-            if let Some(pat) = find_pattern_view(frame).filter(|p| {
+            let pat_opt = find_pattern_view(frame);
+            let step_w = pat_opt.map_or(bounds.w.max(4.0), |p| {
+                (body_bounds.w / p.page_steps.max(1) as f32).max(2.0)
+            });
+            let row_h = pat_opt
+                .and_then(|p| {
+                    crate::decks::pattern::PianoRollPitchLayout::from_view(
+                        body_bounds,
+                        p,
+                        frame.deck_zoom.pattern_v,
+                        frame.deck_zoom.pattern_pitch_scroll,
+                    )
+                })
+                .map_or(bounds.h.max(8.0), |l| l.row_h);
+            if let Some(pat) = pat_opt.filter(|p| {
                 p.selected_notes.len() > 1 && p.selected_notes.binary_search(&(step, midi)).is_ok()
             }) {
-                let grab_step = pattern_step_at_x(body_bounds, origin[0], pat);
+                let grab_step = pattern_unclamped_step_at_x(body_bounds, origin[0], pat);
+                let min_s = pat
+                    .selected_notes
+                    .iter()
+                    .map(|&(s, _)| s)
+                    .min()
+                    .unwrap_or(step);
+                let max_s = pat
+                    .selected_notes
+                    .iter()
+                    .map(|&(s, _)| s)
+                    .max()
+                    .unwrap_or(step);
+                let min_m = pat
+                    .selected_notes
+                    .iter()
+                    .map(|&(_, m)| m)
+                    .min()
+                    .unwrap_or(midi);
+                let max_m = pat
+                    .selected_notes
+                    .iter()
+                    .map(|&(_, m)| m)
+                    .max()
+                    .unwrap_or(midi);
                 return Some(ActiveDrag::PatternMultiNote {
-                    cur_step: grab_step,
-                    cur_midi: midi,
+                    selected_notes: pat.selected_notes.clone(),
                     origin_step: grab_step,
                     origin_midi: midi,
+                    bounds_step: (min_s, max_s),
+                    bounds_midi: (min_m, max_m),
+                    period: pat.period.max(1),
+                    applied_delta: (0, 0),
+                    step_w,
+                    row_h,
                     duplicate_on_drop: press_mods.alt,
                     body_bounds,
                 });
@@ -653,6 +725,8 @@ pub(super) fn promote_drag(
                 cur_midi: midi,
                 origin_step: step,
                 origin_midi: midi,
+                step_w,
+                row_h,
                 duplicate_on_drop: press_mods.alt,
                 body_bounds,
             })
@@ -1260,14 +1334,19 @@ pub(super) fn step_active_drag(
             );
         }
         ActiveDrag::PatternMultiNote {
-            cur_step,
-            cur_midi,
+            origin_step,
+            origin_midi,
+            bounds_step: (min_s, max_s),
+            bounds_midi: (min_m, max_m),
+            period,
+            applied_delta,
             duplicate_on_drop,
             body_bounds,
             ..
         } => {
             if let Some(pat) = find_pattern_view(frame) {
-                let to_step = pattern_step_at_x(*body_bounds, pos[0], pat);
+                let raw_step = pattern_unclamped_step_at_x(*body_bounds, pos[0], pat);
+                let cur_eff_midi = (i16::from(*origin_midi) + applied_delta.1).clamp(0, 127) as u8;
                 let to_midi = pattern_midi_at_y(
                     *body_bounds,
                     pos[1],
@@ -1275,22 +1354,29 @@ pub(super) fn step_active_drag(
                     frame.deck_zoom.pattern_v,
                     frame.deck_zoom.pattern_pitch_scroll,
                 )
-                .unwrap_or(*cur_midi);
-                if (to_step, to_midi) != (*cur_step, *cur_midi) {
+                .unwrap_or(cur_eff_midi);
+                let raw_ds = raw_step - *origin_step;
+                let min_ds = -(*min_s as isize);
+                let max_ds = (*period).saturating_sub(1) as isize - *max_s as isize;
+                let target_ds = raw_ds.clamp(min_ds, max_ds.max(min_ds));
+
+                let raw_dm = i16::from(to_midi) - i16::from(*origin_midi);
+                let min_dm = -i16::from(*min_m);
+                let max_dm = 127_i16 - i16::from(*max_m);
+                let target_dm = raw_dm.clamp(min_dm, max_dm.max(min_dm));
+
+                if (target_ds, target_dm) != *applied_delta {
+                    let inc_ds = target_ds - applied_delta.0;
+                    let inc_dm = target_dm - applied_delta.1;
+                    *applied_delta = (target_ds, target_dm);
                     if *duplicate_on_drop {
-                        *cur_step = to_step;
-                        *cur_midi = to_midi;
                         *redraw = true;
                     } else {
-                        let ds = to_step as isize - *cur_step as isize;
-                        let dm = i16::from(to_midi) - i16::from(*cur_midi);
-                        *cur_step = to_step;
-                        *cur_midi = to_midi;
                         apply_op(
                             app,
                             PointerOp::MovePatternMultiNotes {
-                                delta_step: ds,
-                                delta_midi: dm,
+                                delta_step: inc_ds,
+                                delta_midi: inc_dm,
                             },
                             outcome,
                             redraw,
@@ -1302,23 +1388,45 @@ pub(super) fn step_active_drag(
         ActiveDrag::ArrangeMultiPlacement {
             items,
             origin_row_idx,
+            origin_primary_lane_idx,
+            cur_row_y,
             px_per_step,
             last_pos,
             accum_steps,
             last_delta,
             duplicate_on_drop,
+            ..
         } => {
             let dx = pos[0] - last_pos[0];
             *last_pos = pos;
             *accum_steps += f64::from(dx * scale / (*px_per_step).max(1.0));
             let next_ds = accum_steps.round() as i64;
             let cur_row = resolve_arrange_row_at_y(pos[1], frame, hits).unwrap_or(*origin_row_idx);
-            let next_dl = cur_row as isize - *origin_row_idx as isize;
-            if (next_dl, next_ds) != *last_delta {
+            let next_row_y = find_arrange_view(frame)
+                .and_then(|arr| arr.lanes.get(cur_row))
+                .and_then(|r| {
+                    hits.find_target(HitTarget::Arrange(ArrangeHit::LaneTimelineRow {
+                        lane_id: r.id,
+                    }))
+                })
+                .map(|e| e.bounds.y);
+            let next_dl = if cur_row == *origin_row_idx {
+                0
+            } else {
+                find_arrange_view(frame)
+                    .and_then(|arr| arr.lanes.get(cur_row))
+                    .and_then(|r| app.project().lanes.iter().position(|l| l.id == r.id))
+                    .map_or(cur_row as isize - *origin_row_idx as isize, |target_idx| {
+                        target_idx as isize - *origin_primary_lane_idx as isize
+                    })
+            };
+            if (next_dl, next_ds) != *last_delta || next_row_y != *cur_row_y {
+                let delta_changed = (next_dl, next_ds) != *last_delta;
                 *last_delta = (next_dl, next_ds);
+                *cur_row_y = next_row_y;
                 if *duplicate_on_drop {
                     *redraw = true;
-                } else {
+                } else if delta_changed {
                     apply_op(
                         app,
                         PointerOp::MoveArrangePlacementsGroup {

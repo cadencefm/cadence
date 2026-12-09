@@ -245,7 +245,7 @@ pub(super) fn draw_song_properties(
             dl.text(
                 Rect::new(footer.x, footer.y + 10.0, footer.w, 20.0),
                 trim_label(
-                    "↑/↓ row  ·  Tab group  ·  ←/→ adjust  ·  0/Bksp reset  ·  Enter exact/rename  ·  Cmd/Ctrl+Z undo  ·  Esc close",
+                    "Click to cycle / edit  ·  ←/→ adjust  ·  Alt-Click or 0 reset  ·  Cmd/Ctrl+Z undo  ·  Esc close",
                     max_foot,
                 ),
                 theme.font.small,

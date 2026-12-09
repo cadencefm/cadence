@@ -25,7 +25,7 @@ use crate::chrome::{
     deck_tab_bar_height, draw_deck_frame, draw_deck_tab_bar, DeckFrameSpec, DeckTabBarSpec,
 };
 use crate::decks::object::ControlHitDomain;
-pub(super) use crate::decks::vis::{draw_card_panel, draw_dry_scope_card};
+pub(super) use crate::decks::vis::draw_card_panel;
 use crate::display::{DisplayList, Rect};
 use crate::hit::{HitTarget, RackHit};
 use crate::theme::{Color, Theme};
@@ -208,7 +208,16 @@ fn draw_rack_deck(
             patchbay_row_scroll,
             theme,
         ),
-        RackTab::Zones => zones::draw_zones_tab(dl, body, view, rack, focused, mode, theme),
+        RackTab::Zones => zones::draw_zones_tab(
+            dl,
+            body,
+            view,
+            rack,
+            rack_strip_scroll,
+            focused,
+            mode,
+            theme,
+        ),
     }
 }
 

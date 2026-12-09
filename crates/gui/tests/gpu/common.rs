@@ -93,7 +93,13 @@ pub fn render_checked(
 /// Save an RGBA8 framebuffer as a PNG when `CADENCE_DUMP_GPU_DIR` is set.
 pub fn maybe_save_png(name: &str, width: u32, height: u32, rgba: &[u8]) {
     if let Ok(dir) = std::env::var(DUMP_ENV) {
-        let path = PathBuf::from(dir).join(name);
+        let base = PathBuf::from(dir);
+        let root = if base.is_relative() {
+            repo_root().join(base)
+        } else {
+            base
+        };
+        let path = root.join(name);
         save_rgba8_png(&path, width, height, rgba)
             .unwrap_or_else(|e| panic!("saving {name}: {e:#}"));
     }

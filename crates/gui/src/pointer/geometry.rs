@@ -548,6 +548,13 @@ pub(super) fn pattern_step_at_x(bounds: Rect, x: f32, view: &PatternDeckView) ->
     (view.page_start + rel.min(steps - 1)).min(view.period.saturating_sub(1))
 }
 
+pub(super) fn pattern_unclamped_step_at_x(bounds: Rect, x: f32, view: &PatternDeckView) -> isize {
+    let steps = view.page_steps.max(1) as f32;
+    let nx = (x - bounds.x) / bounds.w.max(1.0);
+    let rel = (nx * steps).floor() as isize;
+    view.page_start as isize + rel
+}
+
 pub(super) fn pattern_midi_at_y(
     bounds: Rect,
     y: f32,

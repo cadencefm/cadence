@@ -199,8 +199,8 @@ impl App {
         });
         let sample_display = match sampler_path {
             Some(Some(p)) if !p.trim().is_empty() => compact_path(p, 17),
-            Some(_) => "<unassigned> (Enter)".into(),
-            None => "<add Sampler> (Enter)".into(),
+            Some(_) => "Click Browse…".into(),
+            None => "+ Add Sampler".into(),
         };
         out.push(make_struct(
             "ZONE",

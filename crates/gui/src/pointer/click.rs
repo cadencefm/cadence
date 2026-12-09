@@ -17,6 +17,7 @@ impl PointerController {
         let Some(drag) = self.active_drag.take() else {
             return self.idle_result(frame, hover_changed);
         };
+        self.drag_highlight_target = None;
 
         let mut outcome = Outcome::default();
         let mut redraw = hover_changed;
@@ -171,16 +172,11 @@ impl PointerController {
                 }
             }
             ActiveDrag::PatternMultiNote {
-                cur_step,
-                cur_midi,
-                origin_step,
-                origin_midi,
+                applied_delta: (ds, dm),
                 duplicate_on_drop: true,
                 ..
             } => {
                 redraw = true;
-                let ds = cur_step as isize - origin_step as isize;
-                let dm = i16::from(cur_midi) - i16::from(origin_midi);
                 if (ds, dm) != (0, 0) {
                     apply_op(
                         app,
@@ -285,7 +281,7 @@ impl PointerController {
         let mut outcome = Outcome::default();
         let mut redraw = true;
 
-        // Right-Click on a bindable Sculpt slider capsule opens its `Macro / MIDI / Curve` Bind sub-ring!
+        // Right-Click on a bindable Sculpt slider capsule opens and parks its `Macro / MIDI / Curve` Bind sub-ring!
         if let HitTarget::Radial(RadialHit::Petal(index)) = entry.target {
             if app.radial_petal_is_bindable_sculpt(index) {
                 apply_op(
@@ -294,13 +290,6 @@ impl PointerController {
                     &mut outcome,
                     &mut redraw,
                 );
-                self.right_ray = Some(RadialRayGesture::Aiming {
-                    trigger: RayTrigger::RightButton,
-                    center: [x, y],
-                    current: [x, y],
-                    aimed_petal: None,
-                    left_center: false,
-                });
                 return PointerResult {
                     outcome,
                     redraw,
@@ -977,9 +966,14 @@ pub(super) fn dispatch_left_click(
             HitTarget::Rack(RackHit::ControlRow(_))
             | HitTarget::Effect(EffectHit::ControlRow(_))
             | HitTarget::Object(ObjectHit::ControlRow(_)) => {
-                let _ = select_hit_entity(target, bounds, pos, mods, frame, app, outcome, redraw);
-                apply_op(app, PointerOp::OpenFocusedControl, outcome, redraw);
-                return;
+                if find_control_view(target, frame)
+                    .is_none_or(|c| !c.steppable || (c.normalized.is_some() && !c.discrete))
+                {
+                    let _ =
+                        select_hit_entity(target, bounds, pos, mods, frame, app, outcome, redraw);
+                    apply_op(app, PointerOp::OpenFocusedControl, outcome, redraw);
+                    return;
+                }
             }
             HitTarget::Rack(RackHit::FilterHandle { module_id }) => {
                 if let Some(inst) = find_instrument_view(frame) {
@@ -1362,35 +1356,58 @@ pub(super) fn dispatch_left_click(
         return;
     }
 
-    // Discrete stepped selector switch cells (`◂ Value ▸`) step directly on single Left-Click!
+    // Non-rotary control cells (`!is_knob`: stepped discrete switches `◂ Value ▸`, chain pills,
+    // and 1-click picker/action pills like `Bus Out`, `Sample`, `Instrument`, `Name`) activate on single Left-Click!
     if let HitTarget::Rack(RackHit::ControlRow(row))
     | HitTarget::Effect(EffectHit::ControlRow(row))
     | HitTarget::Object(ObjectHit::ControlRow(row)) = target
     {
-        if find_control_view(target, frame)
-            .is_some_and(|c| !c.is_chain_item && c.address.is_none() && c.steppable)
-        {
-            let delta: i8 = if pos[0] < bounds.x + bounds.w * 0.28 {
-                -1
-            } else {
-                1
-            };
-            apply_op(app, PointerOp::SelectControlRow(row), outcome, redraw);
-            apply_op(
-                app,
-                PointerOp::NudgeControlRow { row, delta },
-                outcome,
-                redraw,
-            );
-            return;
-        }
-    }
-
-    if let HitTarget::Object(ObjectHit::ControlRow(row)) = target {
-        if find_control_view(target, frame).is_some_and(|c| c.is_chain_item) {
-            apply_op(app, PointerOp::SelectControlRow(row), outcome, redraw);
-            apply_op(app, PointerOp::OpenFocusedControl, outcome, redraw);
-            return;
+        if let Some(ctrl) = find_control_view(target, frame) {
+            let is_knob = ctrl.normalized.is_some() && !ctrl.discrete;
+            if ctrl.is_chain_item {
+                apply_op(app, PointerOp::SelectControlRow(row), outcome, redraw);
+                apply_op(app, PointerOp::OpenFocusedControl, outcome, redraw);
+                return;
+            }
+            if !is_knob && !ctrl.disabled {
+                apply_op(app, PointerOp::SelectControlRow(row), outcome, redraw);
+                if ctrl.steppable {
+                    let delta: i8 = if pos[0] < bounds.x + bounds.w * 0.35 {
+                        -1
+                    } else {
+                        1
+                    };
+                    let wrap_addr = (!ctrl.controlled).then_some(ctrl.address).flatten();
+                    let before_norm = wrap_addr.and_then(|a| app.read_param_normalized(a));
+                    apply_op(
+                        app,
+                        PointerOp::NudgeControlRow { row, delta },
+                        outcome,
+                        redraw,
+                    );
+                    if let (Some(address), Some(prev)) = (wrap_addr, before_norm) {
+                        let at_wall = (delta > 0 && prev >= 0.999) || (delta < 0 && prev <= 0.001);
+                        if at_wall
+                            && app
+                                .read_param_normalized(address)
+                                .is_some_and(|after| (after - prev).abs() <= 1e-6)
+                        {
+                            apply_op(
+                                app,
+                                PointerOp::SetParamNormalized {
+                                    address,
+                                    norm: if delta > 0 { 0.0 } else { 1.0 },
+                                },
+                                outcome,
+                                redraw,
+                            );
+                        }
+                    }
+                } else {
+                    apply_op(app, PointerOp::OpenFocusedControl, outcome, redraw);
+                }
+                return;
+            }
         }
     }
 
@@ -2648,6 +2665,18 @@ fn dispatch_alt_reset_click(
                 redraw,
             );
             true
+        }
+        HitTarget::Overlay(OverlayHit::Row(row)) => {
+            let can_reset = matches!(
+                frame.overlay.as_ref(),
+                Some(OverlayView::SongProperties(_) | OverlayView::Settings(_))
+            );
+            if can_reset {
+                apply_op(app, PointerOp::ResetOverlayRow { row }, outcome, redraw);
+                true
+            } else {
+                false
+            }
         }
         HitTarget::Radial(RadialHit::Petal(index)) => {
             let is_sculpt = matches!(

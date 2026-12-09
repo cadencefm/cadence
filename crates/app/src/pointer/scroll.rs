@@ -95,20 +95,7 @@ impl App {
                 }
                 if dy != 0 {
                     let groups = self.arrange_visible_groups();
-                    let override_extra = groups
-                        .iter()
-                        .filter(|g| {
-                            g.lane_ids
-                                .iter()
-                                .any(|&lid| self.live.lane_state(lid).is_some())
-                        })
-                        .count();
-                    let total_rows = if self.arrange_ui.view == ArrangeView::Placements {
-                        groups.len() + override_extra
-                    } else {
-                        groups.len()
-                    };
-                    if total_rows > 0 {
+                    if !groups.is_empty() {
                         let base = if self.arrange_ui.lane_follow_cursor {
                             self.selected_lane
                                 .and_then(|sel| {
@@ -119,7 +106,7 @@ impl App {
                             self.arrange_ui.lane_scroll
                         };
                         self.arrange_ui.lane_follow_cursor = false;
-                        self.arrange_ui.lane_scroll = step_clamped(base, dy, total_rows);
+                        self.arrange_ui.lane_scroll = step_clamped(base, dy, groups.len());
                     }
                 }
             }
@@ -314,11 +301,28 @@ impl App {
                         self.rack_ui.patchbay_row_scroll = Some(step_clamped(cur, dy, 32));
                     }
                 }
-                RackTab::Panel | RackTab::Zones => {
+                RackTab::Panel => {
                     let delta = if dx != 0 { dx } else { dy };
                     if delta != 0 {
+                        let total = self
+                            .detail_instrument()
+                            .or(self.selected_instrument)
+                            .and_then(|id| self.active_rack_zone(id))
+                            .map_or(1, |z| z.modules.len() + 1);
                         self.rack_ui.strip_scroll =
-                            step_clamped(self.rack_ui.strip_scroll, delta, 32);
+                            step_clamped(self.rack_ui.strip_scroll, delta, total);
+                    }
+                }
+                RackTab::Zones => {
+                    let delta = if dx != 0 { dx } else { dy };
+                    if delta != 0 {
+                        let total = self
+                            .detail_instrument()
+                            .or(self.selected_instrument)
+                            .and_then(|id| self.instrument(id))
+                            .map_or(1, |i| i.rack.zones.len().max(1));
+                        self.rack_ui.strip_scroll =
+                            step_clamped(self.rack_ui.strip_scroll, delta, total);
                     }
                 }
             },

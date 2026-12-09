@@ -1182,7 +1182,7 @@ impl App {
         )
     }
 
-    /// Universal reset (`Backspace` in `Mode::Edit`) on the Sample deck.
+    /// Universal reset (`0` or `Alt+Click`) on the Sample deck.
     pub(crate) fn reset_sample_deck_focused(&mut self) -> Result<Outcome> {
         let Some((inst, zone, module)) = self.focused_sample_target() else {
             return Ok(Outcome::default());

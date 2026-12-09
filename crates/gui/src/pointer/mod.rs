@@ -503,6 +503,8 @@ enum ActiveDrag {
         cur_midi: u8,
         origin_step: usize,
         origin_midi: u8,
+        step_w: f32,
+        row_h: f32,
         duplicate_on_drop: bool,
         body_bounds: Rect,
     },
@@ -575,10 +577,15 @@ enum ActiveDrag {
     },
     /// Multi-selected Pattern `Notes` group 2D move or `Alt + Left-Drag` duplicate.
     PatternMultiNote {
-        cur_step: usize,
-        cur_midi: u8,
-        origin_step: usize,
+        selected_notes: Vec<(usize, u8)>,
+        origin_step: isize,
         origin_midi: u8,
+        bounds_step: (usize, usize),
+        bounds_midi: (u8, u8),
+        period: usize,
+        applied_delta: (isize, i16),
+        step_w: f32,
+        row_h: f32,
         duplicate_on_drop: bool,
         body_bounds: Rect,
     },
@@ -586,6 +593,9 @@ enum ActiveDrag {
     ArrangeMultiPlacement {
         items: Vec<(u64, usize, u32)>,
         origin_row_idx: usize,
+        origin_primary_lane_idx: usize,
+        origin_row_y: Option<f32>,
+        cur_row_y: Option<f32>,
         px_per_step: f32,
         last_pos: [f32; 2],
         accum_steps: f64,
@@ -652,6 +662,7 @@ pub struct PointerController {
     cursor_pos: Option<[f32; 2]>,
     hovered: Option<HoverState>,
     active_drag: Option<ActiveDrag>,
+    drag_highlight_target: Option<HitTarget>,
     middle_gesture: Option<MiddleGesture>,
     right_ray: Option<RadialRayGesture>,
     wheel_accum: [f32; 2],
@@ -733,6 +744,7 @@ impl PointerController {
             cancelled = true;
         }
         if let Some(drag) = self.active_drag.take() {
+            self.drag_highlight_target = None;
             if drag.uses_undo_drag_session() {
                 app.end_pointer_drag();
             }
@@ -931,9 +943,25 @@ impl PointerController {
             }
             _ => None,
         };
+        let ghost_state = self.active_duplicate_ghost_rects(dl);
+        let is_promoted_drag = self
+            .active_drag
+            .as_ref()
+            .is_some_and(ActiveDrag::is_promoted);
         let hover_state = if patch_state.is_some() || ray_state.is_some() || marquee_state.is_some()
         {
             None
+        } else if is_promoted_drag {
+            self.drag_highlight_target
+                .and_then(|t| dl.hits().find_target(t))
+                .map(|entry| HoverState {
+                    target: entry.target,
+                    bounds: entry.bounds,
+                    shape: entry.shape,
+                    clip: entry.clip,
+                    layer: entry.layer,
+                })
+                .filter(|h| should_highlight_hover(h.target))
         } else if let (false, Some([x, y])) = (dl.hits().entries().is_empty(), self.cursor_pos) {
             dl.hits()
                 .hit_test(x, y)
@@ -952,6 +980,7 @@ impl PointerController {
         if patch_state.is_none()
             && ray_state.is_none()
             && marquee_state.is_none()
+            && ghost_state.is_none()
             && hover_state.is_none()
         {
             return;
@@ -971,6 +1000,21 @@ impl PointerController {
             };
             if hover.layer == expected_layer && !hover.clip.is_empty() && !hover.shape.is_empty() {
                 draw_hover_halo(dl, hover, theme);
+            }
+        }
+
+        if let Some((clip_rect, ghosts)) = ghost_state {
+            if !clip_rect.is_empty() {
+                dl.with_clip(clip_rect, |dl| {
+                    let fill = theme.translucent_tint(theme.accent.playhead, 0.22);
+                    let border = theme.focus_ring(theme.accent.playhead);
+                    for g in ghosts {
+                        let visible = g.intersect(clip_rect);
+                        if !visible.is_empty() {
+                            dl.panel(g, fill, border, 3.0, 1.2, 0.14);
+                        }
+                    }
+                });
             }
         }
 
@@ -1012,6 +1056,136 @@ impl PointerController {
                     );
                 });
             }
+        }
+    }
+
+    fn active_duplicate_ghost_rects(&self, dl: &DisplayList) -> Option<(Rect, Vec<Rect>)> {
+        match &self.active_drag {
+            Some(ActiveDrag::PatternNote {
+                cur_step,
+                cur_midi,
+                origin_step,
+                origin_midi,
+                step_w,
+                row_h,
+                duplicate_on_drop: true,
+                body_bounds,
+            }) if (*cur_step, *cur_midi) != (*origin_step, *origin_midi) => {
+                let dx = (*cur_step as isize - *origin_step as isize) as f32 * *step_w;
+                let dy = (i16::from(*origin_midi) - i16::from(*cur_midi)) as f32 * *row_h;
+                let mut rects = Vec::new();
+                for entry in dl.hits().entries() {
+                    if let HitTarget::Pattern(PatternHit::NoteBar { step, midi, .. }) = entry.target
+                    {
+                        if step == *origin_step && midi == *origin_midi {
+                            rects.push(Rect::new(
+                                entry.bounds.x + dx,
+                                entry.bounds.y + dy,
+                                entry.bounds.w,
+                                entry.bounds.h,
+                            ));
+                            break;
+                        }
+                    }
+                }
+                (!rects.is_empty()).then_some((*body_bounds, rects))
+            }
+            Some(ActiveDrag::PatternMultiNote {
+                selected_notes,
+                applied_delta: (ds, dm),
+                step_w,
+                row_h,
+                duplicate_on_drop: true,
+                body_bounds,
+                ..
+            }) if (*ds, *dm) != (0, 0) => {
+                let dx = *ds as f32 * *step_w;
+                let dy = -(*dm as f32) * *row_h;
+                let mut rects = Vec::new();
+                for entry in dl.hits().entries() {
+                    if let HitTarget::Pattern(PatternHit::NoteBar { step, midi, .. }) = entry.target
+                    {
+                        if selected_notes.binary_search(&(step, midi)).is_ok() {
+                            rects.push(Rect::new(
+                                entry.bounds.x + dx,
+                                entry.bounds.y + dy,
+                                entry.bounds.w,
+                                entry.bounds.h,
+                            ));
+                        }
+                    }
+                }
+                (!rects.is_empty()).then_some((*body_bounds, rects))
+            }
+            Some(ActiveDrag::ArrangePlacement {
+                placement_id,
+                resize: false,
+                duplicate_on_drop: true,
+                origin_step,
+                px_per_step,
+                last_sent,
+                ..
+            }) if *last_sent != *origin_step => {
+                let dx = (*last_sent as i64 - *origin_step as i64) as f32 * *px_per_step;
+                let entry = dl.hits().entries().iter().find(|e| {
+                    matches!(
+                        e.target,
+                        HitTarget::Arrange(ArrangeHit::Placement {
+                            placement_id: pid,
+                            ..
+                        }) if pid == *placement_id
+                    )
+                })?;
+                let clip = dl
+                    .hits()
+                    .find_target(HitTarget::Arrange(ArrangeHit::TimelineBody))
+                    .map_or(entry.clip, |e| e.bounds);
+                Some((
+                    clip,
+                    vec![Rect::new(
+                        entry.bounds.x + dx,
+                        entry.bounds.y,
+                        entry.bounds.w,
+                        entry.bounds.h,
+                    )],
+                ))
+            }
+            Some(ActiveDrag::ArrangeMultiPlacement {
+                items,
+                origin_row_y,
+                cur_row_y,
+                px_per_step,
+                last_delta: (dl_lane, ds),
+                duplicate_on_drop: true,
+                ..
+            }) if (*dl_lane, *ds) != (0, 0) => {
+                let dx = *ds as f32 * *px_per_step;
+                let dy = match (*origin_row_y, *cur_row_y) {
+                    (Some(y0), Some(y1)) => y1 - y0,
+                    _ => 0.0,
+                };
+                let mut rects = Vec::new();
+                for entry in dl.hits().entries() {
+                    if let HitTarget::Arrange(ArrangeHit::Placement { placement_id, .. }) =
+                        entry.target
+                    {
+                        if items.iter().any(|&(pid, _, _)| pid == placement_id) {
+                            rects.push(Rect::new(
+                                entry.bounds.x + dx,
+                                entry.bounds.y + dy,
+                                entry.bounds.w,
+                                entry.bounds.h,
+                            ));
+                        }
+                    }
+                }
+                let clip = dl
+                    .hits()
+                    .find_target(HitTarget::Arrange(ArrangeHit::TimelineBody))
+                    .map_or(dl.viewport, |e| e.bounds);
+                (!rects.is_empty()).then_some((clip, rects))
+            }
+            _ => None,
         }
     }
 

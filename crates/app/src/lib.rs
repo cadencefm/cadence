@@ -1504,7 +1504,7 @@ impl App {
     /// The block (placement or silence) with `id` on any sheet and where it is written.
     /// A section's block lies in every instance of its section: it is given in the one
     /// under the Arrange cursor, otherwise in the section's first.
-    pub(crate) fn block(&self, id: Id) -> Option<Block> {
+    pub fn block(&self, id: Id) -> Option<Block> {
         let project = self.doc.project();
         let step = self.arrange_ui.step;
         let view = self
@@ -2182,7 +2182,7 @@ impl App {
         Ok(out)
     }
 
-    /// Reset the currently focused core row in Settings back to its authoritative default (`Backspace` in Settings edit sub-mode).
+    /// Reset the currently focused core row in Settings back to its authoritative default (`0` or `Backspace`).
     pub(crate) fn reset_focused_setting(&mut self) -> Result<Outcome> {
         use cadence_core::follow::FollowMode;
         use cadence_core::music::{named_scale, note_name, scale_label};

@@ -97,7 +97,7 @@ impl App {
             self.status = "Rename Song · Enter saves · Ctrl+u clear · Esc cancels".into();
         } else {
             self.status =
-                "Song Properties · ↑/↓ row · ←/→ adjust · 0/Bksp reset · Enter exact · Esc close"
+                "Song Properties · Click to cycle / edit · ←/→ adjust · Alt-Click or 0 reset · Esc close"
                     .into();
         }
         self.open_sheet_overlay(crate::state::ActiveOverlay::SongProperties(state));
@@ -175,13 +175,13 @@ impl App {
                     SongPropRow::Title => (
                         "Title",
                         p.title.clone(),
-                        "Song title shown in chrome and saved project metadata (Enter edits inline)",
+                        "Song title shown in chrome and saved project metadata (Click to edit)",
                         false,
                     ),
                     SongPropRow::Tempo => (
                         "Tempo (BPM)",
                         format!("{:.1} BPM", p.bpm),
-                        "Song tempo (20–300 BPM · ←/→ ±1 · Enter exact)",
+                        "Song tempo (20–300 BPM · Click for exact · ←/→ ±1)",
                         true,
                     ),
                     SongPropRow::TimeSignature => (
@@ -191,7 +191,7 @@ impl App {
                             p.time_signature,
                             p.time_signature.steps_per_bar()
                         ),
-                        "Default song meter (←/→ presets · Enter N/D · section overrides)",
+                        "Default song meter (Click for N/D · ←/→ presets · section overrides)",
                         true,
                     ),
                     SongPropRow::KeyRoot => (
@@ -201,13 +201,13 @@ impl App {
                             note_name_in_key(p.root_midi, key_prefers_flats(p.root_midi, &p.scale)),
                             p.root_midi
                         ),
-                        "Tonic pitch class & octave (←/→ ±1 st · Enter exact)",
+                        "Tonic pitch class & octave (Click for exact · ←/→ ±1 st)",
                         true,
                     ),
                     SongPropRow::Scale => (
                         "Scale",
                         scale_label(&p.scale).to_string(),
-                        "Musical scale across 13 named scales (←/→ cycle)",
+                        "Musical scale across 13 named scales (Click to cycle)",
                         true,
                     ),
                     SongPropRow::Harmony => (
@@ -215,7 +215,7 @@ impl App {
                         p.harmony
                             .and_then(|id| p.node(id))
                             .map_or_else(|| "none".into(), |node| node.display_name()),
-                        "Default degree curve for all lanes unless overridden (←/→ cycle)",
+                        "Default degree curve for all lanes unless overridden (Click to cycle)",
                         true,
                     ),
                     SongPropRow::Feel => (
@@ -224,13 +224,13 @@ impl App {
                             || "straight".into(),
                             |amount| format!("swing {:.0}%", amount * 100.0),
                         ),
-                        "Default swing for all lanes (0–45% · ←/→ ±1%)",
+                        "Default swing for all lanes (0–45% · Click or ←/→ ±1%)",
                         true,
                     ),
                     SongPropRow::Bars => (
                         "Length (Bars)",
                         format!("{} bars ({} steps)", p.bars, p.arrangement_steps()),
-                        "Arrangement length (←/→ ±1 bar · Enter exact)",
+                        "Arrangement length (Click for exact · ←/→ ±1 bar)",
                         true,
                     ),
                     SongPropRow::EndRule => (
@@ -240,13 +240,13 @@ impl App {
                             EndRule::Stop => "Stop".into(),
                             EndRule::Continue => "Continue".into(),
                         },
-                        "Behavior at the end of the song arrangement (Loop / Stop / Continue)",
+                        "Behavior at the end of the song arrangement (Click to cycle)",
                         true,
                     ),
                     SongPropRow::LaunchQuantize => (
                         "Launch Quantize",
                         p.timing.launch.label(p),
-                        "Boundary for live launches & cues (←/→ cycle · c pick Cycle)",
+                        "Boundary for live launches & cues (Click to cycle · c pick Cycle)",
                         true,
                     ),
                     SongPropRow::EditTiming => (
@@ -255,7 +255,7 @@ impl App {
                             EditTiming::Now => "Immediate (next step)".into(),
                             EditTiming::Launch => "Follow Launch Quantize".into(),
                         },
-                        "When live song edits land during playback",
+                        "When live song edits land during playback (Click to toggle)",
                         true,
                     ),
                     SongPropRow::LateTolerance => (
@@ -269,7 +269,7 @@ impl App {
                                 "s"
                             }
                         ),
-                        "Grace window (0–4 steps) after a boundary that still lands immediately · Enter exact",
+                        "Grace window (0–4 steps) after a boundary · Click for exact",
                         true,
                     ),
                 };
@@ -451,7 +451,7 @@ impl App {
         }
     }
 
-    fn reset_song_property(&mut self) -> Result<Outcome> {
+    pub(crate) fn reset_song_property(&mut self) -> Result<Outcome> {
         let row = SongPropRow::from_index(self.overlays.song_props().map_or(0, |sp| sp.cursor));
         let defaults = Project::default();
         let p = self.doc.project();

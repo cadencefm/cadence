@@ -1089,7 +1089,7 @@ impl App {
     pub(super) fn start_staging(&mut self) -> Result<Outcome> {
         ensure!(
             self.staging.is_none(),
-            "Already staging · S fires · u pops · Esc discards"
+            "Already staging · Alt+Enter fires · Cmd/Ctrl+Z pops · Esc discards"
         );
         self.staging = Some(Vec::new());
         self.status =
@@ -1118,7 +1118,7 @@ impl App {
         }
     }
 
-    /// Undo (`u`) while staging is non-empty pops the most recent staged change.
+    /// Undo (`Cmd/Ctrl+Z`) while staging is non-empty pops the most recent staged change.
     pub(super) fn pop_staged(&mut self) -> Result<Outcome> {
         let Some(staging) = self.staging.as_mut() else {
             return Ok(Outcome::default());
@@ -1198,7 +1198,7 @@ impl App {
         staging.push(change);
         let count = staging.len();
         self.status = format!(
-            "Staged {label} · {count} change{} · S fires · u pop · Esc discards",
+            "Staged {label} · {count} change{} · Alt+Enter fires · Cmd/Ctrl+Z pops · Esc discards",
             if count == 1 { "" } else { "s" }
         );
         Ok(Outcome::default())

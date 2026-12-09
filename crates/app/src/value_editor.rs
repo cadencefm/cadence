@@ -357,6 +357,12 @@ impl App {
         }
     }
 
+    pub(crate) fn is_editing_audio_latency_trim(&self) -> bool {
+        self.overlays
+            .value_input()
+            .is_some_and(|vi| matches!(vi.target, ValueInputTarget::AudioLatencyTrim))
+    }
+
     pub fn value_cursor(&self) -> Option<ValueCursorView> {
         if self.scope != EditScope::Definition {
             return None;

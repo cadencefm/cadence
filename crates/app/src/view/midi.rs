@@ -80,6 +80,7 @@ pub struct AudioDeckRowView {
     pub detail: String,
     pub active: bool,
     pub selected: bool,
+    pub active_edit: bool,
     pub actionable: bool,
     pub action_tone: AudioActionTone,
 }
@@ -402,21 +403,21 @@ impl App {
         let profile_detail = match &custom_profile_path {
             Some(path) => format!("{} · {path}", profile.feedback.label()),
             None => format!(
-                "{} bindings · feedback: {} · Enter pick/load/save",
+                "{} bindings · feedback: {} · Click to pick / load / save",
                 profile.mappings.len(),
                 profile.feedback.label()
             ),
         };
         let out_detail = match &self.devices.midi_out_error {
             Some(err) => format!("OUT ERROR: {err}"),
-            None => "LED/OLED feedback · Dbl-Click / Enter pick port".into(),
+            None => "LED/OLED feedback · Click to pick port".into(),
         };
         let device_rows = vec![
             MidiDeviceRowView {
                 kind: MidiDeviceRowKind::Input,
                 label: "IN",
                 value: in_value,
-                detail: "Dbl-Click / Enter pick port · R rescan".into(),
+                detail: "Click to pick port · R rescan".into(),
                 active: self.midi.port.is_some(),
                 selected: cursor == MidiDeckRow::In.index(),
                 alert: false,
@@ -443,7 +444,7 @@ impl App {
                 kind: MidiDeviceRowKind::Pads,
                 label: "Pads",
                 value: self.config.midi_pad_mode.label().into(),
-                detail: "Dbl-Click / Enter pick (Notes / Sections / Mutes)".into(),
+                detail: "Click to pick (Notes / Sections / Mutes)".into(),
                 active: self.config.midi_pad_mode != cadence_core::midi_map::MidiPadMode::Notes,
                 selected: cursor == MidiDeckRow::Pads.index(),
                 alert: false,
@@ -456,8 +457,7 @@ impl App {
                 } else {
                     "Off (Immediate)".into()
                 },
-                detail: "Prevent parameter jumps on absolute knobs · Dbl-Click / Enter toggle"
-                    .into(),
+                detail: "Prevent parameter jumps on absolute knobs · Click to toggle".into(),
                 active: self.config.midi_pickup,
                 selected: cursor == MidiDeckRow::Pickup.index(),
                 alert: false,
@@ -636,27 +636,27 @@ impl App {
         let output_detail = match (&self.config.audio_output_device, &inv.active_output) {
             (None, Some(active)) => {
                 if active_out_ch > 0 {
-                    format!("Active: {active} · {active_out_ch} ch · Dbl-Click / Enter pick")
+                    format!("Active: {active} · {active_out_ch} ch · Click to pick")
                 } else {
-                    format!("Active: {active} · Dbl-Click / Enter pick")
+                    format!("Active: {active} · Click to pick")
                 }
             }
             (Some(pref), Some(active)) if pref == active => {
                 if active_out_ch > 0 {
-                    format!("Active · {active_out_ch} ch · Dbl-Click / Enter pick")
+                    format!("Active · {active_out_ch} ch · Click to pick")
                 } else {
-                    "Active · Dbl-Click / Enter pick".into()
+                    "Active · Click to pick".into()
                 }
             }
             (Some(_), Some(active)) => {
-                format!("Fallback active: {active} · Enter pick · 0 default")
+                format!("Fallback active: {active} · Click to pick · 0 default")
             }
             (_, None) => {
                 if inv.outputs.is_empty() {
-                    "Follows OS default · R rescans hardware outputs".into()
+                    "Follows OS default · Click Rescan OS for hardware outputs".into()
                 } else {
                     format!(
-                        "{} output{} available · Dbl-Click / Enter pick",
+                        "{} output{} available · Click to pick",
                         inv.outputs.len(),
                         if inv.outputs.len() == 1 { "" } else { "s" }
                     )
@@ -706,11 +706,11 @@ impl App {
                     format_sample_rate(in_sr)
                 )
             } else {
-                format!("Selected: {active} · T pie records · Enter pick")
+                format!("Selected: {active} · Click to pick · T pie records")
             }
         } else {
             format!(
-                "{} input{} available · Enter pick · T pie records",
+                "{} input{} available · Click to pick · T pie records",
                 inv.inputs.len(),
                 if inv.inputs.len() == 1 { "" } else { "s" }
             )
@@ -718,22 +718,21 @@ impl App {
 
         let input_mode_value = self.config.audio_input_mode.label().to_string();
         let input_mode_detail =
-            "Channel routing (Stereo 1+2 / Mono Ch 1 / Mono Ch 2) · Dbl-Click / Enter cycle"
-                .to_string();
+            "Channel routing (Stereo 1+2 / Mono Ch 1 / Mono Ch 2) · Click to cycle".to_string();
 
         let input_monitor_value = self.config.audio_input_monitor.label().to_string();
         let input_monitor_detail = if inp.monitoring {
-            "LIVE MONITORING · T pie cycles Off / Auto (Armed) / On".to_string()
+            "LIVE MONITORING · Click to cycle Off / Auto (Armed) / On".to_string()
         } else {
-            "Default Off prevents mic feedback · T pie cycles Off / Auto / On".to_string()
+            "Default Off prevents mic feedback · Click to cycle Off / Auto / On".to_string()
         };
 
         let latency_trim_value = format!("{:+.1} ms", self.config.audio_input_latency_ms);
         let latency_trim_detail = match rt_latency_ms {
             Some(rt) => {
-                format!("Est. round-trip {rt:.1} ms · E/Enter exact · 0 reset")
+                format!("Est. round-trip {rt:.1} ms · Click for exact · 0 reset")
             }
-            None => "Manual offset on top of hardware buffer latency · E/Enter exact".into(),
+            None => "Manual offset on top of hardware buffer latency · Click for exact".into(),
         };
 
         let rate_value = match self.config.audio_sample_rate {
@@ -742,11 +741,11 @@ impl App {
         };
         let rate_detail = if sample_rate > 0 {
             format!(
-                "Active: {} · Dbl-Click / Enter pick",
+                "Active: {} · Click to pick",
                 format_sample_rate(sample_rate)
             )
         } else {
-            "Uses hardware device default · Dbl-Click / Enter pick".into()
+            "Uses hardware device default · Click to pick".into()
         };
 
         let effective_frames = self
@@ -764,12 +763,13 @@ impl App {
         let buffer_detail =
             match active_out_info.and_then(|d| d.min_buffer_frames.zip(d.max_buffer_frames)) {
                 Some((lo, hi)) => format!(
-                    "{} · device {lo}–{hi} fr · Dbl-Click / Enter pick",
+                    "{} · device {lo}–{hi} fr · Click to pick",
                     auto_buffer_label()
                 ),
-                None => format!("{} · Dbl-Click / Enter pick", auto_buffer_label()),
+                None => format!("{} · Click to pick", auto_buffer_label()),
             };
 
+        let editing_latency = self.is_editing_audio_latency_trim();
         let rows = AudioDeckRow::ALL
             .into_iter()
             .enumerate()
@@ -812,18 +812,18 @@ impl App {
                         buffer_frames > 0 || self.config.audio_buffer_size.is_some(),
                     ),
                     AudioDeckRow::AudioPanic => (
-                        "Enter · Silence All".into(),
+                        "Silence All".into(),
                         "Silence ringing voices & FX tails immediately · clears overload latch"
                             .into(),
                         health.overloaded,
                     ),
                     AudioDeckRow::RestartAudio => (
-                        "Enter · Restart Stream".into(),
+                        "Restart Stream".into(),
                         "Reopen active hardware audio stream with current device settings".into(),
                         health.failed || health.overloaded,
                     ),
                     AudioDeckRow::RescanDevices => (
-                        "Enter / r · Rescan OS".into(),
+                        "Rescan OS".into(),
                         format!(
                             "Re-enumerate hot-plugged devices ({} out · {} in · {} MIDI)",
                             inv.outputs.len(),
@@ -858,6 +858,7 @@ impl App {
                     detail,
                     active,
                     selected: idx == cursor,
+                    active_edit: row == AudioDeckRow::LatencyTrim && editing_latency,
                     actionable: row.is_action(),
                     action_tone,
                 }

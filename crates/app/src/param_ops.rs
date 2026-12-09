@@ -1330,7 +1330,7 @@ impl App {
             .then_some(address)
     }
 
-    /// Reset any `ParamAddress` back to its authoritative default value (`Backspace` in `Mode::Edit`).
+    /// Reset any `ParamAddress` back to its authoritative default value (`0` or `Alt+Click`).
     /// An address holding a live value is released back to its written/driven value instead.
     /// Optional inherited slots (`Lane { Feel }`, `Section { Tempo | Feel }`) clear back to `None`.
     pub(crate) fn reset_param_default(&mut self, address: ParamAddress) -> Result<Outcome> {

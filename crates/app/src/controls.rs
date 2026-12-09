@@ -748,7 +748,7 @@ impl App {
                                             .unwrap_or(p)
                                             .to_string()
                                     })
-                                    .unwrap_or_else(|| "(none · Enter to browse)".into());
+                                    .unwrap_or_else(|| "(Click Browse…)".into());
                                 result.push(text(
                                     "SOURCE",
                                     "Sample",

@@ -817,11 +817,6 @@ impl App {
         );
         let len = self.current_length().max(1);
         let start = dest_start.min(len - 1);
-        let (root_midi, scale_vec) = {
-            let (r, s) = self.editing_key();
-            (r, s.to_vec())
-        };
-
         let mut by_step: BTreeMap<usize, Vec<(u8, CopiedNoteVoice)>> = BTreeMap::new();
         for &v in voices {
             let dst_step = start + v.rel_step;
@@ -833,32 +828,35 @@ impl App {
         }
         ensure!(!by_step.is_empty(), "Nothing fits at step {}", start + 1);
 
-        let saved_cursor = self.cursor;
         let mut edits = Vec::new();
         let mut new_selected = BTreeSet::new();
         for (dst_step, step_voices) in by_step {
             let mut dst_events = self.notes_at_step_for_edit(dst_step)?;
             self.cursor = dst_step;
+            let (step_root, step_scale) = {
+                let (r, s) = self.editing_key();
+                (r, s.to_vec())
+            };
             for (dst_midi, v) in step_voices {
                 let new_pitch = self.pitch_for_midi(dst_midi);
+                let resolved_midi = new_pitch.midi(step_root, &step_scale);
                 let _ = insert_voice_into_step_events(
-                    root_midi,
-                    &scale_vec,
+                    step_root,
+                    &step_scale,
                     &mut dst_events,
                     dst_step,
                     new_pitch,
-                    dst_midi,
+                    resolved_midi,
                     v.offset,
                     v.velocity,
                     v.gate,
                     v.probability,
                     v.retrigger,
                 );
-                new_selected.insert((dst_step, dst_midi));
+                new_selected.insert((dst_step, resolved_midi));
             }
             edits.push(self.edits_for_notes_at_step(dst_step, dst_events)?);
         }
-        self.cursor = start.min(saved_cursor.max(start));
         self.cursor = start;
 
         let written_count = new_selected.len();
@@ -955,7 +953,12 @@ impl App {
         let mut new_selected = BTreeSet::new();
         for (dst_step, dst_midi, v) in extracted {
             self.cursor = dst_step;
+            let (step_root, step_scale) = {
+                let (r, s) = self.editing_key();
+                (r, s.to_vec())
+            };
             let new_pitch = self.pitch_for_midi(dst_midi);
+            let resolved_midi = new_pitch.midi(step_root, &step_scale);
             let dst_events = match step_buffers.entry(dst_step) {
                 std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
                 std::collections::btree_map::Entry::Vacant(e) => {
@@ -963,19 +966,19 @@ impl App {
                 }
             };
             let _ = insert_voice_into_step_events(
-                root_midi,
-                &scale_vec,
+                step_root,
+                &step_scale,
                 dst_events,
                 dst_step,
                 new_pitch,
-                dst_midi,
+                resolved_midi,
                 v.offset,
                 v.velocity,
                 v.gate,
                 v.probability,
                 v.retrigger,
             );
-            new_selected.insert((dst_step, dst_midi));
+            new_selected.insert((dst_step, resolved_midi));
         }
         self.cursor = saved_cursor;
 

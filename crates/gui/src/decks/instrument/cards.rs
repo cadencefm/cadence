@@ -88,10 +88,14 @@ pub(crate) fn draw_semantic_pods_row(
             let pod_w = if idx + 1 == pods.len() {
                 (area.right() - x).max(0.0)
             } else {
+                let rem_pods = (pods.len() - 1 - idx) as f32;
+                let max_allow = (area.right() - x - rem_pods * (44.0 + pod_gap)).max(42.0);
                 let weight = (pod.controls.len().clamp(1, 6) as f32).max(1.0);
-                (usable_w * (weight / total_weight)).floor().max(54.0)
+                (usable_w * (weight / total_weight))
+                    .floor()
+                    .clamp(42.0, max_allow)
             };
-            if pod_w < 42.0 {
+            if pod_w < 40.0 {
                 break;
             }
             let pod_rect = Rect::new(x, area.y, pod_w, area.h);
@@ -180,26 +184,46 @@ pub(super) fn draw_focused_rack_module_stage(
         (area, None)
     };
 
-    // Fallback pod if a module had non-chain controls that didn't populate `core_pods`.
-    let fallback_pods: Vec<ControlPodView>;
-    let pods_slice: &[ControlPodView] = if !rack.core_pods.is_empty() {
+    // Fallback pod if a module had non-chain controls that didn't populate `core_pods`,
+    // plus narrow-viewport (`area.w < 460`) fold-in of `PATCH SENDS & ROUTING` + `Bus Out`
+    // so cable attenuverters and bus routing never vanish on split panes.
+    let mut combined_pods: Vec<ControlPodView> = Vec::new();
+    let pods_slice: &[ControlPodView] = if show_right_routing && !rack.core_pods.is_empty() {
         &rack.core_pods
     } else {
-        let non_chain: Vec<ControlView> = view
-            .controls
-            .iter()
-            .filter(|c| !c.is_chain_item)
-            .cloned()
-            .collect();
-        fallback_pods = if non_chain.is_empty() {
-            Vec::new()
+        if !rack.core_pods.is_empty() {
+            combined_pods.extend(rack.core_pods.iter().cloned());
         } else {
-            vec![ControlPodView {
-                title: "PARAMETERS",
-                controls: non_chain,
-            }]
-        };
-        &fallback_pods
+            let non_chain: Vec<ControlView> = view
+                .controls
+                .iter()
+                .filter(|c| !c.is_chain_item)
+                .cloned()
+                .collect();
+            if !non_chain.is_empty() {
+                combined_pods.push(ControlPodView {
+                    title: "PARAMETERS",
+                    controls: non_chain,
+                });
+            }
+        }
+        if !show_right_routing {
+            if let Some(r_pod) = &rack.routing_pod {
+                let mut r_ctrls = r_pod.controls.clone();
+                if let Some(bus) = &rack.bus_out_control {
+                    if !r_ctrls.iter().any(|c| c.control_index == bus.control_index) {
+                        r_ctrls.push(bus.clone());
+                    }
+                }
+                if !r_ctrls.is_empty() {
+                    combined_pods.push(ControlPodView {
+                        title: r_pod.title,
+                        controls: r_ctrls,
+                    });
+                }
+            }
+        }
+        &combined_pods
     };
 
     let pods_h = semantic_pods_height(pods_slice, left_stage.w, left_stage.h, theme);
