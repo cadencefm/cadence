@@ -751,5 +751,51 @@ fn gpu_renders_rack_zones_tr909_full_keyboard_and_preset_browser() {
             0.20,
         );
         assert_ne!(px_pres_dark, px_pres_light);
+
+        // 4. Empty Arrange + Bank clickable `[+ Create]` pills and narrow split-pane unassigned Sampler Quick card.
+        let mut empty_app =
+            App::new_in_memory(Project::empty(), tmp.path().join("empty_studio.json")).unwrap();
+        let empty_snap = cadence_core::runtime::AudioSnapshot::default();
+        empty_app.open_deck(cadence_app::DeckKind::Arrange).unwrap();
+        let fv_empty = empty_app.frame_view(&empty_snap, STATUS);
+        let _ = render_checked(
+            gpu,
+            "empty-01-arrange-bank-create-pills.png",
+            &fv_empty,
+            &dark,
+            0.05,
+        );
+
+        let mut smp_rack = RackPatch::default_synth();
+        smp_rack.zones[0].modules[0] =
+            RackModule::new(1, "Drum Smp", ModuleKind::Sampler(SamplerModule::default()));
+        smp_rack.panel_pins.clear();
+        empty_app
+            .apply(Action::CreateInstrument {
+                name: "Split Sampler".into(),
+                sound: cadence_app::workflow::SoundChoice::Template(
+                    cadence_core::rack::RackTemplate::Sampler,
+                ),
+                channel: None,
+            })
+            .unwrap();
+        let smp_inst_id = empty_app.project().instruments[0].id;
+        empty_app
+            .apply(Action::SetRack {
+                instrument: smp_inst_id,
+                rack: smp_rack,
+            })
+            .unwrap();
+        empty_app.open_instrument(smp_inst_id).unwrap();
+        empty_app.set_rack_tab(RackTab::Panel);
+        empty_app.set_rack_panel_slot(0);
+        let fv_smp_split = empty_app.frame_view(&empty_snap, STATUS);
+        let _ = render_checked(
+            gpu,
+            "rack-24-unassigned-sampler-quick-split.png",
+            &fv_smp_split,
+            &dark,
+            0.12,
+        );
     });
 }

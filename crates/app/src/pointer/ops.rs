@@ -464,13 +464,18 @@ impl App {
                 Ok(Outcome::default())
             }
             PointerOp::SelectPatchbayNode { col, row, open } => {
+                let c = col.min(3);
                 if !open {
-                    self.rack_ui
-                        .patchbay_col_scroll
-                        .get_or_insert(self.rack_ui.patchbay_col);
-                    self.rack_ui.patchbay_row_scroll.get_or_insert(0);
+                    if (self.rack_ui.patchbay_zoom - 1.0).abs() > 1e-4 {
+                        self.rack_ui
+                            .patchbay_col_scroll
+                            .get_or_insert(self.rack_ui.patchbay_col);
+                    }
+                    if c != self.rack_ui.patchbay_col || self.rack_ui.patchbay_row == 0 {
+                        self.rack_ui.patchbay_row_scroll.get_or_insert(0);
+                    }
                 }
-                self.rack_ui.patchbay_col = col.min(3);
+                self.rack_ui.patchbay_col = c;
                 self.rack_ui.patchbay_row = row;
                 self.rack_ui.patchbay_cable_id = None;
                 if let Some(inst_id) = self.detail_instrument().or(self.selected_instrument) {
@@ -490,7 +495,8 @@ impl App {
             PointerOp::ConnectRackCable {
                 from_module,
                 to_module,
-            } => self.pointer_connect_rack_cable(from_module, to_module),
+                to_port_index,
+            } => self.pointer_connect_rack_cable(from_module, to_module, to_port_index),
             PointerOp::DisconnectRackCable { cable_id } => {
                 let inst_id = self
                     .detail_instrument()
@@ -831,14 +837,18 @@ impl App {
                 self.view_state.graph_mode = GraphMode::Signal;
                 let cols = self.graph_target_columns();
                 if !cols.is_empty() {
-                    if !open {
-                        self.view_state
-                            .graph_col_scroll
-                            .get_or_insert(self.view_state.graph_col);
-                        self.view_state.graph_row_scroll.get_or_insert(0);
-                    }
                     let c = col.min(cols.len() - 1);
                     let r = row.min(cols[c].len().saturating_sub(1));
+                    if !open {
+                        if (self.view_state.graph_zoom - 1.0).abs() > 1e-4 {
+                            self.view_state
+                                .graph_col_scroll
+                                .get_or_insert(self.view_state.graph_col);
+                        }
+                        if c != self.view_state.graph_col || self.view_state.graph_row == 0 {
+                            self.view_state.graph_row_scroll.get_or_insert(0);
+                        }
+                    }
                     self.view_state.graph_col = c;
                     self.view_state.graph_row = r;
                     if open {
@@ -857,14 +867,20 @@ impl App {
                 self.view_state.graph_mode = GraphMode::Composition;
                 let cols = self.composition_columns();
                 if !cols.is_empty() {
-                    if !open {
-                        self.view_state
-                            .graph_col_scroll
-                            .get_or_insert(self.view_state.composition_col);
-                        self.view_state.graph_row_scroll.get_or_insert(0);
-                    }
                     let c = col.min(cols.len() - 1);
                     let r = row.min(cols[c].len().saturating_sub(1));
+                    if !open {
+                        if (self.view_state.graph_zoom - 1.0).abs() > 1e-4 {
+                            self.view_state
+                                .graph_col_scroll
+                                .get_or_insert(self.view_state.composition_col);
+                        }
+                        if c != self.view_state.composition_col
+                            || self.view_state.composition_row == 0
+                        {
+                            self.view_state.graph_row_scroll.get_or_insert(0);
+                        }
+                    }
                     self.view_state.composition_col = c;
                     self.view_state.composition_row = r;
                     if open {
@@ -1250,6 +1266,7 @@ impl App {
     }
 
     fn select_arrange_placement(&mut self, lane_id: Id, placement_id: Id, start_step: u32) {
+        let prev_node = self.selected_node;
         self.suspend_follow();
         if self.lane(lane_id).is_some() {
             self.selected_lane = Some(lane_id);
@@ -1265,6 +1282,7 @@ impl App {
             if let Some(play) = block.as_play() {
                 self.selected_node = Some(play.node);
             }
+            self.sync_pattern_pitch_for_switched_node(prev_node, self.scope);
             self.follow_deck();
         }
     }
@@ -1333,7 +1351,12 @@ impl App {
         Ok(out)
     }
 
-    fn pointer_connect_rack_cable(&mut self, from_module: u16, to_module: u16) -> Result<Outcome> {
+    fn pointer_connect_rack_cable(
+        &mut self,
+        from_module: u16,
+        to_module: u16,
+        to_port_index: Option<u8>,
+    ) -> Result<Outcome> {
         ensure!(from_module != to_module, "Cannot patch a module to itself");
         let inst_id = self
             .detail_instrument()
@@ -1358,9 +1381,12 @@ impl App {
             "Module '{}' has no patchable output",
             from_kind.label()
         );
-        let to_port = to_kind.default_in_port(from_kind).with_context(|| {
-            format!("Module '{}' has no patchable input ports", to_kind.label())
-        })?;
+        let to_port = to_port_index
+            .and_then(|idx| to_kind.in_ports().get(usize::from(idx)).copied())
+            .or_else(|| to_kind.default_in_port(from_kind))
+            .with_context(|| {
+                format!("Module '{}' has no patchable input ports", to_kind.label())
+            })?;
         let amount = cable_default_amount(to_kind, to_port);
         self.apply(Action::RackConnectCable {
             instrument: inst_id,

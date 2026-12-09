@@ -555,6 +555,7 @@ pub(super) fn promote_drag(
         HitTarget::Rack(RackHit::PatchbayPort {
             module_id,
             is_output: true,
+            ..
         }) => {
             let source_pos = shape.anchor_point();
             let snap_target = find_nearest_input_port(module_id, current, hits);

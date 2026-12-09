@@ -930,19 +930,23 @@ fn draw_visible_edge(
         let p3 = (to.x, to_y);
         let span = (p0.0 - p3.0).max(40.0);
         let bow = (gap_x * 0.55).max(span * 0.16).clamp(18.0, 44.0);
-        let arch = if (to_y - from_y).abs() < 36.0 {
-            if from_y.max(to_y) + 34.0 <= canvas.bottom() {
-                28.0
-            } else {
-                -28.0
-            }
-        } else if to_y > from_y {
-            16.0
+        let go_below = if to_y >= from_y - 12.0 {
+            from.bottom().max(to.bottom()) + 18.0 <= canvas.bottom()
         } else {
-            -16.0
+            from.y.min(to.y) - 18.0 < canvas.y
         };
-        let c0 = (p0.0 + bow, from_y + arch);
-        let c1 = (p3.0 - bow, to_y + arch);
+        let c0_y = if go_below {
+            (from.bottom() + 14.0).min(canvas.bottom() - 4.0)
+        } else {
+            (from.y - 14.0).max(canvas.y + 4.0)
+        };
+        let c1_y = if go_below {
+            (to.bottom() + 14.0).min(canvas.bottom() - 4.0)
+        } else {
+            (to.y - 14.0).max(canvas.y + 4.0)
+        };
+        let c0 = (p0.0 + bow, c0_y);
+        let c1 = (p3.0 - bow, c1_y);
         if let Some(hit) = edge.hit {
             dl.push_hit_cubic(
                 [p0.0, p0.1],
@@ -1503,10 +1507,11 @@ fn draw_node_cards(
                             HitTarget::Rack(RackHit::PatchbayPort {
                                 module_id,
                                 is_output: false,
+                                port_index: None,
                             }),
                         );
                     } else {
-                        for &(py, _) in node.input_jacks {
+                        for (port_idx, &(py, _)) in node.input_jacks.iter().enumerate() {
                             let jy = rect.y + rect.h * port_y_clamped(py);
                             dl.push_hit_circle(
                                 [rect.x, jy],
@@ -1514,6 +1519,7 @@ fn draw_node_cards(
                                 HitTarget::Rack(RackHit::PatchbayPort {
                                     module_id,
                                     is_output: false,
+                                    port_index: Some(port_idx as u8),
                                 }),
                             );
                         }
@@ -1526,6 +1532,7 @@ fn draw_node_cards(
                         HitTarget::Rack(RackHit::PatchbayPort {
                             module_id,
                             is_output: true,
+                            port_index: None,
                         }),
                     );
                 }

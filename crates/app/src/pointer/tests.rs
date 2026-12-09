@@ -504,6 +504,7 @@ fn rack_patchbay_cable_connect_disconnect_mixer_and_effect_ops() {
     app.apply_pointer_op(PointerOp::ConnectRackCable {
         from_module: lfo_id,
         to_module: filter_id,
+        to_port_index: None,
     })
     .unwrap();
     let new_cable = app

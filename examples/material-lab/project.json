@@ -28,35 +28,30 @@
           {
             "step": 0,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.8,
             "gate": 0.75
           },
           {
             "step": 1,
             "degree": 5,
-            "accidental": 0,
             "velocity": 0.8,
             "gate": 0.75
           },
           {
             "step": 2,
             "degree": 3,
-            "accidental": 0,
             "velocity": 0.8,
             "gate": 0.75
           },
           {
             "step": 3,
             "degree": 7,
-            "accidental": 0,
             "velocity": 0.8,
             "gate": 0.75
           },
           {
             "step": 4,
             "degree": 8,
-            "accidental": 0,
             "velocity": 0.8,
             "gate": 0.75
           }
@@ -156,7 +151,6 @@
           {
             "step": 0,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.8,
             "gate": 0.75
           }
@@ -172,7 +166,6 @@
           {
             "step": 2,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.8,
             "gate": 0.75
           }
@@ -258,224 +251,192 @@
           {
             "step": 0,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.8,
             "gate": 0.75
           },
           {
             "step": 1,
             "degree": 5,
-            "accidental": 0,
             "velocity": 0.8,
             "gate": 0.75
           },
           {
             "step": 2,
             "degree": 3,
-            "accidental": 0,
             "velocity": 0.8,
             "gate": 0.75
           },
           {
             "step": 3,
             "degree": 7,
-            "accidental": 0,
             "velocity": 0.8,
             "gate": 0.75
           },
           {
             "step": 4,
             "degree": 8,
-            "accidental": 0,
             "velocity": 0.8,
             "gate": 0.75
           },
           {
             "step": 5,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.8,
             "gate": 0.75
           },
           {
             "step": 6,
             "degree": 5,
-            "accidental": 0,
             "velocity": 0.8,
             "gate": 0.75
           },
           {
             "step": 7,
             "degree": 3,
-            "accidental": 0,
             "velocity": 0.8,
             "gate": 0.75
           },
           {
             "step": 8,
             "degree": 7,
-            "accidental": 0,
             "velocity": 0.8,
             "gate": 0.75
           },
           {
             "step": 9,
             "degree": 8,
-            "accidental": 0,
             "velocity": 0.8,
             "gate": 0.75
           },
           {
             "step": 10,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.8,
             "gate": 0.75
           },
           {
             "step": 11,
             "degree": 5,
-            "accidental": 0,
             "velocity": 0.8,
             "gate": 0.75
           },
           {
             "step": 12,
             "degree": 3,
-            "accidental": 0,
             "velocity": 0.8,
             "gate": 0.75
           },
           {
             "step": 13,
             "degree": 7,
-            "accidental": 0,
             "velocity": 0.8,
             "gate": 0.75
           },
           {
             "step": 14,
             "degree": 8,
-            "accidental": 0,
             "velocity": 0.8,
             "gate": 0.75
           },
           {
             "step": 15,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.8,
             "gate": 0.75
           },
           {
             "step": 16,
             "degree": 5,
-            "accidental": 0,
             "velocity": 0.8,
             "gate": 0.75
           },
           {
             "step": 17,
             "degree": 3,
-            "accidental": 0,
             "velocity": 0.8,
             "gate": 0.75
           },
           {
             "step": 18,
             "degree": 7,
-            "accidental": 0,
             "velocity": 0.8,
             "gate": 0.75
           },
           {
             "step": 19,
             "degree": 8,
-            "accidental": 0,
             "velocity": 0.8,
             "gate": 0.75
           },
           {
             "step": 20,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.8,
             "gate": 0.75
           },
           {
             "step": 21,
             "degree": 5,
-            "accidental": 0,
             "velocity": 0.8,
             "gate": 0.75
           },
           {
             "step": 22,
             "degree": 3,
-            "accidental": 0,
             "velocity": 0.8,
             "gate": 0.75
           },
           {
             "step": 23,
             "degree": 7,
-            "accidental": 0,
             "velocity": 0.8,
             "gate": 0.75
           },
           {
             "step": 24,
             "degree": 5,
-            "accidental": 0,
             "velocity": 0.8,
             "gate": 0.75
           },
           {
             "step": 25,
             "degree": -2,
-            "accidental": 0,
             "velocity": 0.8,
             "gate": 0.75
           },
           {
             "step": 26,
             "degree": 2,
-            "accidental": 0,
             "velocity": 0.8,
             "gate": 0.75
           },
           {
             "step": 27,
             "degree": 0,
-            "accidental": 0,
             "velocity": 0.8,
             "gate": 0.75
           },
           {
             "step": 28,
             "degree": 4,
-            "accidental": 0,
             "velocity": 0.8,
             "gate": 0.75
           },
           {
             "step": 29,
             "degree": 5,
-            "accidental": 0,
             "velocity": 0.8,
             "gate": 0.75
           },
           {
             "step": 30,
             "degree": -2,
-            "accidental": 0,
             "velocity": 0.8,
             "gate": 0.75
           },
           {
             "step": 31,
             "degree": 2,
-            "accidental": 0,
             "velocity": 0.8,
             "gate": 0.75
           }
@@ -1654,7 +1615,6 @@
                 {
                   "step": 63,
                   "degree": 8,
-                  "accidental": 0,
                   "velocity": 0.85,
                   "gate": 1.5
                 }

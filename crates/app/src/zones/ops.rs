@@ -7,6 +7,10 @@ use cadence_core::rack::{
     ModuleKind, PitchTracking, RackPatch, RackTemplate, RackZone, TriggerMode, MAX_ZONES,
 };
 
+fn is_full_keyboard_zone(z: &RackZone) -> bool {
+    z.low_midi == 0 && z.high_midi == 127
+}
+
 pub(crate) fn next_free_midi(rack: &RackPatch) -> u8 {
     for candidate in 36u8..=127 {
         if !rack
@@ -17,8 +21,21 @@ pub(crate) fn next_free_midi(rack: &RackPatch) -> u8 {
             return candidate;
         }
     }
+    // When full-keyboard (`0..=127`) layer zones exist, allocate the next key not occupied by
+    // any key-bounded pad/split zone instead of collapsing every added pad onto `MIDI 127`.
+    for candidate in 36u8..=127 {
+        if !rack
+            .zones
+            .iter()
+            .filter(|z| !is_full_keyboard_zone(z))
+            .any(|z| z.low_midi <= candidate && candidate <= z.high_midi)
+        {
+            return candidate;
+        }
+    }
     rack.zones
-        .last()
+        .iter()
+        .rfind(|z| !is_full_keyboard_zone(z))
         .map_or(36, |z| z.high_midi.saturating_add(1).min(127))
 }
 
@@ -238,6 +255,7 @@ impl App {
                 let midi_taken = rack
                     .zones
                     .iter()
+                    .filter(|z| !is_full_keyboard_zone(z))
                     .any(|z| z.low_midi <= sz.root_midi && sz.root_midi <= z.high_midi);
                 if midi_taken {
                     let note = next_free_midi(&rack);

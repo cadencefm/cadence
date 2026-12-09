@@ -15,14 +15,21 @@ use cadence_core::rack::{
 use cadence_core::runtime::AudioSnapshot;
 use std::collections::{HashMap, HashSet};
 
+/// Normalized vertical Y anchor (`0.0..=1.0`) for the `port_index`-th input jack out of
+/// `port_count` total input jacks on a Patchbay module card (SPOT shared by view & GPU renderer).
+#[inline]
+pub fn patchbay_input_port_y(port_index: usize, port_count: usize) -> f32 {
+    if port_count <= 1 {
+        0.5
+    } else {
+        0.24 + (port_index as f32 / (port_count - 1) as f32) * 0.52
+    }
+}
+
 fn port_y_for(target_tag: ModuleKindTag, port: InPort) -> f32 {
     let ports = target_tag.in_ports();
-    if ports.len() <= 1 {
-        return 0.5;
-    }
     let idx = ports.iter().position(|&p| p == port).unwrap_or(0);
-    let frac = idx as f32 / (ports.len() - 1) as f32;
-    0.24 + frac * 0.52
+    patchbay_input_port_y(idx, ports.len())
 }
 
 pub(super) fn empty_patchbay_view(live_waveform: Vec<f32>) -> PatchbayDeckView {
@@ -134,6 +141,11 @@ impl App {
                     in_path: path_modules.contains(&mid),
                     incoming_ports: tag.in_ports().to_vec(),
                     has_output: tag.has_output(),
+                    output_cable_kind: tag.has_output().then_some(if is_audio_module {
+                        PatchbayCableKind::Audio
+                    } else {
+                        PatchbayCableKind::Cv
+                    }),
                 };
                 flat_nodes.push(node.clone());
                 nodes.push(node);

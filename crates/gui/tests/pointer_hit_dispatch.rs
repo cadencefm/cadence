@@ -916,6 +916,7 @@ fn rack_tabs_module_pills_patchbay_double_click_magnetic_cable_and_filter_drag()
         HitTarget::Rack(RackHit::PatchbayPort {
             module_id: 4,
             is_output: true,
+            port_index: None,
         }),
     );
     let in_pt = visible_hit_point(
@@ -923,6 +924,7 @@ fn rack_tabs_module_pills_patchbay_double_click_magnetic_cable_and_filter_drag()
         HitTarget::Rack(RackHit::PatchbayPort {
             module_id: 2,
             is_output: false,
+            port_index: Some(1),
         }),
     );
     let patch_res = ctrl.apply_synthetic_gesture(
@@ -3664,13 +3666,56 @@ fn kit_authoring_empty_pills_one_click_choices_hover_focus_patchbay_jacks_and_gr
     assert!(app.view_state().hovered.is_some());
     // User explicitly presses `2` to focus Pattern while leaving the physical mouse stationary over Arrange:
     app.press_keys(["2"]).unwrap();
-    let (f_split2, dl_split2) = render_frame(&app);
+    let (f_split2, mut dl_split2) = render_frame(&app);
     ctrl.sync_hover_with_app(&mut app, &f_split2, dl_split2.hits());
     assert!(
         app.view_state().hovered.is_none(),
         "explicit `2` deck focus must keep stale cross-deck Arrange hover suppressed across redraws"
     );
+    // `draw_pointer_overlays` must NOT paint a ghost hover highlight on the unfocused Arrange pane:
+    let base_float_before = dl_split2.base_float.quads.len();
+    ctrl.draw_pointer_overlays(&mut dl_split2, &Theme::cadence_dark());
+    assert_eq!(
+        dl_split2.base_float.quads.len(),
+        base_float_before,
+        "suppressed cross-deck hover must not render a stale hover highlight ring on the unfocused pane"
+    );
+    // Pressing `3` (`FocusInstrument`) then `V` (`begin_key_pie('v')`) or `Q` (`begin_key_pie('q')`)
+    // while the stationary mouse sits over Arrange must keep focus on `Rack` and open Rack's pie!
+    app.press_keys(["3"]).unwrap();
+    assert_eq!(app.focused_deck_kind(), Some(DeckKind::Instrument));
+    let (f_rack_focus, dl_rack_focus) = render_frame(&app);
+    ctrl.sync_hover_with_app(&mut app, &f_rack_focus, dl_rack_focus.hits());
+    ctrl.begin_key_pie(
+        'v',
+        &mut app,
+        &f_rack_focus,
+        dl_rack_focus.hits(),
+        [640.0, 400.0],
+    );
+    assert_eq!(
+        app.focused_deck_kind(),
+        Some(DeckKind::Instrument),
+        "`V` Lens Pie after explicit `3` deck focus must stay on Rack rather than snapping back to Arrange"
+    );
+    app.press_keys(["Esc"]).unwrap();
+    let (f_rack_focus2, dl_rack_focus2) = render_frame(&app);
+    ctrl.begin_key_pie(
+        'q',
+        &mut app,
+        &f_rack_focus2,
+        dl_rack_focus2.hits(),
+        [640.0, 400.0],
+    );
+    assert_eq!(
+        app.focused_deck_kind(),
+        Some(DeckKind::Instrument),
+        "`Q` Target Pie after explicit `3` deck focus must stay on Rack rather than snapping back to Arrange"
+    );
+    app.press_keys(["Esc"]).unwrap();
+
     // Also verify `G -> 2` Go Pie latches cross-deck hover suppression:
+    let (f_split2b, dl_split2b) = render_frame(&app);
     ctrl.handle_event_at(
         Instant::now(),
         PointerEvent::Move {
@@ -3679,8 +3724,8 @@ fn kit_authoring_empty_pills_one_click_choices_hover_focus_patchbay_jacks_and_gr
             mods: PointerMods::default(),
         },
         &mut app,
-        &f_split2,
-        dl_split2.hits(),
+        &f_split2b,
+        dl_split2b.hits(),
     );
     assert!(app.view_state().hovered.is_some());
     app.press_keys(["g", "2"]).unwrap();
@@ -3737,13 +3782,14 @@ fn kit_authoring_empty_pills_one_click_choices_hover_focus_patchbay_jacks_and_gr
     app.apply_pointer_op(PointerOp::SelectRackTab(RackTab::Patchbay))
         .unwrap();
     let (_, dl_pb) = render_frame(&app);
-    // Unpatched module `4` ("Unpatched LFO") MUST still emit both output and input `PatchbayPort` hit circles!
+    // Unpatched module `4` ("Unpatched Filter") MUST still emit both output and input `PatchbayPort` hit circles!
     assert!(
         dl_pb
             .hits()
             .find_target(HitTarget::Rack(RackHit::PatchbayPort {
                 module_id: 4,
                 is_output: true,
+                port_index: None,
             }))
             .is_some()
             && dl_pb
@@ -3751,10 +3797,55 @@ fn kit_authoring_empty_pills_one_click_choices_hover_focus_patchbay_jacks_and_gr
                 .find_target(HitTarget::Rack(RackHit::PatchbayPort {
                     module_id: 4,
                     is_output: false,
+                    port_index: Some(0),
                 }))
                 .is_some(),
         "unpatched Patchbay module cards must render visible input and output port jack sockets and hit circles"
     );
+    // Dragging `Mod VCO` (module 2) output jack specifically onto `Carrier VCO` (module 1) `PwmCv`
+    // input jack (`port_index: Some(2)`) must connect directly to `InPort::PwmCv`!
+    let (f_pb_drag, dl_pb_drag) = render_frame(&app);
+    let mod_out_pt = visible_hit_point(
+        &dl_pb_drag,
+        HitTarget::Rack(RackHit::PatchbayPort {
+            module_id: 2,
+            is_output: true,
+            port_index: None,
+        }),
+    );
+    let carrier_pwm_pt = visible_hit_point(
+        &dl_pb_drag,
+        HitTarget::Rack(RackHit::PatchbayPort {
+            module_id: 1,
+            is_output: false,
+            port_index: Some(2),
+        }),
+    );
+    let pwm_res = ctrl.apply_synthetic_gesture(
+        SyntheticPointerGesture::Drag {
+            from_x: mod_out_pt[0],
+            from_y: mod_out_pt[1],
+            to_x: carrier_pwm_pt[0],
+            to_y: carrier_pwm_pt[1],
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+            steps: 8,
+        },
+        &mut app,
+        &f_pb_drag,
+        dl_pb_drag.hits(),
+    );
+    assert!(pwm_res.outcome.changed);
+    assert_eq!(
+        app.project().instruments[0].rack.zones[0]
+            .cables
+            .last()
+            .unwrap()
+            .to_port,
+        InPort::PwCv,
+        "dropping a patch cable onto VCO's PwCv jack socket must connect directly to InPort::PwCv"
+    );
+    app.apply(Action::Undo).unwrap();
     // Every Bezier curve in Patchbay (including backward `Env col 1 -> VCO col 0` and same-column `Mod VCO -> Carrier VCO`)
     // must start strictly at the source module's right-edge output jack and end strictly at the destination's left-edge input jack!
     let m1_card = find_first_entry(&dl_pb, |e| {
@@ -3900,16 +3991,128 @@ fn kit_authoring_empty_pills_one_click_choices_hover_focus_patchbay_jacks_and_gr
         "Resonator-only physical-modeling zone without pins must populate PINS Quick card via primary-source fallback"
     );
 
-    // Also verify `ADD ZONE -> 8 (Blank Synth Kit)` appends BD/SD/CH/OH synth drum zones cleanly:
+    // Also verify `ADD ZONE -> 8 (Blank Synth Kit)` on a rack with a full-keyboard `0..=127` zone
+    // appends BD (36), SD (37), CH (42), OH (46) on their canonical drum pad keys without stacking onto MIDI 127:
     app.apply_pointer_op(PointerOp::SelectRackTab(RackTab::Zones))
         .unwrap();
     app.press_keys(["c", "8"]).unwrap();
     let zones_after = &app.project().instruments[0].rack.zones;
     assert_eq!(zones_after.len(), 5);
     assert_eq!(zones_after[1].name, "BD");
+    assert_eq!(zones_after[1].low_midi, 36);
+    assert_eq!(zones_after[2].name, "SD");
+    assert_eq!(zones_after[2].low_midi, 37);
     assert_eq!(zones_after[3].name, "CH");
+    assert_eq!(zones_after[3].low_midi, 42);
+    assert_eq!(zones_after[4].name, "OH");
+    assert_eq!(zones_after[4].low_midi, 46);
     assert_eq!(zones_after[3].choke_group, zones_after[4].choke_group);
     assert!(zones_after[3].choke_group.is_some());
+
+    // Double-clicking a Drum Kit placement in `Arrange` after scrolling `pattern_pitch_scroll` on
+    // another node must reset `pattern_pitch_scroll` to `0` and frame the kit pads cleanly:
+    let mut pitch_app =
+        App::new_in_memory(Project::empty(), PathBuf::from("arrange_kit_framing.json")).unwrap();
+    pitch_app
+        .apply(Action::CreateNode {
+            name: Some("LeadNotes".into()),
+            body: cadence_core::material::NodeBody::Notes {
+                length_steps: 16,
+                events: Vec::new(),
+            },
+        })
+        .unwrap();
+    let lead_node = pitch_app.project().nodes[0].id;
+    pitch_app
+        .apply(Action::CreateNode {
+            name: Some("KitNotes".into()),
+            body: cadence_core::material::NodeBody::Notes {
+                length_steps: 16,
+                events: Vec::new(),
+            },
+        })
+        .unwrap();
+    let kit_node = pitch_app.project().nodes[1].id;
+    pitch_app
+        .apply(Action::CreateInstrument {
+            name: "LeadSynth".into(),
+            sound: cadence_app::workflow::SoundChoice::Template(
+                cadence_core::rack::RackTemplate::Synth,
+            ),
+            channel: None,
+        })
+        .unwrap();
+    let lead_inst = pitch_app.project().instruments[0].id;
+    pitch_app
+        .apply(Action::CreateInstrument {
+            name: "DrumSynth".into(),
+            sound: cadence_app::workflow::SoundChoice::Template(
+                cadence_core::rack::RackTemplate::SynthKit,
+            ),
+            channel: None,
+        })
+        .unwrap();
+    let kit_inst = pitch_app.project().instruments[1].id;
+    pitch_app
+        .apply(Action::CreateLane {
+            name: "Lead".into(),
+            instrument: lead_inst,
+        })
+        .unwrap();
+    let melodic_lane_id = pitch_app.project().lanes[0].id;
+    pitch_app
+        .apply(Action::CreateLane {
+            name: "Drums".into(),
+            instrument: kit_inst,
+        })
+        .unwrap();
+    let drum_lane_id = pitch_app.project().lanes[1].id;
+    pitch_app
+        .apply(Action::PlaceNode {
+            lane: melodic_lane_id,
+            node: lead_node,
+            start_step: 0,
+            length_steps: 16,
+            phase: cadence_core::material::PhaseMode::default(),
+            offset_steps: 0,
+            context: cadence_core::material::ContextMode::default(),
+            voice: cadence_core::material::VoiceSlots::default(),
+        })
+        .unwrap();
+    let melodic_pl_id = pitch_app.project().lanes[0].placements[0].id;
+    pitch_app
+        .apply(Action::PlaceNode {
+            lane: drum_lane_id,
+            node: kit_node,
+            start_step: 0,
+            length_steps: 16,
+            phase: cadence_core::material::PhaseMode::default(),
+            offset_steps: 0,
+            context: cadence_core::material::ContextMode::default(),
+            voice: cadence_core::material::VoiceSlots::default(),
+        })
+        .unwrap();
+    let drum_pl_id = pitch_app.project().lanes[1].placements[0].id;
+    pitch_app
+        .apply_pointer_op(PointerOp::OpenArrangePlacement {
+            lane_id: melodic_lane_id,
+            placement_id: melodic_pl_id,
+            start_step: 0,
+        })
+        .unwrap();
+    pitch_app.view_state_mut().pattern_pitch_scroll = 15;
+    pitch_app
+        .apply_pointer_op(PointerOp::OpenArrangePlacement {
+            lane_id: drum_lane_id,
+            placement_id: drum_pl_id,
+            start_step: 0,
+        })
+        .unwrap();
+    assert_eq!(
+        pitch_app.view_state().pattern_pitch_scroll,
+        0,
+        "opening a Drum Kit placement from Arrange must reset stale pattern_pitch_scroll to 0"
+    );
 
     // 7. `Signal Graph` & `Composition Graph` double-click dive into `Pattern` and `Rack`!
     let mut g_app = demo_app("graph_dive_ux");

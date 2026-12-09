@@ -114,6 +114,7 @@ pub enum RackHit {
     PatchbayPort {
         module_id: u16,
         is_output: bool,
+        port_index: Option<u8>,
     },
     PatchbayCable {
         cable_id: u16,

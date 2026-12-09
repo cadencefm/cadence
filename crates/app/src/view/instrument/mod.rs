@@ -22,6 +22,7 @@ pub(in crate::view) mod pods;
 mod visuals;
 mod zones;
 
+pub use patchbay::patchbay_input_port_y;
 pub(crate) use pods::rack_quick_fallback_params;
 pub use pods::{ControlPodView, RackQuickCardView};
 
@@ -329,6 +330,7 @@ pub struct PatchbayNodeView {
     pub in_path: bool,
     pub incoming_ports: Vec<InPort>,
     pub has_output: bool,
+    pub output_cable_kind: Option<PatchbayCableKind>,
 }
 
 #[derive(Clone, Debug)]

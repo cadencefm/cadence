@@ -1455,6 +1455,60 @@ fn factory_synth_drum_kits_satisfy_module_budgets_crash_acoustics_choke_and_mult
         kits.push((slug, entry.patch.clone()));
     }
 
+    // Verify all 3 authoritative `factory-sources/*/project.json` projects keep every dry voice
+    // strictly centered mono (`pan == 0.0`, `spread == 0.0`, `unison_width == 0.0`) with non-empty `panel_pins`.
+    for kit_dir in ["tr-909", "tr-808", "edm-kit"] {
+        let src_path = root
+            .join("factory-sources")
+            .join(kit_dir)
+            .join("project.json");
+        let (src_proj, _) =
+            cadence_app::load_document(&src_path).expect("load factory-sources project");
+        for inst in &src_proj.instruments {
+            assert_eq!(
+                inst.rack.pan, 0.0,
+                "{kit_dir} {} rack pan must be 0.0",
+                inst.name
+            );
+            assert!(
+                !inst.rack.panel_pins.is_empty(),
+                "{kit_dir} {} must define at least 1 panel_pin",
+                inst.name
+            );
+            for z in &inst.rack.zones {
+                assert_eq!(
+                    z.pan, 0.0,
+                    "{kit_dir} {} zone {} pan must be 0.0",
+                    inst.name, z.name
+                );
+                for m in &z.modules {
+                    match &m.kind {
+                        cadence_core::rack::ModuleKind::Out(out_m) => {
+                            assert_eq!(
+                                out_m.pan, 0.0,
+                                "{kit_dir} {} Out.pan must be 0.0",
+                                inst.name
+                            );
+                            assert_eq!(
+                                out_m.spread, 0.0,
+                                "{kit_dir} {} Out.spread must be 0.0",
+                                inst.name
+                            );
+                        }
+                        cadence_core::rack::ModuleKind::Vco(vco_m) => {
+                            assert_eq!(
+                                vco_m.unison_width, 0.0,
+                                "{kit_dir} {} VCO '{}' unison_width must be 0.0",
+                                inst.name, m.name
+                            );
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+
     let render_kit_events = |rack: cadence_core::rack::RackPatch,
                              events: Vec<NoteEvent>,
                              steps: u32,

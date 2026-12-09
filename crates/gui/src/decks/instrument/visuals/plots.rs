@@ -598,19 +598,42 @@ pub(super) fn draw_sampler_plot(
             theme.grid_line(false),
         );
         if peaks.is_empty() {
+            let font = theme.font.small - 1.0;
             let prompt = if quick_card {
                 "Click header or press Cmd/Ctrl+B to browse"
             } else {
                 "Click Sample below or press Cmd/Ctrl+B to browse"
             };
-            dl.text(
-                plot,
-                prompt,
-                theme.font.small - 1.0,
-                false,
-                theme.text.muted,
-                TextAlign::Center,
-            );
+            let single_w = prompt.chars().count() as f32 * theme.char_width(font) + 12.0;
+            if quick_card && plot.w < single_w && plot.h >= 28.0 {
+                let line_h = (font + 4.0).max(12.0);
+                let y0 = plot.y + ((plot.h - line_h * 2.0) * 0.5).max(0.0);
+                dl.text(
+                    Rect::new(plot.x, y0, plot.w, line_h),
+                    "Click header or press",
+                    font,
+                    false,
+                    theme.text.muted,
+                    TextAlign::Center,
+                );
+                dl.text(
+                    Rect::new(plot.x, y0 + line_h, plot.w, line_h),
+                    "Cmd/Ctrl+B to browse",
+                    font,
+                    false,
+                    theme.text.muted,
+                    TextAlign::Center,
+                );
+            } else {
+                dl.text(
+                    plot,
+                    prompt,
+                    font,
+                    false,
+                    theme.text.muted,
+                    TextAlign::Center,
+                );
+            }
             return;
         }
 

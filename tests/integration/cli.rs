@@ -1607,3 +1607,71 @@ fn cli_check_reports_control_warnings_in_json_and_stderr_while_staying_valid() {
         );
     }
 }
+
+#[test]
+fn canonical_examples_pass_check_without_control_warnings_and_match_build_scripts() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let examples_dir = root.join("examples");
+    let temp = tempdir().unwrap();
+
+    let mut entries: Vec<_> = fs::read_dir(&examples_dir)
+        .unwrap()
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.join("project.json").is_file())
+        .collect();
+    entries.sort();
+    assert!(!entries.is_empty(), "expected canonical examples");
+
+    for ex_dir in entries {
+        let slug = ex_dir.file_name().unwrap().to_string_lossy();
+        let proj_path = ex_dir.join("project.json");
+        let mut cmd = cadence(root);
+        cmd.arg("--project")
+            .arg(&proj_path)
+            .arg("--sample-roots-only")
+            .arg("--sample-dir")
+            .arg(root.join("factory-samples"))
+            .arg("--preset-dir")
+            .arg(root.join("presets"));
+        let local_samples = ex_dir.join("samples");
+        if local_samples.is_dir() {
+            cmd.arg("--sample-dir").arg(local_samples);
+        }
+        let check_out = cmd.arg("--check").output().unwrap();
+        assert_success(&check_out);
+        let summary: Value = serde_json::from_slice(&check_out.stdout).unwrap();
+        assert_eq!(summary["valid"], true, "{slug} must be valid");
+        assert_eq!(summary["ready"], true, "{slug} must be ready");
+        assert_eq!(
+            summary["control_warnings"],
+            json!([]),
+            "{slug} must have zero control_warnings"
+        );
+
+        let build_script = ex_dir.join("build.jsonl");
+        if build_script.is_file() {
+            let rebuilt_path = temp.path().join(format!("{slug}.json"));
+            let mut replay = cadence(root);
+            replay
+                .arg("--empty")
+                .arg("--sample-roots-only")
+                .arg("--sample-dir")
+                .arg(root.join("factory-samples"))
+                .arg("--preset-dir")
+                .arg(root.join("presets"))
+                .arg("--script")
+                .arg(&build_script)
+                .arg("--output")
+                .arg(&rebuilt_path)
+                .arg("--check");
+            let replay_out = replay.output().unwrap();
+            assert_success(&replay_out);
+            let committed = load_project(&proj_path).unwrap();
+            let rebuilt = load_project(&rebuilt_path).unwrap();
+            assert_eq!(
+                rebuilt, committed,
+                "examples/{slug}/build.jsonl drifted out of sync with examples/{slug}/project.json"
+            );
+        }
+    }
+}

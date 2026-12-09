@@ -63,12 +63,12 @@ pub(crate) use graph::GraphCable;
 pub use graph::{GraphColumn, GraphDeckView, GraphEdge, GraphEdgeKind, GraphNode, GraphTarget};
 pub(crate) use instrument::rack_quick_fallback_params;
 pub use instrument::{
-    ChannelFlowSummary, ConductorOrbitRing, ConductorOrbitView, ControlDriverPillKind,
-    ControlPodView, ControlView, InstrumentDeckView, InstrumentVisualView, ModuleVisualView,
-    ObjectChainPillKind, ObjectChainPillView, ObjectDeckView, ObjectPreviewNote, ObjectPreviewView,
-    OrbitNoteDot, OutputDeckView, PatchbayCableKind, PatchbayCableView, PatchbayColumnView,
-    PatchbayDeckView, PatchbayNodeView, RackDeckView, RackModulePillView, RackQuickCardView,
-    RackZoneSourceKind, RackZoneView,
+    patchbay_input_port_y, ChannelFlowSummary, ConductorOrbitRing, ConductorOrbitView,
+    ControlDriverPillKind, ControlPodView, ControlView, InstrumentDeckView, InstrumentVisualView,
+    ModuleVisualView, ObjectChainPillKind, ObjectChainPillView, ObjectDeckView, ObjectPreviewNote,
+    ObjectPreviewView, OrbitNoteDot, OutputDeckView, PatchbayCableKind, PatchbayCableView,
+    PatchbayColumnView, PatchbayDeckView, PatchbayNodeView, RackDeckView, RackModulePillView,
+    RackQuickCardView, RackZoneSourceKind, RackZoneView,
 };
 pub(crate) use live_params::Driven;
 pub use macros::{MacroBindingView, MacroSlotView, MacroTargetKind, MacrosDeckView};

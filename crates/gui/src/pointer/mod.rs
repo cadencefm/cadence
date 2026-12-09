@@ -558,7 +558,7 @@ enum ActiveDrag {
         from_module: u16,
         source_pos: [f32; 2],
         current_pos: [f32; 2],
-        snap_target: Option<(u16, [f32; 2])>,
+        snap_target: Option<(u16, Option<u8>, [f32; 2])>,
     },
     /// `Conductor Orbit` circular angular `offset_steps` phase rotation drag.
     OrbitPhase {
@@ -962,7 +962,11 @@ impl PointerController {
                     layer: entry.layer,
                 })
                 .filter(|h| should_highlight_hover(h.target))
-        } else if let (false, Some([x, y])) = (dl.hits().entries().is_empty(), self.cursor_pos) {
+        } else if self.hovered.is_some()
+            && !dl.hits().entries().is_empty()
+            && self.cursor_pos.is_some()
+        {
+            let [x, y] = self.cursor_pos.unwrap_or_default();
             dl.hits()
                 .hit_test(x, y)
                 .map(|entry| HoverState {
@@ -1027,6 +1031,7 @@ impl PointerController {
                     HitTarget::Rack(RackHit::PatchbayPort {
                         module_id,
                         is_output: false,
+                        ..
                     }) if module_id != from_module => match e.shape {
                         HitShape::Circle { center, .. } => Some(center),
                         HitShape::Rect(r) => Some([r.x + r.w * 0.5, r.y + r.h * 0.5]),
@@ -1040,7 +1045,7 @@ impl PointerController {
                 dl.viewport,
                 source_pos,
                 current_pos,
-                snap_target.map(|(_, pt)| pt),
+                snap_target.map(|(_, _, pt)| pt),
                 &valid_targets,
                 theme,
             );

@@ -359,9 +359,23 @@ impl App {
         let count = self.control_descriptors().len();
         self.control_cursor = self.control_cursor.min(count.saturating_sub(1));
     }
+    /// Reset `pattern_pitch_scroll` and align keyboard octave onto a multi-zone Kit's pad span
+    /// whenever the session's active `selected_node` switches to a different node (SPOT).
+    pub(crate) fn sync_pattern_pitch_for_switched_node(
+        &mut self,
+        prev_node: Option<Id>,
+        scope: EditScope,
+    ) {
+        if self.selected_node != prev_node {
+            self.view_state.pattern_pitch_scroll = 0;
+        }
+        if let Some(id) = self.selected_node {
+            self.sync_kit_octave_for_node(id, scope, true);
+        }
+    }
     pub(super) fn select_node(&mut self, id: Id) -> Result<()> {
         ensure!(self.node(id).is_some(), "Node missing");
-        let switched_node = self.selected_node != Some(id);
+        let prev_node = self.selected_node;
         self.suspend_follow();
         self.push_back();
         self.selected_node = Some(id);
@@ -369,10 +383,7 @@ impl App {
         self.scope = EditScope::Definition;
         self.cursor = 0;
         self.query.clear();
-        if switched_node {
-            self.view_state.pattern_pitch_scroll = 0;
-        }
-        self.sync_kit_octave_for_node(id, EditScope::Definition, true);
+        self.sync_pattern_pitch_for_switched_node(prev_node, EditScope::Definition);
         Ok(())
     }
     pub(super) fn select_placement(&mut self, id: Id) -> Result<()> {
@@ -384,6 +395,7 @@ impl App {
     }
     pub(super) fn set_placement_context(&mut self, id: Id) -> Result<()> {
         let block = self.block(id).context("Placement missing")?;
+        let prev_node = self.selected_node;
         self.suspend_follow();
         self.selected_lane = Some(block.lane);
         self.selected_placement = Some(id);
@@ -392,11 +404,8 @@ impl App {
             self.selected_instrument = Some(lane.instrument);
         }
         if let Some(p) = block.as_play() {
-            if self.selected_node != Some(p.node) {
-                self.view_state.pattern_pitch_scroll = 0;
-            }
             self.selected_node = Some(p.node);
-            self.sync_kit_octave_for_node(p.node, EditScope::Placement(id), true);
+            self.sync_pattern_pitch_for_switched_node(prev_node, EditScope::Placement(id));
         }
         Ok(())
     }
@@ -462,12 +471,14 @@ impl App {
                 .map_or_else(|| "Unassigned".to_string(), |i| i.name.clone());
             (lane.name.clone(), lane.instrument, inst_name, node)
         };
+        let prev_node = self.selected_node;
         self.suspend_follow();
         self.push_back();
         self.selected_lane = Some(id);
         self.selected_instrument = Some(instrument);
         if let Some(node) = first_node {
             self.selected_node = Some(node);
+            self.sync_pattern_pitch_for_switched_node(prev_node, EditScope::Definition);
         }
         self.normalize_arrangement_event();
         self.show_detail(Detail::Lane(id));
@@ -758,6 +769,7 @@ impl App {
                 layout::Target::Node(id) if self.node(id).is_some() => Some(id),
                 _ => None,
             });
+        let prev_node = self.selected_node;
         if let Some(focused_node) = pattern_deck_node {
             self.selected_node = Some(focused_node);
         } else if let Some(Block {
@@ -766,6 +778,9 @@ impl App {
         }) = selected.and_then(|id| self.block(id))
         {
             self.selected_node = Some(placement.node);
+        }
+        if self.selected_node != prev_node {
+            self.sync_pattern_pitch_for_switched_node(prev_node, self.scope);
         }
         self.normalize_arrangement_event();
         if !self.follow.active() {

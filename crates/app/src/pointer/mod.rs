@@ -339,6 +339,7 @@ pub enum PointerOp {
     ConnectRackCable {
         from_module: u16,
         to_module: u16,
+        to_port_index: Option<u8>,
     },
     DisconnectRackCable {
         cable_id: u16,

@@ -325,7 +325,7 @@ pub fn draw_bank(
                 draw_bank_empty_create_row(
                     dl,
                     Rect::new(inner.x, y + 6.0, inner.w, 24.0),
-                    "No material yet · Click + Create or press C",
+                    "No material yet · Click + or press C",
                     true,
                     theme,
                 );
@@ -587,7 +587,7 @@ fn draw_bank_parts_rows(
         draw_bank_empty_create_row(
             dl,
             Rect::new(area.x, y + 6.0, area.w, 24.0),
-            "No lanes yet · Click + Create or press C",
+            "No lanes yet · Click + or press C",
             false,
             theme,
         );

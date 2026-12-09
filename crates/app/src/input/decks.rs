@@ -228,10 +228,12 @@ impl App {
         self.selected_lane = Some(lane_id);
         self.selected_instrument = Some(inst_id);
         if let Some(entry) = launch_entry {
+            let prev_node = self.selected_node;
             self.selected_node = Some(entry.node);
             if self.scope != EditScope::Definition {
                 self.scope = EditScope::Definition;
             }
+            self.sync_pattern_pitch_for_switched_node(prev_node, EditScope::Definition);
         }
         self.sync_view();
     }

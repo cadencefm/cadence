@@ -379,7 +379,7 @@ impl WindowGpu {
     fn populate_live_display_list(
         &mut self,
         frame: &cadence_app::view::FrameView,
-        pointer: Option<&mut PointerController>,
+        pointer: Option<(&mut PointerController, &mut App)>,
     ) -> Theme {
         let (logical_w, logical_h, scale) = self.viewport_info();
         let active_theme = Theme::from_id(frame.chrome.theme);
@@ -397,8 +397,8 @@ impl WindowGpu {
             &active_theme,
         );
         self.hits_valid = true;
-        if let Some(ptr) = pointer {
-            ptr.sync_hover(self.display_list.hits());
+        if let Some((ptr, app)) = pointer {
+            ptr.sync_hover_with_app(app, frame, self.display_list.hits());
             ptr.draw_pointer_overlays(&mut self.display_list, &active_theme);
         }
         active_theme
@@ -407,7 +407,7 @@ impl WindowGpu {
     fn render_with_pointer(
         &mut self,
         frame: &cadence_app::view::FrameView,
-        pointer: Option<&mut PointerController>,
+        pointer: Option<(&mut PointerController, &mut App)>,
     ) -> SurfacePresentResult {
         let active_theme = self.populate_live_display_list(frame, pointer);
         match self.surface.get_current_texture() {
@@ -1447,7 +1447,8 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
 
                 let frame_view = self.app.frame_view(&snapshot, self.host.audio_status());
                 if let Some(gpu) = &mut self.gpu {
-                    match gpu.render_with_pointer(&frame_view, Some(&mut self.pointer)) {
+                    match gpu.render_with_pointer(&frame_view, Some((&mut self.pointer, self.app)))
+                    {
                         SurfacePresentResult::Presented => {
                             self.surface_occluded = false;
                             self.next_surface_probe = None;
@@ -1466,11 +1467,6 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
                             self.app.set_status("GPU surface validation error");
                         }
                     }
-                    self.pointer.sync_hover_with_app(
-                        self.app,
-                        &frame_view,
-                        gpu.display_list.hits(),
-                    );
                 }
                 self.last_frame = Some(frame_view);
                 self.cached_snapshot = Some(snapshot);

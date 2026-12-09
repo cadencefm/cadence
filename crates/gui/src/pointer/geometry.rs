@@ -659,12 +659,13 @@ pub(super) fn find_nearest_input_port(
     from_module: u16,
     pos: [f32; 2],
     hits: &HitMap,
-) -> Option<(u16, [f32; 2])> {
-    let mut best: Option<(u16, [f32; 2], f32)> = None;
+) -> Option<(u16, Option<u8>, [f32; 2])> {
+    let mut best: Option<(u16, Option<u8>, [f32; 2], f32)> = None;
     for entry in hits.entries() {
         let HitTarget::Rack(RackHit::PatchbayPort {
             module_id,
             is_output: false,
+            port_index,
         }) = entry.target
         else {
             continue;
@@ -678,11 +679,13 @@ pub(super) fn find_nearest_input_port(
         } else {
             (pos[0] - anchor[0]).hypot(pos[1] - anchor[1])
         };
-        if dist <= MAGNETIC_PORT_SNAP_RADIUS_PX && best.is_none_or(|(_, _, best_d)| dist < best_d) {
-            best = Some((module_id, anchor, dist));
+        if dist <= MAGNETIC_PORT_SNAP_RADIUS_PX
+            && best.is_none_or(|(_, _, _, best_d)| dist < best_d)
+        {
+            best = Some((module_id, port_index, anchor, dist));
         }
     }
-    best.map(|(id, anchor, _)| (id, anchor))
+    best.map(|(id, port_idx, anchor, _)| (id, port_idx, anchor))
 }
 
 pub(super) fn primary_param_for_hit(

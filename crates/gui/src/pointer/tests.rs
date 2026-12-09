@@ -326,6 +326,7 @@ fn magnetic_patchbay_port_snapping_and_overlay_rendering() {
         HitTarget::Rack(RackHit::PatchbayPort {
             module_id: from_mod,
             is_output: true,
+            port_index: None,
         }),
     );
     hits.push(
@@ -338,6 +339,7 @@ fn magnetic_patchbay_port_snapping_and_overlay_rendering() {
         HitTarget::Rack(RackHit::PatchbayPort {
             module_id: to_mod,
             is_output: false,
+            port_index: None,
         }),
     );
 

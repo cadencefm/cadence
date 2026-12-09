@@ -15,6 +15,10 @@ pub(super) fn draw_roll(
     v_zoom: f32,
     theme: &Theme,
 ) {
+    if view.lanes.is_empty() {
+        super::placements::draw_empty_arrange_prompt(dl, body, theme);
+        return;
+    }
     let (lo, hi) = eval.pitch_range;
     let rows = (hi.saturating_sub(lo) as usize + 1).max(1);
     let v_zoom = normalize_arrange_v_zoom(v_zoom);

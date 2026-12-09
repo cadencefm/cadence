@@ -7,7 +7,7 @@ use crate::decks::cable_graph::{
 use crate::display::{trim_label, DisplayList, Rect, TextAlign};
 use crate::hit::{HitTarget, RackHit};
 use crate::theme::{Color, Theme};
-use cadence_app::view::{PatchbayCableKind, PatchbayDeckView};
+use cadence_app::view::{patchbay_input_port_y, PatchbayCableKind, PatchbayDeckView};
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_patchbay_tab(
@@ -67,13 +67,8 @@ pub(super) fn draw_patchbay_tab(
                         .iter()
                         .enumerate()
                         .map(|(idx, &port)| {
-                            let py = if count <= 1 {
-                                0.5
-                            } else {
-                                0.24 + (idx as f32 / (count - 1) as f32) * 0.52
-                            };
                             (
-                                py,
+                                patchbay_input_port_y(idx, count),
                                 cable_kind_color(PatchbayCableKind::from_port(port), theme),
                             )
                         })
@@ -115,14 +110,9 @@ pub(super) fn draw_patchbay_tab(
                         node.has_output,
                     ));
                     cn.input_jacks = node_input_jacks[col_idx][row_idx].as_slice();
-                    if node.has_output {
-                        let out_kind = if col_idx == 2 {
-                            PatchbayCableKind::Cv
-                        } else {
-                            PatchbayCableKind::Audio
-                        };
-                        cn.output_jack = Some(cable_kind_color(out_kind, theme));
-                    }
+                    cn.output_jack = node
+                        .output_cable_kind
+                        .map(|out_kind| cable_kind_color(out_kind, theme));
                     cn
                 })
                 .collect();

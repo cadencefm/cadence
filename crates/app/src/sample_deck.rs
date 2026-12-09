@@ -262,7 +262,7 @@ impl App {
             .cloned()
     }
 
-    /// Open the dedicated Sample / Waveform deck (`gw`) targeting the active/first Sampler
+    /// Open the dedicated Sample / Waveform deck targeting the active/first Sampler
     /// (or the live recording monitor when an audio capture is armed/recording).
     pub(crate) fn open_sample_deck(&mut self) -> Result<Outcome> {
         if let Some((instrument, zone, module)) = self.resolve_sample_deck_target() {
@@ -279,7 +279,7 @@ impl App {
         )
     }
 
-    /// Open the dedicated Sample / Waveform deck (`gw`) targeting a specific Sampler module.
+    /// Open the dedicated Sample / Waveform deck targeting a specific Sampler module.
     pub(crate) fn open_sample_deck_for(
         &mut self,
         instrument: Id,

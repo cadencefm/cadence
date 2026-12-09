@@ -568,42 +568,46 @@ pub fn draw_arrange_with_zoom_and_scroll(
 
         // 3. Body by mode (each view paints its row backgrounds, then vertical bar/beat/step grid,
         //    then foreground blocks/notes so opaque row fills never cover the time grid).
-        match view.mode {
-            ArrangeView::Placements => {
-                placements::draw_placements_with_zoom_and_scroll(
-                    dl,
-                    body,
-                    view,
-                    geom,
-                    v_zoom,
-                    lane_scroll,
-                    theme,
-                );
-            }
-            ArrangeView::Overview => {
-                if let Some(eval) = &view.evaluated {
-                    overview::draw_overview_with_zoom_and_scroll(
+        if view.lanes.is_empty() {
+            placements::draw_empty_arrange_prompt(dl, body, theme);
+        } else {
+            match view.mode {
+                ArrangeView::Placements => {
+                    placements::draw_placements_with_zoom_and_scroll(
                         dl,
                         body,
                         view,
-                        eval,
                         geom,
                         v_zoom,
                         lane_scroll,
                         theme,
                     );
                 }
-            }
-            ArrangeView::Roll => {
-                if let Some(eval) = &view.evaluated {
-                    roll::draw_roll(dl, body, view, eval, geom, v_zoom, theme);
+                ArrangeView::Overview => {
+                    if let Some(eval) = &view.evaluated {
+                        overview::draw_overview_with_zoom_and_scroll(
+                            dl,
+                            body,
+                            view,
+                            eval,
+                            geom,
+                            v_zoom,
+                            lane_scroll,
+                            theme,
+                        );
+                    }
+                }
+                ArrangeView::Roll => {
+                    if let Some(eval) = &view.evaluated {
+                        roll::draw_roll(dl, body, view, eval, geom, v_zoom, theme);
+                    }
                 }
             }
-        }
 
-        // 4. Full-height vertical user edit/cue cursor bar across ruler + body (consistent across
-        //    Placements, Overview, and Roll; painted before playhead so live playback rides cleanly on top).
-        draw_user_cursor_bar(dl, ruler_row, body, view, geom, theme);
+            // 4. Full-height vertical user edit/cue cursor bar across ruler + body (consistent across
+            //    Placements, Overview, and Roll; painted before playhead so live playback rides cleanly on top).
+            draw_user_cursor_bar(dl, ruler_row, body, view, geom, theme);
+        }
 
         // 5. Vertical dashed live staging boundary beacon when staging is active.
         if view.staging_active {
@@ -642,18 +646,20 @@ pub fn draw_arrange_with_zoom_and_scroll(
                     2.0,
                     theme.glow.playhead,
                 );
-                // Laser line spanning full height.
-                dl.rounded_glow(
-                    Rect::new(
-                        px - 1.0,
-                        ruler_row.y + 6.0,
-                        2.0,
-                        (body.bottom() - ruler_row.y - 6.0).max(0.0),
-                    ),
-                    theme.accent.playhead,
-                    0.0,
-                    theme.glow.playhead,
-                );
+                // Laser line spanning full height when lanes exist (so empty-state prompt text is never crossed).
+                if !view.lanes.is_empty() {
+                    dl.rounded_glow(
+                        Rect::new(
+                            px - 1.0,
+                            ruler_row.y + 6.0,
+                            2.0,
+                            (body.bottom() - ruler_row.y - 6.0).max(0.0),
+                        ),
+                        theme.accent.playhead,
+                        0.0,
+                        theme.glow.playhead,
+                    );
+                }
             }
         }
     });

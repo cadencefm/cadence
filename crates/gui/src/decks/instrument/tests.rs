@@ -35,6 +35,7 @@ fn base_rack_view(tab: RackTab, visual: ModuleVisualView) -> InstrumentDeckView 
                     in_path: true,
                     incoming_ports: vec![InPort::PitchCv, InPort::FmIn],
                     has_output: true,
+                    output_cable_kind: Some(PatchbayCableKind::Audio),
                 }],
             },
             PatchbayColumnView {
@@ -58,6 +59,7 @@ fn base_rack_view(tab: RackTab, visual: ModuleVisualView) -> InstrumentDeckView 
                     in_path: true,
                     incoming_ports: vec![InPort::In, InPort::Cv],
                     has_output: true,
+                    output_cable_kind: Some(PatchbayCableKind::Audio),
                 }],
             },
             PatchbayColumnView {
@@ -77,6 +79,7 @@ fn base_rack_view(tab: RackTab, visual: ModuleVisualView) -> InstrumentDeckView 
                     in_path: true,
                     incoming_ports: vec![InPort::In],
                     has_output: false,
+                    output_cable_kind: None,
                 }],
             },
         ],

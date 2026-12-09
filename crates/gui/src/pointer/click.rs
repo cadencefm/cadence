@@ -113,12 +113,13 @@ impl PointerController {
                 ..
             } => {
                 redraw = true;
-                if let Some((to_module, _)) = snap_target {
+                if let Some((to_module, to_port_index, _)) = snap_target {
                     apply_op(
                         app,
                         PointerOp::ConnectRackCable {
                             from_module,
                             to_module,
+                            to_port_index,
                         },
                         &mut outcome,
                         &mut redraw,
@@ -507,11 +508,16 @@ impl PointerController {
         let mut redraw = true;
         let mut radial_req = None;
 
+        let cross_deck_suppressed = app.is_hover_suppressed_until_move();
         if lower == 'q' {
             if let Some(entry) = self
                 .cursor_pos
                 .and_then(|[cx, cy]| hits.hit_test(cx, cy).copied())
                 .filter(|e| !matches!(e.target, HitTarget::Overlay(_) | HitTarget::Radial(_)))
+                .filter(|e| {
+                    !cross_deck_suppressed
+                        || resolve_spot_at(x, y, e.target, frame, hits) == Some(frame.focused)
+                })
             {
                 self.focus_and_select_entity(
                     x,
@@ -563,17 +569,22 @@ impl PointerController {
                 't' => cadence_app::RadialLeader::Transport,
                 'z' => cadence_app::RadialLeader::Window,
                 'v' => {
-                    // For `V` (Deck Lens Pie), hover-focus the deck under the cursor first!
-                    if let Some([cx, cy]) = self.cursor_pos {
-                        if let Some(entry) = hits.hit_test(cx, cy).copied() {
-                            if let Some(spot) = resolve_spot_at(cx, cy, entry.target, frame, hits) {
-                                if spot != frame.focused {
-                                    apply_op(
-                                        app,
-                                        PointerOp::FocusSpot(spot),
-                                        &mut outcome,
-                                        &mut redraw,
-                                    );
+                    // For `V` (Deck Lens Pie), hover-focus the deck under the cursor first unless
+                    // cross-deck hover was explicitly suppressed by `1..5`, `Tab`, or `G` Go Pie.
+                    if !cross_deck_suppressed {
+                        if let Some([cx, cy]) = self.cursor_pos {
+                            if let Some(entry) = hits.hit_test(cx, cy).copied() {
+                                if let Some(spot) =
+                                    resolve_spot_at(cx, cy, entry.target, frame, hits)
+                                {
+                                    if spot != frame.focused {
+                                        apply_op(
+                                            app,
+                                            PointerOp::FocusSpot(spot),
+                                            &mut outcome,
+                                            &mut redraw,
+                                        );
+                                    }
                                 }
                             }
                         }

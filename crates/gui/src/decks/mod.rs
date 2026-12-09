@@ -838,6 +838,7 @@ mod tests {
             HitTarget::Rack(RackHit::PatchbayPort {
                 module_id: 2,
                 is_output: false,
+                port_index: Some(0),
             }),
         );
         assert_target_topmost(
@@ -845,6 +846,7 @@ mod tests {
             HitTarget::Rack(RackHit::PatchbayPort {
                 module_id: 1,
                 is_output: true,
+                port_index: None,
             }),
         );
         let cable_hit = dl_patch

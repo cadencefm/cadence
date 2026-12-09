@@ -404,6 +404,7 @@ impl App {
         };
         match (deck.kind, deck.target) {
             (DeckKind::Pattern, Target::Node(id)) => {
+                let prev_node = self.selected_node;
                 self.selected_node = Some(id);
                 self.cursor = deck.state.cursor;
                 self.source_cursor = deck.state.source_cursor;
@@ -412,6 +413,7 @@ impl App {
                     .local
                     .filter(|p| self.placement(*p).is_some())
                     .map_or(EditScope::Definition, EditScope::Placement);
+                self.sync_pattern_pitch_for_switched_node(prev_node, self.scope);
             }
             (kind, _) if kind.is_object() => self.control_cursor = deck.state.control_cursor,
             _ => {}
