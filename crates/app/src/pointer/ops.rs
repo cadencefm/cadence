@@ -1042,9 +1042,15 @@ impl App {
             PointerOp::SelectOrbitPlacement {
                 lane_id,
                 placement_id,
+                start_step,
                 open,
             } => {
-                if let Some(block) = self.block(placement_id) {
+                let view = self
+                    .doc
+                    .project()
+                    .instance_at(u64::from(start_step))
+                    .map(|(inst, _)| inst.id);
+                if let Some(block) = self.doc.project().block(placement_id, view) {
                     let start = block.start_step().max(0) as u32;
                     self.select_arrange_placement(lane_id, placement_id, start);
                     if open && self.detail == Detail::Placement(placement_id) {

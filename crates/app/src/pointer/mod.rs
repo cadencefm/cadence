@@ -524,6 +524,7 @@ pub enum PointerOp {
     SelectOrbitPlacement {
         lane_id: Id,
         placement_id: Id,
+        start_step: u32,
         open: bool,
     },
     SetPlacementOffset {

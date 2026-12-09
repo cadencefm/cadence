@@ -4335,14 +4335,14 @@ fn ctrl_enter_commits_workflow_and_authoring_defaults_or_stops_on_invalid_field(
 
     let mut app = empty_app();
 
-    // 1. Workflow (`NEW PLACED LANE`): footer & mode hints advertise `Ctrl+Enter` / `Cmd/Ctrl+Enter commit`.
+    // 1. Workflow (`NEW PLACED LANE`): footer & mode hints advertise `Cmd/Ctrl+Enter commit`.
     app.press_keys(["Ctrl+n", "p"]).unwrap();
     let view = app.authoring_view().expect("workflow view");
-    assert!(view.hints.contains(&("Ctrl+Enter", "commit")));
+    assert!(view.hints.contains(&("Cmd/Ctrl+Enter", "commit")));
     assert!(app
         .hints()
         .iter()
-        .any(|(k, v)| (*k == "Cmd/Ctrl+Enter" || *k == "Ctrl+Enter") && *v == "commit"));
+        .any(|(k, v)| k == "Cmd/Ctrl+Enter" && v == "commit"));
 
     // Empty required name stops on `Name` with validation error and mutates nothing.
     app.press_keys(["Ctrl+u", "Ctrl+Enter"]).unwrap();
@@ -4369,7 +4369,7 @@ fn ctrl_enter_commits_workflow_and_authoring_defaults_or_stops_on_invalid_field(
     // 2. Authoring (`NEW NODE` via `Ctrl+N -> n`): clearing prefilled name stops on `Name`, valid name commits in one chord!
     app.press_keys(["Ctrl+n", "n"]).unwrap();
     let node_view = app.authoring_view().expect("node authoring view");
-    assert!(node_view.hints.contains(&("Ctrl+Enter", "commit")));
+    assert!(node_view.hints.contains(&("Cmd/Ctrl+Enter", "commit")));
     app.press_keys(["Ctrl+u", "Ctrl+Enter"]).unwrap();
     assert!(app.is_authoring());
     let node_err = app.authoring_view().expect("node draft stays open");

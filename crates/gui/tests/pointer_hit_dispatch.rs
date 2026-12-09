@@ -4203,6 +4203,7 @@ fn hover_solo_and_mute_target_lanes_on_placements_and_conductor_orbit_and_author
         HitTarget::Object(ObjectHit::OrbitPartPill {
             lane_id: 22,
             placement_id: 41,
+            start_step: 0,
         }),
     );
     ctrl.apply_synthetic_gesture(
@@ -4260,6 +4261,7 @@ fn hover_solo_and_mute_target_lanes_on_placements_and_conductor_orbit_and_author
     app.apply_pointer_op(PointerOp::SelectOrbitPlacement {
         lane_id: 22,
         placement_id: 41,
+        start_step: 0,
         open: false,
     })
     .unwrap();
@@ -4335,8 +4337,80 @@ fn hover_solo_and_mute_target_lanes_on_placements_and_conductor_orbit_and_author
     app.press_keys(["w"]).unwrap();
     assert!(!app.flags().lane_muted(19));
 
+    // 4b. Repeated section instance (`Chorus` instance 49 at `start_step = 384`, bar 25) in
+    //     "Only This Pane" layout (`z -> s`, `Arrange` absent from `frame.decks`): hovering `Bass`
+    //     OrbitPartPill and pressing `S` solos `Bass` AND syncs `arrange_ui.step` to `384` (never
+    //     `0` or `128`), and clicking `OrbitPartPill` opens `PLACEMENT Bass Line · Bass · B25`!
+    app.press_keys(["Esc"]).unwrap(); // clear Arrange multi-selection
+    app.apply_pointer_op(PointerOp::OpenArrangeSection { instance_id: 49 })
+        .unwrap();
+    app.press_keys(["z", "s"]).unwrap();
+    let (f_rep, dl_rep) = render_frame(&app);
+    assert!(
+        f_rep.decks.iter().all(|d| d.kind != DeckKind::Arrange),
+        "Only This Pane on Section deck must omit Arrange from frame.decks"
+    );
+    let rep_pill = HitTarget::Object(ObjectHit::OrbitPartPill {
+        lane_id: 22,
+        placement_id: 46,
+        start_step: 384,
+    });
+    let [rx, ry] = visible_hit_point(&dl_rep, rep_pill);
+    ctrl.apply_synthetic_gesture(
+        SyntheticPointerGesture::Move {
+            x: rx,
+            y: ry,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &f_rep,
+        dl_rep.hits(),
+    );
+    app.press_keys(["s"]).unwrap();
+    assert!(app.flags().lane_solo(22));
+    assert_eq!(
+        app.arrange_ui().step,
+        384,
+        "hovering OrbitPartPill on Chorus repeat #2 with Arrange hidden must sync arrange_ui.step to 384"
+    );
+    app.press_keys(["s"]).unwrap();
+    assert!(!app.flags().lane_solo(22));
+
+    click_target(&mut ctrl, &mut app, &f_rep, &dl_rep, rep_pill);
+    let (f_rep_pl, _) = render_frame(&app);
+    let obj_title = f_rep_pl
+        .decks
+        .iter()
+        .find_map(|d| match &d.view {
+            DeckView::Object(o) => Some(o.title.clone()),
+            _ => None,
+        })
+        .expect("ObjectDeckView after clicking OrbitPartPill");
+    assert!(
+        obj_title.contains("B25"),
+        "clicking OrbitPartPill on Chorus repeat #2 must open B25 placement, got: {obj_title}"
+    );
+
     // 5. `DraftView` sheet footer `[Cancel]` (`ActionButton(1)`) and `[Commit]` (`ActionButton(0)`)
-    //    pills dismiss and commit both `Workflow` and `Authoring` drafts in 1 click!
+    //    pills dismiss and commit `Create`, `Workflow`, and `Authoring` drafts in 1 click!
+    app.press_keys(["Ctrl+n"]).unwrap();
+    let (f_cancel_cr, dl_cancel_cr) = render_frame(&app);
+    assert!(
+        matches!(f_cancel_cr.overlay, Some(OverlayView::Authoring(_))),
+        "Ctrl+n must open Create chooser Authoring overlay"
+    );
+    click_target(
+        &mut ctrl,
+        &mut app,
+        &f_cancel_cr,
+        &dl_cancel_cr,
+        HitTarget::Overlay(OverlayHit::ActionButton(1)),
+    );
+    let (f_after_cr, _) = render_frame(&app);
+    assert!(
+        f_after_cr.overlay.is_none(),
+        "clicking [Cancel] pill on Create chooser must dismiss cleanly"
+    );
     let lanes_before = app.project().lanes.len();
     app.press_keys(["Ctrl+n", "p"]).unwrap();
     assert!(app.is_authoring());

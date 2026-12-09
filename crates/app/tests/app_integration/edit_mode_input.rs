@@ -261,7 +261,7 @@ fn conductor_orbit_section_and_placement_stage_phase_rotation_and_roll_toggle() 
         .unwrap();
     assert_eq!(app.focused_deck_kind(), Some(DeckKind::Section));
 
-    let (target_lane, target_placement) = {
+    let (target_lane, target_placement, target_start_step) = {
         let fv = snap_view(&app);
         let obj = fv
             .decks
@@ -277,7 +277,8 @@ fn conductor_orbit_section_and_placement_stage_phase_rotation_and_roll_toggle() 
             !orbit.rings.is_empty(),
             "Section Conductor Orbit must populate active placement phase rings"
         );
-        (orbit.rings[0].lane_id, orbit.rings[0].placement_id)
+        let r0 = &orbit.rings[0];
+        (r0.lane_id, r0.placement_id, r0.start_step)
     };
 
     // 2. Angular phase rotation (`SetPlacementOffset`) coalesces drag updates into ONE Undo step!
@@ -337,6 +338,7 @@ fn conductor_orbit_section_and_placement_stage_phase_rotation_and_roll_toggle() 
     app.apply_pointer_op(PointerOp::SelectOrbitPlacement {
         lane_id: target_lane,
         placement_id: target_placement,
+        start_step: target_start_step,
         open: true,
     })
     .unwrap();

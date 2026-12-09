@@ -326,23 +326,6 @@ pub(super) fn pattern_view_can_edit_notes(pat: &PatternDeckView) -> bool {
         && (pat.editable_literal || pat.is_variation || pat.is_placement_scope)
 }
 
-pub(super) fn orbit_placement_start_step(frame: &FrameView, placement_id: u64) -> Option<u32> {
-    if let Some(arr) = find_arrange_view(frame) {
-        for lane in &arr.lanes {
-            if let Some(pl) = lane.placements.iter().find(|p| p.id == placement_id) {
-                return Some(pl.start_step);
-            }
-        }
-    }
-    if find_object_view(frame)
-        .and_then(|o| o.orbit.as_ref())
-        .is_some_and(|orb| orb.rings.iter().any(|r| r.placement_id == placement_id))
-    {
-        return Some(0);
-    }
-    None
-}
-
 fn find_control_in(controls: &[ControlView], row: usize) -> Option<&ControlView> {
     controls
         .iter()
@@ -1034,12 +1017,11 @@ pub(super) fn build_hovered_context(
         HitTarget::Object(ObjectHit::OrbitPartPill {
             lane_id,
             placement_id,
-        }) => orbit_placement_start_step(frame, placement_id).map(|start_step| {
-            HoveredEntity::ArrangePlacement {
-                lane_id,
-                placement_id,
-                start_step,
-            }
+            start_step,
+        }) => Some(HoveredEntity::ArrangePlacement {
+            lane_id,
+            placement_id,
+            start_step,
         }),
         HitTarget::Object(ObjectHit::OrbitPhaseHandle { placement_id, .. }) => {
             Some(HoveredEntity::OrbitPhase { placement_id })

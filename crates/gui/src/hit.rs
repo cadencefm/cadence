@@ -224,6 +224,7 @@ pub enum ObjectHit {
     OrbitPartPill {
         lane_id: u64,
         placement_id: u64,
+        start_step: u32,
     },
     OrbitPhaseHandle {
         placement_id: u64,

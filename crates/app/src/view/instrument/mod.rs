@@ -500,6 +500,7 @@ pub struct OrbitNoteDot {
 pub struct ConductorOrbitRing {
     pub lane_id: Id,
     pub placement_id: Id,
+    pub start_step: u32,
     pub color_index: usize,
     pub lane_name: String,
     pub node_name: String,
@@ -2146,7 +2147,8 @@ impl App {
                 if played.from >= window_end {
                     break;
                 }
-                if let Some(block) = self.block(played.id()) {
+                if let Some(block) = project.block(played.id(), played.instance.map(|inst| inst.id))
+                {
                     if matches!(block.kind, BlockKind::Play { .. }) {
                         let is_hero = hero_block.is_some_and(|h| h.id() == block.id());
                         candidate_blocks.push((block, is_hero));
@@ -2250,6 +2252,7 @@ impl App {
             rings.push(ConductorOrbitRing {
                 lane_id: lane.id,
                 placement_id: placement.id,
+                start_step: audible_from,
                 color_index,
                 lane_name: lane.name.clone(),
                 node_name,

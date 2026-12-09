@@ -1885,7 +1885,7 @@ impl WorkflowDraft {
                 ("b", "browse files"),
                 ("s", "blank sampler"),
                 ("Enter", "accept"),
-                ("Ctrl+Enter", "commit"),
+                ("Cmd/Ctrl+Enter", "commit"),
                 ("Shift+Tab", "back"),
                 ("Esc", esc_label),
             ]
@@ -1895,7 +1895,7 @@ impl WorkflowDraft {
                 ("/", "filter"),
                 ("A", "audition"),
                 ("Enter", "accept"),
-                ("Ctrl+Enter", "commit"),
+                ("Cmd/Ctrl+Enter", "commit"),
                 ("Shift+Tab", "back"),
                 ("Esc", esc_label),
             ]
@@ -1904,7 +1904,7 @@ impl WorkflowDraft {
                 ("shortcut", "choose"),
                 ("↑/↓", "select"),
                 ("Enter", "accept"),
-                ("Ctrl+Enter", "commit"),
+                ("Cmd/Ctrl+Enter", "commit"),
                 ("Shift+Tab", "back"),
                 ("Esc", esc_label),
             ]
@@ -1913,7 +1913,7 @@ impl WorkflowDraft {
                 ("↑/↓", "choose"),
                 ("/", "filter"),
                 ("Enter", "accept"),
-                ("Ctrl+Enter", "commit"),
+                ("Cmd/Ctrl+Enter", "commit"),
                 ("Shift+Tab", "back"),
                 ("Esc", esc_label),
             ]
@@ -1929,7 +1929,7 @@ impl WorkflowDraft {
                 ),
                 ("Ctrl+f", "browse folder"),
                 ("Enter", "accept"),
-                ("Ctrl+Enter", "commit"),
+                ("Cmd/Ctrl+Enter", "commit"),
                 ("Shift+Tab", "back"),
                 ("Esc", "cancel draft"),
             ]
@@ -1944,7 +1944,7 @@ impl WorkflowDraft {
                     },
                 ),
                 ("Enter", "accept"),
-                ("Ctrl+Enter", "commit"),
+                ("Cmd/Ctrl+Enter", "commit"),
                 ("Shift+Tab", "back"),
                 ("Esc", "cancel draft"),
             ]

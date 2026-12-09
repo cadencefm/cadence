@@ -880,6 +880,7 @@ fn draw_orbit_callouts(
             HitTarget::Object(ObjectHit::OrbitPartPill {
                 lane_id: ring.lane_id,
                 placement_id: ring.placement_id,
+                start_step: ring.start_step,
             }),
         );
     }
@@ -1486,6 +1487,7 @@ mod tests {
                 ConductorOrbitRing {
                     lane_id: 10,
                     placement_id: 101,
+                    start_step: 0,
                     color_index: 0,
                     lane_name: "Drums".into(),
                     node_name: "Kick".into(),
@@ -1510,6 +1512,7 @@ mod tests {
                 ConductorOrbitRing {
                     lane_id: 20,
                     placement_id: 202,
+                    start_step: 0,
                     color_index: 1,
                     lane_name: "Bass".into(),
                     node_name: "Acid".into(),
@@ -1735,11 +1738,32 @@ mod tests {
         }
         let slots = orbit_callout_slots(body, callout_w, (cx, cy, inner_r, outer_r), ring_count);
         for side in [true, false] {
-            let wires: Vec<(usize, [(f32, f32); 3])> = slots
+            let side_slots: Vec<&OrbitCalloutSlot> =
+                slots.iter().filter(|s| (s.idx % 2 == 0) == side).collect();
+            let wires: Vec<(usize, [(f32, f32); 3])> = side_slots
                 .iter()
-                .filter(|s| (s.idx % 2 == 0) == side)
                 .filter_map(|s| s.wire.map(|w| (s.idx, w)))
                 .collect();
+            for &(wire_idx, pts) in &wires {
+                for slot in &side_slots {
+                    let r = slot.pill_rect;
+                    let pill_edges = [
+                        ((r.x, r.y), (r.right(), r.y)),
+                        ((r.right(), r.y), (r.right(), r.bottom())),
+                        ((r.right(), r.bottom()), (r.x, r.bottom())),
+                        ((r.x, r.bottom()), (r.x, r.y)),
+                    ];
+                    for &(w0, w1) in &[(pts[0], pts[1]), (pts[1], pts[2])] {
+                        for &(e0, e1) in &pill_edges {
+                            assert!(
+                                !segments_intersect_2d(w0, w1, e0, e1),
+                                "Conductor Orbit leader wire {wire_idx} intersected callout card {}: body={body:?}",
+                                slot.idx
+                            );
+                        }
+                    }
+                }
+            }
             for i in 0..wires.len() {
                 for j in (i + 1)..wires.len() {
                     assert!(
@@ -1780,20 +1804,18 @@ mod tests {
             }
         }
 
-        for &(w, h) in &[
-            (460.0, 120.0),
-            (480.0, 560.0),
-            (640.0, 180.0),
-            (960.0, 220.0),
-            (1380.0, 200.0),
-            (1400.0, 420.0),
-            (1400.0, 1200.0),
-            (2560.0, 800.0),
-            (3840.0, 2160.0),
+        for w in [
+            460.0, 480.0, 520.0, 640.0, 800.0, 960.0, 1180.0, 1380.0, 1400.0, 1920.0, 2560.0,
+            3840.0,
         ] {
-            let body = Rect::new(16.0, 96.0, w, h);
-            for ring_count in 1..=6 {
-                assert_orbit_wires_uncrossed(body, ring_count);
+            for h in [
+                40.0, 60.0, 76.0, 80.0, 86.0, 95.0, 105.0, 115.0, 125.0, 140.0, 180.0, 200.0,
+                220.0, 280.0, 360.0, 420.0, 560.0, 800.0, 1200.0, 2160.0,
+            ] {
+                let body = Rect::new(16.0, 96.0, w, h);
+                for ring_count in 1..=6 {
+                    assert_orbit_wires_uncrossed(body, ring_count);
+                }
             }
         }
     }
@@ -1833,8 +1855,11 @@ mod tests {
         // 1. Inspect both Verse (instance 35) and Chorus (instance 37): canonical Arrange order
         //    `[0, 1, 2, 3, 4, 5]` (`Kick, Hats, Clap, Bass, Lead, Pad`) stays identical between
         //    `Detail::Section`, `Detail::Placement(Bass)`, and `Detail::Placement(Kick)`.
-        for &(inst_id, bass_pid, kick_pid) in &[(35_u64, 41_u64, 38_u64), (37_u64, 46_u64, 43_u64)]
-        {
+        for &(inst_id, sec_start, bass_pid, kick_pid) in &[
+            (35_u64, 0_u32, 41_u64, 38_u64),
+            (37_u64, 128_u32, 46_u64, 43_u64),
+            (49_u64, 384_u32, 46_u64, 43_u64),
+        ] {
             app.apply_pointer_op(PointerOp::OpenArrangeSection {
                 instance_id: inst_id,
             })
@@ -1844,12 +1869,23 @@ mod tests {
             let sec_indices: Vec<usize> = sec_orbit.rings.iter().map(|r| r.color_index).collect();
             assert_eq!(sec_indices, vec![0, 1, 2, 3, 4, 5]);
             assert!(sec_orbit.rings.iter().all(|r| !r.is_hero));
+            assert_eq!(
+                sec_orbit
+                    .rings
+                    .iter()
+                    .find(|r| r.placement_id == bass_pid)
+                    .unwrap()
+                    .start_step,
+                sec_start,
+                "section placement ring must carry that section instance's exact start_step"
+            );
             assert_orbit_wires_uncrossed(body, sec_orbit.rings.len());
 
             // Select `Bass` placement (`lane_id = 22`, `color_index = 3`): rings & callout slots do NOT shift!
             app.apply_pointer_op(PointerOp::SelectOrbitPlacement {
                 lane_id: 22,
                 placement_id: bass_pid,
+                start_step: sec_start,
                 open: false,
             })
             .unwrap();
@@ -1881,6 +1917,7 @@ mod tests {
             app.apply_pointer_op(PointerOp::SelectOrbitPlacement {
                 lane_id: 10,
                 placement_id: kick_pid,
+                start_step: sec_start,
                 open: false,
             })
             .unwrap();
@@ -1945,6 +1982,7 @@ mod tests {
         app.apply_pointer_op(PointerOp::SelectOrbitPlacement {
             lane_id: 57,
             placement_id: 58,
+            start_step: 128,
             open: false,
         })
         .unwrap();
@@ -1984,6 +2022,7 @@ mod tests {
             .apply_pointer_op(PointerOp::SelectOrbitPlacement {
                 lane_id: 22,
                 placement_id: 41,
+                start_step: 0,
                 open: false,
             })
             .unwrap();

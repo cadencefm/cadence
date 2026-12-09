@@ -1163,12 +1163,14 @@ pub(super) fn dispatch_left_click(
             HitTarget::Object(ObjectHit::OrbitPartPill {
                 lane_id,
                 placement_id,
+                start_step,
             }) => {
                 apply_op(
                     app,
                     PointerOp::SelectOrbitPlacement {
                         lane_id,
                         placement_id,
+                        start_step,
                         open: true,
                     },
                     outcome,
@@ -1626,12 +1628,14 @@ pub(super) fn dispatch_left_click(
             ObjectHit::OrbitPartPill {
                 lane_id,
                 placement_id,
+                start_step,
             } => {
                 apply_op(
                     app,
                     PointerOp::SelectOrbitPlacement {
                         lane_id,
                         placement_id,
+                        start_step,
                         open: false,
                     },
                     outcome,
@@ -2493,12 +2497,11 @@ pub(super) fn radial_target_for_hit_with_param(
         HitTarget::Object(ObjectHit::OrbitPartPill {
             lane_id,
             placement_id,
-        }) => orbit_placement_start_step(frame, placement_id).map(|start_step| {
-            RadialTarget::ArrangePlacement {
-                lane_id,
-                placement_id,
-                start_step,
-            }
+            start_step,
+        }) => Some(RadialTarget::ArrangePlacement {
+            lane_id,
+            placement_id,
+            start_step,
         }),
         HitTarget::Object(_) => Some(app.radial_target_from_focus()),
         HitTarget::Chrome(ChromeHit::DeckBody { kind, .. }) => {

@@ -609,7 +609,7 @@ mod tests {
             hints: if with_fields {
                 vec![
                     ("Enter", "accept"),
-                    ("Ctrl+Enter", "commit"),
+                    ("Cmd/Ctrl+Enter", "commit"),
                     ("Shift+Tab", "back"),
                     ("Esc", "cancel"),
                 ]

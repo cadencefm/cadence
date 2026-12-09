@@ -1263,6 +1263,7 @@ fn gpu_renders_arrange_and_pattern_multi_selection_highlights() {
 fn gpu_renders_shared_ground_six_ring_conductor_orbit_and_authoring_footer_pills() {
     with_gpu(DEFAULT_W, DEFAULT_H, |gpu| {
         let dark = Theme::cadence_dark();
+        let light = Theme::studio_light();
         let sg_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../examples/shared-ground/project.json");
         let sg_bytes =
@@ -1291,6 +1292,7 @@ fn gpu_renders_shared_ground_six_ring_conductor_orbit_and_authoring_footer_pills
         app.apply_pointer_op(cadence_app::PointerOp::SelectOrbitPlacement {
             lane_id: 22,
             placement_id: 46,
+            start_step: 128,
             open: false,
         })
         .unwrap();
@@ -1305,6 +1307,15 @@ fn gpu_renders_shared_ground_six_ring_conductor_orbit_and_authoring_footer_pills
         assert!(
             frame_diff_ratio(&px_sec, &px_pl) > 0.001,
             "selecting Bass placement must visibly highlight Bass hero ring & callout in place"
+        );
+        let mut fv_pl_light = fv_pl.clone();
+        fv_pl_light.chrome.theme = ThemeId::StudioLight;
+        render_checked(
+            gpu,
+            "shared-ground-04-chorus-bass-placement-orbit-light.png",
+            &fv_pl_light,
+            &light,
+            0.12,
         );
 
         // 3. Soloing `Bass` (`SetLaneSolo`) lights the `Bass` `[S]` badge in `Arrange` and dims
@@ -1349,5 +1360,14 @@ fn gpu_renders_shared_ground_six_ring_conductor_orbit_and_authoring_footer_pills
             0.15,
         );
         assert!(frame_diff_ratio(&px_pl, &px_auth) > 0.05);
+        let mut fv_auth_light = fv_auth;
+        fv_auth_light.chrome.theme = ThemeId::StudioLight;
+        render_checked(
+            gpu,
+            "authoring-02-workflow-footer-pills-light.png",
+            &fv_auth_light,
+            &light,
+            0.15,
+        );
     });
 }
