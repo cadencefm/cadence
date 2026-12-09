@@ -9,11 +9,12 @@ pub(crate) mod studio;
 
 pub use layout_stack::{
     compute_grouped_scroll_y, draw_vertical_scrollbar, layout_grouped_rows,
-    layout_grouped_rows_custom, CardShell, Dock, GroupedListItem, GroupedListLayout, HStack,
+    layout_grouped_rows_custom, layout_grouped_rows_custom_with_scroll,
+    layout_grouped_rows_with_scroll, CardShell, Dock, GroupedListItem, GroupedListLayout, HStack,
     ShedRule, SheddingRow, VStack,
 };
 pub use param_pill_strip::{
-    draw_param_pill_strip, param_knob_grid_height, param_knob_min_col_width,
+    draw_param_pill_strip, draw_pod_control_grid, param_knob_grid_height, param_knob_min_col_width,
     param_pill_strip_height, pill_scroll_window,
 };
 pub use radial_halo::{

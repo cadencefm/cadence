@@ -847,27 +847,38 @@ fn bank_macros_graphs_devices_overlays_and_scroll_deck() {
     app.apply_pointer_op(PointerOp::DismissOverlay).unwrap();
     assert!(app.command_line().is_none());
 
-    // ScrollDeck on Arrange, Mixer, Graph
+    // ScrollDeck on Arrange, Mixer, Graph pans viewports strictly without mutating selection!
+    app.arrange_ui.zoom = 2.0;
+    let step_before = app.arrange_ui.step;
+    let lane_before = app.selected_lane;
     app.apply_pointer_op(PointerOp::ScrollDeck {
         deck: DeckKind::Arrange,
         delta_x: 2.0,
         delta_y: 1.0,
     })
     .unwrap();
-    assert!(app.arrange_ui.step > 0);
+    assert_eq!(app.arrange_ui.step, step_before);
+    assert_eq!(app.selected_lane, lane_before);
+    assert!(app.arrange_ui.viewport_start_step > 0);
+    let ch_before = app.selected_channel;
+    let slot_before = app.view_state.mixer_slot;
     app.apply_pointer_op(PointerOp::ScrollDeck {
         deck: DeckKind::Mixer,
         delta_x: 1.0,
         delta_y: 1.0,
     })
     .unwrap();
-    assert_eq!(app.view_state.mixer_slot, MixerSlot::Pan);
+    assert_eq!(app.selected_channel, ch_before);
+    assert_eq!(app.view_state.mixer_slot, slot_before);
+    let graph_col_before = app.view_state.graph_col;
     app.apply_pointer_op(PointerOp::ScrollDeck {
         deck: DeckKind::Graph,
         delta_x: 1.0,
         delta_y: 0.0,
     })
     .unwrap();
+    assert_eq!(app.view_state.graph_col, graph_col_before);
+    assert_eq!(app.view_state.graph_col_scroll, Some(1));
 }
 
 #[test]

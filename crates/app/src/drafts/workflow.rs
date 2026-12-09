@@ -2184,12 +2184,6 @@ impl WorkflowDraft {
         }
     }
 
-    pub(crate) fn step_candidate(&mut self, project: &Project, delta: isize) {
-        if delta != 0 && is_picker(self.field) {
-            self.move_choice(project, delta);
-        }
-    }
-
     pub(crate) fn select_candidate_row(&mut self, project: &Project, row: usize) -> bool {
         if !is_picker(self.field) {
             return false;

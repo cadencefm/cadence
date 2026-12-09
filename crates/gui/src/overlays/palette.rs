@@ -1,4 +1,4 @@
-//! Fuzzy Action Palette (`:` and `Ctrl+Shift+p` -> `Mode::Palette`) GPU modal overlay.
+//! Fuzzy Action Palette (`` ` `` and `Cmd/Ctrl+K` -> `Mode::Palette`) GPU modal overlay.
 //! Categorized live-filtered actions with shortcut pills.
 use super::{
     draw_modal_sheet, draw_search_bar, draw_vertical_scrollbar, SearchBarSpec, SCROLLBAR_RESERVE_PX,
@@ -22,7 +22,7 @@ pub(super) fn draw_palette(dl: &mut DisplayList, rect: Rect, view: &PaletteView,
     let inner = draw_modal_sheet(
         dl,
         rect,
-        "ACTION PALETTE  ·  ` / Cmd+K / :",
+        "ACTION PALETTE  ·  ` / Cmd+K",
         theme.accent.focus,
         theme,
     );
@@ -77,7 +77,10 @@ pub(super) fn draw_palette(dl: &mut DisplayList, rect: Rect, view: &PaletteView,
                 } else {
                     list_box.w
                 };
-                let first = centered_window_start(view.cursor, total, visible);
+                let first = view.scroll_offset.map_or_else(
+                    || centered_window_start(view.cursor, total, visible),
+                    |off| off.min(total.saturating_sub(visible)),
+                );
                 for (idx, item) in view.items.iter().enumerate().skip(first).take(visible) {
                     let y = list_box.y + (idx - first) as f32 * row_h;
                     let row = Rect::new(list_box.x, y, row_w, row_h - 2.0);

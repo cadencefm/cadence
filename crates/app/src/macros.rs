@@ -1,5 +1,5 @@
 //! Assignable Project Macros (`M1..M8`) actions,
-//! keyboard controls inside the Macros deck (`gk`), and target formatting helpers.
+//! keyboard controls inside the Macros deck, and target formatting helpers.
 use super::*;
 use cadence_core::macros::{MacroBinding, MacroControl, MAX_MACRO_BINDINGS, MAX_PROJECT_MACROS};
 
@@ -284,51 +284,6 @@ impl App {
                     Some(idx.min(count - 1))
                 }
             });
-    }
-
-    pub(crate) fn step_macro_vertical(&mut self, delta: isize, wrap: bool) {
-        self.view_state.macro_cursor = self.view_state.macro_cursor.min(MAX_PROJECT_MACROS - 1);
-        let count = self
-            .doc
-            .project()
-            .macro_control(self.view_state.macro_cursor as u8)
-            .map_or(0, |m| m.bindings.len());
-        if count == 0 {
-            self.view_state.macro_binding_cursor = None;
-            self.status = self.macro_slot_status(self.view_state.macro_cursor as u8);
-            return;
-        }
-        // Positions: 0 = Dial (`None`), 1..=count = Binding(`i - 1`).
-        let total = (count + 1) as isize;
-        let cur = match self.view_state.macro_binding_cursor {
-            None => 0isize,
-            Some(i) => (i + 1).min(count) as isize,
-        };
-        let next = if wrap {
-            (cur + delta).rem_euclid(total) as usize
-        } else {
-            (cur + delta).clamp(0, total - 1) as usize
-        };
-        self.view_state.macro_binding_cursor = if next == 0 { None } else { Some(next - 1) };
-        self.status = self.macro_slot_status(self.view_state.macro_cursor as u8);
-    }
-
-    pub(crate) fn select_macro_slot(&mut self, slot: usize) {
-        self.view_state.macro_cursor = slot.min(MAX_PROJECT_MACROS - 1);
-        self.view_state.macro_binding_cursor = None;
-        self.status = self.macro_slot_status(self.view_state.macro_cursor as u8);
-    }
-
-    pub(crate) fn step_macro_slot(&mut self, delta: isize) {
-        self.clamp_macro_binding_cursor();
-        let next = if delta < 0 {
-            self.view_state
-                .macro_cursor
-                .saturating_sub(delta.unsigned_abs())
-        } else {
-            (self.view_state.macro_cursor + delta as usize).min(MAX_PROJECT_MACROS - 1)
-        };
-        self.select_macro_slot(next);
     }
 
     pub(crate) fn activate_macro_focused(&mut self) -> Result<Outcome> {

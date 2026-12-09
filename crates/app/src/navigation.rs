@@ -180,7 +180,7 @@ impl App {
         }
         match self.focused_deck_kind() {
             Some(layout::DeckKind::Bank) => {
-                if self.view_state.bank_mode == BankMode::Launch {
+                if !self.bank_target_is_material() {
                     let count = self.doc.project().lanes.len();
                     if count > 0 {
                         self.view_state.bank_lane_idx = if end { count - 1 } else { 0 };
@@ -541,15 +541,23 @@ impl App {
         };
     }
 
-    pub fn set_bank_mode(&mut self, mode: BankMode) {
-        self.view_state.bank_mode = mode;
-        if mode == BankMode::Launch {
-            self.sync_bank_part_selection();
+    /// True when hover-first Bank targeting resolves to the `MATERIAL` sub-pane (falling back
+    /// to `view_state.bank_material_active` when no cursor hovers a Bank sub-pane).
+    pub(crate) fn bank_target_is_material(&self) -> bool {
+        match self.view_state.hovered.as_ref().and_then(|h| h.entity) {
+            Some(
+                crate::pointer::HoveredEntity::BankMaterial { .. }
+                | crate::pointer::HoveredEntity::BankPane(crate::pointer::BankPane::Material),
+            ) => true,
+            Some(
+                crate::pointer::HoveredEntity::BankSlot { .. }
+                | crate::pointer::HoveredEntity::BankSection { .. }
+                | crate::pointer::HoveredEntity::BankPane(
+                    crate::pointer::BankPane::Launch | crate::pointer::BankPane::Sections,
+                ),
+            ) => false,
+            _ => self.view_state.bank_material_active,
         }
-        self.status = match mode {
-            BankMode::Launch => "Bank · Launch".into(),
-            BankMode::Material => "Bank · Material".into(),
-        };
     }
 
     pub fn open_devices_tab(&mut self, tab: DevicesTab) {
@@ -1042,7 +1050,7 @@ impl App {
                 .map(|l| l.instrument)
                 .or_else(|| self.active_instrument()),
             Some(layout::DeckKind::Bank) => {
-                if self.view_state.bank_mode == BankMode::Launch {
+                if !self.bank_target_is_material() {
                     self.doc
                         .project()
                         .lanes

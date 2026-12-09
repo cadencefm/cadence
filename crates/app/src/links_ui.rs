@@ -592,7 +592,7 @@ impl App {
         false
     }
 
-    /// Downstream consumer chips rendered on `Values` nodes in `gp`.
+    /// Downstream consumer chips rendered on `Values` nodes in the Pattern deck.
     pub(crate) fn values_node_consumers(&self, node_id: Id) -> Vec<PatternConsumerChip> {
         let project = self.project();
         let mut chips = Vec::new();
@@ -882,8 +882,7 @@ impl App {
             };
         }
 
-        if self.pattern_canvas_focused()
-            || (self.bank_focused() && self.view_state.bank_mode == BankMode::Material)
+        if self.pattern_canvas_focused() || (self.bank_focused() && self.bank_target_is_material())
         {
             if let Some(node_id) = self.selected_node {
                 if matches!(self.project().node_type(node_id), Ok(NodeType::Values(_))) {
@@ -1425,7 +1424,7 @@ impl App {
         self.open_link_menu_picker(format!("LINKS · FX {dev_name}"), entries)
     }
 
-    /// `&` on a `Values` node in `gp` or `gb` Material: inspect/jump/edit/unlink consumers or attach new ones.
+    /// Inspect/jump/edit/unlink consumers on a `Values` node or attach new ones.
     pub(crate) fn open_node_consumers_menu(&mut self, node_id: Id) -> Result<Outcome> {
         let project = self.project();
         let node = self.node(node_id).context("Node missing")?;

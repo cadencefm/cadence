@@ -143,7 +143,7 @@ pub struct UserConfig {
     /// User-learned MIDI controller mappings persisted globally across sessions.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub midi_mappings: Vec<MidiMapping>,
-    /// Most-recently-used project & `.rbs` paths for the File Hub (`gf`).
+    /// Most-recently-used project & `.rbs` paths for the File Hub.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recent_projects: Vec<PathBuf>,
     /// Additional user-configured sample search directories (scanned alongside defaults).

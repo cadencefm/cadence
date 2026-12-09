@@ -118,7 +118,7 @@ pub struct RadialHaloView {
     pub breadcrumb: Vec<String>,
     pub anchor: RadialAnchor,
     pub compact: bool,
-    pub selected: usize,
+    pub selected: Option<usize>,
     pub petals: Vec<RadialPetalView>,
     pub can_go_back: bool,
     /// Inline exact value buffer when `=` `ValueInput` is stacked on top of the radial.
@@ -230,6 +230,7 @@ pub struct SettingsRowView {
 pub struct SettingsView {
     pub rows: Vec<SettingsRowView>,
     pub cursor: usize,
+    pub scroll_offset: Option<usize>,
     pub dirty: bool,
     pub config_path: String,
     pub editing_prompt: Option<(String, String)>,
@@ -271,6 +272,7 @@ pub struct FileHubView {
     pub editing_field: Option<String>,
     pub rows: Vec<FileHubRowView>,
     pub cursor: usize,
+    pub scroll_offset: Option<usize>,
     pub preview: String,
     pub export_summary: Option<crate::ExportSummary>,
 }
@@ -547,6 +549,7 @@ impl App {
         SettingsView {
             rows,
             cursor,
+            scroll_offset: self.settings_ui.scroll_offset,
             dirty: self.settings_ui.config_dirty,
             config_path: self.io.config_path().display().to_string(),
             editing_prompt,
@@ -667,7 +670,7 @@ impl App {
                         badge_tone: FileHubBadgeTone::Routing,
                         label: "Save Project As".into(),
                         value: hub.save_as_path.clone(),
-                        detail: "e edit path · F Finder Save As · Enter write JSON".into(),
+                        detail: "Click or press Enter to write JSON · F Finder Save As".into(),
                         selected: hub.cursor == 1,
                         is_action: false,
                         is_dir: false,
@@ -712,7 +715,7 @@ impl App {
                         badge_tone: FileHubBadgeTone::Audition,
                         label: "Save Active Live Take".into(),
                         value: hub.take_path.clone(),
-                        detail: "Export active or most recent take (.take.jsonl) · e edit · F Finder"
+                        detail: "Export active or most recent take (.take.jsonl) · Click or Enter · F Finder"
                             .into(),
                         selected: hub.cursor == 5,
                         is_action: false,
@@ -765,7 +768,7 @@ impl App {
                     .count();
                 let dest_detail = match hub.export_mode {
                     crate::ExportMode::MasterWav => {
-                        "16-bit PCM stereo WAV · e edit path · F Finder Save".into()
+                        "16-bit PCM stereo WAV · Click to edit path · F Finder Save".into()
                     }
                     crate::ExportMode::MasterAndStems => format!(
                         "Writes 00-Master.wav + {audio_ch_count} isolated Audio stems · F pick folder"
@@ -778,7 +781,7 @@ impl App {
                         badge_tone: FileHubBadgeTone::Routing,
                         label: "Export Mode".into(),
                         value: hub.export_mode.label().into(),
-                        detail: "e edit (←/→) or Enter toggles Master Stereo WAV vs Master + Per-Channel Stems".into(),
+                        detail: "Click or ←/→ toggles Master Stereo WAV vs Master + Per-Channel Stems".into(),
                         selected: hub.cursor == 0,
                         is_action: false,
                         is_dir: false,
@@ -789,7 +792,7 @@ impl App {
                         badge_tone: FileHubBadgeTone::Routing,
                         label: "Time Range".into(),
                         value: scope_text,
-                        detail: "e edit (←/→) or Enter cycles Full Song / Loop Region / Custom Bars / Active Take · +/- custom bars".into(),
+                        detail: "Click or ←/→ cycles Full Song / Loop Region / Custom Bars / Active Take · +/- custom bars".into(),
                         selected: hub.cursor == 1,
                         is_action: false,
                         is_dir: false,
@@ -800,7 +803,7 @@ impl App {
                         badge_tone: FileHubBadgeTone::Routing,
                         label: "Sample Rate".into(),
                         value: format!("{} Hz", hub.export_sample_rate),
-                        detail: "e edit (←/→) or Enter cycles 44,100 Hz / 48,000 Hz / 96,000 Hz".into(),
+                        detail: "Click or ←/→ cycles 44,100 Hz / 48,000 Hz / 96,000 Hz".into(),
                         selected: hub.cursor == 2,
                         is_action: false,
                         is_dir: false,
@@ -863,6 +866,7 @@ impl App {
             editing_field: hub.editing_field.clone(),
             rows,
             cursor: hub.cursor,
+            scroll_offset: hub.scroll_offset,
             preview,
             export_summary: self.last_export_summary.clone(),
         })
@@ -886,7 +890,8 @@ impl App {
         let ring = state.active_ring()?;
         let query_time = self.live_query_time(snapshot);
         let mut cache = crate::view::live_params::LiveParamCache::default();
-        let selected = ring.clamped_cursor();
+        let selected =
+            (!ring.petals.is_empty() && ring.hover_active).then(|| ring.clamped_cursor());
 
         let petals = ring
             .petals
@@ -1018,7 +1023,7 @@ impl App {
                     tag: petal.tag,
                     label,
                     kind,
-                    is_selected: idx == selected,
+                    is_selected: selected == Some(idx),
                 }
             })
             .collect();
@@ -1088,7 +1093,7 @@ impl App {
                 })
             }
             RadialTarget::PatternStep { node_id, step } => {
-                if scope == NormalScope::BankMaterial {
+                if scope == NormalScope::Bank && self.bank_target_is_material() {
                     return self
                         .visible_nodes()
                         .into_iter()

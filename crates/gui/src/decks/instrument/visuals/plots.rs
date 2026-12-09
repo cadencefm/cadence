@@ -113,6 +113,7 @@ pub(super) fn draw_wave_plot(
 pub(super) fn draw_filter_plot(
     dl: &mut DisplayList,
     area: Rect,
+    module_id: Option<u16>,
     values: &[f32],
     base_curve: Option<&[f32]>,
     freq_axis: &FreqAxisView,
@@ -323,7 +324,7 @@ pub(super) fn draw_filter_plot(
         dl.push_hit_circle(
             [base_x, base_y],
             10.0,
-            HitTarget::Rack(RackHit::FilterHandle),
+            HitTarget::Rack(RackHit::FilterHandle { module_id }),
         );
     });
 }
@@ -480,6 +481,7 @@ pub(super) fn draw_noise_band_plot(
 pub(super) fn draw_env_plot(
     dl: &mut DisplayList,
     plot: Rect,
+    module_id: Option<u16>,
     curve: &[(f32, f32)],
     stage_callouts: &[String],
     theme: &Theme,
@@ -535,7 +537,14 @@ pub(super) fn draw_env_plot(
                 0.42,
                 theme,
             );
-            dl.push_hit_circle([px, py], 9.0, HitTarget::Rack(RackHit::EnvPoint(idx)));
+            dl.push_hit_circle(
+                [px, py],
+                9.0,
+                HitTarget::Rack(RackHit::EnvPoint {
+                    module_id,
+                    stage: idx,
+                }),
+            );
             if plot.w >= 210.0 {
                 if let Some(tag) = stage_callouts.get(idx).filter(|s| !s.is_empty()) {
                     draw_handle_callout_pill_avoiding(
@@ -589,7 +598,7 @@ pub(super) fn draw_sampler_plot(
         if peaks.is_empty() {
             dl.text(
                 plot,
-                "No audio loaded · press Cmd/Ctrl+B to browse samples",
+                "Click Sample below or press Cmd/Ctrl+B to browse",
                 theme.font.small - 1.0,
                 false,
                 theme.text.muted,

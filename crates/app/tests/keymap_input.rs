@@ -6,9 +6,9 @@
 use cadence_app::layout::DeckKind;
 use cadence_app::view::{DeckView, OverlayView, UiModeKind};
 use cadence_app::{
-    Action, App, ArrangeView, BankMode, DevicesTab, FileHubTab, GraphMode, KeyCode, KeyEvent,
-    KeyEventKind, KeyModifiers, KeyStep, PointerOp, RackTab, RadialLeader, RadialMenuState,
-    RadialOrigin, RadialTarget, SongPropRow, Workspace,
+    Action, App, ArrangeView, DevicesTab, FileHubTab, GraphMode, KeyCode, KeyEvent, KeyEventKind,
+    KeyModifiers, KeyStep, PointerOp, RackTab, RadialLeader, RadialMenuState, RadialOrigin,
+    RadialTarget, SongPropRow, Workspace,
 };
 use cadence_core::material::Project;
 use cadence_core::mixer::{ChannelRef, EffectKind};
@@ -277,12 +277,9 @@ fn modeless_studio_across_all_27_scopes_and_retired_vim_keys_never_mutate() {
     app.open_deck(DeckKind::Mixer).unwrap();
     assert_modeless_scope(&mut app, "Mixer");
 
-    // 9-10. BankLaunch & BankMaterial
+    // 9. Bank (dual-live Sections + Launch + Material)
     app.open_deck(DeckKind::Bank).unwrap();
-    app.set_bank_mode(BankMode::Launch);
-    assert_modeless_scope(&mut app, "BankLaunch");
-    app.set_bank_mode(BankMode::Material);
-    assert_modeless_scope(&mut app, "BankMaterial");
+    assert_modeless_scope(&mut app, "Bank");
 
     // 11-12. GraphSignal & GraphComposition
     app.open_deck(DeckKind::Graph).unwrap();
@@ -395,13 +392,15 @@ fn direct_left_hand_decks_split_tab_cycle_and_cua_chords_dispatch_cleanly() {
     send(&mut app, KeyCode::BackTab, KeyModifiers::SHIFT);
     assert_eq!(app.focused_deck_kind(), focused_a);
 
-    // 2. Action Palette summoners: `` ` ``, `:`, `Ctrl+K`, `Ctrl+Shift+P`.
-    for step in ["`", ":", "Ctrl+k", "Ctrl+Shift+P"] {
+    // 2. Action Palette summoners: `` ` ``, `Ctrl+K`, `Ctrl+Shift+P` (legacy `:` Vim Ex-mode is unbound).
+    for step in ["`", "Ctrl+k", "Ctrl+Shift+P"] {
         app.press_keys([step]).unwrap();
         assert_eq!(app.mode_name(), "PALETTE", "{step} must summon PALETTE");
         app.press_keys(["Esc"]).unwrap();
         assert_eq!(app.mode_name(), "STUDIO");
     }
+    app.press_keys([":"]).unwrap();
+    assert_eq!(app.mode_name(), "STUDIO", "legacy `:` must stay unbound");
 
     // 3. Full CUA shortcuts (`Ctrl+F` & `Ctrl+O` File Hub, `Ctrl+Shift+S` Save As, `Ctrl+Shift+E` Export,
     //    `Ctrl+N` Create, `Ctrl+Shift+N` New Project, `Ctrl+,` Settings, `Ctrl+I` Song Props,

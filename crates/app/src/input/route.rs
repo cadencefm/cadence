@@ -70,7 +70,11 @@ impl App {
             }
             return Ok(Outcome::default());
         }
-        self.evaluate_responder_stack(key, sustain_notes)
+        let before = self.capture_cursor_follow_snapshot();
+        self.reset_active_overlay_scroll_for_key(key);
+        let res = self.evaluate_responder_stack(key, sustain_notes);
+        self.sync_follow_after_cursor_change(&before);
+        res
     }
 
     pub(crate) fn chord_context(&self) -> crate::commands::ChordContext {
@@ -289,6 +293,23 @@ impl App {
             self.takes.mark_start = None;
             self.takes.mark_end = None;
             self.status = "Cleared take range marks".into();
+            return Ok(Outcome::default());
+        }
+
+        if self.input.workspace_mode == WorkspaceMode::Normal
+            && self.pattern_canvas_focused()
+            && self.has_pattern_multi_selection()
+        {
+            self.clear_pattern_multi_selection();
+            self.status = "Cleared pattern selection".into();
+            return Ok(Outcome::default());
+        }
+        if self.input.workspace_mode == WorkspaceMode::Normal
+            && self.arrange_canvas_focused()
+            && self.has_arrange_multi_selection()
+        {
+            self.clear_arrange_multi_selection();
+            self.status = "Cleared arrangement selection".into();
             return Ok(Outcome::default());
         }
 

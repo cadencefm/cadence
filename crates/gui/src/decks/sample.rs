@@ -139,7 +139,7 @@ pub fn draw_sample_with_zoom(
         } else if view.load_error.is_some() {
             format!("{} · load error", trim_label(&view.sample_name, 24))
         } else {
-            "No sample loaded · Cmd/Ctrl+B browse · T → Record".into()
+            "No sample loaded · Click Browse or Cmd/Ctrl+B · T → Record".into()
         };
 
         let accent = if view.load_error.is_some() {
@@ -228,13 +228,13 @@ fn return_channels_tag(ch: u8) -> &'static str {
 }
 
 fn draw_empty_state(dl: &mut DisplayList, inner: Rect, view: &SampleDeckView, theme: &Theme) {
-    let box_h = 84.0_f32.min(inner.h - 12.0).max(44.0);
+    let box_h = 108.0_f32.min(inner.h - 12.0).max(56.0);
     let box_w = 540.0_f32.min(inner.w - 16.0).max(120.0);
     let bx = inner.x + (inner.w - box_w) * 0.5;
     let by = inner.y + (inner.h - box_h) * 0.5;
     let card = Rect::new(bx, by, box_w, box_h);
     let card_inner = recessed_glass_shell(theme.radii.panel, 14.0, 10.0).draw(dl, card, theme);
-    let (hdr, body) = card_inner.split_top(22.0);
+    let (hdr, rest) = card_inner.split_top(22.0);
     let crumb = if view.zone_name.eq_ignore_ascii_case(&view.module_name) {
         format!("{} › {}", view.instrument_name, view.zone_name)
     } else {
@@ -251,11 +251,15 @@ fn draw_empty_state(dl: &mut DisplayList, inner: Rect, view: &SampleDeckView, th
         theme.text.primary,
         TextAlign::Center,
     );
+    let (body, btn_row) = if rest.h >= 44.0 {
+        rest.split_bottom(24.0)
+    } else {
+        (rest, Rect::new(rest.x, rest.bottom(), rest.w, 0.0))
+    };
     let msg = if let Some(err) = &view.load_error {
         format!("Sample error: {err}")
     } else {
-        "No audio file assigned · press Cmd/Ctrl+B to browse samples or T → R → R to record input"
-            .into()
+        "Click Browse or press Cmd/Ctrl+B to assign a sample · T → Record".into()
     };
     dl.text(
         body,
@@ -269,6 +273,26 @@ fn draw_empty_state(dl: &mut DisplayList, inner: Rect, view: &SampleDeckView, th
         },
         TextAlign::Center,
     );
+    if btn_row.h >= 20.0 {
+        let bw = 136.0_f32.min(btn_row.w);
+        let btn = Rect::new(
+            btn_row.x + (btn_row.w - bw) * 0.5,
+            btn_row.y + 1.0,
+            bw,
+            22.0,
+        );
+        let (bg, border, fg) = theme.pill_colors(theme.accent.focus, false);
+        dl.panel(btn, bg, border, theme.radii.badge, 1.0, 0.0);
+        dl.text(
+            btn.inset(8.0, 0.0),
+            "Browse Samples…",
+            theme.font.small,
+            true,
+            fg,
+            TextAlign::Center,
+        );
+        dl.push_hit_rect(btn, HitTarget::Sample(SampleHit::Browse));
+    }
 }
 
 fn draw_top_strip(

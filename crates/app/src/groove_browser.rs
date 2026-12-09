@@ -59,6 +59,7 @@ pub struct GrooveBrowserView {
     pub total_count: usize,
     pub items: Vec<GrooveBrowserItemView>,
     pub cursor: usize,
+    pub scroll_offset: Option<usize>,
     pub selected_preview: Option<GrooveBrowserPreview>,
 }
 
@@ -492,6 +493,7 @@ impl App {
             total_count: gb.all_entries.len(),
             items,
             cursor: gb.list.cursor,
+            scroll_offset: gb.list.scroll_offset,
             selected_preview,
         })
     }

@@ -25,6 +25,8 @@ mod follow_workflow;
 mod format;
 #[path = "app_integration/links_and_modulations.rs"]
 mod links_and_modulations;
+#[path = "app_integration/marquee_selection_and_pods.rs"]
+mod marquee_selection_and_pods;
 #[path = "app_integration/material_workflow.rs"]
 mod material_workflow;
 #[path = "app_integration/modal_authoring.rs"]

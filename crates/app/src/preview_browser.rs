@@ -20,6 +20,7 @@ pub(crate) enum FilterListKeyOutcome {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct FilterListState {
     pub cursor: usize,
+    pub scroll_offset: Option<usize>,
     pub query: String,
     pub searching: bool,
     pub pre_search_query: String,
@@ -29,6 +30,7 @@ impl FilterListState {
     pub(crate) fn new(initial_cursor: usize) -> Self {
         Self {
             cursor: initial_cursor,
+            scroll_offset: None,
             query: String::new(),
             searching: false,
             pre_search_query: String::new(),
@@ -41,15 +43,29 @@ impl FilterListState {
         } else {
             self.cursor.min(visible_len - 1)
         };
+        self.scroll_offset = None;
     }
 
     pub(crate) fn step_cursor(&mut self, delta: isize, visible_len: usize) {
+        self.scroll_offset = None;
         if visible_len == 0 {
             self.cursor = 0;
             return;
         }
         let max = (visible_len - 1) as isize;
         self.cursor = (self.cursor as isize + delta).clamp(0, max) as usize;
+    }
+
+    pub(crate) fn step_scroll(&mut self, delta: isize, visible_len: usize) {
+        if visible_len == 0 {
+            self.scroll_offset = Some(0);
+            return;
+        }
+        let base = self
+            .scroll_offset
+            .unwrap_or_else(|| self.cursor.saturating_sub(4));
+        let max = (visible_len - 1) as isize;
+        self.scroll_offset = Some((base as isize + delta).clamp(0, max) as usize);
     }
 
     pub(crate) fn select_row(&mut self, row: usize, visible_len: usize) {
@@ -106,6 +122,7 @@ impl FilterListState {
                 }
                 KeyCode::Up => {
                     self.cursor = self.cursor.saturating_sub(1);
+                    self.scroll_offset = None;
                     FilterListKeyOutcome::PreviewChanged
                 }
                 KeyCode::Down => {

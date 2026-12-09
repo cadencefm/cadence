@@ -23,7 +23,6 @@ impl App {
                 return self.open_sample_deck();
             }
             layout::DeckKind::Bank => {
-                self.view_state.bank_mode = BankMode::Launch;
                 self.go_to_deck(layout::Deck::song(layout::DeckKind::Bank));
             }
             layout::DeckKind::Mixer => {
@@ -64,7 +63,7 @@ impl App {
         Ok(Outcome::default())
     }
 
-    /// Follow the linked node or source definition (`gs`).
+    /// Follow the linked node or source definition.
     pub(crate) fn execute_go_follow_source(&mut self) -> Result<Outcome> {
         if self.deck_focused() {
             if let Some(

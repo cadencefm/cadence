@@ -2,7 +2,7 @@
 use super::*;
 use crate::sample_deck::{
     active_slice_index_for_cursor, effective_sampler_bounds, format_sample_time, is_wav_locator,
-    sample_deck_window,
+    sample_deck_window_with_follow,
 };
 use crate::state::SampleWaveformCache;
 use crate::SampleToolbarField;
@@ -451,8 +451,12 @@ impl App {
         } else {
             0
         };
-        let (view_start_frame, view_end_frame) =
-            sample_deck_window(cursor_frame, total_frames, zoom, prev_start);
+        let (view_start_frame, view_end_frame) = sample_deck_window_with_follow(
+            self.sample_ui.view_follow_cursor.then_some(cursor_frame),
+            total_frames,
+            zoom,
+            prev_start,
+        );
 
         let (peaks, rms_peaks, overview_peaks) = {
             let mut slot = self.sample_ui.waveform_cache.borrow_mut();

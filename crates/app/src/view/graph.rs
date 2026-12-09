@@ -1,4 +1,4 @@
-//! Semantic Relationship / Patchbay Graph deck view (`gG`).
+//! Semantic Relationship / Patchbay Graph deck view.
 //!
 //! Organizes the live project signal web into 5 left-to-right columns (6 when macros exist):
 //! `SOURCES` → `DERIVED` → `LANES` → `[MACROS]` → `INSTRUMENTS` → `MIXER / FX`,

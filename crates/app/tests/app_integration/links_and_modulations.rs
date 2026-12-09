@@ -275,7 +275,7 @@ fn universal_links_menu_driver_pills_and_values_consumers_across_decks() {
         .unwrap()
         .node;
     app.press_keys(["g", "w"]).unwrap();
-    app.view_state_mut().bank_mode = cadence_app::BankMode::Material;
+    app.view_state_mut().bank_material_active = true;
     app.set_selected_node(Some(val_node_id));
     app.press_keys(["g", "f", "d"]).unwrap();
     assert_eq!(app.mode_name(), "PICK");

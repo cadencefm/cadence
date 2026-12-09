@@ -60,7 +60,10 @@ pub(super) fn draw_picker(dl: &mut DisplayList, rect: Rect, picker: &PickerView,
                 TextAlign::Left,
             );
         }
-        let first = centered_window_start(picker.cursor, total, visible);
+        let first = picker.scroll_offset.map_or_else(
+            || centered_window_start(picker.cursor, total, visible),
+            |off| off.min(total.saturating_sub(visible)),
+        );
         let cw = theme.char_width(theme.font.small);
         for (idx, (name, detail, current)) in
             picker.items.iter().enumerate().skip(first).take(visible)
@@ -226,7 +229,10 @@ pub(super) fn draw_browser(dl: &mut DisplayList, rect: Rect, browser: &BrowserVi
                 list_inner.w - 8.0
             };
             let selected = browser.entries.iter().position(|e| e.selected).unwrap_or(0);
-            let first = centered_window_start(selected, total, visible);
+            let first = browser.scroll_offset.map_or_else(
+                || centered_window_start(selected, total, visible),
+                |off| off.min(total.saturating_sub(visible)),
+            );
             for (i, entry) in browser.entries.iter().enumerate().skip(first).take(visible) {
                 let y = list_inner.y + 4.0 + (i - first) as f32 * row_h;
                 let r = Rect::new(list_inner.x + 4.0, y, row_w, row_h - 1.0);
@@ -380,6 +386,7 @@ mod tests {
             filtered: 1,
             first: 0,
             selected: 0,
+            scroll_offset: None,
             entries: vec![BrowserEntryView {
                 index: 0,
                 label: "factory-samples/vintage-machines/tr-909/kicks/bd_909_punch_01.wav".into(),

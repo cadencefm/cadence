@@ -649,7 +649,7 @@ impl App {
 
     /// Complete a rendered bounce: incrementally register ONLY the newly written WAV (no full
     /// library rescan), create a playable `Sampler` OR load directly into the target
-    /// Rack zone (pushing onto Undo), open it in `gi`, and signal audio sync.
+    /// Rack zone (pushing onto Undo), open it in the Instrument deck, and signal audio sync.
     pub fn complete_bounce(
         &mut self,
         request: &BounceRequest,

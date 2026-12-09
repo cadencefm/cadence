@@ -42,6 +42,7 @@ pub struct PaletteView {
     pub query: String,
     pub items: Vec<PaletteItemView>,
     pub cursor: usize,
+    pub scroll_offset: Option<usize>,
     pub total_matches: usize,
 }
 
@@ -49,6 +50,7 @@ pub struct PaletteView {
 pub(crate) struct PaletteState {
     pub query: String,
     pub cursor: usize,
+    pub scroll_offset: Option<usize>,
 }
 
 #[derive(Clone, Debug)]
@@ -337,12 +339,13 @@ fn score_token(needle: &str, haystack: &str) -> Option<i32> {
 }
 
 impl App {
-    /// Open the Fuzzy Action Palette (`:` or `Ctrl+Shift+p`), optionally pre-populated with `initial`.
+    /// Open the Fuzzy Action Palette (`` ` `` or `Cmd/Ctrl+K`), optionally pre-populated with `initial`.
     pub(crate) fn open_palette(&mut self, initial: String) {
         self.input.count = None;
         self.overlays.open_palette(Box::new(PaletteState {
             query: initial,
             cursor: 0,
+            scroll_offset: None,
         }));
     }
 
@@ -1350,6 +1353,12 @@ impl App {
         ranked.into_iter().map(|(_, _, e)| e).collect()
     }
 
+    pub(crate) fn palette_match_count(&self) -> usize {
+        self.overlays
+            .palette()
+            .map_or(0, |s| self.filtered_palette_entries(s).len())
+    }
+
     pub fn palette_view(&self) -> Option<PaletteView> {
         let state = self.overlays.palette()?;
         let entries = self.filtered_palette_entries(state);
@@ -1375,6 +1384,7 @@ impl App {
             query: state.query.clone(),
             items,
             cursor,
+            scroll_offset: state.scroll_offset,
             total_matches,
         })
     }
@@ -1396,6 +1406,7 @@ impl App {
                     if let Some(p) = self.overlays.palette_mut() {
                         p.query.clear();
                         p.cursor = 0;
+                        p.scroll_offset = None;
                     }
                     return Ok(Outcome::default());
                 }
@@ -1485,6 +1496,7 @@ impl App {
         if let Some(p) = self.overlays.palette_mut() {
             let next = (p.cursor as isize + delta).rem_euclid(len as isize) as usize;
             p.cursor = next;
+            p.scroll_offset = None;
         }
     }
 

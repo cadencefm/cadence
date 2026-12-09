@@ -353,7 +353,9 @@ pub(super) fn draw_modal_sheet(
     body.inset(12.0, 10.0)
 }
 
-pub(super) use crate::widgets::{layout_grouped_rows, GroupedListItem, GroupedListLayout};
+pub(super) use crate::widgets::{
+    layout_grouped_rows_with_scroll, GroupedListItem, GroupedListLayout,
+};
 
 /// Clamp an explicit scroll offset so the last page stays pinned cleanly to the bottom.
 pub(super) fn scroll_window_clamped(scroll: usize, total: usize, visible: usize) -> usize {
@@ -389,6 +391,7 @@ mod tests {
             searching: false,
             candidates: Vec::new(),
             selected: None,
+            scroll_offset: None,
             fields,
             preview: vec!["Preview".into()],
             summary: "Summary".into(),
@@ -425,6 +428,7 @@ mod tests {
             filter: None,
             searching: false,
             cursor: 15,
+            scroll_offset: None,
             audition: false,
             items: (0..24)
                 .map(|i| (format!("Channel {i:02}"), "Group".into(), i == 15))

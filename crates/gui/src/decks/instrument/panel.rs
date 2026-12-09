@@ -1,64 +1,51 @@
 //! Instrument `Panel` tab: scrollable horizontal module pill strip (`Quick` + zone modules),
-//! compact top horizontal Live Parameter Pill Strip, and full-stage live GPU module visualizer.
+//! Ableton/Polymer-style side-by-side Quick Strip module cards, and focused single-module
+//! primary 2D visualizer + labeled bottom semantic pods + right-side `PATCH SENDS & ROUTING` pod.
+use super::cards::{draw_focused_rack_module_stage, draw_rack_quick_strip};
 use super::module_tag_accent;
-use super::visuals::draw_module_visual;
-use crate::decks::object::ControlHitDomain;
 use crate::display::{trim_label, DisplayList, Rect, TextAlign};
 use crate::hit::{HitTarget, RackHit};
 use crate::theme::{Color, Theme};
-use crate::widgets::{
-    draw_param_pill_strip, param_knob_grid_height, pill_scroll_window, HStack, VStack,
-};
+use crate::widgets::{pill_scroll_window, HStack, VStack};
 use cadence_app::view::{
-    ControlView, InstrumentDeckView, RackDeckView, RackModulePillView, UiModeKind,
+    InstrumentDeckView, ModuleVisualView, RackDeckView, RackModulePillView, UiModeKind,
 };
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn draw_panel_tab(
     dl: &mut DisplayList,
     body: Rect,
     view: &InstrumentDeckView,
     rack: &RackDeckView,
+    rack_strip_scroll: usize,
     focused: bool,
-    mode: UiModeKind,
+    _mode: UiModeKind,
     theme: &Theme,
 ) {
     let mut stack = VStack::new(body, 0.0);
     let mod_row_h = theme.scale_px(26.0).clamp(22.0, 32.0);
+    let is_quick = matches!(rack.visual, ModuleVisualView::PinnedOverview { .. })
+        || !rack.quick_cards.is_empty();
+    let pill_scroll = if is_quick { 0 } else { rack_strip_scroll };
     if !rack.modules.is_empty() && stack.fits(84.0) {
         let pr = stack.take(mod_row_h);
-        draw_module_pill_strip(dl, pr, &rack.modules, theme);
+        draw_module_pill_strip(dl, pr, &rack.modules, pill_scroll, theme);
+        stack.spacer(3.0);
     }
 
-    let knob_controls: Vec<ControlView> = view
-        .controls
-        .iter()
-        .filter(|c| !c.is_chain_item)
-        .cloned()
-        .collect();
-    let param_h =
-        param_knob_grid_height(knob_controls.len(), stack.width(), stack.remaining(), theme);
-    if !knob_controls.is_empty() && param_h > 0.0 && stack.remaining() >= param_h + 56.0 {
-        let param_row = stack.take(param_h);
-        draw_param_pill_strip(
-            dl,
-            param_row,
-            &knob_controls,
-            view.control_cursor,
-            ControlHitDomain::Rack,
-            focused,
-            mode,
-            theme,
-        );
-        stack.spacer(4.0);
+    let stage = stack.take_remaining();
+    if is_quick {
+        draw_rack_quick_strip(dl, stage, rack, rack_strip_scroll, focused, theme);
+    } else {
+        draw_focused_rack_module_stage(dl, stage, view, rack, focused, theme);
     }
-
-    draw_module_visual(dl, stack.take_remaining(), &rack.visual, theme);
 }
 
 fn draw_module_pill_strip(
     dl: &mut DisplayList,
     row: Rect,
     pills: &[RackModulePillView],
+    rack_strip_scroll: usize,
     theme: &Theme,
 ) {
     if row.is_empty() || pills.is_empty() {
@@ -81,7 +68,11 @@ fn draw_module_pill_strip(
                 (tag_w + lbl_w + 18.0).clamp(58.0, 180.0)
             })
             .collect();
-        let active_idx = pills.iter().position(|p| p.active).unwrap_or(0);
+        let active_idx = if rack_strip_scroll > 0 {
+            rack_strip_scroll.min(pills.len().saturating_sub(1))
+        } else {
+            pills.iter().position(|p| p.active).unwrap_or(0)
+        };
         let (start, end) = pill_scroll_window(&widths, active_idx, row.w, gap);
 
         let right_limit = if end < pills.len() {

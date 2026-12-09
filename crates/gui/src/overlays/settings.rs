@@ -30,11 +30,12 @@ pub(super) fn draw_settings(
             items,
             scroll_y,
             content_h,
-        } = super::layout_grouped_rows(
+        } = super::layout_grouped_rows_with_scroll(
             &view.rows,
             2.0,
             body.h,
             theme.ui_scale(),
+            view.scroll_offset,
             |row| row.group,
             |row| row.selected,
         );
@@ -250,6 +251,7 @@ mod tests {
                 adjustable: false,
             }],
             cursor: 0,
+            scroll_offset: None,
             dirty: false,
             config_path: "/Users/studio/Library/Application Support/dev.cadence.studio/profiles/live/config.json".into(),
             editing_prompt: None,

@@ -778,7 +778,7 @@ pub enum Action {
         #[serde(default)]
         path: Option<PathBuf>,
     },
-    /// Load a saved `.take.jsonl` performance file into the Take deck (`gt`) via `HostIo`.
+    /// Load a saved `.take.jsonl` performance file into the Take deck via `HostIo`.
     LoadTake {
         path: PathBuf,
     },

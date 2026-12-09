@@ -13,6 +13,7 @@ pub enum KeyCode {
     Enter,
     Esc,
     Backspace,
+    Delete,
     Tab,
     BackTab,
     Up,

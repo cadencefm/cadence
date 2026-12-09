@@ -3,8 +3,9 @@
 //! Drive, Delay, Chorus, Reverb) plus live Compressor/Limiter gain-reduction
 //! metering from `AudioSnapshot`.
 use super::instrument::map_controls_with_cache;
+use super::instrument::pods::build_effect_pods;
 use super::live_params::LiveParamCache;
-use super::ControlView;
+use super::{ControlPodView, ControlView};
 use crate::{App, Detail};
 use cadence_core::dsp::eval_quadrature;
 use cadence_core::dsp::{
@@ -46,6 +47,7 @@ pub struct EffectDeckView {
     pub channel_name: String,
     pub bypassed: bool,
     pub controls: Vec<ControlView>,
+    pub pods: Vec<ControlPodView>,
     pub control_cursor: usize,
     pub visual: EffectVisualView,
 }
@@ -847,6 +849,7 @@ impl App {
                 channel_name: String::new(),
                 bypassed: false,
                 controls,
+                pods: Vec::new(),
                 control_cursor,
                 visual: EffectVisualView::Missing,
             };
@@ -1006,6 +1009,7 @@ impl App {
             }
         };
 
+        let pods = build_effect_pods(&device.kind, &controls);
         EffectDeckView {
             id,
             name: device.name.clone(),
@@ -1013,6 +1017,7 @@ impl App {
             channel_name,
             bypassed: device.bypassed,
             controls,
+            pods,
             control_cursor,
             visual,
         }

@@ -1,5 +1,5 @@
 use crate::common::demo_app;
-use cadence_app::{Action, App, ArrangeView, BankMode, DeckKind, EditScope, PointerOp, Request};
+use cadence_app::{Action, App, ArrangeView, DeckKind, EditScope, PointerOp, Request};
 use cadence_core::{
     follow::{FollowMode, PageOrigin},
     material::Edit,
@@ -86,7 +86,19 @@ fn manual_navigation_returns_to_saved_editing_page_and_tw_resumes() {
         assert_eq!(a.follow_mode(), FollowMode::Suspended, "{op:?}");
         let page = a.pattern_view_page(83).unwrap();
         assert_eq!(page.origin, PageOrigin::Editing, "{op:?}");
-        assert_eq!(page.start, a.cursor() / 16 * 16, "{op:?}");
+        if matches!(op, PointerOp::SelectPatternStep { .. }) {
+            assert_eq!(page.start, a.cursor() / 16 * 16, "{op:?}");
+        } else {
+            assert_eq!(
+                a.cursor(),
+                2,
+                "ScrollDeck on Pattern must never move cursor"
+            );
+            assert!(
+                page.start >= 80,
+                "ScrollDeck hands off from live Follow page 80 without snapping back to cursor"
+            );
+        }
         a.press_keys(["t", "w"]).unwrap();
         assert_eq!(a.pattern_view_page(83).unwrap().start, 80);
         assert_eq!(a.revision(), 0);
@@ -112,18 +124,19 @@ fn manual_navigation_returns_to_saved_editing_page_and_tw_resumes() {
     }
     let mut a = app(4);
     a.open_deck(DeckKind::Arrange).unwrap();
+    a.arrange_ui_mut().zoom = 4.0;
     a.arrange_ui_mut().step = 16;
     follow(&mut a);
     a.observe_transport(200, 200 + 1, true, false);
-    // Playhead-seeded handoff: horizontal scroll (+1 bar) in Arrange Placements seeds from bar 13 (step 192)
-    // and advances 1 bar to bar 14 (step 208) instead of snapping back to parked step 16.
+    // Playhead-seeded handoff: horizontal scroll (+1 bar) in Arrange Placements pans +1 bar from the live
+    // Follow viewport (176 -> 192) while keeping `arrange_ui.step` parked at 16!
     a.apply_pointer_op(PointerOp::ScrollDeck {
         deck: DeckKind::Arrange,
         delta_x: 1.0,
         delta_y: 0.0,
     })
     .unwrap();
-    assert_eq!(a.arrange_ui().step, 208);
+    assert_eq!(a.arrange_ui().step, 16);
     assert_eq!(a.arrange_view_page(200, 4).start, 192);
     assert_eq!(a.follow_mode(), FollowMode::Suspended);
     a.apply(Action::SetFollow { enabled: true }).unwrap();
@@ -138,13 +151,16 @@ fn manual_navigation_returns_to_saved_editing_page_and_tw_resumes() {
 
 #[test]
 fn playhead_seeded_follow_handoff_in_arrange_pattern_and_jam() {
-    // 1. Arrange Placements: horizontal/vertical scroll and lane clicks seed to current heard bar before moving.
+    // 1. Arrange Placements: horizontal/vertical scroll suspends Follow and pans from the live Follow viewport
+    //    without mutating `arrange_ui.step` or `selected_lane`.
     let mut a = app(4);
     a.open_deck(DeckKind::Arrange).unwrap();
     a.arrange_ui_mut().step = 0;
+    let lane0 = a.selected_lane();
     a.press_keys(["t", "w"]).unwrap();
     assert_eq!(a.follow_mode(), FollowMode::Active);
     a.observe_transport(135, 136, true, false); // bar 9 (bar start = 128)
+    let follow_start = a.arrange_view_page(135, a.arrange_visible_bars()).start;
     a.apply_pointer_op(PointerOp::ScrollDeck {
         deck: DeckKind::Arrange,
         delta_x: -1.0,
@@ -152,9 +168,18 @@ fn playhead_seeded_follow_handoff_in_arrange_pattern_and_jam() {
     })
     .unwrap();
     assert_eq!(a.follow_mode(), FollowMode::Suspended);
-    assert_eq!(a.arrange_ui().step, 112, "bar 9 (128) minus 1 bar = 112");
+    assert_eq!(
+        a.arrange_ui().step,
+        0,
+        "horizontal scroll must preserve arrange cursor"
+    );
+    assert_eq!(
+        a.arrange_view_page(135, a.arrange_visible_bars()).start,
+        follow_start.saturating_sub(16),
+        "horizontal scroll pans -1 bar from Follow viewport"
+    );
 
-    // Resume with `T → w`, advance playhead to bar 11 (step 165 -> bar start 160), scroll/click lane.
+    // Resume with `T → w`, advance playhead to bar 11 (step 165 -> bar start 160), vertical scroll pans lanes only.
     a.press_keys(["t", "w"]).unwrap();
     assert_eq!(a.follow_mode(), FollowMode::Active);
     a.observe_transport(165, 166, true, false);
@@ -166,12 +191,12 @@ fn playhead_seeded_follow_handoff_in_arrange_pattern_and_jam() {
     .unwrap();
     assert_eq!(a.follow_mode(), FollowMode::Suspended);
     assert_eq!(
-        a.arrange_ui().step,
-        160,
-        "lane switch keeps playhead bar 11"
+        a.selected_lane(),
+        lane0,
+        "vertical lane scroll must preserve selected_lane"
     );
 
-    // 2. Arrange Overview & Lane Roll: exact heard step seeding around playhead.
+    // 2. Arrange Overview & Lane Roll: horizontal scroll pans viewport from Follow position without moving `arrange_ui.step`.
     a.apply(Action::SetArrangeView {
         view: ArrangeView::Overview,
     })
@@ -179,6 +204,7 @@ fn playhead_seeded_follow_handoff_in_arrange_pattern_and_jam() {
     a.arrange_ui_mut().step = 0;
     a.press_keys(["t", "w"]).unwrap();
     a.observe_transport(98, 99, true, false);
+    let ov_follow_start = a.arrange_view_page(98, a.arrange_visible_bars()).start;
     a.apply_pointer_op(PointerOp::ScrollDeck {
         deck: DeckKind::Arrange,
         delta_x: 1.0,
@@ -186,11 +212,8 @@ fn playhead_seeded_follow_handoff_in_arrange_pattern_and_jam() {
     })
     .unwrap();
     assert_eq!(a.follow_mode(), FollowMode::Suspended);
-    assert_eq!(
-        a.arrange_ui().step,
-        102,
-        "overview horizontal scroll steps +4 from playhead 98"
-    );
+    assert_eq!(a.arrange_ui().step, 0);
+    assert!(a.arrange_ui().viewport_start_step >= ov_follow_start);
 
     a.apply(Action::SetArrangeView {
         view: ArrangeView::Roll,
@@ -199,6 +222,7 @@ fn playhead_seeded_follow_handoff_in_arrange_pattern_and_jam() {
     a.arrange_ui_mut().step = 0;
     a.press_keys(["t", "w"]).unwrap();
     a.observe_transport(100, 101, true, false);
+    let roll_follow_start = a.arrange_view_page(100, a.arrange_visible_bars()).start;
     a.apply_pointer_op(PointerOp::ScrollDeck {
         deck: DeckKind::Arrange,
         delta_x: 1.0,
@@ -206,13 +230,10 @@ fn playhead_seeded_follow_handoff_in_arrange_pattern_and_jam() {
     })
     .unwrap();
     assert_eq!(a.follow_mode(), FollowMode::Suspended);
-    assert!(
-        a.arrange_ui().step >= 100,
-        "roll horizontal scroll advances forward from playhead 100, got {}",
-        a.arrange_ui().step
-    );
+    assert_eq!(a.arrange_ui().step, 0);
+    assert!(a.arrange_ui().viewport_start_step >= roll_follow_start);
 
-    // 3. Pattern canvas: seeds `cursor` to active playback step inside node's period.
+    // 3. Pattern canvas: horizontal scroll pans `pattern_step_scroll` from Follow page while keeping `cursor` stationary.
     let mut p = app(4);
     p.set_cursor(2);
     p.press_keys(["t", "w"]).unwrap();
@@ -224,11 +245,8 @@ fn playhead_seeded_follow_handoff_in_arrange_pattern_and_jam() {
     })
     .unwrap();
     assert_eq!(p.follow_mode(), FollowMode::Suspended);
-    assert_eq!(
-        p.cursor(),
-        84,
-        "pattern horizontal scroll stepped from playhead step 83 -> 84"
-    );
+    assert_eq!(p.cursor(), 2, "pattern scroll must never move cursor");
+    assert!(p.pattern_view_page(83).unwrap().start >= 80);
     p.press_keys(["t", "w"]).unwrap();
     assert_eq!(p.follow_mode(), FollowMode::Active);
     p.apply_pointer_op(PointerOp::ScrollDeck {
@@ -237,11 +255,8 @@ fn playhead_seeded_follow_handoff_in_arrange_pattern_and_jam() {
         delta_y: 0.0,
     })
     .unwrap();
-    assert_eq!(
-        p.cursor(),
-        82,
-        "pattern horizontal scroll stepped from playhead step 83 -> 82"
-    );
+    assert_eq!(p.cursor(), 2);
+    assert!(p.pattern_view_page(83).unwrap().start < 80);
 
     // 4. Jam mode must not suspend follow or overwrite parked arrange step.
     let mut j = app(4);
@@ -375,13 +390,22 @@ fn source_local_navigation_and_back_do_not_restore_old_follow_mode() {
     a.apply(Action::SetFollow { enabled: true }).unwrap();
     a.apply(Action::SelectNode { node: 2 }).unwrap();
     assert_eq!(a.follow_mode(), FollowMode::Suspended);
-    a.apply(Action::SetFollow { enabled: true }).unwrap();
     a.open_deck(DeckKind::Bank).unwrap();
-    a.set_bank_mode(BankMode::Material);
+    a.apply(Action::SetFollow { enabled: true }).unwrap();
     a.apply_pointer_op(PointerOp::ScrollDeck {
         deck: DeckKind::Bank,
         delta_x: 0.0,
         delta_y: 1.0,
+    })
+    .unwrap();
+    assert_eq!(
+        a.follow_mode(),
+        FollowMode::Active,
+        "viewport scroll on Bank must preserve FollowMode without mutating selection"
+    );
+    a.apply_pointer_op(PointerOp::SelectBankMaterial {
+        index: 0,
+        open: false,
     })
     .unwrap();
     assert_eq!(a.follow_mode(), FollowMode::Suspended);

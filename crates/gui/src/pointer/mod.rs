@@ -29,7 +29,7 @@ use cadence_app::view::{
     AudioSnapshot, ChannelParam, ChannelRef, EffectParam, ModuleKindTag, ModuleParam, ParamAddress,
     ValueUnit, CHANNEL_GAIN_UNITY_NORM,
 };
-use cadence_app::{App, Outcome, RadialPetalKind, RadialTarget};
+use cadence_app::{App, Outcome, RadialTarget};
 use std::time::{Duration, Instant};
 use winit::event::MouseButton;
 use winit::keyboard::ModifiersState;
@@ -252,11 +252,6 @@ pub enum SyntheticPointerGesture {
     },
 }
 
-/// Dwell duration on a `▸` sub-ring petal during a Right-Hold Marking-Menu ray before chaining (`160 ms`).
-pub const SUB_RING_DWELL_DURATION: Duration = Duration::from_millis(160);
-/// Dwell duration on a `Sculpt` parameter petal during a Right-Hold Marking-Menu ray before latching live `Δx` scrub (`150 ms`).
-pub const SCULPT_SCRUB_DWELL_DURATION: Duration = Duration::from_millis(150);
-
 /// Anchored Capsule Radial request emitted on right-click or sibling re-anchoring.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RadialRequest {
@@ -297,22 +292,13 @@ pub enum RayTrigger {
 
 #[derive(Clone, Copy, Debug)]
 enum RadialRayGesture {
-    /// Aiming a `0ms` Marking-Menu ray from `center`; `< 18px` is stationary tap/click deadzone.
+    /// Aiming a dwell-free `0ms` Marking-Menu ray from `center`; `< 18px` is center cancel/park deadzone.
     Aiming {
         trigger: RayTrigger,
         center: [f32; 2],
         current: [f32; 2],
         aimed_petal: Option<usize>,
-        entered_at: Instant,
-    },
-    /// Latched into live horizontal `Δx` parameter scrubbing after `150ms` dwell on a `Sculpt` petal.
-    ScrubLatched {
-        trigger: RayTrigger,
-        origin: [f32; 2],
-        current: [f32; 2],
-        petal_index: usize,
-        last_x: f32,
-        norm: f32,
+        left_center: bool,
     },
 }
 
@@ -320,7 +306,7 @@ impl RadialRayGesture {
     #[inline]
     const fn trigger(self) -> RayTrigger {
         match self {
-            Self::Aiming { trigger, .. } | Self::ScrubLatched { trigger, .. } => trigger,
+            Self::Aiming { trigger, .. } => trigger,
         }
     }
 }
@@ -443,6 +429,15 @@ enum DragAxis {
 enum SteppedControlKind {
     ControlRow(usize),
     SampleToolbar(usize),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum MarqueeKind {
+    PatternNotes,
+    PatternRhythm,
+    PatternValues,
+    Arrange,
+    Take,
 }
 
 #[derive(Clone, Debug)]
@@ -570,6 +565,33 @@ enum ActiveDrag {
         center: [f32; 2],
         last_sent: Option<i32>,
     },
+    /// `Shift + Left-Drag` rubber-band box multi-selection across Pattern, Arrange, or Take.
+    MarqueeSelect {
+        kind: MarqueeKind,
+        canvas_bounds: Rect,
+        origin: [f32; 2],
+        current: [f32; 2],
+        last_box: Option<(usize, usize, usize, usize)>,
+    },
+    /// Multi-selected Pattern `Notes` group 2D move or `Alt + Left-Drag` duplicate.
+    PatternMultiNote {
+        cur_step: usize,
+        cur_midi: u8,
+        origin_step: usize,
+        origin_midi: u8,
+        duplicate_on_drop: bool,
+        body_bounds: Rect,
+    },
+    /// Multi-selected Arrange placements group 2D move or `Alt + Left-Drag` duplicate.
+    ArrangeMultiPlacement {
+        items: Vec<(u64, usize, u32)>,
+        origin_row_idx: usize,
+        px_per_step: f32,
+        last_pos: [f32; 2],
+        accum_steps: f64,
+        last_delta: (isize, i64),
+        duplicate_on_drop: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -611,6 +633,12 @@ impl ActiveDrag {
             }
             | Self::PatternNote {
                 duplicate_on_drop, ..
+            }
+            | Self::PatternMultiNote {
+                duplicate_on_drop, ..
+            }
+            | Self::ArrangeMultiPlacement {
+                duplicate_on_drop, ..
             } => !*duplicate_on_drop,
             _ => false,
         }
@@ -626,6 +654,8 @@ pub struct PointerController {
     active_drag: Option<ActiveDrag>,
     middle_gesture: Option<MiddleGesture>,
     right_ray: Option<RadialRayGesture>,
+    wheel_accum: [f32; 2],
+    last_wheel_at: Option<Instant>,
     last_click: Option<(Instant, [f32; 2], HitTarget)>,
     last_radial_request: Option<RadialRequest>,
 }
@@ -685,58 +715,11 @@ impl PointerController {
         }
     }
 
-    /// Next wake deadline if a Marking-Menu / Cursor Pie ray is dwelling on a `SubRing` (`160ms`)
-    /// or `Sculpt` (`150ms`) petal; `None` when idle (`0%` background CPU).
-    pub fn next_right_ray_deadline(&self, app: &App) -> Option<Instant> {
-        let RadialRayGesture::Aiming {
-            aimed_petal: Some(idx),
-            entered_at,
-            ..
-        } = self.right_ray?
-        else {
-            return None;
-        };
-        let ring = app.radial()?.active_ring()?;
-        match &ring.petals.get(idx)?.kind {
-            RadialPetalKind::SubRing { .. } => Some(entered_at + SUB_RING_DWELL_DURATION),
-            RadialPetalKind::Sculpt {
-                disabled: false, ..
-            }
-            | RadialPetalKind::NoteSculpt { .. } => Some(entered_at + SCULPT_SCRUB_DWELL_DURATION),
-            _ => None,
-        }
-    }
-
-    /// Advance Marking-Menu / Cursor Pie dwell timers when the cursor rests stationary on a `▸`
-    /// sub-ring or `Sculpt` parameter petal.
-    pub fn poll_right_ray_dwell(&mut self, now: Instant, app: &mut App) -> Option<Outcome> {
-        let RadialRayGesture::Aiming {
-            trigger,
-            center,
-            current,
-            aimed_petal: Some(idx),
-            entered_at,
-        } = self.right_ray?
-        else {
-            return None;
-        };
-        let mut outcome = Outcome::default();
-        let mut redraw = false;
-        if self.try_promote_right_ray_dwell(
-            now,
-            trigger,
-            center,
-            current,
-            idx,
-            entered_at,
-            app,
-            &mut outcome,
-            &mut redraw,
-        ) {
-            Some(outcome)
-        } else {
-            None
-        }
+    /// Clear any accumulated fractional trackpad/wheel scroll remainder (e.g. on `TouchPhase::Started`/`Ended`).
+    #[inline]
+    pub fn reset_wheel_accum(&mut self) {
+        self.wheel_accum = [0.0, 0.0];
+        self.last_wheel_at = None;
     }
 
     /// Cancel any in-progress press, drag, or radial ray (e.g. on window focus loss or `Esc`)
@@ -746,10 +729,7 @@ impl PointerController {
         if self.middle_gesture.take().is_some() {
             cancelled = true;
         }
-        if let Some(ray) = self.right_ray.take() {
-            if matches!(ray, RadialRayGesture::ScrubLatched { .. }) {
-                app.end_pointer_drag();
-            }
+        if self.right_ray.take().is_some() {
             cancelled = true;
         }
         if let Some(drag) = self.active_drag.take() {
@@ -934,18 +914,25 @@ impl PointerController {
             }) => Some((*source_pos, *current_pos, *snap_target)),
             _ => None,
         };
+        let marquee_state = match &self.active_drag {
+            Some(ActiveDrag::MarqueeSelect {
+                canvas_bounds,
+                origin,
+                current,
+                ..
+            }) => Some((*canvas_bounds, *origin, *current)),
+            _ => None,
+        };
         let ray_state = match self.right_ray {
             Some(RadialRayGesture::Aiming {
                 center, current, ..
             }) if (current[0] - center[0]).hypot(current[1] - center[1]) >= 6.0 => {
                 Some((center, current, false))
             }
-            Some(RadialRayGesture::ScrubLatched {
-                origin, current, ..
-            }) => Some((origin, current, true)),
             _ => None,
         };
-        let hover_state = if patch_state.is_some() || ray_state.is_some() {
+        let hover_state = if patch_state.is_some() || ray_state.is_some() || marquee_state.is_some()
+        {
             None
         } else if let (false, Some([x, y])) = (dl.hits().entries().is_empty(), self.cursor_pos) {
             dl.hits()
@@ -962,7 +949,11 @@ impl PointerController {
             self.hovered.filter(|h| should_highlight_hover(h.target))
         };
 
-        if patch_state.is_none() && ray_state.is_none() && hover_state.is_none() {
+        if patch_state.is_none()
+            && ray_state.is_none()
+            && marquee_state.is_none()
+            && hover_state.is_none()
+        {
             return;
         }
 
@@ -997,9 +988,35 @@ impl PointerController {
         if let Some((origin, tip, locked)) = ray_state {
             draw_marking_ray_overlay(dl, origin, tip, locked, theme);
         }
+
+        if let Some((canvas_bounds, origin, current)) = marquee_state {
+            let x0 = origin[0].min(current[0]);
+            let y0 = origin[1].min(current[1]);
+            let x1 = origin[0].max(current[0]);
+            let y1 = origin[1].max(current[1]);
+            let raw = Rect::new(x0, y0, (x1 - x0).max(1.0), (y1 - y0).max(1.0));
+            let clipped = if canvas_bounds.is_empty() {
+                raw
+            } else {
+                raw.intersect(canvas_bounds)
+            };
+            if !clipped.is_empty() {
+                dl.with_clip(clipped.expand(2.0), |dl| {
+                    dl.panel(
+                        clipped,
+                        theme.translucent_tint(theme.accent.focus, 0.18),
+                        theme.focus_ring(theme.accent.focus),
+                        2.0,
+                        1.0,
+                        0.12,
+                    );
+                });
+            }
+        }
     }
 
-    fn handle_event_at(
+    /// Process a pointer event with an explicit timestamp (used by `handle_event` and deterministic tests).
+    pub fn handle_event_at(
         &mut self,
         now: Instant,
         event: PointerEvent,
@@ -1038,7 +1055,7 @@ impl PointerController {
                 )));
 
                 if self.right_ray.is_some() {
-                    return self.handle_right_ray_move(now, x, y, mods, app, frame, hits);
+                    return self.handle_right_ray_move(x, y, app, frame, hits);
                 }
 
                 if self.middle_gesture.is_some() {
@@ -1051,22 +1068,24 @@ impl PointerController {
 
                 let mut outcome = Outcome::default();
                 let mut redraw = hover_changed;
-                if let Some(HoverState {
-                    target: HitTarget::Radial(RadialHit::Petal(index)),
-                    ..
-                }) = self.hovered
-                {
-                    let cursor_differs = match frame.overlay.as_ref() {
-                        Some(OverlayView::Radial(rad)) => rad.selected != index,
-                        _ => false,
-                    };
-                    if hover_changed || cursor_differs {
-                        apply_op(
-                            app,
-                            PointerOp::HoverRadialPetal { index },
-                            &mut outcome,
-                            &mut redraw,
-                        );
+                if let Some(OverlayView::Radial(rad)) = frame.overlay.as_ref() {
+                    match self.hovered.map(|h| h.target) {
+                        Some(HitTarget::Radial(RadialHit::Petal(index))) => {
+                            if hover_changed || rad.selected != Some(index) {
+                                apply_op(
+                                    app,
+                                    PointerOp::HoverRadialPetal { index },
+                                    &mut outcome,
+                                    &mut redraw,
+                                );
+                            }
+                        }
+                        Some(HitTarget::Radial(
+                            RadialHit::CenterCancel | RadialHit::CenterBack,
+                        )) if rad.selected.is_some() => {
+                            apply_op(app, PointerOp::ClearRadialHover, &mut outcome, &mut redraw);
+                        }
+                        _ => {}
                     }
                 }
 
@@ -1095,7 +1114,7 @@ impl PointerController {
                     PointerButtonKind::Left => {
                         self.handle_left_down(x, y, mods, hover_changed, app, frame, hits)
                     }
-                    PointerButtonKind::Right => self.handle_right_down(now, x, y, app, frame, hits),
+                    PointerButtonKind::Right => self.handle_right_down(x, y, app, frame, hits),
                     PointerButtonKind::Middle => {
                         self.handle_middle_down(x, y, hover_changed, frame, hits)
                     }
@@ -1152,7 +1171,7 @@ impl PointerController {
                 }
                 self.cursor_pos = Some([x, y]);
                 let _ = self.update_hover(x, y, hits);
-                self.handle_wheel(x, y, delta_x, delta_y, mods, app, frame, hits)
+                self.handle_wheel(now, x, y, delta_x, delta_y, mods, app, frame, hits)
             }
             PointerEvent::Pinch { x, y, delta, mods } => {
                 if !x.is_finite() || !y.is_finite() || !delta.is_finite() {
@@ -1342,9 +1361,9 @@ impl PointerController {
                     DragAxis::Vertical | DragAxis::Dial => PointerCursorKind::NsResize,
                 },
                 ActiveDrag::SteppedControl { .. } => PointerCursorKind::NsResize,
-                ActiveDrag::Param2D { .. } | ActiveDrag::PatternValueCanvas { .. } => {
-                    PointerCursorKind::Crosshair
-                }
+                ActiveDrag::Param2D { .. }
+                | ActiveDrag::PatternValueCanvas { .. }
+                | ActiveDrag::MarqueeSelect { .. } => PointerCursorKind::Crosshair,
                 ActiveDrag::ArrangeRulerScrub { .. }
                 | ActiveDrag::PatternRulerScrub { .. }
                 | ActiveDrag::SampleCursorScrub { .. } => PointerCursorKind::EwResize,
@@ -1355,9 +1374,10 @@ impl PointerController {
                         PointerCursorKind::Grabbing
                     }
                 }
-                ActiveDrag::PatternNote { .. } | ActiveDrag::OrbitPhase { .. } => {
-                    PointerCursorKind::Grabbing
-                }
+                ActiveDrag::PatternNote { .. }
+                | ActiveDrag::PatternMultiNote { .. }
+                | ActiveDrag::ArrangeMultiPlacement { .. }
+                | ActiveDrag::OrbitPhase { .. } => PointerCursorKind::Grabbing,
                 ActiveDrag::PatternNoteGate { .. } | ActiveDrag::SampleMarker { .. } => {
                     PointerCursorKind::EwResize
                 }
@@ -1434,8 +1454,8 @@ fn draw_hover_halo(dl: &mut DisplayList, hover: HoverState, theme: &Theme) {
             | EffectHit::DynamicsThresholdHandle
             | EffectHit::DriveHandle,
         )
-        | HitTarget::Rack(RackHit::FilterHandle | RackHit::EnvPoint(_))
-        | HitTarget::Radial(RadialHit::Petal(_)) => theme.accent.edit,
+        | HitTarget::Rack(RackHit::FilterHandle { .. } | RackHit::EnvPoint { .. })
+        | HitTarget::Radial(RadialHit::Petal(_) | RadialHit::CenterBack) => theme.accent.edit,
         _ => theme.accent.focus,
     };
     let ring = theme.focus_ring(accent);

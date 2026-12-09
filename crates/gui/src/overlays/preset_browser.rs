@@ -69,6 +69,7 @@ pub(super) fn draw_preset_browser(
         search_placeholder: "/ filter presets by name, category, or sound…",
         empty_message: &empty_message,
         cursor: view.cursor,
+        scroll_offset: view.scroll_offset,
         rows: &rows,
         inspector_ratio: 0.39,
         inspector_min_w: 240.0,

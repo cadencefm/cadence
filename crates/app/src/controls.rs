@@ -232,27 +232,6 @@ impl App {
         };
     }
 
-    /// Step vertical focus inside the selected Mixer strip (`j` down / `k` up in `NORMAL`).
-    pub(crate) fn step_mixer_slot(&mut self, delta: isize, wrap: bool) {
-        let slots = self.mixer_slots_for(self.selected_channel);
-        if slots.is_empty() {
-            self.view_state.mixer_slot = MixerSlot::Fader;
-            return;
-        }
-        let cur = slots
-            .iter()
-            .position(|&s| s == self.view_state.mixer_slot)
-            .or_else(|| slots.iter().position(|&s| s == MixerSlot::Fader))
-            .unwrap_or(0) as isize;
-        let next = if wrap {
-            (cur + delta).rem_euclid(slots.len() as isize) as usize
-        } else {
-            (cur + delta).clamp(0, slots.len() as isize - 1) as usize
-        };
-        self.view_state.mixer_slot = slots[next];
-        self.status = self.mixer_slot_status();
-    }
-
     /// Human-readable status readout for the currently focused Mixer strip row.
     pub(crate) fn mixer_slot_status(&self) -> String {
         let ch = self.selected_channel;
@@ -851,6 +830,18 @@ impl App {
                                                     &mut result,
                                                     "RACK",
                                                     param.label().into(),
+                                                    target,
+                                                );
+                                            }
+                                        }
+                                        for target in
+                                            crate::view::rack_quick_fallback_params(rack, zone)
+                                        {
+                                            if rack.contains_param(target) {
+                                                push_param(
+                                                    &mut result,
+                                                    "CARD",
+                                                    target.short_label().into(),
                                                     target,
                                                 );
                                             }

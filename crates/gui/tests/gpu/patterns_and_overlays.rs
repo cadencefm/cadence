@@ -1208,3 +1208,53 @@ fn gpu_renders_capsule_radial_tether_sculpt_petals_bind_subring_and_leaders() {
         assert!(frame_diff_ratio(&px_closed, &px_go_dark) > 0.01);
     });
 }
+
+#[test]
+fn gpu_renders_arrange_and_pattern_multi_selection_highlights() {
+    with_gpu(DEFAULT_W, DEFAULT_H, |gpu| {
+        let dark = Theme::cadence_dark();
+        let project = Project::demo();
+        let snap = build_snapshot(&project, 0);
+        let mut app = App::new_in_memory(project, PathBuf::from("gpu_marquee.json")).unwrap();
+
+        let notes_id = app
+            .project()
+            .nodes
+            .iter()
+            .find(|n| matches!(n.body, NodeBody::Notes { .. }))
+            .unwrap()
+            .id;
+        app.apply(Action::SelectNode { node: notes_id }).unwrap();
+        app.open_deck(DeckKind::Pattern).unwrap();
+
+        let fv_base = app.frame_view(&snap, STATUS);
+        let px_base = render_checked(gpu, "pat-multi-select-00-base.png", &fv_base, &dark, 0.15);
+
+        app.apply_pointer_op(cadence_app::PointerOp::MarqueeSelectPatternNotes {
+            start_step: 0,
+            end_step: 7,
+            min_midi: 40,
+            max_midi: 90,
+        })
+        .unwrap();
+        app.apply_pointer_op(cadence_app::PointerOp::MarqueeSelectArrange {
+            start_row: 0,
+            end_row: 2,
+            start_step: 0,
+            end_step: 63,
+        })
+        .unwrap();
+        let fv_multi = app.frame_view(&snap, STATUS);
+        let px_multi = render_checked(
+            gpu,
+            "pat-multi-select-01-active.png",
+            &fv_multi,
+            &dark,
+            0.15,
+        );
+        assert!(
+            frame_diff_ratio(&px_base, &px_multi) > 0.002,
+            "multi-selected Pattern notes and Arrange placements must render distinct highlight pixels"
+        );
+    });
+}

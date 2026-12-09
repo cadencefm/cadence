@@ -4,7 +4,12 @@ use super::*;
 impl App {
     ///Apply one typed [`PointerOp`] through the session's authoritative controller paths.
     pub fn apply_pointer_op(&mut self, op: PointerOp) -> Result<Outcome> {
+        let is_scroll = matches!(op, PointerOp::ScrollDeck { .. });
+        let before = (!is_scroll).then(|| self.capture_cursor_follow_snapshot());
         let res = self.apply_pointer_op_inner(op);
+        if let Some(snap) = before.as_ref() {
+            self.sync_follow_after_cursor_change(snap);
+        }
         self.sync_viewports();
         res
     }
@@ -50,6 +55,7 @@ impl App {
             PointerOp::SeekArrangeStep { step } => {
                 let max_step = self.doc.project().arrangement_steps().saturating_sub(1) as u32;
                 let clamped = step.min(max_step);
+                self.set_arrange_click_target(None, clamped);
                 self.set_arrange_cursor(None, clamped);
                 self.apply(Action::CueSong {
                     step: clamped as usize,
@@ -93,6 +99,7 @@ impl App {
                 if self.lane(lane_id).is_some() {
                     self.seed_cursor_from_playhead_for_deck(DeckKind::Arrange);
                     self.suspend_follow();
+                    self.set_arrange_click_target(Some(lane_id), self.arrange_ui.step);
                     self.selected_lane = Some(lane_id);
                     self.select_at_cursor();
                 }
@@ -115,6 +122,7 @@ impl App {
                 placement_id,
                 start_step,
             } => {
+                self.set_arrange_click_target(Some(lane_id), start_step);
                 self.select_arrange_placement(lane_id, placement_id, start_step);
                 Ok(Outcome::default())
             }
@@ -187,23 +195,137 @@ impl App {
                 self.record_pointer_drag_edit(&out);
                 Ok(out)
             }
+            PointerOp::MarqueeSelectArrange {
+                start_row,
+                end_row,
+                start_step,
+                end_step,
+            } => {
+                self.suspend_follow();
+                self.select_arrange_box(start_row, end_row, start_step, end_step);
+                Ok(Outcome::default())
+            }
+            PointerOp::ExtendArrangeSelection {
+                lane_id,
+                start_step,
+                end_step,
+            } => {
+                self.suspend_follow();
+                self.extend_arrange_selection(lane_id, start_step, end_step);
+                Ok(Outcome::default())
+            }
+            PointerOp::MoveArrangePlacementsGroup {
+                items,
+                delta_lane,
+                delta_steps,
+            } => {
+                let key = self.pointer_coalesce_key(CoalesceKey::PointerDrag(
+                    self.pointer_drag.gesture_id.max(1),
+                ));
+                let out = self.move_or_duplicate_arrange_group(
+                    &items,
+                    delta_lane,
+                    delta_steps,
+                    false,
+                    Some(key),
+                )?;
+                self.record_pointer_drag_edit(&out);
+                Ok(out)
+            }
+            PointerOp::DuplicateArrangePlacementsGroup {
+                items,
+                delta_lane,
+                delta_steps,
+            } => self.move_or_duplicate_arrange_group(&items, delta_lane, delta_steps, true, None),
 
             // ── Pattern ──
             PointerOp::SelectPatternStep { step } => {
                 self.suspend_follow();
                 let max_step = self.current_length().saturating_sub(1);
-                self.cursor = step.min(max_step);
+                let clamped = step.min(max_step);
+                self.set_pattern_step_click_target(clamped);
+                self.cursor = clamped;
                 self.clamp_note_voice();
                 Ok(Outcome::default())
             }
             PointerOp::SelectPatternNote { step, voice } => {
                 self.suspend_follow();
                 let max_step = self.current_length().saturating_sub(1);
-                self.cursor = step.min(max_step);
+                let clamped = step.min(max_step);
+                self.cursor = clamped;
                 self.note_voice = voice;
+                self.clamp_note_voice();
+                if let Ok(events) = self.current_notes() {
+                    let (r, s) = self.editing_key();
+                    let voices = editing::step_voices_sorted_in_key(r, s, &events);
+                    if let Some(v) = voices.get(self.note_voice).or_else(|| voices.first()) {
+                        self.set_pattern_note_click_target(clamped, v.midi);
+                    } else {
+                        self.set_pattern_step_click_target(clamped);
+                    }
+                }
+                Ok(Outcome::default())
+            }
+            PointerOp::ClickPatternNoteCell { step, midi, voice } => {
+                self.suspend_follow();
+                let max_step = self.current_length().saturating_sub(1);
+                let clamped = step.min(max_step);
+                self.set_pattern_note_click_target(clamped, midi);
+                self.cursor = clamped;
+                if let Some(v) = voice {
+                    self.note_voice = v;
+                }
                 self.clamp_note_voice();
                 Ok(Outcome::default())
             }
+            PointerOp::MarqueeSelectPatternNotes {
+                start_step,
+                end_step,
+                min_midi,
+                max_midi,
+            } => {
+                self.suspend_follow();
+                self.select_pattern_notes_box(start_step, end_step, min_midi, max_midi);
+                Ok(Outcome::default())
+            }
+            PointerOp::MarqueeSelectPatternSteps {
+                start_step,
+                end_step,
+            } => {
+                self.suspend_follow();
+                self.select_pattern_step_range(start_step, end_step);
+                Ok(Outcome::default())
+            }
+            PointerOp::ExtendPatternNoteSelection { step, midi } => {
+                self.suspend_follow();
+                self.extend_pattern_note_selection(step, midi);
+                Ok(Outcome::default())
+            }
+            PointerOp::ExtendPatternStepSelection { step } => {
+                self.suspend_follow();
+                self.extend_pattern_step_selection(step);
+                Ok(Outcome::default())
+            }
+            PointerOp::MovePatternMultiNotes {
+                delta_step,
+                delta_midi,
+            } => {
+                let key = self.pointer_coalesce_key(CoalesceKey::PointerDrag(
+                    self.pointer_drag.gesture_id.max(1),
+                ));
+                let out = self.move_or_duplicate_selected_pattern_notes(
+                    delta_step,
+                    delta_midi,
+                    false,
+                    Some(key),
+                )?;
+                self.record_pointer_drag_edit(&out);
+                Ok(out)
+            }
+            PointerOp::DuplicatePatternMultiNotes {
+                delta_step,
+                delta_midi,
+            } => self.move_or_duplicate_selected_pattern_notes(delta_step, delta_midi, true, None),
             PointerOp::TogglePatternNote { step, midi } => {
                 self.pointer_toggle_pattern_note(step, midi)
             }
@@ -249,6 +371,7 @@ impl App {
             } => self.pointer_set_pattern_note_velocity(step, voice, velocity),
             PointerOp::ToggleRhythmStep { step } => {
                 self.suspend_follow();
+                self.set_pattern_step_click_target(step);
                 let Some(id) = self.selected_node else {
                     return Ok(Outcome::default());
                 };
@@ -573,6 +696,7 @@ impl App {
                 }
                 Ok(Outcome::default())
             }
+            PointerOp::BrowseSamples => self.browse_samples(),
 
             // ── Bank, Macros, Graphs, Devices, Overlays ──
             PointerOp::LaunchBankSection { index } => {
@@ -599,7 +723,7 @@ impl App {
                 else {
                     return Ok(Outcome::default());
                 };
-                self.view_state.bank_mode = BankMode::Launch;
+                self.view_state.bank_material_active = false;
                 self.view_state.bank_lane_follow_selection = false;
                 self.view_state.bank_lane_idx = lane_idx;
                 self.view_state.bank_launch_idx = slot_idx;
@@ -614,7 +738,7 @@ impl App {
                 Ok(Outcome::default())
             }
             PointerOp::SelectBankMaterial { index, open } => {
-                self.view_state.bank_mode = BankMode::Material;
+                self.view_state.bank_material_active = true;
                 self.view_state.bank_material_follow_selection = false;
                 if let Some(node_id) = self.visible_nodes().get(index).map(|n| n.id) {
                     if open {
@@ -668,8 +792,31 @@ impl App {
                         self.takes.mark_end = Some(anchor.max(clamped));
                     } else {
                         self.takes.cursor_bar = clamped;
-                        self.sync_take_visual_marks();
+                        if self.takes.visual_anchor.is_none() {
+                            self.takes.mark_start = None;
+                            self.takes.mark_end = None;
+                        } else {
+                            self.sync_take_visual_marks();
+                        }
                     }
+                }
+                Ok(Outcome::default())
+            }
+            PointerOp::MarqueeSelectTakeBars { start_bar, end_bar } => {
+                let total_bars = self.current_take().map_or(0, |t| t.bars() as usize);
+                if total_bars > 0 {
+                    let b0 = start_bar.min(end_bar).min(total_bars - 1);
+                    let b1 = start_bar.max(end_bar).min(total_bars - 1);
+                    self.takes.cursor_bar = b1;
+                    self.takes.mark_start = Some(b0);
+                    self.takes.mark_end = Some(b1);
+                    let count = b1 - b0 + 1;
+                    self.status = format!(
+                        "Selected {count} take bar{} ({}–{})",
+                        if count == 1 { "" } else { "s" },
+                        b0 + 1,
+                        b1 + 1
+                    );
                 }
                 Ok(Outcome::default())
             }
@@ -771,7 +918,13 @@ impl App {
                 self.radial_hover_petal(index);
                 Ok(Outcome::default())
             }
+            PointerOp::ClearRadialHover => {
+                self.radial_clear_hover();
+                Ok(Outcome::default())
+            }
             PointerOp::ActivateRadialPetal { index } => self.activate_radial_petal(index),
+            PointerOp::OpenRadialPetalBind { index } => self.radial_open_petal_bind(index),
+            PointerOp::ResetRadialPetal { index } => self.radial_reset_petal_param(index),
             PointerOp::ScrubRadialPetal { index, norm } => {
                 let kind = self
                     .radial()

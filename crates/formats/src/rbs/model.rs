@@ -266,7 +266,7 @@ impl RbsImportSummary {
     }
 }
 
-/// Lightweight metadata preview for the File Hub (`gf`) without running full conversion.
+/// Lightweight metadata preview for the File Hub without running full conversion.
 #[derive(Clone, Debug)]
 pub struct RbsHeaderPreview {
     pub title: String,

@@ -8,8 +8,8 @@ use crate::document::CoalesceKey;
 use crate::drafts::{Draft, WorkflowKind};
 use crate::state::ActiveOverlay;
 use crate::{
-    Action, App, BankMode, BounceScope, ChainSite, FileHubTab, GraphMode, KeyCode, KeyEvent,
-    KeyEventKind, KeyModifiers, Outcome, StageChoice,
+    Action, App, BounceScope, ChainSite, FileHubTab, GraphMode, KeyCode, KeyEvent, KeyEventKind,
+    KeyModifiers, Outcome, StageChoice,
 };
 use anyhow::{ensure, Context, Result};
 use cadence_core::material::{Id, Node, NodeBody, TransformOp, MAX_BARS};
@@ -58,6 +58,7 @@ impl App {
     /// Open a Capsule Radial for an explicit [`RadialTarget`] and [`RadialOrigin`].
     pub fn open_radial(&mut self, target: RadialTarget, origin: RadialOrigin) {
         let mut ring = self.build_radial_ring(target);
+        ring.hover_active = matches!(origin, RadialOrigin::Keyboard);
         // If opened on a deck with an active focused parameter control row, pre-focus its petal!
         if !matches!(
             target,
@@ -84,11 +85,15 @@ impl App {
             Some(RadialLeader::Stage) => {
                 "Staged change · F/Enter fire on boundary · X discard · Esc keep staging".into()
             }
-            Some(_) => format!("{title} · flick & release or tap [tag] · Bksp up · Esc close"),
+            Some(_) => {
+                format!("{title} · flick & release or tap [tag] · ← Center / R-Click back · Esc close")
+            }
             None if has_sculpt => format!(
-                "{title} · drag/←→ scrub · 0 reset · = exact · [tag] action · Bksp up · Esc close"
+                "{title} · drag/←→ scrub · 0 reset · = exact · [tag] action · ← Center / R-Click back · Esc close"
             ),
-            None => format!("{title} · flick & release or tap [tag] · Bksp up · Esc close"),
+            None => {
+                format!("{title} · flick & release or tap [tag] · ← Center / R-Click back · Esc close")
+            }
         };
         let state = RadialMenuState {
             target,
@@ -137,6 +142,12 @@ impl App {
             let len = ring.petals.len();
             if len == 0 {
                 ring.cursor = 0;
+                ring.hover_active = false;
+                return;
+            }
+            if !ring.hover_active {
+                ring.hover_active = true;
+                ring.cursor = if delta >= 0 { 0 } else { len - 1 };
                 return;
             }
             let cur = ring.clamped_cursor() as isize;
@@ -148,7 +159,96 @@ impl App {
         if let Some(ring) = self.radial_mut().and_then(RadialMenuState::active_ring_mut) {
             if index < ring.petals.len() {
                 ring.cursor = index;
+                ring.hover_active = true;
             }
+        }
+    }
+
+    pub(crate) fn radial_clear_hover(&mut self) {
+        if let Some(ring) = self.radial_mut().and_then(RadialMenuState::active_ring_mut) {
+            ring.hover_active = false;
+        }
+    }
+
+    /// True when the petal at `index` on the active ring is an automatable `Sculpt` parameter
+    /// that can open a `BIND ·` (`Macro / MIDI / Curve`) sub-ring.
+    pub fn radial_petal_is_bindable_sculpt(&self, index: usize) -> bool {
+        let Some(ring) = self.radial().and_then(RadialMenuState::active_ring) else {
+            return false;
+        };
+        if ring.title.starts_with("BIND · ") {
+            return false;
+        }
+        matches!(
+            ring.petals.get(index).map(|p| &p.kind),
+            Some(RadialPetalKind::Sculpt { .. })
+        )
+    }
+
+    pub(crate) fn radial_open_petal_bind(&mut self, index: usize) -> Result<Outcome> {
+        let target_bind = self
+            .radial()
+            .and_then(RadialMenuState::active_ring)
+            .filter(|r| !r.title.starts_with("BIND · "))
+            .and_then(|r| r.petals.get(index))
+            .and_then(|p| match &p.kind {
+                RadialPetalKind::Sculpt {
+                    address,
+                    label_override,
+                    ..
+                } => Some((
+                    *address,
+                    label_override.clone().unwrap_or_else(|| p.label.clone()),
+                )),
+                _ => None,
+            });
+        if let Some((address, label)) = target_bind {
+            if let Some(ring) = self.radial_mut().and_then(RadialMenuState::active_ring_mut) {
+                ring.cursor = index;
+                ring.hover_active = true;
+            }
+            let mut bind_ring = self.build_param_bind_ring(address, &label);
+            let hover_active = self
+                .radial()
+                .is_some_and(|s| matches!(s.origin, RadialOrigin::Keyboard));
+            bind_ring.hover_active = hover_active;
+            let prompt =
+                format!("BIND · {label} · tap [tag] · ← Center / R-Click back · Esc close");
+            if let Some(state) = self.radial_mut() {
+                state.stack.push(bind_ring);
+                state.transient_prompt = prompt.clone();
+            }
+            self.status = prompt;
+        }
+        Ok(Outcome::default())
+    }
+
+    pub(crate) fn radial_reset_petal_param(&mut self, index: usize) -> Result<Outcome> {
+        let kind = {
+            let Some(ring) = self.radial_mut().and_then(RadialMenuState::active_ring_mut) else {
+                return Ok(Outcome::default());
+            };
+            if index >= ring.petals.len() {
+                return Ok(Outcome::default());
+            }
+            ring.cursor = index;
+            ring.hover_active = true;
+            ring.petals[index].kind.clone()
+        };
+        match kind {
+            RadialPetalKind::Sculpt {
+                address, disabled, ..
+            } => {
+                if disabled {
+                    self.status = "Load a sample first before adjusting sample frame bounds".into();
+                    return Ok(Outcome::default());
+                }
+                self.reset_param_default(address)
+            }
+            RadialPetalKind::NoteSculpt { step, field, .. } => {
+                self.reset_note_sculpt_field(step, field)
+            }
+            _ => Ok(Outcome::default()),
         }
     }
 
@@ -202,43 +302,16 @@ impl App {
                     if let Some(ring) = self.radial_mut().and_then(RadialMenuState::active_ring_mut)
                     {
                         ring.cursor = idx;
+                        ring.hover_active = true;
                     }
-                    let sculpt_bind = self
+                    let is_sculpt = self
                         .radial()
                         .and_then(RadialMenuState::active_ring)
-                        .and_then(|r| {
-                            r.petals.get(idx).map(|p| match &p.kind {
-                                RadialPetalKind::Sculpt {
-                                    address,
-                                    label_override,
-                                    ..
-                                } => (
-                                    true,
-                                    (!r.title.starts_with("BIND · ")).then(|| {
-                                        (
-                                            *address,
-                                            label_override
-                                                .clone()
-                                                .unwrap_or_else(|| p.label.clone()),
-                                        )
-                                    }),
-                                ),
-                                RadialPetalKind::NoteSculpt { .. } => (true, None),
-                                _ => (false, None),
-                            })
-                        });
-                    if let Some((true, bind_opt)) = sculpt_bind {
-                        if was_focused {
-                            if let Some((address, label)) = bind_opt {
-                                let bind_ring = self.build_param_bind_ring(address, &label);
-                                let prompt =
-                                    format!("BIND · {label} · tap [tag] · Bksp up · Esc close");
-                                if let Some(state) = self.radial_mut() {
-                                    state.stack.push(bind_ring);
-                                    state.transient_prompt = prompt.clone();
-                                }
-                                self.status = prompt;
-                            }
+                        .and_then(|r| r.petals.get(idx))
+                        .is_some_and(|p| p.is_sculpt());
+                    if is_sculpt {
+                        if was_focused && self.radial_petal_is_bindable_sculpt(idx) {
+                            return self.radial_open_petal_bind(idx);
                         }
                         return Ok(Outcome::default());
                     }
@@ -400,6 +473,7 @@ impl App {
                 return Ok(Outcome::default());
             }
             ring.cursor = index;
+            ring.hover_active = true;
             ring.petals[index].kind.clone()
         };
         match kind {
@@ -432,13 +506,16 @@ impl App {
                 return Ok(Outcome::default());
             }
             ring.cursor = index;
+            ring.hover_active = true;
             ring.petals[index].clone()
         };
 
         match petal.kind {
             RadialPetalKind::SubRing { title, petals } => {
                 if let Some(state) = self.radial_mut() {
-                    state.stack.push(RadialRing::new(title, None, petals));
+                    let mut child = RadialRing::new(title, None, petals);
+                    child.hover_active = matches!(state.origin, RadialOrigin::Keyboard);
+                    state.stack.push(child);
                 }
                 Ok(Outcome::default())
             }
@@ -906,7 +983,7 @@ impl App {
                 })
             }
             RadialCommand::BankAudition { lane_idx, slot_idx } => {
-                self.view_state.bank_mode = BankMode::Launch;
+                self.view_state.bank_material_active = false;
                 self.view_state.bank_lane_idx = lane_idx;
                 if let Some(slot) = slot_idx {
                     self.view_state.bank_launch_idx = slot;
@@ -1102,15 +1179,6 @@ impl App {
                 self.status = match mode {
                     GraphMode::Signal => "Graph · Signal Routing".into(),
                     GraphMode::Composition => "Graph · Material Composition".into(),
-                };
-                Ok(Outcome::default())
-            }
-            RadialCommand::SetBankMode(mode) => {
-                self.view_state.bank_mode = mode;
-                self.go_to_deck(crate::layout::Deck::song(crate::layout::DeckKind::Bank));
-                self.status = match mode {
-                    BankMode::Launch => "Bank · Launch Matrix".into(),
-                    BankMode::Material => "Bank · Material Library".into(),
                 };
                 Ok(Outcome::default())
             }
@@ -1570,13 +1638,13 @@ mod tests {
         app.set_hovered_context(None);
         app.press_keys(["Esc"]).unwrap();
 
-        // 4. Nested sub-ring inside `Go` Pie (`g -> e` More Decks) displays `Bksp` sub-ring navigation hints.
+        // 4. Nested sub-ring inside `Go` Pie (`g -> e` More Decks) displays `← Center / R-Click` sub-ring navigation hints.
         app.press_keys(["g", "e"]).unwrap();
         assert!(app.radial().unwrap().stack.len() > 1);
         let hints = app.hints();
         assert!(
-            hints.iter().any(|(k, _)| k == "Bksp"),
-            "leader sub-ring hints must advertise Backspace up, got {hints:?}"
+            hints.iter().any(|(k, _)| k == "← Center / R-Click"),
+            "leader sub-ring hints must advertise ← Center / R-Click back, got {hints:?}"
         );
         app.press_keys(["Esc"]).unwrap();
 

@@ -132,7 +132,7 @@ fn devices_tab_switching_gd_ctrl_d_actions_and_palette() {
     app.open_devices_tab(DevicesTab::Midi);
     assert_eq!(app.devices().tab, DevicesTab::Midi);
     app.press_keys([
-        cadence_app::KeyStep::text(":Devices Audio"),
+        cadence_app::KeyStep::text("`Devices Audio"),
         cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap();

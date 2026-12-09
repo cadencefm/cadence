@@ -766,7 +766,7 @@ fn settings_clamps_toggles_persistence_and_workflow_folder_dialog() {
 
     // 1. Theme selection from Action Palette persists UserConfig via HostIo.
     app.press_keys([
-        cadence_app::KeyStep::text(":Theme: Studio Light"),
+        cadence_app::KeyStep::text("`Theme: Studio Light"),
         cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap();
@@ -788,7 +788,7 @@ fn settings_clamps_toggles_persistence_and_workflow_folder_dialog() {
         "Contextual Key Hints start visible by default"
     );
     app.press_keys([
-        cadence_app::KeyStep::text(":Toggle Contextual Key Hints"),
+        cadence_app::KeyStep::text("`Toggle Contextual Key Hints"),
         cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap();

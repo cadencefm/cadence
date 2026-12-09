@@ -29,6 +29,15 @@ pub(crate) fn sample_deck_window(
     zoom: f32,
     prev_start: usize,
 ) -> (usize, usize) {
+    sample_deck_window_with_follow(Some(cursor_frame), total_frames, zoom, prev_start)
+}
+
+pub(crate) fn sample_deck_window_with_follow(
+    cursor_frame: Option<usize>,
+    total_frames: usize,
+    zoom: f32,
+    prev_start: usize,
+) -> (usize, usize) {
     if total_frames == 0 {
         return (0, 0);
     }
@@ -41,18 +50,20 @@ pub(crate) fn sample_deck_window(
         return (0, total_frames);
     }
     let max_start = total_frames - vis;
-    let cursor = cursor_frame.min(total_frames.saturating_sub(1));
     let mut start = prev_start.min(max_start);
-    let margin = (vis / 10).min(vis / 3);
-    if cursor < start.saturating_add(margin) {
-        start = cursor.saturating_sub(margin);
-    } else if cursor >= start.saturating_add(vis).saturating_sub(margin) {
-        start = cursor
-            .saturating_add(margin)
-            .saturating_add(1)
-            .saturating_sub(vis);
+    if let Some(raw_cursor) = cursor_frame {
+        let cursor = raw_cursor.min(total_frames.saturating_sub(1));
+        let margin = (vis / 10).min(vis / 3);
+        if cursor < start.saturating_add(margin) {
+            start = cursor.saturating_sub(margin);
+        } else if cursor >= start.saturating_add(vis).saturating_sub(margin) {
+            start = cursor
+                .saturating_add(margin)
+                .saturating_add(1)
+                .saturating_sub(vis);
+        }
+        start = start.min(max_start);
     }
-    start = start.min(max_start);
     (start, (start + vis).min(total_frames))
 }
 

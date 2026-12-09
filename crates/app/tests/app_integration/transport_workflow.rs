@@ -311,7 +311,7 @@ fn prefixes_cancel_ignore_repeats_and_leave_text_entry_intact() {
     a.press_keys(["Esc"]).unwrap();
     assert!(!a.is_transport_prefix());
     assert!(a.playing());
-    a.press_keys([cadence_app::KeyStep::text(":title draft")])
+    a.press_keys([cadence_app::KeyStep::text("`title draft")])
         .unwrap();
     let out = a.press_keys(["Ctrl+Home"]).unwrap().pop().unwrap();
     assert_eq!(

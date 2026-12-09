@@ -948,7 +948,7 @@ fn an_edit_from_jam_or_palette_keeps_the_view_following_the_performance() {
     let rev_before_palette = app.revision();
     keys(
         &mut app,
-        [KeyStep::text(":Cycle Song End Rule"), "Enter".into()],
+        [KeyStep::text("`Cycle Song End Rule"), "Enter".into()],
     );
     assert!(
         app.revision() > rev_before_palette,

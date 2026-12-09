@@ -112,7 +112,10 @@ pub(super) fn draw_event_inspection(
         } else {
             list_rect.w
         };
-        let first = centered_window_start(insp.selected, total, visible);
+        let first = insp.scroll_offset.map_or_else(
+            || centered_window_start(insp.selected, total, visible),
+            |off| off.min(total.saturating_sub(visible)),
+        );
 
         dl.with_clip(list_rect, |dl| {
             for (vis_idx, (i, src)) in insp
@@ -979,6 +982,7 @@ mod tests {
             summary: vec!["Deep derivation graph".into()],
             sources,
             selected: 18,
+            scroll_offset: None,
             error: None,
         };
         let rect = Rect::new(20.0, 20.0, 620.0, 260.0);
@@ -1019,6 +1023,7 @@ mod tests {
             summary: Vec::new(),
             sources: Vec::new(),
             selected: 0,
+            scroll_offset: None,
             error: Some("Selected event is no longer present".into()),
         };
         let mut dl_err = DisplayList::new(700.0, 340.0, 1.0);

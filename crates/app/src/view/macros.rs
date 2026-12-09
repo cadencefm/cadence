@@ -1,4 +1,4 @@
-//! Semantic view model for the Assignable Project Macros Deck (`gk`).
+//! Semantic view model for the Assignable Project Macros Deck.
 use crate::App;
 use cadence_core::macros::{MacroControl, MAX_PROJECT_MACROS};
 use cadence_core::runtime::AudioSnapshot;
@@ -94,7 +94,7 @@ pub struct MacroSlotView {
     pub bindings: Vec<MacroBindingView>,
 }
 
-/// Complete semantic projection of the 8-slot Project Macros console (`gk`).
+/// Complete semantic projection of the 8-slot Project Macros console.
 #[derive(Clone, Debug)]
 pub struct MacrosDeckView {
     pub slots: Vec<MacroSlotView>,

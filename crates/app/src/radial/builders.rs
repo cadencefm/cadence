@@ -459,17 +459,21 @@ impl App {
                     deck: DeckKind::Sample,
                 }
             }
-            NormalScope::BankLaunch => RadialTarget::Bank {
-                lane_idx: self.view_state.bank_lane_idx,
-                slot_idx: Some(self.view_state.bank_launch_idx),
-            },
-            NormalScope::BankMaterial => {
-                if let Some(node_id) = self.selected_node.filter(|&id| self.node(id).is_some()) {
-                    RadialTarget::PatternStep { node_id, step: 0 }
+            NormalScope::Bank => {
+                if self.bank_target_is_material() {
+                    if let Some(node_id) = self.selected_node.filter(|&id| self.node(id).is_some())
+                    {
+                        RadialTarget::PatternStep { node_id, step: 0 }
+                    } else {
+                        RadialTarget::Bank {
+                            lane_idx: self.view_state.bank_lane_idx,
+                            slot_idx: None,
+                        }
+                    }
                 } else {
                     RadialTarget::Bank {
                         lane_idx: self.view_state.bank_lane_idx,
-                        slot_idx: None,
+                        slot_idx: Some(self.view_state.bank_launch_idx),
                     }
                 }
             }

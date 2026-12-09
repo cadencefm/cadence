@@ -1643,7 +1643,7 @@ pub fn analyze_chord(notes: &[u8]) -> Option<ChordAnalysis> {
 }
 
 /// Authoritative musical scale definition shared by `scale_name`, `scale_label`,
-/// `named_scale`, `cycle_scale`, `Action::SetKey`, and the Song Properties modal (`gP`).
+/// `named_scale`, `cycle_scale`, `Action::SetKey`, and the Song Properties modal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ScaleSpec {
     pub id: &'static str,

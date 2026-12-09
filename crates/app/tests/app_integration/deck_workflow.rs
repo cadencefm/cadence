@@ -90,7 +90,7 @@ fn home_stops_globally_and_preserves_entry_cursor_and_score() {
         a.set_cursor(3);
         a.arrange_ui_mut().step = 64;
         a.observe_transport(51, 51 + 1, true, false);
-        a.press_keys([cadence_app::KeyStep::text(":title unfinished")])
+        a.press_keys([cadence_app::KeyStep::text("`title unfinished")])
             .unwrap();
         let out = a.press_key(token).unwrap();
         assert_eq!(
@@ -246,7 +246,7 @@ fn window_prefix_pins_zooms_closes_and_cycles_decks_without_touching_the_project
     a.press_keys(["z", "Esc"]).unwrap();
     assert_eq!(a.mode_name(), "STUDIO");
     a.press_keys([
-        cadence_app::KeyStep::text(":title draft"),
+        cadence_app::KeyStep::text("`title draft"),
         cadence_app::KeyStep::stroke("z"),
     ])
     .unwrap();
@@ -915,11 +915,10 @@ fn instrument_controls_use_hl_wb_edit_and_even_fine_steps() {
 #[test]
 fn take_deck_bank_launchpad_from_here_and_layout_presets_work_end_to_end() {
     use cadence_app::layout::DeckKind;
-    use cadence_app::BankMode;
 
     let mut a = demo_app();
 
-    // 1. Bank Launchpad (`G -> W`): Enter launches, `X` releases, `V` Lens Pie switches Launch <-> Material.
+    // 1. Dual-live Bank (`G -> W`): Launch & Material are simultaneously live!
     let lead_lane = a
         .project()
         .lanes
@@ -934,7 +933,7 @@ fn take_deck_bank_launchpad_from_here_and_layout_presets_work_end_to_end() {
     })
     .unwrap();
     a.press_keys(["g", "w"]).unwrap();
-    assert_eq!(a.view_state().bank_mode, BankMode::Launch);
+    a.view_state_mut().bank_material_active = false;
     a.press_keys(["Enter"]).unwrap();
     assert!(
         a.overriding(),
@@ -945,10 +944,6 @@ fn take_deck_bank_launchpad_from_here_and_layout_presets_work_end_to_end() {
         !a.overriding(),
         "x in Bank launchpad releases the lane's override"
     );
-    a.press_keys(["v", "e"]).unwrap();
-    assert_eq!(a.view_state().bank_mode, BankMode::Material);
-    a.press_keys(["v", "w"]).unwrap();
-    assert_eq!(a.view_state().bank_mode, BankMode::Launch);
 
     // 2. Layout presets (`Z -> D -> 1..4`) switch deck layouts cleanly.
     a.press_keys(["z", "d", "1"]).unwrap();

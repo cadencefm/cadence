@@ -56,6 +56,7 @@ pub(super) fn draw_groove_browser(
         search_placeholder: "/ filter grooves by name, category, 1/32, smooth, or punch…",
         empty_message: &empty_message,
         cursor: view.cursor,
+        scroll_offset: view.scroll_offset,
         rows: &rows,
         inspector_ratio: 0.42,
         inspector_min_w: 280.0,

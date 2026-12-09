@@ -1,4 +1,4 @@
-//! MIDI Controller Deck (`gd` / `Ctrl+d`) key handling and deck UI.
+//! MIDI Controller Deck (`Ctrl+D`) key handling and deck UI.
 //!
 //! Layout contract (`docs/spec/decks-and-interaction.md` §4B & §4D):
 //! - `DEVICE & PROFILE` vertical group (rows `0..5`: `IN`, `OUT`, `Profile`, `Pads`, `Pickup`)
@@ -6,7 +6,7 @@
 //! - `j`/`k` walks smoothly across both groups; `w`/`b` jumps between groups; bare `h`/`l` is no-op.
 //! - `e` enters `Mode::Edit` (`h`/`l` cycle values, `Backspace` resets); `Enter` opens port/profile/mode
 //!   picker (or toggles Pickup / arms MIDI Learn on mapping rows).
-//! - Global `t` (Transport prefix), `i`, and `Backspace` are never shadowed on `gd`.
+//! - Global `t` (Transport prefix), `i`, and `Backspace` are never shadowed on the MIDI Devices tab.
 use super::MidiDeckRow;
 use crate::*;
 use cadence_core::midi_map::{MidiFeedback, MidiPadMode, MidiProfile, MidiValueMode};
@@ -181,16 +181,6 @@ impl App {
             Some(MidiDeckRow::Pickup) => Ok(self.set_midi_pickup_choice(!self.config.midi_pickup)),
             None => Ok(self.toggle_midi_learn()),
         }
-    }
-
-    pub(crate) fn step_midi_deck_cursor(&mut self, delta: isize) {
-        let total = MidiDeckRow::COUNT + self.effective_midi_mappings().len();
-        self.midi.cursor = self.midi.cursor.min(total.saturating_sub(1));
-        self.midi.cursor = if delta < 0 {
-            self.midi.cursor.saturating_sub(delta.unsigned_abs())
-        } else {
-            (self.midi.cursor + delta as usize).min(total.saturating_sub(1))
-        };
     }
 
     pub(crate) fn rescan_midi_ports(&mut self) -> Outcome {

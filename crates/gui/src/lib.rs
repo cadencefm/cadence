@@ -241,7 +241,6 @@ pub fn run_gui(app: &mut App, host: &mut dyn HostBridge, options: &GuiOptions) -
         pointer: PointerController::new(),
         last_frame: None,
         last_cursor: PointerCursorKind::Default,
-        scroll_px_accum: [0.0, 0.0],
         gpu: None,
         last_normal_size: initial_normal_size,
         shutdown_done: false,
@@ -642,7 +641,6 @@ struct GuiApp<'a> {
     pointer: PointerController,
     last_frame: Option<cadence_app::view::FrameView>,
     last_cursor: PointerCursorKind,
-    scroll_px_accum: [f32; 2],
     gpu: Option<WindowGpu>,
     /// Last non-maximized, non-fullscreen logical window size `(width, height)`.
     last_normal_size: (u32, u32),
@@ -1098,7 +1096,7 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
                         gpu.hits_valid = false;
                     }
                 }
-                self.scroll_px_accum = [0.0, 0.0];
+                self.pointer.reset_wheel_accum();
                 let release = self.app.release_held();
                 let _ = self.host.apply_outcome(self.app, &release);
                 self.redraw_needed = true;
@@ -1133,7 +1131,7 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
                 if self.pointer.cancel_active_drag(self.app) {
                     self.set_cursor_if_changed(PointerCursorKind::Default);
                 }
-                self.scroll_px_accum = [0.0, 0.0];
+                self.pointer.reset_wheel_accum();
                 let logical_size = if let Some(gpu) = &mut self.gpu {
                     gpu.resize(size.width, size.height);
                     if size.width > 0 && size.height > 0 {
@@ -1156,7 +1154,7 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
                 if self.pointer.cancel_active_drag(self.app) {
                     self.set_cursor_if_changed(PointerCursorKind::Default);
                 }
-                self.scroll_px_accum = [0.0, 0.0];
+                self.pointer.reset_wheel_accum();
                 let logical_size = if let Some(gpu) = &mut self.gpu {
                     let size = gpu.window.inner_size();
                     gpu.resize(size.width, size.height);
@@ -1195,7 +1193,7 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
                 );
             }
             WindowEvent::CursorLeft { .. } => {
-                self.scroll_px_accum = [0.0, 0.0];
+                self.pointer.reset_wheel_accum();
                 self.dispatch_pointer_event(PointerEvent::Leave, false, false, event_loop);
             }
             WindowEvent::MouseInput { state, button, .. } => {
@@ -1234,49 +1232,36 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
                 else {
                     return;
                 };
+                if matches!(phase, TouchPhase::Started) {
+                    self.pointer.reset_wheel_accum();
+                }
                 let mods = PointerMods::from_winit(self.modifiers);
                 let (delta_x, delta_y) = match delta {
                     MouseScrollDelta::LineDelta(dx, dy) => (dx, dy),
                     MouseScrollDelta::PixelDelta(pos) => {
-                        if matches!(phase, TouchPhase::Started) {
-                            self.scroll_px_accum = [0.0, 0.0];
-                        }
                         let lx = (pos.x / scale) as f32;
                         let ly = (pos.y / scale) as f32;
-                        let is_zoom = mods.ctrl || mods.meta || mods.alt;
-                        let lines = if is_zoom {
-                            (lx / WHEEL_PIXEL_PER_LINE, ly / WHEEL_PIXEL_PER_LINE)
-                        } else {
-                            self.scroll_px_accum[0] += lx;
-                            self.scroll_px_accum[1] += ly;
-                            let sx = (self.scroll_px_accum[0] / WHEEL_PIXEL_PER_LINE).trunc();
-                            let sy = (self.scroll_px_accum[1] / WHEEL_PIXEL_PER_LINE).trunc();
-                            self.scroll_px_accum[0] -= sx * WHEEL_PIXEL_PER_LINE;
-                            self.scroll_px_accum[1] -= sy * WHEEL_PIXEL_PER_LINE;
-                            (sx, sy)
-                        };
-                        if matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled) {
-                            self.scroll_px_accum = [0.0, 0.0];
-                        }
-                        lines
+                        (lx / WHEEL_PIXEL_PER_LINE, ly / WHEEL_PIXEL_PER_LINE)
                     }
                 };
-                if delta_x.abs() < 1e-4 && delta_y.abs() < 1e-4 {
-                    return;
+                if delta_x.abs() >= 1e-4 || delta_y.abs() >= 1e-4 {
+                    let [x, y] = self.pointer.cursor_pos().unwrap_or([0.0, 0.0]);
+                    self.dispatch_pointer_event(
+                        PointerEvent::Wheel {
+                            x,
+                            y,
+                            delta_x,
+                            delta_y,
+                            mods,
+                        },
+                        true,
+                        true,
+                        event_loop,
+                    );
                 }
-                let [x, y] = self.pointer.cursor_pos().unwrap_or([0.0, 0.0]);
-                self.dispatch_pointer_event(
-                    PointerEvent::Wheel {
-                        x,
-                        y,
-                        delta_x,
-                        delta_y,
-                        mods,
-                    },
-                    true,
-                    true,
-                    event_loop,
-                );
+                if matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled) {
+                    self.pointer.reset_wheel_accum();
+                }
             }
             WindowEvent::PinchGesture { delta, .. } => {
                 let [x, y] = self.pointer.cursor_pos().unwrap_or([0.0, 0.0]);
@@ -1507,16 +1492,6 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
             event_loop.exit();
             return;
         }
-        if let Some(out) = self.pointer.poll_right_ray_dwell(Instant::now(), self.app) {
-            if let Err(err) = self.host.apply_outcome(self.app, &out) {
-                self.app.set_status(format!("Audio: {err:#}"));
-            }
-            if let Some(gpu) = &mut self.gpu {
-                gpu.hits_valid = false;
-            }
-            self.redraw_needed = true;
-            self.invalidate_pending_redraw_snapshot();
-        }
         let (snap, fetched_now) = self.take_or_fetch_wait_snapshot();
         let health_changed = fetched_now && self.app.audio_health_alert_changed(&snap.health);
         if health_changed {
@@ -1568,11 +1543,6 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
         }
         let now = Instant::now();
         let bloom_active = self.gpu.as_ref().is_some_and(|g| g.bloom_animating);
-        let ray_deadline = self.pointer.next_right_ray_deadline(self.app);
-        let clamp_deadline = |target: Instant| match ray_deadline {
-            Some(d) => target.min(d),
-            None => target,
-        };
         if self.redraw_needed {
             let next = now + ACTIVE_FRAME_INTERVAL;
             self.next_frame_at = Some(next);
@@ -1581,7 +1551,7 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
             if let Some(gpu) = &self.gpu {
                 gpu.window.request_redraw();
             }
-            event_loop.set_control_flow(ControlFlow::WaitUntil(clamp_deadline(next)));
+            event_loop.set_control_flow(ControlFlow::WaitUntil(next));
         } else if active_audio || bloom_active {
             // Smooth ~60 Hz display pacing without pegging a CPU core via `ControlFlow::Poll`.
             let target = self.next_frame_at.unwrap_or(now);
@@ -1593,18 +1563,16 @@ impl ApplicationHandler<GuiWake> for GuiApp<'_> {
                 if let Some(gpu) = &self.gpu {
                     gpu.window.request_redraw();
                 }
-                event_loop.set_control_flow(ControlFlow::WaitUntil(clamp_deadline(next)));
+                event_loop.set_control_flow(ControlFlow::WaitUntil(next));
             } else {
                 self.cached_snapshot = Some(snap);
-                event_loop.set_control_flow(ControlFlow::WaitUntil(clamp_deadline(target)));
+                event_loop.set_control_flow(ControlFlow::WaitUntil(target));
             }
         } else {
             self.next_frame_at = None;
             self.cached_snapshot = Some(snap);
             // Near-zero idle CPU/GPU wakeups when stopped and silent.
-            event_loop.set_control_flow(ControlFlow::WaitUntil(clamp_deadline(
-                now + Duration::from_millis(120),
-            )));
+            event_loop.set_control_flow(ControlFlow::WaitUntil(now + Duration::from_millis(120)));
         }
     }
 }
@@ -1660,7 +1628,6 @@ mod tests {
             pointer: PointerController::new(),
             last_frame: None,
             last_cursor: PointerCursorKind::Default,
-            scroll_px_accum: [0.0, 0.0],
             gpu: None,
             last_normal_size: (1440, 900),
             shutdown_done: false,
@@ -1715,7 +1682,6 @@ mod tests {
             pointer: PointerController::new(),
             last_frame: None,
             last_cursor: PointerCursorKind::Default,
-            scroll_px_accum: [0.0, 0.0],
             gpu: None,
             last_normal_size: (1440, 900),
             shutdown_done: false,

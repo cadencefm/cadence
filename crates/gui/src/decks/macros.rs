@@ -1,4 +1,4 @@
-//! GPU Assignable Project Macros Deck (`gk`):
+//! GPU Assignable Project Macros Deck:
 //! 8-slot studio Macro console (`M1..M8`) with tactile 270° rotary arc gauges,
 //! glowing live modulated ghost arcs when automated via `ParamAddress::Macro`,
 //! MIDI CC badges, and a bottom multi-target bindings matrix highlighting inverted `↓` ranges.
@@ -22,10 +22,25 @@ fn macro_glass_shell(radius: f32, pad_x: f32, pad_y: f32) -> CardShell {
     shell
 }
 
+#[cfg(test)]
 pub fn draw_macros(
     dl: &mut DisplayList,
     area: Rect,
     view: &MacrosDeckView,
+    focused: bool,
+    mode: UiModeKind,
+    theme: &Theme,
+) {
+    draw_macros_with_scroll(dl, area, view, None, None, focused, mode, theme);
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn draw_macros_with_scroll(
+    dl: &mut DisplayList,
+    area: Rect,
+    view: &MacrosDeckView,
+    strip_scroll: Option<usize>,
+    binding_scroll: Option<usize>,
     focused: bool,
     mode: UiModeKind,
     theme: &Theme,
@@ -64,7 +79,7 @@ pub fn draw_macros(
         let (console_rect, lower_raw) = body.split_top(console_h);
 
         let dial_focused = focused && view.selected_binding.is_none();
-        draw_macro_console(dl, console_rect, view, dial_focused, theme);
+        draw_macro_console(dl, console_rect, view, strip_scroll, dial_focused, theme);
 
         if lower_raw.h >= 72.0 {
             let bindings_rect = Rect::new(
@@ -74,18 +89,19 @@ pub fn draw_macros(
                 (lower_raw.h - 8.0).max(0.0),
             );
             if let Some(selected) = view.slots.get(view.selected_index) {
-                draw_bindings_panel(dl, bindings_rect, selected, theme);
+                draw_bindings_panel(dl, bindings_rect, selected, binding_scroll, theme);
             }
         }
     });
 }
 
-/// Compute horizontal `(first_slot, visible_slots)` window keeping `selected` in view
-/// across a single horizontal row of `total` slots without wrapping into a 2D grid.
+/// Compute horizontal `(first_slot, visible_slots)` window keeping `selected` (or explicit
+/// `strip_scroll`) in view across a single horizontal row of `total` slots.
 fn macro_strip_window(
     area_w: f32,
     total: usize,
     selected: usize,
+    strip_scroll: Option<usize>,
     min_card_w: f32,
     gap: f32,
     gutter_w: f32,
@@ -99,13 +115,25 @@ fn macro_strip_window(
     }
     let inner_w = (area_w - gutter_w * 2.0).max(min_card_w);
     let visible = (((inner_w + gap) / (min_card_w + gap)).floor() as usize).clamp(1, total);
-    let first = centered_window_start(selected, total, visible);
+    let first = if let Some(off) = strip_scroll {
+        off.min(total.saturating_sub(visible))
+    } else {
+        centered_window_start(selected, total, visible)
+    };
     (first, visible, visible < total)
 }
 
 /// Compute vertical `(first_row, visible_rows)` window for the Bindings list keeping
-/// `selected` centered/visible when the list exceeds the panel viewport.
-fn bindings_scroll_window(total: usize, selected: Option<usize>, visible: usize) -> usize {
+/// `selected` centered/visible (or honoring `binding_scroll`) when the list exceeds the panel viewport.
+fn bindings_scroll_window(
+    total: usize,
+    selected: Option<usize>,
+    binding_scroll: Option<usize>,
+    visible: usize,
+) -> usize {
+    if let Some(off) = binding_scroll {
+        return off.min(total.saturating_sub(visible));
+    }
     match selected {
         Some(sel) => centered_window_start(sel, total, visible),
         None => 0,
@@ -116,6 +144,7 @@ fn draw_macro_console(
     dl: &mut DisplayList,
     area: Rect,
     view: &MacrosDeckView,
+    strip_scroll: Option<usize>,
     dial_focused: bool,
     theme: &Theme,
 ) {
@@ -130,6 +159,7 @@ fn draw_macro_console(
         area.w,
         total,
         view.selected_index,
+        strip_scroll,
         MIN_CARD_W,
         gap,
         GUTTER_W,
@@ -472,7 +502,13 @@ fn target_kind_color(kind: MacroTargetKind, theme: &Theme) -> Color {
     theme.macro_target_color(kind)
 }
 
-fn draw_bindings_panel(dl: &mut DisplayList, area: Rect, slot: &MacroSlotView, theme: &Theme) {
+fn draw_bindings_panel(
+    dl: &mut DisplayList,
+    area: Rect,
+    slot: &MacroSlotView,
+    binding_scroll: Option<usize>,
+    theme: &Theme,
+) {
     let accent = theme.track_color(usize::from(slot.index));
     let inner = macro_glass_shell(theme.radii.panel, 10.0, 7.0).draw(dl, area, theme);
     if inner.w < 120.0 || inner.h < 36.0 {
@@ -544,7 +580,7 @@ fn draw_bindings_panel(dl: &mut DisplayList, area: Rect, slot: &MacroSlotView, t
         dl.text(
             rows_rect,
             format!(
-                "No parameter bindings on M{idx1} · press C to bind a parameter · R to rename · E exact value"
+                "No parameter bindings on M{idx1} · Right-Click any knob or press C to bind · R rename"
             ),
             theme.font.small,
             false,
@@ -566,7 +602,7 @@ fn draw_bindings_panel(dl: &mut DisplayList, area: Rect, slot: &MacroSlotView, t
     };
     let visible = (list_rect.h / row_h).floor().max(1.0) as usize;
     let selected_idx = slot.bindings.iter().position(|b| b.selected);
-    let first = bindings_scroll_window(total, selected_idx, visible);
+    let first = bindings_scroll_window(total, selected_idx, binding_scroll, visible);
     let automated = slot.effective_value.is_some();
 
     dl.with_clip(list_rect, |dl| {

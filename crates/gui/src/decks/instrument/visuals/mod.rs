@@ -41,6 +41,223 @@ pub(super) fn draw_module_visual(
     }
 }
 
+/// Render a clean headerless interactive 2D plot directly into the upper stage of an
+/// Ableton/Polymer-style Quick Strip module card (preserving full direct-manipulation
+/// `FilterHandle` / `EnvPoint` hit targets and optional corner `DRY SCOPE` inset).
+pub(in crate::decks::instrument) fn draw_quick_card_plot(
+    dl: &mut DisplayList,
+    plot: Rect,
+    visual: &ModuleVisualView,
+    theme: &Theme,
+) {
+    if plot.w < 48.0 || plot.h < 28.0 {
+        return;
+    }
+    match visual {
+        ModuleVisualView::Vco {
+            curve,
+            fm_active,
+            active,
+            live_waveform,
+            ..
+        } => {
+            let col = if !*active {
+                theme.text.muted
+            } else if *fm_active {
+                theme.accent.modulation
+            } else {
+                theme.accent.routing
+            };
+            draw_wave_plot(dl, plot, curve, [-1.2, 1.2], col, *active, theme);
+            if !live_waveform.is_empty() {
+                draw_corner_dry_scope_inset(dl, plot, live_waveform, theme);
+            }
+        }
+        ModuleVisualView::Sampler {
+            peaks,
+            sample_start,
+            sample_end,
+            loop_mode,
+            loop_start,
+            loop_end,
+            live_waveform,
+            ..
+        } => {
+            draw_sampler_plot(
+                dl,
+                plot,
+                &SamplerPlotSpec {
+                    peaks,
+                    sample_start: *sample_start,
+                    sample_end: *sample_end,
+                    loop_mode: *loop_mode,
+                    loop_start: *loop_start,
+                    loop_end: *loop_end,
+                },
+                theme,
+            );
+            if !live_waveform.is_empty() {
+                draw_corner_dry_scope_inset(dl, plot, live_waveform, theme);
+            }
+        }
+        ModuleVisualView::Noise {
+            freq_axis,
+            band_curve,
+            highpass_norm,
+            lowpass_norm,
+            live_waveform,
+            ..
+        } => {
+            let accent = module_tag_accent(ModuleKindTag::Noise, theme);
+            draw_noise_band_plot(
+                dl,
+                plot,
+                band_curve,
+                freq_axis,
+                *highpass_norm,
+                *lowpass_norm,
+                accent,
+                theme,
+            );
+            if !live_waveform.is_empty() {
+                draw_corner_dry_scope_inset(dl, plot, live_waveform, theme);
+            }
+        }
+        ModuleVisualView::Env {
+            module_id,
+            curve,
+            stage_callouts,
+            live_waveform,
+            ..
+        } => {
+            draw_env_plot(dl, plot, Some(*module_id), curve, stage_callouts, theme);
+            if !live_waveform.is_empty() {
+                draw_corner_dry_scope_inset(dl, plot, live_waveform, theme);
+            }
+        }
+        ModuleVisualView::Lfo {
+            bipolar,
+            curve,
+            live_waveform,
+            ..
+        } => {
+            let bounds = if *bipolar {
+                [-1.15, 1.15]
+            } else {
+                [-0.08, 1.12]
+            };
+            draw_wave_plot(
+                dl,
+                plot,
+                curve,
+                bounds,
+                theme.accent.modulation,
+                true,
+                theme,
+            );
+            if !live_waveform.is_empty() {
+                draw_corner_dry_scope_inset(dl, plot, live_waveform, theme);
+            }
+        }
+        ModuleVisualView::Filter {
+            module_id,
+            freq_axis,
+            base_curve,
+            curve,
+            cutoff_norm,
+            mod_cutoff_norm,
+            handle_callout,
+            live_waveform,
+            ..
+        } => {
+            draw_filter_plot(
+                dl,
+                plot,
+                Some(*module_id),
+                curve,
+                (!base_curve.is_empty()).then_some(base_curve.as_slice()),
+                freq_axis,
+                *cutoff_norm,
+                *mod_cutoff_norm,
+                (plot.w >= 200.0 && !handle_callout.is_empty()).then_some(handle_callout.as_str()),
+                plot.w >= 160.0,
+                theme,
+            );
+            if !live_waveform.is_empty() {
+                draw_corner_dry_scope_inset(dl, plot, live_waveform, theme);
+            }
+        }
+        ModuleVisualView::Vca {
+            ring_mod,
+            cv_patched,
+            transfer_curve,
+            live_waveform,
+            ..
+        } => {
+            let accent = if *ring_mod {
+                theme.accent.modulation
+            } else if *cv_patched {
+                theme.accent.playhead
+            } else {
+                theme.text.muted
+            };
+            draw_vca_transfer_plot(dl, plot, transfer_curve, *ring_mod, accent, theme);
+            if !live_waveform.is_empty() {
+                draw_corner_dry_scope_inset(dl, plot, live_waveform, theme);
+            }
+        }
+        ModuleVisualView::Drive {
+            mode,
+            transfer_curve,
+            live_waveform,
+            ..
+        } => {
+            let accent = match mode {
+                DriveMode::Fold => theme.accent.modulation,
+                DriveMode::HardClip => theme.accent.alert,
+                DriveMode::Tape => theme.blend(theme.accent.warning_key, theme.accent.alert, 0.45),
+            };
+            draw_bipolar_transfer_plot(dl, plot, transfer_curve, [-1.5, 1.5], accent, theme);
+            if !live_waveform.is_empty() {
+                draw_corner_dry_scope_inset(dl, plot, live_waveform, theme);
+            }
+        }
+        ModuleVisualView::LoFi {
+            transfer_curve,
+            live_waveform,
+            ..
+        } => {
+            let accent = module_tag_accent(ModuleKindTag::LoFi, theme);
+            draw_bipolar_transfer_plot(dl, plot, transfer_curve, [-1.2, 1.2], accent, theme);
+            if !live_waveform.is_empty() {
+                draw_corner_dry_scope_inset(dl, plot, live_waveform, theme);
+            }
+        }
+        ModuleVisualView::Resonator {
+            freq_axis,
+            modes,
+            live_waveform,
+            ..
+        } => {
+            let accent = module_tag_accent(ModuleKindTag::Resonator, theme);
+            draw_resonator_plot(dl, plot, modes, freq_axis, accent, theme);
+            if !live_waveform.is_empty() {
+                draw_corner_dry_scope_inset(dl, plot, live_waveform, theme);
+            }
+        }
+        ModuleVisualView::Out { live_waveform, .. }
+        | ModuleVisualView::PinnedOverview { live_waveform, .. } => {
+            Oscilloscope::new(live_waveform, theme.accent.focus)
+                .stroke_width(1.4)
+                .fill_alpha(Some(0.10))
+                .framed(false)
+                .show_graticules(true)
+                .trigger_lock(true)
+                .draw(dl, plot, theme);
+        }
+    }
+}
+
 /// Shared full-width primary stage card with a compact quiet corner `DRY SCOPE` inset overlaid
 /// in the top-right of `plot`, giving 2D Bode / Oscillator / Envelope / LFO plots 100% stage width.
 fn draw_module_card_with_scope(
@@ -266,6 +483,7 @@ fn draw_pinned_overview(
                 draw_filter_plot(
                     dl,
                     plot,
+                    None,
                     filter_curve,
                     (!filter_base_curve.is_empty()).then_some(filter_base_curve.as_slice()),
                     freq_axis,
@@ -285,7 +503,7 @@ fn draw_pinned_overview(
                     theme.accent.playhead,
                     theme,
                 );
-                draw_env_plot(dl, plot, env_curve, &[], theme);
+                draw_env_plot(dl, plot, None, env_curve, &[], theme);
             }
         }
         if is_last {
@@ -375,8 +593,8 @@ fn draw_sampler_visual(dl: &mut DisplayList, area: Rect, visual: &ModuleVisualVi
         let title = match (custom.is_empty(), sample_name) {
             (true, Some(sn)) => sn.clone(),
             (false, Some(sn)) => format!("{custom} · {sn}"),
-            (true, None) => "NO SAMPLE · Cmd/Ctrl+B to browse".into(),
-            (false, None) => format!("{custom} · NO SAMPLE · Cmd/Ctrl+B to browse"),
+            (true, None) => "NO SAMPLE · Click Sample or press Cmd/Ctrl+B".into(),
+            (false, None) => format!("{custom} · NO SAMPLE · Click Sample or press Cmd/Ctrl+B"),
         };
         let right_sum = sample_name
             .as_ref()
@@ -449,6 +667,7 @@ fn draw_noise_visual(dl: &mut DisplayList, area: Rect, visual: &ModuleVisualView
 
 fn draw_env_visual(dl: &mut DisplayList, area: Rect, visual: &ModuleVisualView, theme: &Theme) {
     let ModuleVisualView::Env {
+        module_id,
         name,
         label,
         mode_label,
@@ -477,7 +696,7 @@ fn draw_env_visual(dl: &mut DisplayList, area: Rect, visual: &ModuleVisualView, 
             &[mode_label, if *bursts > 1 { &burst_tok } else { "" }],
         );
         draw_badge_header(dl, hdr, &badges, &title, None, accent, theme);
-        draw_env_plot(dl, plot, curve, stage_callouts, theme);
+        draw_env_plot(dl, plot, Some(*module_id), curve, stage_callouts, theme);
     });
 }
 
@@ -534,6 +753,7 @@ fn draw_lfo_visual(dl: &mut DisplayList, area: Rect, visual: &ModuleVisualView, 
 
 fn draw_filter_visual(dl: &mut DisplayList, area: Rect, visual: &ModuleVisualView, theme: &Theme) {
     let ModuleVisualView::Filter {
+        module_id,
         name,
         label,
         mode_label,
@@ -564,6 +784,7 @@ fn draw_filter_visual(dl: &mut DisplayList, area: Rect, visual: &ModuleVisualVie
         draw_filter_plot(
             dl,
             plot,
+            Some(*module_id),
             curve,
             (!base_curve.is_empty()).then_some(base_curve.as_slice()),
             freq_axis,

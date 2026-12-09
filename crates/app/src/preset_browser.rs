@@ -33,6 +33,7 @@ pub struct PresetBrowserView {
     pub total_count: usize,
     pub items: Vec<PresetBrowserItemView>,
     pub cursor: usize,
+    pub scroll_offset: Option<usize>,
     pub selected_details: Vec<String>,
 }
 
@@ -732,6 +733,7 @@ impl App {
             total_count: pb.all_entries.len(),
             items,
             cursor: pb.list.cursor,
+            scroll_offset: pb.list.scroll_offset,
             selected_details,
         })
     }

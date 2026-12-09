@@ -2138,26 +2138,28 @@ fn arrange_tail_clamping_and_paging_stride_match_visible_bars() {
     assert_eq!(arrange.page_start_step, 32);
     assert_eq!(arrange.page_steps, 160);
 
-    // ScrollDeck horizontal paging in Overview uses arrange_visible_bars() * 16 (no stale 64-step default).
+    // ScrollDeck horizontal panning in Overview pans `viewport_start_step` while keeping `arrange_ui.step` stationary.
     app.apply(crate::Action::SetArrangeView {
         view: crate::ArrangeView::Overview,
     })
     .unwrap();
-    app.arrange_ui.step = 0;
+    app.set_arrange_cursor(None, 0);
     app.apply_pointer_op(crate::PointerOp::ScrollDeck {
         deck: DeckKind::Arrange,
-        delta_x: 40.0,
-        delta_y: 0.0,
-    })
-    .unwrap();
-    assert_eq!(app.arrange_ui.step, 160);
-    app.apply_pointer_op(crate::PointerOp::ScrollDeck {
-        deck: DeckKind::Arrange,
-        delta_x: -40.0,
+        delta_x: 100.0,
         delta_y: 0.0,
     })
     .unwrap();
     assert_eq!(app.arrange_ui.step, 0);
+    assert_eq!(app.arrange_ui.viewport_start_step, 32);
+    app.apply_pointer_op(crate::PointerOp::ScrollDeck {
+        deck: DeckKind::Arrange,
+        delta_x: -100.0,
+        delta_y: 0.0,
+    })
+    .unwrap();
+    assert_eq!(app.arrange_ui.step, 0);
+    assert_eq!(app.arrange_ui.viewport_start_step, 0);
 }
 
 #[test]
@@ -2170,16 +2172,11 @@ fn arrange_smooth_scrolloff_tracks_cursor_walk_follow_and_handoff() {
     app.arrange_ui.zoom = 2.0;
     assert_eq!(app.arrange_visible_bars(), 8);
 
-    // 1. Scroll forward bar-by-bar from bar 1 (idx 0): viewport holds at 0 through bar 6 (idx 5),
+    // 1. Walk cursor forward bar-by-bar from bar 1 (idx 0): viewport holds at 0 through bar 6 (idx 5),
     //    then glides +1 bar per bar keeping 2 bars of trailing lookahead.
     for bar in 0..10usize {
         if bar > 0 {
-            app.apply_pointer_op(crate::PointerOp::ScrollDeck {
-                deck: DeckKind::Arrange,
-                delta_x: 1.0,
-                delta_y: 0.0,
-            })
-            .unwrap();
+            app.set_arrange_cursor(None, (bar * 16) as u32);
         }
         let fv = app.frame_view(&AudioSnapshot::default(), "silent");
         let arr = fv
@@ -2199,13 +2196,8 @@ fn arrange_smooth_scrolloff_tracks_cursor_walk_follow_and_handoff() {
         );
     }
 
-    // 2. Reverse 1 bar (bar 10 -> bar 9): stays inside interior dead-zone (viewport unchanged).
-    app.apply_pointer_op(crate::PointerOp::ScrollDeck {
-        deck: DeckKind::Arrange,
-        delta_x: -1.0,
-        delta_y: 0.0,
-    })
-    .unwrap();
+    // 2. Reverse cursor 1 bar (bar 10 -> bar 9): stays inside interior dead-zone (viewport unchanged).
+    app.set_arrange_cursor(None, 8 * 16);
     let fv_back1 = app.frame_view(&AudioSnapshot::default(), "silent");
     let arr_back1 = fv_back1
         .decks
@@ -2242,7 +2234,7 @@ fn arrange_smooth_scrolloff_tracks_cursor_walk_follow_and_handoff() {
         assert_eq!(arr.page_start_step, bar.saturating_sub(5) * 16);
         last_start = arr.page_start_step;
     }
-    // Scrolling left 1 bar suspends Follow at playhead bar 12 (step 176 -> 160), staying inside dead-zone!
+    // Scrolling left 1 bar suspends Follow and pans viewport `-1` bar from `last_start` without moving `cursor_step`.
     app.apply_pointer_op(crate::PointerOp::ScrollDeck {
         deck: DeckKind::Arrange,
         delta_x: -1.0,
@@ -2262,9 +2254,11 @@ fn arrange_smooth_scrolloff_tracks_cursor_walk_follow_and_handoff() {
             _ => None,
         })
         .expect("arrange deck");
+    assert_eq!(arr_handoff.cursor_step, 0);
     assert_eq!(
-        arr_handoff.page_start_step, last_start,
-        "suspending Follow via scroll must hand off without snapping viewport"
+        arr_handoff.page_start_step,
+        last_start.saturating_sub(16),
+        "suspending Follow via scroll must hand off smoothly from live Follow viewport"
     );
 }
 

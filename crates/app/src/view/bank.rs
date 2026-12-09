@@ -1,16 +1,19 @@
-//! Semantic Bank deck view: sections strip (1..0), lane launchpad (q..p × 1..9), and material library.
-use crate::{App, BankMode, LANE_KEYS, SECTION_KEYS};
+//! Semantic Bank deck view: sections strip, lane launchpad, and material library.
+use crate::{App, LANE_KEYS, SECTION_KEYS};
 use cadence_core::live::Change;
 use cadence_core::material::{Id, Node, PhaseMode};
 
 #[derive(Clone, Debug)]
 pub struct BankDeckView {
-    pub mode: BankMode,
     pub jam_active: bool,
     pub zoomed: bool,
     pub staging_count: Option<usize>,
     pub selected_lane_idx: usize,
     pub selected_launch_idx: usize,
+    pub section_scroll: usize,
+    pub section_follow_active: bool,
+    pub part_scroll: usize,
+    pub part_follow_selection: bool,
     pub material_scroll: usize,
     pub material_follow_selection: bool,
     pub lane_scroll: usize,
@@ -168,6 +171,10 @@ impl App {
             let total_launches = all_launch.len();
             let launch_window_start = if total_launches <= BANK_VISIBLE_LAUNCH_SLOTS {
                 0
+            } else if !self.view_state.bank_part_follow_selection {
+                self.view_state
+                    .bank_part_scroll
+                    .min(total_launches - BANK_VISIBLE_LAUNCH_SLOTS)
             } else if index == selected_lane_idx {
                 let sel = self
                     .view_state
@@ -286,12 +293,15 @@ impl App {
         };
 
         BankDeckView {
-            mode: self.view_state.bank_mode,
             jam_active: self.is_jam(),
             zoomed: self.layout.zoomed(),
             staging_count: self.staging().map(<[_]>::len),
             selected_lane_idx,
             selected_launch_idx: self.view_state.bank_launch_idx,
+            section_scroll: self.view_state.bank_section_scroll,
+            section_follow_active: self.view_state.bank_section_follow_active,
+            part_scroll: self.view_state.bank_part_scroll,
+            part_follow_selection: self.view_state.bank_part_follow_selection,
             material_scroll: self.view_state.bank_material_scroll,
             material_follow_selection: self.view_state.bank_material_follow_selection,
             lane_scroll: self.view_state.bank_lane_scroll,

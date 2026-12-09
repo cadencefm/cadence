@@ -930,7 +930,7 @@ fn fuzzy_action_palette_search_dynamic_items_and_jam_resume() {
     assert_eq!(app.mode_name(), "STUDIO");
 
     // 2. Open via `:`, type `"preset"` -> fuzzy matches Browse Instrument Presets!
-    app.press_keys([cadence_app::KeyStep::text(":preset")])
+    app.press_keys([cadence_app::KeyStep::text("`preset")])
         .unwrap();
     let pr_pal = app.palette_view().unwrap();
     assert!(pr_pal.items[0].label.contains("Preset"));
@@ -946,7 +946,7 @@ fn fuzzy_action_palette_search_dynamic_items_and_jam_resume() {
         ChannelRef::Channel(id) => app.channel(id).unwrap().inserts.len(),
     };
     app.press_keys([
-        cadence_app::KeyStep::text(":reverb"),
+        cadence_app::KeyStep::text("`reverb"),
         cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap();
@@ -964,7 +964,7 @@ fn fuzzy_action_palette_search_dynamic_items_and_jam_resume() {
     // 4. Fuzzy search `"arm take"` -> arms take recording!
     assert!(!app.takes().armed);
     app.press_keys([
-        cadence_app::KeyStep::text(":arm take"),
+        cadence_app::KeyStep::text("`arm take"),
         cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap();
@@ -990,7 +990,7 @@ fn fuzzy_action_palette_search_dynamic_items_and_jam_resume() {
     })
     .unwrap();
     app.press_keys([
-        cadence_app::KeyStep::text(":jump bridge"),
+        cadence_app::KeyStep::text("`jump bridge"),
         cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap();
@@ -1002,7 +1002,7 @@ fn fuzzy_action_palette_search_dynamic_items_and_jam_resume() {
 
     // 6. Unmatched query closes Palette cleanly with an informative status.
     let bpm_before = app.project().bpm;
-    app.press_keys([cadence_app::KeyStep::text(":zzzxxyy_no_such_action")])
+    app.press_keys([cadence_app::KeyStep::text("`zzzxxyy_no_such_action")])
         .unwrap();
     let unmatched = app.palette_view().unwrap();
     assert!(unmatched.items.is_empty());
@@ -1082,7 +1082,7 @@ fn palette_static_and_dynamic_entries_cover_all_actions() {
     let mut app = App::new_in_memory(p, "palette_parity.json".into()).unwrap();
 
     // Verify all required static & dynamic Palette labels exist and use keyboard shortcut labels.
-    app.press_keys([cadence_app::KeyStep::text(":")]).unwrap();
+    app.press_keys([cadence_app::KeyStep::text("`")]).unwrap();
     let all_items = app.palette_view().unwrap().items;
     let labels: Vec<&str> = all_items.iter().map(|i| i.label.as_str()).collect();
     for expected in [
@@ -1130,14 +1130,14 @@ fn palette_static_and_dynamic_entries_cover_all_actions() {
 
     // 3. Execute dynamic entries (`Open Effect`, `Open Channel`, `Open Modulation`, `Inspect Lane`, `Open Lane`).
     app.press_keys([
-        cadence_app::KeyStep::text(":Open Effect: WarmthDrive"),
+        cadence_app::KeyStep::text("`Open Effect: WarmthDrive"),
         cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap();
     assert!(matches!(app.detail(), cadence_app::Detail::Effect(_)));
 
     app.press_keys([
-        cadence_app::KeyStep::text(":Open Channel: Master"),
+        cadence_app::KeyStep::text("`Open Channel: Master"),
         cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap();
@@ -1147,7 +1147,7 @@ fn palette_static_and_dynamic_entries_cover_all_actions() {
     );
 
     app.press_keys([
-        cadence_app::KeyStep::text(":Open Modulation: LeadGainMod"),
+        cadence_app::KeyStep::text("`Open Modulation: LeadGainMod"),
         cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap();
@@ -1156,14 +1156,14 @@ fn palette_static_and_dynamic_entries_cover_all_actions() {
 
     let first_lane_name = app.project().lanes[0].name.clone();
     app.press_keys([
-        cadence_app::KeyStep::text(format!(":Inspect Lane: {first_lane_name}")),
+        cadence_app::KeyStep::text(format!("`Inspect Lane: {first_lane_name}")),
         "Enter".into(),
     ])
     .unwrap();
     assert!(matches!(app.detail(), cadence_app::Detail::Lane(_)));
 
     app.press_keys([
-        cadence_app::KeyStep::text(format!(":Open Lane: {first_lane_name}")),
+        cadence_app::KeyStep::text(format!("`Open Lane: {first_lane_name}")),
         "Enter".into(),
     ])
     .unwrap();

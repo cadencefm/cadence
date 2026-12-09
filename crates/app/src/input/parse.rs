@@ -114,6 +114,7 @@ pub fn parse_key_stroke(input: &str) -> Result<KeyEvent> {
             KeyCode::BackTab
         }
         "backspace" | "bksp" | "bs" => KeyCode::Backspace,
+        "delete" | "del" => KeyCode::Delete,
         "space" => KeyCode::Char(' '),
         "up" => KeyCode::Up,
         "down" => KeyCode::Down,
@@ -138,6 +139,7 @@ pub fn format_key_stroke(code: KeyCode, modifiers: KeyModifiers) -> String {
             KeyCode::Enter => "Enter".into(),
             KeyCode::Esc => "Esc".into(),
             KeyCode::Backspace => "Backspace".into(),
+            KeyCode::Delete => "Delete".into(),
             KeyCode::Tab => "Tab".into(),
             KeyCode::BackTab => "BackTab".into(),
             KeyCode::Up => "Up".into(),
@@ -167,6 +169,7 @@ pub fn format_key_stroke(code: KeyCode, modifiers: KeyModifiers) -> String {
         KeyCode::Enter => out.push_str("Enter"),
         KeyCode::Esc => out.push_str("Esc"),
         KeyCode::Backspace => out.push_str("Backspace"),
+        KeyCode::Delete => out.push_str("Delete"),
         KeyCode::Tab => out.push_str("Tab"),
         KeyCode::BackTab => {
             if modifiers == KeyModifiers::SHIFT {

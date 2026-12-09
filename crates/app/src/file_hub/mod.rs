@@ -1,4 +1,4 @@
-//! Tabbed Project & File Hub (`gf`, `Ctrl+Shift+o`, `Ctrl+Shift+s`, `Ctrl+Shift+e`):
+//! Tabbed Project & File Hub (`Ctrl+F`, `Ctrl+Shift+O`, `Ctrl+Shift+S`, `Ctrl+Shift+E`):
 //! Quick Open (New/Recent/Examples/Takes), dedicated Browse directory manager,
 //! Save & Portable Bundle exporter, `.rbs` & Preset importer, and Master / Per-Channel
 //! Stems WAV exporter — 100% pure data (native OS dialogs stay behind `HostBridge` via
@@ -190,6 +190,7 @@ pub(crate) struct FileHubState {
     pub dir: PathBuf,
     pub entries: Vec<FileHubEntry>,
     pub cursor: usize,
+    pub scroll_offset: Option<usize>,
     pub query: String,
     pub searching: bool,
     pub editing_field: Option<String>,
@@ -288,6 +289,7 @@ impl App {
             dir,
             entries: Vec::new(),
             cursor: 0,
+            scroll_offset: None,
             query: String::new(),
             searching: false,
             editing_field: None,
@@ -357,7 +359,7 @@ impl App {
         if let Some(hub) = self.overlays.file_hub_mut() {
             hub.cursor = 5;
         }
-        self.status = "File Hub · Save Take As · e edit path · F Finder · Enter write".into();
+        self.status = "File Hub · Save Take As · Click or Enter write · F Finder".into();
     }
 
     /// Open File Hub on the Import tab focused on discovered Filter Groove Banks when present.
@@ -405,7 +407,7 @@ impl App {
             hub.cursor = 4;
         }
         self.status =
-            "File Hub · Save Active MIDI Profile · e edit path · F Finder · Enter write".into();
+            "File Hub · Save Active MIDI Profile · Click or Enter write · F Finder".into();
     }
 
     pub fn record_export_summary(&mut self, summary: ExportSummary) {

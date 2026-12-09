@@ -8,9 +8,7 @@
 
 use super::{RadialCommand, RadialLeader, RadialPetal, RadialRing};
 use crate::layout::DeckKind;
-use crate::{
-    App, ArrangeView, BankMode, DevicesTab, GraphMode, ObjectStageMode, RackTab, StageChoice,
-};
+use crate::{App, ArrangeView, DevicesTab, GraphMode, ObjectStageMode, RackTab, StageChoice};
 use cadence_core::material::NodeBody;
 use cadence_core::params::ValueMode;
 
@@ -518,20 +516,12 @@ impl App {
             }
             DeckKind::Bank | DeckKind::Sample => {
                 let is_sample = active_deck == DeckKind::Sample;
-                let cur_bank = self.view_state.bank_mode;
                 let petals = vec![
                     RadialPetal::action(
                         'w',
-                        "Launch Matrix",
-                        RadialCommand::SetBankMode(BankMode::Launch),
-                        (!is_sample && cur_bank == BankMode::Launch).then(|| "ACTIVE".into()),
-                        false,
-                    ),
-                    RadialPetal::action(
-                        'e',
-                        "Material Library",
-                        RadialCommand::SetBankMode(BankMode::Material),
-                        (!is_sample && cur_bank == BankMode::Material).then(|| "ACTIVE".into()),
+                        "Bank (Launch & Material)",
+                        RadialCommand::GoDeck(DeckKind::Bank),
+                        (!is_sample).then(|| "ACTIVE".into()),
                         false,
                     ),
                     RadialPetal::action(

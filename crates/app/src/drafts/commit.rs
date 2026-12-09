@@ -624,6 +624,7 @@ impl App {
                 })
                 .collect(),
             selected: Some(self.overlays.create_cursor().min(CREATE_CHOICES.len() - 1)),
+            scroll_offset: None,
             summary: "Choose a type; the pending form is cancellable and commits once.".into(),
             preview: Vec::new(),
             error: None,

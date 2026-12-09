@@ -50,6 +50,8 @@ pub struct ArrangeDeckView {
     pub sections: Vec<SectionBand>,
     pub pending_edit_bars: Vec<u64>,
     pub lanes: Vec<ArrangeLaneRow>,
+    pub selected_box: Option<((usize, usize), (u32, u32))>,
+    pub selected_placements: Vec<Id>,
     pub evaluated: Option<ArrangeEvaluatedView>,
 }
 
@@ -355,6 +357,11 @@ impl App {
                             let under_cursor = Some(lane.id) == self.selected_lane
                                 && played.covers(u64::from(self.arrange_ui.step));
                             let played_id = played.id();
+                            let in_multi = self
+                                .view_state
+                                .arrange_selection
+                                .selected_placements
+                                .contains(&played_id);
                             let cursor_item = item_under_cursor == Some(played_id);
                             let section = played
                                 .instance
@@ -378,10 +385,11 @@ impl App {
                                     },
                                     has_exceptions: !p.exceptions.is_empty(),
                                     is_silence: false,
-                                    selected: match played.instance {
-                                        None => Some(p.id) == self.selected_placement,
-                                        Some(_) => under_cursor,
-                                    },
+                                    selected: in_multi
+                                        || match played.instance {
+                                            None => Some(p.id) == self.selected_placement,
+                                            Some(_) => under_cursor,
+                                        },
                                     linked: played.sheet == Sheet::Section
                                         && cursor_item
                                         && !under_cursor,
@@ -401,7 +409,7 @@ impl App {
                                     phase_restart: false,
                                     has_exceptions: false,
                                     is_silence: true,
-                                    selected: under_cursor,
+                                    selected: in_multi || under_cursor,
                                     linked: played.sheet == Sheet::Section
                                         && cursor_item
                                         && !under_cursor,
@@ -687,6 +695,19 @@ impl App {
             None
         };
 
+        let selected_box = self
+            .view_state
+            .arrange_selection
+            .box_rows
+            .zip(self.view_state.arrange_selection.box_steps);
+        let selected_placements: Vec<Id> = self
+            .view_state
+            .arrange_selection
+            .selected_placements
+            .iter()
+            .copied()
+            .collect();
+
         ArrangeDeckView {
             mode: self.arrange_ui.view,
             zoom: self.arrange_effective_zoom(),
@@ -711,6 +732,8 @@ impl App {
             sections,
             pending_edit_bars: self.pending_edit_bars(),
             lanes,
+            selected_box,
+            selected_placements,
             evaluated,
         }
     }

@@ -94,10 +94,26 @@ pub fn draw_param_pill_strip(
     dl: &mut DisplayList,
     area: Rect,
     controls: &[ControlView],
-    cursor: usize,
+    _cursor: usize,
     domain: ControlHitDomain,
     focused: bool,
     _mode: UiModeKind,
+    theme: &Theme,
+) {
+    draw_pod_control_grid(dl, area, controls, domain, None, focused, theme);
+}
+
+/// Draw a responsive wrapping grid of rotary dials & discrete selector switches inside a semantic
+/// pod or Quick Strip module card (highlighting cells strictly during active exact value entry or
+/// MIDI Learn — never drawing a passive idle `control_cursor == 0` focus box).
+#[allow(clippy::too_many_arguments)]
+pub fn draw_pod_control_grid(
+    dl: &mut DisplayList,
+    area: Rect,
+    controls: &[ControlView],
+    domain: ControlHitDomain,
+    max_cols: Option<usize>,
+    focused: bool,
     theme: &Theme,
 ) {
     if area.is_empty() || controls.is_empty() {
@@ -107,16 +123,23 @@ pub fn draw_param_pill_strip(
         let s = theme.ui_scale().clamp(0.85, 1.50);
         let gap_x = (5.0 * s).round().max(4.0);
         let gap_y = (4.0 * s).round().max(3.0);
-        let min_col_w = param_knob_min_col_width(theme);
+        let min_col_w = if max_cols.is_some() {
+            theme.scale_px(64.0).clamp(56.0, 96.0)
+        } else {
+            param_knob_min_col_width(theme)
+        };
         let count = controls.len();
-        let cols = (((area.w + gap_x) / (min_col_w + gap_x)).floor() as usize).clamp(1, count);
+        let fit_cols = (((area.w + gap_x) / (min_col_w + gap_x)).floor() as usize).clamp(1, count);
+        let cols = max_cols
+            .map_or(fit_cols, |mc| fit_cols.min(mc.max(1)))
+            .clamp(1, count);
         let rows = count.div_ceil(cols).max(1);
 
         let max_col_w = theme.scale_px(136.0);
         let cell_w = ((area.w - gap_x * cols.saturating_sub(1) as f32) / cols as f32)
-            .clamp(48.0, max_col_w.max(min_col_w));
+            .clamp(46.0, max_col_w.max(min_col_w));
         let raw_cell_h = (area.h - gap_y * rows.saturating_sub(1) as f32) / rows as f32;
-        let cell_h = raw_cell_h.clamp(34.0, param_pill_strip_height(theme) + 4.0);
+        let cell_h = raw_cell_h.clamp(32.0, param_pill_strip_height(theme) + 6.0);
 
         let label_font = (theme.font.small - 1.0).max(9.0);
         let val_font = (theme.font.small - 0.5).max(9.5);
@@ -133,10 +156,20 @@ pub fn draw_param_pill_strip(
             }
             let cx = area.x + c as f32 * (cell_w + gap_x);
             let rect = Rect::new(cx, cy, cell_w, cell_h.min((area.bottom() - cy).max(28.0)));
-            let selected = ctrl.selected || ctrl.control_index == cursor;
+            let active_highlight = ctrl.active_edit || ctrl.midi_learning;
 
             draw_param_grid_cell(
-                dl, rect, ctrl, selected, focused, s, label_font, val_font, badge_font, lcw, vcw,
+                dl,
+                rect,
+                ctrl,
+                active_highlight,
+                focused,
+                s,
+                label_font,
+                val_font,
+                badge_font,
+                lcw,
+                vcw,
                 theme,
             );
             dl.push_hit_rect(rect, domain.hit_target(ctrl.control_index));

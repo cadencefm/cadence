@@ -10,6 +10,7 @@ mod reverb;
 mod time;
 
 use crate::chrome::{draw_deck_frame_with_badge_hit, DeckFrameSpec};
+use crate::decks::instrument::cards::{draw_semantic_pods_row, semantic_pods_height};
 use crate::decks::object::ControlHitDomain;
 pub(super) use crate::decks::vis::{
     draw_card_panel, draw_control_handle, draw_curve_corridor, draw_freq_ticks_and_grid,
@@ -19,10 +20,10 @@ pub(super) use crate::display::{build_curve_pts, sample_curve_y};
 use crate::display::{DisplayList, Rect, TextAlign};
 use crate::hit::{EffectHit, HitTarget};
 use crate::theme::{Color, Theme};
-use crate::widgets::{
-    draw_param_pill_strip, param_knob_grid_height, GrMeter, MeterOrientation, VStack,
+use crate::widgets::{draw_param_pill_strip, GrMeter, MeterOrientation};
+use cadence_app::view::{
+    ControlPodView, ControlView, EffectDeckView, EffectVisualView, UiModeKind,
 };
-use cadence_app::view::{ControlView, EffectDeckView, EffectVisualView, UiModeKind};
 
 pub fn draw_effect(
     dl: &mut DisplayList,
@@ -83,30 +84,37 @@ pub fn draw_effect(
             return;
         }
 
-        let mut stack = VStack::new(body, 0.0);
-        let knob_controls: Vec<ControlView> = view
-            .controls
-            .iter()
-            .filter(|c| !c.is_chain_item)
-            .cloned()
-            .collect();
-        let param_h =
-            param_knob_grid_height(knob_controls.len(), stack.width(), stack.remaining(), theme);
-        if !knob_controls.is_empty() && param_h > 0.0 && stack.remaining() >= param_h + 64.0 {
-            let pill_row = stack.take(param_h);
-            draw_param_pill_strip(
-                dl,
-                pill_row,
-                &knob_controls,
-                view.control_cursor,
-                ControlHitDomain::Effect,
-                focused,
-                mode,
-                theme,
-            );
-            stack.spacer(5.0);
-        }
-        let vis_area = stack.take_remaining();
+        let fallback_pods: Vec<ControlPodView>;
+        let pods_slice: &[ControlPodView] = if !view.pods.is_empty() {
+            &view.pods
+        } else {
+            let knob_controls: Vec<ControlView> = view
+                .controls
+                .iter()
+                .filter(|c| !c.is_chain_item)
+                .cloned()
+                .collect();
+            fallback_pods = if knob_controls.is_empty() {
+                Vec::new()
+            } else {
+                vec![ControlPodView {
+                    title: "PARAMETERS",
+                    controls: knob_controls,
+                }]
+            };
+            &fallback_pods
+        };
+
+        let pods_h = semantic_pods_height(pods_slice, body.w, body.h, theme);
+        let (vis_area, pods_area) = if pods_h > 0.0 && body.h >= pods_h + 64.0 {
+            let vh = (body.h - pods_h - 5.0).max(56.0);
+            (
+                Rect::new(body.x, body.y, body.w, vh),
+                Some(Rect::new(body.x, body.y + vh + 5.0, body.w, pods_h)),
+            )
+        } else {
+            (body, None)
+        };
 
         match &view.visual {
             EffectVisualView::Eq { .. } => {
@@ -134,6 +142,17 @@ pub fn draw_effect(
                 reverb::draw_reverb_visual(dl, vis_area, &view.visual, bypassed, theme);
             }
             EffectVisualView::Missing => unreachable!(),
+        }
+
+        if let Some(p_rect) = pods_area {
+            draw_semantic_pods_row(
+                dl,
+                p_rect,
+                pods_slice,
+                ControlHitDomain::Effect,
+                focused,
+                theme,
+            );
         }
     });
 }

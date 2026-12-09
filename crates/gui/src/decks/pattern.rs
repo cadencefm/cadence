@@ -62,7 +62,7 @@ impl PianoRollPitchLayout {
         focused_midi: Option<u8>,
         pitch_scroll: isize,
     ) -> Self {
-        let (lo, hi) = pitch_range;
+        let (mut lo, mut hi) = pitch_range;
         let rows = (hi.saturating_sub(lo) as usize + 1).max(1);
         let vz = if v_zoom.is_finite() && v_zoom > 0.0 {
             v_zoom.clamp(0.5, 2.5)
@@ -86,7 +86,20 @@ impl PianoRollPitchLayout {
         } else {
             max_top / 2
         };
-        let top_row = (base_top as isize + pitch_scroll).clamp(0, max_top as isize) as usize;
+        let raw_top = base_top as isize + pitch_scroll;
+        let top_row = if raw_top < 0 {
+            let shift_up = ((-raw_top) as usize).min((127_u8.saturating_sub(hi)) as usize) as u8;
+            lo = lo.saturating_add(shift_up);
+            hi = hi.saturating_add(shift_up);
+            0
+        } else if raw_top > max_top as isize {
+            let shift_down = ((raw_top - max_top as isize) as usize).min(lo as usize) as u8;
+            lo = lo.saturating_sub(shift_down);
+            hi = hi.saturating_sub(shift_down);
+            max_top
+        } else {
+            raw_top as usize
+        };
         Self {
             lo,
             hi,
@@ -191,7 +204,7 @@ pub fn draw_pattern_with_zoom_and_scroll(
         if view.empty {
             dl.text(
                 inner.inset(12.0, 12.0),
-                "No pattern selected  ·  press C to create material, or 5 to browse Bank",
+                "No pattern selected  ·  Click a row in Bank or press C to create material",
                 theme.font.body,
                 false,
                 theme.text.muted,
@@ -1156,6 +1169,32 @@ fn draw_notes_roll(
     dl.with_clip(grid, |dl| {
         dl.push_hit_rect(grid, HitTarget::Pattern(PatternHit::PianoRollBody));
 
+        if let (Some((s0, s1)), Some((m0, m1))) =
+            (view.selected_step_range, view.selected_pitch_range)
+        {
+            let page_end = view.page_start + view.page_steps;
+            if s1 >= view.page_start && s0 < page_end && m1 >= lo && m0 <= hi {
+                let cs0 = s0.max(view.page_start) - view.page_start;
+                let cs1 = s1.min(page_end.saturating_sub(1)) - view.page_start;
+                let bx0 = grid.x + cs0 as f32 * step_w;
+                let bx1 = grid.x + (cs1 + 1) as f32 * step_w;
+                let by0 = pitch_layout.y_for_midi(m1.clamp(lo, hi)).max(grid.y);
+                let by1 = (pitch_layout.y_for_midi(m0.clamp(lo, hi)) + row_h).min(grid.bottom());
+                if bx1 > bx0 + 1.0 && by1 > by0 + 1.0 {
+                    let box_r = Rect::new(bx0, by0, bx1 - bx0, by1 - by0);
+                    dl.fill(box_r, theme.translucent_tint(theme.accent.focus, 0.14));
+                    draw_dashed_rect_outline(
+                        dl,
+                        box_r,
+                        1.0,
+                        theme.subtle_border(theme.accent.focus),
+                        4.0,
+                        3.0,
+                    );
+                }
+            }
+        }
+
         // 1. Pitched sibling-lane ghost capsules softly behind foreground notes.
         if ghosts_visible && !has_zones {
             let ghost_fill = theme.translucent_tint(theme.badges.pointer, 0.30);
@@ -1275,6 +1314,10 @@ fn draw_notes_roll(
                         fill_top = theme.dimmed(fill_top, 0.78);
                         fill_bot = theme.dimmed(fill_bot, 0.78);
                     }
+                    let multi_sel = view
+                        .selected_notes
+                        .binary_search(&(ev.step_index, ev.midi))
+                        .is_ok();
                     let (border_col, border_w, glow) = if ev.focused_voice && view.insert_mode {
                         (theme.focus_ring(theme.accent.playhead), 2.0, 0.34)
                     } else if ev.focused_voice && view.edit_mode {
@@ -1283,7 +1326,7 @@ fn draw_notes_roll(
                             2.0,
                             theme.glow.edit_border.max(0.32),
                         )
-                    } else if ev.focused_voice {
+                    } else if ev.focused_voice || multi_sel {
                         (
                             theme.focus_ring(theme.accent.focus),
                             2.0,
@@ -1393,6 +1436,10 @@ fn draw_notes_roll(
                             fill_top = theme.dimmed(fill_top, 0.78);
                             fill_bot = theme.dimmed(fill_bot, 0.78);
                         }
+                        let multi_sel = view
+                            .selected_notes
+                            .binary_search(&(st.step_index, v.midi))
+                            .is_ok();
                         let (border_col, border_w, glow) = if v.selected && view.insert_mode {
                             (theme.focus_ring(theme.accent.playhead), 2.0, 0.32)
                         } else if v.selected && view.edit_mode {
@@ -1401,7 +1448,7 @@ fn draw_notes_roll(
                                 2.0,
                                 theme.glow.edit_border.max(0.28),
                             )
-                        } else if v.selected {
+                        } else if v.selected || multi_sel {
                             (
                                 theme.focus_ring(theme.accent.focus),
                                 2.0,
@@ -2283,6 +2330,10 @@ fn draw_rhythm_pads(
             pad_h,
         );
         let hit = is_step_sounding(&view.playheads, st.step_index, 1.0);
+        let in_span = view
+            .selected_step_range
+            .is_some_and(|(s0, s1)| st.step_index >= s0 && st.step_index <= s1);
+        let pad_sel = st.selected || in_span;
         let sel_col = theme.focus_ring(theme.accent.focus);
         let (fill_top, fill_bot, border, glow) = if st.active {
             let base = if hit {
@@ -2293,14 +2344,18 @@ fn draw_rhythm_pads(
             (
                 theme.lit_accent(base, 0.16),
                 theme.shaded_accent(base, 0.82),
-                if st.selected { sel_col } else { accent },
+                if pad_sel { sel_col } else { accent },
                 if hit { theme.glow.active_note } else { 0.18 },
             )
         } else {
             (
-                theme.surface.elevated,
+                if in_span {
+                    theme.tint_surface(theme.accent.focus, 0.22)
+                } else {
+                    theme.surface.elevated
+                },
                 theme.surface.recessed,
-                if st.selected {
+                if pad_sel {
                     sel_col
                 } else if is_beat {
                     theme.grid_line(true)
@@ -2324,7 +2379,7 @@ fn draw_rhythm_pads(
             r,
             QuadStyle::gradient(fill_top, fill_bot)
                 .with_radius(theme.radii.pill)
-                .with_border(border, if st.selected { 2.0 } else { 1.0 })
+                .with_border(border, if pad_sel { 2.0 } else { 1.0 })
                 .with_emissive(glow),
         );
         if st.active {
@@ -2512,6 +2567,26 @@ fn draw_value_curve(
             );
         }
 
+        if let Some((s0, s1)) = view.selected_step_range {
+            let page_end = view.page_start + view.page_steps;
+            if s1 >= view.page_start && s0 < page_end {
+                let cs0 = s0.max(view.page_start) - view.page_start;
+                let cs1 = s1.min(page_end.saturating_sub(1)) - view.page_start;
+                let sx0 = map_x(cs0 as f64);
+                let sx1 = map_x((cs1 + 1) as f64);
+                if sx1 > sx0 + 1.0 {
+                    dl.panel(
+                        Rect::new(sx0, plot.y + 2.0, sx1 - sx0, (plot.h - 4.0).max(2.0)),
+                        theme.translucent_tint(theme.accent.focus, 0.14),
+                        theme.subtle_border(theme.accent.focus),
+                        2.0,
+                        1.0,
+                        0.04,
+                    );
+                }
+            }
+        }
+
         // Cursor column marker.
         if view.cursor >= view.page_start && view.cursor < view.page_start + view.page_steps {
             let cx = map_x((view.cursor - view.page_start) as f64);
@@ -2537,7 +2612,11 @@ fn draw_value_curve(
         for &(rx, v) in points {
             let px = map_x(rx);
             let py = map_y(v);
-            let is_cur = (rx - cursor_rel).abs() < 0.01;
+            let abs_step = (view.page_start as f64 + rx).round() as usize;
+            let in_span = view
+                .selected_step_range
+                .is_some_and(|(s0, s1)| abs_step >= s0 && abs_step <= s1);
+            let is_cur = (rx - cursor_rel).abs() < 0.01 || in_span;
             let is_lit = view.playheads.iter().any(|ph| {
                 let abs_pos = view.page_start as f64 + rx;
                 (ph.position - abs_pos).abs() < 0.75
@@ -2718,6 +2797,9 @@ mod tests {
             sources: Vec::new(),
             consumers: Vec::new(),
             source_previews: Vec::new(),
+            selected_step_range: None,
+            selected_pitch_range: None,
+            selected_notes: Vec::new(),
             content,
         }
     }

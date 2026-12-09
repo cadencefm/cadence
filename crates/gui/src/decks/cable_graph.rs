@@ -1,7 +1,7 @@
 //! Reusable GPU multi-column node-and-cable graph renderer (SPOT).
 //!
 //! Composed by both:
-//! - [`crate::decks::graph`] (Project Signal Graph `gG`), and
+//! - [`crate::decks::graph`] (Project Signal Graph), and
 //! - [`crate::decks::instrument`] (Eurorack Rack `Patchbay` tab).
 //!
 //! Renders left-to-right signal-flow columns with overflow scroll regions (`▲ N above` /
@@ -221,6 +221,10 @@ pub struct CableGraph<'a> {
     pub zoom_h: f32,
     /// Vertical card height/gap zoom scale (`1.0` preserves default layout identically).
     pub zoom_v: f32,
+    /// Optional decoupled horizontal column scroll anchor (pans columns without mutating `selected_col`).
+    pub col_scroll: Option<usize>,
+    /// Optional decoupled vertical row scroll offset (pans overflowing column rows without mutating `selected_row`).
+    pub row_scroll: Option<usize>,
 }
 
 impl<'a> CableGraph<'a> {
@@ -238,6 +242,8 @@ impl<'a> CableGraph<'a> {
             canvas_hit: None,
             zoom_h: 1.0,
             zoom_v: 1.0,
+            col_scroll: None,
+            row_scroll: None,
         }
     }
 
@@ -249,6 +255,16 @@ impl<'a> CableGraph<'a> {
     pub const fn with_zoom(mut self, zoom_h: f32, zoom_v: f32) -> Self {
         self.zoom_h = zoom_h;
         self.zoom_v = zoom_v;
+        self
+    }
+
+    pub const fn with_scroll(
+        mut self,
+        col_scroll: Option<usize>,
+        row_scroll: Option<usize>,
+    ) -> Self {
+        self.col_scroll = col_scroll;
+        self.row_scroll = row_scroll;
         self
     }
 }
@@ -427,19 +443,32 @@ pub fn draw_cable_graph(dl: &mut DisplayList, canvas: Rect, graph: &CableGraph<'
         } else {
             0.0
         };
-        let (col_w, gap_x, scroll_x) = if (zoom_h - 1.0).abs() <= 1e-4 {
+        let (col_w, gap_x, scroll_x) = if (zoom_h - 1.0).abs() <= 1e-4 && graph.col_scroll.is_none()
+        {
             (base_col_w, base_gap_x, 0.0)
         } else {
-            let cw = (base_col_w * zoom_h).clamp(72.0, (usable_w * 0.65).max(120.0));
+            let cw = if (zoom_h - 1.0).abs() <= 1e-4 {
+                base_col_w
+            } else {
+                (base_col_w * zoom_h).clamp(72.0, (usable_w * 0.65).max(120.0))
+            };
             let gx = if col_count > 1 {
-                (base_gap_x * zoom_h).clamp(12.0, 220.0)
+                if (zoom_h - 1.0).abs() <= 1e-4 {
+                    base_gap_x
+                } else {
+                    (base_gap_x * zoom_h).clamp(12.0, 220.0)
+                }
             } else {
                 0.0
             };
             let total_w = col_count as f32 * cw + col_count.saturating_sub(1) as f32 * gx;
             let sx = if total_w > usable_w {
-                let sel_c = graph.selected_col.unwrap_or(0).min(col_count - 1);
-                let sel_center = sel_c as f32 * (cw + gx) + cw * 0.5;
+                let focus_c = graph
+                    .col_scroll
+                    .or(graph.selected_col)
+                    .unwrap_or(0)
+                    .min(col_count - 1);
+                let sel_center = focus_c as f32 * (cw + gx) + cw * 0.5;
                 (sel_center - usable_w * 0.5).clamp(0.0, total_w - usable_w)
             } else {
                 0.0
@@ -460,6 +489,7 @@ pub fn draw_cable_graph(dl: &mut DisplayList, canvas: Rect, graph: &CableGraph<'
                 has_inline_pills,
                 graph.selected_col == Some(c),
                 graph.selected_row,
+                graph.row_scroll,
                 zoom_v,
             );
             for (slot, node) in slots.iter_mut().zip(&col.nodes) {
@@ -643,12 +673,14 @@ pub fn draw_cable_graph(dl: &mut DisplayList, canvas: Rect, graph: &CableGraph<'
     });
 }
 
+#[allow(clippy::too_many_arguments)]
 fn layout_column(
     crect: Rect,
     node_count: usize,
     has_inline_pills: bool,
     is_selected_col: bool,
     selected_row: usize,
+    row_scroll: Option<usize>,
     zoom_v: f32,
 ) -> (ColLayout, Vec<NodeSlot>) {
     let full_body = Rect::new(crect.x, crect.y + 22.0, crect.w, (crect.h - 26.0).max(1.0));
@@ -706,7 +738,14 @@ fn layout_column(
 
     let max_visible = ((cards_body.h + gap_y) / (min_h + gap_y)).floor().max(1.0) as usize;
     let vis_count = node_count.min(max_visible);
-    let start_idx = if is_selected_col {
+    let max_start = node_count.saturating_sub(vis_count);
+    let start_idx = if let Some(scroll_row) = row_scroll {
+        if node_count > vis_count {
+            scroll_row.min(max_start)
+        } else {
+            0
+        }
+    } else if is_selected_col {
         crate::display::centered_window_start(selected_row, node_count, vis_count)
     } else {
         0

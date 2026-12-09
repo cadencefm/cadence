@@ -43,6 +43,7 @@ pub fn from_winit(event: &WinitKeyEvent, mods: ModifiersState) -> Option<KeyEven
                     KeyCode::Backspace
                 }
             }
+            NamedKey::Delete => KeyCode::Delete,
             NamedKey::Tab => {
                 if mods.control_key() && event.physical_key == PhysicalKey::Code(PhysicalCode::KeyI)
                 {

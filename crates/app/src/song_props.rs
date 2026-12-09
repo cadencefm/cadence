@@ -1,4 +1,4 @@
-//! Song / Project Properties modal (`gP` and Action Palette):
+//! Song / Project Properties modal (`Cmd/Ctrl+I` and Action Palette):
 //! Title, Tempo (BPM), Key Root, Scale (13-scale `cadence_core::music::NAMED_SCALES` SPOT),
 //! the harmony and feel every lane inherits, Length (Bars), End Rule, and Project Live
 //! Timing — all landing cleanly on the `u` undo stack.
@@ -60,6 +60,7 @@ impl SongPropRow {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct SongPropertiesState {
     pub cursor: usize,
+    pub scroll_offset: Option<usize>,
     pub title_buf: Option<String>,
     pub editing_values: bool,
 }
@@ -77,6 +78,7 @@ pub struct SongPropRowView {
 #[derive(Clone, Debug)]
 pub struct SongPropertiesView {
     pub rows: Vec<SongPropRowView>,
+    pub scroll_offset: Option<usize>,
     pub title_editing: Option<String>,
     pub dirty: bool,
     pub summary: String,
@@ -86,6 +88,7 @@ impl App {
     pub(crate) fn open_song_properties(&mut self, initial_row: SongPropRow, edit_title: bool) {
         let mut state = SongPropertiesState {
             cursor: initial_row.index(),
+            scroll_offset: None,
             title_buf: None,
             editing_values: false,
         };
@@ -291,6 +294,7 @@ impl App {
         );
         Some(SongPropertiesView {
             rows,
+            scroll_offset: state.scroll_offset,
             title_editing: state.title_buf.clone(),
             dirty: self.dirty(),
             summary,

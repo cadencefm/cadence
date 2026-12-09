@@ -39,6 +39,7 @@ pub struct BrowserView {
     pub filtered: usize,
     pub first: usize,
     pub selected: usize,
+    pub scroll_offset: Option<usize>,
     pub entries: Vec<BrowserEntryView>,
     pub loading: bool,
     pub error: Option<String>,
@@ -107,6 +108,7 @@ pub(super) struct BrowserState {
     target: BrowserTarget,
     origin: Navigation,
     pub(super) searching: bool,
+    pub(crate) scroll_offset: Option<usize>,
     selected_path: Option<PathBuf>,
     sample: Option<Arc<SampleData>>,
     error: Option<String>,
@@ -129,7 +131,9 @@ impl App {
     pub fn browser_view(&self) -> Option<BrowserView> {
         let state = self.overlays.browser()?;
         let selected = self.assets.library.cursor;
-        let first = selected.saturating_sub(30);
+        let anchor = state.scroll_offset.unwrap_or(selected);
+        let first = anchor.saturating_sub(30);
+        let local_scroll = state.scroll_offset.map(|off| off.saturating_sub(first));
         let entries = self
             .assets
             .library
@@ -196,6 +200,7 @@ impl App {
             filtered: self.assets.library.filtered_count(),
             first,
             selected,
+            scroll_offset: local_scroll,
             entries,
             loading: state.loading,
             error: state.error.clone(),
@@ -318,6 +323,7 @@ impl App {
             target,
             origin,
             searching: false,
+            scroll_offset: None,
             selected_path: None,
             sample: None,
             error: None,
@@ -507,11 +513,17 @@ impl App {
         Ok(out)
     }
     pub(crate) fn browser_move(&mut self, delta: isize) -> Result<Outcome> {
+        if let Some(b) = self.overlays.browser_mut() {
+            b.scroll_offset = None;
+        }
         self.assets.library.move_cursor(delta);
         self.refresh_browser_selection(false)?;
         Ok(self.stop_preview_audition_silent())
     }
     fn browser_query(&mut self, query: String) -> Result<Outcome> {
+        if let Some(b) = self.overlays.browser_mut() {
+            b.scroll_offset = None;
+        }
         let selected = self.assets.library.selected_entry().map(|e| e.path.clone());
         self.assets.library.set_query(query);
         let matching = selected.and_then(|path| {

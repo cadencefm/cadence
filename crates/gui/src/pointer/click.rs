@@ -170,6 +170,49 @@ impl PointerController {
                     );
                 }
             }
+            ActiveDrag::PatternMultiNote {
+                cur_step,
+                cur_midi,
+                origin_step,
+                origin_midi,
+                duplicate_on_drop: true,
+                ..
+            } => {
+                redraw = true;
+                let ds = cur_step as isize - origin_step as isize;
+                let dm = i16::from(cur_midi) - i16::from(origin_midi);
+                if (ds, dm) != (0, 0) {
+                    apply_op(
+                        app,
+                        PointerOp::DuplicatePatternMultiNotes {
+                            delta_step: ds,
+                            delta_midi: dm,
+                        },
+                        &mut outcome,
+                        &mut redraw,
+                    );
+                }
+            }
+            ActiveDrag::ArrangeMultiPlacement {
+                items,
+                last_delta: (dl, ds),
+                duplicate_on_drop: true,
+                ..
+            } => {
+                redraw = true;
+                if (dl, ds) != (0, 0) {
+                    apply_op(
+                        app,
+                        PointerOp::DuplicateArrangePlacementsGroup {
+                            items,
+                            delta_lane: dl,
+                            delta_steps: ds,
+                        },
+                        &mut outcome,
+                        &mut redraw,
+                    );
+                }
+            }
             other => {
                 if other.uses_undo_drag_session() {
                     app.end_pointer_drag();
@@ -228,7 +271,6 @@ impl PointerController {
 
     pub(super) fn handle_right_down(
         &mut self,
-        now: Instant,
         x: f32,
         y: f32,
         app: &mut App,
@@ -242,6 +284,48 @@ impl PointerController {
 
         let mut outcome = Outcome::default();
         let mut redraw = true;
+
+        // Right-Click on a bindable Sculpt slider capsule opens its `Macro / MIDI / Curve` Bind sub-ring!
+        if let HitTarget::Radial(RadialHit::Petal(index)) = entry.target {
+            if app.radial_petal_is_bindable_sculpt(index) {
+                apply_op(
+                    app,
+                    PointerOp::OpenRadialPetalBind { index },
+                    &mut outcome,
+                    &mut redraw,
+                );
+                self.right_ray = Some(RadialRayGesture::Aiming {
+                    trigger: RayTrigger::RightButton,
+                    center: [x, y],
+                    current: [x, y],
+                    aimed_petal: None,
+                    left_center: false,
+                });
+                return PointerResult {
+                    outcome,
+                    redraw,
+                    cursor: self.current_cursor(frame),
+                    radial: None,
+                    hovered: self.hovered.map(|h| h.target),
+                };
+            }
+        }
+
+        // Right-Click anywhere inside an open sub-ring pops one level up without closing or re-opening!
+        if matches!(entry.target, HitTarget::Radial(_))
+            && app
+                .radial()
+                .is_some_and(cadence_app::RadialMenuState::can_go_back)
+        {
+            apply_op(app, PointerOp::PopRadial, &mut outcome, &mut redraw);
+            return PointerResult {
+                outcome,
+                redraw,
+                cursor: self.current_cursor(frame),
+                radial: None,
+                hovered: self.hovered.map(|h| h.target),
+            };
+        }
 
         let (effective_target, effective_bounds) = match entry.target {
             HitTarget::Overlay(OverlayHit::Backdrop) => {
@@ -257,7 +341,7 @@ impl PointerController {
             }
             HitTarget::Radial(RadialHit::Backdrop) => {
                 // Re-anchor cleanly if right-clicking a deck target underneath the backdrop;
-                // otherwise close the open radial.
+                // otherwise close the open root radial.
                 let underlying = hits
                     .hit_test_all(x, y)
                     .into_iter()
@@ -330,13 +414,13 @@ impl PointerController {
             &mut redraw,
         );
 
-        // Arm `0ms` Marking-Menu ray from `[x, y]` immediately on Right-Down!
+        // Arm dwell-free `0ms` Marking-Menu ray from `[x, y]` immediately on Right-Down!
         self.right_ray = Some(RadialRayGesture::Aiming {
             trigger: RayTrigger::RightButton,
             center: [x, y],
             current: [x, y],
             aimed_petal: None,
-            entered_at: now,
+            left_center: false,
         });
 
         let req = RadialRequest {
@@ -420,7 +504,7 @@ impl PointerController {
 
     pub fn begin_key_pie_at(
         &mut self,
-        now: Instant,
+        _now: Instant,
         pie_char: char,
         app: &mut App,
         frame: &FrameView,
@@ -526,7 +610,7 @@ impl PointerController {
             center: [x, y],
             current: [x, y],
             aimed_petal: None,
-            entered_at: now,
+            left_center: false,
         });
 
         PointerResult {
@@ -539,8 +623,9 @@ impl PointerController {
     }
 
     /// Complete a Key-Hold Cursor Pie ray on `KeyEventKind::Release`:
-    /// cursor travel `>= 18px` activates the aimed sector in **0 clicks**, while `< 18px`
-    /// parks the pie open for clicking or `[tag]` taps.
+    /// cursor travel `>= 18px` activates the aimed Action/SubRing sector (or parks open on Sculpt),
+    /// returning inside `< 18px` after leaving center cancels (or pops a sub-ring), and a stationary
+    /// `< 18px` tap parks the pie open for clicking or `[tag]` taps.
     pub fn finish_key_pie(
         &mut self,
         pie_char: char,
@@ -552,20 +637,16 @@ impl PointerController {
             return self.idle_result(frame, false);
         }
         let [x, y] = match self.right_ray {
-            Some(RadialRayGesture::Aiming { current, .. })
-            | Some(RadialRayGesture::ScrubLatched { current, .. }) => current,
+            Some(RadialRayGesture::Aiming { current, .. }) => current,
             None => self.cursor_pos.unwrap_or([0.0, 0.0]),
         };
         self.handle_right_up(x, y, false, app, frame)
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn handle_right_ray_move(
         &mut self,
-        now: Instant,
         x: f32,
         y: f32,
-        mods: PointerMods,
         app: &mut App,
         frame: &FrameView,
         hits: &HitMap,
@@ -573,99 +654,59 @@ impl PointerController {
         let mut outcome = Outcome::default();
         let mut redraw = true;
 
-        match self.right_ray {
-            Some(RadialRayGesture::ScrubLatched {
-                trigger,
-                origin,
-                petal_index,
-                last_x,
-                mut norm,
-                ..
-            }) => {
-                let dx = x - last_x;
-                let scale = mods.precision_scale();
-                if dx.abs() >= 1e-4 {
-                    let next = (norm + (dx * scale) / 180.0).clamp(0.0, 1.0);
-                    if (next - norm).abs() >= 1e-5 {
-                        norm = next;
-                        apply_op(
-                            app,
-                            PointerOp::ScrubRadialPetal {
-                                index: petal_index,
-                                norm,
-                            },
-                            &mut outcome,
-                            &mut redraw,
-                        );
-                    }
-                }
-                self.right_ray = Some(RadialRayGesture::ScrubLatched {
-                    trigger,
-                    origin,
-                    current: [x, y],
-                    petal_index,
-                    last_x: x,
-                    norm,
-                });
+        if let Some(RadialRayGesture::Aiming {
+            trigger,
+            center,
+            aimed_petal,
+            mut left_center,
+            ..
+        }) = self.right_ray
+        {
+            let petal_count = app
+                .radial()
+                .and_then(cadence_app::RadialMenuState::active_ring)
+                .map_or(0, |ring| ring.petals.len());
+            let dist = (x - center[0]).hypot(y - center[1]);
+            let hit_target = hits.hit_test(x, y).map(|e| e.target);
+            let on_center_hit = matches!(
+                hit_target,
+                Some(HitTarget::Radial(
+                    RadialHit::CenterBack | RadialHit::CenterCancel
+                ))
+            );
+            if dist >= MARKING_RAY_DEADZONE_PX && !on_center_hit {
+                left_center = true;
             }
-            Some(RadialRayGesture::Aiming {
-                trigger,
-                center,
-                aimed_petal,
-                mut entered_at,
-                ..
-            }) => {
-                let petal_count = app
-                    .radial()
-                    .and_then(|r| r.active_ring())
-                    .map_or(0, |ring| ring.petals.len());
-                let dist = (x - center[0]).hypot(y - center[1]);
-                let hit_petal = if dist >= MARKING_RAY_DEADZONE_PX {
-                    match hits.hit_test(x, y).map(|e| e.target) {
-                        Some(HitTarget::Radial(RadialHit::Petal(idx))) if idx < petal_count => {
-                            Some(idx)
-                        }
-                        _ => radial_sector_for_ray(center, [x, y], petal_count),
+            let hit_petal = if dist >= MARKING_RAY_DEADZONE_PX && !on_center_hit {
+                match hit_target {
+                    Some(HitTarget::Radial(RadialHit::Petal(idx))) if idx < petal_count => {
+                        Some(idx)
                     }
-                } else {
-                    None
-                };
-
-                if hit_petal != aimed_petal {
-                    entered_at = now;
-                    if let Some(idx) = hit_petal {
-                        apply_op(
-                            app,
-                            PointerOp::HoverRadialPetal { index: idx },
-                            &mut outcome,
-                            &mut redraw,
-                        );
-                    }
+                    _ => radial_sector_for_ray(center, [x, y], petal_count),
                 }
+            } else {
+                None
+            };
 
-                self.right_ray = Some(RadialRayGesture::Aiming {
-                    trigger,
-                    center,
-                    current: [x, y],
-                    aimed_petal: hit_petal,
-                    entered_at,
-                });
-
-                if let Some(idx) = hit_petal {
-                    let _ = self.try_promote_right_ray_dwell(
-                        now,
-                        trigger,
-                        center,
-                        [x, y],
-                        idx,
-                        entered_at,
+            if hit_petal != aimed_petal {
+                match hit_petal {
+                    Some(idx) => apply_op(
                         app,
+                        PointerOp::HoverRadialPetal { index: idx },
                         &mut outcome,
                         &mut redraw,
-                    );
+                    ),
+                    None => apply_op(app, PointerOp::ClearRadialHover, &mut outcome, &mut redraw),
                 }
             }
-            None => {}
+
+            self.right_ray = Some(RadialRayGesture::Aiming {
+                trigger,
+                center,
+                current: [x, y],
+                aimed_petal: hit_petal,
+                left_center,
+            });
         }
 
         PointerResult {
@@ -677,62 +718,6 @@ impl PointerController {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn try_promote_right_ray_dwell(
-        &mut self,
-        now: Instant,
-        trigger: RayTrigger,
-        center: [f32; 2],
-        current: [f32; 2],
-        idx: usize,
-        entered_at: Instant,
-        app: &mut App,
-        outcome: &mut Outcome,
-        redraw: &mut bool,
-    ) -> bool {
-        let elapsed = now.saturating_duration_since(entered_at);
-        let is_subring = app
-            .radial()
-            .and_then(|r| r.active_ring())
-            .and_then(|ring| ring.petals.get(idx))
-            .is_some_and(|p| matches!(p.kind, RadialPetalKind::SubRing { .. }));
-        if is_subring && elapsed >= SUB_RING_DWELL_DURATION {
-            // `~160ms` dwell on a `▸` sub-ring chains into the child ring and re-centers the ray!
-            apply_op(
-                app,
-                PointerOp::ActivateRadialPetal { index: idx },
-                outcome,
-                redraw,
-            );
-            self.right_ray = Some(RadialRayGesture::Aiming {
-                trigger,
-                center: current,
-                current,
-                aimed_petal: None,
-                entered_at: now,
-            });
-            *redraw = true;
-            return true;
-        }
-        if elapsed >= SCULPT_SCRUB_DWELL_DURATION {
-            if let Some(cur_norm) = app.radial_petal_scrub_norm(idx) {
-                // `~150ms` dwell on a `Sculpt` / `NoteSculpt` petal latches live horizontal `Δx` scrubbing in 1 stroke!
-                app.begin_pointer_drag();
-                self.right_ray = Some(RadialRayGesture::ScrubLatched {
-                    trigger,
-                    origin: center,
-                    current,
-                    petal_index: idx,
-                    last_x: current[0],
-                    norm: cur_norm,
-                });
-                *redraw = true;
-                return true;
-            }
-        }
-        false
-    }
-
     pub(super) fn handle_right_up(
         &mut self,
         x: f32,
@@ -741,57 +726,68 @@ impl PointerController {
         app: &mut App,
         frame: &FrameView,
     ) -> PointerResult {
-        let Some(ray) = self.right_ray.take() else {
+        let Some(RadialRayGesture::Aiming {
+            center,
+            aimed_petal,
+            left_center,
+            ..
+        }) = self.right_ray.take()
+        else {
             return self.idle_result(frame, hover_changed);
         };
 
         let mut outcome = Outcome::default();
         let mut redraw = true;
 
-        match ray {
-            RadialRayGesture::ScrubLatched { trigger, .. } => {
-                app.end_pointer_drag();
-                if matches!(trigger, RayTrigger::PieKey(_)) {
-                    apply_op(app, PointerOp::CloseRadial, &mut outcome, &mut redraw);
-                }
+        let dist = (x - center[0]).hypot(y - center[1]);
+        let hovered_target = self.hovered.map(|h| h.target);
+        let on_center_back = matches!(
+            hovered_target,
+            Some(HitTarget::Radial(RadialHit::CenterBack))
+        );
+        let on_center_cancel = matches!(
+            hovered_target,
+            Some(HitTarget::Radial(RadialHit::CenterCancel))
+        );
+        let can_go_back = app
+            .radial()
+            .is_some_and(cadence_app::RadialMenuState::can_go_back);
+
+        if dist < MARKING_RAY_DEADZONE_PX || on_center_back || on_center_cancel {
+            if can_go_back && (left_center || on_center_back) {
+                apply_op(app, PointerOp::PopRadial, &mut outcome, &mut redraw);
+            } else if !can_go_back && left_center {
+                apply_op(app, PointerOp::CloseRadial, &mut outcome, &mut redraw);
             }
-            RadialRayGesture::Aiming {
-                center,
-                aimed_petal,
-                ..
-            } => {
-                let dist = (x - center[0]).hypot(y - center[1]);
-                if dist >= MARKING_RAY_DEADZONE_PX {
-                    let petal_count = app
-                        .radial()
-                        .and_then(|r| r.active_ring())
-                        .map_or(0, |ring| ring.petals.len());
-                    if let Some(idx) =
-                        aimed_petal.or_else(|| radial_sector_for_ray(center, [x, y], petal_count))
-                    {
-                        let is_sculpt = app
-                            .radial()
-                            .and_then(|r| r.active_ring())
-                            .and_then(|ring| ring.petals.get(idx))
-                            .is_some_and(cadence_app::RadialPetal::is_sculpt);
-                        if is_sculpt {
-                            // Release on a Sculpt parameter petal parks focus for immediate scrub/keys.
-                            apply_op(
-                                app,
-                                PointerOp::HoverRadialPetal { index: idx },
-                                &mut outcome,
-                                &mut redraw,
-                            );
-                        } else {
-                            // Release on an Action fires & closes; release on a SubRing opens it.
-                            apply_op(
-                                app,
-                                PointerOp::ActivateRadialPetal { index: idx },
-                                &mut outcome,
-                                &mut redraw,
-                            );
-                        }
-                    }
+        } else {
+            let petal_count = app
+                .radial()
+                .and_then(cadence_app::RadialMenuState::active_ring)
+                .map_or(0, |ring| ring.petals.len());
+            if let Some(idx) =
+                aimed_petal.or_else(|| radial_sector_for_ray(center, [x, y], petal_count))
+            {
+                let is_sculpt = app
+                    .radial()
+                    .and_then(cadence_app::RadialMenuState::active_ring)
+                    .and_then(|ring| ring.petals.get(idx))
+                    .is_some_and(cadence_app::RadialPetal::is_sculpt);
+                if is_sculpt {
+                    // Release on a Sculpt parameter petal parks the pie open without mutating value!
+                    apply_op(
+                        app,
+                        PointerOp::HoverRadialPetal { index: idx },
+                        &mut outcome,
+                        &mut redraw,
+                    );
+                } else {
+                    // Release on an Action fires & closes; release on a SubRing transitions into it & keeps pie open.
+                    apply_op(
+                        app,
+                        PointerOp::ActivateRadialPetal { index: idx },
+                        &mut outcome,
+                        &mut redraw,
+                    );
                 }
             }
         }
@@ -985,11 +981,14 @@ pub(super) fn dispatch_left_click(
                 apply_op(app, PointerOp::OpenFocusedControl, outcome, redraw);
                 return;
             }
-            HitTarget::Rack(RackHit::FilterHandle) => {
+            HitTarget::Rack(RackHit::FilterHandle { module_id }) => {
                 if let Some(inst) = find_instrument_view(frame) {
-                    if let Some((zone, module)) =
-                        resolve_rack_module_id(inst, ModuleKindTag::Filter, ModuleParam::Cutoff)
-                    {
+                    if let Some((zone, module)) = resolve_rack_module_id(
+                        inst,
+                        module_id,
+                        ModuleKindTag::Filter,
+                        ModuleParam::Cutoff,
+                    ) {
                         apply_op(
                             app,
                             PointerOp::OpenParamValueInput {
@@ -1007,11 +1006,14 @@ pub(super) fn dispatch_left_click(
                     }
                 }
             }
-            HitTarget::Rack(RackHit::EnvPoint(stage)) => {
+            HitTarget::Rack(RackHit::EnvPoint { module_id, stage }) => {
                 if let Some(inst) = find_instrument_view(frame) {
-                    if let Some((zone, module)) =
-                        resolve_rack_module_id(inst, ModuleKindTag::Env, ModuleParam::Attack)
-                    {
+                    if let Some((zone, module)) = resolve_rack_module_id(
+                        inst,
+                        module_id,
+                        ModuleKindTag::Env,
+                        ModuleParam::Attack,
+                    ) {
                         let param = match stage {
                             0 | 1 => ModuleParam::Attack,
                             2 => ModuleParam::Decay,
@@ -1210,20 +1212,154 @@ pub(super) fn dispatch_left_click(
                 );
                 return;
             }
-            HitTarget::Devices(DevicesHit::Row(row)) => {
+            _ => {}
+        }
+    }
+
+    if mods.shift && !is_double_click && !mods.alt {
+        match target {
+            HitTarget::Pattern(PatternHit::NoteBar { step, midi, .. }) => {
                 apply_op(
                     app,
-                    PointerOp::SelectDevicesRow {
-                        row,
-                        activate: true,
+                    PointerOp::ExtendPatternNoteSelection { step, midi },
+                    outcome,
+                    redraw,
+                );
+                return;
+            }
+            HitTarget::Pattern(PatternHit::PianoRollBody) => {
+                if let Some(pat) = find_pattern_view(frame) {
+                    let step = pattern_step_at_x(bounds, pos[0], pat);
+                    if let Some(midi) = pattern_midi_at_y(
+                        bounds,
+                        pos[1],
+                        pat,
+                        frame.deck_zoom.pattern_v,
+                        frame.deck_zoom.pattern_pitch_scroll,
+                    ) {
+                        apply_op(
+                            app,
+                            PointerOp::ExtendPatternNoteSelection { step, midi },
+                            outcome,
+                            redraw,
+                        );
+                    } else {
+                        apply_op(
+                            app,
+                            PointerOp::ExtendPatternStepSelection { step },
+                            outcome,
+                            redraw,
+                        );
+                    }
+                    return;
+                }
+            }
+            HitTarget::Pattern(
+                PatternHit::RhythmPad { step } | PatternHit::ValuePoint { index: step },
+            ) => {
+                apply_op(
+                    app,
+                    PointerOp::ExtendPatternStepSelection { step },
+                    outcome,
+                    redraw,
+                );
+                return;
+            }
+            HitTarget::Pattern(PatternHit::ValueCanvas) => {
+                if let Some(pat) = find_pattern_view(frame) {
+                    let step = pattern_step_at_x(bounds, pos[0], pat);
+                    apply_op(
+                        app,
+                        PointerOp::ExtendPatternStepSelection { step },
+                        outcome,
+                        redraw,
+                    );
+                    return;
+                }
+            }
+            HitTarget::Arrange(ArrangeHit::Placement {
+                lane_id,
+                start_step,
+                length_steps,
+                ..
+            }) => {
+                apply_op(
+                    app,
+                    PointerOp::ExtendArrangeSelection {
+                        lane_id,
+                        start_step,
+                        end_step: start_step.saturating_add(length_steps).saturating_sub(1),
                     },
                     outcome,
                     redraw,
                 );
                 return;
             }
+            HitTarget::Arrange(ArrangeHit::LaneTimelineRow { lane_id }) => {
+                if let Some((step, pl)) =
+                    resolve_arrange_lane_row_at(lane_id, bounds, pos[0], frame)
+                {
+                    let (s0, s1) = match pl {
+                        Some((pid, pstart)) => {
+                            let len = find_arrange_view(frame)
+                                .and_then(|a| a.lanes.iter().find(|l| l.id == lane_id))
+                                .and_then(|l| l.placements.iter().find(|p| p.id == pid))
+                                .map_or(1, |p| p.length_steps);
+                            (pstart, pstart.saturating_add(len).saturating_sub(1))
+                        }
+                        None => (step, step),
+                    };
+                    apply_op(
+                        app,
+                        PointerOp::ExtendArrangeSelection {
+                            lane_id,
+                            start_step: s0,
+                            end_step: s1,
+                        },
+                        outcome,
+                        redraw,
+                    );
+                    return;
+                }
+            }
+            HitTarget::Arrange(ArrangeHit::TimelineBody) => {
+                if let Some(arr) = find_arrange_view(frame) {
+                    if let Some(lane_id) = arr
+                        .selected_lane
+                        .or_else(|| arr.lanes.first().map(|l| l.id))
+                    {
+                        let step = arrange_step_at_x(bounds, pos[0], arr);
+                        apply_op(
+                            app,
+                            PointerOp::ExtendArrangeSelection {
+                                lane_id,
+                                start_step: step,
+                                end_step: step,
+                            },
+                            outcome,
+                            redraw,
+                        );
+                        return;
+                    }
+                }
+            }
             _ => {}
         }
+    }
+
+    if let HitTarget::Devices(DevicesHit::Row(row)) = target {
+        if !is_double_click {
+            apply_op(
+                app,
+                PointerOp::SelectDevicesRow {
+                    row,
+                    activate: true,
+                },
+                outcome,
+                redraw,
+            );
+        }
+        return;
     }
 
     // Discrete stepped selector switch cells (`◂ Value ▸`) step directly on single Left-Click!
@@ -1410,6 +1546,9 @@ pub(super) fn dispatch_left_click(
             SampleHit::ToolbarField(idx) => {
                 apply_op(app, PointerOp::SelectSampleToolbar(idx), outcome, redraw);
             }
+            SampleHit::Browse => {
+                apply_op(app, PointerOp::BrowseSamples, outcome, redraw);
+            }
             _ => {}
         },
         HitTarget::Bank(h) => match h {
@@ -1500,8 +1639,11 @@ pub(super) fn dispatch_left_click(
             OverlayHit::Card => {}
         },
         HitTarget::Radial(h) => match h {
-            RadialHit::Backdrop => {
+            RadialHit::Backdrop | RadialHit::CenterCancel => {
                 apply_op(app, PointerOp::CloseRadial, outcome, redraw);
+            }
+            RadialHit::CenterBack => {
+                apply_op(app, PointerOp::PopRadial, outcome, redraw);
             }
             RadialHit::Crown => {
                 if matches!(
@@ -1547,8 +1689,21 @@ pub(super) fn dispatch_left_click(
 
 pub(super) fn overlay_row_is_single_click_action(frame: &FrameView, row: usize) -> bool {
     match frame.overlay.as_ref() {
-        Some(OverlayView::Confirm { .. }) => true,
-        Some(OverlayView::FileHub(hub)) => hub.rows.get(row).is_some_and(|r| r.is_action),
+        Some(
+            OverlayView::Confirm { .. }
+            | OverlayView::Settings(_)
+            | OverlayView::SongProperties(_)
+            | OverlayView::Palette(_)
+            | OverlayView::Picker(_)
+            | OverlayView::Authoring(_)
+            | OverlayView::EventInspection(_),
+        ) => true,
+        Some(OverlayView::FileHub(hub)) => {
+            matches!(
+                hub.active_tab,
+                cadence_app::FileHubTab::Save | cadence_app::FileHubTab::Export
+            ) || hub.rows.get(row).is_some_and(|r| r.is_action)
+        }
         _ => false,
     }
 }
@@ -1701,10 +1856,14 @@ pub(super) fn select_hit_entity(
             );
             true
         }
-        HitTarget::Pattern(PatternHit::NoteBar { step, voice, .. }) => {
+        HitTarget::Pattern(PatternHit::NoteBar { step, voice, midi }) => {
             apply_op(
                 app,
-                PointerOp::SelectPatternNote { step, voice },
+                PointerOp::ClickPatternNoteCell {
+                    step,
+                    midi,
+                    voice: Some(voice),
+                },
                 outcome,
                 redraw,
             );
@@ -1718,9 +1877,33 @@ pub(super) fn select_hit_entity(
             apply_op(app, PointerOp::SelectPatternStep { step }, outcome, redraw);
             true
         }
-        HitTarget::Pattern(
-            PatternHit::StepRuler | PatternHit::PianoRollBody | PatternHit::ValueCanvas,
-        ) => {
+        HitTarget::Pattern(PatternHit::PianoRollBody) => {
+            if let Some(pat) = find_pattern_view(frame) {
+                let step = pattern_step_at_x(bounds, pos[0], pat);
+                if let Some(midi) = pattern_midi_at_y(
+                    bounds,
+                    pos[1],
+                    pat,
+                    frame.deck_zoom.pattern_v,
+                    frame.deck_zoom.pattern_pitch_scroll,
+                ) {
+                    apply_op(
+                        app,
+                        PointerOp::ClickPatternNoteCell {
+                            step,
+                            midi,
+                            voice: None,
+                        },
+                        outcome,
+                        redraw,
+                    );
+                } else {
+                    apply_op(app, PointerOp::SelectPatternStep { step }, outcome, redraw);
+                }
+            }
+            true
+        }
+        HitTarget::Pattern(PatternHit::StepRuler | PatternHit::ValueCanvas) => {
             if let Some(pat) = find_pattern_view(frame) {
                 let step = pattern_step_at_x(bounds, pos[0], pat);
                 apply_op(app, PointerOp::SelectPatternStep { step }, outcome, redraw);
@@ -2091,16 +2274,16 @@ pub(super) fn radial_target_for_hit_with_param(
                     instrument_id: inst_id,
                     zone_id,
                 }),
-                RackHit::ControlRow(_) => {
+                RackHit::ControlRow(_)
+                | RackHit::FilterHandle { .. }
+                | RackHit::EnvPoint { .. } => {
                     if let Some(address) = explicit_param {
                         Some(RadialTarget::FocusedParam { address })
                     } else {
                         Some(app.radial_target_from_focus())
                     }
                 }
-                RackHit::Tab(_) | RackHit::FilterHandle | RackHit::EnvPoint(_) => {
-                    Some(app.radial_target_from_focus())
-                }
+                RackHit::Tab(_) => Some(app.radial_target_from_focus()),
             }
             .or(Some(RadialTarget::DeckGeneric {
                 deck: DeckKind::Instrument,
@@ -2207,6 +2390,16 @@ pub(super) fn radial_target_for_hit_with_param(
                         slot_idx: None,
                     }))
             }
+            BankHit::SectionsPane | BankHit::LaunchPane => Some(RadialTarget::Bank {
+                lane_idx: app.view_state().bank_lane_idx,
+                slot_idx: Some(app.view_state().bank_launch_idx),
+            }),
+            BankHit::MaterialPane => app
+                .selected_node()
+                .map(|node_id| RadialTarget::PatternStep { node_id, step: 0 })
+                .or(Some(RadialTarget::DeckGeneric {
+                    deck: DeckKind::Bank,
+                })),
         },
         HitTarget::Graph(h) => match h {
             GraphHit::SignalNode { col, row } => Some(RadialTarget::GraphNode {
@@ -2331,11 +2524,14 @@ fn dispatch_alt_reset_click(
             }
             true
         }
-        HitTarget::Rack(RackHit::FilterHandle) => {
+        HitTarget::Rack(RackHit::FilterHandle { module_id }) => {
             if let Some(inst) = find_instrument_view(frame) {
-                if let Some((zone, module)) =
-                    resolve_rack_module_id(inst, ModuleKindTag::Filter, ModuleParam::Cutoff)
-                {
+                if let Some((zone, module)) = resolve_rack_module_id(
+                    inst,
+                    module_id,
+                    ModuleKindTag::Filter,
+                    ModuleParam::Cutoff,
+                ) {
                     apply_op(
                         app,
                         PointerOp::ResetParam {
@@ -2367,7 +2563,7 @@ fn dispatch_alt_reset_click(
             }
             false
         }
-        HitTarget::Rack(RackHit::EnvPoint(_)) => {
+        HitTarget::Rack(RackHit::EnvPoint { .. }) => {
             if let Some(address) = primary_param_for_hit(target, app, frame) {
                 apply_op(app, PointerOp::ResetParam { address }, outcome, redraw);
                 return true;
@@ -2452,6 +2648,22 @@ fn dispatch_alt_reset_click(
                 redraw,
             );
             true
+        }
+        HitTarget::Radial(RadialHit::Petal(index)) => {
+            let is_sculpt = matches!(
+                frame.overlay.as_ref(),
+                Some(OverlayView::Radial(r))
+                    if matches!(
+                        r.petals.get(index).map(|p| &p.kind),
+                        Some(RadialPetalKindView::Sculpt { .. })
+                    )
+            );
+            if is_sculpt {
+                apply_op(app, PointerOp::ResetRadialPetal { index }, outcome, redraw);
+                true
+            } else {
+                false
+            }
         }
         _ => false,
     }

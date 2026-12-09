@@ -46,6 +46,7 @@ pub struct EventInspectionView {
     pub event_note_name: Option<String>,
     pub sources: Vec<EventSourceView>,
     pub selected: usize,
+    pub scroll_offset: Option<usize>,
     pub summary: Vec<String>,
     pub error: Option<String>,
 }
@@ -248,7 +249,7 @@ impl App {
                 }
             }
         }
-        if self.bank_focused() && self.view_state.bank_mode == BankMode::Launch {
+        if self.bank_focused() && !self.bank_target_is_material() {
             if let Some(lane) = self.doc.project().lanes.get(self.view_state.bank_lane_idx) {
                 if self.view_state.bank_launch_idx < lane.launch.len() {
                     return Some(ChainSite::Launch {
@@ -317,7 +318,7 @@ impl App {
                 _ => {}
             }
         }
-        if self.bank_focused() && self.view_state.bank_mode == BankMode::Launch {
+        if self.bank_focused() && !self.bank_target_is_material() {
             if let Some(node_id) = self
                 .doc
                 .project()
@@ -531,6 +532,7 @@ impl App {
                     event_note_name: None,
                     sources: Vec::new(),
                     selected: 0,
+                    scroll_offset: None,
                     summary: Vec::new(),
                     error: Some(format!("{error:#} · Esc returns to Arrange")),
                 })
@@ -683,6 +685,7 @@ impl App {
                 .arrange_ui
                 .source_cursor
                 .min(sources.len().saturating_sub(1)),
+            scroll_offset: self.arrange_ui.inspect_scroll_offset,
             sources,
             summary,
             error: None,

@@ -994,7 +994,7 @@ fn filter_groove_bank_stepping_browser_fork_and_save_end_to_end() {
     // 5. Save Filter Groove to Bank via Palette (`Save Filter Groove to Bank`) -> unified ValueInput -> atomic MemoryHostIo write ->
     //    preserves all 24 factory grooves + adds slot 24 -> reloads catalog & refreshes RT audio snapshot!
     app.press_keys([
-        cadence_app::KeyStep::text(":save filter groove"),
+        cadence_app::KeyStep::text("`save filter groove"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("Ctrl+u"),
         cadence_app::KeyStep::text("Neon Shutter"),
@@ -1121,7 +1121,7 @@ fn filter_groove_bank_stepping_browser_fork_and_save_end_to_end() {
     disk_app
         .press_keys([
             cadence_app::KeyStep::stroke("Esc"),
-            cadence_app::KeyStep::text(":Browse Filter Grooves"),
+            cadence_app::KeyStep::text("`Browse Filter Grooves"),
             cadence_app::KeyStep::stroke("Enter"),
         ])
         .unwrap();
@@ -1134,14 +1134,14 @@ fn filter_groove_bank_stepping_browser_fork_and_save_end_to_end() {
 
     disk_app
         .press_keys([
-            cadence_app::KeyStep::text(":Fork Filter Groove to Pattern"),
+            cadence_app::KeyStep::text("`Fork Filter Groove to Pattern"),
             cadence_app::KeyStep::stroke("Enter"),
         ])
         .unwrap();
     assert_eq!(disk_app.project().nodes.len(), 1);
     disk_app
         .press_keys([
-            cadence_app::KeyStep::text(":Save Filter Groove to Bank"),
+            cadence_app::KeyStep::text("`Save Filter Groove to Bank"),
             cadence_app::KeyStep::stroke("Enter"),
         ])
         .unwrap();

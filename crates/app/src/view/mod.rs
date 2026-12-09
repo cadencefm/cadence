@@ -61,12 +61,14 @@ pub use composition::{
 pub use effect::{DelayTapView, EffectDeckView, EffectVisualView, FilterEnvVisual};
 pub(crate) use graph::GraphCable;
 pub use graph::{GraphColumn, GraphDeckView, GraphEdge, GraphEdgeKind, GraphNode, GraphTarget};
+pub(crate) use instrument::rack_quick_fallback_params;
 pub use instrument::{
-    ChannelFlowSummary, ConductorOrbitRing, ConductorOrbitView, ControlDriverPillKind, ControlView,
-    InstrumentDeckView, InstrumentVisualView, ModuleVisualView, ObjectChainPillKind,
-    ObjectChainPillView, ObjectDeckView, ObjectPreviewNote, ObjectPreviewView, OrbitNoteDot,
-    OutputDeckView, PatchbayCableKind, PatchbayCableView, PatchbayColumnView, PatchbayDeckView,
-    PatchbayNodeView, RackDeckView, RackModulePillView, RackZoneSourceKind, RackZoneView,
+    ChannelFlowSummary, ConductorOrbitRing, ConductorOrbitView, ControlDriverPillKind,
+    ControlPodView, ControlView, InstrumentDeckView, InstrumentVisualView, ModuleVisualView,
+    ObjectChainPillKind, ObjectChainPillView, ObjectDeckView, ObjectPreviewNote, ObjectPreviewView,
+    OrbitNoteDot, OutputDeckView, PatchbayCableKind, PatchbayCableView, PatchbayColumnView,
+    PatchbayDeckView, PatchbayNodeView, RackDeckView, RackModulePillView, RackQuickCardView,
+    RackZoneSourceKind, RackZoneView,
 };
 pub(crate) use live_params::Driven;
 pub use macros::{MacroBindingView, MacroSlotView, MacroTargetKind, MacrosDeckView};
@@ -228,17 +230,30 @@ use crate::{App, Detail, EditScope, LANE_KEYS, SECTION_KEYS};
 use cadence_core::live::Change;
 use cadence_core::music::{scale_label, EndRule};
 
-/// Vertical, pitch-scroll, and graph zoom factors for scalable decks (`Arrange`, `Pattern`, `Sample`, `Graph`, `Patchbay`).
+/// Vertical, pitch-scroll, decoupled viewport pan, and graph zoom factors for scalable decks.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DeckZoomView {
     pub arrange_v: f32,
+    pub arrange_lane_scroll: Option<usize>,
     pub pattern_v: f32,
     pub pattern_pitch_scroll: isize,
     pub sample_v: f32,
     pub graph_h: f32,
     pub graph_v: f32,
+    pub graph_col_scroll: Option<usize>,
+    pub graph_row_scroll: Option<usize>,
     pub patchbay_h: f32,
     pub patchbay_v: f32,
+    pub patchbay_col_scroll: Option<usize>,
+    pub patchbay_row_scroll: Option<usize>,
+    pub rack_strip_scroll: usize,
+    pub mixer_bank_follow_selection: bool,
+    pub mixer_detail_follow_selection: bool,
+    pub mixer_hovered_chip_scroll: Option<(ChannelRef, usize)>,
+    pub macro_strip_scroll: Option<usize>,
+    pub macro_binding_scroll: Option<usize>,
+    pub take_bar_scroll: Option<usize>,
+    pub devices_scroll: Option<usize>,
 }
 
 /// Complete semantic snapshot of one Cadence frame.
@@ -484,6 +499,23 @@ impl App {
                 crate::state::GRAPH_V_ZOOM_MIN,
                 crate::state::GRAPH_V_ZOOM_MAX,
             ),
+            arrange_lane_scroll: (!self.arrange_ui.lane_follow_cursor)
+                .then_some(self.arrange_ui.lane_scroll),
+            graph_col_scroll: self.view_state.graph_col_scroll,
+            graph_row_scroll: self.view_state.graph_row_scroll,
+            patchbay_col_scroll: self.rack_ui.patchbay_col_scroll,
+            patchbay_row_scroll: self.rack_ui.patchbay_row_scroll,
+            rack_strip_scroll: self.rack_ui.strip_scroll,
+            mixer_bank_follow_selection: self.view_state.mixer_bank_follow_selection,
+            mixer_detail_follow_selection: self.view_state.mixer_detail_follow_selection,
+            mixer_hovered_chip_scroll: self.view_state.mixer_hovered_chip_scroll,
+            macro_strip_scroll: self.view_state.macro_strip_scroll,
+            macro_binding_scroll: self.view_state.macro_binding_scroll,
+            take_bar_scroll: self.takes.bar_scroll_offset,
+            devices_scroll: match self.devices.tab {
+                crate::DevicesTab::Audio => self.devices.scroll_offset,
+                crate::DevicesTab::Midi => self.midi.scroll_offset,
+            },
         };
         FrameView {
             chrome,

@@ -1,4 +1,4 @@
-//! Semantic view model for the unified GPU Devices Deck (`gd` / `Ctrl+d` — `Audio | MIDI`).
+//! Semantic view model for the unified GPU Devices Deck (`Audio | MIDI`).
 use super::live_params::LiveParamCache;
 use crate::devices::{
     auto_buffer_label, format_buffer_latency, format_sample_rate, AudioDeckRow, DevicesTab,

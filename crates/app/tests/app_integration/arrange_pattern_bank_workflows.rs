@@ -330,7 +330,7 @@ fn confirm_delete_for_node_and_lane_cascades_and_undoes_atomically() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = hermetic_app(Project::demo(), dir.path().join("confirm_delete.json"));
 
-    // 1. Delete Node with dependencies from Bank Material (`G → w` -> `V → e` -> `X` -> `y`), undo restores all.
+    // 1. Delete Node with dependencies from Bank Material (`G → w` -> `X` -> `y`), undo restores all.
     let before_proj = app.project().clone();
     let motif_id = before_proj
         .nodes
@@ -339,7 +339,8 @@ fn confirm_delete_for_node_and_lane_cascades_and_undoes_atomically() {
         .unwrap()
         .id;
     app.apply(Action::SelectNode { node: motif_id }).unwrap();
-    app.press_keys(["g", "w", "v", "e"]).unwrap(); // Bank Material mode
+    app.press_keys(["g", "w"]).unwrap();
+    app.view_state_mut().bank_material_active = true;
     app.press_keys(["X"]).unwrap();
     assert_eq!(app.mode_name(), "CONFIRM");
     let confirm_msg = match snap_view(&app).overlay {
@@ -711,7 +712,7 @@ fn take_deck_save_load_shortcuts_and_file_hub_new_project_and_export_copy() {
     app.press_keys(["Esc"]).unwrap();
 
     // Export Palette entry advertises 16-bit PCM WAV (never 24-bit or 32-bit float WAV output).
-    app.press_keys([cadence_app::KeyStep::text(":Export WAV")])
+    app.press_keys([cadence_app::KeyStep::text("`Export WAV")])
         .unwrap();
     let pal = match snap_view(&app).overlay {
         Some(OverlayView::Palette(p)) => p,

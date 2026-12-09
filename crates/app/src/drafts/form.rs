@@ -472,6 +472,7 @@ pub struct DraftView {
     pub searching: bool,
     pub candidates: Vec<DraftCandidate>,
     pub selected: Option<usize>,
+    pub scroll_offset: Option<usize>,
     pub summary: String,
     pub preview: Vec<String>,
     pub error: Option<String>,

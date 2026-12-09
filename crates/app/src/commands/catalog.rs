@@ -983,14 +983,14 @@ pub const HELP_ENTRIES: &[HelpEntry] = &[
     HelpEntry {
         tab: HelpTab::Navigate,
         category: "PALETTE",
-        keys: "` · : · Ctrl+k · Ctrl+Shift+p · ↑/↓ · Tab · Enter · Esc",
+        keys: "` · Cmd/Ctrl+K · ↑/↓ · Tab · Enter · Esc",
         summary: "Fuzzy Action Palette: search any action, deck, workflow, FX, section, node, lane, channel, macro or modulation",
     },
     HelpEntry {
         tab: HelpTab::Navigate,
         category: "CURSOR PIES",
-        keys: "Q target/bind · G go · T transport · Z layout/zoom · V lens · Right-Hold · [tag] · 0 · = · Bksp · Esc",
-        summary: "Hold Q/G/T/Z/V or Right-Button, flick ≥18px toward a sector, and release to fire in 0 clicks (160ms ▸ sub-ring, 150ms sculpt scrub) · quick tap parks open for click or [tag]",
+        keys: "Q target/bind · G go · T transport · Z layout/zoom · V lens · Right-Hold · ← Center/R-Click back · Esc",
+        summary: "Hold Q/G/T/Z/V or Right-Button, aim ≥18px toward a sector, and release to fire or enter ▸ sub-ring (or return <18px to cancel) · Sculpt sliders park open for Left-Drag",
     },
     HelpEntry {
         tab: HelpTab::Navigate,
@@ -1486,7 +1486,7 @@ mod tests {
             is_safe_radial_tag, RadialLeader, RadialPetalKind, RadialRing, RadialTarget,
             MAX_RADIAL_PETALS,
         };
-        use crate::{Action, BankMode, DevicesTab, GraphMode};
+        use crate::{Action, DevicesTab, GraphMode};
         use cadence_core::mixer::{ChannelParam, ChannelRef};
         use cadence_core::params::ParamAddress;
         use cadence_core::rack::RackTemplate;
@@ -1576,11 +1576,6 @@ mod tests {
             let ring = app.build_radial_ring(RadialTarget::Leader(RadialLeader::Lens));
             assert_ring(&ring, &format!("Lens::{deck:?}"));
         }
-        app.view_state.bank_mode = BankMode::Material;
-        assert_ring(
-            &app.build_radial_ring(RadialTarget::Leader(RadialLeader::Lens)),
-            "Lens::BankMaterial",
-        );
         app.view_state.graph_mode = GraphMode::Composition;
         assert_ring(
             &app.build_radial_ring(RadialTarget::Leader(RadialLeader::Lens)),

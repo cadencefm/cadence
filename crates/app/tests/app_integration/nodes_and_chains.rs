@@ -86,7 +86,7 @@ fn inline_unnamed_creation_vs_bank_named_creation_and_automatic_gc() {
     //    creates BOTH an unnamed Control stage AND an unnamed inline 1-pointer side curve.
     app.open_placement(pl_id).unwrap();
     app.press_keys([
-        KeyStep::text(":Add Control Transform"),
+        KeyStep::text("`Add Control Transform"),
         KeyStep::stroke("Enter"),
     ])
     .unwrap();

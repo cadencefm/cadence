@@ -35,6 +35,7 @@ pub(super) struct SplitBrowserSpec<'a> {
     pub search_placeholder: &'a str,
     pub empty_message: &'a str,
     pub cursor: usize,
+    pub scroll_offset: Option<usize>,
     pub rows: &'a [SplitBrowserRowSpec<'a>],
     pub inspector_ratio: f32,
     pub inspector_min_w: f32,
@@ -230,7 +231,10 @@ pub(super) fn draw_split_preview_browser(
                 } else {
                     list_inner.w
                 };
-                let first = centered_window_start(spec.cursor, total, visible);
+                let first = spec.scroll_offset.map_or_else(
+                    || centered_window_start(spec.cursor, total, visible),
+                    |off| off.min(total.saturating_sub(visible)),
+                );
                 for (idx, item) in spec.rows.iter().enumerate().skip(first).take(visible) {
                     let y = list_inner.y + (idx - first) as f32 * row_h;
                     let row_rect = Rect::new(list_inner.x, y, row_w, row_h - 2.0);

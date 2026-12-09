@@ -220,20 +220,17 @@ impl App {
                 Layout::new(vec![Deck::song(DeckKind::Arrange)], Some(pat_deck)),
                 "Compose (Arrange + Pattern)",
             ),
-            2 => {
-                self.view_state.bank_mode = crate::BankMode::Launch;
-                (
-                    Layout::new(
-                        vec![
-                            Deck::song(DeckKind::Arrange),
-                            Deck::song(DeckKind::Bank),
-                            Deck::song(DeckKind::Output),
-                        ],
-                        None,
-                    ),
-                    "Perform (Arrange + Bank + Output)",
-                )
-            }
+            2 => (
+                Layout::new(
+                    vec![
+                        Deck::song(DeckKind::Arrange),
+                        Deck::song(DeckKind::Bank),
+                        Deck::song(DeckKind::Output),
+                    ],
+                    None,
+                ),
+                "Perform (Arrange + Bank + Output)",
+            ),
             3 => (
                 Layout::new(
                     vec![pat_deck, Deck::song(DeckKind::Output)],

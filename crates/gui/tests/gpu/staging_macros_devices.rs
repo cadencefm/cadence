@@ -3,7 +3,7 @@ use crate::common::{
     render_checked, with_gpu, DEFAULT_H, DEFAULT_W, STATUS,
 };
 use cadence_app::view::{DeckView, DevicesTab};
-use cadence_app::{Action, App, BankMode, DeckKind};
+use cadence_app::{Action, App, DeckKind};
 use cadence_core::material::{
     Boundary, Edit, Launchable, Node, NodeBody, PhaseMode, Project, TransformOp, ValuePoint,
     ValueUnit,
@@ -426,7 +426,6 @@ fn gpu_renders_live_staging_and_bank_32_slot_scroll() {
         assert_ne!(px_compact, px_zoomed);
 
         bank_app.set_zoomed(false);
-        bank_app.view_state_mut().bank_mode = BankMode::Material;
         let fv_mat = bank_app.frame_view(&bank_snap, STATUS);
         let has_ptr_badge = fv_mat.decks.iter().any(|d| match &d.view {
             DeckView::Bank(b) => b.patterns.iter().any(|p| p.pointer_badge.is_some()),

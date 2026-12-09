@@ -2,8 +2,8 @@
 use crate::common::empty_app;
 use cadence_app::keys::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use cadence_app::{
-    workflow::SoundChoice, Action, App, BankMode, ChainSite, ControlTarget, DeckKind, Detail,
-    EditScope, Focus, PlacedSound, PointerOp, RackTab, Request, Workspace,
+    workflow::SoundChoice, Action, App, ChainSite, ControlTarget, DeckKind, Detail, EditScope,
+    Focus, PlacedSound, PointerOp, RackTab, Request, Workspace,
 };
 use cadence_core::{
     material::{
@@ -544,7 +544,7 @@ fn global_navigation_leaves_deck_focus_but_retains_its_target_and_context() {
     );
     app.view_state_mut().tips = false;
     assert!(!app.view_state().tips);
-    app.press_keys([cadence_app::KeyStep::text(":")]).unwrap();
+    app.press_keys([cadence_app::KeyStep::text("`")]).unwrap();
     assert!(!app.hints().is_empty());
     app.press_keys(["Esc", "2", "3"]).unwrap();
     assert!(matches!(app.detail(), Detail::Instrument(_)));
@@ -836,7 +836,7 @@ fn palette_clear_and_search_keep_hidden_focus_reachable() {
     placed_synth(&mut app, "Lead", &[1, 3]);
     let before = app.project().clone();
     app.press_keys([
-        cadence_app::KeyStep::text(":reverb"),
+        cadence_app::KeyStep::text("`reverb"),
         cadence_app::KeyStep::stroke("Ctrl+u"),
         cadence_app::KeyStep::text("rename song"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -849,7 +849,6 @@ fn palette_clear_and_search_keep_hidden_focus_reachable() {
     assert_eq!(app.project().bpm, before.bpm);
     assert_eq!(app.project().title, "Cleared");
     app.press_keys(["2", "z", "z", "g", "w"]).unwrap();
-    app.set_bank_mode(BankMode::Material);
     app.press_keys(["/"]).unwrap();
     assert!(!app.workspace_zoomed());
     assert_eq!(app.focus(), Focus::Library);

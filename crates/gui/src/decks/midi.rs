@@ -1,4 +1,4 @@
-//! Unified GPU Devices Deck (`gd` / `Ctrl+d` — `Audio | MIDI` tabs):
+//! Unified GPU Devices Deck (`Audio | MIDI` tabs):
 //! - Top `Audio | MIDI` mode tab bar matching the Rack tab bar style 1:1.
 //! - `Audio` tab: Navigable `AUDIO INTERFACE` + `ENGINE & RECOVERY` inspector (60%) alongside
 //!   live `ENGINE HEALTH` telemetry card (40%: status pill, CPU meter + peak tick, xruns, active
@@ -30,10 +30,11 @@ fn glass_panel_shell(radius: f32, pad_x: f32, pad_y: f32) -> CardShell {
     shell
 }
 
-pub fn draw_midi(
+pub fn draw_midi_with_scroll(
     dl: &mut DisplayList,
     area: Rect,
     view: &MidiDeckView,
+    scroll_offset: Option<usize>,
     focused: bool,
     mode: UiModeKind,
     theme: &Theme,
@@ -88,8 +89,8 @@ pub fn draw_midi(
         let content = Rect::new(rest.x, rest.y + 4.0, rest.w, (rest.h - 4.0).max(0.0));
         if content.h >= 40.0 {
             match view.active_tab {
-                DevicesTab::Audio => draw_audio_tab(dl, content, &view.audio, theme),
-                DevicesTab::Midi => draw_midi_tab(dl, content, view, theme),
+                DevicesTab::Audio => draw_audio_tab(dl, content, &view.audio, scroll_offset, theme),
+                DevicesTab::Midi => draw_midi_tab(dl, content, view, scroll_offset, theme),
             }
         }
     });
@@ -126,7 +127,13 @@ fn draw_devices_mode_bar(
     );
 }
 
-fn draw_audio_tab(dl: &mut DisplayList, area: Rect, audio: &AudioDeckView, theme: &Theme) {
+fn draw_audio_tab(
+    dl: &mut DisplayList,
+    area: Rect,
+    audio: &AudioDeckView,
+    scroll_offset: Option<usize>,
+    theme: &Theme,
+) {
     let gap = 10.0;
     let inspector_w = if area.w >= 460.0 {
         (area.w * 0.60).clamp(280.0, (area.w - 200.0).max(280.0))
@@ -134,7 +141,7 @@ fn draw_audio_tab(dl: &mut DisplayList, area: Rect, audio: &AudioDeckView, theme
         area.w
     };
     let inspector_rect = Rect::new(area.x, area.y, inspector_w.min(area.w), area.h);
-    draw_audio_inspector_panel(dl, inspector_rect, audio, theme);
+    draw_audio_inspector_panel(dl, inspector_rect, audio, scroll_offset, theme);
 
     let health_x = inspector_rect.right() + gap;
     let health_w = (area.right() - health_x).max(0.0);
@@ -148,15 +155,18 @@ fn draw_audio_inspector_panel(
     dl: &mut DisplayList,
     area: Rect,
     audio: &AudioDeckView,
+    scroll_offset: Option<usize>,
     theme: &Theme,
 ) {
-    use crate::widgets::{draw_vertical_scrollbar, layout_grouped_rows_custom, GroupedListItem};
+    use crate::widgets::{
+        draw_vertical_scrollbar, layout_grouped_rows_custom_with_scroll, GroupedListItem,
+    };
 
     let inner = glass_panel_shell(theme.radii.panel, 8.0, 6.0).draw(dl, area, theme);
     let (body, footer) = inner.split_bottom(18.0);
     let body = Rect::new(body.x, body.y, body.w, (body.h - 4.0).max(0.0));
 
-    let layout = layout_grouped_rows_custom(
+    let layout = layout_grouped_rows_custom_with_scroll(
         &audio.rows,
         0.0,
         body.h,
@@ -165,6 +175,7 @@ fn draw_audio_inspector_panel(
         30.0,
         3.0,
         8.0,
+        scroll_offset,
         |row| row.group_kind,
         |row| row.selected,
     );
@@ -1020,7 +1031,13 @@ fn draw_audio_input_card(dl: &mut DisplayList, area: Rect, input: &AudioInputVie
     });
 }
 
-fn draw_midi_tab(dl: &mut DisplayList, area: Rect, view: &MidiDeckView, theme: &Theme) {
+fn draw_midi_tab(
+    dl: &mut DisplayList,
+    area: Rect,
+    view: &MidiDeckView,
+    scroll_offset: Option<usize>,
+    theme: &Theme,
+) {
     // 1. Live ARM / LEARN status strip (rendered only when recording or MIDI Learn is active).
     let rest = if view.recording || view.learn_target.is_some() {
         let (banner, lower) = area.split_top(28.0);
@@ -1066,7 +1083,7 @@ fn draw_midi_tab(dl: &mut DisplayList, area: Rect, view: &MidiDeckView, theme: &
             (body.w - inspector_w - gap).max(0.0),
             body.h,
         );
-        draw_inspector_panel(dl, inspector_rect, view, theme);
+        draw_inspector_panel(dl, inspector_rect, view, scroll_offset, theme);
         if log_rect.w >= 140.0 {
             draw_log_panel(dl, log_rect, view, theme);
         }
@@ -1405,7 +1422,13 @@ enum InspectorItem<'a> {
     EmptyMappings,
 }
 
-fn draw_inspector_panel(dl: &mut DisplayList, area: Rect, view: &MidiDeckView, theme: &Theme) {
+fn draw_inspector_panel(
+    dl: &mut DisplayList,
+    area: Rect,
+    view: &MidiDeckView,
+    scroll_offset: Option<usize>,
+    theme: &Theme,
+) {
     let inner = glass_panel_shell(theme.radii.panel, 8.0, 6.0).draw(dl, area, theme);
     let (body, footer) = inner.split_bottom(18.0);
     let body = Rect::new(body.x, body.y, body.w, (body.h - 4.0).max(0.0));
@@ -1419,6 +1442,9 @@ fn draw_inspector_panel(dl: &mut DisplayList, area: Rect, view: &MidiDeckView, t
     let mut y_acc = 0.0_f32;
     let mut sel_top = 0.0_f32;
     let mut sel_bot = dev_h;
+    let total_rows = view.device_rows.len() + view.mappings.len();
+    let clamped_override = scroll_offset.map(|r| r.min(total_rows.saturating_sub(1)));
+    let mut override_top: Option<f32> = None;
 
     let dev_group_top = y_acc;
     items.push((
@@ -1432,13 +1458,17 @@ fn draw_inspector_panel(dl: &mut DisplayList, area: Rect, view: &MidiDeckView, t
     y_acc += hdr_h + 2.0;
 
     for (dev_idx, row) in view.device_rows.iter().enumerate() {
+        let anchor_top = if row.kind == MidiDeviceRowKind::Input {
+            dev_group_top
+        } else {
+            y_acc
+        };
         if row.selected {
-            sel_top = if row.kind == MidiDeviceRowKind::Input {
-                dev_group_top
-            } else {
-                y_acc
-            };
+            sel_top = anchor_top;
             sel_bot = y_acc + dev_h;
+        }
+        if clamped_override == Some(dev_idx) {
+            override_top = Some(anchor_top);
         }
         items.push((y_acc, dev_h, InspectorItem::Device(dev_idx, row)));
         y_acc += dev_h + 2.0;
@@ -1470,9 +1500,13 @@ fn draw_inspector_panel(dl: &mut DisplayList, area: Rect, view: &MidiDeckView, t
         y_acc += 26.0;
     } else {
         for (idx, row) in view.mappings.iter().enumerate() {
+            let anchor_top = if idx == 0 { map_group_top } else { y_acc };
             if row.selected {
-                sel_top = if idx == 0 { map_group_top } else { y_acc };
+                sel_top = anchor_top;
                 sel_bot = y_acc + map_h;
+            }
+            if clamped_override == Some(view.device_rows.len() + idx) {
+                override_top = Some(anchor_top);
             }
             items.push((y_acc, map_h, InspectorItem::Mapping { idx, row }));
             y_acc += map_h + 2.0;
@@ -1480,8 +1514,12 @@ fn draw_inspector_panel(dl: &mut DisplayList, area: Rect, view: &MidiDeckView, t
     }
 
     let total_h = y_acc;
-    let (scroll_y, max_scroll) =
-        crate::widgets::compute_grouped_scroll_y(total_h, body.h, sel_top, sel_bot);
+    let max_scroll = (total_h - body.h).max(0.0);
+    let scroll_y = if let Some(top) = override_top {
+        top.clamp(0.0, max_scroll)
+    } else {
+        crate::widgets::compute_grouped_scroll_y(total_h, body.h, sel_top, sel_bot).0
+    };
 
     let scrollbar_w = if max_scroll > 0.5 { 6.0 } else { 0.0 };
     let content_w = (body.w - scrollbar_w - if scrollbar_w > 0.0 { 4.0 } else { 0.0 }).max(80.0);

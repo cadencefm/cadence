@@ -217,6 +217,7 @@ impl Draft {
             searching: self.input.searching,
             candidates,
             selected,
+            scroll_offset: None,
             summary,
             preview,
             error: self.input.error.clone(),

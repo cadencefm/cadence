@@ -757,13 +757,12 @@ fn public_view_focus_and_overlay_helpers_control_session_state() {
     assert_eq!(app.selected_lane, Some(lane0));
     assert_eq!(app.arrange_ui.step, 16);
 
-    // Graph & Bank mode switches.
+    // Graph & dual-live Bank focus.
     app.open_deck(DeckKind::Graph).unwrap();
     app.set_graph_mode(GraphMode::Composition);
     assert_eq!(app.view_state.graph_mode, GraphMode::Composition);
     app.open_deck(DeckKind::Bank).unwrap();
-    app.set_bank_mode(BankMode::Material);
-    assert_eq!(app.view_state.bank_mode, BankMode::Material);
+    assert_eq!(app.focused_deck_kind(), Some(DeckKind::Bank));
 
     // Devices tab.
     app.open_devices_tab(DevicesTab::Audio);

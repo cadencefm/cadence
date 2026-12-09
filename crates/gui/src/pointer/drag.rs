@@ -35,7 +35,8 @@ impl PointerController {
             }
         }
 
-        let draggable = is_target_draggable(entry.target, frame);
+        let draggable = is_target_draggable(entry.target, frame)
+            || (mods.shift && is_marquee_selectable_target(entry.target));
         self.active_drag = Some(ActiveDrag::Pending {
             target: entry.target,
             bounds: entry.bounds,
@@ -156,6 +157,10 @@ pub(super) fn promote_drag(
     frame: &FrameView,
     hits: &HitMap,
 ) -> Option<ActiveDrag> {
+    if press_mods.shift && is_marquee_selectable_target(target) {
+        return promote_marquee_drag(target, bounds, origin, current, frame, hits);
+    }
+
     match target {
         HitTarget::Mixer(MixerHit::Fader(channel)) => {
             let norm = app
@@ -260,10 +265,10 @@ pub(super) fn promote_drag(
             let norm = match frame.overlay.as_ref() {
                 Some(OverlayView::Radial(rad)) => match rad.petals.get(index).map(|p| &p.kind) {
                     Some(RadialPetalKindView::Sculpt {
-                        effective_norm,
+                        base_norm,
                         disabled: false,
                         ..
-                    }) => *effective_norm,
+                    }) => app.radial_petal_scrub_norm(index).unwrap_or(*base_norm),
                     _ => return None,
                 },
                 _ => return None,
@@ -422,10 +427,14 @@ pub(super) fn promote_drag(
                 norm_y: app.read_param_normalized(addr_y).unwrap_or(0.5),
             })
         }
-        HitTarget::Rack(RackHit::FilterHandle) => {
+        HitTarget::Rack(RackHit::FilterHandle { module_id }) => {
             let inst = find_instrument_view(frame)?;
-            let (zone, module) =
-                resolve_rack_module_id(inst, ModuleKindTag::Filter, ModuleParam::Cutoff)?;
+            let (zone, module) = resolve_rack_module_id(
+                inst,
+                module_id,
+                ModuleKindTag::Filter,
+                ModuleParam::Cutoff,
+            )?;
             let addr_x = ParamAddress::Module {
                 instrument: inst.id,
                 zone,
@@ -448,10 +457,10 @@ pub(super) fn promote_drag(
                 norm_y: app.read_param_normalized(addr_y).unwrap_or(0.2),
             })
         }
-        HitTarget::Rack(RackHit::EnvPoint(stage)) => {
+        HitTarget::Rack(RackHit::EnvPoint { module_id, stage }) => {
             let inst = find_instrument_view(frame)?;
             let (zone, module) =
-                resolve_rack_module_id(inst, ModuleKindTag::Env, ModuleParam::Attack)?;
+                resolve_rack_module_id(inst, module_id, ModuleKindTag::Env, ModuleParam::Attack)?;
             match stage {
                 0 | 1 => {
                     let addr = ParamAddress::Module {
@@ -553,17 +562,55 @@ pub(super) fn promote_drag(
             placement_id,
             start_step,
             length_steps,
-        }) => Some(ActiveDrag::ArrangePlacement {
-            lane_id,
-            placement_id,
-            resize: false,
-            duplicate_on_drop: press_mods.alt,
-            origin_step: start_step,
-            px_per_step: arrange_px_per_step(hits, bounds, length_steps, frame),
-            last_pos: origin,
-            accum_steps: f64::from(start_step),
-            last_sent: start_step,
-        }),
+        }) => {
+            let px_per_step = arrange_px_per_step(hits, bounds, length_steps, frame);
+            if let Some(arr) = find_arrange_view(frame) {
+                if arr.selected_placements.len() > 1
+                    && arr.selected_placements.binary_search(&placement_id).is_ok()
+                {
+                    let project = app.project();
+                    let mut items = Vec::with_capacity(arr.selected_placements.len());
+                    for row in &arr.lanes {
+                        for pl in &row.placements {
+                            if arr.selected_placements.binary_search(&pl.id).is_ok()
+                                && !items.iter().any(|&(id, _, _)| id == pl.id)
+                            {
+                                let lane_idx = project
+                                    .lanes
+                                    .iter()
+                                    .position(|l| l.id == row.id)
+                                    .unwrap_or(row.index);
+                                items.push((pl.id, lane_idx, pl.start_step));
+                            }
+                        }
+                    }
+                    if items.len() > 1 {
+                        let origin_row_idx =
+                            arr.lanes.iter().position(|l| l.id == lane_id).unwrap_or(0);
+                        return Some(ActiveDrag::ArrangeMultiPlacement {
+                            items,
+                            origin_row_idx,
+                            px_per_step,
+                            last_pos: origin,
+                            accum_steps: 0.0,
+                            last_delta: (0, 0),
+                            duplicate_on_drop: press_mods.alt,
+                        });
+                    }
+                }
+            }
+            Some(ActiveDrag::ArrangePlacement {
+                lane_id,
+                placement_id,
+                resize: false,
+                duplicate_on_drop: press_mods.alt,
+                origin_step: start_step,
+                px_per_step,
+                last_pos: origin,
+                accum_steps: f64::from(start_step),
+                last_sent: start_step,
+            })
+        }
         HitTarget::Arrange(ArrangeHit::PlacementResizeRight {
             lane_id,
             placement_id,
@@ -588,6 +635,19 @@ pub(super) fn promote_drag(
             let body_bounds = hits
                 .find_target(HitTarget::Pattern(PatternHit::PianoRollBody))
                 .map_or(bounds, |e| e.bounds);
+            if let Some(pat) = find_pattern_view(frame).filter(|p| {
+                p.selected_notes.len() > 1 && p.selected_notes.binary_search(&(step, midi)).is_ok()
+            }) {
+                let grab_step = pattern_step_at_x(body_bounds, origin[0], pat);
+                return Some(ActiveDrag::PatternMultiNote {
+                    cur_step: grab_step,
+                    cur_midi: midi,
+                    origin_step: grab_step,
+                    origin_midi: midi,
+                    duplicate_on_drop: press_mods.alt,
+                    body_bounds,
+                });
+            }
             Some(ActiveDrag::PatternNote {
                 cur_step: step,
                 cur_midi: midi,
@@ -1177,6 +1237,408 @@ pub(super) fn step_active_drag(
                 );
             }
         }
+        ActiveDrag::MarqueeSelect {
+            kind,
+            canvas_bounds,
+            origin,
+            current,
+            last_box,
+        } => {
+            *current = pos;
+            *redraw = true;
+            step_marquee_drag(
+                *kind,
+                *canvas_bounds,
+                *origin,
+                pos,
+                last_box,
+                app,
+                frame,
+                hits,
+                outcome,
+                redraw,
+            );
+        }
+        ActiveDrag::PatternMultiNote {
+            cur_step,
+            cur_midi,
+            duplicate_on_drop,
+            body_bounds,
+            ..
+        } => {
+            if let Some(pat) = find_pattern_view(frame) {
+                let to_step = pattern_step_at_x(*body_bounds, pos[0], pat);
+                let to_midi = pattern_midi_at_y(
+                    *body_bounds,
+                    pos[1],
+                    pat,
+                    frame.deck_zoom.pattern_v,
+                    frame.deck_zoom.pattern_pitch_scroll,
+                )
+                .unwrap_or(*cur_midi);
+                if (to_step, to_midi) != (*cur_step, *cur_midi) {
+                    if *duplicate_on_drop {
+                        *cur_step = to_step;
+                        *cur_midi = to_midi;
+                        *redraw = true;
+                    } else {
+                        let ds = to_step as isize - *cur_step as isize;
+                        let dm = i16::from(to_midi) - i16::from(*cur_midi);
+                        *cur_step = to_step;
+                        *cur_midi = to_midi;
+                        apply_op(
+                            app,
+                            PointerOp::MovePatternMultiNotes {
+                                delta_step: ds,
+                                delta_midi: dm,
+                            },
+                            outcome,
+                            redraw,
+                        );
+                    }
+                }
+            }
+        }
+        ActiveDrag::ArrangeMultiPlacement {
+            items,
+            origin_row_idx,
+            px_per_step,
+            last_pos,
+            accum_steps,
+            last_delta,
+            duplicate_on_drop,
+        } => {
+            let dx = pos[0] - last_pos[0];
+            *last_pos = pos;
+            *accum_steps += f64::from(dx * scale / (*px_per_step).max(1.0));
+            let next_ds = accum_steps.round() as i64;
+            let cur_row = resolve_arrange_row_at_y(pos[1], frame, hits).unwrap_or(*origin_row_idx);
+            let next_dl = cur_row as isize - *origin_row_idx as isize;
+            if (next_dl, next_ds) != *last_delta {
+                *last_delta = (next_dl, next_ds);
+                if *duplicate_on_drop {
+                    *redraw = true;
+                } else {
+                    apply_op(
+                        app,
+                        PointerOp::MoveArrangePlacementsGroup {
+                            items: items.clone(),
+                            delta_lane: next_dl,
+                            delta_steps: next_ds,
+                        },
+                        outcome,
+                        redraw,
+                    );
+                }
+            }
+        }
         ActiveDrag::Pending { .. } => {}
+    }
+}
+
+fn union_rect_opt(acc: Option<Rect>, r: Rect) -> Option<Rect> {
+    if r.is_empty() {
+        return acc;
+    }
+    match acc {
+        None => Some(r),
+        Some(a) => {
+            let x0 = a.x.min(r.x);
+            let y0 = a.y.min(r.y);
+            let x1 = a.right().max(r.right());
+            let y1 = a.bottom().max(r.bottom());
+            Some(Rect::new(x0, y0, x1 - x0, y1 - y0))
+        }
+    }
+}
+
+fn promote_marquee_drag(
+    target: HitTarget,
+    bounds: Rect,
+    origin: [f32; 2],
+    current: [f32; 2],
+    frame: &FrameView,
+    hits: &HitMap,
+) -> Option<ActiveDrag> {
+    match target {
+        HitTarget::Pattern(_) => {
+            let pat = find_pattern_view(frame)?;
+            let (kind, canvas_bounds) = match &pat.content {
+                PatternContentView::Notes { .. } => {
+                    let b = hits
+                        .find_target(HitTarget::Pattern(PatternHit::PianoRollBody))
+                        .map_or(bounds, |e| e.bounds);
+                    (MarqueeKind::PatternNotes, b)
+                }
+                PatternContentView::Rhythm { .. } => {
+                    let mut union = None;
+                    for entry in hits.entries() {
+                        if matches!(
+                            entry.target,
+                            HitTarget::Pattern(PatternHit::RhythmPad { .. })
+                        ) {
+                            union = union_rect_opt(union, entry.bounds);
+                        }
+                    }
+                    (
+                        MarqueeKind::PatternRhythm,
+                        union.unwrap_or(bounds).expand(6.0),
+                    )
+                }
+                PatternContentView::Values { .. } => {
+                    let b = hits
+                        .find_target(HitTarget::Pattern(PatternHit::ValueCanvas))
+                        .map_or(bounds, |e| e.bounds);
+                    (MarqueeKind::PatternValues, b)
+                }
+                PatternContentView::Empty => return None,
+            };
+            Some(ActiveDrag::MarqueeSelect {
+                kind,
+                canvas_bounds,
+                origin,
+                current,
+                last_box: None,
+            })
+        }
+        HitTarget::Arrange(_) => {
+            let b = hits
+                .find_target(HitTarget::Arrange(ArrangeHit::TimelineBody))
+                .map_or(bounds, |e| e.bounds);
+            Some(ActiveDrag::MarqueeSelect {
+                kind: MarqueeKind::Arrange,
+                canvas_bounds: b,
+                origin,
+                current,
+                last_box: None,
+            })
+        }
+        HitTarget::Take(_) => {
+            let mut union = None;
+            for entry in hits.entries() {
+                if matches!(entry.target, HitTarget::Take(TakeHit::BarCard(_))) {
+                    union = union_rect_opt(union, entry.bounds);
+                }
+            }
+            Some(ActiveDrag::MarqueeSelect {
+                kind: MarqueeKind::Take,
+                canvas_bounds: union.unwrap_or(bounds).expand(6.0),
+                origin,
+                current,
+                last_box: None,
+            })
+        }
+        _ => None,
+    }
+}
+
+fn resolve_arrange_row_at_y(y: f32, frame: &FrameView, hits: &HitMap) -> Option<usize> {
+    let arr = find_arrange_view(frame)?;
+    let mut rows: Vec<(usize, Rect)> = Vec::new();
+    for entry in hits.entries() {
+        if let HitTarget::Arrange(ArrangeHit::LaneTimelineRow { lane_id }) = entry.target {
+            if let Some(idx) = arr.lanes.iter().position(|l| l.id == lane_id) {
+                rows.push((idx, entry.bounds));
+            }
+        }
+    }
+    if rows.is_empty() {
+        return (!arr.lanes.is_empty()).then_some(0);
+    }
+    rows.sort_by(|a, b| a.1.y.total_cmp(&b.1.y));
+    if y <= rows[0].1.y {
+        return Some(rows[0].0);
+    }
+    for &(idx, r) in &rows {
+        if y >= r.y && y <= r.bottom() {
+            return Some(idx);
+        }
+    }
+    rows.last().map(|&(idx, _)| idx)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn step_marquee_drag(
+    kind: MarqueeKind,
+    canvas_bounds: Rect,
+    origin: [f32; 2],
+    pos: [f32; 2],
+    last_box: &mut Option<(usize, usize, usize, usize)>,
+    app: &mut App,
+    frame: &FrameView,
+    hits: &HitMap,
+    outcome: &mut Outcome,
+    redraw: &mut bool,
+) {
+    let min_x = origin[0].min(pos[0]);
+    let max_x = origin[0].max(pos[0]);
+    let min_y = origin[1].min(pos[1]);
+    let max_y = origin[1].max(pos[1]);
+    let box_rect = Rect::new(
+        min_x,
+        min_y,
+        (max_x - min_x).max(1.0),
+        (max_y - min_y).max(1.0),
+    );
+
+    match kind {
+        MarqueeKind::PatternNotes => {
+            let Some(pat) = find_pattern_view(frame) else {
+                return;
+            };
+            let s0 = pattern_step_at_x(canvas_bounds, min_x, pat);
+            let s1 = pattern_step_at_x(canvas_bounds, max_x, pat);
+            let m_top = pattern_midi_at_y(
+                canvas_bounds,
+                min_y,
+                pat,
+                frame.deck_zoom.pattern_v,
+                frame.deck_zoom.pattern_pitch_scroll,
+            )
+            .unwrap_or(127);
+            let m_bot = pattern_midi_at_y(
+                canvas_bounds,
+                max_y,
+                pat,
+                frame.deck_zoom.pattern_v,
+                frame.deck_zoom.pattern_pitch_scroll,
+            )
+            .unwrap_or(0);
+            let m0 = m_top.min(m_bot);
+            let m1 = m_top.max(m_bot);
+            let key = (s0.min(s1), s0.max(s1), usize::from(m0), usize::from(m1));
+            if *last_box != Some(key) {
+                *last_box = Some(key);
+                apply_op(
+                    app,
+                    PointerOp::MarqueeSelectPatternNotes {
+                        start_step: key.0,
+                        end_step: key.1,
+                        min_midi: m0,
+                        max_midi: m1,
+                    },
+                    outcome,
+                    redraw,
+                );
+            }
+        }
+        MarqueeKind::PatternValues => {
+            let Some(pat) = find_pattern_view(frame) else {
+                return;
+            };
+            let s0 = pattern_step_at_x(canvas_bounds, min_x, pat);
+            let s1 = pattern_step_at_x(canvas_bounds, max_x, pat);
+            let key = (s0.min(s1), s0.max(s1), 0, 0);
+            if *last_box != Some(key) {
+                *last_box = Some(key);
+                apply_op(
+                    app,
+                    PointerOp::MarqueeSelectPatternSteps {
+                        start_step: key.0,
+                        end_step: key.1,
+                    },
+                    outcome,
+                    redraw,
+                );
+            }
+        }
+        MarqueeKind::PatternRhythm => {
+            let mut min_step = usize::MAX;
+            let mut max_step = 0usize;
+            let mut nearest_origin = (f32::INFINITY, 0usize);
+            let mut nearest_pos = (f32::INFINITY, 0usize);
+            for entry in hits.entries() {
+                if let HitTarget::Pattern(PatternHit::RhythmPad { step }) = entry.target {
+                    if !entry.bounds.intersect(box_rect).is_empty() {
+                        min_step = min_step.min(step);
+                        max_step = max_step.max(step);
+                    }
+                    let c = entry.bounds.center();
+                    let d0 = (c[0] - origin[0]).hypot(c[1] - origin[1]);
+                    if d0 < nearest_origin.0 {
+                        nearest_origin = (d0, step);
+                    }
+                    let d1 = (c[0] - pos[0]).hypot(c[1] - pos[1]);
+                    if d1 < nearest_pos.0 {
+                        nearest_pos = (d1, step);
+                    }
+                }
+            }
+            if min_step == usize::MAX && nearest_origin.0.is_finite() {
+                min_step = nearest_origin.1.min(nearest_pos.1);
+                max_step = nearest_origin.1.max(nearest_pos.1);
+            }
+            if min_step <= max_step {
+                let key = (min_step, max_step, 0, 0);
+                if *last_box != Some(key) {
+                    *last_box = Some(key);
+                    apply_op(
+                        app,
+                        PointerOp::MarqueeSelectPatternSteps {
+                            start_step: min_step,
+                            end_step: max_step,
+                        },
+                        outcome,
+                        redraw,
+                    );
+                }
+            }
+        }
+        MarqueeKind::Arrange => {
+            let Some(arr) = find_arrange_view(frame) else {
+                return;
+            };
+            let s0 = arrange_step_at_x(canvas_bounds, min_x, arr);
+            let s1 = arrange_step_at_x(canvas_bounds, max_x, arr);
+            let r0 = resolve_arrange_row_at_y(min_y, frame, hits).unwrap_or(0);
+            let r1 = resolve_arrange_row_at_y(max_y, frame, hits).unwrap_or(r0);
+            let key = (
+                r0.min(r1),
+                r0.max(r1),
+                s0.min(s1) as usize,
+                s0.max(s1) as usize,
+            );
+            if *last_box != Some(key) {
+                *last_box = Some(key);
+                apply_op(
+                    app,
+                    PointerOp::MarqueeSelectArrange {
+                        start_row: key.0,
+                        end_row: key.1,
+                        start_step: s0.min(s1),
+                        end_step: s0.max(s1),
+                    },
+                    outcome,
+                    redraw,
+                );
+            }
+        }
+        MarqueeKind::Take => {
+            let mut min_bar = usize::MAX;
+            let mut max_bar = 0usize;
+            for entry in hits.entries() {
+                if let HitTarget::Take(TakeHit::BarCard(idx)) = entry.target {
+                    if !entry.bounds.intersect(box_rect).is_empty() {
+                        min_bar = min_bar.min(idx);
+                        max_bar = max_bar.max(idx);
+                    }
+                }
+            }
+            if min_bar <= max_bar {
+                let key = (min_bar, max_bar, 0, 0);
+                if *last_box != Some(key) {
+                    *last_box = Some(key);
+                    apply_op(
+                        app,
+                        PointerOp::MarqueeSelectTakeBars {
+                            start_bar: min_bar,
+                            end_bar: max_bar,
+                        },
+                        outcome,
+                        redraw,
+                    );
+                }
+            }
+        }
     }
 }

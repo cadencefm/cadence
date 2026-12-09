@@ -118,8 +118,13 @@ pub enum RackHit {
         cable_id: u16,
     },
     ControlRow(usize),
-    FilterHandle,
-    EnvPoint(usize),
+    FilterHandle {
+        module_id: Option<u16>,
+    },
+    EnvPoint {
+        module_id: Option<u16>,
+        stage: usize,
+    },
 }
 
 /// Studio EQ interactive band handle identity.
@@ -167,11 +172,15 @@ pub enum SampleHit {
     LoopStart,
     LoopEnd,
     ToolbarField(usize),
+    Browse,
 }
 
-/// Interactive targets inside the Bank deck (section pills, live launch grid, material rows).
+/// Interactive targets inside the Bank deck (sub-pane regions, section pills, live launch grid, material rows).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BankHit {
+    SectionsPane,
+    LaunchPane,
+    MaterialPane,
     SectionPill(usize),
     LaunchSlot { lane_idx: usize, slot_idx: usize },
     MaterialRow(usize),
@@ -225,7 +234,7 @@ pub enum ObjectHit {
     },
 }
 
-/// Interactive targets inside the Take deck (`gt`).
+/// Interactive targets inside the Take deck.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TakeHit {
     BarCard(usize),
@@ -242,11 +251,13 @@ pub enum OverlayHit {
     ActionButton(usize),
 }
 
-/// Interactive targets inside floating Capsule Radials (`;`, `Right-Click`, `g`, `t`, `z`, `v`).
+/// Interactive targets inside floating Capsule Radials (`Q`, `Right-Click`, `G`, `T`, `Z`, `V`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RadialHit {
     Backdrop,
     Crown,
+    CenterBack,
+    CenterCancel,
     Petal(usize),
 }
 
@@ -1206,7 +1217,7 @@ mod tests {
             kind: DeckKind::Arrange,
         });
         let cable_target = HitTarget::Rack(RackHit::PatchbayCable { cable_id: 7 });
-        let float_target = HitTarget::Rack(RackHit::FilterHandle);
+        let float_target = HitTarget::Rack(RackHit::FilterHandle { module_id: None });
         let overlay_target = HitTarget::Overlay(OverlayHit::Row(1));
 
         dl.push_hit_rect(Rect::new(0.0, 0.0, 800.0, 600.0), base_target);

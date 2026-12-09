@@ -392,11 +392,21 @@ fn mixer_strip_keys_use_decibels_and_viewport_pages_without_muting() {
     assert_eq!(a.project(), &before);
 
     let revision = a.revision();
+    let ch_before = a.selected_channel();
     a.apply_pointer_op(PointerOp::ScrollDeck {
         deck: DeckKind::Mixer,
         delta_x: 2.0,
         delta_y: 0.0,
     })
+    .unwrap();
+    assert_eq!(
+        a.selected_channel(),
+        ch_before,
+        "horizontal Mixer scroll must pan bank viewport without mutating selected_channel"
+    );
+    a.apply_pointer_op(PointerOp::SelectMixerChannel(
+        cadence_core::mixer::ChannelRef::Master,
+    ))
     .unwrap();
     assert_eq!(
         a.selected_channel(),

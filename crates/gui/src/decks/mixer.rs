@@ -348,18 +348,23 @@ fn draw_master_divider(
     );
 }
 
-fn resolve_bank_window(view: &MixerDeckView, layout: &MixerStripLayout) -> (usize, usize, usize) {
+fn resolve_bank_window(
+    view: &MixerDeckView,
+    layout: &MixerStripLayout,
+    bank_follow_selection: bool,
+) -> (usize, usize, usize) {
     let bank_len = if layout.master_pinned {
         view.channels.len().saturating_sub(1)
     } else {
         view.channels.len()
     };
-    let selected_bank_idx = if layout.master_pinned && view.selected_index >= bank_len {
+    let selected_bank_idx = if !bank_follow_selection
+        || (layout.master_pinned && view.selected_index >= bank_len)
+        || bank_len == 0
+    {
         None
-    } else if bank_len > 0 {
-        Some(view.selected_index.min(bank_len - 1))
     } else {
-        None
+        Some(view.selected_index.min(bank_len - 1))
     };
     let first = mixer_bank_scroll_window(
         selected_bank_idx,
@@ -371,10 +376,26 @@ fn resolve_bank_window(view: &MixerDeckView, layout: &MixerStripLayout) -> (usiz
     (bank_len, first, shown)
 }
 
+#[cfg(test)]
 pub fn draw_mixer(
     dl: &mut DisplayList,
     area: Rect,
     view: &MixerDeckView,
+    focused: bool,
+    mode: UiModeKind,
+    theme: &Theme,
+) {
+    draw_mixer_with_scroll(dl, area, view, true, true, None, focused, mode, theme);
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn draw_mixer_with_scroll(
+    dl: &mut DisplayList,
+    area: Rect,
+    view: &MixerDeckView,
+    bank_follow_selection: bool,
+    detail_follow_selection: bool,
+    hovered_chip_scroll: Option<(cadence_app::view::ChannelRef, usize)>,
     focused: bool,
     mode: UiModeKind,
     theme: &Theme,
@@ -385,7 +406,8 @@ pub fn draw_mixer(
         .last()
         .is_some_and(|c| c.role == MixerRole::Master);
     let pre_layout = compute_strip_layout(0.0, est_inner_w, view.channels.len(), has_master);
-    let (pre_bank_len, pre_first, pre_shown) = resolve_bank_window(view, &pre_layout);
+    let (pre_bank_len, pre_first, pre_shown) =
+        resolve_bank_window(view, &pre_layout, bank_follow_selection);
     let badge = if pre_layout.bank_overflows && pre_shown > 0 {
         if pre_layout.master_pinned {
             format!(
@@ -437,7 +459,8 @@ pub fn draw_mixer(
             view.channels.len(),
             has_master,
         );
-        let (bank_len, first, shown_bank) = resolve_bank_window(view, &layout);
+        let (bank_len, first, shown_bank) =
+            resolve_bank_window(view, &layout, bank_follow_selection);
         let left_hidden = first;
         let right_hidden = bank_len.saturating_sub(first + shown_bank);
 
@@ -460,7 +483,14 @@ pub fn draw_mixer(
             let x = layout.bank_x + slot as f32 * (layout.strip_w + STRIP_GAP);
             let rect = Rect::new(x, strips_area.y, layout.strip_w, strip_h);
             let active_slot = ch.selected.then_some(view.focused_slot);
-            let chip_scroll = if ch.selected { view.detail_scroll } else { 0 };
+            let chip_follow = ch.selected && detail_follow_selection;
+            let chip_scroll = if ch.selected {
+                view.detail_scroll
+            } else {
+                hovered_chip_scroll
+                    .filter(|(c, _)| *c == ch.channel)
+                    .map_or(0, |(_, s)| s)
+            };
             draw_strip(
                 dl,
                 rect,
@@ -468,6 +498,7 @@ pub fn draw_mixer(
                 focused,
                 mode,
                 active_slot,
+                chip_follow,
                 visible_chip_rows,
                 chip_scroll,
                 theme,
@@ -496,10 +527,13 @@ pub fn draw_mixer(
                 );
                 let mrect = Rect::new(layout.master_x, strips_area.y, layout.strip_w, strip_h);
                 let active_slot = master.selected.then_some(view.focused_slot);
+                let chip_follow = master.selected && detail_follow_selection;
                 let chip_scroll = if master.selected {
                     view.detail_scroll
                 } else {
-                    0
+                    hovered_chip_scroll
+                        .filter(|(c, _)| *c == master.channel)
+                        .map_or(0, |(_, s)| s)
                 };
                 draw_strip(
                     dl,
@@ -508,6 +542,7 @@ pub fn draw_mixer(
                     focused,
                     mode,
                     active_slot,
+                    chip_follow,
                     visible_chip_rows,
                     chip_scroll,
                     theme,
@@ -523,6 +558,7 @@ pub fn draw_mixer(
                     telemetry_area,
                     ch,
                     view.focused_slot,
+                    detail_follow_selection,
                     view.detail_scroll,
                     visible_chip_rows,
                     focused,
@@ -540,6 +576,7 @@ fn draw_console_telemetry_bar(
     area: Rect,
     ch: &MixerChannelView,
     focused_slot: MixerSlot,
+    detail_follow_selection: bool,
     prev_detail_scroll: usize,
     visible_rows: usize,
     focused: bool,
@@ -556,7 +593,9 @@ fn draw_console_telemetry_bar(
     );
 
     let rows = build_detail_rows(ch, theme);
-    let focused_idx = rows.iter().position(|r| r.slot == focused_slot);
+    let focused_idx = detail_follow_selection
+        .then(|| rows.iter().position(|r| r.slot == focused_slot))
+        .flatten();
     let scroll = if visible_rows > 0 {
         mixer_detail_scroll_window(focused_idx, rows.len(), visible_rows, prev_detail_scroll)
     } else {
@@ -689,6 +728,7 @@ fn draw_strip_chip_bay(
     ch: &MixerChannelView,
     rows: &[DetailRow],
     focused_slot: Option<MixerSlot>,
+    chip_follow: bool,
     prev_detail_scroll: usize,
     visible_rows: usize,
     deck_focused: bool,
@@ -698,7 +738,9 @@ fn draw_strip_chip_bay(
     if bay.is_empty() || visible_rows == 0 || rows.is_empty() {
         return;
     }
-    let focused_idx = focused_slot.and_then(|fs| rows.iter().position(|r| r.slot == fs));
+    let focused_idx = chip_follow
+        .then(|| focused_slot.and_then(|fs| rows.iter().position(|r| r.slot == fs)))
+        .flatten();
     let scroll =
         mixer_detail_scroll_window(focused_idx, rows.len(), visible_rows, prev_detail_scroll);
     let _ = mode;
@@ -845,6 +887,7 @@ fn draw_strip(
     deck_focused: bool,
     mode: UiModeKind,
     focused_slot: Option<MixerSlot>,
+    chip_follow: bool,
     visible_chip_rows: usize,
     chip_scroll: usize,
     theme: &Theme,
@@ -942,6 +985,7 @@ fn draw_strip(
             ch,
             &strip_rows,
             focused_slot,
+            chip_follow,
             chip_scroll,
             visible_chip_rows,
             deck_focused,

@@ -503,7 +503,7 @@ fn wheel_zoom_modifier_routing_and_pinch_dispatch() {
     let after_pinch = snapshot_frame(&app);
     assert!(find_arrange_view(&after_pinch).unwrap().zoom > h_pre_pinch);
 
-    // Plain Wheel scrolls Arrange lanes downward (negative winit delta_y -> +1 row).
+    // Plain Wheel pans Arrange `lane_scroll` downward without mutating `selected_lane`.
     let lane_before = find_arrange_view(&after_pinch).unwrap().selected_lane;
     ctrl.apply_synthetic_gesture(
         SyntheticPointerGesture::Wheel {
@@ -518,10 +518,11 @@ fn wheel_zoom_modifier_routing_and_pinch_dispatch() {
         &hits,
     );
     let after_scroll = snapshot_frame(&app);
-    assert_ne!(
+    assert_eq!(
         find_arrange_view(&after_scroll).unwrap().selected_lane,
         lane_before
     );
+    assert_eq!(after_scroll.deck_zoom.arrange_lane_scroll, Some(1));
 }
 
 #[test]
@@ -1058,6 +1059,9 @@ fn non_destructive_radial_petal_click_piano_roll_zoom_hit_shift_wheel_and_hover_
     assert!(right_res.radial.is_none());
 
     // 4. `Shift+Wheel` remaps 1D vertical wheel delta_y into horizontal Arrange scroll.
+    app.arrange_ui_mut().zoom = 2.0;
+    let base_frame = snapshot_frame(&app);
+    let base_dl = build_display_list(&base_frame, 1280.0, 800.0, 1.0, &theme);
     let arrange_hit = base_dl
         .hits()
         .find_target(HitTarget::Arrange(ArrangeHit::TimelineBody))
@@ -1084,7 +1088,15 @@ fn non_destructive_radial_petal_click_piano_roll_zoom_hit_shift_wheel_and_hover_
         &base_frame,
         base_dl.hits(),
     );
-    assert!(app.arrange_ui().step > step0);
+    assert_eq!(
+        app.arrange_ui().step,
+        step0,
+        "Shift+Wheel horizontal scroll must preserve arrange cursor"
+    );
+    assert!(
+        app.arrange_ui().viewport_start_step > 0,
+        "Shift+Wheel horizontal scroll must pan Arrange viewport_start_step"
+    );
 
     // 5. PianoRollPitchLayout matches zoomed & scrolled row geometry for pattern_midi_at_y.
     let grid = Rect::new(100.0, 200.0, 400.0, 100.0);
@@ -1095,7 +1107,7 @@ fn non_destructive_radial_petal_click_piano_roll_zoom_hit_shift_wheel_and_hover_
 }
 
 #[test]
-fn marking_menu_ray_flick_sculpt_dwell_scrub_subring_chain_and_sibling_reanchor() {
+fn marking_menu_ray_flick_sculpt_park_subring_chain_and_sibling_reanchor() {
     let mut app = demo_app();
     app.apply_pointer_op(PointerOp::OpenDeck(DeckKind::Mixer))
         .unwrap();
@@ -1125,7 +1137,7 @@ fn marking_menu_ray_flick_sculpt_dwell_scrub_subring_chain_and_sibling_reanchor(
     let t0 = Instant::now();
 
     // 1. `0ms` Right-Down opens Radial immediately; sliding ray >= 18px upward to petal 0 (Fader Sculpt)
-    // and dwelling 150ms latches horizontal scrub in one continuous right-button stroke!
+    // aims at the petal without mutating value, and releasing parks the pie open for deliberate Left-Drag!
     ctrl.handle_event_at(
         t0,
         PointerEvent::ButtonDown {
@@ -1142,7 +1154,7 @@ fn marking_menu_ray_flick_sculpt_dwell_scrub_subring_chain_and_sibling_reanchor(
     let rad_frame = snapshot_frame(&app);
     let rad_dl = build_display_list(&rad_frame, 1440.0, 900.0, 1.0, &theme);
 
-    // Slide straight up by 48px into sector 0 (Fader Sculpt petal).
+    // Slide straight up by 48px into sector 0 (Fader Sculpt petal): dwell-free aiming never mutates value!
     ctrl.handle_event_at(
         t0 + Duration::from_millis(10),
         PointerEvent::Move {
@@ -1154,18 +1166,11 @@ fn marking_menu_ray_flick_sculpt_dwell_scrub_subring_chain_and_sibling_reanchor(
         &rad_frame,
         rad_dl.hits(),
     );
-    assert!(ctrl.next_right_ray_deadline(&app).is_some());
-
-    // Advance past 150ms dwell -> latches ScrubLatched!
-    let latch_time = t0 + Duration::from_millis(170);
-    let _ = ctrl.poll_right_ray_dwell(latch_time, &mut app);
-    assert_eq!(ctrl.next_right_ray_deadline(&app), None);
-
-    // Drag horizontally +72px while still holding Right button -> scrubs Fader gain smoothly!
+    // Horizontal cursor sweep while still holding Right-Button strictly aims — never scrubs gain!
     ctrl.handle_event_at(
-        latch_time + Duration::from_millis(16),
+        t0 + Duration::from_millis(200),
         PointerEvent::Move {
-            x: s0x + 72.0,
+            x: s0x + 8.0,
             y: s0y - 48.0,
             mods: PointerMods::default(),
         },
@@ -1173,10 +1178,15 @@ fn marking_menu_ray_flick_sculpt_dwell_scrub_subring_chain_and_sibling_reanchor(
         &rad_frame,
         rad_dl.hits(),
     );
+    assert!(
+        (app.read_param_normalized(gain0_addr).unwrap() - gain0_before).abs() < 1e-6,
+        "hovering or sweeping a Sculpt petal while holding Right-Button must never mutate gain"
+    );
+    // Releasing Right-Button while aimed at a Sculpt petal parks the pie open without mutating value!
     ctrl.handle_event_at(
-        latch_time + Duration::from_millis(32),
+        t0 + Duration::from_millis(220),
         PointerEvent::ButtonUp {
-            x: s0x + 72.0,
+            x: s0x + 8.0,
             y: s0y - 48.0,
             button: PointerButtonKind::Right,
             mods: PointerMods::default(),
@@ -1186,10 +1196,41 @@ fn marking_menu_ray_flick_sculpt_dwell_scrub_subring_chain_and_sibling_reanchor(
         rad_dl.hits(),
     );
     assert!(
-        app.read_param_normalized(gain0_addr).unwrap() > gain0_before + 0.15,
-        "1-stroke Right-Hold dwell + horizontal slide must scrub Fader gain"
+        app.radial().is_some(),
+        "releasing Right-Button on a Sculpt petal must park the pie open"
     );
-    // Single Undo reverts the entire right-hold scrub!
+    assert!(
+        (app.read_param_normalized(gain0_addr).unwrap() - gain0_before).abs() < 1e-6,
+        "releasing Right-Button on a Sculpt petal must leave gain untouched"
+    );
+
+    // Explicit Left-Press + horizontal Drag on the parked Sculpt petal scrubs Fader gain smoothly!
+    let parked_frame = snapshot_frame(&app);
+    let parked_dl = build_display_list(&parked_frame, 1440.0, 900.0, 1.0, &theme);
+    let petal0 = parked_dl
+        .hits()
+        .find_target(HitTarget::Radial(RadialHit::Petal(0)))
+        .expect("parked Sculpt petal 0 hit");
+    let [p0x, p0y] = petal0.bounds.center();
+    ctrl.apply_synthetic_gesture(
+        SyntheticPointerGesture::Drag {
+            from_x: p0x,
+            from_y: p0y,
+            to_x: p0x + 72.0,
+            to_y: p0y,
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+            steps: 6,
+        },
+        &mut app,
+        &parked_frame,
+        parked_dl.hits(),
+    );
+    assert!(
+        app.read_param_normalized(gain0_addr).unwrap() > gain0_before + 0.15,
+        "explicit Left-Drag on parked Sculpt petal must scrub Fader gain"
+    );
+    // Single Undo reverts the entire Left-Drag scrub!
     app.apply(Action::Undo).unwrap();
     assert!((app.read_param_normalized(gain0_addr).unwrap() - gain0_before).abs() < 1e-4);
 
@@ -1342,6 +1383,7 @@ fn middle_click_toggles_phrase_bloom_or_target_pie_middle_drag_grab_pans_and_thr
 
     // 3. Middle-Drag (>= 4px) on Arrange grab-pans the canvas with `PointerCursorKind::Grabbing`!
     app.open_deck(DeckKind::Arrange).unwrap();
+    app.arrange_ui_mut().zoom = 2.0;
     let frame = snapshot_frame(&app);
     let dl = build_display_list(&frame, 1440.0, 900.0, 1.0, &theme);
     let [tx2, ty2] = dl
@@ -1389,9 +1431,14 @@ fn middle_click_toggles_phrase_bloom_or_target_pie_middle_drag_grab_pans_and_thr
         "STUDIO",
         "Middle-Drag >= 4px must pan without opening any modal"
     );
+    assert_eq!(
+        app.arrange_ui().step,
+        step_before,
+        "grab-panning must preserve arrange selection cursor"
+    );
     assert!(
-        app.arrange_ui().step > step_before,
-        "grab-panning left must advance Arrange scroll window"
+        app.arrange_ui().viewport_start_step > 0,
+        "grab-panning left must advance Arrange viewport_start_step"
     );
 
     // 4. `ThreeFingerTapTracker` fires strictly on clean 3-finger taps and rejects 2/4-finger, swipe, slow, and cancelled gestures.
@@ -1627,14 +1674,13 @@ fn bank_material_click_and_double_click_never_jump_scroll_and_preview_then_open_
     let mut ctrl = PointerController::new();
 
     // Ensure >= 9 material nodes exist (`Project::demo()` has 9 nodes), open Pattern in the
-    // unpinned Working spot while Bank is pinned on the right in `BankMode::Material`, and focus Arrange.
+    // unpinned Working spot while dual-live Bank is pinned on the right, and focus Arrange.
     assert!(app.project().nodes.len() >= 9);
     let initial_node = app.project().nodes[0].id;
     app.apply(Action::SelectNode { node: initial_node })
         .unwrap();
     app.open_deck(DeckKind::Pattern).unwrap();
     app.open_deck(DeckKind::Bank).unwrap();
-    app.press_keys(["v", "e"]).unwrap();
     app.press_keys(["1"]).unwrap();
     assert_eq!(app.focused_deck_kind(), Some(DeckKind::Arrange));
 

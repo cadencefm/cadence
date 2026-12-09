@@ -310,6 +310,53 @@ pub(crate) struct ValueInput {
 }
 
 impl App {
+    pub(crate) fn value_input_matches_control(&self, target: &crate::ControlTarget) -> bool {
+        let Some(vi) = self.overlays.value_input() else {
+            return false;
+        };
+        match (&vi.target, target) {
+            (
+                ValueInputTarget::Param { address: a }
+                | ValueInputTarget::SectionValue { address: a, .. }
+                | ValueInputTarget::InstanceValue { address: a, .. },
+                crate::ControlTarget::Param(b),
+            ) => a == b,
+            (ValueInputTarget::Macro { index: a }, crate::ControlTarget::Macro(b)) => a == b,
+            (
+                ValueInputTarget::Macro { index: a },
+                crate::ControlTarget::Param(ParamAddress::Macro { index: b }),
+            ) => a == b,
+            (
+                ValueInputTarget::ZoneField {
+                    instrument: i1,
+                    field: f1,
+                },
+                crate::ControlTarget::Zone {
+                    instrument: i2,
+                    field: f2,
+                    ..
+                },
+            ) => i1 == i2 && f1 == f2,
+            (ValueInputTarget::DuckDepth { duck: a }, crate::ControlTarget::DuckDepth(b)) => a == b,
+            (ValueInputTarget::DuckRecovery { duck: a }, crate::ControlTarget::DuckRecovery(b)) => {
+                a == b
+            }
+            (
+                ValueInputTarget::PlacementStart { placement: a },
+                crate::ControlTarget::PlacementStart(b),
+            ) => a == b,
+            (
+                ValueInputTarget::PlacementLength { placement: a },
+                crate::ControlTarget::PlacementLength(b),
+            ) => a == b,
+            (
+                ValueInputTarget::PlacementOffset { placement: a },
+                crate::ControlTarget::PlacementOffset(b),
+            ) => a == b,
+            _ => false,
+        }
+    }
+
     pub fn value_cursor(&self) -> Option<ValueCursorView> {
         if self.scope != EditScope::Definition {
             return None;

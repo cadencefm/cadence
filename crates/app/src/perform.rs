@@ -1414,7 +1414,7 @@ impl App {
         Ok(out)
     }
 
-    /// Load a `.take.jsonl` performance file via `self.io` into the Take deck (`gt`)
+    /// Load a `.take.jsonl` performance file via `self.io` into the Take deck
     /// so the user can inspect, mark bar ranges, keep into the arrangement, or export it.
     pub(super) fn load_take_action(&mut self, path: std::path::PathBuf) -> Result<Outcome> {
         let resolved = if path.is_relative() && !self.io.is_file(&path) {

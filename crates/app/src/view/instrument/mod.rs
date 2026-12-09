@@ -18,8 +18,12 @@ use cadence_core::sampler::SampleLoopMode;
 use std::borrow::Cow;
 
 mod patchbay;
+pub(in crate::view) mod pods;
 mod visuals;
 mod zones;
+
+pub(crate) use pods::rack_quick_fallback_params;
+pub use pods::{ControlPodView, RackQuickCardView};
 
 pub(in crate::view) const RACK_ENV_POINTS: usize = 40;
 
@@ -69,6 +73,7 @@ pub struct ControlView {
     pub driver_bypassed: bool,
     pub pinned: bool,
     pub selected: bool,
+    pub active_edit: bool,
     pub midi_badge: Option<String>,
     pub midi_learning: bool,
 }
@@ -100,6 +105,11 @@ pub struct RackDeckView {
     pub zone_count: usize,
     pub modules: Vec<RackModulePillView>,
     pub visual: ModuleVisualView,
+    pub quick_cards: Vec<RackQuickCardView>,
+    pub quick_out_controls: Vec<ControlView>,
+    pub core_pods: Vec<ControlPodView>,
+    pub routing_pod: Option<ControlPodView>,
+    pub bus_out_control: Option<ControlView>,
     pub patchbay: PatchbayDeckView,
     pub zones: Vec<RackZoneView>,
     pub selected_zone_summary: String,
@@ -818,6 +828,7 @@ pub(in crate::view) fn map_controls_with_cache(
                 driver_bypassed,
                 pinned: false,
                 selected: i == selected,
+                active_edit: app.value_input_matches_control(&c.target),
                 midi_badge,
                 midi_learning,
             }
@@ -1095,76 +1106,8 @@ impl App {
             Vec::new()
         };
 
-        let (active_zone_id, active_zone_name, modules, visual, patchbay, selected_zone_summary) =
-            if let Some(zone) = rack.zones.get(selected_zone) {
-                let (modules, visual) = if active_tab == RackTab::Panel {
-                    let (modules, active_module_id) =
-                        zones::build_rack_module_pills(rack, zone, self.rack_ui.panel_slot);
-                    let visual = self.build_module_visual(
-                        id,
-                        rack,
-                        zone,
-                        active_module_id,
-                        snapshot,
-                        query_time,
-                        live_waveform.clone(),
-                        &mut live_cache,
-                    );
-                    (modules, visual)
-                } else {
-                    (Vec::new(), visuals::empty_pinned_overview(Vec::new()))
-                };
-                let patchbay = if active_tab == RackTab::Patchbay {
-                    self.build_patchbay_view(
-                        id,
-                        zone,
-                        live_waveform.clone(),
-                        snapshot,
-                        query_time,
-                        &mut live_cache,
-                    )
-                } else {
-                    patchbay::empty_patchbay_view(Vec::new())
-                };
-                let summary = if active_tab == RackTab::Zones {
-                    zones::format_selected_zone_summary(zone, selected_zone, rack.zones.len())
-                } else {
-                    String::new()
-                };
-                (
-                    zone.id,
-                    zone.name.clone(),
-                    modules,
-                    visual,
-                    patchbay,
-                    summary,
-                )
-            } else {
-                (
-                    0,
-                    String::new(),
-                    Vec::new(),
-                    visuals::empty_pinned_overview(if active_tab == RackTab::Panel {
-                        live_waveform.clone()
-                    } else {
-                        Vec::new()
-                    }),
-                    patchbay::empty_patchbay_view(if active_tab == RackTab::Patchbay {
-                        live_waveform.clone()
-                    } else {
-                        Vec::new()
-                    }),
-                    "No zones · press C to add a zone".into(),
-                )
-            };
-
-        let kit_name = if rack.kit_name.is_empty() {
-            inst.name.clone()
-        } else {
-            rack.kit_name.clone()
-        };
         for (cv, raw) in controls.iter_mut().zip(&raw_controls) {
-            if raw.group != "QUICK" {
+            if raw.group != "QUICK" && raw.group != "CARD" {
                 if let crate::ControlTarget::Param(addr) = raw.target {
                     cv.pinned = addr.as_instrument().is_some_and(|(inst_id, target)| {
                         inst_id == id && rack.panel_pins.iter().any(|p| p.target == target)
@@ -1172,6 +1115,132 @@ impl App {
                 }
             }
         }
+
+        let (
+            active_zone_id,
+            active_zone_name,
+            modules,
+            visual,
+            quick_cards,
+            quick_out_controls,
+            core_pods,
+            routing_pod,
+            bus_out_control,
+            patchbay,
+            selected_zone_summary,
+        ) = if let Some(zone) = rack.zones.get(selected_zone) {
+            let (
+                modules,
+                visual,
+                quick_cards,
+                quick_out_controls,
+                core_pods,
+                routing_pod,
+                bus_out_control,
+            ) = if active_tab == RackTab::Panel {
+                let (modules, active_module_id) =
+                    zones::build_rack_module_pills(rack, zone, self.rack_ui.panel_slot);
+                let visual = self.build_module_visual(
+                    id,
+                    rack,
+                    zone,
+                    active_module_id,
+                    snapshot,
+                    query_time,
+                    live_waveform.clone(),
+                    &mut live_cache,
+                );
+                if let Some(mod_id) = active_module_id {
+                    let (cp, rp, bo) = zone
+                        .module(mod_id)
+                        .map(|m| pods::build_focused_module_pods(zone, m, &controls))
+                        .unwrap_or_default();
+                    (modules, visual, Vec::new(), Vec::new(), cp, rp, bo)
+                } else {
+                    let (qc, qo) = pods::build_quick_cards_and_out(
+                        self,
+                        id,
+                        rack,
+                        zone,
+                        &modules,
+                        &controls,
+                        snapshot,
+                        query_time,
+                        &live_waveform,
+                        &mut live_cache,
+                    );
+                    (modules, visual, qc, qo, Vec::new(), None, None)
+                }
+            } else {
+                (
+                    Vec::new(),
+                    visuals::empty_pinned_overview(Vec::new()),
+                    Vec::new(),
+                    Vec::new(),
+                    Vec::new(),
+                    None,
+                    None,
+                )
+            };
+            let patchbay = if active_tab == RackTab::Patchbay {
+                self.build_patchbay_view(
+                    id,
+                    zone,
+                    live_waveform.clone(),
+                    snapshot,
+                    query_time,
+                    &mut live_cache,
+                )
+            } else {
+                patchbay::empty_patchbay_view(Vec::new())
+            };
+            let summary = if active_tab == RackTab::Zones {
+                zones::format_selected_zone_summary(zone, selected_zone, rack.zones.len())
+            } else {
+                String::new()
+            };
+            (
+                zone.id,
+                zone.name.clone(),
+                modules,
+                visual,
+                quick_cards,
+                quick_out_controls,
+                core_pods,
+                routing_pod,
+                bus_out_control,
+                patchbay,
+                summary,
+            )
+        } else {
+            (
+                0,
+                String::new(),
+                Vec::new(),
+                visuals::empty_pinned_overview(if active_tab == RackTab::Panel {
+                    live_waveform.clone()
+                } else {
+                    Vec::new()
+                }),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                None,
+                None,
+                patchbay::empty_patchbay_view(if active_tab == RackTab::Patchbay {
+                    live_waveform.clone()
+                } else {
+                    Vec::new()
+                }),
+                "No zones · Click + or press C to add a zone".into(),
+            )
+        };
+
+        let kit_name = if rack.kit_name.is_empty() {
+            inst.name.clone()
+        } else {
+            rack.kit_name.clone()
+        };
 
         InstrumentDeckView {
             id,
@@ -1188,6 +1257,11 @@ impl App {
                 zone_count: rack.zones.len(),
                 modules,
                 visual,
+                quick_cards,
+                quick_out_controls,
+                core_pods,
+                routing_pod,
+                bus_out_control,
                 patchbay,
                 zones: zone_views,
                 selected_zone_summary,

@@ -640,7 +640,6 @@ pub enum RadialCommand {
     SetRackTab(crate::RackTab),
     SetObjectStageMode(crate::ObjectStageMode),
     SetGraphMode(crate::GraphMode),
-    SetBankMode(crate::BankMode),
     SetDevicesTab(crate::DevicesTab),
     TogglePhraseBloom,
     TogglePatternEditScope,
@@ -841,6 +840,7 @@ pub struct RadialRing {
     pub subtitle: Option<String>,
     pub petals: Vec<RadialPetal>,
     pub cursor: usize,
+    pub hover_active: bool,
 }
 
 impl RadialRing {
@@ -856,6 +856,7 @@ impl RadialRing {
             subtitle,
             petals: capped,
             cursor: 0,
+            hover_active: true,
         }
     }
 

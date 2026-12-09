@@ -88,11 +88,12 @@ pub fn populate_display_list_animated(
             HitTarget::Chrome(ChromeHit::DeckFrame(slot.spot)),
         );
         match &slot.view {
-            DeckView::Arrange(v) => arrange::draw_arrange_with_zoom(
+            DeckView::Arrange(v) => arrange::draw_arrange_with_zoom_and_scroll(
                 dl,
                 *rect,
                 v,
                 frame.deck_zoom.arrange_v,
+                frame.deck_zoom.arrange_lane_scroll,
                 mode,
                 theme,
             ),
@@ -115,36 +116,78 @@ pub fn populate_display_list_animated(
                 theme,
             ),
             DeckView::Bank(v) => bank::draw_bank(dl, *rect, v, slot.focused, mode, theme),
-            DeckView::Mixer(v) => mixer::draw_mixer(dl, *rect, v, slot.focused, mode, theme),
-            DeckView::Take(v) => take::draw_take(dl, *rect, v, slot.focused, mode, theme),
-            DeckView::Graph(v) => graph::draw_graph_with_zoom(
+            DeckView::Mixer(v) => mixer::draw_mixer_with_scroll(
+                dl,
+                *rect,
+                v,
+                frame.deck_zoom.mixer_bank_follow_selection,
+                frame.deck_zoom.mixer_detail_follow_selection,
+                frame.deck_zoom.mixer_hovered_chip_scroll,
+                slot.focused,
+                mode,
+                theme,
+            ),
+            DeckView::Take(v) => take::draw_take_with_scroll(
+                dl,
+                *rect,
+                v,
+                frame.deck_zoom.take_bar_scroll,
+                slot.focused,
+                mode,
+                theme,
+            ),
+            DeckView::Graph(v) => graph::draw_graph_with_zoom_and_scroll(
                 dl,
                 *rect,
                 v,
                 frame.deck_zoom.graph_h,
                 frame.deck_zoom.graph_v,
+                frame.deck_zoom.graph_col_scroll,
+                frame.deck_zoom.graph_row_scroll,
                 slot.focused,
                 mode,
                 theme,
             ),
-            DeckView::Composition(v) => composition::draw_composition_with_zoom(
+            DeckView::Composition(v) => composition::draw_composition_with_zoom_and_scroll(
                 dl,
                 *rect,
                 v,
                 frame.deck_zoom.graph_h,
                 frame.deck_zoom.graph_v,
+                frame.deck_zoom.graph_col_scroll,
+                frame.deck_zoom.graph_row_scroll,
                 slot.focused,
                 mode,
                 theme,
             ),
-            DeckView::Midi(v) => midi::draw_midi(dl, *rect, v, slot.focused, mode, theme),
-            DeckView::Macros(v) => macros::draw_macros(dl, *rect, v, slot.focused, mode, theme),
-            DeckView::Instrument(v) => instrument::draw_instrument_with_zoom(
+            DeckView::Midi(v) => midi::draw_midi_with_scroll(
+                dl,
+                *rect,
+                v,
+                frame.deck_zoom.devices_scroll,
+                slot.focused,
+                mode,
+                theme,
+            ),
+            DeckView::Macros(v) => macros::draw_macros_with_scroll(
+                dl,
+                *rect,
+                v,
+                frame.deck_zoom.macro_strip_scroll,
+                frame.deck_zoom.macro_binding_scroll,
+                slot.focused,
+                mode,
+                theme,
+            ),
+            DeckView::Instrument(v) => instrument::draw_instrument_with_zoom_and_scroll(
                 dl,
                 *rect,
                 v,
                 frame.deck_zoom.patchbay_h,
                 frame.deck_zoom.patchbay_v,
+                frame.deck_zoom.patchbay_col_scroll,
+                frame.deck_zoom.patchbay_row_scroll,
+                frame.deck_zoom.rack_strip_scroll,
                 slot.focused,
                 mode,
                 theme,
@@ -217,9 +260,7 @@ mod tests {
         DeckView, DevicesTab, HelpTab, InstrumentVisualView, OverlayView, RackTab,
     };
     use cadence_app::workflow::SoundChoice;
-    use cadence_app::{
-        Action, App, BankMode, BrowserEntryView, BrowserView, FileHubTab, GraphMode,
-    };
+    use cadence_app::{Action, App, BrowserEntryView, BrowserView, FileHubTab, GraphMode};
     use cadence_core::follow::FollowMode;
     use cadence_core::material::{
         Edit, Node, NodeBody, Project, TransformOp, ValuePoint, ValueUnit,
@@ -752,18 +793,27 @@ mod tests {
         }
         assert_target_topmost(&dl_filter, HitTarget::Rack(RackHit::ModulePill(0)));
         assert_target_topmost(&dl_filter, HitTarget::Rack(RackHit::ControlRow(0)));
-        let filter_handle = dl_filter
+        let filter_handle = *dl_filter
             .hits()
-            .find_target(HitTarget::Rack(RackHit::FilterHandle))
+            .entries()
+            .iter()
+            .find(|e| matches!(e.target, HitTarget::Rack(RackHit::FilterHandle { .. })))
             .expect("Rack FilterHandle");
         assert!(matches!(filter_handle.shape, HitShape::Circle { .. }));
         assert_target_topmost(&dl_filter, filter_handle.target);
 
         app.rack_ui_mut().panel_slot = env_slot;
         let dl_env = build_dl(&app.frame_view(&snap, STATUS));
-        let env_pt = dl_env
+        let env_pt = *dl_env
             .hits()
-            .find_target(HitTarget::Rack(RackHit::EnvPoint(0)))
+            .entries()
+            .iter()
+            .find(|e| {
+                matches!(
+                    e.target,
+                    HitTarget::Rack(RackHit::EnvPoint { stage: 0, .. })
+                )
+            })
             .expect("Rack EnvPoint(0)");
         assert!(matches!(env_pt.shape, HitShape::Circle { .. }));
         assert_target_topmost(&dl_env, env_pt.target);
@@ -1006,31 +1056,29 @@ mod tests {
         app.set_zoomed(true);
         let snap = AudioSnapshot::default();
 
-        // Bank (Launch + Material)
+        // Bank (dual-live Sections + Launch + Material)
         app.open_deck(DeckKind::Bank).unwrap();
-        let dl_bank_launch = build_dl(&app.frame_view(&snap, STATUS));
-        assert!(dl_bank_launch
+        let dl_bank = build_dl(&app.frame_view(&snap, STATUS));
+        assert!(dl_bank
             .hits()
             .entries()
             .iter()
             .any(|e| matches!(e.target, HitTarget::Bank(BankHit::SectionPill(_)))));
-        let slot_hit = *dl_bank_launch
+        let slot_hit = *dl_bank
             .hits()
             .entries()
             .iter()
             .find(|e| matches!(e.target, HitTarget::Bank(BankHit::LaunchSlot { .. })))
             .expect("Bank LaunchSlot");
-        assert_target_topmost(&dl_bank_launch, slot_hit.target);
+        assert_target_topmost(&dl_bank, slot_hit.target);
 
-        app.view_state_mut().bank_mode = BankMode::Material;
-        let dl_bank_mat = build_dl(&app.frame_view(&snap, STATUS));
-        let mat_row = *dl_bank_mat
+        let mat_row = *dl_bank
             .hits()
             .entries()
             .iter()
             .find(|e| matches!(e.target, HitTarget::Bank(BankHit::MaterialRow(_))))
             .expect("Bank MaterialRow");
-        assert_target_topmost(&dl_bank_mat, mat_row.target);
+        assert_target_topmost(&dl_bank, mat_row.target);
 
         // Macros
         let ch0 = ChannelRef::Channel(app.project().mixer.channels[0].id);
@@ -1251,6 +1299,7 @@ mod tests {
             filtered: 12,
             first: 4,
             selected: 5,
+            scroll_offset: None,
             entries: vec![
                 BrowserEntryView {
                     index: 4,

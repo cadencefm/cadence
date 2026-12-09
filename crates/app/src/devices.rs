@@ -1,4 +1,4 @@
-//! Unified Devices Deck (`gd` / `Ctrl+d` — `Audio | MIDI` tabs), hardware audio interface
+//! Unified Devices Deck (`G` Go Pie / `Ctrl+D` — `Audio | MIDI` tabs), hardware audio interface
 //! configuration, recovery actions, edge-triggered audio health alerts, and audio panic/restart.
 use crate::*;
 use cadence_core::runtime::{
@@ -103,6 +103,7 @@ pub struct AudioDevicesState {
     pub tab: DevicesTab,
     pub inventory: AudioInventory,
     pub cursor: usize,
+    pub scroll_offset: Option<usize>,
     pub midi_out_error: Option<String>,
     pub(crate) last_overloaded: bool,
     pub(crate) last_failed: bool,
@@ -456,15 +457,5 @@ impl App {
             AudioDeckRow::RestartAudio => self.apply(Action::RestartAudio),
             AudioDeckRow::RescanDevices => self.apply(Action::RescanAudio),
         }
-    }
-
-    pub(crate) fn step_audio_deck_cursor(&mut self, delta: isize) {
-        let total = AudioDeckRow::ALL.len();
-        self.devices.cursor = self.devices.cursor.min(total - 1);
-        self.devices.cursor = if delta < 0 {
-            self.devices.cursor.saturating_sub(delta.unsigned_abs())
-        } else {
-            (self.devices.cursor + delta as usize).min(total - 1)
-        };
     }
 }

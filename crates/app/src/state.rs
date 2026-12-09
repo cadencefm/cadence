@@ -1,8 +1,8 @@
 //! Cohesive state sub-structs, workspace modality, and unified [`OverlayStack`] owned by [`App`].
 use crate::{
     arrangement, browser, file_hub, groove_browser, midi, overrides, palette, picker,
-    preset_browser, radial, song_props, value_editor, ArrangeView, BankMode, ConfirmAction, Draft,
-    MixerSlot, Navigation, RackTab, SettingsDirKind, WorkflowDraft,
+    preset_browser, radial, song_props, value_editor, ArrangeView, ConfirmAction, Draft, MixerSlot,
+    Navigation, RackTab, SettingsDirKind, WorkflowDraft,
 };
 use cadence_core::arrangement_view::EventKey;
 use cadence_core::assets::SampleIssue;
@@ -630,8 +630,10 @@ pub struct MidiState {
     /// Live MIDI note recording (`R`: step-entry when stopped, quantized overdub when playing).
     pub record: bool,
     pub(crate) last_rec_step: Option<u64>,
-    /// Selected mapping row in the MIDI Devices tab (`gd`).
+    /// Selected mapping row in the MIDI Devices tab.
     pub cursor: usize,
+    /// Decoupled viewport row scroll offset on the MIDI Devices tab.
+    pub scroll_offset: Option<usize>,
     /// Recent incoming MIDI activity monitor (newest first).
     pub log: VecDeque<midi::MidiLogEntry>,
     /// Live incoming CC value snapshot (`0..=127`) per CC number.
@@ -655,6 +657,7 @@ impl Default for MidiState {
             record: false,
             last_rec_step: None,
             cursor: 0,
+            scroll_offset: None,
             log: midi::new_midi_log(),
             cc_live: [None; 128],
             pickup_latched: HashMap::new(),
@@ -706,6 +709,8 @@ pub(crate) struct TakeSummaryCache {
 /// Session take recording, range-marking, disk journal paths, and active growing-keeps state.
 pub struct TakeSession {
     pub cursor_bar: usize,
+    /// Decoupled horizontal bar-card scroll offset (`None` follows `cursor_bar`).
+    pub bar_scroll_offset: Option<usize>,
     pub mark_start: Option<usize>,
     pub mark_end: Option<usize>,
     /// Active Vim-style visual anchor bar in the Take deck (`v`).
@@ -727,6 +732,7 @@ impl TakeSession {
     pub(crate) fn new(armed: bool) -> Self {
         Self {
             cursor_bar: 0,
+            bar_scroll_offset: None,
             mark_start: None,
             mark_end: None,
             visual_anchor: None,
@@ -810,6 +816,7 @@ impl AssetCatalogs {
 #[derive(Clone, Debug, Default)]
 pub struct SettingsUiState {
     pub cursor: usize,
+    pub scroll_offset: Option<usize>,
     pub(crate) editing: Option<(SettingsDirKind, String)>,
     pub(crate) editing_values: bool,
     pub config_dirty: bool,
@@ -831,6 +838,10 @@ pub struct HelpUiState {
     pub searching: bool,
     /// Scroll cursor for Help / Inspect / Assets overlays (isolated from deck `control_cursor`).
     pub overlay_scroll: usize,
+    /// Decoupled candidate-list scroll offset for `Create` / `Authoring` / `Workflow` sheets.
+    pub draft_scroll_offset: Option<usize>,
+    /// Decoupled list scroll offset for `Picker` sheets.
+    pub picker_scroll_offset: Option<usize>,
     pub tutorial_step: usize,
 }
 
@@ -911,6 +922,8 @@ pub struct SampleDeckUiState {
     pub v_zoom: f32,
     /// Leftmost visible frame index for smooth horizontal scrolloff.
     pub view_start_frame: usize,
+    /// True when `view_start_frame` clamps around `cursor_frame`; `false` during free viewport pan.
+    pub view_follow_cursor: bool,
     /// Transient detector sensitivity (`0.05..=1.0`, higher detects softer hits).
     pub sensitivity: f32,
     /// Minimum refractory gap between transient slices in milliseconds (`10..=500`).
@@ -933,6 +946,7 @@ impl Default for SampleDeckUiState {
             zoom: 1.0,
             v_zoom: 1.0,
             view_start_frame: 0,
+            view_follow_cursor: true,
             sensitivity: 0.55,
             min_gap_ms: 50.0,
             grid_divisions: 8,
@@ -949,9 +963,12 @@ impl Default for SampleDeckUiState {
 pub struct RackUiState {
     pub tab: RackTab,
     pub panel_slot: usize,
+    pub strip_scroll: usize,
     pub zone_cursor: usize,
     pub patchbay_col: usize,
     pub patchbay_row: usize,
+    pub patchbay_col_scroll: Option<usize>,
+    pub patchbay_row_scroll: Option<usize>,
     pub patchbay_cable_id: Option<u16>,
     pub patchbay_zoom: f32,
     pub patchbay_v_zoom: f32,
@@ -962,9 +979,12 @@ impl Default for RackUiState {
         Self {
             tab: RackTab::default(),
             panel_slot: 0,
+            strip_scroll: 0,
             zone_cursor: 0,
             patchbay_col: 0,
             patchbay_row: 0,
+            patchbay_col_scroll: None,
+            patchbay_row_scroll: None,
             patchbay_cable_id: None,
             patchbay_zoom: 1.0,
             patchbay_v_zoom: 1.0,
@@ -989,13 +1009,21 @@ pub struct ArrangeUiState {
     /// Vertical lane row-height zoom for Arrange (`0.5..=2.5`, default `1.0`).
     pub v_zoom: f32,
     pub step: u32,
-    /// Bar-aligned horizontal viewport anchor used for smooth scrolloff in Arrange.
-    pub(crate) viewport_start_step: usize,
+    /// Bar/step-aligned horizontal viewport anchor used for smooth scrolloff in Arrange.
+    pub viewport_start_step: usize,
+    /// True when horizontal viewport follows `step`; `false` during free wheel/trackpad pan.
+    pub viewport_follow_cursor: bool,
+    /// Top visible lane row index for decoupled vertical Arrange scrolling.
+    pub lane_scroll: usize,
+    /// True when vertical Arrange window centers on `selected_lane`; `false` during free wheel pan.
+    pub lane_follow_cursor: bool,
     pub event: Option<EventKey>,
     /// Parked pitch-bank anchor; observed transport never changes it.
     pub pitch_anchor: Option<u8>,
     pub(crate) pitch_lane: Option<Id>,
     pub(crate) source_cursor: usize,
+    /// Decoupled scroll offset inside `ArrangementInspect` (`EventInspection`).
+    pub inspect_scroll_offset: Option<usize>,
     /// Shared instruments whose multiple Arrange lanes are currently folded into one row.
     pub folded_instruments: BTreeSet<Id>,
     pub(crate) inspection_cache: RefCell<Option<arrangement::CachedArrangementInspection>>,
@@ -1011,10 +1039,14 @@ impl ArrangeUiState {
             v_zoom: 1.0,
             step: 0,
             viewport_start_step: 0,
+            viewport_follow_cursor: true,
+            lane_scroll: 0,
+            lane_follow_cursor: true,
             event: None,
             pitch_anchor: None,
             pitch_lane: selected_lane,
             source_cursor: 0,
+            inspect_scroll_offset: None,
             folded_instruments: BTreeSet::new(),
             inspection_cache: RefCell::new(None),
             density_cache: RefCell::new(PlacementDensityCache::default()),
@@ -1098,14 +1130,22 @@ pub struct ViewState {
     pub pattern_zoom: f32,
     /// Vertical pitch/row zoom factor for Pattern (`0.5..=2.5`, default `1.0`).
     pub pattern_v_zoom: f32,
-    /// Vertical pitch-row scroll offset applied when Pattern Piano Roll rows exceed viewport height.
+    /// Vertical pitch-row scroll offset applied when Pattern Piano Roll pans vertically.
     pub pattern_pitch_scroll: isize,
+    /// Leftmost visible step index when Pattern is panned horizontally via wheel/trackpad.
+    pub pattern_step_scroll: usize,
+    /// True when Pattern horizontal window follows `cursor`; `false` during free wheel pan.
+    pub pattern_follow_cursor: bool,
     /// Persistent `Phrase Bloom` Compose Halo & Piano Roll visual state on Pattern `Notes`.
     pub pattern_compose: PatternComposeState,
     /// Horizontal node-column scale factor for Signal and Composition Graphs (`0.65..=1.75`, default `1.0`).
     pub graph_zoom: f32,
     /// Vertical node-row scale factor for Signal and Composition Graphs (`0.65..=1.75`, default `1.0`).
     pub graph_v_zoom: f32,
+    /// Decoupled column viewport scroll offset for Signal / Composition Graphs.
+    pub graph_col_scroll: Option<usize>,
+    /// Decoupled row viewport scroll offset for Signal / Composition Graphs.
+    pub graph_row_scroll: Option<usize>,
     /// Focused vertical row inside the selected Mixer channel strip (`Fader → Pan → Inserts → Sends → Output → Ducks`).
     pub mixer_slot: MixerSlot,
     /// Number of scrollable bank channel strips visible in the current Mixer viewport, supplied by the frontend.
@@ -1114,13 +1154,27 @@ pub struct ViewState {
     pub mixer_detail_rows: usize,
     /// Leftmost visible bank channel strip index for smooth horizontal Mixer scrolling.
     pub mixer_scroll: usize,
+    /// True when `mixer_scroll` clamps around `selected_channel`; `false` during free horizontal pan.
+    pub mixer_bank_follow_selection: bool,
     /// Top visible detail row index for smooth vertical scrolling inside the Mixer detail stack.
     pub mixer_detail_scroll: usize,
+    /// True when `mixer_detail_scroll` clamps around `mixer_slot`; `false` during free vertical chip pan.
+    pub mixer_detail_follow_selection: bool,
+    /// Decoupled vertical chip-box scroll `(channel, top_row)` when hovering any overflowing strip.
+    pub mixer_hovered_chip_scroll: Option<(ChannelRef, usize)>,
     /// Last channel whose Mixer detail stack was synced, so switching channels resets detail scroll cleanly.
     pub mixer_detail_channel: Option<ChannelRef>,
-    pub bank_mode: BankMode,
+    /// Remembers whether the last direct Bank focus/search targeted Material (`true`) vs Launch (`false`)
+    /// solely as a fallback when no pointer cursor hovers a specific Bank sub-pane.
+    pub bank_material_active: bool,
     pub bank_lane_idx: usize,
     pub bank_launch_idx: usize,
+    /// Top visible row index in `BANK · SECTIONS` when sections overflow multiple rows.
+    pub bank_section_scroll: usize,
+    pub bank_section_follow_active: bool,
+    /// Leftmost visible part card offset in `BANK · LAUNCH` during horizontal pan.
+    pub bank_part_scroll: usize,
+    pub bank_part_follow_selection: bool,
     /// Stable top visible row index in `BANK · MATERIAL` (never recentered on mouse click).
     pub bank_material_scroll: usize,
     /// True when keyboard cursor movement should edge-scroll `bank_material_scroll` to keep selection visible.
@@ -1129,7 +1183,7 @@ pub struct ViewState {
     pub bank_lane_scroll: usize,
     /// True when keyboard cursor movement should edge-scroll `bank_lane_scroll` to keep selection visible.
     pub bank_lane_follow_selection: bool,
-    /// Which graph the Graph deck (`gG`) shows; `v` switches.
+    /// Which graph the Graph deck shows; `V` switches.
     pub graph_mode: crate::GraphMode,
     /// Selected column (`0..5`) and row in the Signal Graph.
     pub graph_col: usize,
@@ -1141,10 +1195,18 @@ pub struct ViewState {
     pub macro_cursor: usize,
     /// Focused binding row inside the selected macro (`None` = Macro Dial, `Some(i)` = Binding row `i`).
     pub macro_binding_cursor: Option<usize>,
+    /// Decoupled horizontal Macro strip scroll offset (`None` follows `macro_cursor`).
+    pub macro_strip_scroll: Option<usize>,
+    /// Decoupled vertical Macro bindings list scroll offset (`None` follows `macro_binding_cursor`).
+    pub macro_binding_scroll: Option<usize>,
     /// Stage lens (`Conductor Orbit` vs. `Linear Roll`) on `Detail::Section` and `Detail::Placement`.
     pub object_stage_mode: crate::ObjectStageMode,
     /// Live pointer hover context synced from the GUI so single-key left-hand verbs target what the cursor points at.
     pub hovered: Option<crate::pointer::HoveredContext>,
+    /// Multi-item marquee / box selection state on the Pattern deck.
+    pub pattern_selection: crate::selection::PatternSelection,
+    /// Multi-placement / cell box selection state on the Arrange deck.
+    pub arrange_selection: crate::selection::ArrangeSelection,
     pub tips: bool,
 }
 
@@ -1154,18 +1216,29 @@ impl Default for ViewState {
             pattern_zoom: 1.0,
             pattern_v_zoom: 1.0,
             pattern_pitch_scroll: 0,
+            pattern_step_scroll: 0,
+            pattern_follow_cursor: true,
             pattern_compose: PatternComposeState::default(),
             graph_zoom: 1.0,
             graph_v_zoom: 1.0,
+            graph_col_scroll: None,
+            graph_row_scroll: None,
             mixer_slot: MixerSlot::Fader,
             mixer_page_size: 4,
             mixer_detail_rows: 3,
             mixer_scroll: 0,
+            mixer_bank_follow_selection: true,
             mixer_detail_scroll: 0,
+            mixer_detail_follow_selection: true,
+            mixer_hovered_chip_scroll: None,
             mixer_detail_channel: None,
-            bank_mode: BankMode::Material,
+            bank_material_active: false,
             bank_lane_idx: 0,
             bank_launch_idx: 0,
+            bank_section_scroll: 0,
+            bank_section_follow_active: true,
+            bank_part_scroll: 0,
+            bank_part_follow_selection: true,
             bank_material_scroll: 0,
             bank_material_follow_selection: true,
             bank_lane_scroll: 0,
@@ -1177,8 +1250,12 @@ impl Default for ViewState {
             composition_row: 0,
             macro_cursor: 0,
             macro_binding_cursor: None,
+            macro_strip_scroll: None,
+            macro_binding_scroll: None,
             object_stage_mode: crate::ObjectStageMode::Orbit,
             hovered: None,
+            pattern_selection: crate::selection::PatternSelection::default(),
+            arrange_selection: crate::selection::ArrangeSelection::default(),
             tips: true,
         }
     }

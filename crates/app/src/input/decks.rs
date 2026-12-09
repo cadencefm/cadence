@@ -27,20 +27,6 @@ impl App {
         Ok(out)
     }
 
-    pub(crate) fn take_step_bar(&mut self, delta: isize) {
-        let total_bars = self.current_take().map_or(0, |t| t.bars() as usize);
-        if delta < 0 {
-            self.takes.cursor_bar = self.takes.cursor_bar.saturating_sub(delta.unsigned_abs());
-        } else if total_bars > 0 {
-            self.takes.cursor_bar = self
-                .takes
-                .cursor_bar
-                .saturating_add(delta as usize)
-                .min(total_bars.saturating_sub(1));
-        }
-        self.sync_take_visual_marks();
-    }
-
     pub(super) fn take_clear_marks(&mut self) {
         self.takes.visual_anchor = None;
         self.takes.mark_start = None;
@@ -63,43 +49,6 @@ impl App {
             GraphMode::Signal => (&mut view.graph_col, &mut view.graph_row),
             GraphMode::Composition => (&mut view.composition_col, &mut view.composition_row),
         }
-    }
-
-    /// Move the shown graph's cursor horizontally (`col_delta`) or vertically (`row_delta`).
-    /// Empty columns are stepped over.
-    pub(crate) fn graph_move_cursor(&mut self, col_delta: isize, row_delta: isize) {
-        let lengths = self.graph_column_lengths();
-        let last = lengths.len().saturating_sub(1);
-        let step_column = |from: usize, direction: isize| -> usize {
-            let mut column = from.min(last) as isize;
-            loop {
-                let next = column + direction;
-                if next < 0 || next > last as isize {
-                    return from.min(last);
-                }
-                column = next;
-                if lengths[column as usize] > 0 {
-                    return column as usize;
-                }
-            }
-        };
-        let (col, row) = self.graph_cursor();
-        if col_delta < 0 {
-            for _ in 0..col_delta.unsigned_abs() {
-                *col = step_column(*col, -1);
-            }
-        } else if col_delta > 0 {
-            for _ in 0..col_delta as usize {
-                *col = step_column(*col, 1);
-            }
-        }
-        if row_delta < 0 {
-            *row = row.saturating_sub(row_delta.unsigned_abs());
-        } else if row_delta > 0 {
-            *row = row.saturating_add(row_delta as usize);
-        }
-        *col = (*col).min(last);
-        *row = (*row).min(lengths.get(*col).map_or(0, |len| len.saturating_sub(1)));
     }
 
     /// Open the focused Composition Graph node (`Enter`).
@@ -304,20 +253,6 @@ impl App {
         self.view_state.bank_lane_idx = self.view_state.bank_lane_idx.min(lane_count - 1);
         let lane = &self.doc.project().lanes[self.view_state.bank_lane_idx];
         Some((lane.id, lane.instrument, lane.launch.clone()))
-    }
-
-    pub(crate) fn bank_parts_step_part(&mut self, delta: isize) {
-        let Some((_, _, slots)) = self.bank_parts_active_lane() else {
-            return;
-        };
-        if delta > 0 {
-            if !slots.is_empty() && self.view_state.bank_launch_idx + 1 < slots.len() {
-                self.view_state.bank_launch_idx += 1;
-            }
-        } else if delta < 0 {
-            self.view_state.bank_launch_idx = self.view_state.bank_launch_idx.saturating_sub(1);
-        }
-        self.sync_bank_part_selection();
     }
 
     pub(super) fn bank_parts_launch(&mut self, immediate: bool) -> Result<Outcome> {

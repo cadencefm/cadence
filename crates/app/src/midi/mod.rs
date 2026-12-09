@@ -22,7 +22,7 @@ pub(super) const MIDI_LOG_CAPACITY: usize = 12;
 pub(super) const PICKUP_TOLERANCE: f32 = 0.04;
 pub(super) const RELATIVE_STEP: f32 = 0.015;
 
-/// Typed rows of the `DEVICE & PROFILE` section on the MIDI Devices tab (`gd`),
+/// Typed rows of the `DEVICE & PROFILE` section on the MIDI Devices tab,
 /// mirroring [`crate::AudioDeckRow`] and [`crate::SettingsCoreRow`].
 #[repr(usize)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -112,19 +112,20 @@ fn arrange_d_duplicates_placement_preserving_exceptions_extending_bars_and_empty
 fn unified_edge_and_page_navigation_across_graph_take_macros_song_props_and_overlays() {
     let (mut app, _) = memory_app(Project::demo());
 
-    // 1. Signal Graph: pointer scroll & node selection clamp cleanly across rows.
+    // 1. Signal Graph: pointer scroll pans `graph_row_scroll` without mutating `graph_row` selection.
     app.press_keys(["g", "e", "2"]).unwrap();
     assert!(app.graph_focused());
+    let row0 = app.view_state().graph_row;
     app.apply_pointer_op(PointerOp::ScrollDeck {
         deck: DeckKind::Graph,
         delta_x: 0.0,
         delta_y: 20.0,
     })
     .unwrap();
-    let graph_end = app.view_state().graph_row;
+    assert_eq!(app.view_state().graph_row, row0);
     assert!(
-        graph_end > 0,
-        "expected multiple rows in Signal Graph column 0"
+        app.view_state().graph_row_scroll.unwrap_or(0) > 0,
+        "expected vertical scroll offset in Signal Graph column 0"
     );
     app.apply_pointer_op(PointerOp::SelectGraphNode {
         col: 0,
@@ -134,20 +135,19 @@ fn unified_edge_and_page_navigation_across_graph_take_macros_song_props_and_over
     .unwrap();
     assert_eq!(app.view_state().graph_row, 0);
 
-    // 2. Take deck: pointer bar selection & wheel scrolling clamp cleanly across recorded bars.
+    // 2. Take deck: pointer bar selection & wheel scrolling pan `bar_scroll_offset` without moving `cursor_bar`.
     app.press_keys([cadence_app::KeyStep::text("trt ")])
         .unwrap();
     app.apply(Action::Advance { steps: 128 }).unwrap(); // 8 bars
     app.press_keys(["t", "r", "t", "Home", "g", "e", "3"])
         .unwrap();
     assert!(app.take_focused());
-    app.apply_pointer_op(PointerOp::ScrollDeck {
-        deck: DeckKind::Take,
-        delta_x: 20.0,
-        delta_y: 0.0,
+    app.apply_pointer_op(PointerOp::SelectTakeBar {
+        bar_index: 7,
+        extend_mark: false,
     })
     .unwrap();
-    assert!(app.takes().cursor_bar >= 7);
+    assert_eq!(app.takes().cursor_bar, 7);
     app.apply_pointer_op(PointerOp::SelectTakeBar {
         bar_index: 0,
         extend_mark: false,
@@ -160,9 +160,10 @@ fn unified_edge_and_page_navigation_across_graph_take_macros_song_props_and_over
         delta_y: 0.0,
     })
     .unwrap();
-    assert_eq!(app.takes().cursor_bar, 4);
+    assert_eq!(app.takes().cursor_bar, 0);
+    assert_eq!(app.takes().bar_scroll_offset, Some(4));
 
-    // 3. Macros deck: pointer macro/binding selection & wheel scrolling across bindings!
+    // 3. Macros deck: pointer macro/binding selection & wheel scrolling pan `macro_binding_scroll` without clearing selection!
     let lead_ch = app.project().mixer.channels[0].id;
     let saw_id = app.project().instruments[0].id;
     let addr0 = ParamAddress::Channel {
@@ -203,10 +204,11 @@ fn unified_edge_and_page_navigation_across_graph_take_macros_song_props_and_over
     app.apply_pointer_op(PointerOp::ScrollDeck {
         deck: DeckKind::Macros,
         delta_x: 0.0,
-        delta_y: -4.0,
+        delta_y: -1.0,
     })
     .unwrap();
-    assert_eq!(app.view_state().macro_binding_cursor, None);
+    assert_eq!(app.view_state().macro_binding_cursor, Some(2));
+    assert_eq!(app.view_state().macro_binding_scroll, Some(1));
 
     // 4. Song Properties: End / PgUp / PgDn + Enter ValueInput on Late Tolerance + printable title guard.
     app.press_keys(["Ctrl+i"]).unwrap();
@@ -313,7 +315,7 @@ fn palette_discard_take_and_bounce_and_x_confirm_guards_on_section_and_effect() 
     assert_eq!(session_files_before.len(), 1);
 
     app.press_keys([
-        cadence_app::KeyStep::text(":Discard Take"),
+        cadence_app::KeyStep::text("`Discard Take"),
         cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap();
@@ -328,7 +330,7 @@ fn palette_discard_take_and_bounce_and_x_confirm_guards_on_section_and_effect() 
 
     // Confirming discard clears take AND calls HostIo::remove_file on the unkept session file!
     app.press_keys([
-        cadence_app::KeyStep::text(":Discard Take"),
+        cadence_app::KeyStep::text("`Discard Take"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("y"),
     ])
@@ -342,7 +344,7 @@ fn palette_discard_take_and_bounce_and_x_confirm_guards_on_section_and_effect() 
 
     // 2. Palette BounceSelection opens the Bounce modal dialog (not silent immediate bounce).
     app.press_keys([
-        cadence_app::KeyStep::text(":Bounce"),
+        cadence_app::KeyStep::text("`Bounce"),
         cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap();
@@ -941,7 +943,7 @@ fn controller_lifecycle_guards_song_props_live_ride_and_modal_modifier_isolation
     assert_eq!(app.revision(), rev_before);
 
     // 3. Unhandled Ctrl/Alt modifiers never leak into Palette or Create modals.
-    app.press_keys([":"]).unwrap();
+    app.press_keys(["`"]).unwrap();
     assert_eq!(app.mode_name(), "PALETTE");
     app.handle_key(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::ALT))
         .unwrap();

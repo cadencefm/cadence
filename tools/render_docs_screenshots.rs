@@ -20,7 +20,7 @@ use cadence_app::view::{
     DeckView, DevicesTab, EffectVisualView, FrameView, GraphTarget, InstrumentVisualView,
     ModuleVisualView, OverlayView, PatternContentView, RackTab, UiModeKind,
 };
-use cadence_app::{Action, App, BankMode};
+use cadence_app::{Action, App};
 use cadence_core::assets::load_project_samples;
 use cadence_core::config::ThemeId;
 use cadence_core::dsp::ideal_waveform;
@@ -397,7 +397,6 @@ fn main() {
     // -------------------------------------------------------------------------
     {
         let mut app = load_mit_project_app("examples/demo/project.json");
-        app.view_state_mut().bank_mode = BankMode::Launch;
         app.arrange_ui_mut().zoom = 1.0;
         let step = 404; // Bar 26.2.1 — heart of Drop 1
         app.arrange_ui_mut().step = step as u32;
@@ -859,7 +858,6 @@ fn main() {
     // -------------------------------------------------------------------------
     {
         let mut app = load_mit_project_app("examples/demo/project.json");
-        app.view_state_mut().bank_mode = BankMode::Launch;
         let step = 404; // Bar 26 Drop 1
         app.arrange_ui_mut().step = step as u32;
         app.select_at_cursor();
@@ -921,7 +919,6 @@ fn main() {
     {
         let mut app = load_mit_project_app("examples/demo/project.json");
         app.config_mut().theme = ThemeId::StudioLight;
-        app.view_state_mut().bank_mode = BankMode::Launch;
         let step = 404; // Bar 26 Drop 1
         app.arrange_ui_mut().step = step as u32;
         app.select_at_cursor();
@@ -1407,13 +1404,12 @@ fn main() {
     // -------------------------------------------------------------------------
     {
         let mut app = load_mit_project_app("examples/demo/project.json");
-        app.view_state_mut().bank_mode = BankMode::Launch;
         let step = 404;
         app.arrange_ui_mut().step = step as u32;
         app.select_at_cursor();
         app.press_keys(["t", "f"]).unwrap();
         app.observe_transport(step, step + 1, true, false);
-        app.press_keys([cadence_app::KeyStep::text(":filter")])
+        app.press_keys([cadence_app::KeyStep::text("`filter")])
             .unwrap();
 
         let snap = snapshot_from_telemetry(
@@ -1437,7 +1433,6 @@ fn main() {
         app.config_mut().theme = ThemeId::MidnightNeon;
         app.config_mut().sample_dirs = vec!["~/Music/Studio Samples".into()];
         app.config_mut().preset_dirs = vec!["~/.config/cadence/presets".into()];
-        app.view_state_mut().bank_mode = BankMode::Launch;
         let step = 404;
         app.arrange_ui_mut().step = step as u32;
         app.select_at_cursor();

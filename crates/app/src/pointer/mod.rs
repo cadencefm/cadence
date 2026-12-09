@@ -24,6 +24,14 @@ pub struct PointerDragSession {
     pub edits_committed: usize,
 }
 
+/// Sub-pane region inside the dual-live `Bank` deck (`SECTIONS`, `LAUNCH`, `MATERIAL`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BankPane {
+    Sections,
+    Launch,
+    Material,
+}
+
 /// Domain entity currently hovered under the GUI cursor for hover-first left-hand verb targeting.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HoveredEntity {
@@ -105,6 +113,7 @@ pub enum HoveredEntity {
     BankMaterial {
         index: usize,
     },
+    BankPane(BankPane),
     MacroSlot {
         index: u8,
         binding: Option<usize>,
@@ -206,6 +215,27 @@ pub enum PointerOp {
         placement_id: Id,
         new_length_steps: u32,
     },
+    MarqueeSelectArrange {
+        start_row: usize,
+        end_row: usize,
+        start_step: u32,
+        end_step: u32,
+    },
+    ExtendArrangeSelection {
+        lane_id: Id,
+        start_step: u32,
+        end_step: u32,
+    },
+    MoveArrangePlacementsGroup {
+        items: Vec<(Id, usize, u32)>,
+        delta_lane: isize,
+        delta_steps: i64,
+    },
+    DuplicateArrangePlacementsGroup {
+        items: Vec<(Id, usize, u32)>,
+        delta_lane: isize,
+        delta_steps: i64,
+    },
 
     // ── Pattern ──
     SelectPatternStep {
@@ -214,6 +244,36 @@ pub enum PointerOp {
     SelectPatternNote {
         step: usize,
         voice: usize,
+    },
+    ClickPatternNoteCell {
+        step: usize,
+        midi: u8,
+        voice: Option<usize>,
+    },
+    MarqueeSelectPatternNotes {
+        start_step: usize,
+        end_step: usize,
+        min_midi: u8,
+        max_midi: u8,
+    },
+    MarqueeSelectPatternSteps {
+        start_step: usize,
+        end_step: usize,
+    },
+    ExtendPatternNoteSelection {
+        step: usize,
+        midi: u8,
+    },
+    ExtendPatternStepSelection {
+        step: usize,
+    },
+    MovePatternMultiNotes {
+        delta_step: isize,
+        delta_midi: i16,
+    },
+    DuplicatePatternMultiNotes {
+        delta_step: isize,
+        delta_midi: i16,
     },
     TogglePatternNote {
         step: usize,
@@ -354,6 +414,7 @@ pub enum PointerOp {
     OpenSampleToolbarValueInput {
         field_idx: usize,
     },
+    BrowseSamples,
 
     // ── Bank, Macros, Graphs, Devices, Overlays ──
     LaunchBankSection {
@@ -385,6 +446,10 @@ pub enum PointerOp {
     SelectTakeBar {
         bar_index: usize,
         extend_mark: bool,
+    },
+    MarqueeSelectTakeBars {
+        start_bar: usize,
+        end_bar: usize,
     },
     KeepTakeSelection,
     SelectGraphNode {
@@ -424,7 +489,14 @@ pub enum PointerOp {
     HoverRadialPetal {
         index: usize,
     },
+    ClearRadialHover,
     ActivateRadialPetal {
+        index: usize,
+    },
+    OpenRadialPetalBind {
+        index: usize,
+    },
+    ResetRadialPetal {
         index: usize,
     },
     ScrubRadialPetal {
@@ -477,8 +549,10 @@ fn is_coalesced_drag_op(op: &PointerOp) -> bool {
     matches!(
         op,
         PointerOp::MoveArrangePlacement { .. }
+            | PointerOp::MoveArrangePlacementsGroup { .. }
             | PointerOp::ResizeArrangePlacement { .. }
             | PointerOp::MovePatternNote { .. }
+            | PointerOp::MovePatternMultiNotes { .. }
             | PointerOp::SetPatternNoteGate { .. }
             | PointerOp::SetPatternNoteVelocity { .. }
             | PointerOp::SetValuePoint { .. }

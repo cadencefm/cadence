@@ -63,11 +63,12 @@ pub(super) fn draw_song_properties(
             items,
             scroll_y,
             content_h,
-        } = super::layout_grouped_rows(
+        } = super::layout_grouped_rows_with_scroll(
             &view.rows,
             4.0,
             body.h,
             theme.ui_scale(),
+            view.scroll_offset,
             |row| row.group,
             |row| row.selected,
         );

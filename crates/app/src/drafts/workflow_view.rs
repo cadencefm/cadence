@@ -1968,6 +1968,7 @@ impl WorkflowDraft {
             searching: self.input.searching,
             selected,
             candidates,
+            scroll_offset: None,
             summary,
             preview,
             error: self.input.error.clone(),

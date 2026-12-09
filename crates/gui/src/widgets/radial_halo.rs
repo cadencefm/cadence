@@ -24,8 +24,8 @@ use cadence_app::view::{
 use std::f32::consts::{FRAC_PI_2, TAU};
 use std::time::{Duration, Instant};
 
-/// Radial center deadzone radius (`< 18px` = stationary right-click open & stay;
-/// `>= 18px` = `0ms` Marking-Menu ray flick / dwell).
+/// Radial hollow focal center radius (`< 18px` = stationary right-click park, root cancel, or
+/// sub-ring `[←]` Back target; `>= 18px` = immediate Marking-Menu sector aim).
 pub const MARKING_RAY_DEADZONE_PX: f32 = 18.0;
 
 /// Minimum anchor displacement before drawing a dashed quadratic Bézier tether back to the origin.
@@ -685,10 +685,56 @@ pub fn draw_radial_halo(
         draw_displacement_tether(dl, layout.raw_anchor, layout.center, s, theme);
     }
 
-    // 3. Quiet circular orbit guide + hollow focal reticle (leaving center completely unobstructed).
+    // 3. Quiet circular orbit guide + focal center:
+    //    - Inside nested sub-rings (`can_go_back`), render a clickable circular `[←]` Back button
+    //      (`RadialHit::CenterBack`) directly inside the hollow center.
+    //    - On root rings (`!can_go_back`), render a quiet focal reticle and a `< 18px` cancel target
+    //      (`RadialHit::CenterCancel`) so returning to or clicking center cancels cleanly.
     let (guide_col, reticle_col) = theme.radial_orbit_ring(view.compact);
     draw_circle_outline(dl, layout.center, layout.orbit_r, 1.0, guide_col, 48);
-    draw_circle_outline(dl, layout.center, 5.5 * s, 1.25, reticle_col, 20);
+    if view.can_go_back {
+        let back_r = (16.0 * s)
+            .min((layout.inner_void_r - 4.0).max(12.0))
+            .max(12.0)
+            .round();
+        let back_rect = Rect::new(
+            layout.center[0] - back_r,
+            layout.center[1] - back_r,
+            back_r * 2.0,
+            back_r * 2.0,
+        );
+        let (fill_top, fill_bot, border, text_col) =
+            theme.radial_crown_colors(theme.accent.focus, false);
+        dl.quad_full(
+            back_rect,
+            QuadStyle::gradient(fill_top, fill_bot)
+                .with_radius(back_r)
+                .with_border(border, 1.25)
+                .with_emissive(theme.glow.focus_border * 0.28),
+        );
+        draw_mono_text_ui(
+            dl,
+            back_rect,
+            "←",
+            ui.font.body,
+            true,
+            text_col,
+            TextAlign::Center,
+            ui,
+        );
+        dl.push_hit_circle(
+            layout.center,
+            back_r.max(MARKING_RAY_DEADZONE_PX),
+            HitTarget::Radial(RadialHit::CenterBack),
+        );
+    } else {
+        draw_circle_outline(dl, layout.center, 5.5 * s, 1.25, reticle_col, 20);
+        dl.push_hit_circle(
+            layout.center,
+            MARKING_RAY_DEADZONE_PX,
+            HitTarget::Radial(RadialHit::CenterCancel),
+        );
+    }
 
     // 4. Crown breadcrumb / inline `= <buf>▏` exact entry capsule.
     draw_crown_capsule(dl, layout.crown_rect, view, s, ui, theme);
@@ -792,10 +838,11 @@ fn draw_crown_capsule(
     let mut inner = rect.inset(pad_x, (2.0 * s).floor());
     if view.can_go_back && !active_input {
         let back_style = PillStyle::badge(theme.accent.focus, theme);
-        let bw = measure_pill_width_ui("⌫", back_style, ui).min(inner.w * 0.28);
+        let bw = measure_pill_width_ui("←", back_style, ui).min(inner.w * 0.28);
         let bh = (ui.font.small + 5.0 * s).min(inner.h - 2.0);
         let back_rect = Rect::new(inner.x, inner.y + (inner.h - bh) * 0.5, bw, bh);
-        draw_pill_ui(dl, back_rect, "⌫", back_style, ui);
+        draw_pill_ui(dl, back_rect, "←", back_style, ui);
+        dl.push_hit_rect(back_rect, HitTarget::Radial(RadialHit::Crown));
         let adv = bw + 6.0 * s;
         inner = Rect::new(inner.x + adv, inner.y, (inner.w - adv).max(0.0), inner.h);
     }
@@ -1281,7 +1328,7 @@ mod tests {
             breadcrumb: vec!["MIXER · CH 1".into()],
             anchor,
             compact: true,
-            selected: 0,
+            selected: Some(0),
             petals,
             can_go_back: false,
             value_input_text: None,

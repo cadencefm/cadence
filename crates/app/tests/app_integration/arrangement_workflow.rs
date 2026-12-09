@@ -2016,7 +2016,7 @@ fn the_palette_places_captures_and_detaches_a_section_at_the_cursor() {
     // With the cursor inside the Verse, the palette offers to capture and to detach.
     app.arrange_ui_mut().step = 4;
     app.press_keys([
-        cadence_app::KeyStep::text(":capture verse"),
+        cadence_app::KeyStep::text("`capture verse"),
         cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap();
@@ -2025,7 +2025,7 @@ fn the_palette_places_captures_and_detaches_a_section_at_the_cursor() {
     // Elsewhere it offers to place the section there.
     app.arrange_ui_mut().step = 4 * 16 + 3;
     app.press_keys([
-        cadence_app::KeyStep::text(":verse here"),
+        cadence_app::KeyStep::text("`verse here"),
         cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap();
@@ -2040,7 +2040,7 @@ fn the_palette_places_captures_and_detaches_a_section_at_the_cursor() {
 
     // Detaching at the cursor writes that instance back to the song.
     app.press_keys([
-        cadence_app::KeyStep::text(":detach verse"),
+        cadence_app::KeyStep::text("`detach verse"),
         cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap();
@@ -2054,7 +2054,7 @@ fn the_palette_places_captures_and_detaches_a_section_at_the_cursor() {
     // Away from every instance, the section can be redefined from the cursor's bar.
     app.arrange_ui_mut().step = 6 * 16;
     app.press_keys([
-        cadence_app::KeyStep::text(":redefine verse"),
+        cadence_app::KeyStep::text("`redefine verse"),
         cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap();
@@ -3553,7 +3553,7 @@ fn arrange_edit_keys_drive_silence_own_capture_detach_and_wrap_end_to_end() {
 
     // 1. Capture the Song placement under Verse into `Section.items`.
     app.press_keys([
-        cadence_app::KeyStep::text(":capture verse"),
+        cadence_app::KeyStep::text("`capture verse"),
         cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap();
@@ -3582,7 +3582,7 @@ fn arrange_edit_keys_drive_silence_own_capture_detach_and_wrap_end_to_end() {
     //    and toggles cleanly back off when repeated.
     app.set_arrange_cursor(Some(lead_lane), 0);
     app.press_keys([
-        cadence_app::KeyStep::text(":Silence Lane at Cursor"),
+        cadence_app::KeyStep::text("`Silence Lane at Cursor"),
         cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap();
@@ -3627,7 +3627,7 @@ fn arrange_edit_keys_drive_silence_own_capture_detach_and_wrap_end_to_end() {
 
     // Toggle silence back off via Palette.
     app.press_keys([
-        cadence_app::KeyStep::text(":Silence Lane at Cursor"),
+        cadence_app::KeyStep::text("`Silence Lane at Cursor"),
         cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap();
@@ -3670,7 +3670,7 @@ fn arrange_edit_keys_drive_silence_own_capture_detach_and_wrap_end_to_end() {
     // 5. Detach the covering section instance back into Song placements.
     app.set_arrange_cursor(Some(lead_lane), 0);
     app.press_keys([
-        cadence_app::KeyStep::text(":detach verse"),
+        cadence_app::KeyStep::text("`detach verse"),
         cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap();

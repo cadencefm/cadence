@@ -1,6 +1,6 @@
-//! GPU Take deck (`gt`): horizontal bar-by-bar strip of an explicitly armed take,
+//! GPU Take deck: horizontal bar-by-bar strip of an explicitly armed take,
 //! showing heard song bars, loop passes, glowing live overrides, mid-take edits,
-//! Vim-style `v` visual range selection, `X` discard, and one-key `k`/`Enter` Keep.
+//! range selection, `X` discard, and `k`/`Enter` Keep.
 use crate::chrome::{draw_deck_frame, DeckFrameSpec};
 use crate::display::{centered_window_start, trim_label, DisplayList, QuadStyle, Rect, TextAlign};
 use crate::hit::{HitTarget, TakeHit};
@@ -8,10 +8,23 @@ use crate::theme::Theme;
 use crate::widgets::primitives::draw_glass_top_sheen;
 use cadence_app::view::{TakeDeckView, UiModeKind};
 
+#[cfg(test)]
 pub fn draw_take(
     dl: &mut DisplayList,
     area: Rect,
     view: &TakeDeckView,
+    focused: bool,
+    mode: UiModeKind,
+    theme: &Theme,
+) {
+    draw_take_with_scroll(dl, area, view, None, focused, mode, theme);
+}
+
+pub fn draw_take_with_scroll(
+    dl: &mut DisplayList,
+    area: Rect,
+    view: &TakeDeckView,
+    bar_scroll: Option<usize>,
     focused: bool,
     mode: UiModeKind,
     theme: &Theme,
@@ -106,7 +119,10 @@ pub fn draw_take(
             (bars_area, None)
         };
         let visible = ((cards_strip.w + gap) / (card_w + gap)).floor().max(1.0) as usize;
-        let first = centered_window_start(view.cursor_bar, view.total_bars, visible);
+        let first = bar_scroll.map_or_else(
+            || centered_window_start(view.cursor_bar, view.total_bars, visible),
+            |off| off.min(view.total_bars.saturating_sub(visible)),
+        );
         let shown_bars = view.bars.len().saturating_sub(first).min(visible);
         let hidden_bars = view.bars.len().saturating_sub(shown_bars);
 

@@ -194,10 +194,10 @@ pub(super) fn draw_file_hub(
             dl.rounded(ctx_row, theme.surface.recessed, theme.radii.badge);
             let tip = match hub.active_tab {
                 cadence_app::FileHubTab::Save => {
-                    "Enter execute row  ·  e edit path inline  ·  F pick path/folder in Finder"
+                    "Click row or press Enter to save  ·  F pick path/folder in Finder"
                 }
                 cadence_app::FileHubTab::Export => {
-                    "e edit (←/→ cycle mode/scope/rate or edit path)  ·  F Finder  ·  Enter cycle/render"
+                    "Click row to cycle/render  ·  ←/→ adjust  ·  F pick destination in Finder"
                 }
                 _ => "",
             };
@@ -244,13 +244,22 @@ pub(super) fn draw_file_hub(
         let mut items: Vec<DisplayItem<'_>> = Vec::with_capacity(hub.rows.len() + 6);
         let mut last_sec: Option<&'static str> = None;
         let mut sel_item_idx = 0usize;
+        let mut override_item_idx: Option<usize> = None;
+        let clamped_override = hub
+            .scroll_offset
+            .map(|r| r.min(hub.rows.len().saturating_sub(1)));
         for (row_idx, row) in hub.rows.iter().enumerate() {
+            let mut sec_header_idx = None;
             if last_sec != Some(row.section) {
+                sec_header_idx = Some(items.len());
                 items.push(DisplayItem::Section(row.section));
                 last_sec = Some(row.section);
             }
             if row.selected {
                 sel_item_idx = items.len();
+            }
+            if clamped_override == Some(row_idx) {
+                override_item_idx = Some(sec_header_idx.unwrap_or(items.len()));
             }
             items.push(DisplayItem::Row(row_idx, row));
         }
@@ -268,7 +277,10 @@ pub(super) fn draw_file_hub(
         } else {
             list_inner.w
         };
-        let first = centered_window_start(sel_item_idx, total_items, visible);
+        let first = override_item_idx.map_or_else(
+            || centered_window_start(sel_item_idx, total_items, visible),
+            |off| off.min(total_items.saturating_sub(visible)),
+        );
         dl.with_clip(list_inner, |dl| {
             if items.is_empty() {
                 let empty_msg = if hub.query.is_empty() {
@@ -539,10 +551,10 @@ pub(super) fn draw_file_hub(
                         "←/→ Tab 1–5 tabs  ·  ↑/↓ select  ·  Enter import/dir  ·  Backspace up  ·  ~ home · . proj  ·  R reload  ·  F Finder"
                     }
                     cadence_app::FileHubTab::Save => {
-                        "←/→ Tab 1–5 tabs  ·  ↑/↓ select  ·  Enter run  ·  e edit path  ·  F Finder  ·  Esc close"
+                        "Click or Enter save  ·  ←/→ Tab 1–5 tabs  ·  ↑/↓ select  ·  F Finder  ·  Esc close"
                     }
                     cadence_app::FileHubTab::Export => {
-                        "←/→ Tab 1–5 tabs  ·  ↑/↓ row  ·  e edit  ·  Enter cycle/render  ·  F Finder  ·  Esc close"
+                        "Click row to cycle/render  ·  ←/→ Tab 1–5 tabs  ·  ↑/↓ row  ·  F Finder  ·  Esc close"
                     }
                 }
             };
@@ -697,6 +709,7 @@ mod tests {
                 },
             ],
             cursor: 1,
+            scroll_offset: None,
             preview: "Midnight Pulse · 124 BPM".into(),
             export_summary: None,
         };
@@ -743,6 +756,7 @@ mod tests {
                 is_dir: false,
             }],
             cursor: 0,
+            scroll_offset: None,
             preview: "Ready to render".into(),
             export_summary: None,
         };

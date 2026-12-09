@@ -430,11 +430,44 @@ pub fn layout_grouped_rows_custom<'a, T, G: Copy + PartialEq>(
     group_of: impl Fn(&T) -> G,
     selected_of: impl Fn(&T) -> bool,
 ) -> GroupedListLayout<'a, T, G> {
+    layout_grouped_rows_custom_with_scroll(
+        rows,
+        top_pad,
+        viewport_h,
+        header_h,
+        header_after_gap,
+        row_h,
+        row_gap,
+        group_gap,
+        None,
+        group_of,
+        selected_of,
+    )
+}
+
+/// Lay out a grouped vertical list with an optional independent pointer `scroll_row_override`
+/// (allowing wheel/trackpad scrolling without mutating the selected cursor row).
+#[allow(clippy::too_many_arguments)]
+pub fn layout_grouped_rows_custom_with_scroll<'a, T, G: Copy + PartialEq>(
+    rows: &'a [T],
+    top_pad: f32,
+    viewport_h: f32,
+    header_h: f32,
+    header_after_gap: f32,
+    row_h: f32,
+    row_gap: f32,
+    group_gap: f32,
+    scroll_row_override: Option<usize>,
+    group_of: impl Fn(&T) -> G,
+    selected_of: impl Fn(&T) -> bool,
+) -> GroupedListLayout<'a, T, G> {
     let row_stride = row_h + row_gap;
     let mut items = Vec::with_capacity(rows.len() + 6);
     let mut cursor_y = top_pad;
     let mut selected_top = 0.0_f32;
     let mut selected_bottom = row_stride;
+    let mut override_top: Option<f32> = None;
+    let clamped_override = scroll_row_override.map(|r| r.min(rows.len().saturating_sub(1)));
     let mut last_group: Option<G> = None;
     for (row_idx, row) in rows.iter().enumerate() {
         let mut group_top = cursor_y;
@@ -449,16 +482,24 @@ pub fn layout_grouped_rows_custom<'a, T, G: Copy + PartialEq>(
             cursor_y += header_h + header_after_gap;
             last_group = Some(group);
         }
+        let anchor_top = if is_group_start { group_top } else { cursor_y };
         if selected_of(row) {
-            selected_top = if is_group_start { group_top } else { cursor_y };
+            selected_top = anchor_top;
             selected_bottom = cursor_y + row_h;
+        }
+        if clamped_override == Some(row_idx) {
+            override_top = Some(anchor_top);
         }
         items.push((cursor_y, row_h, GroupedListItem::Row(row_idx, row)));
         cursor_y += row_stride;
     }
     let content_h = cursor_y;
-    let (scroll_y, _) =
-        compute_grouped_scroll_y(content_h, viewport_h, selected_top, selected_bottom);
+    let scroll_y = if let Some(top) = override_top {
+        let max_scroll = (content_h - viewport_h).max(0.0);
+        top.clamp(0.0, max_scroll)
+    } else {
+        compute_grouped_scroll_y(content_h, viewport_h, selected_top, selected_bottom).0
+    };
     GroupedListLayout {
         items,
         scroll_y,
@@ -475,12 +516,34 @@ pub fn layout_grouped_rows<'a, T>(
     group_of: impl Fn(&T) -> &'static str,
     selected_of: impl Fn(&T) -> bool,
 ) -> GroupedListLayout<'a, T> {
+    layout_grouped_rows_with_scroll(
+        rows,
+        top_pad,
+        viewport_h,
+        ui_scale,
+        None,
+        group_of,
+        selected_of,
+    )
+}
+
+/// Lay out a grouped vertical list of `ui_scale`-calibrated modal rows with an optional
+/// independent pointer `scroll_row_override`.
+pub fn layout_grouped_rows_with_scroll<'a, T>(
+    rows: &'a [T],
+    top_pad: f32,
+    viewport_h: f32,
+    ui_scale: f32,
+    scroll_row_override: Option<usize>,
+    group_of: impl Fn(&T) -> &'static str,
+    selected_of: impl Fn(&T) -> bool,
+) -> GroupedListLayout<'a, T> {
     let s = crate::metrics::sanitize_ui_scale(ui_scale);
     let group_gap = (6.0 * s).round().max(4.0);
     let header_h = (18.0 * s).round().max(16.0);
     let row_h = (42.0 * s).round().max(36.0);
     let row_gap = (4.0 * s).round().max(3.0);
-    layout_grouped_rows_custom(
+    layout_grouped_rows_custom_with_scroll(
         rows,
         top_pad,
         viewport_h,
@@ -489,6 +552,7 @@ pub fn layout_grouped_rows<'a, T>(
         row_h,
         row_gap,
         group_gap,
+        scroll_row_override,
         group_of,
         selected_of,
     )

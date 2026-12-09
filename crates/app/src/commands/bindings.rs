@@ -58,7 +58,6 @@ const fn cbind(
 pub(crate) const NORMAL_BINDINGS: &[ScopedBinding<ScopeSet, NormalVerb>] = &[
     // Command Palette, Help & Filter
     sbind(ScopeSet::Global, ch('`'), NormalVerb::OpenPalette, false),
-    sbind(ScopeSet::Global, ch(':'), NormalVerb::OpenPalette, false),
     sbind(ScopeSet::Global, ch('?'), NormalVerb::OpenHelp, false),
     sbind(ScopeSet::Global, ch('/'), NormalVerb::OpenSearch, false),
     // Direct Top-Row Deck Focus (`1..5`) & Pane Cycling (`Tab` / `Shift+Tab`)
@@ -163,6 +162,12 @@ pub(crate) const NORMAL_BINDINGS: &[ScopedBinding<ScopeSet, NormalVerb>] = &[
     sbind(ScopeSet::Global, ch('f'), NormalVerb::FitFrameZoom, false),
     sbind(ScopeSet::Global, ch('F'), NormalVerb::FitFrameZoom, false),
     sbind(ScopeSet::Global, ch('x'), NormalVerb::DeleteOrClear, false),
+    sbind(
+        ScopeSet::Global,
+        KeyCode::Delete,
+        NormalVerb::DeleteOrClear,
+        false,
+    ),
     sbind(
         ScopeSet::Global,
         KeyCode::Backspace,
@@ -374,7 +379,7 @@ pub(crate) const CHORD_BINDINGS: &[ScopedBinding<ChordSpec, ChordVerb>] = &[
         ChordVerb::BrowseSamples,
         false,
     ),
-    // Command Palette (`Cmd/Ctrl+K`, `Cmd/Ctrl+Shift+P`) & Help (`Cmd/Ctrl+/`, `Cmd/Ctrl+?`)
+    // Command Palette (`Cmd/Ctrl+K`) & Help (`Cmd/Ctrl+/`, `Cmd/Ctrl+?`)
     cbind(
         ChordMod::CtrlAny,
         ChordScope::WorkspaceOrJam,

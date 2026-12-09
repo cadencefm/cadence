@@ -8,9 +8,10 @@ pub(super) fn should_highlight_hover(target: HitTarget) -> bool {
             | HitTarget::Arrange(ArrangeHit::TimelineBody | ArrangeHit::LaneTimelineRow { .. })
             | HitTarget::Pattern(PatternHit::PianoRollBody)
             | HitTarget::Sample(SampleHit::WaveformCanvas | SampleHit::MinimapCanvas)
+            | HitTarget::Bank(BankHit::SectionsPane | BankHit::LaunchPane | BankHit::MaterialPane)
             | HitTarget::Graph(GraphHit::Canvas)
             | HitTarget::Overlay(OverlayHit::Backdrop | OverlayHit::Card)
-            | HitTarget::Radial(RadialHit::Backdrop | RadialHit::Crown)
+            | HitTarget::Radial(RadialHit::Backdrop | RadialHit::Crown | RadialHit::CenterCancel)
     )
 }
 
@@ -64,9 +65,9 @@ pub(super) fn cursor_for_target(target: HitTarget, frame: &FrameView) -> Pointer
             | RackHit::ZoneBlock { .. }
             | RackHit::PatchbayNode { .. }
             | RackHit::PatchbayCable { .. } => PointerCursorKind::Pointer,
-            RackHit::PatchbayPort { .. } | RackHit::FilterHandle | RackHit::EnvPoint(_) => {
-                PointerCursorKind::Crosshair
-            }
+            RackHit::PatchbayPort { .. }
+            | RackHit::FilterHandle { .. }
+            | RackHit::EnvPoint { .. } => PointerCursorKind::Crosshair,
             RackHit::ControlRow(_) => {
                 if find_control_view(target, frame).is_some_and(control_view_is_draggable) {
                     PointerCursorKind::NsResize
@@ -104,7 +105,7 @@ pub(super) fn cursor_for_target(target: HitTarget, frame: &FrameView) -> Pointer
         },
         HitTarget::Sample(h) => match h {
             SampleHit::WaveformCanvas => PointerCursorKind::Crosshair,
-            SampleHit::MinimapCanvas => PointerCursorKind::Pointer,
+            SampleHit::MinimapCanvas | SampleHit::Browse => PointerCursorKind::Pointer,
             SampleHit::ToolbarField(_) => PointerCursorKind::NsResize,
             SampleHit::SliceFlag(_)
             | SampleHit::CropStart
@@ -112,7 +113,14 @@ pub(super) fn cursor_for_target(target: HitTarget, frame: &FrameView) -> Pointer
             | SampleHit::LoopStart
             | SampleHit::LoopEnd => PointerCursorKind::EwResize,
         },
-        HitTarget::Bank(_) => PointerCursorKind::Pointer,
+        HitTarget::Bank(h) => match h {
+            BankHit::SectionsPane | BankHit::LaunchPane | BankHit::MaterialPane => {
+                PointerCursorKind::Default
+            }
+            BankHit::SectionPill(_) | BankHit::LaunchSlot { .. } | BankHit::MaterialRow(_) => {
+                PointerCursorKind::Pointer
+            }
+        },
         HitTarget::Graph(h) => match h {
             GraphHit::Canvas => PointerCursorKind::Default,
             GraphHit::SignalNode { .. } | GraphHit::SignalCable(_) | GraphHit::CompNode { .. } => {
@@ -146,7 +154,8 @@ pub(super) fn cursor_for_target(target: HitTarget, frame: &FrameView) -> Pointer
             | OverlayHit::ActionButton(_) => PointerCursorKind::Pointer,
         },
         HitTarget::Radial(h) => match h {
-            RadialHit::Backdrop => PointerCursorKind::Default,
+            RadialHit::Backdrop | RadialHit::CenterCancel => PointerCursorKind::Default,
+            RadialHit::CenterBack => PointerCursorKind::Pointer,
             RadialHit::Crown => {
                 if matches!(
                     frame.overlay.as_ref(),
@@ -415,8 +424,8 @@ pub(super) fn is_target_draggable(target: HitTarget, frame: &FrameView) -> bool 
             | EffectHit::DriveHandle,
         )
         | HitTarget::Rack(
-            RackHit::FilterHandle
-            | RackHit::EnvPoint(_)
+            RackHit::FilterHandle { .. }
+            | RackHit::EnvPoint { .. }
             | RackHit::PatchbayPort {
                 is_output: true, ..
             },
@@ -463,6 +472,26 @@ pub(super) fn is_target_draggable(target: HitTarget, frame: &FrameView) -> bool 
         ),
         _ => false,
     }
+}
+
+/// True when `Shift + Left-Drag` over `target` initiates rubber-band box multi-selection
+/// (leaving knobs, faders, Bode/ADSR handles, resize edges, velocity stems, sample markers,
+/// orbit handles, and radial sliders on `0.1×` fine-precision scrub!).
+pub(super) fn is_marquee_selectable_target(target: HitTarget) -> bool {
+    matches!(
+        target,
+        HitTarget::Pattern(
+            PatternHit::PianoRollBody
+                | PatternHit::NoteBar { .. }
+                | PatternHit::RhythmPad { .. }
+                | PatternHit::ValueCanvas
+                | PatternHit::ValuePoint { .. }
+        ) | HitTarget::Arrange(
+            ArrangeHit::TimelineBody
+                | ArrangeHit::LaneTimelineRow { .. }
+                | ArrangeHit::Placement { .. }
+        ) | HitTarget::Take(TakeHit::BarCard(_))
+    )
 }
 
 pub(super) fn arrange_step_at_x(bounds: Rect, x: f32, view: &ArrangeDeckView) -> u32 {
@@ -577,6 +606,7 @@ pub(super) fn sample_frame_at_x(
 
 pub(super) fn resolve_rack_module_id(
     inst: &InstrumentDeckView,
+    explicit_module_id: Option<u16>,
     target_tag: ModuleKindTag,
     fallback_param: ModuleParam,
 ) -> Option<(u16, u16)> {
@@ -584,6 +614,9 @@ pub(super) fn resolve_rack_module_id(
         return None;
     };
     let zone_id = rack.active_zone_id;
+    if let Some(mid) = explicit_module_id {
+        return Some((zone_id, mid));
+    }
     match (&rack.visual, target_tag) {
         (ModuleVisualView::Filter { module_id, .. }, ModuleKindTag::Filter) => {
             return Some((zone_id, *module_id));
@@ -675,10 +708,14 @@ pub(super) fn primary_param_for_hit(
                 }),
                 InstrumentVisualView::Missing => None,
             }),
-        HitTarget::Rack(RackHit::FilterHandle) => {
+        HitTarget::Rack(RackHit::FilterHandle { module_id }) => {
             let inst = find_instrument_view(frame)?;
-            let (zone, module) =
-                resolve_rack_module_id(inst, ModuleKindTag::Filter, ModuleParam::Cutoff)?;
+            let (zone, module) = resolve_rack_module_id(
+                inst,
+                module_id,
+                ModuleKindTag::Filter,
+                ModuleParam::Cutoff,
+            )?;
             Some(ParamAddress::Module {
                 instrument: inst.id,
                 zone,
@@ -686,10 +723,10 @@ pub(super) fn primary_param_for_hit(
                 param: ModuleParam::Cutoff,
             })
         }
-        HitTarget::Rack(RackHit::EnvPoint(stage)) => {
+        HitTarget::Rack(RackHit::EnvPoint { module_id, stage }) => {
             let inst = find_instrument_view(frame)?;
             let (zone, module) =
-                resolve_rack_module_id(inst, ModuleKindTag::Env, ModuleParam::Attack)?;
+                resolve_rack_module_id(inst, module_id, ModuleKindTag::Env, ModuleParam::Attack)?;
             let param = match stage {
                 0 | 1 => ModuleParam::Attack,
                 2 => ModuleParam::Decay,
@@ -885,7 +922,7 @@ pub(super) fn build_hovered_context(
                     deck: DeckKind::Instrument,
                     row,
                 }),
-                RackHit::Tab(_) | RackHit::FilterHandle | RackHit::EnvPoint(_) => None,
+                RackHit::Tab(_) | RackHit::FilterHandle { .. } | RackHit::EnvPoint { .. } => None,
             }
         }
         HitTarget::Effect(EffectHit::ControlRow(row)) => Some(HoveredEntity::ControlRow {
@@ -943,6 +980,15 @@ pub(super) fn build_hovered_context(
             Some(HoveredEntity::SampleToolbar { field_idx })
         }
         HitTarget::Devices(DevicesHit::Row(row)) => Some(HoveredEntity::DevicesRow { row }),
+        HitTarget::Bank(BankHit::SectionsPane) => {
+            Some(HoveredEntity::BankPane(cadence_app::BankPane::Sections))
+        }
+        HitTarget::Bank(BankHit::LaunchPane) => {
+            Some(HoveredEntity::BankPane(cadence_app::BankPane::Launch))
+        }
+        HitTarget::Bank(BankHit::MaterialPane) => {
+            Some(HoveredEntity::BankPane(cadence_app::BankPane::Material))
+        }
         HitTarget::Bank(BankHit::SectionPill(index)) => Some(HoveredEntity::BankSection { index }),
         HitTarget::Bank(BankHit::LaunchSlot { lane_idx, slot_idx }) => {
             Some(HoveredEntity::BankSlot { lane_idx, slot_idx })

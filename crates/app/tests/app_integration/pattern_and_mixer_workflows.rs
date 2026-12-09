@@ -2141,7 +2141,7 @@ fn clip_meter_clearing_via_c_tc_and_palette_plus_count_row_status() {
     assert_eq!(out_global.last().unwrap().clear_mixer_meters, Some(None));
 
     // 4. Fuzzy Action Palette exposes "Clear Clipped Meters" and executes global clear.
-    app.press_keys([cadence_app::KeyStep::text(":Clear Clipped Meters")])
+    app.press_keys([cadence_app::KeyStep::text("`Clear Clipped Meters")])
         .unwrap();
     let pv = app.palette_view().expect("palette open");
     assert!(

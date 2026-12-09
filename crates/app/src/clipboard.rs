@@ -3,14 +3,26 @@
 //! cursor cell or after an occupied one; `P` overwrites at the cursor.
 //! Pasting is an ordinary atomic undoable edit.
 use super::*;
+use crate::selection::{CopiedNoteVoice, CopiedPlacementItem};
 use std::collections::HashSet;
 
 #[derive(Clone, Debug)]
 pub(super) enum Clip {
     /// A placement, pasted with a fresh identity and its local exceptions.
     Placement(Placement),
+    /// Multi-lane placement group relative to `(anchor_lane_idx, anchor_step)`.
+    Placements {
+        span_steps: u32,
+        items: Vec<CopiedPlacementItem>,
+    },
     /// One or more note steps (single step via `y`, span via `[count]y`), each holding sparse `NoteEvent`s.
     Notes(Vec<Vec<NoteEvent>>),
+    /// 2D Pitch × Step box of selected note voices with `anchor_midi` for transposing pastes.
+    NotesBox {
+        span: usize,
+        anchor_midi: u8,
+        voices: Vec<CopiedNoteVoice>,
+    },
     /// One or more rhythm hit states (single step via `y`, span via `[count]y`).
     Rhythm(Vec<bool>),
     /// One or more value breakpoints across `span` steps (`points` use relative offsets `0..span`).
@@ -36,6 +48,22 @@ fn format_notes_yank_status(start: usize, take: usize) -> String {
 impl App {
     pub(crate) fn cut_selection(&mut self) -> Result<Outcome> {
         self.sync_hovered_selection_for_action();
+        if self.on_placements() && self.has_arrange_multi_selection() {
+            if !self
+                .view_state
+                .arrange_selection
+                .selected_placements
+                .is_empty()
+            {
+                let (span_steps, items) = self.build_selected_placements_clip()?;
+                self.clipboard = Some(Clip::Placements { span_steps, items });
+            }
+            return self.delete_arrange_multi_selection();
+        }
+        if self.on_steps() && self.has_pattern_multi_selection() {
+            self.copy_active_pattern_multi_selection()?;
+            return self.delete_pattern_multi_selection();
+        }
         self.yank(1)?;
         let scope = self.normal_scope();
         self.execute_delete_or_unlink(scope)
@@ -49,17 +77,64 @@ impl App {
 
     pub(crate) fn copy_selection(&mut self) -> Result<Outcome> {
         self.sync_hovered_selection_for_action();
-        let count = self.input.count.take().unwrap_or(1);
-        self.yank(count)
+        let explicit_count = self.input.count.take();
+        if explicit_count.is_none() {
+            if self.on_placements()
+                && !self
+                    .view_state
+                    .arrange_selection
+                    .selected_placements
+                    .is_empty()
+            {
+                let (span_steps, items) = self.build_selected_placements_clip()?;
+                let count = items.len();
+                self.clipboard = Some(Clip::Placements { span_steps, items });
+                self.status = format!(
+                    "Copied {count} placement{} · Cmd/Ctrl+V pastes",
+                    if count == 1 { "" } else { "s" }
+                );
+                return Ok(Outcome::default());
+            }
+            if self.on_steps() && self.has_pattern_multi_selection() {
+                return self.copy_active_pattern_multi_selection();
+            }
+        }
+        self.yank(explicit_count.unwrap_or(1))
+    }
+
+    fn copy_active_pattern_multi_selection(&mut self) -> Result<Outcome> {
+        if self.has_pattern_notes_multi_selection() {
+            let (span, anchor_midi, voices) = self.build_selected_notes_box_clip()?;
+            let count = voices.len();
+            self.clipboard = Some(Clip::NotesBox {
+                span,
+                anchor_midi,
+                voices,
+            });
+            self.status = format!(
+                "Copied {count} note{} ({span} step{}) · Cmd/Ctrl+V pastes",
+                if count == 1 { "" } else { "s" },
+                if span == 1 { "" } else { "s" }
+            );
+            return Ok(Outcome::default());
+        }
+        if let Some((s0, s1)) = self.view_state.pattern_selection.step_range {
+            let saved = self.cursor;
+            self.cursor = s0;
+            let res = self.yank(s1.saturating_sub(s0) + 1);
+            self.cursor = saved;
+            return res;
+        }
+        self.yank(1)
     }
 
     pub(crate) fn paste_selection(&mut self) -> Result<Outcome> {
-        self.sync_hovered_selection_for_action();
+        self.focus_hovered_spot_for_action();
         self.paste(true)
     }
 
     pub(crate) fn paste_in_place(&mut self) -> Result<Outcome> {
-        self.sync_hovered_selection_for_action();
+        self.focus_hovered_spot_for_action();
         self.paste(false)
     }
 
@@ -75,15 +150,29 @@ impl App {
             return Ok(Outcome::default());
         }
         if self.pattern_canvas_focused() {
-            let len = self.current_length().max(1);
-            let saved = self.cursor;
-            self.cursor = 0;
-            let res = self.yank(len);
-            self.cursor = saved.min(len - 1);
-            return res;
+            self.select_all_pattern_visual()?;
+            if self.has_pattern_multi_selection() {
+                let saved_status = self.status.clone();
+                let _ = self.copy_active_pattern_multi_selection();
+                self.status = saved_status;
+            }
+            return Ok(Outcome::default());
         }
-        if self.on_placements() && self.selected_placement.is_some() {
-            return self.yank(1);
+        if self.on_placements() {
+            self.select_all_arrange_visual();
+            if !self
+                .view_state
+                .arrange_selection
+                .selected_placements
+                .is_empty()
+            {
+                let saved_status = self.status.clone();
+                if let Ok((span_steps, items)) = self.build_selected_placements_clip() {
+                    self.clipboard = Some(Clip::Placements { span_steps, items });
+                }
+                self.status = saved_status;
+            }
+            return Ok(Outcome::default());
         }
         self.open_radial_from_focus()
     }
@@ -287,6 +376,42 @@ impl App {
                 self.arrange_ui.step = start;
                 self.select_at_cursor();
                 Ok(out)
+            }
+            Clip::Placements { span_steps, items } => {
+                ensure!(self.on_placements(), "Paste placements in Arrange");
+                let project = self.doc.project();
+                ensure!(!project.lanes.is_empty(), "Create a lane first");
+                let target_lane_idx = self
+                    .selected_lane
+                    .and_then(|lid| project.lanes.iter().position(|l| l.id == lid))
+                    .unwrap_or(0);
+                let bar_map = project.bar_map();
+                let target_step = if after && self.has_arrange_multi_selection() {
+                    self.view_state.arrange_selection.box_steps.map_or(
+                        self.arrange_ui.step.saturating_add(span_steps),
+                        |(s0, _)| s0.saturating_add(span_steps),
+                    )
+                } else if after {
+                    bar_map.snap_bar_down(u64::from(self.arrange_ui.step)) as u32
+                } else {
+                    self.arrange_ui.step
+                };
+                self.paste_placements_group_at(target_lane_idx, target_step, &items, "Pasted")
+            }
+            Clip::NotesBox {
+                span,
+                anchor_midi,
+                voices,
+            } => {
+                ensure!(self.on_steps(), "Paste notes in Pattern");
+                let target_midi = self
+                    .view_state
+                    .pattern_selection
+                    .target_midi
+                    .unwrap_or(anchor_midi);
+                let delta_midi = i16::from(target_midi) - i16::from(anchor_midi);
+                let start = self.cursor.min(self.current_length().max(1) - 1);
+                self.paste_notes_box_at(start, delta_midi, span, &voices, "Pasted")
             }
             Clip::Notes(steps) => {
                 ensure!(self.on_steps(), "Paste notes in Pattern");

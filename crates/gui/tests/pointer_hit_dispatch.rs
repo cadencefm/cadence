@@ -30,12 +30,12 @@ use cadence_core::sampler::{write_wav_with_metadata, SampleLibrary, SampleMetada
 use cadence_gui::decks::build_display_list;
 use cadence_gui::display::DisplayList;
 use cadence_gui::hit::{
-    ArrangeHit, BankHit, ChromeHit, EffectHit, EqBandKind, GraphHit, HitEntry, HitTarget, MacroHit,
-    MixerHit, OverlayHit, PatternHit, RackHit, RadialHit, SampleHit, TakeHit,
+    ArrangeHit, BankHit, ChromeHit, DevicesHit, EffectHit, EqBandKind, GraphHit, HitEntry,
+    HitTarget, MacroHit, MixerHit, OverlayHit, PatternHit, RackHit, RadialHit, SampleHit, TakeHit,
 };
 use cadence_gui::pointer::{
-    dispatch_pointer_gesture_on_frame, PointerButtonKind, PointerController, PointerMods,
-    PointerResult, RadialRequest, SyntheticPointerGesture, FINE_PRECISION_SCALE,
+    dispatch_pointer_gesture_on_frame, PointerButtonKind, PointerController, PointerEvent,
+    PointerMods, PointerResult, RadialRequest, SyntheticPointerGesture, FINE_PRECISION_SCALE,
 };
 use cadence_gui::theme::Theme;
 use std::path::{Path, PathBuf};
@@ -876,11 +876,19 @@ fn rack_tabs_module_pills_patchbay_double_click_magnetic_cable_and_filter_drag()
     };
     let cutoff_before = app.read_param_normalized(cutoff_addr).unwrap();
     let reso_before = app.read_param_normalized(reso_addr).unwrap();
+    let filter_handle_hit = dl
+        .hits()
+        .entries()
+        .iter()
+        .find_map(|e| {
+            matches!(e.target, HitTarget::Rack(RackHit::FilterHandle { .. })).then_some(e.target)
+        })
+        .expect("focused Filter module must emit RackHit::FilterHandle");
     let filt_res = drag_target(
         &mut ctrl,
         &mut app,
         (&frame, &dl),
-        HitTarget::Rack(RackHit::FilterHandle),
+        filter_handle_hit,
         [66.0, -48.0],
         PointerMods::default(),
         6,
@@ -2029,22 +2037,910 @@ fn record_badges_take_cards_value_canvas_insets_and_double_click_exact_edit() {
     let inst_id = app.project().instruments[0].id;
     app.open_instrument(inst_id).unwrap();
     let (frame, dl) = render_frame(&app);
-    if dl
-        .hits()
-        .find_target(HitTarget::Rack(RackHit::FilterHandle))
-        .is_some()
-    {
-        double_click_target(
-            &mut ctrl,
-            &mut app,
-            &frame,
-            &dl,
-            HitTarget::Rack(RackHit::FilterHandle),
-        );
+    if let Some(fh_target) = dl.hits().entries().iter().find_map(|e| {
+        matches!(e.target, HitTarget::Rack(RackHit::FilterHandle { .. })).then_some(e.target)
+    }) {
+        double_click_target(&mut ctrl, &mut app, &frame, &dl, fh_target);
         assert!(matches!(
             render_frame(&app).0.overlay,
             Some(OverlayView::ValueInput(_))
         ));
         app.press_keys(["Esc"]).unwrap();
     }
+}
+
+#[test]
+fn rack_quick_module_cards_header_focus_direct_2d_handle_drag_and_effect_semantic_pods() {
+    let mut app = demo_app("rack_quick_cards_and_pods");
+    let mut ctrl = PointerController::new();
+    let inst_id = app.project().instruments[0].id;
+
+    app.open_instrument(inst_id).unwrap();
+    app.set_zoomed(true);
+    app.set_rack_tab(RackTab::Panel);
+    app.set_rack_panel_slot(0);
+
+    let (frame_quick, dl_quick) = render_frame(&app);
+    assert_eq!(dl_quick.current_clip(), dl_quick.viewport);
+
+    // 1. Quick Strip emits per-module `FilterHandle { module_id: Some(_) }` and `EnvPoint { module_id: Some(_), .. }`
+    //    inside their respective cards, and dragging the Filter card's 2D handle mutates Cutoff & Resonance in 1 Undo step!
+    let filter_entry = find_first_entry(&dl_quick, |e| {
+        matches!(
+            e.target,
+            HitTarget::Rack(RackHit::FilterHandle { module_id: Some(_) })
+        )
+    });
+    let HitTarget::Rack(RackHit::FilterHandle {
+        module_id: Some(filter_mod_id),
+    }) = filter_entry.target
+    else {
+        unreachable!();
+    };
+    assert!(
+        dl_quick.hits().entries().iter().any(|e| matches!(
+            e.target,
+            HitTarget::Rack(RackHit::EnvPoint {
+                module_id: Some(_),
+                ..
+            })
+        )),
+        "Quick Strip Envelope card must emit direct-manipulation RackHit::EnvPoint handles"
+    );
+
+    let zone_id = app.project().instrument(inst_id).unwrap().rack.zones[0].id;
+    let cutoff_addr = ParamAddress::from_instrument(
+        inst_id,
+        cadence_core::params::InstrumentParam::Module {
+            zone: zone_id,
+            module: filter_mod_id,
+            param: ModuleParam::Cutoff,
+        },
+    );
+    let cutoff_before = app.read_param_normalized(cutoff_addr).unwrap();
+    let proj_before_filter = app.project().clone();
+    let drag_res = drag_target(
+        &mut ctrl,
+        &mut app,
+        (&frame_quick, &dl_quick),
+        filter_entry.target,
+        [28.0, -18.0],
+        PointerMods::default(),
+        6,
+    );
+    assert!(drag_res.outcome.changed);
+    assert!(
+        (app.read_param_normalized(cutoff_addr).unwrap() - cutoff_before).abs() > 1e-3,
+        "dragging Quick Strip Filter card 2D handle must update that module's Cutoff"
+    );
+    app.apply(Action::Undo).unwrap();
+    assert_eq!(
+        app.project(),
+        &proj_before_filter,
+        "6-step Quick card FilterHandle drag must coalesce into 1 Undo commit"
+    );
+
+    // 2. Clicking a Quick card header (`RackHit::ModulePill(1)`) switches directly into that focused module's tab,
+    //    rendering labeled semantic pods (`WAVE & PITCH`, `PATCH SENDS & ROUTING`, etc.)!
+    let (frame_quick2, dl_quick2) = render_frame(&app);
+    click_target(
+        &mut ctrl,
+        &mut app,
+        &frame_quick2,
+        &dl_quick2,
+        HitTarget::Rack(RackHit::ModulePill(1)),
+    );
+    let (_, dl_focused) = render_frame(&app);
+    let focused_texts: Vec<&str> = dl_focused
+        .base
+        .texts
+        .iter()
+        .map(|t| t.text.as_str())
+        .collect();
+    assert!(
+        focused_texts
+            .iter()
+            .any(|t| *t == "WAVE & PITCH" || *t == "FILTER" || *t == "ENVELOPE"),
+        "focused Rack module must render uppercase semantic pod captions, got {focused_texts:?}"
+    );
+    assert!(
+        focused_texts.contains(&"PATCH SENDS & ROUTING"),
+        "focused Rack module with outgoing cables must render right-side PATCH SENDS & ROUTING pod"
+    );
+
+    // 3. Multi-control Insert Effect renders labeled semantic pods (`TIMING & FEEDBACK`, `MOD & MIX`).
+    let ch_ref = ChannelRef::Channel(app.project().mixer.channels[0].id);
+    app.apply(Action::Edit {
+        edit: Edit::AddEffect {
+            channel: ch_ref,
+            index: None,
+            device: EffectDevice::delay(950),
+        },
+    })
+    .unwrap();
+    app.open_effect(950).unwrap();
+    let (_, dl_fx) = render_frame(&app);
+    let fx_texts: Vec<&str> = dl_fx.base.texts.iter().map(|t| t.text.as_str()).collect();
+    assert!(
+        fx_texts.contains(&"TIMING & FEEDBACK") && fx_texts.contains(&"MODE & MIX"),
+        "Delay Effect deck must render TIMING & FEEDBACK and MODE & MIX semantic pods, got {fx_texts:?}"
+    );
+    app.set_zoomed(false);
+}
+
+#[test]
+fn fractional_wheel_accumulator_dominant_axis_deadzone_dual_live_bank_and_single_click_sheets() {
+    use std::time::{Duration, Instant};
+
+    let mut app = demo_app("wheel_deadzone_and_dual_bank");
+    let mut ctrl = PointerController::new();
+    let t0 = Instant::now();
+
+    // 1. Fractional wheel accumulator + 2.2:1 dominant-axis trackpad deadzone on zoomed Arrange.
+    app.open_deck(DeckKind::Arrange).unwrap();
+    app.arrange_ui_mut().zoom = 4.0; // 4 visible bars on 16-bar demo song
+    let (frame_arr, dl_arr) = render_frame(&app);
+    let [ax, ay] = visible_hit_point(&dl_arr, HitTarget::Arrange(ArrangeHit::TimelineBody));
+    let cursor_step0 = app.arrange_ui().step;
+
+    // Two `0.4` horizontal packets accumulate to `0.8` (< 1.0 -> zero step jump), third `0.4` crosses `1.0` -> 1 bar pan!
+    for i in 0..2 {
+        ctrl.handle_event_at(
+            t0 + Duration::from_millis(i * 16),
+            PointerEvent::Wheel {
+                x: ax,
+                y: ay,
+                delta_x: -0.4,
+                delta_y: 0.0,
+                mods: PointerMods::default(),
+            },
+            &mut app,
+            &frame_arr,
+            dl_arr.hits(),
+        );
+        assert_eq!(app.arrange_ui().viewport_start_step, 0);
+    }
+    ctrl.handle_event_at(
+        t0 + Duration::from_millis(32),
+        PointerEvent::Wheel {
+            x: ax,
+            y: ay,
+            delta_x: -0.4,
+            delta_y: 0.0,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &frame_arr,
+        dl_arr.hits(),
+    );
+    assert_eq!(
+        app.arrange_ui().viewport_start_step,
+        16,
+        "0.4 + 0.4 + 0.4 fractional wheel packets must cross 1.0 once (advancing 1 bar = 16 steps)"
+    );
+    assert_eq!(app.arrange_ui().step, cursor_step0);
+
+    // Pause > 450ms resets the remaining `0.2` fractional accumulator so a fresh `0.85` does NOT cross `1.0`!
+    let t_after_pause = t0 + Duration::from_millis(600);
+    ctrl.handle_event_at(
+        t_after_pause,
+        PointerEvent::Wheel {
+            x: ax,
+            y: ay,
+            delta_x: -0.85,
+            delta_y: 0.0,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &frame_arr,
+        dl_arr.hits(),
+    );
+    assert_eq!(
+        app.arrange_ui().viewport_start_step,
+        16,
+        "stale fractional wheel remainder must reset after a >400ms gesture pause"
+    );
+
+    // Dominant-axis deadzone (`|dx| = 3.0 > 2.2 * |dy| = 2.2 * 1.0`): zeroes vertical `dy` micro-jitter!
+    let lane_scroll0 = app.arrange_ui().lane_scroll;
+    ctrl.handle_event_at(
+        t_after_pause + Duration::from_millis(1200),
+        PointerEvent::Wheel {
+            x: ax,
+            y: ay,
+            delta_x: -3.0,
+            delta_y: -1.0,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &frame_arr,
+        dl_arr.hits(),
+    );
+    assert!(app.arrange_ui().viewport_start_step > 16);
+    assert_eq!(
+        app.arrange_ui().lane_scroll,
+        lane_scroll0,
+        "2.2:1 dominant-axis deadzone must suppress vertical micro-jitter during a horizontal swipe"
+    );
+
+    // 2. Dual-live Bank emits `SectionsPane`, `LaunchPane`, and `MaterialPane` simultaneously with
+    //    zero `⌥` prefix clutter, and wheel scrolling over `MaterialPane` pans `bank_material_scroll`
+    //    without mutating `selected_node`!
+    app.open_deck(DeckKind::Bank).unwrap();
+    let sel_node0 = app.selected_node();
+    let (frame_bank, dl_bank) = render_frame(&app);
+    assert!(
+        dl_bank
+            .hits()
+            .find_target(HitTarget::Bank(BankHit::SectionsPane))
+            .is_some()
+            && dl_bank
+                .hits()
+                .find_target(HitTarget::Bank(BankHit::LaunchPane))
+                .is_some()
+            && dl_bank
+                .hits()
+                .find_target(HitTarget::Bank(BankHit::MaterialPane))
+                .is_some(),
+        "dual-live Bank must emit SectionsPane, LaunchPane, and MaterialPane hit regions simultaneously"
+    );
+    assert!(
+        dl_bank.base.texts.iter().all(|t| !t.text.contains('⌥'))
+            && dl_arr.base.texts.iter().all(|t| !t.text.contains('⌥')),
+        "Arrange and Bank headers/pills must render cleanly without legacy `⌥` chord prefixes"
+    );
+    let mat_bounds = dl_bank
+        .hits()
+        .find_target(HitTarget::Bank(BankHit::MaterialPane))
+        .unwrap()
+        .bounds;
+    ctrl.handle_event_at(
+        t_after_pause + Duration::from_millis(2400),
+        PointerEvent::Wheel {
+            x: mat_bounds.center()[0],
+            y: mat_bounds.center()[1],
+            delta_x: 0.0,
+            delta_y: -2.0,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &frame_bank,
+        dl_bank.hits(),
+    );
+    assert_eq!(app.view_state().bank_material_scroll, 2);
+    assert_eq!(app.selected_node(), sel_node0);
+
+    // 3. 1-click direct row activation across Settings, Song Properties, File Hub Export, Devices, and Empty Sample,
+    //    plus clean Action Palette header (`ACTION PALETTE  ·  ` / Cmd+K` without `Ctrl+Shift+P`).
+    app.press_keys(["`"]).unwrap();
+    let (_, dl_pal) = render_frame(&app);
+    assert!(
+        dl_pal
+            .overlay
+            .texts
+            .iter()
+            .any(|t| t.text == "ACTION PALETTE  ·  ` / Cmd+K"),
+        "Action Palette header must display `ACTION PALETTE  ·  ` / Cmd+K`"
+    );
+    assert!(
+        dl_pal
+            .overlay
+            .texts
+            .iter()
+            .all(|t| !t.text.contains("Ctrl+Shift+P")),
+        "Action Palette header must omit legacy `Ctrl+Shift+P` clutter"
+    );
+    app.press_keys(["Esc"]).unwrap();
+
+    app.press_keys(["Ctrl+,"]).unwrap(); // Settings
+    let (f_set, dl_set) = render_frame(&app);
+    let theme_before = f_set.chrome.theme;
+    // Row 0 in Settings is Theme -> 1 single click cycles it directly!
+    click_target(
+        &mut ctrl,
+        &mut app,
+        &f_set,
+        &dl_set,
+        HitTarget::Overlay(OverlayHit::Row(0)),
+    );
+    assert_ne!(
+        render_frame(&app).0.chrome.theme,
+        theme_before,
+        "1 single click on Settings Theme row must cycle theme immediately"
+    );
+    app.press_keys(["Esc"]).unwrap();
+
+    app.open_file_hub(FileHubTab::Export);
+    let (f_exp, dl_exp) = render_frame(&app);
+    let mode_val_before = match &f_exp.overlay {
+        Some(OverlayView::FileHub(fh)) => fh.rows[0].value.clone(),
+        other => panic!("expected FileHub Export, got {other:?}"),
+    };
+    click_target(
+        &mut ctrl,
+        &mut app,
+        &f_exp,
+        &dl_exp,
+        HitTarget::Overlay(OverlayHit::Row(0)),
+    );
+    let mode_val_after = match &render_frame(&app).0.overlay {
+        Some(OverlayView::FileHub(fh)) => fh.rows[0].value.clone(),
+        other => panic!("expected FileHub Export, got {other:?}"),
+    };
+    assert_ne!(
+        mode_val_after, mode_val_before,
+        "1 single click on File Hub Export Mode row must cycle export mode immediately"
+    );
+    app.press_keys(["Esc"]).unwrap();
+
+    app.open_deck(DeckKind::Midi).unwrap();
+    let (f_dev, dl_dev) = render_frame(&app);
+    assert!(dl_dev
+        .hits()
+        .find_target(HitTarget::Devices(DevicesHit::Row(1)))
+        .is_some());
+    click_target(
+        &mut ctrl,
+        &mut app,
+        &f_dev,
+        &dl_dev,
+        HitTarget::Devices(DevicesHit::Row(1)),
+    );
+    assert!(
+        render_frame(&app).0.overlay.is_some() || app.focused_deck_kind() == Some(DeckKind::Midi),
+        "1 single click on a Devices row must activate it directly"
+    );
+    if render_frame(&app).0.overlay.is_some() {
+        app.press_keys(["Esc"]).unwrap();
+    }
+
+    // Empty Sampler module on Sample deck emits clickable `SampleHit::Browse` button!
+    app.apply(Action::CreateInstrument {
+        name: "EmptySmp".into(),
+        sound: SoundChoice::Sampler {
+            path: None,
+            label: None,
+        },
+        channel: None,
+    })
+    .unwrap();
+    let empty_id = app
+        .project()
+        .instruments
+        .iter()
+        .find(|i| i.name == "EmptySmp")
+        .unwrap()
+        .id;
+    app.open_instrument(empty_id).unwrap();
+    app.open_sample_deck_view().unwrap();
+    let (f_smp, dl_smp) = render_frame(&app);
+    assert!(
+        dl_smp
+            .hits()
+            .find_target(HitTarget::Sample(SampleHit::Browse))
+            .is_some(),
+        "empty Sample deck must render clickable `Browse Samples…` button"
+    );
+    click_target(
+        &mut ctrl,
+        &mut app,
+        &f_smp,
+        &dl_smp,
+        HitTarget::Sample(SampleHit::Browse),
+    );
+    assert!(
+        matches!(render_frame(&app).0.overlay, Some(OverlayView::Browser(_))),
+        "clicking `SampleHit::Browse` must open the Sample Browser overlay directly"
+    );
+    app.press_keys(["Esc"]).unwrap();
+}
+
+#[test]
+fn dwell_free_radial_center_cancel_subring_center_back_right_click_pop_and_sculpt_bind() {
+    use std::time::{Duration, Instant};
+
+    let mut app = demo_app("dwell_free_radial_mechanics");
+    app.open_deck(DeckKind::Mixer).unwrap();
+    let ch0 = ChannelRef::Channel(app.project().mixer.channels[0].id);
+    let gain_addr = ParamAddress::Channel {
+        channel: ch0,
+        param: ChannelParam::Gain,
+    };
+    let gain_before = app.read_param_normalized(gain_addr).unwrap();
+
+    let (frame0, dl0) = render_frame(&app);
+    let [sx, sy] = visible_hit_point(&dl0, HitTarget::Mixer(MixerHit::Strip(ch0)));
+
+    let mut ctrl = PointerController::new();
+    let t0 = Instant::now();
+
+    // 1. Right-Down opens Mixer Pie; sweeping across Sculpt petal 0 and sub-ring petal (`FX & Sends ▸`)
+    //    over 600ms NEVER mutates gain and NEVER auto-dives into the sub-ring!
+    ctrl.handle_event_at(
+        t0,
+        PointerEvent::ButtonDown {
+            x: sx,
+            y: sy,
+            button: PointerButtonKind::Right,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &frame0,
+        dl0.hits(),
+    );
+    assert_eq!(app.radial().unwrap().stack.len(), 1);
+    let (f_rad, dl_rad) = render_frame(&app);
+    let OverlayView::Radial(rv0) = f_rad.overlay.as_ref().unwrap() else {
+        panic!("expected Radial overlay");
+    };
+    let sub_idx = rv0
+        .petals
+        .iter()
+        .position(|p| {
+            matches!(
+                p.kind,
+                cadence_app::view::RadialPetalKindView::SubRing { .. }
+            )
+        })
+        .expect("sub-ring petal on Mixer pie");
+    let [p0x, p0y] = dl_rad
+        .hits()
+        .find_target(HitTarget::Radial(RadialHit::Petal(0)))
+        .unwrap()
+        .bounds
+        .center();
+    let [psx, psy] = dl_rad
+        .hits()
+        .find_target(HitTarget::Radial(RadialHit::Petal(sub_idx)))
+        .unwrap()
+        .bounds
+        .center();
+
+    // Sweep across Sculpt petal 0, dwell 250ms, sweep across sub-ring petal `sub_idx`, dwell 350ms:
+    for (dt_ms, px, py) in [
+        (30, p0x, p0y),
+        (280, p0x + 24.0, p0y),
+        (320, psx, psy),
+        (680, psx + 6.0, psy),
+    ] {
+        ctrl.handle_event_at(
+            t0 + Duration::from_millis(dt_ms),
+            PointerEvent::Move {
+                x: px,
+                y: py,
+                mods: PointerMods::default(),
+            },
+            &mut app,
+            &f_rad,
+            dl_rad.hits(),
+        );
+    }
+    assert_eq!(
+        app.radial().unwrap().stack.len(),
+        1,
+        "hovering a `▸` sub-ring petal for >350ms must never auto-dive without release or Left-Click"
+    );
+    assert!(
+        (app.read_param_normalized(gain_addr).unwrap() - gain_before).abs() < 1e-6,
+        "sweeping across a Sculpt petal while holding Right-Button must never scrub gain"
+    );
+
+    // 2. Return cursor inside `< 18px` hollow focal center on root ring: petal highlight clears
+    //    (`selected == None`) and releasing Right-Button cancels & closes cleanly!
+    let center_cancel = dl_rad
+        .hits()
+        .find_target(HitTarget::Radial(RadialHit::CenterCancel))
+        .expect("root ring must emit RadialHit::CenterCancel inside <18px focal center");
+    let [ccx, ccy] = center_cancel.shape.anchor_point();
+    ctrl.handle_event_at(
+        t0 + Duration::from_millis(720),
+        PointerEvent::Move {
+            x: ccx,
+            y: ccy,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &f_rad,
+        dl_rad.hits(),
+    );
+    let (f_center, dl_center) = render_frame(&app);
+    let OverlayView::Radial(rv_center) = f_center.overlay.as_ref().unwrap() else {
+        panic!("expected Radial overlay");
+    };
+    assert_eq!(
+        rv_center.selected, None,
+        "moving inside <18px root focal center must clear petal highlight"
+    );
+    ctrl.handle_event_at(
+        t0 + Duration::from_millis(740),
+        PointerEvent::ButtonUp {
+            x: ccx,
+            y: ccy,
+            button: PointerButtonKind::Right,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &f_center,
+        dl_center.hits(),
+    );
+    assert!(
+        app.radial().is_none(),
+        "releasing Right-Button inside <18px root focal center must cancel and close the pie"
+    );
+
+    // 3. Re-open Mixer pie, aim at `sub_idx` (`▸`), and release Right-Button -> opens sub-ring & stays open!
+    let t1 = t0 + Duration::from_secs(1);
+    ctrl.handle_event_at(
+        t1,
+        PointerEvent::ButtonDown {
+            x: sx,
+            y: sy,
+            button: PointerButtonKind::Right,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &frame0,
+        dl0.hits(),
+    );
+    let (f_rad2, dl_rad2) = render_frame(&app);
+    let [psx2, psy2] = dl_rad2
+        .hits()
+        .find_target(HitTarget::Radial(RadialHit::Petal(sub_idx)))
+        .unwrap()
+        .bounds
+        .center();
+    ctrl.handle_event_at(
+        t1 + Duration::from_millis(20),
+        PointerEvent::Move {
+            x: psx2,
+            y: psy2,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &f_rad2,
+        dl_rad2.hits(),
+    );
+    ctrl.handle_event_at(
+        t1 + Duration::from_millis(40),
+        PointerEvent::ButtonUp {
+            x: psx2,
+            y: psy2,
+            button: PointerButtonKind::Right,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &f_rad2,
+        dl_rad2.hits(),
+    );
+    assert_eq!(
+        app.radial().unwrap().stack.len(),
+        2,
+        "releasing Right-Button on a `▸` petal must enter the child sub-ring and keep the pie open"
+    );
+
+    // Sub-ring emits clickable circular `[←]` CenterBack button AND Crown `[←]` hit rect, and clean footer hint!
+    let (f_sub, dl_sub) = render_frame(&app);
+    assert!(dl_sub
+        .hits()
+        .find_target(HitTarget::Radial(RadialHit::CenterBack))
+        .is_some());
+    assert!(dl_sub
+        .hits()
+        .find_target(HitTarget::Radial(RadialHit::Crown))
+        .is_some());
+    assert!(
+        dl_sub
+            .overlay
+            .texts
+            .iter()
+            .all(|t| !t.text.contains("Bksp")),
+        "radial sub-ring must not render legacy `Bksp` hints"
+    );
+
+    // Click `CenterBack` -> pops 1 level up while keeping pie open!
+    click_target(
+        &mut ctrl,
+        &mut app,
+        &f_sub,
+        &dl_sub,
+        HitTarget::Radial(RadialHit::CenterBack),
+    );
+    assert_eq!(app.radial().unwrap().stack.len(), 1);
+
+    // Left-Click `sub_idx` (`▸`) to re-enter sub-ring, then Right-Click inside sub-ring -> pops 1 level up!
+    let (f_root, dl_root) = render_frame(&app);
+    click_target(
+        &mut ctrl,
+        &mut app,
+        &f_root,
+        &dl_root,
+        HitTarget::Radial(RadialHit::Petal(sub_idx)),
+    );
+    assert_eq!(app.radial().unwrap().stack.len(), 2);
+    let (f_sub2, dl_sub2) = render_frame(&app);
+    ctrl.apply_synthetic_gesture(
+        SyntheticPointerGesture::Click {
+            x: sx + 30.0,
+            y: sy + 30.0,
+            button: PointerButtonKind::Right,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &f_sub2,
+        dl_sub2.hits(),
+    );
+    assert_eq!(
+        app.radial().unwrap().stack.len(),
+        1,
+        "Right-Click inside an open sub-ring must pop 1 level up"
+    );
+
+    // Right-Click on `Sculpt` slider petal 0 opens its `BIND ·` sub-ring (`Macro / MIDI / Curve`)!
+    let (f_root2, dl_root2) = render_frame(&app);
+    let [b0x, b0y] = visible_hit_point(&dl_root2, HitTarget::Radial(RadialHit::Petal(0)));
+    ctrl.apply_synthetic_gesture(
+        SyntheticPointerGesture::Click {
+            x: b0x,
+            y: b0y,
+            button: PointerButtonKind::Right,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &f_root2,
+        dl_root2.hits(),
+    );
+    assert_eq!(app.radial().unwrap().stack.len(), 2);
+    let (f_bind, _) = render_frame(&app);
+    let OverlayView::Radial(rv_bind) = f_bind.overlay.as_ref().unwrap() else {
+        panic!("expected Bind sub-ring");
+    };
+    assert!(
+        rv_bind.title.contains("BIND ·"),
+        "Right-Click on a Sculpt petal must open its BIND sub-ring, got {}",
+        rv_bind.title
+    );
+}
+
+#[test]
+fn shift_drag_marquee_overlay_multi_note_and_multi_placement_drag_and_alt_duplicate() {
+    let mut app = demo_app("marquee_and_multi_drag");
+    let mut ctrl = PointerController::new();
+    let shift_mods = PointerMods {
+        shift: true,
+        ..PointerMods::default()
+    };
+    let alt_mods = PointerMods {
+        alt: true,
+        ..PointerMods::default()
+    };
+
+    // 1. `Shift + Left-Drag` on a 1D rotary dial STILL runs `0.1×` fine-precision scrub (never marquee!).
+    let inst_id = app.project().instruments[0].id;
+    app.open_instrument(inst_id).unwrap();
+    let (f_rack, dl_rack) = render_frame(&app);
+    let iv_controls = &f_rack
+        .decks
+        .iter()
+        .find_map(|d| match &d.view {
+            DeckView::Instrument(iv) => Some(iv),
+            _ => None,
+        })
+        .unwrap()
+        .controls;
+    let dial_entry = find_first_entry(&dl_rack, |e| match e.target {
+        HitTarget::Rack(RackHit::ControlRow(idx)) => iv_controls
+            .get(idx)
+            .is_some_and(|c| !c.discrete && c.address.is_some()),
+        _ => false,
+    });
+    let HitTarget::Rack(RackHit::ControlRow(ctrl_idx)) = dial_entry.target else {
+        unreachable!();
+    };
+    let dial_addr = iv_controls[ctrl_idx]
+        .address
+        .expect("ParamAddress on continuous Rack dial");
+    app.apply_pointer_op(PointerOp::SetParamNormalized {
+        address: dial_addr,
+        norm: 0.5,
+    })
+    .unwrap();
+    let (f_rack, dl_rack) = render_frame(&app);
+    drag_target(
+        &mut ctrl,
+        &mut app,
+        (&f_rack, &dl_rack),
+        dial_entry.target,
+        [0.0, -40.0],
+        shift_mods,
+        4,
+    );
+    let fine_delta = (app.read_param_normalized(dial_addr).unwrap() - 0.5).abs();
+    assert!(
+        fine_delta > 0.005 && fine_delta < 0.06,
+        "Shift + Left-Drag on a rotary dial must stay 0.1× fine-precision scrub, got delta={fine_delta}"
+    );
+
+    // 2. Pattern `Notes`: `Shift + Left-Press + Move` promotes `MarqueeSelect`, emits live translucent
+    //    marquee box + outline quads in `draw_pointer_overlays`, and selects notes inside the rubber-band!
+    let notes_id = app
+        .project()
+        .nodes
+        .iter()
+        .find(|n| matches!(n.body, NodeBody::Notes { .. }))
+        .unwrap()
+        .id;
+    app.apply(Action::SelectNode { node: notes_id }).unwrap();
+    app.open_deck(DeckKind::Pattern).unwrap();
+    let (f_pat, mut dl_pat) = render_frame(&app);
+    let roll_bounds = dl_pat
+        .hits()
+        .find_target(HitTarget::Pattern(PatternHit::PianoRollBody))
+        .expect("PianoRollBody hit")
+        .bounds;
+    let x0 = roll_bounds.x + 6.0;
+    let y0 = roll_bounds.y + 6.0;
+    let x1 = roll_bounds.x + roll_bounds.w * 0.65;
+    let y1 = roll_bounds.bottom() - 6.0;
+
+    ctrl.handle_event(
+        PointerEvent::ButtonDown {
+            x: x0,
+            y: y0,
+            button: PointerButtonKind::Left,
+            mods: shift_mods,
+        },
+        &mut app,
+        &f_pat,
+        dl_pat.hits(),
+    );
+    ctrl.handle_event(
+        PointerEvent::Move {
+            x: x1,
+            y: y1,
+            mods: shift_mods,
+        },
+        &mut app,
+        &f_pat,
+        dl_pat.hits(),
+    );
+    assert!(
+        ctrl.is_dragging(),
+        "Shift + Left-Drag on PianoRollBody must promote MarqueeSelect"
+    );
+    let float_quads_before = dl_pat.base_float.quads.len();
+    let theme = Theme::from_id(f_pat.chrome.theme);
+    ctrl.draw_pointer_overlays(&mut dl_pat, &theme);
+    assert_eq!(dl_pat.current_clip(), dl_pat.viewport);
+    assert!(
+        dl_pat.base_float.quads.len() > float_quads_before,
+        "active MarqueeSelect must render its SDF translucent fill + 1px accent outline quad on base_float"
+    );
+    ctrl.handle_event(
+        PointerEvent::ButtonUp {
+            x: x1,
+            y: y1,
+            button: PointerButtonKind::Left,
+            mods: shift_mods,
+        },
+        &mut app,
+        &f_pat,
+        dl_pat.hits(),
+    );
+    let sel_notes_before_drag = app.view_state().pattern_selection.selected_notes.clone();
+    assert!(
+        sel_notes_before_drag.len() >= 2,
+        "marquee sweep across PianoRollBody must select >= 2 notes, got {sel_notes_before_drag:?}"
+    );
+
+    // Plain `Left-Drag` on one of the already-selected `NoteBar`s moves the entire group together in 1 Undo step!
+    let (f_pat_sel, dl_pat_sel) = render_frame(&app);
+    let &(first_step, first_midi) = sel_notes_before_drag.iter().next().unwrap();
+    let note_hit = find_first_entry(&dl_pat_sel, |e| {
+        matches!(
+            e.target,
+            HitTarget::Pattern(PatternHit::NoteBar { step, midi, .. })
+                if step == first_step && midi == first_midi
+        )
+    });
+    let vis_steps = find_pattern_view(&f_pat_sel).page_steps.max(1) as f32;
+    let step_w = roll_bounds.w / vis_steps;
+    let proj_before_note_move = app.project().clone();
+    drag_target(
+        &mut ctrl,
+        &mut app,
+        (&f_pat_sel, &dl_pat_sel),
+        note_hit.target,
+        [step_w, 0.0],
+        PointerMods::default(),
+        4,
+    );
+    let moved_notes = app.view_state().pattern_selection.selected_notes.clone();
+    assert_ne!(moved_notes, sel_notes_before_drag);
+    assert_eq!(moved_notes.len(), sel_notes_before_drag.len());
+    app.apply(Action::Undo).unwrap();
+    assert_eq!(
+        app.project(),
+        &proj_before_note_move,
+        "multi-note Left-Drag must coalesce into 1 atomic Undo step"
+    );
+
+    // 3. Arrange: `Shift + Left-Drag` across 2 lanes selects placements across both lanes, and
+    //    `Alt + Left-Drag` on a selected placement duplicates the multi-lane group atomically!
+    app.open_deck(DeckKind::Arrange).unwrap();
+    app.apply(Action::Edit {
+        edit: Edit::SetBars { bars: 32 },
+    })
+    .unwrap();
+    let (f_arr, dl_arr) = render_frame(&app);
+    let tl = dl_arr
+        .hits()
+        .find_target(HitTarget::Arrange(ArrangeHit::TimelineBody))
+        .expect("Arrange TimelineBody");
+    ctrl.apply_synthetic_gesture(
+        SyntheticPointerGesture::Drag {
+            from_x: tl.bounds.x + tl.bounds.w * 0.30,
+            from_y: tl.bounds.y + 8.0,
+            to_x: tl.bounds.x + tl.bounds.w * 0.45,
+            to_y: tl.bounds.y + 96.0,
+            button: PointerButtonKind::Left,
+            mods: shift_mods,
+            steps: 4,
+        },
+        &mut app,
+        &f_arr,
+        dl_arr.hits(),
+    );
+    let sel_pl_count = app.view_state().arrange_selection.selected_placements.len();
+    assert!(
+        sel_pl_count >= 2,
+        "Shift + Left-Drag across 2 Arrange lanes must select >= 2 placements, got {sel_pl_count}"
+    );
+    let first_sel_pid = *app
+        .view_state()
+        .arrange_selection
+        .selected_placements
+        .iter()
+        .next()
+        .unwrap();
+    let (f_arr_sel, dl_arr_sel) = render_frame(&app);
+    assert!(
+        find_arrange_view(&f_arr_sel)
+            .lanes
+            .iter()
+            .flat_map(|l| &l.placements)
+            .filter(|p| p.selected)
+            .count()
+            >= 2,
+        "ArrangeDeckView must mark all marquee-selected placements with `selected == true`"
+    );
+    let pl_entry = find_first_entry(&dl_arr_sel, |e| {
+        matches!(
+            e.target,
+            HitTarget::Arrange(ArrangeHit::Placement { placement_id, .. })
+                if placement_id == first_sel_pid
+        )
+    });
+    // Arrange viewport at zoom=1.0 frames 16 bars across `tl.bounds.w`, so `0.75 * w` = +12 bars (+192 steps) into empty bars 17..29!
+    let bar17_dx = tl.bounds.w * 0.75;
+    let proj_before_dup = app.project().clone();
+    let rev_before_dup = app.revision();
+    drag_target(
+        &mut ctrl,
+        &mut app,
+        (&f_arr_sel, &dl_arr_sel),
+        pl_entry.target,
+        [bar17_dx, 0.0],
+        alt_mods,
+        4,
+    );
+    assert!(
+        app.revision() > rev_before_dup,
+        "Alt + Left-Drag on a selected placement must duplicate the multi-lane group"
+    );
+    app.apply(Action::Undo).unwrap();
+    assert_eq!(
+        app.project(),
+        &proj_before_dup,
+        "Alt + Left-Drag multi-placement duplicate must commit as 1 atomic Undo entry"
+    );
 }

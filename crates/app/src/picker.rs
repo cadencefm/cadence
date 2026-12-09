@@ -214,6 +214,7 @@ pub struct PickerView {
     pub title: String,
     pub items: Vec<(String, String, bool)>,
     pub cursor: usize,
+    pub scroll_offset: Option<usize>,
     pub filter: Option<String>,
     pub searching: bool,
     pub audition: bool,
@@ -229,18 +230,14 @@ impl Picker {
         self.visible().len()
     }
 
+    #[inline]
+    pub(crate) fn cursor(&self) -> usize {
+        self.cursor
+    }
+
     pub(crate) fn set_cursor(&mut self, row: usize) {
         let len = self.visible_len();
         self.cursor = row.min(len.saturating_sub(1));
-    }
-
-    pub(crate) fn step_cursor(&mut self, delta: isize) {
-        let max = self.visible_len().saturating_sub(1);
-        self.cursor = if delta < 0 {
-            self.cursor.saturating_sub(delta.unsigned_abs())
-        } else {
-            self.cursor.saturating_add(delta as usize).min(max)
-        };
     }
 
     fn visible(&self) -> Vec<&(Id, String, String)> {
@@ -1981,6 +1978,7 @@ impl App {
 
     fn open_picker(&mut self, picker: Picker) {
         self.input.count = None;
+        self.help_ui.picker_scroll_offset = None;
         self.overlays.open_picker(Box::new(picker));
     }
 
@@ -2014,6 +2012,7 @@ impl App {
                 })
                 .collect(),
             cursor: picker.cursor.min(visible.len().saturating_sub(1)),
+            scroll_offset: self.help_ui.picker_scroll_offset,
             filter: (picker.searching || !picker.query.is_empty()).then(|| picker.query.clone()),
             searching: picker.searching,
             audition: picker.purpose.supports_audition(),
@@ -2021,6 +2020,7 @@ impl App {
     }
 
     pub(super) fn handle_picker(&mut self, key: KeyEvent) -> Result<Outcome> {
+        self.help_ui.picker_scroll_offset = None;
         let Some(picker) = self.overlays.picker_mut() else {
             self.close_modal();
             return Ok(Outcome::default());

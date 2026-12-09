@@ -71,6 +71,7 @@ pub(super) fn compute_placements_scroll(
     rows: &[(usize, bool)],
     body: Rect,
     v_zoom: f32,
+    lane_scroll: Option<usize>,
 ) -> ArrangeScrollWindow {
     let total_rows = rows.len();
     if total_rows == 0 {
@@ -91,11 +92,19 @@ pub(super) fn compute_placements_scroll(
         (base_row_h * v_zoom).clamp(16.0, 96.0)
     };
     let visible_rows = ((body.h / row_h).floor().max(1.0) as usize).min(total_rows);
-    let sel_row = rows
-        .iter()
-        .position(|&(i, arr)| !arr && view.lanes[i].selected)
-        .unwrap_or(0);
-    let first_row = centered_window_start(sel_row, total_rows, visible_rows);
+    let max_first = total_rows.saturating_sub(visible_rows);
+    let first_row = if let Some(scroll_lane_idx) = lane_scroll {
+        rows.iter()
+            .position(|&(i, arr)| !arr && i >= scroll_lane_idx)
+            .unwrap_or(max_first)
+            .min(max_first)
+    } else {
+        let sel_row = rows
+            .iter()
+            .position(|&(i, arr)| !arr && view.lanes[i].selected)
+            .unwrap_or(0);
+        centered_window_start(sel_row, total_rows, visible_rows)
+    };
     let end_row = (first_row + visible_rows).min(total_rows);
     let above_lanes = rows[..first_row].iter().filter(|&&(_, arr)| !arr).count();
     let below_lanes = rows[end_row..].iter().filter(|&&(_, arr)| !arr).count();
@@ -114,6 +123,7 @@ pub(super) fn compute_overview_scroll(
     view: &ArrangeDeckView,
     body: Rect,
     v_zoom: f32,
+    lane_scroll: Option<usize>,
 ) -> ArrangeScrollWindow {
     let total_rows = view.lanes.len();
     if total_rows == 0 {
@@ -134,8 +144,13 @@ pub(super) fn compute_overview_scroll(
         (base_row_h * v_zoom).clamp(16.0, 96.0)
     };
     let visible_rows = ((body.h / row_h).floor().max(1.0) as usize).min(total_rows);
-    let sel_row = view.lanes.iter().position(|l| l.selected).unwrap_or(0);
-    let first_row = centered_window_start(sel_row, total_rows, visible_rows);
+    let max_first = total_rows.saturating_sub(visible_rows);
+    let first_row = if let Some(scroll_lane_idx) = lane_scroll {
+        scroll_lane_idx.min(max_first)
+    } else {
+        let sel_row = view.lanes.iter().position(|l| l.selected).unwrap_or(0);
+        centered_window_start(sel_row, total_rows, visible_rows)
+    };
     let end_row = (first_row + visible_rows).min(total_rows);
     ArrangeScrollWindow {
         row_h,
@@ -398,11 +413,24 @@ pub(crate) fn draw_arrange(
     draw_arrange_with_zoom(dl, area, view, 1.0, mode, theme);
 }
 
+#[cfg(test)]
 pub fn draw_arrange_with_zoom(
     dl: &mut DisplayList,
     area: Rect,
     view: &ArrangeDeckView,
     v_zoom: f32,
+    mode: UiModeKind,
+    theme: &Theme,
+) {
+    draw_arrange_with_zoom_and_scroll(dl, area, view, v_zoom, None, mode, theme);
+}
+
+pub fn draw_arrange_with_zoom_and_scroll(
+    dl: &mut DisplayList,
+    area: Rect,
+    view: &ArrangeDeckView,
+    v_zoom: f32,
+    lane_scroll: Option<usize>,
     mode: UiModeKind,
     theme: &Theme,
 ) {
@@ -512,9 +540,15 @@ pub fn draw_arrange_with_zoom(
         let scroll = match view.mode {
             ArrangeView::Placements => {
                 let rows = placement_rows(view);
-                Some(compute_placements_scroll(view, &rows, body, v_zoom))
+                Some(compute_placements_scroll(
+                    view,
+                    &rows,
+                    body,
+                    v_zoom,
+                    lane_scroll,
+                ))
             }
-            ArrangeView::Overview => Some(compute_overview_scroll(view, body, v_zoom)),
+            ArrangeView::Overview => Some(compute_overview_scroll(view, body, v_zoom, lane_scroll)),
             ArrangeView::Roll => None,
         };
 
@@ -536,11 +570,28 @@ pub fn draw_arrange_with_zoom(
         //    then foreground blocks/notes so opaque row fills never cover the time grid).
         match view.mode {
             ArrangeView::Placements => {
-                placements::draw_placements_with_zoom(dl, body, view, geom, v_zoom, theme);
+                placements::draw_placements_with_zoom_and_scroll(
+                    dl,
+                    body,
+                    view,
+                    geom,
+                    v_zoom,
+                    lane_scroll,
+                    theme,
+                );
             }
             ArrangeView::Overview => {
                 if let Some(eval) = &view.evaluated {
-                    overview::draw_overview_with_zoom(dl, body, view, eval, geom, v_zoom, theme);
+                    overview::draw_overview_with_zoom_and_scroll(
+                        dl,
+                        body,
+                        view,
+                        eval,
+                        geom,
+                        v_zoom,
+                        lane_scroll,
+                        theme,
+                    );
                 }
             }
             ArrangeView::Roll => {
@@ -771,8 +822,7 @@ fn draw_section_strip(
                 let prefix = if sec.staged { "◇ " } else { "" };
                 let name_lbl = match sec.key_char {
                     Some(k) if view.jam_active => format!("{prefix}{k} {}", sec.name),
-                    Some(k) => format!("{prefix}⌥{k} {}", sec.name),
-                    None => format!("{prefix}{}", sec.name),
+                    _ => format!("{prefix}{}", sec.name),
                 };
                 let title_font = theme.font.small - 0.5;
                 let title_cw = theme.char_width(title_font);
@@ -947,9 +997,9 @@ fn draw_bar_ruler(
     let full_hdr = if view.mode == ArrangeView::Roll {
         "PITCH"
     } else if view.jam_active {
-        "LANE (q..p JAM)"
+        "LANES (q..p JAM)"
     } else {
-        "LANE (⌥q..p)"
+        "LANES"
     };
     let max_hdr_chars = (gutter_text_w / theme.char_width(theme.font.small)).floor() as usize;
     let hdr_label = if full_hdr.chars().count() <= max_hdr_chars {

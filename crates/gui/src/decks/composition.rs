@@ -53,6 +53,7 @@ pub(crate) fn draw_composition(
     draw_composition_with_zoom(dl, area, view, 1.0, 1.0, focused, mode, theme);
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub fn draw_composition_with_zoom(
     dl: &mut DisplayList,
@@ -60,6 +61,24 @@ pub fn draw_composition_with_zoom(
     view: &CompositionDeckView,
     zoom_h: f32,
     zoom_v: f32,
+    focused: bool,
+    mode: UiModeKind,
+    theme: &Theme,
+) {
+    draw_composition_with_zoom_and_scroll(
+        dl, area, view, zoom_h, zoom_v, None, None, focused, mode, theme,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn draw_composition_with_zoom_and_scroll(
+    dl: &mut DisplayList,
+    area: Rect,
+    view: &CompositionDeckView,
+    zoom_h: f32,
+    zoom_v: f32,
+    col_scroll: Option<usize>,
+    row_scroll: Option<usize>,
     focused: bool,
     mode: UiModeKind,
     theme: &Theme,
@@ -174,7 +193,8 @@ pub fn draw_composition_with_zoom(
 
         let graph = CableGraph::new(&columns, &edges, Some(view.selected_col), view.selected_row)
             .with_canvas_hit(Some(HitTarget::Graph(GraphHit::Canvas)))
-            .with_zoom(zh, zv);
+            .with_zoom(zh, zv)
+            .with_scroll(col_scroll, row_scroll);
         draw_cable_graph(dl, canvas, &graph, theme);
     });
 }

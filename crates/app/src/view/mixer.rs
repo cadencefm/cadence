@@ -512,7 +512,9 @@ impl App {
         } else {
             channels.len()
         };
-        let selected_bank_idx = if has_master && selected_index >= bank_len {
+        let selected_bank_idx = if !self.view_state.mixer_bank_follow_selection
+            || (has_master && selected_index >= bank_len)
+        {
             None
         } else {
             Some(selected_index)
@@ -537,13 +539,17 @@ impl App {
             let snd = sel_ch.sends.len();
             let out = usize::from(has_out);
             let total_rows = ins + snd + out + sel_ch.ducks.len();
-            let focused_row = match focused_slot {
-                crate::MixerSlot::Fader | crate::MixerSlot::Pan => None,
-                crate::MixerSlot::Insert(i) => (i < ins).then_some(i),
-                crate::MixerSlot::Send(i) => (i < snd).then_some(ins + i),
-                crate::MixerSlot::Output => has_out.then_some(ins + snd),
-                crate::MixerSlot::Duck(i) => {
-                    (i < sel_ch.ducks.len()).then_some(ins + snd + out + i)
+            let focused_row = if !self.view_state.mixer_detail_follow_selection {
+                None
+            } else {
+                match focused_slot {
+                    crate::MixerSlot::Fader | crate::MixerSlot::Pan => None,
+                    crate::MixerSlot::Insert(i) => (i < ins).then_some(i),
+                    crate::MixerSlot::Send(i) => (i < snd).then_some(ins + i),
+                    crate::MixerSlot::Output => has_out.then_some(ins + snd),
+                    crate::MixerSlot::Duck(i) => {
+                        (i < sel_ch.ducks.len()).then_some(ins + snd + out + i)
+                    }
                 }
             };
             mixer_detail_scroll_window(
@@ -586,7 +592,9 @@ impl App {
         } else {
             all.len()
         };
-        let selected_bank_idx = if has_master && selected_index >= bank_len {
+        let selected_bank_idx = if !self.view_state.mixer_bank_follow_selection
+            || (has_master && selected_index >= bank_len)
+        {
             None
         } else {
             Some(selected_index)
@@ -600,6 +608,7 @@ impl App {
         if self.view_state.mixer_detail_channel != Some(self.selected_channel) {
             self.view_state.mixer_detail_channel = Some(self.selected_channel);
             self.view_state.mixer_detail_scroll = 0;
+            self.view_state.mixer_detail_follow_selection = true;
         }
         let sel_ch = all[selected_index];
         let ducks = self
@@ -621,12 +630,16 @@ impl App {
         };
         let out = usize::from(has_out);
         let total_rows = ins + snd + out + ducks;
-        let focused_row = match self.view_state.mixer_slot {
-            crate::MixerSlot::Fader | crate::MixerSlot::Pan => None,
-            crate::MixerSlot::Insert(i) => (i < ins).then_some(i),
-            crate::MixerSlot::Send(i) => (i < snd).then_some(ins + i),
-            crate::MixerSlot::Output => has_out.then_some(ins + snd),
-            crate::MixerSlot::Duck(i) => (i < ducks).then_some(ins + snd + out + i),
+        let focused_row = if !self.view_state.mixer_detail_follow_selection {
+            None
+        } else {
+            match self.view_state.mixer_slot {
+                crate::MixerSlot::Fader | crate::MixerSlot::Pan => None,
+                crate::MixerSlot::Insert(i) => (i < ins).then_some(i),
+                crate::MixerSlot::Send(i) => (i < snd).then_some(ins + i),
+                crate::MixerSlot::Output => has_out.then_some(ins + snd),
+                crate::MixerSlot::Duck(i) => (i < ducks).then_some(ins + snd + out + i),
+            }
         };
         self.view_state.mixer_detail_scroll = mixer_detail_scroll_window(
             focused_row,

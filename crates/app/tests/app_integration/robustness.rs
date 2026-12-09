@@ -557,7 +557,7 @@ fn ctrl_r_redo_is_blocked_in_modal_overlays_and_repeat_nudges_coalesce() {
     app.apply(Action::SetTempo { bpm: 140.0 }).unwrap();
     app.apply(Action::Undo).unwrap();
     assert_eq!(app.project().bpm, 136.0);
-    app.press_keys([cadence_app::KeyStep::text(":")]).unwrap();
+    app.press_keys([cadence_app::KeyStep::text("`")]).unwrap();
     app.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL))
         .unwrap();
     assert_eq!(

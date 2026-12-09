@@ -18,21 +18,22 @@ pub(super) fn draw_placements(
     geom: TimelineGeom,
     theme: &Theme,
 ) {
-    draw_placements_with_zoom(dl, body, view, geom, 1.0, theme);
+    draw_placements_with_zoom_and_scroll(dl, body, view, geom, 1.0, None, theme);
 }
 
-pub(super) fn draw_placements_with_zoom(
+pub(super) fn draw_placements_with_zoom_and_scroll(
     dl: &mut DisplayList,
     body: Rect,
     view: &ArrangeDeckView,
     geom: TimelineGeom,
     v_zoom: f32,
+    lane_scroll: Option<usize>,
     theme: &Theme,
 ) {
     if view.lanes.is_empty() {
         dl.text(
             body.inset(12.0, 12.0),
-            "No lanes yet  ·  press C to create a placed lane or material",
+            "No lanes yet  ·  Click + or press C to create a lane or material",
             theme.font.body,
             false,
             theme.text.muted,
@@ -42,7 +43,7 @@ pub(super) fn draw_placements_with_zoom(
     }
 
     let rows = placement_rows(view);
-    let scroll = compute_placements_scroll(view, &rows, body, v_zoom);
+    let scroll = compute_placements_scroll(view, &rows, body, v_zoom, lane_scroll);
     let row_h = scroll.row_h;
     let visible = scroll.visible_rows;
     let first = scroll.first_row;
@@ -127,30 +128,33 @@ pub(super) fn draw_placements_with_zoom(
                 Rect::new(body.x, y, geom.gutter_w, row_h),
                 HitTarget::Arrange(ArrangeHit::LaneHeader { lane_id: lane.id }),
             );
-            let mut gx = body.x + 4.0;
-            if let Some(k) = lane.key_char {
-                let badge_w = if view.jam_active { 18.0 } else { 26.0 };
+            let mut gx = body.x + 6.0;
+            if let (true, Some(k)) = (view.jam_active, lane.key_char) {
+                let badge_w = 18.0;
                 let kr = Rect::new(gx, y + (row_h - 18.0) * 0.5, badge_w, 18.0);
-                let label = if view.jam_active {
-                    k.to_string()
-                } else {
-                    format!("⌥{k}")
-                };
-                let (kbg, kborder, kfg) = theme.pill_colors(lane_col, view.jam_active);
-                if view.jam_active {
-                    dl.panel(kr, kbg, kborder, theme.radii.badge, 1.0, 0.28);
-                } else {
-                    dl.rounded(kr, kbg, theme.radii.badge);
-                }
+                let (kbg, kborder, kfg) = theme.pill_colors(lane_col, true);
+                dl.panel(kr, kbg, kborder, theme.radii.badge, 1.0, 0.28);
                 dl.text(
                     kr,
-                    label,
-                    theme.font.small - if view.jam_active { 0.0 } else { 1.0 },
-                    view.jam_active,
+                    k.to_string(),
+                    theme.font.small,
+                    true,
                     kfg,
                     TextAlign::Center,
                 );
-                gx += badge_w + 4.0;
+                gx += badge_w + 5.0;
+            } else {
+                let bar_col = if lane.muted {
+                    theme.text.muted
+                } else {
+                    lane_col
+                };
+                dl.rounded(
+                    Rect::new(gx, y + 4.0, 3.0, (row_h - 8.0).max(4.0)),
+                    bar_col,
+                    1.5,
+                );
+                gx += 8.0;
             }
             let meter_reserve = if view.show_lane_meters { 13.0 } else { 0.0 };
             let fold_badge_w = lane
@@ -254,7 +258,34 @@ pub(super) fn draw_placements_with_zoom(
         // Timeline clip region for blocks.
         let lane_tl = Rect::new(geom.timeline_x, y, geom.timeline_w, row_h);
         dl.with_clip(lane_tl, |dl| {
+            if !is_arr {
+                dl.push_hit_rect(
+                    lane_tl,
+                    HitTarget::Arrange(ArrangeHit::LaneTimelineRow { lane_id: lane.id }),
+                );
+            }
             draw_vertical_time_grid(dl, lane_tl, view, geom, theme);
+
+            if !is_arr {
+                if let Some(((r0, r1), (s0, s1))) = view.selected_box {
+                    if lane_idx >= r0 && lane_idx <= r1 {
+                        let bx0 = geom.step_to_x(f64::from(s0)).max(lane_tl.x);
+                        let bx1 = geom
+                            .step_to_x(f64::from(s1.saturating_add(1)))
+                            .min(lane_tl.right());
+                        if bx1 > bx0 + 1.0 {
+                            dl.panel(
+                                Rect::new(bx0, y + 1.0, bx1 - bx0, (row_h - 2.0).max(2.0)),
+                                theme.translucent_tint(theme.accent.focus, 0.14),
+                                theme.subtle_border(theme.accent.focus),
+                                2.0,
+                                1.0,
+                                0.04,
+                            );
+                        }
+                    }
+                }
+            }
 
             // Cursor bar cell reticle on the selected lane, where the cursor is on no block. On a
             // block the whole block is what is selected, and it is drawn selected instead.
@@ -302,6 +333,7 @@ pub(super) fn draw_placements_with_zoom(
                 };
                 let r = Rect::new(x0 + 1.5, block_y, (x1 - x0 - 3.0).max(4.0), block_h);
                 let pcol = theme.track_color(pl.node_id as usize);
+                let pl_sel = pl.selected || view.selected_placements.binary_search(&pl.id).is_ok();
                 let text_col = if pl.is_silence {
                     let (fill_top, fill_bot, border, fg) = if is_arr {
                         (
@@ -310,7 +342,7 @@ pub(super) fn draw_placements_with_zoom(
                             theme.dimmed(theme.border.subtle, 0.60),
                             theme.text.muted,
                         )
-                    } else if pl.selected {
+                    } else if pl_sel {
                         (
                             theme.tint_surface(theme.accent.focus, 0.45),
                             theme.tint_surface(theme.accent.focus, 0.18),
@@ -343,17 +375,17 @@ pub(super) fn draw_placements_with_zoom(
                         r,
                         QuadStyle::gradient(fill_top, fill_bot)
                             .with_radius(theme.radii.pill)
-                            .with_emissive(if pl.selected && !is_arr { 0.12 } else { 0.0 }),
+                            .with_emissive(if pl_sel && !is_arr { 0.12 } else { 0.0 }),
                     );
                     draw_dashed_rect_outline(
                         dl,
                         r,
-                        if pl.selected && !is_arr { 1.5 } else { 1.1 },
+                        if pl_sel && !is_arr { 1.5 } else { 1.1 },
                         border,
                         5.0,
                         3.0,
                     );
-                    if (pl.selected || pl.section.is_some()) && !is_arr && r.h >= 12.0 {
+                    if (pl_sel || pl.section.is_some()) && !is_arr && r.h >= 12.0 {
                         draw_glass_top_sheen(dl, r, 4.0, theme.glass.highlight);
                     }
                     fg
@@ -373,14 +405,14 @@ pub(super) fn draw_placements_with_zoom(
                             theme.text.muted,
                         )
                     } else {
-                        let (top_emph, bot_emph) = if pl.selected {
+                        let (top_emph, bot_emph) = if pl_sel {
                             (0.96, 0.42)
                         } else if pl.linked {
                             (0.78, 0.30)
                         } else {
                             (0.62, 0.20)
                         };
-                        let border = if pl.selected {
+                        let border = if pl_sel {
                             theme.focus_ring(theme.accent.focus)
                         } else if pl.linked {
                             // The same block in the section's other instances.
@@ -399,8 +431,8 @@ pub(super) fn draw_placements_with_zoom(
                         r,
                         QuadStyle::gradient(fill_top, fill_bot)
                             .with_radius(theme.radii.pill)
-                            .with_border(border, if pl.selected && !is_arr { 1.6 } else { 1.0 })
-                            .with_emissive(if pl.selected && !is_arr { 0.18 } else { 0.0 }),
+                            .with_border(border, if pl_sel && !is_arr { 1.6 } else { 1.0 })
+                            .with_emissive(if pl_sel && !is_arr { 0.18 } else { 0.0 }),
                     );
                     // Crisp bright top edge rail on active placements.
                     if !is_arr && !lane.muted && r.h >= 8.0 {
@@ -856,6 +888,8 @@ mod tests {
                 pending: Vec::new(),
                 staged: Vec::new(),
             }],
+            selected_box: None,
+            selected_placements: Vec::new(),
             evaluated: None,
         }
     }

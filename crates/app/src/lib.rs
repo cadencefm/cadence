@@ -79,6 +79,7 @@ pub mod radial;
 mod recording;
 mod sample_deck;
 mod sections;
+pub mod selection;
 mod song_props;
 mod state;
 mod transport;
@@ -111,7 +112,7 @@ pub use midi::{MidiConnectRequest, MidiLogEntry};
 pub use palette::{PaletteCategoryTone, PaletteItemView, PaletteView};
 pub use perform::{StageChoice, LANE_KEYS, SECTION_KEYS};
 pub use picker::PickerView;
-pub use pointer::{PointerDragSession, PointerOp};
+pub use pointer::{BankPane, PointerDragSession, PointerOp};
 pub use preset_browser::{PresetBrowserItemView, PresetBrowserView};
 pub use preview::AUDITION_STOP_HINT;
 pub use rack::RackTab;
@@ -140,14 +141,6 @@ pub use document::Document;
 use document::{absolute_parent_with_io, HistoryStep};
 use input::Input;
 use state::{ActiveOverlay, OverlayStack, WorkspaceMode};
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum BankMode {
-    #[default]
-    Launch,
-    Material,
-}
 
 /// Which graph the Graph deck shows: sound from parts to the master, or music from where
 /// it is written to where it is played.
@@ -203,7 +196,7 @@ pub enum Detail {
     Effect(Id),
 }
 
-/// Focused interactive slot within the selected channel strip on the Mixer deck (`gm`).
+/// Focused interactive slot within the selected channel strip on the Mixer deck.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "slot", content = "index", rename_all = "snake_case")]
 pub enum MixerSlot {
@@ -1225,12 +1218,14 @@ impl App {
         self.overlays.palette().map(|p| p.query.as_str())
     }
     pub fn authoring_view(&self) -> Option<DraftView> {
-        match self.overlays.top() {
-            Some(ActiveOverlay::Create { .. }) => Some(self.create_view()),
-            Some(ActiveOverlay::Workflow { draft, .. }) => Some(draft.view(self.doc.project())),
-            Some(ActiveOverlay::Authoring { draft, .. }) => Some(draft.view(self.doc.project())),
-            _ => None,
-        }
+        let mut view = match self.overlays.top() {
+            Some(ActiveOverlay::Create { .. }) => self.create_view(),
+            Some(ActiveOverlay::Workflow { draft, .. }) => draft.view(self.doc.project()),
+            Some(ActiveOverlay::Authoring { draft, .. }) => draft.view(self.doc.project()),
+            _ => return None,
+        };
+        view.scroll_offset = self.help_ui.draft_scroll_offset;
+        Some(view)
     }
     pub fn is_authoring(&self) -> bool {
         matches!(
@@ -1439,7 +1434,7 @@ impl App {
             .focused()
             .is_some_and(|d| d.kind == layout::DeckKind::Graph)
     }
-    /// Whether the Assignable Project Macros deck (`gk`) currently has focus.
+    /// Whether the Assignable Project Macros deck currently has focus.
     pub fn macros_focused(&self) -> bool {
         self.layout
             .focused()

@@ -101,7 +101,7 @@ impl App {
                 self.status = format!("Bank {}", self.input.bank + 1);
                 Ok(Outcome::default())
             }
-            KeyCode::Char(':') => {
+            KeyCode::Char('`') => {
                 self.open_palette(String::new());
                 Ok(Outcome::default())
             }

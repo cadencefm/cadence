@@ -51,6 +51,9 @@ pub struct PatternDeckView {
     pub sources: Vec<PatternSourceChip>,
     pub consumers: Vec<PatternConsumerChip>,
     pub source_previews: Vec<SourcePreviewStrip>,
+    pub selected_step_range: Option<(usize, usize)>,
+    pub selected_pitch_range: Option<(u8, u8)>,
+    pub selected_notes: Vec<(usize, u8)>,
     pub content: PatternContentView,
 }
 
@@ -407,6 +410,9 @@ impl App {
                 sources: Vec::new(),
                 consumers: Vec::new(),
                 source_previews: Vec::new(),
+                selected_step_range: None,
+                selected_pitch_range: None,
+                selected_notes: Vec::new(),
                 content: PatternContentView::Empty,
             };
         };
@@ -429,9 +435,18 @@ impl App {
                 .pattern_page_from_projection(req, proj, cursor, visible_steps)
                 .ok()
         });
-        let page_start = page
-            .map_or((cursor / visible_steps) * visible_steps, |p| p.start)
-            .min(length.saturating_sub(1));
+        let page_start = if !self.follow.active()
+            && !self.view_state.pattern_follow_cursor
+            && Some(node.id) == self.selected_node
+            && scope == self.scope
+        {
+            self.view_state
+                .pattern_step_scroll
+                .min(length.saturating_sub(visible_steps))
+        } else {
+            page.map_or((cursor / visible_steps) * visible_steps, |p| p.start)
+                .min(length.saturating_sub(1))
+        };
         let page_steps = visible_steps.min(length.saturating_sub(page_start)).max(1);
 
         let markers = projection.map(|p| p.markers).unwrap_or_default();
@@ -997,6 +1012,25 @@ impl App {
             kind_summary.push_str(" (bypassed)");
         }
 
+        let (selected_step_range, selected_pitch_range, selected_notes) = if self
+            .view_state
+            .pattern_selection
+            .matches_context(Some(node.id), scope)
+        {
+            (
+                self.view_state.pattern_selection.step_range,
+                self.view_state.pattern_selection.note_box.map(|(_, pr)| pr),
+                self.view_state
+                    .pattern_selection
+                    .selected_notes
+                    .iter()
+                    .copied()
+                    .collect(),
+            )
+        } else {
+            (None, None, Vec::new())
+        };
+
         PatternDeckView {
             empty: false,
             node_id: Some(node.id),
@@ -1031,6 +1065,9 @@ impl App {
             sources,
             consumers,
             source_previews,
+            selected_step_range,
+            selected_pitch_range,
+            selected_notes,
             content,
         }
     }

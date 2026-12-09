@@ -12,6 +12,7 @@
 //!
 //! Zero duplicated DSP math (all curves pre-sampled via `cadence_core::dsp::*` in `cadence-app`),
 //! zero hardcoded RGBA outside `theme.rs`, and strictly balanced clips via `DisplayList::with_clip`.
+pub(crate) mod cards;
 mod panel;
 mod patchbay;
 mod visuals;
@@ -45,6 +46,7 @@ pub(crate) fn draw_instrument(
     draw_instrument_with_zoom(dl, area, view, 1.0, 1.0, focused, mode, theme);
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub fn draw_instrument_with_zoom(
     dl: &mut DisplayList,
@@ -52,6 +54,35 @@ pub fn draw_instrument_with_zoom(
     view: &InstrumentDeckView,
     patchbay_zoom_h: f32,
     patchbay_zoom_v: f32,
+    focused: bool,
+    mode: UiModeKind,
+    theme: &Theme,
+) {
+    draw_instrument_with_zoom_and_scroll(
+        dl,
+        area,
+        view,
+        patchbay_zoom_h,
+        patchbay_zoom_v,
+        None,
+        None,
+        0,
+        focused,
+        mode,
+        theme,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn draw_instrument_with_zoom_and_scroll(
+    dl: &mut DisplayList,
+    area: Rect,
+    view: &InstrumentDeckView,
+    patchbay_zoom_h: f32,
+    patchbay_zoom_v: f32,
+    patchbay_col_scroll: Option<usize>,
+    patchbay_row_scroll: Option<usize>,
+    rack_strip_scroll: usize,
     focused: bool,
     mode: UiModeKind,
     theme: &Theme,
@@ -103,7 +134,20 @@ pub fn draw_instrument_with_zoom(
     }
     dl.with_clip(inner, |dl| match &view.visual {
         InstrumentVisualView::Rack(rack) => {
-            draw_rack_deck(dl, inner, view, rack, zh, zv, focused, mode, theme);
+            draw_rack_deck(
+                dl,
+                inner,
+                view,
+                rack,
+                zh,
+                zv,
+                patchbay_col_scroll,
+                patchbay_row_scroll,
+                rack_strip_scroll,
+                focused,
+                mode,
+                theme,
+            );
         }
         InstrumentVisualView::Missing => {
             draw_param_pill_strip(
@@ -128,6 +172,9 @@ fn draw_rack_deck(
     rack: &RackDeckView,
     patchbay_zoom_h: f32,
     patchbay_zoom_v: f32,
+    patchbay_col_scroll: Option<usize>,
+    patchbay_row_scroll: Option<usize>,
+    rack_strip_scroll: usize,
     focused: bool,
     mode: UiModeKind,
     theme: &Theme,
@@ -141,13 +188,24 @@ fn draw_rack_deck(
     }
 
     match rack.active_tab {
-        RackTab::Panel => panel::draw_panel_tab(dl, body, view, rack, focused, mode, theme),
+        RackTab::Panel => panel::draw_panel_tab(
+            dl,
+            body,
+            view,
+            rack,
+            rack_strip_scroll,
+            focused,
+            mode,
+            theme,
+        ),
         RackTab::Patchbay => patchbay::draw_patchbay_tab(
             dl,
             body,
             &rack.patchbay,
             patchbay_zoom_h,
             patchbay_zoom_v,
+            patchbay_col_scroll,
+            patchbay_row_scroll,
             theme,
         ),
         RackTab::Zones => zones::draw_zones_tab(dl, body, view, rack, focused, mode, theme),

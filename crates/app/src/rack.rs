@@ -314,29 +314,6 @@ impl App {
         };
     }
 
-    /// Cycle horizontal module pills on the `Panel` tab (`h/l` or `[` `]`).
-    pub(crate) fn step_rack_panel_pill(&mut self, instrument_id: Id, delta: isize) {
-        let Some(inst) = self.instrument(instrument_id) else {
-            return;
-        };
-        let Some(zone) = inst.rack.zones.get(self.active_zone_index(&inst.rack)) else {
-            return;
-        };
-        let pills = rack_panel_pills(&inst.rack, zone);
-        if pills.is_empty() {
-            return;
-        }
-        let cur = self.rack_ui.panel_slot.min(pills.len() - 1) as isize;
-        let next = (cur + delta).rem_euclid(pills.len() as isize) as usize;
-        self.rack_ui.panel_slot = next;
-        self.control_cursor = 0;
-        let pill = &pills[next];
-        self.status = format!(
-            "Panel · [{}] {} · Drag knobs · E exact · 0 reset · Q/R-Click pie",
-            pill.badge, pill.name
-        );
-    }
-
     pub(crate) fn describe_patchbay_cable(&self, zone: &RackZone, cable_id: u16) -> String {
         let Some(c) = zone.cable(cable_id) else {
             return format!("Cable c{cable_id}");
@@ -434,65 +411,6 @@ impl App {
         self.update_patchbay_status(zone);
     }
 
-    pub(crate) fn rack_patchbay_move_col(&mut self, instrument_id: Id, delta: isize) {
-        let Some(zone) = self.active_rack_zone(instrument_id).cloned() else {
-            return;
-        };
-        let cols = patchbay_columns(&zone);
-        let _ = self.clamp_patchbay_state(&zone);
-        let mut next_col = self.rack_ui.patchbay_col;
-        if delta < 0 {
-            for step in (0..self.rack_ui.patchbay_col).rev() {
-                if !cols[step].is_empty() {
-                    next_col = step;
-                    break;
-                }
-            }
-        } else if delta > 0 {
-            for (step, col_vec) in cols.iter().enumerate().skip(self.rack_ui.patchbay_col + 1) {
-                if !col_vec.is_empty() {
-                    next_col = step;
-                    break;
-                }
-            }
-        }
-        if next_col != self.rack_ui.patchbay_col {
-            self.rack_ui.patchbay_col = next_col;
-            self.rack_ui.patchbay_row = self
-                .rack_ui
-                .patchbay_row
-                .min(cols[next_col].len().saturating_sub(1));
-            self.rack_ui.patchbay_cable_id = None;
-        }
-        self.update_patchbay_status(&zone);
-    }
-
-    pub(crate) fn rack_patchbay_move_row(&mut self, instrument_id: Id, delta: isize) {
-        let Some(zone) = self.active_rack_zone(instrument_id).cloned() else {
-            return;
-        };
-        let cols = patchbay_columns(&zone);
-        let _ = self.clamp_patchbay_state(&zone);
-        let len = cols[self.rack_ui.patchbay_col].len();
-        if delta > 0 && len > 0 {
-            let next = (self.rack_ui.patchbay_row + delta as usize).min(len - 1);
-            if next != self.rack_ui.patchbay_row {
-                self.rack_ui.patchbay_row = next;
-                self.rack_ui.patchbay_cable_id = None;
-            }
-        } else if delta < 0 {
-            let next = self
-                .rack_ui
-                .patchbay_row
-                .saturating_sub(delta.unsigned_abs());
-            if next != self.rack_ui.patchbay_row {
-                self.rack_ui.patchbay_row = next;
-                self.rack_ui.patchbay_cable_id = None;
-            }
-        }
-        self.update_patchbay_status(&zone);
-    }
-
     pub(crate) fn rack_patchbay_connect(&mut self, instrument_id: Id) -> Option<Result<Outcome>> {
         let zone = self.active_rack_zone(instrument_id)?.clone();
         let focused_mod = self.clamp_patchbay_state(&zone);
@@ -579,26 +497,6 @@ impl App {
             self.focus_rack_module_panel(instrument_id, mod_id);
         }
         Some(Ok(Outcome::default()))
-    }
-
-    pub(crate) fn rack_zones_step(&mut self, instrument_id: Id, delta: isize) {
-        let zone_count = self
-            .instrument(instrument_id)
-            .map_or(0, |i| i.rack.zones.len());
-        if zone_count == 0 {
-            return;
-        }
-        let cur = self.rack_ui.zone_cursor.min(zone_count - 1);
-        self.rack_ui.zone_cursor = if delta < 0 {
-            cur.saturating_sub(delta.unsigned_abs())
-        } else {
-            (cur + delta as usize).min(zone_count - 1)
-        };
-        self.rack_ui.panel_slot = 0;
-        self.rack_ui.patchbay_cable_id = None;
-        let len = self.control_descriptors().len();
-        self.control_cursor = self.control_cursor.min(len.saturating_sub(1));
-        self.update_zone_tab_status(instrument_id);
     }
 
     pub(crate) fn update_patchbay_status(&mut self, zone: &RackZone) {

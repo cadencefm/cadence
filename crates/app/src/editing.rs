@@ -206,7 +206,7 @@ pub(crate) fn format_voice_readout(voices: &[StepVoiceInfo], selected: usize) ->
 }
 
 /// Remove the single voice at `slot` from `events`, promoting the first chord tone if the root is removed.
-fn remove_voice_slot(events: &mut Vec<NoteEvent>, slot: StepVoiceSlot) {
+pub(crate) fn remove_voice_slot(events: &mut Vec<NoteEvent>, slot: StepVoiceSlot) {
     match slot {
         StepVoiceSlot::Chord { event, tone }
             if event < events.len() && tone < events[event].chord.len() =>
@@ -225,6 +225,72 @@ fn remove_voice_slot(events: &mut Vec<NoteEvent>, slot: StepVoiceSlot) {
         }
         _ => {}
     }
+}
+
+/// Remove every voice whose resolved MIDI pitch is in `midis`, returning the removed voices
+/// in ascending pitch order while leaving unselected chord tones on the step intact.
+pub(crate) fn remove_midis_from_step_events(
+    root_midi: u8,
+    scale: &[i8],
+    events: &mut Vec<NoteEvent>,
+    midis: &std::collections::BTreeSet<u8>,
+) -> Vec<StepVoiceInfo> {
+    let mut removed = Vec::new();
+    loop {
+        let voices = step_voices_sorted_in_key(root_midi, scale, events);
+        let Some(&found) = voices.iter().find(|v| midis.contains(&v.midi)) else {
+            break;
+        };
+        removed.push(found);
+        remove_voice_slot(events, found.slot);
+    }
+    removed
+}
+
+/// Insert one note voice onto `dst_step`'s `events` (merging as a chord tone onto a matching
+/// sub-step event when possible, or appending a new `NoteEvent`), skipping duplicate pitches.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn insert_voice_into_step_events(
+    root_midi: u8,
+    scale: &[i8],
+    events: &mut Vec<NoteEvent>,
+    dst_step: usize,
+    new_pitch: Pitch,
+    new_midi: u8,
+    offset: f32,
+    velocity: f32,
+    gate: f32,
+    probability: f32,
+    retrigger: u8,
+) -> bool {
+    let existing = step_voices_sorted_in_key(root_midi, scale, events);
+    if existing
+        .iter()
+        .any(|v| v.midi == new_midi && (v.offset - offset).abs() < 0.005)
+    {
+        return false;
+    }
+    if let Some(ev) = events.iter_mut().find(|ev| {
+        (ev.offset - offset).abs() < 0.005
+            && (ev.probability - probability).abs() < 0.005
+            && ev.retrigger == retrigger
+            && ev.chord.len() < MAX_CHORD_TONES
+    }) {
+        ev.chord.push(cadence_core::music::ChordTone {
+            pitch: new_pitch,
+            velocity,
+            gate,
+        });
+        return true;
+    }
+    let mut ev = NoteEvent::note(dst_step as u32, new_pitch)
+        .with_offset(offset)
+        .with_velocity(velocity)
+        .with_gate(gate)
+        .with_probability(probability);
+    ev.retrigger = retrigger.max(1);
+    events.push(ev);
+    true
 }
 
 /// The pitch of the voice at `slot`, to change in place.
@@ -588,26 +654,6 @@ impl App {
     pub(crate) fn clamp_note_voice(&mut self) {
         let count = self.current_step_voices().len();
         self.note_voice = self.note_voice.min(count.saturating_sub(1));
-    }
-
-    /// Move `self.note_voice` visually up (`delta > 0`) or down (`delta < 0`) through the chord stack.
-    pub(crate) fn step_note_voice(&mut self, delta: isize, wrap: bool) {
-        let voices = self.current_step_voices();
-        if voices.is_empty() {
-            self.note_voice = 0;
-            self.status = format!("Step {} · empty", self.cursor + 1);
-            return;
-        }
-        let cur = self.note_voice.min(voices.len() - 1) as isize;
-        let next = if wrap {
-            (cur + delta).rem_euclid(voices.len() as isize) as usize
-        } else {
-            (cur + delta).clamp(0, voices.len() as isize - 1) as usize
-        };
-        self.note_voice = next;
-        if let Some(readout) = format_voice_readout(&voices, next) {
-            self.status = format!("Step {} · {readout}", self.cursor + 1);
-        }
     }
 
     /// Audition a single MIDI note through the selected instrument (or preview rack).

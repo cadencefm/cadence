@@ -360,11 +360,14 @@ fn gpu_renders_rack_panel_all_modules_patchbay_and_midi_learn_badges() {
         }
         let dl_pinned =
             build_display_list(&fv_pinned, DEFAULT_W as f32, DEFAULT_H as f32, 1.0, &dark);
-        assert!(dl_pinned
-            .base
-            .texts
-            .iter()
-            .any(|t| t.text.contains("6 PINS")));
+        assert!(
+            dl_pinned
+                .hits()
+                .entries()
+                .iter()
+                .any(|e| matches!(e.target, cadence_gui::hit::HitTarget::Rack(cadence_gui::hit::RackHit::FilterHandle { module_id: Some(_) }))),
+            "Quick Strip per-module Filter card must emit direct-manipulation RackHit::FilterHandle"
+        );
         assert!(!dl_pinned.base.texts.iter().any(|t| t.text.contains("H/L")));
         assert!(!dl_pinned.base.texts.iter().any(|t| t.text.contains("-/=")));
 

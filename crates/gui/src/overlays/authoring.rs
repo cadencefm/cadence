@@ -52,7 +52,14 @@ pub(super) fn draw_authoring(dl: &mut DisplayList, rect: Rect, draft: &DraftView
                 } else {
                     list_rect.w - 8.0
                 };
-                let first = centered_window_start(active_idx, total, visible);
+                let first = if draft.candidates.is_empty() {
+                    draft.scroll_offset.map_or_else(
+                        || centered_window_start(active_idx, total, visible),
+                        |off| off.min(total.saturating_sub(visible)),
+                    )
+                } else {
+                    centered_window_start(active_idx, total, visible)
+                };
                 for (vis_i, field) in draft.fields.iter().skip(first).take(visible).enumerate() {
                     let y = list_rect.y + 4.0 + vis_i as f32 * row_h;
                     let r = Rect::new(list_rect.x + 4.0, y, row_w, row_h - 2.0);
@@ -210,7 +217,10 @@ pub(super) fn draw_authoring(dl: &mut DisplayList, rect: Rect, draft: &DraftView
                     TextAlign::Left,
                 );
 
-                let first = centered_window_start(sel, total_cands, visible);
+                let first = draft.scroll_offset.map_or_else(
+                    || centered_window_start(sel, total_cands, visible),
+                    |off| off.min(total_cands.saturating_sub(visible)),
+                );
                 let small_cw = theme.char_width(theme.font.small);
                 for (idx, cand) in draft
                     .candidates
@@ -572,6 +582,7 @@ mod tests {
                 detail: "Node + Instrument + Lane".into(),
             }],
             selected: Some(0),
+            scroll_offset: None,
             summary: "Summary".into(),
             preview: Vec::new(),
             error: None,

@@ -1389,6 +1389,7 @@ mod tests {
             driver_bypassed: false,
             pinned: false,
             selected: idx == 0,
+            active_edit: false,
             midi_badge: None,
             midi_learning: false,
         }

@@ -1382,28 +1382,6 @@ impl Draft {
         }
     }
 
-    pub(crate) fn step_candidate(&mut self, project: &Project, delta: isize) {
-        if delta == 0 {
-            return;
-        }
-        if self.field.is_choice() {
-            let options = self.choices();
-            if options.is_empty() {
-                return;
-            }
-            let cur = self.choice_index();
-            let next = (cur as isize + delta).clamp(0, options.len() as isize - 1) as usize;
-            self.choose(next, project);
-            self.input.error = None;
-        } else if self.field.is_reference() {
-            let steps = delta.unsigned_abs();
-            let dir = if delta > 0 { 1 } else { -1 };
-            for _ in 0..steps {
-                self.move_reference(project, dir);
-            }
-        }
-    }
-
     pub(crate) fn select_candidate_row(&mut self, project: &Project, row: usize) -> bool {
         if self.field.is_choice() {
             let options = self.choices();

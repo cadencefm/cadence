@@ -18,22 +18,24 @@ pub(super) fn draw_overview(
     geom: TimelineGeom,
     theme: &Theme,
 ) {
-    draw_overview_with_zoom(dl, body, view, eval, geom, 1.0, theme);
+    draw_overview_with_zoom_and_scroll(dl, body, view, eval, geom, 1.0, None, theme);
 }
 
-pub(super) fn draw_overview_with_zoom(
+#[allow(clippy::too_many_arguments)]
+pub(super) fn draw_overview_with_zoom_and_scroll(
     dl: &mut DisplayList,
     body: Rect,
     view: &ArrangeDeckView,
     eval: &ArrangeEvaluatedView,
     geom: TimelineGeom,
     v_zoom: f32,
+    lane_scroll: Option<usize>,
     theme: &Theme,
 ) {
     if view.lanes.is_empty() {
         return;
     }
-    let scroll = compute_overview_scroll(view, body, v_zoom);
+    let scroll = compute_overview_scroll(view, body, v_zoom, lane_scroll);
     let row_h = scroll.row_h;
     let visible = scroll.visible_rows;
     let first = scroll.first_row;
@@ -369,6 +371,8 @@ mod tests {
                 make_lane(2, 1, "Hats", true, false, None),
                 make_lane(3, 2, "Synth", false, false, Some(2)),
             ],
+            selected_box: None,
+            selected_placements: Vec::new(),
             evaluated: None,
         };
         let eval = ArrangeEvaluatedView {

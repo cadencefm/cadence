@@ -189,7 +189,7 @@ impl App {
                 return Some((MidiTarget::Param { address }, self.param_label(address)));
             }
         }
-        if self.bank_focused() && self.view_state.bank_mode == BankMode::Launch {
+        if self.bank_focused() && !self.bank_target_is_material() {
             let lane_index = self
                 .view_state
                 .bank_lane_idx
