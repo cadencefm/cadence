@@ -879,7 +879,7 @@ impl App {
                 },
             })?;
             self.status = format!(
-                "Re-inherited step {} from node definition · u restores",
+                "Re-inherited step {} from node definition · Cmd/Ctrl+Z undoes",
                 self.cursor + 1
             );
             return Ok(out);
@@ -903,7 +903,7 @@ impl App {
                     },
                 })?;
                 self.status = format!(
-                    "Reverted variation step {} to base node · u restores",
+                    "Reverted variation step {} to base node · Cmd/Ctrl+Z undoes",
                     self.cursor + 1
                 );
                 return Ok(out);

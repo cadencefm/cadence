@@ -33,6 +33,7 @@ pub(super) fn draw_overview_with_zoom_and_scroll(
     theme: &Theme,
 ) {
     if view.lanes.is_empty() {
+        super::placements::draw_empty_arrange_prompt(dl, body, theme);
         return;
     }
     let scroll = compute_overview_scroll(view, body, v_zoom, lane_scroll);

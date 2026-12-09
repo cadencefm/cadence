@@ -2007,7 +2007,7 @@ impl App {
                     .map_or_else(|| format!("#{id}"), |m| m.name.clone());
                 self.commit(
                     vec![Edit::RemoveModulation { id }],
-                    format!("Unlinked modulation '{name}' · u restores"),
+                    format!("Unlinked modulation '{name}' · Cmd/Ctrl+Z undoes"),
                 )
             }
             GraphCable::Duck(id) => {
@@ -2019,7 +2019,7 @@ impl App {
                     .map_or_else(|| format!("#{id}"), |d| d.name.clone());
                 self.commit(
                     vec![Edit::RemoveDuck { id }],
-                    format!("Unlinked duck '{name}' · u restores"),
+                    format!("Unlinked duck '{name}' · Cmd/Ctrl+Z undoes"),
                 )
             }
             GraphCable::FilterEnv { device, .. } => {
@@ -2031,7 +2031,7 @@ impl App {
                 })?;
                 self.commit(
                     vec![edit],
-                    "Unlinked filter envelope trigger node · u restores".into(),
+                    "Unlinked filter envelope trigger node · Cmd/Ctrl+Z undoes".into(),
                 )
             }
             GraphCable::BusRoute { channel, .. } => self.apply(Action::SetChannelOutput {
@@ -2151,6 +2151,6 @@ impl App {
             }
         }
         let n = cables.len();
-        self.commit(edits, format!("Unlinked {n} cables · u restores"))
+        self.commit(edits, format!("Unlinked {n} cables · Cmd/Ctrl+Z undoes"))
     }
 }

@@ -184,7 +184,7 @@ impl App {
         self.commit(
             vec![self.put_placement(lane_id, updated)?],
             format!(
-                "Cleared {count} local exception{} · u restores",
+                "Cleared {count} local exception{} · Cmd/Ctrl+Z undoes",
                 if count == 1 { "" } else { "s" }
             ),
         )
@@ -392,14 +392,14 @@ impl App {
         };
         let status = match (block.home, self.placed_section_of(block.home)) {
             (Home::Instance(_), Some(placed)) => format!(
-                "Removed this {}'s own {subject} · the section's plays here again · u restores it",
+                "Removed this {}'s own {subject} · the section's plays here again · Cmd/Ctrl+Z undoes",
                 placed.name
             ),
             (_, Some(placed)) => format!(
-                "Removed {subject} from every {} · u restores it",
+                "Removed {subject} from every {} · Cmd/Ctrl+Z undoes",
                 placed.name
             ),
-            (_, None) => "Deleted the placement · u restores it".into(),
+            (_, None) => "Deleted the placement · Cmd/Ctrl+Z undoes".into(),
         };
         let out = self.apply(Action::Edit {
             edit: Edit::RemovePlacement { id },

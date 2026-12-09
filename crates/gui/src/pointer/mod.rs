@@ -900,16 +900,16 @@ impl PointerController {
 
     /// Re-synchronize cached hover state AND update `App`'s hover-first [`HoveredContext`].
     pub fn sync_hover_with_app(&mut self, app: &mut App, frame: &FrameView, hits: &HitMap) -> bool {
+        let suppressed = app.is_hover_suppressed_until_move();
         let changed = self.sync_hover(hits);
         match self.cursor_pos {
             Some(pos) if pos[0].is_finite() && pos[1].is_finite() => {
-                app.set_hovered_context(Some(build_hovered_context(
-                    pos,
-                    self.hovered,
-                    app,
-                    frame,
-                    hits,
-                )));
+                let ctx = build_hovered_context(pos, self.hovered, app, frame, hits);
+                if suppressed && ctx.spot != Some(frame.focused) {
+                    let cleared = self.hovered.take().is_some();
+                    return changed || cleared;
+                }
+                app.set_hovered_context(Some(ctx));
             }
             _ => app.set_hovered_context(None),
         }
@@ -919,11 +919,11 @@ impl PointerController {
     pub fn draw_pointer_overlays(&self, dl: &mut DisplayList, theme: &Theme) {
         let patch_state = match &self.active_drag {
             Some(ActiveDrag::PatchCable {
+                from_module,
                 source_pos,
                 current_pos,
                 snap_target,
-                ..
-            }) => Some((*source_pos, *current_pos, *snap_target)),
+            }) => Some((*from_module, *source_pos, *current_pos, *snap_target)),
             _ => None,
         };
         let marquee_state = match &self.active_drag {
@@ -1018,13 +1018,30 @@ impl PointerController {
             }
         }
 
-        if let Some((source_pos, current_pos, snap_target)) = patch_state {
+        if let Some((from_module, source_pos, current_pos, snap_target)) = patch_state {
+            let valid_targets: Vec<[f32; 2]> = dl
+                .hits()
+                .entries()
+                .iter()
+                .filter_map(|e| match e.target {
+                    HitTarget::Rack(RackHit::PatchbayPort {
+                        module_id,
+                        is_output: false,
+                    }) if module_id != from_module => match e.shape {
+                        HitShape::Circle { center, .. } => Some(center),
+                        HitShape::Rect(r) => Some([r.x + r.w * 0.5, r.y + r.h * 0.5]),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                .collect();
             draw_patch_cord_overlay(
                 dl,
                 dl.viewport,
                 source_pos,
                 current_pos,
                 snap_target.map(|(_, pt)| pt),
+                &valid_targets,
                 theme,
             );
         }
@@ -1218,7 +1235,21 @@ impl PointerController {
                 if !x.is_finite() || !y.is_finite() {
                     return self.idle_result(frame, false);
                 }
+                let physically_moved = self
+                    .cursor_pos
+                    .is_none_or(|prev| (prev[0] - x).hypot(prev[1] - y) > 0.01);
                 self.cursor_pos = Some([x, y]);
+                if physically_moved {
+                    app.clear_hover_suppression();
+                }
+                if app.is_hover_suppressed_until_move()
+                    && self.right_ray.is_none()
+                    && self.middle_gesture.is_none()
+                    && self.active_drag.is_none()
+                {
+                    let cleared = self.hovered.take().is_some();
+                    return self.idle_result(frame, cleared);
+                }
                 let hover_changed = self.update_hover(x, y, hits);
                 app.set_hovered_context(Some(build_hovered_context(
                     [x, y],
@@ -1723,6 +1754,7 @@ fn draw_patch_cord_overlay(
     source_pos: [f32; 2],
     cursor_pos: [f32; 2],
     snap_point: Option<[f32; 2]>,
+    valid_targets: &[[f32; 2]],
     theme: &Theme,
 ) {
     if viewport.is_empty() {
@@ -1736,6 +1768,12 @@ fn draw_patch_cord_overlay(
             theme.accent.routing
         };
 
+        // Brighten all valid destination input jacks on Patchbay cards while dragging a cable.
+        let target_ring_col = theme.focus_ring(theme.accent.playhead);
+        for &pt in valid_targets {
+            draw_circle_outline(dl, pt, 5.5, 1.4, target_ring_col, 18);
+        }
+
         // Magnetic capture halo and crisp snap target ring when locked onto an input jack.
         if let Some(snap_pt) = snap_point {
             let r = MAGNETIC_PORT_SNAP_RADIUS_PX;
@@ -1746,14 +1784,19 @@ fn draw_patch_cord_overlay(
             draw_circle_outline(dl, snap_pt, 9.0, 1.8, theme.focus_ring(col), 24);
         }
 
-        // Smooth horizontal-tangent cubic Bézier patch cable with gentle physical sag.
+        // Smooth right-out -> left-in cubic Bézier patch cable with S-loop drape when patching backward.
         let p0 = source_pos;
         let p3 = end_pos;
         let dx = p3[0] - p0[0];
         let dy = p3[1] - p0[1];
         let dist = dx.hypot(dy);
         let tangent = (dx.abs() * 0.45).max((dist * 0.28).clamp(24.0, 120.0));
-        let sag = (dist * 0.08).clamp(0.0, 28.0);
+        let base_sag = (dist * 0.08).clamp(0.0, 28.0);
+        let sag = if dx < 0.0 && dy.abs() < 36.0 {
+            base_sag.max(26.0)
+        } else {
+            base_sag
+        };
         let c1 = [p0[0] + tangent, p0[1] + sag];
         let c2 = [p3[0] - tangent, p3[1] + sag];
 

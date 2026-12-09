@@ -630,9 +630,9 @@ impl App {
             error: None,
             can_commit: false,
             hints: vec![
+                ("Click / Enter", "open"),
                 ("type", "choose shortcut"),
                 ("↑/↓", "select"),
-                ("Enter", "open"),
                 ("Esc", "cancel"),
             ],
         }
@@ -774,7 +774,11 @@ impl App {
 
     pub(crate) fn handle_workflow(&mut self, key: KeyEvent) -> Result<Outcome> {
         let (mut draft, origin) = self.overlays.take_workflow().context("Workflow missing")?;
+        let prev_field = draft.active_field();
         let outcome = draft.handle_key(self.doc.project(), key);
+        if draft.active_field() != prev_field {
+            self.help_ui.draft_scroll_offset = None;
+        }
         self.overlays
             .open_sheet(ActiveOverlay::Workflow { draft, origin });
         self.apply_workflow_outcome(outcome)
@@ -1344,8 +1348,8 @@ impl App {
             if selected.new_node && matches!(plan, WorkflowPlan::PlacedLane(_)) {
                 if let Some(node) = selected.node {
                     self.select_node(node)?;
-                    self.input.workspace_mode = crate::state::WorkspaceMode::Insert;
-                    self.status = "Lane created · enter notes · Esc returns to Normal".into();
+                    self.status =
+                        "Lane created · Click/drag notes or press C for Phrase Bloom".into();
                 }
             }
         } else if let Some(id) = selected.lane {
@@ -1529,19 +1533,18 @@ mod tests {
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
         let ctrl_enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL);
 
-        // 1. PlacedLane creates an unnamed inline Notes node + lane + placement and enters Insert.
+        // 1. PlacedLane creates an unnamed inline Notes node + lane + placement and stays in modeless STUDIO.
         let lanes_before = app.doc.project().lanes.len();
         app.begin_workflow(WorkflowKind::PlacedLane).unwrap();
         app.handle_workflow(ctrl_enter).unwrap();
         assert_eq!(app.doc.project().lanes.len(), lanes_before + 1);
-        assert_eq!(app.mode_name(), "STEP INSERT");
+        assert_eq!(app.mode_name(), "STUDIO");
         let new_lane = app.doc.project().lanes.last().unwrap();
         assert_eq!(new_lane.placements.len(), 1);
         let inline_notes = app
             .node(new_lane.placements[0].node)
             .expect("inline Notes node survives GC");
         assert!(inline_notes.name.is_none());
-        app.input.workspace_mode = crate::state::WorkspaceMode::Normal;
 
         // 2. Section + EditSection commit and preserve all 4 ConductorSlots (key, harmony, tempo, feel).
         app.arrange_ui.step = next_free_step;

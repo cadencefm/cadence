@@ -132,6 +132,21 @@ impl App {
         }
     }
 
+    /// Clear any stale cross-deck pointer hover state and latch cross-deck hover suppression
+    /// after an explicit deck or split-pane focus switch (`1..5`, `Tab`/`Shift+Tab`, `G` Go Pie)
+    /// until the next physical pointer movement.
+    pub fn suppress_cross_deck_hover_on_focus(&mut self) {
+        let focused_spot = self.layout.focus();
+        let focused_kind = self.focused_deck_kind();
+        let is_same_deck = self.view_state.hovered.is_some_and(|hov| {
+            hov.spot == Some(focused_spot) || (hov.spot.is_none() && hov.deck == focused_kind)
+        });
+        if !is_same_deck {
+            self.view_state.hovered = None;
+        }
+        self.view_state.hover_suppressed_until_move = true;
+    }
+
     /// Show a deck and focus it: a visible deck with the same target takes
     /// focus, anything else opens in the working spot. Callers record the trail
     /// with `push_back` first.
@@ -141,6 +156,7 @@ impl App {
         self.load_focused();
         self.reset_midi_pickup();
         self.sync_view();
+        self.suppress_cross_deck_hover_on_focus();
     }
 
     pub(super) fn show_workspace(&mut self, workspace: Workspace) {
@@ -162,6 +178,7 @@ impl App {
         self.layout.cycle(forward);
         self.load_focused();
         self.sync_view();
+        self.suppress_cross_deck_hover_on_focus();
     }
 
     pub(super) fn move_deck_focus(&mut self, direction: Direction) {
@@ -169,6 +186,7 @@ impl App {
         let moved = self.layout.move_focus(direction);
         self.load_focused();
         self.sync_view();
+        self.suppress_cross_deck_hover_on_focus();
         if !moved {
             self.status = "No deck that way".into();
         }
@@ -193,6 +211,7 @@ impl App {
         self.status = format!("Closed {}", self.deck_label(&closed));
         self.load_focused();
         self.sync_view();
+        self.suppress_cross_deck_hover_on_focus();
         Ok(())
     }
 
@@ -200,6 +219,7 @@ impl App {
         self.stash_focused();
         self.layout.only();
         self.sync_view();
+        self.suppress_cross_deck_hover_on_focus();
         self.status = "Closed the other decks".into();
     }
 
@@ -250,6 +270,7 @@ impl App {
         self.layout = layout;
         self.load_focused();
         self.sync_view();
+        self.suppress_cross_deck_hover_on_focus();
         self.status = format!("Layout preset {preset}: {label}");
     }
 

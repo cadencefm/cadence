@@ -90,6 +90,7 @@ pub(in crate::decks::instrument) fn draw_quick_card_plot(
                     loop_mode: *loop_mode,
                     loop_start: *loop_start,
                     loop_end: *loop_end,
+                    quick_card: true,
                 },
                 theme,
             );
@@ -635,6 +636,7 @@ fn draw_sampler_visual(dl: &mut DisplayList, area: Rect, visual: &ModuleVisualVi
                 loop_mode: *loop_mode,
                 loop_start: *loop_start,
                 loop_end: *loop_end,
+                quick_card: false,
             },
             theme,
         );

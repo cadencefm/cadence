@@ -21,6 +21,39 @@ pub(super) fn draw_placements(
     draw_placements_with_zoom_and_scroll(dl, body, view, geom, 1.0, None, theme);
 }
 
+pub(super) fn draw_empty_arrange_prompt(dl: &mut DisplayList, body: Rect, theme: &Theme) {
+    let inner = body.inset(12.0, 12.0);
+    if inner.is_empty() {
+        return;
+    }
+    let pill_w = 88.0_f32.min(inner.w);
+    let pill_h = 22.0_f32.min(inner.h);
+    let pill = Rect::new(inner.x, inner.y, pill_w, pill_h);
+    let (pbg, pbdr, pfg) = theme.pill_colors(theme.accent.focus, true);
+    dl.panel(pill, pbg, pbdr, theme.radii.pill, 1.1, 0.16);
+    dl.text(
+        pill,
+        "+ Create",
+        theme.font.small,
+        true,
+        pfg,
+        TextAlign::Center,
+    );
+    dl.push_hit_rect(pill, HitTarget::Arrange(ArrangeHit::EmptyCreate));
+
+    let text_x = pill.right() + 10.0;
+    if text_x < inner.right() {
+        dl.text(
+            Rect::new(text_x, inner.y, inner.right() - text_x, pill_h),
+            "No lanes yet  ·  Click + Create or press C to create a lane or material",
+            theme.font.body,
+            false,
+            theme.text.muted,
+            TextAlign::Left,
+        );
+    }
+}
+
 pub(super) fn draw_placements_with_zoom_and_scroll(
     dl: &mut DisplayList,
     body: Rect,
@@ -31,14 +64,7 @@ pub(super) fn draw_placements_with_zoom_and_scroll(
     theme: &Theme,
 ) {
     if view.lanes.is_empty() {
-        dl.text(
-            body.inset(12.0, 12.0),
-            "No lanes yet  ·  Click + or press C to create a lane or material",
-            theme.font.body,
-            false,
-            theme.text.muted,
-            TextAlign::Left,
-        );
+        draw_empty_arrange_prompt(dl, body, theme);
         return;
     }
 

@@ -1470,6 +1470,16 @@ pub(super) fn dispatch_left_click(
             ArrangeHit::LaneSolo { lane_id } => {
                 apply_op(app, PointerOp::ToggleLaneSolo { lane_id }, outcome, redraw);
             }
+            ArrangeHit::EmptyCreate => {
+                apply_op(
+                    app,
+                    PointerOp::OpenCreateMenu {
+                        bank_material: false,
+                    },
+                    outcome,
+                    redraw,
+                );
+            }
             _ => {}
         },
         HitTarget::Pattern(h) => match h {
@@ -1580,6 +1590,16 @@ pub(super) fn dispatch_left_click(
                     redraw,
                 );
             }
+            BankHit::EmptyCreate { material } => {
+                apply_op(
+                    app,
+                    PointerOp::OpenCreateMenu {
+                        bank_material: material,
+                    },
+                    outcome,
+                    redraw,
+                );
+            }
             _ => {}
         },
         HitTarget::Devices(DevicesHit::Tab(tab)) => {
@@ -1638,6 +1658,14 @@ pub(super) fn dispatch_left_click(
                         row,
                         activate: is_double_click || single_click_action,
                     },
+                    outcome,
+                    redraw,
+                );
+            }
+            OverlayHit::FieldRow(field_index) => {
+                apply_op(
+                    app,
+                    PointerOp::SelectOverlayFieldRow { field_index },
                     outcome,
                     redraw,
                 );
@@ -2206,9 +2234,11 @@ pub(super) fn radial_target_for_hit_with_param(
             ArrangeHit::SectionBand { instance_id } => {
                 Some(RadialTarget::ArrangeSection { instance_id })
             }
-            ArrangeHit::Ruler | ArrangeHit::TimelineBody => Some(RadialTarget::DeckGeneric {
-                deck: DeckKind::Arrange,
-            }),
+            ArrangeHit::Ruler | ArrangeHit::TimelineBody | ArrangeHit::EmptyCreate => {
+                Some(RadialTarget::DeckGeneric {
+                    deck: DeckKind::Arrange,
+                })
+            }
         },
         HitTarget::Pattern(h) => {
             let node_id = find_pattern_view(frame)
@@ -2407,11 +2437,13 @@ pub(super) fn radial_target_for_hit_with_param(
                         slot_idx: None,
                     }))
             }
-            BankHit::SectionsPane | BankHit::LaunchPane => Some(RadialTarget::Bank {
+            BankHit::SectionsPane
+            | BankHit::LaunchPane
+            | BankHit::EmptyCreate { material: false } => Some(RadialTarget::Bank {
                 lane_idx: app.view_state().bank_lane_idx,
                 slot_idx: Some(app.view_state().bank_launch_idx),
             }),
-            BankHit::MaterialPane => app
+            BankHit::MaterialPane | BankHit::EmptyCreate { material: true } => app
                 .selected_node()
                 .map(|node_id| RadialTarget::PatternStep { node_id, step: 0 })
                 .or(Some(RadialTarget::DeckGeneric {

@@ -12,6 +12,46 @@ use cadence_app::view::{
     UiModeKind,
 };
 
+fn draw_bank_empty_create_row(
+    dl: &mut DisplayList,
+    row: Rect,
+    hint: &str,
+    material: bool,
+    theme: &Theme,
+) {
+    if row.is_empty() {
+        return;
+    }
+    let pill_w = 78.0_f32.min(row.w);
+    let pill_h = 20.0_f32.min(row.h);
+    let pill_y = row.y + (row.h - pill_h) * 0.5;
+    let pill = Rect::new(row.x, pill_y, pill_w, pill_h);
+    let (pbg, pbdr, pfg) = theme.pill_colors(theme.accent.focus, true);
+    dl.panel(pill, pbg, pbdr, theme.radii.pill, 1.0, 0.14);
+    dl.text(
+        pill,
+        "+ Create",
+        theme.font.small,
+        true,
+        pfg,
+        TextAlign::Center,
+    );
+    dl.push_hit_rect(pill, HitTarget::Bank(BankHit::EmptyCreate { material }));
+
+    let tx = pill.right() + 8.0;
+    if tx < row.right() {
+        let max_c = ((row.right() - tx) / theme.char_width(theme.font.small)) as usize;
+        dl.text(
+            Rect::new(tx, row.y, row.right() - tx, row.h),
+            trim_label(hint, max_c),
+            theme.font.small,
+            false,
+            theme.text.muted,
+            TextAlign::Left,
+        );
+    }
+}
+
 pub fn draw_bank(
     dl: &mut DisplayList,
     area: Rect,
@@ -281,18 +321,24 @@ pub fn draw_bank(
         y += 18.0;
 
         if view.patterns.is_empty() {
-            dl.text(
-                Rect::new(inner.x, y + 6.0, inner.w, 40.0),
-                if view.total_patterns == 0 {
-                    "No material yet · Click + or press C to create"
-                } else {
-                    "No matching material · Esc clears"
-                },
-                theme.font.small,
-                false,
-                theme.text.muted,
-                TextAlign::Left,
-            );
+            if view.total_patterns == 0 {
+                draw_bank_empty_create_row(
+                    dl,
+                    Rect::new(inner.x, y + 6.0, inner.w, 24.0),
+                    "No material yet · Click + Create or press C",
+                    true,
+                    theme,
+                );
+            } else {
+                dl.text(
+                    Rect::new(inner.x, y + 6.0, inner.w, 24.0),
+                    "No matching material · Esc clears",
+                    theme.font.small,
+                    false,
+                    theme.text.muted,
+                    TextAlign::Left,
+                );
+            }
             return;
         }
 
@@ -538,15 +584,14 @@ fn draw_bank_parts_rows(
     y += if zoomed { 22.0 } else { 18.0 };
 
     if view.lanes.is_empty() {
-        dl.text(
-            Rect::new(area.x, y + 8.0, area.w, 22.0),
-            "No lanes yet · Click + or press C to create a lane",
-            theme.font.small,
+        draw_bank_empty_create_row(
+            dl,
+            Rect::new(area.x, y + 6.0, area.w, 24.0),
+            "No lanes yet · Click + Create or press C",
             false,
-            theme.text.muted,
-            TextAlign::Left,
+            theme,
         );
-        return (y + 30.0 - area.y).min(area.h);
+        return (y + 32.0 - area.y).min(area.h);
     }
 
     let body_top = y;

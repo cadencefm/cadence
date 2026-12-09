@@ -862,7 +862,9 @@ impl App {
                     }
                     let pitch_range = if min_midi <= max_midi {
                         if let Some(kit) = kit_layout.filter(|k| {
-                            k.is_compact() && min_midi <= k.max_midi && max_midi >= k.min_midi
+                            k.is_compact()
+                                && min_midi <= k.max_midi.saturating_add(6)
+                                && max_midi.saturating_add(6) >= k.min_midi
                         }) {
                             let (kit_lo, kit_hi) = kit.empty_pitch_range();
                             (

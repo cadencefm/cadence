@@ -973,7 +973,8 @@ impl App {
             self.doc
                 .project()
                 .extract_rhythm(source, id, Some(resolved_name.clone()))?;
-        let label = format!("Extracted rhythm '{resolved_name}' from '{source_name}' · u restores");
+        let label =
+            format!("Extracted rhythm '{resolved_name}' from '{source_name}' · Cmd/Ctrl+Z undoes");
         let out = self.commit(vec![Edit::PutNode { node: extracted }], label)?;
         self.select_node(id)?;
         Ok(out)
@@ -993,7 +994,7 @@ impl App {
                 .project()
                 .extract_contour(source, id, Some(resolved_name.clone()))?;
         let label =
-            format!("Extracted contour '{resolved_name}' from '{source_name}' · u restores");
+            format!("Extracted contour '{resolved_name}' from '{source_name}' · Cmd/Ctrl+Z undoes");
         let out = self.commit(vec![Edit::PutNode { node: extracted }], label)?;
         self.select_node(id)?;
         Ok(out)
@@ -1139,7 +1140,7 @@ impl App {
                 .bar
                 + 1,
             if has_local {
-                " · what it played of its own went with it · u restores it"
+                " · what it played of its own went with it · Cmd/Ctrl+Z undoes"
             } else {
                 ""
             }
@@ -1567,10 +1568,13 @@ impl App {
             let rel_start = start_step as i32 - inst.start_step as i32;
             let added = toggle_or_insert(&mut inst.overrides, rel_start, &mut next_id);
             let label = if added {
-                format!("Silenced {} in this {sec_name} · u restores", lane_obj.name)
+                format!(
+                    "Silenced {} in this {sec_name} · Cmd/Ctrl+Z undoes",
+                    lane_obj.name
+                )
             } else {
                 format!(
-                    "Removed silence on {} in this {sec_name} · u restores",
+                    "Removed silence on {} in this {sec_name} · Cmd/Ctrl+Z undoes",
                     lane_obj.name
                 )
             };
@@ -1588,12 +1592,12 @@ impl App {
             let sec_name = sec.name.clone();
             let label = if added {
                 format!(
-                    "Silenced {} in every {sec_name} · u restores",
+                    "Silenced {} in every {sec_name} · Cmd/Ctrl+Z undoes",
                     lane_obj.name
                 )
             } else {
                 format!(
-                    "Removed silence on {} in every {sec_name} · u restores",
+                    "Removed silence on {} in every {sec_name} · Cmd/Ctrl+Z undoes",
                     lane_obj.name
                 )
             };
@@ -1625,7 +1629,7 @@ impl App {
                 let mut inst = inst_ref.clone();
                 inst.overrides.retain(|item| !matches_silence(item));
                 let label = format!(
-                    "Removed silence on {} in this {} · u restores",
+                    "Removed silence on {} in this {} · Cmd/Ctrl+Z undoes",
                     lane_obj.name, sec_ref.name
                 );
                 (Edit::PutInstance { instance: inst }, label)
@@ -1633,7 +1637,7 @@ impl App {
                 let mut sec = sec_ref.clone();
                 sec.items.retain(|item| !matches_silence(item));
                 let label = format!(
-                    "Removed silence on {} in every {} · u restores",
+                    "Removed silence on {} in every {} · Cmd/Ctrl+Z undoes",
                     lane_obj.name, sec_ref.name
                 );
                 (Edit::PutSection { section: sec }, label)
@@ -1641,7 +1645,7 @@ impl App {
                 let mut inst = inst_ref.clone();
                 toggle_or_insert(&mut inst.overrides, rel_start, &mut next_id);
                 let label = format!(
-                    "Silenced {} in this {} · u restores",
+                    "Silenced {} in this {} · Cmd/Ctrl+Z undoes",
                     lane_obj.name, sec_ref.name
                 );
                 (Edit::PutInstance { instance: inst }, label)
@@ -1661,7 +1665,10 @@ impl App {
                 lane_obj.name,
                 bar
             );
-            let label = format!("Silenced {} at bar {bar} · u restores", lane_obj.name);
+            let label = format!(
+                "Silenced {} at bar {bar} · Cmd/Ctrl+Z undoes",
+                lane_obj.name
+            );
             (
                 Edit::PutLane {
                     lane: Lane {
@@ -2024,9 +2031,9 @@ impl App {
 
         let extra = impact.ordered_nodes.len().saturating_sub(1) + impact.placements;
         let label = if extra > 0 {
-            format!("Deleted node '{node_name}' (+{extra} dependent items) · u restores")
+            format!("Deleted node '{node_name}' (+{extra} dependent items) · Cmd/Ctrl+Z undoes")
         } else {
-            format!("Deleted node '{node_name}' · u restores")
+            format!("Deleted node '{node_name}' · Cmd/Ctrl+Z undoes")
         };
         let out = self.commit(edits, label)?;
         if self
@@ -2090,7 +2097,10 @@ impl App {
             }
         }
         edits.push(Edit::RemoveLane { id });
-        let out = self.commit(edits, format!("Deleted lane '{lane_name}' · u restores"))?;
+        let out = self.commit(
+            edits,
+            format!("Deleted lane '{lane_name}' · Cmd/Ctrl+Z undoes"),
+        )?;
         if self.detail == Detail::Lane(id) {
             self.detail = Detail::None;
         }
@@ -2110,8 +2120,8 @@ impl App {
 
     pub(super) fn apply_delete_placement(&mut self, id: Id) -> Result<Outcome> {
         let label = match self.block(id) {
-            Some(block) => format!("Removed {} · u restores", self.block_label(&block)),
-            None => "Removed placement · u restores".into(),
+            Some(block) => format!("Removed {} · Cmd/Ctrl+Z undoes", self.block_label(&block)),
+            None => "Removed placement · Cmd/Ctrl+Z undoes".into(),
         };
         let out = self.commit(vec![Edit::RemovePlacement { id }], label)?;
         if self.detail == Detail::Placement(id) {
@@ -2134,7 +2144,7 @@ impl App {
             .clone();
         self.commit(
             vec![Edit::RemoveModulation { id }],
-            format!("Deleted modulation '{name}' · u restores"),
+            format!("Deleted modulation '{name}' · Cmd/Ctrl+Z undoes"),
         )
     }
 
@@ -2150,7 +2160,7 @@ impl App {
             .clone();
         self.commit(
             vec![Edit::RemoveDuck { id }],
-            format!("Deleted duck '{name}' · u restores"),
+            format!("Deleted duck '{name}' · Cmd/Ctrl+Z undoes"),
         )
     }
 

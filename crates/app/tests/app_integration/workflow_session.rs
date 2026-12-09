@@ -171,7 +171,7 @@ fn playable_stages_the_complete_bundle_then_commits_one_undo() {
     );
     assert_eq!(a.project().lanes[0].placements.len(), 1);
     assert_eq!(a.revision(), 1);
-    assert_eq!(a.mode_name(), "STEP INSERT");
+    assert_eq!(a.mode_name(), "STUDIO");
     assert!(matches!(
         &a.project().nodes[0].body,
         NodeBody::Notes {
@@ -179,7 +179,7 @@ fn playable_stages_the_complete_bundle_then_commits_one_undo() {
             events
         } if events.is_empty()
     ));
-    a.press_keys(["Esc", "Ctrl+z"]).unwrap();
+    a.press_keys(["Ctrl+z"]).unwrap();
     assert_eq!(a.project(), &original);
     a.press_keys(["Ctrl+Shift+Z"]).unwrap();
     assert_eq!(a.project().instruments.len(), 1);

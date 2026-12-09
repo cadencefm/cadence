@@ -596,7 +596,7 @@ impl App {
         let out = self.apply(Action::Edit {
             edit: Edit::RemoveSection { id },
         })?;
-        self.status = format!("Deleted section '{name}' · u restores it");
+        self.status = format!("Deleted section '{name}' · Cmd/Ctrl+Z undoes");
         Ok(out)
     }
 
@@ -699,7 +699,7 @@ impl App {
             BlockKind::Silence { .. } => "Silence".to_string(),
         };
         let status = format!(
-            "Reverted this {}'s {} · every {} plays here again · u restores it",
+            "Reverted this {}'s {} · every {} plays here again · Cmd/Ctrl+Z undoes",
             placed.name, subject, placed.name
         );
         let out = self.commit(

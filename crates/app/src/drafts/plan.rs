@@ -1071,8 +1071,9 @@ impl WorkflowDraft {
                 }
                 SamplerSourceChoice::Preset(id) => SoundChoice::Preset(id.clone()),
             },
-            RackTemplate::Kit => match &sound_form.kit_source {
+            RackTemplate::Kit | RackTemplate::SynthKit => match &sound_form.kit_source {
                 KitSourceChoice::Blank => SoundChoice::Template(RackTemplate::Kit),
+                KitSourceChoice::BlankSynth => SoundChoice::Template(RackTemplate::SynthKit),
                 KitSourceChoice::Preset(kit) => SoundChoice::Preset(kit.clone()),
                 KitSourceChoice::Folder => {
                     let path = sound_form.sample_folder.trim().to_string();

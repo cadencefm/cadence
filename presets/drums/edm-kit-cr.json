@@ -106,8 +106,8 @@
               "level": 0.45,
               "pitch_tracking": "fixed",
               "fixed_hz": 4720.0,
-              "unison_voices": 1,
-              "unison_detune_cents": 0.0,
+              "unison_voices": 3,
+              "unison_detune_cents": 26.0,
               "unison_width": 0.0
             }
           },
@@ -120,7 +120,7 @@
               "tune_semitones": 0.0,
               "fine_cents": 0.0,
               "pulse_width": 0.5,
-              "phase_deg": 47.0,
+              "phase_deg": 0.0,
               "level": 1.0,
               "pitch_tracking": "fixed",
               "fixed_hz": 6890.0,
@@ -198,7 +198,7 @@
             "name": "Out",
             "kind": {
               "type": "out",
-              "gain_db": 6.775757,
+              "gain_db": 7.4757566,
               "pan": 0.0,
               "spread": 0.0
             }
@@ -325,33 +325,16 @@
           "module": 4,
           "param": "resonator_decay"
         },
-        "label": "Decay"
+        "label": "CR Ring"
       },
       {
         "target": {
           "scope": "module",
           "zone": 1,
-          "module": 4,
-          "param": "brightness"
+          "module": 9,
+          "param": "decay"
         },
-        "label": "Bright"
-      },
-      {
-        "target": {
-          "scope": "cable",
-          "zone": 1,
-          "cable": 11
-        },
-        "label": "Air Wash"
-      },
-      {
-        "target": {
-          "scope": "module",
-          "zone": 1,
-          "module": 11,
-          "param": "cutoff"
-        },
-        "label": "HPF Hz"
+        "label": "CR Wash"
       }
     ]
   }

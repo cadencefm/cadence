@@ -474,6 +474,12 @@ pub enum PointerOp {
         row: usize,
         activate: bool,
     },
+    SelectOverlayFieldRow {
+        field_index: usize,
+    },
+    OpenCreateMenu {
+        bank_material: bool,
+    },
     ResetOverlayRow {
         row: usize,
     },

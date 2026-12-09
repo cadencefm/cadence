@@ -222,13 +222,13 @@ pub(crate) fn normal_hints_for_scope(
             ("Q", "pie"),
         ],
         NormalScope::GraphSignal => vec![
-            ("Click / Enter", "open node"),
+            ("Dbl-Click / Enter", "open node"),
             ("C / X", "add / unlink cable"),
             ("F", "fit"),
             ("V / Q", "comp / pie"),
         ],
         NormalScope::GraphComposition => vec![
-            ("Click / Enter", "open node"),
+            ("Dbl-Click / Enter", "open node"),
             ("C / W / X", "wrap / byp / unwrap"),
             ("R", "props"),
             ("F", "fit"),

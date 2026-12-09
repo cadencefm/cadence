@@ -4278,7 +4278,8 @@ fn new_placed_lane_supports_shared_kit_defaults_new_notes_filters_kits_and_leads
         .map(|c| c.label.as_str())
         .collect();
     assert_eq!(labels[0], "Blank Kit");
-    assert_eq!(labels[1], "Sample folder…");
+    assert_eq!(labels[1], "Blank Synth Kit");
+    assert_eq!(labels[2], "Sample folder…");
     assert!(labels.contains(&"TR-909 Synth"));
     assert!(
         !labels.contains(&"FX Riser & Boom") && !labels.contains(&"Acid 303"),

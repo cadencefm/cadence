@@ -45,13 +45,32 @@ impl PointerController {
         frame: &FrameView,
         hits: &HitMap,
     ) -> PointerResult {
-        app.set_hovered_context(Some(build_hovered_context(
-            [x, y],
-            self.hovered,
-            app,
-            frame,
-            hits,
-        )));
+        let was_suppressed = app.is_hover_suppressed_until_move();
+        let wheel_hover = hits
+            .hit_test(x, y)
+            .map(|entry| HoverState {
+                target: entry.target,
+                bounds: entry.bounds,
+                shape: entry.shape,
+                clip: entry.clip,
+                layer: entry.layer,
+            })
+            .or(self.hovered);
+        let wheel_ctx = build_hovered_context([x, y], wheel_hover, app, frame, hits);
+        if !was_suppressed {
+            app.set_hovered_context(Some(wheel_ctx));
+        }
+
+        let apply_wheel_op =
+            |app: &mut App, op: PointerOp, outcome: &mut Outcome, redraw: &mut bool| {
+                if was_suppressed {
+                    app.set_hovered_context(Some(wheel_ctx));
+                }
+                apply_op(app, op, outcome, redraw);
+                if was_suppressed {
+                    app.suppress_cross_deck_hover_on_focus();
+                }
+            };
 
         // Open Capsule Radials absorb wheel/trackpad scroll 100% as a no-op.
         if matches!(frame.overlay, Some(OverlayView::Radial(_))) || app.radial().is_some() {
@@ -78,7 +97,7 @@ impl PointerController {
             }
             let steps = if dy.abs() >= dx.abs() { dy } else { dx };
             let factor = WHEEL_ZOOM_BASE_FACTOR.powf(steps);
-            apply_op(
+            apply_wheel_op(
                 app,
                 PointerOp::ZoomDeckHorizontal { deck, factor },
                 &mut outcome,
@@ -99,7 +118,7 @@ impl PointerController {
             }
             let steps = if dy.abs() >= dx.abs() { dy } else { dx };
             let factor = WHEEL_ZOOM_BASE_FACTOR.powf(steps);
-            apply_op(
+            apply_wheel_op(
                 app,
                 PointerOp::ZoomDeckVertical { deck, factor },
                 &mut outcome,
@@ -134,7 +153,7 @@ impl PointerController {
         // Sample waveform pans continuously in frames even on sub-line trackpad deltas.
         if !overlay_open && deck == DeckKind::Sample {
             self.wheel_accum = [0.0, 0.0];
-            apply_op(
+            apply_wheel_op(
                 app,
                 PointerOp::ScrollDeck {
                     deck,
@@ -169,7 +188,7 @@ impl PointerController {
         self.wheel_accum[1] -= sy;
 
         if sx.abs() >= 1.0 || sy.abs() >= 1.0 {
-            apply_op(
+            apply_wheel_op(
                 app,
                 PointerOp::ScrollDeck {
                     deck,

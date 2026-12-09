@@ -73,6 +73,7 @@ pub(super) enum SamplerSourceChoice {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum KitSourceChoice {
     Blank,
+    BlankSynth,
     Preset(String),
     Folder,
 }
@@ -1569,7 +1570,7 @@ impl WorkflowDraft {
         match sound.rack_template {
             RackTemplate::Synth | RackTemplate::Modular => fields.push(Preset),
             RackTemplate::Sampler => fields.push(Sample),
-            RackTemplate::Kit => {
+            RackTemplate::Kit | RackTemplate::SynthKit => {
                 fields.push(KitSource);
                 if sound.kit_source == KitSourceChoice::Folder {
                     fields.push(SampleFolder);
@@ -2182,6 +2183,18 @@ impl WorkflowDraft {
         } else {
             false
         }
+    }
+
+    pub(crate) fn select_field_index(&mut self, project: &Project, index: usize) -> bool {
+        let fields = self.fields();
+        let Some(&field) = fields.get(index) else {
+            return false;
+        };
+        if field != self.field {
+            self.enter(project, field);
+        }
+        self.input.error = None;
+        true
     }
 
     pub(crate) fn select_candidate_row(&mut self, project: &Project, row: usize) -> bool {

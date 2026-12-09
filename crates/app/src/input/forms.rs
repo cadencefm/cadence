@@ -18,7 +18,12 @@ impl App {
             .overlays
             .take_authoring()
             .context("Authoring draft missing")?;
-        match draft.handle_key(self.doc.project(), key) {
+        let prev_field = draft.active_field();
+        let out = draft.handle_key(self.doc.project(), key);
+        if draft.active_field() != prev_field {
+            self.help_ui.draft_scroll_offset = None;
+        }
+        match out {
             DraftOutcome::Continue => {
                 self.overlays
                     .open_sheet(crate::state::ActiveOverlay::Authoring { draft, origin });

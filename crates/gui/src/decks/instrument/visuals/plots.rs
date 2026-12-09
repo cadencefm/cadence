@@ -570,6 +570,7 @@ pub(super) struct SamplerPlotSpec<'a> {
     pub loop_mode: SampleLoopMode,
     pub loop_start: f32,
     pub loop_end: f32,
+    pub quick_card: bool,
 }
 
 pub(super) fn draw_sampler_plot(
@@ -588,6 +589,7 @@ pub(super) fn draw_sampler_plot(
         loop_mode,
         loop_start,
         loop_end,
+        quick_card,
     } = *spec;
 
     dl.with_clip(plot, |dl| {
@@ -596,9 +598,14 @@ pub(super) fn draw_sampler_plot(
             theme.grid_line(false),
         );
         if peaks.is_empty() {
+            let prompt = if quick_card {
+                "Click header or press Cmd/Ctrl+B to browse"
+            } else {
+                "Click Sample below or press Cmd/Ctrl+B to browse"
+            };
             dl.text(
                 plot,
-                "Click Sample below or press Cmd/Ctrl+B to browse",
+                prompt,
                 theme.font.small - 1.0,
                 false,
                 theme.text.muted,

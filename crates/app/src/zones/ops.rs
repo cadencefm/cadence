@@ -27,6 +27,7 @@ pub(crate) enum AddZoneTemplate {
     BlankSampler,
     SynthPad,
     BlankModular,
+    BlankSynthKit,
 }
 
 fn default_synth_pad_zone(zone_id: u16, name: String, midi: u8) -> RackZone {
@@ -179,7 +180,90 @@ impl App {
         instrument_id: Id,
         template: AddZoneTemplate,
     ) -> Result<Outcome> {
-        let rack = self.clone_rack_patch(instrument_id)?;
+        let mut rack = self.clone_rack_patch(instrument_id)?;
+        if template == AddZoneTemplate::BlankSynthKit {
+            let untouched_single_blank = rack.zones.len() == 1 && {
+                let z = &rack.zones[0];
+                let only_out =
+                    z.modules.len() == 1 && matches!(z.modules[0].kind, ModuleKind::Out(_));
+                let blank_sample = z.name == "Zone 1"
+                    && z.modules.len() == 2
+                    && z.modules
+                        .iter()
+                        .any(|m| matches!(&m.kind, ModuleKind::Sampler(s) if s.path.is_none()));
+                only_out || blank_sample
+            };
+            let starter = RackPatch::default_synth_kit();
+            if untouched_single_blank {
+                let out = self.commit(
+                    vec![Edit::UpdateRackPatch {
+                        id: instrument_id,
+                        rack: starter,
+                    }],
+                    "Seeded Blank Synth Kit (BD, SD, CH, OH)".into(),
+                )?;
+                self.rack_ui.zone_cursor = 0;
+                self.rack_ui.panel_slot = 0;
+                self.rack_ui.patchbay_cable_id = None;
+                if let Some(r) = self.instrument(instrument_id).map(|i| i.rack.clone()) {
+                    self.clamp_rack_state(&r);
+                }
+                let count = self.control_descriptors().len();
+                self.control_cursor = self.control_cursor.min(count.saturating_sub(1));
+                return Ok(out);
+            }
+            ensure!(
+                rack.zones.len() + starter.zones.len() <= MAX_ZONES,
+                "Rack needs {} free zone slots (maximum {MAX_ZONES} zones)",
+                starter.zones.len()
+            );
+            let next_choke = rack
+                .zones
+                .iter()
+                .filter_map(|z| z.choke_group)
+                .max()
+                .unwrap_or(0)
+                .saturating_add(1)
+                .max(1);
+            let first_new_idx = rack.zones.len();
+            let mut edits = Vec::with_capacity(starter.zones.len());
+            for mut sz in starter.zones {
+                let zid = rack.next_zone_id();
+                sz.id = zid;
+                sz.name = crate::unique_name(
+                    &sz.name,
+                    rack.zones.iter().map(|z| z.name.as_str()),
+                    Some(32),
+                );
+                let midi_taken = rack
+                    .zones
+                    .iter()
+                    .any(|z| z.low_midi <= sz.root_midi && sz.root_midi <= z.high_midi);
+                if midi_taken {
+                    let note = next_free_midi(&rack);
+                    sz.set_midi_bounds(note, note, Some(note));
+                }
+                if sz.choke_group.is_some() {
+                    sz.choke_group = Some(next_choke);
+                }
+                rack.zones.push(sz.clone());
+                edits.push(Edit::AddRackZone {
+                    instrument: instrument_id,
+                    zone: sz,
+                    index: None,
+                });
+            }
+            let out = self.commit(edits, "Added Blank Synth Kit zones (BD, SD, CH, OH)".into())?;
+            self.rack_ui.zone_cursor = first_new_idx;
+            self.rack_ui.panel_slot = 0;
+            self.rack_ui.patchbay_cable_id = None;
+            if let Some(r) = self.instrument(instrument_id).map(|i| i.rack.clone()) {
+                self.clamp_rack_state(&r);
+            }
+            let count = self.control_descriptors().len();
+            self.control_cursor = self.control_cursor.min(count.saturating_sub(1));
+            return Ok(out);
+        }
         ensure!(
             rack.zones.len() < MAX_ZONES,
             "Rack already has the maximum {MAX_ZONES} zones"
@@ -229,6 +313,7 @@ impl App {
                 }
                 (z, "Blank Modular")
             }
+            AddZoneTemplate::BlankSynthKit => unreachable!("handled above"),
         };
         let zname = zone.name.clone();
         let new_idx = rack.zones.len();

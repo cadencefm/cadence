@@ -33,7 +33,8 @@ pub(super) fn cursor_for_target(target: HitTarget, frame: &FrameView) -> Pointer
             | ArrangeHit::SectionBand { .. }
             | ArrangeHit::LaneHeader { .. }
             | ArrangeHit::LaneMute { .. }
-            | ArrangeHit::LaneSolo { .. } => PointerCursorKind::Pointer,
+            | ArrangeHit::LaneSolo { .. }
+            | ArrangeHit::EmptyCreate => PointerCursorKind::Pointer,
             ArrangeHit::Placement { .. } => PointerCursorKind::Grab,
             ArrangeHit::PlacementResizeRight { .. } => PointerCursorKind::EwResize,
             ArrangeHit::TimelineBody | ArrangeHit::LaneTimelineRow { .. } => {
@@ -117,9 +118,10 @@ pub(super) fn cursor_for_target(target: HitTarget, frame: &FrameView) -> Pointer
             BankHit::SectionsPane | BankHit::LaunchPane | BankHit::MaterialPane => {
                 PointerCursorKind::Default
             }
-            BankHit::SectionPill(_) | BankHit::LaunchSlot { .. } | BankHit::MaterialRow(_) => {
-                PointerCursorKind::Pointer
-            }
+            BankHit::SectionPill(_)
+            | BankHit::LaunchSlot { .. }
+            | BankHit::MaterialRow(_)
+            | BankHit::EmptyCreate { .. } => PointerCursorKind::Pointer,
         },
         HitTarget::Graph(h) => match h {
             GraphHit::Canvas => PointerCursorKind::Default,
@@ -151,6 +153,7 @@ pub(super) fn cursor_for_target(target: HitTarget, frame: &FrameView) -> Pointer
             OverlayHit::Tab(_)
             | OverlayHit::Search
             | OverlayHit::Row(_)
+            | OverlayHit::FieldRow(_)
             | OverlayHit::ActionButton(_) => PointerCursorKind::Pointer,
         },
         HitTarget::Radial(h) => match h {

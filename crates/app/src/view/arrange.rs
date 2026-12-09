@@ -673,7 +673,15 @@ impl App {
                     max_midi.saturating_add(2).min(127),
                 )
             } else {
-                let center = self.arrange_ui.pitch_anchor.unwrap_or(key_root);
+                let kit_center = self
+                    .selected_lane_object()
+                    .and_then(|l| crate::navigation::kit_zone_layout(project, l.instrument))
+                    .map(|k| k.center_midi);
+                let center = self
+                    .arrange_ui
+                    .pitch_anchor
+                    .or(kit_center)
+                    .unwrap_or(key_root);
                 (
                     center.saturating_sub(12),
                     center.saturating_add(12).min(127),

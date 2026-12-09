@@ -182,6 +182,7 @@ const CANONICAL_EXAMPLES: &[&str] = &[
     "iron-circuit",
     "fivefold-live",
     "material-lab",
+    "drum-machines",
 ];
 
 #[test]
@@ -667,6 +668,21 @@ fn all_showcase_examples_and_fivefold_take_pass_signal_hygiene() {
             )
         });
 
+        let h_drums = s.spawn(|| {
+            let dm_start = if cfg!(debug_assertions) {
+                384_u64
+            } else {
+                0_u64
+            };
+            (
+                HygieneExpectation {
+                    name: "drum-machines",
+                    tail: TailExpectation::Looping,
+                },
+                measure_example_window("examples/drum-machines/project.json", dm_start, None, sr),
+            )
+        });
+
         vec![
             h_demo.join().unwrap(),
             h_shared.join().unwrap(),
@@ -676,6 +692,7 @@ fn all_showcase_examples_and_fivefold_take_pass_signal_hygiene() {
             h_lab.join().unwrap(),
             h_fivefold.join().unwrap(),
             h_take.join().unwrap(),
+            h_drums.join().unwrap(),
         ]
     });
 
@@ -1350,4 +1367,278 @@ fn mixed_meter_sections_and_sub_step_offsets_render_with_exact_timing() {
         max_diff > 1000,
         "nudging sub-step offset 0.5 -> 0.25 must audibly shift transient (max_diff={max_diff})"
     );
+}
+
+fn radix2_fft_magnitudes(samples: &[f64]) -> Vec<f64> {
+    let n = samples.len();
+    assert!(n.is_power_of_two());
+    let mut re = samples.to_vec();
+    let mut im = vec![0.0_f64; n];
+
+    let mut j = 0usize;
+    for i in 1..n {
+        let mut bit = n >> 1;
+        while j & bit != 0 {
+            j ^= bit;
+            bit >>= 1;
+        }
+        j ^= bit;
+        if i < j {
+            re.swap(i, j);
+            im.swap(i, j);
+        }
+    }
+
+    let mut len = 2usize;
+    while len <= n {
+        let half = len / 2;
+        let ang = -2.0 * std::f64::consts::PI / (len as f64);
+        let wlen_re = ang.cos();
+        let wlen_im = ang.sin();
+        for i in (0..n).step_by(len) {
+            let mut w_re = 1.0_f64;
+            let mut w_im = 0.0_f64;
+            for k in 0..half {
+                let u_re = re[i + k];
+                let u_im = im[i + k];
+                let v_re = re[i + k + half] * w_re - im[i + k + half] * w_im;
+                let v_im = re[i + k + half] * w_im + im[i + k + half] * w_re;
+                re[i + k] = u_re + v_re;
+                im[i + k] = u_im + v_im;
+                re[i + k + half] = u_re - v_re;
+                im[i + k + half] = u_im - v_im;
+                let next_re = w_re * wlen_re - w_im * wlen_im;
+                let next_im = w_re * wlen_im + w_im * wlen_re;
+                w_re = next_re;
+                w_im = next_im;
+            }
+        }
+        len <<= 1;
+    }
+
+    (0..=n / 2)
+        .map(|k| (re[k] * re[k] + im[k] * im[k]).sqrt() + 1e-12)
+        .collect()
+}
+
+#[test]
+fn factory_synth_drum_kits_satisfy_module_budgets_crash_acoustics_choke_and_multistyle_grooves() {
+    use cadence_core::material::{InstrumentInstance, Lane, Node, NodeBody, Placement, Project};
+    use cadence_core::mixer::{Channel, ChannelKind};
+    use cadence_core::music::NoteEvent;
+    use cadence_core::presets::PresetCatalog;
+    use cadence_core::rack::drum_midi;
+
+    let root = repo_root();
+    let catalog = PresetCatalog::from_roots(&[root.join("presets")]);
+
+    // 1. Verify lean module budgets, zone counts, and 16 panel pins across all 3 overhauled synth kits.
+    let mut kits = Vec::new();
+    for (slug, expected_zones, max_modules) in [
+        ("tr-909-synth", 11usize, 120usize),
+        ("tr-808-synth", 16usize, 140usize),
+        ("edm-kit-synth", 11usize, 120usize),
+    ] {
+        let entry = catalog
+            .entries()
+            .iter()
+            .find(|e| e.id == slug)
+            .unwrap_or_else(|| panic!("missing synth kit preset {slug}"));
+        entry.patch.validate().expect("validate synth kit patch");
+        assert_eq!(entry.patch.zones.len(), expected_zones, "{slug} zone count");
+        assert_eq!(entry.patch.panel_pins.len(), 16, "{slug} panel_pins");
+        let total_modules: usize = entry.patch.zones.iter().map(|z| z.modules.len()).sum();
+        assert!(
+            total_modules <= max_modules,
+            "{slug} exceeded module cap: {total_modules} > {max_modules}"
+        );
+        kits.push((slug, entry.patch.clone()));
+    }
+
+    let render_kit_events = |rack: cadence_core::rack::RackPatch,
+                             events: Vec<NoteEvent>,
+                             steps: u32,
+                             sr: u32|
+     -> (RenderReport, Vec<f64>) {
+        let mut proj = Project::empty();
+        proj.bpm = 120.0;
+        proj.bars = 4;
+        let mut ch = Channel::new(1, ChannelKind::Audio, "Kit");
+        ch.strip.gain = 0.85;
+        proj.mixer.channels.push(ch);
+        proj.mixer.master.strip.gain = 0.90;
+        proj.instruments.push(InstrumentInstance {
+            id: 2,
+            name: "Kit".into(),
+            channel: 1,
+            rack,
+        });
+        proj.nodes.push(Node::named(
+            3,
+            "Test",
+            NodeBody::Notes {
+                length_steps: steps,
+                events,
+            },
+        ));
+        let mut lane = Lane::new(4, "Kit", 2);
+        lane.placements.push(Placement::new(5, 3, 0, steps));
+        proj.lanes.push(lane);
+        let score = proj.compile().expect("compile kit test project");
+        let (rep, pcm) = render_schedule_pcm(&[(0, &score)], 0, u64::from(steps), Vec::new(), sr)
+            .expect("render kit pcm");
+        let mono: Vec<f64> = pcm
+            .iter()
+            .map(|f| f[0] as f64 / (i16::MAX as f64))
+            .collect();
+        (rep, mono)
+    };
+
+    // 2. TR-909 Synth CR Crash (MIDI 44) acoustic & spectral quality:
+    //    - Monotonic multi-window RMS decay without a 495ms hold plateau
+    //    - 1-12 kHz spectral flatness >= 0.25 across body (150ms) and tail (550ms)
+    //    - Spectral centroid >= 8.0 kHz
+    let sr_crash = 48_000u32;
+    let rack_909 = kits[0].1.clone();
+    let (rep_cr, mono_cr) = render_kit_events(
+        rack_909,
+        vec![NoteEvent::midi(0, drum_midi::CB_OR_CR)
+            .with_velocity(0.92)
+            .with_gate(1.0)],
+        16,
+        sr_crash,
+    );
+    assert_eq!(rep_cr.output.full_scale_samples, 0);
+    let window_rms = |t0_ms: usize, t1_ms: usize| -> f64 {
+        let i0 = t0_ms * (sr_crash as usize) / 1000;
+        let i1 = (t1_ms * (sr_crash as usize) / 1000).min(mono_cr.len());
+        let slice = &mono_cr[i0..i1];
+        (slice.iter().map(|x| x * x).sum::<f64>() / (slice.len() as f64)).sqrt()
+    };
+    let rms_0_120 = window_rms(0, 120);
+    let rms_200_320 = window_rms(200, 320);
+    let rms_450_570 = window_rms(450, 570);
+    assert!(
+        rms_0_120 > rms_200_320 * 1.5 && rms_200_320 > rms_450_570 * 1.8,
+        "909 CR must decay monotonically without a hold plateau: rms(0..120ms)={rms_0_120:.4}, rms(200..320ms)={rms_200_320:.4}, rms(450..570ms)={rms_450_570:.4}"
+    );
+
+    let n_fft = 4096usize;
+    for (label, start_ms) in [("body 150ms", 150usize), ("tail 550ms", 550usize)] {
+        let i0 = start_ms * (sr_crash as usize) / 1000;
+        let windowed: Vec<f64> = (0..n_fft)
+            .map(|i| {
+                let s = mono_cr.get(i0 + i).copied().unwrap_or(0.0);
+                let w = 0.5
+                    * (1.0
+                        - (2.0 * std::f64::consts::PI * (i as f64) / ((n_fft - 1) as f64)).cos());
+                s * w
+            })
+            .collect();
+        let mag = radix2_fft_magnitudes(&windowed);
+        let mut weighted_freq = 0.0_f64;
+        let mut total_mag = 0.0_f64;
+        let mut band_powers = Vec::new();
+        for (k, &m) in mag.iter().enumerate() {
+            let freq = (k as f64) * (sr_crash as f64) / (n_fft as f64);
+            weighted_freq += freq * m;
+            total_mag += m;
+            if (1_000.0..=12_000.0).contains(&freq) {
+                band_powers.push(m * m);
+            }
+        }
+        let centroid = weighted_freq / total_mag.max(1e-12);
+        let mean_log = band_powers.iter().map(|p| p.ln()).sum::<f64>() / (band_powers.len() as f64);
+        let arith_mean = band_powers.iter().sum::<f64>() / (band_powers.len() as f64);
+        let flatness = mean_log.exp() / arith_mean.max(1e-24);
+        assert!(
+            flatness >= 0.25,
+            "909 CR [{label}] 1-12 kHz spectral flatness {flatness:.3} < 0.25 (comb whistle risk)"
+        );
+        assert!(
+            centroid >= 8_000.0,
+            "909 CR [{label}] spectral centroid {centroid:.1} Hz < 8000 Hz"
+        );
+    }
+
+    // 3. Clean CH (MIDI 42) -> OH (MIDI 46) choke group 1 attenuation across all 3 synth kits.
+    let sr_choke = 24_000u32;
+    let step_frames = 3_000usize; // 120 BPM -> 0.125s per 16th step = 3000 frames @ 24 kHz
+    for (slug, patch) in &kits {
+        let (_, open_mono) = render_kit_events(
+            patch.clone(),
+            vec![NoteEvent::midi(0, drum_midi::OH)
+                .with_velocity(0.90)
+                .with_gate(1.0)],
+            8,
+            sr_choke,
+        );
+        let (_, choked_mono) = render_kit_events(
+            patch.clone(),
+            vec![
+                NoteEvent::midi(0, drum_midi::OH)
+                    .with_velocity(0.90)
+                    .with_gate(1.0),
+                NoteEvent::midi(1, drum_midi::CH)
+                    .with_velocity(0.85)
+                    .with_gate(0.5),
+            ],
+            8,
+            sr_choke,
+        );
+        // Compare post-CH-decay tail energy across 195ms..338ms (~1.55..2.7 steps):
+        let tail_start = (step_frames * 31) / 20;
+        let tail_end = (step_frames * 27) / 10;
+        let rms_open = (open_mono[tail_start..tail_end]
+            .iter()
+            .map(|x| x * x)
+            .sum::<f64>()
+            / ((tail_end - tail_start) as f64))
+            .sqrt();
+        let rms_choked = (choked_mono[tail_start..tail_end]
+            .iter()
+            .map(|x| x * x)
+            .sum::<f64>()
+            / ((tail_end - tail_start) as f64))
+            .sqrt();
+        assert!(
+            rms_open > 0.0004 && rms_choked < rms_open * 0.08,
+            "{slug}: CH must choke OH tail cleanly (rms_open={rms_open:.5}, rms_choked={rms_choked:.5})"
+        );
+    }
+
+    // 4. Multi-style groove renders across all 4 sections of `examples/drum-machines/project.json`
+    //    (`909 Warehouse`, `808 Electro`, `Club Break`, `Machine Jam`).
+    let sr_groove = 24_000u32;
+    for (sec_name, start_step) in [
+        ("909 Warehouse", 0_u64),
+        ("808 Electro", 128_u64),
+        ("Club Break", 256_u64),
+        ("Machine Jam", 384_u64),
+    ] {
+        let rep = measure_example_window(
+            "examples/drum-machines/project.json",
+            start_step,
+            Some(64),
+            sr_groove,
+        );
+        assert_eq!(
+            rep.output.full_scale_samples, 0,
+            "{sec_name}: clipped samples detected"
+        );
+        for ch in 0..2 {
+            assert!(rep.output.peak[ch].is_finite() && rep.output.rms[ch].is_finite());
+            assert!(
+                rep.output.dc[ch].abs() < 0.005,
+                "{sec_name}: ch {ch} DC {:.6} >= 0.005",
+                rep.output.dc[ch]
+            );
+            assert!(
+                rep.output.peak[ch] > 0.20 && rep.output.rms[ch] > 0.02,
+                "{sec_name}: expected healthy groove dynamics on ch {ch}, got peak={:.4} rms={:.4}",
+                rep.output.peak[ch],
+                rep.output.rms[ch]
+            );
+        }
+    }
 }

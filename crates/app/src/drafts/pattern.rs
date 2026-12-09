@@ -1382,6 +1382,22 @@ impl Draft {
         }
     }
 
+    pub(crate) fn active_field(&self) -> DraftField {
+        self.field
+    }
+
+    pub(crate) fn select_field_index(&mut self, project: &Project, index: usize) -> bool {
+        let fields = self.fields();
+        let Some(&field) = fields.get(index) else {
+            return false;
+        };
+        if field != self.field {
+            self.enter(field, project);
+        }
+        self.input.error = None;
+        true
+    }
+
     pub(crate) fn select_candidate_row(&mut self, project: &Project, row: usize) -> bool {
         if self.field.is_choice() {
             let options = self.choices();

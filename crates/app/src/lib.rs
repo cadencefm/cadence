@@ -1273,7 +1273,18 @@ impl App {
     }
     #[inline]
     pub fn set_hovered_context(&mut self, hovered: Option<pointer::HoveredContext>) {
+        if hovered.is_some() {
+            self.view_state.hover_suppressed_until_move = false;
+        }
         self.view_state.hovered = hovered;
+    }
+    #[inline]
+    pub fn is_hover_suppressed_until_move(&self) -> bool {
+        self.view_state.hover_suppressed_until_move
+    }
+    #[inline]
+    pub fn clear_hover_suppression(&mut self) {
+        self.view_state.hover_suppressed_until_move = false;
     }
     pub fn ui_mode_kind(&self) -> view::UiModeKind {
         match self.overlays.top() {
@@ -1988,6 +1999,7 @@ impl App {
     /// and exiting active step-insert mode (preserving Jam for preview browsers).
     pub(crate) fn open_sheet_overlay(&mut self, overlay: ActiveOverlay) {
         self.input.count = None;
+        self.help_ui.draft_scroll_offset = None;
         if !matches!(overlay, ActiveOverlay::Help | ActiveOverlay::Tutorial)
             && self.input.workspace_mode == crate::state::WorkspaceMode::Insert
         {

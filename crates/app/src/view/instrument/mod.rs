@@ -1651,7 +1651,12 @@ impl App {
             let total_steps = placement.length_steps.clamp(1, OBJECT_PREVIEW_MAX_STEPS);
             let (fallback_root, fallback_scale) = project.key_at(u64::from(self.arrange_ui.step));
             let pf = cadence_core::music::key_prefers_flats(fallback_root, fallback_scale);
-            let (min_midi, max_midi) = preview_pitch_range(&[], fallback_root);
+            let kit_center = project
+                .lane(block.lane)
+                .and_then(|l| crate::navigation::kit_zone_layout(project, l.instrument))
+                .map(|k| k.center_midi);
+            let (min_midi, max_midi) =
+                preview_pitch_range(&[], kit_center.unwrap_or(fallback_root));
             let hi = max_midi.max(min_midi.saturating_add(1));
             let mid = ((u16::from(min_midi) + u16::from(hi)) / 2) as u8;
             return ObjectPreviewView {
@@ -1776,7 +1781,11 @@ impl App {
         let (fallback_root, fallback_scale) =
             project.key_for(u64::from(window_start), conductor_owner);
         let pf = cadence_core::music::key_prefers_flats(fallback_root, fallback_scale);
-        let (min_midi, max_midi) = preview_pitch_range(&notes, fallback_root);
+        let kit_center = project
+            .lane(block.lane)
+            .and_then(|l| crate::navigation::kit_zone_layout(project, l.instrument))
+            .map(|k| k.center_midi);
+        let (min_midi, max_midi) = preview_pitch_range(&notes, kit_center.unwrap_or(fallback_root));
         let note_label = format_note_count(notes.len());
         let header = if window_steps < audible_len {
             let bar = bar_map.bar_at_step(u64::from(window_start)).bar + 1;
@@ -1839,7 +1848,11 @@ impl App {
     fn build_lane_preview(&self, lane: &Lane, snapshot: &AudioSnapshot) -> ObjectPreviewView {
         let project = self.project();
         let Some((_, node_id)) = self.lane_representative_chain(lane.id) else {
-            let fallback_root = project.key_at(u64::from(self.arrange_ui.step)).0;
+            let fallback_root = crate::navigation::kit_zone_layout(project, lane.instrument)
+                .map_or_else(
+                    || project.key_at(u64::from(self.arrange_ui.step)).0,
+                    |k| k.center_midi,
+                );
             let meter = project.time_signature_at(u64::from(self.arrange_ui.step));
             let (min_midi, max_midi) = preview_pitch_range(&[], fallback_root);
             let hi = max_midi.max(min_midi.saturating_add(1));
@@ -1931,7 +1944,9 @@ impl App {
 
         let (fallback_root, fallback_scale) = project.key_at(song_origin);
         let pf = cadence_core::music::key_prefers_flats(fallback_root, fallback_scale);
-        let (min_midi, max_midi) = preview_pitch_range(&notes, fallback_root);
+        let kit_center =
+            crate::navigation::kit_zone_layout(project, lane.instrument).map(|k| k.center_midi);
+        let (min_midi, max_midi) = preview_pitch_range(&notes, kit_center.unwrap_or(fallback_root));
         let note_label = format_note_count(notes.len());
         let header = if period > u64::from(OBJECT_PREVIEW_MAX_STEPS) {
             format!("LIVE PREVIEW · {total_steps}/{period} steps · {note_label}")

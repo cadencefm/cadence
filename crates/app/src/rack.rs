@@ -509,7 +509,7 @@ impl App {
             if let Some(m) = zone.module(mid) {
                 let attached = module_attached_cables(zone, mid).len();
                 self.status = format!(
-                    "Patchbay · {col_title} · {} ({}) · {attached} cable{} · c patch · Enter panel",
+                    "Patchbay · {col_title} · {} ({}) · {attached} cable{} · Drag port to patch · Enter panel",
                     m.name,
                     m.kind.tag().short_badge(),
                     if attached == 1 { "" } else { "s" }
@@ -740,7 +740,7 @@ impl App {
                 instrument: instrument_id,
                 zone: zone_id,
             }],
-            format!("Removed zone '{zname}' (z{zone_id}) · u restores"),
+            format!("Removed zone '{zname}' (z{zone_id}) · Cmd/Ctrl+Z undoes"),
         )?;
         let new_len = self
             .instrument(instrument_id)
@@ -851,7 +851,7 @@ impl App {
                 zone: zone_id,
                 module: module_id,
             }],
-            format!("Removed module '{name}' (m{module_id}) · u restores"),
+            format!("Removed module '{name}' (m{module_id}) · Cmd/Ctrl+Z undoes"),
         )?;
         if let Some(updated_zone) = self
             .instrument(instrument)
@@ -962,7 +962,7 @@ impl App {
                 zone: zone_id,
                 cable: cable_id,
             }],
-            format!("Cut cable c{cable_id} · u restores"),
+            format!("Cut cable c{cable_id} · Cmd/Ctrl+Z undoes"),
         )?;
         if self.rack_ui.patchbay_cable_id == Some(cable_id) {
             self.rack_ui.patchbay_cable_id = None;
@@ -1068,7 +1068,7 @@ impl App {
         let out = self.commit(
             vec![Edit::UnpinPanelControl { instrument, index }],
             format!(
-                "Unpinned control #{} from Quick Panel · u restores",
+                "Unpinned control #{} from Quick Panel · Cmd/Ctrl+Z undoes",
                 index + 1
             ),
         )?;
@@ -1648,7 +1648,13 @@ mod tests {
         assert_eq!(pb.engine_label, "RACK");
         assert_eq!(pb.active_category, "All");
         assert_eq!(pb.categories.len(), 6);
-        for bare_name in ["Init Synth", "Blank Sampler", "Blank Kit", "Blank Modular"] {
+        for bare_name in [
+            "Init Synth",
+            "Blank Sampler",
+            "Blank Kit",
+            "Blank Synth Kit",
+            "Blank Modular",
+        ] {
             assert!(
                 pb.items.iter().any(|i| i.name == bare_name),
                 "missing bare default '{bare_name}'"
@@ -2069,10 +2075,10 @@ mod tests {
         assert_eq!(app.instrument(inst_id).unwrap().rack.zones[0].root_midi, 60);
 
         // 2. `c` opens `"Add Zone…"` picker supporting Blank Sampler (1), Synth Pad (2), Blank Modular (3),
-        //    Sample Browser (4), From Preset (5), Load Preset into Active Zone (6), Import Folder (7).
+        //    Sample Browser (4), From Preset (5), Load Preset into Active Zone (6), Import Folder (7), Blank Synth Kit (8).
         app.press_keys(["c"]).unwrap();
         assert_eq!(app.mode_name(), "PICK");
-        assert_eq!(app.picker_view().unwrap().items.len(), 7);
+        assert_eq!(app.picker_view().unwrap().items.len(), 8);
         app.press_keys(["2"]).unwrap(); // Synth Pad
         assert_eq!(app.instrument(inst_id).unwrap().rack.zones.len(), 2);
         app.press_keys(["c", "3"]).unwrap(); // Blank Modular

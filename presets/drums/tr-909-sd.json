@@ -24,7 +24,7 @@
         "modules": [
           {
             "id": 1,
-            "name": "Body A",
+            "name": "Shell Lo",
             "kind": {
               "type": "vco",
               "waveform": "triangle",
@@ -32,9 +32,9 @@
               "fine_cents": 0.0,
               "pulse_width": 0.5,
               "phase_deg": 0.0,
-              "level": 0.94,
+              "level": 0.92,
               "pitch_tracking": "fixed",
-              "fixed_hz": 148.0246,
+              "fixed_hz": 162.0,
               "unison_voices": 1,
               "unison_detune_cents": 0.0,
               "unison_width": 0.0
@@ -42,7 +42,7 @@
           },
           {
             "id": 2,
-            "name": "Body B",
+            "name": "Shell Hi",
             "kind": {
               "type": "vco",
               "waveform": "triangle",
@@ -50,9 +50,9 @@
               "fine_cents": 0.0,
               "pulse_width": 0.5,
               "phase_deg": 0.0,
-              "level": 0.3,
+              "level": 0.58,
               "pitch_tracking": "fixed",
-              "fixed_hz": 211.282,
+              "fixed_hz": 296.0,
               "unison_voices": 1,
               "unison_detune_cents": 0.0,
               "unison_width": 0.0
@@ -60,13 +60,13 @@
           },
           {
             "id": 3,
-            "name": "Body PEnv",
+            "name": "Snap Pitch",
             "kind": {
               "type": "env",
               "mode": "hold_decay",
               "attack_ms": 0.1,
-              "hold_ms": 3.2,
-              "decay_ms": 62.0,
+              "hold_ms": 2.0,
+              "decay_ms": 28.0,
               "sustain": 0.0,
               "release_ms": 20.0,
               "trigger_mode": "one_shot",
@@ -77,156 +77,50 @@
           },
           {
             "id": 4,
-            "name": "Body LP6",
+            "name": "Shell Env",
             "kind": {
-              "type": "filter",
-              "mode": "low_pass_6",
-              "cutoff_hz": 900.0,
-              "resonance": 0.0,
-              "drive": 0.0,
-              "key_tracking": 0.0,
-              "vel_amount": 0.0,
-              "mix": 1.0
+              "type": "env",
+              "mode": "adsr",
+              "attack_ms": 0.2,
+              "hold_ms": 0.0,
+              "decay_ms": 155.0,
+              "sustain": 0.0,
+              "release_ms": 20.0,
+              "trigger_mode": "one_shot",
+              "delay_ms": 0.0,
+              "bursts": 1,
+              "burst_spacing_ms": 10.0
             }
           },
           {
             "id": 5,
-            "name": "Body FEnv",
+            "name": "Shell VCA",
             "kind": {
-              "type": "env",
-              "mode": "adsr",
-              "attack_ms": 1.0,
-              "hold_ms": 0.0,
-              "decay_ms": 30.0,
-              "sustain": 0.0,
-              "release_ms": 50.0,
-              "trigger_mode": "one_shot",
-              "delay_ms": 0.0,
-              "bursts": 1,
-              "burst_spacing_ms": 10.0
+              "type": "vca",
+              "gain": 1.0,
+              "bias": 0.0
             }
           },
           {
             "id": 6,
-            "name": "Body Env",
-            "kind": {
-              "type": "env",
-              "mode": "adsr",
-              "attack_ms": 2.0,
-              "hold_ms": 0.0,
-              "decay_ms": 165.0,
-              "sustain": 0.0,
-              "release_ms": 20.0,
-              "trigger_mode": "one_shot",
-              "delay_ms": 0.0,
-              "bursts": 1,
-              "burst_spacing_ms": 10.0
-            }
-          },
-          {
-            "id": 7,
-            "name": "Body VCA",
-            "kind": {
-              "type": "vca",
-              "gain": 1.0,
-              "bias": 0.0
-            }
-          },
-          {
-            "id": 8,
-            "name": "Snap VCO",
-            "kind": {
-              "type": "vco",
-              "waveform": "triangle",
-              "tune_semitones": 0.0,
-              "fine_cents": 0.0,
-              "pulse_width": 0.5,
-              "phase_deg": 0.0,
-              "level": 0.92,
-              "pitch_tracking": "fixed",
-              "fixed_hz": 337.3322,
-              "unison_voices": 1,
-              "unison_detune_cents": 0.0,
-              "unison_width": 0.0
-            }
-          },
-          {
-            "id": 9,
-            "name": "Snap PEnv",
-            "kind": {
-              "type": "env",
-              "mode": "hold_decay",
-              "attack_ms": 0.1,
-              "hold_ms": 2.5,
-              "decay_ms": 18.0,
-              "sustain": 0.0,
-              "release_ms": 20.0,
-              "trigger_mode": "one_shot",
-              "delay_ms": 0.0,
-              "bursts": 1,
-              "burst_spacing_ms": 10.0
-            }
-          },
-          {
-            "id": 10,
-            "name": "Snap LP6",
-            "kind": {
-              "type": "filter",
-              "mode": "low_pass_6",
-              "cutoff_hz": 1400.0,
-              "resonance": 0.0,
-              "drive": 0.0,
-              "key_tracking": 0.0,
-              "vel_amount": 0.0,
-              "mix": 1.0
-            }
-          },
-          {
-            "id": 11,
-            "name": "Snap Env",
-            "kind": {
-              "type": "env",
-              "mode": "adsr",
-              "attack_ms": 1.6,
-              "hold_ms": 0.0,
-              "decay_ms": 26.0,
-              "sustain": 0.0,
-              "release_ms": 10.0,
-              "trigger_mode": "one_shot",
-              "delay_ms": 0.0,
-              "bursts": 1,
-              "burst_spacing_ms": 10.0
-            }
-          },
-          {
-            "id": 12,
-            "name": "Snap VCA",
-            "kind": {
-              "type": "vca",
-              "gain": 1.0,
-              "bias": 0.0
-            }
-          },
-          {
-            "id": 13,
-            "name": "Wire Noise",
+            "name": "Snappy Wire",
             "kind": {
               "type": "noise",
               "color": "white",
-              "highpass_hz": 5200.0,
-              "lowpass_hz": 9200.0,
+              "highpass_hz": 1450.0,
+              "lowpass_hz": 11500.0,
               "level": 1.0
             }
           },
           {
-            "id": 14,
-            "name": "Wire Atk",
+            "id": 7,
+            "name": "Snappy Env",
             "kind": {
               "type": "env",
-              "mode": "adsr",
-              "attack_ms": 1.6,
-              "hold_ms": 0.0,
-              "decay_ms": 110.0,
+              "mode": "hold_decay",
+              "attack_ms": 0.2,
+              "hold_ms": 8.0,
+              "decay_ms": 230.0,
               "sustain": 0.0,
               "release_ms": 20.0,
               "trigger_mode": "one_shot",
@@ -236,25 +130,8 @@
             }
           },
           {
-            "id": 15,
-            "name": "Wire Tail",
-            "kind": {
-              "type": "env",
-              "mode": "hold_decay",
-              "attack_ms": 0.1,
-              "hold_ms": 145.0,
-              "decay_ms": 270.0,
-              "sustain": 0.0,
-              "release_ms": 20.0,
-              "trigger_mode": "one_shot",
-              "delay_ms": 1.6,
-              "bursts": 1,
-              "burst_spacing_ms": 10.0
-            }
-          },
-          {
-            "id": 16,
-            "name": "Wire VCA",
+            "id": 8,
+            "name": "Snappy VCA",
             "kind": {
               "type": "vca",
               "gain": 1.0,
@@ -262,52 +139,24 @@
             }
           },
           {
-            "id": 17,
-            "name": "SD HPF",
-            "kind": {
-              "type": "filter",
-              "mode": "high_pass",
-              "cutoff_hz": 115.0,
-              "resonance": 0.0,
-              "drive": 0.0,
-              "key_tracking": 0.0,
-              "vel_amount": 0.0,
-              "mix": 1.0
-            }
-          },
-          {
-            "id": 18,
-            "name": "SD Clip",
+            "id": 9,
+            "name": "Snare Clip",
             "kind": {
               "type": "drive",
               "mode": "hard_clip",
-              "drive": 0.24,
+              "drive": 0.2,
               "asymmetry": 0.0,
-              "tone_hz": 9200.0,
-              "output_db": 0.2,
+              "tone_hz": 11000.0,
+              "output_db": 0.5,
               "mix": 1.0
             }
           },
           {
-            "id": 20,
-            "name": "Mid Dip 2.8k",
-            "kind": {
-              "type": "filter",
-              "mode": "band_pass",
-              "cutoff_hz": 2800.0,
-              "resonance": 0.306,
-              "drive": 0.0,
-              "key_tracking": 0.0,
-              "vel_amount": 0.0,
-              "mix": 1.0
-            }
-          },
-          {
-            "id": 19,
+            "id": 10,
             "name": "Out",
             "kind": {
               "type": "out",
-              "gain_db": 3.0057569,
+              "gain_db": 2.9757566,
               "pan": 0.0,
               "spread": 0.0
             }
@@ -320,7 +169,7 @@
             "from_port": "out",
             "to_module": 1,
             "to_port": "pitch_cv",
-            "amount": 11.5
+            "amount": 10.5
           },
           {
             "id": 2,
@@ -328,159 +177,71 @@
             "from_port": "out",
             "to_module": 2,
             "to_port": "pitch_cv",
-            "amount": 11.5
+            "amount": 6.5
           },
           {
             "id": 3,
             "from_module": 1,
             "from_port": "out",
-            "to_module": 4,
+            "to_module": 5,
             "to_port": "in",
-            "amount": 1.0
+            "amount": 0.85
           },
           {
             "id": 4,
             "from_module": 2,
             "from_port": "out",
-            "to_module": 4,
+            "to_module": 5,
             "to_port": "in",
-            "amount": 1.0
+            "amount": 0.62
           },
           {
             "id": 5,
-            "from_module": 5,
+            "from_module": 4,
             "from_port": "out",
-            "to_module": 4,
+            "to_module": 5,
             "to_port": "cv",
-            "amount": 2.0
+            "amount": 1.0
           },
           {
             "id": 6,
-            "from_module": 4,
+            "from_module": 6,
             "from_port": "out",
-            "to_module": 7,
+            "to_module": 8,
             "to_port": "in",
             "amount": 1.0
           },
           {
             "id": 7,
-            "from_module": 6,
+            "from_module": 7,
             "from_port": "out",
-            "to_module": 7,
+            "to_module": 8,
             "to_port": "cv",
             "amount": 1.0
           },
           {
             "id": 8,
-            "from_module": 9,
+            "from_module": 5,
             "from_port": "out",
-            "to_module": 8,
-            "to_port": "pitch_cv",
-            "amount": 2.5
+            "to_module": 9,
+            "to_port": "in",
+            "amount": 0.85
           },
           {
             "id": 9,
             "from_module": 8,
             "from_port": "out",
-            "to_module": 10,
+            "to_module": 9,
             "to_port": "in",
-            "amount": 1.0
+            "amount": 0.95
           },
           {
             "id": 10,
-            "from_module": 10,
+            "from_module": 9,
             "from_port": "out",
-            "to_module": 12,
+            "to_module": 10,
             "to_port": "in",
-            "amount": 1.0
-          },
-          {
-            "id": 11,
-            "from_module": 11,
-            "from_port": "out",
-            "to_module": 12,
-            "to_port": "cv",
-            "amount": 1.0
-          },
-          {
-            "id": 12,
-            "from_module": 13,
-            "from_port": "out",
-            "to_module": 16,
-            "to_port": "in",
-            "amount": 1.0
-          },
-          {
-            "id": 13,
-            "from_module": 14,
-            "from_port": "out",
-            "to_module": 16,
-            "to_port": "cv",
-            "amount": 0.64
-          },
-          {
-            "id": 14,
-            "from_module": 15,
-            "from_port": "out",
-            "to_module": 16,
-            "to_port": "cv",
-            "amount": 0.36
-          },
-          {
-            "id": 15,
-            "from_module": 7,
-            "from_port": "out",
-            "to_module": 17,
-            "to_port": "in",
-            "amount": 1.00756
-          },
-          {
-            "id": 16,
-            "from_module": 12,
-            "from_port": "out",
-            "to_module": 17,
-            "to_port": "in",
-            "amount": 1.10477
-          },
-          {
-            "id": 17,
-            "from_module": 16,
-            "from_port": "out",
-            "to_module": 17,
-            "to_port": "in",
-            "amount": 1.15684
-          },
-          {
-            "id": 18,
-            "from_module": 17,
-            "from_port": "out",
-            "to_module": 18,
-            "to_port": "in",
-            "amount": 1.0
-          },
-          {
-            "id": 19,
-            "from_module": 18,
-            "from_port": "out",
-            "to_module": 19,
-            "to_port": "in",
-            "amount": 1.0
-          },
-          {
-            "id": 20,
-            "from_module": 18,
-            "from_port": "out",
-            "to_module": 20,
-            "to_port": "in",
-            "amount": 1.0
-          },
-          {
-            "id": 21,
-            "from_module": 20,
-            "from_port": "out",
-            "to_module": 19,
-            "to_port": "in",
-            "amount": -0.43
+            "amount": 0.9
           }
         ]
       }
@@ -498,42 +259,16 @@
           "module": 1,
           "param": "fixed_hz"
         },
-        "label": "Tune"
+        "label": "SD Tune"
       },
       {
         "target": {
           "scope": "module",
           "zone": 1,
-          "module": 6,
+          "module": 7,
           "param": "decay"
         },
-        "label": "Tone"
-      },
-      {
-        "target": {
-          "scope": "cable",
-          "zone": 1,
-          "cable": 17
-        },
-        "label": "Snappy"
-      },
-      {
-        "target": {
-          "scope": "module",
-          "zone": 1,
-          "module": 15,
-          "param": "decay"
-        },
-        "label": "Wire Dec"
-      },
-      {
-        "target": {
-          "scope": "module",
-          "zone": 1,
-          "module": 18,
-          "param": "drive"
-        },
-        "label": "Drive"
+        "label": "SD Snappy"
       }
     ]
   }

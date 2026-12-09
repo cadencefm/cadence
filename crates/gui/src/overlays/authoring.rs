@@ -61,8 +61,10 @@ pub(super) fn draw_authoring(dl: &mut DisplayList, rect: Rect, draft: &DraftView
                     centered_window_start(active_idx, total, visible)
                 };
                 for (vis_i, field) in draft.fields.iter().skip(first).take(visible).enumerate() {
+                    let field_idx = first + vis_i;
                     let y = list_rect.y + 4.0 + vis_i as f32 * row_h;
                     let r = Rect::new(list_rect.x + 4.0, y, row_w, row_h - 2.0);
+                    dl.push_hit_rect(r, HitTarget::Overlay(OverlayHit::FieldRow(field_idx)));
                     let (row_bg, row_border, row_fg) = theme.row_colors(field.active, false);
                     if field.active {
                         dl.panel(r, row_bg, row_border, theme.radii.badge, 1.0, 0.10);
@@ -201,12 +203,12 @@ pub(super) fn draw_authoring(dl: &mut DisplayList, rect: Rect, draft: &DraftView
                     )
                 } else if overflows {
                     format!(
-                        "Press shortcut key or ↑/↓ + Enter  ({}/{})",
+                        "Click choice, press shortcut, or ↑/↓ + Enter  ({}/{})",
                         (sel + 1).min(total_cands),
                         total_cands
                     )
                 } else {
-                    "Press shortcut key or ↑/↓ + Enter".into()
+                    "Click choice, press shortcut, or ↑/↓ + Enter".into()
                 };
                 dl.text(
                     hdr_row,

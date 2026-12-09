@@ -244,6 +244,7 @@ crate::define_choice_enum! {
         Synth => ("synth", "Synth", ["syn", "init", "init_synth"]),
         Sampler => ("sampler", "Sampler", ["smp", "sample", "blank_sampler"]),
         Kit => ("kit", "Kit", ["drums", "blank_kit"]),
+        SynthKit => ("synth_kit", "Synth Kit", ["blank_synth_kit", "synth-kit", "drum_synth_kit"]),
         Modular => ("modular", "Modular", ["mod", "blank", "blank_modular", "rack"]),
     }
 }
@@ -254,6 +255,7 @@ impl RackTemplate {
             Self::Synth => "Init Synth",
             Self::Sampler => "Blank Sampler",
             Self::Kit => "Blank Kit",
+            Self::SynthKit => "Blank Synth Kit",
             Self::Modular => "Blank Modular",
         }
     }

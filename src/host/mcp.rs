@@ -282,7 +282,7 @@ fn tool_definitions() -> Value {
                         "type": "string",
                         "enum": ["left", "right", "middle", "back", "forward"],
                         "default": "left",
-                        "description": "Mouse button for click, double_click, or drag gestures (default 'left'; stationary 'middle' click toggles Phrase Bloom Compose Halo on Pattern Notes or opens Target Pie elsewhere while middle-drag pans 2D canvases; 'right' click opens Capsule Radial / Parameter Bind Pie while right-drag fires/scrubs radial Marking-Menu rays)."
+                        "description": "Mouse button for click, double_click, or drag gestures (default 'left'; stationary 'middle' click toggles Phrase Bloom Compose Halo on Pattern Notes or opens Target Pie elsewhere while middle-drag pans 2D canvases; 'right' click opens Capsule Radial / Parameter Bind Pie or steps back inside an open sub-ring while right-drag aims/fires radial Marking-Menu rays — Sculpt sliders adjust via explicit Left-Drag)."
                     },
                     "delta_x": {
                         "type": "number",
@@ -308,7 +308,7 @@ fn tool_definitions() -> Value {
                     "shift": {
                         "type": "boolean",
                         "default": false,
-                        "description": "Hold Shift modifier (10x fine drag precision, or 1D/2D horizontal scroll with Wheel)."
+                        "description": "Hold Shift modifier (rubber-band marquee box multi-selection on Pattern/Arrange/Take Left-Drag, range extension on Left-Click, 10x fine drag precision on knobs/faders/handles/radial sliders, or 1D/2D horizontal scroll with Wheel)."
                     },
                     "ctrl": {
                         "type": "boolean",

@@ -54,15 +54,46 @@ pub(super) fn draw_patchbay_tab(
     };
     draw_cable_legend(dl, legend_row, &legend, Some(&right_pill), theme);
 
+    // Precompute per-node color-coded left-edge input jacks and right-edge output jack sockets.
+    let node_input_jacks: Vec<Vec<Vec<(f32, Color)>>> = pb
+        .columns
+        .iter()
+        .map(|col| {
+            col.nodes
+                .iter()
+                .map(|node| {
+                    let count = node.incoming_ports.len();
+                    node.incoming_ports
+                        .iter()
+                        .enumerate()
+                        .map(|(idx, &port)| {
+                            let py = if count <= 1 {
+                                0.5
+                            } else {
+                                0.24 + (idx as f32 / (count - 1) as f32) * 0.52
+                            };
+                            (
+                                py,
+                                cable_kind_color(PatchbayCableKind::from_port(port), theme),
+                            )
+                        })
+                        .collect()
+                })
+                .collect()
+        })
+        .collect();
+
     // Map `PatchbayDeckView` cleanly onto `cable_graph.rs` SPOT types.
     let columns: Vec<CableColumn<'_>> = pb
         .columns
         .iter()
-        .map(|col| {
+        .enumerate()
+        .map(|(col_idx, col)| {
             let nodes = col
                 .nodes
                 .iter()
-                .map(|node| {
+                .enumerate()
+                .map(|(row_idx, node)| {
                     let mut cn = CableNode::new(
                         &node.name,
                         node.badge,
@@ -83,6 +114,15 @@ pub(super) fn draw_patchbay_tab(
                         !node.incoming_ports.is_empty(),
                         node.has_output,
                     ));
+                    cn.input_jacks = node_input_jacks[col_idx][row_idx].as_slice();
+                    if node.has_output {
+                        let out_kind = if col_idx == 2 {
+                            PatchbayCableKind::Cv
+                        } else {
+                            PatchbayCableKind::Audio
+                        };
+                        cn.output_jack = Some(cable_kind_color(out_kind, theme));
+                    }
                     cn
                 })
                 .collect();

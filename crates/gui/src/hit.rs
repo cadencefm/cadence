@@ -74,6 +74,7 @@ pub enum ArrangeHit {
         lane_id: u64,
     },
     TimelineBody,
+    EmptyCreate,
 }
 
 /// Interactive targets inside the Pattern editor deck (Notes, Rhythm, Values, Sources).
@@ -184,6 +185,7 @@ pub enum BankHit {
     SectionPill(usize),
     LaunchSlot { lane_idx: usize, slot_idx: usize },
     MaterialRow(usize),
+    EmptyCreate { material: bool },
 }
 
 /// Interactive targets inside the Signal Graph and Composition Graph decks.
@@ -248,6 +250,7 @@ pub enum OverlayHit {
     Tab(usize),
     Search,
     Row(usize),
+    FieldRow(usize),
     ActionButton(usize),
 }
 

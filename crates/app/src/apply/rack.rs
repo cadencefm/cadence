@@ -161,10 +161,10 @@ impl App {
         edits.push(Edit::RemoveInstrument { id });
 
         let label = if lane_ids.is_empty() {
-            format!("Deleted instrument '{inst_name}' · u restores")
+            format!("Deleted instrument '{inst_name}' · Cmd/Ctrl+Z undoes")
         } else {
             format!(
-                "Deleted instrument '{inst_name}' ({} lane{} removed) · u restores",
+                "Deleted instrument '{inst_name}' ({} lane{} removed) · Cmd/Ctrl+Z undoes",
                 lane_ids.len(),
                 if lane_ids.len() == 1 { "" } else { "s" }
             )

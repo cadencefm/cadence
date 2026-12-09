@@ -132,7 +132,10 @@ pub(crate) fn quick_strip_module_ids(rack: &RackPatch, zone: &RackZone) -> Vec<u
             |t: ModuleKindTag| {
                 matches!(
                     t,
-                    ModuleKindTag::Vco | ModuleKindTag::Sampler | ModuleKindTag::Noise
+                    ModuleKindTag::Vco
+                        | ModuleKindTag::Sampler
+                        | ModuleKindTag::Noise
+                        | ModuleKindTag::Resonator
                 )
             },
             |t: ModuleKindTag| t == ModuleKindTag::Filter,

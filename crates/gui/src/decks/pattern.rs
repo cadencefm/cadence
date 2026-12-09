@@ -78,7 +78,7 @@ impl PianoRollPitchLayout {
         };
         let visible_rows = (grid_h / row_h).floor().max(1.0) as usize;
         let max_top = rows.saturating_sub(visible_rows);
-        let base_top = if max_top == 0 || (vz - 1.0).abs() <= 1e-4 {
+        let base_top = if max_top == 0 {
             0
         } else if let Some(fm) = focused_midi {
             let focus_row = hi.saturating_sub(fm.clamp(lo, hi)) as usize;

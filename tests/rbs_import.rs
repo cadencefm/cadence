@@ -2609,9 +2609,9 @@ fn shipped_multi_vco_drum_kits_automate_all_zone_vcos_and_zero_static_echo_pan()
     let mut rbs = SyntheticRbs::new(4);
     rbs.t808[11] = 1; // LT primary selector
     for s in (0..16).step_by(4) {
-        rbs.set_808_step(s, 3, 1); // LT (2 VCOs in tr-808-synth)
-        rbs.set_909_step(s, 2, 1); // SD (3 VCOs in tr-909-synth)
-        rbs.set_909_step(s, 3, 1); // LT (4 VCOs in tr-909-synth)
+        rbs.set_808_step(s, 3, 1); // LT (1 VCO in tr-808-synth)
+        rbs.set_909_step(s, 2, 1); // SD (2 VCOs in tr-909-synth)
+        rbs.set_909_step(s, 3, 1); // LT (2 VCOs in tr-909-synth)
     }
     rbs.dely = [1, 3, 1, 70, 120, 0, 0, 0]; // non-center static echo pan
     rbs.tracks[3] = vec![
@@ -2665,11 +2665,11 @@ fn shipped_multi_vco_drum_kits_automate_all_zone_vcos_and_zero_static_echo_pan()
         .expect("Echo bus");
     assert_eq!(echo.strip.pan, 0.0);
 
-    // Every VCO in 808 LT (2), 909 SD (3), and 909 LT (4) must receive a Tune modulation lane.
+    // Every VCO in 808 LT (1), 909 SD (2), and 909 LT (2) must receive a Tune modulation lane.
     for (inst_idx, midi, min_vcos, tag) in [
-        (2usize, drum_midi::LT, 2usize, "808 LT"),
-        (3usize, drum_midi::SD, 3usize, "909 SD"),
-        (3usize, drum_midi::LT, 4usize, "909 LT"),
+        (2usize, drum_midi::LT, 1usize, "808 LT"),
+        (3usize, drum_midi::SD, 2usize, "909 SD"),
+        (3usize, drum_midi::LT, 2usize, "909 LT"),
     ] {
         let inst = &proj.instruments[inst_idx];
         let zone = inst

@@ -3452,3 +3452,525 @@ fn discrete_switch_single_click_folded_lane_group_drag_rigid_note_clamp_ghosts_a
             && app.block(pid_b).unwrap().start_step() > 272
     );
 }
+
+#[test]
+fn kit_authoring_empty_pills_one_click_choices_hover_focus_patchbay_jacks_and_graph_dive() {
+    let mut app = App::new_in_memory(Project::empty(), PathBuf::from("kit_studio_ux.json"))
+        .expect("empty app");
+    let mut ctrl = PointerController::default();
+
+    // 1. Empty Bank · Material and empty Arrange both emit clickable `[+ Create]` pills wired to `NEW · choose an object`.
+    app.open_deck(DeckKind::Bank).unwrap();
+    let (f_empty_bank, dl_empty_bank) = render_frame(&app);
+    click_target(
+        &mut ctrl,
+        &mut app,
+        &f_empty_bank,
+        &dl_empty_bank,
+        HitTarget::Bank(BankHit::EmptyCreate { material: true }),
+    );
+    let create_view = app
+        .authoring_view()
+        .expect("clicking Bank [+ Create] opens NEW menu");
+    assert_eq!(create_view.title, "NEW · choose an object");
+    app.press_keys(["Esc"]).unwrap();
+
+    app.open_deck(DeckKind::Arrange).unwrap();
+    let (f_empty_arr, dl_empty_arr) = render_frame(&app);
+    click_target(
+        &mut ctrl,
+        &mut app,
+        &f_empty_arr,
+        &dl_empty_arr,
+        HitTarget::Arrange(ArrangeHit::EmptyCreate),
+    );
+    let create_view = app
+        .authoring_view()
+        .expect("clicking Arrange [+ Create] opens NEW menu");
+    let placed_lane_idx = create_view
+        .candidates
+        .iter()
+        .position(|c| c.label == "Placed lane")
+        .expect("Placed lane row");
+
+    // 2. 1-click activation in `NEW · choose an object` and `WorkflowForm` right-pane choices + left-pane `FieldRow` jump!
+    let (f_new, dl_new) = render_frame(&app);
+    click_target(
+        &mut ctrl,
+        &mut app,
+        &f_new,
+        &dl_new,
+        HitTarget::Overlay(OverlayHit::Row(placed_lane_idx)),
+    );
+    let wf_view = app
+        .authoring_view()
+        .expect("1-click Placed lane advances immediately into WorkflowForm");
+    assert_eq!(wf_view.field, cadence_app::drafts::DraftField::Name);
+
+    // Jump directly to `InstrumentKind` ("Rack template") via 1-click on left-pane `OverlayHit::FieldRow`!
+    let inst_kind_row = wf_view
+        .fields
+        .iter()
+        .position(|f| f.label == cadence_app::drafts::DraftField::InstrumentKind.label())
+        .expect("Rack template (InstrumentKind) field row");
+    let (f_wf1, dl_wf1) = render_frame(&app);
+    click_target(
+        &mut ctrl,
+        &mut app,
+        &f_wf1,
+        &dl_wf1,
+        HitTarget::Overlay(OverlayHit::FieldRow(inst_kind_row)),
+    );
+    let wf_kind = app.authoring_view().unwrap();
+    assert_eq!(
+        wf_kind.field,
+        cadence_app::drafts::DraftField::InstrumentKind
+    );
+    let kit_choice_idx = wf_kind
+        .candidates
+        .iter()
+        .position(|c| c.label == "Kit / Multi-Zone")
+        .expect("Kit / Multi-Zone choice");
+    let (f_wf2, dl_wf2) = render_frame(&app);
+    click_target(
+        &mut ctrl,
+        &mut app,
+        &f_wf2,
+        &dl_wf2,
+        HitTarget::Overlay(OverlayHit::Row(kit_choice_idx)),
+    );
+    let wf_src = app.authoring_view().unwrap();
+    assert_eq!(wf_src.field, cadence_app::drafts::DraftField::KitSource);
+    let blank_synth_idx = wf_src
+        .candidates
+        .iter()
+        .position(|c| c.label == "Blank Synth Kit")
+        .expect("Blank Synth Kit choice");
+    let (f_wf3, dl_wf3) = render_frame(&app);
+    click_target(
+        &mut ctrl,
+        &mut app,
+        &f_wf3,
+        &dl_wf3,
+        HitTarget::Overlay(OverlayHit::Row(blank_synth_idx)),
+    );
+
+    // Commit `PlacedLane` -> must stay in modeless `STUDIO` mode (no modal StepInsert hijack, no "Esc returns to Normal")!
+    app.press_keys(["Ctrl+Enter"]).unwrap();
+    assert!(app.authoring_view().is_none());
+    let (f_after_commit, _) = render_frame(&app);
+    assert_eq!(f_after_commit.chrome.mode_name, "STUDIO");
+    assert!(!app.status().contains("Esc returns to Normal"));
+
+    // 3. `Blank Synth Kit` seeds 4 pure-synthesis starter zones (BD 36, SD 37, CH 42 choke 1, OH 46 choke 1)
+    //    with curated `panel_pins`, 0 `Sampler` modules, and 0 missing-asset warnings!
+    let kit_inst = &app.project().instruments[0];
+    assert_eq!(kit_inst.rack.zones.len(), 4);
+    assert_eq!(kit_inst.rack.zones[0].name, "BD");
+    assert_eq!(kit_inst.rack.zones[0].low_midi, 36);
+    assert_eq!(kit_inst.rack.zones[1].name, "SD");
+    assert_eq!(kit_inst.rack.zones[2].name, "CH");
+    assert_eq!(kit_inst.rack.zones[2].choke_group, Some(1));
+    assert_eq!(kit_inst.rack.zones[3].name, "OH");
+    assert_eq!(kit_inst.rack.zones[3].choke_group, Some(1));
+    assert!(!kit_inst.rack.panel_pins.is_empty());
+    assert!(
+        kit_inst
+            .rack
+            .zones
+            .iter()
+            .flat_map(|z| z.modules.iter())
+            .all(|m| !matches!(m.kind, ModuleKind::Sampler(_))),
+        "Blank Synth Kit must contain zero Sampler modules"
+    );
+    assert!(app.sample_issues().is_empty());
+    assert!(f_after_commit.chrome.ready);
+    let kit_inst_id = kit_inst.id;
+    let mut expanded_rack = kit_inst.rack.clone();
+
+    // Pressing `3` immediately switches deck focus to `Rack` because PlacedLane commit stayed in modeless STUDIO!
+    app.press_keys(["3"]).unwrap();
+    assert_eq!(app.focused_deck_kind(), Some(DeckKind::Instrument));
+
+    // Expand the kit up to MIDI 58 (23-semitone pad span `36..=58`) and verify Pattern Piano Roll auto-frames `(35, 59)`
+    // instead of defaulting to `D4` (`MIDI 62`), AND GUI `DisplayList` renders `BD` (`36`) pitch labels visibly!
+    let mut top_perc = expanded_rack.zones[3].clone();
+    top_perc.id = 99;
+    top_perc.name = "Vibra".into();
+    top_perc.low_midi = 58;
+    top_perc.high_midi = 58;
+    top_perc.root_midi = 58;
+    top_perc.choke_group = None;
+    expanded_rack.zones.push(top_perc);
+    app.apply(Action::Edit {
+        edit: Edit::UpdateRackPatch {
+            id: kit_inst_id,
+            rack: expanded_rack,
+        },
+    })
+    .unwrap();
+    app.press_keys(["2"]).unwrap();
+    assert_eq!(app.focused_deck_kind(), Some(DeckKind::Pattern));
+    let (f_pat, dl_pat) = render_frame(&app);
+    let pat_view = find_pattern_view(&f_pat);
+    match &pat_view.content {
+        PatternContentView::Notes { pitch_range, .. } => {
+            assert_eq!(
+                *pitch_range,
+                (35, 59),
+                "23-semitone multi-zone drum kit (36..=58) must auto-frame (35, 59) instead of D4 (62)"
+            );
+        }
+        other => panic!("expected PatternContentView::Notes, got {other:?}"),
+    }
+    assert!(
+        dl_pat.base.texts.iter().any(|t| t.text.contains("BD")),
+        "Pattern Piano Roll viewport must visibly scroll down to the drum kit's BD (MIDI 36) row even in split panes"
+    );
+
+    // 4. Cross-deck hover suppression on explicit deck focus (`1..5`, `Tab`, `G` Go Pie):
+    //    With Arrange + Pattern visible simultaneously in the split layout, park the mouse cursor over Arrange,
+    //    then press `2` to focus Pattern. Across `sync_hover_with_app` redraws without mouse movement,
+    //    hover must stay cleared until physical `PointerEvent::Move`!
+    let (f_split, dl_split) = render_frame(&app);
+    assert!(
+        f_split
+            .decks
+            .iter()
+            .any(|d| matches!(d.view, DeckView::Arrange(_)))
+            && f_split
+                .decks
+                .iter()
+                .any(|d| matches!(d.view, DeckView::Pattern(_)))
+    );
+    let arr_lane_id = app.project().lanes[0].id;
+    let [arr_x, arr_y] = visible_hit_point(
+        &dl_split,
+        HitTarget::Arrange(ArrangeHit::LaneMute {
+            lane_id: arr_lane_id,
+        }),
+    );
+    ctrl.handle_event_at(
+        Instant::now(),
+        PointerEvent::Move {
+            x: arr_x,
+            y: arr_y,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &f_split,
+        dl_split.hits(),
+    );
+    assert!(app.view_state().hovered.is_some());
+    // User explicitly presses `2` to focus Pattern while leaving the physical mouse stationary over Arrange:
+    app.press_keys(["2"]).unwrap();
+    let (f_split2, dl_split2) = render_frame(&app);
+    ctrl.sync_hover_with_app(&mut app, &f_split2, dl_split2.hits());
+    assert!(
+        app.view_state().hovered.is_none(),
+        "explicit `2` deck focus must keep stale cross-deck Arrange hover suppressed across redraws"
+    );
+    // Also verify `G -> 2` Go Pie latches cross-deck hover suppression:
+    ctrl.handle_event_at(
+        Instant::now(),
+        PointerEvent::Move {
+            x: arr_x + 2.0,
+            y: arr_y + 1.0,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &f_split2,
+        dl_split2.hits(),
+    );
+    assert!(app.view_state().hovered.is_some());
+    app.press_keys(["g", "2"]).unwrap();
+    let (f_split3, dl_split3) = render_frame(&app);
+    ctrl.sync_hover_with_app(&mut app, &f_split3, dl_split3.hits());
+    assert!(
+        app.view_state().hovered.is_none(),
+        "explicit `G -> 2` Go Pie deck switch must suppress stale cross-deck hover until physical mouse move"
+    );
+
+    // 5. `Patchbay` visible port jacks on patched & unpatched modules, right-out -> left-in backward/same-col cables,
+    //    `"Drag port to patch"` inspector copy, and `"· Cmd/Ctrl+Z undoes"` delete copy!
+    app.press_keys(["3"]).unwrap();
+    app.press_keys(["Ctrl+w", "o"]).unwrap();
+    let pb_rack = RackPatch {
+        zones: vec![RackZone {
+            id: 1,
+            name: "PatchTest".into(),
+            low_midi: 0,
+            high_midi: 127,
+            root_midi: 60,
+            low_vel: 0.0,
+            high_vel: 1.0,
+            gain_db: 0.0,
+            pan: 0.0,
+            choke_group: None,
+            voice: VoiceSettings::default(),
+            modules: vec![
+                RackModule::new(1, "Carrier VCO", ModuleKind::Vco(VcoModule::default())),
+                RackModule::new(2, "Mod VCO", ModuleKind::Vco(VcoModule::default())),
+                RackModule::new(3, "Pitch Env", ModuleKind::Env(EnvModule::default())),
+                RackModule::new(
+                    4,
+                    "Unpatched Filter",
+                    ModuleKind::Filter(FilterModule::default()),
+                ),
+                RackModule::new(5, "Out", ModuleKind::Out(OutModule::default())),
+            ],
+            cables: vec![
+                PatchCable::new(10, 3, 1, InPort::PitchCv, 0.5),
+                PatchCable::new(11, 2, 1, InPort::FmIn, 0.35),
+                PatchCable::new(12, 1, 5, InPort::In, 1.0),
+            ],
+        }],
+        ..RackPatch::default()
+    };
+    app.apply(Action::Edit {
+        edit: Edit::UpdateRackPatch {
+            id: kit_inst_id,
+            rack: pb_rack,
+        },
+    })
+    .unwrap();
+    app.apply_pointer_op(PointerOp::SelectRackTab(RackTab::Patchbay))
+        .unwrap();
+    let (_, dl_pb) = render_frame(&app);
+    // Unpatched module `4` ("Unpatched LFO") MUST still emit both output and input `PatchbayPort` hit circles!
+    assert!(
+        dl_pb
+            .hits()
+            .find_target(HitTarget::Rack(RackHit::PatchbayPort {
+                module_id: 4,
+                is_output: true,
+            }))
+            .is_some()
+            && dl_pb
+                .hits()
+                .find_target(HitTarget::Rack(RackHit::PatchbayPort {
+                    module_id: 4,
+                    is_output: false,
+                }))
+                .is_some(),
+        "unpatched Patchbay module cards must render visible input and output port jack sockets and hit circles"
+    );
+    // Every Bezier curve in Patchbay (including backward `Env col 1 -> VCO col 0` and same-column `Mod VCO -> Carrier VCO`)
+    // must start strictly at the source module's right-edge output jack and end strictly at the destination's left-edge input jack!
+    let m1_card = find_first_entry(&dl_pb, |e| {
+        matches!(
+            e.target,
+            HitTarget::Rack(RackHit::PatchbayNode { module_id: 1, .. })
+        )
+    })
+    .bounds;
+    let m2_card = find_first_entry(&dl_pb, |e| {
+        matches!(
+            e.target,
+            HitTarget::Rack(RackHit::PatchbayNode { module_id: 2, .. })
+        )
+    })
+    .bounds;
+    let m3_card = find_first_entry(&dl_pb, |e| {
+        matches!(
+            e.target,
+            HitTarget::Rack(RackHit::PatchbayNode { module_id: 3, .. })
+        )
+    })
+    .bounds;
+    let cable_10 = dl_pb
+        .hits()
+        .find_target(HitTarget::Rack(RackHit::PatchbayCable { cable_id: 10 }))
+        .expect("backward Env -> VCO cable hit");
+    match cable_10.shape {
+        cadence_gui::hit::HitShape::CubicBezier { p0, p1, p2, p3, .. } => {
+            assert!(
+                (p0[0] - m3_card.right()).abs() < 1.5
+                    && (p3[0] - m1_card.x).abs() < 1.5
+                    && p1[0] > p0[0]
+                    && p2[0] < p3[0],
+                "backward `Env (col 1) -> VCO (col 0)` Bezier cable must anchor right-out (`from.right()`) to left-in (`to.x`) with outward S-loop tangents; got p0={p0:?} p1={p1:?} p2={p2:?} p3={p3:?}"
+            );
+        }
+        other => panic!("expected CubicBezier cable hit shape, got {other:?}"),
+    }
+    let cable_11 = dl_pb
+        .hits()
+        .find_target(HitTarget::Rack(RackHit::PatchbayCable { cable_id: 11 }))
+        .expect("same-column Mod VCO -> Carrier VCO cable hit");
+    match cable_11.shape {
+        cadence_gui::hit::HitShape::CubicBezier { p0, p1, p2, p3, .. } => {
+            assert!(
+                (p0[0] - m2_card.right()).abs() < 1.5
+                    && (p3[0] - m1_card.x).abs() < 1.5
+                    && p1[0] > p0[0]
+                    && p2[0] < p3[0],
+                "same-column `Mod VCO -> Carrier VCO` Bezier cable must anchor right-out (`from.right()`) to left-in (`to.x`); got p0={p0:?} p1={p1:?} p2={p2:?} p3={p3:?}"
+            );
+        }
+        other => panic!("expected CubicBezier cable hit shape, got {other:?}"),
+    }
+    assert!(
+        dl_pb
+            .base
+            .texts
+            .iter()
+            .any(|t| t.text.contains("Drag port to patch"))
+            && dl_pb.base.texts.iter().all(|t| !t.text.contains("c patch")),
+        "Patchbay inspector copy must say `Drag port to patch` without stale `c patch`"
+    );
+
+    // Deleting a cable reports `"· Cmd/Ctrl+Z undoes"` (never `"· u restores"`):
+    app.apply_pointer_op(PointerOp::DisconnectRackCable { cable_id: 11 })
+        .unwrap();
+    let del_status = app.status().to_string();
+    assert!(
+        del_status.contains("Cmd/Ctrl+Z undoes") && !del_status.contains("u restores"),
+        "expected modern undo hint in delete status, got {del_status:?}"
+    );
+
+    // 6. Unassigned `Sampler` Quick-card prompt & `Resonator` primary-source fallback on `PINS Quick`!
+    let blank_sampler_rack = RackPatch::from_template(cadence_core::rack::RackTemplate::Sampler);
+    app.apply(Action::Edit {
+        edit: Edit::UpdateRackPatch {
+            id: kit_inst_id,
+            rack: blank_sampler_rack,
+        },
+    })
+    .unwrap();
+    app.apply_pointer_op(PointerOp::SelectRackTab(RackTab::Panel))
+        .unwrap();
+    let (_, dl_smp_quick) = render_frame(&app);
+    assert!(
+        dl_smp_quick.base.texts.iter().any(|t| t
+            .text
+            .contains("Click header or press Cmd/Ctrl+B to browse"))
+            && dl_smp_quick
+                .base
+                .texts
+                .iter()
+                .all(|t| !t.text.contains("Click Sample below")),
+        "unassigned Sampler Quick card must direct user to click header or press Cmd/Ctrl+B"
+    );
+
+    let resonator_only_rack = RackPatch {
+        zones: vec![RackZone {
+            id: 1,
+            name: "Modal Bell".into(),
+            low_midi: 0,
+            high_midi: 127,
+            root_midi: 60,
+            low_vel: 0.0,
+            high_vel: 1.0,
+            gain_db: 0.0,
+            pan: 0.0,
+            choke_group: None,
+            voice: VoiceSettings::default(),
+            modules: vec![
+                RackModule::new(
+                    1,
+                    "Bronze Plate",
+                    ModuleKind::Resonator(cadence_core::rack::ResonatorModule::default()),
+                ),
+                RackModule::new(2, "Out", ModuleKind::Out(OutModule::default())),
+            ],
+            cables: vec![PatchCable::new(1, 1, 2, InPort::In, 1.0)],
+        }],
+        panel_pins: Vec::new(),
+        ..RackPatch::default()
+    };
+    app.apply(Action::Edit {
+        edit: Edit::UpdateRackPatch {
+            id: kit_inst_id,
+            rack: resonator_only_rack,
+        },
+    })
+    .unwrap();
+    let (_, dl_res_quick) = render_frame(&app);
+    assert!(
+        dl_res_quick
+            .hits()
+            .find_target(HitTarget::Rack(RackHit::ModulePill(1)))
+            .is_some()
+            && dl_res_quick
+                .base
+                .texts
+                .iter()
+                .any(|t| t.text.contains("Bronze Plate")),
+        "Resonator-only physical-modeling zone without pins must populate PINS Quick card via primary-source fallback"
+    );
+
+    // Also verify `ADD ZONE -> 8 (Blank Synth Kit)` appends BD/SD/CH/OH synth drum zones cleanly:
+    app.apply_pointer_op(PointerOp::SelectRackTab(RackTab::Zones))
+        .unwrap();
+    app.press_keys(["c", "8"]).unwrap();
+    let zones_after = &app.project().instruments[0].rack.zones;
+    assert_eq!(zones_after.len(), 5);
+    assert_eq!(zones_after[1].name, "BD");
+    assert_eq!(zones_after[3].name, "CH");
+    assert_eq!(zones_after[3].choke_group, zones_after[4].choke_group);
+    assert!(zones_after[3].choke_group.is_some());
+
+    // 7. `Signal Graph` & `Composition Graph` double-click dive into `Pattern` and `Rack`!
+    let mut g_app = demo_app("graph_dive_ux");
+    g_app.open_deck(DeckKind::Graph).unwrap();
+    let (f_sig, dl_sig) = render_frame(&g_app);
+    double_click_target(
+        &mut ctrl,
+        &mut g_app,
+        &f_sig,
+        &dl_sig,
+        HitTarget::Graph(GraphHit::SignalNode { col: 1, row: 0 }),
+    );
+    assert_eq!(
+        g_app.focused_deck_kind(),
+        Some(DeckKind::Pattern),
+        "double-clicking a Pattern node in Signal Graph must dive into Pattern"
+    );
+
+    g_app.open_deck(DeckKind::Graph).unwrap();
+    let (f_sig2, dl_sig2) = render_frame(&g_app);
+    double_click_target(
+        &mut ctrl,
+        &mut g_app,
+        &f_sig2,
+        &dl_sig2,
+        HitTarget::Graph(GraphHit::SignalNode { col: 2, row: 0 }),
+    );
+    assert_eq!(
+        g_app.focused_deck_kind(),
+        Some(DeckKind::Lane),
+        "double-clicking a Lane node in Signal Graph must dive into Object"
+    );
+
+    g_app.open_deck(DeckKind::Graph).unwrap();
+    let (f_sig3, dl_sig3) = render_frame(&g_app);
+    double_click_target(
+        &mut ctrl,
+        &mut g_app,
+        &f_sig3,
+        &dl_sig3,
+        HitTarget::Graph(GraphHit::SignalNode { col: 3, row: 0 }),
+    );
+    assert_eq!(
+        g_app.focused_deck_kind(),
+        Some(DeckKind::Instrument),
+        "double-clicking an Instrument node in Signal Graph must dive into Rack"
+    );
+
+    g_app.open_deck(DeckKind::Graph).unwrap();
+    g_app.set_graph_mode(GraphMode::Composition);
+    let (f_comp, dl_comp) = render_frame(&g_app);
+    double_click_target(
+        &mut ctrl,
+        &mut g_app,
+        &f_comp,
+        &dl_comp,
+        HitTarget::Graph(GraphHit::CompNode { col: 0, row: 0 }),
+    );
+    assert_eq!(
+        g_app.focused_deck_kind(),
+        Some(DeckKind::Pattern),
+        "double-clicking a Node card in Composition Graph must dive into Pattern"
+    );
+}

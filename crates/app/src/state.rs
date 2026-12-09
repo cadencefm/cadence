@@ -1203,6 +1203,9 @@ pub struct ViewState {
     pub object_stage_mode: crate::ObjectStageMode,
     /// Live pointer hover context synced from the GUI so single-key left-hand verbs target what the cursor points at.
     pub hovered: Option<crate::pointer::HoveredContext>,
+    /// Suppresses stale cross-deck pointer hover after an explicit deck/pane focus switch (`1..5`, `Tab`, `G` Pie)
+    /// until the mouse cursor physically moves again (`PointerEvent::Move`) or clicks.
+    pub hover_suppressed_until_move: bool,
     /// Multi-item marquee / box selection state on the Pattern deck.
     pub pattern_selection: crate::selection::PatternSelection,
     /// Multi-placement / cell box selection state on the Arrange deck.
@@ -1254,6 +1257,7 @@ impl Default for ViewState {
             macro_binding_scroll: None,
             object_stage_mode: crate::ObjectStageMode::Orbit,
             hovered: None,
+            hover_suppressed_until_move: false,
             pattern_selection: crate::selection::PatternSelection::default(),
             arrange_selection: crate::selection::ArrangeSelection::default(),
             tips: true,

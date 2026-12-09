@@ -382,6 +382,9 @@ impl App {
                         self.selected_node = Some(first);
                     }
                 }
+                if let Some(id) = self.selected_node {
+                    self.sync_kit_octave_for_node(id, self.scope, true);
+                }
                 self.show_workspace(Workspace::Pattern);
                 None
             }

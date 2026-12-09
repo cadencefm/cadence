@@ -227,7 +227,7 @@ impl WorkflowDraft {
                         'd',
                         "Kit / Multi-Zone",
                         RackTemplate::Kit,
-                        "Blank multi-zone Kit Rack, sample folder import, or Kit presets",
+                        "Blank sample or synth multi-zone Kit Rack, folder import, or Kit presets",
                     ),
                     (
                         'u',
@@ -337,10 +337,21 @@ impl WorkflowDraft {
                             key: Some('b'),
                             label: "Blank Kit".into(),
                             detail:
-                                "Empty multi-zone Kit Rack · add zones via a (Add Zone) or B (Sample Browser)"
+                                "Empty sample-based multi-zone Kit Rack · add zones via C or Cmd/Ctrl+B"
                                     .into(),
                         },
                         choice: Choice::KitSource(KitSourceChoice::Blank),
+                    });
+                    out.push(Candidate {
+                        view: DraftCandidate {
+                            id: None,
+                            key: Some('s'),
+                            label: "Blank Synth Kit".into(),
+                            detail:
+                                "Pure-synthesis starter drum zones (BD, SD, CH, OH with hat choke group)"
+                                    .into(),
+                        },
+                        choice: Choice::KitSource(KitSourceChoice::BlankSynth),
                     });
                     out.push(Candidate {
                         view: DraftCandidate {
@@ -2120,6 +2131,7 @@ impl WorkflowDraft {
             DraftField::KitSource => match self.sound() {
                 Some(sound) => match &sound.kit_source {
                     KitSourceChoice::Blank => "Blank Kit".into(),
+                    KitSourceChoice::BlankSynth => "Blank Synth Kit".into(),
                     KitSourceChoice::Preset(id) => sound
                         .rack_presets
                         .iter()

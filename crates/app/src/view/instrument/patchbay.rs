@@ -251,7 +251,7 @@ fn format_patchbay_summary(
             let out_n = zone.cables.iter().filter(|c| c.from_module == mid).count();
             let in_n = zone.cables.iter().filter(|c| c.to_module == mid).count();
             format!(
-                "{} ({}) · {} · {in_n} in / {out_n} out · c patch · Enter panel",
+                "{} ({}) · {} · {in_n} in / {out_n} out · Drag port to patch · Enter panel",
                 m.name,
                 m.kind.tag().short_badge(),
                 module_card_detail(m)
@@ -260,6 +260,6 @@ fn format_patchbay_summary(
             "Empty Patchbay".into()
         }
     } else {
-        "Empty Patchbay · press a to add a module".into()
+        "Empty Patchbay · press C to add a module".into()
     }
 }

@@ -464,6 +464,12 @@ impl App {
                 Ok(Outcome::default())
             }
             PointerOp::SelectPatchbayNode { col, row, open } => {
+                if !open {
+                    self.rack_ui
+                        .patchbay_col_scroll
+                        .get_or_insert(self.rack_ui.patchbay_col);
+                    self.rack_ui.patchbay_row_scroll.get_or_insert(0);
+                }
                 self.rack_ui.patchbay_col = col.min(3);
                 self.rack_ui.patchbay_row = row;
                 self.rack_ui.patchbay_cable_id = None;
@@ -825,6 +831,12 @@ impl App {
                 self.view_state.graph_mode = GraphMode::Signal;
                 let cols = self.graph_target_columns();
                 if !cols.is_empty() {
+                    if !open {
+                        self.view_state
+                            .graph_col_scroll
+                            .get_or_insert(self.view_state.graph_col);
+                        self.view_state.graph_row_scroll.get_or_insert(0);
+                    }
                     let c = col.min(cols.len() - 1);
                     let r = row.min(cols[c].len().saturating_sub(1));
                     self.view_state.graph_col = c;
@@ -845,6 +857,12 @@ impl App {
                 self.view_state.graph_mode = GraphMode::Composition;
                 let cols = self.composition_columns();
                 if !cols.is_empty() {
+                    if !open {
+                        self.view_state
+                            .graph_col_scroll
+                            .get_or_insert(self.view_state.composition_col);
+                        self.view_state.graph_row_scroll.get_or_insert(0);
+                    }
                     let c = col.min(cols.len() - 1);
                     let r = row.min(cols[c].len().saturating_sub(1));
                     self.view_state.composition_col = c;
@@ -892,6 +910,30 @@ impl App {
             },
             PointerOp::SelectOverlayRow { row, activate } => {
                 self.pointer_select_overlay_row(row, activate)
+            }
+            PointerOp::SelectOverlayFieldRow { field_index } => {
+                let project = self.doc.project().clone();
+                let changed = match self.overlays.top() {
+                    Some(ActiveOverlay::Workflow { .. }) => self
+                        .overlays
+                        .workflow_mut()
+                        .is_some_and(|draft| draft.select_field_index(&project, field_index)),
+                    Some(ActiveOverlay::Authoring { .. }) => self
+                        .overlays
+                        .authoring_mut()
+                        .is_some_and(|draft| draft.select_field_index(&project, field_index)),
+                    _ => false,
+                };
+                if changed {
+                    self.help_ui.draft_scroll_offset = None;
+                }
+                Ok(Outcome::default())
+            }
+            PointerOp::OpenCreateMenu { bank_material } => {
+                if bank_material {
+                    self.view_state.bank_material_active = true;
+                }
+                self.begin_create()
             }
             PointerOp::ResetOverlayRow { row } => self.pointer_reset_overlay_row(row),
             PointerOp::SelectOverlayTab(tab) => self.pointer_select_overlay_tab(tab),

@@ -19,7 +19,9 @@ use crate::widgets::primitives::{
     draw_dashed_polyline_xy, draw_dashed_rect_outline, draw_glass_top_sheen, eval_cubic_bezier,
 };
 
-/// Right-side gutter reserved for same-column right-shoulder bus/feedback arcs.
+/// Left-side gutter reserved for col-0 input jack sockets and S-loop arrival tangents.
+const LEFT_GUTTER: f32 = 18.0;
+/// Right-side gutter reserved for same-column / backward right-shoulder S-loop arcs.
 const RIGHT_GUTTER: f32 = 26.0;
 
 const DASH_LEN_PX: f32 = 7.0;
@@ -60,6 +62,10 @@ pub struct CableNode<'a> {
     pub hit: Option<HitTarget>,
     /// Optional Patchbay port jack metadata `(module_id, has_input, has_output)` for left/right jack hits.
     pub port_hits: Option<(u16, bool, bool)>,
+    /// Visible color-coded left-edge input jack sockets `(normalized_y, port_color)` rendered on the card.
+    pub input_jacks: &'a [(f32, Color)],
+    /// Visible color-coded right-edge output jack socket color rendered on the card (`y = 0.5`).
+    pub output_jack: Option<Color>,
 }
 
 impl<'a> CableNode<'a> {
@@ -81,6 +87,8 @@ impl<'a> CableNode<'a> {
             indented: false,
             hit: None,
             port_hits: None,
+            input_jacks: &[],
+            output_jack: None,
         }
     }
 }
@@ -430,7 +438,8 @@ pub fn draw_cable_graph(dl: &mut DisplayList, canvas: Rect, graph: &CableGraph<'
         } else {
             1.0
         };
-        let usable_w = (canvas.w - RIGHT_GUTTER).max(160.0_f32.min(canvas.w));
+        let left_pad = if canvas.w >= 220.0 { LEFT_GUTTER } else { 0.0 };
+        let usable_w = (canvas.w - left_pad - RIGHT_GUTTER).max(160.0_f32.min(canvas.w));
         let col_ratio = if col_count > 5 {
             0.72 / col_count as f32
         } else {
@@ -480,7 +489,7 @@ pub fn draw_cable_graph(dl: &mut DisplayList, canvas: Rect, graph: &CableGraph<'
         let mut node_slots: Vec<Vec<NodeSlot>> = Vec::with_capacity(col_count);
         let mut col_layouts: Vec<ColLayout> = Vec::with_capacity(col_count);
         for (c, col) in graph.columns.iter().enumerate() {
-            let cx = canvas.x + c as f32 * (col_w + gap_x) - scroll_x;
+            let cx = canvas.x + left_pad + c as f32 * (col_w + gap_x) - scroll_x;
             let crect = Rect::new(cx, canvas.y, col_w, canvas.h);
             let has_inline_pills = col.nodes.iter().any(|n| !n.inline_pills.is_empty());
             let (layout, mut slots) = layout_column(
@@ -576,9 +585,9 @@ pub fn draw_cable_graph(dl: &mut DisplayList, canvas: Rect, graph: &CableGraph<'
                             &edge_ctx,
                             OffscreenEndpoint {
                                 vis_rect: from,
-                                vis_col: edge.from_col,
                                 off_col: edge.to_col,
                                 vis_port_y: edge.from_port_y,
+                                vis_is_source: true,
                                 above: true,
                             },
                             styled,
@@ -592,9 +601,9 @@ pub fn draw_cable_graph(dl: &mut DisplayList, canvas: Rect, graph: &CableGraph<'
                             &edge_ctx,
                             OffscreenEndpoint {
                                 vis_rect: from,
-                                vis_col: edge.from_col,
                                 off_col: edge.to_col,
                                 vis_port_y: edge.from_port_y,
+                                vis_is_source: true,
                                 above: false,
                             },
                             styled,
@@ -608,9 +617,9 @@ pub fn draw_cable_graph(dl: &mut DisplayList, canvas: Rect, graph: &CableGraph<'
                             &edge_ctx,
                             OffscreenEndpoint {
                                 vis_rect: to,
-                                vis_col: edge.to_col,
                                 off_col: edge.from_col,
                                 vis_port_y: edge.to_port_y,
+                                vis_is_source: false,
                                 above: true,
                             },
                             styled,
@@ -624,9 +633,9 @@ pub fn draw_cable_graph(dl: &mut DisplayList, canvas: Rect, graph: &CableGraph<'
                             &edge_ctx,
                             OffscreenEndpoint {
                                 vis_rect: to,
-                                vis_col: edge.to_col,
                                 off_col: edge.from_col,
                                 vis_port_y: edge.to_port_y,
+                                vis_is_source: false,
                                 above: false,
                             },
                             styled,
@@ -802,9 +811,9 @@ struct VisibleEndpoints {
 #[derive(Clone, Copy)]
 struct OffscreenEndpoint {
     vis_rect: Rect,
-    vis_col: usize,
     off_col: usize,
     vis_port_y: f32,
+    vis_is_source: bool,
     above: bool,
 }
 
@@ -823,28 +832,7 @@ fn draw_visible_edge(
     let from_y = from.y + from.h * port_y_clamped(edge.from_port_y);
     let to_y = to.y + to.h * port_y_clamped(edge.to_port_y);
 
-    let pts = if edge.from_col == edge.to_col && edge.from_row == edge.to_row {
-        // Self-feedback loop (e.g. VCO -> VCO.FmIn via z-1): crisp right-shoulder loop.
-        let x0 = from.right();
-        let ly0 = from.y + from.h * 0.28;
-        let ly1 = from.y + from.h * 0.72;
-        let bow = (gap_x * 0.48).clamp(18.0, 32.0);
-        let p0 = (x0, ly0);
-        let c0 = (x0 + bow, from.y - 4.0);
-        let c1 = (x0 + bow, from.bottom() + 4.0);
-        let p3 = (x0, ly1);
-        if let Some(hit) = edge.hit {
-            dl.push_hit_cubic(
-                [p0.0, p0.1],
-                [c0.0, c0.1],
-                [c1.0, c1.1],
-                [p3.0, p3.1],
-                7.0,
-                hit,
-            );
-        }
-        sample_cubic(p0, c0, c1, p3, 16)
-    } else if edge.from_col == edge.to_col && edge.routing == CableRouting::InsertSpine {
+    let pts = if edge.from_col == edge.to_col && edge.routing == CableRouting::InsertSpine {
         // Insert FX chain spine: crisp left-side bracket from owning Channel/Effect down into indented FX card.
         let spine_x = (to.x - 5.0).max(from.x + 4.0);
         let y0 = from.bottom();
@@ -867,15 +855,18 @@ fn draw_visible_edge(
             );
         }
         vec![(spine_x, y0), (spine_x, to_y), (to.x, to_y)]
-    } else if edge.from_col == edge.to_col {
-        // Same-column bus/derivation/modulation curve bows neatly out along the right shoulder.
-        let x0 = from.right();
-        let x1 = to.right();
-        let bow = (gap_x * 0.48).clamp(14.0, 32.0);
-        let p0 = (x0, from_y);
-        let c0 = (x0 + bow, from_y);
-        let c1 = (x1 + bow, to_y);
-        let p3 = (x1, to_y);
+    } else if edge.from_col == edge.to_col && edge.from_row == edge.to_row {
+        // Self-feedback loop (e.g. VCO.out -> VCO.fm_in via z-1): right-edge output loop around into left-edge input!
+        let p0 = (from.right(), from_y);
+        let p3 = (to.x, to_y);
+        let bow = (gap_x * 0.45).clamp(14.0, 26.0);
+        let loop_y = if from.bottom() + 22.0 <= canvas.bottom() {
+            from.bottom() + 18.0
+        } else {
+            from.y - 18.0
+        };
+        let c0 = (p0.0 + bow, loop_y);
+        let c1 = (p3.0 - bow, loop_y);
         if let Some(hit) = edge.hit {
             dl.push_hit_cubic(
                 [p0.0, p0.1],
@@ -886,35 +877,40 @@ fn draw_visible_edge(
                 hit,
             );
         }
-        sample_cubic(p0, c0, c1, p3, 14)
-    } else {
-        let forward = edge.to_col > edge.from_col;
-        let x0 = if forward { from.right() } else { from.x };
-        let x1 = if forward { to.x } else { to.right() };
-        let dx = (x1 - x0).abs() * 0.48;
-        let arch = if !forward && (to_y - from_y).abs() < 28.0 {
-            // Subtle gravity drape on backward feedback wires at matching heights so they
-            // stay cleanly separated from horizontal forward audio cables.
-            if from_y.max(to_y) + 30.0 <= canvas.bottom() {
-                22.0
-            } else {
-                -22.0
-            }
+        sample_cubic(p0, c0, c1, p3, 18)
+    } else if edge.from_col == edge.to_col {
+        // Same-column modulation / bus curve (e.g. Alloy Mod -> Alloy Carrier.fm_in):
+        // strictly right-edge output -> smooth S-loop through the inter-card gap -> left-edge input!
+        let p0 = (from.right(), from_y);
+        let p3 = (to.x, to_y);
+        let bow = (gap_x * 0.48).clamp(14.0, 28.0);
+        let mid_y = if to.y > from.bottom() {
+            0.5 * (from.bottom() + to.y)
+        } else if from.y > to.bottom() {
+            0.5 * (to.bottom() + from.y)
         } else {
-            0.0
+            0.5 * (from_y + to_y)
         };
-        let c0 = if forward {
-            (x0 + dx, from_y)
-        } else {
-            (x0 - dx, from_y + arch)
-        };
-        let c1 = if forward {
-            (x1 - dx, to_y)
-        } else {
-            (x1 + dx, to_y + arch)
-        };
-        let p0 = (x0, from_y);
-        let p3 = (x1, to_y);
+        let c0 = (p0.0 + bow, mid_y);
+        let c1 = (p3.0 - bow, mid_y);
+        if let Some(hit) = edge.hit {
+            dl.push_hit_cubic(
+                [p0.0, p0.1],
+                [c0.0, c0.1],
+                [c1.0, c1.1],
+                [p3.0, p3.1],
+                7.0,
+                hit,
+            );
+        }
+        sample_cubic(p0, c0, c1, p3, 18)
+    } else if edge.to_col > edge.from_col {
+        // Forward left-to-right patch cable: right-edge output -> left-edge input.
+        let p0 = (from.right(), from_y);
+        let p3 = (to.x, to_y);
+        let dx = ((p3.0 - p0.0) * 0.48).max(16.0);
+        let c0 = (p0.0 + dx, from_y);
+        let c1 = (p3.0 - dx, to_y);
         if let Some(hit) = edge.hit {
             dl.push_hit_cubic(
                 [p0.0, p0.1],
@@ -926,6 +922,38 @@ fn draw_visible_edge(
             );
         }
         sample_cubic(p0, c0, c1, p3, 16)
+    } else {
+        // Backward right-to-left patch cable (e.g. Env col 2 -> VCO col 0):
+        // strictly anchored to source's right-edge output jack and destination's left-edge input jack
+        // with an outward S/loop Bezier tangent so endpoints never flip onto the wrong card sides!
+        let p0 = (from.right(), from_y);
+        let p3 = (to.x, to_y);
+        let span = (p0.0 - p3.0).max(40.0);
+        let bow = (gap_x * 0.55).max(span * 0.16).clamp(18.0, 44.0);
+        let arch = if (to_y - from_y).abs() < 36.0 {
+            if from_y.max(to_y) + 34.0 <= canvas.bottom() {
+                28.0
+            } else {
+                -28.0
+            }
+        } else if to_y > from_y {
+            16.0
+        } else {
+            -16.0
+        };
+        let c0 = (p0.0 + bow, from_y + arch);
+        let c1 = (p3.0 - bow, to_y + arch);
+        if let Some(hit) = edge.hit {
+            dl.push_hit_cubic(
+                [p0.0, p0.1],
+                [c0.0, c0.1],
+                [c1.0, c1.1],
+                [p3.0, p3.1],
+                7.0,
+                hit,
+            );
+        }
+        sample_cubic(p0, c0, c1, p3, 20)
     };
 
     emit_edge_stroke(
@@ -986,9 +1014,9 @@ fn draw_offscreen_edge(
 ) -> Option<Vec<(f32, f32)>> {
     let OffscreenEndpoint {
         vis_rect,
-        vis_col,
         off_col,
         vis_port_y,
+        vis_is_source,
         above,
     } = end;
     let StyledEdge { edge, tier } = styled;
@@ -1003,14 +1031,13 @@ fn draw_offscreen_edge(
 
     let vy = vis_rect.y + vis_rect.h * port_y_clamped(vis_port_y);
     let py = strip.y + strip.h * 0.5;
-    let (vx, px, pts) = if vis_col == off_col {
-        // Same-column offscreen bus/derivation cable bows neatly along the right shoulder.
+    let (vx, px, pts) = if vis_is_source {
         let vx = vis_rect.right();
-        let px = strip.right();
-        let bow = (gap_x * 0.48).clamp(14.0, 32.0);
+        let px = strip.x;
+        let bow = ((px - vx).abs() * 0.48).max((gap_x * 0.48).clamp(16.0, 36.0));
         let p0 = (vx, vy);
         let c0 = (vx + bow, vy);
-        let c1 = (px + bow, py);
+        let c1 = (px - bow, py);
         let p3 = (px, py);
         if let Some(hit) = edge.hit {
             dl.push_hit_cubic(
@@ -1022,29 +1049,15 @@ fn draw_offscreen_edge(
                 hit,
             );
         }
-        let pts = sample_cubic(p0, c0, c1, p3, 14);
-        (vx, px, pts)
+        (vx, px, sample_cubic(p0, c0, c1, p3, 16))
     } else {
-        let to_right = off_col > vis_col;
-        let vx = if to_right {
-            vis_rect.right()
-        } else {
-            vis_rect.x
-        };
-        let px = if to_right { strip.x } else { strip.right() };
-        let dx = (px - vx).abs() * 0.50;
-        let c0 = if to_right {
-            (vx + dx, vy)
-        } else {
-            (vx - dx, vy)
-        };
-        let c1 = if to_right {
-            (px - dx, py)
-        } else {
-            (px + dx, py)
-        };
-        let p0 = (vx, vy);
-        let p3 = (px, py);
+        let px = strip.right();
+        let vx = vis_rect.x;
+        let bow = ((vx - px).abs() * 0.48).max((gap_x * 0.48).clamp(16.0, 36.0));
+        let p0 = (px, py);
+        let c0 = (px + bow, py);
+        let c1 = (vx - bow, vy);
+        let p3 = (vx, vy);
         if let Some(hit) = edge.hit {
             dl.push_hit_cubic(
                 [p0.0, p0.1],
@@ -1055,8 +1068,7 @@ fn draw_offscreen_edge(
                 hit,
             );
         }
-        let pts = sample_cubic(p0, c0, c1, p3, 16);
-        (vx, px, pts)
+        (vx, px, sample_cubic(p0, c0, c1, p3, 16))
     };
 
     emit_edge_stroke(
@@ -1472,17 +1484,40 @@ fn draw_node_cards(
             if let Some(hit) = node.hit {
                 dl.push_hit_rect(rect, hit);
             }
+            let active_card = node.selected || node.in_path;
+            for &(py, jack_col) in node.input_jacks {
+                let jy = rect.y + rect.h * port_y_clamped(py);
+                draw_card_port_socket(dl, [rect.x, jy], jack_col, active_card, theme);
+            }
+            if let Some(out_col) = node.output_jack {
+                let jy = rect.y + rect.h * 0.5;
+                draw_card_port_socket(dl, [rect.right(), jy], out_col, active_card, theme);
+            }
             if let Some((module_id, has_in, has_out)) = node.port_hits {
                 let cy = rect.y + rect.h * 0.5;
                 if has_in {
-                    dl.push_hit_circle(
-                        [rect.x, cy],
-                        8.0,
-                        HitTarget::Rack(RackHit::PatchbayPort {
-                            module_id,
-                            is_output: false,
-                        }),
-                    );
+                    if node.input_jacks.is_empty() {
+                        dl.push_hit_circle(
+                            [rect.x, cy],
+                            8.0,
+                            HitTarget::Rack(RackHit::PatchbayPort {
+                                module_id,
+                                is_output: false,
+                            }),
+                        );
+                    } else {
+                        for &(py, _) in node.input_jacks {
+                            let jy = rect.y + rect.h * port_y_clamped(py);
+                            dl.push_hit_circle(
+                                [rect.x, jy],
+                                8.0,
+                                HitTarget::Rack(RackHit::PatchbayPort {
+                                    module_id,
+                                    is_output: false,
+                                }),
+                            );
+                        }
+                    }
                 }
                 if has_out {
                     dl.push_hit_circle(
@@ -1497,6 +1532,43 @@ fn draw_node_cards(
             }
         }
     }
+}
+
+fn draw_card_port_socket(
+    dl: &mut DisplayList,
+    center: [f32; 2],
+    color: Color,
+    active_card: bool,
+    theme: &Theme,
+) {
+    let outer_r = 3.2;
+    let inner_r = 1.4;
+    let rim = if active_card {
+        color
+    } else {
+        theme.dimmed(color, 0.78)
+    };
+    dl.rounded_glow(
+        Rect::new(
+            center[0] - outer_r,
+            center[1] - outer_r,
+            outer_r * 2.0,
+            outer_r * 2.0,
+        ),
+        rim,
+        outer_r,
+        if active_card { 0.30 } else { 0.12 },
+    );
+    dl.rounded(
+        Rect::new(
+            center[0] - inner_r,
+            center[1] - inner_r,
+            inner_r * 2.0,
+            inner_r * 2.0,
+        ),
+        theme.surface.canvas,
+        inner_r,
+    );
 }
 
 fn draw_inline_chain_pills(

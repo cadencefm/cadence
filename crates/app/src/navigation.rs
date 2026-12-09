@@ -95,6 +95,7 @@ impl App {
         self.scope = EditScope::Definition;
         self.cursor = 0;
         self.source_cursor = 0;
+        self.view_state.pattern_pitch_scroll = 0;
         if let Some(id) = node {
             self.sync_kit_octave_for_node(id, EditScope::Definition, true);
         }
@@ -360,6 +361,7 @@ impl App {
     }
     pub(super) fn select_node(&mut self, id: Id) -> Result<()> {
         ensure!(self.node(id).is_some(), "Node missing");
+        let switched_node = self.selected_node != Some(id);
         self.suspend_follow();
         self.push_back();
         self.selected_node = Some(id);
@@ -367,6 +369,9 @@ impl App {
         self.scope = EditScope::Definition;
         self.cursor = 0;
         self.query.clear();
+        if switched_node {
+            self.view_state.pattern_pitch_scroll = 0;
+        }
         self.sync_kit_octave_for_node(id, EditScope::Definition, true);
         Ok(())
     }
@@ -387,7 +392,11 @@ impl App {
             self.selected_instrument = Some(lane.instrument);
         }
         if let Some(p) = block.as_play() {
+            if self.selected_node != Some(p.node) {
+                self.view_state.pattern_pitch_scroll = 0;
+            }
             self.selected_node = Some(p.node);
+            self.sync_kit_octave_for_node(p.node, EditScope::Placement(id), true);
         }
         Ok(())
     }
@@ -1209,33 +1218,27 @@ pub(crate) struct KitZoneLayout {
 }
 
 impl KitZoneLayout {
-    /// True when the Kit's active zones fit within a compact drum-kit span (<= 18 semitones).
+    /// True when the Kit's active zones fit within a drum-kit span (`<= 28` semitones, e.g. `C2..E4`).
     pub(crate) fn is_compact(&self) -> bool {
-        self.max_midi.saturating_sub(self.min_midi) <= 18
+        self.max_midi.saturating_sub(self.min_midi) <= 28
     }
 
-    /// Visible vertical pitch range for an empty Notes piano roll centered on the Kit's zones,
-    /// biased around `center_midi` so the lowest octave of pads (`C2` through `Bb2`/`C3`) is
-    /// immediately visible.
+    /// Visible vertical pitch range for an empty Notes piano roll framing the Kit's active zones.
     pub(crate) fn empty_pitch_range(&self) -> (u8, u8) {
         if self.is_compact() {
-            let half_below = self
-                .center_midi
-                .saturating_sub(self.min_midi)
-                .saturating_add(1);
-            let lo = self.center_midi.saturating_sub(half_below);
+            let lo = self.min_midi.saturating_sub(1);
             let hi = self
                 .max_midi
-                .saturating_add(2)
+                .saturating_add(1)
                 .max(lo.saturating_add(13))
                 .min(127);
             (lo, hi)
         } else {
             let lo = self
                 .center_midi
-                .saturating_sub(10)
+                .saturating_sub(12)
                 .min(self.min_midi.saturating_sub(1));
-            let hi = lo.saturating_add(19).min(127);
+            let hi = lo.saturating_add(24).min(127);
             (lo, hi)
         }
     }
@@ -1272,10 +1275,10 @@ pub(crate) fn kit_zone_layout(project: &Project, instrument_id: Id) -> Option<Ki
         return None;
     }
     let default_octave = ((min_midi / 12) as i8 - 1).clamp(0, 8);
-    let center_midi = if max_midi.saturating_sub(min_midi) <= 18 {
+    let center_midi = if max_midi.saturating_sub(min_midi) <= 28 {
         ((u16::from(min_midi) + u16::from(max_midi)) / 2) as u8
     } else {
-        min_midi.saturating_add(9).min(max_midi)
+        min_midi.saturating_add(12).min(max_midi)
     };
     Some(KitZoneLayout {
         raw_min_midi,

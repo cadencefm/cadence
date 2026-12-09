@@ -878,6 +878,12 @@ impl App {
                 "Import Sample Folder…".into(),
                 "Scan a folder of audio files into key-mapped kit zones".into(),
             ),
+            (
+                7,
+                "Blank Synth Kit".into(),
+                "Seed pure-synthesis starter drum pads (BD, SD, CH, OH with hat choke group)"
+                    .into(),
+            ),
         ];
         let count = items.len();
         self.open_picker(Picker {
@@ -2360,6 +2366,10 @@ impl App {
                 4 => self.open_rack_zone_preset_picker(instrument, false)?,
                 5 => self.open_rack_zone_preset_picker(instrument, true)?,
                 6 => self.begin_workflow(WorkflowKind::ZoneImportFolder(instrument))?,
+                7 => self.add_rack_zone_template(
+                    instrument,
+                    crate::zones::AddZoneTemplate::BlankSynthKit,
+                )?,
                 _ => Outcome::default(),
             },
             Purpose::RackZonePreset {
