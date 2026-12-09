@@ -1258,3 +1258,96 @@ fn gpu_renders_arrange_and_pattern_multi_selection_highlights() {
         );
     });
 }
+
+#[test]
+fn gpu_renders_shared_ground_six_ring_conductor_orbit_and_authoring_footer_pills() {
+    with_gpu(DEFAULT_W, DEFAULT_H, |gpu| {
+        let dark = Theme::cadence_dark();
+        let sg_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/shared-ground/project.json");
+        let sg_bytes =
+            cadence_core::store::read_bounded(&sg_path, cadence_core::store::MAX_PROJECT_BYTES)
+                .expect("read Shared Ground");
+        let (project, _) =
+            cadence_core::material::parse_document_json(&sg_bytes).expect("parse Shared Ground");
+        let snap = build_snapshot(&project, 144);
+        let mut app = App::new_in_memory(project, PathBuf::from("gpu_shared_ground_orbit.json"))
+            .expect("init Shared Ground app");
+
+        // 1. 6-ring `Shared Ground` `Detail::Section` (`~Chorus`, instance 37).
+        app.apply_pointer_op(cadence_app::PointerOp::OpenArrangeSection { instance_id: 37 })
+            .unwrap();
+        let fv_sec = app.frame_view(&snap, STATUS);
+        let px_sec = render_checked(
+            gpu,
+            "shared-ground-01-chorus-section-orbit-dark.png",
+            &fv_sec,
+            &dark,
+            0.12,
+        );
+
+        // 2. 6-ring `Shared Ground` `Detail::Placement` (`Bass`, placement 46 in `~Chorus`):
+        //    identical canonical ring order & lane colors, highlighting `Bass` hero ring in place.
+        app.apply_pointer_op(cadence_app::PointerOp::SelectOrbitPlacement {
+            lane_id: 22,
+            placement_id: 46,
+            open: false,
+        })
+        .unwrap();
+        let fv_pl = app.frame_view(&snap, STATUS);
+        let px_pl = render_checked(
+            gpu,
+            "shared-ground-02-chorus-bass-placement-orbit-dark.png",
+            &fv_pl,
+            &dark,
+            0.12,
+        );
+        assert!(
+            frame_diff_ratio(&px_sec, &px_pl) > 0.001,
+            "selecting Bass placement must visibly highlight Bass hero ring & callout in place"
+        );
+
+        // 3. Soloing `Bass` (`SetLaneSolo`) lights the `Bass` `[S]` badge in `Arrange` and dims
+        //    non-soloed `Conductor Orbit` rings while keeping canonical lane order & colors.
+        app.apply(Action::SetLaneSolo {
+            lane: 22,
+            solo: true,
+        })
+        .unwrap();
+        let fv_solo = app.frame_view(&snap, STATUS);
+        let px_solo = render_checked(
+            gpu,
+            "shared-ground-03-chorus-bass-solo-orbit-dark.png",
+            &fv_solo,
+            &dark,
+            0.12,
+        );
+        assert!(frame_diff_ratio(&px_pl, &px_solo) > 0.001);
+        app.apply(Action::SetLaneSolo {
+            lane: 22,
+            solo: false,
+        })
+        .unwrap();
+
+        // 4. `Workflow` `DraftView` sheet (`NEW PLACED LANE`) with `Cmd/Ctrl+Enter commit`
+        //    and clickable `[Commit]` / `[Cancel]` pills in the footer.
+        app.apply_pointer_op(cadence_app::PointerOp::OpenCreateMenu {
+            bank_material: false,
+        })
+        .unwrap();
+        app.apply_pointer_op(cadence_app::PointerOp::SelectOverlayRow {
+            row: 0,
+            activate: true,
+        })
+        .unwrap();
+        let fv_auth = app.frame_view(&snap, STATUS);
+        let px_auth = render_checked(
+            gpu,
+            "authoring-01-workflow-footer-pills-dark.png",
+            &fv_auth,
+            &dark,
+            0.15,
+        );
+        assert!(frame_diff_ratio(&px_pl, &px_auth) > 0.05);
+    });
+}

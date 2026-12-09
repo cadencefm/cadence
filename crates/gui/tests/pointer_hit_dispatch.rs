@@ -31,7 +31,8 @@ use cadence_gui::decks::build_display_list;
 use cadence_gui::display::DisplayList;
 use cadence_gui::hit::{
     ArrangeHit, BankHit, ChromeHit, DevicesHit, EffectHit, EqBandKind, GraphHit, HitEntry,
-    HitTarget, MacroHit, MixerHit, OverlayHit, PatternHit, RackHit, RadialHit, SampleHit, TakeHit,
+    HitTarget, MacroHit, MixerHit, ObjectHit, OverlayHit, PatternHit, RackHit, RadialHit,
+    SampleHit, TakeHit,
 };
 use cadence_gui::pointer::{
     dispatch_pointer_gesture_on_frame, PointerButtonKind, PointerController, PointerEvent,
@@ -4175,5 +4176,214 @@ fn kit_authoring_empty_pills_one_click_choices_hover_focus_patchbay_jacks_and_gr
         g_app.focused_deck_kind(),
         Some(DeckKind::Pattern),
         "double-clicking a Node card in Composition Graph must dive into Pattern"
+    );
+}
+
+#[test]
+fn hover_solo_and_mute_target_lanes_on_placements_and_conductor_orbit_and_authoring_pills_commit_or_cancel(
+) {
+    let sg_path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/shared-ground/project.json");
+    let sg_bytes =
+        cadence_core::store::read_bounded(&sg_path, cadence_core::store::MAX_PROJECT_BYTES)
+            .expect("read Shared Ground");
+    let (project, _) =
+        cadence_core::material::parse_document_json(&sg_bytes).expect("parse Shared Ground");
+    let mut app = App::new_in_memory(project, PathBuf::from("sg_hover_solo.json")).unwrap();
+    let mut ctrl = PointerController::new();
+
+    // 1. Open `Section ~Verse` (`instance_id = 35`) in `Detail::Section`: hovering `Bass` OrbitPartPill
+    //    and pressing `S` / `W` toggles `SetLaneSolo` / `SetLaneMuted` on `Bass` (`lane_id = 22`)
+    //    instead of Mixer Channel solo/mute!
+    app.apply_pointer_op(PointerOp::OpenArrangeSection { instance_id: 35 })
+        .unwrap();
+    let (f_sec, dl_sec) = render_frame(&app);
+    let [bx, by] = visible_hit_point(
+        &dl_sec,
+        HitTarget::Object(ObjectHit::OrbitPartPill {
+            lane_id: 22,
+            placement_id: 41,
+        }),
+    );
+    ctrl.apply_synthetic_gesture(
+        SyntheticPointerGesture::Move {
+            x: bx,
+            y: by,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &f_sec,
+        dl_sec.hits(),
+    );
+    app.press_keys(["s"]).unwrap();
+    assert!(
+        app.flags().lane_solo(22),
+        "S over OrbitPartPill in Detail::Section must solo lane 22 (Bass)"
+    );
+    assert!(
+        app.flags().solo_channels.is_empty(),
+        "S over OrbitPartPill must not leak to Mixer Channel solo"
+    );
+    app.press_keys(["s"]).unwrap();
+    assert!(!app.flags().lane_solo(22));
+
+    app.press_keys(["w"]).unwrap();
+    assert!(
+        app.flags().lane_muted(22),
+        "W over OrbitPartPill in Detail::Section must mute lane 22 (Bass)"
+    );
+    app.press_keys(["w"]).unwrap();
+    assert!(!app.flags().lane_muted(22));
+
+    // 2. With pointer leaving the window (`hovered == None`) inside `Detail::Section`, `S` and `W`
+    //    target `selected_lane` (`22`) via `NormalScope::DetailSection` instead of Mixer Channel solo/mute!
+    ctrl.handle_event(PointerEvent::Leave, &mut app, &f_sec, dl_sec.hits());
+    app.press_keys(["s"]).unwrap();
+    assert!(
+        app.flags().lane_solo(22),
+        "Detail::Section unhovered S must solo selected_lane"
+    );
+    assert!(app.flags().solo_channels.is_empty());
+    app.press_keys(["s"]).unwrap();
+    assert!(!app.flags().lane_solo(22));
+
+    app.press_keys(["w"]).unwrap();
+    assert!(
+        app.flags().lane_muted(22),
+        "Detail::Section unhovered W must mute selected_lane"
+    );
+    app.press_keys(["w"]).unwrap();
+    assert!(!app.flags().lane_muted(22));
+
+    // 3. Open `Detail::Placement(Bass)` (`placement_id = 41`): hovering sibling `Kick` OrbitPhaseHandle
+    //    (`placement_id = 38`, `lane_id = 10`) and pressing `S` / `W` toggles `Kick` lane solo/mute!
+    app.apply_pointer_op(PointerOp::SelectOrbitPlacement {
+        lane_id: 22,
+        placement_id: 41,
+        open: false,
+    })
+    .unwrap();
+    let (f_pl, dl_pl) = render_frame(&app);
+    let kick_handle = find_first_entry(&dl_pl, |e| {
+        matches!(
+            e.target,
+            HitTarget::Object(ObjectHit::OrbitPhaseHandle {
+                placement_id: 38,
+                ..
+            })
+        )
+    });
+    let [kx, ky] = visible_hit_point(&dl_pl, kick_handle.target);
+    ctrl.apply_synthetic_gesture(
+        SyntheticPointerGesture::Move {
+            x: kx,
+            y: ky,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &f_pl,
+        dl_pl.hits(),
+    );
+    app.press_keys(["s"]).unwrap();
+    assert!(
+        app.flags().lane_solo(10) && !app.flags().lane_solo(22),
+        "S over sibling OrbitPhaseHandle must solo that ring's lane (Kick = 10)"
+    );
+    app.press_keys(["s", "w"]).unwrap();
+    assert!(!app.flags().lane_solo(10) && app.flags().lane_muted(10));
+    app.press_keys(["w"]).unwrap();
+    assert!(!app.flags().lane_muted(10));
+
+    // 4. While `Pattern` is the active pane (and even with an Arrange multi-selection active),
+    //    hovering an `ArrangeHit::Placement` (`Clap`, `lane_id = 19`) and pressing `S` / `W`
+    //    toggles `SetLaneSolo` / `SetLaneMuted` on `Clap` directly!
+    app.apply_pointer_op(PointerOp::MarqueeSelectArrange {
+        start_row: 0,
+        end_row: 1,
+        start_step: 0,
+        end_step: 63,
+    })
+    .unwrap();
+    app.press_keys(["2"]).unwrap();
+    assert_eq!(app.focused_deck_kind(), Some(DeckKind::Pattern));
+    let (f_pat, dl_pat) = render_frame(&app);
+    let clap_pl = find_first_entry(&dl_pat, |e| {
+        matches!(
+            e.target,
+            HitTarget::Arrange(ArrangeHit::Placement { lane_id: 19, .. })
+        )
+    });
+    let [cx, cy] = visible_hit_point(&dl_pat, clap_pl.target);
+    ctrl.apply_synthetic_gesture(
+        SyntheticPointerGesture::Move {
+            x: cx,
+            y: cy,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &f_pat,
+        dl_pat.hits(),
+    );
+    app.press_keys(["s"]).unwrap();
+    assert!(
+        app.flags().lane_solo(19),
+        "S over Arrange placement must solo hovered lane 19 even when Pattern was active and Arrange had a multi-selection"
+    );
+    assert!(app.flags().solo_channels.is_empty());
+    app.press_keys(["s", "w"]).unwrap();
+    assert!(!app.flags().lane_solo(19) && app.flags().lane_muted(19));
+    app.press_keys(["w"]).unwrap();
+    assert!(!app.flags().lane_muted(19));
+
+    // 5. `DraftView` sheet footer `[Cancel]` (`ActionButton(1)`) and `[Commit]` (`ActionButton(0)`)
+    //    pills dismiss and commit both `Workflow` and `Authoring` drafts in 1 click!
+    let lanes_before = app.project().lanes.len();
+    app.press_keys(["Ctrl+n", "p"]).unwrap();
+    assert!(app.is_authoring());
+    let (f_cancel_wf, dl_cancel_wf) = render_frame(&app);
+    click_target(
+        &mut ctrl,
+        &mut app,
+        &f_cancel_wf,
+        &dl_cancel_wf,
+        HitTarget::Overlay(OverlayHit::ActionButton(1)),
+    );
+    assert!(
+        !app.is_authoring() && app.project().lanes.len() == lanes_before,
+        "clicking [Cancel] pill must dismiss active workflow draft cleanly"
+    );
+
+    app.press_keys(["Ctrl+n", "p"]).unwrap();
+    app.press_keys([cadence_app::KeyStep::text("SynthHook")])
+        .unwrap();
+    let (f_commit_wf, dl_commit_wf) = render_frame(&app);
+    click_target(
+        &mut ctrl,
+        &mut app,
+        &f_commit_wf,
+        &dl_commit_wf,
+        HitTarget::Overlay(OverlayHit::ActionButton(0)),
+    );
+    assert!(
+        !app.is_authoring() && app.project().lanes.len() == lanes_before + 1,
+        "clicking [Commit] pill must commit active workflow draft in 1 click"
+    );
+    assert_eq!(app.project().lanes.last().unwrap().name, "SynthHook");
+
+    let nodes_before = app.project().nodes.len();
+    app.press_keys(["Ctrl+n", "n"]).unwrap();
+    app.press_keys([cadence_app::KeyStep::text("OrbitCell")])
+        .unwrap();
+    let (f_commit_node, dl_commit_node) = render_frame(&app);
+    click_target(
+        &mut ctrl,
+        &mut app,
+        &f_commit_node,
+        &dl_commit_node,
+        HitTarget::Overlay(OverlayHit::ActionButton(0)),
+    );
+    assert!(
+        !app.is_authoring() && app.project().nodes.len() == nodes_before + 1,
+        "clicking [Commit] pill must also commit active pattern authoring draft in 1 click"
     );
 }

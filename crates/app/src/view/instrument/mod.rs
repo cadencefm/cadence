@@ -500,6 +500,7 @@ pub struct OrbitNoteDot {
 pub struct ConductorOrbitRing {
     pub lane_id: Id,
     pub placement_id: Id,
+    pub color_index: usize,
     pub lane_name: String,
     pub node_name: String,
     pub instrument_name: String,
@@ -2240,9 +2241,16 @@ impl App {
                 .instrument(lane.instrument)
                 .map_or_else(|| "?".into(), |i| i.name.clone());
 
+            let color_index = project
+                .lanes
+                .iter()
+                .position(|l| l.id == lane.id)
+                .unwrap_or(0);
+
             rings.push(ConductorOrbitRing {
                 lane_id: lane.id,
                 placement_id: placement.id,
+                color_index,
                 lane_name: lane.name.clone(),
                 node_name,
                 instrument_name,
@@ -2258,7 +2266,7 @@ impl App {
             });
         }
 
-        rings.sort_by_key(|r| (r.cycle_steps, !r.is_hero));
+        rings.sort_by_key(|r| r.color_index);
 
         let bars = span_steps / spb;
         let span_lbl = if span_steps.is_multiple_of(spb) && bars > 0 {

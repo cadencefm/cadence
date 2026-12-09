@@ -278,4 +278,14 @@
     4. **`Hybrid Machine Jam`:** Cross-kit section layering `TR-808` sub/congas/cowbell/clave with `TR-909` hats/ride/crash and `EDM Kit` punch/fills.
   - Add automated multi-style groove + crash acoustic verification tests asserting `0` full-scale clipped samples, zero `NaN`/DC drift, clean `CH`→`OH` choke behavior, and `TR-909 Synth` `CR` Crash spectral & envelope invariants (monotonic decay without a `495ms` plateau, `1–12 kHz` spectral flatness `>= 0.25`, spectral centroid `>= 8.0 kHz`).
 
+### 9D. `Conductor Orbit` Canonical Lane Ring Order, Stable Lane Colors, Planar Uncrossed Wires & Hover-Lane `S`/`W` Targeting
+
+- [x] **Canonical `Arrange`-Ordered `Conductor Orbit` Rings, Stable Lane Colors & Outside-In Uncrossed Leader Wires (`crates/app/src/view/instrument/mod.rs`, `crates/gui/src/decks/object.rs`):**
+  - Store each ring's canonical 0-based `Arrange` `color_index` (`project.lanes` position) on `ConductorOrbitRing` and sort `orbit.rings` deterministically by `color_index` (never sorting by `!is_hero`, while ensuring `hero_block` is always included when `project.lanes.len() > MAX_ORBIT_RINGS`), so clicking across `Detail::Section` and `Detail::Placement` never scrambles ring positions, card positions, or lane colors (`theme.track_color(ring.color_index)` matches `Arrange` lane stripes 1:1, and `is_hero` highlights the selected ring/card in place).
+  - Assign concentric ring radii **outside-in** (`idx = 0` → `outer_r` down to `idx = ring_count - 1` → `inner_r`) matching the top-to-bottom callout card columns so top cards connect to outer rings and lower cards connect to inner rings with **zero crossed leader wires** for all ring counts (`1..=6`).
+- [x] **Consistent Hover-First Lane `Solo` (`S`) & `Mute` (`W`) on Placements & `Conductor Orbit` Cards + Authoring Sheet Footer Polish (`crates/app/src/input/normal.rs`, `crates/gui/src/overlays/authoring.rs`):**
+  - In `execute_hover_solo` (`S`) and `execute_hover_mute` (`W`), resolve explicit hovered lane targets (`HoveredEntity::ArrangePlacement`, `HoveredEntity::ArrangeLane`, `HoveredEntity::OrbitPhase`) directly to `Action::SetLaneSolo` / `Action::SetLaneMuted` (and route `NormalScope::DetailSection` fallback to `selected_lane` when available) so hovering or inspecting a placement / `Conductor Orbit` card and pressing `S` or `W` toggles the Lane `S`/`M` badge instead of falling through to Mixer Channel solo/mute.
+  - Update `DraftView` authoring sheet footer copy in `crates/gui/src/overlays/authoring.rs` from `"Ctrl+Enter commit"` to `"Cmd/Ctrl+Enter commit"` and add clickable `[Commit]` / `[Cancel]` footer pills.
+
+
 

@@ -725,7 +725,7 @@ impl App {
                     .into()
             }
             kind => format!(
-                "{} · Enter accept · Ctrl+Enter commit · Esc cancel",
+                "{} · Enter accept · Cmd/Ctrl+Enter commit · Esc cancel",
                 kind.title()
             ),
         };

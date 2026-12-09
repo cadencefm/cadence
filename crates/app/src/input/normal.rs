@@ -535,6 +535,20 @@ impl App {
         })
     }
 
+    fn hovered_explicit_lane(&self, hovered_entity: Option<HoveredEntity>) -> Option<Id> {
+        let lane_id = match hovered_entity {
+            Some(
+                HoveredEntity::ArrangePlacement { lane_id, .. }
+                | HoveredEntity::ArrangeLane { lane_id },
+            ) => Some(lane_id),
+            Some(HoveredEntity::OrbitPhase { placement_id }) => {
+                self.block(placement_id).map(|b| b.lane)
+            }
+            _ => None,
+        }?;
+        self.lane(lane_id).map(|l| l.id)
+    }
+
     fn execute_hover_mute_or_bypass(&mut self, repeat: bool) -> Option<Result<Outcome>> {
         if repeat {
             return Some(Ok(Outcome::default()));
@@ -543,6 +557,12 @@ impl App {
         self.sync_hovered_selection_for_action();
         if let Some(HoveredEntity::Effect { device_id, .. }) = hovered_entity {
             return Some(self.toggle_effect_bypass(device_id));
+        }
+        if let Some(lane) = self.hovered_explicit_lane(hovered_entity) {
+            return Some(self.apply(Action::SetLaneMuted {
+                lane,
+                muted: !self.effective_lane_muted(lane),
+            }));
         }
         let scope = self.normal_scope();
         match scope {
@@ -554,6 +574,19 @@ impl App {
                 Some(self.apply(Action::SetLaneMuted {
                     lane,
                     muted: !self.effective_lane_muted(lane),
+                }))
+            }
+            NormalScope::DetailSection => {
+                if let Some(lane) = self.selected_lane.filter(|&id| self.lane(id).is_some()) {
+                    return Some(self.apply(Action::SetLaneMuted {
+                        lane,
+                        muted: !self.effective_lane_muted(lane),
+                    }));
+                }
+                let channel = self.active_track_channel()?;
+                Some(self.apply(Action::SetChannelMuted {
+                    channel,
+                    muted: !self.doc.flags().channel_muted(channel),
                 }))
             }
             NormalScope::DetailLane => {
@@ -671,7 +704,14 @@ impl App {
     }
 
     fn execute_hover_solo(&mut self) -> Option<Result<Outcome>> {
+        let hovered_entity = self.view_state.hovered.and_then(|h| h.entity);
         self.sync_hovered_selection_for_action();
+        if let Some(lane) = self.hovered_explicit_lane(hovered_entity) {
+            return Some(self.apply(Action::SetLaneSolo {
+                lane,
+                solo: !self.effective_lane_solo(lane),
+            }));
+        }
         let scope = self.normal_scope();
         match scope {
             NormalScope::Bank if !self.bank_target_is_material() => {
@@ -682,6 +722,22 @@ impl App {
                 Some(self.apply(Action::SetLaneSolo {
                     lane,
                     solo: !self.effective_lane_solo(lane),
+                }))
+            }
+            NormalScope::DetailSection => {
+                if let Some(lane) = self.selected_lane.filter(|&id| self.lane(id).is_some()) {
+                    return Some(self.apply(Action::SetLaneSolo {
+                        lane,
+                        solo: !self.effective_lane_solo(lane),
+                    }));
+                }
+                let channel = self.active_track_channel()?;
+                if channel == ChannelRef::Master {
+                    return None;
+                }
+                Some(self.apply(Action::SetChannelSolo {
+                    channel,
+                    solo: !self.doc.flags().channel_solo(channel),
                 }))
             }
             NormalScope::DetailLane => {

@@ -81,7 +81,7 @@ impl Draft {
                 ),
             };
         if self.field == DraftField::Name && self.requires_bank_name(project) {
-            summary = "Unattached Bank nodes need a name so they aren't collected at 0 pointers · Enter / Ctrl+Enter accepts default".into();
+            summary = "Unattached Bank nodes need a name so they aren't collected at 0 pointers · Enter / Cmd/Ctrl+Enter accepts default".into();
         } else if self.field == DraftField::Name && self.allows_unnamed(project) {
             summary = "Leave blank to keep inline (unnamed) or enter a name to show in Bank".into();
         } else if self.field == DraftField::ControlTarget {

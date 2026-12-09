@@ -1208,7 +1208,7 @@ impl App {
             | ActiveOverlay::Workflow { .. }
             | ActiveOverlay::Authoring { .. } => {
                 self.cancel_workflow_origin();
-                Ok(Outcome::default())
+                Ok(self.stop_preview_audition_silent())
             }
             ActiveOverlay::Search { .. } => {
                 if let Some((_, Some(origin))) = self.overlays.take_search() {
@@ -1778,6 +1778,27 @@ impl App {
                         act,
                         KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
                     )
+                } else {
+                    self.dismiss_active_overlay()
+                }
+            }
+            Some(ActiveOverlay::Workflow { .. }) => {
+                if index == 0 {
+                    self.handle_workflow(KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL))
+                } else {
+                    self.dismiss_active_overlay()
+                }
+            }
+            Some(ActiveOverlay::Authoring { .. }) => {
+                if index == 0 {
+                    self.handle_authoring(KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL))
+                } else {
+                    self.dismiss_active_overlay()
+                }
+            }
+            Some(ActiveOverlay::Create { .. }) => {
+                if index == 0 {
+                    self.handle_create(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
                 } else {
                     self.dismiss_active_overlay()
                 }

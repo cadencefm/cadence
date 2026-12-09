@@ -2,7 +2,7 @@
 use super::{draw_modal_sheet, draw_vertical_scrollbar, SCROLLBAR_RESERVE_PX};
 use crate::display::{centered_window_start, trim_label, DisplayList, Rect, TextAlign};
 use crate::hit::{HitTarget, OverlayHit};
-use crate::theme::Theme;
+use crate::theme::{Color, Theme};
 use cadence_app::authoring::{DraftField, DraftInput, DraftView};
 use cadence_app::ValueInputView;
 
@@ -15,7 +15,8 @@ pub(super) fn draw_authoring(dl: &mut DisplayList, rect: Rect, draft: &DraftView
         theme,
     );
     dl.with_clip(inner, |dl| {
-        let (top, footer) = inner.split_bottom(78.0);
+        let footer_h = theme.scale_px(80.0).max(78.0);
+        let (top, footer) = inner.split_bottom(footer_h);
         let (left, right) = if draft.fields.is_empty() {
             (Rect::default(), top)
         } else {
@@ -319,22 +320,15 @@ pub(super) fn draw_authoring(dl: &mut DisplayList, rect: Rect, draft: &DraftView
                 TextAlign::Left,
             );
         }
-        let footer_legend = if draft.can_commit {
-            "Enter accept  ·  Ctrl+Enter commit  ·  Shift+Tab back  ·  Esc cancel"
+        let (footer_legend, primary_btn) = if draft.can_commit {
+            (
+                "Enter accept · Cmd/Ctrl+Enter commit · Shift+Tab back · Esc cancel",
+                Some(("Commit", theme.accent.focus)),
+            )
         } else {
-            "Enter open  ·  Esc cancel"
+            ("Enter open  ·  Esc cancel", None)
         };
-        let max_footer_chars = ((footer.w - 4.0) / theme.char_width(theme.font.small))
-            .floor()
-            .max(16.0) as usize;
-        dl.text(
-            Rect::new(footer.x, footer.bottom() - 20.0, footer.w, 20.0),
-            trim_label(footer_legend, max_footer_chars),
-            theme.font.small,
-            true,
-            theme.accent.warning_key,
-            TextAlign::Left,
-        );
+        draw_sheet_footer_actions(dl, footer, footer_legend, primary_btn, theme);
     });
 }
 
@@ -485,60 +479,83 @@ pub(super) fn draw_confirm(
                 TextAlign::Left,
             );
         }
-        let foot_h = 22.0;
-        let foot_y = inner.bottom() - foot_h;
-        let cancel_w = 68.0_f32;
-        let confirm_w = 78.0_f32;
-        let btns_w = confirm_w + cancel_w + 8.0;
-        let hint_w = (inner.w - btns_w - 8.0).max(0.0);
-        if hint_w >= 80.0 {
-            let max_hint = (hint_w / theme.char_width(theme.font.small))
-                .floor()
-                .max(8.0) as usize;
-            dl.text(
-                Rect::new(inner.x, foot_y, hint_w, foot_h),
-                trim_label("y / Enter confirm  ·  Esc cancel", max_hint),
-                theme.font.small,
-                true,
-                theme.accent.warning_key,
-                TextAlign::Left,
-            );
-        }
-        let cancel_rect = Rect::new(inner.right() - cancel_w, foot_y, cancel_w, foot_h);
-        let confirm_rect = Rect::new(cancel_rect.x - confirm_w - 8.0, foot_y, confirm_w, foot_h);
-        let (ok_bg, ok_bdr, ok_fg) = theme.pill_colors(theme.accent.alert, true);
-        dl.panel(confirm_rect, ok_bg, ok_bdr, theme.radii.badge, 1.1, 0.16);
+        draw_sheet_footer_actions(
+            dl,
+            inner,
+            "y / Enter confirm  ·  Esc cancel",
+            Some(("Confirm", theme.accent.alert)),
+            theme,
+        );
+    });
+}
+
+fn draw_sheet_footer_actions(
+    dl: &mut DisplayList,
+    area: Rect,
+    hint: &str,
+    primary_button: Option<(&str, Color)>,
+    theme: &Theme,
+) {
+    let foot_h = theme.scale_px(22.0).max(22.0);
+    let foot_y = area.bottom() - foot_h;
+    let cw = theme.char_width(theme.font.small);
+    let cancel_w = (6.0 * cw + 24.0).max(68.0);
+    let primary_w = primary_button
+        .map(|(lbl, _)| (lbl.chars().count() as f32 * cw + 26.0).max(76.0))
+        .unwrap_or(0.0);
+    let btns_w = if primary_w > 0.0 {
+        primary_w + cancel_w + 8.0
+    } else {
+        cancel_w
+    };
+    let hint_w = (area.w - btns_w - 8.0).max(0.0);
+    if hint_w >= 80.0 {
+        let max_hint = (hint_w / cw).floor().max(8.0) as usize;
         dl.text(
-            confirm_rect,
-            "Confirm",
+            Rect::new(area.x, foot_y, hint_w, foot_h),
+            trim_label(hint, max_hint),
+            theme.font.small,
+            true,
+            theme.accent.warning_key,
+            TextAlign::Left,
+        );
+    }
+    let cancel_rect = Rect::new(area.right() - cancel_w, foot_y, cancel_w, foot_h);
+    if let Some((label, accent)) = primary_button {
+        let primary_rect = Rect::new(cancel_rect.x - primary_w - 8.0, foot_y, primary_w, foot_h);
+        let (ok_bg, ok_bdr, ok_fg) = theme.pill_colors(accent, true);
+        dl.panel(primary_rect, ok_bg, ok_bdr, theme.radii.badge, 1.1, 0.16);
+        dl.text(
+            primary_rect,
+            label,
             theme.font.small,
             true,
             ok_fg,
             TextAlign::Center,
         );
         dl.push_hit_rect(
-            confirm_rect,
+            primary_rect,
             HitTarget::Overlay(OverlayHit::ActionButton(0)),
         );
+    }
 
-        dl.panel(
-            cancel_rect,
-            theme.surface.recessed,
-            theme.border.subtle,
-            theme.radii.badge,
-            1.0,
-            0.0,
-        );
-        dl.text(
-            cancel_rect,
-            "Cancel",
-            theme.font.small,
-            false,
-            theme.text.secondary,
-            TextAlign::Center,
-        );
-        dl.push_hit_rect(cancel_rect, HitTarget::Overlay(OverlayHit::ActionButton(1)));
-    });
+    dl.panel(
+        cancel_rect,
+        theme.surface.recessed,
+        theme.border.subtle,
+        theme.radii.badge,
+        1.0,
+        0.0,
+    );
+    dl.text(
+        cancel_rect,
+        "Cancel",
+        theme.font.small,
+        false,
+        theme.text.secondary,
+        TextAlign::Center,
+    );
+    dl.push_hit_rect(cancel_rect, HitTarget::Overlay(OverlayHit::ActionButton(1)));
 }
 
 #[cfg(test)]
@@ -603,22 +620,32 @@ mod tests {
     }
 
     #[test]
-    fn authoring_modal_footer_includes_ctrl_enter_commit_for_forms_only() {
+    fn authoring_modal_footer_includes_cmd_ctrl_enter_commit_and_action_pills_for_forms() {
         let theme = Theme::cadence_dark();
         let rect = Rect::new(40.0, 40.0, 780.0, 440.0);
 
-        // Workflow / Authoring draft shows `Ctrl+Enter commit` in the yellow footer.
+        // Workflow / Authoring draft shows `Cmd/Ctrl+Enter commit` plus clickable `[Commit]` & `[Cancel]` pills.
         let mut form_dl = DisplayList::new(1000.0, 600.0, 1.0);
         draw_authoring(&mut form_dl, rect, &sample_draft(true), &theme);
         assert_eq!(form_dl.current_clip(), form_dl.viewport);
         assert!(
             form_dl.base.texts.iter().any(|t| {
-                t.color == theme.accent.warning_key && t.text.contains("Ctrl+Enter commit")
+                t.color == theme.accent.warning_key && t.text.contains("Cmd/Ctrl+Enter commit")
             }),
-            "form footer must advertise Ctrl+Enter commit"
+            "form footer must advertise Cmd/Ctrl+Enter commit"
         );
+        assert!(form_dl.base.texts.iter().any(|t| t.text == "Commit"));
+        assert!(form_dl.base.texts.iter().any(|t| t.text == "Cancel"));
+        assert!(form_dl
+            .hits()
+            .find_target(HitTarget::Overlay(OverlayHit::ActionButton(0)))
+            .is_some());
+        assert!(form_dl
+            .hits()
+            .find_target(HitTarget::Overlay(OverlayHit::ActionButton(1)))
+            .is_some());
 
-        // Initial `NEW · choose an object` chooser omits `Ctrl+Enter commit`.
+        // Initial `NEW · choose an object` chooser omits `Commit` / `Cmd/Ctrl+Enter` while keeping `[Cancel]`.
         let mut chooser_dl = DisplayList::new(1000.0, 600.0, 1.0);
         draw_authoring(&mut chooser_dl, rect, &sample_draft(false), &theme);
         assert_eq!(chooser_dl.current_clip(), chooser_dl.viewport);
@@ -627,8 +654,8 @@ mod tests {
                 .base
                 .texts
                 .iter()
-                .any(|t| t.text.contains("Ctrl+Enter")),
-            "initial object chooser must not advertise Ctrl+Enter commit"
+                .any(|t| t.text.contains("Ctrl+Enter") || t.text == "Commit"),
+            "initial object chooser must not advertise commit"
         );
         assert!(
             chooser_dl.base.texts.iter().any(|t| {
@@ -636,5 +663,13 @@ mod tests {
             }),
             "initial object chooser footer must list Enter open · Esc cancel"
         );
+        assert!(chooser_dl
+            .hits()
+            .find_target(HitTarget::Overlay(OverlayHit::ActionButton(0)))
+            .is_none());
+        assert!(chooser_dl
+            .hits()
+            .find_target(HitTarget::Overlay(OverlayHit::ActionButton(1)))
+            .is_some());
     }
 }

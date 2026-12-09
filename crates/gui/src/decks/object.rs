@@ -527,17 +527,7 @@ fn draw_conductor_orbit(
             return;
         }
 
-        let cx = body.x + body.w * 0.5;
-        let cy = body.y + body.h * 0.52;
-        let callout_w = if body.w >= 460.0 {
-            (body.w * 0.23).clamp(108.0, 210.0)
-        } else {
-            0.0
-        };
-        let avail_diam =
-            ((body.w - callout_w * 2.0 - 16.0).max(80.0)).min((body.h - 10.0).max(56.0));
-        let outer_r = (avail_diam * 0.46).max(22.0);
-        let inner_r = (outer_r * 0.28).clamp(12.0, outer_r - 6.0);
+        let (cx, cy, callout_w, inner_r, outer_r) = orbit_stage_geometry(body);
         let ring_count = orbit.rings.len();
 
         // Subtle radial beat / downbeat clock graticules (`12`, `3`, `6`, `9` o'clock).
@@ -573,13 +563,8 @@ fn draw_conductor_orbit(
         }
 
         for (idx, ring) in orbit.rings.iter().enumerate() {
-            let frac = if ring_count <= 1 {
-                0.78
-            } else {
-                idx as f32 / (ring_count - 1) as f32
-            };
-            let r = inner_r + (outer_r - inner_r) * frac;
-            let track_col_base = theme.track_color(idx);
+            let r = orbit_ring_radius(inner_r, outer_r, idx, ring_count);
+            let track_col_base = theme.track_color(ring.color_index);
             let ring_accent = if ring.muted {
                 theme.badges.bypass
             } else if ring.is_hero {
@@ -711,25 +696,60 @@ fn draw_conductor_orbit(
     });
 }
 
-fn draw_orbit_callouts(
-    dl: &mut DisplayList,
+fn orbit_stage_geometry(body: Rect) -> (f32, f32, f32, f32, f32) {
+    let cx = body.x + body.w * 0.5;
+    let cy = body.y + body.h * 0.52;
+    let callout_w = if body.w >= 460.0 {
+        (body.w * 0.23).clamp(108.0, 210.0)
+    } else {
+        0.0
+    };
+    let avail_diam = ((body.w - callout_w * 2.0 - 16.0).max(80.0)).min((body.h - 10.0).max(56.0));
+    let outer_r = (avail_diam * 0.46).max(22.0);
+    let inner_r = (outer_r * 0.28).clamp(12.0, outer_r - 6.0);
+    (cx, cy, callout_w, inner_r, outer_r)
+}
+
+/// Outside-in concentric radius for `Conductor Orbit` ring `idx` (`0` = outermost ring matching
+/// the top-most callout card down to `ring_count - 1` = innermost ring matching the lowest card).
+fn orbit_ring_radius(inner_r: f32, outer_r: f32, idx: usize, ring_count: usize) -> f32 {
+    let frac = if ring_count <= 1 {
+        0.78
+    } else {
+        1.0 - idx as f32 / (ring_count - 1) as f32
+    };
+    inner_r + (outer_r - inner_r) * frac
+}
+
+#[derive(Clone, Copy, Debug)]
+struct OrbitCalloutSlot {
+    idx: usize,
+    pill_rect: Rect,
+    wire: Option<[(f32, f32); 3]>,
+}
+
+fn orbit_callout_slots(
     body: Rect,
     callout_w: f32,
     (cx, cy, inner_r, outer_r): (f32, f32, f32, f32),
-    rings: &[ConductorOrbitRing],
-    theme: &Theme,
-) {
+    ring_count: usize,
+) -> Vec<OrbitCalloutSlot> {
     let pill_h = 22.0_f32;
     let gap = 5.0_f32;
-    let font = (theme.font.small - 1.0).max(9.0);
-    let badge_font = (theme.font.small - 2.0).max(8.5);
-    let cw = theme.char_width(font);
-    let bcw = theme.char_width(badge_font);
-    let ring_count = rings.len();
+    let side_rows = ring_count.div_ceil(2);
+    let col_h = if side_rows == 0 {
+        0.0
+    } else {
+        side_rows as f32 * pill_h + (side_rows - 1) as f32 * gap
+    };
+    let min_y = body.y + 4.0;
+    let max_y = (body.bottom() - col_h - 4.0).max(min_y);
+    let start_y = (cy - outer_r * 0.72 - pill_h * 0.5).clamp(min_y, max_y);
 
-    let mut left_y = body.y + 4.0;
-    let mut right_y = body.y + 4.0;
-    for (idx, ring) in rings.iter().enumerate() {
+    let mut left_y = start_y;
+    let mut right_y = start_y;
+    let mut slots = Vec::with_capacity(ring_count);
+    for idx in 0..ring_count {
         let on_left = idx % 2 == 0;
         let y = if on_left { &mut left_y } else { &mut right_y };
         if *y + pill_h > body.bottom() {
@@ -743,19 +763,7 @@ fn draw_orbit_callouts(
         let pr = Rect::new(x, *y, callout_w, pill_h);
         *y += pill_h + gap;
 
-        let accent = if ring.muted {
-            theme.badges.bypass
-        } else {
-            theme.track_color(idx)
-        };
-
-        // Subtle colored angled leader line connecting this callout pill to its concentric ring radius.
-        let frac = if ring_count <= 1 {
-            0.78
-        } else {
-            idx as f32 / (ring_count - 1) as f32
-        };
-        let r = inner_r + (outer_r - inner_r) * frac;
+        let r = orbit_ring_radius(inner_r, outer_r, idx, ring_count);
         let pill_y = pr.y + pr.h * 0.5;
         let sin_a = ((pill_y - cy) / r.max(12.0)).clamp(-0.78, 0.78);
         let cos_a = (1.0 - sin_a * sin_a).max(0.0).sqrt();
@@ -770,14 +778,52 @@ fn draw_orbit_callouts(
         } else {
             pr.x - 1.5
         };
-        if (on_left && rx > pill_edge_x + 4.0) || (!on_left && rx < pill_edge_x - 4.0) {
+        let wire = if (on_left && rx > pill_edge_x + 4.0) || (!on_left && rx < pill_edge_x - 4.0) {
             let elbow_x = if on_left {
                 (pill_edge_x + 10.0).min(rx - 3.0)
             } else {
                 (pill_edge_x - 10.0).max(rx + 3.0)
             };
+            Some([(pill_edge_x, pill_y), (elbow_x, pill_y), (rx, ry)])
+        } else {
+            None
+        };
+        slots.push(OrbitCalloutSlot {
+            idx,
+            pill_rect: pr,
+            wire,
+        });
+    }
+    slots
+}
+
+fn draw_orbit_callouts(
+    dl: &mut DisplayList,
+    body: Rect,
+    callout_w: f32,
+    (cx, cy, inner_r, outer_r): (f32, f32, f32, f32),
+    rings: &[ConductorOrbitRing],
+    theme: &Theme,
+) {
+    let font = (theme.font.small - 1.0).max(9.0);
+    let badge_font = (theme.font.small - 2.0).max(8.5);
+    let cw = theme.char_width(font);
+    let bcw = theme.char_width(badge_font);
+    let slots = orbit_callout_slots(body, callout_w, (cx, cy, inner_r, outer_r), rings.len());
+
+    for slot in slots {
+        let ring = &rings[slot.idx];
+        let pr = slot.pill_rect;
+        let accent = if ring.muted {
+            theme.badges.bypass
+        } else {
+            theme.track_color(ring.color_index)
+        };
+
+        if let Some(pts) = slot.wire {
+            let (rx, ry) = pts[2];
             dl.polyline(
-                &[(pill_edge_x, pill_y), (elbow_x, pill_y), (rx, ry)],
+                &pts,
                 if ring.is_hero { 1.35 } else { 1.05 },
                 theme.dimmed(accent, if ring.is_hero { 0.64 } else { 0.38 }),
                 0.0,
@@ -1440,6 +1486,7 @@ mod tests {
                 ConductorOrbitRing {
                     lane_id: 10,
                     placement_id: 101,
+                    color_index: 0,
                     lane_name: "Drums".into(),
                     node_name: "Kick".into(),
                     instrument_name: "909".into(),
@@ -1463,6 +1510,7 @@ mod tests {
                 ConductorOrbitRing {
                     lane_id: 20,
                     placement_id: 202,
+                    color_index: 1,
                     lane_name: "Bass".into(),
                     node_name: "Acid".into(),
                     instrument_name: "303".into(),
@@ -1631,5 +1679,324 @@ mod tests {
         assert!(texts
             .iter()
             .any(|t| t.contains("Blocks lower sheets on Drums")));
+    }
+
+    fn segments_intersect_2d(
+        a0: (f32, f32),
+        a1: (f32, f32),
+        b0: (f32, f32),
+        b1: (f32, f32),
+    ) -> bool {
+        fn cross(o: (f32, f32), p: (f32, f32), q: (f32, f32)) -> f32 {
+            (p.0 - o.0) * (q.1 - o.1) - (p.1 - o.1) * (q.0 - o.0)
+        }
+        fn on_seg(p: (f32, f32), q: (f32, f32), r: (f32, f32)) -> bool {
+            let eps = 1e-4;
+            q.0 >= p.0.min(r.0) - eps
+                && q.0 <= p.0.max(r.0) + eps
+                && q.1 >= p.1.min(r.1) - eps
+                && q.1 <= p.1.max(r.1) + eps
+        }
+
+        let eps = 1e-4;
+        let d1 = cross(a0, a1, b0);
+        let d2 = cross(a0, a1, b1);
+        let d3 = cross(b0, b1, a0);
+        let d4 = cross(b0, b1, a1);
+
+        if ((d1 > eps && d2 < -eps) || (d1 < -eps && d2 > eps))
+            && ((d3 > eps && d4 < -eps) || (d3 < -eps && d4 > eps))
+        {
+            return true;
+        }
+        (d1.abs() <= eps && on_seg(a0, b0, a1))
+            || (d2.abs() <= eps && on_seg(a0, b1, a1))
+            || (d3.abs() <= eps && on_seg(b0, a0, b1))
+            || (d4.abs() <= eps && on_seg(b0, a1, b1))
+    }
+
+    fn polylines_intersect(a: &[(f32, f32); 3], b: &[(f32, f32); 3]) -> bool {
+        let a_segs = [(a[0], a[1]), (a[1], a[2])];
+        let b_segs = [(b[0], b[1]), (b[1], b[2])];
+        for &(a0, a1) in &a_segs {
+            for &(b0, b1) in &b_segs {
+                if segments_intersect_2d(a0, a1, b0, b1) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    fn assert_orbit_wires_uncrossed(body: Rect, ring_count: usize) {
+        let (cx, cy, callout_w, inner_r, outer_r) = orbit_stage_geometry(body);
+        if callout_w < 96.0 {
+            return;
+        }
+        let slots = orbit_callout_slots(body, callout_w, (cx, cy, inner_r, outer_r), ring_count);
+        for side in [true, false] {
+            let wires: Vec<(usize, [(f32, f32); 3])> = slots
+                .iter()
+                .filter(|s| (s.idx % 2 == 0) == side)
+                .filter_map(|s| s.wire.map(|w| (s.idx, w)))
+                .collect();
+            for i in 0..wires.len() {
+                for j in (i + 1)..wires.len() {
+                    assert!(
+                        !polylines_intersect(&wires[i].1, &wires[j].1),
+                        "Conductor Orbit leader wires crossed on {} side for ring_count={ring_count}, body={body:?}: ring {} {:?} vs ring {} {:?}",
+                        if side { "left" } else { "right" },
+                        wires[i].0,
+                        wires[i].1,
+                        wires[j].0,
+                        wires[j].1,
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn orbit_ring_radius_maps_outside_in_and_leader_wires_never_cross_across_ring_counts() {
+        let inner_r = 24.0;
+        let outer_r = 96.0;
+        assert!(
+            (orbit_ring_radius(inner_r, outer_r, 0, 1) - (inner_r + (outer_r - inner_r) * 0.78))
+                .abs()
+                < 1e-5
+        );
+        for count in 2..=6 {
+            let first = orbit_ring_radius(inner_r, outer_r, 0, count);
+            let last = orbit_ring_radius(inner_r, outer_r, count - 1, count);
+            assert!((first - outer_r).abs() < 1e-5);
+            assert!((last - inner_r).abs() < 1e-5);
+            for idx in 1..count {
+                let prev = orbit_ring_radius(inner_r, outer_r, idx - 1, count);
+                let curr = orbit_ring_radius(inner_r, outer_r, idx, count);
+                assert!(
+                    curr < prev,
+                    "ring radii must decrease strictly outside-in: count={count}, idx={idx}"
+                );
+            }
+        }
+
+        for &(w, h) in &[
+            (460.0, 120.0),
+            (480.0, 560.0),
+            (640.0, 180.0),
+            (960.0, 220.0),
+            (1380.0, 200.0),
+            (1400.0, 420.0),
+            (1400.0, 1200.0),
+            (2560.0, 800.0),
+            (3840.0, 2160.0),
+        ] {
+            let body = Rect::new(16.0, 96.0, w, h);
+            for ring_count in 1..=6 {
+                assert_orbit_wires_uncrossed(body, ring_count);
+            }
+        }
+    }
+
+    #[test]
+    fn shared_ground_conductor_orbit_preserves_canonical_lane_order_colors_and_uncrossed_wires() {
+        use cadence_app::layout::DeckKind;
+        use cadence_app::view::DeckView;
+        use cadence_app::{App, PointerOp};
+        use cadence_core::runtime::AudioSnapshot;
+        use std::path::PathBuf;
+
+        let sg_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/shared-ground/project.json");
+        let sg_bytes =
+            cadence_core::store::read_bounded(&sg_path, cadence_core::store::MAX_PROJECT_BYTES)
+                .expect("read examples/shared-ground/project.json");
+        let (project, _) =
+            cadence_core::material::parse_document_json(&sg_bytes).expect("parse Shared Ground");
+        let snap = AudioSnapshot::default();
+        let theme = Theme::cadence_dark();
+
+        let extract_orbit = |app: &App| -> ConductorOrbitView {
+            let fv = app.frame_view(&snap, "");
+            fv.decks
+                .into_iter()
+                .find_map(|d| match d.view {
+                    DeckView::Object(o) => o.orbit,
+                    _ => None,
+                })
+                .expect("ConductorOrbitView present")
+        };
+
+        let mut app = App::new_in_memory(project.clone(), PathBuf::from("sg_orbit.json")).unwrap();
+        let body = Rect::new(20.0, 120.0, 1380.0, 240.0);
+
+        // 1. Inspect both Verse (instance 35) and Chorus (instance 37): canonical Arrange order
+        //    `[0, 1, 2, 3, 4, 5]` (`Kick, Hats, Clap, Bass, Lead, Pad`) stays identical between
+        //    `Detail::Section`, `Detail::Placement(Bass)`, and `Detail::Placement(Kick)`.
+        for &(inst_id, bass_pid, kick_pid) in &[(35_u64, 41_u64, 38_u64), (37_u64, 46_u64, 43_u64)]
+        {
+            app.apply_pointer_op(PointerOp::OpenArrangeSection {
+                instance_id: inst_id,
+            })
+            .unwrap();
+            let sec_orbit = extract_orbit(&app);
+            assert_eq!(sec_orbit.rings.len(), 6);
+            let sec_indices: Vec<usize> = sec_orbit.rings.iter().map(|r| r.color_index).collect();
+            assert_eq!(sec_indices, vec![0, 1, 2, 3, 4, 5]);
+            assert!(sec_orbit.rings.iter().all(|r| !r.is_hero));
+            assert_orbit_wires_uncrossed(body, sec_orbit.rings.len());
+
+            // Select `Bass` placement (`lane_id = 22`, `color_index = 3`): rings & callout slots do NOT shift!
+            app.apply_pointer_op(PointerOp::SelectOrbitPlacement {
+                lane_id: 22,
+                placement_id: bass_pid,
+                open: false,
+            })
+            .unwrap();
+            let bass_orbit = extract_orbit(&app);
+            assert_eq!(
+                bass_orbit
+                    .rings
+                    .iter()
+                    .map(|r| (r.lane_id, r.color_index))
+                    .collect::<Vec<_>>(),
+                sec_orbit
+                    .rings
+                    .iter()
+                    .map(|r| (r.lane_id, r.color_index))
+                    .collect::<Vec<_>>(),
+                "selecting Bass placement must keep every lane at its exact canonical ring & callout index"
+            );
+            assert_eq!(
+                bass_orbit
+                    .rings
+                    .iter()
+                    .map(|r| r.is_hero)
+                    .collect::<Vec<_>>(),
+                vec![false, false, false, true, false, false]
+            );
+            assert_orbit_wires_uncrossed(body, bass_orbit.rings.len());
+
+            // Select `Kick` placement (`lane_id = 10`, `color_index = 0`): still exact same ring & color layout!
+            app.apply_pointer_op(PointerOp::SelectOrbitPlacement {
+                lane_id: 10,
+                placement_id: kick_pid,
+                open: false,
+            })
+            .unwrap();
+            let kick_orbit = extract_orbit(&app);
+            assert_eq!(
+                kick_orbit
+                    .rings
+                    .iter()
+                    .map(|r| (r.lane_id, r.color_index))
+                    .collect::<Vec<_>>(),
+                sec_orbit
+                    .rings
+                    .iter()
+                    .map(|r| (r.lane_id, r.color_index))
+                    .collect::<Vec<_>>(),
+            );
+            assert_eq!(
+                kick_orbit
+                    .rings
+                    .iter()
+                    .map(|r| r.is_hero)
+                    .collect::<Vec<_>>(),
+                vec![true, false, false, false, false, false]
+            );
+
+            // Verify rendered callout badge colors match `theme.track_color(ring.color_index)` 1:1.
+            let fv = app.frame_view(&snap, "");
+            let obj = fv
+                .decks
+                .iter()
+                .find_map(|d| match &d.view {
+                    DeckView::Object(o) => Some(o),
+                    _ => None,
+                })
+                .unwrap();
+            assert_eq!(obj.kind, DeckKind::Placement);
+            let mut dl = DisplayList::new(1400.0, 380.0, 1.0);
+            draw_object(
+                &mut dl,
+                Rect::new(0.0, 0.0, 1400.0, 380.0),
+                obj,
+                true,
+                UiModeKind::Normal,
+                &theme,
+            );
+            for ring in &kick_orbit.rings {
+                let expected_col = theme.track_color(ring.color_index);
+                assert!(
+                    dl.base
+                        .texts
+                        .iter()
+                        .any(|t| t.text == ring.cycle_badge && t.color == expected_col),
+                    "callout cycle badge for lane {} must use canonical Arrange track_color({})",
+                    ring.lane_name,
+                    ring.color_index
+                );
+            }
+        }
+
+        // 2. Selecting 7th lane `Arp` (`lane_id = 57`, `color_index = 6` > `MAX_ORBIT_RINGS - 1`)
+        //    guarantees `Arp` is included and sorted canonically `[0, 1, 2, 3, 4, 6]`.
+        app.apply_pointer_op(PointerOp::SelectOrbitPlacement {
+            lane_id: 57,
+            placement_id: 58,
+            open: false,
+        })
+        .unwrap();
+        let arp_orbit = extract_orbit(&app);
+        assert_eq!(
+            arp_orbit
+                .rings
+                .iter()
+                .map(|r| r.color_index)
+                .collect::<Vec<_>>(),
+            vec![0, 1, 2, 3, 4, 6]
+        );
+        assert!(arp_orbit.rings[5].is_hero && arp_orbit.rings[5].lane_id == 57);
+
+        // 3. 5-ring Verse configuration (clearing song-level `Pad`/`Arp` placements) also maintains
+        //    canonical `[0, 1, 2, 3, 4]` order across `Section` vs `Placement(Bass)` with uncrossed wires.
+        let mut five_ring_proj = project;
+        for lane in &mut five_ring_proj.lanes {
+            lane.placements.clear();
+        }
+        let mut five_app =
+            App::new_in_memory(five_ring_proj, PathBuf::from("sg_five_ring.json")).unwrap();
+        five_app
+            .apply_pointer_op(PointerOp::OpenArrangeSection { instance_id: 35 })
+            .unwrap();
+        let verse5_sec = extract_orbit(&five_app);
+        assert_eq!(
+            verse5_sec
+                .rings
+                .iter()
+                .map(|r| r.color_index)
+                .collect::<Vec<_>>(),
+            vec![0, 1, 2, 3, 4]
+        );
+        assert_orbit_wires_uncrossed(body, 5);
+        five_app
+            .apply_pointer_op(PointerOp::SelectOrbitPlacement {
+                lane_id: 22,
+                placement_id: 41,
+                open: false,
+            })
+            .unwrap();
+        let verse5_bass = extract_orbit(&five_app);
+        assert_eq!(
+            verse5_bass
+                .rings
+                .iter()
+                .map(|r| r.color_index)
+                .collect::<Vec<_>>(),
+            vec![0, 1, 2, 3, 4]
+        );
+        assert!(verse5_bass.rings[3].is_hero);
+        assert_orbit_wires_uncrossed(body, 5);
     }
 }
