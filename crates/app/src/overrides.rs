@@ -381,6 +381,7 @@ impl App {
                 self.view_state.pattern_v_zoom = next;
                 if (next - 1.0).abs() <= 1e-4 {
                     self.view_state.pattern_pitch_scroll = 0;
+                    self.view_state.pattern_pitch_range_lock = None;
                 }
                 self.status = format!("Pattern vertical zoom {:.0}%", next * 100.0);
             }
@@ -451,6 +452,7 @@ impl App {
                 self.view_state.pattern_zoom = 1.0;
                 self.view_state.pattern_v_zoom = 1.0;
                 self.view_state.pattern_pitch_scroll = 0;
+                self.view_state.pattern_pitch_range_lock = None;
                 let length = self.current_length().max(1);
                 let steps = self.pattern_visible_steps(length);
                 let unit = if steps == 1 { "step" } else { "steps" };

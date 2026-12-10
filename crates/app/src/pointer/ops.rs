@@ -440,6 +440,7 @@ impl App {
                 delta_step,
                 delta_midi,
             } => {
+                self.lock_pattern_pitch_viewport_for_edit(None);
                 let key = self.pointer_coalesce_key(CoalesceKey::PointerDrag(
                     self.pointer_drag.gesture_id.max(1),
                 ));
@@ -455,11 +456,16 @@ impl App {
             PointerOp::DuplicatePatternMultiNotes {
                 delta_step,
                 delta_midi,
-            } => self.move_or_duplicate_selected_pattern_notes(delta_step, delta_midi, true, None),
+            } => {
+                self.lock_pattern_pitch_viewport_for_edit(None);
+                self.move_or_duplicate_selected_pattern_notes(delta_step, delta_midi, true, None)
+            }
             PointerOp::TogglePatternNote { step, midi } => {
+                self.lock_pattern_pitch_viewport_for_edit(Some(midi));
                 self.pointer_toggle_pattern_note(step, midi)
             }
             PointerOp::PaintPatternNote { step, midi, gate } => {
+                self.lock_pattern_pitch_viewport_for_edit(Some(midi));
                 let node = self.selected_node.unwrap_or(0);
                 let max_step = self.current_length().saturating_sub(1);
                 let key = self.pointer_coalesce_key(CoalesceKey::NodeStep {
@@ -471,13 +477,17 @@ impl App {
                 self.record_pointer_drag_edit(&out);
                 Ok(out)
             }
-            PointerOp::DeletePatternNote { step, midi } => self.delete_step_note_midi(step, midi),
+            PointerOp::DeletePatternNote { step, midi } => {
+                self.lock_pattern_pitch_viewport_for_edit(Some(midi));
+                self.delete_step_note_midi(step, midi)
+            }
             PointerOp::MovePatternNote {
                 from_step,
                 from_midi,
                 to_step,
                 to_midi,
             } => {
+                self.lock_pattern_pitch_viewport_for_edit(Some(to_midi));
                 let node = self.selected_node.unwrap_or(0);
                 let key = self.pointer_coalesce_key(CoalesceKey::NodeStep {
                     node,
@@ -501,6 +511,7 @@ impl App {
                 to_step,
                 to_midi,
             } => {
+                self.lock_pattern_pitch_viewport_for_edit(Some(to_midi));
                 self.move_or_duplicate_step_note(from_step, from_midi, to_step, to_midi, true, None)
             }
             PointerOp::SetPatternNoteGate { step, voice, gate } => {
@@ -650,6 +661,10 @@ impl App {
                         return self.open_sample_deck_for(inst_id, zone_id, module_id);
                     }
                 }
+                Ok(Outcome::default())
+            }
+            PointerOp::SetRackStripScroll(first) => {
+                self.rack_ui.strip_scroll = first;
                 Ok(Outcome::default())
             }
             PointerOp::SelectRackCable(cable_id) => {
@@ -1133,6 +1148,7 @@ impl App {
                 Ok(Outcome::default())
             }
             PointerOp::KeepTakeSelection => self.keep_take_selection(),
+            PointerOp::ToggleTakeArmed => self.apply(Action::ToggleTakeArmed),
             PointerOp::SelectGraphNode { col, row, open } => {
                 self.view_state.graph_mode = GraphMode::Signal;
                 let cols = self.graph_target_columns();

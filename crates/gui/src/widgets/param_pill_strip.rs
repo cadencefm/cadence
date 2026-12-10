@@ -103,6 +103,52 @@ pub fn draw_param_pill_strip(
     draw_pod_control_grid(dl, area, controls, domain, None, focused, theme);
 }
 
+/// Resolved responsive grid layout metrics for [`draw_pod_control_grid`] and Quick Strip cards
+/// (SPOT so card height budgeting and grid rendering always agree on column and row counts).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PodGridMetrics {
+    pub cols: usize,
+    pub rows: usize,
+    pub gap_x: f32,
+    pub gap_y: f32,
+    pub min_col_w: f32,
+    pub cell_w: f32,
+}
+
+/// Compute responsive column/row counts and cell width for `count` controls inside `area_w`.
+pub fn pod_control_grid_metrics(
+    area_w: f32,
+    count: usize,
+    max_cols: Option<usize>,
+    theme: &Theme,
+) -> PodGridMetrics {
+    let s = theme.ui_scale().clamp(0.85, 1.50);
+    let gap_x = (4.5 * s).round().max(3.0);
+    let gap_y = (3.5 * s).round().max(3.0);
+    let min_col_w = if max_cols.is_some() {
+        theme.scale_px(54.0).clamp(48.0, 82.0)
+    } else {
+        param_knob_min_col_width(theme)
+    };
+    let count = count.max(1);
+    let fit_cols = (((area_w + gap_x) / (min_col_w + gap_x)).floor() as usize).clamp(1, count);
+    let cols = max_cols
+        .map_or(fit_cols, |mc| fit_cols.min(mc.max(1)))
+        .clamp(1, count);
+    let rows = count.div_ceil(cols).max(1);
+    let max_col_w = theme.scale_px(136.0);
+    let cell_w = ((area_w - gap_x * cols.saturating_sub(1) as f32) / cols as f32)
+        .clamp(42.0, max_col_w.max(min_col_w));
+    PodGridMetrics {
+        cols,
+        rows,
+        gap_x,
+        gap_y,
+        min_col_w,
+        cell_w,
+    }
+}
+
 /// Draw a responsive wrapping grid of rotary dials & discrete selector switches inside a semantic
 /// pod or Quick Strip module card (highlighting cells strictly during active exact value entry or
 /// MIDI Learn — never drawing a passive idle `control_cursor == 0` focus box).
@@ -121,25 +167,15 @@ pub fn draw_pod_control_grid(
     }
     dl.with_clip(area, |dl| {
         let s = theme.ui_scale().clamp(0.85, 1.50);
-        let gap_x = (5.0 * s).round().max(4.0);
-        let gap_y = (4.0 * s).round().max(3.0);
-        let min_col_w = if max_cols.is_some() {
-            theme.scale_px(64.0).clamp(56.0, 96.0)
-        } else {
-            param_knob_min_col_width(theme)
-        };
-        let count = controls.len();
-        let fit_cols = (((area.w + gap_x) / (min_col_w + gap_x)).floor() as usize).clamp(1, count);
-        let cols = max_cols
-            .map_or(fit_cols, |mc| fit_cols.min(mc.max(1)))
-            .clamp(1, count);
-        let rows = count.div_ceil(cols).max(1);
+        let m = pod_control_grid_metrics(area.w, controls.len(), max_cols, theme);
+        let cols = m.cols;
+        let rows = m.rows;
+        let gap_x = m.gap_x;
+        let gap_y = m.gap_y;
+        let cell_w = m.cell_w;
 
-        let max_col_w = theme.scale_px(136.0);
-        let cell_w = ((area.w - gap_x * cols.saturating_sub(1) as f32) / cols as f32)
-            .clamp(46.0, max_col_w.max(min_col_w));
         let raw_cell_h = (area.h - gap_y * rows.saturating_sub(1) as f32) / rows as f32;
-        let cell_h = raw_cell_h.clamp(32.0, param_pill_strip_height(theme) + 6.0);
+        let cell_h = raw_cell_h.clamp(28.0, param_pill_strip_height(theme) + 6.0);
 
         let label_font = (theme.font.small - 1.0).max(9.0);
         let val_font = (theme.font.small - 0.5).max(9.5);
@@ -151,11 +187,11 @@ pub fn draw_pod_control_grid(
             let r = slot_idx / cols;
             let c = slot_idx % cols;
             let cy = area.y + r as f32 * (cell_h + gap_y);
-            if cy + 28.0 > area.bottom() + 0.5 {
+            if cy + 24.0 > area.bottom() + 0.5 {
                 break;
             }
             let cx = area.x + c as f32 * (cell_w + gap_x);
-            let rect = Rect::new(cx, cy, cell_w, cell_h.min((area.bottom() - cy).max(28.0)));
+            let rect = Rect::new(cx, cy, cell_w, cell_h.min((area.bottom() - cy).max(24.0)));
             let active_highlight = ctrl.active_edit || ctrl.midi_learning;
 
             draw_param_grid_cell(
@@ -187,11 +223,31 @@ fn compact_value_readout(display: &str) -> &str {
     }
 }
 
-/// Compact numeric readout tailored for centered inside a compact 270° rotary dial ring.
-fn compact_dial_center_value(display: &str) -> String {
+/// Compact numeric readout SPOT tailored for centered display inside a 270° rotary dial ring
+/// across Rack, Zones, and all Insert Effect decks.
+pub fn compact_dial_center_value(display: &str) -> String {
     let raw = compact_value_readout(display).trim();
     if raw.eq_ignore_ascii_case("center") {
         return "C".into();
+    }
+    if raw.eq_ignore_ascii_case("24 bit (off)") {
+        return "Off".into();
+    }
+    if raw.eq_ignore_ascii_case("-inf db") {
+        return "-inf".into();
+    }
+    // MIDI note display `"C#2 (37)"`, `"G9 (127)"`, `"Db4 (61)"` → bare note name (`"C#2"`, `"G9"`).
+    if let Some((note, rest)) = raw.split_once(" (") {
+        if let Some(midi_digits) = rest.strip_suffix(')') {
+            let first = note.as_bytes().first().copied().unwrap_or(0);
+            if !note.is_empty()
+                && (b'A'..=b'G').contains(&first)
+                && !midi_digits.is_empty()
+                && midi_digits.bytes().all(|b| b.is_ascii_digit())
+            {
+                return note.to_string();
+            }
+        }
     }
     if let Some(num) = raw.strip_suffix(" kHz") {
         if let Ok(v) = num.trim().parse::<f32>() {
@@ -205,29 +261,48 @@ fn compact_dial_center_value(display: &str) -> String {
     }
     if let Some(num) = raw.strip_suffix(" Hz") {
         if let Ok(v) = num.trim().parse::<f32>() {
-            return format!("{v:.0}");
+            let abs = v.abs();
+            return if abs >= 1_000.0 {
+                format!("{:.1}k", v / 1_000.0)
+            } else if abs >= 10.0 {
+                format!("{v:.0}")
+            } else if abs >= 1.0 {
+                format!("{v:.1}")
+            } else if abs >= 0.005 {
+                format!("{v:.2}")
+            } else {
+                "0".into()
+            };
         }
         return num.trim().to_string();
     }
     if let Some(num) = raw.strip_suffix(" ms") {
         if let Ok(v) = num.trim().parse::<f32>() {
-            return if v >= 10.0 {
-                format!("{v:.0}m")
+            return if v >= 1_000.0 {
+                format!("{:.1}s", v / 1_000.0)
+            } else if v >= 10.0 {
+                format!("{v:.0}ms")
             } else {
-                format!("{v:.1}m")
+                format!("{v:.1}ms")
             };
         }
-        return format!("{}m", num.trim());
+        return format!("{}ms", num.trim());
     }
     if let Some(num) = raw.strip_suffix(" s") {
         if let Ok(v) = num.trim().parse::<f32>() {
-            return format!("{v:.1}s");
+            return if v >= 10.0 {
+                format!("{v:.0}s")
+            } else {
+                format!("{v:.1}s")
+            };
         }
         return format!("{}s", num.trim());
     }
     if let Some(num) = raw.strip_suffix(" dB") {
         if let Ok(v) = num.trim().parse::<f32>() {
-            return if (v - v.round()).abs() < 0.05 {
+            return if v.abs() < 0.05 {
+                "0.0".into()
+            } else if (v - v.round()).abs() < 0.05 {
                 format!("{v:+.0}")
             } else {
                 format!("{v:+.1}")
@@ -235,9 +310,28 @@ fn compact_dial_center_value(display: &str) -> String {
         }
         return num.trim().to_string();
     }
+    if let Some(num) = raw
+        .strip_suffix(" steps")
+        .or_else(|| raw.strip_suffix(" step"))
+    {
+        if let Ok(v) = num.trim().parse::<f32>() {
+            return if v.abs() >= 10.0 {
+                if (v - v.round()).abs() < 0.05 {
+                    format!("{v:.0}st")
+                } else {
+                    format!("{v:.1}")
+                }
+            } else {
+                format!("{v:.1}st")
+            };
+        }
+        return format!("{}st", num.trim());
+    }
     if let Some(num) = raw.strip_suffix(" st") {
         if let Ok(v) = num.trim().parse::<f32>() {
-            return if (v - v.round()).abs() < 0.05 {
+            return if v.abs() < 0.05 {
+                "0st".into()
+            } else if (v - v.round()).abs() < 0.05 {
                 format!("{v:+.0}st")
             } else {
                 format!("{v:+.1}")
@@ -247,9 +341,13 @@ fn compact_dial_center_value(display: &str) -> String {
     }
     if let Some(num) = raw.strip_suffix(" oct") {
         if let Ok(v) = num.trim().parse::<f32>() {
-            return format!("{v:+.1}o");
+            return if v.abs() < 0.05 {
+                "0.0".into()
+            } else {
+                format!("{v:+.1}")
+            };
         }
-        return format!("{}o", num.trim());
+        return num.trim().to_string();
     }
     if let Some(num) = raw.strip_suffix(" bits") {
         if let Ok(v) = num.trim().parse::<f32>() {
@@ -262,10 +360,36 @@ fn compact_dial_center_value(display: &str) -> String {
         return format!("{}b", num.trim());
     }
     if let Some(num) = raw.strip_suffix(" bit") {
+        if let Ok(v) = num.trim().parse::<f32>() {
+            return if (v - v.round()).abs() < 0.05 {
+                format!("{v:.0}b")
+            } else {
+                format!("{v:.1}b")
+            };
+        }
         return format!("{}b", num.trim());
     }
     if let Some(num) = raw.strip_suffix(" ct") {
         return format!("{}c", num.trim());
+    }
+    if let Some(num) = raw.strip_suffix(":1") {
+        if let Ok(v) = num.trim().parse::<f32>() {
+            return if (v - v.round()).abs() < 0.05 {
+                format!("{v:.0}:1")
+            } else {
+                format!("{v:.1}:1")
+            };
+        }
+    }
+    // Compact 5+ digit integer sample frame counts (`15972` → `16.0k`, `142800` → `143k`).
+    if raw.len() >= 5 && raw.bytes().all(|b| b.is_ascii_digit()) {
+        if let Ok(n) = raw.parse::<u64>() {
+            return if n >= 100_000 {
+                format!("{:.0}k", n as f64 / 1_000.0)
+            } else {
+                format!("{:.1}k", n as f64 / 1_000.0)
+            };
+        }
     }
     raw.to_string()
 }
@@ -423,20 +547,27 @@ fn draw_param_grid_cell(
                 theme,
             );
 
-            // Compact numeric value centered inside the dial cap.
-            let center_font = if radius >= 15.0 * s {
+            // Compact numeric value centered inside the dial cap, scaled to stay strictly inside
+            // the 270° stroke clearance so 5-char strings (`210ms`, `16.0k`, `3.0st`) never touch
+            // the ring or truncate.
+            let compact_val = compact_dial_center_value(&ctrl.display);
+            let char_count = compact_val.chars().count().max(1) as f32;
+            let inner_diam = (2.0 * (radius - stroke * 0.5) - 1.5 * s).max(16.0 * s);
+            let cap_inner_w = inner_diam.min((inner.w - 3.0).max(16.0 * s));
+            let base_font = if radius >= 15.0 * s {
                 theme.font.micro
             } else {
                 theme.font.nano
             };
+            let char_ratio = (theme.char_width(base_font) / base_font.max(1.0)).max(0.45);
+            let center_font = (cap_inner_w / (char_count * char_ratio)).clamp(6.8 * s, base_font);
             let ccw = theme.char_width(center_font).max(1.0);
-            let cap_inner_w = (radius * 2.10).clamp(16.0, (inner.w - 4.0).max(16.0));
-            let max_c = (cap_inner_w / ccw).floor().max(2.0) as usize;
-            let compact_val = compact_dial_center_value(&ctrl.display);
+            let max_c = ((cap_inner_w + 0.6) / ccw).floor().max(2.0) as usize;
+            let box_w = (cap_inner_w + 1.5 * s).min((inner.w - 2.0).max(cap_inner_w));
             let val_r = Rect::new(
-                dial_cx - cap_inner_w * 0.5,
+                dial_cx - box_w * 0.5,
                 dial_cy - center_font * 0.65,
-                cap_inner_w,
+                box_w,
                 center_font * 1.30,
             );
             dl.text(
@@ -509,9 +640,14 @@ fn draw_param_grid_cell(
                 low_row.h,
             );
             let max_val_chars = (txt_r.w / vcw).floor().max(2.0) as usize;
+            let shown_val = if val_str.chars().count() <= max_val_chars {
+                val_str.to_string()
+            } else {
+                compact_dial_center_value(&ctrl.display)
+            };
             dl.text(
                 txt_r,
-                trim_label(val_str, max_val_chars),
+                trim_label(&shown_val, max_val_chars),
                 val_font,
                 true,
                 val_col,
@@ -579,9 +715,14 @@ fn draw_param_grid_cell(
             sw_rect.h,
         );
         let max_val_chars = (txt_rect.w / vcw).floor().max(2.0) as usize;
+        let shown_val = if val_str.chars().count() <= max_val_chars {
+            val_str.to_string()
+        } else {
+            compact_dial_center_value(&ctrl.display)
+        };
         dl.text(
             txt_rect,
-            trim_label(val_str, max_val_chars),
+            trim_label(&shown_val, max_val_chars),
             val_font,
             true,
             val_col,
@@ -597,5 +738,79 @@ fn draw_param_grid_cell(
                 0.8,
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compact_dial_center_value_preserves_units_and_precision() {
+        assert_eq!(compact_dial_center_value("Center"), "C");
+        assert_eq!(compact_dial_center_value("24 bit (Off)"), "Off");
+        assert_eq!(compact_dial_center_value("-inf dB"), "-inf");
+
+        // Milliseconds preserve `ms` (or promote to `s` at >= 1000ms).
+        assert_eq!(compact_dial_center_value("26.0 ms"), "26ms");
+        assert_eq!(compact_dial_center_value("210.0 ms"), "210ms");
+        assert_eq!(compact_dial_center_value("165.0 ms"), "165ms");
+        assert_eq!(compact_dial_center_value("4.0 ms"), "4.0ms");
+        assert_eq!(compact_dial_center_value("0.2 ms"), "0.2ms");
+        assert_eq!(compact_dial_center_value("1250.0 ms"), "1.2s");
+
+        // Sub-1 Hz rates retain two decimals instead of rounding to `0`.
+        assert_eq!(compact_dial_center_value("0.30 Hz"), "0.30");
+        assert_eq!(compact_dial_center_value("0.05 Hz"), "0.05");
+        assert_eq!(compact_dial_center_value("1.50 Hz"), "1.5");
+        assert_eq!(compact_dial_center_value("420 Hz"), "420");
+        assert_eq!(compact_dial_center_value("1.43 kHz"), "1.4k");
+        assert_eq!(compact_dial_center_value("12.40 kHz"), "12k");
+
+        // Modulated arrow readouts compact the live effective value.
+        assert_eq!(compact_dial_center_value("4.20 kHz → 1.43 kHz"), "1.4k");
+
+        // Octaves omit the ambiguous `o` suffix cleanly.
+        assert_eq!(compact_dial_center_value("+1.90 oct"), "+1.9");
+        assert_eq!(compact_dial_center_value("-0.50 oct"), "-0.5");
+        assert_eq!(compact_dial_center_value("+0.00 oct"), "0.0");
+
+        // Step delays format cleanly without `3.00…` ellipsis.
+        assert_eq!(compact_dial_center_value("3.00 steps"), "3.0st");
+        assert_eq!(compact_dial_center_value("0.50 steps"), "0.5st");
+        assert_eq!(compact_dial_center_value("16.00 steps"), "16st");
+
+        // MIDI note names strip the redundant `(midi)` suffix inside dials.
+        assert_eq!(compact_dial_center_value("C#2 (37)"), "C#2");
+        assert_eq!(compact_dial_center_value("G9 (127)"), "G9");
+        assert_eq!(compact_dial_center_value("Db4 (61)"), "Db4");
+
+        // 5+ digit sample frame counts compact to `k` instead of touching the ring.
+        assert_eq!(compact_dial_center_value("15972"), "16.0k");
+        assert_eq!(compact_dial_center_value("48000"), "48.0k");
+        assert_eq!(compact_dial_center_value("142800"), "143k");
+        assert_eq!(compact_dial_center_value("9600"), "9600");
+
+        // Ratios, dB, semitones, and bits stay crisp.
+        assert_eq!(compact_dial_center_value("4.0:1"), "4:1");
+        assert_eq!(compact_dial_center_value("4.5:1"), "4.5:1");
+        assert_eq!(compact_dial_center_value("0.0 dB"), "0.0");
+        assert_eq!(compact_dial_center_value("-3.2 dB"), "-3.2");
+        assert_eq!(compact_dial_center_value("+6.0 dB"), "+6");
+        assert_eq!(compact_dial_center_value("+0.0 st"), "0st");
+        assert_eq!(compact_dial_center_value("-12.0 st"), "-12st");
+        assert_eq!(compact_dial_center_value("8.0 bit"), "8b");
+    }
+
+    #[test]
+    fn pod_grid_metrics_wraps_three_controls_into_two_rows_on_narrow_cards() {
+        let theme = Theme::cadence_dark();
+        let narrow = pod_control_grid_metrics(136.0, 3, Some(3), &theme);
+        assert_eq!(narrow.cols, 2);
+        assert_eq!(narrow.rows, 2);
+
+        let wide = pod_control_grid_metrics(186.0, 3, Some(3), &theme);
+        assert_eq!(wide.cols, 3);
+        assert_eq!(wide.rows, 1);
     }
 }

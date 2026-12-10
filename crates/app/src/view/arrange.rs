@@ -38,6 +38,9 @@ pub struct ArrangeDeckView {
     pub cursor_step: u32,
     pub selected_lane: Option<Id>,
     pub playhead_step: Option<f64>,
+    /// Authoritative song playhead `(bar_1based, beat_1based, step_in_beat_1based)` resolved from
+    /// `project.bar_map()` independently of the currently paged `bars` viewport.
+    pub playhead_clock: Option<(usize, u32, u32)>,
     pub solo_audition: bool,
     pub playing: bool,
     pub focused: bool,
@@ -793,6 +796,14 @@ impl App {
             .copied()
             .collect();
 
+        let playhead_clock = playhead_step.map(|pos| {
+            let s = pos.floor().max(0.0) as u64;
+            let span = bar_map.bar_at_step(s);
+            let rel = s.saturating_sub(span.start_step) as u32;
+            let sp_beat = span.meter.steps_per_beat().max(1) as u32;
+            (span.bar + 1, rel / sp_beat + 1, rel % sp_beat + 1)
+        });
+
         ArrangeDeckView {
             mode: self.arrange_ui.view,
             zoom: self.arrange_effective_zoom(),
@@ -805,6 +816,7 @@ impl App {
             cursor_step: self.arrange_ui.step,
             selected_lane: self.selected_lane,
             playhead_step,
+            playhead_clock,
             solo_audition: self.is_solo_auditioning(),
             playing: snapshot.playing,
             focused,

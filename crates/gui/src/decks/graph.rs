@@ -34,7 +34,7 @@ pub(super) fn draw_graph_mode_pills(
     }
     let small_cw = theme.char_width(theme.font.small).max(1.0);
     let title_x = hdr.x + 9.5;
-    let controls_reserve = tile_header_controls_reserve(hdr.w, theme.ui_scale());
+    let controls_reserve = tile_header_controls_reserve(hdr.w, theme.ui_scale(), dl.tile_zoomed);
     let content_right = (hdr.right() - controls_reserve).max(title_x);
     let title_min_w =
         (title.chars().count() as f32 * small_cw + 8.0).min((content_right - title_x) * 0.52);

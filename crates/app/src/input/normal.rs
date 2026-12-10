@@ -400,22 +400,8 @@ impl App {
                 }
             }
             NormalVerb::FocusMixer => Some(self.focus_docked_deck(layout::DeckKind::Mixer)),
-            NormalVerb::FocusSampleOrBank => {
-                match self.focused_deck_kind() {
-                    Some(layout::DeckKind::Sample) => {
-                        self.go_to_deck(layout::Deck::song(layout::DeckKind::Bank));
-                    }
-                    Some(layout::DeckKind::Bank) => {
-                        self.go_to_deck(layout::Deck::song(layout::DeckKind::Sample));
-                    }
-                    _ => {
-                        if self.focused_sample_target().is_some() {
-                            self.go_to_deck(layout::Deck::song(layout::DeckKind::Sample));
-                        } else {
-                            self.go_to_deck(layout::Deck::song(layout::DeckKind::Bank));
-                        }
-                    }
-                }
+            NormalVerb::FocusSample => {
+                self.go_to_deck(layout::Deck::song(layout::DeckKind::Sample));
                 None
             }
             NormalVerb::CycleFocusNext => {
@@ -1231,6 +1217,7 @@ impl App {
                     self.view_state.pattern_zoom = default_steps as f32 / fit_steps as f32;
                     self.view_state.pattern_v_zoom = 1.0;
                     self.view_state.pattern_pitch_scroll = 0;
+                    self.view_state.pattern_pitch_range_lock = None;
                     self.status = format!("Pattern fit · {fit_steps} steps");
                 } else {
                     self.reset_deck_zoom(layout::DeckKind::Pattern);

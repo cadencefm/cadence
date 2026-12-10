@@ -3574,3 +3574,138 @@ fn deck_controls_preserve_follow_exit_kit_grid_sync_mixer_slot_and_target_hovere
         "Q over an unfocused sibling Pattern tile must resolve Pattern radial, got: {target:?}"
     );
 }
+
+#[test]
+fn piano_roll_empty_click_add_tile_picker_maximized_pill_and_take_arm_button_work() {
+    let mut app = App::new_in_memory(Project::demo(), "lenses-controls.json".into()).unwrap();
+    let theme = Theme::cadence_dark();
+    let mut ctrl = PointerController::default();
+
+    // 1. Single Left-Click on empty PianoRollBody moves step cursor & pitch anchor.
+    app.apply_pointer_op(PointerOp::ApplyWorkspacePreset(
+        cadence_app::layout::WorkspacePreset::Compose,
+    ))
+    .unwrap();
+    let pat_tile = app.layout().find_kind(DeckKind::Pattern).expect("Pattern");
+    app.apply_pointer_op(PointerOp::FocusTile(pat_tile))
+        .unwrap();
+    app.set_zoomed(true);
+    let f_zoom = snapshot_frame(&app);
+    let dl_zoom = build_display_list(&f_zoom, 1440.0, 900.0, 1.0, &theme);
+
+    // Maximized tile header shows clickable [MAXIMIZED] restore pill.
+    let max_pill = dl_zoom
+        .hits()
+        .find_target(HitTarget::Chrome(ChromeHit::TileZoomButton(pat_tile)))
+        .expect("MAXIMIZED restore pill on zoomed tile header")
+        .bounds
+        .center();
+
+    let roll_bounds = dl_zoom
+        .hits()
+        .find_target(HitTarget::Pattern(PatternHit::PianoRollBody))
+        .expect("PianoRollBody hit")
+        .bounds;
+    let click_x = roll_bounds.x + roll_bounds.w * 0.45;
+    let click_y = roll_bounds.y + roll_bounds.h * 0.35;
+    ctrl.apply_synthetic_gesture(
+        SyntheticPointerGesture::Click {
+            x: click_x,
+            y: click_y,
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &f_zoom,
+        dl_zoom.hits(),
+    );
+    assert!(
+        app.cursor() > 0,
+        "single Left-Click on empty PianoRollBody must move step cursor, got {}",
+        app.cursor()
+    );
+
+    // 2. Clicking [MAXIMIZED] pill restores the split workspace.
+    ctrl.apply_synthetic_gesture(
+        SyntheticPointerGesture::Click {
+            x: max_pill[0],
+            y: max_pill[1],
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &f_zoom,
+        dl_zoom.hits(),
+    );
+    assert!(
+        !app.layout().zoomed(),
+        "clicking [MAXIMIZED] must restore split tiles"
+    );
+
+    // 3. Clicking top-bar `+ Tile` opens the 8-petal ADD TILE lens picker instead of cloning Pattern.
+    let f_split = snapshot_frame(&app);
+    let dl_split = build_display_list(&f_split, 1440.0, 900.0, 1.0, &theme);
+    let add_btn = dl_split
+        .hits()
+        .find_target(HitTarget::Chrome(ChromeHit::AddTile))
+        .expect("top-bar + Tile button")
+        .bounds
+        .center();
+    ctrl.apply_synthetic_gesture(
+        SyntheticPointerGesture::Click {
+            x: add_btn[0],
+            y: add_btn[1],
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &f_split,
+        dl_split.hits(),
+    );
+    let f_add = snapshot_frame(&app);
+    assert!(
+        matches!(
+            f_add.overlay,
+            Some(OverlayView::Radial(ref r)) if r.title == "ADD TILE" && r.petals.len() == 8
+        ),
+        "clicking + Tile must open 8-petal ADD TILE picker, got: {:?}",
+        f_add.overlay
+    );
+    app.press_keys(["Esc"]).unwrap();
+
+    // 4. Take deck exposes clickable [● Arm Take] button that toggles take_armed live.
+    app.apply_pointer_op(PointerOp::OpenDeck(DeckKind::Take))
+        .unwrap();
+    let f_take = snapshot_frame(&app);
+    let dl_take = build_display_list(&f_take, 1440.0, 900.0, 1.0, &theme);
+    let arm_btn = dl_take
+        .hits()
+        .find_target(HitTarget::Take(TakeHit::ArmToggle))
+        .expect("Take deck Arm Take button")
+        .bounds
+        .center();
+    ctrl.apply_synthetic_gesture(
+        SyntheticPointerGesture::Click {
+            x: arm_btn[0],
+            y: arm_btn[1],
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &f_take,
+        dl_take.hits(),
+    );
+    let f_armed = snapshot_frame(&app);
+    let take_view = f_armed
+        .decks
+        .iter()
+        .find_map(|d| match &d.view {
+            cadence_app::view::DeckView::Take(t) => Some(t),
+            _ => None,
+        })
+        .expect("Take deck view");
+    assert!(
+        take_view.take_armed,
+        "clicking [● Arm Take] must arm Take recording"
+    );
+}

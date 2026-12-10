@@ -44,12 +44,16 @@ impl PianoRollPitchLayout {
         else {
             return None;
         };
-        let focused_midi = steps.iter().find(|s| s.selected && s.active).map(|s| {
-            s.voices
-                .iter()
-                .find(|v| v.selected)
-                .map_or(s.midi, |v| v.midi)
-        });
+        let focused_midi = if view.pitch_viewport_locked {
+            None
+        } else {
+            steps.iter().find(|s| s.selected && s.active).map(|s| {
+                s.voices
+                    .iter()
+                    .find(|v| v.selected)
+                    .map_or(s.midi, |v| v.midi)
+            })
+        };
         Some(Self::new(
             *pitch_range,
             bounds,
@@ -1912,8 +1916,13 @@ fn draw_notes_roll(
             .find(|v| v.selected)
             .map_or(s.midi, |v| v.midi)
     });
+    let layout_focus_midi = if view.pitch_viewport_locked {
+        None
+    } else {
+        focused_midi
+    };
     let pitch_layout =
-        PianoRollPitchLayout::new(pitch_range, grid, v_zoom, focused_midi, pitch_scroll);
+        PianoRollPitchLayout::new(pitch_range, grid, v_zoom, layout_focus_midi, pitch_scroll);
     let (lo, hi) = (pitch_layout.lo, pitch_layout.hi);
     let rows = pitch_layout.rows;
     let row_h = pitch_layout.row_h;
@@ -3432,18 +3441,143 @@ fn draw_value_curve(
         );
     }
 
-    let plot = plot_outer.inset(6.0, 6.0);
+    let plot_frame = plot_outer.inset(6.0, 4.0);
+    if plot_frame.is_empty() {
+        return;
+    }
+    let y_axis_w = if plot_frame.w >= 170.0 {
+        theme.scale_px(36.0).clamp(32.0, 48.0)
+    } else {
+        0.0
+    };
+    let ruler_h = if plot_frame.h >= 68.0 {
+        theme.scale_px(17.0).clamp(14.0, 22.0)
+    } else {
+        0.0
+    };
+    let plot = Rect::new(
+        plot_frame.x + y_axis_w,
+        plot_frame.y + ruler_h,
+        (plot_frame.w - y_axis_w).max(0.0),
+        (plot_frame.h - ruler_h).max(0.0),
+    );
     if plot.is_empty() {
         return;
     }
+    const VALUE_CANVAS_INSET_X: f32 = 6.0;
+    const VALUE_CANVAS_INSET_Y: f32 = 8.0;
+    let (lo, hi) = range;
+    let span = (hi - lo).max(1e-4);
+    let count = view.page_steps.max(1) as f64;
+    let inner_x0 = plot.x + VALUE_CANVAS_INSET_X;
+    let inner_w = (plot.w - VALUE_CANVAS_INSET_X * 2.0).max(1.0);
+    let map_x = |rel: f64| inner_x0 + (rel / count) as f32 * inner_w;
+    let map_y = |v: f32| {
+        let norm = ((v - lo) / span).clamp(0.0, 1.0);
+        plot.bottom() - VALUE_CANVAS_INSET_Y - norm * (plot.h - VALUE_CANVAS_INSET_Y * 2.0)
+    };
+
+    // Left Y-axis reference ticks (`100%` / `50%` / `0%`, or degree extrema / midpoint).
+    if y_axis_w > 0.0 {
+        let axis_font = (theme.font.small - 2.0).max(8.0);
+        let fmt_tick = |v: f32| -> String {
+            if unit == ValueUnit::Degrees {
+                if v.abs() < 0.05 {
+                    "0".into()
+                } else {
+                    format!("{v:+.0}")
+                }
+            } else {
+                format!("{:.0}%", v * 100.0)
+            }
+        };
+        let mid_v = if lo < 0.0 && hi > 0.0 {
+            0.0
+        } else {
+            lo + span * 0.5
+        };
+        let tick_h = (axis_font + 3.0).max(11.0);
+        for (v, bold) in [(hi, false), (mid_v, true), (lo, false)] {
+            let ty = (map_y(v) - tick_h * 0.5).clamp(plot.y, (plot.bottom() - tick_h).max(plot.y));
+            dl.text(
+                Rect::new(plot_frame.x, ty, (y_axis_w - 4.0).max(16.0), tick_h),
+                fmt_tick(v),
+                axis_font,
+                bold,
+                if bold {
+                    theme.text.secondary
+                } else {
+                    theme.text.muted
+                },
+                TextAlign::Right,
+            );
+        }
+    }
+
+    // Top step ruler (`01..16` with adaptive stride so labels stay legible across zoom levels).
+    if ruler_h > 0.0 {
+        let ruler_rect = Rect::new(plot.x, plot_frame.y, plot.w, ruler_h);
+        dl.with_clip(ruler_rect, |dl| {
+            dl.push_hit_rect(
+                Rect::new(inner_x0, ruler_rect.y, inner_w, ruler_rect.h),
+                HitTarget::Pattern(PatternHit::StepRuler),
+            );
+            let step_w = inner_w / view.page_steps.max(1) as f32;
+            let bar_steps = view.steps_per_bar.max(1);
+            let beat_steps = view.steps_per_beat.max(1);
+            let ruler_font = (theme.font.small - 2.0).max(8.0);
+            let min_lbl_w = theme.char_width(ruler_font) * 2.4 + 4.0;
+            let stride = if step_w >= min_lbl_w {
+                1
+            } else if step_w * 2.0 >= min_lbl_w {
+                2
+            } else if step_w * beat_steps as f32 >= min_lbl_w {
+                beat_steps
+            } else {
+                bar_steps
+            };
+            for step in 0..view.page_steps {
+                let abs_step = view.page_start + step;
+                let is_cur = abs_step == view.cursor;
+                let is_bar = abs_step.is_multiple_of(bar_steps);
+                let is_beat = abs_step.is_multiple_of(beat_steps);
+                if !is_cur && !step.is_multiple_of(stride) && !is_bar {
+                    continue;
+                }
+                let sx = map_x(step as f64);
+                let lbl_w = (step_w * stride as f32).max(min_lbl_w);
+                let col = if is_cur {
+                    theme.accent.focus
+                } else if is_bar {
+                    theme.text.secondary
+                } else if is_beat {
+                    theme.text.muted
+                } else {
+                    theme.dimmed(theme.text.muted, 0.72)
+                };
+                dl.text(
+                    Rect::new(
+                        sx,
+                        ruler_rect.y,
+                        lbl_w.min(ruler_rect.right() - sx),
+                        ruler_h,
+                    ),
+                    format!("{:02}", abs_step + 1),
+                    ruler_font,
+                    is_cur || is_bar,
+                    col,
+                    TextAlign::Left,
+                );
+            }
+        });
+    }
+
     dl.quad_full(
         plot,
         QuadStyle::gradient(theme.surface.recessed, theme.surface.canvas)
             .with_radius(theme.radii.pill)
             .with_border(theme.border.subtle, 1.0),
     );
-    const VALUE_CANVAS_INSET_X: f32 = 6.0;
-    const VALUE_CANVAS_INSET_Y: f32 = 8.0;
 
     dl.with_clip(plot, |dl| {
         let hit_bounds = plot.inset(VALUE_CANVAS_INSET_X, VALUE_CANVAS_INSET_Y);
@@ -3455,18 +3589,6 @@ fn draw_value_curve(
             },
             HitTarget::Pattern(PatternHit::ValueCanvas),
         );
-        let (lo, hi) = range;
-        let span = (hi - lo).max(1e-4);
-        let count = view.page_steps.max(1) as f64;
-        let map_x = |rel: f64| {
-            plot.x
-                + VALUE_CANVAS_INSET_X
-                + (rel / count) as f32 * (plot.w - VALUE_CANVAS_INSET_X * 2.0)
-        };
-        let map_y = |v: f32| {
-            let norm = ((v - lo) / span).clamp(0.0, 1.0);
-            plot.bottom() - VALUE_CANVAS_INSET_Y - norm * (plot.h - VALUE_CANVAS_INSET_Y * 2.0)
-        };
 
         // Subtle horizontal 50% midpoint graticule.
         dl.fill(
@@ -3728,6 +3850,7 @@ mod tests {
             selected_step_range: None,
             selected_pitch_range: None,
             selected_notes: Vec::new(),
+            pitch_viewport_locked: false,
             material_tree: None,
             transform_stage: None,
             content,

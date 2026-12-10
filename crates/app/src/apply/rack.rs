@@ -582,7 +582,11 @@ impl App {
                 channel,
             },
         });
+        let had_no_instruments = self.doc.project().instruments.is_empty();
         let out = self.commit(edits, format!("Created Rack instrument {id}"))?;
+        if had_no_instruments {
+            self.layout.promote_bank_placeholder_to_rack(id);
+        }
         self.open_instrument(id)?;
         Ok(out)
     }

@@ -10,7 +10,7 @@ use crate::display::{trim_label, DisplayList, QuadStyle, Rect, TextAlign};
 use crate::hit::{HitTarget, RackHit};
 use crate::theme::{Color, Theme};
 use crate::widgets::primitives::{draw_glass_top_sheen, eval_cubic_bezier};
-use crate::widgets::{draw_pod_control_grid, param_pill_strip_height};
+use crate::widgets::{draw_pod_control_grid, param_pill_strip_height, pod_control_grid_metrics};
 use cadence_app::view::{
     ControlPodView, ControlView, InstrumentDeckView, RackDeckView, RackInsertCardView,
     RackQuickCableView, RackQuickCardView, RackTab, RackZoneSourceKind,
@@ -31,30 +31,35 @@ pub(crate) fn semantic_pods_height(
     let pod_gap = (6.0 * s).round().max(4.0);
     let pod_hdr_h = (16.0 * s).round().max(14.0);
     let cell_h = param_pill_strip_height(theme);
-    let cell_gap_y = (4.0 * s).round().max(3.0);
-    let min_col_w = theme.scale_px(66.0).clamp(58.0, 96.0);
-
     let total_weight: f32 = pods
         .iter()
         .map(|p| (p.controls.len().clamp(1, 6) as f32).max(1.0))
         .sum();
     let usable_w = (avail_w - pod_gap * pods.len().saturating_sub(1) as f32).max(64.0);
-
     let mut max_rows = 1usize;
+    let mut cell_gap_y = (3.5 * s).round().max(3.0);
     for pod in pods {
         if pod.controls.is_empty() {
             continue;
         }
         let weight = (pod.controls.len().clamp(1, 6) as f32).max(1.0);
-        let pod_w = (usable_w * (weight / total_weight.max(1.0)) - 12.0).max(56.0);
-        let cols =
-            (((pod_w + 4.0) / (min_col_w + 4.0)).floor() as usize).clamp(1, pod.controls.len());
-        max_rows = max_rows.max(pod.controls.len().div_ceil(cols));
+        let pod_w = (usable_w * (weight / total_weight.max(1.0)) - 10.0).max(52.0);
+        let m =
+            pod_control_grid_metrics(pod_w, pod.controls.len(), Some(pod.controls.len()), theme);
+        cell_gap_y = m.gap_y;
+        max_rows = max_rows.max(m.rows);
     }
 
-    let ideal_h =
-        pod_hdr_h + 8.0 + max_rows as f32 * cell_h + max_rows.saturating_sub(1) as f32 * cell_gap_y;
-    let max_budget = (avail_h * 0.44).max(pod_hdr_h + cell_h + 6.0);
+    let ideal_h = pod_hdr_h
+        + 10.0
+        + max_rows as f32 * cell_h
+        + max_rows.saturating_sub(1) as f32 * cell_gap_y;
+    let min_multi_h = if max_rows >= 2 {
+        pod_hdr_h + 10.0 + max_rows as f32 * 34.0 + max_rows.saturating_sub(1) as f32 * cell_gap_y
+    } else {
+        pod_hdr_h + cell_h + 8.0
+    };
+    let max_budget = (avail_h * 0.46).max(min_multi_h);
     ideal_h.min(max_budget)
 }
 
@@ -106,7 +111,7 @@ pub(crate) fn draw_semantic_pods_row(
                 pod.title,
                 &pod.controls,
                 domain,
-                None,
+                Some(pod.controls.len().max(1)),
                 focused,
                 theme,
             );
@@ -455,9 +460,14 @@ pub(super) fn draw_rack_quick_strip(
     let fit_cards =
         (((cards_area.w + gap) / (min_card_w + gap)).floor() as usize).clamp(1, total_cards);
     let overflows = total_cards > fit_cards;
-    let arrow_gutter = if overflows { 14.0 } else { 0.0 };
+    let arrow_gutter = if overflows {
+        theme.scale_px(18.0).clamp(16.0, 24.0)
+    } else {
+        0.0
+    };
+    let max_first = total_cards.saturating_sub(fit_cards);
     let first = if overflows {
-        rack_strip_scroll.min(total_cards - fit_cards)
+        rack_strip_scroll.min(max_first)
     } else {
         0
     };
@@ -494,36 +504,58 @@ pub(super) fn draw_rack_quick_strip(
 
     if overflows {
         let has_left = first > 0;
-        let has_right = first + fit_cards < total_cards;
-        dl.text(
-            Rect::new(cards_area.x, cards_area.y, arrow_gutter, cards_h),
-            "◀",
-            theme.font.small,
-            has_left,
-            if has_left {
-                theme.accent.focus
-            } else {
-                theme.dimmed(theme.text.muted, 0.35)
-            },
-            TextAlign::Center,
+        let has_right = first < max_first;
+        let left_r = Rect::new(cards_area.x, cards_area.y, arrow_gutter - 2.0, cards_h);
+        let right_r = Rect::new(
+            cards_area.right() - arrow_gutter + 2.0,
+            cards_area.y,
+            arrow_gutter - 2.0,
+            cards_h,
         );
-        dl.text(
-            Rect::new(
-                cards_area.right() - arrow_gutter,
-                cards_area.y,
-                arrow_gutter,
-                cards_h,
-            ),
-            "▶",
-            theme.font.small,
-            has_right,
-            if has_right {
-                theme.accent.focus
+        let draw_scroll_arrow = |dl: &mut DisplayList, r: Rect, glyph: &str, enabled: bool| {
+            let pill_h = theme.scale_px(36.0).clamp(28.0, r.h);
+            let pill_r = Rect::new(r.x, r.y + (r.h - pill_h) * 0.5, r.w, pill_h);
+            if enabled {
+                let (bg, border, fg) = theme.pill_colors(theme.accent.focus, false);
+                dl.panel(pill_r, bg, border, theme.radii.badge, 1.0, 0.08);
+                dl.text(pill_r, glyph, theme.font.small, true, fg, TextAlign::Center);
             } else {
-                theme.dimmed(theme.text.muted, 0.35)
-            },
-            TextAlign::Center,
-        );
+                dl.panel(
+                    pill_r,
+                    theme.surface.recessed,
+                    theme.border.hairline,
+                    theme.radii.badge,
+                    1.0,
+                    0.0,
+                );
+                dl.text(
+                    pill_r,
+                    glyph,
+                    theme.font.small,
+                    false,
+                    theme.dimmed(theme.text.muted, 0.35),
+                    TextAlign::Center,
+                );
+            }
+        };
+        draw_scroll_arrow(dl, left_r, "◀", has_left);
+        if has_left {
+            dl.push_hit_rect(
+                left_r,
+                HitTarget::Rack(RackHit::ScrollQuickStrip {
+                    target_first: first.saturating_sub(1),
+                }),
+            );
+        }
+        draw_scroll_arrow(dl, right_r, "▶", has_right);
+        if has_right {
+            dl.push_hit_rect(
+                right_r,
+                HitTarget::Rack(RackHit::ScrollQuickStrip {
+                    target_first: (first + 1).min(max_first),
+                }),
+            );
+        }
     }
 
     let card_w =
@@ -1011,24 +1043,42 @@ fn draw_quick_module_card(
             return;
         }
 
-        // 2. Partition card body into upper interactive 2D plot + lower per-module dials cluster.
-        let s = theme.ui_scale().clamp(0.85, 1.50);
-        let min_col_w = theme.scale_px(60.0).clamp(52.0, 86.0);
-        let max_cols = (((body.w + 4.0) / (min_col_w + 4.0)).floor() as usize)
-            .clamp(1, card.controls.len().max(1));
-        let dial_rows = if card.controls.is_empty() {
-            0
+        // 2. Partition card body into upper interactive 2D plot + lower per-module dials cluster,
+        //    using the shared `pod_control_grid_metrics` SPOT so multi-row wrapping never hides
+        //    pinned controls (e.g., VCO `Tune`, Env `Release`) in narrow or short tiles.
+        let grid = if card.controls.is_empty() {
+            None
         } else {
-            card.controls.len().div_ceil(max_cols)
+            Some(pod_control_grid_metrics(
+                body.w,
+                card.controls.len(),
+                Some(card.controls.len()),
+                theme,
+            ))
         };
+        let dial_rows = grid.map_or(0, |m| m.rows);
         let cell_h = param_pill_strip_height(theme);
-        let ideal_dials_h = if dial_rows == 0 {
+        let gap_y = grid.map_or(3.0, |m| m.gap_y);
+        let min_plot_h = theme.scale_px(32.0).clamp(28.0, 44.0);
+        let dials_h = if dial_rows == 0 {
             0.0
         } else {
-            dial_rows as f32 * cell_h + dial_rows.saturating_sub(1) as f32 * (3.5 * s) + 6.0
+            let ideal_h =
+                dial_rows as f32 * cell_h + dial_rows.saturating_sub(1) as f32 * gap_y + 4.0;
+            let min_multi_h = if dial_rows >= 2 {
+                // Guarantee enough height for every wrapped row (>= 30px per row) before yielding
+                // extra vertical room to the plot.
+                dial_rows as f32 * 30.0 + dial_rows.saturating_sub(1) as f32 * gap_y + 4.0
+            } else {
+                cell_h + 4.0
+            };
+            let max_dials_h = (body.h - min_plot_h - 4.0).max(0.0);
+            let preferred_cap = (body.h * if dial_rows >= 2 { 0.64 } else { 0.54 })
+                .max(min_multi_h)
+                .min(max_dials_h);
+            ideal_h.min(preferred_cap)
         };
-        let dials_h = ideal_dials_h.min((body.h * 0.54).max(cell_h + 4.0));
-        let plot_h = (body.h - dials_h - 4.0).max(28.0);
+        let plot_h = (body.h - dials_h - 4.0).max(24.0);
 
         let plot_box = Rect::new(body.x, body.y + 2.0, body.w, plot_h);
         dl.panel(
@@ -1041,27 +1091,29 @@ fn draw_quick_module_card(
         );
         draw_quick_card_plot(dl, plot_box.inset(4.0, 3.0), &card.visual, theme);
 
-        if dial_rows > 0 && body.bottom() - plot_box.bottom() >= 30.0 {
-            let dials_top = plot_box.bottom() + 4.0;
-            dl.fill(
-                Rect::new(body.x, dials_top - 2.0, body.w, 1.0),
-                theme.border.hairline,
-            );
-            let dials_rect = Rect::new(
-                body.x,
-                dials_top,
-                body.w,
-                (body.bottom() - dials_top).max(0.0),
-            );
-            draw_pod_control_grid(
-                dl,
-                dials_rect,
-                &card.controls,
-                ControlHitDomain::Rack,
-                Some(max_cols),
-                focused,
-                theme,
-            );
+        if let Some(m) = grid {
+            if body.bottom() - plot_box.bottom() >= 28.0 {
+                let dials_top = plot_box.bottom() + 4.0;
+                dl.fill(
+                    Rect::new(body.x, dials_top - 2.0, body.w, 1.0),
+                    theme.border.hairline,
+                );
+                let dials_rect = Rect::new(
+                    body.x,
+                    dials_top,
+                    body.w,
+                    (body.bottom() - dials_top).max(0.0),
+                );
+                draw_pod_control_grid(
+                    dl,
+                    dials_rect,
+                    &card.controls,
+                    ControlHitDomain::Rack,
+                    Some(m.cols),
+                    focused,
+                    theme,
+                );
+            }
         }
     });
 }

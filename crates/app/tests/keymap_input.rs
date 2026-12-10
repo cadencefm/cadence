@@ -360,7 +360,7 @@ fn direct_left_hand_decks_split_tab_cycle_and_cua_chords_dispatch_cleanly() {
     let ctrl = KeyModifiers::CONTROL;
     let cs = KeyModifiers::CONTROL | KeyModifiers::SHIFT;
 
-    // 1. Direct `1..5` left-hand deck focus (`5` toggles Sample <-> Bank).
+    // 1. Direct `1..5` left-hand deck focus (`5` always focuses Sample; `G → W` focuses Bank).
     app.press_keys(["1"]).unwrap();
     assert_eq!(app.focused_canvas(), Some(Workspace::Arrange));
     app.press_keys(["2"]).unwrap();
@@ -370,18 +370,17 @@ fn direct_left_hand_decks_split_tab_cycle_and_cua_chords_dispatch_cleanly() {
     app.press_keys(["4"]).unwrap();
     assert_eq!(app.focused_canvas(), Some(Workspace::Mixer));
     app.press_keys(["5"]).unwrap();
-    let first_five = app.focused_deck_kind();
-    assert!(matches!(
-        first_five,
-        Some(DeckKind::Sample | DeckKind::Bank)
-    ));
-    app.press_keys(["5"]).unwrap();
-    let second_five = app.focused_deck_kind();
-    assert!(matches!(
-        second_five,
-        Some(DeckKind::Sample | DeckKind::Bank)
-    ));
-    assert_ne!(first_five, second_five, "`5` must toggle Sample <-> Bank");
+    assert_eq!(
+        app.focused_deck_kind(),
+        Some(DeckKind::Sample),
+        "`5` must focus Sample consistently with G → 5 and tile lens switchers"
+    );
+    app.press_keys(["g", "w"]).unwrap();
+    assert_eq!(
+        app.focused_deck_kind(),
+        Some(DeckKind::Bank),
+        "`G → W` must focus Bank"
+    );
 
     // `Tab` and `Shift+Tab` cycle split pane focus cleanly.
     app.press_keys(["z", "d", "1"]).unwrap(); // Arrange + Pattern split

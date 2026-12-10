@@ -842,6 +842,7 @@ impl App {
                 curve_id,
             } => self.build_chain_stage_ring(site, node_id, curve_id),
             RadialTarget::TileLens { tile } => self.build_tile_lens_ring(tile),
+            RadialTarget::AddTile => self.build_add_tile_ring(),
             RadialTarget::BranchPattern { tile, node_id } => {
                 self.build_branch_pattern_ring(tile, node_id)
             }
@@ -3689,34 +3690,59 @@ impl App {
         )
     }
 
+    fn build_lens_picker_petals(&self, target_tile: Option<TileId>) -> Vec<RadialPetal> {
+        let current = target_tile.and_then(|t| self.layout.deck(t).map(|d| d.kind));
+        let is_open = |kind: DeckKind| {
+            self.layout
+                .visible()
+                .into_iter()
+                .any(|id| self.layout.deck(id).is_some_and(|d| d.kind == kind))
+        };
+        let make_petal = |tag: char, kind: DeckKind, label: &str| {
+            let badge = if target_tile.is_some() {
+                (current == Some(kind)).then(|| "ACTIVE".into())
+            } else {
+                is_open(kind).then(|| "OPEN".into())
+            };
+            let cmd = match target_tile {
+                Some(tile) => RadialCommand::SetTileKind { tile, kind },
+                None => RadialCommand::AddTileKind(kind),
+            };
+            RadialPetal::action(tag, label, cmd, badge, false)
+        };
+        let more_petals = vec![
+            make_petal('1', DeckKind::Macros, "Macros"),
+            make_petal('2', DeckKind::Take, "Take"),
+            make_petal('3', DeckKind::Midi, "Devices"),
+            make_petal('4', DeckKind::Effect, "Effect"),
+            make_petal('5', DeckKind::Output, "Output"),
+        ];
+        vec![
+            make_petal('1', DeckKind::Arrange, "Arrange"),
+            make_petal('2', DeckKind::Pattern, "Pattern"),
+            make_petal('3', DeckKind::Instrument, "Rack"),
+            make_petal('4', DeckKind::Mixer, "Mixer"),
+            make_petal('5', DeckKind::Sample, "Sample"),
+            make_petal('w', DeckKind::Bank, "Bank"),
+            make_petal('e', DeckKind::Graph, "Graph"),
+            RadialPetal::subring('r', "More Lenses", "MORE LENSES", more_petals),
+        ]
+    }
+
     fn build_tile_lens_ring(&self, tile: TileId) -> RadialRing {
         let current = self.layout.deck(tile).map(|d| d.kind);
-        let choices: [(char, DeckKind, &str); 8] = [
-            ('1', DeckKind::Arrange, "Arrange"),
-            ('2', DeckKind::Pattern, "Pattern"),
-            ('3', DeckKind::Instrument, "Rack"),
-            ('4', DeckKind::Mixer, "Mixer"),
-            ('5', DeckKind::Graph, "Graph"),
-            ('w', DeckKind::Bank, "Bank"),
-            ('e', DeckKind::Sample, "Sample"),
-            ('r', DeckKind::Macros, "Macros"),
-        ];
-        let petals = choices
-            .into_iter()
-            .map(|(tag, kind, label)| {
-                RadialPetal::action(
-                    tag,
-                    label,
-                    RadialCommand::SetTileKind { tile, kind },
-                    (current == Some(kind)).then(|| "ACTIVE".into()),
-                    false,
-                )
-            })
-            .collect();
         RadialRing::new(
             "SWITCH TILE LENS",
             current.map(|k| format!("Current: {}", k.label())),
-            petals,
+            self.build_lens_picker_petals(Some(tile)),
+        )
+    }
+
+    fn build_add_tile_ring(&self) -> RadialRing {
+        RadialRing::new(
+            "ADD TILE",
+            Some("Split workspace with lens".into()),
+            self.build_lens_picker_petals(None),
         )
     }
 

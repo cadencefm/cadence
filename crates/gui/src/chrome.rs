@@ -1061,7 +1061,8 @@ pub fn draw_deck_frame_with_badge_hit(
         );
 
         let title_x = hdr.x + 9.5;
-        let controls_reserve = tile_header_controls_reserve(hdr.w, theme.ui_scale());
+        let controls_reserve =
+            tile_header_controls_reserve(hdr.w, theme.ui_scale(), dl.tile_zoomed);
         let content_right = (hdr.right() - controls_reserve).max(title_x);
 
         let small_cw = theme.char_width(theme.font.small).max(1.0);
@@ -1118,27 +1119,33 @@ pub fn draw_deck_frame_with_badge_hit(
     body.inset(6.0, 5.0)
 }
 
-/// Width reserved on the right edge of every tile header for the unified `[▾] [Follow/Pin] [+] [×]` pills.
+/// Width reserved on the right edge of every tile header for the unified
+/// `[MAXIMIZED]` (when zoomed) + `[▾] [Follow/Pin] [+] [×]` pills.
 #[inline]
-pub fn tile_header_controls_reserve(header_w: f32, ui_scale: f32) -> f32 {
+pub fn tile_header_controls_reserve(header_w: f32, ui_scale: f32, zoomed: bool) -> f32 {
     let s = crate::metrics::sanitize_ui_scale(ui_scale);
     if header_w < 190.0 * s {
         0.0
     } else if header_w < 280.0 * s {
         (68.0 * s).round()
+    } else if zoomed {
+        // When maximized, `[×]` is absent (-22px) and `[MAXIMIZED]` (+76px) sits cleanly beside `[▾]`.
+        (184.0 * s).round()
     } else {
         (126.0 * s).round()
     }
 }
 
-/// Draw the unified BSP tile action pills (`[▾]` Lens switch, `[Pin]`/`[Follow]`, `[+]` Split, `[×]` Close)
-/// inside a tile's header strip on `Base` above the tile drag strip.
+/// Draw the unified BSP tile action pills (`[MAXIMIZED]` when zoomed, `[▾]` Lens switch,
+/// `[Pin]`/`[Follow]`, `[+]` Split, `[×]` Close) inside a tile's header strip on `Base` above the
+/// tile drag strip.
 pub fn draw_tile_header_controls(
     dl: &mut DisplayList,
     tile_rect: Rect,
     tile_id: TileId,
     pinned: bool,
     can_close: bool,
+    zoomed: bool,
     theme: &Theme,
 ) {
     let hdr = deck_frame_header_rect_scaled(tile_rect, theme.ui_scale());
@@ -1252,6 +1259,20 @@ pub fn draw_tile_header_controls(
                 lens_r,
                 HitTarget::Chrome(ChromeHit::TileLensButton(tile_id)),
             );
+
+            if zoomed {
+                rx -= gap;
+                let max_font = (theme.font.small - 1.5).max(8.2);
+                let max_lbl = "MAXIMIZED";
+                let max_w = (max_lbl.chars().count() as f32 * theme.char_width(max_font) + 12.0)
+                    .clamp((64.0 * s).round(), (88.0 * s).round());
+                rx -= max_w;
+                let max_r = Rect::new(rx, btn_y, max_w, btn_h);
+                let (mbg, mborder, mfg) = theme.pill_colors(theme.accent.warning_key, true);
+                dl.panel(max_r, mbg, mborder, theme.radii.badge, 1.0, 0.14);
+                dl.text(max_r, max_lbl, max_font, true, mfg, TextAlign::Center);
+                dl.push_hit_rect(max_r, HitTarget::Chrome(ChromeHit::TileZoomButton(tile_id)));
+            }
         }
     });
 }

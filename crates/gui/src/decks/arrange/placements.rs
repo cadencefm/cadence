@@ -898,6 +898,7 @@ mod tests {
             cursor_step: 0,
             selected_lane: Some(1),
             playhead_step: Some(32.0),
+            playhead_clock: Some((3, 1, 1)),
             solo_audition: false,
             playing: true,
             focused: true,

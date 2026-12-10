@@ -34,6 +34,7 @@ pub(super) fn cursor_for_target(target: HitTarget, frame: &FrameView) -> Pointer
             | ChromeHit::TrailCrumb(_)
             | ChromeHit::TileLensButton(_)
             | ChromeHit::TilePinButton(_)
+            | ChromeHit::TileZoomButton(_)
             | ChromeHit::TileSplitButton(_)
             | ChromeHit::TileCloseButton(_) => PointerCursorKind::Pointer,
             ChromeHit::SplitGutter {
@@ -95,6 +96,7 @@ pub(super) fn cursor_for_target(target: HitTarget, frame: &FrameView) -> Pointer
             | RackHit::KitZoneCard(_)
             | RackHit::ChannelInsert(_)
             | RackHit::OpenSampleDeck { .. }
+            | RackHit::ScrollQuickStrip { .. }
             | RackHit::ZoneBlock { .. }
             | RackHit::PatchbayNode { .. }
             | RackHit::PatchbayCable { .. } => PointerCursorKind::Pointer,
@@ -256,6 +258,7 @@ pub(super) fn resolve_tile_at(
             | ChromeHit::TileHeader(tile)
             | ChromeHit::TileLensButton(tile)
             | ChromeHit::TilePinButton(tile)
+            | ChromeHit::TileZoomButton(tile)
             | ChromeHit::TileSplitButton(tile)
             | ChromeHit::TileCloseButton(tile),
         ) = entry.target
@@ -289,6 +292,7 @@ pub(super) fn resolve_deck_at(x: f32, y: f32, frame: &FrameView, hits: &HitMap) 
             ChromeHit::TileHeader(tile)
             | ChromeHit::TileLensButton(tile)
             | ChromeHit::TilePinButton(tile)
+            | ChromeHit::TileZoomButton(tile)
             | ChromeHit::TileSplitButton(tile)
             | ChromeHit::TileCloseButton(tile),
         ) = entry.target
@@ -1263,6 +1267,7 @@ pub(super) fn build_hovered_context(
                     .map(|(channel, _)| HoveredEntity::Effect { channel, device_id }),
                 RackHit::Tab(_)
                 | RackHit::ToggleKitGrid
+                | RackHit::ScrollQuickStrip { .. }
                 | RackHit::FilterHandle { .. }
                 | RackHit::EnvPoint { .. } => None,
             }

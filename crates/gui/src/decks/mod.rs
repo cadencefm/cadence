@@ -75,6 +75,7 @@ pub fn populate_display_list_animated(
         frame.chrome.mode_kind
     };
     let can_close_tile = rects.decks.len() > 1;
+    dl.tile_zoomed = frame.zoomed;
     for (idx, rect) in &rects.decks {
         let slot = &frame.decks[*idx];
         dl.push_hit_rect(
@@ -201,7 +202,15 @@ pub fn populate_display_list_animated(
             DeckView::Object(v) => object::draw_object(dl, *rect, v, slot.focused, mode, theme),
             DeckView::Output(v) => output::draw_output(dl, *rect, v, theme),
         }
-        draw_tile_header_controls(dl, *rect, slot.id, slot.pinned, can_close_tile, theme);
+        draw_tile_header_controls(
+            dl,
+            *rect,
+            slot.id,
+            slot.pinned,
+            can_close_tile,
+            frame.zoomed,
+            theme,
+        );
     }
 
     for gutter in &rects.gutters {

@@ -627,16 +627,23 @@ fn draw_waveform_canvas(
                         format!("{t:.1}s")
                     };
                     let lw = lbl.chars().count() as f32 * cw + 6.0;
-                    if x + 3.0 >= last_lbl_right && x + 3.0 + lw <= ruler.right() {
+                    // Offset the frame-0 label clear of the edit-cursor cap notch on the left edge.
+                    let cursor_x = frame_to_x(view.cursor_frame);
+                    let lx = if tick_i == 0 && (cursor_x - x).abs() <= 10.0 {
+                        x + 12.0
+                    } else {
+                        x + 3.0
+                    };
+                    if lx >= last_lbl_right && lx + lw <= ruler.right() {
                         dl.text(
-                            Rect::new(x + 3.0, ruler.y, lw, ruler.h - 2.0),
+                            Rect::new(lx, ruler.y, lw, ruler.h - 2.0),
                             lbl,
                             theme.font.small - 1.0,
                             false,
                             theme.text.muted,
                             TextAlign::Left,
                         );
-                        last_lbl_right = x + 3.0 + lw + 6.0;
+                        last_lbl_right = lx + lw + 6.0;
                     }
                 }
             }

@@ -96,6 +96,7 @@ impl App {
         self.cursor = 0;
         self.source_cursor = 0;
         self.view_state.pattern_pitch_scroll = 0;
+        self.view_state.pattern_pitch_range_lock = None;
         if let Some(id) = node {
             self.sync_kit_octave_for_node(id, EditScope::Definition, true);
         }
@@ -367,6 +368,7 @@ impl App {
     ) {
         if self.selected_node != prev_node {
             self.view_state.pattern_pitch_scroll = 0;
+            self.view_state.pattern_pitch_range_lock = None;
         }
         if let Some(id) = self.selected_node {
             self.sync_kit_octave_for_node(id, scope, true);

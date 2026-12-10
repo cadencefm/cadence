@@ -1415,6 +1415,7 @@ impl App {
         self.view_state.pattern_zoom = 1.0;
         self.view_state.pattern_v_zoom = 1.0;
         self.view_state.pattern_pitch_scroll = 0;
+        self.view_state.pattern_pitch_range_lock = None;
         self.view_state.pattern_compose = crate::state::PatternComposeState::default();
         self.view_state.graph_zoom = 1.0;
         self.view_state.graph_v_zoom = 1.0;

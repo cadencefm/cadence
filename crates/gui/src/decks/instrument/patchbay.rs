@@ -1,6 +1,6 @@
 //! Instrument `Patchbay` tab: Eurorack multi-column node-and-cable graph delegated
-//! strictly to [`crate::decks::cable_graph`] (SPOT) plus footer summary & compact live scope.
-use super::{draw_compact_scope_strip, module_tag_accent};
+//! strictly to [`crate::decks::cable_graph`] (SPOT) plus bottom selection inspector bar.
+use super::module_tag_accent;
 use crate::decks::cable_graph::{
     draw_cable_graph, draw_cable_legend, CableColumn, CableEdge, CableGraph, CableNode,
 };
@@ -156,13 +156,7 @@ fn draw_patchbay_footer(dl: &mut DisplayList, area: Rect, pb: &PatchbayDeckView,
     if area.is_empty() {
         return;
     }
-    let (info_rect, scope_rect) = if area.w >= 460.0 {
-        let sw = (area.w * 0.28).clamp(130.0, 240.0);
-        let (l, r) = area.split_right(sw);
-        (Rect::new(l.x, l.y, (l.w - 6.0).max(0.0), l.h), Some(r))
-    } else {
-        (area, None)
-    };
+    let info_rect = area;
 
     let cable_focused = pb.selected_cable.is_some();
     let accent = if cable_focused {
@@ -237,10 +231,6 @@ fn draw_patchbay_footer(dl: &mut DisplayList, area: Rect, pb: &PatchbayDeckView,
             TextAlign::Left,
         );
     });
-
-    if let Some(sr) = scope_rect {
-        draw_compact_scope_strip(dl, sr, &pb.live_waveform, theme);
-    }
 }
 
 fn cable_kind_color(kind: PatchbayCableKind, theme: &Theme) -> Color {

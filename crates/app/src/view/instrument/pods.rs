@@ -5,7 +5,7 @@ use super::{ControlView, ModuleVisualView, RackModulePillView};
 use crate::App;
 use cadence_core::material::Id;
 use cadence_core::mixer::{EffectKind, EffectParam};
-use cadence_core::params::{format_hz, format_pan, InstrumentParam, ParamAddress, RackParam};
+use cadence_core::params::{format_pan, InstrumentParam, ParamAddress, RackParam};
 use cadence_core::rack::{
     ModuleKind, ModuleKindTag, ModuleParam, PitchTracking, RackModule, RackPatch, RackZone,
     ZoneParam,
@@ -241,6 +241,33 @@ pub(crate) fn rack_quick_fallback_params(
     extra
 }
 
+fn filter_mode_short(mode: cadence_core::rack::FilterMode) -> &'static str {
+    use cadence_core::rack::FilterMode;
+    match mode {
+        FilterMode::LowPass => "LP",
+        FilterMode::BandPass => "BP",
+        FilterMode::HighPass => "HP",
+        FilterMode::AcidLowPass => "Acid",
+        FilterMode::LowPass6 => "LP6",
+    }
+}
+
+fn compact_card_hz(hz: f32) -> String {
+    let abs = hz.abs();
+    if abs >= 999.5 {
+        let khz = hz / 1_000.0;
+        if khz.abs() >= 10.0 {
+            format!("{khz:.0}k")
+        } else {
+            format!("{khz:.1}k")
+        }
+    } else if abs < 9.995 {
+        format!("{hz:.1}Hz")
+    } else {
+        format!("{hz:.0}Hz")
+    }
+}
+
 fn module_card_subtitle(module: &RackModule) -> String {
     match &module.kind {
         ModuleKind::Vco(v) => {
@@ -263,16 +290,20 @@ fn module_card_subtitle(module: &RackModule) -> String {
             if l.sync {
                 format!("{} · {:.0}st", l.shape.label(), l.division_steps)
             } else {
-                format!("{} · {}", l.shape.label(), format_hz(l.rate_hz))
+                format!("{} · {}", l.shape.label(), compact_card_hz(l.rate_hz))
             }
         }
-        ModuleKind::Filter(f) => format!("{} · {}", f.mode.label(), format_hz(f.cutoff_hz)),
+        ModuleKind::Filter(f) => format!(
+            "{} · {}",
+            filter_mode_short(f.mode),
+            compact_card_hz(f.cutoff_hz)
+        ),
         ModuleKind::Vca(v) => format!("{:.0}%", v.gain * 100.0),
         ModuleKind::Drive(d) => d.mode.label().into(),
         ModuleKind::LoFi(l) => format!("{:.0}-bit", l.bits),
         ModuleKind::Resonator(r) => {
             if r.pitch_tracking == PitchTracking::Fixed {
-                format_hz(r.fixed_hz)
+                compact_card_hz(r.fixed_hz)
             } else {
                 r.mode.label().into()
             }
@@ -387,6 +418,7 @@ pub(super) fn build_quick_cards_and_out(
         } else {
             Vec::new()
         };
+        let (eff_mod, _) = app.live_effective_module(inst_id, zone.id, m, query_time, live_cache);
         let visual = app.build_module_visual(
             inst_id,
             rack,
@@ -403,7 +435,7 @@ pub(super) fn build_quick_cards_and_out(
             kind,
             tag,
             title: m.name.clone(),
-            subtitle: module_card_subtitle(m),
+            subtitle: module_card_subtitle(&eff_mod),
             visual,
             controls: card_controls,
         });

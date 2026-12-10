@@ -423,6 +423,9 @@ impl ActiveLayer {
 pub struct DisplayList {
     pub scale: f32,
     pub viewport: Rect,
+    /// True while rendering a single maximized BSP tile so deck frames reserve space for the
+    /// clickable `[MAXIMIZED]` restore indicator pill in tile headers.
+    pub tile_zoomed: bool,
     font_family: FontFamily,
     clip_stack: Vec<Rect>,
     active_layer: ActiveLayer,
@@ -443,6 +446,7 @@ impl DisplayList {
         Self {
             scale: scale.max(1.0),
             viewport,
+            tile_zoomed: false,
             font_family: FontFamily::default(),
             clip_stack: vec![viewport],
             active_layer: ActiveLayer::Base,
@@ -477,6 +481,7 @@ impl DisplayList {
 
     /// Clear all recorded commands, geometry, glyphs, text runs, and hit entries while preserving capacities.
     pub fn clear(&mut self) {
+        self.tile_zoomed = false;
         self.active_layer = ActiveLayer::Base;
         self.clip_stack.clear();
         self.clip_stack.push(self.viewport);

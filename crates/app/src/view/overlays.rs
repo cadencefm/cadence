@@ -1256,6 +1256,7 @@ impl App {
                 _ => None,
             },
             RadialTarget::TileLens { .. }
+            | RadialTarget::AddTile
             | RadialTarget::BranchPattern { .. }
             | RadialTarget::MaterialNode { .. }
             | RadialTarget::NewMaterial { .. } => None,

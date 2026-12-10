@@ -197,6 +197,7 @@ pub enum RadialTarget {
     TileLens {
         tile: TileId,
     },
+    AddTile,
     BranchPattern {
         tile: Option<TileId>,
         node_id: Id,
@@ -766,6 +767,7 @@ pub enum RadialCommand {
         tile: TileId,
         kind: DeckKind,
     },
+    AddTileKind(DeckKind),
     BranchPattern {
         tile: Option<TileId>,
         node_id: Id,

@@ -356,6 +356,7 @@ mod tests {
             cursor_step: 0,
             selected_lane: Some(1),
             playhead_step: None,
+            playhead_clock: None,
             solo_audition: false,
             playing: false,
             focused: true,

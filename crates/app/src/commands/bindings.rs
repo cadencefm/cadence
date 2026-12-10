@@ -69,12 +69,7 @@ pub(crate) const NORMAL_BINDINGS: &[ScopedBinding<ScopeSet, NormalVerb>] = &[
         false,
     ),
     sbind(ScopeSet::Global, ch('4'), NormalVerb::FocusMixer, false),
-    sbind(
-        ScopeSet::Global,
-        ch('5'),
-        NormalVerb::FocusSampleOrBank,
-        false,
-    ),
+    sbind(ScopeSet::Global, ch('5'), NormalVerb::FocusSample, false),
     sbind(
         ScopeSet::Global,
         KeyCode::Tab,

@@ -1064,3 +1064,172 @@ fn sample_end_clamping_bank_two_lanes_modal_barriers_coalescing_and_zoom_reset()
     assert_eq!(app.view_state.pattern_pitch_scroll, 0);
     assert!((app.rack_ui.patchbay_zoom - 1.0).abs() < 1e-6);
 }
+
+#[test]
+fn empty_compose_lane_lifecycle_syncs_rack_rename_and_clip_playhead() {
+    let mut app = App::new_in_memory(Project::empty(), "scratch.json".into()).unwrap();
+    app.apply_workspace_preset(WorkspacePreset::Compose);
+    assert!(
+        app.layout.find_kind(DeckKind::Bank).is_some()
+            && app.layout.find_kind(DeckKind::Instrument).is_none(),
+        "empty Compose starts with Bank placeholder until first instrument exists"
+    );
+
+    // 1. Adding the first Lane promotes the unpinned Bank placeholder to Rack in-place.
+    app.apply_pointer_op(PointerOp::QuickAddLane).unwrap();
+    assert_eq!(app.layout.active_preset(), Some(WorkspacePreset::Compose));
+    assert!(
+        app.layout.find_kind(DeckKind::Instrument).is_some(),
+        "first lane must promote empty Bank placeholder to Rack"
+    );
+    let lane_id = app.project().lanes[0].id;
+    let inst_id = app.project().lanes[0].instrument;
+    let ch_id = app.project().instrument(inst_id).unwrap().channel;
+    assert_eq!(app.project().lanes[0].name, "Track 1");
+    assert_eq!(
+        app.project().instrument(inst_id).unwrap().name,
+        "Track 1 Synth"
+    );
+
+    // 2. Renaming the freshly created lane atomically syncs its default Synth & Audio channel.
+    app.apply(Action::RenameLane {
+        lane: lane_id,
+        name: "Lead".into(),
+    })
+    .unwrap();
+    assert_eq!(app.project().lane(lane_id).unwrap().name, "Lead");
+    assert_eq!(
+        app.project().instrument(inst_id).unwrap().name,
+        "Lead Synth"
+    );
+    assert_eq!(app.project().channel(ch_id).unwrap().name, "Lead");
+
+    // Single Undo reverts lane, Synth, and channel together.
+    app.apply(Action::Undo).unwrap();
+    assert_eq!(app.project().lane(lane_id).unwrap().name, "Track 1");
+    assert_eq!(
+        app.project().instrument(inst_id).unwrap().name,
+        "Track 1 Synth"
+    );
+    assert_eq!(app.project().channel(ch_id).unwrap().name, "Track 1");
+
+    // 3. Double-clicking an empty lane snaps clip start AND cues playhead to bar start (step 16).
+    let out = app
+        .apply_pointer_op(PointerOp::CreateAndPlacePatternAt { lane_id, step: 23 })
+        .unwrap();
+    assert_eq!(app.arrange_ui.step, 16);
+    assert_eq!(
+        app.song_step_heard(),
+        16,
+        "creating clip via double-click must cue playhead to snapped clip start 16"
+    );
+    assert!(
+        out.transport
+            .iter()
+            .any(|t| matches!(t, crate::TransportIntent::Seek { .. })),
+        "creating clip via double-click must emit a transport Seek, got {:?}",
+        out.transport
+    );
+}
+
+#[test]
+fn pattern_flat_key_readouts_and_pitch_viewport_lock_stay_consistent() {
+    let mut project = Project::empty();
+    project.root_midi = 62; // D4 Minor (prefers flats: Bb, Eb, Db, Gb)
+    project.scale = vec![0, 2, 3, 5, 7, 8, 10];
+    let mut app = App::new_in_memory(project, "flat.json".into()).unwrap();
+    app.apply_pointer_op(PointerOp::QuickAddLane).unwrap();
+    let lane_id = app.project().lanes[0].id;
+    app.apply_pointer_op(PointerOp::CreateAndPlacePatternAt { lane_id, step: 0 })
+        .unwrap();
+
+    // Capture natural pitch range before painting on an empty D4 Minor pattern.
+    let before = app.frame_view(&AudioSnapshot::default(), "");
+    let pat_before = before
+        .decks
+        .iter()
+        .find_map(|d| match &d.view {
+            crate::view::DeckView::Pattern(p) => Some(p),
+            _ => None,
+        })
+        .expect("Pattern deck view");
+    let initial_range = match pat_before.content {
+        crate::view::PatternContentView::Notes { pitch_range, .. } => pitch_range,
+        _ => panic!("expected Notes content"),
+    };
+    assert!(!pat_before.pitch_viewport_locked);
+
+    // Painting a high flat note (Db5 = 73) freezes the vertical pitch range instead of recentering,
+    // and spells voice readout in flats (`Db5`, never `C#5`).
+    app.apply_pointer_op(PointerOp::TogglePatternNote { step: 0, midi: 73 })
+        .unwrap();
+    let after = app.frame_view(&AudioSnapshot::default(), "");
+    let pat_after = after
+        .decks
+        .iter()
+        .find_map(|d| match &d.view {
+            crate::view::DeckView::Pattern(p) => Some(p),
+            _ => None,
+        })
+        .expect("Pattern deck view");
+    let locked_range = match pat_after.content {
+        crate::view::PatternContentView::Notes { pitch_range, .. } => pitch_range,
+        _ => panic!("expected Notes content"),
+    };
+    assert_eq!(
+        locked_range, initial_range,
+        "painting a note inside the visible frame must not shift pitch rows under pointer"
+    );
+    assert!(pat_after.pitch_viewport_locked);
+    let readout = pat_after.voice_readout.as_deref().unwrap_or("");
+    assert!(
+        readout.contains("D♭5") && !readout.contains("C#5") && !readout.contains("C♯5"),
+        "D4 Minor toolbar readout must spell D♭5, got: {readout}"
+    );
+}
+
+#[test]
+fn arrange_playhead_clock_ignores_paged_bar_window_and_lens_pickers_stay_unified() {
+    let mut app = demo_app();
+    // Scroll Arrange viewport forward to bar 17 while playhead stays at bar 1 (step 0).
+    app.arrange_ui.step = 16 * 16;
+    app.arrange_ui.zoom = 2.0;
+    let fv = app.frame_view(&AudioSnapshot::default(), "");
+    let arr = fv
+        .decks
+        .iter()
+        .find_map(|d| match &d.view {
+            crate::view::DeckView::Arrange(a) => Some(a),
+            _ => None,
+        })
+        .expect("Arrange view");
+    assert_eq!(arr.playhead_clock, Some((1, 1, 1)));
+
+    // Verify SWITCH TILE LENS and ADD TILE both map `5` -> Sample, `w` -> Bank, `e` -> Graph,
+    // and expose Macros, Take, Devices, Effect, Output inside `r` -> More Lenses.
+    let tile = app.layout.focus();
+    for ring in [
+        app.build_radial_ring(crate::RadialTarget::TileLens { tile }),
+        app.build_radial_ring(crate::RadialTarget::AddTile),
+    ] {
+        assert_eq!(ring.petals.len(), 8);
+        assert_eq!(ring.petals[2].label, "Rack");
+        assert_eq!(ring.petals[4].tag, Some('5'));
+        assert_eq!(ring.petals[4].label, "Sample");
+        assert_eq!(ring.petals[5].label, "Bank");
+        assert_eq!(ring.petals[6].label, "Graph");
+        let sub = match &ring.petals[7].kind {
+            crate::radial::RadialPetalKind::SubRing { petals, .. } => petals,
+            _ => panic!("expected More Lenses sub-ring on petal 7"),
+        };
+        let names: Vec<&str> = sub.iter().map(|p| p.label.as_str()).collect();
+        assert_eq!(names, vec!["Macros", "Take", "Devices", "Effect", "Output"]);
+    }
+
+    // ToggleTakeArmed PointerOp arms & disarms Take cleanly.
+    assert!(!app.takes.armed);
+    app.apply_pointer_op(PointerOp::ToggleTakeArmed).unwrap();
+    assert!(app.takes.armed);
+    app.apply_pointer_op(PointerOp::ToggleTakeArmed).unwrap();
+    assert!(!app.takes.armed);
+}

@@ -967,8 +967,8 @@ pub const HELP_ENTRIES: &[HelpEntry] = &[
     HelpEntry {
         tab: HelpTab::Navigate,
         category: "DECKS",
-        keys: "1 Arrange · 2 Pattern · 3 Instrument · 4 Mixer · 5 Sample/Bank · Tab/Shift+Tab · G pie",
-        summary: "Direct left-hand number row jumps to core decks (5 toggles Sample ↔ Bank) · Tab cycles split panes · G blooms the Go Pie for Macros, Take, Graph, Devices & Output",
+        keys: "1 Arrange · 2 Pattern · 3 Rack · 4 Mixer · 5 Sample · Tab/Shift+Tab · G pie",
+        summary: "Direct left-hand number row jumps to core decks · Tab cycles tiles · G blooms the Go Pie for Bank, Macros, Take, Graph, Devices & Output",
     },
     HelpEntry {
         tab: HelpTab::Navigate,
@@ -1004,7 +1004,7 @@ pub const HELP_ENTRIES: &[HelpEntry] = &[
         tab: HelpTab::Navigate,
         category: "LAYOUT & ZOOM",
         keys: "Z pie (Z max · W pin · E next · X close · S only · D → 1–4 presets) · F fit · Ctrl+=/−/0",
-        summary: "Workspace presets (Compose / Sound Design / Mix / Song Map) · maximize/pin/close/only panes via Z Cursor Pie · F frames full song/wave/pattern",
+        summary: "Workspace presets (Compose / Sound Design / Mix / Song Map) · maximize/pin/close/only tiles via Z Cursor Pie · F frames full song/wave/pattern",
     },
     HelpEntry {
         tab: HelpTab::Navigate,

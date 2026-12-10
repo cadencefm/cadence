@@ -56,6 +56,9 @@ pub struct PatternDeckView {
     pub selected_step_range: Option<(usize, usize)>,
     pub selected_pitch_range: Option<(u8, u8)>,
     pub selected_notes: Vec<(usize, u8)>,
+    /// True while the vertical pitch viewport is locked during pointer note authoring so the
+    /// piano roll does not auto-recenter around newly painted notes.
+    pub pitch_viewport_locked: bool,
     pub material_tree: Option<Box<MaterialTreeView>>,
     pub transform_stage: Option<Box<TransformStageView>>,
     pub content: PatternContentView,
@@ -495,6 +498,7 @@ impl App {
                 selected_step_range: None,
                 selected_pitch_range: None,
                 selected_notes: Vec::new(),
+                pitch_viewport_locked: false,
                 material_tree: None,
                 transform_stage: None,
                 content: PatternContentView::Empty,
@@ -943,42 +947,17 @@ impl App {
                         min_midi = min_midi.min(halo.anchor_midi);
                         max_midi = max_midi.max(halo.anchor_midi);
                     }
-                    let pitch_range = if min_midi <= max_midi {
-                        if let Some(kit) = kit_layout.filter(|k| {
-                            k.is_compact()
-                                && min_midi <= k.max_midi.saturating_add(6)
-                                && max_midi.saturating_add(6) >= k.min_midi
-                        }) {
-                            let (kit_lo, kit_hi) = kit.empty_pitch_range();
-                            (
-                                min_midi.saturating_sub(1).min(kit_lo),
-                                max_midi.saturating_add(1).max(kit_hi).min(127),
-                            )
-                        } else {
-                            let mut lo = min_midi.saturating_sub(3);
-                            let mut hi = max_midi.saturating_add(3).min(127);
-                            // Maintain a stable >=20-row (19-semitone) melodic frame so painting
-                            // a first note never triggers sudden vertical auto-zoom jumps.
-                            let min_span = 19u8;
-                            if hi.saturating_sub(lo) < min_span {
-                                let deficit = min_span - hi.saturating_sub(lo);
-                                let add_lo = deficit / 2;
-                                let add_hi = deficit - add_lo;
-                                lo = lo.saturating_sub(add_lo);
-                                hi = hi.saturating_add(add_hi).min(127);
-                                if hi.saturating_sub(lo) < min_span {
-                                    lo = hi.saturating_sub(min_span);
-                                }
-                            }
+                    let natural_pitch_range = resolve_notes_pitch_range(
+                        min_midi,
+                        max_midi,
+                        kit_layout.as_ref(),
+                        key_root,
+                    );
+                    let pitch_range = match self.view_state.pattern_pitch_range_lock {
+                        Some((lid, lscope, lo, hi)) if lid == node.id && lscope == scope => {
                             (lo, hi)
                         }
-                    } else if let Some(kit) = kit_layout {
-                        kit.empty_pitch_range()
-                    } else {
-                        (
-                            key_root.saturating_sub(5),
-                            key_root.saturating_add(14).min(127),
-                        )
+                        _ => natural_pitch_range,
                     };
                     let tuplet_split_prompt = compose_halo.is_some()
                         && self.view_state.pattern_compose.tuplet_split_prompt;
@@ -1089,7 +1068,10 @@ impl App {
                 } else {
                     self.note_voice.min(voices.len() - 1)
                 };
-                (idx, crate::editing::format_voice_readout(&voices, idx))
+                (
+                    idx,
+                    crate::editing::format_voice_readout(&voices, idx, prefers_flats),
+                )
             }
             _ => (0, None),
         };
@@ -1147,6 +1129,11 @@ impl App {
             )
             .map(Box::new);
 
+        let pitch_viewport_locked = matches!(
+            self.view_state.pattern_pitch_range_lock,
+            Some((lid, lscope, _, _)) if lid == node.id && lscope == scope
+        );
+
         PatternDeckView {
             empty: false,
             node_id: Some(node.id),
@@ -1187,10 +1174,77 @@ impl App {
             selected_step_range,
             selected_pitch_range,
             selected_notes,
+            pitch_viewport_locked,
             material_tree,
             transform_stage,
             content,
         }
+    }
+
+    /// Snapshot and freeze the active Pattern Notes vertical pitch viewport before a pointer
+    /// note edit so consecutive note placements stay pinned under the pointer without jumping.
+    pub(crate) fn lock_pattern_pitch_viewport_for_edit(&mut self, midi: Option<u8>) {
+        let Some(node_id) = self.selected_node else {
+            return;
+        };
+        let scope = self.scope;
+        if let Some((lid, lscope, lo, hi)) = self.view_state.pattern_pitch_range_lock {
+            if lid == node_id && lscope == scope {
+                let (next_lo, next_hi) = match midi {
+                    Some(m) => (lo.min(m), hi.max(m)),
+                    None => (lo, hi),
+                };
+                self.view_state.pattern_pitch_range_lock = Some((node_id, scope, next_lo, next_hi));
+                return;
+            }
+        }
+        let project = self.project();
+        let (key_root, key_scale) = self.editing_key();
+        let length = self.length_of(Some(node_id), scope).max(1);
+        let visible_steps =
+            self.pattern_visible_steps_for_zoom(length, self.view_state.pattern_zoom);
+        let page_start = if !self.view_state.pattern_follow_cursor {
+            self.view_state
+                .pattern_step_scroll
+                .min(length.saturating_sub(visible_steps))
+        } else {
+            ((self.cursor / visible_steps) * visible_steps).min(length.saturating_sub(1))
+        };
+        let page_steps = visible_steps.min(length.saturating_sub(page_start)).max(1);
+        let mut min_midi = 127u8;
+        let mut max_midi = 0u8;
+        for step_index in page_start..page_start + page_steps {
+            if let Ok(NodeValue::Notes(evs)) = self.value_of(Some(node_id), scope, step_index) {
+                for ev in &evs {
+                    let m = ev.pitch.midi(key_root, key_scale);
+                    min_midi = min_midi.min(m);
+                    max_midi = max_midi.max(m);
+                    for ct in &ev.chord {
+                        let cm = ct.pitch.midi(key_root, key_scale);
+                        min_midi = min_midi.min(cm);
+                        max_midi = max_midi.max(cm);
+                    }
+                }
+            }
+        }
+        let node_inst = self.node_instrument_id(node_id, scope);
+        let kit_layout = node_inst.and_then(|id| crate::navigation::kit_zone_layout(project, id));
+        if kit_layout.is_none() {
+            let _ = self.collect_sibling_ghost_notes(
+                node_id,
+                scope,
+                page_start,
+                page_steps,
+                &mut min_midi,
+                &mut max_midi,
+            );
+        }
+        let (lo, hi) = resolve_notes_pitch_range(min_midi, max_midi, kit_layout.as_ref(), key_root);
+        let (next_lo, next_hi) = match midi {
+            Some(m) => (lo.min(m), hi.max(m)),
+            None => (lo, hi),
+        };
+        self.view_state.pattern_pitch_range_lock = Some((node_id, scope, next_lo, next_hi));
     }
 
     fn build_material_tree_view(
@@ -1656,6 +1710,53 @@ impl App {
                 "Used in song · idle here".into()
             }
         }
+    }
+}
+
+/// Authoritative natural vertical pitch span `(lo, hi)` for a Pattern `Notes` page, shared by
+/// `build_pattern_view_for_tile` and `lock_pattern_pitch_viewport_for_edit` (SPOT).
+fn resolve_notes_pitch_range(
+    min_midi: u8,
+    max_midi: u8,
+    kit_layout: Option<&crate::navigation::KitZoneLayout>,
+    key_root: u8,
+) -> (u8, u8) {
+    if min_midi <= max_midi {
+        if let Some(kit) = kit_layout.filter(|k| {
+            k.is_compact()
+                && min_midi <= k.max_midi.saturating_add(6)
+                && max_midi.saturating_add(6) >= k.min_midi
+        }) {
+            let (kit_lo, kit_hi) = kit.empty_pitch_range();
+            (
+                min_midi.saturating_sub(1).min(kit_lo),
+                max_midi.saturating_add(1).max(kit_hi).min(127),
+            )
+        } else {
+            let mut lo = min_midi.saturating_sub(3);
+            let mut hi = max_midi.saturating_add(3).min(127);
+            // Maintain a stable >=20-row (19-semitone) melodic frame so painting
+            // a first note never triggers sudden vertical auto-zoom jumps.
+            let min_span = 19u8;
+            if hi.saturating_sub(lo) < min_span {
+                let deficit = min_span - hi.saturating_sub(lo);
+                let add_lo = deficit / 2;
+                let add_hi = deficit - add_lo;
+                lo = lo.saturating_sub(add_lo);
+                hi = hi.saturating_add(add_hi).min(127);
+                if hi.saturating_sub(lo) < min_span {
+                    lo = hi.saturating_sub(min_span);
+                }
+            }
+            (lo, hi)
+        }
+    } else if let Some(kit) = kit_layout {
+        kit.empty_pitch_range()
+    } else {
+        (
+            key_root.saturating_sub(5),
+            key_root.saturating_add(14).min(127),
+        )
     }
 }
 

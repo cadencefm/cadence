@@ -1806,10 +1806,16 @@ fn draw_cable_labels(
                 )
             };
 
-            let hits_pill =
-                |r: Rect, placed: &[Rect]| placed.iter().any(|&p| rects_overlap_padded(r, p, 2.0));
-            let hits_obstacle =
-                |r: Rect| obstacles.iter().any(|&o| rects_overlap_padded(r, o, 1.5));
+            let pill_pad = if tier == EdgeTier::Dim { 10.0 } else { 6.0 };
+            let obs_pad = if tier == EdgeTier::Dim { 6.0 } else { 3.5 };
+            let hits_pill = |r: Rect, placed: &[Rect]| {
+                placed.iter().any(|&p| rects_overlap_padded(r, p, pill_pad))
+            };
+            let hits_obstacle = |r: Rect| {
+                obstacles
+                    .iter()
+                    .any(|&o| rects_overlap_padded(r, o, obs_pad))
+            };
 
             // 1. Prefer a candidate directly on the cable completely clear of both cards and pills.
             let mut chosen = LABEL_CANDIDATE_FRACS.iter().find_map(|&frac| {
@@ -1817,15 +1823,18 @@ fn draw_cable_labels(
                 (!hits_pill(r, &placed_pills) && !hits_obstacle(r)).then_some(r)
             });
 
-            // 2. For highlighted/selected cables, try a small vertical nudge inside open gutters
-            //    so parallel wires in the same column gap stack cleanly without touching node cards.
+            // 2. For highlighted/selected cables, try progressive vertical offsets inside open
+            //    gutters so parallel wires in the same column gap separate cleanly without touching
+            //    node cards or neighboring badges.
             if chosen.is_none() && tier != EdgeTier::Dim {
                 chosen = LABEL_CANDIDATE_FRACS.iter().find_map(|&frac| {
                     let (mx, my) = polyline_point_at_frac(&pending.pts, frac);
-                    [9.0_f32, -9.0_f32].into_iter().find_map(|dy| {
-                        let r = make_pill((mx, my + dy));
-                        (!hits_pill(r, &placed_pills) && !hits_obstacle(r)).then_some(r)
-                    })
+                    [10.0_f32, -10.0_f32, 19.0_f32, -19.0_f32]
+                        .into_iter()
+                        .find_map(|dy| {
+                            let r = make_pill((mx, my + dy));
+                            (!hits_pill(r, &placed_pills) && !hits_obstacle(r)).then_some(r)
+                        })
                 });
             }
 

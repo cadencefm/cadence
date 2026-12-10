@@ -844,7 +844,7 @@ impl App {
             voice: VoiceSlots::default(),
             exceptions: Vec::new(),
         };
-        let out = self.commit(
+        let mut out = self.commit(
             vec![
                 Edit::PutNode {
                     node: Node::named(
@@ -877,6 +877,14 @@ impl App {
         self.arrange_ui.step = start_step;
         self.scope = EditScope::Definition;
         self.cursor = 0;
+        // Align the transport playhead to the snapped start of the newly created clip
+        // instead of leaving it stranded at the first click's sub-bar step.
+        if let Ok(cue_out) = self.apply(Action::CueSong {
+            step: start_step as usize,
+            play: self.live.playing,
+        }) {
+            out.transport.extend(cue_out.transport);
+        }
         self.sync_kit_octave_for_node(node_id, EditScope::Definition, true);
         self.sync_view();
         self.status = format!("Created '{name}' on '{lane_name}' · Cmd/Ctrl+Z undoes");
@@ -957,6 +965,7 @@ impl App {
         let (ch_id, inst_id, lane_id) = (ids[0], ids[1], ids[2]);
         let rack =
             cadence_core::rack::RackPatch::from_template(cadence_core::rack::RackTemplate::Synth);
+        let had_no_instruments = self.doc.project().instruments.is_empty();
         let out = self.commit(
             vec![
                 Edit::CreateChannel {
@@ -987,6 +996,9 @@ impl App {
         self.selected_instrument = Some(inst_id);
         self.selected_channel = ChannelRef::Channel(ch_id);
         self.selected_placement = None;
+        if had_no_instruments {
+            self.layout.promote_bank_placeholder_to_rack(inst_id);
+        }
         self.sync_view();
         self.status = format!("Added '{lane_name}' · Double-click lane to create a pattern");
         Ok(out)

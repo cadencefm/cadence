@@ -124,13 +124,15 @@ impl App {
                 } else {
                     sanitize_sample(activity).clamp(0.0, 1.0)
                 };
+                let (eff_module, _) =
+                    self.live_effective_module(inst_id, zone.id, module, query_time, live_cache);
                 let node = PatchbayNodeView {
                     module_id: mid,
                     col: c,
                     row: r,
                     name: module.name.clone(),
                     badge: tag.short_badge(),
-                    detail: module_card_detail(module),
+                    detail: module_card_detail(&eff_module),
                     kind: tag,
                     activity,
                     activity_norm,
@@ -220,7 +222,7 @@ impl App {
         }
 
         let selected_summary =
-            format_patchbay_summary(zone, &cables, selected_cable, selected_module);
+            format_patchbay_summary(zone, &flat_nodes, &cables, selected_cable, selected_module);
 
         PatchbayDeckView {
             columns,
@@ -240,6 +242,7 @@ impl App {
 
 fn format_patchbay_summary(
     zone: &RackZone,
+    nodes: &[PatchbayNodeView],
     cables: &[PatchbayCableView],
     selected_cable: Option<u16>,
     selected_module: Option<u16>,
@@ -260,16 +263,19 @@ fn format_patchbay_summary(
         if let Some(m) = zone.module(mid) {
             let out_n = zone.cables.iter().filter(|c| c.from_module == mid).count();
             let in_n = zone.cables.iter().filter(|c| c.to_module == mid).count();
+            let live_detail = nodes
+                .iter()
+                .find(|n| n.module_id == mid)
+                .map_or_else(|| module_card_detail(m), |n| n.detail.clone());
             format!(
-                "{} ({}) · {} · {in_n} in / {out_n} out · Drag port to patch · Enter panel",
+                "{} ({}) · {live_detail} · {in_n} in / {out_n} out · Drag port to patch",
                 m.name,
                 m.kind.tag().short_badge(),
-                module_card_detail(m)
             )
         } else {
             "Empty Patchbay".into()
         }
     } else {
-        "Empty Patchbay · press C to add a module".into()
+        "Empty Patchbay".into()
     }
 }

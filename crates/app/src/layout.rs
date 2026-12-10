@@ -1069,6 +1069,30 @@ impl Layout {
         true
     }
 
+    /// Swap the `--empty` placeholder `Bank` tile in `Compose` / `SoundDesign` to `Rack` once the
+    /// user creates their first Lane/Instrument, preserving `active_preset`.
+    pub fn promote_bank_placeholder_to_rack(&mut self, inst_id: Id) -> bool {
+        if !matches!(
+            self.active_preset,
+            Some(WorkspacePreset::Compose | WorkspacePreset::SoundDesign)
+        ) {
+            return false;
+        }
+        if self.find_kind(DeckKind::Instrument).is_some() {
+            return false;
+        }
+        let Some(bank_tile) = self.visible().into_iter().find(|&id| {
+            self.deck(id).is_some_and(|d| d.kind == DeckKind::Bank) && !self.is_pinned(id)
+        }) else {
+            return false;
+        };
+        if let Some(tile) = self.tile_mut(bank_tile) {
+            tile.deck = Deck::new(DeckKind::Instrument, Target::Instrument(inst_id));
+            return true;
+        }
+        false
+    }
+
     /// Switch a tile's lens kind and target in place.
     pub fn set_tile_kind(&mut self, tile_id: TileId, kind: DeckKind, target: Target) -> bool {
         let Some(tile) = self.tile_mut(tile_id) else {

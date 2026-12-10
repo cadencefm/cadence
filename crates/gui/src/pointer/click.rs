@@ -281,6 +281,7 @@ impl PointerController {
                 | ChromeHit::TileHeader(tile)
                 | ChromeHit::TileLensButton(tile)
                 | ChromeHit::TilePinButton(tile)
+                | ChromeHit::TileZoomButton(tile)
                 | ChromeHit::TileSplitButton(tile)
                 | ChromeHit::TileCloseButton(tile),
             ) => {
@@ -1558,10 +1559,10 @@ pub(super) fn dispatch_left_click(
             ChromeHit::AddTile => {
                 apply_op(
                     app,
-                    PointerOp::SplitTile {
-                        tile: frame.focused,
-                        axis: SplitAxis::Horizontal,
-                        kind: None,
+                    PointerOp::OpenRadial {
+                        target: RadialTarget::AddTile,
+                        anchor_x: pos[0],
+                        anchor_y: pos[1],
                     },
                     outcome,
                     redraw,
@@ -1592,6 +1593,9 @@ pub(super) fn dispatch_left_click(
             }
             ChromeHit::TilePinButton(tile) => {
                 apply_op(app, PointerOp::ToggleTilePin(tile), outcome, redraw);
+            }
+            ChromeHit::TileZoomButton(tile) => {
+                apply_op(app, PointerOp::ToggleTileZoom(tile), outcome, redraw);
             }
             ChromeHit::TileSplitButton(tile) => {
                 apply_op(
@@ -1654,6 +1658,27 @@ pub(super) fn dispatch_left_click(
                     outcome,
                     redraw,
                 );
+            }
+            PatternHit::PianoRollBody => {
+                if let Some(pat) = find_pattern_view_for_tile(frame, tile) {
+                    let step = pattern_step_at_x(bounds, pos[0], pat);
+                    let (v_zoom, pitch_scroll) = pattern_slot_zoom_scroll(frame, tile);
+                    if let Some(midi) = pattern_midi_at_y(bounds, pos[1], pat, v_zoom, pitch_scroll)
+                    {
+                        apply_op(
+                            app,
+                            PointerOp::ClickPatternNoteCell {
+                                step,
+                                midi,
+                                voice: None,
+                            },
+                            outcome,
+                            redraw,
+                        );
+                    } else {
+                        apply_op(app, PointerOp::SelectPatternStep { step }, outcome, redraw);
+                    }
+                }
             }
             PatternHit::RhythmPad { step } => {
                 apply_op(app, PointerOp::ToggleRhythmStep { step }, outcome, redraw);
@@ -1764,6 +1789,14 @@ pub(super) fn dispatch_left_click(
             apply_op(
                 app,
                 PointerOp::OpenRackSampleDeck { module_id },
+                outcome,
+                redraw,
+            );
+        }
+        HitTarget::Rack(RackHit::ScrollQuickStrip { target_first }) => {
+            apply_op(
+                app,
+                PointerOp::SetRackStripScroll(target_first),
                 outcome,
                 redraw,
             );
@@ -1885,6 +1918,9 @@ pub(super) fn dispatch_left_click(
         }
         HitTarget::Devices(DevicesHit::Tab(tab)) => {
             apply_op(app, PointerOp::SelectDevicesTab(tab), outcome, redraw);
+        }
+        HitTarget::Take(TakeHit::ArmToggle) => {
+            apply_op(app, PointerOp::ToggleTakeArmed, outcome, redraw);
         }
         HitTarget::Object(h) => match h {
             ObjectHit::StageMode(mode) => {
@@ -2647,7 +2683,9 @@ pub(super) fn radial_target_for_hit_with_param(
                         Some(app.radial_target_from_focus())
                     }
                 }
-                RackHit::Tab(_) | RackHit::ToggleKitGrid => Some(app.radial_target_from_focus()),
+                RackHit::Tab(_) | RackHit::ToggleKitGrid | RackHit::ScrollQuickStrip { .. } => {
+                    Some(app.radial_target_from_focus())
+                }
             }
             .or(Some(RadialTarget::DeckGeneric {
                 deck: DeckKind::Instrument,

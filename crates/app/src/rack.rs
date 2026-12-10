@@ -1937,7 +1937,7 @@ mod tests {
         app.open_instrument(inst_id).unwrap();
         app.rack_ui.tab = RackTab::Zones;
 
-        // 1. Activating ZoneControl::SamplePath opens Sample Browser (`+ Add Sampler`).
+        // 1. Activating ZoneControl::SamplePath opens Sample Browser (`+ Add`).
         let sample_idx = app
             .control_descriptors()
             .iter()

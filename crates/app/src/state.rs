@@ -1104,6 +1104,9 @@ pub struct ViewState {
     pub pattern_v_zoom: f32,
     /// Vertical pitch-row scroll offset applied when Pattern Piano Roll pans vertically.
     pub pattern_pitch_scroll: isize,
+    /// Locked vertical pitch range `(node_id, scope, lo, hi)` captured during pointer note edits
+    /// so consecutive placements never auto-recenter or shift rows under the pointer.
+    pub pattern_pitch_range_lock: Option<(Id, crate::EditScope, u8, u8)>,
     /// Leftmost visible step index when Pattern is panned horizontally via wheel/trackpad.
     pub pattern_step_scroll: usize,
     /// True when Pattern horizontal window follows `cursor`; `false` during free wheel pan.
@@ -1194,6 +1197,7 @@ impl Default for ViewState {
             pattern_zoom: 1.0,
             pattern_v_zoom: 1.0,
             pattern_pitch_scroll: 0,
+            pattern_pitch_range_lock: None,
             pattern_step_scroll: 0,
             pattern_follow_cursor: true,
             pattern_compose: PatternComposeState::default(),

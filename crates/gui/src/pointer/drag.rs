@@ -1119,6 +1119,24 @@ pub(super) fn step_active_drag(
             *accum_steps += f64::from(dx * scale / (*px_per_step).max(1.0));
             let next = if *resize {
                 accum_steps.round().max(4.0) as u32
+            } else if *duplicate_on_drop {
+                // Snap Alt+Drag placement duplication cleanly to bar boundaries (or beats when
+                // Shift is held) via `project.bar_map()` so duplicated clips match their bar readout.
+                let raw = accum_steps.max(0.0);
+                let bar_map = app.project().bar_map();
+                let span = bar_map.bar_at_step(raw.round() as u64);
+                let bar_start = span.start_step as f64;
+                let bar_len = f64::from(span.length_steps.max(1));
+                if mods.shift {
+                    let sp_beat = span.meter.steps_per_beat().max(1) as f64;
+                    let rel = (raw - bar_start).max(0.0);
+                    let snapped = bar_start + (rel / sp_beat).round() * sp_beat;
+                    snapped.round().max(0.0) as u32
+                } else if raw >= bar_start + bar_len * 0.5 {
+                    (span.start_step + u64::from(span.length_steps)) as u32
+                } else {
+                    span.start_step as u32
+                }
             } else {
                 accum_steps.round().max(0.0) as u32
             };
@@ -1499,7 +1517,17 @@ pub(super) fn step_active_drag(
             let dx = pos[0] - last_pos[0];
             *last_pos = pos;
             *accum_steps += f64::from(dx * scale / (*px_per_step).max(1.0));
-            let next_ds = accum_steps.round() as i64;
+            let next_ds = if *duplicate_on_drop {
+                let ts = app.project().time_signature;
+                let snap = if mods.shift {
+                    ts.steps_per_beat().max(1) as f64
+                } else {
+                    ts.steps_per_bar().max(1) as f64
+                };
+                ((*accum_steps / snap).round() * snap) as i64
+            } else {
+                accum_steps.round() as i64
+            };
             let cur_row = resolve_arrange_row_at_y(pos[1], frame, hits).unwrap_or(*origin_row_idx);
             let next_row_y = find_arrange_view(frame)
                 .and_then(|arr| arr.lanes.get(cur_row))

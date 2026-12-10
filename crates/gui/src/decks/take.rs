@@ -31,9 +31,9 @@ pub fn draw_take_with_scroll(
 ) {
     let badge = if view.empty {
         if view.take_armed {
-            "TAKE ARM · Space starts recording".into()
+            "ARMED · Press Space to record".into()
         } else {
-            "UNARMED · T → R → T arms take recording".into()
+            "UNARMED".into()
         }
     } else {
         let rec = if view.take_capped {
@@ -78,22 +78,59 @@ pub fn draw_take_with_scroll(
     }
     dl.with_clip(inner, |dl| {
         if view.empty {
-            let max_empty = ((inner.w - 24.0) / theme.char_width(theme.font.body))
-                .floor()
-                .max(12.0) as usize;
-            let msg = if view.take_armed {
-                "Take recording is armed. Press Space to record your performance, or T → R → T to disarm."
+            let pad = theme.scale_px(12.0).clamp(10.0, 18.0);
+            let content = inner.inset(pad, pad);
+            if content.is_empty() {
+                return;
+            }
+            let btn_lbl = if view.take_armed {
+                "■ Disarm Take"
             } else {
-                "Take recording is unarmed by default. Use T → R → T to arm before pressing Space."
+                "● Arm Take"
             };
-            dl.text(
-                inner.inset(12.0, 12.0),
-                trim_label(msg, max_empty),
-                theme.font.body,
-                false,
-                theme.text.muted,
-                TextAlign::Left,
+            let btn_font = theme.font.small;
+            let btn_w = (btn_lbl.chars().count() as f32 * theme.char_width(btn_font)
+                + theme.scale_px(22.0))
+            .clamp(theme.scale_px(96.0), content.w.min(theme.scale_px(164.0)));
+            let btn_h = theme.scale_px(26.0).clamp(22.0, 34.0).min(content.h);
+            let btn_r = Rect::new(content.x, content.y, btn_w, btn_h);
+            let btn_accent = if view.take_armed {
+                theme.accent.alert
+            } else {
+                theme.accent.warning_key
+            };
+            let (bg, border, fg) = theme.pill_colors(btn_accent, view.take_armed);
+            dl.panel(
+                btn_r,
+                bg,
+                border,
+                theme.radii.pill,
+                if view.take_armed { 1.3 } else { 1.0 },
+                if view.take_armed { 0.20 } else { 0.08 },
             );
+            dl.text(btn_r, btn_lbl, btn_font, true, fg, TextAlign::Center);
+            dl.push_hit_rect(btn_r, HitTarget::Take(TakeHit::ArmToggle));
+
+            let msg = if view.take_armed {
+                "Take recording is armed. Press Space to capture a live take."
+            } else {
+                "Arm Take recording, then press Space to capture live variations and edits."
+            };
+            let text_y = btn_r.bottom() + theme.scale_px(8.0);
+            let text_h = (content.bottom() - text_y).min(theme.scale_px(20.0).max(16.0));
+            if text_h >= 14.0 {
+                let max_empty = (content.w / theme.char_width(theme.font.body))
+                    .floor()
+                    .max(12.0) as usize;
+                dl.text(
+                    Rect::new(content.x, text_y, content.w, text_h),
+                    trim_label(msg, max_empty),
+                    theme.font.body,
+                    false,
+                    theme.text.muted,
+                    TextAlign::Left,
+                );
+            }
             return;
         }
 
@@ -419,11 +456,34 @@ pub fn draw_take_with_scroll(
                 "Click bar  ·  Shift+Click range  ·  Enter keep  ·  Cmd/Ctrl+S save  ·  X clear  ·  Shift+X discard  ·  {tr_hint}"
             )
         };
-        let max_footer_c = (footer.w / theme.char_width(theme.font.small))
+        // Right-aligned clickable `[● Arm Take]` / `[■ Disarm]` pill in the footer strip.
+        let arm_lbl = if view.take_armed {
+            "■ Disarm"
+        } else {
+            "● Arm Take"
+        };
+        let arm_font = (theme.font.small - 0.5).max(8.5);
+        let arm_w = (arm_lbl.chars().count() as f32 * theme.char_width(arm_font) + 14.0)
+            .clamp(theme.scale_px(68.0), theme.scale_px(116.0));
+        let (footer_text_r, arm_btn_r) = if footer.w >= arm_w + 48.0 {
+            let (left, right) = footer.split_right(arm_w);
+            (
+                Rect::new(left.x, left.y, (left.w - 8.0).max(0.0), left.h),
+                Some(Rect::new(
+                    right.x,
+                    right.y + 1.0,
+                    right.w,
+                    (right.h - 2.0).max(14.0),
+                )),
+            )
+        } else {
+            (footer, None)
+        };
+        let max_footer_c = (footer_text_r.w / theme.char_width(theme.font.small))
             .floor()
             .max(12.0) as usize;
         dl.text(
-            footer,
+            footer_text_r,
             trim_label(&footer_text, max_footer_c),
             theme.font.small,
             view.visual_selecting,
@@ -434,6 +494,24 @@ pub fn draw_take_with_scroll(
             },
             TextAlign::Left,
         );
+        if let Some(btn_r) = arm_btn_r {
+            let btn_accent = if view.take_armed {
+                theme.accent.alert
+            } else {
+                theme.accent.warning_key
+            };
+            let (bg, border, fg) = theme.pill_colors(btn_accent, view.take_armed);
+            dl.panel(
+                btn_r,
+                bg,
+                border,
+                theme.radii.badge,
+                1.0,
+                if view.take_armed { 0.16 } else { 0.0 },
+            );
+            dl.text(btn_r, arm_lbl, arm_font, true, fg, TextAlign::Center);
+            dl.push_hit_rect(btn_r, HitTarget::Take(TakeHit::ArmToggle));
+        }
     });
 }
 

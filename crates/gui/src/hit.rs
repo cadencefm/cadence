@@ -48,6 +48,7 @@ pub enum ChromeHit {
     TileHeader(TileId),
     TileLensButton(TileId),
     TilePinButton(TileId),
+    TileZoomButton(TileId),
     TileSplitButton(TileId),
     TileCloseButton(TileId),
     DeckBody { tile: TileId, kind: DeckKind },
@@ -132,6 +133,9 @@ pub enum RackHit {
     ChannelInsert(u64),
     OpenSampleDeck {
         module_id: u16,
+    },
+    ScrollQuickStrip {
+        target_first: usize,
     },
     ZoneBlock {
         zone_id: u16,
@@ -282,6 +286,7 @@ pub enum ObjectHit {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TakeHit {
     BarCard(usize),
+    ArmToggle,
 }
 
 /// Interactive targets inside modal overlay cards, browsers, palettes, and dialogs.

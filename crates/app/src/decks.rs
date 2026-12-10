@@ -146,13 +146,25 @@ impl App {
             }
             DeckKind::Effect => match self.detail {
                 Detail::Effect(id) => Target::Effect(id),
-                _ => self
-                    .doc
-                    .project()
-                    .mixer
-                    .all_inserts()
-                    .next()
-                    .map_or(Target::Song, |d| Target::Effect(d.id)),
+                _ => {
+                    let mixer = &self.doc.project().mixer;
+                    let active_ch = self
+                        .selected_instrument
+                        .and_then(|id| self.instrument(id))
+                        .map(|i| ChannelRef::Channel(i.channel))
+                        .unwrap_or(self.selected_channel);
+                    let active_ch_insert = match active_ch {
+                        ChannelRef::Master => mixer.master.inserts.first(),
+                        ChannelRef::Channel(cid) => mixer
+                            .channels
+                            .iter()
+                            .find(|c| c.id == cid)
+                            .and_then(|c| c.inserts.first()),
+                    };
+                    active_ch_insert
+                        .or_else(|| mixer.all_inserts().next())
+                        .map_or(Target::Song, |d| Target::Effect(d.id))
+                }
             },
             _ => Target::Song,
         }

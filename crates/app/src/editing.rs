@@ -4,9 +4,7 @@
 //! highest pitch), per-voice pitch/accidental/gate/velocity/probability/retrigger editing, chord
 //! stacking (`o`), single-voice deletion (`x`), and whole-step clear (`X`).
 use super::*;
-use cadence_core::music::{
-    note_name, Pitch, DEFAULT_GATE, DEFAULT_VELOCITY, MAX_CHORD_TONES, MAX_RETRIGGER,
-};
+use cadence_core::music::{Pitch, DEFAULT_GATE, DEFAULT_VELOCITY, MAX_CHORD_TONES, MAX_RETRIGGER};
 
 /// Musical sub-step snap positions inside a single 16th-note step (`0`, 16th-quarters, triplets).
 pub(crate) const SUB_STEP_GRID: [f32; 6] = [0.0, 0.25, 1.0 / 3.0, 0.5, 2.0 / 3.0, 0.75];
@@ -159,11 +157,8 @@ pub(crate) fn step_voices_sorted(project: &Project, events: &[NoteEvent]) -> Vec
 }
 
 impl StepVoiceInfo {
-    /// The voice's note name. A fixed note is written the way it is typed, `=C2`.
-    pub(crate) fn name(&self) -> String {
-        self.name_in_key(false)
-    }
-
+    /// The voice's note name spelled for the active key signature (`prefers_flats`).
+    /// A fixed MIDI note is prefixed with `=`, matching typed notation (`=C2`).
     pub(crate) fn name_in_key(&self, prefers_flats: bool) -> String {
         match self.pitch {
             Pitch::Degree { .. } => cadence_core::music::note_name_in_key(self.midi, prefers_flats),
@@ -178,8 +173,12 @@ impl StepVoiceInfo {
 }
 
 /// Canonical header/status readout for the focused voice on a step
-/// (e.g., `Voice 2/4 · A♭4 · len 1.50 · vel 88%`).
-pub(crate) fn format_voice_readout(voices: &[StepVoiceInfo], selected: usize) -> Option<String> {
+/// (e.g., `Voice 2/4 · Ab4 · len 1.50 · vel 88%`), spelled using `prefers_flats`.
+pub(crate) fn format_voice_readout(
+    voices: &[StepVoiceInfo],
+    selected: usize,
+    prefers_flats: bool,
+) -> Option<String> {
     if voices.is_empty() {
         return None;
     }
@@ -189,7 +188,7 @@ pub(crate) fn format_voice_readout(voices: &[StepVoiceInfo], selected: usize) ->
         "Voice {}/{} · {} · len {:.2} · vel {:.0}%",
         idx + 1,
         voices.len(),
-        v.name(),
+        v.name_in_key(prefers_flats),
         v.gate,
         v.velocity * 100.0
     );
@@ -673,13 +672,14 @@ impl App {
 
     pub(crate) fn retrack_slot(&mut self, events: &[NoteEvent], slot: StepVoiceSlot) {
         let (root_midi, scale) = self.editing_key();
+        let prefers_flats = cadence_core::music::key_prefers_flats(root_midi, scale);
         let voices = step_voices_sorted_in_key(root_midi, scale, events);
         if let Some(pos) = voices.iter().position(|v| v.slot == slot) {
             self.note_voice = pos;
         } else {
             self.note_voice = self.note_voice.min(voices.len().saturating_sub(1));
         }
-        if let Some(readout) = format_voice_readout(&voices, self.note_voice) {
+        if let Some(readout) = format_voice_readout(&voices, self.note_voice, prefers_flats) {
             self.status = format!("Step {} · {readout}", self.cursor + 1);
         }
     }
@@ -700,9 +700,10 @@ impl App {
         let edit = self.edits_for_current_notes(events.clone())?;
         let out = self.apply(Action::Edit { edit })?;
         let (root_midi, scale) = self.editing_key();
+        let prefers_flats = cadence_core::music::key_prefers_flats(root_midi, scale);
         let voices = step_voices_sorted_in_key(root_midi, scale, &events);
         self.note_voice = self.note_voice.min(voices.len().saturating_sub(1));
-        self.status = format_voice_readout(&voices, self.note_voice).map_or_else(
+        self.status = format_voice_readout(&voices, self.note_voice, prefers_flats).map_or_else(
             || format!("Step {} cleared", self.cursor + 1),
             |r| format!("Deleted voice · {r}"),
         );
@@ -1171,11 +1172,12 @@ impl App {
         }
         let mut events = self.current_notes()?;
         let (root_midi, scale) = self.editing_key();
+        let prefers_flats = cadence_core::music::key_prefers_flats(root_midi, scale);
         let voices = step_voices_sorted_in_key(root_midi, scale, &events);
         if let Some(pos) = voices.iter().position(|v| v.midi == midi) {
             self.note_voice = pos;
             let vel = voices[pos].velocity;
-            if let Some(readout) = format_voice_readout(&voices, pos) {
+            if let Some(readout) = format_voice_readout(&voices, pos, prefers_flats) {
                 self.status = format!("Step {} · {readout}", self.cursor + 1);
             }
             let mut out = Outcome::default();
@@ -1803,10 +1805,14 @@ impl App {
             }
             self.cursor = dst_step;
             let edit = self.edits_for_notes_at_step(dst_step, src_events.clone())?;
+            let prefers_flats = cadence_core::music::key_prefers_flats(root_midi, scale);
             let mut out = match coalesce_key {
                 Some(key) => self.commit_coalesced(
                     vec![edit],
-                    format!("Note → {}", note_name(to_midi)),
+                    format!(
+                        "Note → {}",
+                        cadence_core::music::note_name_in_key(to_midi, prefers_flats)
+                    ),
                     key,
                     true,
                 )?,
@@ -1844,18 +1850,12 @@ impl App {
         }
         edits.push(self.edits_for_notes_at_step(dst_step, dst_events.clone())?);
         self.cursor = dst_step;
+        let prefers_flats = cadence_core::music::key_prefers_flats(root_midi, scale);
+        let note_lbl = cadence_core::music::note_name_in_key(to_midi, prefers_flats);
         let label = if duplicate {
-            format!(
-                "Duplicated note → step {} · {}",
-                dst_step + 1,
-                note_name(to_midi)
-            )
+            format!("Duplicated note → step {} · {note_lbl}", dst_step + 1)
         } else {
-            format!(
-                "Moved note → step {} · {}",
-                dst_step + 1,
-                note_name(to_midi)
-            )
+            format!("Moved note → step {} · {note_lbl}", dst_step + 1)
         };
         let mut out = match coalesce_key {
             Some(key) => self.commit_coalesced(edits, label, key, true)?,

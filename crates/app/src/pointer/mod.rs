@@ -397,6 +397,7 @@ pub enum PointerOp {
     OpenRackSampleDeck {
         module_id: u16,
     },
+    SetRackStripScroll(usize),
     SelectRackCable(u16),
     SelectPatchbayNode {
         col: usize,
@@ -529,6 +530,7 @@ pub enum PointerOp {
         end_bar: usize,
     },
     KeepTakeSelection,
+    ToggleTakeArmed,
     SelectGraphNode {
         col: usize,
         row: usize,

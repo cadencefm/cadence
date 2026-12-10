@@ -1344,6 +1344,14 @@ impl App {
                 self.set_tile_kind(tile, kind);
                 Ok(Outcome::default())
             }
+            RadialCommand::AddTileKind(kind) => {
+                self.split_tile(
+                    self.layout.focus(),
+                    crate::layout::SplitAxis::Horizontal,
+                    Some(kind),
+                )?;
+                Ok(Outcome::default())
+            }
             RadialCommand::BranchPattern {
                 tile,
                 node_id,

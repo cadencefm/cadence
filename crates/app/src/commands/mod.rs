@@ -357,7 +357,7 @@ pub(crate) enum NormalVerb {
     FocusPattern,
     FocusInstrument,
     FocusMixer,
-    FocusSampleOrBank,
+    FocusSample,
     CycleFocusNext,
     CycleFocusPrev,
 

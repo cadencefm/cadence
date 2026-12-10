@@ -212,25 +212,56 @@ pub(crate) fn draw_handle_callout_pill_avoiding(
     let cw = theme.char_width(tag_font);
     let tag_w = (label.chars().count() as f32 * cw + 10.0).min((plot.w - 8.0).max(36.0));
     let tag_h = (tag_font + 5.0).max(15.0);
-    let tag_x = (handle[0] - tag_w * 0.5)
-        .clamp(plot.x + 4.0, (plot.right() - tag_w - 4.0).max(plot.x + 4.0));
+    let min_x = plot.x + 4.0;
+    let max_x = (plot.right() - tag_w - 4.0).max(min_x);
+    let tag_x = (handle[0] - tag_w * 0.5).clamp(min_x, max_x);
+    // Keep callouts safely clear of the top (+18 dB) and bottom (-18 dB) border lines.
+    let min_y = plot.y + 5.0;
+    let max_y = (plot.bottom() - tag_h - 6.0).max(min_y);
     let above_y = handle[1] - tag_h - 8.0;
     let below_y = handle[1] + 9.0;
-    let can_above = above_y >= plot.y + 2.0;
-    let can_below = below_y + tag_h <= plot.bottom() - 2.0;
+    let side_y = (handle[1] - tag_h * 0.5).clamp(min_y, max_y);
+    let can_above = above_y >= min_y;
+    let can_below = below_y <= max_y;
 
-    let candidates: [Option<f32>; 2] = if can_above {
-        [Some(above_y), can_below.then_some(below_y)]
-    } else {
-        [
-            Some(below_y.min((plot.bottom() - tag_h - 3.0).max(plot.y + 2.0))),
-            (handle[1] - plot.y >= tag_h + 4.0)
-                .then_some((handle[1] - tag_h - 4.0).max(plot.y + 2.0)),
-        ]
+    let mut candidates: [Option<(f32, f32)>; 4] = [None; 4];
+    let mut n_cand = 0usize;
+    let mut push_cand = |x: f32, y: f32| {
+        if n_cand < candidates.len() {
+            candidates[n_cand] = Some((x.clamp(min_x, max_x), y.clamp(min_y, max_y)));
+            n_cand += 1;
+        }
     };
+    if can_above {
+        push_cand(tag_x, above_y);
+        if can_below {
+            push_cand(tag_x, below_y);
+        }
+    } else if can_below {
+        push_cand(tag_x, below_y);
+        if handle[1] - plot.y >= tag_h + 4.0 {
+            push_cand(tag_x, (handle[1] - tag_h - 4.0).max(min_y));
+        }
+    } else {
+        // Near top or bottom rail: favor whichever vertical side has more clearance first.
+        if handle[1] - min_y >= max_y - handle[1] {
+            push_cand(tag_x, (handle[1] - tag_h - 6.0).max(min_y));
+        } else {
+            push_cand(tag_x, (handle[1] + 7.0).min(max_y));
+        }
+    }
+    // Horizontal side fallbacks when both above and below are blocked or near a rail.
+    let right_x = handle[0] + 10.0;
+    if right_x + tag_w <= plot.right() - 4.0 {
+        push_cand(right_x, side_y);
+    }
+    let left_x = handle[0] - tag_w - 10.0;
+    if left_x >= min_x {
+        push_cand(left_x, side_y);
+    }
 
-    let chosen = candidates.into_iter().flatten().find_map(|y| {
-        let rect = Rect::new(tag_x, y, tag_w, tag_h);
+    let chosen = candidates.into_iter().flatten().find_map(|(x, y)| {
+        let rect = Rect::new(x, y, tag_w, tag_h);
         placed
             .iter()
             .all(|prev| prev.expand(3.0).intersect(rect).is_empty())
@@ -396,23 +427,61 @@ pub(crate) fn draw_freq_ticks_and_grid(
 ) {
     draw_log_freq_grid(dl, plot, axis, true, theme);
     let font_sz = theme.font.small - 2.0;
-    let show_10k = plot.w >= 320.0 && axis.high_hz >= 14_000.0;
-    for (nx, is_10k, label, align) in [
-        (0.0_f32, false, "20Hz", TextAlign::Left),
-        (axis.norm_100, false, "100", TextAlign::Center),
-        (axis.norm_1k, false, "1k", TextAlign::Center),
-        (axis.norm_10k, true, "10k", TextAlign::Center),
-        (1.0, false, axis.right_label.as_str(), TextAlign::Right),
+    let cw = theme.char_width(font_sz).max(1.0);
+    let min_gap = theme.scale_px(6.0).clamp(5.0, 10.0);
+
+    // Anchor left (`20Hz`) and right (`20k`) endpoint labels first, then place interior ticks
+    // strictly when their scaled bounding spans clear both endpoints and each other (zero overlap
+    // at 150% `ui_scale` or narrow Quick tiles).
+    let left_lbl = "20Hz";
+    let left_w = (left_lbl.chars().count() as f32 * cw + 2.0).max(28.0);
+    let right_lbl = axis.right_label.as_str();
+    let right_w = (right_lbl.chars().count() as f32 * cw + 2.0).max(24.0);
+    dl.text(
+        Rect::new(plot.x, x_axis.y, left_w, x_axis.h),
+        left_lbl,
+        font_sz,
+        false,
+        theme.text.muted,
+        TextAlign::Left,
+    );
+    let right_x = plot.right() - right_w;
+    if right_x >= plot.x + left_w + min_gap {
+        dl.text(
+            Rect::new(right_x, x_axis.y, right_w, x_axis.h),
+            right_lbl,
+            font_sz,
+            false,
+            theme.text.muted,
+            TextAlign::Right,
+        );
+    }
+
+    let mut last_right = plot.x + left_w;
+    let right_limit = right_x - min_gap;
+    let show_10k = plot.w >= theme.scale_px(280.0) && axis.high_hz >= 14_000.0;
+    for (nx, is_10k, label) in [
+        (axis.norm_100, false, "100"),
+        (axis.norm_1k, false, "1k"),
+        (axis.norm_10k, true, "10k"),
     ] {
         if is_10k && !show_10k {
             continue;
         }
-        let rx = match align {
-            TextAlign::Left => Rect::new(plot.x, x_axis.y, 38.0, x_axis.h),
-            TextAlign::Right => Rect::new(plot.right() - 38.0, x_axis.y, 38.0, x_axis.h),
-            TextAlign::Center => Rect::new(plot.x + plot.w * nx - 20.0, x_axis.y, 40.0, x_axis.h),
-        };
-        dl.text(rx, label, font_sz, false, theme.text.muted, align);
+        let lw = (label.chars().count() as f32 * cw + 4.0).max(18.0);
+        let cx = plot.x + plot.w * nx;
+        let lx = cx - lw * 0.5;
+        if lx >= last_right + min_gap && lx + lw <= right_limit {
+            dl.text(
+                Rect::new(lx, x_axis.y, lw, x_axis.h),
+                label,
+                font_sz,
+                false,
+                theme.text.muted,
+                TextAlign::Center,
+            );
+            last_right = lx + lw;
+        }
     }
 }
 

@@ -471,10 +471,26 @@ impl App {
             edits.push(Edit::SetBars { bars: end_bar });
         }
         let label = match self.placed_section_of(home) {
-            None => format!(
-                "Duplicated '{node_name}' at bar {}",
-                bar_map.bar_at_step(u64::from(start_step)).bar + 1
-            ),
+            None => {
+                let span = bar_map.bar_at_step(u64::from(start_step));
+                let rel = start_step.saturating_sub(span.start_step as u32);
+                let sp_beat = span.meter.steps_per_beat().max(1) as u32;
+                let bar = span.bar + 1;
+                if rel == 0 {
+                    format!("Duplicated '{node_name}' at bar {bar}")
+                } else if rel.is_multiple_of(sp_beat) {
+                    format!(
+                        "Duplicated '{node_name}' at bar {bar}.{}",
+                        rel / sp_beat + 1
+                    )
+                } else {
+                    format!(
+                        "Duplicated '{node_name}' at bar {bar}.{}.{}",
+                        rel / sp_beat + 1,
+                        rel % sp_beat + 1
+                    )
+                }
+            }
             Some(_) => format!("Duplicated {}", self.block_name(home, duplicated.node)),
         };
         edits.push(self.put_placement_in(home, lane_id, duplicated)?);

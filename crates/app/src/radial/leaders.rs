@@ -121,7 +121,7 @@ impl App {
             ),
             RadialPetal::action(
                 '3',
-                "Instrument",
+                "Rack",
                 RadialCommand::GoDeck(DeckKind::Instrument),
                 None,
                 false,
@@ -359,9 +359,9 @@ impl App {
             RadialPetal::action(
                 'z',
                 if self.layout.zoomed() {
-                    "Restore Split Panes"
+                    "Restore Split Tiles"
                 } else {
-                    "Maximize Pane"
+                    "Maximize Tile"
                 },
                 RadialCommand::WindowZoomActive,
                 None,
@@ -370,9 +370,9 @@ impl App {
             RadialPetal::action(
                 'w',
                 if self.deck_pinned() {
-                    "Unpin Pane"
+                    "Unpin Tile"
                 } else {
-                    "Pin Pane"
+                    "Pin Tile"
                 },
                 RadialCommand::WindowTogglePin,
                 None,
@@ -380,21 +380,21 @@ impl App {
             ),
             RadialPetal::action(
                 'e',
-                "Next Pane",
+                "Next Tile",
                 RadialCommand::WindowCycleFocus,
                 Some("TAB".into()),
                 false,
             ),
             RadialPetal::action(
                 'x',
-                "Close Pane",
+                "Close Tile",
                 RadialCommand::WindowCloseDeck,
                 None,
                 false,
             ),
             RadialPetal::action(
                 's',
-                "Only This Pane",
+                "Only This Tile",
                 RadialCommand::WindowOnlyDeck,
                 None,
                 false,
@@ -409,7 +409,7 @@ impl App {
             RadialPetal::subring('r', "View Zoom", "VIEW ZOOM", zoom_petals),
             RadialPetal::subring('d', "Layout Presets", "PRESETS", layout_petals),
         ];
-        RadialRing::new("LAYOUT", Some("Panes, Presets & Zoom".into()), petals)
+        RadialRing::new("LAYOUT", Some("Tiles, Presets & Zoom".into()), petals)
     }
 
     fn build_lens_leader_ring(&self) -> RadialRing {
@@ -606,9 +606,9 @@ impl App {
                     RadialPetal::action(
                         'e',
                         if self.layout.zoomed() {
-                            "Restore Split Panes"
+                            "Restore Split Tiles"
                         } else {
-                            "Maximize Pane"
+                            "Maximize Tile"
                         },
                         RadialCommand::WindowZoomActive,
                         None,

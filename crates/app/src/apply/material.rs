@@ -1851,21 +1851,83 @@ impl App {
 
     pub(super) fn apply_rename_lane(&mut self, lane: Id, name: String) -> Result<Outcome> {
         let clean = crate::drafts::form::validate_printable_name("Lane", &name, 120)?;
-        let mut target = self.lane(lane).context("Lane missing")?.clone();
+        let project = self.doc.project();
+        let mut target = project.lane(lane).context("Lane missing")?.clone();
         ensure!(
-            !self
-                .doc
-                .project()
+            !project
                 .lanes
                 .iter()
                 .any(|l| l.id != lane && l.name.eq_ignore_ascii_case(&clean)),
             "Lane '{clean}' already exists"
         );
+        let old_name = target.name.clone();
         target.name = clean.clone();
-        self.commit(
-            vec![Edit::PutLane { lane: target }],
-            format!("Renamed lane to '{clean}'"),
-        )
+
+        let mut edits = vec![Edit::PutLane {
+            lane: target.clone(),
+        }];
+
+        // When a lane owns a dedicated single-lane instrument (and audio channel) still carrying
+        // its auto-generated default name (`"Track 1 Synth"` / `"Track 1"`), rename them in sync
+        // in the same atomic commit so Rack, Mixer, and Arrange stay coherent.
+        let single_lane_owner = project
+            .lanes
+            .iter()
+            .filter(|l| l.instrument == target.instrument)
+            .count()
+            == 1;
+        if single_lane_owner {
+            if let Some(inst) = project.instrument(target.instrument) {
+                let default_synth_name = format!("{old_name} Synth");
+                let synced_inst_name = if inst.name.eq_ignore_ascii_case(&default_synth_name) {
+                    Some(format!("{clean} Synth"))
+                } else if inst.name.eq_ignore_ascii_case(&old_name) {
+                    Some(clean.clone())
+                } else {
+                    None
+                };
+                if let Some(new_inst_name) = synced_inst_name {
+                    let collides = project
+                        .instruments
+                        .iter()
+                        .any(|i| i.id != inst.id && i.name.eq_ignore_ascii_case(&new_inst_name));
+                    if !collides {
+                        edits.push(Edit::UpdateInstrumentMeta {
+                            id: inst.id,
+                            name: Some(new_inst_name),
+                            channel: None,
+                        });
+                    }
+                }
+                let single_inst_ch_owner = project
+                    .instruments
+                    .iter()
+                    .filter(|i| i.channel == inst.channel)
+                    .count()
+                    == 1;
+                if single_inst_ch_owner && !clean.eq_ignore_ascii_case("Master") {
+                    if let Some(ch) = project.channel(inst.channel) {
+                        if ch.kind == ChannelKind::Audio
+                            && ch.name.eq_ignore_ascii_case(&old_name)
+                            && !project
+                                .mixer
+                                .channels
+                                .iter()
+                                .any(|c| c.id != ch.id && c.name.eq_ignore_ascii_case(&clean))
+                        {
+                            edits.push(Edit::UpdateChannelMeta {
+                                id: ch.id,
+                                name: Some(clean.clone()),
+                                output: None,
+                                sends: None,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        self.commit(edits, format!("Renamed lane to '{clean}'"))
     }
 
     pub(super) fn apply_reorder_lane(&mut self, lane: Id, target_index: usize) -> Result<Outcome> {

@@ -444,6 +444,14 @@ pub fn draw_arrange_with_zoom_and_scroll(
     let v_zoom = normalize_arrange_v_zoom(v_zoom);
     let clock = if view.solo_audition {
         "solo audition".into()
+    } else if let Some((bar_num, beat, step_in_beat)) = view.playhead_clock {
+        format!(
+            "{} {:03}.{}.{}",
+            if view.playing { "▶" } else { "∥" },
+            bar_num,
+            beat,
+            step_in_beat
+        )
     } else if let Some(pos) = view.playhead_step {
         let s = pos.floor().max(0.0) as u32;
         if let Some(b) = view
@@ -461,20 +469,10 @@ pub fn draw_arrange_with_zoom_and_scroll(
                 rel % sp_beat + 1
             )
         } else {
-            let (bar_num, rel, sp_beat) = if let Some(last) = view.bars.last() {
-                let sp_bar = last.length_steps.max(1);
-                let sp_beat = u32::from(last.steps_per_beat.max(1));
-                let after = s.saturating_sub(last.start_step);
-                (
-                    last.bar_number + (after / sp_bar) as usize,
-                    after % sp_bar,
-                    sp_beat,
-                )
-            } else {
-                let sp_bar = u32::from(view.default_steps_per_bar.max(1));
-                let sp_beat = u32::from(view.default_steps_per_beat.max(1));
-                ((s / sp_bar) as usize + 1, s % sp_bar, sp_beat)
-            };
+            let sp_bar = u32::from(view.default_steps_per_bar.max(1));
+            let sp_beat = u32::from(view.default_steps_per_beat.max(1));
+            let bar_num = (s / sp_bar) as usize + 1;
+            let rel = s % sp_bar;
             format!(
                 "{} {:03}.{}.{}",
                 if view.playing { "▶" } else { "∥" },
@@ -526,7 +524,11 @@ pub fn draw_arrange_with_zoom_and_scroll(
         };
         let show_form_rail = show_form && !view.form_cards.is_empty() && inner.h >= 160.0;
         let form_h = if show_form_rail {
-            theme.scale_px(44.0).clamp(38.0, 56.0)
+            if view.form_return_arcs.is_empty() {
+                theme.scale_px(44.0).clamp(38.0, 56.0)
+            } else {
+                theme.scale_px(50.0).clamp(44.0, 64.0)
+            }
         } else {
             0.0
         };
@@ -788,7 +790,7 @@ fn draw_arrange_header_pills(
     }
     let small_cw = theme.char_width(theme.font.small).max(1.0);
     let title_x = hdr.x + 9.5;
-    let controls_reserve = tile_header_controls_reserve(hdr.w, theme.ui_scale());
+    let controls_reserve = tile_header_controls_reserve(hdr.w, theme.ui_scale(), dl.tile_zoomed);
     let content_right = (hdr.right() - controls_reserve).max(title_x);
     let title_min_w = ("ARRANGEMENT".chars().count() as f32 * small_cw + 8.0)
         .min((content_right - title_x) * 0.52);
@@ -917,7 +919,7 @@ fn draw_form_rail(
     let track = Rect::new(geom.timeline_x, area.y, geom.timeline_w, area.h - 1.0);
     let has_arcs = !view.form_return_arcs.is_empty();
     let arc_h = if has_arcs {
-        theme.scale_px(10.0).clamp(8.0, 14.0)
+        theme.scale_px(15.0).clamp(13.0, 20.0)
     } else {
         theme.scale_px(4.0).clamp(3.0, 6.0)
     };
@@ -956,8 +958,8 @@ fn draw_form_rail(
                         .is_some_and(|c| c.active || c.under_cursor);
                 let x0 = from_r.center()[0];
                 let x1 = to_r.center()[0];
-                let y_base = card_y;
-                let apex_y = (track.y + 1.5 + (arc_i as f32 * 2.0)).min(y_base - 3.0);
+                let y_base = card_y - 1.0;
+                let apex_y = (track.y + 4.5 + (arc_i as f32 * 2.5)).min(y_base - 4.0);
                 let p0 = [x0, y_base];
                 let c1 = [x0, apex_y];
                 let c2 = [x1, apex_y];

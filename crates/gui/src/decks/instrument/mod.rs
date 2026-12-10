@@ -29,7 +29,7 @@ pub(super) use crate::decks::vis::draw_card_panel;
 use crate::display::{DisplayList, Rect};
 use crate::hit::{HitTarget, RackHit};
 use crate::theme::{Color, Theme};
-use crate::widgets::{draw_param_pill_strip, Oscilloscope};
+use crate::widgets::draw_param_pill_strip;
 use cadence_app::view::{
     InstrumentDeckView, InstrumentVisualView, ModuleKindTag, RackDeckView, RackTab, UiModeKind,
 };
@@ -291,24 +291,4 @@ pub(super) fn draw_badge_header(
         false,
         theme,
     );
-}
-
-pub(super) fn draw_compact_scope_strip(
-    dl: &mut DisplayList,
-    rect: Rect,
-    waveform: &[f32],
-    theme: &Theme,
-) {
-    if rect.is_empty() {
-        return;
-    }
-    dl.with_clip(rect, |dl| {
-        Oscilloscope::new(waveform, theme.accent.focus)
-            .stroke_width(1.45)
-            .fill_alpha(Some(0.14))
-            .framed(true)
-            .show_graticules(true)
-            .trigger_lock(true)
-            .draw(dl, rect, theme);
-    });
 }

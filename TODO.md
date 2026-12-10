@@ -9,11 +9,6 @@
 ## Dependency Overview
 
 ```text
-Tier 2 (Shared Formatting, Layout & Authoring Ergonomics)
-  ├── 2A. Compact Dial Formatter SPOT → Plot/Narrow-Tile Polish  [dial formatter first → unlocks Rack/FX/Zones polish]
-  ├── 2B. Pattern & Arrange Composition Flow                     [independent]
-  └── 2C. Deck Hotkey/Naming Unity, + Tile & Take Controls       [independent]
-
 Tier 3 (Modal Sheet Engine, Palette & Chrome Hygiene)
   ├── 3A. Unified Scrollable Modal Sheet Shell & Preview Safety  [FOUNDATIONAL → unlocks Settings scroll, Song Props clip, Browser buttons]
   ├── 3B. Action Palette Banded Fuzzy Ranking & InlineRename     [independent of 3A]
@@ -23,44 +18,6 @@ Tier 4 (Model & Cross-Tile Capability Extensions)
   ├── 4A. Cross-Tile Values / LFO Drag-to-Bind Wire              [extends existing MacroAssign resolver · no core schema change]
   └── 4B. Per-Module Bypass & Per-Zone Mute/Solo                 [core Rack model + engine voice eval + app hover W/S]
 ```
-
----
-
-## Tier 2 — Shared Formatting, Layout Craft & Composition Ergonomics
-
-### 2A. Systemic Compact Dial Value Formatter → Narrow-Tile & Plot Polish
-*Start with the shared compact dial formatter SPOT in `crates/gui/src/widgets/studio.rs` (or `crates/app/src/view/`), then clean downstream deck plots.*
-
-- [ ] **Compact 270° Dial Value Formatter SPOT:**
-  - Fix truncated/lossy dial readouts across Rack, Zones, and all 8 Effect lenses: preserve `ms` (`26ms`, `4.0ms`, `210ms`, `165ms` instead of `26m`/`4.0m`), clean octave units (avoid `+1.9o`), preserve decimals on sub-1 Hz rates (Chorus `0.30 Hz` currently rounds to `0`), format step delays cleanly (`3.0st` instead of `3.00…`), show bare MIDI note names inside dials (`C#2`, `G9` instead of `G9 (…` / `C#2 …` colliding with the arc), and compact 5-digit sample frame counts (`16.0k` instead of `15972` touching the ring).
-- [ ] **Narrow-Tile `Rack` Wrapping & Plot Precision (`crates/gui/src/decks/{instrument/,effect/,cable_graph.rs,arrange/,pattern.rs,sample.rs}`):**
-  - Wrap `VCO` and `Env` pinned controls cleanly in narrow/short `Quick` tiles instead of silently hiding their 3rd dial (`Tune`, `Release`); add horizontal overflow scroll/arrows when narrow `Quick` hides `Amp Env`/`Filter`; fix `20Hz`/`100` label collision at `150%` `ui_scale`; and eliminate `Low-pass · 3.0…` / `+ Add Sampl…` truncations.
-  - Fix `Effect EQ` `L -3.2dB` callout pill clipping against the bottom `-18 dB` border and `Arrange § FORM` top dashed return arc clipping against the rail's top border.
-  - Remove the empty unlabeled two-line right-hand box in the `Patchbay` bottom inspector, relieve cable badge crowding (`+0.1 st` / `+100%`), and evaluate `Patchbay` module readouts through `live_params.rs` so modulated values (`1.43 kHz`) match the Bode plot and radial instead of showing static `4.20 kHz`.
-  - Add step ruler labels (`01..16`) and Y-axis ticks (`0%` / `50%` / `100%`) to the `Pattern Values` curve canvas, and offset the `Sample` `0ms` ruler label from the frame-0 cursor line.
-
-### 2B. `Pattern` & `Arrange` Composition Flow
-*Independent authoring ergonomics across `crates/app/src/` and `crates/gui/src/`.*
-
-- [ ] **`Pattern Notes` Ergonomics:**
-  - Make single `Left-Click` on empty `PianoRollBody` set the step cursor and pitch anchor (currently a no-op).
-  - Stop auto-recentering the vertical pitch viewport (`pattern_pitch_scroll == None`) immediately after painting a note so consecutive note placements don't shift under the pointer.
-  - Use `note_name_in_key` uniformly in Pattern toolbar & footer status readouts so flat keys (`D4 Minor`) never mix `Db5`/`Gb4` on the roll with `C#5`/`F#4` in headers.
-- [ ] **`Arrange` Authoring & Empty-Start Polish:**
-  - On double-clicking an empty lane, align playhead to the snapped start of the newly created clip instead of leaving it mid-clip at the first click's sub-bar step.
-  - Sync default-named auto-created single-lane Synth names (`Track 1 Synth`) when renaming a freshly created lane (`Track 1` → `Lead`).
-  - Align `Alt+Drag` placement duplication grid snap with its status message (currently lands at sub-bar `3.3` while reporting `"at bar 3"`), and fix `Arrange` header step readout showing `|| 028.1.1` when playhead is `001.1.1` and the selected section starts at bar `17`.
-  - On `--empty` launch, auto-swap the empty `Bank` placeholder tile in `Compose` to `Rack` once the user creates the first Lane/Instrument.
-
-### 2C. Deck Hotkey/Naming Consistency, `+ Tile` Picker & `Take` Controls
-*Aligns chrome, lens switcher, and `G`/`Z` pies (`crates/app/src/`, `crates/gui/src/`).*
-
-- [ ] **Unify Deck Shortcuts & Terminology:**
-  - Reconcile `5` across bare key (`Bank`), `G → 5` / Palette (`Sample`), and `SWITCH TILE LENS` (`Graph`).
-  - Rename `"3 Instrument"` → `"3 Rack"` in `GO` pie & `Help`, and standardize `"Pane"` → `"Tile"` in `LAYOUT` (`Z`) pie & `Help`.
-  - Expose `Take`, `Devices`, `Effect`, and `Output` in `SWITCH TILE LENS`, make top-bar `+ Tile` open a lens picker (or add an unshown companion lens) instead of cloning an already-open `Pattern` tile, and show a subtle `MAXIMIZED` / restore indicator pill on maximized tile headers.
-- [ ] **First-Class `Take` Deck Controls (`crates/gui/src/decks/take.rs`):**
-  - Add a clickable `[Arm Take]` / `[Disarm]` button directly inside the `Take` deck so recording never depends on remembering chord hints.
 
 ---
 
