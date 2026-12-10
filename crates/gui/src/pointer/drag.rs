@@ -247,7 +247,23 @@ pub(super) fn promote_drag(
                 norm,
             })
         }
+        HitTarget::Macros(MacroHit::AssignHandle(index)) => Some(ActiveDrag::MacroAssign {
+            macro_index: index,
+            origin: bounds.center(),
+            current,
+            drop_target: resolve_macro_assign_drop_target(current[0], current[1], app, frame, hits),
+        }),
         HitTarget::Macros(MacroHit::Dial(index)) => {
+            if press_mods.alt {
+                return Some(ActiveDrag::MacroAssign {
+                    macro_index: index,
+                    origin: bounds.center(),
+                    current,
+                    drop_target: resolve_macro_assign_drop_target(
+                        current[0], current[1], app, frame, hits,
+                    ),
+                });
+            }
             let norm = app
                 .read_param_normalized(ParamAddress::Macro { index })
                 .or_else(|| {
@@ -1580,6 +1596,15 @@ pub(super) fn step_active_drag(
                 *redraw = true;
             }
         }
+        ActiveDrag::MacroAssign {
+            current,
+            drop_target,
+            ..
+        } => {
+            *current = pos;
+            *drop_target = resolve_macro_assign_drop_target(pos[0], pos[1], app, frame, hits);
+            *redraw = true;
+        }
         ActiveDrag::Pending { .. } => {}
     }
 }
@@ -1894,4 +1919,31 @@ fn step_marquee_drag(
             }
         }
     }
+}
+
+pub(super) fn resolve_macro_assign_drop_target(
+    x: f32,
+    y: f32,
+    app: &App,
+    frame: &FrameView,
+    hits: &HitMap,
+) -> Option<(ParamAddress, Rect, String)> {
+    for entry in hits.hit_test_all(x, y) {
+        if matches!(
+            entry.target,
+            HitTarget::Chrome(_)
+                | HitTarget::Overlay(_)
+                | HitTarget::Radial(_)
+                | HitTarget::Macros(_)
+        ) {
+            continue;
+        }
+        let tile = resolve_tile_at(x, y, entry.target, frame, hits);
+        if let Some(addr) = primary_param_for_hit_for_tile(entry.target, tile, app, frame) {
+            if addr.is_automatable() && !matches!(addr, ParamAddress::Macro { .. }) {
+                return Some((addr, entry.bounds, app.param_label(addr)));
+            }
+        }
+    }
+    None
 }

@@ -3239,3 +3239,245 @@ fn arrange_form_rail_sibling_pass_fork_and_mixer_routing_gutter() {
         "Mixer routing gutter must emit clickable output pin target"
     );
 }
+
+#[test]
+fn song_graph_follow_sync_mode_pills_and_cross_tile_macro_assign() {
+    use cadence_app::layout::{SplitAxis, WorkspacePreset};
+    use cadence_app::GraphMode;
+
+    let mut app =
+        App::new_in_memory(Project::demo(), "graph-and-macro-assign.json".into()).unwrap();
+    let theme = Theme::cadence_dark();
+    let mut ctrl = PointerController::new();
+
+    // 1. Switch to Song Map preset (`Graph` alongside `Arrange` / `Rack` / `Mixer`).
+    app.apply_pointer_op(PointerOp::ApplyWorkspacePreset(WorkspacePreset::SongMap))
+        .unwrap();
+    let f0 = snapshot_frame(&app);
+    let dl0 = build_display_list(&f0, 1440.0, 900.0, 1.0, &theme);
+
+    // Clicking `[Composition]` header pill switches Graph mode in 1 click.
+    let comp_pill = dl0
+        .hits()
+        .find_target(HitTarget::Graph(GraphHit::ModeToggle(
+            GraphMode::Composition,
+        )))
+        .expect("Composition mode toggle pill")
+        .bounds;
+    ctrl.apply_synthetic_gesture(
+        SyntheticPointerGesture::Click {
+            x: comp_pill.center()[0],
+            y: comp_pill.center()[1],
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &f0,
+        dl0.hits(),
+    );
+    assert_eq!(app.view_state().graph_mode, GraphMode::Composition);
+
+    // Switch back to Signal mode via `[Signal]` header pill.
+    let f_comp = snapshot_frame(&app);
+    let dl_comp = build_display_list(&f_comp, 1440.0, 900.0, 1.0, &theme);
+    let sig_pill = dl_comp
+        .hits()
+        .find_target(HitTarget::Graph(GraphHit::ModeToggle(GraphMode::Signal)))
+        .expect("Signal mode toggle pill")
+        .bounds;
+    ctrl.apply_synthetic_gesture(
+        SyntheticPointerGesture::Click {
+            x: sig_pill.center()[0],
+            y: sig_pill.center()[1],
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &f_comp,
+        dl_comp.hits(),
+    );
+    assert_eq!(app.view_state().graph_mode, GraphMode::Signal);
+
+    // 2. Clicking a node in Signal Graph syncs global selection & sibling Follow tiles.
+    let f_sig = snapshot_frame(&app);
+    let dl_sig = build_display_list(&f_sig, 1440.0, 900.0, 1.0, &theme);
+    let target_inst_idx = app.project().instruments.len().saturating_sub(1);
+    let target_inst_id = app.project().instruments[target_inst_idx].id;
+    let inst_col_row = f_sig
+        .decks
+        .iter()
+        .find_map(|d| match &d.view {
+            cadence_app::view::DeckView::Graph(g) => {
+                g.columns.iter().enumerate().find_map(|(c, col)| {
+                    col.nodes.iter().enumerate().find_map(|(r, n)| {
+                        (n.target == cadence_app::view::GraphTarget::Instrument(target_inst_id))
+                            .then_some((c, r))
+                    })
+                })
+            }
+            _ => None,
+        })
+        .expect("target instrument node in Signal Graph");
+    let node_bounds = dl_sig
+        .hits()
+        .find_target(HitTarget::Graph(GraphHit::SignalNode {
+            col: inst_col_row.0,
+            row: inst_col_row.1,
+        }))
+        .expect("SignalNode hit")
+        .bounds;
+    ctrl.apply_synthetic_gesture(
+        SyntheticPointerGesture::Click {
+            x: node_bounds.center()[0],
+            y: node_bounds.center()[1],
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &f_sig,
+        dl_sig.hits(),
+    );
+    assert_eq!(
+        app.selected_instrument(),
+        Some(target_inst_id),
+        "single-clicking an Instrument node in Signal Graph must sync global selection"
+    );
+
+    // 3. Focusing another deck while Graph is unpinned causes Graph's selected chain to Follow live.
+    let first_inst_id = app.project().instruments[0].id;
+    let rack_tile = snapshot_frame(&app)
+        .decks
+        .iter()
+        .find(|d| d.kind == DeckKind::Instrument)
+        .map(|d| d.id);
+    if let Some(rt) = rack_tile {
+        app.apply_pointer_op(PointerOp::FocusTile(rt)).unwrap();
+    }
+    app.apply(Action::SelectInstrument {
+        instrument: first_inst_id,
+    })
+    .unwrap();
+    let f_follow = snapshot_frame(&app);
+    let graph_selected_target = f_follow
+        .decks
+        .iter()
+        .find_map(|d| match &d.view {
+            cadence_app::view::DeckView::Graph(g) => g
+                .columns
+                .iter()
+                .flat_map(|c| &c.nodes)
+                .find(|n| n.selected)
+                .map(|n| n.target),
+            _ => None,
+        })
+        .expect("selected node in unpinned Follow Graph");
+    assert_eq!(
+        graph_selected_target,
+        cadence_app::view::GraphTarget::Instrument(first_inst_id),
+        "unpinned Graph tile must follow global instrument selection live"
+    );
+
+    // 4. Cross-tile Macro `⊕` drag-to-bind: tile Macros beside Rack and drag M1 `⊕` onto a Rack dial.
+    app.apply_pointer_op(PointerOp::ApplyWorkspacePreset(
+        WorkspacePreset::SoundDesign,
+    ))
+    .unwrap();
+    let rack_tile_sd = snapshot_frame(&app)
+        .decks
+        .iter()
+        .find(|d| d.kind == DeckKind::Instrument)
+        .expect("Rack tile")
+        .id;
+    app.apply_pointer_op(PointerOp::SplitTile {
+        tile: rack_tile_sd,
+        axis: SplitAxis::Horizontal,
+        kind: Some(DeckKind::Macros),
+    })
+    .unwrap();
+    let f_mac = snapshot_frame(&app);
+    let dl_mac = build_display_list(&f_mac, 1440.0, 900.0, 1.0, &theme);
+    let assign_bounds = dl_mac
+        .hits()
+        .find_target(HitTarget::Macros(MacroHit::AssignHandle(0)))
+        .expect("M1 ⊕ assign handle")
+        .bounds;
+    let target_dial = dl_mac
+        .hits()
+        .entries()
+        .iter()
+        .find(|e| {
+            if let HitTarget::Rack(RackHit::ControlRow(_)) = e.target {
+                let tile = resolve_tile_at(
+                    e.bounds.center()[0],
+                    e.bounds.center()[1],
+                    e.target,
+                    &f_mac,
+                    dl_mac.hits(),
+                );
+                primary_param_for_hit_for_tile(e.target, tile, &app, &f_mac)
+                    .is_some_and(|a| a.is_automatable())
+            } else {
+                false
+            }
+        })
+        .expect("automatable Rack dial in sibling tile");
+    let expected_addr = primary_param_for_hit_for_tile(
+        target_dial.target,
+        resolve_tile_at(
+            target_dial.bounds.center()[0],
+            target_dial.bounds.center()[1],
+            target_dial.target,
+            &f_mac,
+            dl_mac.hits(),
+        ),
+        &app,
+        &f_mac,
+    )
+    .expect("target ParamAddress");
+    let before_bindings = app
+        .project()
+        .macro_control(0)
+        .map_or(0, |m| m.bindings.len());
+
+    ctrl.apply_synthetic_gesture(
+        SyntheticPointerGesture::Drag {
+            from_x: assign_bounds.center()[0],
+            from_y: assign_bounds.center()[1],
+            to_x: target_dial.bounds.center()[0],
+            to_y: target_dial.bounds.center()[1],
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+            steps: 6,
+        },
+        &mut app,
+        &f_mac,
+        dl_mac.hits(),
+    );
+    let after_bindings = app
+        .project()
+        .macro_control(0)
+        .map_or(0, |m| m.bindings.len());
+    assert_eq!(
+        after_bindings,
+        before_bindings + 1,
+        "dropping M1 ⊕ wire onto sibling Rack dial must bind M1 atomically"
+    );
+    assert!(
+        app.project()
+            .macro_control(0)
+            .unwrap()
+            .bindings
+            .iter()
+            .any(|b| b.target == expected_addr),
+        "M1 binding must target the exact dropped Rack parameter"
+    );
+
+    // Single Undo removes the cross-tile Macro binding cleanly.
+    app.apply(Action::Undo).unwrap();
+    assert_eq!(
+        app.project()
+            .macro_control(0)
+            .map_or(0, |m| m.bindings.len()),
+        before_bindings
+    );
+}

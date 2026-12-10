@@ -611,6 +611,13 @@ enum ActiveDrag {
         current_pos: [f32; 2],
         drop_target: Option<(TileId, Rect, DropZone)>,
     },
+    /// Cross-tile Macro `⊕` drag-to-bind glowing wire (`BindMacroToParam` on release).
+    MacroAssign {
+        macro_index: u8,
+        origin: [f32; 2],
+        current: [f32; 2],
+        drop_target: Option<(ParamAddress, Rect, String)>,
+    },
     /// Multi-selected Arrange placements group 2D move or `Alt + Left-Drag` duplicate.
     ArrangeMultiPlacement {
         items: Vec<(u64, usize, u32)>,
@@ -973,6 +980,15 @@ impl PointerController {
             }) => Some((*tile_rect, *zone)),
             _ => None,
         };
+        let macro_assign_state = match &self.active_drag {
+            Some(ActiveDrag::MacroAssign {
+                macro_index,
+                origin,
+                current,
+                drop_target,
+            }) => Some((*macro_index, *origin, *current, drop_target.clone())),
+            _ => None,
+        };
         let ghost_state = self.active_duplicate_ghost_rects(dl);
         let is_promoted_drag = self
             .active_drag
@@ -982,6 +998,7 @@ impl PointerController {
             || ray_state.is_some()
             || marquee_state.is_some()
             || tile_snap_state.is_some()
+            || macro_assign_state.is_some()
         {
             None
         } else if is_promoted_drag {
@@ -1018,6 +1035,7 @@ impl PointerController {
             && ray_state.is_none()
             && marquee_state.is_none()
             && tile_snap_state.is_none()
+            && macro_assign_state.is_none()
             && ghost_state.is_none()
             && hover_state.is_none()
         {
@@ -1092,6 +1110,20 @@ impl PointerController {
         if let Some((tile_rect, zone)) = tile_snap_state {
             let preview = crate::layout::drop_zone_preview_rect(tile_rect, zone);
             crate::chrome::draw_tile_snap_overlay(dl, preview, zone, theme);
+        }
+
+        if let Some((macro_index, origin, current, drop_target)) = macro_assign_state {
+            draw_macro_assign_overlay(
+                dl,
+                dl.viewport,
+                macro_index,
+                origin,
+                current,
+                drop_target
+                    .as_ref()
+                    .map(|(_, rect, label)| (*rect, label.as_str())),
+                theme,
+            );
         }
 
         if let Some((canvas_bounds, origin, current)) = marquee_state {
@@ -1633,9 +1665,9 @@ impl PointerController {
                 ActiveDrag::PatternVelocity { .. } | ActiveDrag::PatternValuePoint { .. } => {
                     PointerCursorKind::NsResize
                 }
-                ActiveDrag::PatchCable { .. } | ActiveDrag::TileHeaderDock { .. } => {
-                    PointerCursorKind::Grabbing
-                }
+                ActiveDrag::PatchCable { .. }
+                | ActiveDrag::TileHeaderDock { .. }
+                | ActiveDrag::MacroAssign { .. } => PointerCursorKind::Grabbing,
                 ActiveDrag::SplitGutter {
                     axis: SplitAxis::Horizontal,
                     ..
@@ -1879,6 +1911,121 @@ fn draw_patch_cord_overlay(
             Rect::new(p3[0] - dst_r, p3[1] - dst_r, dst_r * 2.0, dst_r * 2.0),
             theme.blend(theme.text.primary, col, 0.55),
             dst_r,
+        );
+    });
+}
+
+fn draw_macro_assign_overlay(
+    dl: &mut DisplayList,
+    viewport: Rect,
+    macro_index: u8,
+    origin: [f32; 2],
+    cursor_pos: [f32; 2],
+    drop_target: Option<(Rect, &str)>,
+    theme: &Theme,
+) {
+    if viewport.is_empty() {
+        return;
+    }
+    dl.with_clip(viewport, |dl| {
+        let locked = drop_target.is_some();
+        let col = theme.accent.modulation;
+        let end_pos = drop_target.map_or(cursor_pos, |(r, _)| r.center());
+
+        if let Some((target_rect, _)) = drop_target {
+            let halo = target_rect.expand(2.5);
+            let rad = (theme.radii.badge + 2.0).min(halo.h * 0.45).max(2.0);
+            dl.panel(
+                halo,
+                theme.translucent_tint(col, 0.28),
+                theme.focus_ring(col),
+                rad,
+                1.8,
+                0.35,
+            );
+        }
+
+        let p0 = origin;
+        let p3 = end_pos;
+        let dx = p3[0] - p0[0];
+        let dy = p3[1] - p0[1];
+        let dist = dx.hypot(dy);
+        let tangent = (dx.abs() * 0.35).max((dist * 0.25).clamp(24.0, 110.0));
+        let sag = (dist * 0.10).clamp(6.0, 34.0);
+        let c1 = [
+            p0[0] + if dx >= 0.0 { tangent } else { -tangent },
+            p0[1] + sag,
+        ];
+        let c2 = [
+            p3[0] - if dx >= 0.0 { tangent } else { -tangent },
+            p3[1] + sag,
+        ];
+
+        let mut pts = Vec::with_capacity(PATCH_CORD_CURVE_STEPS + 1);
+        for i in 0..=PATCH_CORD_CURVE_STEPS {
+            let t = i as f32 / PATCH_CORD_CURVE_STEPS as f32;
+            pts.push(eval_cubic_bezier(p0, c1, c2, p3, t));
+        }
+
+        dl.stroke_pts(
+            &pts,
+            if locked { 6.0 } else { 4.8 },
+            theme.glow_tint(col, if locked { 0.30 } else { 0.20 }),
+            0.0,
+        );
+        dl.stroke_pts(
+            &pts,
+            if locked { 2.4 } else { 1.9 },
+            theme.glow_tint(col, if locked { 0.98 } else { 0.86 }),
+            if locked { 0.42 } else { 0.24 },
+        );
+
+        let src_r = 4.0;
+        dl.rounded(
+            Rect::new(p0[0] - src_r, p0[1] - src_r, src_r * 2.0, src_r * 2.0),
+            col,
+            src_r,
+        );
+        let dst_r = if locked { 5.0 } else { 3.8 };
+        dl.rounded(
+            Rect::new(p3[0] - dst_r, p3[1] - dst_r, dst_r * 2.0, dst_r * 2.0),
+            theme.blend(theme.text.primary, col, 0.45),
+            dst_r,
+        );
+
+        let label = match drop_target {
+            Some((_, param_name)) => format!("M{} → {param_name}", usize::from(macro_index) + 1),
+            None => format!("M{} → Drop on dial or fader", usize::from(macro_index) + 1),
+        };
+        let font = theme.font.caption;
+        let cw = theme.char_width(font).max(1.0);
+        let pw = (label.chars().count() as f32 * cw + 14.0).clamp(72.0, 260.0);
+        let ph = theme.scale_px(20.0).clamp(18.0, 28.0);
+        let px = (cursor_pos[0] + 14.0).clamp(
+            viewport.x + 8.0,
+            (viewport.right() - pw - 8.0).max(viewport.x + 8.0),
+        );
+        let py = (cursor_pos[1] - ph - 10.0).clamp(
+            viewport.y + 8.0,
+            (viewport.bottom() - ph - 8.0).max(viewport.y + 8.0),
+        );
+        let pill = Rect::new(px, py, pw, ph);
+        let (pbg, pbdr, pfg) = theme.pill_colors(col, locked);
+        dl.panel(
+            pill,
+            pbg,
+            pbdr,
+            theme.radii.pill,
+            1.2,
+            if locked { 0.26 } else { 0.12 },
+        );
+        dl.text(
+            pill,
+            label,
+            font,
+            true,
+            pfg,
+            crate::display::TextAlign::Center,
         );
     });
 }

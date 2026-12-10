@@ -684,7 +684,45 @@ impl App {
         }
     }
 
-    pub(super) fn build_composition_view(&self) -> CompositionDeckView {
+    fn resolve_composition_follow_cell(
+        &self,
+        raw_columns: &[Vec<CompositionTarget>],
+    ) -> Option<(usize, usize)> {
+        let find_target = |needle: CompositionTarget| -> Option<(usize, usize)> {
+            raw_columns
+                .iter()
+                .enumerate()
+                .find_map(|(c, col)| col.iter().position(|&t| t == needle).map(|r| (c, r)))
+        };
+        let focused_kind = self.layout.focused().map(|d| d.kind);
+        let primary = match focused_kind {
+            Some(crate::layout::DeckKind::Pattern) => self
+                .selected_node
+                .and_then(|id| find_target(CompositionTarget::Node(id))),
+            Some(crate::layout::DeckKind::Instrument) => self
+                .selected_instrument
+                .and_then(|id| find_target(CompositionTarget::Instrument(id))),
+            Some(crate::layout::DeckKind::Arrange) => self
+                .selected_lane
+                .and_then(|id| find_target(CompositionTarget::Lane(id))),
+            _ => None,
+        };
+        primary
+            .or_else(|| {
+                self.selected_node
+                    .and_then(|id| find_target(CompositionTarget::Node(id)))
+            })
+            .or_else(|| {
+                self.selected_lane
+                    .and_then(|id| find_target(CompositionTarget::Lane(id)))
+            })
+            .or_else(|| {
+                self.selected_instrument
+                    .and_then(|id| find_target(CompositionTarget::Instrument(id)))
+            })
+    }
+
+    pub(super) fn build_composition_view(&self, follow_selection: bool) -> CompositionDeckView {
         let project = self.project();
         let sheets = project.sheets();
         let pointers = project.pointer_counts();
@@ -694,20 +732,43 @@ impl App {
         titles.extend((1..=stages).map(|n| format!("STAGE {n}")));
         titles.extend(["LANES".into(), "INSTRUMENTS".into()]);
 
-        let mut selected_col = self
-            .view_state
-            .composition_col
-            .min(raw_columns.len().saturating_sub(1));
-        if raw_columns[selected_col].is_empty() {
-            selected_col = raw_columns
-                .iter()
-                .position(|column| !column.is_empty())
-                .unwrap_or(0);
-        }
-        let selected_row = self
-            .view_state
-            .composition_row
-            .min(raw_columns[selected_col].len().saturating_sub(1));
+        let (selected_col, selected_row) = if follow_selection {
+            if let Some(cell) = self.resolve_composition_follow_cell(&raw_columns) {
+                cell
+            } else {
+                let mut c = self
+                    .view_state
+                    .composition_col
+                    .min(raw_columns.len().saturating_sub(1));
+                if raw_columns[c].is_empty() {
+                    c = raw_columns
+                        .iter()
+                        .position(|column| !column.is_empty())
+                        .unwrap_or(0);
+                }
+                let r = self
+                    .view_state
+                    .composition_row
+                    .min(raw_columns[c].len().saturating_sub(1));
+                (c, r)
+            }
+        } else {
+            let mut c = self
+                .view_state
+                .composition_col
+                .min(raw_columns.len().saturating_sub(1));
+            if raw_columns[c].is_empty() {
+                c = raw_columns
+                    .iter()
+                    .position(|column| !column.is_empty())
+                    .unwrap_or(0);
+            }
+            let r = self
+                .view_state
+                .composition_row
+                .min(raw_columns[c].len().saturating_sub(1));
+            (c, r)
+        };
         let selected = raw_columns[selected_col].get(selected_row).copied();
 
         let position: HashMap<CompositionTarget, (usize, usize)> = raw_columns
@@ -1290,7 +1351,7 @@ mod tests {
             .push(Placement::new(alloc(), bypassed_id, 0, 64));
 
         let app = App::new_in_memory(project, "comp-inline.json".into()).unwrap();
-        let view = app.build_composition_view();
+        let view = app.build_composition_view(false);
 
         let titles: Vec<&str> = view.columns.iter().map(|c| c.title.as_str()).collect();
         assert_eq!(titles, vec!["SOURCES", "STAGE 1", "LANES", "INSTRUMENTS"]);
@@ -1593,7 +1654,7 @@ mod tests {
             .push(SectionInstance::new(alloc(), break_id, 96));
 
         let mut app = App::new_in_memory(project, "comp-sheets.json".into()).unwrap();
-        let view = app.build_composition_view();
+        let view = app.build_composition_view(false);
 
         let lead_lane_node = view
             .columns
@@ -1624,7 +1685,7 @@ mod tests {
 
         // Verify live `sounding` highlighting across Song -> Chorus -> Override -> Silence.
         let is_sounding = |app: &App, target: CompositionTarget| -> bool {
-            app.build_composition_view()
+            app.build_composition_view(false)
                 .columns
                 .iter()
                 .flat_map(|c| &c.nodes)

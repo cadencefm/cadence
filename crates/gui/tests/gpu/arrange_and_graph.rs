@@ -2003,3 +2003,121 @@ fn gpu_renders_arrange_form_rail_and_return_arcs_dark_and_light() {
         assert_ne!(px_dark, px_light);
     });
 }
+
+#[test]
+fn gpu_renders_song_map_follow_sync_and_cross_tile_macro_assign_wire() {
+    use cadence_app::layout::{SplitAxis, WorkspacePreset};
+    use cadence_app::{GraphMode, PointerOp};
+    use cadence_gui::decks::build_display_list;
+    use cadence_gui::hit::{HitTarget, MacroHit, RackHit};
+    use cadence_gui::pointer::{PointerButtonKind, PointerController, PointerEvent, PointerMods};
+
+    with_gpu(DEFAULT_W, DEFAULT_H, |gpu| {
+        let dark = Theme::cadence_dark();
+        let light = Theme::studio_light();
+        let (project, path) = build_showcase_project();
+        let mut app = App::new_in_memory(project, path).unwrap();
+        let snap = build_snapshot(app.project(), 24);
+
+        // 1. Song Map with `[Signal | Composition]` pills + synchronized Follow optical highlight.
+        app.apply_pointer_op(PointerOp::ApplyWorkspacePreset(WorkspacePreset::SongMap))
+            .unwrap();
+        let f_sig = app.frame_view(&snap, STATUS);
+        render_checked(gpu, "song-map-follow-signal-dark.png", &f_sig, &dark, 0.12);
+
+        app.apply_pointer_op(PointerOp::SetGraphMode(GraphMode::Composition))
+            .unwrap();
+        let f_comp = app.frame_view(&snap, STATUS);
+        render_checked(
+            gpu,
+            "song-map-follow-composition-dark.png",
+            &f_comp,
+            &dark,
+            0.12,
+        );
+
+        // 2. Cross-tile Macro `⊕` drag-to-bind wire locked onto a sibling Rack dial (Dark & Light).
+        app.apply_pointer_op(PointerOp::ApplyWorkspacePreset(
+            WorkspacePreset::SoundDesign,
+        ))
+        .unwrap();
+        let rack_tile = app
+            .layout()
+            .tiles()
+            .into_iter()
+            .find(|t| t.deck.kind == DeckKind::Instrument)
+            .expect("Rack tile")
+            .id;
+        app.apply_pointer_op(PointerOp::SplitTile {
+            tile: rack_tile,
+            axis: SplitAxis::Horizontal,
+            kind: Some(DeckKind::Macros),
+        })
+        .unwrap();
+        let f_mac = app.frame_view(&snap, STATUS);
+        let dl_base = build_display_list(&f_mac, DEFAULT_W as f32, DEFAULT_H as f32, 1.0, &dark);
+        let assign_rect = dl_base
+            .hits()
+            .find_target(HitTarget::Macros(MacroHit::AssignHandle(0)))
+            .expect("M1 ⊕ handle")
+            .bounds;
+        let dial_rect = dl_base
+            .hits()
+            .entries()
+            .iter()
+            .find(|e| matches!(e.target, HitTarget::Rack(RackHit::ControlRow(_))))
+            .expect("Rack dial in sibling tile")
+            .bounds;
+
+        let mut ctrl = PointerController::new();
+        ctrl.handle_event(
+            PointerEvent::ButtonDown {
+                x: assign_rect.center()[0],
+                y: assign_rect.center()[1],
+                button: PointerButtonKind::Left,
+                mods: PointerMods::default(),
+            },
+            &mut app,
+            &f_mac,
+            dl_base.hits(),
+        );
+        ctrl.handle_event(
+            PointerEvent::Move {
+                x: dial_rect.center()[0],
+                y: dial_rect.center()[1],
+                mods: PointerMods::default(),
+            },
+            &mut app,
+            &f_mac,
+            dl_base.hits(),
+        );
+
+        let mut dl_wire_dark =
+            build_display_list(&f_mac, DEFAULT_W as f32, DEFAULT_H as f32, 1.0, &dark);
+        ctrl.draw_pointer_overlays(&mut dl_wire_dark, &dark);
+        let wire_dark_rgba = gpu
+            .render_display_list_rgba8(&dl_wire_dark, &dark)
+            .expect("macro assign wire GPU render dark");
+        crate::common::maybe_save_png(
+            "macro-assign-cross-tile-wire-dark.png",
+            DEFAULT_W,
+            DEFAULT_H,
+            &wire_dark_rgba,
+        );
+
+        let mut dl_wire_light =
+            build_display_list(&f_mac, DEFAULT_W as f32, DEFAULT_H as f32, 1.0, &light);
+        ctrl.draw_pointer_overlays(&mut dl_wire_light, &light);
+        let wire_light_rgba = gpu
+            .render_display_list_rgba8(&dl_wire_light, &light)
+            .expect("macro assign wire GPU render light");
+        assert_ne!(wire_dark_rgba, wire_light_rgba);
+        crate::common::maybe_save_png(
+            "macro-assign-cross-tile-wire-light.png",
+            DEFAULT_W,
+            DEFAULT_H,
+            &wire_light_rgba,
+        );
+        ctrl.cancel_active_drag(&mut app);
+    });
+}

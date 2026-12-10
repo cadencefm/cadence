@@ -977,6 +977,19 @@ impl App {
                 self.view_state.macro_binding_cursor = (count > 0).then(|| binding.min(count - 1));
                 Ok(Outcome::default())
             }
+            PointerOp::BindMacroToParam { index, address } => {
+                ensure!(
+                    address.is_automatable() && !matches!(address, ParamAddress::Macro { .. }),
+                    "Target parameter cannot be assigned to a Macro"
+                );
+                self.view_state.macro_cursor = usize::from(index).min(MAX_PROJECT_MACROS - 1);
+                self.apply(Action::BindMacro {
+                    index,
+                    target: address,
+                    min: 0.0,
+                    max: 1.0,
+                })
+            }
             PointerOp::ActivateMacroFocused => self.activate_macro_focused(),
             PointerOp::SelectTakeBar {
                 bar_index,
@@ -1048,6 +1061,9 @@ impl App {
                             .signal_graph_open_target()
                             .unwrap_or_else(|| Ok(Outcome::default()));
                     }
+                    if let Some(&target) = cols[c].get(r) {
+                        self.sync_selection_from_signal_graph_target(target);
+                    }
                 }
                 Ok(Outcome::default())
             }
@@ -1080,7 +1096,14 @@ impl App {
                             .comp_graph_open_target()
                             .unwrap_or_else(|| Ok(Outcome::default()));
                     }
+                    if let Some(&target) = cols[c].get(r) {
+                        self.sync_selection_from_composition_graph_target(target);
+                    }
                 }
+                Ok(Outcome::default())
+            }
+            PointerOp::SetGraphMode(mode) => {
+                self.set_graph_mode(mode);
                 Ok(Outcome::default())
             }
             PointerOp::SelectDevicesTab(tab) => {
@@ -2046,5 +2069,95 @@ impl App {
             }
             _ => Ok(Outcome::default()),
         }
+    }
+
+    fn sync_selection_from_signal_graph_target(&mut self, target: crate::view::GraphTarget) {
+        use crate::view::GraphTarget;
+        match target {
+            GraphTarget::Node(id) => {
+                if self.node(id).is_some() {
+                    self.selected_node = Some(id);
+                }
+            }
+            GraphTarget::Lane(id) => {
+                if let Some((inst_id, ch_ref)) = self.lane(id).map(|l| {
+                    let ch = self
+                        .instrument(l.instrument)
+                        .map(|inst| ChannelRef::Channel(inst.channel));
+                    (l.instrument, ch)
+                }) {
+                    self.selected_lane = Some(id);
+                    self.selected_instrument = Some(inst_id);
+                    if let Some(ch) = ch_ref {
+                        self.selected_channel = ch;
+                    }
+                }
+            }
+            GraphTarget::Instrument(id) => {
+                if let Some(ch) = self.instrument(id).map(|i| ChannelRef::Channel(i.channel)) {
+                    self.selected_instrument = Some(id);
+                    self.selected_channel = ch;
+                }
+            }
+            GraphTarget::Channel(ch) => {
+                self.selected_channel = ch;
+                if let ChannelRef::Channel(cid) = ch {
+                    if let Some(inst_id) = self
+                        .doc
+                        .project()
+                        .instruments
+                        .iter()
+                        .find(|i| i.channel == cid)
+                        .map(|i| i.id)
+                    {
+                        self.selected_instrument = Some(inst_id);
+                    }
+                }
+            }
+            GraphTarget::Effect(dev_id) => {
+                if let Some((ch, _)) = self.effect(dev_id) {
+                    self.selected_channel = ch;
+                }
+            }
+            GraphTarget::Macro(index) => {
+                self.view_state.macro_cursor = usize::from(index).min(MAX_PROJECT_MACROS - 1);
+            }
+        }
+        self.sync_view();
+    }
+
+    fn sync_selection_from_composition_graph_target(
+        &mut self,
+        target: crate::view::CompositionTarget,
+    ) {
+        use crate::view::CompositionTarget;
+        match target {
+            CompositionTarget::Node(id) => {
+                if self.node(id).is_some() {
+                    self.selected_node = Some(id);
+                }
+            }
+            CompositionTarget::Lane(id) => {
+                if let Some((inst_id, ch_ref)) = self.lane(id).map(|l| {
+                    let ch = self
+                        .instrument(l.instrument)
+                        .map(|inst| ChannelRef::Channel(inst.channel));
+                    (l.instrument, ch)
+                }) {
+                    self.selected_lane = Some(id);
+                    self.selected_instrument = Some(inst_id);
+                    if let Some(ch) = ch_ref {
+                        self.selected_channel = ch;
+                    }
+                }
+            }
+            CompositionTarget::Instrument(id) => {
+                if let Some(ch) = self.instrument(id).map(|i| ChannelRef::Channel(i.channel)) {
+                    self.selected_instrument = Some(id);
+                    self.selected_channel = ch;
+                }
+            }
+        }
+        self.sync_view();
     }
 }

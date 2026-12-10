@@ -115,6 +115,14 @@ pub fn draw_composition_with_zoom_and_scroll(
         },
         theme,
     );
+    crate::decks::graph::draw_graph_mode_pills(
+        dl,
+        area,
+        "COMPOSITION GRAPH",
+        cadence_app::GraphMode::Composition,
+        &zoom_badge,
+        theme,
+    );
     if inner.w < 240.0 || inner.h < 120.0 {
         return;
     }

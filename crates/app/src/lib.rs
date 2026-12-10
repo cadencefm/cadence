@@ -145,7 +145,7 @@ use state::{ActiveOverlay, OverlayStack, WorkspaceMode};
 
 /// Which graph the Graph deck shows: sound from parts to the master, or music from where
 /// it is written to where it is played.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GraphMode {
     #[default]

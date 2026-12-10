@@ -456,7 +456,7 @@ impl App {
         for tile in layout.tiles() {
             let focused = tile.id == focused_id;
             let title = self.deck_label(&tile.deck);
-            let view = self.build_deck_view(&tile.deck, focused, snapshot);
+            let view = self.build_deck_view(&tile.deck, focused, tile.pinned, snapshot);
             let (pattern_v_zoom, pattern_pitch_scroll) = if focused {
                 (
                     crate::state::sanitize_zoom(
@@ -892,7 +892,13 @@ impl App {
         }
     }
 
-    fn build_deck_view(&self, deck: &Deck, focused: bool, snapshot: &AudioSnapshot) -> DeckView {
+    fn build_deck_view(
+        &self,
+        deck: &Deck,
+        focused: bool,
+        pinned: bool,
+        snapshot: &AudioSnapshot,
+    ) -> DeckView {
         match deck.kind {
             DeckKind::Arrange => DeckView::Arrange(self.build_arrange_view(focused, snapshot)),
             DeckKind::Pattern => {
@@ -946,12 +952,17 @@ impl App {
             DeckKind::Bank => DeckView::Bank(self.build_bank_view()),
             DeckKind::Mixer => DeckView::Mixer(self.build_mixer_view(snapshot)),
             DeckKind::Take => DeckView::Take(self.build_take_view()),
-            DeckKind::Graph => match self.view_state.graph_mode {
-                crate::GraphMode::Signal => DeckView::Graph(self.build_graph_view(snapshot)),
-                crate::GraphMode::Composition => {
-                    DeckView::Composition(self.build_composition_view())
+            DeckKind::Graph => {
+                let follow_selection = !pinned && !focused;
+                match self.view_state.graph_mode {
+                    crate::GraphMode::Signal => {
+                        DeckView::Graph(self.build_graph_view(snapshot, follow_selection))
+                    }
+                    crate::GraphMode::Composition => {
+                        DeckView::Composition(self.build_composition_view(follow_selection))
+                    }
                 }
-            },
+            }
             DeckKind::Midi => DeckView::Midi(self.build_midi_view(snapshot)),
             DeckKind::Macros => DeckView::Macros(self.build_macros_view(snapshot)),
             DeckKind::Output => DeckView::Output(self.build_output_view(snapshot)),

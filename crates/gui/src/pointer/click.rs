@@ -227,6 +227,24 @@ impl PointerController {
                     );
                 }
             }
+            ActiveDrag::MacroAssign {
+                macro_index,
+                drop_target,
+                ..
+            } => {
+                redraw = true;
+                if let Some((address, _, _)) = drop_target {
+                    apply_op(
+                        app,
+                        PointerOp::BindMacroToParam {
+                            index: macro_index,
+                            address,
+                        },
+                        &mut outcome,
+                        &mut redraw,
+                    );
+                }
+            }
             other => {
                 if other.uses_undo_drag_session() {
                     app.end_pointer_drag();
@@ -1806,6 +1824,17 @@ pub(super) fn dispatch_left_click(
             }
             _ => {}
         },
+        HitTarget::Graph(GraphHit::ModeToggle(mode)) => {
+            apply_op(app, PointerOp::SetGraphMode(mode), outcome, redraw);
+        }
+        HitTarget::Macros(MacroHit::AssignHandle(index)) => {
+            apply_op(app, PointerOp::SelectMacro { index }, outcome, redraw);
+            app.set_status(format!(
+                "Drag ⊕ onto any dial or fader to assign M{}",
+                usize::from(index) + 1
+            ));
+            *redraw = true;
+        }
         HitTarget::Devices(DevicesHit::Tab(tab)) => {
             apply_op(app, PointerOp::SelectDevicesTab(tab), outcome, redraw);
         }
@@ -2700,10 +2729,13 @@ pub(super) fn radial_target_for_hit_with_param(
                 col,
                 row,
             }),
-            GraphHit::SignalCable(_) | GraphHit::Canvas => Some(app.radial_target_from_focus()),
+            GraphHit::SignalCable(_) | GraphHit::Canvas | GraphHit::ModeToggle(_) => {
+                Some(app.radial_target_from_focus())
+            }
         },
         HitTarget::Macros(h) => match h {
             MacroHit::Dial(index)
+            | MacroHit::AssignHandle(index)
             | MacroHit::BindingRow {
                 macro_index: index, ..
             } => Some(RadialTarget::MacroSlot { index }),

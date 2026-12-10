@@ -156,12 +156,14 @@ pub(super) fn cursor_for_target(target: HitTarget, frame: &FrameView) -> Pointer
         },
         HitTarget::Graph(h) => match h {
             GraphHit::Canvas => PointerCursorKind::Default,
-            GraphHit::SignalNode { .. } | GraphHit::SignalCable(_) | GraphHit::CompNode { .. } => {
-                PointerCursorKind::Pointer
-            }
+            GraphHit::SignalNode { .. }
+            | GraphHit::SignalCable(_)
+            | GraphHit::CompNode { .. }
+            | GraphHit::ModeToggle(_) => PointerCursorKind::Pointer,
         },
         HitTarget::Macros(h) => match h {
             MacroHit::Dial(_) => PointerCursorKind::NsResize,
+            MacroHit::AssignHandle(_) => PointerCursorKind::Grab,
             MacroHit::BindingRow { .. } => PointerCursorKind::Pointer,
         },
         HitTarget::Devices(_) | HitTarget::Take(_) => PointerCursorKind::Pointer,
@@ -705,7 +707,7 @@ pub(super) fn is_target_draggable(target: HitTarget, frame: &FrameView) -> bool 
                 ..
             },
         )
-        | HitTarget::Macros(MacroHit::Dial(_))
+        | HitTarget::Macros(MacroHit::Dial(_) | MacroHit::AssignHandle(_))
         | HitTarget::Effect(
             EffectHit::FilterCutoffHandle
             | EffectHit::EqBandHandle(_)
@@ -1325,10 +1327,12 @@ pub(super) fn build_hovered_context(
             Some(HoveredEntity::BankSlot { lane_idx, slot_idx })
         }
         HitTarget::Bank(BankHit::MaterialRow(index)) => Some(HoveredEntity::BankMaterial { index }),
-        HitTarget::Macros(MacroHit::Dial(index)) => Some(HoveredEntity::MacroSlot {
-            index,
-            binding: None,
-        }),
+        HitTarget::Macros(MacroHit::Dial(index) | MacroHit::AssignHandle(index)) => {
+            Some(HoveredEntity::MacroSlot {
+                index,
+                binding: None,
+            })
+        }
         HitTarget::Macros(MacroHit::BindingRow {
             macro_index,
             binding_index,

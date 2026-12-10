@@ -507,7 +507,57 @@ impl App {
         }
     }
 
-    pub(super) fn build_graph_view(&self, snapshot: &AudioSnapshot) -> GraphDeckView {
+    fn resolve_signal_follow_cell(&self, raw_cols: &[Vec<GraphTarget>]) -> Option<(usize, usize)> {
+        let find_target = |needle: GraphTarget| -> Option<(usize, usize)> {
+            raw_cols
+                .iter()
+                .enumerate()
+                .find_map(|(c, col)| col.iter().position(|&t| t == needle).map(|r| (c, r)))
+        };
+        let focused_kind = self.layout.focused().map(|d| d.kind);
+        let primary = match focused_kind {
+            Some(crate::layout::DeckKind::Pattern) => self
+                .selected_node
+                .and_then(|id| find_target(GraphTarget::Node(id))),
+            Some(crate::layout::DeckKind::Instrument) => self
+                .selected_instrument
+                .and_then(|id| find_target(GraphTarget::Instrument(id))),
+            Some(crate::layout::DeckKind::Effect) => match self.detail {
+                crate::Detail::Effect(dev_id) => find_target(GraphTarget::Effect(dev_id)),
+                _ => None,
+            },
+            Some(crate::layout::DeckKind::Mixer) => {
+                find_target(GraphTarget::Channel(self.selected_channel))
+            }
+            Some(crate::layout::DeckKind::Macros) => {
+                find_target(GraphTarget::Macro(self.view_state.macro_cursor as u8))
+            }
+            Some(crate::layout::DeckKind::Arrange) => self
+                .selected_lane
+                .and_then(|id| find_target(GraphTarget::Lane(id))),
+            _ => None,
+        };
+        primary
+            .or_else(|| {
+                self.selected_node
+                    .and_then(|id| find_target(GraphTarget::Node(id)))
+            })
+            .or_else(|| {
+                self.selected_lane
+                    .and_then(|id| find_target(GraphTarget::Lane(id)))
+            })
+            .or_else(|| {
+                self.selected_instrument
+                    .and_then(|id| find_target(GraphTarget::Instrument(id)))
+            })
+            .or_else(|| find_target(GraphTarget::Channel(self.selected_channel)))
+    }
+
+    pub(super) fn build_graph_view(
+        &self,
+        snapshot: &AudioSnapshot,
+        follow_selection: bool,
+    ) -> GraphDeckView {
         let project = self.project();
         let SignalGraphTopology {
             cols: raw_cols,
@@ -527,18 +577,39 @@ impl App {
             ]
         };
 
-        // Resolve valid clamped selection.
-        let mut sel_col = self
-            .view_state
-            .graph_col
-            .min(raw_cols.len().saturating_sub(1));
-        if raw_cols[sel_col].is_empty() {
-            sel_col = raw_cols.iter().position(|c| !c.is_empty()).unwrap_or(0);
-        }
-        let sel_row = if raw_cols[sel_col].is_empty() {
-            0
+        // Resolve valid clamped selection (syncing live with global selection when unpinned in Follow mode).
+        let (sel_col, sel_row) = if follow_selection {
+            if let Some(cell) = self.resolve_signal_follow_cell(&raw_cols) {
+                cell
+            } else {
+                let mut c = self
+                    .view_state
+                    .graph_col
+                    .min(raw_cols.len().saturating_sub(1));
+                if raw_cols[c].is_empty() {
+                    c = raw_cols.iter().position(|col| !col.is_empty()).unwrap_or(0);
+                }
+                let r = if raw_cols[c].is_empty() {
+                    0
+                } else {
+                    self.view_state.graph_row.min(raw_cols[c].len() - 1)
+                };
+                (c, r)
+            }
         } else {
-            self.view_state.graph_row.min(raw_cols[sel_col].len() - 1)
+            let mut c = self
+                .view_state
+                .graph_col
+                .min(raw_cols.len().saturating_sub(1));
+            if raw_cols[c].is_empty() {
+                c = raw_cols.iter().position(|col| !col.is_empty()).unwrap_or(0);
+            }
+            let r = if raw_cols[c].is_empty() {
+                0
+            } else {
+                self.view_state.graph_row.min(raw_cols[c].len() - 1)
+            };
+            (c, r)
         };
         let selected_target = raw_cols[sel_col].get(sel_row).copied();
 
@@ -1146,7 +1217,7 @@ mod tests {
         };
         snap.track_ids[0] = inst0_id;
 
-        let view = app.build_graph_view(&snap);
+        let view = app.build_graph_view(&snap, false);
         let find_node = |target: GraphTarget| {
             view.columns
                 .iter()

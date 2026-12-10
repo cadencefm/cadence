@@ -222,6 +222,7 @@ pub enum GraphHit {
     SignalNode { col: usize, row: usize },
     SignalCable(usize),
     CompNode { col: usize, row: usize },
+    ModeToggle(cadence_app::GraphMode),
     Canvas,
 }
 
@@ -229,6 +230,7 @@ pub enum GraphHit {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MacroHit {
     Dial(u8),
+    AssignHandle(u8),
     BindingRow {
         macro_index: u8,
         binding_index: usize,

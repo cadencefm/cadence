@@ -507,6 +507,10 @@ pub enum PointerOp {
         index: u8,
         binding: usize,
     },
+    BindMacroToParam {
+        index: u8,
+        address: ParamAddress,
+    },
     ActivateMacroFocused,
     SelectTakeBar {
         bar_index: usize,
@@ -530,6 +534,7 @@ pub enum PointerOp {
         row: usize,
         open: bool,
     },
+    SetGraphMode(crate::GraphMode),
     SelectDevicesTab(DevicesTab),
     SelectDevicesRow {
         row: usize,

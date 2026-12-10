@@ -306,11 +306,15 @@ fn draw_macro_card(
         return;
     }
 
-    // 1. Top row: M1..M8 index pill on left, LEARN / CC badge on right.
+    // 1. Top row: M1..M8 index pill + clickable/draggable `⊕` mod-assign handle on left,
+    // LEARN / CC / MOD badge on right.
     let (top_row, rest) = inner.split_top(16.0);
+    let idx_label = format!("M{}", usize::from(slot.index) + 1);
+    let idx_w =
+        (idx_label.chars().count() as f32 * theme.char_width(theme.font.small)).ceil() + 2.0;
     dl.text(
-        top_row,
-        format!("M{}", usize::from(slot.index) + 1),
+        Rect::new(top_row.x, top_row.y, idx_w, top_row.h),
+        idx_label,
         theme.font.small,
         true,
         if slot.configured || slot.selected {
@@ -320,39 +324,82 @@ fn draw_macro_card(
         },
         TextAlign::Left,
     );
-    let badge_cw = theme.char_width(theme.font.small - 1.5);
-    let max_badge = ((top_row.w - 28.0) / badge_cw).max(3.0) as usize;
-    if slot.learning {
+    let assign_w = theme.scale_px(16.0).clamp(14.0, 22.0);
+    let assign_h = (top_row.h - 1.0).clamp(12.0, 16.0);
+    let assign_x = top_row.x + idx_w + 6.0;
+    let badge_reserve_left = if assign_x + assign_w <= top_row.right() - 2.0 {
+        let ar = Rect::new(
+            assign_x,
+            top_row.y + (top_row.h - assign_h) * 0.5,
+            assign_w,
+            assign_h,
+        );
+        let has_bindings = !slot.bindings.is_empty();
+        let (abg, abdr, afg) = if has_bindings || slot.selected {
+            let (bg, _, fg) = theme.pill_colors(theme.accent.modulation, false);
+            (bg, theme.subtle_border(theme.accent.modulation), fg)
+        } else {
+            (
+                theme.surface.recessed,
+                theme.border.hairline,
+                theme.text.muted,
+            )
+        };
+        dl.panel(ar, abg, abdr, theme.radii.badge, 1.0, 0.0);
         dl.text(
-            top_row,
-            trim_label("◉ LEARN", max_badge),
-            theme.font.small - 1.5,
+            ar,
+            "⊕",
+            (theme.font.caption - 0.5).max(8.5),
             true,
-            theme.accent.warning_key,
-            TextAlign::Right,
+            afg,
+            TextAlign::Center,
         );
-    } else if let Some(cc) = &slot.midi_badge {
-        dl.text(
-            top_row,
-            trim_label(cc, max_badge),
-            theme.font.small - 1.5,
-            false,
-            theme.accent.warning_key,
-            TextAlign::Right,
-        );
-    } else if automated {
-        dl.text(
-            top_row,
-            if slot.live_value { "LIVE" } else { "MOD" },
-            theme.font.small - 1.5,
-            true,
-            if slot.live_value {
-                theme.accent.warning_key
-            } else {
-                theme.accent.modulation
-            },
-            TextAlign::Right,
-        );
+        dl.push_hit_rect(ar, HitTarget::Macros(MacroHit::AssignHandle(slot.index)));
+        ar.right() + 4.0
+    } else {
+        top_row.x + idx_w + 4.0
+    };
+    let badge_rect = Rect::new(
+        badge_reserve_left,
+        top_row.y,
+        (top_row.right() - badge_reserve_left).max(0.0),
+        top_row.h,
+    );
+    let badge_cw = theme.char_width(theme.font.small - 1.5).max(1.0);
+    let max_badge = (badge_rect.w / badge_cw).floor() as usize;
+    if max_badge >= 2 {
+        if slot.learning {
+            dl.text(
+                badge_rect,
+                trim_label("◉ LEARN", max_badge),
+                theme.font.small - 1.5,
+                true,
+                theme.accent.warning_key,
+                TextAlign::Right,
+            );
+        } else if let Some(cc) = &slot.midi_badge {
+            dl.text(
+                badge_rect,
+                trim_label(cc, max_badge),
+                theme.font.small - 1.5,
+                false,
+                theme.accent.warning_key,
+                TextAlign::Right,
+            );
+        } else if automated {
+            dl.text(
+                badge_rect,
+                if slot.live_value { "LIVE" } else { "MOD" },
+                theme.font.small - 1.5,
+                true,
+                if slot.live_value {
+                    theme.accent.warning_key
+                } else {
+                    theme.accent.modulation
+                },
+                TextAlign::Right,
+            );
+        }
     }
 
     // 2. Bottom text block: custom name + target count / mod badge.

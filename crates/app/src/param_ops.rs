@@ -459,7 +459,7 @@ impl App {
     }
 
     /// Human-readable target label for any `ParamAddress` (all 12 variants).
-    pub(crate) fn param_label(&self, address: ParamAddress) -> String {
+    pub fn param_label(&self, address: ParamAddress) -> String {
         match address {
             ParamAddress::Rack { instrument, param } => {
                 let name = self
