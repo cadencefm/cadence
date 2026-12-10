@@ -297,6 +297,15 @@
 - [ ] **Cross-Pane Hover-First `W` / `S` Targeting for `HoveredEntity::RackModule` & `HoveredEntity::RackZone` (`crates/app/src/input/normal.rs:558-567, 709-716`):**
   - Handle `HoveredEntity::RackModule` (bypass module) and `HoveredEntity::RackZone` (solo zone) directly in `execute_hover_mute` (`W`) and `execute_hover_solo` (`S`) so hovering a Rack module or kit zone from an adjacent split pane acts on that module/zone instead of falling through `_ => active_track_channel()` to Mixer Channel mute/solo.
 
+---
 
+## Scope 10 — Tiled Multi-Lens Follow-Ups & Smells
 
+- [ ] **Per-Tile View Resolution for Non-Pattern Sibling Decks & Per-Instrument `RackUiState` (`crates/gui/src/pointer/geometry.rs:295-376`, `crates/app/src/state.rs:963-975`):**
+  - Upgrade `find_instrument_view`, `find_effect_view`, `find_mixer_view`, `find_sample_view`, `find_macros_view`, `find_object_view`, and `find_arrange_view` to take `tile: Option<TileId>` (matching `find_pattern_view_for_tile`) so sibling pinned tiles of the same deck kind resolve pointer hits against the tile actually under the cursor rather than the first matching deck in `frame.decks`.
+  - Key `RackUiState` per instrument / tile (e.g., `HashMap<Id, RackUiState>` instead of a single global `App::rack_ui`) so pinning two Racks side-by-side keeps independent `tab`, `panel_slot`, `strip_scroll`, `zone_cursor`, and `patchbay_*` cursor/zoom state.
+- [ ] **Per-Tile Pattern Viewport Scroll & Zoom (`crates/app/src/state.rs:1130-1138`, `crates/app/src/decks.rs`):**
+  - Move `pattern_zoom`, `pattern_v_zoom`, `pattern_pitch_scroll`, `pattern_step_scroll`, and `pattern_follow_cursor` from global `ViewState` into per-tile `DeckState` so sibling pinned Pattern tiles (e.g., Bass at `C2` next to Lead at `C5`) scroll and zoom independently instead of moving in lockstep.
+- [ ] **Deduplicate Main Source Chip in Collapsed Pattern Tree Bar on Transform Split View (`crates/gui/src/decks/pattern.rs:465-494`):**
+  - When `show_tree == false` on a Transform (`Apply`) node and `draw_transform_upstream_strip` is visible (`h >= 210px`), suppress the redundant main `↪ <source>` pill in `draw_collapsed_tree_bar` (since `UPSTREAM SOURCE` already provides `↗ Open Source` immediately below) to preserve horizontal room on narrow tiles.
 
