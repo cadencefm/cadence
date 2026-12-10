@@ -81,8 +81,9 @@ Press **`g<letter>`** or unshifted **`Ctrl+<letter>`** to jump straight to any d
 
 ### Architecture & Implementation Specs
 - [Arrangement Space Spec](../spec/arrangement-space.md)
-- [Decks, Keymap & Interaction Spec](../spec/decks-and-interaction.md)
+- [Lenses & Interaction Spec](../spec/lenses-and-interaction.md)
+- [Design System](../spec/design-system.md)
 - [Material & Timing Spec](../spec/material-and-timing.md)
 - [DSP & Audio Engine Spec](../spec/dsp-and-audio-engine.md)
 - [Protocols & CLI Spec](../spec/protocols.md)
-- [Design Decisions](../design-decisions.md) · [Verification & Testing](../verification.md)
+- [Architecture](../../ARCHITECTURE.md) · [Verification & Testing](../verification.md)

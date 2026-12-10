@@ -1,84 +1,161 @@
 # Cadence Architecture
 
-Cadence is a strict 6-crate Rust workspace separating the pure musical/DSP domain, feature-gated format codecs, real-time 32-bit float audio engine, zero-I/O headless controller, theme-tokenized GPU renderer, and thin host binary.
+This document is Cadence's authoritative architectural baseline. It defines the overall system topology, crate and subsystem ownership boundaries, target domain and UI abstractions, and the idiomatic Rust mechanisms used to enforce encapsulation, Single Point of Truth (SPOT), and real-time safety at compile time.
 
-## Workspace Crates
+All subsystem specifications under [`docs/spec/`](docs/spec/) align to this baseline:
+
+- **[Arrangement Space](docs/spec/arrangement-space.md)** — Musical mental model: addressable nodes, layered sheets, and conductor/voice context.
+- **[Material & Timing](docs/spec/material-and-timing.md)** — Authoritative domain model, bounds, single-clock timeline, parameter addressing, and score compilation.
+- **[DSP & Audio Engine](docs/spec/dsp-and-audio-engine.md)** — Pure DSP library, unified Rack-as-Channel audio architecture, studio processors, PDC, 32-bit float headroom, and RT execution contract.
+- **[Lenses & Interaction](docs/spec/lenses-and-interaction.md)** — Modeless Studio + Jam interaction, BSP tiled Lenses, hover/pointer direct manipulation, dwell-free radials, Phrase Bloom, composable overlays, and MIDI/recording workflows.
+- **[Design System](docs/spec/design-system.md)** — UI visual language, quiet-structure hierarchy, textureless `Slug` typography, `ui_scale` contract, widget anatomy, and GUI theme token discipline.
+- **[Protocols & Persistence](docs/spec/protocols.md)** — Edge disk codecs (native JSON/JSONL, presets, bundles, external song formats) and host wire interfaces (`--script`, `--stdio`, `--ctl`, `cadence mcp`).
+
+---
+
+## 1. Six Orthogonal Systems & Workspace Firewalls
+
+Cadence is structured as **six orthogonal systems** with strict one-way dependencies, mapped onto a **6-crate Cargo workspace** so illegal dependencies fail to compile:
+
+```mermaid
+flowchart TD
+    S1["1. Authored Song Domain\nPure algebraic Project · Unified Rack-as-Channel\nEntityRef · ParamRef & ParamSpec · Atomic EditTx"]
+    S2["2. Evaluation, Compilation & RT Audio\nStateless Evaluator · ScoreWindow · Pure DSP\nLock-free Sub-block Engine · PDC · 32-bit Float"]
+    S3["3. Live Performance, Audition & Capture\nSingle-Clock Transport · Overrides & Staging\nUnified Audition · Armed Takes · MIDI & Audio Capture"]
+    S4["4. Workspace, Lenses & Interaction\nSelf-Contained Lenses · Focus/Hover Context\nComposable OverlayStack · Pure Commands & PointerOps"]
+    S5["5. Visual Scene & GPU Presentation\nShared Scene Widgets · Complete Theme Tokens\nScoped DisplayList & HitMap · Textureless Slug + wgpu"]
+    S6["6. Edge Codecs & Host Shell\nAll serde DTOs (Disk & External Formats · Wire RPC/CTL/MCP)\nUnified HostSession · OS/Hardware Bridge"]
+
+    S2 --> S1
+    S3 --> S1
+    S3 --> S2
+    S4 --> S1
+    S4 --> S2
+    S4 --> S3
+    S5 --> S4
+    S6 --> S1
+    S6 --> S2
+    S6 --> S3
+    S6 --> S4
+    S6 --> S5
+```
+
+### Workspace Crate Boundaries
 
 ```mermaid
 flowchart LR
-  Core["cadence-core<br/>Material graph · 22 PatternKinds · :mini<br/>11-Module Rack · Pure DSP · v1 Presets"]
-  Formats["cadence-formats<br/>Feature-gated format codecs<br/>Clean-room RBS importer (feature: rbs)"]
-  Engine["cadence-engine<br/>64-frame sub-block AudioEngine · ModularVoice<br/>MixerEngine · PDC · 32f · Audio Rec · Parallel Stems"]
-  App["cadence-app<br/>Pure zero-IO controller · HostIo · param_ops<br/>4-tier input · Audio|MIDI Devices · FrameView"]
-  Gui["cadence-gui<br/>wgpu Metal/Vulkan/DX12 · glyphon · WGSL SDF<br/>Shared cable_graph · Semantic Theme · HeadlessGpu"]
-  Host["cadence (bin)<br/>CLI · Unified Outcome dispatcher · Native dialogs<br/>CPAL in/out + MIDI · --render-kit · --ctl socket"]
+    Core["cadence-core\nDomain · Evaluator · Score\nPure DSP · Audio Codecs\n(ZERO serde)"]
+    Engine["cadence-engine\nSub-block RT Audio\nVoice & Rack Router · PDC\n(ZERO serde)"]
+    App["cadence-app\nPure Headless Controller\nLenses · Overlays · FrameView\n(ZERO serde / ZERO I/O)"]
+    Gui["cadence-gui\nwgpu · Textureless Slug\nTheme Tokens · HitMap · Pointer\n(ZERO serde)"]
+    Formats["cadence-formats\nDisk Persistence DTOs\nExternal Importers/Exporters\n(owns disk serde)"]
+    Host["cadence (bin)\nCLI · HostSession · CoreHostIo\nWire RPC / --ctl / MCP · HW I/O\n(owns wire serde)"]
 
-  Formats --> Core
-  Engine --> Core
-  App --> Core
-  App --> Formats
-  Gui --> App
-  Gui --> Core
-  Host --> App
-  Host --> Engine
-  Host --> Formats
-  Host --> Gui
-  Host --> Core
+    Engine --> Core
+    App --> Core
+    Gui --> App
+    Formats --> Core
+    Host --> App
+    Host --> Engine
+    Host --> Formats
+    Host --> Gui
+    Host --> Core
 ```
 
-### `crates/core` (`cadence-core`)
-Single source of truth for the domain model and pure DSP — zero audio I/O, MIDI I/O, GUI, or third-party song-format importer dependencies.
-- **Material & timing:** `v1` `Project` graph (`material/`), 22 composable `PatternKind` variants, inline `:mini` notation (`mini.rs`), stateless SplitMix64 evaluator with fractional sub-step timing (`evaluate.rs`), flat `ScoreWindow` (`score.rs`), rolling-window ring compiler (`live.rs`), and crash-safe Take journal (`take.rs`).
-- **Pure DSP (`dsp/`):** 16 zero-allocation composable DSP modules (`math`, `gain`, `biquad`, `noise`, `osc`, `env`, `filter`, `saturate`, `lofi`, `resonator`, `sampler_voice`, `dynamics`, `chorus`, `delay`, `reverb`, `resample`) plus the `StereoEffect` trait (`process_block`, `is_quiet`, `advance_silent_frames`) and exhaustive contract test suite (`contract_tests.rs`).
-- **Rack, mixer & assets:** Unified Eurorack `rack/` (11 orthogonal modules, bipolar cables, Kahn `CompiledZoneGraph` with `z-1` feedback, 32 zones, 8 choke groups, 4 bare `RackTemplate`s), universal sample decoding with RIFF `smpl`/`inst` metadata (`sampler.rs`), 8-FX nested-group `mixer.rs`, 8×16 `macros.rs`, external `presets.rs` and `filter_patterns.rs`, `midi_map.rs`, `bundle.rs`, `store.rs`, and `config.rs`.
-
-### `crates/formats` (`cadence-formats`)
-Feature-gated third-party song-format importers and exporters behind a format-agnostic façade (`supported_import_formats`, `import_bytes_with_presets`, `import_file_with_presets`). Currently houses the clean-room ReBirth `rbs/` importer behind `feature = "rbs"`, constructing strictly public `cadence_core::material::Project` values with zero runtime hooks into `cadence-core` or `cadence-engine`.
-
-### `crates/engine` (`cadence-engine`)
-Real-time lock-free audio orchestration composing `cadence_core::dsp::*` exclusively — never duplicating DSP math.
-- **Sub-block audio runtime (`audio/`):** Event-split 64-frame sub-block `Engine` (`engine.rs`), zero-alloc 256-slot sub-step `StepScheduler` (`scheduler.rs`), 256-voice pool (`voice_pool.rs`, `voices.rs`) of heap-boxed `ModularVoice` (`modular_voice/`), 128-byte cache-line-isolated `Shared` atomics (`shared.rs`), CPAL device/hot-plug runtime preserving transport step across reconfigures (`runtime.rs`), lock-free SPSC audio input monitoring & 24-bit WAV capture (`input.rs`), and work-stealing parallel offline stem export (`render.rs`).
-- **Mixer & PDC (`mix_engine.rs`):** Dense active channel/effect/duck lists, causal topological `Group → Group` routing, lookahead `Limiter` Plugin Delay Compensation (`pdc_lines`), silent/muted channel sleeping, Option A off-RT `PreparedEffect` / `Box<ActiveEffect>` slots with pre-sized off-RT retirement queues (`0` bytes across unused slots), 32-bit float metering (`hot` vs. Master `clipped`), and `CheckedAllocator` zero-RT-allocation proofs.
-
-### `crates/app` (`cadence-app`)
-Pure zero-I/O headless session controller. `Cargo.toml` depends only on `anyhow`, `cadence-core`, `cadence-formats` (feature-gated `rbs`), `serde`, and `serde_json`.
-- Routes all filesystem/library/preset/config/take I/O through `HostIo` (`CoreHostIo` on disk, `MemoryHostIo` in tests), all `ParamAddress` handling through `param_ops.rs`, and effective Macro/Modulation resolution through `view/live_params.rs`.
-- Implements the 4-tier direct keyboard router (`input/`), 3-tab Eurorack Rack controller (`rack.rs`), unified `Audio | MIDI` Devices deck (`devices.rs`, `midi/`), 24-bit WAV recording (`recording.rs`), Fuzzy Action Palette (`palette.rs`), Preset & Filter Groove browsers, Song Properties, Mini-Notation Editor, File Hub, and immutable `FrameView` projection (`view/`).
-
-### `crates/gui` (`cadence-gui`)
-Pure native GPU renderer (`winit` + `wgpu` + `skrifa` + WGSL Slug/SDF/scope/bloom shaders in `gpu/`) consuming `FrameView` and `&Theme`.
-- Embeds the cross-platform app icon (`icon.rs`) and hermetic 2-family `Intel One Mono` + `JetBrains Mono` Regular (400) & Bold (700) textureless Slug vector typography.
-- Shares `decks/cable_graph.rs` across the Signal Graph and Rack Patchbay, renders into one painter-ordered `DisplayList` with balanced clip stacks and zero hardcoded RGBA outside `theme.rs`, and provides `HeadlessGpu` (`headless.rs`) for automated Metal/Vulkan GPU regression tests.
-
-### `src/` (`cadence`)
-Thin host binary owning CLI & `cadence ctl` parsing (`main.rs`), one authoritative `Outcome` dispatcher (`src/host/mod.rs`) shared across GUI, `--script`, `--stdio`, and `--ctl`, native OS dialogs, CPAL/midir host threads (`src/host/gui.rs`), `--render-kit`, `--import-rbs`, script runners, and the `--ctl` remote-control Unix socket (`src/host/ctl.rs`).
+| Crate | Owns | Hard Firewall (Forbidden Dependencies) |
+| :--- | :--- | :--- |
+| **`crates/core`** (`cadence-core`) | Pure musical domain algebra, validated domain primitives, stateless node evaluator, flat `ScoreWindow` compiler, **all pure composable DSP**, sample/RIFF binary codecs, and bounded atomic byte I/O helpers. | Zero `serde` / `serde_json`, zero audio/MIDI/OS-windowing backends, zero GUI, zero third-party song-format importers. |
+| **`crates/engine`** (`cadence-engine`) | Real-time lock-free audio orchestration, voice pool, Rack/bus router with PDC, CPAL/midir streaming, SPSC capture/monitor/tap rings, and deterministic parallel offline WAV/stem rendering. | Zero `serde`, zero duplicated DSP math (composes `cadence-core::dsp` exclusively), zero RT heap allocations, locks, unbounded channels, or panics. |
+| **`crates/app`** (`cadence-app`) | Pure zero-I/O headless session controller: `Document` undo/coalescing, live performance/audition/take state, BSP Lens layout, self-contained Lens controllers, composable `OverlayStack`, pure Rust commands & pointer ops, MIDI/recording coordination, and immutable `FrameView` projection. | Zero `serde` / `serde_json`, zero `cadence-formats`, zero direct filesystem/env/audio/MIDI/GPU access (all external I/O passes through typed domain methods on `HostIo`). |
+| **`crates/gui`** (`cadence-gui`) | Native `wgpu`/`winit` GPU renderer, textureless `Slug` vector text (`skrifa` outlines + WGSL shaders), semantic `&Theme` token system, shared scene widgets, 3-layer painter-ordered `DisplayList`, co-emitted `HitMap`, and pointer controller. | Zero `serde`, zero domain mutation outside `App` pointer/command entry points, zero peeking into internal `App`/`Project` state beyond `FrameView` + `HitMap`, zero raw RGBA literals outside `theme.rs`. |
+| **`crates/formats`** (`cadence-formats`) | **All on-disk persistence and external song-format codecs:** native Cadence project, bundle, preset, filter-groove, MIDI-profile, config, and `.take.jsonl` `serde` DTOs, plus feature-gated third-party importers/exporters (e.g., clean-room ReBirth `.rbs`, future `.mid` SMF). | Zero runtime hooks into `core`, `engine`, `app`, or `gui`; constructs strictly validated public `cadence-core` domain values at the codec boundary. |
+| **`src/`** (`cadence`) | Thin host binary: CLI, unified `HostSession` driver across interactive GUI and headless modes, `HostIo` implementation bridging `cadence-formats` to `cadence-app`, native dialogs, hardware audio/MIDI host threads, and the **wire RPC / `--ctl` / `cadence mcp` protocol codec**. | Zero domain rules, DSP math, or layout logic; translates wire DTOs cleanly onto pure `cadence-app` / `cadence-engine` operations. |
 
 ---
 
-## Core Architectural Invariants
+## 2. Core Architectural Pillars
 
-1. **Single Pure Evaluator & Fractional Sub-Step Timing (`crates/core/src/evaluate.rs`):**
-   Offline WAV rendering, the rolling 64-bar ring window (`LIVE_RING_BARS = 64`), and GPU UI projection evaluate patterns through `evaluate_notes_into` and `det_hash`, preserving exact fractional `offset ∈ [0.0, 1.0)` timing.
-2. **Native Flat `ScoreWindow` & Compile-Time Invariance (`crates/core/src/score.rs`, `material/mutate.rs`):**
-   `Project::compile()` and `compile_live_window()` emit a flat `ScoreWindow` directly consumed by `Engine` and `MixerEngine`. In-place sound edits use `patch_score_sound` without recompiling patterns. Rack mutations protect each zone's singular `Out` module and atomically prune stale references; mixer/effect edits enforce `ChannelKind` and `EffectKind` invariance.
-3. **Single Mathematical DSP Source of Truth (`crates/core/src/dsp/`) & Strict Value Rule:**
-   All synthesis, filter, EQ, waveshaping, dynamics, spatial, pan, and fader math lives once in `cadence_core::dsp::*` and is composed by both `cadence-engine` and `cadence-app::view`. Unmodulated parameters read native patch values directly with zero normalize/denormalize round-trips.
-4. **Zero Audio-Thread Allocations, 64-Frame Sub-Blocks & Unclipped 32-Bit Float Chain (`crates/engine/`):**
-   Callbacks split cleanly on step boundaries, sub-step events, and control ticks (`<= 64` frames, zero added latency). Active `MixerEngine` inserts own off-RT prepared `Box<ActiveEffect>` instances retired strictly off-RT via `AtomicBoxSlot<ProjectPublication>`; `Shared` isolates hot thread-owned atomics and SPSC cursors on 128-byte cache lines. Internal buses preserve unrestricted float headroom (`hot` when `> 1.0`); `clipped` fires strictly on Master post-fader `> 1.0` or non-finite samples anywhere, and `[-1.0, 1.0]` clamping happens strictly at final DAC/WAV output.
-5. **Bounded Authoritative Capacities & Bounded I/O:**
-   Every collection carries validated hard caps (`2048` bars/patterns, `16` instruments/lanes, `32` Rack zones, `24` modules and `64` cables per zone, `24` mixer channels, `24` FX devices, `8` Macros × `16` bindings, `128` filter grooves). Disk reads enforce `store::read_bounded`, bounded directory scans, and atomic writes.
-6. **Single Clock, Bit-Identical Take Parity & Crash-Safe Journal:**
-   Real-time playback, offline WAV/parallel stem export, bounce resampling, `cadence ctl listen`, and recorded take rendering share one `Engine` + `MixerEngine` + `ScoreWindow` pipeline. Armed takes (`tr`, default OFF) stream off-thread through `TakeJournalSink` (`crates/core/src/take.rs`).
-7. **Zero-I/O Controller & Theme-Tokenized GPU Presentation:**
-   `cadence-app` routes all external I/O through `HostIo`; `cadence-gui` draws strictly from `&Theme` tokens into one painter-ordered `DisplayList` with balanced clip stacks.
+### 2.1 Retained Material Graph & Unified Rack-as-Channel
+- **Musical definitions outlive clips:** Saved songs store addressable `Node`s (5 source generators, live sparse `Variation`s, and 18 composable `TransformOp`s in a bounded DAG), reusable `Section`s and `SectionInstance`s, layered sheets (`Song → Section → Instance → Live`), and inherited Conductor/Voice context — never flattened clip copies.
+- **Unified Rack-as-Channel:** Every audio/CV signal strip in Cadence is a **`Rack`** terminating in a mandatory **`Out` strip** (gain with `+6 dB` console headroom, unity-normalized equal-power stereo balance, mute/solo live flags, sends, output target, lane-triggered ducking, metering):
+  - **Voice Racks (instruments)** hold `1..=32` polyphonic/monophonic `Zone`s (each running a modular per-voice graph of sources, modulators, and processors) summing into a rack-level stereo processor/modulator chain and terminal `Out`. Multiple arrangement `Lane`s may target the same Voice Rack (e.g., separate Kick/Snare/Hat lanes driving one multi-zone Drum Kit Rack).
+  - **Bus, Return, and Master Racks** hold `0` voice zones: routed or sent stereo audio feeds straight into the same rack-level processor/modulator graph (so modulating a Return reverb with an LFO or sidechaining a Filter on a Drum Bus works natively with zero special cases) and terminates in `Out`.
+  - **The Mixer Lens is a view, not a separate domain engine:** It projects every Rack's terminal `Out` strip, sends, meters, quick processor summary, and routing wires side by side under one uniform model.
+
+### 2.2 Edge Quarantine of `serde` & Pure Rust Internal Operations
+- **`serde` lives strictly in System 6 (`cadence-formats` for disk files; `src/host/protocol` for wire RPC/CTL/MCP).**
+- Internal domain structs (`cadence-core`), audio runtime telemetry (`cadence-engine`), controller commands/pointer operations (`cadence-app`), and scene views (`cadence-gui`) are **pure Rust types**.
+- Internal controller flows never construct serialized wire RPC enums or carry JSON patch quirks (`Option<Option<T>>`, `#[serde(untagged)]`, RPC query variants). Wire DTOs deserialize at the host edge (`#[serde(deny_unknown_fields)]`), convert via `TryFrom<Dto> -> Result<Domain>`, and dispatch onto pure Rust controller methods and transactional `Edit` commits.
+- **`HostIo` speaks domain types:** `cadence-app` requests typed domain snapshots (`Project`, `InstrumentPreset`, `UserConfig`, `ImportedProject`) from `HostIo`; the production host delegates serialization to `cadence-formats`, while in-memory tests store pure domain values directly without touching JSON.
+
+### 2.3 Single Point of Truth for Domain Math & Parameters
+- **Pure DSP SPOT (`cadence-core::dsp`):** Every oscillator, filter, envelope, waveshaper, dynamics gain computer, spatial processor, meter ballistic, pan law, fader taper, dB conversion, waveform peak/RMS binning, and PCM quantization lives once in `cadence-core::dsp` and is composed by both `cadence-engine` and `cadence-app` visualizers.
+- **Universal `EntityRef` and `ParamRef` / `ParamSpec`:**
+  - One closed **`EntityRef`** identifies any addressable object in a song (Song, Section, Instance, Node, Lane, Placement, Rack, Zone, Module, Cable, Pin, Send, Duck, Macro) so generic verbs (`Rename`, `Delete`, `Duplicate`, `Bypass`, `Mute`, `Solo`, `Audition`, `Inspect`, `Links`) are implemented once rather than across N×M per-entity functions.
+  - One closed **`ParamRef`** paired with a single authoritative **`ParamSpec`** contract (range, taper/law, unit, default, parse, format, normalize/denormalize, nudge, reset, capabilities: automatable vs. structural) powers inspectors, inline value entry, radial sculpt/bind petals, MIDI Learn, Live CC recording, Macros, Modulations, and Section/Instance value pins.
+- **Single 5-Tier Parameter Precedence:** One pure resolver computes effective parameter values (`Live Ride → Direct Modulation → Section/Instance Pin → Macro Fan-Out → Written Constant`) for both score compilation and live UI readouts, preserving the strict **Value Rule** (unmodulated parameters read native values directly with zero normalize/denormalize round-trips).
+
+### 2.4 Real-Time Audio Safety & 32-Bit Float Headroom
+- **Unclipped 32-bit float internal chain:** Zero hidden post-master saturation or soft-clipping. Internal float buses latch informational `hot` (`> 1.0`); `clipped` fires strictly on Master post-fader `> 1.0` or non-finite samples anywhere. Clamping to `[-1.0, 1.0]` happens strictly at the final DAC conversion and PCM WAV export boundaries.
+- **Zero audio-thread allocations, locks, or panics:** Event-split 64-frame sub-blocks, pre-sized off-RT retirement queues, lock-free atomics isolated on 128-byte cache lines, heap-boxed large structs for debug stack safety, and zero locks/allocations in both audio data and stream error callbacks.
+- **Single engine across all outputs:** Real-time playback, live speaker tap, bounce resampling, parallel offline WAV/stem export, and replayable `.take.jsonl` rendering run through the same evaluation, compilation, and DSP pipeline.
 
 ---
 
-## Further Reading
+## 3. Target Subsystem Architecture for `cadence-app` & `cadence-gui`
 
-- [Decks, Keymap & Interaction Specification](docs/spec/decks-and-interaction.md)
-- [Material & Timing Specification](docs/spec/material-and-timing.md)
-- [DSP & Audio Engine Specification](docs/spec/dsp-and-audio-engine.md)
-- [Protocols & Remote Control (`--ctl`) Specification](docs/spec/protocols.md)
-- [Design Decisions](docs/design-decisions.md)
-- [Verification & Testing](docs/verification.md)
+Core and engine stay compact because their abstractions are narrow and compiler-checked. To eliminate god-structs, giant `match` monoliths, and scattered magic numbers in the controller and renderer, `cadence-app` and `cadence-gui` organize around **five strict subsystem contracts**:
+
+### 3.1 Session Decomposition (No `App` God-Struct)
+`App` acts strictly as a **thin root session facade** coordinating cohesive, privately encapsulated sub-controllers rather than holding dozens of flat fields and 35 `impl App` monoliths:
+
+| Sub-Controller | Exclusive Ownership |
+| :--- | :--- |
+| **`Document`** | Authored `Project`, `LiveFlags`, monotonic ID allocator, atomic `EditTx` commit, reference pruning, undo/redo history with explicit gesture coalescing, dirty tracking, and compiled `ScoreWindow` invalidation. |
+| **`LiveSession`** | Single authoritative transport clock (`Timeline`), live lane overrides, live parameter rides, staging buffer, unified mutually exclusive **`Audition`** state machine (`ScoreAudition` vs. `VoiceAudition`), and armed `TakeSession`. |
+| **`CaptureSession`** | Hardware MIDI port/profile state, 1-key `MidiLearn` across all `ParamRef` families, live note/CC/macro recording, smart macro feedback, and 24-bit audio input monitoring/recording. |
+| **`Workspace`** | BSP tiling tree of freely dockable, pinnable, zoomable **Lenses**, workspace presets (`Compose`, `Sound Design`, `Mix`, `Song Map`), navigation trail, and `Follow`/`Pin` synchronization. |
+| **`OverlayStack`** | Ordered stack of active transient/modal overlays (radials, popovers, sheets, pickers, confirms) with uniform input routing, Escape unwinding, dirty/unsaved confirmation guards, and automatic `PreviewSession` rollback. |
+| **`AssetCatalog`** | Bounded sample library, decoded waveform cache, external preset catalog, and external filter-groove bank loaded through `HostIo`. |
+
+### 3.2 Self-Contained Lenses & `FocusContext` / `HoverContext`
+- Each open tiled **Lens** (`Arrange`, `Pattern`, `Rack`, `Mixer`, `Sample`, `Macros`, `Bank`, `Graph`, `Take`, `Devices`, `Output`, or entity inspector) **owns its own typed viewport, scroll, zoom, tab, and selection state**.
+- Switching focus between tiles changes only the active tile ID — **never unpacking or repacking focused state into global `App` fields**.
+- Lenses expose a uniform **`FocusContext` / `HoverContext`** query returning `{ entity: Option<EntityRef>, param: Option<ParamRef>, musical_scope }` so global verbs (`Rename`, `Delete`, `Audition`, `Reset`, `Bind`, `MIDI Learn`, `Quantize`, `Pin`) compose cleanly without deck-specific switch ladders.
+
+### 3.3 Composable `OverlayStack` Primitives (Zero Bespoke Modal Loops)
+Everyday creation is **zero-modal** (direct clicks, double-click to create/place, inline `+ Lane` / `+ New`, compact single-line `InlineRename`). Every remaining overlay composes from **three reusable primitives** on `OverlayStack` instead of per-modal state machines or flattened multi-pane draft wizards:
+
+1. **`FilterPicker<T>`:** Searchable filter list with category tabs, keyboard + wheel/pointer scroll, and optional revision-guarded **`PreviewSession`** (transactional live audio preview with guaranteed zero-trace rollback on cancel, rejecting stale rollback if revision diverged). Powers Action Palette, Preset Browser, Groove Browser, Sample Browser, Entity/Param Pickers, and File Hub browsing.
+2. **`PropertySheet` / `InlineEntry`:** Driven directly by `ParamSpec` / typed field descriptors (scalar, toggle, choice, entity reference, validated text) — sharing the exact same parsing, validation, and formatting rules as inline controls. Powers Song Properties, Settings, inline exact value/rename entry, and compact configuration sheets (e.g., Export/Bounce/Record).
+3. **`OverlayCard` / `Confirm`:** Lightweight non-scrolling cards (`Confirm` with target-aware save/discard actions — distinguishing project saves from take saves — `Help`, `Inspect`, and `Radial` marking menus).
+
+### 3.4 Complete `Theme` Token Surface & Shared Scene Primitives (`cadence-gui`)
+- **All visual tokens live exclusively on `&Theme`:**
+  - `surface` (L0–L4 elevation), `glass`, `border`, `text`, `accent`, `meter`, `tracks` (zero hardcoded RGBA anywhere else).
+  - **`font: FontTokens`** — scaled 6-step ramp (`title`, `body`, `small`, `caption`, `micro`, `nano`); **arithmetic on font sizes (`font.small - 1.5`) is forbidden**.
+  - **`space: SpaceTokens`** — scaled spacing rhythm (`xs`, `sm`, `md`, `lg`, `gap`, `row_h`, `pill_h`) derived from `UiMetrics` (never inventing freehand `3.5`/`4.5`/`6.0 * s` formulas per file).
+  - **`radii`, `stroke`, `glow`, and semantic tint/dim helpers** — polarity-aware across `CadenceDark`, `MidnightNeon`, and `StudioLight` (replacing arbitrary `dimmed(c, 0.37)` and freehand alpha/glow floats).
+- **Shared scene primitives live once in `crates/gui/src/widgets/`:** `RotaryDial`, `Pill` / `PillStrip`, `ControlRow` / `ScrollList`, `StereoMeter` / `GrMeter`, `Oscilloscope` / `SampleWaveform`, `ResponsePlot`, `TimeGrid`, `CableGraph`, `OverlaySheet`, and `RadialHalo`. Lenses compose these primitives rather than re-drawing raw quads or re-implementing dials, meters, or grouped-list rows.
+- **One scaled `Geometry` per Lens:** Each complex Lens computes one `Geometry::compute(area, theme)` struct shared by rendering and co-emitted `HitMap` regions so measurement, rendering, and hit-testing cannot drift across `85%`–`150%` `ui_scale`.
+- **3-layer `DisplayList` with scoped clipping:** `Base → BaseFloat → Overlay` emitted in exact painter's order. Clip stack manipulation is exposed strictly through a scoped `dl.with_clip(rect, |dl| ...)` closure so unbalanced clips are impossible to construct.
+
+### 3.5 Strict `FrameView` + `HitMap` → `PointerOp` Boundary
+- `cadence-gui` renders from immutable `(&FrameView, &Theme)` and co-emits typed `HitTarget` regions into `HitMap`.
+- Pointer click, hover, scroll, and drag handlers are **modular per-domain handlers** (implementing a cohesive interaction/drag trait rather than one 3,000-line `match`) that read **strictly from `FrameView` + `HitMap`** — never reaching into `app.project()` or `app.view_state()`.
+- All interaction constants (drag sensitivities, deadzones, slop, zoom step, snap thresholds) live in one authoritative table (scaled by `ui_scale` for screen-space distances) and all musical/parameter bounds come directly from `cadence-core` domain constants.
+- Every state mutation flows through typed `PointerOp` / command entry points on `App` (with explicit drag-gesture begin/end bracketing for undo coalescing).
+
+---
+
+## 4. Idiomatic Rust Enforcement (Compiler Over Meta-Tests)
+
+Rules written only as prose drift over time, and fragile meta-tests that regex-parse source files create maintenance noise without fixing root causes. Cadence relies on **Rust's type system, module privacy, traits, and Cargo dependency boundaries** to get SPOT, DRY, and safety *for free*:
+
+1. **Workspace `Cargo.toml` firewalls:** Keep `serde`, `serde_json`, audio/MIDI backends, and format crates out of `core`/`engine`/`app`/`gui` dependency manifests so boundary leaks cannot compile.
+2. **Parse, don't validate (validated newtypes & structural types):** Encode invariants in types (`Bpm`, `EntityName<N>`, `TimeSignature`, `NoteGate`, mandatory `out: OutStrip` field on every `Rack`) with private fields and fallible constructors at the edge so invalid values cannot propagate through memory or require scattered defensive clamps.
+3. **Encapsulation through private fields & scoped APIs:** Make low-level escape hatches private (`DisplayList::push_clip`/`pop_clip` private behind `with_clip`; `Color::rgb`/`rgba` private to `theme.rs`; `Document` mutations private behind validated `commit`; `App` sub-controller internals private behind cohesive methods).
+4. **Cohesive traits over open match ladders:** Use narrow, closed traits (`StereoEffect`, `VoiceModule`, `HostIo`, `OverlaySurface`, `LensController`, `DragSession`) so adding a new effect, rack module, lens, overlay, or drag interaction requires implementing the complete contract at compile time.
+5. **Exhaustive `match` without silent `_ =>` catch-alls:** On closed domain enums (`ParamRef`, `EntityRef`, `ModuleKind`, `EffectKind`, `TransformOp`, `ConfirmAction`), match exhaustively so introducing a new variant forces every consumer (compiler, undo coalescer, MIDI feedback, radial builder, visualizer) to handle it explicitly.
+6. **Single metadata tables for sibling variants:** Drive range, unit, formatting, parsing, nudging, and capability queries from one declarative table per enum (`ParamSpec`, `ChoiceEnum`, `Binding<Command>`) instead of duplicating parallel `match` arms across files.
+7. **Heap-boxed real-time ownership & deterministic tests:** Box large audio structures (`MixerEngine`, voice pools, delay lines, active effects) and verify real-time invariants with targeted contract suites (`CheckedAllocator` zero-RT-alloc proofs, exhaustive `StereoEffect` / `ModularVoice` matrices, audio signal hygiene, and headless GPU visual tests across `85%`/`100%`/`150%` `ui_scale` and dark/light themes) rather than brittle source-scanning tests.

@@ -214,4 +214,4 @@ cadence ctl listen --live 4.0 --out /tmp/speaker-tap.wav
 
 ---
 
-> **Go deeper:** Read the [Arrangement Space Spec](../spec/arrangement-space.md), [Decks & Interaction Spec](../spec/decks-and-interaction.md), [Material & Timing Spec](../spec/material-and-timing.md), [DSP & Audio Engine Spec](../spec/dsp-and-audio-engine.md), [Protocols Spec](../spec/protocols.md), [Design Decisions](../design-decisions.md), and [Verification & Testing](../verification.md), or return to the [User Guide Home](README.md).
+> **Go deeper:** Read [Architecture](../../ARCHITECTURE.md), the [Arrangement Space Spec](../spec/arrangement-space.md), [Lenses & Interaction Spec](../spec/lenses-and-interaction.md), [Design System](../spec/design-system.md), [Material & Timing Spec](../spec/material-and-timing.md), [DSP & Audio Engine Spec](../spec/dsp-and-audio-engine.md), [Protocols Spec](../spec/protocols.md), and [Verification & Testing](../verification.md), or return to the [User Guide Home](README.md).

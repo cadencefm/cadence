@@ -16,14 +16,13 @@
 
 # Specifications
 
-- [Decks, Keymap & Interaction](spec/decks-and-interaction.md)
 - [Arrangement Space](spec/arrangement-space.md)
 - [Material & Timing](spec/material-and-timing.md)
 - [DSP & Audio Engine](spec/dsp-and-audio-engine.md)
+- [Lenses & Interaction](spec/lenses-and-interaction.md)
+- [Design System](spec/design-system.md)
 - [Protocols & Persistence](spec/protocols.md)
 
 # Engineering
 
-- [Design System](DESIGN_SYSTEM.md)
-- [Design Decisions](design-decisions.md)
 - [Verification & Testing](verification.md)

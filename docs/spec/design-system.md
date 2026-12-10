@@ -1,0 +1,153 @@
+# Cadence Design System
+
+Canonical visual language, theme token contract, typography and scaling rules, chrome budget, and core widget anatomy for `cadence-gui`. Every Lens, chrome bar, widget, overlay, and theme token must conform to this specification.
+
+> **Related specifications:** [Architecture](../../ARCHITECTURE.md) · [Lenses & Interaction](lenses-and-interaction.md) · [Arrangement Space](arrangement-space.md) · [DSP & Audio Engine](dsp-and-audio-engine.md)
+
+---
+
+## 1. Visual Philosophy, Elevation & Theme Token Contract
+
+Cadence is a precision musical instrument: calm architectural structure supporting high-clarity live musical signal.
+
+### 1.1 Quiet Structure, Loud Signal
+- **Structure stays neutral.** Tile frames, inactive tabs, resting module cards, tree cards, resting pills, and split gutters use muted neutral hairline borders (`border.hairline` / `border.subtle`).
+- **Color is reserved for musical meaning and active state:**
+  1. **Active focus, hover, or drag:** Only the focused tile border, active tab, aimed radial petal, or hovered/dragged control illuminates with an accent rim or surface lift.
+  2. **Musical signal & data:** Notes, clips, waveforms, filter curves, envelope shapes, meters, playhead, and active modulation arcs carry semantic color.
+  3. **Health & destructive states:** Clipping, audio overload, missing assets, and destructive actions.
+- **No competing outlines:** Never wrap all inactive tabs, resting cards, or resting items in full-saturation colored borders simultaneously. Identify resting cards with a `2px`–`3px` edge accent bar, colored dot, or tinted value readout while keeping the outer border neutral.
+
+### 1.2 Five-Level Elevation Ramp
+All colors derive strictly from `&Theme`, preserving WCAG contrast and visual hierarchy across dark (`CadenceDark`, `MidnightNeon`) and light (`StudioLight`) polarities:
+
+| Level | Surface Role | Usage |
+| :--- | :--- | :--- |
+| **L0 — Recessed Well** | `surface.recessed` | Workspace gutter backdrop, 2D plot wells, piano-roll grid canvas |
+| **L1 — Tile Surface** | `surface.canvas` | Tile body container, docked rails (`MATERIAL`, `§ FORM`) |
+| **L2 — Elevated Card / Header** | `surface.header` / `surface.elevated` | Global bars, tile headers, resting module cards, tree cards |
+| **L3 — Interactive Control** | `pill_colors` / dial caps | Resting pills, knob caps, clip bodies |
+| **L4 — Floating Overlay** | `glass` + `overlay_scrim` | Radial menus, compact popovers, Action Palette, File Hub, library browsers, Help |
+
+### 1.3 Complete `&Theme` Token Discipline
+`crates/gui/src/theme.rs` is the sole owner of color, contrast, typography, spacing, stroke, radius, and glow tokens. Widgets and Lenses never synthesize visual tokens ad hoc:
+
+- **Zero hardcoded RGBA / hex outside `theme.rs`:** Color construction is private to `theme.rs`; WGSL shaders and widgets receive only linear colors resolved from `&Theme`.
+- **Polarity-aware blending:** Opacity lifts, dimming, scrims, and hardware LED/pad fills adapt through `&Theme` methods aware of dark vs. light polarity (`StudioLight` never receives raw dark-mode alphas or unadapted hardware LED fills). Active pills and tabs always use the contrast-checked foreground returned by `theme.pill_colors(...)` rather than painting raw accent text over tinted backgrounds.
+- **Complete token surface on `&Theme`:**
+  - **Typography (`font: FontTokens`):** 6-step scaled ramp (`title`, `body`, `small`, `caption`, `micro`, `nano`). **Arithmetic on font sizes (e.g. `theme.font.small - 1.5`) is forbidden** — choose the semantic step directly.
+  - **Spacing (`space: SpaceTokens`):** Scaled spacing rhythm (`xs`, `sm`, `md`, `lg`, `gap`, `row_h`, `pill_h`) derived from `UiMetrics` rather than inventing freehand pixel gaps per file.
+  - **Radii, Stroke & Glow (`radii`, `stroke`, `glow`):** Named border widths (`hairline`, `focus`, `accent`), corner radii (`panel`, `card`, `badge`, `pill`), and glow intensities (`none`, `subtle`, `active`) replace arbitrary inline floats.
+
+---
+
+## 2. Typography, `Slug` GPU Vector Text & Global UI Scaling
+
+### 2.1 100% Textureless `Slug` GPU Vector Pipeline
+- `skrifa` is used **exclusively** for OpenType table parsing, em-normalized metric extraction (`FontMetrics`), and quadratic Bézier outline extraction (`crates/gui/src/font.rs`).
+- **100% of on-screen text and vector icons render through the textureless `Slug` WGSL GPU vector shader** (`crates/gui/src/gpu/slug.wgsl`). Zero bitmap font atlases or CPU glyph rasterization fallbacks are permitted.
+- Embedded dual-monospace families (`Intel One Mono`, `JetBrains Mono`) provide natural tabular alignment for timecodes (`009.1.1`), BPM (`128.0`), dB (`-4.2`), Hz (`2.3k`), and ms (`280ms`), with programming ligatures disabled so operators always render literally.
+
+### 2.2 Micro-Copy & Discoverability Discipline
+- **Zero inline shortcut walls inside Lens bodies or chrome.** Never spend rows inside Arrange, Pattern, Rack, Mixer, Bank, Sample, Take, or Devices listing static keyboard instructions. Discoverability belongs in visual affordances (knob arcs, white gate-handle dots, `+`/`▸`/`×` glyphs, cursor shapes), the live contextual bottom echo bar, and the `?` Help overlay.
+- **Zero cryptic bare-letter badges.** Every visible pill or toggle must be immediately self-explanatory. Group harmonic/transform operations (`P / L / R`, chords, quantize, subdivide) inside contextual radials with full labels rather than unexplained single-letter buttons.
+
+### 2.3 Global UI Scaling Contract (`1.0×` Baseline Rule)
+Every pixel dimension in this specification is a **`1.0×` (`100%`) logical baseline**. Every renderer, overlay, and pointer overlay MUST honor the global `ui_scale` (`0.85..=1.50`) and active `FontFamily`:
+
+- **MUST scale proportionally via `Theme` (`font`, `space`, `scale_px` / `UiMetrics`):**
+  - All font sizes, character advances, and line heights.
+  - Global top/bottom chrome heights, tile headers, rail widths (`MATERIAL` tree, Arrange lane gutter, `§ FORM`), strip heights (Transform strips, `VEL` lane), Mixer strip widths, rotary dial radii, radial orbit & capsule dimensions, overlay row heights, pill dimensions, internal card paddings, and screen-space pointer thresholds (marking deadzone, port snap radius, drag slop).
+  - **Viewport-ratio caps, never arbitrary narrow unscaled ceilings:** Chrome bars, rails, and overlays clamp against viewport proportions so compact windows at `150%` remain usable without arbitrary fixed pixel ceilings crushing `150%` text or controls.
+  - **Live pointer overlays receive the same scaled `&Theme`** as the underlying frame (never an unscaled `1.0×` default theme).
+- **Intentionally scale-invariant:**
+  - Structural `1px` hairline borders, `1px` gridlines, and `2px`–`3px` edge accent bars remain crisp logical strokes rather than thickening into blurry multi-pixel bands at `150%`.
+- **Single scaled geometry per Lens:** Each Lens computes one scaled `Geometry` struct shared by measurement, drawing, and co-emitted `HitMap` bounds so layout and hit-testing cannot diverge across `85%`, `100%`, and `150%`.
+- **Verification rule:** GUI layout and widget changes must be visually verified via headless Metal/Vulkan GPU captures across **`85%`, `100%`, and `150%` `ui_scale`** and both dark and light themes (`StudioLight`).
+
+Baseline spacing rhythm at `1.0×`: `6px` tile gap · `8–10px` card internal padding · `4–6px` control gap · `6px` panel/card corner radius (`radii.panel`) · full pill (`h/2`) for top-bar presets & compact toggles · `3px`–`4px` for square keycap badges.
+
+---
+
+## 3. Workspace Chrome Budget (`1.0×` Baselines)
+
+### 3.1 Single-Row Global Top Studio Bar (`36px`)
+- **Left:** `CADENCE` mark · Play/Pause · Rec · compact **Transport Pill** (`009.1.1 · 128.0 BPM · D4 Minor · Loop` — clicking tempo/key/meter opens direct editing).
+- **Center:** Workspace Preset Pills (`Compose | Sound Design | Mix | Song Map` + `+ Tile`).
+- **Right:** Audio health badge (**shown only** on audio error, DSP overload, or XRUN — hidden when healthy) · compact stereo Master peak meter + dB readout (click opens Output/Devices details) · `[?]` Help pill.
+
+### 3.2 Single-Row Global Bottom Echo Bar (`24px`)
+- **Left:** Active mode/workspace pill (`STUDIO` / `JAM`).
+- **Middle:** Live 1-line contextual hover guidance and action feedback (e.g., last edit with undo hint, or hover affordance for the control under the pointer).
+- **Right:** Project name / dirty dot (`●`) clickable to open File Hub · compact Action Palette pill (`` ` / Cmd+K ``).
+
+### 3.3 Tile Header (`26px`)
+Strict 5-slot budget:
+1. `3px` semantic accent stripe.
+2. `[Lens ▾]` pill opening the Lens switcher.
+3. **Target Name** (at most one compact semantic tag such as `×3` linked count or meter; `R` opens single-line `InlineRename`).
+4. Optional single lens-specific rail toggle (e.g., `[Tree]` on Pattern, `[§ Form]` on Arrange).
+5. Right tile controls: `[Pin | Follow]` · `[+]` split · `[×]` close.
+
+---
+
+## 4. Core Widget Anatomy (Single Point of Truth)
+
+Every widget below is implemented **once** in `crates/gui/src/widgets/` and composed across all Lenses and overlays. Lenses never re-implement rotary dials, meters, response plots, or grouped modal rows inline.
+
+### 4.1 270° Rotary Dial
+- **Compact Device Dial (`r = 13–17px` at `1.0×` — Rack cards, Transform bars, FX & Sample controls):**
+  - Recessed circular cap with neutral hairline border (accent rim only on hover/active drag).
+  - 270° track (`7:30` to `4:30`), semantic value arc (bipolar sweeps from `12:00` with center detent tick), crisp outer-rim position dot (never crossing centered text).
+  - **Compact formatted value centered inside the ring** (provided by `cadence-app`/`cadence-core` formatting — never re-parsed in `cadence-gui`); **short parameter label cleanly centered below**.
+  - **Modulation / Macro indication:** Live modulation draws as a violet arc overlay along the ring; active macro/MIDI/curve bindings display a **`4px` violet corner dot** in the top-right of the dial cell — never prepending binding tags into narrow label slots. Full binding details appear in the bottom echo bar on hover and in the `Q` / `Right-Click` Bind Pie.
+- **Hero Dial (`r = 22–30px` at `1.0×` — Macros Lens, Expanded Module Stage):** Same geometry scaled up with full formatted value inside and parameter name + binding subtitle cleanly below.
+
+### 4.2 Rack Module & Processor Card (Macro Circuit & Drill-In)
+- **Resting frame:** L2 card surface, `6px` radius, neutral `1px` `border.hairline`, and a `2px` colored top accent stripe (no bright 4-sided neon outline when idle).
+- **Clean 2D plot well:** L0 recessed background, crisp waveform/Bode/ADSR/transfer curve precomputed from `cadence-core::dsp`, interactive white control handle dot(s), and **zero floating scope insets occluding module curves**.
+- **Control footer:** Comfortably spaced rotary dials/switches sized via the shared dial widget.
+- **Circuit wiring:** Circular left-in / right-out port jacks connected by quiet cubic Bézier signal/CV cables (highlighting on hover, selection, or active drag; `z-1` feedback cables arc-length dashed).
+
+### 4.3 Mixer `Out` Strip & Routing Gutter
+- **Uniform Rack `Out` strip:** Every Rack (`Voice`, `Bus`, `Return`, `Master`) projects one consistent strip: top identity/color bar, compact processor/FX slot chips, parallel send slots, stereo pre/post meter with peak hold + `0 dB` hairline + `hot`/`clip` LEDs, console power-taper fader (`+6 dB` headroom, `0.0 dB` detent at `75%`), pan dial, and `[M]` / `[S]` micro-buttons.
+- **Selective routing cables:** Bottom routing gutter draws Bezier cables strictly for the selected or hovered strip (avoiding permanent visual spaghetti across large projects).
+
+### 4.4 Arrange Clips, Lane Gutter & `§ Form` Rail
+- **Lane headers:** `3px` lane color stripe, lane title, target Rack subtitle, rounded `[M]` / `[S]` micro-buttons (neutral when off; amber `M` / cyan `S` when active), compact stereo meter bar, and an inline **`+ Lane`** button docked below the last lane row.
+- **Placement clips:** Rounded translucent tinted body (`~18%` lane accent over L1), `2px` solid top accent bar, quiet `1px` neutral hairline border (brightening on hover/selection), crisp title + `×N` linked-reuse badge, and inline musical preview (melodic contour polyline, drum hit density bars, or value curve).
+- **`§ Form` rail:** Collapsible section strip above the timeline showing reusable section blocks, pass counts, and jump/inspect affordances.
+
+### 4.5 Pattern Lens — `MATERIAL` Tree Rail, Piano Roll & Phrase Bloom Halo
+- **`MATERIAL` Tree Rail (`176px` at `1.0×`, collapsible):**
+  - Header: `▾ MATERIAL` toggle + **`+ New`** (standalone root material) + **`+ Branch`** (non-destructive child transform/variation).
+  - Continuous vertical connector spine linking `UPSTREAM` → `ACTIVE` → `BRANCHES` cards, with neutral borders on resting stages, focused accent border strictly on the active stage, and live `×N` / `→N` fan-out badges.
+- **Piano Roll Notes:**
+  - **Pill-rounded notes (`radius = min(h/2, 6px)`)** with dual-layer rendering: faint translucent step-slot silhouette (`~16%` opacity) + solid filled gate capsule (`~88%` opacity, velocity-modulated) + crisp **right-edge white gate-handle dot (`r = 2.5px` at `1.0×`)** indicating quantized tail drag.
+  - Subtle scale-degree row tinting, quiet bar/beat gridlines, thin Bézier melodic pitch-contour filament, tuplet brackets (`╰3╯`), and synced bottom `VEL` lollipop stem strip.
+- **Opt-In On-Canvas `Phrase Bloom` Continuation Halo:**
+  - 9-petal circular continuation halo anchored near the focused note with quiet neutral capsules, clear pitch preview (`F4 · Step ↑`), subtle dashed orbit guide, and selective hover/active highlight.
+
+### 4.6 Unified Dwell-Free Capsule Radial
+- **Visual anatomy:**
+  - Calm full-viewport scrim (`~40%` dark / `~18%` light) + subtle **dashed** orbital guide ring.
+  - **Crown cleanly above the outer top petal** (`orbit_top - crown_h - space.md`) displaying breadcrumb trail `Target ▸ Sub-Ring` and inline `= <buf>▏` exact entry — never colliding with petals.
+  - **Circular center hub (`r = 18px` at `1.0×`, scaled):** hollow **dashed** cancel circle (switching to rose `×` when cursor retreats inside deadzone) on root rings; solid circular cyan `[←]` Back button on sub-rings.
+  - **Aiming ray:** Clean straight amber (inside deadzone) → emerald (armed) vector ray with glowing cursor tip dot.
+  - **Uniform capsules (`~152px × 38px` at `1.0×`, `8–10px` radius):** Lifted opaque elevated fill, **inset `3px` left vertical semantic color strip** (sculpt amber, primary cyan, sub-ring/transform violet, destructive red), and a **subtle semantic-tinted `1px` resting border** so capsules carve cleanly out from busy backgrounds; **only the aimed/hovered petal illuminates** with a bright accent rim, tinted lift, and subtle glow.
+  - **Sculpt parameter petals:** Embed a **mini 270° circular arc gauge** (`r = 10px` at `1.0×`, with inner violet live-modulation arc) on the left of the capsule for uniform ring symmetry and cohesion with rotary dials.
+
+### 4.7 Unified Scrollable Overlay Sheet (`OverlaySheet`)
+- All Tier 2 and Tier 3 modal overlays compose one shared scrollable sheet primitive supporting `SinglePane` and `SplitPane` (`Earned-Split`) layouts:
+  - Consistent scaled header (title, optional category/tab strip with overflow handling, close affordance), scrollable inner viewport with synchronized thumb/track scrollbar and wheel/trackpad scrolling, wrapped subtitles that never clip descenders, and pointer-first action buttons (`Load`, `Audition`, `Save`, `Fork`, `Cancel`).
+  - Zero per-overlay custom grouped-row renderers or duplicated scroll math.
+
+---
+
+## 5. `DisplayList` Z-Order & GPU Pipeline Contract
+
+- **Three ordered layers:** `Base` (tiled Lenses & chrome) → `BaseFloat` (floating HUDs/badges bloomed cleanly above base text) → `Overlay` (crisp, bloom-free modals, radials, and popovers above scrim).
+- **Single painter's order:** Quads (`sdf_quad.wgsl`), curves/waveforms (`scope.wgsl`), and `Slug` vector text (`slug.wgsl`) emit into one ordered command stream per layer, coalescing adjacent same-kind, same-clip batches while preserving exact draw order.
+- **Scoped clipping only:** Clip pushes are exposed exclusively via scoped closure API (`dl.with_clip(rect, |dl| ...)`) so unbalanced clip stacks are unrepresentable.
+- **3-stage HDR render pass (`Rgba16Float`):** Main + selective emissive MRT pass → half-resolution separable Gaussian bloom (`bloom.wgsl`) → additive composite + crisp `Overlay` layer.
+- **Settling event loop:** Live rendering stays active while audio/visual telemetry or animations are active and always renders one final settling frame on `active → idle` transition so meters and playheads rest cleanly.

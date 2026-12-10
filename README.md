@@ -1,8 +1,8 @@
 # Cadence
 
-**A keyboard-driven musical studio in one native binary — where synths, drum kits, studio effects, audio recording, and stage performance share one linked musical graph.**
+**A modeless, bimanual musical studio in one native binary — where synths, drum kits, studio effects, audio recording, and stage performance share one linked musical graph.**
 
-Built on a native `wgpu` GPU canvas (`Metal` / `Vulkan` / `DX12`) and a zero-allocation 32-bit float audio engine, Cadence keeps musical relationships connected instead of flattening them into copy-paste clips. Edit one chord in a progression and your pads, stabs, arpeggios, and bassline follow in lockstep while you ride macros, shape effects, and launch lane overrides on bar boundaries.
+Built on a native `wgpu` GPU canvas (`Metal` / `Vulkan` / `DX12`) with textureless `Slug` vector typography and a zero-allocation 32-bit float audio engine, Cadence keeps musical relationships connected instead of flattening them into copy-paste clips. Edit one chord in a progression and your pads, stabs, arpeggios, and bassline follow in lockstep while you ride macros, shape modular racks, and launch lane overrides on bar boundaries.
 
 > Documentation & user guide: **[cadence.fm](https://cadence.fm)** (built directly from `docs/`).
 
@@ -47,15 +47,15 @@ cargo run --release -- --empty
 
 ## What's Inside
 
-### Modal Keyboard Workflow
+### Modeless Bimanual Lenses & Direct Manipulation
 
-A declarative, conflict-checked keymap keeps navigation and editing cleanly separated across every deck and modal so you can sculpt fast without accidental edits:
+A freely tiled BSP workspace of pinnable **Lenses** (`Compose | Sound Design | Mix | Song Map`) pairs direct pointer manipulation with stationary left-hand verbs and dwell-free capsule radials:
 
-- **Navigate safely (`NORMAL`)** with `h/j/k/l` (`H/L` tabs/chips/sections, `{`/`}` bars, `w`/`b` groups/events) — 100% mutation-safe.
-- **Sculpt & reorder (`EDIT` via `e` … `Esc`)** on the home row (`h/l` fine / `H/L` coarse, `j/k` rows or pitch/value/lane, `J/K` reorder/octave, `Backspace` reset, `Enter` exact values) across decks and modals (`Settings`, `Song Properties`, `Export`), plus interactive Pattern sub-step editing (`O`, `s`, `(`/`)`, `n`/`N`, `v`/`V`).
-- **Perform live (`Alt`)** from any mode (`Alt+1..0` sections, `Alt+q..p` lanes, `Alt+m/s/x/c`, `Alt+Enter`).
-- **Jump anywhere** via `g<key>` / `Ctrl+<key>` decks, `&`/`gl` Links, `/` search, `?` searchable help, or the **Fuzzy Action Palette** (`:` / `Ctrl+Shift+p`).
-- Full reference: [Quick Tour](docs/guide/01-quick-tour.md) · [Decks & Keymap Spec](docs/spec/decks-and-interaction.md).
+- **Direct manipulation everywhere:** Drag rotary dials, faders, clips, piano-roll notes, quantized gate handles, 2D curve points, and modular patch cables directly with `Shift` fine precision (`0.1×`) and `Alt+Click` reset.
+- **Zero-modal creation:** Double-click an empty Arrange lane to create and place a pattern, click `+ Lane` to add a lane and Voice Rack, click `+ New` / `+ Branch` in Pattern's `MATERIAL` tree rail, and press `R` for inline rename.
+- **Dwell-free Capsule Radials & Phrase Bloom:** `Right-Click` / `Q` opens contextual marking and sculpt pies (`G`/`T`/`V`/`Z` for navigation, transport, view, and layout); `Middle-Click` toggles on-canvas `Phrase Bloom` melodic continuation.
+- **Perform live (`Alt`) & search anywhere:** `Alt+1..0` / `Alt+q..p` / `Alt+m/s/x/c` / `Alt+Enter` for live performance, `Cmd/Ctrl+J` for Jam Mode, `` ` `` / `Cmd+K` for the Action Palette, and `?` for searchable Help.
+- Full reference: [Lenses & Interaction Spec](docs/spec/lenses-and-interaction.md) · [Design System](docs/spec/design-system.md).
 
 ### Modular Rack & Preset Library
 
@@ -79,7 +79,7 @@ An unclipped 32-bit float console feeds native effects, nested buses, and dual i
 
 Musical material stays linked and composable from first sketch to stage set:
 
-- **Retained node algebra & sub-step editing:** Compose melodies, chords, arps, Euclidean rhythms, ratchets, swings, per-note `Control` locks, and live `Variation`s from shared sources — and sculpt fractional sub-step flams, triplets, and micro-timing directly in Pattern `Mode::Edit` (`O`, `s`, `(`/`)`, `n`/`N`, `v`/`V`, or Palette `"Set Note Sub-Step Offset"`).
+- **Retained node algebra & sub-step editing:** Compose melodies, chords, arps, Euclidean rhythms, ratchets, swings, per-note `Control` locks, and live `Variation`s from shared sources — and sculpt fractional sub-step flams, triplets, and micro-timing directly on the Pattern piano roll and via contextual `Q` / `Right-Click` pies.
 - **Song & per-section meters (`gP`):** Set the song **Time Signature** (and per-section/instance meter overrides) with proportional `BarMap` bar rulers and compound `/8` beat grouping.
 - **Perform & capture:** Launch lane overrides on bar boundaries from the Bank Launchpad (`gb`, `BankMode::Launch`) or **Jam Mode** (`gj`), batch multi-gesture drops in **Stage Mode** (`S`), fork from the playhead (`'`), and explicitly arm crash-safe performance **Takes** (`tr` / `gt`) to mark and keep ranges back into the arrangement.
 - Full reference: [Patterns & Algebra](docs/guide/02-patterns-and-algebra.md) · [Live Performance & Takes](docs/guide/07-performing-and-takes.md).
@@ -120,7 +120,7 @@ All captures below are `1440×860` Metal GPU renders driven by real-time 48 kHz 
 | --- | --- |
 | ![Iron Circuit Preset Browser](docs/screenshots/14-preset-browser.png) | ![Iron Circuit Rhythmic Filter](docs/screenshots/06-fx-filter-pcf.png) |
 
-| Pattern Sub-Step Edit Roll (`gp` · *Afterglow*) | Fuzzy Action Palette (`:` / `Ctrl+Shift+p` · *Afterglow*) |
+| Pattern Sub-Step Roll (*Afterglow*) | Fuzzy Action Palette (`` ` `` / `Cmd+K` · *Afterglow*) |
 | --- | --- |
 | ![Afterglow Pattern Sub-Step Edit Roll](docs/screenshots/08-pattern-substeps.png) | ![Afterglow Fuzzy Action Palette](docs/screenshots/16-action-palette.png) |
 
@@ -140,22 +140,20 @@ All captures below are `1440×860` Metal GPU renders driven by real-time 48 kHz 
 
 ---
 
-## Essential Shortcuts
+## Essential Controls
 
-Press **`?`** anywhere in Cadence for the tabbed, `/` searchable keymap reference (or see the full [Decks, Keymap & Interaction Spec](docs/spec/decks-and-interaction.md)).
+Press **`?`** anywhere in Cadence for the tabbed, `/` searchable reference (or see the full [Lenses & Interaction Spec](docs/spec/lenses-and-interaction.md)).
 
-| Keys | Action |
+| Input | Action |
 | --- | --- |
-| `h/j/k/l` · `H/L` · `{`/`}` · `w/b` | Navigate, switch tabs/chips/sections, jump bars & groups (100% mutation-safe) |
-| `e` … `Esc` (`h/l`, `H/L`, `j/k`, `J/K`, `Bksp`) | Enter `EDIT` mode: home-row sculpt, reorder, reset (`O`/`s`/`(`/`)`/`n`/`N`/`v`/`V` sub-step note edits) |
-| `Enter` / `i` *(Pattern Notes)* / `&` or `gl` | Open link or exact value entry · `i` Step Insert · `&`/`gl` Macro & Modulation Links |
-| `:` or `Ctrl+Shift+p` | Fuzzy Action Palette |
-| `Space` / `Home` / `\` / `tr` | Play/pause · stop · toggle loop · arm/disarm performance Take |
-| `ta` / `tA` / `ti` / `E` *(Sample)* | Toggle 24-bit WAV recording · Record dialog · input monitor · Offline WAV edits |
-| `ga` `gp` `gw` `gb` `gm` `gi` `gk` `gt` `gG` `gd` `go` | Jump to any deck (`Ctrl+a/p/b/m/i/k/t/g/d/o`) |
-| `gP` `gf` `B` `P` `g,` `n` | Song Properties (incl. Time Signature) · File Hub · Samples · Presets · Settings · New |
-| `gj` / `S` / `Alt+1..0` / `Alt+q..p` / `Alt+m/s/x/c` | Jam Mode · Stage Mode · universal `Alt` live performance layer |
-| `M` / `R` / `z1`..`z4` / `zz` | MIDI Learn · MIDI Rec · Workspace layouts · Zoom deck |
+| `Drag` · `Shift+Drag` · `Alt+Click` | Direct sculpt on dials, faders, notes, gate handles, clips, and curves · `0.1×` fine precision · reset / release live value |
+| `Right-Click` / `Q` · `G` · `T` · `V` · `Z` | Dwell-free contextual, Go/Lens, Transport, View, and Layout capsule radials |
+| `` ` `` or `Cmd/Ctrl+K` | Fuzzy Action Palette |
+| `R` · `D` · `X` · `W` · `S` · `A` · `0` | Hover-first rename, duplicate, delete, mute/bypass, solo, audition, reset |
+| `Double-click` lane · `+ Lane` · `+ New` / `+ Branch` | Zero-modal creation for patterns, lanes/racks, and derived materials |
+| `Middle-Click` *(Pattern Notes)* | Toggle on-canvas `Phrase Bloom` melodic continuation halo |
+| `Space` · `Home` · `\` | Play/pause · stop · toggle loop |
+| `M` · `R` *(MIDI)* · `Cmd/Ctrl+J` · `Alt+1..0` / `Alt+q..p` | 1-key MIDI Learn · live MIDI recording · Jam Mode · universal `Alt` live performance |
 
 ---
 
@@ -193,5 +191,5 @@ See [CLI, Scripting & Remote Control](docs/guide/08-cli-scripting-and-live-ctl.m
 ## Documentation & Contributing
 
 - **User Guide ([cadence.fm](https://cadence.fm)):** [Overview](docs/guide/README.md) · [Quick Tour](docs/guide/01-quick-tour.md) · [Patterns & Algebra](docs/guide/02-patterns-and-algebra.md) · [Instruments & Assets](docs/guide/03-instruments-and-assets.md) · [Mixing, FX & Routing](docs/guide/04-mixing-fx-and-routing.md) · [Macros & Modulation](docs/guide/05-macros-and-modulation.md) · [Audio & MIDI](docs/guide/06-devices-audio-and-midi.md) · [Live Performance & Takes](docs/guide/07-performing-and-takes.md) · [CLI & `--ctl`](docs/guide/08-cli-scripting-and-live-ctl.md)
-- **Architecture & Specs:** [ARCHITECTURE.md](ARCHITECTURE.md) · [Arrangement Space](docs/spec/arrangement-space.md) · [Decks & Keymap](docs/spec/decks-and-interaction.md) · [Material & Timing](docs/spec/material-and-timing.md) · [DSP & Audio Engine](docs/spec/dsp-and-audio-engine.md) · [Protocols](docs/spec/protocols.md) · [Design Decisions](docs/design-decisions.md)
+- **Architecture & Specs:** [ARCHITECTURE.md](ARCHITECTURE.md) · [Arrangement Space](docs/spec/arrangement-space.md) · [Material & Timing](docs/spec/material-and-timing.md) · [DSP & Audio Engine](docs/spec/dsp-and-audio-engine.md) · [Lenses & Interaction](docs/spec/lenses-and-interaction.md) · [Design System](docs/spec/design-system.md) · [Protocols](docs/spec/protocols.md)
 - **Development:** [CONTRIBUTING.md](CONTRIBUTING.md) · [Verification & Testing](docs/verification.md) · [Issues & Roadmap](https://github.com/cadencefm/cadence/issues) · [MIT License](LICENSE)
