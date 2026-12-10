@@ -61,6 +61,11 @@ pub(super) fn cursor_for_target(target: HitTarget, frame: &FrameView) -> Pointer
             | PatternHit::NoteBar { .. }
             | PatternHit::RhythmPad { .. }
             | PatternHit::SourceChip { .. }
+            | PatternHit::TreeToggle(_)
+            | PatternHit::TreeNode { .. }
+            | PatternHit::BranchButton { .. }
+            | PatternHit::TransformBypass { .. }
+            | PatternHit::TransformModeCycle { .. }
             | PatternHit::ComposeToggle
             | PatternHit::GhostsToggle
             | PatternHit::HarmonyOp(_)
@@ -68,9 +73,9 @@ pub(super) fn cursor_for_target(target: HitTarget, frame: &FrameView) -> Pointer
             | PatternHit::TupletOption(_) => PointerCursorKind::Pointer,
             PatternHit::TupletBackdrop => PointerCursorKind::Default,
             PatternHit::NoteResizeRight { .. } => PointerCursorKind::EwResize,
-            PatternHit::VelocityStem { .. } | PatternHit::ValuePoint { .. } => {
-                PointerCursorKind::NsResize
-            }
+            PatternHit::VelocityStem { .. }
+            | PatternHit::ValuePoint { .. }
+            | PatternHit::TransformDial { .. } => PointerCursorKind::NsResize,
             PatternHit::ValueCanvas => PointerCursorKind::Crosshair,
             PatternHit::PianoRollBody => PointerCursorKind::Default,
         },
@@ -295,10 +300,37 @@ pub(super) fn find_arrange_view(frame: &FrameView) -> Option<&ArrangeDeckView> {
 }
 
 pub(super) fn find_pattern_view(frame: &FrameView) -> Option<&PatternDeckView> {
-    frame.decks.iter().find_map(|d| match &d.view {
-        DeckView::Pattern(v) => Some(v),
-        _ => None,
+    frame
+        .decks
+        .iter()
+        .find(|d| d.focused)
+        .and_then(|d| match &d.view {
+            DeckView::Pattern(v) => Some(v),
+            _ => None,
+        })
+        .or_else(|| {
+            frame.decks.iter().find_map(|d| match &d.view {
+                DeckView::Pattern(v) => Some(v),
+                _ => None,
+            })
+        })
+}
+
+pub(super) fn find_pattern_view_for_tile(
+    frame: &FrameView,
+    tile: Option<TileId>,
+) -> Option<&PatternDeckView> {
+    tile.and_then(|id| {
+        frame
+            .decks
+            .iter()
+            .find(|d| d.id == id)
+            .and_then(|d| match &d.view {
+                DeckView::Pattern(v) => Some(v),
+                _ => None,
+            })
     })
+    .or_else(|| find_pattern_view(frame))
 }
 
 pub(super) fn find_instrument_view(frame: &FrameView) -> Option<&InstrumentDeckView> {
@@ -456,7 +488,8 @@ pub(super) fn is_target_draggable(target: HitTarget, frame: &FrameView) -> bool 
             | PatternHit::NoteResizeRight { .. }
             | PatternHit::VelocityStem { .. }
             | PatternHit::ValuePoint { .. }
-            | PatternHit::ValueCanvas,
+            | PatternHit::ValueCanvas
+            | PatternHit::TransformDial { .. },
         )
         | HitTarget::Sample(
             SampleHit::WaveformCanvas
@@ -469,6 +502,9 @@ pub(super) fn is_target_draggable(target: HitTarget, frame: &FrameView) -> bool 
             | SampleHit::SliceFlag(_),
         )
         | HitTarget::Object(ObjectHit::OrbitPhaseHandle { .. }) => true,
+        HitTarget::Pattern(PatternHit::PianoRollBody) => {
+            find_pattern_view(frame).is_some_and(pattern_view_can_edit_notes)
+        }
         HitTarget::Rack(RackHit::ControlRow(_))
         | HitTarget::Effect(EffectHit::ControlRow(_))
         | HitTarget::Object(ObjectHit::ControlRow(_)) => {
@@ -724,6 +760,12 @@ pub(super) fn primary_param_for_hit(
             slot: MixerSlot::Send(send_idx),
         }) => resolve_mixer_send_param(channel, send_idx, app, frame).map(|(addr, _)| addr),
         HitTarget::Macros(MacroHit::Dial(index)) => Some(ParamAddress::Macro { index }),
+        HitTarget::Pattern(PatternHit::TransformDial { node_id, param }) => {
+            Some(ParamAddress::Node {
+                node: node_id,
+                param,
+            })
+        }
         HitTarget::Rack(RackHit::PatchbayCable { cable_id }) => find_instrument_view(frame)
             .and_then(|inst| match &inst.visual {
                 InstrumentVisualView::Rack(r) => Some(ParamAddress::Cable {
@@ -875,7 +917,7 @@ pub(super) fn build_hovered_context(
                         })
                     })
                 }
-                PatternHit::SourceChip { node_id } => {
+                PatternHit::SourceChip { node_id } | PatternHit::TreeNode { node_id, .. } => {
                     Some(HoveredEntity::PatternSource { node_id })
                 }
                 _ => None,

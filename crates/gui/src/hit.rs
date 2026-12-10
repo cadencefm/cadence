@@ -8,7 +8,7 @@
 use crate::display::Rect;
 use crate::widgets::primitives::eval_cubic_bezier;
 use cadence_app::layout::{DeckKind, SplitAxis, SplitId, TileId, WorkspacePreset};
-use cadence_app::view::{ChannelRef, DevicesTab, MixerSlot, RackTab};
+use cadence_app::view::{ChannelRef, DevicesTab, MixerSlot, NodeParam, RackTab};
 
 /// Coarse chord sample count bracketing all local minima along a quadratic Bézier curve.
 const QUAD_BEZIER_COARSE_SAMPLES: usize = 16;
@@ -96,6 +96,12 @@ pub enum PatternHit {
     ValuePoint { index: usize },
     ValueCanvas,
     SourceChip { node_id: u64 },
+    TreeToggle(TileId),
+    TreeNode { tile: TileId, node_id: u64 },
+    BranchButton { tile: TileId, node_id: u64 },
+    TransformDial { node_id: u64, param: NodeParam },
+    TransformBypass { node_id: u64 },
+    TransformModeCycle { node_id: u64 },
     ComposeToggle,
     GhostsToggle,
     HarmonyOp(u8),

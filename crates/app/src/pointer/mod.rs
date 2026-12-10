@@ -304,6 +304,11 @@ pub enum PointerOp {
         step: usize,
         midi: u8,
     },
+    PaintPatternNote {
+        step: usize,
+        midi: u8,
+        gate: f32,
+    },
     DeletePatternNote {
         step: usize,
         midi: u8,
@@ -339,6 +344,28 @@ pub enum PointerOp {
     },
     OpenSourceNode {
         node_id: Id,
+    },
+    SelectPatternNodeInTile {
+        tile: TileId,
+        node_id: Id,
+    },
+    BranchPatternNode {
+        tile: Option<TileId>,
+        node_id: Id,
+        preset: crate::radial::BranchPatternPreset,
+    },
+    ToggleTransformBypass {
+        node_id: Id,
+    },
+    CycleTransformMode {
+        node_id: Id,
+    },
+    ClearPattern {
+        node_id: Id,
+    },
+    ClearPatternPitchRow {
+        node_id: Id,
+        midi: u8,
     },
     ActivatePatternComposePetal {
         index: usize,
@@ -589,6 +616,7 @@ fn is_coalesced_drag_op(op: &PointerOp) -> bool {
             | PointerOp::ResizeArrangePlacement { .. }
             | PointerOp::MovePatternNote { .. }
             | PointerOp::MovePatternMultiNotes { .. }
+            | PointerOp::PaintPatternNote { .. }
             | PointerOp::SetPatternNoteGate { .. }
             | PointerOp::SetPatternNoteVelocity { .. }
             | PointerOp::SetValuePoint { .. }

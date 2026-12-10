@@ -1214,6 +1214,334 @@ impl App {
         Ok(out)
     }
 
+    /// Paint a free polyphonic note at `(step, midi)` with `gate` (stacking onto any existing
+    /// voices without overwriting other pitches) or update that voice's gate during a continuous
+    /// click-drag-to-paint gesture, coalesced under `key` into a single Undo step.
+    pub(crate) fn paint_step_note_with_gate_and_key(
+        &mut self,
+        step: usize,
+        midi: u8,
+        gate: f32,
+        key: document::CoalesceKey,
+    ) -> Result<Outcome> {
+        ensure!(gate.is_finite(), "Gate must be finite");
+        let clamped_gate = gate.clamp(
+            cadence_core::music::MIN_GATE_STEPS,
+            cadence_core::music::MAX_GATE_STEPS,
+        );
+        self.suspend_follow();
+        let max_step = self.current_length().saturating_sub(1);
+        self.cursor = step.min(max_step);
+        if !self.can_edit_current_node_notes() {
+            self.clamp_note_voice();
+            self.status = "Derived material is read-only · open a source or freeze to edit".into();
+            return Ok(Outcome::default());
+        }
+        let mut events = self.current_notes()?;
+        let (root_midi, scale) = self.editing_key();
+        let voices = step_voices_sorted_in_key(root_midi, scale, &events);
+        if let Some(existing) = voices.iter().find(|v| v.midi == midi) {
+            write_slot_gate(&mut events, existing.slot, clamped_gate)?;
+            let out = self.commit_step_coalesced_with_key(events.clone(), key, true)?;
+            self.retrack_slot(&events, existing.slot);
+            return Ok(out);
+        }
+        let pitch = self.pitch_for_midi(midi);
+        let step_u32 = self.cursor as u32;
+        let target_slot = if events.is_empty() {
+            events.push(
+                NoteEvent::note(step_u32, pitch)
+                    .with_velocity(DEFAULT_VELOCITY)
+                    .with_gate(clamped_gate),
+            );
+            StepVoiceSlot::Event(0)
+        } else {
+            ensure!(
+                events[0].chord.len() < MAX_CHORD_TONES,
+                "Event already has maximum {} chord voices",
+                MAX_CHORD_TONES + 1
+            );
+            events[0].chord.push(cadence_core::music::ChordTone {
+                pitch,
+                velocity: DEFAULT_VELOCITY,
+                gate: clamped_gate,
+            });
+            StepVoiceSlot::Chord {
+                event: 0,
+                tone: events[0].chord.len() - 1,
+            }
+        };
+        let mut out = self.commit_step_coalesced_with_key(events.clone(), key, true)?;
+        self.attach_note_audition(&mut out, midi, DEFAULT_VELOCITY);
+        self.retrack_slot(&events, target_slot);
+        Ok(out)
+    }
+
+    /// Create a non-destructive child `Apply` or `Variation` branch wired to `node_id` via
+    /// `Action::CreateNode`, and inspect it inside `tile` (or the focused Pattern tile).
+    pub(crate) fn branch_pattern_node(
+        &mut self,
+        tile: Option<crate::layout::TileId>,
+        node_id: Id,
+        preset: crate::radial::BranchPatternPreset,
+    ) -> Result<Outcome> {
+        use crate::radial::BranchPatternPreset;
+        use cadence_core::material::{ArpMode, NodeBody, TransformOp};
+
+        let parent_name = self
+            .node(node_id)
+            .context("Source pattern missing")?
+            .display_name();
+        let (suffix, body) = match preset {
+            BranchPatternPreset::Variation => (
+                "Var",
+                NodeBody::Variation {
+                    base: node_id,
+                    changes: Vec::new(),
+                },
+            ),
+            BranchPatternPreset::TransposeUpOctave => (
+                "+12st",
+                NodeBody::Apply {
+                    op: TransformOp::Transpose { semitones: 12 },
+                    bypassed: false,
+                    main: node_id,
+                    side: Vec::new(),
+                },
+            ),
+            BranchPatternPreset::TransposeDownOctave => (
+                "-12st",
+                NodeBody::Apply {
+                    op: TransformOp::Transpose { semitones: -12 },
+                    bypassed: false,
+                    main: node_id,
+                    side: Vec::new(),
+                },
+            ),
+            BranchPatternPreset::Arp => (
+                "Arp",
+                NodeBody::Apply {
+                    op: TransformOp::Arp {
+                        mode: ArpMode::Up,
+                        rate: 2,
+                    },
+                    bypassed: false,
+                    main: node_id,
+                    side: Vec::new(),
+                },
+            ),
+            BranchPatternPreset::Shift => (
+                "Shift",
+                NodeBody::Apply {
+                    op: TransformOp::Shift { steps: 2 },
+                    bypassed: false,
+                    main: node_id,
+                    side: Vec::new(),
+                },
+            ),
+            BranchPatternPreset::Swing => (
+                "Swing",
+                NodeBody::Apply {
+                    op: TransformOp::Swing { amount: 0.18 },
+                    bypassed: false,
+                    main: node_id,
+                    side: Vec::new(),
+                },
+            ),
+            BranchPatternPreset::Chance => (
+                "Chance",
+                NodeBody::Apply {
+                    op: TransformOp::Chance {
+                        probability: 0.75,
+                        seed: 1,
+                    },
+                    bypassed: false,
+                    main: node_id,
+                    side: Vec::new(),
+                },
+            ),
+            BranchPatternPreset::Reverse => (
+                "Rev",
+                NodeBody::Apply {
+                    op: TransformOp::Reverse,
+                    bypassed: false,
+                    main: node_id,
+                    side: Vec::new(),
+                },
+            ),
+            BranchPatternPreset::Ratchet => (
+                "Ratchet",
+                NodeBody::Apply {
+                    op: TransformOp::Ratchet { count: 2 },
+                    bypassed: false,
+                    main: node_id,
+                    side: Vec::new(),
+                },
+            ),
+        };
+        let name = format!("{parent_name} · {suffix}");
+        let prev_max = self.doc.project().max_id();
+        let out = self.apply(Action::CreateNode {
+            name: Some(name.clone()),
+            body,
+        })?;
+        let created_id = self
+            .doc
+            .project()
+            .nodes
+            .iter()
+            .rev()
+            .find(|n| n.id > prev_max)
+            .map(|n| n.id);
+        if let Some(new_id) = created_id {
+            if let Some(tile_id) = tile {
+                self.select_pattern_node_in_tile(tile_id, new_id)?;
+            } else {
+                self.select_node(new_id)?;
+            }
+            self.status = format!("Branched {name} from {parent_name}");
+        }
+        Ok(out)
+    }
+
+    /// Toggle `bypassed` on an `Apply` transform node cleanly through `Action::SetNodeBypass`.
+    pub(crate) fn toggle_transform_bypass(&mut self, node_id: Id) -> Result<Outcome> {
+        let Some(node) = self.node(node_id) else {
+            return Ok(Outcome::default());
+        };
+        let NodeBody::Apply { bypassed, .. } = node.body else {
+            return Ok(Outcome::default());
+        };
+        self.apply(Action::SetNodeBypass {
+            node: node_id,
+            bypassed: !bypassed,
+        })
+    }
+
+    /// Cycle discrete transform mode (currently `ArpMode` on `TransformOp::Arp`).
+    pub(crate) fn cycle_transform_mode(&mut self, node_id: Id) -> Result<Outcome> {
+        use cadence_core::material::{ArpMode, NodeBody, TransformOp};
+
+        let Some(mut node) = self.node(node_id).cloned() else {
+            return Ok(Outcome::default());
+        };
+        let next_label = match &mut node.body {
+            NodeBody::Apply {
+                op: TransformOp::Arp { mode, .. },
+                ..
+            } => {
+                let idx = ArpMode::ALL.iter().position(|m| m == mode).unwrap_or(0);
+                let next = ArpMode::ALL[(idx + 1) % ArpMode::ALL.len()];
+                *mode = next;
+                next.label()
+            }
+            _ => return Ok(Outcome::default()),
+        };
+        let out = self.apply(Action::Edit {
+            edit: Edit::PutNode { node },
+        })?;
+        self.status = format!("Arp mode → {next_label}");
+        Ok(out)
+    }
+
+    /// Clear all authored notes/hits/breakpoints (or `Variation` step overrides) in one Undo step.
+    pub(crate) fn clear_pattern_node(&mut self, node_id: Id) -> Result<Outcome> {
+        let Some(mut node) = self.node(node_id).cloned() else {
+            return Ok(Outcome::default());
+        };
+        let name = node.display_name();
+        let changed = match &mut node.body {
+            NodeBody::Notes { events, .. } => {
+                let had = !events.is_empty();
+                events.clear();
+                had
+            }
+            NodeBody::Rhythm { steps } => {
+                let had = steps.iter().any(|&on| on);
+                steps.fill(false);
+                had
+            }
+            NodeBody::Values { points, .. } => {
+                let had = !points.is_empty();
+                points.clear();
+                had
+            }
+            NodeBody::Variation { changes, .. } => {
+                let had = !changes.is_empty();
+                changes.clear();
+                had
+            }
+            _ => {
+                self.status =
+                    "Derived transform cannot be cleared directly · edit its source".into();
+                return Ok(Outcome::default());
+            }
+        };
+        if !changed {
+            self.status = format!("{name} is already empty");
+            return Ok(Outcome::default());
+        }
+        let out = self.apply(Action::Edit {
+            edit: Edit::PutNode { node },
+        })?;
+        self.clear_pattern_multi_selection();
+        self.status = format!("Cleared {name} · Cmd/Ctrl+Z undoes");
+        Ok(out)
+    }
+
+    /// Clear every authored voice matching `midi` across all steps in a literal `Notes` node
+    /// (ideal for clearing a single drum row like Hi-Hats or Snare in one click).
+    pub(crate) fn clear_pattern_pitch_row(&mut self, node_id: Id, midi: u8) -> Result<Outcome> {
+        let Some(mut node) = self.node(node_id).cloned() else {
+            return Ok(Outcome::default());
+        };
+        let (root_midi, scale) = self.editing_key();
+        let prefers_flats = cadence_core::music::key_prefers_flats(root_midi, scale);
+        let NodeBody::Notes { events, .. } = &mut node.body else {
+            return Ok(Outcome::default());
+        };
+        let mut removed = 0usize;
+        let mut next_events = Vec::with_capacity(events.len());
+        for mut ev in events.drain(..) {
+            let main_matches = ev.pitch.midi(root_midi, scale) == midi;
+            let before_chords = ev.chord.len();
+            ev.chord
+                .retain(|ct| ct.pitch.midi(root_midi, scale) != midi);
+            removed += before_chords - ev.chord.len();
+            if main_matches {
+                removed += 1;
+                if let Some(promoted) = ev.chord.first().cloned() {
+                    ev.chord.remove(0);
+                    ev.pitch = promoted.pitch;
+                    ev.velocity = promoted.velocity;
+                    ev.gate = promoted.gate;
+                    next_events.push(ev);
+                }
+            } else {
+                next_events.push(ev);
+            }
+        }
+        if removed == 0 {
+            self.status = format!(
+                "No notes on {} to clear",
+                cadence_core::music::note_name_in_key(midi, prefers_flats)
+            );
+            return Ok(Outcome::default());
+        }
+        *events = next_events;
+        let out = self.apply(Action::Edit {
+            edit: Edit::PutNode { node },
+        })?;
+        self.clamp_note_voice();
+        self.clear_pattern_multi_selection();
+        self.status = format!(
+            "Cleared {removed} {} note{} · Cmd/Ctrl+Z undoes",
+            cadence_core::music::note_name_in_key(midi, prefers_flats),
+            if removed == 1 { "" } else { "s" }
+        );
+        Ok(out)
+    }
+
     /// Delete the voice matching `midi` at `step` (used by `Double-Click` on an existing note bar).
     pub(crate) fn delete_step_note_midi(&mut self, step: usize, midi: u8) -> Result<Outcome> {
         self.suspend_follow();

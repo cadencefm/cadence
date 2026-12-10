@@ -2439,3 +2439,318 @@ fn bsp_workspace_preset_gutter_resize_header_dock_and_tile_controls() {
     );
     assert_eq!(snapshot_frame(&app).decks.len(), 3);
 }
+
+#[test]
+fn pattern_material_tree_branch_transform_dials_and_free_polyphonic_paint() {
+    use cadence_app::layout::SplitAxis;
+    use cadence_app::view::NodeParam;
+    use cadence_app::BranchPatternPreset;
+    use cadence_core::material::{NodeBody, TransformOp};
+
+    let mut app = demo_app();
+    let theme = Theme::cadence_dark();
+    let mut ctrl = PointerController::new();
+
+    // Create a clean empty 16-step literal Notes pattern to exercise free polyphonic paint.
+    let prev_max = app.project().max_id();
+    app.apply(Action::CreateNode {
+        name: Some("Chord Idea".into()),
+        body: NodeBody::Notes {
+            length_steps: 16,
+            events: Vec::new(),
+        },
+    })
+    .unwrap();
+    let idea_id = app
+        .project()
+        .nodes
+        .iter()
+        .find(|n| n.id > prev_max)
+        .expect("created Chord Idea")
+        .id;
+    app.apply(Action::SelectNode { node: idea_id }).unwrap();
+    app.set_zoomed(true);
+
+    let f0 = snapshot_frame(&app);
+    let pat_tile = f0.focused;
+    let dl0 = build_display_list(&f0, 1440.0, 900.0, 1.0, &theme);
+    let roll = dl0
+        .hits()
+        .find_target(HitTarget::Pattern(PatternHit::PianoRollBody))
+        .expect("PianoRollBody hit")
+        .bounds;
+
+    // 1. Click-drag horizontally across empty PianoRollBody to paint a sustained note (>= 3 steps).
+    let step_w = roll.w / 16.0;
+    let y_a = roll.y + roll.h * 0.60;
+    let x_start = roll.x + step_w * 0.5;
+    let x_end = roll.x + step_w * 4.0;
+    ctrl.apply_synthetic_gesture(
+        SyntheticPointerGesture::Drag {
+            from_x: x_start,
+            from_y: y_a,
+            to_x: x_end,
+            to_y: y_a,
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+            steps: 6,
+        },
+        &mut app,
+        &f0,
+        dl0.hits(),
+    );
+    let first_events = match &app.project().node(idea_id).unwrap().body {
+        NodeBody::Notes { events, .. } => events.clone(),
+        _ => panic!("expected Notes body"),
+    };
+    assert_eq!(first_events.len(), 1);
+    assert!(
+        first_events[0].gate >= 3.5,
+        "click-drag across 4 steps must paint sustained duration, got {}",
+        first_events[0].gate
+    );
+
+    // Single Undo removes the entire swept paint gesture atomically.
+    app.apply(Action::Undo).unwrap();
+    assert!(matches!(
+        &app.project().node(idea_id).unwrap().body,
+        NodeBody::Notes { events, .. } if events.is_empty()
+    ));
+
+    // Re-paint pitch A (4 steps) and stack pitch B (~2 steps) on the EXACT same step 0!
+    ctrl.apply_synthetic_gesture(
+        SyntheticPointerGesture::Drag {
+            from_x: x_start,
+            from_y: y_a,
+            to_x: x_end,
+            to_y: y_a,
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+            steps: 5,
+        },
+        &mut app,
+        &f0,
+        dl0.hits(),
+    );
+    let f1 = snapshot_frame(&app);
+    let dl1 = build_display_list(&f1, 1440.0, 900.0, 1.0, &theme);
+    let roll1 = dl1
+        .hits()
+        .find_target(HitTarget::Pattern(PatternHit::PianoRollBody))
+        .expect("PianoRollBody hit")
+        .bounds;
+    let y_b = roll1.y + roll1.h * 0.35;
+    ctrl.apply_synthetic_gesture(
+        SyntheticPointerGesture::Drag {
+            from_x: roll1.x + step_w * 0.5,
+            from_y: y_b,
+            to_x: roll1.x + step_w * 2.0,
+            to_y: y_b,
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+            steps: 4,
+        },
+        &mut app,
+        &f1,
+        dl1.hits(),
+    );
+    let stacked = match &app.project().node(idea_id).unwrap().body {
+        NodeBody::Notes { events, .. } => events.clone(),
+        _ => panic!("expected Notes body"),
+    };
+    assert_eq!(
+        stacked.len(),
+        1,
+        "stacked polyphonic voices share step 0 event"
+    );
+    assert_eq!(
+        stacked[0].chord.len(),
+        1,
+        "painting at a different pitch on step 0 must stack an independent voice without overwriting"
+    );
+    assert!(
+        (stacked[0].gate - stacked[0].chord[0].gate).abs() >= 1.0,
+        "stacked voices retain independent painted durations ({} vs {})",
+        stacked[0].gate,
+        stacked[0].chord[0].gate
+    );
+
+    // 2. Clear Pitch Row removes only pitch A, keeping pitch B intact; Undo restores both.
+    let (root_midi, scale) = app.project().key_at(0);
+    let midi_a = stacked[0].pitch.midi(root_midi, scale);
+    app.apply_pointer_op(PointerOp::ClearPatternPitchRow {
+        node_id: idea_id,
+        midi: midi_a,
+    })
+    .unwrap();
+    let after_row_clear = match &app.project().node(idea_id).unwrap().body {
+        NodeBody::Notes { events, .. } => events.clone(),
+        _ => panic!("expected Notes body"),
+    };
+    assert_eq!(after_row_clear.len(), 1);
+    assert!(after_row_clear[0].chord.is_empty());
+    app.apply(Action::Undo).unwrap();
+
+    // 3. Click `+ Branch` in Material Tree header -> opens BranchPattern 8-petal radial.
+    let f_tree = snapshot_frame(&app);
+    let dl_tree = build_display_list(&f_tree, 1440.0, 900.0, 1.0, &theme);
+    let branch_btn = dl_tree
+        .hits()
+        .find_target(HitTarget::Pattern(PatternHit::BranchButton {
+            tile: pat_tile,
+            node_id: idea_id,
+        }))
+        .expect("Material Tree + Branch button")
+        .bounds
+        .center();
+    ctrl.apply_synthetic_gesture(
+        SyntheticPointerGesture::Click {
+            x: branch_btn[0],
+            y: branch_btn[1],
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &f_tree,
+        dl_tree.hits(),
+    );
+    assert!(
+        matches!(snapshot_frame(&app).overlay, Some(OverlayView::Radial(ref r)) if r.petals.len() == 8),
+        "clicking + Branch on Notes pattern must open 8-petal BranchPattern radial"
+    );
+    app.press_keys(["Esc"]).unwrap();
+
+    // Create a non-destructive Transpose +12 branch wired to `idea_id`.
+    app.apply_pointer_op(PointerOp::BranchPatternNode {
+        tile: Some(pat_tile),
+        node_id: idea_id,
+        preset: BranchPatternPreset::TransposeUpOctave,
+    })
+    .unwrap();
+    let f_branch = snapshot_frame(&app);
+    let branch_pv = find_pattern_view(&f_branch).expect("branched Pattern view");
+    let branch_id = branch_pv.node_id.expect("branched node id");
+    assert_ne!(branch_id, idea_id);
+    let tree = branch_pv
+        .material_tree
+        .as_ref()
+        .expect("MaterialTreeView projected");
+    assert!(
+        tree.upstream.iter().any(|u| u.id == idea_id),
+        "branched child must list parent Chord Idea in MaterialTree upstream"
+    );
+    let stage = branch_pv
+        .transform_stage
+        .as_ref()
+        .expect("TransformStageView projected for Apply node");
+    assert_eq!(stage.source_node_id, idea_id);
+    assert_eq!(stage.controls.len(), 1);
+    assert_eq!(stage.controls[0].param, NodeParam::Transpose);
+
+    // 4. Drag Transpose RotaryDial up -> changes semitones live; click Bypass -> toggles bypassed.
+    let dl_branch = build_display_list(&f_branch, 1440.0, 900.0, 1.0, &theme);
+    let dial_pt = dl_branch
+        .hits()
+        .find_target(HitTarget::Pattern(PatternHit::TransformDial {
+            node_id: branch_id,
+            param: NodeParam::Transpose,
+        }))
+        .expect("TransformDial hit target")
+        .bounds
+        .center();
+    ctrl.apply_synthetic_gesture(
+        SyntheticPointerGesture::Drag {
+            from_x: dial_pt[0],
+            from_y: dial_pt[1],
+            to_x: dial_pt[0],
+            to_y: dial_pt[1] - 40.0,
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+            steps: 5,
+        },
+        &mut app,
+        &f_branch,
+        dl_branch.hits(),
+    );
+    let semi_after = match &app.project().node(branch_id).unwrap().body {
+        NodeBody::Apply {
+            op: TransformOp::Transpose { semitones },
+            ..
+        } => *semitones,
+        other => panic!("expected Transpose Apply, got {other:?}"),
+    };
+    assert!(
+        semi_after > 12,
+        "dragging Transpose dial upward must increase semitones beyond +12, got {semi_after}"
+    );
+
+    let f_byp = snapshot_frame(&app);
+    let dl_byp = build_display_list(&f_byp, 1440.0, 900.0, 1.0, &theme);
+    let byp_pt = dl_byp
+        .hits()
+        .find_target(HitTarget::Pattern(PatternHit::TransformBypass {
+            node_id: branch_id,
+        }))
+        .expect("TransformBypass hit target")
+        .bounds
+        .center();
+    ctrl.apply_synthetic_gesture(
+        SyntheticPointerGesture::Click {
+            x: byp_pt[0],
+            y: byp_pt[1],
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &f_byp,
+        dl_byp.hits(),
+    );
+    assert!(app.project().node(branch_id).unwrap().body.is_bypassed());
+
+    // 5. Pin branched child, split sibling Pattern tile (tree auto-collapses), and navigate tile 2 to parent!
+    app.set_zoomed(false);
+    app.apply_pointer_op(PointerOp::ToggleTilePin(pat_tile))
+        .unwrap();
+    app.apply_pointer_op(PointerOp::SplitTile {
+        tile: pat_tile,
+        axis: SplitAxis::Horizontal,
+        kind: Some(DeckKind::Pattern),
+    })
+    .unwrap();
+    let f_split = snapshot_frame(&app);
+    let sibling_tile = f_split.focused;
+    assert_ne!(sibling_tile, pat_tile);
+    assert!(
+        !f_split
+            .decks
+            .iter()
+            .find(|d| d.id == sibling_tile)
+            .unwrap()
+            .show_tree,
+        "sibling Pattern tile starts with collapsed Material Tree"
+    );
+    app.apply_pointer_op(PointerOp::SelectPatternNodeInTile {
+        tile: sibling_tile,
+        node_id: idea_id,
+    })
+    .unwrap();
+    let f_dual = snapshot_frame(&app);
+    let tile1_node = f_dual
+        .decks
+        .iter()
+        .find(|d| d.id == pat_tile)
+        .and_then(|d| match &d.view {
+            DeckView::Pattern(p) => p.node_id,
+            _ => None,
+        });
+    let tile2_node = f_dual
+        .decks
+        .iter()
+        .find(|d| d.id == sibling_tile)
+        .and_then(|d| match &d.view {
+            DeckView::Pattern(p) => p.node_id,
+            _ => None,
+        });
+    assert_eq!(tile1_node, Some(branch_id), "pinned child stays locked");
+    assert_eq!(tile2_node, Some(idea_id), "sibling tile inspects parent");
+}

@@ -921,6 +921,20 @@ pub(super) fn dispatch_left_click(
                 }
                 return;
             }
+            HitTarget::Pattern(PatternHit::TransformDial { node_id, param }) => {
+                apply_op(
+                    app,
+                    PointerOp::OpenParamValueInput {
+                        address: ParamAddress::Node {
+                            node: node_id,
+                            param,
+                        },
+                    },
+                    outcome,
+                    redraw,
+                );
+                return;
+            }
             HitTarget::Pattern(PatternHit::NoteBar { step, midi, .. }) => {
                 apply_op(
                     app,
@@ -1586,6 +1600,50 @@ pub(super) fn dispatch_left_click(
             PatternHit::SourceChip { node_id } => {
                 apply_op(app, PointerOp::OpenSourceNode { node_id }, outcome, redraw);
             }
+            PatternHit::TreeToggle(tile) => {
+                apply_op(app, PointerOp::ToggleTileTree(tile), outcome, redraw);
+            }
+            PatternHit::TreeNode { tile, node_id } => {
+                apply_op(
+                    app,
+                    PointerOp::SelectPatternNodeInTile { tile, node_id },
+                    outcome,
+                    redraw,
+                );
+            }
+            PatternHit::BranchButton { tile, node_id } => {
+                apply_op(app, PointerOp::FocusTile(tile), outcome, redraw);
+                apply_op(
+                    app,
+                    PointerOp::OpenRadial {
+                        target: RadialTarget::BranchPattern {
+                            tile: Some(tile),
+                            node_id,
+                        },
+                        anchor_x: pos[0],
+                        anchor_y: pos[1],
+                    },
+                    outcome,
+                    redraw,
+                );
+            }
+            PatternHit::TransformBypass { node_id } => {
+                apply_op(
+                    app,
+                    PointerOp::ToggleTransformBypass { node_id },
+                    outcome,
+                    redraw,
+                );
+            }
+            PatternHit::TransformModeCycle { node_id } => {
+                apply_op(
+                    app,
+                    PointerOp::CycleTransformMode { node_id },
+                    outcome,
+                    redraw,
+                );
+            }
+            PatternHit::TransformDial { .. } => {}
             PatternHit::ComposeToggle => {
                 apply_op(
                     app,
@@ -1862,6 +1920,8 @@ pub(super) fn is_reanchorable_sibling_hit(target: HitTarget) -> bool {
                 | PatternHit::RhythmPad { .. }
                 | PatternHit::ValuePoint { .. }
                 | PatternHit::SourceChip { .. }
+                | PatternHit::TreeNode { .. }
+                | PatternHit::TransformDial { .. }
                 | PatternHit::ComposeToggle
                 | PatternHit::GhostsToggle
                 | PatternHit::HarmonyOp(_)
@@ -2336,9 +2396,19 @@ pub(super) fn radial_target_for_hit_with_param(
                 .and_then(|p| p.node_id)
                 .or(app.selected_node());
             match h {
-                PatternHit::SourceChip { node_id } => {
+                PatternHit::SourceChip { node_id } | PatternHit::TreeNode { node_id, .. } => {
                     Some(RadialTarget::PatternStep { node_id, step: 0 })
                 }
+                PatternHit::BranchButton { tile, node_id } => Some(RadialTarget::BranchPattern {
+                    tile: Some(tile),
+                    node_id,
+                }),
+                PatternHit::TransformDial { node_id, param } => Some(RadialTarget::FocusedParam {
+                    address: ParamAddress::Node {
+                        node: node_id,
+                        param,
+                    },
+                }),
                 PatternHit::NoteBar { step, .. }
                 | PatternHit::NoteResizeRight { step, .. }
                 | PatternHit::VelocityStem { step, .. }
@@ -2351,6 +2421,9 @@ pub(super) fn radial_target_for_hit_with_param(
                 PatternHit::StepRuler
                 | PatternHit::PianoRollBody
                 | PatternHit::ValueCanvas
+                | PatternHit::TreeToggle(_)
+                | PatternHit::TransformBypass { .. }
+                | PatternHit::TransformModeCycle { .. }
                 | PatternHit::ComposeToggle
                 | PatternHit::GhostsToggle
                 | PatternHit::HarmonyOp(_)
@@ -2774,6 +2847,20 @@ fn dispatch_alt_reset_click(
                 PointerOp::SetPlacementOffset {
                     placement_id,
                     offset_steps: 0,
+                },
+                outcome,
+                redraw,
+            );
+            true
+        }
+        HitTarget::Pattern(PatternHit::TransformDial { node_id, param }) => {
+            apply_op(
+                app,
+                PointerOp::ResetParam {
+                    address: ParamAddress::Node {
+                        node: node_id,
+                        param,
+                    },
                 },
                 outcome,
                 redraw,

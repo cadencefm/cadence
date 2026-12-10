@@ -1247,7 +1247,7 @@ impl App {
                 }
                 _ => None,
             },
-            RadialTarget::TileLens { .. } => None,
+            RadialTarget::TileLens { .. } | RadialTarget::BranchPattern { .. } => None,
             RadialTarget::DeckGeneric { deck } => match deck {
                 crate::layout::DeckKind::Take => {
                     Some(FocusedEntityAnchor::TakeBar(self.takes.cursor_bar))

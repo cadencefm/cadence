@@ -1,13 +1,16 @@
 //! Semantic Pattern deck view (sparse NoteEvents, Rhythm, Values, Variation, Apply transforms, smooth multi-use playheads).
 use crate::{kind_label, App, EditScope};
-use cadence_core::material::{Boundary, Id, NodeBody, NodeType, NodeValue, Project, ValueUnit};
+use cadence_core::material::{
+    Boundary, Id, NodeBody, NodeType, NodeValue, Project, TransformOp, ValueUnit,
+};
 use cadence_core::mixer::EffectKind;
 use cadence_core::music::{
     analyze_chord, key_prefers_flats, note_name_in_key, scale_label, scale_short_label, NoteEvent,
 };
-use cadence_core::params::{ParamAddress, ValueMode};
+use cadence_core::params::{NodeParam, ParamAddress, ValueMode};
 use cadence_core::playback::{self, PlaybackClock, PlaybackMarker, PlaybackUse};
 use cadence_core::runtime::AudioSnapshot;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Debug)]
 pub struct PatternDeckView {
@@ -54,7 +57,84 @@ pub struct PatternDeckView {
     pub selected_step_range: Option<(usize, usize)>,
     pub selected_pitch_range: Option<(u8, u8)>,
     pub selected_notes: Vec<(usize, u8)>,
+    pub material_tree: Option<Box<MaterialTreeView>>,
+    pub transform_stage: Option<Box<TransformStageView>>,
     pub content: PatternContentView,
+}
+
+/// Role of one node card inside the collapsible `Material Tree` rail.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MaterialTreeRole {
+    Upstream,
+    Active,
+    Downstream,
+}
+
+/// One clickable stage card inside the Pattern Lens `Material Tree` rail.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MaterialTreeItem {
+    pub id: Id,
+    pub name: String,
+    pub kind_badge: String,
+    pub depth: u8,
+    pub pointer_count: usize,
+    pub bypassed: bool,
+    pub role: MaterialTreeRole,
+    pub is_main_source: bool,
+}
+
+/// Live DAG neighborhood (`Upstream -> Active -> Downstream`) projected for a Pattern tile.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MaterialTreeView {
+    pub upstream: Vec<MaterialTreeItem>,
+    pub active: MaterialTreeItem,
+    pub downstream: Vec<MaterialTreeItem>,
+    pub lane_uses: Vec<String>,
+}
+
+/// One live rotary control dial exposed inside the Pattern Lens Transform Split View.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TransformControlView {
+    pub param: NodeParam,
+    pub address: ParamAddress,
+    pub label: &'static str,
+    pub value_label: String,
+    pub base_norm: f32,
+    pub effective_norm: Option<f32>,
+    pub bipolar: bool,
+    pub controlled: bool,
+}
+
+/// Compact upstream source visualization paired above live transformed output in Transform Split View.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TransformUpstreamPreview {
+    Notes {
+        /// `(step_rel, midi, gate)` evaluated from the upstream source across the visible page.
+        notes: Vec<(usize, u8, f32)>,
+        pitch_range: (u8, u8),
+    },
+    Rhythm {
+        hits: Vec<bool>,
+    },
+    Values {
+        points: Vec<f32>,
+    },
+}
+
+/// Structured Transform / Variation split-stage model pairing an Upstream Source mini-roll
+/// above live evaluated output with bottom rotary transform dials and toggles.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TransformStageView {
+    pub node_id: Id,
+    pub is_apply: bool,
+    pub bypassed: bool,
+    pub op_label: String,
+    pub mode_label: Option<String>,
+    pub source_node_id: Id,
+    pub source_name: String,
+    pub source_kind_label: String,
+    pub upstream_preview: TransformUpstreamPreview,
+    pub controls: Vec<TransformControlView>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -413,6 +493,8 @@ impl App {
                 selected_step_range: None,
                 selected_pitch_range: None,
                 selected_notes: Vec::new(),
+                material_tree: None,
+                transform_stage: None,
                 content: PatternContentView::Empty,
             };
         };
@@ -872,10 +954,22 @@ impl App {
                                 max_midi.saturating_add(1).max(kit_hi).min(127),
                             )
                         } else {
-                            (
-                                min_midi.saturating_sub(3),
-                                max_midi.saturating_add(3).min(127),
-                            )
+                            let mut lo = min_midi.saturating_sub(3);
+                            let mut hi = max_midi.saturating_add(3).min(127);
+                            // Maintain a stable >=20-row (19-semitone) melodic frame so painting
+                            // a first note never triggers sudden vertical auto-zoom jumps.
+                            let min_span = 19u8;
+                            if hi.saturating_sub(lo) < min_span {
+                                let deficit = min_span - hi.saturating_sub(lo);
+                                let add_lo = deficit / 2;
+                                let add_hi = deficit - add_lo;
+                                lo = lo.saturating_sub(add_lo);
+                                hi = hi.saturating_add(add_hi).min(127);
+                                if hi.saturating_sub(lo) < min_span {
+                                    lo = hi.saturating_sub(min_span);
+                                }
+                            }
+                            (lo, hi)
                         }
                     } else if let Some(kit) = kit_layout {
                         kit.empty_pitch_range()
@@ -901,7 +995,8 @@ impl App {
             },
         };
 
-        let pointer_count = project.pointer_counts().get(&node.id).copied().unwrap_or(0);
+        let pointer_counts = project.pointer_counts();
+        let pointer_count = pointer_counts.get(&node.id).copied().unwrap_or(0);
         let scope_label = match scope {
             EditScope::Definition => match (is_variation, pointer_count >= 2) {
                 (true, true) => "SHARED VARIATION".into(),
@@ -1033,6 +1128,24 @@ impl App {
             (None, None, Vec::new())
         };
 
+        let material_tree = Some(Box::new(
+            self.build_material_tree_view(node.id, &pointer_counts),
+        ));
+        let output_pitch_range = match &content {
+            PatternContentView::Notes { pitch_range, .. } => Some(*pitch_range),
+            _ => None,
+        };
+        let transform_stage = self
+            .build_transform_stage_view(
+                node.id,
+                page_start,
+                page_steps,
+                output_pitch_range,
+                &key_for_step,
+                snapshot,
+            )
+            .map(Box::new);
+
         PatternDeckView {
             empty: false,
             node_id: Some(node.id),
@@ -1070,8 +1183,284 @@ impl App {
             selected_step_range,
             selected_pitch_range,
             selected_notes,
+            material_tree,
+            transform_stage,
             content,
         }
+    }
+
+    fn build_material_tree_view(
+        &self,
+        active_id: Id,
+        pointer_counts: &HashMap<Id, usize>,
+    ) -> MaterialTreeView {
+        const MAX_TREE_ITEMS_PER_SIDE: usize = 8;
+        let project = self.project();
+        let make_item = |id: Id, depth: u8, role: MaterialTreeRole, is_main_source: bool| {
+            let (name, kind_badge, bypassed) = self.node(id).map_or_else(
+                || ("Missing".into(), String::new(), false),
+                |n| (n.display_name(), n.body.summary(), n.body.is_bypassed()),
+            );
+            MaterialTreeItem {
+                id,
+                name,
+                kind_badge,
+                depth,
+                pointer_count: pointer_counts.get(&id).copied().unwrap_or(0),
+                bypassed,
+                role,
+                is_main_source,
+            }
+        };
+
+        // Collect upstream DAG ancestors (main sources first, then side sources), ordered root-first.
+        let mut upstream = Vec::new();
+        let mut seen_up = HashSet::new();
+        seen_up.insert(active_id);
+        let mut stack: Vec<(Id, u8, bool)> = Vec::new();
+        if let Some(active_node) = self.node(active_id) {
+            let srcs = active_node.body.sources();
+            for (idx, src_id) in srcs.into_iter().enumerate().rev() {
+                stack.push((src_id, 1, idx == 0));
+            }
+        }
+        while let Some((id, depth, is_main)) = stack.pop() {
+            if !seen_up.insert(id) || upstream.len() >= MAX_TREE_ITEMS_PER_SIDE {
+                continue;
+            }
+            upstream.push(make_item(id, depth, MaterialTreeRole::Upstream, is_main));
+            if depth < 4 {
+                if let Some(n) = self.node(id) {
+                    let srcs = n.body.sources();
+                    for (idx, src_id) in srcs.into_iter().enumerate().rev() {
+                        if !seen_up.contains(&src_id) {
+                            stack.push((src_id, depth + 1, idx == 0));
+                        }
+                    }
+                }
+            }
+        }
+        // Present deepest/root ancestors at top flowing downward into Active.
+        upstream.reverse();
+
+        // Collect downstream derived nodes whose `sources()` reference `active_id` (up to 2 levels).
+        let mut downstream = Vec::new();
+        let mut seen_down = HashSet::new();
+        seen_down.insert(active_id);
+        let mut level1 = Vec::new();
+        for n in &project.nodes {
+            let srcs = n.body.sources();
+            if srcs.contains(&active_id) && seen_down.insert(n.id) {
+                let is_main = srcs.first() == Some(&active_id);
+                level1.push((n.id, is_main));
+            }
+        }
+        for (child_id, is_main) in level1 {
+            if downstream.len() >= MAX_TREE_ITEMS_PER_SIDE {
+                break;
+            }
+            downstream.push(make_item(
+                child_id,
+                1,
+                MaterialTreeRole::Downstream,
+                is_main,
+            ));
+            for grand in &project.nodes {
+                if downstream.len() >= MAX_TREE_ITEMS_PER_SIDE {
+                    break;
+                }
+                let gsrcs = grand.body.sources();
+                if gsrcs.contains(&child_id) && seen_down.insert(grand.id) {
+                    let gmain = gsrcs.first() == Some(&child_id);
+                    downstream.push(make_item(grand.id, 2, MaterialTreeRole::Downstream, gmain));
+                }
+            }
+        }
+
+        // Deduplicated lane names currently referencing `active_id` directly or via launch slots.
+        let mut lane_uses = Vec::new();
+        for lane in &project.lanes {
+            let used = lane.placements.iter().any(|p| p.node == active_id)
+                || lane.launch.iter().any(|l| l.node == active_id);
+            if used && !lane_uses.contains(&lane.name) {
+                lane_uses.push(lane.name.clone());
+            }
+        }
+
+        MaterialTreeView {
+            upstream,
+            active: make_item(active_id, 0, MaterialTreeRole::Active, true),
+            downstream,
+            lane_uses,
+        }
+    }
+
+    fn build_transform_stage_view<'a>(
+        &self,
+        node_id: Id,
+        page_start: usize,
+        page_steps: usize,
+        output_pitch_range: Option<(u8, u8)>,
+        key_for_step: &impl Fn(usize) -> (u8, &'a [i8]),
+        snapshot: &AudioSnapshot,
+    ) -> Option<TransformStageView> {
+        let project = self.project();
+        let node = self.node(node_id)?;
+        let (is_apply, bypassed, op_label, mode_label, source_node_id) = match &node.body {
+            NodeBody::Apply {
+                op, bypassed, main, ..
+            } => {
+                let (op_lbl, mode_lbl) = match op {
+                    TransformOp::Follow => ("Follow".into(), None),
+                    TransformOp::Mask => ("Mask".into(), None),
+                    TransformOp::Transpose { .. } => ("Transpose".into(), None),
+                    TransformOp::Velocity { .. } => ("Velocity".into(), None),
+                    TransformOp::Shape => ("Shape".into(), None),
+                    TransformOp::Control { target } => (format!("Control · {target}"), None),
+                    TransformOp::NotesFromValues { .. } => ("Notes From Values".into(), None),
+                    TransformOp::TimeScale { num, den } => {
+                        (format!("Time Scale ×{num}/{den}"), None)
+                    }
+                    TransformOp::Swing { .. } => ("Swing".into(), None),
+                    TransformOp::Ratchet { .. } => ("Ratchet".into(), None),
+                    TransformOp::Shift { .. } => ("Shift".into(), None),
+                    TransformOp::Reverse => ("Reverse".into(), None),
+                    TransformOp::Chance { .. } => ("Chance".into(), None),
+                    TransformOp::Every { interval } => (format!("Every {interval}"), None),
+                    TransformOp::Arp { mode, .. } => ("Arp".into(), Some(mode.label().to_string())),
+                    TransformOp::RangeFold { .. } => ("Range Fold".into(), None),
+                    TransformOp::Concat => ("Concat".into(), None),
+                    TransformOp::Stack => ("Stack".into(), None),
+                };
+                (true, *bypassed, op_lbl, mode_lbl, *main)
+            }
+            NodeBody::Variation { base, changes } => (
+                false,
+                false,
+                format!("Variation ({} Δ)", changes.len()),
+                None,
+                *base,
+            ),
+            _ => return None,
+        };
+
+        let (source_name, source_kind_label) = self.node(source_node_id).map_or_else(
+            || ("Source".into(), String::new()),
+            |src| (src.display_name(), src.body.summary()),
+        );
+
+        let steps = page_steps.clamp(1, 64);
+        let upstream_preview = match project.node_type(source_node_id).ok() {
+            Some(NodeType::Rhythm) => {
+                let hits = (0..steps)
+                    .map(|i| {
+                        project
+                            .evaluate_node(source_node_id, (page_start + i) as i64)
+                            .is_ok_and(|v| v.active())
+                    })
+                    .collect();
+                TransformUpstreamPreview::Rhythm { hits }
+            }
+            Some(NodeType::Values(_)) => {
+                let raw: Vec<f32> = (0..steps)
+                    .map(
+                        |i| match project.evaluate_node(source_node_id, (page_start + i) as i64) {
+                            Ok(NodeValue::Value(v)) => v,
+                            _ => 0.0,
+                        },
+                    )
+                    .collect();
+                let lo = raw.iter().copied().fold(f32::INFINITY, f32::min);
+                let hi = raw.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                let span = (hi - lo).max(1e-4);
+                let points = raw
+                    .into_iter()
+                    .map(|v| ((v - lo) / span).clamp(0.0, 1.0))
+                    .collect();
+                TransformUpstreamPreview::Values { points }
+            }
+            _ => {
+                let mut notes = Vec::new();
+                let mut lo = 127u8;
+                let mut hi = 0u8;
+                for i in 0..steps {
+                    let (step_root, step_scale) = key_for_step(page_start + i);
+                    if let Ok(NodeValue::Notes(evs)) =
+                        project.evaluate_node(source_node_id, (page_start + i) as i64)
+                    {
+                        for ev in &evs {
+                            let m = ev.pitch.midi(step_root, step_scale);
+                            lo = lo.min(m);
+                            hi = hi.max(m);
+                            notes.push((i, m, ev.gate));
+                            for ct in &ev.chord {
+                                let cm = ct.pitch.midi(step_root, step_scale);
+                                lo = lo.min(cm);
+                                hi = hi.max(cm);
+                                notes.push((i, cm, ct.gate));
+                            }
+                        }
+                    }
+                }
+                let pitch_range = if let Some((out_lo, out_hi)) = output_pitch_range {
+                    if lo <= hi {
+                        (lo.min(out_lo), hi.max(out_hi))
+                    } else {
+                        (out_lo, out_hi)
+                    }
+                } else if lo <= hi {
+                    (lo.saturating_sub(2), hi.saturating_add(2).min(127))
+                } else {
+                    (48, 72)
+                };
+                TransformUpstreamPreview::Notes { notes, pitch_range }
+            }
+        };
+
+        let query_time = self.live_query_time(snapshot);
+        let controls = node
+            .body
+            .supported_params()
+            .iter()
+            .copied()
+            .map(|param| {
+                let address = ParamAddress::Node {
+                    node: node_id,
+                    param,
+                };
+                let base_norm = self.read_param_normalized(address).unwrap_or(0.5);
+                let driven = self.driven_value_at(address, query_time);
+                let effective_norm = driven.as_ref().map(|d| d.value);
+                let controlled = driven.is_some() || self.param_is_controlled(address);
+                let (lo, hi) = param.bounds();
+                let bipolar = lo < 0.0 && hi > 0.0;
+                let value_label = self
+                    .format_param_normalized_value(address, effective_norm.unwrap_or(base_norm));
+                TransformControlView {
+                    param,
+                    address,
+                    label: param.label(),
+                    value_label,
+                    base_norm,
+                    effective_norm,
+                    bipolar,
+                    controlled,
+                }
+            })
+            .collect();
+
+        Some(TransformStageView {
+            node_id,
+            is_apply,
+            bypassed,
+            op_label,
+            mode_label,
+            source_node_id,
+            source_name,
+            source_kind_label,
+            upstream_preview,
+            controls,
+        })
     }
 
     fn pattern_playback_status(

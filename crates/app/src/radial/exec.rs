@@ -1234,6 +1234,15 @@ impl App {
                 self.set_tile_kind(tile, kind);
                 Ok(Outcome::default())
             }
+            RadialCommand::BranchPattern {
+                tile,
+                node_id,
+                preset,
+            } => self.branch_pattern_node(tile, node_id, preset),
+            RadialCommand::ClearPattern { node_id } => self.clear_pattern_node(node_id),
+            RadialCommand::ClearPatternPitchRow { node_id, midi } => {
+                self.clear_pattern_pitch_row(node_id, midi)
+            }
         }
     }
 

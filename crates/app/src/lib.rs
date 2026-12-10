@@ -117,9 +117,9 @@ pub use preset_browser::{PresetBrowserItemView, PresetBrowserView};
 pub use preview::AUDITION_STOP_HINT;
 pub use rack::RackTab;
 pub use radial::{
-    cap_petals_with_overflow, is_safe_radial_tag, PatternQuickTransform, PlacementQuickWrap,
-    RadialCommand, RadialLeader, RadialMenuState, RadialOrigin, RadialPetal, RadialPetalKind,
-    RadialRing, RadialTarget, SafeTag, MAX_RADIAL_PETALS, RESERVED_RADIAL_TAGS,
+    cap_petals_with_overflow, is_safe_radial_tag, BranchPatternPreset, PatternQuickTransform,
+    PlacementQuickWrap, RadialCommand, RadialLeader, RadialMenuState, RadialOrigin, RadialPetal,
+    RadialPetalKind, RadialRing, RadialTarget, SafeTag, MAX_RADIAL_PETALS, RESERVED_RADIAL_TAGS,
 };
 pub use recording::{
     CompletedRecording, RecordingHostCommand, RecordingMode, RecordingRequest, RecordingState,

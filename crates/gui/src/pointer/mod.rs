@@ -508,6 +508,14 @@ enum ActiveDrag {
         duplicate_on_drop: bool,
         body_bounds: Rect,
     },
+    /// Pattern piano-roll free polyphonic click-drag-to-paint note & duration sweep.
+    PatternPaintNote {
+        step: usize,
+        midi: u8,
+        origin_x: f32,
+        step_w: f32,
+        last_gate: f32,
+    },
     /// Pattern note gate drag (`NoteResizeRight`).
     PatternNoteGate {
         step: usize,
@@ -645,6 +653,7 @@ impl ActiveDrag {
             Self::Param1D { .. }
             | Self::SteppedControl { .. }
             | Self::Param2D { .. }
+            | Self::PatternPaintNote { .. }
             | Self::PatternNoteGate { .. }
             | Self::PatternVelocity { .. }
             | Self::PatternValuePoint { .. }
@@ -1617,9 +1626,9 @@ impl PointerController {
                 | ActiveDrag::PatternMultiNote { .. }
                 | ActiveDrag::ArrangeMultiPlacement { .. }
                 | ActiveDrag::OrbitPhase { .. } => PointerCursorKind::Grabbing,
-                ActiveDrag::PatternNoteGate { .. } | ActiveDrag::SampleMarker { .. } => {
-                    PointerCursorKind::EwResize
-                }
+                ActiveDrag::PatternPaintNote { .. }
+                | ActiveDrag::PatternNoteGate { .. }
+                | ActiveDrag::SampleMarker { .. } => PointerCursorKind::EwResize,
                 ActiveDrag::PatternVelocity { .. } | ActiveDrag::PatternValuePoint { .. } => {
                     PointerCursorKind::NsResize
                 }

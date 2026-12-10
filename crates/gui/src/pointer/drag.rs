@@ -35,8 +35,13 @@ impl PointerController {
             }
         }
 
-        let draggable = is_target_draggable(entry.target, frame)
-            || (mods.shift && is_marquee_selectable_target(entry.target));
+        let draggable = match entry.target {
+            HitTarget::Pattern(PatternHit::PianoRollBody) => {
+                let tile = resolve_tile_at(x, y, entry.target, frame, hits);
+                find_pattern_view_for_tile(frame, tile).is_some_and(pattern_view_can_edit_notes)
+            }
+            _ => is_target_draggable(entry.target, frame),
+        } || (mods.shift && is_marquee_selectable_target(entry.target));
         self.active_drag = Some(ActiveDrag::Pending {
             target: entry.target,
             bounds: entry.bounds,
@@ -125,6 +130,7 @@ impl PointerController {
                         | ActiveDrag::PatternValueCanvas { .. }
                         | ActiveDrag::ArrangeMultiPlacement { .. }
                         | ActiveDrag::PatternMultiNote { .. }
+                        | ActiveDrag::PatternPaintNote { .. }
                         | ActiveDrag::TileHeaderDock { .. }
                 ))
                 .then_some(target);
@@ -678,6 +684,43 @@ pub(super) fn promote_drag(
             accum_steps: f64::from(length_steps),
             last_sent: length_steps,
         }),
+        HitTarget::Pattern(PatternHit::TransformDial { node_id, param }) => {
+            let address = ParamAddress::Node {
+                node: node_id,
+                param,
+            };
+            let norm = app.read_param_normalized(address).unwrap_or(0.5);
+            Some(ActiveDrag::Param1D {
+                kind: Param1DKind::Param(address),
+                axis: DragAxis::Dial,
+                span_px: FADER_VERTICAL_SENSITIVITY_PX,
+                last_pos: origin,
+                norm,
+            })
+        }
+        HitTarget::Pattern(PatternHit::PianoRollBody) => {
+            let tile = resolve_tile_at(origin[0], origin[1], target, frame, hits);
+            let pat = find_pattern_view_for_tile(frame, tile)?;
+            if !pattern_view_can_edit_notes(pat) {
+                return None;
+            }
+            let step = pattern_step_at_x(bounds, origin[0], pat);
+            let midi = pattern_midi_at_y(
+                bounds,
+                origin[1],
+                pat,
+                frame.deck_zoom.pattern_v,
+                frame.deck_zoom.pattern_pitch_scroll,
+            )?;
+            let step_w = (bounds.w / pat.page_steps.max(1) as f32).max(2.0);
+            Some(ActiveDrag::PatternPaintNote {
+                step,
+                midi,
+                origin_x: origin[0],
+                step_w,
+                last_gate: f32::NAN,
+            })
+        }
         HitTarget::Pattern(PatternHit::StepRuler) => Some(ActiveDrag::PatternRulerScrub {
             bounds,
             last_step: None,
@@ -1460,6 +1503,35 @@ pub(super) fn step_active_drag(
                         redraw,
                     );
                 }
+            }
+        }
+        ActiveDrag::PatternPaintNote {
+            step,
+            midi,
+            origin_x,
+            step_w,
+            last_gate,
+        } => {
+            let raw_steps = ((pos[0] - *origin_x) / (*step_w).max(2.0)).max(0.0) + 1.0;
+            let gate = if mods.shift {
+                ((raw_steps * 20.0).round() / 20.0).clamp(0.25, 64.0)
+            } else if raw_steps <= 1.15 {
+                0.75
+            } else {
+                ((raw_steps * 2.0).round() * 0.5).clamp(0.5, 64.0)
+            };
+            if !last_gate.is_finite() || (gate - *last_gate).abs() >= 0.01 {
+                *last_gate = gate;
+                apply_op(
+                    app,
+                    PointerOp::PaintPatternNote {
+                        step: *step,
+                        midi: *midi,
+                        gate,
+                    },
+                    outcome,
+                    redraw,
+                );
             }
         }
         ActiveDrag::SplitGutter {

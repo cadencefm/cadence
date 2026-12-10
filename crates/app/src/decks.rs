@@ -371,6 +371,44 @@ impl App {
         }
     }
 
+    /// Inspect `node_id` inside `tile_id` (updating only that tile if it is pinned, or syncing
+    /// Follow tiles if unpinned), keeping focus squarely on `tile_id`.
+    pub(crate) fn select_pattern_node_in_tile(
+        &mut self,
+        tile_id: TileId,
+        node_id: Id,
+    ) -> Result<()> {
+        ensure!(self.node(node_id).is_some(), "Node missing");
+        let prev_node = self.selected_node;
+        self.stash_focused();
+        self.suspend_follow();
+        let is_pinned = self.layout.is_pinned(tile_id);
+        if let Some(tile) = self.layout.tile_mut(tile_id) {
+            tile.deck.kind = DeckKind::Pattern;
+            tile.deck.target = Target::Node(node_id);
+            tile.deck.state.local = None;
+            tile.deck.state.cursor = 0;
+            tile.deck.state.source_cursor = 0;
+        }
+        self.layout.set_focus(tile_id);
+        self.selected_node = Some(node_id);
+        self.scope = EditScope::Definition;
+        self.cursor = 0;
+        self.source_cursor = 0;
+        self.query.clear();
+        self.sync_pattern_pitch_for_switched_node(prev_node, EditScope::Definition);
+        if !is_pinned {
+            self.follow_deck();
+        } else {
+            self.sync_view();
+        }
+        let name = self
+            .node(node_id)
+            .map_or_else(|| "Pattern".into(), Node::display_name);
+        self.status = format!("Pattern → {name}");
+        Ok(())
+    }
+
     pub(crate) fn toggle_tile_form(&mut self, tile_id: TileId) {
         if let Some(on) = self.layout.toggle_tile_form(tile_id) {
             self.status = if on {

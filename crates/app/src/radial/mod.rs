@@ -191,6 +191,10 @@ pub enum RadialTarget {
     TileLens {
         tile: TileId,
     },
+    BranchPattern {
+        tile: Option<TileId>,
+        node_id: Id,
+    },
     DeckGeneric {
         deck: DeckKind,
     },
@@ -236,6 +240,20 @@ pub enum PatternNoteTweak {
     ProbabilityDown,
     RetriggerUp,
     OffsetFineUp,
+}
+
+/// Non-destructive child branch presets offered by `+ Branch` in the Pattern Material Tree & radial.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BranchPatternPreset {
+    Variation,
+    TransposeUpOctave,
+    TransposeDownOctave,
+    Arp,
+    Shift,
+    Swing,
+    Chance,
+    Reverse,
+    Ratchet,
 }
 
 /// One-click / one-key in-place transforms offered inside the Pattern radial.
@@ -663,6 +681,18 @@ pub enum RadialCommand {
     SetTileKind {
         tile: TileId,
         kind: DeckKind,
+    },
+    BranchPattern {
+        tile: Option<TileId>,
+        node_id: Id,
+        preset: BranchPatternPreset,
+    },
+    ClearPattern {
+        node_id: Id,
+    },
+    ClearPatternPitchRow {
+        node_id: Id,
+        midi: u8,
     },
 }
 

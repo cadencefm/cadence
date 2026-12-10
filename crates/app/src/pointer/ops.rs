@@ -378,6 +378,18 @@ impl App {
             PointerOp::TogglePatternNote { step, midi } => {
                 self.pointer_toggle_pattern_note(step, midi)
             }
+            PointerOp::PaintPatternNote { step, midi, gate } => {
+                let node = self.selected_node.unwrap_or(0);
+                let max_step = self.current_length().saturating_sub(1);
+                let key = self.pointer_coalesce_key(CoalesceKey::NodeStep {
+                    node,
+                    scope: self.scope,
+                    step: step.min(max_step),
+                });
+                let out = self.paint_step_note_with_gate_and_key(step, midi, gate, key)?;
+                self.record_pointer_drag_edit(&out);
+                Ok(out)
+            }
             PointerOp::DeletePatternNote { step, midi } => self.delete_step_note_midi(step, midi),
             PointerOp::MovePatternNote {
                 from_step,
@@ -448,6 +460,21 @@ impl App {
                     self.select_node(node_id)?;
                 }
                 Ok(Outcome::default())
+            }
+            PointerOp::SelectPatternNodeInTile { tile, node_id } => {
+                self.select_pattern_node_in_tile(tile, node_id)?;
+                Ok(Outcome::default())
+            }
+            PointerOp::BranchPatternNode {
+                tile,
+                node_id,
+                preset,
+            } => self.branch_pattern_node(tile, node_id, preset),
+            PointerOp::ToggleTransformBypass { node_id } => self.toggle_transform_bypass(node_id),
+            PointerOp::CycleTransformMode { node_id } => self.cycle_transform_mode(node_id),
+            PointerOp::ClearPattern { node_id } => self.clear_pattern_node(node_id),
+            PointerOp::ClearPatternPitchRow { node_id, midi } => {
+                self.clear_pattern_pitch_row(node_id, midi)
             }
             PointerOp::ActivatePatternComposePetal { index } => {
                 self.suspend_follow();

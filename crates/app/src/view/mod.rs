@@ -47,7 +47,7 @@ pub use cadence_core::music::{
     midi_note_str, midi_note_str_in_key, NeoRiemannianOp, MIDI_NOTE_NAMES, MIDI_NOTE_NAMES_FLAT,
     MIDI_NOTE_NAMES_SHARP,
 };
-pub use cadence_core::params::ParamAddress;
+pub use cadence_core::params::{NodeParam, ParamAddress};
 pub use cadence_core::playback::PlaybackUse;
 pub use cadence_core::rack::{ModuleKindTag, ModuleParam, SampleLoopMode};
 pub use cadence_core::runtime::{
@@ -87,9 +87,11 @@ pub use overlays::{
     SettingsRowView, SettingsView, HELP_ENTRIES,
 };
 pub use pattern::{
-    ComposeContinuationView, ComposePetalView, GhostNoteView, PatternConsumerChip,
-    PatternContentView, PatternDeckView, PatternNoteStep, PatternPlayhead, PatternRhythmStep,
-    PatternSourceChip, PatternVoiceView, SourcePreviewKind, SourcePreviewStrip, SubStepNoteView,
+    ComposeContinuationView, ComposePetalView, GhostNoteView, MaterialTreeItem, MaterialTreeRole,
+    MaterialTreeView, PatternConsumerChip, PatternContentView, PatternDeckView, PatternNoteStep,
+    PatternPlayhead, PatternRhythmStep, PatternSourceChip, PatternVoiceView, SourcePreviewKind,
+    SourcePreviewStrip, SubStepNoteView, TransformControlView, TransformStageView,
+    TransformUpstreamPreview,
 };
 pub use sample::{SampleDeckView, SampleRecordMonitorView, SampleSliceView};
 pub use take::{TakeBarSummary, TakeDeckView, TakeEventMarker};

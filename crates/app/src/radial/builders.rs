@@ -1,8 +1,9 @@
 //! Unified Element & Per-Parameter Bind Radial builders across all schema v2 domain entities.
 
 use super::{
-    dynamic_petal_tag, NoteSculptField, PatternNoteTweak, PatternQuickTransform,
-    PlacementQuickWrap, RadialCommand, RadialPetal, RadialRing, RadialTarget,
+    dynamic_petal_tag, BranchPatternPreset, NoteSculptField, PatternNoteTweak,
+    PatternQuickTransform, PlacementQuickWrap, RadialCommand, RadialPetal, RadialRing,
+    RadialTarget,
 };
 use crate::layout::{DeckKind, TileId};
 use crate::sample_deck::{active_slice_index_for_cursor, effective_sampler_bounds};
@@ -839,6 +840,9 @@ impl App {
                 curve_id,
             } => self.build_chain_stage_ring(site, node_id, curve_id),
             RadialTarget::TileLens { tile } => self.build_tile_lens_ring(tile),
+            RadialTarget::BranchPattern { tile, node_id } => {
+                self.build_branch_pattern_ring(tile, node_id)
+            }
             RadialTarget::DeckGeneric { deck } => self.build_deck_generic_ring(deck),
         }
     }
@@ -1609,6 +1613,12 @@ impl App {
                 ),
             ]);
         }
+        transform_petals.push(RadialPetal::subring(
+            'q',
+            "+ Branch Child",
+            format!("BRANCH · {name}"),
+            self.branch_pattern_petals(None, node_id),
+        ));
         transform_petals.push(RadialPetal::action(
             'w',
             "Add Transform…",
@@ -1829,6 +1839,39 @@ impl App {
                     false,
                 ),
             ];
+            if matches!(self.scope, EditScope::Definition)
+                && (is_literal
+                    || node.is_some_and(|n| matches!(n.body, NodeBody::Variation { .. })))
+            {
+                if let Ok(cadence_core::material::NodeValue::Notes(ref evs)) =
+                    self.value_of(Some(node_id), self.scope, step)
+                {
+                    let (root_midi, scale) = self.editing_key();
+                    let voices = crate::editing::step_voices_sorted_in_key(root_midi, scale, evs);
+                    if let Some(v) = voices.get(self.note_voice).or_else(|| voices.first()) {
+                        let prefers_flats =
+                            cadence_core::music::key_prefers_flats(root_midi, scale);
+                        let row_name = cadence_core::music::note_name_in_key(v.midi, prefers_flats);
+                        tools_sub.push(RadialPetal::action(
+                            'd',
+                            format!("Clear {row_name} Row"),
+                            RadialCommand::ClearPatternPitchRow {
+                                node_id,
+                                midi: v.midi,
+                            },
+                            Some("ROW".into()),
+                            true,
+                        ));
+                    }
+                }
+                tools_sub.push(RadialPetal::action(
+                    'c',
+                    "Clear Pattern",
+                    RadialCommand::ClearPattern { node_id },
+                    Some("EMPTY".into()),
+                    true,
+                ));
+            }
             if matches!(self.scope, EditScope::Definition) {
                 tools_sub.push(RadialPetal::action(
                     'x',
@@ -3244,6 +3287,102 @@ impl App {
             "SWITCH TILE LENS",
             current.map(|k| format!("Current: {}", k.label())),
             petals,
+        )
+    }
+
+    fn branch_pattern_petals(&self, tile: Option<TileId>, node_id: Id) -> Vec<RadialPetal> {
+        let node_ty = self.doc.project().node_type(node_id).ok();
+        let specs: Vec<(char, &str, BranchPatternPreset, Option<&str>)> = match node_ty {
+            Some(NodeType::Rhythm) => vec![
+                (
+                    '1',
+                    "Variation (Δ Steps)",
+                    BranchPatternPreset::Variation,
+                    Some("EDIT"),
+                ),
+                (
+                    '2',
+                    "Shift +2 Steps",
+                    BranchPatternPreset::Shift,
+                    Some("ROT"),
+                ),
+                ('3', "Swing 18%", BranchPatternPreset::Swing, Some("GROOVE")),
+                ('4', "Ratchet ×2", BranchPatternPreset::Ratchet, Some("SUB")),
+                ('5', "Chance 75%", BranchPatternPreset::Chance, Some("PROB")),
+                ('w', "Reverse", BranchPatternPreset::Reverse, Some("FLIP")),
+            ],
+            Some(NodeType::Values(_)) => vec![
+                (
+                    '1',
+                    "Variation (Δ Points)",
+                    BranchPatternPreset::Variation,
+                    Some("EDIT"),
+                ),
+                (
+                    '2',
+                    "Shift +2 Steps",
+                    BranchPatternPreset::Shift,
+                    Some("ROT"),
+                ),
+                ('w', "Reverse", BranchPatternPreset::Reverse, Some("FLIP")),
+            ],
+            _ => vec![
+                (
+                    '1',
+                    "Variation (Δ Steps)",
+                    BranchPatternPreset::Variation,
+                    Some("EDIT"),
+                ),
+                (
+                    '2',
+                    "Transpose +12",
+                    BranchPatternPreset::TransposeUpOctave,
+                    Some("+1 OCT"),
+                ),
+                (
+                    '3',
+                    "Transpose -12",
+                    BranchPatternPreset::TransposeDownOctave,
+                    Some("-1 OCT"),
+                ),
+                ('4', "Arp ×2", BranchPatternPreset::Arp, Some("ARP")),
+                (
+                    '5',
+                    "Shift +2 Steps",
+                    BranchPatternPreset::Shift,
+                    Some("ROT"),
+                ),
+                ('w', "Swing 18%", BranchPatternPreset::Swing, Some("GROOVE")),
+                ('e', "Chance 75%", BranchPatternPreset::Chance, Some("PROB")),
+                ('r', "Reverse", BranchPatternPreset::Reverse, Some("FLIP")),
+            ],
+        };
+        specs
+            .into_iter()
+            .map(|(tag, label, preset, badge)| {
+                RadialPetal::action(
+                    tag,
+                    label,
+                    RadialCommand::BranchPattern {
+                        tile,
+                        node_id,
+                        preset,
+                    },
+                    badge.map(str::to_owned),
+                    false,
+                )
+            })
+            .collect()
+    }
+
+    fn build_branch_pattern_ring(&self, tile: Option<TileId>, node_id: Id) -> RadialRing {
+        let name = self
+            .node(node_id)
+            .map_or_else(|| "Pattern".into(), Node::display_name);
+        RadialRing::new(
+            format!("+ BRANCH FROM {name}"),
+            Some("Non-destructive child · parent stays linked".into()),
+            self.branch_pattern_petals(tile, node_id),
         )
     }
 }

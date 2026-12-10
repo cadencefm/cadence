@@ -202,7 +202,10 @@ fn resolve_focused_entity_hit_center(
                 find_rect(&|t| {
                     matches!(
                         t,
-                        HitTarget::Pattern(PatternHit::SourceChip { node_id }) if node_id == nid
+                        HitTarget::Pattern(
+                            PatternHit::SourceChip { node_id }
+                                | PatternHit::TreeNode { node_id, .. }
+                        ) if node_id == nid
                     )
                 })
             })

@@ -1825,3 +1825,109 @@ fn gpu_renders_bsp_workspace_presets_and_tile_snap_overlay() {
         }
     });
 }
+
+#[test]
+fn gpu_renders_pattern_material_tree_transform_split_and_pinned_parent_child() {
+    use cadence_app::layout::SplitAxis;
+    use cadence_app::{BranchPatternPreset, PointerOp};
+
+    with_gpu(DEFAULT_W, DEFAULT_H, |gpu| {
+        let dark = Theme::cadence_dark();
+        let light = Theme::studio_light();
+        let (project, path) = build_showcase_project();
+        let mut app = App::new_in_memory(project, path).unwrap();
+        let snap = build_snapshot(app.project(), 24);
+
+        // 1. Default Compose workspace showing Motif's live Material Tree (downstream branches + fan-out).
+        let f_compose = app.frame_view(&snap, STATUS);
+        render_checked(
+            gpu,
+            "pattern-lens-01-compose-tree-dark.png",
+            &f_compose,
+            &dark,
+            0.12,
+        );
+
+        let motif_id = app
+            .project()
+            .nodes
+            .iter()
+            .find(|n| n.display_name() == "Motif")
+            .expect("Motif node")
+            .id;
+        let pat_tile = f_compose
+            .decks
+            .iter()
+            .find(|d| d.kind == DeckKind::Pattern)
+            .expect("Compose Pattern tile")
+            .id;
+
+        // 2. Branch an Arp child from Motif and render the full Transform Split View (Dark & Light).
+        app.apply_pointer_op(PointerOp::BranchPatternNode {
+            tile: Some(pat_tile),
+            node_id: motif_id,
+            preset: BranchPatternPreset::Arp,
+        })
+        .unwrap();
+        let arp_id = app.selected_node().expect("branched Arp node");
+        app.set_zoomed(true);
+        let f_xform = app.frame_view(&snap, STATUS);
+        let px_dark = render_checked(
+            gpu,
+            "pattern-lens-02-transform-split-dark.png",
+            &f_xform,
+            &dark,
+            0.12,
+        );
+        let px_light = render_checked(
+            gpu,
+            "pattern-lens-04-transform-split-light.png",
+            &f_xform,
+            &light,
+            0.12,
+        );
+        assert_ne!(px_dark, px_light);
+
+        // 3. Side-by-side Parent (Pinned, Tree visible) + Branched Child (Pinned, Tree collapsed, Transform Split).
+        app.set_zoomed(false);
+        app.apply_pointer_op(PointerOp::SelectPatternNodeInTile {
+            tile: pat_tile,
+            node_id: motif_id,
+        })
+        .unwrap();
+        app.apply_pointer_op(PointerOp::ToggleTilePin(pat_tile))
+            .unwrap();
+        if let Some(rack_tile) = app
+            .layout()
+            .tiles()
+            .into_iter()
+            .find(|t| t.deck.kind == DeckKind::Instrument)
+            .map(|t| t.id)
+        {
+            app.apply_pointer_op(PointerOp::CloseTile(rack_tile))
+                .unwrap();
+        }
+        app.apply_pointer_op(PointerOp::SplitTile {
+            tile: pat_tile,
+            axis: SplitAxis::Horizontal,
+            kind: Some(DeckKind::Pattern),
+        })
+        .unwrap();
+        let child_tile = app.layout().focus();
+        app.apply_pointer_op(PointerOp::SelectPatternNodeInTile {
+            tile: child_tile,
+            node_id: arp_id,
+        })
+        .unwrap();
+        app.apply_pointer_op(PointerOp::ToggleTilePin(child_tile))
+            .unwrap();
+        let f_dual = app.frame_view(&snap, STATUS);
+        render_checked(
+            gpu,
+            "pattern-lens-03-parent-child-split-dark.png",
+            &f_dual,
+            &dark,
+            0.12,
+        );
+    });
+}

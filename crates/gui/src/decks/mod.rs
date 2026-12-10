@@ -105,6 +105,8 @@ pub fn populate_display_list_animated(
                 dl,
                 *rect,
                 v,
+                slot.id,
+                slot.show_tree,
                 frame.deck_zoom.pattern_v,
                 frame.deck_zoom.pattern_pitch_scroll,
                 mode,

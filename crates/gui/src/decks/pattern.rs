@@ -8,9 +8,13 @@ use crate::theme::{Color, Theme};
 use crate::widgets::primitives::{
     draw_dashed_rect_outline, draw_dashed_segment, draw_glass_top_sheen, eval_cubic_bezier,
 };
+use crate::widgets::rotary_dial::{draw_rotary_dial, RotaryDialSpec};
+use cadence_app::layout::TileId;
 use cadence_app::view::{
-    midi_note_str_in_key, ComposeContinuationView, GhostNoteView, PatternContentView,
-    PatternDeckView, PatternPlayhead, PlaybackUse, SourcePreviewKind, UiModeKind, ValueUnit,
+    midi_note_str_in_key, ComposeContinuationView, GhostNoteView, MaterialTreeItem,
+    MaterialTreeRole, MaterialTreeView, PatternContentView, PatternDeckView, PatternPlayhead,
+    PlaybackUse, SourcePreviewKind, TransformStageView, TransformUpstreamPreview, UiModeKind,
+    ValueUnit,
 };
 use std::f32::consts::TAU;
 
@@ -80,6 +84,8 @@ impl PianoRollPitchLayout {
         let max_top = rows.saturating_sub(visible_rows);
         let base_top = if max_top == 0 {
             0
+        } else if pitch_scroll != 0 {
+            max_top / 2
         } else if let Some(fm) = focused_midi {
             let focus_row = hi.saturating_sub(fm.clamp(lo, hi)) as usize;
             focus_row.saturating_sub(visible_rows / 2).min(max_top)
@@ -139,13 +145,16 @@ pub(crate) fn draw_pattern(
     mode: UiModeKind,
     theme: &Theme,
 ) {
-    draw_pattern_with_zoom_and_scroll(dl, area, view, 1.0, 0, mode, theme);
+    draw_pattern_with_zoom_and_scroll(dl, area, view, TileId(1), true, 1.0, 0, mode, theme);
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn draw_pattern_with_zoom_and_scroll(
     dl: &mut DisplayList,
     area: Rect,
     view: &PatternDeckView,
+    tile_id: TileId,
+    show_tree: bool,
     v_zoom: f32,
     pitch_scroll: isize,
     mode: UiModeKind,
@@ -215,164 +224,59 @@ pub fn draw_pattern_with_zoom_and_scroll(
 
         let mut content_area = inner;
 
-        // Derived source chips strip at top when this pattern derives from others.
-        if !view.sources.is_empty() {
-            let (src_row, rest) = content_area.split_top(26.0);
-            content_area = rest;
-            dl.text(
-                Rect::new(src_row.x, src_row.y, 68.0, src_row.h),
-                "SOURCES:",
-                theme.font.small,
-                true,
-                if view.focused {
-                    theme.accent.focus
-                } else {
-                    theme.text.muted
-                },
-                TextAlign::Left,
-            );
-            let mut sx = src_row.x + 70.0;
-            let cw = theme.char_width(theme.font.small);
-            for chip in &view.sources {
-                let byp = if chip.bypassed { " · BYP" } else { "" };
-                let lbl = if chip.selected {
-                    format!("▸ {} ({}{byp})", chip.name, chip.kind_label)
-                } else {
-                    format!("{} ({}{byp})", chip.name, chip.kind_label)
-                };
-                let w = (lbl.chars().count() as f32 * cw + 16.0).min(260.0);
-                if sx + w > src_row.right() {
-                    break;
-                }
-                let r = Rect::new(sx, src_row.y + 2.0, w, src_row.h - 4.0);
-                let ccol = if chip.bypassed {
-                    theme.badges.bypass
-                } else {
-                    theme.track_color(chip.id as usize)
-                };
-                let (bg, border, fg, bw, glow) = if chip.selected && view.focused {
-                    let (bg, border, fg) = theme.pill_colors(ccol, true);
-                    (bg, border, fg, 1.5, if chip.bypassed { 0.08 } else { 0.22 })
-                } else if chip.selected {
-                    let (bg, border, fg) = theme.pill_colors(ccol, false);
-                    (bg, border, fg, 1.2, 0.0)
-                } else {
-                    (
-                        theme.surface.recessed,
-                        theme.border.hairline,
-                        if chip.bypassed {
-                            theme.text.muted
-                        } else {
-                            theme.text.primary
-                        },
-                        1.0,
-                        0.0,
-                    )
-                };
-                dl.panel(r, bg, border, theme.radii.badge, bw, glow);
-                let max_c = ((r.w - 10.0) / cw) as usize;
-                dl.text(
-                    r.inset(5.0, 0.0),
-                    trim_label(&lbl, max_c),
-                    theme.font.small,
-                    chip.selected,
-                    fg,
-                    TextAlign::Left,
+        // Collapsible `Material Tree` left rail (shows Upstream -> Active -> Branches + `+ Branch`).
+        let show_rail = show_tree
+            && view.material_tree.is_some()
+            && content_area.w >= 460.0
+            && content_area.h >= 140.0;
+        if show_rail {
+            if let Some(tree) = &view.material_tree {
+                let rail_w = (content_area.w * 0.24).clamp(154.0, 212.0);
+                let rail_rect = Rect::new(content_area.x, content_area.y, rail_w, content_area.h);
+                content_area = Rect::new(
+                    content_area.x + rail_w + 6.0,
+                    content_area.y,
+                    (content_area.w - rail_w - 6.0).max(0.0),
+                    content_area.h,
                 );
-                dl.push_hit_rect(
-                    r,
-                    HitTarget::Pattern(PatternHit::SourceChip { node_id: chip.id }),
-                );
-                sx += w + 6.0;
+                draw_material_tree_rail(dl, rail_rect, tile_id, tree, view.focused, accent, theme);
             }
-            // Stacked live mini-previews of source patterns directly above the evaluated result.
-            if !view.source_previews.is_empty() && content_area.h >= 180.0 {
-                let strip_h = 22.0;
-                let total_h =
-                    (view.source_previews.len() as f32 * strip_h + 4.0).min(content_area.h * 0.28);
-                let (preview_area, rest) = content_area.split_top(total_h);
+        } else if let Some(active_id) = view.node_id {
+            if content_area.w >= 260.0 && content_area.h >= 120.0 {
+                let (bar, rest) = content_area.split_top(24.0);
                 content_area = rest;
-                let label_w = 104.0;
-                for (idx, sp) in view.source_previews.iter().enumerate() {
-                    let sy = preview_area.y + idx as f32 * strip_h;
-                    if sy + strip_h > preview_area.bottom() {
-                        break;
-                    }
-                    let row = Rect::new(preview_area.x, sy, preview_area.w, strip_h - 3.0);
-                    let scol = theme.track_color(sp.id as usize);
-                    dl.rounded(row, theme.dimmed(theme.surface.recessed, 0.75), 3.0);
-                    let max_c =
-                        ((label_w - 8.0) / theme.char_width(theme.font.small - 1.0)) as usize;
-                    dl.text(
-                        Rect::new(row.x + 6.0, row.y, label_w - 8.0, row.h),
-                        trim_label(&format!("↪ {}", sp.name), max_c),
-                        theme.font.small - 1.0,
-                        false,
-                        scol,
-                        TextAlign::Left,
-                    );
-                    let plot = Rect::new(
-                        row.x + label_w,
-                        row.y + 2.0,
-                        (row.w - label_w - 6.0).max(1.0),
-                        (row.h - 4.0).max(1.0),
-                    );
-                    match &sp.kind {
-                        SourcePreviewKind::Rhythm(hits) if !hits.is_empty() => {
-                            let sw = plot.w / hits.len() as f32;
-                            for (i, &on) in hits.iter().enumerate() {
-                                if on {
-                                    dl.rounded_glow(
-                                        Rect::new(
-                                            plot.x + i as f32 * sw + 1.0,
-                                            plot.y + 1.0,
-                                            (sw - 2.0).max(2.0),
-                                            plot.h - 2.0,
-                                        ),
-                                        scol,
-                                        2.0,
-                                        0.18,
-                                    );
-                                }
-                            }
-                        }
-                        SourcePreviewKind::Notes(notes) if !notes.is_empty() => {
-                            let sw = plot.w / notes.len() as f32;
-                            for (i, opt) in notes.iter().enumerate() {
-                                if let Some(norm) = opt {
-                                    let ny = plot.bottom() - 3.0 - norm * (plot.h - 5.0).max(1.0);
-                                    dl.rounded_glow(
-                                        Rect::new(
-                                            plot.x + i as f32 * sw + 1.0,
-                                            ny,
-                                            (sw - 2.0).max(3.0),
-                                            3.5,
-                                        ),
-                                        scol,
-                                        1.5,
-                                        0.22,
-                                    );
-                                }
-                            }
-                        }
-                        SourcePreviewKind::Values(vals) if vals.len() >= 2 => {
-                            let n = vals.len();
-                            let pts: Vec<(f32, f32)> = vals
-                                .iter()
-                                .enumerate()
-                                .map(|(i, &v)| {
-                                    (
-                                        plot.x + plot.w * (i as f32 / (n - 1) as f32),
-                                        plot.bottom() - 1.0 - v * (plot.h - 2.0).max(1.0),
-                                    )
-                                })
-                                .collect();
-                            dl.polyline(&pts, 1.6, scol, 0.20, Some((plot.bottom(), 0.16)));
-                        }
-                        _ => {}
-                    }
-                }
+                draw_collapsed_tree_bar(dl, bar, tile_id, active_id, view, theme);
             }
+        }
+
+        // Transform Split View: Upstream Source mini-roll above + live rotary Transform controls below.
+        let mut transform_controls_rect: Option<Rect> = None;
+        if let Some(stage) = &view.transform_stage {
+            if content_area.h >= 210.0 {
+                let up_h = (content_area.h * 0.23).clamp(58.0, 92.0);
+                let (up_area, rest) = content_area.split_top(up_h);
+                let (_, rest) = rest.split_top(4.0);
+                content_area = rest;
+                draw_transform_upstream_strip(dl, up_area, stage, view, theme);
+            }
+            if content_area.h >= 164.0 && (stage.is_apply || !stage.controls.is_empty()) {
+                let (rest, ctrl_area) = content_area.split_bottom(66.0);
+                let (rest, _) = rest.split_bottom(4.0);
+                content_area = rest;
+                transform_controls_rect = Some(ctrl_area);
+            }
+        } else if !show_rail
+            && !view.sources.is_empty()
+            && !view.source_previews.is_empty()
+            && content_area.h >= 180.0
+        {
+            // Compact source preview strips when viewing non-Apply/non-Variation derived nodes without rail.
+            let strip_h = 22.0;
+            let total_h =
+                (view.source_previews.len() as f32 * strip_h + 4.0).min(content_area.h * 0.28);
+            let (preview_area, rest) = content_area.split_top(total_h);
+            content_area = rest;
+            draw_legacy_source_previews(dl, preview_area, &view.source_previews, strip_h, theme);
         }
 
         // Downstream consumer chips strip when viewing a Values pattern driving Macros/Mods/P-locks/Filter Env.
@@ -498,7 +402,844 @@ pub fn draw_pattern_with_zoom_and_scroll(
                 );
             }
         }
+
+        if let (Some(ctrl_rect), Some(stage)) = (transform_controls_rect, &view.transform_stage) {
+            draw_transform_controls_bar(dl, ctrl_rect, stage, accent, theme);
+        }
     });
+}
+
+fn draw_collapsed_tree_bar(
+    dl: &mut DisplayList,
+    bar: Rect,
+    tile_id: TileId,
+    active_id: u64,
+    view: &PatternDeckView,
+    theme: &Theme,
+) {
+    let font = (theme.font.small - 0.5).max(9.0);
+    let cw = theme.char_width(font).max(1.0);
+    let pill_h = (bar.h - 4.0).max(14.0);
+    let py = bar.y + 2.0;
+    let mut x = bar.x;
+
+    let tree_lbl = "▸ Tree";
+    let tree_w = (tree_lbl.chars().count() as f32 * cw + 14.0).max(56.0);
+    let tree_r = Rect::new(x, py, tree_w, pill_h);
+    dl.panel(
+        tree_r,
+        theme.surface.recessed,
+        theme.border.subtle,
+        theme.radii.badge,
+        1.0,
+        0.0,
+    );
+    dl.text(
+        tree_r,
+        tree_lbl,
+        font,
+        true,
+        theme.text.secondary,
+        TextAlign::Center,
+    );
+    dl.push_hit_rect(tree_r, HitTarget::Pattern(PatternHit::TreeToggle(tile_id)));
+    x += tree_w + 5.0;
+
+    let branch_lbl = "+ Branch";
+    let branch_w = (branch_lbl.chars().count() as f32 * cw + 14.0).max(66.0);
+    if x + branch_w <= bar.right() {
+        let br = Rect::new(x, py, branch_w, pill_h);
+        let (bg, bdr, fg) = theme.pill_colors(theme.accent.focus, false);
+        dl.panel(br, bg, bdr, theme.radii.badge, 1.0, 0.08);
+        dl.text(br, branch_lbl, font, true, fg, TextAlign::Center);
+        dl.push_hit_rect(
+            br,
+            HitTarget::Pattern(PatternHit::BranchButton {
+                tile: tile_id,
+                node_id: active_id,
+            }),
+        );
+        x += branch_w + 8.0;
+    }
+
+    for chip in &view.sources {
+        let byp = if chip.bypassed { " · BYP" } else { "" };
+        let lbl = format!("↪ {} ({}{byp})", chip.name, chip.kind_label);
+        let w = (lbl.chars().count() as f32 * cw + 14.0).min(210.0);
+        if x + w > bar.right() {
+            break;
+        }
+        let r = Rect::new(x, py, w, pill_h);
+        let ccol = if chip.bypassed {
+            theme.badges.bypass
+        } else {
+            theme.track_color(chip.id as usize)
+        };
+        let (bg, bdr, fg) = theme.pill_colors(ccol, chip.selected && view.focused);
+        dl.panel(r, bg, bdr, theme.radii.badge, 1.0, 0.0);
+        let max_c = ((r.w - 10.0) / cw).max(4.0) as usize;
+        dl.text(
+            r.inset(5.0, 0.0),
+            trim_label(&lbl, max_c),
+            font,
+            chip.selected,
+            fg,
+            TextAlign::Left,
+        );
+        dl.push_hit_rect(
+            r,
+            HitTarget::Pattern(PatternHit::SourceChip { node_id: chip.id }),
+        );
+        x += w + 5.0;
+    }
+}
+
+fn draw_material_tree_rail(
+    dl: &mut DisplayList,
+    rail: Rect,
+    tile_id: TileId,
+    tree: &MaterialTreeView,
+    focused: bool,
+    accent: Color,
+    theme: &Theme,
+) {
+    if rail.is_empty() {
+        return;
+    }
+    dl.with_clip(rail, |dl| {
+        dl.panel(
+            rail,
+            theme.surface.recessed,
+            theme.border.hairline,
+            theme.radii.badge,
+            1.0,
+            0.0,
+        );
+        let inner = rail.inset(6.0, 5.0);
+        let (hdr, body) = inner.split_top(22.0);
+        let font = (theme.font.small - 0.5).max(9.0);
+        let cw = theme.char_width(font).max(1.0);
+
+        // Header left: collapse toggle `▾ MATERIAL`
+        let branch_lbl = "+ Branch";
+        let branch_w = (branch_lbl.chars().count() as f32 * cw + 12.0).clamp(58.0, hdr.w * 0.52);
+        let toggle_w = (hdr.w - branch_w - 4.0).max(42.0);
+        let toggle_r = Rect::new(hdr.x, hdr.y, toggle_w, hdr.h - 2.0);
+        dl.text(
+            toggle_r,
+            trim_label("▾ MATERIAL", (toggle_w / cw).max(4.0) as usize),
+            font,
+            true,
+            if focused {
+                theme.accent.focus
+            } else {
+                theme.text.secondary
+            },
+            TextAlign::Left,
+        );
+        dl.push_hit_rect(
+            toggle_r,
+            HitTarget::Pattern(PatternHit::TreeToggle(tile_id)),
+        );
+
+        // Header right: `+ Branch` button
+        let branch_r = Rect::new(hdr.right() - branch_w, hdr.y, branch_w, hdr.h - 2.0);
+        let (bbg, bbdr, bfg) = theme.pill_colors(theme.accent.focus, false);
+        dl.panel(branch_r, bbg, bbdr, theme.radii.badge, 1.0, 0.10);
+        dl.text(branch_r, branch_lbl, font, true, bfg, TextAlign::Center);
+        dl.push_hit_rect(
+            branch_r,
+            HitTarget::Pattern(PatternHit::BranchButton {
+                tile: tile_id,
+                node_id: tree.active.id,
+            }),
+        );
+
+        dl.fill(
+            Rect::new(inner.x, hdr.bottom() + 1.0, inner.w, 1.0),
+            theme.border.hairline,
+        );
+
+        let mut y = body.y + 4.0;
+        let max_y = body.bottom();
+        let micro_font = (theme.font.small - 1.5).max(8.5);
+
+        if !tree.upstream.is_empty() && y + 14.0 < max_y {
+            dl.text(
+                Rect::new(body.x, y, body.w, 12.0),
+                "UPSTREAM",
+                micro_font,
+                true,
+                theme.text.muted,
+                TextAlign::Left,
+            );
+            y += 14.0;
+            for item in &tree.upstream {
+                if y + 26.0 > max_y {
+                    break;
+                }
+                let card = Rect::new(body.x, y, body.w, 26.0);
+                draw_material_tree_card(dl, card, tile_id, item, None, focused, accent, theme);
+                y += 30.0;
+            }
+        }
+
+        // Active node card
+        let active_h = if tree.lane_uses.is_empty() {
+            32.0
+        } else {
+            42.0
+        };
+        if y + active_h <= max_y {
+            let lane_summary = if tree.lane_uses.is_empty() {
+                None
+            } else {
+                Some(format!("▶ {}", tree.lane_uses.join(" · ")))
+            };
+            let card = Rect::new(body.x, y, body.w, active_h);
+            draw_material_tree_card(
+                dl,
+                card,
+                tile_id,
+                &tree.active,
+                lane_summary.as_deref(),
+                focused,
+                accent,
+                theme,
+            );
+            y += active_h + 6.0;
+        }
+
+        if !tree.downstream.is_empty() && y + 14.0 < max_y {
+            dl.text(
+                Rect::new(body.x, y, body.w, 12.0),
+                "BRANCHES",
+                micro_font,
+                true,
+                theme.text.muted,
+                TextAlign::Left,
+            );
+            y += 14.0;
+            for item in &tree.downstream {
+                if y + 26.0 > max_y {
+                    break;
+                }
+                let card = Rect::new(body.x, y, body.w, 26.0);
+                draw_material_tree_card(dl, card, tile_id, item, None, focused, accent, theme);
+                y += 30.0;
+            }
+        } else if tree.upstream.is_empty() && y + 26.0 <= max_y {
+            dl.text(
+                Rect::new(body.x + 2.0, y + 4.0, body.w - 4.0, 14.0),
+                "No branches yet",
+                micro_font,
+                false,
+                theme.text.muted,
+                TextAlign::Left,
+            );
+            dl.text(
+                Rect::new(body.x + 2.0, y + 18.0, body.w - 4.0, 14.0),
+                "+ Branch derives live",
+                micro_font,
+                false,
+                theme.text.muted,
+                TextAlign::Left,
+            );
+        }
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_material_tree_card(
+    dl: &mut DisplayList,
+    card: Rect,
+    tile_id: TileId,
+    item: &MaterialTreeItem,
+    subtitle: Option<&str>,
+    focused: bool,
+    active_accent: Color,
+    theme: &Theme,
+) {
+    let indent = match item.role {
+        MaterialTreeRole::Active => 0.0,
+        MaterialTreeRole::Upstream => ((item.depth.saturating_sub(1)) as f32 * 6.0).min(18.0),
+        MaterialTreeRole::Downstream => (item.depth as f32 * 6.0).min(18.0),
+    };
+    let r = Rect::new(card.x + indent, card.y, (card.w - indent).max(40.0), card.h);
+    let col = if item.bypassed {
+        theme.badges.bypass
+    } else if item.role == MaterialTreeRole::Active {
+        active_accent
+    } else {
+        theme.track_color(item.id as usize)
+    };
+    let is_active = item.role == MaterialTreeRole::Active;
+    let (bg, bdr, fg, glow) = if is_active {
+        let (bg, bdr, fg) = theme.pill_colors(col, focused);
+        (bg, bdr, fg, if focused { 0.16 } else { 0.06 })
+    } else {
+        (
+            theme.surface.elevated,
+            theme.border.subtle,
+            if item.bypassed {
+                theme.text.muted
+            } else {
+                theme.text.primary
+            },
+            0.0,
+        )
+    };
+
+    if indent > 2.0 {
+        // Subtle tree connector elbow on the left margin.
+        let cx = card.x + indent - 4.0;
+        dl.fill(
+            Rect::new(cx, card.y + 4.0, 1.0, card.h * 0.5),
+            theme.border.subtle,
+        );
+        dl.fill(
+            Rect::new(cx, card.y + card.h * 0.5, 4.0, 1.0),
+            theme.border.subtle,
+        );
+    }
+
+    dl.panel(
+        r,
+        bg,
+        bdr,
+        theme.radii.badge,
+        if is_active { 1.4 } else { 1.0 },
+        glow,
+    );
+    // Left accent rail
+    dl.fill(
+        Rect::new(r.x + 1.0, r.y + 3.0, 2.5, (r.h - 6.0).max(2.0)),
+        col,
+    );
+
+    let title_font = (theme.font.small - 0.5).max(9.0);
+    let meta_font = (theme.font.small - 1.5).max(8.5);
+    let cw = theme.char_width(title_font).max(1.0);
+    let mcw = theme.char_width(meta_font).max(1.0);
+
+    // Optional `→N` fan-out badge on the right when shared (`>= 2` consumers).
+    let fan_w = if item.pointer_count >= 2 {
+        let badge = format!("→{}", item.pointer_count);
+        let bw = (badge.chars().count() as f32 * mcw + 8.0).max(22.0);
+        let br = Rect::new(r.right() - bw - 4.0, r.y + 3.0, bw, 13.0);
+        let fan_col = if is_active {
+            theme.accent.warning_key
+        } else {
+            theme.accent.focus
+        };
+        let (fbg, fbdr, ffg) = theme.pill_colors(fan_col, false);
+        dl.panel(br, fbg, fbdr, 3.0, 1.0, 0.0);
+        dl.text(br, badge, meta_font, true, ffg, TextAlign::Center);
+        bw + 8.0
+    } else {
+        4.0
+    };
+
+    let prefix = match item.role {
+        MaterialTreeRole::Upstream => {
+            if item.is_main_source {
+                "↑ "
+            } else {
+                "· "
+            }
+        }
+        MaterialTreeRole::Active => "",
+        MaterialTreeRole::Downstream => "↘ ",
+    };
+    let name_w = (r.w - fan_w - 8.0).max(12.0);
+    let name_lbl = format!("{prefix}{}", item.name);
+    dl.text(
+        Rect::new(r.x + 7.0, r.y + 2.0, name_w, 13.0),
+        trim_label(&name_lbl, (name_w / cw).max(3.0) as usize),
+        title_font,
+        is_active,
+        fg,
+        TextAlign::Left,
+    );
+
+    let kind_lbl = if item.bypassed {
+        format!("{} · BYP", item.kind_badge)
+    } else {
+        item.kind_badge.clone()
+    };
+    let kind_w = (r.w - 10.0).max(12.0);
+    dl.text(
+        Rect::new(r.x + 7.0, r.y + 14.0, kind_w, 11.0),
+        trim_label(&kind_lbl, (kind_w / mcw).max(4.0) as usize),
+        meta_font,
+        false,
+        theme.text.muted,
+        TextAlign::Left,
+    );
+
+    if let Some(sub) = subtitle {
+        dl.text(
+            Rect::new(r.x + 7.0, r.y + 26.0, kind_w, 12.0),
+            trim_label(sub, (kind_w / mcw).max(4.0) as usize),
+            meta_font,
+            false,
+            col,
+            TextAlign::Left,
+        );
+    }
+
+    dl.push_hit_rect(
+        r,
+        HitTarget::Pattern(PatternHit::TreeNode {
+            tile: tile_id,
+            node_id: item.id,
+        }),
+    );
+}
+
+fn draw_transform_upstream_strip(
+    dl: &mut DisplayList,
+    area: Rect,
+    stage: &TransformStageView,
+    view: &PatternDeckView,
+    theme: &Theme,
+) {
+    if area.is_empty() {
+        return;
+    }
+    dl.with_clip(area, |dl| {
+        let src_col = theme.track_color(stage.source_node_id as usize);
+        dl.panel(
+            area,
+            theme.surface.recessed,
+            theme.border.subtle,
+            theme.radii.badge,
+            1.0,
+            0.0,
+        );
+        let inner = area.inset(6.0, 3.0);
+        let (hdr, plot) = inner.split_top(16.0);
+        let font = (theme.font.small - 1.0).max(8.5);
+        let cw = theme.char_width(font).max(1.0);
+
+        let jump_lbl = "↗ Open Source";
+        let jump_w = (jump_lbl.chars().count() as f32 * cw + 12.0).min(hdr.w * 0.45);
+        let lbl_w = (hdr.w - jump_w - 6.0).max(20.0);
+        let hdr_text = format!(
+            "UPSTREAM SOURCE · {} ({})",
+            stage.source_name, stage.source_kind_label
+        );
+        dl.text(
+            Rect::new(hdr.x, hdr.y, lbl_w, hdr.h),
+            trim_label(&hdr_text, (lbl_w / cw).max(6.0) as usize),
+            font,
+            true,
+            src_col,
+            TextAlign::Left,
+        );
+        let jump_r = Rect::new(hdr.right() - jump_w, hdr.y, jump_w, hdr.h - 1.0);
+        let (jbg, jbdr, jfg) = theme.pill_colors(src_col, false);
+        dl.panel(jump_r, jbg, jbdr, theme.radii.badge, 1.0, 0.0);
+        dl.text(jump_r, jump_lbl, font, true, jfg, TextAlign::Center);
+        dl.push_hit_rect(
+            jump_r,
+            HitTarget::Pattern(PatternHit::SourceChip {
+                node_id: stage.source_node_id,
+            }),
+        );
+
+        let raw_plot = plot.inset(0.0, 2.0);
+        if raw_plot.is_empty() {
+            return;
+        }
+        // Align step grid horizontally with the Notes pitch gutter directly below (`48px` melodic, up to `82px` kit).
+        let align_gutter = match &view.content {
+            PatternContentView::Notes { zone_labels, .. } if !zone_labels.is_empty() => {
+                82.0_f32.min((area.w * 0.28).max(48.0))
+            }
+            PatternContentView::Notes { .. } => 48.0,
+            _ => 0.0,
+        };
+        let gutter_inner = (align_gutter - 6.0).max(0.0);
+        let plot = if gutter_inner > 0.0 && raw_plot.w > gutter_inner + 40.0 {
+            let gutter_r = Rect::new(raw_plot.x, raw_plot.y, gutter_inner - 4.0, raw_plot.h);
+            dl.text(
+                gutter_r,
+                "IN",
+                font,
+                true,
+                theme.text.muted,
+                TextAlign::Center,
+            );
+            dl.fill(
+                Rect::new(raw_plot.x + gutter_inner - 1.0, raw_plot.y, 1.0, raw_plot.h),
+                theme.border.hairline,
+            );
+            Rect::new(
+                raw_plot.x + gutter_inner,
+                raw_plot.y,
+                raw_plot.w - gutter_inner,
+                raw_plot.h,
+            )
+        } else {
+            raw_plot
+        };
+        // Subtle beat grid lines aligned with the main roll below.
+        let steps = view.page_steps.max(1);
+        let step_w = plot.w / steps as f32;
+        for s in 0..steps {
+            let abs_s = view.page_start + s;
+            if view.steps_per_beat > 0 && abs_s.is_multiple_of(view.steps_per_beat) {
+                let gx = plot.x + s as f32 * step_w;
+                let is_bar = view.steps_per_bar > 0 && abs_s.is_multiple_of(view.steps_per_bar);
+                dl.fill(Rect::new(gx, plot.y, 1.0, plot.h), theme.grid_line(is_bar));
+            }
+        }
+
+        match &stage.upstream_preview {
+            TransformUpstreamPreview::Notes { notes, pitch_range } => {
+                let (lo, hi) = *pitch_range;
+                let span = f32::from(hi.saturating_sub(lo).max(1));
+                let note_h = (plot.h / (span + 1.0)).clamp(3.0, 8.0);
+                for &(step_rel, midi, gate) in notes {
+                    if step_rel >= steps {
+                        continue;
+                    }
+                    let nx = plot.x + step_rel as f32 * step_w + 1.0;
+                    let nw = (gate.clamp(0.25, steps as f32) * step_w - 2.0)
+                        .clamp(3.0, (plot.right() - nx).max(3.0));
+                    let t = (f32::from(midi.saturating_sub(lo)) / span).clamp(0.0, 1.0);
+                    let ny = plot.bottom() - note_h - t * (plot.h - note_h).max(0.0);
+                    dl.rounded_glow(
+                        Rect::new(nx, ny, nw, note_h),
+                        theme.glow_tint(src_col, 0.85),
+                        2.0,
+                        0.12,
+                    );
+                }
+            }
+            TransformUpstreamPreview::Rhythm { hits } if !hits.is_empty() => {
+                let sw = plot.w / hits.len() as f32;
+                for (i, &on) in hits.iter().enumerate() {
+                    let cell = Rect::new(
+                        plot.x + i as f32 * sw + 1.0,
+                        plot.y + 4.0,
+                        (sw - 2.0).max(2.0),
+                        (plot.h - 8.0).max(4.0),
+                    );
+                    if on {
+                        dl.rounded_glow(cell, src_col, 2.0, 0.18);
+                    } else {
+                        dl.rounded(cell, theme.dimmed(theme.border.hairline, 0.5), 2.0);
+                    }
+                }
+            }
+            TransformUpstreamPreview::Values { points } if points.len() >= 2 => {
+                let n = points.len();
+                let pts: Vec<(f32, f32)> = points
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &v)| {
+                        (
+                            plot.x + plot.w * (i as f32 / (n - 1) as f32),
+                            plot.bottom() - 2.0 - v * (plot.h - 4.0).max(1.0),
+                        )
+                    })
+                    .collect();
+                dl.polyline(&pts, 1.6, src_col, 0.18, Some((plot.bottom(), 0.14)));
+            }
+            _ => {}
+        }
+
+        draw_playheads(dl, plot, view, theme);
+    });
+}
+
+fn draw_transform_controls_bar(
+    dl: &mut DisplayList,
+    area: Rect,
+    stage: &TransformStageView,
+    accent: Color,
+    theme: &Theme,
+) {
+    if area.is_empty() {
+        return;
+    }
+    dl.with_clip(area, |dl| {
+        dl.panel(
+            area,
+            theme.surface.recessed,
+            theme.border.subtle,
+            theme.radii.badge,
+            1.0,
+            0.0,
+        );
+        let inner = area.inset(8.0, 5.0);
+        let font = (theme.font.small - 0.5).max(9.0);
+        let micro_font = (theme.font.small - 1.5).max(8.5);
+        let cw = theme.char_width(font).max(1.0);
+
+        let left_w = 122.0_f32.min((inner.w * 0.32).max(84.0));
+        let left_r = Rect::new(inner.x, inner.y, left_w, inner.h);
+        dl.text(
+            Rect::new(left_r.x, left_r.y, left_r.w, 15.0),
+            trim_label(&stage.op_label, (left_r.w / cw).max(5.0) as usize),
+            font,
+            true,
+            if stage.bypassed {
+                theme.badges.bypass
+            } else {
+                accent
+            },
+            TextAlign::Left,
+        );
+
+        let mut btn_y = left_r.y + 18.0;
+        if stage.is_apply {
+            let byp_r = Rect::new(left_r.x, btn_y, left_r.w.min(92.0), 17.0);
+            let byp_col = if stage.bypassed {
+                theme.badges.bypass
+            } else {
+                theme.accent.playhead
+            };
+            let (bg, bdr, fg) = theme.pill_colors(byp_col, !stage.bypassed);
+            dl.panel(byp_r, bg, bdr, theme.radii.badge, 1.0, 0.0);
+            dl.text(
+                byp_r,
+                if stage.bypassed { "BYPASSED" } else { "ACTIVE" },
+                micro_font,
+                true,
+                fg,
+                TextAlign::Center,
+            );
+            dl.push_hit_rect(
+                byp_r,
+                HitTarget::Pattern(PatternHit::TransformBypass {
+                    node_id: stage.node_id,
+                }),
+            );
+            btn_y += 20.0;
+        }
+
+        if let Some(mode_lbl) = &stage.mode_label {
+            if btn_y + 16.0 <= left_r.bottom() + 1.0 {
+                let mode_r = Rect::new(left_r.x, btn_y, left_r.w.min(104.0), 17.0);
+                let (bg, bdr, fg) = theme.pill_colors(theme.accent.focus, false);
+                dl.panel(mode_r, bg, bdr, theme.radii.badge, 1.0, 0.0);
+                dl.text(
+                    mode_r,
+                    trim_label(
+                        &format!("Mode: {mode_lbl} ▸"),
+                        (mode_r.w / theme.char_width(micro_font).max(1.0)) as usize,
+                    ),
+                    micro_font,
+                    true,
+                    fg,
+                    TextAlign::Center,
+                );
+                dl.push_hit_rect(
+                    mode_r,
+                    HitTarget::Pattern(PatternHit::TransformModeCycle {
+                        node_id: stage.node_id,
+                    }),
+                );
+            }
+        }
+
+        // Right cluster: 270° RotaryDials for every NodeParam on this transform.
+        let dials_x = left_r.right() + 8.0;
+        let dials_w = (inner.right() - dials_x).max(0.0);
+        if stage.controls.is_empty() || dials_w < 64.0 {
+            if dials_w >= 80.0 {
+                dl.text(
+                    Rect::new(dials_x, inner.y, dials_w, inner.h),
+                    if stage.is_apply {
+                        "Pure structural transform · click Active to A/B bypass"
+                    } else {
+                        "Edit notes on roll above to author sparse Δ overrides"
+                    },
+                    micro_font,
+                    false,
+                    theme.text.muted,
+                    TextAlign::Left,
+                );
+            }
+            return;
+        }
+
+        dl.fill(
+            Rect::new(dials_x - 4.0, inner.y + 2.0, 1.0, inner.h - 4.0),
+            theme.border.hairline,
+        );
+
+        let card_gap = 6.0;
+        let count = stage.controls.len();
+        let card_w = ((dials_w - card_gap * (count.saturating_sub(1)) as f32) / count as f32)
+            .clamp(70.0, 108.0);
+        let mut dx = dials_x;
+        for ctrl in &stage.controls {
+            if dx + 60.0 > inner.right() {
+                break;
+            }
+            let w = card_w.min(inner.right() - dx);
+            let card = Rect::new(dx, inner.y, w, inner.h);
+            let dial_col = if ctrl.controlled {
+                theme.accent.modulation
+            } else {
+                accent
+            };
+            dl.panel(
+                card,
+                theme.surface.elevated,
+                if ctrl.controlled {
+                    theme.subtle_border(dial_col)
+                } else {
+                    theme.border.hairline
+                },
+                theme.radii.badge,
+                1.0,
+                0.0,
+            );
+            dl.text(
+                Rect::new(card.x + 3.0, card.y + 2.0, card.w - 6.0, 12.0),
+                trim_label(
+                    ctrl.label,
+                    ((card.w - 6.0) / theme.char_width(micro_font).max(1.0)) as usize,
+                ),
+                micro_font,
+                true,
+                theme.text.secondary,
+                TextAlign::Center,
+            );
+            let radius = ((card.h - 28.0) * 0.44).clamp(9.0, 14.0);
+            let cx = card.x + card.w * 0.5;
+            let cy = card.y + 14.0 + radius + 1.0;
+            draw_rotary_dial(
+                dl,
+                &RotaryDialSpec {
+                    cx,
+                    cy,
+                    radius,
+                    stroke: 2.2,
+                    base_norm: ctrl.base_norm,
+                    effective_norm: ctrl.effective_norm,
+                    bipolar: ctrl.bipolar,
+                    show_inner_cap: true,
+                    mod_from_origin: false,
+                    disabled: stage.bypassed,
+                    active: true,
+                    accent: dial_col,
+                },
+                theme,
+            );
+            dl.text(
+                Rect::new(card.x + 3.0, card.bottom() - 13.0, card.w - 6.0, 12.0),
+                trim_label(
+                    &ctrl.value_label,
+                    ((card.w - 6.0) / theme.char_width(micro_font).max(1.0)) as usize,
+                ),
+                micro_font,
+                true,
+                if stage.bypassed {
+                    theme.text.muted
+                } else {
+                    theme.text.primary
+                },
+                TextAlign::Center,
+            );
+            dl.push_hit_rect(
+                card,
+                HitTarget::Pattern(PatternHit::TransformDial {
+                    node_id: stage.node_id,
+                    param: ctrl.param,
+                }),
+            );
+            dx += w + card_gap;
+        }
+    });
+}
+
+fn draw_legacy_source_previews(
+    dl: &mut DisplayList,
+    preview_area: Rect,
+    previews: &[cadence_app::view::SourcePreviewStrip],
+    strip_h: f32,
+    theme: &Theme,
+) {
+    let label_w = 104.0;
+    for (idx, sp) in previews.iter().enumerate() {
+        let sy = preview_area.y + idx as f32 * strip_h;
+        if sy + strip_h > preview_area.bottom() {
+            break;
+        }
+        let row = Rect::new(preview_area.x, sy, preview_area.w, strip_h - 3.0);
+        let scol = theme.track_color(sp.id as usize);
+        dl.rounded(row, theme.dimmed(theme.surface.recessed, 0.75), 3.0);
+        let max_c = ((label_w - 8.0) / theme.char_width(theme.font.small - 1.0)) as usize;
+        dl.text(
+            Rect::new(row.x + 6.0, row.y, label_w - 8.0, row.h),
+            trim_label(&format!("↪ {}", sp.name), max_c),
+            theme.font.small - 1.0,
+            false,
+            scol,
+            TextAlign::Left,
+        );
+        let plot = Rect::new(
+            row.x + label_w,
+            row.y + 2.0,
+            (row.w - label_w - 6.0).max(1.0),
+            (row.h - 4.0).max(1.0),
+        );
+        match &sp.kind {
+            SourcePreviewKind::Rhythm(hits) if !hits.is_empty() => {
+                let sw = plot.w / hits.len() as f32;
+                for (i, &on) in hits.iter().enumerate() {
+                    if on {
+                        dl.rounded_glow(
+                            Rect::new(
+                                plot.x + i as f32 * sw + 1.0,
+                                plot.y + 1.0,
+                                (sw - 2.0).max(2.0),
+                                plot.h - 2.0,
+                            ),
+                            scol,
+                            2.0,
+                            0.18,
+                        );
+                    }
+                }
+            }
+            SourcePreviewKind::Notes(notes) if !notes.is_empty() => {
+                let sw = plot.w / notes.len() as f32;
+                for (i, opt) in notes.iter().enumerate() {
+                    if let Some(norm) = opt {
+                        let ny = plot.bottom() - 3.0 - norm * (plot.h - 5.0).max(1.0);
+                        dl.rounded_glow(
+                            Rect::new(plot.x + i as f32 * sw + 1.0, ny, (sw - 2.0).max(3.0), 3.5),
+                            scol,
+                            1.5,
+                            0.22,
+                        );
+                    }
+                }
+            }
+            SourcePreviewKind::Values(vals) if vals.len() >= 2 => {
+                let n = vals.len();
+                let pts: Vec<(f32, f32)> = vals
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &v)| {
+                        (
+                            plot.x + plot.w * (i as f32 / (n - 1) as f32),
+                            plot.bottom() - 1.0 - v * (plot.h - 2.0).max(1.0),
+                        )
+                    })
+                    .collect();
+                dl.polyline(&pts, 1.6, scol, 0.20, Some((plot.bottom(), 0.16)));
+            }
+            _ => {}
+        }
+    }
 }
 
 fn playhead_color(kind: PlaybackUse, theme: &Theme) -> Color {
@@ -2800,6 +3541,8 @@ mod tests {
             selected_step_range: None,
             selected_pitch_range: None,
             selected_notes: Vec::new(),
+            material_tree: None,
+            transform_stage: None,
             content,
         }
     }
