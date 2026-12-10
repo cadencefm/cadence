@@ -141,6 +141,87 @@ impl App {
                 self.open_section_detail(instance_id, true);
                 Ok(Outcome::default())
             }
+            PointerOp::SelectFormSection { section_id } => {
+                let instances: Vec<(Id, u32, u32, String)> = self
+                    .doc
+                    .project()
+                    .form()
+                    .into_iter()
+                    .filter(|(_, s)| s.id == section_id)
+                    .map(|(inst, s)| (inst.id, inst.start_step, s.length_steps, s.name.clone()))
+                    .collect();
+                if !instances.is_empty() {
+                    let cur_step = self.arrange_ui.step;
+                    let cur_idx = instances
+                        .iter()
+                        .position(|(_, start, len, _)| (*start..*start + *len).contains(&cur_step));
+                    let next_idx = match cur_idx {
+                        Some(idx) if instances.len() > 1 => (idx + 1) % instances.len(),
+                        Some(idx) => idx,
+                        None => 0,
+                    };
+                    let (inst_id, start_step, _, name) = &instances[next_idx];
+                    self.set_arrange_cursor(None, *start_step);
+                    self.open_section_detail(*inst_id, false);
+                    let bar = self
+                        .doc
+                        .project()
+                        .bar_map()
+                        .bar_at_step(u64::from(*start_step))
+                        .bar
+                        + 1;
+                    if instances.len() > 1 {
+                        self.status = format!(
+                            "Section '{name}' pass {}/{} · bar {bar}",
+                            next_idx + 1,
+                            instances.len()
+                        );
+                    } else {
+                        self.status = format!("Section '{name}' · bar {bar}");
+                    }
+                }
+                Ok(Outcome::default())
+            }
+            PointerOp::QuickAddSection => {
+                let project = self.doc.project();
+                let sp_bar = (project.time_signature.steps_per_bar() as u32).max(1);
+                let default_len = sp_bar.saturating_mul(4);
+                let start_step = project
+                    .form()
+                    .into_iter()
+                    .map(|(inst, s)| inst.start_step.saturating_add(s.length_steps))
+                    .max()
+                    .unwrap_or_else(|| {
+                        let bar = project
+                            .bar_map()
+                            .bar_at_step(u64::from(self.arrange_ui.step));
+                        bar.start_step as u32
+                    });
+                let mut n = project.sections.len().saturating_add(1);
+                let name = loop {
+                    let candidate = format!("Section {n}");
+                    if !project
+                        .sections
+                        .iter()
+                        .any(|s| s.name.eq_ignore_ascii_case(&candidate))
+                    {
+                        break candidate;
+                    }
+                    n += 1;
+                };
+                let out = self.apply(Action::CreateSection {
+                    name,
+                    start_step,
+                    length_steps: default_len,
+                })?;
+                self.set_arrange_cursor(None, start_step);
+                if let Some(arrange_tile) = self.layout.find_kind(DeckKind::Arrange) {
+                    if let Some(tile) = self.layout.tile_mut(arrange_tile) {
+                        tile.show_form = true;
+                    }
+                }
+                Ok(out)
+            }
             PointerOp::SelectArrangeLane { lane_id } => {
                 if self.lane(lane_id).is_some() {
                     self.seed_cursor_from_playhead_for_deck(DeckKind::Arrange);

@@ -5,14 +5,18 @@ mod overview;
 mod placements;
 mod roll;
 
-use crate::chrome::{draw_deck_frame, DeckFrameSpec};
+use crate::chrome::{
+    deck_frame_header_rect_scaled, draw_deck_frame, tile_header_controls_reserve, DeckFrameSpec,
+};
 use crate::display::{centered_window_start, trim_label, DisplayList, QuadStyle, Rect, TextAlign};
 use crate::hit::{ArrangeHit, HitTarget};
 use crate::theme::{Color, Theme};
 use crate::widgets::primitives::{
-    draw_dashed_rect_outline, draw_dashed_segment, draw_glass_top_sheen, draw_vertical_scrollbar,
+    draw_dashed_polyline, draw_dashed_rect_outline, draw_dashed_segment, draw_glass_top_sheen,
+    draw_vertical_scrollbar, eval_cubic_bezier,
 };
 use crate::widgets::studio::{MeterOrientation, StereoMeter};
+use cadence_app::layout::TileId;
 use cadence_app::view::{ArrangeDeckView, UiModeKind};
 use cadence_app::ArrangeView;
 
@@ -422,13 +426,16 @@ pub fn draw_arrange_with_zoom(
     mode: UiModeKind,
     theme: &Theme,
 ) {
-    draw_arrange_with_zoom_and_scroll(dl, area, view, v_zoom, None, mode, theme);
+    draw_arrange_with_zoom_and_scroll(dl, area, view, TileId(1), true, v_zoom, None, mode, theme);
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn draw_arrange_with_zoom_and_scroll(
     dl: &mut DisplayList,
     area: Rect,
     view: &ArrangeDeckView,
+    tile_id: TileId,
+    show_form: bool,
     v_zoom: f32,
     lane_scroll: Option<usize>,
     mode: UiModeKind,
@@ -505,6 +512,7 @@ pub fn draw_arrange_with_zoom_and_scroll(
         },
         theme,
     );
+    draw_arrange_header_pills(dl, area, tile_id, show_form, view, &badge, theme);
     if inner.w < 160.0 || inner.h < 48.0 {
         return;
     }
@@ -516,18 +524,26 @@ pub fn draw_arrange_with_zoom_and_scroll(
                 .clamp(theme.scale_px(124.0), theme.scale_px(192.0))
                 .min(inner.w * 0.34)
         };
-        let has_sections = !view.sections.is_empty() && inner.h >= 110.0;
+        let show_form_rail = show_form && !view.form_cards.is_empty() && inner.h >= 160.0;
+        let form_h = if show_form_rail {
+            theme.scale_px(44.0).clamp(38.0, 56.0)
+        } else {
+            0.0
+        };
+        let (form_row, rest_after_form) = inner.split_top(form_h);
+
+        let has_sections = !view.sections.is_empty() && rest_after_form.h >= 110.0;
         let any_section_context = view.sections.iter().any(|s| s.context.is_some());
         let sec_h = if !has_sections {
             0.0
-        } else if any_section_context && inner.h >= 120.0 {
+        } else if any_section_context && rest_after_form.h >= 120.0 {
             theme.scale_px(22.0).clamp(18.0, 32.0)
         } else {
             theme.scale_px(20.0).clamp(17.0, 28.0)
         };
         let ruler_h = theme.scale_px(22.0).clamp(18.0, 32.0);
 
-        let (sec_row, rest) = inner.split_top(sec_h);
+        let (sec_row, rest) = rest_after_form.split_top(sec_h);
         let (ruler_row, body) = rest.split_top(ruler_h);
         let timeline_x = inner.x + gutter_w + 4.0;
         let timeline_w = (inner.right() - timeline_x).max(1.0);
@@ -553,6 +569,11 @@ pub fn draw_arrange_with_zoom_and_scroll(
             ArrangeView::Overview => Some(compute_overview_scroll(view, body, v_zoom, lane_scroll)),
             ArrangeView::Roll => None,
         };
+
+        // 0. Optional collapsible nonlinear `§ FORM` rail above the unrolled section strip.
+        if show_form_rail {
+            draw_form_rail(dl, form_row, view, geom, theme);
+        }
 
         // 1. Optional section bands strip.
         if has_sections {
@@ -752,6 +773,337 @@ fn draw_user_cursor_bar(
     });
 }
 
+fn draw_arrange_header_pills(
+    dl: &mut DisplayList,
+    area: Rect,
+    tile_id: TileId,
+    show_form: bool,
+    view: &ArrangeDeckView,
+    right_badge: &str,
+    theme: &Theme,
+) {
+    let hdr = deck_frame_header_rect_scaled(area, theme.ui_scale());
+    if hdr.w < theme.scale_px(320.0) || hdr.h < 18.0 {
+        return;
+    }
+    let small_cw = theme.char_width(theme.font.small).max(1.0);
+    let title_x = hdr.x + 9.5;
+    let controls_reserve = tile_header_controls_reserve(hdr.w, theme.ui_scale());
+    let content_right = (hdr.right() - controls_reserve).max(title_x);
+    let title_min_w = ("ARRANGEMENT".chars().count() as f32 * small_cw + 8.0)
+        .min((content_right - title_x) * 0.52);
+    let max_badge_w = (content_right - title_x - title_min_w - 14.0).max(0.0);
+    let badge_w = (right_badge.chars().count() as f32 * small_cw + 16.0).min(max_badge_w);
+    let max_x = if badge_w >= 24.0 {
+        content_right - badge_w - 14.0
+    } else {
+        content_right - 10.0
+    };
+
+    let mut x = title_x + ("ARRANGEMENT".chars().count() as f32 * small_cw).ceil() + 12.0;
+    let font = theme.font.caption;
+    let cw = theme.char_width(font).max(1.0);
+    let pill_h = (hdr.h - 8.0).clamp(14.0, 22.0);
+    let py = hdr.y + (hdr.h - pill_h) * 0.5;
+    let gap = theme.scale_px(5.0).max(4.0);
+
+    let form_lbl = "§ Form";
+    let form_w =
+        (form_lbl.chars().count() as f32 * cw + theme.scale_px(12.0)).max(theme.scale_px(50.0));
+    if x + form_w <= max_x {
+        let r = Rect::new(x, py, form_w, pill_h);
+        let active = show_form && !view.form_cards.is_empty();
+        let (bg, border, fg) = if active {
+            let (bg, _, fg) = theme.pill_colors(theme.accent.focus, false);
+            (bg, theme.subtle_border(theme.accent.focus), fg)
+        } else {
+            (
+                theme.surface.recessed,
+                theme.border.hairline,
+                theme.text.secondary,
+            )
+        };
+        dl.panel(r, bg, border, theme.radii.badge, 1.0, 0.0);
+        dl.text(r, form_lbl, font, true, fg, TextAlign::Center);
+        dl.push_hit_rect(r, HitTarget::Arrange(ArrangeHit::FormToggle(tile_id)));
+        x += form_w + gap;
+    }
+
+    let add_lbl = "+ §";
+    let add_w =
+        (add_lbl.chars().count() as f32 * cw + theme.scale_px(10.0)).max(theme.scale_px(30.0));
+    if x + add_w <= max_x {
+        let r = Rect::new(x, py, add_w, pill_h);
+        dl.panel(
+            r,
+            theme.surface.recessed,
+            theme.border.hairline,
+            theme.radii.badge,
+            1.0,
+            0.0,
+        );
+        dl.text(
+            r,
+            add_lbl,
+            font,
+            true,
+            theme.text.secondary,
+            TextAlign::Center,
+        );
+        dl.push_hit_rect(r, HitTarget::Arrange(ArrangeHit::AddSectionButton));
+    }
+}
+
+fn draw_form_rail(
+    dl: &mut DisplayList,
+    area: Rect,
+    view: &ArrangeDeckView,
+    geom: TimelineGeom,
+    theme: &Theme,
+) {
+    if area.h < 24.0 || view.form_cards.is_empty() {
+        return;
+    }
+    dl.fill(area, theme.surface.recessed);
+    dl.fill(
+        Rect::new(area.x, area.bottom() - 1.0, area.w, 1.0),
+        theme.border.hairline,
+    );
+
+    // Left gutter: `§ FORM` heading + compact `+ Section` action pill.
+    let gutter = Rect::new(area.x, area.y, geom.gutter_w, area.h - 1.0);
+    dl.fill(
+        Rect::new(geom.timeline_x - 3.0, area.y, 1.0, area.h - 1.0),
+        theme.border.hairline,
+    );
+    let hdr_h = (gutter.h * 0.46).max(14.0);
+    dl.text(
+        Rect::new(
+            gutter.x + 6.0,
+            gutter.y + 2.0,
+            (gutter.w - 10.0).max(8.0),
+            hdr_h,
+        ),
+        "§ FORM",
+        theme.font.caption,
+        true,
+        theme.text.muted,
+        TextAlign::Left,
+    );
+    let btn_h = (gutter.h - hdr_h - 6.0).clamp(13.0, 18.0);
+    let btn_w = (gutter.w - 14.0).clamp(48.0, theme.scale_px(76.0));
+    if btn_h >= 13.0 && gutter.w >= 64.0 {
+        let btn = Rect::new(gutter.x + 6.0, gutter.bottom() - btn_h - 3.0, btn_w, btn_h);
+        dl.panel(
+            btn,
+            theme.surface.elevated,
+            theme.border.hairline,
+            theme.radii.badge,
+            1.0,
+            0.0,
+        );
+        dl.text(
+            btn,
+            "+ Section",
+            (theme.font.caption - 1.0).max(8.5),
+            true,
+            theme.text.secondary,
+            TextAlign::Center,
+        );
+        dl.push_hit_rect(btn, HitTarget::Arrange(ArrangeHit::AddSectionButton));
+    }
+
+    // Right track: quiet return/repeat cubic Bézier arcs above flex-packed nonlinear section cards.
+    let track = Rect::new(geom.timeline_x, area.y, geom.timeline_w, area.h - 1.0);
+    let has_arcs = !view.form_return_arcs.is_empty();
+    let arc_h = if has_arcs {
+        theme.scale_px(10.0).clamp(8.0, 14.0)
+    } else {
+        theme.scale_px(4.0).clamp(3.0, 6.0)
+    };
+    let card_y = track.y + arc_h;
+    let card_h = (track.bottom() - card_y - 3.0).max(18.0);
+    let gap = theme.scale_px(6.0).max(4.0);
+    let count = view.form_cards.len();
+    let total_gaps = gap * count.saturating_sub(1) as f32;
+    let card_w = ((track.w - 4.0 - total_gaps) / count.max(1) as f32)
+        .clamp(theme.scale_px(84.0), theme.scale_px(164.0));
+
+    let mut card_rects: Vec<Rect> = Vec::with_capacity(count);
+    for idx in 0..count {
+        let cx = track.x + 2.0 + idx as f32 * (card_w + gap);
+        card_rects.push(Rect::new(cx, card_y, card_w, card_h));
+    }
+
+    dl.with_clip(track, |dl| {
+        // Return/repeat arcs along the top headroom lane.
+        if has_arcs {
+            for (arc_i, &(from_idx, to_idx)) in view.form_return_arcs.iter().enumerate() {
+                let (Some(from_r), Some(to_r)) = (card_rects.get(from_idx), card_rects.get(to_idx))
+                else {
+                    continue;
+                };
+                if from_r.x > track.right() && to_r.x > track.right() {
+                    continue;
+                }
+                let highlighted = view
+                    .form_cards
+                    .get(from_idx)
+                    .is_some_and(|c| c.active || c.under_cursor)
+                    || view
+                        .form_cards
+                        .get(to_idx)
+                        .is_some_and(|c| c.active || c.under_cursor);
+                let x0 = from_r.center()[0];
+                let x1 = to_r.center()[0];
+                let y_base = card_y;
+                let apex_y = (track.y + 1.5 + (arc_i as f32 * 2.0)).min(y_base - 3.0);
+                let p0 = [x0, y_base];
+                let c1 = [x0, apex_y];
+                let c2 = [x1, apex_y];
+                let p3 = [x1, y_base];
+                let mut pts = Vec::with_capacity(17);
+                for s in 0..=16 {
+                    let t = s as f32 / 16.0;
+                    pts.push(eval_cubic_bezier(p0, c1, c2, p3, t));
+                }
+                let col = if highlighted {
+                    theme.dimmed(theme.accent.warning_key, 0.90)
+                } else {
+                    theme.dimmed(theme.accent.warning_key, 0.42)
+                };
+                draw_dashed_polyline(
+                    dl,
+                    &pts,
+                    if highlighted { 1.4 } else { 1.0 },
+                    col,
+                    4.0,
+                    3.0,
+                    if highlighted { 0.16 } else { 0.0 },
+                );
+                // Small destination dot on the returning section card top edge.
+                dl.rounded(Rect::new(x1 - 2.0, y_base - 2.0, 4.0, 4.0), col, 2.0);
+            }
+        }
+
+        // Section cards.
+        let title_font = theme.font.small - 0.5;
+        let title_cw = theme.char_width(title_font).max(1.0);
+        let sub_font = (theme.font.caption - 1.0).max(8.5);
+        let sub_cw = theme.char_width(sub_font).max(1.0);
+
+        for (card, &r) in view.form_cards.iter().zip(&card_rects) {
+            if r.x >= track.right() {
+                break;
+            }
+            let (fill_top, fill_bot, border, fg) = if card.active {
+                let (bg, border, fg) = theme.pill_colors(theme.accent.focus, true);
+                (bg, theme.tint_surface(theme.accent.focus, 0.24), border, fg)
+            } else if card.under_cursor {
+                let (top, bot, _) = theme.card_surface(theme.accent.focus, true, true);
+                (
+                    top,
+                    bot,
+                    theme.subtle_border(theme.accent.focus),
+                    theme.text.primary,
+                )
+            } else {
+                (
+                    theme.surface.elevated,
+                    theme.surface.recessed,
+                    theme.border.hairline,
+                    theme.text.secondary,
+                )
+            };
+            dl.quad_full(
+                r,
+                QuadStyle::gradient(fill_top, fill_bot)
+                    .with_radius(theme.radii.badge)
+                    .with_border(
+                        border,
+                        if card.active || card.under_cursor {
+                            1.2
+                        } else {
+                            1.0
+                        },
+                    )
+                    .with_emissive(if card.active { 0.14 } else { 0.0 }),
+            );
+            dl.push_hit_rect(
+                r,
+                HitTarget::Arrange(ArrangeHit::FormSectionCard {
+                    section_id: card.section_id,
+                    instance_id: card.first_instance_id,
+                }),
+            );
+
+            let pad = 6.0;
+            let top_h = if r.h >= 26.0 {
+                (r.h * 0.54).floor()
+            } else {
+                r.h
+            };
+            let mut right_edge = r.right() - pad;
+
+            // Optional `Δ` instance-override indicator pill.
+            if card.has_overrides && r.w >= 72.0 {
+                let dw = (sub_cw * 1.5 + 8.0).max(15.0);
+                let dh = (top_h - 3.0).clamp(11.0, 14.0);
+                let dr = Rect::new(right_edge - dw, r.y + (top_h - dh) * 0.5 + 1.0, dw, dh);
+                let (dbg, dbdr, dfg) = theme.pill_colors(theme.accent.warning_key, false);
+                dl.panel(dr, dbg, dbdr, theme.radii.badge, 0.8, 0.0);
+                dl.text(dr, "Δ", sub_font, true, dfg, TextAlign::Center);
+                right_edge = dr.x - 3.0;
+            }
+
+            // Optional `×N` repeat pass badge.
+            if card.pass_count > 1 && r.w >= 64.0 {
+                let plbl = format!("×{}", card.pass_count);
+                let pw = (plbl.chars().count() as f32 * sub_cw + 8.0).max(20.0);
+                let ph = (top_h - 3.0).clamp(11.0, 14.0);
+                let pr = Rect::new(right_edge - pw, r.y + (top_h - ph) * 0.5 + 1.0, pw, ph);
+                let (pbg, pbdr, pfg) = theme.pill_colors(theme.accent.focus, false);
+                dl.panel(pr, pbg, pbdr, theme.radii.badge, 0.8, 0.0);
+                dl.text(pr, plbl, sub_font, true, pfg, TextAlign::Center);
+                right_edge = pr.x - 4.0;
+            }
+
+            // Section title (`§ Name`).
+            let title_w = (right_edge - (r.x + pad)).max(12.0);
+            let title_str = format!("§ {}", card.name);
+            let max_c = (title_w / title_cw).floor().max(2.0) as usize;
+            dl.text(
+                Rect::new(r.x + pad, r.y + 1.0, title_w, top_h),
+                trim_label(&title_str, max_c),
+                title_font,
+                card.active || card.under_cursor,
+                fg,
+                TextAlign::Left,
+            );
+
+            // Second line: bar length + optional conductor summary (`8b · follows Lift`).
+            if r.h >= 26.0 {
+                let sub_y = r.y + top_h;
+                let sub_h = (r.bottom() - sub_y - 1.0).max(9.0);
+                let sub_w = (r.w - pad * 2.0).max(8.0);
+                let sub_text = match &card.conductor_summary {
+                    Some(summary) => format!("{} · {summary}", card.bars_label),
+                    None => card.bars_label.clone(),
+                };
+                let max_sc = (sub_w / sub_cw).floor().max(2.0) as usize;
+                dl.text(
+                    Rect::new(r.x + pad, sub_y, sub_w, sub_h),
+                    trim_label(&sub_text, max_sc),
+                    sub_font,
+                    false,
+                    theme.text.muted,
+                    TextAlign::Left,
+                );
+            }
+        }
+    });
+}
+
 fn draw_section_strip(
     dl: &mut DisplayList,
     sec_row: Rect,
@@ -815,6 +1167,16 @@ fn draw_section_strip(
                     theme.text.primary,
                     true,
                 )
+            } else if sec.sibling_pass {
+                // Sibling pass of the same `Section` definition as the cursor band: gently illuminated.
+                let (top, bot, _) = theme.card_surface(theme.accent.focus, true, false);
+                (
+                    top,
+                    bot,
+                    theme.subtle_border(theme.accent.focus),
+                    theme.text.primary,
+                    false,
+                )
             } else {
                 let (top, bot, border) = theme.card_surface(theme.border.subtle, false, false);
                 (top, bot, border, theme.text.secondary, false)
@@ -832,9 +1194,15 @@ fn draw_section_strip(
                     r,
                     QuadStyle::gradient(fill_top, fill_bot)
                         .with_radius(theme.radii.badge)
-                        .with_border(border, 1.0)
+                        .with_border(border, if sec.sibling_pass { 1.2 } else { 1.0 })
                         .with_emissive(if sec.queued { 0.28 } else { 0.0 }),
                 );
+                if sec.sibling_pass && r.w >= 8.0 {
+                    dl.fill(
+                        Rect::new(r.x + 3.0, r.y + 1.0, (r.w - 6.0).max(0.0), 1.5),
+                        theme.accent.focus,
+                    );
+                }
             }
             if emphasized {
                 draw_glass_top_sheen(dl, r, 4.0, theme.glass.highlight);

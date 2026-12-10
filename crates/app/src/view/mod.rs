@@ -25,8 +25,8 @@ pub use crate::{DevicesTab, MixerSlot, ObjectStageMode, RackTab};
 pub use arrange::{
     compute_placement_density_bins, ArrangeBarView, ArrangeDeckView, ArrangeEvalNote,
     ArrangeEvaluatedView, ArrangeLaneRow, ArrangeMark, ArrangeOverrideRow, ArrangePlacementBlock,
-    PlacementDensityBins, SectionBand, SectionConductorBadge, SectionConductorBadgeKind,
-    PLACEMENT_DENSITY_BINS,
+    FormSectionCardView, PlacementDensityBins, SectionBand, SectionConductorBadge,
+    SectionConductorBadgeKind, PLACEMENT_DENSITY_BINS,
 };
 pub use bank::{
     BankDeckView, BankLaneGroup, BankLaunchEntry, BankLaunchStatus, BankPatternItem,

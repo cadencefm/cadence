@@ -936,9 +936,27 @@ impl App {
         placement_id: Id,
         start_step: u32,
     ) -> RadialRing {
-        let block = self.block(placement_id);
+        let project = self.doc.project();
+        let clicked_instance = project
+            .instance_at(u64::from(start_step))
+            .map(|(inst, _)| inst.id);
+        let block = project
+            .block(placement_id, clicked_instance)
+            .or_else(|| self.block(placement_id));
         let play_item = block.as_ref().and_then(|b| b.as_play());
         let is_silence = block.is_some() && play_item.is_none();
+        let pass_fork_mode = block.as_ref().and_then(|b| match b.home {
+            cadence_core::material::Home::Section(at) => {
+                let passes = project
+                    .instances
+                    .iter()
+                    .filter(|i| i.section == at.section)
+                    .count();
+                (passes > 1).then_some(true)
+            }
+            cadence_core::material::Home::Instance(_) => Some(false),
+            cadence_core::material::Home::Song => None,
+        });
         let lane = self.lane(lane_id);
         let lane_name = lane.map_or_else(|| "Lane".to_string(), |l| l.name.clone());
         let block_label = if is_silence {
@@ -948,21 +966,22 @@ impl App {
                 .map(|p| self.node_name(p.node))
                 .unwrap_or_else(|| "Placement".to_string())
         };
-        let bar = self
-            .doc
-            .project()
-            .bar_map()
-            .bar_at_step(u64::from(start_step))
-            .bar
-            + 1;
+        let bar = project.bar_map().bar_at_step(u64::from(start_step)).bar + 1;
 
         let mut petals = Vec::new();
+        let max_inline_sculpt = if pass_fork_mode.is_some() { 1 } else { 2 };
 
         // Primary Sculpt capsules directly on the root ring (Node transform params if present,
         // plus Lane Transpose / Dynamics in `Sculpt Voice & Tone ▸`).
         if let Some(play) = play_item {
             if let Some(node) = self.node(play.node) {
-                for (i, &param) in node.body.supported_params().iter().take(2).enumerate() {
+                for (i, &param) in node
+                    .body
+                    .supported_params()
+                    .iter()
+                    .take(max_inline_sculpt)
+                    .enumerate()
+                {
                     let addr = ParamAddress::Node {
                         node: node.id,
                         param,
@@ -1137,6 +1156,29 @@ impl App {
                 "PLACEMENT · TRANSFORM",
                 transform_petals,
             ));
+        }
+
+        if let Some(can_fork_pass) = pass_fork_mode {
+            if can_fork_pass {
+                petals.push(RadialPetal::action(
+                    'v',
+                    "Fork This Pass Only (Δ)",
+                    RadialCommand::OwnSectionBlock {
+                        placement_id,
+                        start_step,
+                    },
+                    Some("Δ PASS".into()),
+                    false,
+                ));
+            } else {
+                petals.push(RadialPetal::action(
+                    'v',
+                    "Revert to Shared (§)",
+                    RadialCommand::RevertSectionBlock { placement_id },
+                    Some("§ SYNC".into()),
+                    false,
+                ));
+            }
         }
 
         petals.push(RadialPetal::action(

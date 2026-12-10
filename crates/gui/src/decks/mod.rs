@@ -93,6 +93,8 @@ pub fn populate_display_list_animated(
                 dl,
                 *rect,
                 v,
+                slot.id,
+                slot.show_form,
                 frame.deck_zoom.arrange_v,
                 frame.deck_zoom.arrange_lane_scroll,
                 mode,

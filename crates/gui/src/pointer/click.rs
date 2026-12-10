@@ -885,7 +885,10 @@ pub(super) fn dispatch_left_click(
                 apply_op(app, PointerOp::ToggleTileZoom(tile), outcome, redraw);
                 return;
             }
-            HitTarget::Arrange(ArrangeHit::SectionBand { instance_id }) => {
+            HitTarget::Arrange(
+                ArrangeHit::SectionBand { instance_id }
+                | ArrangeHit::FormSectionCard { instance_id, .. },
+            ) => {
                 apply_op(
                     app,
                     PointerOp::OpenArrangeSection { instance_id },
@@ -1617,6 +1620,12 @@ pub(super) fn dispatch_left_click(
             ArrangeHit::AddLaneButton => {
                 apply_op(app, PointerOp::QuickAddLane, outcome, redraw);
             }
+            ArrangeHit::FormToggle(tile) => {
+                apply_op(app, PointerOp::ToggleTileForm(tile), outcome, redraw);
+            }
+            ArrangeHit::AddSectionButton => {
+                apply_op(app, PointerOp::QuickAddSection, outcome, redraw);
+            }
             _ => {}
         },
         HitTarget::Pattern(h) => match h {
@@ -1961,6 +1970,7 @@ pub(super) fn is_reanchorable_sibling_hit(target: HitTarget) -> bool {
                 | ArrangeHit::LaneMute { .. }
                 | ArrangeHit::LaneSolo { .. }
                 | ArrangeHit::SectionBand { .. }
+                | ArrangeHit::FormSectionCard { .. }
         ) | HitTarget::Pattern(
             PatternHit::NoteBar { .. }
                 | PatternHit::NoteResizeRight { .. }
@@ -2024,6 +2034,15 @@ pub(super) fn select_hit_entity(
             apply_op(
                 app,
                 PointerOp::SelectArrangeSection { instance_id },
+                outcome,
+                redraw,
+            );
+            true
+        }
+        HitTarget::Arrange(ArrangeHit::FormSectionCard { section_id, .. }) => {
+            apply_op(
+                app,
+                PointerOp::SelectFormSection { section_id },
                 outcome,
                 redraw,
             );
@@ -2427,13 +2446,16 @@ pub(super) fn radial_target_for_hit_with_param(
             ArrangeHit::LaneHeader { lane_id }
             | ArrangeHit::LaneMute { lane_id }
             | ArrangeHit::LaneSolo { lane_id } => Some(RadialTarget::ArrangeLane { lane_id }),
-            ArrangeHit::SectionBand { instance_id } => {
+            ArrangeHit::SectionBand { instance_id }
+            | ArrangeHit::FormSectionCard { instance_id, .. } => {
                 Some(RadialTarget::ArrangeSection { instance_id })
             }
             ArrangeHit::Ruler
             | ArrangeHit::TimelineBody
             | ArrangeHit::EmptyCreate
-            | ArrangeHit::AddLaneButton => Some(RadialTarget::DeckGeneric {
+            | ArrangeHit::AddLaneButton
+            | ArrangeHit::FormToggle(_)
+            | ArrangeHit::AddSectionButton => Some(RadialTarget::DeckGeneric {
                 deck: DeckKind::Arrange,
             }),
         },

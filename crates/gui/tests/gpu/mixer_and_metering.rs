@@ -482,5 +482,75 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
             &dark,
             0.15,
         );
+
+        // 6. Mixer bottom FL-style routing gutter with Bus, Aux Send, and Sidechain Duck links.
+        let (mut route_proj, route_path) = build_showcase_project();
+        let next = route_proj.max_id() + 1;
+        let grp_id = next;
+        let ret_id = next + 1;
+        let duck_id = next + 2;
+        route_proj
+            .mixer
+            .channels
+            .push(cadence_core::mixer::Channel::new(
+                grp_id,
+                cadence_core::mixer::ChannelKind::Group,
+                "Synth Bus",
+            ));
+        route_proj
+            .mixer
+            .channels
+            .push(cadence_core::mixer::Channel::new(
+                ret_id,
+                cadence_core::mixer::ChannelKind::Return,
+                "Hall Verb",
+            ));
+        let ch0_id = route_proj.mixer.channels[0].id;
+        route_proj.mixer.channels[0].output = ChannelRef::Channel(grp_id);
+        route_proj.mixer.channels[0]
+            .sends
+            .push(cadence_core::mixer::ChannelSend {
+                target: ret_id,
+                amount: 0.42,
+            });
+        if let Some(ch1) = route_proj.mixer.channels.get_mut(1) {
+            ch1.output = ChannelRef::Channel(grp_id);
+            ch1.sends.push(cadence_core::mixer::ChannelSend {
+                target: ret_id,
+                amount: 0.28,
+            });
+        }
+        let source_lane = route_proj.lanes[0].id;
+        route_proj.ducks.push(cadence_core::mixer::Duck {
+            id: duck_id,
+            name: "Pump".into(),
+            source_lane,
+            target: ChannelRef::Channel(grp_id),
+            depth: 0.55,
+            recovery_ms: 140.0,
+        });
+        let mut route_app = App::new_in_memory(route_proj, route_path).unwrap();
+        route_app
+            .apply_pointer_op(cadence_app::PointerOp::ApplyWorkspacePreset(
+                cadence_app::layout::WorkspacePreset::Mix,
+            ))
+            .unwrap();
+        route_app
+            .apply_pointer_op(cadence_app::PointerOp::SelectMixerChannel(
+                ChannelRef::Channel(ch0_id),
+            ))
+            .unwrap();
+        route_app.set_zoomed(true);
+        let route_snap = build_snapshot(route_app.project(), 24);
+        let fv_route = route_app.frame_view(&route_snap, STATUS);
+        let px_rd = render_checked(gpu, "mixer-routing-gutter-dark.png", &fv_route, &dark, 0.18);
+        let px_rl = render_checked(
+            gpu,
+            "mixer-routing-gutter-light.png",
+            &fv_route,
+            &light,
+            0.18,
+        );
+        assert_ne!(px_rd, px_rl);
     });
 }

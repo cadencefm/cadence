@@ -203,6 +203,10 @@ pub enum PointerOp {
     OpenArrangeSection {
         instance_id: Id,
     },
+    SelectFormSection {
+        section_id: Id,
+    },
+    QuickAddSection,
     SelectArrangeLane {
         lane_id: Id,
     },

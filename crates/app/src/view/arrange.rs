@@ -48,6 +48,10 @@ pub struct ArrangeDeckView {
     pub staging_active: bool,
     pub staged_boundary_step: Option<u64>,
     pub sections: Vec<SectionBand>,
+    /// Ordered unique section definitions for the collapsible `§ FORM` rail above the bar ruler.
+    pub form_cards: Vec<FormSectionCardView>,
+    /// Return/repeat arcs `(from_card_idx, to_card_idx)` where an earlier section returns later in form.
+    pub form_return_arcs: Vec<(usize, usize)>,
     pub pending_edit_bars: Vec<u64>,
     pub lanes: Vec<ArrangeLaneRow>,
     pub selected_box: Option<((usize, usize), (u32, u32))>,
@@ -90,6 +94,22 @@ pub struct SectionBand {
     pub queued: bool,
     pub staged: bool,
     /// True for the instance the Arrange cursor is in: the one the section keys act on.
+    pub under_cursor: bool,
+    /// True for sibling instances of the same `Section` definition as the band under cursor.
+    pub sibling_pass: bool,
+}
+
+/// Aggregated nonlinear section card shown in the collapsible Arrange `§ FORM` rail.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FormSectionCardView {
+    pub section_id: Id,
+    pub first_instance_id: Id,
+    pub name: String,
+    pub bars_label: String,
+    pub pass_count: usize,
+    pub has_overrides: bool,
+    pub conductor_summary: Option<String>,
+    pub active: bool,
     pub under_cursor: bool,
 }
 
@@ -254,8 +274,20 @@ impl App {
             .staged_section()
             .and_then(|id| self.next_instance_of(id))
             .map(|placed| placed.instance);
-        let sections: Vec<SectionBand> = project
-            .form()
+        let form_entries = project.form();
+        let cursor_section_id = form_entries.iter().find_map(|(instance, s)| {
+            (instance.start_step..instance.start_step + s.length_steps)
+                .contains(&self.arrange_ui.step)
+                .then_some(s.id)
+        });
+        let sp_bar_default = project.time_signature.steps_per_bar().max(1);
+        let mut form_cards: Vec<FormSectionCardView> = Vec::new();
+        let mut form_card_index: std::collections::HashMap<Id, usize> =
+            std::collections::HashMap::new();
+        let mut form_return_arcs: Vec<(usize, usize)> = Vec::new();
+        let mut prev_card_idx: Option<usize> = None;
+
+        let sections: Vec<SectionBand> = form_entries
             .into_iter()
             .map(|(instance, s)| {
                 let start = instance.start_step;
@@ -265,6 +297,49 @@ impl App {
                     .position(|&id| id == s.id)
                     .and_then(|pos| SECTION_KEYS.get(pos).copied());
                 let (context, conductor_badges) = instance_context_and_badges(project, instance, s);
+                let active = (start..start + len).contains(&heard_step);
+                let under_cursor = (start..start + s.length_steps).contains(&self.arrange_ui.step);
+                let has_inst_override = !instance.overrides.is_empty()
+                    || !instance.values.is_empty()
+                    || instance.conductor != ConductorSlots::default();
+
+                let card_idx = if let Some(&idx) = form_card_index.get(&s.id) {
+                    let card = &mut form_cards[idx];
+                    card.pass_count += 1;
+                    card.has_overrides |= has_inst_override;
+                    card.active |= active;
+                    card.under_cursor |= under_cursor;
+                    if let Some(prev) = prev_card_idx {
+                        if prev != idx && !form_return_arcs.contains(&(prev, idx)) {
+                            form_return_arcs.push((prev, idx));
+                        }
+                    }
+                    idx
+                } else {
+                    let idx = form_cards.len();
+                    let bars_f = len as f32 / sp_bar_default as f32;
+                    let bars_label = if (bars_f - bars_f.round()).abs() < 0.01 {
+                        format!("{}b", bars_f.round() as u32)
+                    } else {
+                        format!("{bars_f:.1}b")
+                    };
+                    let conductor_summary = conductor_badges.first().map(|b| b.label.clone());
+                    form_cards.push(FormSectionCardView {
+                        section_id: s.id,
+                        first_instance_id: instance.id,
+                        name: s.name.clone(),
+                        bars_label,
+                        pass_count: 1,
+                        has_overrides: has_inst_override,
+                        conductor_summary,
+                        active,
+                        under_cursor,
+                    });
+                    form_card_index.insert(s.id, idx);
+                    idx
+                };
+                prev_card_idx = Some(card_idx);
+
                 SectionBand {
                     id: s.id,
                     instance: instance.id,
@@ -274,13 +349,15 @@ impl App {
                     start_step: start,
                     length_steps: len,
                     key_char,
-                    active: (start..start + len).contains(&heard_step),
+                    active,
                     queued: queued_section_start == Some(u64::from(start)),
                     staged: staged_instance == Some(instance.id),
-                    under_cursor: (start..start + s.length_steps).contains(&self.arrange_ui.step),
+                    under_cursor,
+                    sibling_pass: cursor_section_id == Some(s.id) && !under_cursor,
                 }
             })
             .collect();
+        form_return_arcs.truncate(4);
 
         let override_end = self
             .live
@@ -738,6 +815,8 @@ impl App {
             staging_active: self.staging().is_some(),
             staged_boundary_step: self.staged_boundary_step(),
             sections,
+            form_cards,
+            form_return_arcs,
             pending_edit_bars: self.pending_edit_bars(),
             lanes,
             selected_box,

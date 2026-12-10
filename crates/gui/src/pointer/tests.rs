@@ -3012,3 +3012,230 @@ fn zero_modal_creation_quantized_gate_drag_and_material_node_radial() {
         "Alt+drag on note tail must bypass grid snap for continuous gate, got {free_gate}"
     );
 }
+
+#[test]
+fn arrange_form_rail_sibling_pass_fork_and_mixer_routing_gutter() {
+    use cadence_core::material::{Item, Placement, Section, SectionInstance};
+    use cadence_core::mixer::{Channel, ChannelKind, ChannelRef, ChannelSend};
+
+    let mut project = Project::demo();
+    project.bars = 24;
+    let lane_id = project.lanes[0].id;
+    let node_id = project.nodes[0].id;
+    let base_id = project.max_id() + 1;
+    let sec_verse_id = base_id;
+    let sec_chorus_id = base_id + 1;
+    let sec_break_id = base_id + 2;
+    let chorus_item_id = base_id + 3;
+    let mut chorus = Section::new(sec_chorus_id, "Chorus", 64);
+    chorus.items.push(Item::Play {
+        lane: lane_id,
+        placement: Placement::new(chorus_item_id, node_id, 0, 64),
+    });
+    project.sections = vec![
+        Section::new(sec_verse_id, "Verse", 64),
+        chorus,
+        Section::new(sec_break_id, "Break", 64),
+    ];
+    project.instances = vec![
+        SectionInstance::new(base_id + 10, sec_verse_id, 0),
+        SectionInstance::new(base_id + 11, sec_chorus_id, 64),
+        SectionInstance::new(base_id + 12, sec_break_id, 128),
+        SectionInstance::new(base_id + 13, sec_chorus_id, 192),
+    ];
+
+    // Add a Group bus + Return bus + active send for Mixer routing gutter coverage.
+    let grp_id = base_id + 20;
+    let ret_id = base_id + 21;
+    project
+        .mixer
+        .channels
+        .push(Channel::new(grp_id, ChannelKind::Group, "Synth Bus"));
+    project
+        .mixer
+        .channels
+        .push(Channel::new(ret_id, ChannelKind::Return, "Plate"));
+    if let Some(ch0) = project.mixer.channels.first_mut() {
+        ch0.output = ChannelRef::Channel(grp_id);
+        ch0.sends.push(ChannelSend {
+            target: ret_id,
+            amount: 0.45,
+        });
+    }
+
+    let mut app = App::new_in_memory(project, "form-and-routing.json".into()).unwrap();
+    app.open_deck(DeckKind::Arrange).unwrap();
+    app.set_zoomed(true);
+    let theme = Theme::cadence_dark();
+    let mut ctrl = PointerController::new();
+
+    // 1. Form rail emits cards, return arc (Break -> Chorus), and toggles cleanly via `§ Form` pill.
+    let f0 = snapshot_frame(&app);
+    let arr_tile = f0.focused;
+    let arr0 = find_arrange_view(&f0).expect("Arrange deck view");
+    assert_eq!(arr0.form_cards.len(), 3);
+    assert_eq!(arr0.form_cards[1].name, "Chorus");
+    assert_eq!(arr0.form_cards[1].pass_count, 2);
+    assert!(
+        arr0.form_return_arcs.contains(&(2, 1)),
+        "returning from Break back to Chorus must emit a return arc, got {:?}",
+        arr0.form_return_arcs
+    );
+
+    let dl0 = build_display_list(&f0, 1440.0, 900.0, 1.0, &theme);
+    let chorus_card = dl0
+        .hits()
+        .find_target(HitTarget::Arrange(ArrangeHit::FormSectionCard {
+            section_id: sec_chorus_id,
+            instance_id: base_id + 11,
+        }))
+        .expect("Chorus form card hit")
+        .bounds;
+
+    // 2. Clicking Chorus card jumps to pass 1 (step 64) and highlights pass 2 as `sibling_pass`.
+    ctrl.apply_synthetic_gesture(
+        SyntheticPointerGesture::Click {
+            x: chorus_card.center()[0],
+            y: chorus_card.center()[1],
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &f0,
+        dl0.hits(),
+    );
+    let f1 = snapshot_frame(&app);
+    let arr1 = find_arrange_view(&f1).unwrap();
+    assert_eq!(arr1.cursor_step, 64);
+    assert!(arr1
+        .sections
+        .iter()
+        .any(|s| s.instance == base_id + 11 && s.under_cursor));
+    assert!(arr1
+        .sections
+        .iter()
+        .any(|s| s.instance == base_id + 13 && s.sibling_pass));
+
+    // Clicking Chorus card a second time (after double-click window) cycles directly to pass 2 (step 192).
+    let dl1 = build_display_list(&f1, 1440.0, 900.0, 1.0, &theme);
+    let mut ctrl_pass2 = PointerController::new();
+    ctrl_pass2.apply_synthetic_gesture(
+        SyntheticPointerGesture::Click {
+            x: chorus_card.center()[0],
+            y: chorus_card.center()[1],
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &f1,
+        dl1.hits(),
+    );
+    assert_eq!(
+        find_arrange_view(&snapshot_frame(&app))
+            .unwrap()
+            .cursor_step,
+        192
+    );
+
+    // 3. Right-clicking Chorus placement in pass 2 offers `Fork This Pass Only (Δ)`, then `Revert to Shared (§)`.
+    let ring = app.build_radial_ring(cadence_app::RadialTarget::ArrangePlacement {
+        lane_id,
+        placement_id: chorus_item_id,
+        start_step: 192,
+    });
+    let fork_idx = ring
+        .petals
+        .iter()
+        .position(|p| p.label.contains("Fork This Pass Only"))
+        .expect("Fork This Pass Only (Δ) petal on repeated section placement");
+    app.apply_pointer_op(PointerOp::OpenRadial {
+        target: cadence_app::RadialTarget::ArrangePlacement {
+            lane_id,
+            placement_id: chorus_item_id,
+            start_step: 192,
+        },
+        anchor_x: 400.0,
+        anchor_y: 300.0,
+    })
+    .unwrap();
+    app.apply_pointer_op(PointerOp::ActivateRadialPetal { index: fork_idx })
+        .unwrap();
+    let f2 = snapshot_frame(&app);
+    let arr2 = find_arrange_view(&f2).unwrap();
+    assert!(
+        arr2.form_cards[1].has_overrides,
+        "Chorus form card must show Δ override indicator after pass-local fork"
+    );
+    let own_id = app.project().instance(base_id + 13).unwrap().overrides[0].id();
+    let ring_own = app.build_radial_ring(cadence_app::RadialTarget::ArrangePlacement {
+        lane_id,
+        placement_id: own_id,
+        start_step: 192,
+    });
+    assert!(
+        ring_own
+            .petals
+            .iter()
+            .any(|p| p.label.contains("Revert to Shared")),
+        "pass-local override radial must offer Revert to Shared (§)"
+    );
+
+    // 4. Form toggle pill collapses and expands the form rail cleanly; `+ §` adds a new section.
+    let dl2 = build_display_list(&f2, 1440.0, 900.0, 1.0, &theme);
+    let toggle_btn = dl2
+        .hits()
+        .find_target(HitTarget::Arrange(ArrangeHit::FormToggle(arr_tile)))
+        .expect("Arrange § Form toggle pill")
+        .bounds;
+    ctrl.apply_synthetic_gesture(
+        SyntheticPointerGesture::Click {
+            x: toggle_btn.center()[0],
+            y: toggle_btn.center()[1],
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &f2,
+        dl2.hits(),
+    );
+    assert!(!snapshot_frame(&app).decks[0].show_form);
+
+    let add_sec_btn = dl2
+        .hits()
+        .find_target(HitTarget::Arrange(ArrangeHit::AddSectionButton))
+        .expect("Arrange + § button")
+        .bounds;
+    let prev_sections = app.project().sections.len();
+    ctrl.apply_synthetic_gesture(
+        SyntheticPointerGesture::Click {
+            x: add_sec_btn.center()[0],
+            y: add_sec_btn.center()[1],
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &f2,
+        dl2.hits(),
+    );
+    assert_eq!(app.project().sections.len(), prev_sections + 1);
+    assert!(snapshot_frame(&app).decks[0].show_form);
+
+    // 5. Mixer routing gutter renders bus/send cables and clickable output pins.
+    app.open_deck(DeckKind::Mixer).unwrap();
+    app.set_zoomed(true);
+    let fm = snapshot_frame(&app);
+    let dlm = build_display_list(&fm, 1440.0, 900.0, 1.0, &theme);
+    assert!(
+        dlm.text_runs().any(|r| r.text == "45%"),
+        "focused Mixer strip send cable must display inline send percentage badge"
+    );
+    assert!(
+        dlm.hits()
+            .find_target(HitTarget::Mixer(MixerHit::DetailRow {
+                channel: ChannelRef::Channel(app.project().mixer.channels[0].id),
+                slot: cadence_app::MixerSlot::Output,
+            }))
+            .is_some(),
+        "Mixer routing gutter must emit clickable output pin target"
+    );
+}

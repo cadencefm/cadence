@@ -54,7 +54,10 @@ pub(super) fn cursor_for_target(target: HitTarget, frame: &FrameView) -> Pointer
             | ArrangeHit::LaneMute { .. }
             | ArrangeHit::LaneSolo { .. }
             | ArrangeHit::EmptyCreate
-            | ArrangeHit::AddLaneButton => PointerCursorKind::Pointer,
+            | ArrangeHit::AddLaneButton
+            | ArrangeHit::FormToggle(_)
+            | ArrangeHit::FormSectionCard { .. }
+            | ArrangeHit::AddSectionButton => PointerCursorKind::Pointer,
             ArrangeHit::Placement { .. } => PointerCursorKind::Grab,
             ArrangeHit::PlacementResizeRight { .. } => PointerCursorKind::EwResize,
             ArrangeHit::TimelineBody | ArrangeHit::LaneTimelineRow { .. } => {
@@ -1134,9 +1137,10 @@ pub(super) fn build_hovered_context(
                 _ => Some(HoveredEntity::ArrangeLane { lane_id }),
             }
         }
-        HitTarget::Arrange(ArrangeHit::SectionBand { instance_id }) => {
-            Some(HoveredEntity::ArrangeSection { instance_id })
-        }
+        HitTarget::Arrange(
+            ArrangeHit::SectionBand { instance_id }
+            | ArrangeHit::FormSectionCard { instance_id, .. },
+        ) => Some(HoveredEntity::ArrangeSection { instance_id }),
         HitTarget::Arrange(ArrangeHit::Ruler | ArrangeHit::TimelineBody) => {
             find_arrange_view_for_tile(frame, tile).map(|arr| HoveredEntity::ArrangeStep {
                 step: arrange_step_at_x(h.bounds, pos[0], arr),

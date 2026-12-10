@@ -595,6 +595,17 @@ impl App {
                 self.begin_wrap(ChainSite::Placement(placement_id))
             }
             RadialCommand::ForkPlacement { placement_id } => self.fork_for_placement(placement_id),
+            RadialCommand::OwnSectionBlock {
+                placement_id,
+                start_step,
+            } => {
+                self.arrange_ui.step = start_step;
+                self.selected_placement = Some(placement_id);
+                self.own_section_block(Some(placement_id))
+            }
+            RadialCommand::RevertSectionBlock { placement_id } => {
+                self.revert_section_block(placement_id)
+            }
             RadialCommand::ClearPlacementExceptions { placement_id } => {
                 self.clear_all_placement_exceptions(placement_id)
             }

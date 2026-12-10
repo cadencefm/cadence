@@ -885,6 +885,8 @@ mod tests {
             staging_active: false,
             staged_boundary_step: None,
             sections: Vec::new(),
+            form_cards: Vec::new(),
+            form_return_arcs: Vec::new(),
             pending_edit_bars: Vec::new(),
             lanes: vec![ArrangeLaneRow {
                 id: 1,
@@ -1379,6 +1381,7 @@ mod tests {
             queued: false,
             staged: false,
             under_cursor: false,
+            sibling_pass: false,
         }];
         let mut dl = DisplayList::new(1120.0, 220.0, 1.0);
         draw_arrange(

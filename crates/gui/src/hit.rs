@@ -87,6 +87,12 @@ pub enum ArrangeHit {
     TimelineBody,
     EmptyCreate,
     AddLaneButton,
+    FormToggle(TileId),
+    FormSectionCard {
+        section_id: u64,
+        instance_id: u64,
+    },
+    AddSectionButton,
 }
 
 /// Interactive targets inside the Pattern editor deck (Notes, Rhythm, Values, Sources).

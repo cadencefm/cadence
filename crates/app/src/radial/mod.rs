@@ -310,6 +310,13 @@ pub enum RadialCommand {
     ForkPlacement {
         placement_id: Id,
     },
+    OwnSectionBlock {
+        placement_id: Id,
+        start_step: u32,
+    },
+    RevertSectionBlock {
+        placement_id: Id,
+    },
     ClearPlacementExceptions {
         placement_id: Id,
     },

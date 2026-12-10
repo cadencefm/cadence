@@ -233,7 +233,11 @@ pub struct MixerChannelView {
     pub muted: bool,
     pub solo: bool,
     pub route_name: String,
+    /// Output destination bus (`None` for Master).
+    pub output_target: Option<ChannelRef>,
     pub sends: Vec<(String, f32)>,
+    /// 1:1 with `sends`: destination return/group bus reference and live send level (`0.0..=1.0`).
+    pub send_targets: Vec<(ChannelRef, f32)>,
     /// 1:1 with `sends`: parameter address for each send slot.
     pub send_addresses: Vec<ParamAddress>,
     /// 1:1 with `sends`: true when modulated or bound to a Project Macro.
@@ -242,6 +246,8 @@ pub struct MixerChannelView {
     pub ducks: Vec<String>,
     /// 1:1 with `ducks`: `(depth, recovery_ms, source_lane_name)` for the vertical detail stack.
     pub duck_details: Vec<(f32, f32, String)>,
+    /// Unique mixer channels driving sidechain ducks onto this channel.
+    pub duck_sources: Vec<ChannelRef>,
     pub level_modulators: Vec<String>,
     /// Live automated gain scale (`0.0..=1.0`) when a direct `ParamAddress::Channel { Gain }`
     /// modulation is active.
@@ -290,7 +296,9 @@ impl App {
                     strip,
                     role,
                     route_name,
+                    output_target,
                     sends,
+                    send_targets_view,
                     send_addresses,
                     send_controlled,
                     inserts,
@@ -300,6 +308,8 @@ impl App {
                         project.mixer.master.strip,
                         MixerRole::Master,
                         "DAC / WAV output".into(),
+                        None,
+                        Vec::new(),
                         Vec::new(),
                         Vec::new(),
                         Vec::new(),
@@ -318,6 +328,8 @@ impl App {
                                 Default::default(),
                                 MixerRole::Audio,
                                 String::new(),
+                                None,
+                                Vec::new(),
                                 Vec::new(),
                                 Vec::new(),
                                 Vec::new(),
@@ -332,8 +344,10 @@ impl App {
                                 ChannelKind::Return => MixerRole::Return,
                             };
                             let route = self.channel_name(c.output).to_string();
+                            let output_target = Some(c.output);
                             let send_targets = self.channel_send_targets(id);
                             let mut sends = Vec::with_capacity(send_targets.len());
+                            let mut send_targets_view = Vec::with_capacity(send_targets.len());
                             let mut send_addresses = Vec::with_capacity(send_targets.len());
                             let mut send_controlled = Vec::with_capacity(send_targets.len());
                             for (target, explicit) in send_targets {
@@ -348,6 +362,7 @@ impl App {
                                     self.channel_name(ChannelRef::Channel(target)).to_string(),
                                     amount,
                                 ));
+                                send_targets_view.push((ChannelRef::Channel(target), amount));
                                 send_addresses.push(addr);
                                 send_controlled.push(self.param_is_controlled(addr));
                             }
@@ -360,7 +375,9 @@ impl App {
                                 c.strip,
                                 role,
                                 route,
+                                output_target,
                                 sends,
+                                send_targets_view,
                                 send_addresses,
                                 send_controlled,
                                 inserts,
@@ -392,13 +409,20 @@ impl App {
 
                 let mut ducks = Vec::new();
                 let mut duck_details = Vec::new();
+                let mut duck_sources = Vec::new();
                 for d in project.ducks.iter().filter(|d| d.target == ch) {
                     ducks.push(d.name.clone());
-                    let src_name = self
-                        .lane(d.source_lane)
-                        .map_or("Missing", |l| l.name.as_str())
-                        .to_string();
+                    let lane = self.lane(d.source_lane);
+                    let src_name = lane.map_or("Missing", |l| l.name.as_str()).to_string();
                     duck_details.push((d.depth, d.recovery_ms, src_name));
+                    if let Some(src_ch) = lane
+                        .and_then(|l| self.instrument(l.instrument))
+                        .map(|inst| ChannelRef::Channel(inst.channel))
+                    {
+                        if !duck_sources.contains(&src_ch) {
+                            duck_sources.push(src_ch);
+                        }
+                    }
                 }
 
                 let meter = if solo_audition {
@@ -470,12 +494,15 @@ impl App {
                     muted: self.flags().channel_muted(ch),
                     solo: self.flags().channel_solo(ch),
                     route_name,
+                    output_target,
                     sends,
+                    send_targets: send_targets_view,
                     send_addresses,
                     send_controlled,
                     inserts,
                     ducks,
                     duck_details,
+                    duck_sources,
                     level_modulators,
                     automated_gain_scale,
                     effective_gain,

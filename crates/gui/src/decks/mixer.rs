@@ -8,7 +8,7 @@ use crate::decks::output::METER_ZERO_DB_NORM;
 use crate::display::{trim_label, DisplayList, QuadStyle, Rect, TextAlign};
 use crate::hit::{HitTarget, MixerHit};
 use crate::theme::{Color, Theme};
-use crate::widgets::primitives::draw_glass_top_sheen;
+use crate::widgets::primitives::{draw_dashed_polyline, draw_glass_top_sheen, eval_cubic_bezier};
 use crate::widgets::studio::{GrMeter, MeterOrientation, StereoMeter};
 use cadence_app::view::{
     mixer_bank_capacity_for_width, mixer_bank_scroll_window, mixer_detail_scroll_window,
@@ -454,7 +454,14 @@ pub fn draw_mixer_with_scroll(
         } else {
             0.0
         };
-        let (strips_area, telemetry_area) = inner.split_bottom(telemetry_h);
+        let (strips_and_routing, telemetry_area) = inner.split_bottom(telemetry_h);
+        let show_routing_gutter = strips_and_routing.h >= 240.0 && view.channels.len() >= 2;
+        let routing_h = if show_routing_gutter {
+            theme.scale_px(30.0).clamp(24.0, 38.0)
+        } else {
+            0.0
+        };
+        let (strips_area, routing_area) = strips_and_routing.split_bottom(routing_h);
         let strip_h = (strips_area.h - 4.0).max(0.0);
 
         let layout = compute_strip_layout(
@@ -468,6 +475,8 @@ pub fn draw_mixer_with_scroll(
             resolve_bank_window(view, &layout, bank_follow_selection);
         let left_hidden = first;
         let right_hidden = bank_len.saturating_sub(first + shown_bank);
+        let mut visible_pins: Vec<(cadence_app::view::ChannelRef, f32, MixerRole, bool)> =
+            Vec::with_capacity(shown_bank + usize::from(layout.master_pinned));
 
         if layout.bank_overflows {
             draw_overflow_rail(
@@ -487,6 +496,7 @@ pub fn draw_mixer_with_scroll(
         {
             let x = layout.bank_x + slot as f32 * (layout.strip_w + STRIP_GAP);
             let rect = Rect::new(x, strips_area.y, layout.strip_w, strip_h);
+            visible_pins.push((ch.channel, rect.center()[0], ch.role, ch.selected));
             let active_slot = ch.selected.then_some(view.focused_slot);
             let chip_follow = ch.selected && detail_follow_selection;
             let chip_scroll = if ch.selected {
@@ -531,6 +541,12 @@ pub fn draw_mixer_with_scroll(
                     theme,
                 );
                 let mrect = Rect::new(layout.master_x, strips_area.y, layout.strip_w, strip_h);
+                visible_pins.push((
+                    master.channel,
+                    mrect.center()[0],
+                    master.role,
+                    master.selected,
+                ));
                 let active_slot = master.selected.then_some(view.focused_slot);
                 let chip_follow = master.selected && detail_follow_selection;
                 let chip_scroll = if master.selected {
@@ -555,6 +571,28 @@ pub fn draw_mixer_with_scroll(
             }
         }
 
+        if show_routing_gutter {
+            let off_left_x = if layout.bank_overflows {
+                layout.left_rail_x + layout.rail_w * 0.5
+            } else {
+                routing_area.x + 8.0
+            };
+            let off_right_x = if layout.bank_overflows {
+                layout.right_rail_x + layout.rail_w * 0.5
+            } else {
+                routing_area.right() - 8.0
+            };
+            draw_routing_gutter(
+                dl,
+                routing_area,
+                view,
+                &visible_pins,
+                first,
+                (off_left_x, off_right_x),
+                theme,
+            );
+        }
+
         // Single-line bottom console telemetry bar for the selected channel.
         if let Some(ch) = selected_ch {
             if telemetry_area.h >= 16.0 {
@@ -571,6 +609,275 @@ pub fn draw_mixer_with_scroll(
                     theme,
                 );
             }
+        }
+    });
+}
+
+#[derive(Clone, Copy)]
+enum RoutingLinkKind {
+    Bus,
+    Send { amount: f32, controlled: bool },
+    Duck,
+}
+
+#[derive(Clone, Copy)]
+struct RoutingLink {
+    src: cadence_app::view::ChannelRef,
+    dst: cadence_app::view::ChannelRef,
+    kind: RoutingLinkKind,
+}
+
+#[derive(Clone, Copy)]
+enum PinLoc {
+    Visible(f32),
+    OffLeft,
+    OffRight,
+}
+
+fn draw_routing_gutter(
+    dl: &mut DisplayList,
+    area: Rect,
+    view: &MixerDeckView,
+    visible_pins: &[(cadence_app::view::ChannelRef, f32, MixerRole, bool)],
+    first: usize,
+    (off_left_x, off_right_x): (f32, f32),
+    theme: &Theme,
+) {
+    if area.h < 18.0 || visible_pins.is_empty() {
+        return;
+    }
+    dl.with_clip(area, |dl| {
+        dl.fill(area, theme.surface.recessed);
+        dl.fill(
+            Rect::new(area.x, area.y, area.w, 1.0),
+            theme.border.hairline,
+        );
+
+        let pin_y = area.y + 4.5;
+        let focus_ch = view.channels.get(view.selected_index).map(|c| c.channel);
+
+        let resolve_loc = |target: cadence_app::view::ChannelRef| -> Option<PinLoc> {
+            if let Some(&(_, x, _, _)) = visible_pins.iter().find(|(ch, _, _, _)| *ch == target) {
+                return Some(PinLoc::Visible(x));
+            }
+            let idx = view.channels.iter().position(|c| c.channel == target)?;
+            if idx < first {
+                Some(PinLoc::OffLeft)
+            } else {
+                Some(PinLoc::OffRight)
+            }
+        };
+
+        let mut links: Vec<RoutingLink> = Vec::new();
+        for ch in &view.channels {
+            if let Some(dst) = ch.output_target {
+                if dst != ch.channel {
+                    links.push(RoutingLink {
+                        src: ch.channel,
+                        dst,
+                        kind: RoutingLinkKind::Bus,
+                    });
+                }
+            }
+            for (i, &(dst, amount)) in ch.send_targets.iter().enumerate() {
+                if amount > 0.005 && dst != ch.channel {
+                    let controlled = ch.send_controlled.get(i).copied().unwrap_or(false);
+                    links.push(RoutingLink {
+                        src: ch.channel,
+                        dst,
+                        kind: RoutingLinkKind::Send { amount, controlled },
+                    });
+                }
+            }
+            for &src in &ch.duck_sources {
+                if src != ch.channel {
+                    links.push(RoutingLink {
+                        src,
+                        dst: ch.channel,
+                        kind: RoutingLinkKind::Duck,
+                    });
+                }
+            }
+        }
+
+        let draw_cable = |dl: &mut DisplayList,
+                          link: RoutingLink,
+                          lane_idx: usize,
+                          highlighted: bool| {
+            let (Some(src_loc), Some(dst_loc)) = (resolve_loc(link.src), resolve_loc(link.dst))
+            else {
+                return;
+            };
+            let (x0, x1) = match (src_loc, dst_loc) {
+                (PinLoc::OffLeft, PinLoc::OffLeft) | (PinLoc::OffRight, PinLoc::OffRight) => return,
+                (PinLoc::Visible(a), PinLoc::Visible(b)) => (a, b),
+                (PinLoc::Visible(a), PinLoc::OffLeft) => (a, off_left_x),
+                (PinLoc::Visible(a), PinLoc::OffRight) => (a, off_right_x),
+                (PinLoc::OffLeft, PinLoc::Visible(b)) => (off_left_x, b),
+                (PinLoc::OffRight, PinLoc::Visible(b)) => (off_right_x, b),
+                (PinLoc::OffLeft, PinLoc::OffRight) => (off_left_x, off_right_x),
+                (PinLoc::OffRight, PinLoc::OffLeft) => (off_right_x, off_left_x),
+            };
+            if (x1 - x0).abs() < 2.0 {
+                return;
+            }
+            let base_col = match link.kind {
+                RoutingLinkKind::Bus => theme.accent.routing,
+                RoutingLinkKind::Send { controlled, .. } => {
+                    if controlled {
+                        theme.accent.modulation
+                    } else {
+                        theme.accent.warning_key
+                    }
+                }
+                RoutingLinkKind::Duck => theme.accent.alert,
+            };
+            let alpha = if highlighted { 0.92 } else { 0.22 };
+            let width = if highlighted { 1.8 } else { 1.1 };
+            let emissive = if highlighted { 0.22 } else { 0.0 };
+            let col = theme.dimmed(base_col, alpha);
+
+            let lane_slot = match link.kind {
+                RoutingLinkKind::Bus => (lane_idx % 3) as f32,
+                RoutingLinkKind::Send { .. } => 1.5 + (lane_idx % 2) as f32,
+                RoutingLinkKind::Duck => 2.4,
+            };
+            let max_depth = (area.bottom() - pin_y - 3.0).max(8.0);
+            let ctrl_y = (pin_y + 10.0 + lane_slot * ((max_depth - 6.0).max(4.0) / 2.6))
+                .min(area.bottom() - 2.0);
+            let y_start = if matches!(src_loc, PinLoc::Visible(_)) {
+                pin_y
+            } else {
+                (pin_y + max_depth * 0.55).min(area.bottom() - 4.0)
+            };
+            let y_end = if matches!(dst_loc, PinLoc::Visible(_)) {
+                pin_y
+            } else {
+                (pin_y + max_depth * 0.55).min(area.bottom() - 4.0)
+            };
+            let p0 = [x0, y_start];
+            let c1 = [x0, ctrl_y];
+            let c2 = [x1, ctrl_y];
+            let p3 = [x1, y_end];
+
+            let mut pts_arr = Vec::with_capacity(17);
+            let mut pts_xy = Vec::with_capacity(17);
+            for s in 0..=16 {
+                let t = s as f32 / 16.0;
+                let p = eval_cubic_bezier(p0, c1, c2, p3, t);
+                let py = p[1].min(area.bottom() - 2.0);
+                pts_arr.push([p[0], py]);
+                pts_xy.push((p[0], py));
+            }
+
+            match link.kind {
+                RoutingLinkKind::Bus => {
+                    dl.polyline(&pts_xy, width, col, emissive, None);
+                }
+                RoutingLinkKind::Send { amount, .. } => {
+                    draw_dashed_polyline(dl, &pts_arr, width, col, 5.0, 3.0, emissive);
+                    if highlighted && (x1 - x0).abs() >= 48.0 {
+                        let mid = eval_cubic_bezier(p0, c1, c2, p3, 0.5);
+                        let lbl = format!("{:.0}%", amount * 100.0);
+                        let pfont = (theme.font.caption - 1.5).max(8.0);
+                        let pw = (lbl.len() as f32 * theme.char_width(pfont) + 8.0).max(24.0);
+                        let ph = 12.0;
+                        let pr = Rect::new(
+                            (mid[0] - pw * 0.5)
+                                .clamp(area.x + 2.0, (area.right() - pw - 2.0).max(area.x + 2.0)),
+                            (mid[1] - ph * 0.5)
+                                .clamp(area.y + 4.0, (area.bottom() - ph - 1.0).max(area.y + 4.0)),
+                            pw,
+                            ph,
+                        );
+                        let (pbg, pbdr, pfg) = theme.pill_colors(base_col, false);
+                        dl.panel(pr, pbg, pbdr, theme.radii.badge, 0.8, 0.0);
+                        dl.text(pr, lbl, pfont, true, pfg, TextAlign::Center);
+                    }
+                }
+                RoutingLinkKind::Duck => {
+                    draw_dashed_polyline(dl, &pts_arr, width, col, 3.0, 3.0, emissive);
+                }
+            }
+
+            // Directional edge indicator when a focused link connects to a scrolled-off strip.
+            if highlighted {
+                let arrow_font = (theme.font.caption - 1.0).max(8.5);
+                if matches!(src_loc, PinLoc::OffLeft) || matches!(dst_loc, PinLoc::OffLeft) {
+                    dl.text(
+                        Rect::new(off_left_x - 6.0, area.y + area.h * 0.35, 12.0, 12.0),
+                        "←",
+                        arrow_font,
+                        true,
+                        col,
+                        TextAlign::Center,
+                    );
+                }
+                if matches!(src_loc, PinLoc::OffRight) || matches!(dst_loc, PinLoc::OffRight) {
+                    dl.text(
+                        Rect::new(off_right_x - 6.0, area.y + area.h * 0.35, 12.0, 12.0),
+                        "→",
+                        arrow_font,
+                        true,
+                        col,
+                        TextAlign::Center,
+                    );
+                }
+            }
+        };
+
+        // Pass 1: Quiet resting cables for non-selected channels.
+        for (i, &link) in links.iter().enumerate() {
+            let highlighted = focus_ch.is_some_and(|fc| link.src == fc || link.dst == fc);
+            if !highlighted {
+                draw_cable(dl, link, i, false);
+            }
+        }
+        // Pass 2: Bright focused cables for the selected strip on top.
+        for (i, &link) in links.iter().enumerate() {
+            let highlighted = focus_ch.is_some_and(|fc| link.src == fc || link.dst == fc);
+            if highlighted {
+                draw_cable(dl, link, i, true);
+            }
+        }
+
+        // Pin socket terminals along top gutter edge for each visible strip.
+        for &(ch, cx, role, selected) in visible_pins {
+            let is_bus_input = matches!(
+                role,
+                MixerRole::Group | MixerRole::Return | MixerRole::Master
+            );
+            let r = if is_bus_input { 3.5 } else { 2.5 };
+            let pin_col = if selected {
+                theme.accent.focus
+            } else if is_bus_input {
+                theme.accent.routing
+            } else {
+                theme.text.muted
+            };
+            let dot = Rect::new(cx - r, pin_y - r, r * 2.0, r * 2.0);
+            if is_bus_input {
+                dl.panel(
+                    dot,
+                    theme.surface.elevated,
+                    pin_col,
+                    r,
+                    1.2,
+                    if selected { 0.16 } else { 0.0 },
+                );
+            } else {
+                dl.rounded(dot, pin_col, r);
+            }
+            let hit_rect = Rect::new(cx - 10.0, area.y, 20.0, 12.0);
+            let hit = if matches!(role, MixerRole::Audio | MixerRole::Group) {
+                HitTarget::Mixer(MixerHit::DetailRow {
+                    channel: ch,
+                    slot: MixerSlot::Output,
+                })
+            } else {
+                HitTarget::Mixer(MixerHit::Strip(ch))
+            };
+            dl.push_hit_rect(hit_rect, hit);
         }
     });
 }
@@ -1604,7 +1911,15 @@ mod tests {
             muted: false,
             solo: false,
             route_name: "Master".into(),
+            output_target: if role == MixerRole::Master {
+                None
+            } else {
+                Some(ChannelRef::Master)
+            },
             sends: (0..sends).map(|i| (format!("Ret{i}"), 0.25)).collect(),
+            send_targets: (0..sends)
+                .map(|i| (ChannelRef::Channel((i + 10) as u64), 0.25))
+                .collect(),
             send_addresses: (0..sends)
                 .map(|i| cadence_core::params::ParamAddress::Send {
                     channel: ChannelRef::Channel(1),
@@ -1615,6 +1930,7 @@ mod tests {
             inserts: (0..inserts).map(|i| (format!("FX{i}"), i == 1)).collect(),
             ducks: (0..ducks).map(|i| format!("Duck{i}")).collect(),
             duck_details: (0..ducks).map(|_| (0.6, 150.0, "Kick".into())).collect(),
+            duck_sources: Vec::new(),
             level_modulators: Vec::new(),
             automated_gain_scale: None,
             effective_gain: None,

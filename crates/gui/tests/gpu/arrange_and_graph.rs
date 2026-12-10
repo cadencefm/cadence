@@ -1953,3 +1953,53 @@ fn gpu_renders_pattern_material_tree_transform_split_and_pinned_parent_child() {
         );
     });
 }
+
+#[test]
+fn gpu_renders_arrange_form_rail_and_return_arcs_dark_and_light() {
+    use cadence_core::material::{Item, Placement, Section, SectionInstance};
+
+    with_gpu(DEFAULT_W, DEFAULT_H, |gpu| {
+        let dark = Theme::cadence_dark();
+        let light = Theme::studio_light();
+        let (mut project, path) = build_showcase_project();
+        project.bars = project.bars.max(24);
+        let lane_id = project.lanes[0].id;
+        let node_id = project.nodes[0].id;
+        let base_id = project.max_id() + 1;
+        let s_verse = base_id;
+        let s_chorus = base_id + 1;
+        let s_break = base_id + 2;
+        let mut chorus = Section::new(s_chorus, "Chorus", 64);
+        chorus.conductor.tempo = Some(132.0);
+        chorus.items.push(Item::Play {
+            lane: lane_id,
+            placement: Placement::new(base_id + 3, node_id, 0, 64),
+        });
+        let mut brk = Section::new(s_break, "Break", 64);
+        brk.conductor.feel = Some(0.18);
+        project.sections = vec![Section::new(s_verse, "Verse", 64), chorus, brk];
+        let mut chorus_pass2 = SectionInstance::new(base_id + 13, s_chorus, 192);
+        chorus_pass2.overrides.push(Item::Play {
+            lane: lane_id,
+            placement: Placement::new(base_id + 14, node_id, 0, 64),
+        });
+        project.instances = vec![
+            SectionInstance::new(base_id + 10, s_verse, 0),
+            SectionInstance::new(base_id + 11, s_chorus, 64),
+            SectionInstance::new(base_id + 12, s_break, 128),
+            chorus_pass2,
+        ];
+
+        let mut app = App::new_in_memory(project, path).unwrap();
+        app.open_deck(DeckKind::Arrange).unwrap();
+        app.apply_pointer_op(cadence_app::PointerOp::SelectFormSection {
+            section_id: s_chorus,
+        })
+        .unwrap();
+        let snap = build_snapshot(app.project(), 72);
+        let fv = app.frame_view(&snap, STATUS);
+        let px_dark = render_checked(gpu, "arrange-form-rail-dark.png", &fv, &dark, 0.12);
+        let px_light = render_checked(gpu, "arrange-form-rail-light.png", &fv, &light, 0.12);
+        assert_ne!(px_dark, px_light);
+    });
+}

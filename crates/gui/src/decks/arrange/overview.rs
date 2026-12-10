@@ -366,6 +366,8 @@ mod tests {
             staging_active: false,
             staged_boundary_step: None,
             sections: Vec::new(),
+            form_cards: Vec::new(),
+            form_return_arcs: Vec::new(),
             pending_edit_bars: Vec::new(),
             lanes: vec![
                 make_lane(1, 0, "Kick", false, true, None),
