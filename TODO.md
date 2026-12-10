@@ -300,11 +300,11 @@
 
 ## Scope 10 — Tiled Multi-Lens Follow-Ups & Smells
 
-- [ ] **Per-Tile View Resolution for Non-Pattern Sibling Decks & Per-Instrument `RackUiState` (`crates/gui/src/pointer/geometry.rs:295-376`, `crates/app/src/state.rs:963-975`):**
-  - Upgrade `find_instrument_view`, `find_effect_view`, `find_mixer_view`, `find_sample_view`, `find_macros_view`, `find_object_view`, and `find_arrange_view` to take `tile: Option<TileId>` (matching `find_pattern_view_for_tile`) so sibling pinned tiles of the same deck kind resolve pointer hits against the tile actually under the cursor rather than the first matching deck in `frame.decks`.
-  - Key `RackUiState` per instrument / tile (e.g., `HashMap<Id, RackUiState>` instead of a single global `App::rack_ui`) so pinning two Racks side-by-side keeps independent `tab`, `panel_slot`, `strip_scroll`, `zone_cursor`, and `patchbay_*` cursor/zoom state.
-- [ ] **Per-Tile Pattern Viewport Scroll & Zoom (`crates/app/src/state.rs:1130-1138`, `crates/app/src/decks.rs`):**
-  - Move `pattern_zoom`, `pattern_v_zoom`, `pattern_pitch_scroll`, `pattern_step_scroll`, and `pattern_follow_cursor` from global `ViewState` into per-tile `DeckState` so sibling pinned Pattern tiles (e.g., Bass at `C2` next to Lead at `C5`) scroll and zoom independently instead of moving in lockstep.
+- [x] **Per-Tile View Resolution for Non-Pattern Sibling Decks & Per-Instrument `RackUiState` (`crates/gui/src/pointer/geometry.rs`, `crates/app/src/lib.rs`, `crates/app/src/decks.rs`, `crates/app/src/view/instrument/`):**
+  - Upgraded `find_instrument_view`, `find_effect_view`, `find_mixer_view`, `find_sample_view`, `find_macros_view`, `find_object_view`, and `find_arrange_view` to `*_for_tile(frame, tile)` and wired `tile` across hover, click, Alt-reset, radial, and drag dispatch.
+  - Added per-instrument `rack_ui_by_instrument` (`HashMap<Id, RackUiState>`) synced on focus/target changes and per-tile `DeckSlot` Rack metrics so pinned sibling Racks keep independent `tab`, `panel_slot`, `strip_scroll`, `zone_cursor`, and `patchbay_*` zoom/scroll state.
+- [x] **Per-Tile Pattern Viewport Scroll & Zoom (`crates/app/src/layout.rs`, `crates/app/src/decks.rs`, `crates/app/src/view/pattern.rs`, `crates/gui/src/decks/mod.rs`):**
+  - Stored per-tile `pattern_zoom`, `pattern_v_zoom`, `pattern_pitch_scroll`, and `pattern_step_scroll` on `DeckState` and `DeckSlot` so sibling pinned Pattern tiles scroll and zoom independently.
 - [x] **Deduplicate Main Source Chip in Collapsed Pattern Tree Bar on Transform Split View (`crates/gui/src/decks/pattern.rs`):**
   - Suppressed the redundant main `↪ <source>` pill in `draw_collapsed_tree_bar` when `view.transform_stage.is_some()` and `UPSTREAM SOURCE` is visible.
 - [x] **Zero-Modal Direct Creation on `Arrange` & `Material Tree` (`crates/gui/src/pointer/click.rs`, `crates/app/src/radial/builders.rs`, `crates/gui/src/decks/pattern.rs`, `crates/gui/src/decks/arrange/placements.rs`):**
@@ -313,12 +313,12 @@
   - Snapped `ActiveDrag::PatternNoteGate` via shared `cadence_app::snap_note_gate` by default (`Alt` or `Shift` bypasses snap for smooth unquantized gate), and added `Quantize` (`Quantize Both`, `Snap Start`, `Snap Gate`) inside `Pattern Notes` radials.
 - [x] **Cadence Design Bible (`docs/DESIGN_SYSTEM.md`) & Visual Language Consolidation (`crates/gui/src/`):**
   - Authored canonical `docs/DESIGN_SYSTEM.md` (registered in `docs/SUMMARY.md`, enforced in `AGENTS.md`), retired `WorkspaceMode::Insert` and stale `Tutorial`, moved to single-row `36px`/`24px` global chrome, centered-value collision-free 270° dials with `4px` violet corner mod dots, unobstructed Rack plots without floating `DRY SCOPE`, `A1` mini 270° arc gauges in Radial Sculpt petals, pill-rounded Piano Roll notes with gate-handle dots, quiet `B1` Phrase Bloom halo, vertical Material Tree spine, and proportional `ui_scale` (`85%`, `100%`, `150%`) verified on Metal GPU renders.
-- [ ] **Pinned `+` Fallback in `Arrange` `LANES` Header When Lanes Overflow Viewport (`crates/gui/src/decks/arrange/mod.rs:1003-1040`, `crates/gui/src/decks/arrange/placements.rs:701-724`):**
-  - When a dense 9+ lane project fills the entire Arrange vertical viewport in a split pane, the inline `+ Lane` button below the last visible lane row scrolls out of view; add a compact `+` pill next to `LANES` when overflowing so 1-click lane creation stays permanently reachable.
-- [ ] **Retire Remaining Inline Shortcut Hints in `Devices` & `Sample` Deck Toolbars (`crates/gui/src/decks/midi.rs:124`, `crates/gui/src/decks/sample.rs:1365`):**
-  - Remove remaining inline `right_hint` keyboard shortcut strings from `Devices` and `Sample` deck bars to align 100% with `docs/DESIGN_SYSTEM.md` §2.2.
-- [ ] **Preserve Selection Across `Undo` → `Redo` of Newly Created Material/Placements (`crates/app/src/document.rs`, `crates/app/src/state.rs`):**
-  - Record pre/post selection hints on undo entries so `Undo` followed by `Redo` of a newly created pattern or placement re-selects the restored entity cleanly.
+- [x] **Pinned `+` Fallback in `Arrange` `LANES` Header When Lanes Overflow Viewport (`crates/gui/src/decks/arrange/mod.rs`):**
+  - Added a compact clickable `+` pill (`ArrangeHit::AddLaneButton`) in the `LANES` ruler gutter whenever dense lanes overflow or hide the bottom inline `+ Lane` row.
+- [x] **Retire Remaining Inline Shortcut Hints in `Devices` & `Sample` Deck Toolbars (`crates/gui/src/decks/midi.rs`, `crates/gui/src/decks/sample.rs`):**
+  - Removed inline keyboard shortcut `right_hint` strings from `Devices` and `Sample` capture bars to align 100% with `docs/DESIGN_SYSTEM.md` §2.2.
+- [x] **Preserve Selection Across `Undo` → `Redo` of Newly Created Material/Placements (`crates/app/src/document.rs`):**
+  - Stored `SelectionSnapshot` on `History` entries so `Undo` restores invalidated selections and `Redo` restores newly re-created patterns, placements, lanes, and instruments cleanly.
 - [x] **Output Deck Minimum Resize Floor, Meter Vertical Fit & Header Cleanup (`crates/app/src/layout.rs:10`, `crates/gui/src/decks/output.rs`):**
   - Lowered `MIN_SPLIT_RATIO` / `MAX_SPLIT_RATIO` to `0.08..=0.92` and `DeckKind::Output` default split ratio to `0.87` (~104px compact strip) so Output shrinks cleanly below `90px`, vertically scaled & centered the stereo VU meter + phase correlation + ruler block inside `meter_area`, auto-unzoomed when showing Output, and retired the stale `"G → E → 5 hide · T → S → F clear clips"` header text.
 - [x] **Zero-Reflow Breadcrumb Navigation (`crates/gui/src/layout.rs`, `crates/gui/src/chrome.rs`):**

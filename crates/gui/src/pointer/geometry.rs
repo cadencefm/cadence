@@ -298,27 +298,60 @@ pub(super) fn resolve_deck_at(x: f32, y: f32, frame: &FrameView, hits: &HitMap) 
 }
 
 pub(super) fn find_arrange_view(frame: &FrameView) -> Option<&ArrangeDeckView> {
-    frame.decks.iter().find_map(|d| match &d.view {
-        DeckView::Arrange(v) => Some(v),
-        _ => None,
+    find_arrange_view_for_tile(frame, None)
+}
+
+pub(super) fn find_arrange_view_for_tile(
+    frame: &FrameView,
+    tile: Option<TileId>,
+) -> Option<&ArrangeDeckView> {
+    tile.and_then(|id| {
+        frame
+            .decks
+            .iter()
+            .find(|d| d.id == id)
+            .and_then(|d| match &d.view {
+                DeckView::Arrange(v) => Some(v),
+                _ => None,
+            })
+    })
+    .or_else(|| {
+        frame
+            .decks
+            .iter()
+            .find(|d| d.focused)
+            .and_then(|d| match &d.view {
+                DeckView::Arrange(v) => Some(v),
+                _ => None,
+            })
+    })
+    .or_else(|| {
+        frame.decks.iter().find_map(|d| match &d.view {
+            DeckView::Arrange(v) => Some(v),
+            _ => None,
+        })
     })
 }
 
-pub(super) fn find_pattern_view(frame: &FrameView) -> Option<&PatternDeckView> {
-    frame
-        .decks
-        .iter()
-        .find(|d| d.focused)
-        .and_then(|d| match &d.view {
-            DeckView::Pattern(v) => Some(v),
-            _ => None,
-        })
+pub(super) fn pattern_slot_zoom_scroll(frame: &FrameView, tile: Option<TileId>) -> (f32, isize) {
+    tile.and_then(|id| frame.decks.iter().find(|d| d.id == id))
         .or_else(|| {
-            frame.decks.iter().find_map(|d| match &d.view {
-                DeckView::Pattern(v) => Some(v),
-                _ => None,
-            })
+            frame
+                .decks
+                .iter()
+                .find(|d| d.focused && d.kind == DeckKind::Pattern)
         })
+        .map_or(
+            (
+                frame.deck_zoom.pattern_v,
+                frame.deck_zoom.pattern_pitch_scroll,
+            ),
+            |s| (s.pattern_v_zoom, s.pattern_pitch_scroll),
+        )
+}
+
+pub(super) fn find_pattern_view(frame: &FrameView) -> Option<&PatternDeckView> {
+    find_pattern_view_for_tile(frame, None)
 }
 
 pub(super) fn find_pattern_view_for_tile(
@@ -335,48 +368,221 @@ pub(super) fn find_pattern_view_for_tile(
                 _ => None,
             })
     })
-    .or_else(|| find_pattern_view(frame))
+    .or_else(|| {
+        frame
+            .decks
+            .iter()
+            .find(|d| d.focused)
+            .and_then(|d| match &d.view {
+                DeckView::Pattern(v) => Some(v),
+                _ => None,
+            })
+    })
+    .or_else(|| {
+        frame.decks.iter().find_map(|d| match &d.view {
+            DeckView::Pattern(v) => Some(v),
+            _ => None,
+        })
+    })
 }
 
 pub(super) fn find_instrument_view(frame: &FrameView) -> Option<&InstrumentDeckView> {
-    frame.decks.iter().find_map(|d| match &d.view {
-        DeckView::Instrument(v) => Some(v),
-        _ => None,
+    find_instrument_view_for_tile(frame, None)
+}
+
+pub(super) fn find_instrument_view_for_tile(
+    frame: &FrameView,
+    tile: Option<TileId>,
+) -> Option<&InstrumentDeckView> {
+    tile.and_then(|id| {
+        frame
+            .decks
+            .iter()
+            .find(|d| d.id == id)
+            .and_then(|d| match &d.view {
+                DeckView::Instrument(v) => Some(v),
+                _ => None,
+            })
+    })
+    .or_else(|| {
+        frame
+            .decks
+            .iter()
+            .find(|d| d.focused)
+            .and_then(|d| match &d.view {
+                DeckView::Instrument(v) => Some(v),
+                _ => None,
+            })
+    })
+    .or_else(|| {
+        frame.decks.iter().find_map(|d| match &d.view {
+            DeckView::Instrument(v) => Some(v),
+            _ => None,
+        })
     })
 }
 
-pub(super) fn find_effect_view(frame: &FrameView) -> Option<&EffectDeckView> {
-    frame.decks.iter().find_map(|d| match &d.view {
-        DeckView::Effect(v) => Some(v),
-        _ => None,
+pub(super) fn find_effect_view_for_tile(
+    frame: &FrameView,
+    tile: Option<TileId>,
+) -> Option<&EffectDeckView> {
+    tile.and_then(|id| {
+        frame
+            .decks
+            .iter()
+            .find(|d| d.id == id)
+            .and_then(|d| match &d.view {
+                DeckView::Effect(v) => Some(v),
+                _ => None,
+            })
+    })
+    .or_else(|| {
+        frame
+            .decks
+            .iter()
+            .find(|d| d.focused)
+            .and_then(|d| match &d.view {
+                DeckView::Effect(v) => Some(v),
+                _ => None,
+            })
+    })
+    .or_else(|| {
+        frame.decks.iter().find_map(|d| match &d.view {
+            DeckView::Effect(v) => Some(v),
+            _ => None,
+        })
     })
 }
 
-pub(super) fn find_mixer_view(frame: &FrameView) -> Option<&MixerDeckView> {
-    frame.decks.iter().find_map(|d| match &d.view {
-        DeckView::Mixer(v) => Some(v),
-        _ => None,
+pub(super) fn find_mixer_view_for_tile(
+    frame: &FrameView,
+    tile: Option<TileId>,
+) -> Option<&MixerDeckView> {
+    tile.and_then(|id| {
+        frame
+            .decks
+            .iter()
+            .find(|d| d.id == id)
+            .and_then(|d| match &d.view {
+                DeckView::Mixer(v) => Some(v),
+                _ => None,
+            })
+    })
+    .or_else(|| {
+        frame
+            .decks
+            .iter()
+            .find(|d| d.focused)
+            .and_then(|d| match &d.view {
+                DeckView::Mixer(v) => Some(v),
+                _ => None,
+            })
+    })
+    .or_else(|| {
+        frame.decks.iter().find_map(|d| match &d.view {
+            DeckView::Mixer(v) => Some(v),
+            _ => None,
+        })
     })
 }
 
 pub(super) fn find_sample_view(frame: &FrameView) -> Option<&SampleDeckView> {
-    frame.decks.iter().find_map(|d| match &d.view {
-        DeckView::Sample(v) => Some(v),
-        _ => None,
+    find_sample_view_for_tile(frame, None)
+}
+
+pub(super) fn find_sample_view_for_tile(
+    frame: &FrameView,
+    tile: Option<TileId>,
+) -> Option<&SampleDeckView> {
+    tile.and_then(|id| {
+        frame
+            .decks
+            .iter()
+            .find(|d| d.id == id)
+            .and_then(|d| match &d.view {
+                DeckView::Sample(v) => Some(v),
+                _ => None,
+            })
+    })
+    .or_else(|| {
+        frame
+            .decks
+            .iter()
+            .find(|d| d.focused)
+            .and_then(|d| match &d.view {
+                DeckView::Sample(v) => Some(v),
+                _ => None,
+            })
+    })
+    .or_else(|| {
+        frame.decks.iter().find_map(|d| match &d.view {
+            DeckView::Sample(v) => Some(v),
+            _ => None,
+        })
     })
 }
 
-pub(super) fn find_macros_view(frame: &FrameView) -> Option<&MacrosDeckView> {
-    frame.decks.iter().find_map(|d| match &d.view {
-        DeckView::Macros(v) => Some(v),
-        _ => None,
+pub(super) fn find_macros_view_for_tile(
+    frame: &FrameView,
+    tile: Option<TileId>,
+) -> Option<&MacrosDeckView> {
+    tile.and_then(|id| {
+        frame
+            .decks
+            .iter()
+            .find(|d| d.id == id)
+            .and_then(|d| match &d.view {
+                DeckView::Macros(v) => Some(v),
+                _ => None,
+            })
+    })
+    .or_else(|| {
+        frame
+            .decks
+            .iter()
+            .find(|d| d.focused)
+            .and_then(|d| match &d.view {
+                DeckView::Macros(v) => Some(v),
+                _ => None,
+            })
+    })
+    .or_else(|| {
+        frame.decks.iter().find_map(|d| match &d.view {
+            DeckView::Macros(v) => Some(v),
+            _ => None,
+        })
     })
 }
 
-pub(super) fn find_object_view(frame: &FrameView) -> Option<&cadence_app::view::ObjectDeckView> {
-    frame.decks.iter().find_map(|d| match &d.view {
-        DeckView::Object(v) => Some(v),
-        _ => None,
+pub(super) fn find_object_view_for_tile(
+    frame: &FrameView,
+    tile: Option<TileId>,
+) -> Option<&cadence_app::view::ObjectDeckView> {
+    tile.and_then(|id| {
+        frame
+            .decks
+            .iter()
+            .find(|d| d.id == id)
+            .and_then(|d| match &d.view {
+                DeckView::Object(v) => Some(v),
+                _ => None,
+            })
+    })
+    .or_else(|| {
+        frame
+            .decks
+            .iter()
+            .find(|d| d.focused)
+            .and_then(|d| match &d.view {
+                DeckView::Object(v) => Some(v),
+                _ => None,
+            })
+    })
+    .or_else(|| {
+        frame.decks.iter().find_map(|d| match &d.view {
+            DeckView::Object(v) => Some(v),
+            _ => None,
+        })
     })
 }
 
@@ -399,26 +605,35 @@ fn find_control_in(controls: &[ControlView], row: usize) -> Option<&ControlView>
 }
 
 pub(super) fn find_control_view(target: HitTarget, frame: &FrameView) -> Option<&ControlView> {
+    find_control_view_for_tile(target, None, frame)
+}
+
+pub(super) fn find_control_view_for_tile(
+    target: HitTarget,
+    tile: Option<TileId>,
+    frame: &FrameView,
+) -> Option<&ControlView> {
     match target {
         HitTarget::Rack(RackHit::ControlRow(row)) => {
-            find_control_in(&find_instrument_view(frame)?.controls, row)
+            find_control_in(&find_instrument_view_for_tile(frame, tile)?.controls, row)
         }
         HitTarget::Effect(EffectHit::ControlRow(row)) => {
-            find_control_in(&find_effect_view(frame)?.controls, row)
+            find_control_in(&find_effect_view_for_tile(frame, tile)?.controls, row)
         }
         HitTarget::Object(ObjectHit::ControlRow(row)) => {
-            find_control_in(&find_object_view(frame)?.controls, row)
+            find_control_in(&find_object_view_for_tile(frame, tile)?.controls, row)
         }
         _ => None,
     }
 }
 
-pub(super) fn resolve_control_drag_target(
+pub(super) fn resolve_control_drag_target_for_tile(
     target: HitTarget,
+    tile: Option<TileId>,
     app: &App,
     frame: &FrameView,
 ) -> Option<(Param1DKind, f32)> {
-    let ctrl = find_control_view(target, frame)?;
+    let ctrl = find_control_view_for_tile(target, tile, frame)?;
     let address = ctrl.address?;
     match address {
         ParamAddress::Macro { index } => {
@@ -439,13 +654,14 @@ pub(super) fn resolve_control_drag_target(
     }
 }
 
-pub(super) fn resolve_mixer_send_param(
+pub(super) fn resolve_mixer_send_param_for_tile(
     channel: ChannelRef,
     send_idx: usize,
+    tile: Option<TileId>,
     app: &App,
     frame: &FrameView,
 ) -> Option<(ParamAddress, f32)> {
-    let ch = find_mixer_view(frame)?
+    let ch = find_mixer_view_for_tile(frame, tile)?
         .channels
         .iter()
         .find(|c| c.channel == channel)?;
@@ -455,6 +671,21 @@ pub(super) fn resolve_mixer_send_param(
         .or_else(|| ch.sends.get(send_idx).map(|(_, v)| *v))
         .unwrap_or(0.0);
     Some((addr, norm))
+}
+
+pub(super) fn is_target_draggable_for_tile(
+    target: HitTarget,
+    tile: Option<TileId>,
+    frame: &FrameView,
+) -> bool {
+    match target {
+        HitTarget::Rack(RackHit::ControlRow(_))
+        | HitTarget::Effect(EffectHit::ControlRow(_))
+        | HitTarget::Object(ObjectHit::ControlRow(_)) => {
+            find_control_view_for_tile(target, tile, frame).is_some_and(control_view_is_draggable)
+        }
+        _ => is_target_draggable(target, frame),
+    }
 }
 
 pub(super) fn is_target_draggable(target: HitTarget, frame: &FrameView) -> bool {
@@ -746,11 +977,20 @@ pub(super) fn primary_param_for_hit(
     app: &App,
     frame: &FrameView,
 ) -> Option<ParamAddress> {
+    primary_param_for_hit_for_tile(target, None, app, frame)
+}
+
+pub(super) fn primary_param_for_hit_for_tile(
+    target: HitTarget,
+    tile: Option<TileId>,
+    app: &App,
+    frame: &FrameView,
+) -> Option<ParamAddress> {
     match target {
         HitTarget::Rack(RackHit::ControlRow(_))
         | HitTarget::Effect(EffectHit::ControlRow(_))
         | HitTarget::Object(ObjectHit::ControlRow(_)) => {
-            find_control_view(target, frame).and_then(|c| c.address)
+            find_control_view_for_tile(target, tile, frame).and_then(|c| c.address)
         }
         HitTarget::Mixer(MixerHit::Fader(channel)) => Some(ParamAddress::Channel {
             channel,
@@ -763,7 +1003,8 @@ pub(super) fn primary_param_for_hit(
         HitTarget::Mixer(MixerHit::DetailRow {
             channel,
             slot: MixerSlot::Send(send_idx),
-        }) => resolve_mixer_send_param(channel, send_idx, app, frame).map(|(addr, _)| addr),
+        }) => resolve_mixer_send_param_for_tile(channel, send_idx, tile, app, frame)
+            .map(|(addr, _)| addr),
         HitTarget::Macros(MacroHit::Dial(index)) => Some(ParamAddress::Macro { index }),
         HitTarget::Pattern(PatternHit::TransformDial { node_id, param }) => {
             Some(ParamAddress::Node {
@@ -771,17 +1012,18 @@ pub(super) fn primary_param_for_hit(
                 param,
             })
         }
-        HitTarget::Rack(RackHit::PatchbayCable { cable_id }) => find_instrument_view(frame)
-            .and_then(|inst| match &inst.visual {
+        HitTarget::Rack(RackHit::PatchbayCable { cable_id }) => {
+            find_instrument_view_for_tile(frame, tile).and_then(|inst| match &inst.visual {
                 InstrumentVisualView::Rack(r) => Some(ParamAddress::Cable {
                     instrument: inst.id,
                     zone: r.active_zone_id,
                     cable: cable_id,
                 }),
                 InstrumentVisualView::Missing => None,
-            }),
+            })
+        }
         HitTarget::Rack(RackHit::FilterHandle { module_id }) => {
-            let inst = find_instrument_view(frame)?;
+            let inst = find_instrument_view_for_tile(frame, tile)?;
             let (zone, module) = resolve_rack_module_id(
                 inst,
                 module_id,
@@ -796,7 +1038,7 @@ pub(super) fn primary_param_for_hit(
             })
         }
         HitTarget::Rack(RackHit::EnvPoint { module_id, stage }) => {
-            let inst = find_instrument_view(frame)?;
+            let inst = find_instrument_view_for_tile(frame, tile)?;
             let (zone, module) =
                 resolve_rack_module_id(inst, module_id, ModuleKindTag::Env, ModuleParam::Attack)?;
             let param = match stage {
@@ -812,7 +1054,7 @@ pub(super) fn primary_param_for_hit(
             })
         }
         HitTarget::Effect(h) => {
-            let fx = find_effect_view(frame)?;
+            let fx = find_effect_view_for_tile(frame, tile)?;
             let param = match h {
                 EffectHit::FilterCutoffHandle => EffectParam::Cutoff,
                 EffectHit::EqBandHandle(EqBandKind::Hpf) => EffectParam::Hpf,
@@ -846,9 +1088,11 @@ pub(super) fn build_hovered_context(
 
     let tile = hover.and_then(|h| resolve_tile_at(pos[0], pos[1], h.target, frame, hits));
     let deck = resolve_deck_at(pos[0], pos[1], frame, hits);
-    let param = hover.and_then(|h| primary_param_for_hit(h.target, app, frame));
+    let param = hover.and_then(|h| primary_param_for_hit_for_tile(h.target, tile, app, frame));
     let radial_target = hover.and_then(|h| {
-        super::click::radial_target_for_hit_with_param(h.target, h.bounds, pos, param, app, frame)
+        super::click::radial_target_for_hit_with_param(
+            h.target, h.bounds, pos, tile, param, app, frame,
+        )
     });
 
     let entity = hover.and_then(|h| match h.target {
@@ -891,12 +1135,12 @@ pub(super) fn build_hovered_context(
             Some(HoveredEntity::ArrangeSection { instance_id })
         }
         HitTarget::Arrange(ArrangeHit::Ruler | ArrangeHit::TimelineBody) => {
-            find_arrange_view(frame).map(|arr| HoveredEntity::ArrangeStep {
+            find_arrange_view_for_tile(frame, tile).map(|arr| HoveredEntity::ArrangeStep {
                 step: arrange_step_at_x(h.bounds, pos[0], arr),
             })
         }
         HitTarget::Pattern(pat_hit) => {
-            let node_id = find_pattern_view(frame)
+            let node_id = find_pattern_view_for_tile(frame, tile)
                 .and_then(|p| p.node_id)
                 .or(app.selected_node());
             match pat_hit {
@@ -915,7 +1159,7 @@ pub(super) fn build_hovered_context(
                     node_id.map(|node_id| HoveredEntity::PatternStep { node_id, step })
                 }
                 PatternHit::StepRuler | PatternHit::PianoRollBody | PatternHit::ValueCanvas => {
-                    find_pattern_view(frame).and_then(|pat| {
+                    find_pattern_view_for_tile(frame, tile).and_then(|pat| {
                         node_id.map(|node_id| HoveredEntity::PatternStep {
                             node_id,
                             step: pattern_step_at_x(h.bounds, pos[0], pat),
@@ -929,7 +1173,7 @@ pub(super) fn build_hovered_context(
             }
         }
         HitTarget::Rack(rack_hit) => {
-            let rack = find_instrument_view(frame).and_then(|i| match &i.visual {
+            let rack = find_instrument_view_for_tile(frame, tile).and_then(|i| match &i.visual {
                 InstrumentVisualView::Rack(r) => Some((i.id, r)),
                 InstrumentVisualView::Missing => None,
             });
@@ -1001,7 +1245,7 @@ pub(super) fn build_hovered_context(
             deck: DeckKind::Effect,
             row,
         }),
-        HitTarget::Effect(_) => find_effect_view(frame).and_then(|fx| {
+        HitTarget::Effect(_) => find_effect_view_for_tile(frame, tile).and_then(|fx| {
             app.effect(fx.id).map(|(channel, _)| HoveredEntity::Effect {
                 channel,
                 device_id: fx.id,
@@ -1028,7 +1272,7 @@ pub(super) fn build_hovered_context(
             }),
         },
         HitTarget::Sample(SampleHit::SliceFlag(slice_index)) => {
-            find_sample_view(frame).map(|s| HoveredEntity::SampleSlice {
+            find_sample_view_for_tile(frame, tile).map(|s| HoveredEntity::SampleSlice {
                 instrument_id: s.instrument_id,
                 zone_id: s.zone_id,
                 module_id: s.module_id,
@@ -1036,7 +1280,7 @@ pub(super) fn build_hovered_context(
             })
         }
         HitTarget::Sample(SampleHit::WaveformCanvas | SampleHit::MinimapCanvas) => {
-            find_sample_view(frame).map(|s| HoveredEntity::SampleWave {
+            find_sample_view_for_tile(frame, tile).map(|s| HoveredEntity::SampleWave {
                 instrument_id: s.instrument_id,
                 zone_id: s.zone_id,
                 module_id: s.module_id,

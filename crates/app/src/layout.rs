@@ -266,6 +266,62 @@ pub struct DeckState {
     /// Pattern tiles: editing one placement's occurrence instead of the
     /// shared definition.
     pub local: Option<Id>,
+    /// Pattern tiles: per-tile horizontal zoom (`f32::to_bits`, `0` = `1.0`).
+    pub pattern_zoom_bits: u32,
+    /// Pattern tiles: per-tile vertical pitch-lane zoom (`f32::to_bits`, `0` = `1.0`).
+    pub pattern_v_zoom_bits: u32,
+    /// Pattern tiles: per-tile vertical pitch scroll offset.
+    pub pattern_pitch_scroll: isize,
+    /// Pattern tiles: per-tile horizontal step scroll offset.
+    pub pattern_step_scroll: usize,
+}
+
+impl DeckState {
+    #[inline]
+    pub fn pattern_zoom(&self) -> f32 {
+        if self.pattern_zoom_bits == 0 {
+            1.0
+        } else {
+            let z = f32::from_bits(self.pattern_zoom_bits);
+            if z.is_finite() && z > 0.0 {
+                z
+            } else {
+                1.0
+            }
+        }
+    }
+
+    #[inline]
+    pub fn pattern_v_zoom(&self) -> f32 {
+        if self.pattern_v_zoom_bits == 0 {
+            1.0
+        } else {
+            let z = f32::from_bits(self.pattern_v_zoom_bits);
+            if z.is_finite() && z > 0.0 {
+                z
+            } else {
+                1.0
+            }
+        }
+    }
+
+    #[inline]
+    pub fn set_pattern_zoom(&mut self, zoom: f32) {
+        self.pattern_zoom_bits = if zoom.is_finite() && zoom > 0.0 {
+            zoom.to_bits()
+        } else {
+            0
+        };
+    }
+
+    #[inline]
+    pub fn set_pattern_v_zoom(&mut self, zoom: f32) {
+        self.pattern_v_zoom_bits = if zoom.is_finite() && zoom > 0.0 {
+            zoom.to_bits()
+        } else {
+            0
+        };
+    }
 }
 
 /// Semantic content payload displayed inside a [`Tile`].
@@ -286,6 +342,10 @@ impl Deck {
                 source_cursor: 0,
                 control_cursor: 0,
                 local: None,
+                pattern_zoom_bits: 0,
+                pattern_v_zoom_bits: 0,
+                pattern_pitch_scroll: 0,
+                pattern_step_scroll: 0,
             },
         }
     }

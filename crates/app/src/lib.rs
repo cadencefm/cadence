@@ -585,6 +585,11 @@ pub struct App {
     pub(crate) settings_ui: SettingsUiState,
     pub(crate) help_ui: HelpUiState,
     pub(crate) rack_ui: RackUiState,
+    /// Per-instrument saved `RackUiState` so sibling pinned Rack tiles keep independent tabs,
+    /// active modules, zone cursors, scroll offsets, and drill state.
+    pub(crate) rack_ui_by_instrument: HashMap<Id, RackUiState>,
+    /// Instrument whose working state is currently loaded in `self.rack_ui`.
+    pub(crate) active_rack_ui_instrument: Option<Id>,
     pub(crate) sample_ui: SampleDeckUiState,
     pub(crate) arrange_ui: ArrangeUiState,
     pub(crate) view_state: ViewState,
@@ -721,6 +726,8 @@ impl App {
             settings_ui: SettingsUiState::default(),
             help_ui: HelpUiState::default(),
             rack_ui: RackUiState::default(),
+            rack_ui_by_instrument: HashMap::new(),
+            active_rack_ui_instrument: selected_instrument,
             sample_ui: SampleDeckUiState::default(),
             arrange_ui: ArrangeUiState::new(selected_lane),
             view_state: ViewState::default(),
@@ -743,6 +750,44 @@ impl App {
         app.select_at_cursor();
         Ok(app)
     }
+    /// Authoritative `RackUiState` for `instrument_id`: returns live `self.rack_ui` when
+    /// `instrument_id` is the active Rack instrument, otherwise its stashed per-instrument state.
+    pub(crate) fn rack_ui_for(&self, instrument_id: Id) -> &RackUiState {
+        static DEFAULT_RACK_UI: std::sync::OnceLock<RackUiState> = std::sync::OnceLock::new();
+        if self.active_rack_ui_instrument == Some(instrument_id)
+            || (self.active_rack_ui_instrument.is_none()
+                && self.selected_instrument == Some(instrument_id))
+        {
+            &self.rack_ui
+        } else {
+            self.rack_ui_by_instrument
+                .get(&instrument_id)
+                .unwrap_or_else(|| DEFAULT_RACK_UI.get_or_init(RackUiState::default))
+        }
+    }
+
+    /// Save the active instrument's `self.rack_ui` into `rack_ui_by_instrument` and load
+    /// `next_instrument`'s state whenever switching Rack instruments.
+    pub(crate) fn sync_active_rack_ui(&mut self, next_instrument: Option<Id>) {
+        if let Some(prev) = self.active_rack_ui_instrument {
+            self.rack_ui_by_instrument.insert(prev, self.rack_ui);
+        }
+        if self.active_rack_ui_instrument != next_instrument {
+            if let Some(next) = next_instrument {
+                if self.active_rack_ui_instrument.is_some()
+                    || self.rack_ui_by_instrument.contains_key(&next)
+                {
+                    self.rack_ui = self
+                        .rack_ui_by_instrument
+                        .get(&next)
+                        .copied()
+                        .unwrap_or_default();
+                }
+            }
+            self.active_rack_ui_instrument = next_instrument;
+        }
+    }
+
     /// Update viewport-dependent paging and scroll metrics from the frontend's Mixer pane
     /// inner dimensions so keyboard paging stays aligned without mutating `view_state` directly.
     pub fn set_viewport_metrics(&mut self, mixer_inner_w: f32, mixer_inner_h: f32) {

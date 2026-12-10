@@ -1099,8 +1099,9 @@ impl App {
             .channel_name(ChannelRef::Channel(inst.channel))
             .to_string();
         let rack = &inst.rack;
-        let active_tab = self.rack_ui.tab;
-        let selected_zone = rack.clamp_zone_index(self.rack_ui.zone_cursor);
+        let rack_ui = self.rack_ui_for(id);
+        let active_tab = rack_ui.tab;
+        let selected_zone = rack.clamp_zone_index(rack_ui.zone_cursor);
         let tabs: Vec<(RackTab, &'static str, bool)> = RackTab::ALL
             .iter()
             .map(|&t| (t, t.label(), t == active_tab))
@@ -1144,7 +1145,7 @@ impl App {
                 bus_out_control,
             ) = if active_tab == RackTab::Panel {
                 let (modules, active_module_id) =
-                    zones::build_rack_module_pills(rack, zone, self.rack_ui.panel_slot);
+                    zones::build_rack_module_pills(rack, zone, rack_ui.panel_slot);
                 let visual = self.build_module_visual(
                     id,
                     rack,
@@ -1191,6 +1192,7 @@ impl App {
                 self.build_patchbay_view(
                     id,
                     zone,
+                    rack_ui,
                     live_waveform.clone(),
                     snapshot,
                     query_time,

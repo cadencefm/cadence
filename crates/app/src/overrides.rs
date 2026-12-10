@@ -103,13 +103,17 @@ impl App {
     /// Authoritative visible step span for the Pattern deck (`4..=64` steps, bounded by node length).
     /// Base viewport (`100%`) fits one full bar in the active editing meter (at least 16 steps).
     pub fn pattern_visible_steps(&self, length: usize) -> usize {
+        self.pattern_visible_steps_for_zoom(length, self.view_state.pattern_zoom)
+    }
+
+    /// Authoritative Pattern visible step count for an explicit per-tile zoom factor.
+    pub fn pattern_visible_steps_for_zoom(&self, length: usize, raw_zoom: f32) -> usize {
         let max_steps = length.clamp(1, 64);
         let min_steps = 4usize.min(max_steps);
         let bar_steps = self.editing_time_signature().steps_per_bar().max(16);
         let default_steps = max_steps.min(bar_steps);
-        let zoom = if self.view_state.pattern_zoom.is_finite() && self.view_state.pattern_zoom > 0.0
-        {
-            self.view_state.pattern_zoom
+        let zoom = if raw_zoom.is_finite() && raw_zoom > 0.0 {
+            raw_zoom
         } else {
             1.0
         };

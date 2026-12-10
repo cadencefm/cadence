@@ -780,14 +780,21 @@ impl App {
             self.assets
                 .issues
                 .retain(|issue| !(issue.instrument_id == *inst_id && issue.zone_id == Some(z_id)));
-            self.rack_ui.zone_cursor = z_idx;
             if stay_on_sample_deck {
                 self.sample_ui.cursor_frame = 0;
                 self.sample_ui.zoom = 1.0;
                 self.sample_ui.view_start_frame = 0;
                 self.open_sample_deck_for(*inst_id, z_id, mod_id)?;
+                self.rack_ui_by_instrument
+                    .entry(*inst_id)
+                    .or_default()
+                    .zone_cursor = z_idx;
+                if self.active_rack_ui_instrument == Some(*inst_id) {
+                    self.rack_ui.zone_cursor = z_idx;
+                }
             } else {
                 self.open_instrument(*inst_id)?;
+                self.rack_ui.zone_cursor = z_idx;
             }
             self.status = spec.status_summary;
             out.changed = true;

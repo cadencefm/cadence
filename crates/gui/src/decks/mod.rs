@@ -104,8 +104,8 @@ pub fn populate_display_list_animated(
                 v,
                 slot.id,
                 slot.show_tree,
-                frame.deck_zoom.pattern_v,
-                frame.deck_zoom.pattern_pitch_scroll,
+                slot.pattern_v_zoom,
+                slot.pattern_pitch_scroll,
                 mode,
                 theme,
             ),
@@ -186,11 +186,11 @@ pub fn populate_display_list_animated(
                 dl,
                 *rect,
                 v,
-                frame.deck_zoom.patchbay_h,
-                frame.deck_zoom.patchbay_v,
-                frame.deck_zoom.patchbay_col_scroll,
-                frame.deck_zoom.patchbay_row_scroll,
-                frame.deck_zoom.rack_strip_scroll,
+                slot.patchbay_h,
+                slot.patchbay_v,
+                slot.patchbay_col_scroll,
+                slot.patchbay_row_scroll,
+                slot.rack_strip_scroll,
                 slot.focused,
                 mode,
                 theme,
@@ -598,6 +598,11 @@ mod tests {
         assert!(!has_text(&dl_notes, "V 175%"));
 
         frame.deck_zoom.pattern_v = 1.75;
+        for slot in &mut frame.decks {
+            if slot.kind == DeckKind::Pattern {
+                slot.pattern_v_zoom = 1.75;
+            }
+        }
         let dl_zoomed = build_dl(&frame);
         let zoomed_bar = dl_zoomed
             .hits()

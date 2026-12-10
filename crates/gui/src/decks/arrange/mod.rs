@@ -560,7 +560,26 @@ pub fn draw_arrange_with_zoom_and_scroll(
         }
 
         // 2. Bar ruler + active/pending loop bands + pending edit markers + lane scroll badge.
-        draw_bar_ruler(dl, ruler_row, inner, view, geom, scroll, theme);
+        let show_header_add_lane = view.mode == ArrangeView::Placements
+            && !view.lanes.is_empty()
+            && scroll.is_some_and(|sw| {
+                let shown = sw
+                    .total_rows
+                    .saturating_sub(sw.first_row)
+                    .min(sw.visible_rows);
+                let add_btn_h = theme.scale_px(22.0).clamp(18.0, 30.0);
+                sw.overflows() || body.h - (shown as f32 * sw.row_h) < add_btn_h + 6.0
+            });
+        draw_bar_ruler(
+            dl,
+            ruler_row,
+            inner,
+            view,
+            geom,
+            scroll,
+            show_header_add_lane,
+            theme,
+        );
 
         // Co-emit TimelineBody hit BEFORE sub-view items so placements & controls sit on top.
         dl.push_hit_rect(
@@ -977,6 +996,7 @@ pub(super) fn draw_vertical_time_grid(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_bar_ruler(
     dl: &mut DisplayList,
     ruler_row: Rect,
@@ -984,6 +1004,7 @@ fn draw_bar_ruler(
     view: &ArrangeDeckView,
     geom: TimelineGeom,
     scroll: Option<ArrangeScrollWindow>,
+    show_header_add_lane: bool,
     theme: &Theme,
 ) {
     dl.fill(ruler_row, theme.surface.recessed);
@@ -995,10 +1016,22 @@ fn draw_bar_ruler(
     let badge_font = theme.font.small - 1.5;
     let badge_w = badge_text.as_deref().map_or(0.0, |b| {
         (b.chars().count() as f32 * theme.char_width(badge_font) + 10.0)
-            .clamp(24.0, (geom.gutter_w * 0.52).max(24.0))
+            .clamp(24.0, (geom.gutter_w * 0.44).max(24.0))
     });
-    let gutter_text_w = if badge_w > 0.0 {
-        (geom.gutter_w - badge_w - 12.0).max(16.0)
+    let add_pill_w = if show_header_add_lane && geom.gutter_w >= 68.0 {
+        theme.scale_px(18.0).clamp(16.0, 24.0)
+    } else {
+        0.0
+    };
+    let right_controls_w = badge_w
+        + add_pill_w
+        + if badge_w > 0.0 && add_pill_w > 0.0 {
+            4.0
+        } else {
+            0.0
+        };
+    let gutter_text_w = if right_controls_w > 0.0 {
+        (geom.gutter_w - right_controls_w - 12.0).max(16.0)
     } else {
         (geom.gutter_w - 8.0).max(16.0)
     };
@@ -1025,13 +1058,11 @@ fn draw_bar_ruler(
         theme.text.muted,
         TextAlign::Left,
     );
+    let mut right_edge = inner.x + geom.gutter_w - 2.0;
+    let pill_h = (ruler_row.h - 6.0).max(12.0);
+    let pill_y = ruler_row.y + (ruler_row.h - pill_h) * 0.5;
     if let Some(badge) = badge_text {
-        let pill = Rect::new(
-            inner.x + geom.gutter_w - badge_w - 2.0,
-            ruler_row.y + 3.0,
-            badge_w,
-            (ruler_row.h - 6.0).max(12.0),
-        );
+        let pill = Rect::new(right_edge - badge_w, pill_y, badge_w, pill_h);
         let accent = if view.focused {
             theme.accent.focus
         } else {
@@ -1040,6 +1071,27 @@ fn draw_bar_ruler(
         let (pbg, pborder, pfg) = theme.pill_colors(accent, false);
         dl.panel(pill, pbg, pborder, theme.radii.badge, 1.0, 0.0);
         dl.text(pill, badge, badge_font, true, pfg, TextAlign::Center);
+        right_edge = pill.x - 4.0;
+    }
+    if add_pill_w > 0.0 {
+        let add_pill = Rect::new(right_edge - add_pill_w, pill_y, add_pill_w, pill_h);
+        dl.panel(
+            add_pill,
+            theme.surface.recessed,
+            theme.border.hairline,
+            theme.radii.badge,
+            1.0,
+            0.0,
+        );
+        dl.text(
+            add_pill,
+            "+",
+            theme.font.caption,
+            true,
+            theme.text.secondary,
+            TextAlign::Center,
+        );
+        dl.push_hit_rect(add_pill, HitTarget::Arrange(ArrangeHit::AddLaneButton));
     }
 
     // Loop bands on ruler.

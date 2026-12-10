@@ -382,6 +382,13 @@ pub struct DeckSlot {
     pub focused: bool,
     pub show_tree: bool,
     pub show_form: bool,
+    pub pattern_v_zoom: f32,
+    pub pattern_pitch_scroll: isize,
+    pub rack_strip_scroll: usize,
+    pub patchbay_h: f32,
+    pub patchbay_v: f32,
+    pub patchbay_col_scroll: Option<usize>,
+    pub patchbay_row_scroll: Option<usize>,
     pub title: String,
     pub view: DeckView,
 }
@@ -450,6 +457,29 @@ impl App {
             let focused = tile.id == focused_id;
             let title = self.deck_label(&tile.deck);
             let view = self.build_deck_view(&tile.deck, focused, snapshot);
+            let (pattern_v_zoom, pattern_pitch_scroll) = if focused {
+                (
+                    crate::state::sanitize_zoom(
+                        self.view_state.pattern_v_zoom,
+                        crate::state::PATTERN_V_ZOOM_MIN,
+                        crate::state::PATTERN_V_ZOOM_MAX,
+                    ),
+                    self.view_state.pattern_pitch_scroll,
+                )
+            } else {
+                (
+                    crate::state::sanitize_zoom(
+                        tile.deck.state.pattern_v_zoom(),
+                        crate::state::PATTERN_V_ZOOM_MIN,
+                        crate::state::PATTERN_V_ZOOM_MAX,
+                    ),
+                    tile.deck.state.pattern_pitch_scroll,
+                )
+            };
+            let tile_rack_ui = match (tile.deck.kind, tile.deck.target) {
+                (DeckKind::Instrument, Target::Instrument(inst_id)) => self.rack_ui_for(inst_id),
+                _ => &self.rack_ui,
+            };
             decks.push(DeckSlot {
                 id: tile.id,
                 kind: tile.deck.kind,
@@ -457,6 +487,21 @@ impl App {
                 focused,
                 show_tree: tile.show_tree,
                 show_form: tile.show_form,
+                pattern_v_zoom,
+                pattern_pitch_scroll,
+                rack_strip_scroll: tile_rack_ui.strip_scroll,
+                patchbay_h: crate::state::sanitize_zoom(
+                    tile_rack_ui.patchbay_zoom,
+                    crate::state::GRAPH_ZOOM_MIN,
+                    crate::state::GRAPH_ZOOM_MAX,
+                ),
+                patchbay_v: crate::state::sanitize_zoom(
+                    tile_rack_ui.patchbay_v_zoom,
+                    crate::state::GRAPH_V_ZOOM_MIN,
+                    crate::state::GRAPH_V_ZOOM_MAX,
+                ),
+                patchbay_col_scroll: tile_rack_ui.patchbay_col_scroll,
+                patchbay_row_scroll: tile_rack_ui.patchbay_row_scroll,
                 title,
                 view,
             });
@@ -855,8 +900,14 @@ impl App {
                     Target::Node(id) => Some(id),
                     _ => self.selected_node,
                 };
-                let (scope, cursor, source_cursor) = if focused {
-                    (self.scope, self.cursor, self.source_cursor)
+                let (scope, cursor, source_cursor, zoom, step_scroll) = if focused {
+                    (
+                        self.scope,
+                        self.cursor,
+                        self.source_cursor,
+                        self.view_state.pattern_zoom,
+                        self.view_state.pattern_step_scroll,
+                    )
                 } else {
                     (
                         deck.state
@@ -864,6 +915,8 @@ impl App {
                             .map_or(EditScope::Definition, EditScope::Placement),
                         deck.state.cursor,
                         deck.state.source_cursor,
+                        deck.state.pattern_zoom(),
+                        deck.state.pattern_step_scroll,
                     )
                 };
                 DeckView::Pattern(self.build_pattern_view(
@@ -873,6 +926,8 @@ impl App {
                         cursor,
                         source_cursor,
                         focused,
+                        zoom,
+                        step_scroll,
                     },
                     snapshot,
                 ))

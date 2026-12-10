@@ -328,6 +328,8 @@ pub(super) struct PatternViewTarget {
     pub cursor: usize,
     pub source_cursor: usize,
     pub focused: bool,
+    pub zoom: f32,
+    pub step_scroll: usize,
 }
 
 fn format_step_event_badge(
@@ -424,6 +426,8 @@ impl App {
             cursor,
             source_cursor,
             focused,
+            zoom,
+            step_scroll,
         } = target;
         let project = self.project();
         let fallback_step = self.live_query_time(snapshot).max(0.0).floor() as u64;
@@ -466,7 +470,7 @@ impl App {
                 bypassed: false,
                 pointer_count: 0,
                 is_placement_scope: false,
-                zoom: self.view_state.pattern_zoom,
+                zoom,
                 period: steps_per_bar,
                 steps_per_bar,
                 steps_per_beat,
@@ -498,7 +502,7 @@ impl App {
         };
 
         let length = self.length_of(Some(node.id), scope).max(1);
-        let visible_steps = self.pattern_visible_steps(length);
+        let visible_steps = self.pattern_visible_steps_for_zoom(length, zoom);
         let observed_step = self.observed_transport_step(snapshot);
         let request = self.playback_request_of(Some(node.id), scope, observed_step);
         let projection = request.and_then(|req| {
@@ -515,14 +519,13 @@ impl App {
                 .pattern_page_from_projection(req, proj, cursor, visible_steps)
                 .ok()
         });
-        let page_start = if !self.follow.active()
-            && !self.view_state.pattern_follow_cursor
-            && Some(node.id) == self.selected_node
-            && scope == self.scope
+        let page_start = if !focused
+            || (!self.follow.active()
+                && !self.view_state.pattern_follow_cursor
+                && Some(node.id) == self.selected_node
+                && scope == self.scope)
         {
-            self.view_state
-                .pattern_step_scroll
-                .min(length.saturating_sub(visible_steps))
+            step_scroll.min(length.saturating_sub(visible_steps))
         } else {
             page.map_or((cursor / visible_steps) * visible_steps, |p| p.start)
                 .min(length.saturating_sub(1))
@@ -1155,7 +1158,11 @@ impl App {
             bypassed,
             pointer_count,
             is_placement_scope,
-            zoom: self.pattern_effective_zoom(length),
+            zoom: {
+                let bar_steps = self.editing_time_signature().steps_per_bar().max(16);
+                let default_steps = length.clamp(1, bar_steps) as f32;
+                default_steps / visible_steps.max(1) as f32
+            },
             period: length,
             steps_per_bar,
             steps_per_beat,
@@ -2199,6 +2206,8 @@ mod tests {
                 cursor: 0,
                 source_cursor: 0,
                 focused: true,
+                zoom: 1.0,
+                step_scroll: 0,
             },
             &AudioSnapshot::default(),
         );

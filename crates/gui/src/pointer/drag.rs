@@ -35,12 +35,13 @@ impl PointerController {
             }
         }
 
+        let press_tile = resolve_tile_at(x, y, entry.target, frame, hits);
         let draggable = match entry.target {
             HitTarget::Pattern(PatternHit::PianoRollBody) => {
-                let tile = resolve_tile_at(x, y, entry.target, frame, hits);
-                find_pattern_view_for_tile(frame, tile).is_some_and(pattern_view_can_edit_notes)
+                find_pattern_view_for_tile(frame, press_tile)
+                    .is_some_and(pattern_view_can_edit_notes)
             }
-            _ => is_target_draggable(entry.target, frame),
+            _ => is_target_draggable_for_tile(entry.target, press_tile, frame),
         } || (mods.shift && is_marquee_selectable_target(entry.target));
         self.active_drag = Some(ActiveDrag::Pending {
             target: entry.target,
@@ -180,6 +181,7 @@ pub(super) fn promote_drag(
     if press_mods.shift && is_marquee_selectable_target(target) {
         return promote_marquee_drag(target, bounds, origin, current, frame, hits);
     }
+    let tile = resolve_tile_at(origin[0], origin[1], target, frame, hits);
 
     match target {
         HitTarget::Chrome(ChromeHit::SplitGutter { split_id, axis }) => {
@@ -235,7 +237,8 @@ pub(super) fn promote_drag(
             channel,
             slot: MixerSlot::Send(send_idx),
         }) => {
-            let (addr, norm) = resolve_mixer_send_param(channel, send_idx, app, frame)?;
+            let (addr, norm) =
+                resolve_mixer_send_param_for_tile(channel, send_idx, tile, app, frame)?;
             Some(ActiveDrag::Param1D {
                 kind: Param1DKind::Param(addr),
                 axis: DragAxis::Horizontal,
@@ -248,7 +251,7 @@ pub(super) fn promote_drag(
             let norm = app
                 .read_param_normalized(ParamAddress::Macro { index })
                 .or_else(|| {
-                    find_macros_view(frame)
+                    find_macros_view_for_tile(frame, tile)
                         .and_then(|m| m.slots.iter().find(|s| s.index == index))
                         .map(|s| s.value)
                 })
@@ -264,7 +267,9 @@ pub(super) fn promote_drag(
         HitTarget::Rack(RackHit::ControlRow(row))
         | HitTarget::Effect(EffectHit::ControlRow(row))
         | HitTarget::Object(ObjectHit::ControlRow(row)) => {
-            if let Some((kind, norm)) = resolve_control_drag_target(target, app, frame) {
+            if let Some((kind, norm)) =
+                resolve_control_drag_target_for_tile(target, tile, app, frame)
+            {
                 Some(ActiveDrag::Param1D {
                     kind,
                     axis: DragAxis::Dial,
@@ -272,7 +277,7 @@ pub(super) fn promote_drag(
                     last_pos: origin,
                     norm,
                 })
-            } else if find_control_view(target, frame)
+            } else if find_control_view_for_tile(target, tile, frame)
                 .is_some_and(|c| !c.is_chain_item && c.steppable)
             {
                 Some(ActiveDrag::SteppedControl {
@@ -321,7 +326,7 @@ pub(super) fn promote_drag(
             })
         }
         HitTarget::Effect(EffectHit::FilterCutoffHandle) => {
-            let fx = find_effect_view(frame)?;
+            let fx = find_effect_view_for_tile(frame, tile)?;
             let addr_x = ParamAddress::Effect {
                 device: fx.id,
                 param: EffectParam::Cutoff,
@@ -341,7 +346,7 @@ pub(super) fn promote_drag(
             })
         }
         HitTarget::Effect(EffectHit::EqBandHandle(band)) => {
-            let fx = find_effect_view(frame)?;
+            let fx = find_effect_view_for_tile(frame, tile)?;
             match band {
                 EqBandKind::Hpf => {
                     let addr = ParamAddress::Effect {
@@ -404,7 +409,7 @@ pub(super) fn promote_drag(
             }
         }
         HitTarget::Effect(EffectHit::DynamicsThresholdHandle) => {
-            let fx = find_effect_view(frame)?;
+            let fx = find_effect_view_for_tile(frame, tile)?;
             match &fx.visual {
                 EffectVisualView::Limiter { .. } => {
                     let addr_x = ParamAddress::Effect {
@@ -447,7 +452,7 @@ pub(super) fn promote_drag(
             }
         }
         HitTarget::Effect(EffectHit::DriveHandle) => {
-            let fx = find_effect_view(frame)?;
+            let fx = find_effect_view_for_tile(frame, tile)?;
             let addr_x = ParamAddress::Effect {
                 device: fx.id,
                 param: EffectParam::Drive,
@@ -467,7 +472,7 @@ pub(super) fn promote_drag(
             })
         }
         HitTarget::Rack(RackHit::FilterHandle { module_id }) => {
-            let inst = find_instrument_view(frame)?;
+            let inst = find_instrument_view_for_tile(frame, tile)?;
             let (zone, module) = resolve_rack_module_id(
                 inst,
                 module_id,
@@ -497,7 +502,7 @@ pub(super) fn promote_drag(
             })
         }
         HitTarget::Rack(RackHit::EnvPoint { module_id, stage }) => {
-            let inst = find_instrument_view(frame)?;
+            let inst = find_instrument_view_for_tile(frame, tile)?;
             let (zone, module) =
                 resolve_rack_module_id(inst, module_id, ModuleKindTag::Env, ModuleParam::Attack)?;
             match stage {
@@ -705,13 +710,8 @@ pub(super) fn promote_drag(
                 return None;
             }
             let step = pattern_step_at_x(bounds, origin[0], pat);
-            let midi = pattern_midi_at_y(
-                bounds,
-                origin[1],
-                pat,
-                frame.deck_zoom.pattern_v,
-                frame.deck_zoom.pattern_pitch_scroll,
-            )?;
+            let (v_zoom, pitch_scroll) = pattern_slot_zoom_scroll(frame, tile);
+            let midi = pattern_midi_at_y(bounds, origin[1], pat, v_zoom, pitch_scroll)?;
             let step_w = (bounds.w / pat.page_steps.max(1) as f32).max(2.0);
             Some(ActiveDrag::PatternPaintNote {
                 step,
@@ -729,7 +729,8 @@ pub(super) fn promote_drag(
             let body_bounds = hits
                 .find_target(HitTarget::Pattern(PatternHit::PianoRollBody))
                 .map_or(bounds, |e| e.bounds);
-            let pat_opt = find_pattern_view(frame);
+            let pat_opt = find_pattern_view_for_tile(frame, tile);
+            let (v_zoom, pitch_scroll) = pattern_slot_zoom_scroll(frame, tile);
             let step_w = pat_opt.map_or(bounds.w.max(4.0), |p| {
                 (body_bounds.w / p.page_steps.max(1) as f32).max(2.0)
             });
@@ -738,8 +739,8 @@ pub(super) fn promote_drag(
                     crate::decks::pattern::PianoRollPitchLayout::from_view(
                         body_bounds,
                         p,
-                        frame.deck_zoom.pattern_v,
-                        frame.deck_zoom.pattern_pitch_scroll,
+                        v_zoom,
+                        pitch_scroll,
                     )
                 })
                 .map_or(bounds.h.max(8.0), |l| l.row_h);
@@ -1116,14 +1117,9 @@ pub(super) fn step_active_drag(
         } => {
             if let Some(pat) = find_pattern_view(frame) {
                 let to_step = pattern_step_at_x(*body_bounds, pos[0], pat);
-                let to_midi = pattern_midi_at_y(
-                    *body_bounds,
-                    pos[1],
-                    pat,
-                    frame.deck_zoom.pattern_v,
-                    frame.deck_zoom.pattern_pitch_scroll,
-                )
-                .unwrap_or(*cur_midi);
+                let (v_zoom, pitch_scroll) = pattern_slot_zoom_scroll(frame, None);
+                let to_midi = pattern_midi_at_y(*body_bounds, pos[1], pat, v_zoom, pitch_scroll)
+                    .unwrap_or(*cur_midi);
                 if (to_step, to_midi) != (*cur_step, *cur_midi) {
                     if *duplicate_on_drop {
                         *cur_step = to_step;
@@ -1419,14 +1415,9 @@ pub(super) fn step_active_drag(
             if let Some(pat) = find_pattern_view(frame) {
                 let raw_step = pattern_unclamped_step_at_x(*body_bounds, pos[0], pat);
                 let cur_eff_midi = (i16::from(*origin_midi) + applied_delta.1).clamp(0, 127) as u8;
-                let to_midi = pattern_midi_at_y(
-                    *body_bounds,
-                    pos[1],
-                    pat,
-                    frame.deck_zoom.pattern_v,
-                    frame.deck_zoom.pattern_pitch_scroll,
-                )
-                .unwrap_or(cur_eff_midi);
+                let (v_zoom, pitch_scroll) = pattern_slot_zoom_scroll(frame, None);
+                let to_midi = pattern_midi_at_y(*body_bounds, pos[1], pat, v_zoom, pitch_scroll)
+                    .unwrap_or(cur_eff_midi);
                 let raw_ds = raw_step - *origin_step;
                 let min_ds = -(*min_s as isize);
                 let max_ds = (*period).saturating_sub(1) as isize - *max_s as isize;
@@ -1761,22 +1752,11 @@ fn step_marquee_drag(
             };
             let s0 = pattern_step_at_x(canvas_bounds, min_x, pat);
             let s1 = pattern_step_at_x(canvas_bounds, max_x, pat);
-            let m_top = pattern_midi_at_y(
-                canvas_bounds,
-                min_y,
-                pat,
-                frame.deck_zoom.pattern_v,
-                frame.deck_zoom.pattern_pitch_scroll,
-            )
-            .unwrap_or(127);
-            let m_bot = pattern_midi_at_y(
-                canvas_bounds,
-                max_y,
-                pat,
-                frame.deck_zoom.pattern_v,
-                frame.deck_zoom.pattern_pitch_scroll,
-            )
-            .unwrap_or(0);
+            let (v_zoom, pitch_scroll) = pattern_slot_zoom_scroll(frame, None);
+            let m_top =
+                pattern_midi_at_y(canvas_bounds, min_y, pat, v_zoom, pitch_scroll).unwrap_or(127);
+            let m_bot =
+                pattern_midi_at_y(canvas_bounds, max_y, pat, v_zoom, pitch_scroll).unwrap_or(0);
             let m0 = m_top.min(m_bot);
             let m1 = m_top.max(m_bot);
             let key = (s0.min(s1), s0.max(s1), usize::from(m0), usize::from(m1));

@@ -1358,19 +1358,19 @@ fn draw_recording_monitor(
                     .unwrap_or_else(|| "Waiting for transport punch-in".into());
                 format!("{punch}  ·  {sr_khz:.1}kHz 24-bit WAV")
             }
-            CapturePhase::Idle => format!(
-                "Live hardware input ready  ·  {sr_khz:.1}kHz  ·  T → R → R records into Sampler"
-            ),
+            CapturePhase::Idle => {
+                format!("Live hardware input ready  ·  {sr_khz:.1}kHz 24-bit WAV")
+            }
         };
-        let right_hint = match rec.phase {
-            CapturePhase::Recording => "T → R → R / Space stop & save  ·  T → R → W monitor",
+        let right_status = match rec.phase {
+            CapturePhase::Recording => "Recording 24-bit WAV",
             CapturePhase::Finishing => "Finalizing 24-bit WAV…",
-            CapturePhase::Armed => "T → R → R cancel  ·  T → R → W monitor  ·  T → R → E options",
-            CapturePhase::Idle => "T → R → R rec  ·  T → R → E dialog  ·  Cmd/Ctrl+B browse",
+            CapturePhase::Armed => "Armed for punch-in",
+            CapturePhase::Idle => "Ready · 24-bit WAV",
         };
-        let hint_w = (right_hint.chars().count() as f32 * theme.char_width(theme.font.small - 0.5)
-            + 8.0)
-            .min(frect.w * 0.52);
+        let hint_w =
+            (right_status.chars().count() as f32 * theme.char_width(theme.font.small - 0.5) + 8.0)
+                .min(frect.w * 0.42);
         let (l_rect, r_rect) = frect.split_right(hint_w);
         dl.text(
             l_rect,
@@ -1386,12 +1386,21 @@ fn draw_recording_monitor(
         dl.text(
             r_rect,
             trim_label(
-                right_hint,
+                right_status,
                 (r_rect.w / theme.char_width(theme.font.small - 0.5)).max(8.0) as usize,
             ),
             theme.font.small - 0.5,
-            true,
-            theme.accent.warning_key,
+            matches!(
+                rec.phase,
+                CapturePhase::Recording | CapturePhase::Armed | CapturePhase::Finishing
+            ),
+            if matches!(rec.phase, CapturePhase::Recording) {
+                theme.accent.alert
+            } else if matches!(rec.phase, CapturePhase::Armed) {
+                theme.accent.warning_key
+            } else {
+                theme.text.muted
+            },
             TextAlign::Right,
         );
     }

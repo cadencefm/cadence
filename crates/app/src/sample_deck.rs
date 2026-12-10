@@ -1668,10 +1668,10 @@ impl App {
             self.selected_placement = Some(placement_id);
         }
         self.selected_instrument = Some(target_inst_id);
+        self.open_instrument(target_inst_id)?;
         self.rack_ui.zone_cursor = 0;
         self.rack_ui.panel_slot = 0;
         self.rack_ui.tab = RackTab::Zones;
-        self.open_instrument(target_inst_id)?;
         Ok(out)
     }
 

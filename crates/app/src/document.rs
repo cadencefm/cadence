@@ -51,6 +51,15 @@ pub(super) fn absolute_parent_with_io(io: &dyn HostIo, path: &Path) -> Result<Pa
     Ok(io.canonicalize(&path).unwrap_or(path))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct SelectionSnapshot {
+    pub selected_node: Option<Id>,
+    pub selected_lane: Option<Id>,
+    pub selected_placement: Option<Id>,
+    pub selected_instrument: Option<Id>,
+    pub selected_channel: ChannelRef,
+}
+
 pub(super) struct History {
     project: Project,
     /// Saved only to restore the previous document's flags across a New/Open boundary;
@@ -60,6 +69,7 @@ pub(super) struct History {
     save_path: PathBuf,
     untitled: bool,
     identity: u64,
+    selection: Option<SelectionSnapshot>,
 }
 
 impl History {
@@ -289,9 +299,14 @@ impl Document {
         Ok(true)
     }
     /// Install a recorded project revision with an undo entry.
-    pub(super) fn install(&mut self, project: Project, compiled: ScoreWindow) {
+    pub(super) fn install(
+        &mut self,
+        project: Project,
+        compiled: ScoreWindow,
+        selection: Option<SelectionSnapshot>,
+    ) {
         self.coalesce_key = None;
-        self.push_undo();
+        self.push_undo_with_selection(selection);
         self.revision += 1;
         self.high_water = self.high_water.max(project.max_id());
         project.prune_flags(&mut self.flags);
@@ -322,13 +337,14 @@ impl Document {
         compiled: ScoreWindow,
         key: CoalesceKey,
         coalesce: bool,
+        selection: Option<SelectionSnapshot>,
     ) {
         let reuse = coalesce
             && self.coalesce_key == Some(key)
             && !self.undo.is_empty()
             && self.redo.is_empty();
         if !reuse {
-            self.push_undo();
+            self.push_undo_with_selection(selection);
         }
         self.coalesce_key = Some(key);
         self.revision += 1;
@@ -434,10 +450,13 @@ impl Document {
     }
     /// Snapshot the current project as an undo entry and clear redo.
     pub(super) fn push_undo(&mut self) {
+        self.push_undo_with_selection(None);
+    }
+    pub(super) fn push_undo_with_selection(&mut self, selection: Option<SelectionSnapshot>) {
         if self.undo.len() >= HISTORY_LIMIT {
             self.undo.remove(0);
         }
-        self.undo.push(self.snapshot());
+        self.undo.push(self.snapshot(selection));
         self.redo.clear();
     }
     pub(super) fn peek_step(&self, step: HistoryStep) -> Option<&History> {
@@ -448,8 +467,12 @@ impl Document {
     }
     /// Compile and restore the top undo/redo entry atomically: if compilation fails,
     /// neither the undo nor redo stack is mutated. Same-document undo/redo preserves
-    /// current live flags untouched.
-    pub(super) fn apply_step(&mut self, step: HistoryStep) -> Result<bool> {
+    /// current live flags untouched. Returns `(crossed_document_boundary, restored_selection)`.
+    pub(super) fn apply_step(
+        &mut self,
+        step: HistoryStep,
+        current_selection: SelectionSnapshot,
+    ) -> Result<(bool, Option<SelectionSnapshot>)> {
         let entry = self.peek_step(step).context("History entry missing")?;
         let boundary = entry.identity != self.identity;
         let mut flags = if boundary {
@@ -470,11 +493,12 @@ impl Document {
             HistoryStep::Redo => self.redo.pop(),
         }
         .context("History entry missing")?;
-        let current = self.snapshot();
+        let current = self.snapshot(Some(current_selection));
         match step {
             HistoryStep::Undo => self.redo.push(current),
             HistoryStep::Redo => self.undo.push(current),
         }
+        let restored_selection = entry.selection;
         self.high_water = self.high_water.max(entry.project.max_id());
         self.project = entry.project;
         self.flags = flags;
@@ -484,7 +508,7 @@ impl Document {
         self.untitled = entry.untitled;
         self.identity = entry.identity;
         self.revision += 1;
-        Ok(boundary)
+        Ok((boundary, restored_selection))
     }
     /// Validate, prune flags, and compile a crash-recovery snapshot inside `Document`
     /// using the active filter-groove bank, installing it cleanly on the undo stack.
@@ -527,7 +551,7 @@ impl Document {
         if self.undo.len() >= HISTORY_LIMIT {
             self.undo.remove(0);
         }
-        self.undo.push(self.snapshot());
+        self.undo.push(self.snapshot(None));
         self.redo.clear();
         self.high_water = self.high_water.max(project.max_id());
         self.project = project;
@@ -559,7 +583,7 @@ impl Document {
         self.saved_asset_base = self.asset_base.clone();
         self.untitled = false;
     }
-    fn snapshot(&self) -> History {
+    fn snapshot(&self, selection: Option<SelectionSnapshot>) -> History {
         History {
             project: self.project.clone(),
             boundary_flags: self.flags.clone(),
@@ -567,6 +591,7 @@ impl Document {
             save_path: self.save_path.clone(),
             untitled: self.untitled,
             identity: self.identity,
+            selection,
         }
     }
 }
@@ -1312,10 +1337,12 @@ impl App {
             return Ok(Outcome::default());
         }
         let samples_changed = sample_bindings_changed(&previous, &next);
+        let pre_sel = self.selection_snapshot();
         if let Some((key, coalesce)) = coalesce_key {
-            self.doc.install_coalesced(next, compiled, key, coalesce);
+            self.doc
+                .install_coalesced(next, compiled, key, coalesce, Some(pre_sel));
         } else {
-            self.doc.install(next, compiled);
+            self.doc.install(next, compiled, Some(pre_sel));
         }
         self.last_edit = Some(edits.clone());
         if samples_changed {
@@ -1404,6 +1431,8 @@ impl App {
         self.view_state.macro_cursor = 0;
         self.view_state.macro_binding_cursor = None;
         self.rack_ui = RackUiState::default();
+        self.rack_ui_by_instrument.clear();
+        self.active_rack_ui_instrument = None;
         self.sample_ui = SampleDeckUiState::default();
         self.pointer_drag = PointerDragSession::default();
         self.selected_node = None;
@@ -1497,6 +1526,16 @@ impl App {
         self.validate_active_audition(&mut out)?;
         Ok(out)
     }
+    fn selection_snapshot(&self) -> SelectionSnapshot {
+        SelectionSnapshot {
+            selected_node: self.selected_node,
+            selected_lane: self.selected_lane,
+            selected_placement: self.selected_placement,
+            selected_instrument: self.selected_instrument,
+            selected_channel: self.selected_channel,
+        }
+    }
+
     pub(super) fn restore_history(&mut self, step: HistoryStep) -> Result<(Option<Outcome>, bool)> {
         let (boundary, material_changed) = {
             let entry = self.doc.peek_step(step).context("History entry missing")?;
@@ -1506,7 +1545,8 @@ impl App {
             (boundary, changed)
         };
         let previous = (!boundary).then(|| self.doc.project().clone());
-        let restored_boundary = self.doc.apply_step(step)?;
+        let current_sel = self.selection_snapshot();
+        let (restored_boundary, restored_sel) = self.doc.apply_step(step, current_sel)?;
         if material_changed {
             self.suspend_follow();
         }
@@ -1522,12 +1562,90 @@ impl App {
         if samples_changed {
             self.sync_loaded_samples();
         }
-        if let Some(previous) = previous {
-            let edits = cadence_core::take::diff_project_edits(&previous, self.doc.project());
-            self.live_after_commit(&previous, Some(edits), "Undo/redo")?;
+        if let Some(previous_proj) = &previous {
+            let edits = cadence_core::take::diff_project_edits(previous_proj, self.doc.project());
+            self.live_after_commit(previous_proj, Some(edits), "Undo/redo")?;
+        }
+        let mut restored_selection_focus = false;
+        if let Some(sel) = restored_sel {
+            let proj = self.doc.project();
+            let prev = previous.as_ref();
+            let is_redo = step == HistoryStep::Redo;
+            let mut cleared_mismatched_placement = false;
+            if let Some(node_id) = sel.selected_node.filter(|id| proj.node(*id).is_some()) {
+                let current_invalid = self
+                    .selected_node
+                    .is_none_or(|cur| proj.node(cur).is_none());
+                let recreated = is_redo && prev.is_some_and(|p| p.node(node_id).is_none());
+                if current_invalid || recreated {
+                    self.selected_node = Some(node_id);
+                    if recreated {
+                        restored_selection_focus = true;
+                        let placement_matches_node = sel
+                            .selected_placement
+                            .and_then(|pid| proj.block(pid, None))
+                            .is_some_and(|b| b.as_play().is_some_and(|p| p.node == node_id));
+                        if !placement_matches_node {
+                            self.selected_placement = None;
+                            self.scope = EditScope::Definition;
+                            cleared_mismatched_placement = true;
+                        }
+                    }
+                }
+            }
+            if let Some(lane_id) = sel.selected_lane.filter(|id| proj.lane(*id).is_some()) {
+                let current_invalid = self
+                    .selected_lane
+                    .is_none_or(|cur| proj.lane(cur).is_none());
+                let recreated = is_redo && prev.is_some_and(|p| p.lane(lane_id).is_none());
+                if current_invalid || recreated {
+                    self.selected_lane = Some(lane_id);
+                }
+            }
+            if !cleared_mismatched_placement {
+                if let Some(pl_id) = sel
+                    .selected_placement
+                    .filter(|id| proj.block(*id, None).is_some())
+                {
+                    let current_invalid = self
+                        .selected_placement
+                        .is_none_or(|cur| proj.block(cur, None).is_none());
+                    let recreated = is_redo && prev.is_some_and(|p| p.block(pl_id, None).is_none());
+                    if current_invalid || recreated {
+                        self.selected_placement = Some(pl_id);
+                        restored_selection_focus = true;
+                    }
+                }
+            }
+            if let Some(inst_id) = sel
+                .selected_instrument
+                .filter(|id| proj.instrument(*id).is_some())
+            {
+                let current_invalid = self
+                    .selected_instrument
+                    .is_none_or(|cur| proj.instrument(cur).is_none());
+                let recreated = is_redo && prev.is_some_and(|p| p.instrument(inst_id).is_none());
+                if current_invalid || recreated {
+                    self.selected_instrument = Some(inst_id);
+                }
+            }
+            let ch_exists = match sel.selected_channel {
+                ChannelRef::Master => true,
+                ChannelRef::Channel(cid) => proj.mixer.channels.iter().any(|c| c.id == cid),
+            };
+            if ch_exists && is_redo {
+                if let ChannelRef::Channel(cid) = sel.selected_channel {
+                    if prev.is_some_and(|p| !p.mixer.channels.iter().any(|c| c.id == cid)) {
+                        self.selected_channel = sel.selected_channel;
+                    }
+                }
+            }
         }
         self.normalize_focus();
-        if self.arrange_canvas_focused() && self.selected_lane.is_some() {
+        if !restored_selection_focus
+            && self.arrange_canvas_focused()
+            && self.selected_lane.is_some()
+        {
             self.select_at_cursor();
         }
         Ok((None, samples_changed))

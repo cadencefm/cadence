@@ -704,7 +704,8 @@ impl App {
             Detail::Instrument(id) => {
                 if let Some(instrument) = self.instrument(id) {
                     let rack = &instrument.rack;
-                    let zone_idx = self.active_zone_index(rack);
+                    let rack_ui = self.rack_ui_for(id);
+                    let zone_idx = rack.clamp_zone_index(rack_ui.zone_cursor);
                     let push_param =
                         |result: &mut Vec<Control>,
                          group: &'static str,
@@ -808,10 +809,10 @@ impl App {
                             }
                         };
 
-                    match self.rack_ui.tab {
+                    match rack_ui.tab {
                         RackTab::Panel => {
                             if let Some(zone) = rack.zones.get(zone_idx) {
-                                match self.active_panel_pill(id) {
+                                match self.active_panel_pill_for(id, rack_ui) {
                                     Some((_, None)) => {
                                         for pin in &rack.panel_pins {
                                             if rack.contains_param(pin.target) {
@@ -856,7 +857,7 @@ impl App {
                         }
                         RackTab::Patchbay => {
                             if let Some(zone) = rack.zones.get(zone_idx) {
-                                if let Some(cid) = self.rack_ui.patchbay_cable_id {
+                                if let Some(cid) = rack_ui.patchbay_cable_id {
                                     if let Some(c) = zone.cable(cid) {
                                         let from_name = zone.module(c.from_module).map_or_else(
                                             || format!("m{}", c.from_module),
@@ -877,7 +878,9 @@ impl App {
                                         );
                                     }
                                 }
-                                if let Some(mod_id) = self.focused_patchbay_module_in(zone) {
+                                if let Some(mod_id) =
+                                    self.focused_patchbay_module_in_for(zone, rack_ui)
+                                {
                                     push_module_controls(&mut result, zone, mod_id);
                                 }
                             }

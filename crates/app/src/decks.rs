@@ -545,7 +545,10 @@ impl App {
 
     /// Save the session's view state into the focused tile before focus moves.
     pub(crate) fn stash_focused(&mut self) {
-        let state = DeckState {
+        if let Some(id) = self.active_rack_ui_instrument {
+            self.rack_ui_by_instrument.insert(id, self.rack_ui);
+        }
+        let mut state = DeckState {
             cursor: self.cursor,
             source_cursor: self.source_cursor,
             control_cursor: self.control_cursor,
@@ -553,7 +556,13 @@ impl App {
                 EditScope::Placement(id) => Some(id),
                 EditScope::Definition => None,
             },
+            pattern_zoom_bits: 0,
+            pattern_v_zoom_bits: 0,
+            pattern_pitch_scroll: self.view_state.pattern_pitch_scroll,
+            pattern_step_scroll: self.view_state.pattern_step_scroll,
         };
+        state.set_pattern_zoom(self.view_state.pattern_zoom);
+        state.set_pattern_v_zoom(self.view_state.pattern_v_zoom);
         let selected = self.selected_node;
         // Only an unpinned (Follow) tile tracks the selection as its target; a pinned tile keeps its own.
         let follow = !self.layout.is_pinned(self.layout.focus());
@@ -582,12 +591,20 @@ impl App {
                 self.selected_node = Some(id);
                 self.cursor = deck.state.cursor;
                 self.source_cursor = deck.state.source_cursor;
+                self.view_state.pattern_zoom = deck.state.pattern_zoom();
+                self.view_state.pattern_v_zoom = deck.state.pattern_v_zoom();
+                self.view_state.pattern_pitch_scroll = deck.state.pattern_pitch_scroll;
+                self.view_state.pattern_step_scroll = deck.state.pattern_step_scroll;
                 self.scope = deck
                     .state
                     .local
                     .filter(|p| self.placement(*p).is_some())
                     .map_or(EditScope::Definition, EditScope::Placement);
                 self.sync_pattern_pitch_for_switched_node(prev_node, self.scope);
+            }
+            (DeckKind::Instrument, Target::Instrument(id)) => {
+                self.control_cursor = deck.state.control_cursor;
+                self.sync_active_rack_ui(Some(id));
             }
             (kind, _) if kind.is_object() => self.control_cursor = deck.state.control_cursor,
             _ => {}
@@ -681,12 +698,21 @@ impl App {
         self.layout.find_kind(DeckKind::Output).is_some()
     }
 
-    /// Derive the context-deck `detail` cursor from [`Layout`].
+    /// Derive the context-deck `detail` cursor from [`Layout`] and sync per-instrument `RackUiState`.
     pub(super) fn sync_view(&mut self) {
         self.follow_selection();
         self.detail = self
             .context_object_tile()
             .map_or(Detail::None, |(_, deck)| Self::deck_detail(&deck));
+        let active_inst = match self.layout.focused() {
+            Some(Deck {
+                kind: DeckKind::Instrument,
+                target: Target::Instrument(id),
+                ..
+            }) => Some(*id),
+            _ => self.selected_instrument,
+        };
+        self.sync_active_rack_ui(active_inst);
     }
 
     /// Drop decks whose objects were deleted.
@@ -728,6 +754,15 @@ impl App {
         };
         let layout = &mut self.layout;
         layout.retain(exists);
+        let project = self.doc.project();
+        self.rack_ui_by_instrument
+            .retain(|id, _| project.instrument(*id).is_some());
+        if self
+            .active_rack_ui_instrument
+            .is_some_and(|id| project.instrument(id).is_none())
+        {
+            self.active_rack_ui_instrument = None;
+        }
     }
 
     /// Whether a deck kind is shown, for views that adapt to their neighbours.
@@ -814,5 +849,106 @@ mod tests {
         // Esc still returns to the immediately previous distinct node.
         app.press_keys(["Esc"]).unwrap();
         assert_eq!(app.selected_node, Some(created[created.len() - 2].0));
+    }
+
+    #[test]
+    fn sibling_pinned_racks_keep_independent_tabs_and_slots() {
+        let mut app = test_app();
+        let inst0 = app.project().instruments[0].id;
+        let inst1 = app.project().instruments[1].id;
+        app.open_instrument(inst0).unwrap();
+        let tile0 = app.layout.focus();
+        app.toggle_tile_pin(tile0).unwrap();
+        app.rack_ui.tab = RackTab::Patchbay;
+        app.rack_ui.strip_scroll = 3;
+
+        app.split_tile(tile0, SplitAxis::Horizontal, Some(DeckKind::Instrument))
+            .unwrap();
+        let tile1 = app.layout.focus();
+        // Retarget tile1 to inst1 cleanly and pin it on Panel tab.
+        app.selected_instrument = Some(inst1);
+        app.sync_view();
+        app.toggle_tile_pin(tile1).unwrap();
+        app.rack_ui.tab = RackTab::Panel;
+        app.rack_ui.panel_slot = 1;
+        app.rack_ui.strip_scroll = 0;
+
+        let fv = app.frame_view(&cadence_core::runtime::AudioSnapshot::default(), "");
+        let slot0 = fv.decks.iter().find(|d| d.id == tile0).unwrap();
+        let slot1 = fv.decks.iter().find(|d| d.id == tile1).unwrap();
+        let crate::view::DeckView::Instrument(v0) = &slot0.view else {
+            panic!("expected Instrument view on tile0");
+        };
+        let crate::view::DeckView::Instrument(v1) = &slot1.view else {
+            panic!("expected Instrument view on tile1");
+        };
+        assert_eq!(v0.id, inst0);
+        assert_eq!(v1.id, inst1);
+        let crate::view::InstrumentVisualView::Rack(r0) = &v0.visual else {
+            panic!("expected Rack visual on tile0");
+        };
+        let crate::view::InstrumentVisualView::Rack(r1) = &v1.visual else {
+            panic!("expected Rack visual on tile1");
+        };
+        assert_eq!(r0.active_tab, RackTab::Patchbay);
+        assert_eq!(r1.active_tab, RackTab::Panel);
+        assert_eq!(slot0.rack_strip_scroll, 3);
+        assert_eq!(slot1.rack_strip_scroll, 0);
+    }
+
+    #[test]
+    fn sibling_pinned_patterns_keep_independent_zoom_and_scroll() {
+        let mut app = test_app();
+        let node0 = app.project().nodes[0].id;
+        let node1 = app.project().nodes[1].id;
+        app.apply(Action::SelectNode { node: node0 }).unwrap();
+        app.show_deck(Deck::new(DeckKind::Pattern, Target::Node(node0)));
+        let tile0 = app.layout.focus();
+        app.toggle_tile_pin(tile0).unwrap();
+        app.view_state.pattern_zoom = 2.0;
+        app.view_state.pattern_v_zoom = 1.75;
+        app.view_state.pattern_pitch_scroll = 4;
+
+        app.split_tile(tile0, SplitAxis::Horizontal, Some(DeckKind::Pattern))
+            .unwrap();
+        let tile1 = app.layout.focus();
+        app.selected_node = Some(node1);
+        app.sync_view();
+        app.toggle_tile_pin(tile1).unwrap();
+        app.view_state.pattern_zoom = 1.0;
+        app.view_state.pattern_v_zoom = 0.85;
+        app.view_state.pattern_pitch_scroll = -3;
+
+        let fv = app.frame_view(&cadence_core::runtime::AudioSnapshot::default(), "");
+        let slot0 = fv.decks.iter().find(|d| d.id == tile0).unwrap();
+        let slot1 = fv.decks.iter().find(|d| d.id == tile1).unwrap();
+        assert!((slot0.pattern_v_zoom - 1.75).abs() < 1e-4);
+        assert_eq!(slot0.pattern_pitch_scroll, 4);
+        assert!((slot1.pattern_v_zoom - 0.85).abs() < 1e-4);
+        assert_eq!(slot1.pattern_pitch_scroll, -3);
+    }
+
+    #[test]
+    fn undo_and_redo_restore_selection_of_newly_created_material() {
+        let mut app = test_app();
+        let orig_node = app.selected_node;
+        app.create_root_material_in_tile(None, crate::RootMaterialKind::Notes)
+            .unwrap();
+        let created_node = app
+            .selected_node
+            .expect("newly created root material selected");
+        assert_ne!(Some(created_node), orig_node);
+
+        app.apply(Action::Undo).unwrap();
+        assert!(app.node(created_node).is_none());
+        assert_eq!(app.selected_node, orig_node);
+
+        app.apply(Action::Redo).unwrap();
+        assert!(app.node(created_node).is_some());
+        assert_eq!(
+            app.selected_node,
+            Some(created_node),
+            "Redo must restore selection to the re-created material node"
+        );
     }
 }

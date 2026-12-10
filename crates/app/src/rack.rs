@@ -159,16 +159,27 @@ impl App {
         inst.rack.zones.get(idx)
     }
 
-    /// Currently active Panel pill `(pill_index, Option<module_id>)` for `instrument_id`.
-    pub(crate) fn active_panel_pill(&self, instrument_id: Id) -> Option<(usize, Option<u16>)> {
+    /// Currently active Panel pill `(pill_index, Option<module_id>)` for `instrument_id`
+    /// using an explicit [`RackUiState`].
+    pub(crate) fn active_panel_pill_for(
+        &self,
+        instrument_id: Id,
+        rack_ui: &RackUiState,
+    ) -> Option<(usize, Option<u16>)> {
         let inst = self.instrument(instrument_id)?;
-        let zone = inst.rack.zones.get(self.active_zone_index(&inst.rack))?;
+        let zone_idx = inst.rack.clamp_zone_index(rack_ui.zone_cursor);
+        let zone = inst.rack.zones.get(zone_idx)?;
         let pills = rack_panel_pills(&inst.rack, zone);
         if pills.is_empty() {
             return None;
         }
-        let idx = self.rack_ui.panel_slot.min(pills.len() - 1);
+        let idx = rack_ui.panel_slot.min(pills.len() - 1);
         Some((idx, pills[idx].module_id))
+    }
+
+    /// Currently active Panel pill `(pill_index, Option<module_id>)` for `instrument_id`.
+    pub(crate) fn active_panel_pill(&self, instrument_id: Id) -> Option<(usize, Option<u16>)> {
+        self.active_panel_pill_for(instrument_id, self.rack_ui_for(instrument_id))
     }
 
     /// Select the Panel pill showing `module_id` (switching to `RackTab::Panel`).
@@ -273,18 +284,24 @@ impl App {
         }
     }
 
-    /// Read-only lookup of the focused Patchbay module ID for `zone`.
-    pub(crate) fn focused_patchbay_module_in(&self, zone: &RackZone) -> Option<u16> {
+    /// Read-only lookup of the focused Patchbay module ID for `zone` under an explicit [`RackUiState`].
+    pub(crate) fn focused_patchbay_module_in_for(
+        &self,
+        zone: &RackZone,
+        rack_ui: &RackUiState,
+    ) -> Option<u16> {
         let cols = patchbay_columns(zone);
-        let mut col = self.rack_ui.patchbay_col.min(3);
+        let mut col = rack_ui.patchbay_col.min(3);
         if cols[col].is_empty() {
             col = cols.iter().position(|c| !c.is_empty())?;
         }
-        let row = self
-            .rack_ui
-            .patchbay_row
-            .min(cols[col].len().saturating_sub(1));
+        let row = rack_ui.patchbay_row.min(cols[col].len().saturating_sub(1));
         cols[col].get(row).copied()
+    }
+
+    /// Read-only lookup of the focused Patchbay module ID for `zone`.
+    pub(crate) fn focused_patchbay_module_in(&self, zone: &RackZone) -> Option<u16> {
+        self.focused_patchbay_module_in_for(zone, &self.rack_ui)
     }
 
     /// Cycle between `RackTab::{Panel, Patchbay, Zones}` (`H`/`L`).

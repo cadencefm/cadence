@@ -103,10 +103,6 @@ fn draw_devices_mode_bar(
     active_accent: Color,
     theme: &Theme,
 ) {
-    let hint = match view.active_tab {
-        DevicesTab::Audio => "Click row to pick / run · R rescan · V MIDI tab · Cmd/Ctrl+S save",
-        DevicesTab::Midi => "Click row to pick / learn · C add · X del · R rescan · V Audio tab",
-    };
     let tab_labels: [(&'static str, bool); 2] = view.tabs.map(|(_, label, active)| (label, active));
     let tab_hits: Vec<HitTarget> = view
         .tabs
@@ -121,7 +117,7 @@ fn draw_devices_mode_bar(
             tab_hits: &tab_hits,
             active_accent,
             badge: None,
-            right_hint: Some(hint),
+            right_hint: None,
         },
         theme,
     );

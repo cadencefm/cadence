@@ -58,10 +58,12 @@ impl PointerController {
                                 &mut outcome,
                                 &mut redraw,
                             );
+                            let under_tile = resolve_tile_at(x, y, under.target, frame, hits);
                             if let Some(rad_target) = radial_target_for_hit(
                                 under.target,
                                 under.bounds,
                                 [x, y],
+                                under_tile,
                                 app,
                                 frame,
                             ) {
@@ -93,10 +95,12 @@ impl PointerController {
                         redraw = true;
                     } else {
                         let is_double_click = self.consume_or_record_click(now, [x, y], target);
+                        let tile = resolve_tile_at(x, y, target, frame, hits);
                         dispatch_left_click(
                             target,
                             bounds,
                             [x, y],
+                            tile,
                             mods,
                             is_double_click,
                             app,
@@ -397,9 +401,15 @@ impl PointerController {
             &mut redraw,
         );
 
-        let Some(rad_target) =
-            radial_target_for_hit(effective_target, effective_bounds, [x, y], app, frame)
-        else {
+        let effective_tile = resolve_tile_at(x, y, effective_target, frame, hits);
+        let Some(rad_target) = radial_target_for_hit(
+            effective_target,
+            effective_bounds,
+            [x, y],
+            effective_tile,
+            app,
+            frame,
+        ) else {
             if matches!(frame.overlay, Some(OverlayView::Radial(_))) || app.radial().is_some() {
                 apply_op(app, PointerOp::CloseRadial, &mut outcome, &mut redraw);
             }
@@ -477,7 +487,9 @@ impl PointerController {
             outcome,
             redraw,
         );
-        let rad_target = radial_target_for_hit(entry.target, entry.bounds, [x, y], app, frame)?;
+        let tile = resolve_tile_at(x, y, entry.target, frame, hits);
+        let rad_target =
+            radial_target_for_hit(entry.target, entry.bounds, [x, y], tile, app, frame)?;
         apply_op(
             app,
             PointerOp::OpenRadial {
@@ -550,8 +562,9 @@ impl PointerController {
                     &mut outcome,
                     &mut redraw,
                 );
+                let tile = resolve_tile_at(x, y, entry.target, frame, hits);
                 let rad_target =
-                    radial_target_for_hit(entry.target, entry.bounds, [x, y], app, frame)
+                    radial_target_for_hit(entry.target, entry.bounds, [x, y], tile, app, frame)
                         .unwrap_or_else(|| app.radial_target_from_focus());
                 apply_op(
                     app,
@@ -849,6 +862,7 @@ pub(super) fn dispatch_left_click(
     target: HitTarget,
     bounds: Rect,
     pos: [f32; 2],
+    tile: Option<TileId>,
     mods: PointerMods,
     is_double_click: bool,
     app: &mut App,
@@ -860,7 +874,7 @@ pub(super) fn dispatch_left_click(
     // dial, cable, 2D handle, sample toolbar field, or orbit phase handle to default/unity!
     if mods.alt
         && !is_double_click
-        && dispatch_alt_reset_click(target, bounds, pos, mods, app, frame, outcome, redraw)
+        && dispatch_alt_reset_click(target, bounds, pos, tile, mods, app, frame, outcome, redraw)
     {
         return;
     }
@@ -954,15 +968,11 @@ pub(super) fn dispatch_left_click(
                 return;
             }
             HitTarget::Pattern(PatternHit::PianoRollBody) => {
-                if let Some(pat) = find_pattern_view(frame) {
+                if let Some(pat) = find_pattern_view_for_tile(frame, tile) {
                     let step = pattern_step_at_x(bounds, pos[0], pat);
-                    if let Some(midi) = pattern_midi_at_y(
-                        bounds,
-                        pos[1],
-                        pat,
-                        frame.deck_zoom.pattern_v,
-                        frame.deck_zoom.pattern_pitch_scroll,
-                    ) {
+                    let (v_zoom, pitch_scroll) = pattern_slot_zoom_scroll(frame, tile);
+                    if let Some(midi) = pattern_midi_at_y(bounds, pos[1], pat, v_zoom, pitch_scroll)
+                    {
                         apply_op(
                             app,
                             PointerOp::TogglePatternNote { step, midi },
@@ -974,7 +984,7 @@ pub(super) fn dispatch_left_click(
                 }
             }
             HitTarget::Pattern(PatternHit::ValueCanvas) => {
-                if let Some(pat) = find_pattern_view(frame) {
+                if let Some(pat) = find_pattern_view_for_tile(frame, tile) {
                     if let PatternContentView::Values { unit, range, .. } = &pat.content {
                         let step = pattern_step_at_x(bounds, pos[0], pat);
                         let value = pattern_value_at_y(bounds, pos[1], *unit, *range);
@@ -1003,7 +1013,7 @@ pub(super) fn dispatch_left_click(
             }
             HitTarget::Rack(RackHit::PatchbayCable { cable_id }) => {
                 let _ = select_hit_entity(target, bounds, pos, mods, frame, app, outcome, redraw);
-                if let Some(inst) = find_instrument_view(frame) {
+                if let Some(inst) = find_instrument_view_for_tile(frame, tile) {
                     if let InstrumentVisualView::Rack(r) = &inst.visual {
                         apply_op(
                             app,
@@ -1024,7 +1034,7 @@ pub(super) fn dispatch_left_click(
             HitTarget::Rack(RackHit::ControlRow(_))
             | HitTarget::Effect(EffectHit::ControlRow(_))
             | HitTarget::Object(ObjectHit::ControlRow(_)) => {
-                if find_control_view(target, frame)
+                if find_control_view_for_tile(target, tile, frame)
                     .is_none_or(|c| !c.steppable || (c.normalized.is_some() && !c.discrete))
                 {
                     let _ =
@@ -1034,7 +1044,7 @@ pub(super) fn dispatch_left_click(
                 }
             }
             HitTarget::Rack(RackHit::FilterHandle { module_id }) => {
-                if let Some(inst) = find_instrument_view(frame) {
+                if let Some(inst) = find_instrument_view_for_tile(frame, tile) {
                     if let Some((zone, module)) = resolve_rack_module_id(
                         inst,
                         module_id,
@@ -1059,7 +1069,7 @@ pub(super) fn dispatch_left_click(
                 }
             }
             HitTarget::Rack(RackHit::EnvPoint { module_id, stage }) => {
-                if let Some(inst) = find_instrument_view(frame) {
+                if let Some(inst) = find_instrument_view_for_tile(frame, tile) {
                     if let Some((zone, module)) = resolve_rack_module_id(
                         inst,
                         module_id,
@@ -1094,7 +1104,7 @@ pub(super) fn dispatch_left_click(
                 | EffectHit::DynamicsThresholdHandle
                 | EffectHit::DriveHandle),
             ) => {
-                if let Some(fx) = find_effect_view(frame) {
+                if let Some(fx) = find_effect_view_for_tile(frame, tile) {
                     let param = match h {
                         EffectHit::FilterCutoffHandle => EffectParam::Cutoff,
                         EffectHit::EqBandHandle(EqBandKind::Hpf) => EffectParam::Hpf,
@@ -1282,15 +1292,11 @@ pub(super) fn dispatch_left_click(
                 return;
             }
             HitTarget::Pattern(PatternHit::PianoRollBody) => {
-                if let Some(pat) = find_pattern_view(frame) {
+                if let Some(pat) = find_pattern_view_for_tile(frame, tile) {
                     let step = pattern_step_at_x(bounds, pos[0], pat);
-                    if let Some(midi) = pattern_midi_at_y(
-                        bounds,
-                        pos[1],
-                        pat,
-                        frame.deck_zoom.pattern_v,
-                        frame.deck_zoom.pattern_pitch_scroll,
-                    ) {
+                    let (v_zoom, pitch_scroll) = pattern_slot_zoom_scroll(frame, tile);
+                    if let Some(midi) = pattern_midi_at_y(bounds, pos[1], pat, v_zoom, pitch_scroll)
+                    {
                         apply_op(
                             app,
                             PointerOp::ExtendPatternNoteSelection { step, midi },
@@ -1320,7 +1326,7 @@ pub(super) fn dispatch_left_click(
                 return;
             }
             HitTarget::Pattern(PatternHit::ValueCanvas) => {
-                if let Some(pat) = find_pattern_view(frame) {
+                if let Some(pat) = find_pattern_view_for_tile(frame, tile) {
                     let step = pattern_step_at_x(bounds, pos[0], pat);
                     apply_op(
                         app,
@@ -2108,13 +2114,8 @@ pub(super) fn select_hit_entity(
         HitTarget::Pattern(PatternHit::PianoRollBody) => {
             if let Some(pat) = find_pattern_view(frame) {
                 let step = pattern_step_at_x(bounds, pos[0], pat);
-                if let Some(midi) = pattern_midi_at_y(
-                    bounds,
-                    pos[1],
-                    pat,
-                    frame.deck_zoom.pattern_v,
-                    frame.deck_zoom.pattern_pitch_scroll,
-                ) {
+                let (v_zoom, pitch_scroll) = pattern_slot_zoom_scroll(frame, None);
+                if let Some(midi) = pattern_midi_at_y(bounds, pos[1], pat, v_zoom, pitch_scroll) {
                     apply_op(
                         app,
                         PointerOp::ClickPatternNoteCell {
@@ -2366,17 +2367,20 @@ pub(super) fn radial_target_for_hit(
     target: HitTarget,
     bounds: Rect,
     pos: [f32; 2],
+    tile: Option<TileId>,
     app: &App,
     frame: &FrameView,
 ) -> Option<RadialTarget> {
-    let param = primary_param_for_hit(target, app, frame);
-    radial_target_for_hit_with_param(target, bounds, pos, param, app, frame)
+    let param = primary_param_for_hit_for_tile(target, tile, app, frame);
+    radial_target_for_hit_with_param(target, bounds, pos, tile, param, app, frame)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn radial_target_for_hit_with_param(
     target: HitTarget,
     bounds: Rect,
     pos: [f32; 2],
+    tile: Option<TileId>,
     explicit_param: Option<ParamAddress>,
     app: &App,
     frame: &FrameView,
@@ -2425,7 +2429,7 @@ pub(super) fn radial_target_for_hit_with_param(
             }),
         },
         HitTarget::Pattern(h) => {
-            let node_id = find_pattern_view(frame)
+            let node_id = find_pattern_view_for_tile(frame, tile)
                 .and_then(|p| p.node_id)
                 .or(app.selected_node());
             match h {
@@ -2475,7 +2479,7 @@ pub(super) fn radial_target_for_hit_with_param(
             }
         }
         HitTarget::Rack(h) => {
-            let inst = find_instrument_view(frame);
+            let inst = find_instrument_view_for_tile(frame, tile);
             let rack = inst.and_then(|i| match &i.visual {
                 InstrumentVisualView::Rack(r) => Some((i.id, r)),
                 _ => None,
@@ -2539,7 +2543,7 @@ pub(super) fn radial_target_for_hit_with_param(
             if let Some(address) = explicit_param {
                 Some(RadialTarget::FocusedParam { address })
             } else {
-                find_effect_view(frame)
+                find_effect_view_for_tile(frame, tile)
                     .and_then(|fx| {
                         app.effect(fx.id).map(|(channel, _)| RadialTarget::Effect {
                             channel,
@@ -2549,7 +2553,7 @@ pub(super) fn radial_target_for_hit_with_param(
                     .or_else(|| Some(app.radial_target_from_focus()))
             }
         }
-        HitTarget::Effect(_) => find_effect_view(frame)
+        HitTarget::Effect(_) => find_effect_view_for_tile(frame, tile)
             .and_then(|fx| {
                 app.effect(fx.id).map(|(channel, _)| RadialTarget::Effect {
                     channel,
@@ -2590,7 +2594,7 @@ pub(super) fn radial_target_for_hit_with_param(
             MixerHit::DetailRow {
                 channel,
                 slot: MixerSlot::Send(send_idx),
-            } => resolve_mixer_send_param(channel, send_idx, app, frame)
+            } => resolve_mixer_send_param_for_tile(channel, send_idx, tile, app, frame)
                 .map(|(address, _)| RadialTarget::FocusedParam { address })
                 .or(Some(RadialTarget::MixerChannel { channel })),
             MixerHit::Strip(channel)
@@ -2603,7 +2607,7 @@ pub(super) fn radial_target_for_hit_with_param(
                 SampleHit::SliceFlag(idx) => Some(idx),
                 _ => None,
             };
-            find_sample_view(frame)
+            find_sample_view_for_tile(frame, tile)
                 .map(|s| RadialTarget::Sample {
                     instrument_id: s.instrument_id,
                     zone_id: s.zone_id,
@@ -2718,6 +2722,7 @@ fn dispatch_alt_reset_click(
     target: HitTarget,
     bounds: Rect,
     pos: [f32; 2],
+    tile: Option<TileId>,
     mods: PointerMods,
     app: &mut App,
     frame: &FrameView,
@@ -2729,7 +2734,9 @@ fn dispatch_alt_reset_click(
         | HitTarget::Effect(EffectHit::ControlRow(row))
         | HitTarget::Object(ObjectHit::ControlRow(row)) => {
             apply_op(app, PointerOp::SelectControlRow(row), outcome, redraw);
-            if let Some(address) = find_control_view(target, frame).and_then(|c| c.address) {
+            if let Some(address) =
+                find_control_view_for_tile(target, tile, frame).and_then(|c| c.address)
+            {
                 apply_op(app, PointerOp::ResetParam { address }, outcome, redraw);
             } else {
                 apply_op(app, PointerOp::ResetFocusedControl, outcome, redraw);
@@ -2738,7 +2745,7 @@ fn dispatch_alt_reset_click(
         }
         HitTarget::Mixer(MixerHit::Fader(_) | MixerHit::Pan(_)) => {
             let _ = select_hit_entity(target, bounds, pos, mods, frame, app, outcome, redraw);
-            if let Some(address) = primary_param_for_hit(target, app, frame) {
+            if let Some(address) = primary_param_for_hit_for_tile(target, tile, app, frame) {
                 apply_op(app, PointerOp::ResetParam { address }, outcome, redraw);
             }
             true
@@ -2748,7 +2755,9 @@ fn dispatch_alt_reset_click(
             slot: MixerSlot::Send(send_idx),
         }) => {
             let _ = select_hit_entity(target, bounds, pos, mods, frame, app, outcome, redraw);
-            if let Some((address, _)) = resolve_mixer_send_param(channel, send_idx, app, frame) {
+            if let Some((address, _)) =
+                resolve_mixer_send_param_for_tile(channel, send_idx, tile, app, frame)
+            {
                 apply_op(app, PointerOp::ResetParam { address }, outcome, redraw);
             }
             true
@@ -2767,13 +2776,13 @@ fn dispatch_alt_reset_click(
         }
         HitTarget::Rack(RackHit::PatchbayCable { cable_id }) => {
             apply_op(app, PointerOp::SelectRackCable(cable_id), outcome, redraw);
-            if let Some(address) = primary_param_for_hit(target, app, frame) {
+            if let Some(address) = primary_param_for_hit_for_tile(target, tile, app, frame) {
                 apply_op(app, PointerOp::ResetParam { address }, outcome, redraw);
             }
             true
         }
         HitTarget::Rack(RackHit::FilterHandle { module_id }) => {
-            if let Some(inst) = find_instrument_view(frame) {
+            if let Some(inst) = find_instrument_view_for_tile(frame, tile) {
                 if let Some((zone, module)) = resolve_rack_module_id(
                     inst,
                     module_id,
@@ -2812,14 +2821,14 @@ fn dispatch_alt_reset_click(
             false
         }
         HitTarget::Rack(RackHit::EnvPoint { .. }) => {
-            if let Some(address) = primary_param_for_hit(target, app, frame) {
+            if let Some(address) = primary_param_for_hit_for_tile(target, tile, app, frame) {
                 apply_op(app, PointerOp::ResetParam { address }, outcome, redraw);
                 return true;
             }
             false
         }
         HitTarget::Effect(EffectHit::FilterCutoffHandle) => {
-            if let Some(fx) = find_effect_view(frame) {
+            if let Some(fx) = find_effect_view_for_tile(frame, tile) {
                 for param in [EffectParam::Cutoff, EffectParam::Resonance] {
                     apply_op(
                         app,
@@ -2838,7 +2847,7 @@ fn dispatch_alt_reset_click(
             false
         }
         HitTarget::Effect(EffectHit::EqBandHandle(EqBandKind::Mid)) => {
-            if let Some(fx) = find_effect_view(frame) {
+            if let Some(fx) = find_effect_view_for_tile(frame, tile) {
                 for param in [EffectParam::MidFreq, EffectParam::Mid] {
                     apply_op(
                         app,
