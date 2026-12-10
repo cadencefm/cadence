@@ -722,6 +722,29 @@ fn gpu_renders_rack_zones_tr909_full_keyboard_and_preset_browser() {
         );
         assert_ne!(px_full_dark, px_full_light);
 
+        // 2b. Multi-zone Kit on `Panel`: Zone Bar + Kit Zone Macro Card Grid -> 1-click Zone Circuit.
+        app.set_rack_tab(RackTab::Panel);
+        app.apply_pointer_op(cadence_app::PointerOp::ToggleRackKitGrid)
+            .unwrap();
+        let fv_kit_grid = app.frame_view(&kit_snap, STATUS);
+        render_checked(
+            gpu,
+            "rack-25-kit-zone-macro-grid-dark.png",
+            &fv_kit_grid,
+            &dark,
+            0.20,
+        );
+        app.apply_pointer_op(cadence_app::PointerOp::SelectRackKitZone(0))
+            .unwrap();
+        let fv_kit_circuit = app.frame_view(&kit_snap, STATUS);
+        render_checked(
+            gpu,
+            "rack-26-kit-zone-circuit-dark.png",
+            &fv_kit_circuit,
+            &dark,
+            0.20,
+        );
+
         // 3. Preset Browser with all 6 category filter pills (`All..Modular`, Dark & Light).
         app.open_preset_browser_view().unwrap();
         app.press_keys(["Right"]).unwrap();

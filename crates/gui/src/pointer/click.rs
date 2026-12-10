@@ -1724,6 +1724,15 @@ pub(super) fn dispatch_left_click(
         HitTarget::Rack(RackHit::Tab(tab)) => {
             apply_op(app, PointerOp::SelectRackTab(tab), outcome, redraw);
         }
+        HitTarget::Rack(RackHit::ToggleKitGrid) => {
+            apply_op(app, PointerOp::ToggleRackKitGrid, outcome, redraw);
+        }
+        HitTarget::Rack(RackHit::KitZoneCard(idx)) => {
+            apply_op(app, PointerOp::SelectRackKitZone(idx), outcome, redraw);
+        }
+        HitTarget::Rack(RackHit::ChannelInsert(device_id)) => {
+            apply_op(app, PointerOp::OpenEffectDevice(device_id), outcome, redraw);
+        }
         HitTarget::Effect(EffectHit::BypassToggle) => {
             apply_op(app, PointerOp::ToggleFocusedEffectBypass, outcome, redraw);
         }
@@ -2514,12 +2523,17 @@ pub(super) fn radial_target_for_hit_with_param(
                             zone_id: r.active_zone_id,
                         }))
                 }),
-                RackHit::ZonePill(idx) => rack.and_then(|(inst_id, r)| {
-                    r.zones.get(idx).map(|z| RadialTarget::RackZone {
-                        instrument_id: inst_id,
-                        zone_id: z.id,
+                RackHit::ZonePill(idx) | RackHit::KitZoneCard(idx) => {
+                    rack.and_then(|(inst_id, r)| {
+                        r.zones.get(idx).map(|z| RadialTarget::RackZone {
+                            instrument_id: inst_id,
+                            zone_id: z.id,
+                        })
                     })
-                }),
+                }
+                RackHit::ChannelInsert(device_id) => app
+                    .effect(device_id)
+                    .map(|(channel, _)| RadialTarget::Effect { channel, device_id }),
                 RackHit::ZoneBlock { zone_id } => rack.map(|(inst_id, _)| RadialTarget::RackZone {
                     instrument_id: inst_id,
                     zone_id,
@@ -2533,7 +2547,7 @@ pub(super) fn radial_target_for_hit_with_param(
                         Some(app.radial_target_from_focus())
                     }
                 }
-                RackHit::Tab(_) => Some(app.radial_target_from_focus()),
+                RackHit::Tab(_) | RackHit::ToggleKitGrid => Some(app.radial_target_from_focus()),
             }
             .or(Some(RadialTarget::DeckGeneric {
                 deck: DeckKind::Instrument,

@@ -19,8 +19,8 @@ pub struct ControlPodView {
     pub controls: Vec<ControlView>,
 }
 
-/// Self-contained per-module card on the Rack `Quick` (`Rack Strip`) overview:
-/// header pill (click to focus module), interactive 2D module plot on top, and that module's
+/// Self-contained per-module card on the Rack Macro Circuit (`Quick`) overview:
+/// header pill (click to drill into module), interactive 2D module plot on top, and that module's
 /// own pinned/hero rotary dials & discrete switches clustered along the bottom of the same card.
 #[derive(Clone, Debug)]
 pub struct RackQuickCardView {
@@ -32,6 +32,26 @@ pub struct RackQuickCardView {
     pub subtitle: String,
     pub visual: ModuleVisualView,
     pub controls: Vec<ControlView>,
+}
+
+/// One live audio or CV patch wire connecting cards on the Rack Macro Circuit overview.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RackQuickCableView {
+    pub cable_id: u16,
+    pub from_module: u16,
+    /// Destination visible card module ID, or `None` when feeding the right-end `OUT` strip.
+    pub to_module: Option<u16>,
+    pub is_cv: bool,
+    pub amount: f32,
+}
+
+/// Compact clickable channel Bus FX insert pill surfaced inline on the Rack `OUT` chain.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RackInsertCardView {
+    pub device_id: Id,
+    pub name: String,
+    pub kind_badge: &'static str,
+    pub bypassed: bool,
 }
 
 /// Determine which module in `zone` owns a `PanelPin` target (`Module` directly, or `Cable`
@@ -430,6 +450,115 @@ pub(super) fn build_quick_cards_and_out(
     }
 
     (cards, out_controls)
+}
+
+/// Project direct and transitive audio/CV signal wires between visible Macro Circuit cards
+/// (and into the right-end `OUT` strip) so the connected Rack Circuit faithfully reflects
+/// the real patchbay graph even when intermediate glue stages like `VCA` are collapsed.
+pub(super) fn build_quick_cables(
+    zone: &RackZone,
+    cards: &[RackQuickCardView],
+) -> Vec<RackQuickCableView> {
+    use cadence_core::rack::InPort;
+    use std::collections::{HashSet, VecDeque};
+
+    if cards.is_empty() {
+        return Vec::new();
+    }
+    let card_ids: HashSet<u16> = cards.iter().map(|c| c.module_id).collect();
+    let out_ids: HashSet<u16> = zone
+        .modules
+        .iter()
+        .filter(|m| m.kind.tag() == ModuleKindTag::Out)
+        .map(|m| m.id)
+        .collect();
+    let is_mod_source = |mid: u16| -> bool {
+        zone.module(mid)
+            .is_some_and(|m| matches!(m.kind.tag(), ModuleKindTag::Env | ModuleKindTag::Lfo))
+    };
+
+    let mut result: Vec<RackQuickCableView> = Vec::new();
+    let mut seen_edges: HashSet<(u16, Option<u16>, bool)> = HashSet::new();
+
+    // 1. Direct cables between visible cards or from a visible card to Out.
+    for c in &zone.cables {
+        if !card_ids.contains(&c.from_module) {
+            continue;
+        }
+        let target = if card_ids.contains(&c.to_module) && c.to_module != c.from_module {
+            Some(c.to_module)
+        } else if out_ids.contains(&c.to_module) {
+            None
+        } else {
+            continue;
+        };
+        let is_cv = !matches!(c.to_port, InPort::In) || is_mod_source(c.from_module);
+        if seen_edges.insert((c.from_module, target, is_cv)) {
+            result.push(RackQuickCableView {
+                cable_id: c.id,
+                from_module: c.from_module,
+                to_module: target,
+                is_cv,
+                amount: c.amount,
+            });
+        }
+    }
+
+    // 2. Transitive reachability across non-card intermediate modules (e.g., Filter -> VCA -> Out).
+    for card in cards {
+        let src = card.module_id;
+        let src_is_mod = is_mod_source(src);
+        let mut queue: VecDeque<(u16, bool, u16, f32, u8)> = VecDeque::new();
+        let mut visited: HashSet<u16> = HashSet::new();
+        visited.insert(src);
+        for c in &zone.cables {
+            if c.from_module == src
+                && !card_ids.contains(&c.to_module)
+                && !out_ids.contains(&c.to_module)
+            {
+                let cv = src_is_mod || !matches!(c.to_port, InPort::In);
+                if visited.insert(c.to_module) {
+                    queue.push_back((c.to_module, cv, c.id, c.amount, 1));
+                }
+            }
+        }
+        while let Some((mid, cv_so_far, first_cid, first_amt, depth)) = queue.pop_front() {
+            if depth > 4 {
+                continue;
+            }
+            for c in &zone.cables {
+                if c.from_module != mid {
+                    continue;
+                }
+                let cv = cv_so_far || !matches!(c.to_port, InPort::In);
+                if card_ids.contains(&c.to_module) && c.to_module != src {
+                    if seen_edges.insert((src, Some(c.to_module), cv)) {
+                        result.push(RackQuickCableView {
+                            cable_id: first_cid,
+                            from_module: src,
+                            to_module: Some(c.to_module),
+                            is_cv: cv,
+                            amount: first_amt,
+                        });
+                    }
+                } else if out_ids.contains(&c.to_module) {
+                    if seen_edges.insert((src, None, cv)) {
+                        result.push(RackQuickCableView {
+                            cable_id: first_cid,
+                            from_module: src,
+                            to_module: None,
+                            is_cv: cv,
+                            amount: first_amt,
+                        });
+                    }
+                } else if visited.insert(c.to_module) {
+                    queue.push_back((c.to_module, cv, first_cid, first_amt, depth + 1));
+                }
+            }
+        }
+    }
+
+    result
 }
 
 fn module_param_pod_slot(kind: ModuleKindTag, param: ModuleParam) -> (&'static str, usize) {

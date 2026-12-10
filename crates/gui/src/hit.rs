@@ -121,6 +121,9 @@ pub enum RackHit {
     Tab(RackTab),
     ModulePill(usize),
     ZonePill(usize),
+    ToggleKitGrid,
+    KitZoneCard(usize),
+    ChannelInsert(u64),
     ZoneBlock {
         zone_id: u16,
     },

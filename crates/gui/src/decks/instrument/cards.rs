@@ -9,10 +9,11 @@ use crate::decks::object::ControlHitDomain;
 use crate::display::{trim_label, DisplayList, QuadStyle, Rect, TextAlign};
 use crate::hit::{HitTarget, RackHit};
 use crate::theme::{Color, Theme};
-use crate::widgets::primitives::draw_glass_top_sheen;
+use crate::widgets::primitives::{draw_glass_top_sheen, eval_cubic_bezier};
 use crate::widgets::{draw_pod_control_grid, param_pill_strip_height};
 use cadence_app::view::{
-    ControlPodView, ControlView, InstrumentDeckView, RackDeckView, RackQuickCardView,
+    ControlPodView, ControlView, InstrumentDeckView, RackDeckView, RackInsertCardView,
+    RackQuickCableView, RackQuickCardView, RackTab, RackZoneSourceKind,
 };
 
 /// Compute the height needed for a horizontal row of labeled semantic pods along the bottom
@@ -157,8 +158,9 @@ fn draw_single_pod(
     draw_pod_control_grid(dl, grid_rect, controls, domain, max_cols, focused, theme);
 }
 
-/// Render the focused single Rack module stage:
-/// - Primary 2D module visualizer (+ corner `DRY SCOPE` inset) on the upper-left stage
+/// Render the focused single Rack module Drill-In stage:
+/// - Compact `← Circuit` drill-out breadcrumb bar + `Patchbay ↗` jump
+/// - Primary 2D module visualizer on the upper-left stage
 /// - Labeled bottom semantic core synthesis pods (`WAVE & PITCH` | `UNISON & PHASE`, etc.)
 /// - Dedicated right-side `PATCH SENDS & ROUTING` pod whenever cable attenuverters or routing exist.
 pub(super) fn draw_focused_rack_module_stage(
@@ -172,6 +174,17 @@ pub(super) fn draw_focused_rack_module_stage(
     if area.is_empty() {
         return;
     }
+
+    // Compact Drill-In return bar (`← Circuit` + active module title + `Patchbay ↗`).
+    let area = if area.h >= 136.0 && rack.modules.len() > 1 {
+        let hdr_h = theme.scale_px(22.0).clamp(18.0, 26.0);
+        let (bar, rest) = area.split_top(hdr_h);
+        draw_drill_in_breadcrumb_bar(dl, bar, rack, theme);
+        Rect::new(rest.x, rest.y + 4.0, rest.w, (rest.h - 4.0).max(0.0))
+    } else {
+        area
+    };
+
     let show_right_routing = rack.routing_pod.is_some() && area.w >= 460.0;
     let (left_stage, right_stage) = if show_right_routing {
         let rw = (area.w * 0.30).clamp(164.0, 288.0);
@@ -417,10 +430,16 @@ pub(super) fn draw_rack_quick_strip(
         return;
     }
 
-    let gap = theme.scale_px(6.0).max(4.0);
-    let show_out = !rack.quick_out_controls.is_empty() && area.w >= theme.scale_px(320.0);
+    let has_cables = !rack.quick_cables.is_empty();
+    let gap = if has_cables {
+        theme.scale_px(18.0).clamp(12.0, 24.0)
+    } else {
+        theme.scale_px(6.0).max(4.0)
+    };
+    let show_out = (!rack.quick_out_controls.is_empty() || !rack.channel_inserts.is_empty())
+        && area.w >= theme.scale_px(320.0);
     let out_w = if show_out {
-        (area.w * 0.14).clamp(theme.scale_px(76.0), theme.scale_px(124.0))
+        (area.w * 0.15).clamp(theme.scale_px(84.0), theme.scale_px(136.0))
     } else {
         0.0
     };
@@ -442,18 +461,42 @@ pub(super) fn draw_rack_quick_strip(
     } else {
         0
     };
+    let visible_cards = &rack.quick_cards[first..(first + fit_cards).min(total_cards)];
+    let vis_len = visible_cards.len().max(1);
+
+    // Reserve a quiet bottom wire rail whenever any non-adjacent or backward cable spans
+    // across multiple cards so wires route neatly underneath without crossing 2D plots/dials.
+    let has_long_cable = has_cables
+        && rack.quick_cables.iter().any(|c| {
+            let src_i = visible_cards
+                .iter()
+                .position(|vc| vc.module_id == c.from_module);
+            let dst_i = match c.to_module {
+                Some(to_id) => visible_cards.iter().position(|vc| vc.module_id == to_id),
+                None if show_out => Some(vis_len),
+                None => None,
+            };
+            matches!((src_i, dst_i), (Some(s), Some(d)) if d != s + 1)
+        });
+    let bottom_rail_h = if has_long_cable && area.h >= 140.0 {
+        theme.scale_px(12.0).clamp(10.0, 16.0)
+    } else {
+        0.0
+    };
+    let cards_h = (cards_area.h - bottom_rail_h).max(60.0);
+
     let strip_rect = Rect::new(
         cards_area.x + arrow_gutter,
         cards_area.y,
         (cards_area.w - arrow_gutter * 2.0).max(60.0),
-        cards_area.h,
+        cards_h,
     );
 
     if overflows {
         let has_left = first > 0;
         let has_right = first + fit_cards < total_cards;
         dl.text(
-            Rect::new(cards_area.x, cards_area.y, arrow_gutter, cards_area.h),
+            Rect::new(cards_area.x, cards_area.y, arrow_gutter, cards_h),
             "◀",
             theme.font.small,
             has_left,
@@ -469,7 +512,7 @@ pub(super) fn draw_rack_quick_strip(
                 cards_area.right() - arrow_gutter,
                 cards_area.y,
                 arrow_gutter,
-                cards_area.h,
+                cards_h,
             ),
             "▶",
             theme.font.small,
@@ -483,21 +526,402 @@ pub(super) fn draw_rack_quick_strip(
         );
     }
 
-    let visible_cards = &rack.quick_cards[first..(first + fit_cards).min(total_cards)];
-    let vis_len = visible_cards.len().max(1);
     let card_w =
         ((strip_rect.w - gap * vis_len.saturating_sub(1) as f32) / vis_len as f32).max(60.0);
 
+    let mut card_rects: Vec<(u16, Rect)> = Vec::with_capacity(visible_cards.len());
     for (idx, card) in visible_cards.iter().enumerate() {
         let cx = strip_rect.x + idx as f32 * (card_w + gap);
         let crect = Rect::new(cx, strip_rect.y, card_w, strip_rect.h);
+        card_rects.push((card.module_id, crect));
         draw_quick_module_card(dl, crect, card, focused, theme);
     }
 
-    if show_out {
-        let out_rect = Rect::new(cards_area.right() + gap, area.y, out_w, area.h);
-        draw_quick_out_strip(dl, out_rect, &rack.quick_out_controls, focused, theme);
+    let out_rect = if show_out {
+        let r = Rect::new(cards_area.right() + gap, area.y, out_w, cards_h);
+        draw_quick_out_strip(
+            dl,
+            r,
+            &rack.quick_out_controls,
+            &rack.channel_inserts,
+            focused,
+            theme,
+        );
+        Some(r)
+    } else {
+        None
+    };
+
+    if has_cables {
+        draw_quick_circuit_wires(
+            dl,
+            &card_rects,
+            out_rect,
+            &rack.quick_cables,
+            area.bottom() - bottom_rail_h * 0.5,
+            theme,
+        );
     }
+}
+
+/// Draw quiet cubic Bézier audio & CV patch wires plus flush border-pin circular jacks
+/// connecting visible Macro Circuit cards and the right-end `OUT` strip.
+fn draw_quick_circuit_wires(
+    dl: &mut DisplayList,
+    card_rects: &[(u16, Rect)],
+    out_rect: Option<Rect>,
+    cables: &[RackQuickCableView],
+    rail_y: f32,
+    theme: &Theme,
+) {
+    if card_rects.is_empty() || cables.is_empty() {
+        return;
+    }
+    let out_slot = card_rects.len();
+    let mut active_wires: Vec<(usize, Rect, usize, Rect, bool)> = Vec::new();
+    for c in cables {
+        let Some(src_idx) = card_rects.iter().position(|(id, _)| *id == c.from_module) else {
+            continue;
+        };
+        let dst = match c.to_module {
+            Some(to_id) => card_rects
+                .iter()
+                .position(|(id, _)| *id == to_id)
+                .map(|i| (i, card_rects[i].1)),
+            None => out_rect.map(|r| (out_slot, r)),
+        };
+        if let Some((dst_idx, dst_r)) = dst {
+            active_wires.push((src_idx, card_rects[src_idx].1, dst_idx, dst_r, c.is_cv));
+        }
+    }
+    if active_wires.is_empty() {
+        return;
+    }
+
+    let mut out_counts: Vec<usize> = vec![0; card_rects.len() + 1];
+    let mut in_counts: Vec<usize> = vec![0; card_rects.len() + 1];
+    let mut long_idx = 0usize;
+
+    let mut pins: Vec<(f32, f32, Color)> = Vec::with_capacity(active_wires.len() * 2);
+
+    for &(src_idx, src_r, dst_idx, dst_r, is_cv) in &active_wires {
+        let base_col = if is_cv {
+            theme.accent.modulation
+        } else {
+            theme.accent.routing
+        };
+        let wire_col = theme.dimmed(base_col, if is_cv { 0.72 } else { 0.76 });
+        let width = if is_cv { 1.35 } else { 1.65 };
+
+        if dst_idx == src_idx + 1 {
+            // Direct left-to-right gap between adjacent cards (or last card -> OUT).
+            let out_ord = out_counts[src_idx];
+            out_counts[src_idx] += 1;
+            let in_ord = in_counts[dst_idx];
+            in_counts[dst_idx] += 1;
+
+            let y0 = (src_r.y + src_r.h * 0.34 + out_ord as f32 * 14.0)
+                .clamp(src_r.y + 24.0, src_r.bottom() - 14.0);
+            let y1 = (dst_r.y + dst_r.h * 0.34 + in_ord as f32 * 14.0)
+                .clamp(dst_r.y + 24.0, dst_r.bottom() - 14.0);
+            let x0 = src_r.right();
+            let x1 = dst_r.x;
+            let span = (x1 - x0).abs().max(8.0);
+            let mut pts = [(0.0_f32, 0.0_f32); 12];
+            for (i, pt) in pts.iter_mut().enumerate() {
+                let t = i as f32 / 11.0;
+                let p = eval_cubic_bezier(
+                    [x0, y0],
+                    [x0 + span * 0.52, y0],
+                    [x1 - span * 0.52, y1],
+                    [x1, y1],
+                    t,
+                );
+                *pt = (p[0], p[1]);
+            }
+            dl.polyline(&pts, width, wire_col, 0.06, None);
+            pins.push((x0, y0, base_col));
+            pins.push((x1, y1, base_col));
+        } else {
+            // Non-adjacent / backward jump: sweep cleanly along bottom wire rail with zero plot overlap.
+            let lane_y = rail_y + (long_idx % 3) as f32 * 2.5 - 2.5;
+            long_idx += 1;
+            let x0 = src_r.right();
+            let y0 = (src_r.bottom() - 16.0 - (long_idx % 2) as f32 * 8.0).max(src_r.y + 24.0);
+            let x1 = dst_r.x;
+            let y1 = (dst_r.bottom() - 16.0 - (long_idx % 2) as f32 * 8.0).max(dst_r.y + 24.0);
+            let x_out = x0 + 6.0;
+            let x_in = x1 - 6.0;
+            let soft_col = theme.dimmed(base_col, 0.54);
+
+            let mut pts: Vec<(f32, f32)> = Vec::with_capacity(20);
+            for i in 0..=6 {
+                let t = i as f32 / 6.0;
+                let p =
+                    eval_cubic_bezier([x0, y0], [x_out, y0], [x_out, lane_y], [x_out, lane_y], t);
+                pts.push((p[0], p[1]));
+            }
+            pts.push((x_in, lane_y));
+            for i in 1..=6 {
+                let t = i as f32 / 6.0;
+                let p = eval_cubic_bezier([x_in, lane_y], [x_in, lane_y], [x_in, y1], [x1, y1], t);
+                pts.push((p[0], p[1]));
+            }
+            dl.polyline(&pts, width * 0.9, soft_col, 0.04, None);
+            pins.push((x0, y0, base_col));
+            pins.push((x1, y1, base_col));
+        }
+    }
+
+    // Crisp circular border-pin jacks drawn cleanly on top of card edges.
+    for (px, py, col) in pins {
+        let outer = Rect::new(px - 3.5, py - 3.5, 7.0, 7.0);
+        dl.panel(
+            outer,
+            theme.surface.canvas,
+            theme.border.subtle,
+            3.5,
+            1.0,
+            0.0,
+        );
+        let dot = Rect::new(px - 1.8, py - 1.8, 3.6, 3.6);
+        dl.rounded(dot, col, 1.8);
+    }
+}
+
+fn draw_drill_in_breadcrumb_bar(
+    dl: &mut DisplayList,
+    bar: Rect,
+    rack: &RackDeckView,
+    theme: &Theme,
+) {
+    if bar.is_empty() {
+        return;
+    }
+    dl.with_clip(bar, |dl| {
+        let font = theme.font.caption;
+        let cw = theme.char_width(font).max(1.0);
+        let pill_h = (bar.h - 2.0).clamp(16.0, 22.0);
+        let pill_y = bar.y + (bar.h - pill_h) * 0.5;
+
+        // 1. Left: clickable `[← Circuit]` return button (slot 0).
+        let back_lbl = "← Circuit";
+        let back_w = (back_lbl.chars().count() as f32 * cw + theme.scale_px(14.0))
+            .clamp(theme.scale_px(64.0), theme.scale_px(108.0));
+        let back_rect = Rect::new(bar.x, pill_y, back_w.min(bar.w), pill_h);
+        let (bbg, bbdr, bfg) = theme.pill_colors(theme.accent.focus, false);
+        dl.panel(back_rect, bbg, bbdr, theme.radii.badge, 1.0, 0.06);
+        dl.text(back_rect, back_lbl, font, true, bfg, TextAlign::Center);
+        dl.push_hit_rect(back_rect, HitTarget::Rack(RackHit::ModulePill(0)));
+
+        // 2. Right: clickable `[Patchbay ↗]` quick jump pill.
+        let pb_lbl = "Patchbay ↗";
+        let pb_w = (pb_lbl.chars().count() as f32 * cw + theme.scale_px(14.0))
+            .clamp(theme.scale_px(68.0), theme.scale_px(116.0));
+        let show_pb = bar.w >= back_w + pb_w + 40.0;
+        let right_edge = if show_pb {
+            let pb_rect = Rect::new(bar.right() - pb_w, pill_y, pb_w, pill_h);
+            dl.panel(
+                pb_rect,
+                theme.surface.recessed,
+                theme.border.hairline,
+                theme.radii.badge,
+                1.0,
+                0.0,
+            );
+            dl.text(
+                pb_rect,
+                pb_lbl,
+                font,
+                false,
+                theme.text.secondary,
+                TextAlign::Center,
+            );
+            dl.push_hit_rect(pb_rect, HitTarget::Rack(RackHit::Tab(RackTab::Patchbay)));
+            pb_rect.x - 8.0
+        } else {
+            bar.right()
+        };
+
+        // 3. Center-left: active drilled module trail (`Zone › Module`).
+        let mid_x = back_rect.right() + 8.0;
+        let mid_w = (right_edge - mid_x).max(0.0);
+        if mid_w >= 40.0 {
+            let active_mod = rack
+                .modules
+                .iter()
+                .find(|m| m.active)
+                .map(|m| format!("{} · {}", m.tag, m.label))
+                .unwrap_or_default();
+            let crumb = if rack.zone_count > 1 && !rack.active_zone_name.is_empty() {
+                format!("{}  ›  {active_mod}", rack.active_zone_name)
+            } else {
+                active_mod
+            };
+            let max_c = (mid_w / cw).floor().max(4.0) as usize;
+            dl.text(
+                Rect::new(mid_x, bar.y, mid_w, bar.h),
+                trim_label(&crumb, max_c),
+                font,
+                true,
+                theme.text.secondary,
+                TextAlign::Left,
+            );
+        }
+    });
+}
+
+/// Multi-zone Kit Voice Macro Grid (`BD`, `SD`, `CP`, `CH`, `OH`, …): click any voice card
+/// to jump directly into that zone's Macro Circuit.
+pub(super) fn draw_kit_zone_macro_grid(
+    dl: &mut DisplayList,
+    area: Rect,
+    rack: &RackDeckView,
+    theme: &Theme,
+) {
+    if area.is_empty() || rack.zones.is_empty() {
+        return;
+    }
+    dl.with_clip(area, |dl| {
+        let gap = theme.scale_px(8.0).clamp(5.0, 12.0);
+        let min_col_w = theme.scale_px(164.0).clamp(132.0, 220.0);
+        let cols = (((area.w + gap) / (min_col_w + gap)).floor() as usize).clamp(2, 4);
+        let rows = rack.zones.len().div_ceil(cols).max(1);
+        let card_w = ((area.w - gap * (cols - 1) as f32) / cols as f32).max(80.0);
+        let ideal_h = theme.scale_px(88.0).clamp(68.0, 118.0);
+        let max_row_h = ((area.h - gap * rows.saturating_sub(1) as f32) / rows as f32).max(52.0);
+        let card_h = ideal_h.min(max_row_h);
+
+        let font = theme.font.small;
+        let cap_font = theme.font.caption;
+        let cw = theme.char_width(font).max(1.0);
+        let ccw = theme.char_width(cap_font).max(1.0);
+
+        for (idx, z) in rack.zones.iter().enumerate() {
+            let col = idx % cols;
+            let row = idx / cols;
+            let cx = area.x + col as f32 * (card_w + gap);
+            let cy = area.y + row as f32 * (card_h + gap);
+            if cy + 28.0 > area.bottom() {
+                break;
+            }
+            let rect = Rect::new(cx, cy, card_w, card_h.min((area.bottom() - cy).max(0.0)));
+            let accent = match z.source_kind {
+                RackZoneSourceKind::Sampler => theme.accent.routing,
+                RackZoneSourceKind::Synth => theme.accent.focus,
+                RackZoneSourceKind::Noise => theme.accent.warning_key,
+                RackZoneSourceKind::Modular => theme.accent.modulation,
+            };
+            let border = if z.selected {
+                theme.focus_ring(accent)
+            } else {
+                theme.border.hairline
+            };
+            dl.quad_full(
+                rect,
+                QuadStyle::gradient(theme.surface.elevated, theme.surface.recessed)
+                    .with_radius(theme.radii.panel)
+                    .with_border(border, if z.selected { 1.3 } else { 1.0 })
+                    .with_emissive(if z.selected { 0.12 } else { 0.0 }),
+            );
+            dl.rounded(
+                Rect::new(rect.x + 6.0, rect.y + 1.0, (rect.w - 12.0).max(8.0), 2.0),
+                theme.dimmed(accent, if z.selected { 0.95 } else { 0.72 }),
+                1.0,
+            );
+            dl.push_hit_rect(rect, HitTarget::Rack(RackHit::KitZoneCard(idx)));
+
+            let inner = rect.inset(8.0, 6.0);
+            if inner.is_empty() {
+                continue;
+            }
+            dl.with_clip(inner, |dl| {
+                let hdr_h = theme.scale_px(18.0).clamp(15.0, 22.0);
+                let (hdr, rest) = inner.split_top(hdr_h);
+
+                // Key range pill on left (`C2`).
+                let key_w = (z.note_range.chars().count() as f32 * ccw + 10.0)
+                    .clamp(24.0, (hdr.w * 0.36).max(24.0));
+                let key_r = Rect::new(hdr.x, hdr.y + 1.0, key_w, (hdr.h - 2.0).max(12.0));
+                let (kbg, kbdr, kfg) = theme.pill_colors(accent, z.selected);
+                dl.panel(key_r, kbg, kbdr, theme.radii.badge, 0.9, 0.0);
+                dl.text(key_r, &z.note_range, cap_font, true, kfg, TextAlign::Center);
+
+                // Optional choke badge on far right (`C1`).
+                let choke_w = if z.choke_group.is_some() && hdr.w >= 110.0 {
+                    24.0
+                } else {
+                    0.0
+                };
+                if let Some(choke) = z.choke_group {
+                    if choke_w > 0.0 {
+                        let cr = Rect::new(
+                            hdr.right() - choke_w,
+                            hdr.y + 1.0,
+                            choke_w,
+                            (hdr.h - 2.0).max(12.0),
+                        );
+                        let (cbg, _, cfg) = theme.pill_colors(theme.accent.warning_key, false);
+                        dl.rounded(cr, cbg, theme.radii.badge);
+                        dl.text(
+                            cr,
+                            format!("C{choke}"),
+                            cap_font,
+                            true,
+                            cfg,
+                            TextAlign::Center,
+                        );
+                    }
+                }
+
+                let name_x = key_r.right() + 6.0;
+                let name_w = (hdr.right() - choke_w - name_x - 2.0).max(12.0);
+                let max_n = (name_w / cw).floor().max(2.0) as usize;
+                dl.text(
+                    Rect::new(name_x, hdr.y, name_w, hdr.h),
+                    trim_label(&z.name, max_n),
+                    font,
+                    true,
+                    theme.text.primary,
+                    TextAlign::Left,
+                );
+
+                if rest.h >= 16.0 {
+                    let line1_h = (rest.h * 0.5).clamp(13.0, 18.0);
+                    let meta = format!(
+                        "{} · {} mod · {} wire{}",
+                        z.source_tag,
+                        z.module_count,
+                        z.cable_count,
+                        if z.cable_count == 1 { "" } else { "s" }
+                    );
+                    let max_m = (rest.w / ccw).floor().max(4.0) as usize;
+                    dl.text(
+                        Rect::new(rest.x, rest.y + 3.0, rest.w, line1_h),
+                        trim_label(&meta, max_m),
+                        cap_font,
+                        false,
+                        theme.text.secondary,
+                        TextAlign::Left,
+                    );
+                    if rest.h >= 30.0 {
+                        let detail = z
+                            .sample_label
+                            .as_deref()
+                            .unwrap_or(z.voice_summary.as_str());
+                        dl.text(
+                            Rect::new(rest.x, rest.y + line1_h + 4.0, rest.w, line1_h),
+                            trim_label(detail, max_m),
+                            cap_font,
+                            false,
+                            theme.text.muted,
+                            TextAlign::Left,
+                        );
+                    }
+                }
+            });
+        }
+    });
 }
 
 fn draw_quick_module_card(
@@ -633,17 +1057,109 @@ fn draw_quick_out_strip(
     dl: &mut DisplayList,
     rect: Rect,
     controls: &[ControlView],
+    channel_inserts: &[RackInsertCardView],
     focused: bool,
     theme: &Theme,
 ) {
-    let max_cols = if rect.w >= 122.0 && controls.len() >= 4 {
+    if rect.is_empty() {
+        return;
+    }
+    if channel_inserts.is_empty() || rect.h < 136.0 {
+        let max_cols = if rect.w >= 122.0 && controls.len() >= 4 {
+            2
+        } else {
+            1
+        };
+        draw_single_pod(
+            dl,
+            rect,
+            "OUT",
+            controls,
+            ControlHitDomain::Rack,
+            Some(max_cols),
+            focused,
+            theme,
+        );
+        return;
+    }
+
+    // Channel Bus FX inserts stack cleanly above the OUT dials inside the right-end strip.
+    let pill_h = theme.scale_px(18.0).clamp(16.0, 22.0);
+    let shown_fx = channel_inserts.len().min(3);
+    let fx_box_h =
+        (theme.scale_px(16.0) + shown_fx as f32 * (pill_h + 3.0) + 10.0).min(rect.h * 0.42);
+    let (fx_rect, out_rect) = rect.split_top(fx_box_h);
+
+    dl.quad_full(
+        fx_rect,
+        QuadStyle::gradient(
+            theme.dimmed(theme.surface.recessed, 0.92),
+            theme.dimmed(theme.surface.canvas, 0.88),
+        )
+        .with_radius(theme.radii.panel)
+        .with_border(theme.border.hairline, 1.0),
+    );
+    let fx_inner = fx_rect.inset(5.0, 4.0);
+    if !fx_inner.is_empty() {
+        dl.with_clip(fx_inner, |dl| {
+            let cap_font = (theme.font.small - 1.5).max(8.5);
+            let (hdr, body) = fx_inner.split_top(theme.scale_px(13.0).clamp(11.0, 16.0));
+            dl.text(
+                hdr,
+                "BUS FX",
+                cap_font,
+                true,
+                theme.text.muted,
+                TextAlign::Left,
+            );
+            let mut y = body.y + 2.0;
+            let cw = theme.char_width(cap_font).max(1.0);
+            for ins in channel_inserts.iter().take(shown_fx) {
+                if y + pill_h > fx_inner.bottom() + 0.5 {
+                    break;
+                }
+                let pr = Rect::new(body.x, y, body.w, pill_h);
+                let accent = if ins.bypassed {
+                    theme.badges.bypass
+                } else {
+                    theme.accent.routing
+                };
+                let (bg, bdr, fg) = theme.pill_colors(accent, false);
+                dl.panel(pr, bg, bdr, theme.radii.badge, 1.0, 0.0);
+                let max_c = ((pr.w - 8.0) / cw).floor().max(3.0) as usize;
+                let lbl = if ins.bypassed {
+                    format!("⊘ {}", ins.name)
+                } else {
+                    ins.name.clone()
+                };
+                dl.text(
+                    pr.inset(4.0, 0.0),
+                    trim_label(&lbl, max_c),
+                    cap_font,
+                    !ins.bypassed,
+                    fg,
+                    TextAlign::Center,
+                );
+                dl.push_hit_rect(pr, HitTarget::Rack(RackHit::ChannelInsert(ins.device_id)));
+                y += pill_h + 3.0;
+            }
+        });
+    }
+
+    let dials_rect = Rect::new(
+        out_rect.x,
+        out_rect.y + 4.0,
+        out_rect.w,
+        (out_rect.h - 4.0).max(0.0),
+    );
+    let max_cols = if dials_rect.w >= 122.0 && controls.len() >= 4 {
         2
     } else {
         1
     };
     draw_single_pod(
         dl,
-        rect,
+        dials_rect,
         "OUT",
         controls,
         ControlHitDomain::Rack,

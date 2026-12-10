@@ -24,7 +24,7 @@ mod zones;
 
 pub use patchbay::patchbay_input_port_y;
 pub(crate) use pods::rack_quick_fallback_params;
-pub use pods::{ControlPodView, RackQuickCardView};
+pub use pods::{ControlPodView, RackInsertCardView, RackQuickCableView, RackQuickCardView};
 
 pub(in crate::view) const RACK_ENV_POINTS: usize = 40;
 
@@ -107,7 +107,10 @@ pub struct RackDeckView {
     pub modules: Vec<RackModulePillView>,
     pub visual: ModuleVisualView,
     pub quick_cards: Vec<RackQuickCardView>,
+    pub quick_cables: Vec<RackQuickCableView>,
     pub quick_out_controls: Vec<ControlView>,
+    pub channel_inserts: Vec<RackInsertCardView>,
+    pub kit_grid: bool,
     pub core_pods: Vec<ControlPodView>,
     pub routing_pod: Option<ControlPodView>,
     pub bus_out_control: Option<ControlView>,
@@ -1106,11 +1109,25 @@ impl App {
             .iter()
             .map(|&t| (t, t.label(), t == active_tab))
             .collect();
-        let zone_views = if active_tab == RackTab::Zones {
+        let zone_views = if active_tab == RackTab::Zones || rack.zones.len() > 1 {
             zones::build_rack_zone_views(rack, selected_zone)
         } else {
             Vec::new()
         };
+        let channel_inserts: Vec<RackInsertCardView> = self
+            .channel(inst.channel)
+            .map(|ch| {
+                ch.inserts
+                    .iter()
+                    .map(|d| RackInsertCardView {
+                        device_id: d.id,
+                        name: d.name.clone(),
+                        kind_badge: d.kind.label(),
+                        bypassed: d.bypassed,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
 
         for (cv, raw) in controls.iter_mut().zip(&raw_controls) {
             if raw.group != "QUICK" && raw.group != "CARD" {
@@ -1128,6 +1145,7 @@ impl App {
             modules,
             visual,
             quick_cards,
+            quick_cables,
             quick_out_controls,
             core_pods,
             routing_pod,
@@ -1139,6 +1157,7 @@ impl App {
                 modules,
                 visual,
                 quick_cards,
+                quick_cables,
                 quick_out_controls,
                 core_pods,
                 routing_pod,
@@ -1161,7 +1180,16 @@ impl App {
                         .module(mod_id)
                         .map(|m| pods::build_focused_module_pods(zone, m, &controls))
                         .unwrap_or_default();
-                    (modules, visual, Vec::new(), Vec::new(), cp, rp, bo)
+                    (
+                        modules,
+                        visual,
+                        Vec::new(),
+                        Vec::new(),
+                        Vec::new(),
+                        cp,
+                        rp,
+                        bo,
+                    )
                 } else {
                     let (qc, qo) = pods::build_quick_cards_and_out(
                         self,
@@ -1175,12 +1203,14 @@ impl App {
                         &live_waveform,
                         &mut live_cache,
                     );
-                    (modules, visual, qc, qo, Vec::new(), None, None)
+                    let cables = pods::build_quick_cables(zone, &qc);
+                    (modules, visual, qc, cables, qo, Vec::new(), None, None)
                 }
             } else {
                 (
                     Vec::new(),
                     visuals::empty_pinned_overview(Vec::new()),
+                    Vec::new(),
                     Vec::new(),
                     Vec::new(),
                     Vec::new(),
@@ -1212,6 +1242,7 @@ impl App {
                 modules,
                 visual,
                 quick_cards,
+                quick_cables,
                 quick_out_controls,
                 core_pods,
                 routing_pod,
@@ -1229,6 +1260,7 @@ impl App {
                 } else {
                     Vec::new()
                 }),
+                Vec::new(),
                 Vec::new(),
                 Vec::new(),
                 Vec::new(),
@@ -1271,7 +1303,10 @@ impl App {
                 modules,
                 visual,
                 quick_cards,
+                quick_cables,
                 quick_out_controls,
+                channel_inserts,
+                kit_grid: rack_ui.kit_grid && rack.zones.len() > 1,
                 core_pods,
                 routing_pod,
                 bus_out_control,

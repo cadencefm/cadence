@@ -224,7 +224,7 @@ fn draw_rack_mode_bar(
     mode: UiModeKind,
     theme: &Theme,
 ) {
-    let zone_badge = (rack.active_tab != RackTab::Zones
+    let zone_badge = (rack.active_tab == RackTab::Patchbay
         && rack.zone_count > 1
         && !rack.active_zone_name.is_empty())
     .then(|| format!("ZONE: {} ({}z)", rack.active_zone_name, rack.zone_count));

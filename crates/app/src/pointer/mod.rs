@@ -387,6 +387,9 @@ pub enum PointerOp {
     SelectRackTab(RackTab),
     SelectRackModule(usize),
     SelectRackZone(usize),
+    ToggleRackKitGrid,
+    SelectRackKitZone(usize),
+    OpenEffectDevice(Id),
     SelectRackCable(u16),
     SelectPatchbayNode {
         col: usize,

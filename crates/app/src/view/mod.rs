@@ -67,8 +67,8 @@ pub use instrument::{
     ControlDriverPillKind, ControlPodView, ControlView, InstrumentDeckView, InstrumentVisualView,
     ModuleVisualView, ObjectChainPillKind, ObjectChainPillView, ObjectDeckView, ObjectPreviewNote,
     ObjectPreviewView, OrbitNoteDot, OutputDeckView, PatchbayCableKind, PatchbayCableView,
-    PatchbayColumnView, PatchbayDeckView, PatchbayNodeView, RackDeckView, RackModulePillView,
-    RackQuickCardView, RackZoneSourceKind, RackZoneView,
+    PatchbayColumnView, PatchbayDeckView, PatchbayNodeView, RackDeckView, RackInsertCardView,
+    RackModulePillView, RackQuickCableView, RackQuickCardView, RackZoneSourceKind, RackZoneView,
 };
 pub(crate) use live_params::Driven;
 pub use macros::{MacroBindingView, MacroSlotView, MacroTargetKind, MacrosDeckView};

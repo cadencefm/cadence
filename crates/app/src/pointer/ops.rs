@@ -512,6 +512,7 @@ impl App {
                 Ok(Outcome::default())
             }
             PointerOp::SelectRackModule(slot) => {
+                self.rack_ui.kit_grid = false;
                 self.set_rack_panel_slot(slot);
                 Ok(Outcome::default())
             }
@@ -526,6 +527,39 @@ impl App {
                         self.control_cursor = self.control_cursor.min(len.saturating_sub(1));
                         self.update_zone_tab_status(inst_id);
                     }
+                }
+                Ok(Outcome::default())
+            }
+            PointerOp::ToggleRackKitGrid => {
+                self.rack_ui.kit_grid = !self.rack_ui.kit_grid;
+                if self.rack_ui.kit_grid {
+                    self.rack_ui.tab = RackTab::Panel;
+                    self.rack_ui.panel_slot = 0;
+                    self.status = "Kit Zone Grid · click any voice to inspect its circuit".into();
+                } else {
+                    self.status = "Rack Macro Circuit".into();
+                }
+                Ok(Outcome::default())
+            }
+            PointerOp::SelectRackKitZone(index) => {
+                if let Some(inst_id) = self.detail_instrument().or(self.selected_instrument) {
+                    if let Some(rack) = self.instrument(inst_id).map(|i| i.rack.clone()) {
+                        self.rack_ui.zone_cursor = rack.clamp_zone_index(index);
+                        self.rack_ui.tab = RackTab::Panel;
+                        self.rack_ui.panel_slot = 0;
+                        self.rack_ui.kit_grid = false;
+                        self.rack_ui.patchbay_cable_id = None;
+                        self.clamp_rack_state(&rack);
+                        let len = self.control_descriptors().len();
+                        self.control_cursor = self.control_cursor.min(len.saturating_sub(1));
+                        self.update_zone_tab_status(inst_id);
+                    }
+                }
+                Ok(Outcome::default())
+            }
+            PointerOp::OpenEffectDevice(device_id) => {
+                if self.effect(device_id).is_some() {
+                    self.open_effect(device_id)?;
                 }
                 Ok(Outcome::default())
             }

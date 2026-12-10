@@ -934,6 +934,8 @@ pub struct RackUiState {
     pub panel_slot: usize,
     pub strip_scroll: usize,
     pub zone_cursor: usize,
+    /// Multi-zone kits on `Panel`: show Zone Macro Card Grid instead of the active Zone's Macro Circuit.
+    pub kit_grid: bool,
     pub patchbay_col: usize,
     pub patchbay_row: usize,
     pub patchbay_col_scroll: Option<usize>,
@@ -950,6 +952,7 @@ impl Default for RackUiState {
             panel_slot: 0,
             strip_scroll: 0,
             zone_cursor: 0,
+            kit_grid: false,
             patchbay_col: 0,
             patchbay_row: 0,
             patchbay_col_scroll: None,

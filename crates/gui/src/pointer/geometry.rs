@@ -88,6 +88,9 @@ pub(super) fn cursor_for_target(target: HitTarget, frame: &FrameView) -> Pointer
             RackHit::Tab(_)
             | RackHit::ModulePill(_)
             | RackHit::ZonePill(_)
+            | RackHit::ToggleKitGrid
+            | RackHit::KitZoneCard(_)
+            | RackHit::ChannelInsert(_)
             | RackHit::ZoneBlock { .. }
             | RackHit::PatchbayNode { .. }
             | RackHit::PatchbayCable { .. } => PointerCursorKind::Pointer,
@@ -1210,13 +1213,15 @@ pub(super) fn build_hovered_context(
                         patchbay_pos: None,
                     })
                 }
-                RackHit::ZonePill(zone_idx) => rack.and_then(|(inst_id, r)| {
-                    r.zones.get(zone_idx).map(|z| HoveredEntity::RackZone {
-                        instrument_id: inst_id,
-                        zone_id: z.id,
-                        zone_idx,
+                RackHit::ZonePill(zone_idx) | RackHit::KitZoneCard(zone_idx) => {
+                    rack.and_then(|(inst_id, r)| {
+                        r.zones.get(zone_idx).map(|z| HoveredEntity::RackZone {
+                            instrument_id: inst_id,
+                            zone_id: z.id,
+                            zone_idx,
+                        })
                     })
-                }),
+                }
                 RackHit::ZoneBlock { zone_id } => rack.and_then(|(inst_id, r)| {
                     r.zones
                         .iter()
@@ -1238,7 +1243,13 @@ pub(super) fn build_hovered_context(
                     deck: DeckKind::Instrument,
                     row,
                 }),
-                RackHit::Tab(_) | RackHit::FilterHandle { .. } | RackHit::EnvPoint { .. } => None,
+                RackHit::ChannelInsert(device_id) => app
+                    .effect(device_id)
+                    .map(|(channel, _)| HoveredEntity::Effect { channel, device_id }),
+                RackHit::Tab(_)
+                | RackHit::ToggleKitGrid
+                | RackHit::FilterHandle { .. }
+                | RackHit::EnvPoint { .. } => None,
             }
         }
         HitTarget::Effect(EffectHit::ControlRow(row)) => Some(HoveredEntity::ControlRow {

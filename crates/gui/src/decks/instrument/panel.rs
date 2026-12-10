@@ -1,14 +1,17 @@
 //! Instrument `Panel` tab: scrollable horizontal module pill strip (`Quick` + zone modules),
-//! Ableton/Polymer-style side-by-side Quick Strip module cards, and focused single-module
-//! primary 2D visualizer + labeled bottom semantic pods + right-side `PATCH SENDS & ROUTING` pod.
-use super::cards::{draw_focused_rack_module_stage, draw_rack_quick_strip};
+//! optional multi-zone Kit Zone Bar + Zone Macro Card Grid, connected Macro Circuit with
+//! border-pin jacks & cubic Bézier patch wires, and focused single-module Drill-In stage.
+use super::cards::{
+    draw_focused_rack_module_stage, draw_kit_zone_macro_grid, draw_rack_quick_strip,
+};
 use super::module_tag_accent;
 use crate::display::{trim_label, DisplayList, Rect, TextAlign};
 use crate::hit::{HitTarget, RackHit};
 use crate::theme::{Color, Theme};
 use crate::widgets::{pill_scroll_window, HStack, VStack};
 use cadence_app::view::{
-    InstrumentDeckView, ModuleVisualView, RackDeckView, RackModulePillView, UiModeKind,
+    InstrumentDeckView, ModuleVisualView, RackDeckView, RackModulePillView, RackZoneSourceKind,
+    RackZoneView, UiModeKind,
 };
 
 #[allow(clippy::too_many_arguments)]
@@ -23,11 +26,25 @@ pub(super) fn draw_panel_tab(
     theme: &Theme,
 ) {
     let mut stack = VStack::new(body, 0.0);
-    let mod_row_h = theme.scale_px(26.0).clamp(22.0, 32.0);
+    let bar_h = theme.scale_px(26.0).clamp(22.0, 32.0);
     let is_quick = matches!(rack.visual, ModuleVisualView::PinnedOverview { .. })
         || !rack.quick_cards.is_empty();
+
+    // Multi-zone Kits (808/909/EDM): 1-click Zone selector bar + `Grid` toggle right inside Panel.
+    if rack.zone_count > 1 && !rack.zones.is_empty() && stack.fits(112.0) {
+        let zr = stack.take(bar_h);
+        draw_kit_zone_bar(dl, zr, &rack.zones, rack.kit_grid, theme);
+        stack.spacer(3.0);
+    }
+
+    if rack.kit_grid && rack.zone_count > 1 && !rack.zones.is_empty() {
+        let stage = stack.take_remaining();
+        draw_kit_zone_macro_grid(dl, stage, rack, theme);
+        return;
+    }
+
     if !rack.modules.is_empty() && stack.fits(84.0) {
-        let pr = stack.take(mod_row_h);
+        let pr = stack.take(bar_h);
         draw_module_pill_strip(dl, pr, &rack.modules, rack_strip_scroll, theme);
         stack.spacer(3.0);
     }
@@ -38,6 +55,145 @@ pub(super) fn draw_panel_tab(
     } else {
         draw_focused_rack_module_stage(dl, stage, view, rack, focused, theme);
     }
+}
+
+fn draw_kit_zone_bar(
+    dl: &mut DisplayList,
+    row: Rect,
+    zones: &[RackZoneView],
+    kit_grid: bool,
+    theme: &Theme,
+) {
+    if row.is_empty() || zones.is_empty() {
+        return;
+    }
+    dl.with_clip(row, |dl| {
+        let font = theme.font.caption;
+        let cw = theme.char_width(font).max(1.0);
+        let pill_h = (row.h - 6.0).clamp(17.0, 22.0);
+        let pill_y = row.y + (row.h - pill_h) * 0.5;
+        let gap = 5.0;
+
+        // Leftmost `[Grid]` toggle pill to flip between Kit Zone Macro Grid and active Zone Circuit.
+        let grid_lbl = if kit_grid {
+            "◉ Kit Grid"
+        } else {
+            "⊞ Kit Grid"
+        };
+        let grid_w = (grid_lbl.chars().count() as f32 * cw + theme.scale_px(14.0))
+            .clamp(theme.scale_px(68.0), theme.scale_px(110.0));
+        let grid_rect = Rect::new(row.x, pill_y, grid_w.min(row.w), pill_h);
+        if kit_grid {
+            let (bg, border, fg) = theme.pill_colors(theme.accent.focus, true);
+            dl.panel(grid_rect, bg, border, theme.radii.badge, 1.1, 0.14);
+            dl.text(grid_rect, grid_lbl, font, true, fg, TextAlign::Center);
+        } else {
+            dl.panel(
+                grid_rect,
+                theme.surface.recessed,
+                theme.border.hairline,
+                theme.radii.badge,
+                1.0,
+                0.0,
+            );
+            dl.text(
+                grid_rect,
+                grid_lbl,
+                font,
+                false,
+                theme.text.secondary,
+                TextAlign::Center,
+            );
+        }
+        dl.push_hit_rect(grid_rect, HitTarget::Rack(RackHit::ToggleKitGrid));
+
+        let pills_x = grid_rect.right() + gap + 2.0;
+        let pills_w = (row.right() - pills_x).max(0.0);
+        if pills_w < 48.0 {
+            return;
+        }
+        let widths: Vec<f32> = zones
+            .iter()
+            .map(|z| {
+                let lbl = format!("{} {}", z.note_range, z.name);
+                (lbl.chars().count() as f32 * cw + 14.0).clamp(52.0, 148.0)
+            })
+            .collect();
+        let active_idx = zones.iter().position(|z| z.selected).unwrap_or(0);
+        let (start, end) = pill_scroll_window(&widths, active_idx, pills_w, gap);
+        let right_limit = if end < zones.len() {
+            row.right() - 16.0
+        } else {
+            row.right()
+        };
+        let mut strip = HStack::new(
+            Rect::new(pills_x, pill_y, (right_limit - pills_x).max(0.0), pill_h),
+            gap,
+        );
+        if start > 0 {
+            let r = strip.take_full(12.0);
+            dl.text(r, "◀", font, true, theme.text.muted, TextAlign::Center);
+        }
+        for idx in start..end {
+            let z = &zones[idx];
+            let pw = widths[idx].min(strip.remaining());
+            if pw < 36.0 {
+                break;
+            }
+            let pr = strip.take_full(pw);
+            let accent = match z.source_kind {
+                RackZoneSourceKind::Sampler => theme.accent.routing,
+                RackZoneSourceKind::Synth => theme.accent.focus,
+                RackZoneSourceKind::Noise => theme.accent.warning_key,
+                RackZoneSourceKind::Modular => theme.accent.modulation,
+            };
+            if z.selected && !kit_grid {
+                let (bg, border, fg) = theme.pill_colors(accent, true);
+                dl.panel(pr, bg, border, theme.radii.badge, 1.1, 0.14);
+                let max_c = ((pr.w - 8.0) / cw).floor().max(3.0) as usize;
+                dl.text(
+                    pr.inset(4.0, 0.0),
+                    trim_label(&format!("{} {}", z.note_range, z.name), max_c),
+                    font,
+                    true,
+                    fg,
+                    TextAlign::Center,
+                );
+            } else {
+                dl.panel(
+                    pr,
+                    theme.surface.elevated,
+                    theme.border.hairline,
+                    theme.radii.badge,
+                    1.0,
+                    0.0,
+                );
+                dl.rounded(
+                    Rect::new(pr.x + 1.0, pr.y + 3.0, 2.0, (pr.h - 6.0).max(4.0)),
+                    theme.dimmed(accent, 0.72),
+                    1.0,
+                );
+                let max_c = ((pr.w - 10.0) / cw).floor().max(3.0) as usize;
+                dl.text(
+                    pr.inset(5.0, 0.0),
+                    trim_label(&format!("{} {}", z.note_range, z.name), max_c),
+                    font,
+                    z.selected,
+                    if z.selected {
+                        theme.text.primary
+                    } else {
+                        theme.text.secondary
+                    },
+                    TextAlign::Center,
+                );
+            }
+            dl.push_hit_rect(pr, HitTarget::Rack(RackHit::ZonePill(idx)));
+        }
+        if end < zones.len() {
+            let r = Rect::new(row.right() - 14.0, pill_y, 14.0, pill_h);
+            dl.text(r, "▶", font, true, theme.text.muted, TextAlign::Center);
+        }
+    });
 }
 
 fn draw_module_pill_strip(
