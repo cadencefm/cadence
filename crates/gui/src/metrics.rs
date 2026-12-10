@@ -24,10 +24,10 @@ const EFFECTIVE_SCALE_MIN: f32 = 0.78;
 
 /// Base chrome, workspace, ribbon, padding, and control heights at `ui_scale = 1.0` with viewport caps/floors.
 pub const LAYOUT_GAP: f32 = 6.0;
-const BASE_TOP_CHROME_H: f32 = 54.0;
-const TOP_CHROME_MAX_VIEWPORT_RATIO: f32 = 0.18;
-const BASE_BOTTOM_CHROME_H: f32 = 56.0;
-const BOTTOM_CHROME_MAX_VIEWPORT_RATIO: f32 = 0.18;
+const BASE_TOP_CHROME_H: f32 = 36.0;
+const TOP_CHROME_MAX_VIEWPORT_RATIO: f32 = 0.10;
+const BASE_BOTTOM_CHROME_H: f32 = 24.0;
+const BOTTOM_CHROME_MAX_VIEWPORT_RATIO: f32 = 0.08;
 const BASE_TRAIL_H: f32 = 22.0;
 const TRAIL_MAX_VIEWPORT_RATIO: f32 = 0.08;
 const BASE_OUTPUT_H: f32 = 104.0;

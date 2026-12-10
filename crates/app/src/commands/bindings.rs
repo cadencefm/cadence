@@ -4,8 +4,7 @@
 use super::{
     resolve_scoped_binding, ChordContext, ChordMod, ChordScope, ChordSpec, ChordVerb, ConfirmVerb,
     FileHubExportVerb, FileHubSaveVerb, HelpVerb, InspectVerb, NormalScope, NormalVerb,
-    OverlayModeSet, OverlaySubMode, ScopeSet, ScopedBinding, SettingsVerb, SongPropsVerb,
-    TutorialVerb, Unscoped,
+    OverlayModeSet, OverlaySubMode, ScopeSet, ScopedBinding, SettingsVerb, SongPropsVerb, Unscoped,
 };
 use crate::{KeyCode, KeyEvent, KeyModifiers};
 
@@ -198,18 +197,12 @@ pub(crate) const NORMAL_BINDINGS: &[ScopedBinding<ScopeSet, NormalVerb>] = &[
         NormalVerb::ActivateOrOpen,
         false,
     ),
-    // Transport & Optional Piano-Keyboard Step Insert
+    // Transport
     sbind(ScopeSet::Global, ch(' '), NormalVerb::TogglePlay, false),
     sbind(
         ScopeSet::Global,
         ch('\\'),
         NormalVerb::ToggleSongLoop,
-        false,
-    ),
-    sbind(
-        ScopeSet::Exact(NormalScope::PatternNotes),
-        ch('i'),
-        NormalVerb::EnterStepInsert,
         false,
     ),
 ];
@@ -419,28 +412,28 @@ pub(crate) const CHORD_BINDINGS: &[ScopedBinding<ChordSpec, ChordVerb>] = &[
     // View Zoom (`Cmd/Ctrl+=`, `Cmd/Ctrl+-`, `Cmd/Ctrl+0`)
     cbind(
         ChordMod::CtrlAny,
-        ChordScope::WorkspaceOrInsert,
+        ChordScope::Workspace,
         ch('='),
         ChordVerb::ZoomIn,
         true,
     ),
     cbind(
         ChordMod::CtrlAny,
-        ChordScope::WorkspaceOrInsert,
+        ChordScope::Workspace,
         ch('+'),
         ChordVerb::ZoomIn,
         true,
     ),
     cbind(
         ChordMod::CtrlAny,
-        ChordScope::WorkspaceOrInsert,
+        ChordScope::Workspace,
         ch('-'),
         ChordVerb::ZoomOut,
         true,
     ),
     cbind(
         ChordMod::CtrlAny,
-        ChordScope::WorkspaceOrInsert,
+        ChordScope::Workspace,
         ch('0'),
         ChordVerb::ZoomReset,
         false,
@@ -750,20 +743,6 @@ pub(crate) fn resolve_inspect_binding(
     code: KeyCode,
 ) -> Option<&'static ScopedBinding<Unscoped, InspectVerb>> {
     resolve_scoped_binding(INSPECT_BINDINGS, (), code)
-}
-
-pub(crate) const TUTORIAL_BINDINGS: &[ScopedBinding<Unscoped, TutorialVerb>] = &[
-    ubind(KeyCode::Down, TutorialVerb::NextLesson, true),
-    ubind(KeyCode::Right, TutorialVerb::NextLesson, true),
-    ubind(KeyCode::Up, TutorialVerb::PrevLesson, true),
-    ubind(KeyCode::Left, TutorialVerb::PrevLesson, true),
-    ubind(KeyCode::Enter, TutorialVerb::TryCommand, false),
-];
-
-pub(crate) fn resolve_tutorial_binding(
-    code: KeyCode,
-) -> Option<&'static ScopedBinding<Unscoped, TutorialVerb>> {
-    resolve_scoped_binding(TUTORIAL_BINDINGS, (), code)
 }
 
 pub(crate) const FILE_HUB_SAVE_BINDINGS: &[ScopedBinding<Unscoped, FileHubSaveVerb>] = &[

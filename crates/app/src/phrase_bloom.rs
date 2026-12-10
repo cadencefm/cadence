@@ -1109,10 +1109,7 @@ impl App {
         period: usize,
     ) -> Option<ComposeContinuationView> {
         let compose_on = self.overlays.is_empty()
-            && !matches!(
-                self.input.workspace_mode,
-                crate::state::WorkspaceMode::Jam | crate::state::WorkspaceMode::Insert
-            )
+            && self.input.workspace_mode != crate::state::WorkspaceMode::Jam
             && self.view_state.pattern_compose.active;
         if !compose_on {
             return None;

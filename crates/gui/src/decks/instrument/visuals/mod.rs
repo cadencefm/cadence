@@ -8,7 +8,7 @@ use self::plots::{
     draw_wave_plot, OutSoundstageSpec, SamplerPlotSpec,
 };
 use super::{draw_badge_header, draw_card_panel, draw_simple_card_header, module_tag_accent};
-use crate::display::{DisplayList, Rect, TextAlign};
+use crate::display::{DisplayList, Rect};
 use crate::theme::{Color, Theme};
 use crate::widgets::Oscilloscope;
 use cadence_app::view::{DriveMode, ModuleKindTag, ModuleVisualView, SampleLoopMode};
@@ -40,7 +40,7 @@ pub(super) fn draw_module_visual(
 
 /// Render a clean headerless interactive 2D plot directly into the upper stage of an
 /// Ableton/Polymer-style Quick Strip module card (preserving full direct-manipulation
-/// `FilterHandle` / `EnvPoint` hit targets and optional corner `DRY SCOPE` inset).
+/// `FilterHandle` / `EnvPoint` hit targets with zero floating scope occlusion).
 pub(in crate::decks::instrument) fn draw_quick_card_plot(
     dl: &mut DisplayList,
     plot: Rect,
@@ -55,7 +55,6 @@ pub(in crate::decks::instrument) fn draw_quick_card_plot(
             curve,
             fm_active,
             active,
-            live_waveform,
             ..
         } => {
             let col = if !*active {
@@ -66,9 +65,6 @@ pub(in crate::decks::instrument) fn draw_quick_card_plot(
                 theme.accent.routing
             };
             draw_wave_plot(dl, plot, curve, [-1.2, 1.2], col, *active, theme);
-            if !live_waveform.is_empty() {
-                draw_corner_dry_scope_inset(dl, plot, live_waveform, theme);
-            }
         }
         ModuleVisualView::Sampler {
             peaks,
@@ -77,7 +73,6 @@ pub(in crate::decks::instrument) fn draw_quick_card_plot(
             loop_mode,
             loop_start,
             loop_end,
-            live_waveform,
             ..
         } => {
             draw_sampler_plot(
@@ -94,16 +89,12 @@ pub(in crate::decks::instrument) fn draw_quick_card_plot(
                 },
                 theme,
             );
-            if !live_waveform.is_empty() {
-                draw_corner_dry_scope_inset(dl, plot, live_waveform, theme);
-            }
         }
         ModuleVisualView::Noise {
             freq_axis,
             band_curve,
             highpass_norm,
             lowpass_norm,
-            live_waveform,
             ..
         } => {
             let accent = module_tag_accent(ModuleKindTag::Noise, theme);
@@ -117,28 +108,16 @@ pub(in crate::decks::instrument) fn draw_quick_card_plot(
                 accent,
                 theme,
             );
-            if !live_waveform.is_empty() {
-                draw_corner_dry_scope_inset(dl, plot, live_waveform, theme);
-            }
         }
         ModuleVisualView::Env {
             module_id,
             curve,
             stage_callouts,
-            live_waveform,
             ..
         } => {
             draw_env_plot(dl, plot, Some(*module_id), curve, stage_callouts, theme);
-            if !live_waveform.is_empty() {
-                draw_corner_dry_scope_inset(dl, plot, live_waveform, theme);
-            }
         }
-        ModuleVisualView::Lfo {
-            bipolar,
-            curve,
-            live_waveform,
-            ..
-        } => {
+        ModuleVisualView::Lfo { bipolar, curve, .. } => {
             let bounds = if *bipolar {
                 [-1.15, 1.15]
             } else {
@@ -153,9 +132,6 @@ pub(in crate::decks::instrument) fn draw_quick_card_plot(
                 true,
                 theme,
             );
-            if !live_waveform.is_empty() {
-                draw_corner_dry_scope_inset(dl, plot, live_waveform, theme);
-            }
         }
         ModuleVisualView::Filter {
             module_id,
@@ -165,7 +141,6 @@ pub(in crate::decks::instrument) fn draw_quick_card_plot(
             cutoff_norm,
             mod_cutoff_norm,
             handle_callout,
-            live_waveform,
             ..
         } => {
             draw_filter_plot(
@@ -181,15 +156,11 @@ pub(in crate::decks::instrument) fn draw_quick_card_plot(
                 plot.w >= 160.0,
                 theme,
             );
-            if !live_waveform.is_empty() {
-                draw_corner_dry_scope_inset(dl, plot, live_waveform, theme);
-            }
         }
         ModuleVisualView::Vca {
             ring_mod,
             cv_patched,
             transfer_curve,
-            live_waveform,
             ..
         } => {
             let accent = if *ring_mod {
@@ -200,14 +171,10 @@ pub(in crate::decks::instrument) fn draw_quick_card_plot(
                 theme.text.muted
             };
             draw_vca_transfer_plot(dl, plot, transfer_curve, *ring_mod, accent, theme);
-            if !live_waveform.is_empty() {
-                draw_corner_dry_scope_inset(dl, plot, live_waveform, theme);
-            }
         }
         ModuleVisualView::Drive {
             mode,
             transfer_curve,
-            live_waveform,
             ..
         } => {
             let accent = match mode {
@@ -216,32 +183,16 @@ pub(in crate::decks::instrument) fn draw_quick_card_plot(
                 DriveMode::Tape => theme.blend(theme.accent.warning_key, theme.accent.alert, 0.45),
             };
             draw_bipolar_transfer_plot(dl, plot, transfer_curve, [-1.5, 1.5], accent, theme);
-            if !live_waveform.is_empty() {
-                draw_corner_dry_scope_inset(dl, plot, live_waveform, theme);
-            }
         }
-        ModuleVisualView::LoFi {
-            transfer_curve,
-            live_waveform,
-            ..
-        } => {
+        ModuleVisualView::LoFi { transfer_curve, .. } => {
             let accent = module_tag_accent(ModuleKindTag::LoFi, theme);
             draw_bipolar_transfer_plot(dl, plot, transfer_curve, [-1.2, 1.2], accent, theme);
-            if !live_waveform.is_empty() {
-                draw_corner_dry_scope_inset(dl, plot, live_waveform, theme);
-            }
         }
         ModuleVisualView::Resonator {
-            freq_axis,
-            modes,
-            live_waveform,
-            ..
+            freq_axis, modes, ..
         } => {
             let accent = module_tag_accent(ModuleKindTag::Resonator, theme);
             draw_resonator_plot(dl, plot, modes, freq_axis, accent, theme);
-            if !live_waveform.is_empty() {
-                draw_corner_dry_scope_inset(dl, plot, live_waveform, theme);
-            }
         }
         ModuleVisualView::Out {
             gain_db,
@@ -276,94 +227,18 @@ pub(in crate::decks::instrument) fn draw_quick_card_plot(
     }
 }
 
-/// Shared full-width primary stage card with a compact quiet corner `DRY SCOPE` inset overlaid
-/// in the top-right of `plot`, giving 2D Bode / Oscillator / Envelope / LFO plots 100% stage width.
+/// Shared full-width primary stage card giving 2D Bode / Oscillator / Envelope / LFO plots
+/// 100% unobstructed stage width (live `DRY SCOPE` belongs strictly on `Out` and blank racks).
 fn draw_module_card_with_scope(
     dl: &mut DisplayList,
     area: Rect,
-    live_waveform: &[f32],
+    _live_waveform: &[f32],
     theme: &Theme,
     draw_main: impl FnOnce(&mut DisplayList, Rect, Rect),
 ) {
     let inner = draw_card_panel(dl, area, theme);
     let (hdr, plot) = inner.split_top(18.0);
     draw_main(dl, hdr, plot);
-    draw_corner_dry_scope_inset(dl, plot, live_waveform, theme);
-}
-
-pub(in crate::decks::instrument) fn draw_corner_dry_scope_inset(
-    dl: &mut DisplayList,
-    plot: Rect,
-    live_waveform: &[f32],
-    theme: &Theme,
-) {
-    if plot.w < 176.0 || plot.h < 84.0 {
-        return;
-    }
-    let inset_w = (plot.w * 0.22).clamp(92.0, 144.0);
-    let inset_h = (plot.h * 0.24).clamp(38.0, 56.0);
-    let inset_rect = Rect::new(plot.right() - inset_w - 6.0, plot.y + 6.0, inset_w, inset_h);
-    let peak = live_waveform.iter().fold(
-        0.0_f32,
-        |m, s| {
-            if s.is_finite() {
-                m.max(s.abs())
-            } else {
-                m
-            }
-        },
-    );
-    let active = peak > 1e-3;
-    let bg = theme.dimmed(theme.surface.elevated, if active { 0.90 } else { 0.72 });
-    let border = if active {
-        theme.subtle_border(theme.accent.focus)
-    } else {
-        theme.dimmed(theme.border.subtle, 0.75)
-    };
-    let glow = if active { 0.14 } else { 0.0 };
-    dl.panel(
-        inset_rect,
-        bg,
-        border,
-        theme.radii.panel.min(6.0),
-        1.0,
-        glow,
-    );
-
-    let body = inset_rect.inset(5.0, 3.0);
-    if body.is_empty() {
-        return;
-    }
-    let cap_font = (theme.font.small - 3.0).max(8.5);
-    dl.text(
-        Rect::new(body.x, body.y, body.w, 10.0),
-        "DRY SCOPE",
-        cap_font,
-        active,
-        if active {
-            theme.text.secondary
-        } else {
-            theme.text.muted
-        },
-        TextAlign::Left,
-    );
-    let trace_rect = Rect::new(body.x, body.y + 10.5, body.w, (body.h - 10.5).max(0.0));
-    if !trace_rect.is_empty() {
-        let trace_col = if active {
-            theme.accent.focus
-        } else {
-            theme.dimmed(theme.text.muted, 0.55)
-        };
-        dl.with_clip(trace_rect, |dl| {
-            Oscilloscope::new(live_waveform, trace_col)
-                .stroke_width(if active { 1.3 } else { 1.0 })
-                .fill_alpha(active.then_some(0.10))
-                .framed(false)
-                .show_graticules(false)
-                .trigger_lock(true)
-                .draw(dl, trace_rect, theme);
-        });
-    }
 }
 
 fn non_redundant_name<'a>(name: &'a str, generic: &str) -> &'a str {
@@ -446,15 +321,22 @@ fn draw_pinned_overview(
 
     let pin_badge = (*pin_count > 0).then(|| format!("{pin_count} PINS"));
     if slots.is_empty() {
-        draw_module_card_with_scope(dl, area, live_waveform, theme, |dl, hdr, _plot| {
+        draw_module_card_with_scope(dl, area, live_waveform, theme, |dl, hdr, plot| {
             draw_simple_card_header(
                 dl,
                 hdr,
-                "QUICK OVERVIEW",
+                "DRY SCOPE",
                 pin_badge.as_deref(),
                 theme.accent.focus,
                 theme,
             );
+            Oscilloscope::new(live_waveform, theme.accent.focus)
+                .stroke_width(1.4)
+                .fill_alpha(Some(0.10))
+                .framed(false)
+                .show_graticules(true)
+                .trigger_lock(true)
+                .draw(dl, plot, theme);
         });
         return;
     }
@@ -523,9 +405,6 @@ fn draw_pinned_overview(
                 );
                 draw_env_plot(dl, plot, None, env_curve, &[], theme);
             }
-        }
-        if is_last {
-            draw_corner_dry_scope_inset(dl, plot, live_waveform, theme);
         }
     }
 }

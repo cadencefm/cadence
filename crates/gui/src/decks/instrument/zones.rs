@@ -1,8 +1,7 @@
 //! Instrument `Zones` tab: scrollable horizontal Zone pill strip, primary upper-stage
-//! 2D Key × Velocity zone map with integrated chromatic piano strip + quiet `DRY SCOPE` inset,
+//! 2D Key × Velocity zone map with integrated chromatic piano strip,
 //! and labeled bottom semantic control pods (`ZONE RANGE & SAMPLE` | `VOICE & FILTER` | `OUTPUT`).
 use super::cards::{draw_semantic_pods_row, semantic_pods_height};
-use super::visuals::draw_corner_dry_scope_inset;
 use super::{draw_badge_header, draw_card_panel, draw_simple_card_header};
 use crate::decks::object::ControlHitDomain;
 use crate::display::{trim_label, DisplayList, QuadStyle, Rect, TextAlign};
@@ -277,7 +276,7 @@ fn draw_active_zone_overview_card(
     card: Rect,
     kit_name: &str,
     zones: &[RackZoneView],
-    live_waveform: &[f32],
+    _live_waveform: &[f32],
     theme: &Theme,
 ) {
     let inner = draw_card_panel(dl, card, theme);
@@ -305,7 +304,6 @@ fn draw_active_zone_overview_card(
             theme.text.muted,
             TextAlign::Left,
         );
-        draw_corner_dry_scope_inset(dl, body, live_waveform, theme);
         return;
     };
 
@@ -360,7 +358,6 @@ fn draw_active_zone_overview_card(
 
     let map_area = Rect::new(body.x, body.y + 3.0, body.w, (body.h - 3.0).max(0.0));
     draw_zone_key_velocity_map(dl, map_area, zones, selected_idx, view_lo, view_hi, theme);
-    draw_corner_dry_scope_inset(dl, map_area, live_waveform, theme);
 }
 
 pub(super) fn zone_map_midi_window(zones: &[RackZoneView]) -> (u8, u8) {

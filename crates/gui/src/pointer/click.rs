@@ -903,21 +903,30 @@ pub(super) fn dispatch_left_click(
                 return;
             }
             HitTarget::Arrange(ArrangeHit::LaneTimelineRow { lane_id }) => {
-                if let Some((_, Some((placement_id, start_step)))) =
-                    resolve_arrange_lane_row_at(lane_id, bounds, pos[0], frame)
-                {
-                    apply_op(
-                        app,
-                        PointerOp::OpenArrangePlacement {
-                            lane_id,
-                            placement_id,
-                            start_step,
-                        },
-                        outcome,
-                        redraw,
-                    );
-                } else {
-                    apply_op(app, PointerOp::OpenArrangeLane { lane_id }, outcome, redraw);
+                match resolve_arrange_lane_row_at(lane_id, bounds, pos[0], frame) {
+                    Some((_, Some((placement_id, start_step)))) => {
+                        apply_op(
+                            app,
+                            PointerOp::OpenArrangePlacement {
+                                lane_id,
+                                placement_id,
+                                start_step,
+                            },
+                            outcome,
+                            redraw,
+                        );
+                    }
+                    Some((step, None)) => {
+                        apply_op(
+                            app,
+                            PointerOp::CreateAndPlacePatternAt { lane_id, step },
+                            outcome,
+                            redraw,
+                        );
+                    }
+                    None => {
+                        apply_op(app, PointerOp::OpenArrangeLane { lane_id }, outcome, redraw);
+                    }
                 }
                 return;
             }
@@ -1495,6 +1504,22 @@ pub(super) fn dispatch_left_click(
             ChromeHit::FollowToggle => {
                 apply_op(app, PointerOp::CycleFollow, outcome, redraw);
             }
+            ChromeHit::SongPropsOpen => {
+                app.open_song_properties_view(cadence_app::SongPropRow::Tempo, false);
+                *redraw = true;
+            }
+            ChromeHit::FileHubOpen => {
+                app.open_file_hub(cadence_app::FileHubTab::Quick);
+                *redraw = true;
+            }
+            ChromeHit::PaletteOpen => {
+                app.open_palette_view("");
+                *redraw = true;
+            }
+            ChromeHit::HelpOpen => {
+                app.open_help_view(None, 0);
+                *redraw = true;
+            }
             ChromeHit::PresetPill(preset) => {
                 apply_op(
                     app,
@@ -1583,6 +1608,9 @@ pub(super) fn dispatch_left_click(
                     redraw,
                 );
             }
+            ArrangeHit::AddLaneButton => {
+                apply_op(app, PointerOp::QuickAddLane, outcome, redraw);
+            }
             _ => {}
         },
         HitTarget::Pattern(h) => match h {
@@ -1607,6 +1635,19 @@ pub(super) fn dispatch_left_click(
                 apply_op(
                     app,
                     PointerOp::SelectPatternNodeInTile { tile, node_id },
+                    outcome,
+                    redraw,
+                );
+            }
+            PatternHit::NewMaterialButton { tile } => {
+                apply_op(app, PointerOp::FocusTile(tile), outcome, redraw);
+                apply_op(
+                    app,
+                    PointerOp::OpenRadial {
+                        target: RadialTarget::NewMaterial { tile: Some(tile) },
+                        anchor_x: pos[0],
+                        anchor_y: pos[1],
+                    },
                     outcome,
                     redraw,
                 );
@@ -1654,14 +1695,6 @@ pub(super) fn dispatch_left_click(
             }
             PatternHit::GhostsToggle => {
                 apply_op(app, PointerOp::TogglePatternGhosts, outcome, redraw);
-            }
-            PatternHit::HarmonyOp(idx) => {
-                let op = match idx {
-                    0 => cadence_app::view::NeoRiemannianOp::Parallel,
-                    1 => cadence_app::view::NeoRiemannianOp::Leittonwechsel,
-                    _ => cadence_app::view::NeoRiemannianOp::Relative,
-                };
-                apply_op(app, PointerOp::ApplyPatternTonnetz { op }, outcome, redraw);
             }
             PatternHit::ComposePetal(index) => {
                 apply_op(
@@ -1924,7 +1957,6 @@ pub(super) fn is_reanchorable_sibling_hit(target: HitTarget) -> bool {
                 | PatternHit::TransformDial { .. }
                 | PatternHit::ComposeToggle
                 | PatternHit::GhostsToggle
-                | PatternHit::HarmonyOp(_)
                 | PatternHit::ComposePetal(_)
                 | PatternHit::TupletOption(_)
                 | PatternHit::TupletBackdrop
@@ -2385,11 +2417,12 @@ pub(super) fn radial_target_for_hit_with_param(
             ArrangeHit::SectionBand { instance_id } => {
                 Some(RadialTarget::ArrangeSection { instance_id })
             }
-            ArrangeHit::Ruler | ArrangeHit::TimelineBody | ArrangeHit::EmptyCreate => {
-                Some(RadialTarget::DeckGeneric {
-                    deck: DeckKind::Arrange,
-                })
-            }
+            ArrangeHit::Ruler
+            | ArrangeHit::TimelineBody
+            | ArrangeHit::EmptyCreate
+            | ArrangeHit::AddLaneButton => Some(RadialTarget::DeckGeneric {
+                deck: DeckKind::Arrange,
+            }),
         },
         HitTarget::Pattern(h) => {
             let node_id = find_pattern_view(frame)
@@ -2397,7 +2430,10 @@ pub(super) fn radial_target_for_hit_with_param(
                 .or(app.selected_node());
             match h {
                 PatternHit::SourceChip { node_id } | PatternHit::TreeNode { node_id, .. } => {
-                    Some(RadialTarget::PatternStep { node_id, step: 0 })
+                    Some(RadialTarget::MaterialNode { node_id })
+                }
+                PatternHit::NewMaterialButton { tile } => {
+                    Some(RadialTarget::NewMaterial { tile: Some(tile) })
                 }
                 PatternHit::BranchButton { tile, node_id } => Some(RadialTarget::BranchPattern {
                     tile: Some(tile),
@@ -2426,7 +2462,6 @@ pub(super) fn radial_target_for_hit_with_param(
                 | PatternHit::TransformModeCycle { .. }
                 | PatternHit::ComposeToggle
                 | PatternHit::GhostsToggle
-                | PatternHit::HarmonyOp(_)
                 | PatternHit::ComposePetal(_)
                 | PatternHit::TupletOption(_)
                 | PatternHit::TupletBackdrop => node_id
@@ -2588,7 +2623,7 @@ pub(super) fn radial_target_for_hit_with_param(
                 .radial_target_for_bank_material(index)
                 .or_else(|| {
                     app.selected_node()
-                        .map(|node_id| RadialTarget::PatternStep { node_id, step: 0 })
+                        .map(|node_id| RadialTarget::MaterialNode { node_id })
                 })
                 .or(Some(RadialTarget::Bank {
                     lane_idx: app.view_state().bank_lane_idx,
@@ -2609,7 +2644,7 @@ pub(super) fn radial_target_for_hit_with_param(
             }),
             BankHit::MaterialPane | BankHit::EmptyCreate { material: true } => app
                 .selected_node()
-                .map(|node_id| RadialTarget::PatternStep { node_id, step: 0 })
+                .map(|node_id| RadialTarget::MaterialNode { node_id })
                 .or(Some(RadialTarget::DeckGeneric {
                     deck: DeckKind::Bank,
                 })),

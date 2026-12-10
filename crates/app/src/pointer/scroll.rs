@@ -569,8 +569,7 @@ impl App {
                     .unwrap_or_else(|| self.arrange_ui.source_cursor.saturating_sub(3));
                 self.arrange_ui.inspect_scroll_offset = Some(step_clamped(cur, delta, count));
             }
-            ActiveOverlay::Tutorial
-            | ActiveOverlay::Confirm(_)
+            ActiveOverlay::Confirm(_)
             | ActiveOverlay::ValueInput(_)
             | ActiveOverlay::Search { .. } => {}
         }

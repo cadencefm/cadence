@@ -1068,6 +1068,7 @@ fn draw_toolbar(
                     bipolar: false,
                     show_inner_cap: true,
                     mod_from_origin: false,
+                    rim_dot_only: false,
                     disabled: !view.loaded,
                     active: selected,
                     accent: if selected {

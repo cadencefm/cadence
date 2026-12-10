@@ -113,7 +113,6 @@ pub enum ChromeModeBadgeTone {
     Edit,
     Jam,
     Stage,
-    StepInsert,
     ValueEntry,
     CommandModal,
 }

@@ -432,13 +432,12 @@ pub(super) fn draw_value_input(
             );
         }
 
-        dl.text(
-            Rect::new(inner.x, inner.bottom() - 20.0, inner.w, 20.0),
-            "Enter commit  ·  Ctrl+u clear  ·  Esc cancel",
-            theme.font.small,
-            true,
-            theme.accent.warning_key,
-            TextAlign::Left,
+        draw_sheet_footer_actions(
+            dl,
+            inner,
+            "Enter commit  ·  Cmd/Ctrl+u clear  ·  Esc cancel",
+            Some(("Commit", theme.accent.edit)),
+            theme,
         );
     });
 }

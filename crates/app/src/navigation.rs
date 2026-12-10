@@ -651,10 +651,6 @@ impl App {
         }
     }
 
-    pub fn set_step_insert_mode(&mut self) -> Result<Outcome> {
-        self.enter_step_insert()
-    }
-
     pub fn select_control(&mut self, idx: usize) {
         let count = self.control_descriptors().len();
         self.control_cursor = idx.min(count.saturating_sub(1));
@@ -846,7 +842,7 @@ impl App {
                 ControlTarget::Output(id) => self.open_channel(ChannelRef::Channel(id))?,
                 ControlTarget::Effect(id) => self.open_effect(id)?,
                 ControlTarget::EffectChannel(id) => {
-                    return self.begin_workflow(WorkflowKind::MoveEffect(id));
+                    return self.open_move_effect_channel_picker(id);
                 }
                 ControlTarget::Lane(id) => self.open_lane(id)?,
                 ControlTarget::Placement(id) => {
@@ -1543,35 +1539,37 @@ mod tests {
         .unwrap();
         assert_eq!(app.note_octave(), 2);
 
-        // Entering Step Insert and pressing `z` writes MIDI 36 (C2 Kick) immediately.
-        app.set_step_insert_mode().unwrap();
-        app.press_keys(["z"]).unwrap();
+        // Painting a note at MIDI 36 writes C2 Kick immediately in modeless Studio mode.
+        app.apply_pointer_op(crate::PointerOp::PaintPatternNote {
+            step: 0,
+            midi: 36,
+            gate: 0.9,
+        })
+        .unwrap();
         let NodeBody::Notes { events, .. } = &app.node(empty_node_id).unwrap().body else {
             panic!("expected Notes");
         };
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].step, 0);
         assert_eq!(events[0].pitch, Pitch::Midi(36));
-        app.press_keys(["Esc"]).unwrap();
 
-        // Opening a non-empty Kit node while octave is 4 (outside 36..=46), then entering
-        // Step Insert snaps octave to 2.
+        // Selecting a non-empty Kit node preserves existing octave when not empty,
+        // while syncing explicitly onto kit range snaps octave 4 down to 2.
         app.input.octave = 4;
         app.apply(Action::SelectNode {
             node: nonempty_node_id,
         })
         .unwrap();
         assert_eq!(app.note_octave(), 4);
-        app.set_step_insert_mode().unwrap();
+        app.sync_kit_octave_for_node(nonempty_node_id, EditScope::Definition, false);
         assert_eq!(app.note_octave(), 2);
-        app.press_keys(["Esc"]).unwrap();
 
-        // On TR-808 (36..=51), octave 3 (48..=59) overlaps the kit range and is preserved on Step Insert.
+        // On TR-808 (36..=51), octave 3 (48..=59) overlaps the kit range and is preserved.
         app.selected_instrument = Some(wide_kit_id);
         app.apply(Action::SelectNode { node: wide_node_id })
             .unwrap();
         app.input.octave = 3;
-        app.set_step_insert_mode().unwrap();
+        app.sync_kit_octave_for_node(wide_node_id, EditScope::Definition, false);
         assert_eq!(app.note_octave(), 3);
     }
 

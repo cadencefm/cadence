@@ -224,14 +224,18 @@ pub fn draw_pattern_with_zoom_and_scroll(
 
         let mut content_area = inner;
 
-        // Collapsible `Material Tree` left rail (shows Upstream -> Active -> Branches + `+ Branch`).
+        // Collapsible `Material Tree` left rail (shows Upstream -> Active -> Branches + `+ New` / `+ Branch`).
         let show_rail = show_tree
             && view.material_tree.is_some()
-            && content_area.w >= 460.0
-            && content_area.h >= 140.0;
+            && content_area.w >= theme.scale_px(440.0)
+            && content_area.h >= theme.scale_px(136.0);
+        let will_show_transform_upstream =
+            view.transform_stage.is_some() && content_area.h >= theme.scale_px(210.0);
         if show_rail {
             if let Some(tree) = &view.material_tree {
-                let rail_w = (content_area.w * 0.24).clamp(154.0, 212.0);
+                let rail_w = (content_area.w * 0.24)
+                    .clamp(theme.scale_px(164.0), theme.scale_px(224.0))
+                    .min(content_area.w * 0.38);
                 let rail_rect = Rect::new(content_area.x, content_area.y, rail_w, content_area.h);
                 content_area = Rect::new(
                     content_area.x + rail_w + 6.0,
@@ -242,25 +246,38 @@ pub fn draw_pattern_with_zoom_and_scroll(
                 draw_material_tree_rail(dl, rail_rect, tile_id, tree, view.focused, accent, theme);
             }
         } else if let Some(active_id) = view.node_id {
-            if content_area.w >= 260.0 && content_area.h >= 120.0 {
-                let (bar, rest) = content_area.split_top(24.0);
+            if content_area.w >= 240.0 && content_area.h >= 116.0 {
+                let bar_h = theme.scale_px(24.0).clamp(20.0, 32.0);
+                let (bar, rest) = content_area.split_top(bar_h);
                 content_area = rest;
-                draw_collapsed_tree_bar(dl, bar, tile_id, active_id, view, theme);
+                draw_collapsed_tree_bar(
+                    dl,
+                    bar,
+                    tile_id,
+                    active_id,
+                    view,
+                    will_show_transform_upstream,
+                    theme,
+                );
             }
         }
 
         // Transform Split View: Upstream Source mini-roll above + live rotary Transform controls below.
         let mut transform_controls_rect: Option<Rect> = None;
         if let Some(stage) = &view.transform_stage {
-            if content_area.h >= 210.0 {
-                let up_h = (content_area.h * 0.23).clamp(58.0, 92.0);
+            if content_area.h >= theme.scale_px(200.0) {
+                let up_h =
+                    (content_area.h * 0.23).clamp(theme.scale_px(58.0), theme.scale_px(96.0));
                 let (up_area, rest) = content_area.split_top(up_h);
                 let (_, rest) = rest.split_top(4.0);
                 content_area = rest;
                 draw_transform_upstream_strip(dl, up_area, stage, view, theme);
             }
-            if content_area.h >= 164.0 && (stage.is_apply || !stage.controls.is_empty()) {
-                let (rest, ctrl_area) = content_area.split_bottom(66.0);
+            if content_area.h >= theme.scale_px(156.0)
+                && (stage.is_apply || !stage.controls.is_empty())
+            {
+                let ctrl_h = theme.scale_px(66.0).clamp(54.0, 88.0);
+                let (rest, ctrl_area) = content_area.split_bottom(ctrl_h);
                 let (rest, _) = rest.split_bottom(4.0);
                 content_area = rest;
                 transform_controls_rect = Some(ctrl_area);
@@ -271,7 +288,7 @@ pub fn draw_pattern_with_zoom_and_scroll(
             && content_area.h >= 180.0
         {
             // Compact source preview strips when viewing non-Apply/non-Variation derived nodes without rail.
-            let strip_h = 22.0;
+            let strip_h = theme.scale_px(22.0).clamp(18.0, 28.0);
             let total_h =
                 (view.source_previews.len() as f32 * strip_h + 4.0).min(content_area.h * 0.28);
             let (preview_area, rest) = content_area.split_top(total_h);
@@ -415,21 +432,22 @@ fn draw_collapsed_tree_bar(
     tile_id: TileId,
     active_id: u64,
     view: &PatternDeckView,
+    hide_main_source_chip: bool,
     theme: &Theme,
 ) {
-    let font = (theme.font.small - 0.5).max(9.0);
+    let font = theme.font.caption;
     let cw = theme.char_width(font).max(1.0);
     let pill_h = (bar.h - 4.0).max(14.0);
     let py = bar.y + 2.0;
     let mut x = bar.x;
 
     let tree_lbl = "▸ Tree";
-    let tree_w = (tree_lbl.chars().count() as f32 * cw + 14.0).max(56.0);
+    let tree_w = (tree_lbl.chars().count() as f32 * cw + 14.0).max(theme.scale_px(54.0));
     let tree_r = Rect::new(x, py, tree_w, pill_h);
     dl.panel(
         tree_r,
         theme.surface.recessed,
-        theme.border.subtle,
+        theme.border.hairline,
         theme.radii.badge,
         1.0,
         0.0,
@@ -445,12 +463,46 @@ fn draw_collapsed_tree_bar(
     dl.push_hit_rect(tree_r, HitTarget::Pattern(PatternHit::TreeToggle(tile_id)));
     x += tree_w + 5.0;
 
+    let new_lbl = "+ New";
+    let new_w = (new_lbl.chars().count() as f32 * cw + 12.0).max(theme.scale_px(48.0));
+    if x + new_w <= bar.right() {
+        let nr = Rect::new(x, py, new_w, pill_h);
+        dl.panel(
+            nr,
+            theme.surface.elevated,
+            theme.border.hairline,
+            theme.radii.badge,
+            1.0,
+            0.0,
+        );
+        dl.text(
+            nr,
+            new_lbl,
+            font,
+            true,
+            theme.text.secondary,
+            TextAlign::Center,
+        );
+        dl.push_hit_rect(
+            nr,
+            HitTarget::Pattern(PatternHit::NewMaterialButton { tile: tile_id }),
+        );
+        x += new_w + 5.0;
+    }
+
     let branch_lbl = "+ Branch";
-    let branch_w = (branch_lbl.chars().count() as f32 * cw + 14.0).max(66.0);
+    let branch_w = (branch_lbl.chars().count() as f32 * cw + 14.0).max(theme.scale_px(64.0));
     if x + branch_w <= bar.right() {
         let br = Rect::new(x, py, branch_w, pill_h);
-        let (bg, bdr, fg) = theme.pill_colors(theme.accent.focus, false);
-        dl.panel(br, bg, bdr, theme.radii.badge, 1.0, 0.08);
+        let (bg, _, fg) = theme.pill_colors(theme.accent.focus, false);
+        dl.panel(
+            br,
+            bg,
+            theme.subtle_border(theme.accent.focus),
+            theme.radii.badge,
+            1.0,
+            0.06,
+        );
         dl.text(br, branch_lbl, font, true, fg, TextAlign::Center);
         dl.push_hit_rect(
             br,
@@ -462,10 +514,16 @@ fn draw_collapsed_tree_bar(
         x += branch_w + 8.0;
     }
 
+    let main_upstream_id = hide_main_source_chip
+        .then(|| view.transform_stage.as_ref().map(|s| s.source_node_id))
+        .flatten();
     for chip in &view.sources {
+        if main_upstream_id == Some(chip.id) {
+            continue;
+        }
         let byp = if chip.bypassed { " · BYP" } else { "" };
         let lbl = format!("↪ {} ({}{byp})", chip.name, chip.kind_label);
-        let w = (lbl.chars().count() as f32 * cw + 14.0).min(210.0);
+        let w = (lbl.chars().count() as f32 * cw + 14.0).min(theme.scale_px(210.0));
         if x + w > bar.right() {
             break;
         }
@@ -516,18 +574,17 @@ fn draw_material_tree_rail(
             0.0,
         );
         let inner = rail.inset(6.0, 5.0);
-        let (hdr, body) = inner.split_top(22.0);
-        let font = (theme.font.small - 0.5).max(9.0);
+        let font = theme.font.caption;
         let cw = theme.char_width(font).max(1.0);
+        let hdr_h = theme.scale_px(18.0).clamp(16.0, 24.0);
+        let btn_row_h = theme.scale_px(21.0).clamp(18.0, 28.0);
+        let (hdr, after_hdr) = inner.split_top(hdr_h);
+        let (btn_row, body) = after_hdr.split_top(btn_row_h + 4.0);
 
-        // Header left: collapse toggle `▾ MATERIAL`
-        let branch_lbl = "+ Branch";
-        let branch_w = (branch_lbl.chars().count() as f32 * cw + 12.0).clamp(58.0, hdr.w * 0.52);
-        let toggle_w = (hdr.w - branch_w - 4.0).max(42.0);
-        let toggle_r = Rect::new(hdr.x, hdr.y, toggle_w, hdr.h - 2.0);
+        // Header: collapse toggle `▾ MATERIAL`
         dl.text(
-            toggle_r,
-            trim_label("▾ MATERIAL", (toggle_w / cw).max(4.0) as usize),
+            hdr,
+            trim_label("▾ MATERIAL", (hdr.w / cw).max(4.0) as usize),
             font,
             true,
             if focused {
@@ -537,16 +594,45 @@ fn draw_material_tree_rail(
             },
             TextAlign::Left,
         );
+        dl.push_hit_rect(hdr, HitTarget::Pattern(PatternHit::TreeToggle(tile_id)));
+
+        // Action row: `[+ New]` (standalone root material) + `[+ Branch]` (derived child)
+        let btn_y = btn_row.y + 2.0;
+        let gap = 4.0;
+        let half_w = ((btn_row.w - gap) * 0.5).max(28.0);
+        let new_r = Rect::new(btn_row.x, btn_y, half_w, btn_row_h - 2.0);
+        dl.panel(
+            new_r,
+            theme.surface.elevated,
+            theme.border.hairline,
+            theme.radii.badge,
+            1.0,
+            0.0,
+        );
+        dl.text(
+            new_r,
+            "+ New",
+            font,
+            true,
+            theme.text.secondary,
+            TextAlign::Center,
+        );
         dl.push_hit_rect(
-            toggle_r,
-            HitTarget::Pattern(PatternHit::TreeToggle(tile_id)),
+            new_r,
+            HitTarget::Pattern(PatternHit::NewMaterialButton { tile: tile_id }),
         );
 
-        // Header right: `+ Branch` button
-        let branch_r = Rect::new(hdr.right() - branch_w, hdr.y, branch_w, hdr.h - 2.0);
-        let (bbg, bbdr, bfg) = theme.pill_colors(theme.accent.focus, false);
-        dl.panel(branch_r, bbg, bbdr, theme.radii.badge, 1.0, 0.10);
-        dl.text(branch_r, branch_lbl, font, true, bfg, TextAlign::Center);
+        let branch_r = Rect::new(new_r.right() + gap, btn_y, half_w, btn_row_h - 2.0);
+        let (bbg, _, bfg) = theme.pill_colors(theme.accent.focus, false);
+        dl.panel(
+            branch_r,
+            bbg,
+            theme.subtle_border(theme.accent.focus),
+            theme.radii.badge,
+            1.0,
+            0.06,
+        );
+        dl.text(branch_r, "+ Branch", font, true, bfg, TextAlign::Center);
         dl.push_hit_rect(
             branch_r,
             HitTarget::Pattern(PatternHit::BranchButton {
@@ -556,47 +642,109 @@ fn draw_material_tree_rail(
         );
 
         dl.fill(
-            Rect::new(inner.x, hdr.bottom() + 1.0, inner.w, 1.0),
+            Rect::new(inner.x, btn_row.bottom() + 1.0, inner.w, 1.0),
             theme.border.hairline,
         );
 
-        let mut y = body.y + 4.0;
+        // Pre-compute card Y positions so we can draw one clean continuous vertical connector spine.
+        let mut y = body.y + 5.0;
         let max_y = body.bottom();
-        let micro_font = (theme.font.small - 1.5).max(8.5);
+        let micro_font = theme.font.micro;
+        let sec_hdr_h = theme.scale_px(13.0).clamp(11.0, 18.0);
+        let card_h = theme.scale_px(28.0).clamp(24.0, 38.0);
+        let card_gap = theme.scale_px(4.0).max(3.0);
+        let active_h = if tree.lane_uses.is_empty() {
+            theme.scale_px(32.0).clamp(28.0, 44.0)
+        } else {
+            theme.scale_px(44.0).clamp(38.0, 58.0)
+        };
 
-        if !tree.upstream.is_empty() && y + 14.0 < max_y {
+        let spine_x = body.x + 5.0;
+        let card_x = body.x + 12.0;
+        let card_w = (body.w - 12.0).max(40.0);
+
+        let mut up_rects: Vec<(&MaterialTreeItem, Rect)> = Vec::new();
+        let mut up_hdr_y: Option<f32> = None;
+        if !tree.upstream.is_empty() && y + sec_hdr_h + card_h <= max_y {
+            up_hdr_y = Some(y);
+            y += sec_hdr_h + 2.0;
+            for item in &tree.upstream {
+                if y + card_h > max_y {
+                    break;
+                }
+                up_rects.push((item, Rect::new(card_x, y, card_w, card_h)));
+                y += card_h + card_gap;
+            }
+            y += 2.0;
+        }
+
+        let active_rect = if y + active_h <= max_y {
+            let r = Rect::new(card_x, y, card_w, active_h);
+            y += active_h + 6.0;
+            Some(r)
+        } else {
+            None
+        };
+
+        let mut down_rects: Vec<(&MaterialTreeItem, Rect)> = Vec::new();
+        let mut down_hdr_y: Option<f32> = None;
+        if !tree.downstream.is_empty() && y + sec_hdr_h + card_h <= max_y {
+            down_hdr_y = Some(y);
+            y += sec_hdr_h + 2.0;
+            for item in &tree.downstream {
+                if y + card_h > max_y {
+                    break;
+                }
+                down_rects.push((item, Rect::new(card_x, y, card_w, card_h)));
+                y += card_h + card_gap;
+            }
+        }
+
+        // Draw continuous vertical tree spine linking all visible nodes.
+        let mut node_ys: Vec<f32> = Vec::new();
+        for (_, r) in &up_rects {
+            node_ys.push(r.y + r.h * 0.5);
+        }
+        if let Some(ar) = active_rect {
+            node_ys.push(ar.y + ar.h * 0.5);
+        }
+        for (_, r) in &down_rects {
+            node_ys.push(r.y + r.h * 0.5);
+        }
+        if let (Some(&first_y), Some(&last_y)) = (node_ys.first(), node_ys.last()) {
+            let spine_col = theme.dimmed(accent, 0.42);
+            if last_y > first_y + 1.0 {
+                dl.fill(
+                    Rect::new(spine_x, first_y, 1.5, last_y - first_y),
+                    spine_col,
+                );
+            }
+            for &ny in &node_ys {
+                dl.fill(Rect::new(spine_x, ny - 0.5, 7.0, 1.0), spine_col);
+                dl.rounded(Rect::new(spine_x - 1.5, ny - 2.0, 4.0, 4.0), spine_col, 2.0);
+            }
+        }
+
+        if let Some(hy) = up_hdr_y {
             dl.text(
-                Rect::new(body.x, y, body.w, 12.0),
+                Rect::new(card_x, hy, card_w, sec_hdr_h),
                 "UPSTREAM",
                 micro_font,
                 true,
                 theme.text.muted,
                 TextAlign::Left,
             );
-            y += 14.0;
-            for item in &tree.upstream {
-                if y + 26.0 > max_y {
-                    break;
-                }
-                let card = Rect::new(body.x, y, body.w, 26.0);
+            for (item, card) in up_rects {
                 draw_material_tree_card(dl, card, tile_id, item, None, focused, accent, theme);
-                y += 30.0;
             }
         }
 
-        // Active node card
-        let active_h = if tree.lane_uses.is_empty() {
-            32.0
-        } else {
-            42.0
-        };
-        if y + active_h <= max_y {
+        if let Some(card) = active_rect {
             let lane_summary = if tree.lane_uses.is_empty() {
                 None
             } else {
                 Some(format!("▶ {}", tree.lane_uses.join(" · ")))
             };
-            let card = Rect::new(body.x, y, body.w, active_h);
             draw_material_tree_card(
                 dl,
                 card,
@@ -607,26 +755,19 @@ fn draw_material_tree_rail(
                 accent,
                 theme,
             );
-            y += active_h + 6.0;
         }
 
-        if !tree.downstream.is_empty() && y + 14.0 < max_y {
+        if let Some(hy) = down_hdr_y {
             dl.text(
-                Rect::new(body.x, y, body.w, 12.0),
+                Rect::new(card_x, hy, card_w, sec_hdr_h),
                 "BRANCHES",
                 micro_font,
                 true,
                 theme.text.muted,
                 TextAlign::Left,
             );
-            y += 14.0;
-            for item in &tree.downstream {
-                if y + 26.0 > max_y {
-                    break;
-                }
-                let card = Rect::new(body.x, y, body.w, 26.0);
+            for (item, card) in down_rects {
                 draw_material_tree_card(dl, card, tile_id, item, None, focused, accent, theme);
-                y += 30.0;
             }
         } else if tree.upstream.is_empty() && y + 26.0 <= max_y {
             dl.text(
@@ -676,11 +817,11 @@ fn draw_material_tree_card(
     let is_active = item.role == MaterialTreeRole::Active;
     let (bg, bdr, fg, glow) = if is_active {
         let (bg, bdr, fg) = theme.pill_colors(col, focused);
-        (bg, bdr, fg, if focused { 0.16 } else { 0.06 })
+        (bg, bdr, fg, if focused { 0.14 } else { 0.04 })
     } else {
         (
             theme.surface.elevated,
-            theme.border.subtle,
+            theme.border.hairline,
             if item.bypassed {
                 theme.text.muted
             } else {
@@ -717,16 +858,23 @@ fn draw_material_tree_card(
         col,
     );
 
-    let title_font = (theme.font.small - 0.5).max(9.0);
-    let meta_font = (theme.font.small - 1.5).max(8.5);
+    let title_font = theme.font.caption;
+    let meta_font = theme.font.micro;
     let cw = theme.char_width(title_font).max(1.0);
     let mcw = theme.char_width(meta_font).max(1.0);
+    let line_h = if subtitle.is_some() {
+        (r.h - 4.0) / 3.0
+    } else {
+        (r.h - 4.0) * 0.5
+    }
+    .max(10.0);
 
     // Optional `→N` fan-out badge on the right when shared (`>= 2` consumers).
     let fan_w = if item.pointer_count >= 2 {
         let badge = format!("→{}", item.pointer_count);
-        let bw = (badge.chars().count() as f32 * mcw + 8.0).max(22.0);
-        let br = Rect::new(r.right() - bw - 4.0, r.y + 3.0, bw, 13.0);
+        let bw = (badge.chars().count() as f32 * mcw + 8.0).max(theme.scale_px(22.0));
+        let bh = line_h.clamp(11.0, 17.0);
+        let br = Rect::new(r.right() - bw - 4.0, r.y + 2.0, bw, bh);
         let fan_col = if is_active {
             theme.accent.warning_key
         } else {
@@ -754,7 +902,7 @@ fn draw_material_tree_card(
     let name_w = (r.w - fan_w - 8.0).max(12.0);
     let name_lbl = format!("{prefix}{}", item.name);
     dl.text(
-        Rect::new(r.x + 7.0, r.y + 2.0, name_w, 13.0),
+        Rect::new(r.x + 7.0, r.y + 2.0, name_w, line_h),
         trim_label(&name_lbl, (name_w / cw).max(3.0) as usize),
         title_font,
         is_active,
@@ -769,7 +917,7 @@ fn draw_material_tree_card(
     };
     let kind_w = (r.w - 10.0).max(12.0);
     dl.text(
-        Rect::new(r.x + 7.0, r.y + 14.0, kind_w, 11.0),
+        Rect::new(r.x + 7.0, r.y + 2.0 + line_h, kind_w, line_h),
         trim_label(&kind_lbl, (kind_w / mcw).max(4.0) as usize),
         meta_font,
         false,
@@ -779,7 +927,7 @@ fn draw_material_tree_card(
 
     if let Some(sub) = subtitle {
         dl.text(
-            Rect::new(r.x + 7.0, r.y + 26.0, kind_w, 12.0),
+            Rect::new(r.x + 7.0, r.y + 2.0 + line_h * 2.0, kind_w, line_h),
             trim_label(sub, (kind_w / mcw).max(4.0) as usize),
             meta_font,
             false,
@@ -1126,6 +1274,7 @@ fn draw_transform_controls_bar(
                     bipolar: ctrl.bipolar,
                     show_inner_cap: true,
                     mod_from_origin: false,
+                    rim_dot_only: false,
                     disabled: stage.bypassed,
                     active: true,
                     accent: dial_col,
@@ -1373,41 +1522,36 @@ fn draw_notes_roll(
     } = *data;
     let has_zones = !zone_labels.is_empty();
     let gutter_w = if has_zones {
-        82.0_f32.min((area.w * 0.28).max(48.0))
+        theme.scale_px(82.0).min((area.w * 0.28).max(48.0))
     } else {
-        48.0
+        theme.scale_px(48.0).clamp(40.0, 72.0)
     };
-    let voice_bar_h = if area.h >= 120.0 { 22.0 } else { 0.0 };
+    let voice_bar_h = if area.h >= 120.0 {
+        theme.scale_px(22.0).clamp(18.0, 30.0)
+    } else {
+        0.0
+    };
     let (voice_bar, rest_area) = area.split_top(voice_bar_h);
-    let vel_h = if rest_area.h >= 145.0 { 42.0 } else { 0.0 };
+    let vel_h = if rest_area.h >= 145.0 {
+        theme.scale_px(42.0).clamp(34.0, 62.0)
+    } else {
+        0.0
+    };
     let (top, vel_area) = rest_area.split_bottom(vel_h);
-    let (step_hdr, after_hdr) = top.split_top(20.0);
+    let (step_hdr, after_hdr) = top.split_top(theme.scale_px(20.0).clamp(17.0, 28.0));
     let has_step_badges = steps
         .iter()
         .any(|s| s.event_badge.is_some() || s.overridden || s.chord_symbol.is_some());
     let badge_strip_h = if has_step_badges && after_hdr.h >= 84.0 {
-        16.0
+        theme.scale_px(16.0).clamp(14.0, 22.0)
     } else {
         0.0
     };
     let (badge_strip, roll_body) = after_hdr.split_top(badge_strip_h);
 
-    // Focused step, chord symbol & polyphonic voice readout bar + Phrase Bloom toolbar pills.
+    // Focused step readout bar + self-explanatory `[Ghosts]` & `[Bloom]` toggles (no cryptic bare letters).
     if voice_bar_h >= 18.0 {
         let step_editable = view.editable_literal || view.is_placement_scope || view.is_variation;
-        let (pill_lbl, pill_w, mode_col) = if view.insert_mode {
-            ("STEP INSERT", 92.0, theme.accent.playhead)
-        } else if view.edit_mode {
-            ("COMPOSE", 68.0, theme.accent.edit)
-        } else if view.bypassed {
-            ("BYPASSED", 76.0, theme.badges.bypass)
-        } else if view.is_variation {
-            ("VARIATION", 82.0, theme.badges.variation)
-        } else if step_editable {
-            ("STUDIO", 62.0, theme.accent.focus)
-        } else {
-            ("DERIVED", 72.0, theme.accent.focus)
-        };
         let bar_rect = Rect::new(voice_bar.x, voice_bar.y, voice_bar.w, voice_bar.h - 2.0);
         let focused_chord = steps
             .iter()
@@ -1422,106 +1566,82 @@ fn draw_notes_roll(
                 )
             }
             (Some(r), None) => format!("STEP {:02}/{:02}  ·  {r}", view.cursor + 1, view.period),
-            (None, _) if view.is_variation => format!(
-                "STEP {:02}/{:02}  ·  Rest  ·  C Phrase Bloom · i step insert · X clear Δ",
-                view.cursor + 1,
-                view.period
-            ),
-            (None, _) if step_editable => format!(
-                "STEP {:02}/{:02}  ·  Rest  ·  C Phrase Bloom · i step insert",
-                view.cursor + 1,
-                view.period
-            ),
-            (None, _) if !view.sources.is_empty() => format!(
-                "STEP {:02}/{:02}  ·  Rest  ·  Click source to open · Q → Freeze",
-                view.cursor + 1,
-                view.period
-            ),
-            (None, _) => format!(
-                "STEP {:02}/{:02}  ·  Rest  ·  R edit · Q → Freeze",
-                view.cursor + 1,
-                view.period
-            ),
+            (None, _) => format!("STEP {:02}/{:02}  ·  Rest", view.cursor + 1, view.period),
         };
-        let extra_toolbar_w = if step_editable && !has_zones && bar_rect.w >= 540.0 {
-            168.0
-        } else if !has_zones && bar_rect.w >= 440.0 {
-            86.0
-        } else {
-            0.0
-        };
-        draw_pattern_sub_header(
-            dl,
+
+        dl.panel(
             bar_rect,
-            &PatternSubHeader {
-                readout: &readout,
-                emphasized: view.voice_readout.is_some(),
-                pill_label: pill_lbl,
-                pill_w: pill_w + extra_toolbar_w,
-                pill_color: mode_col,
-            },
-            theme,
+            theme.surface.recessed,
+            theme.border.hairline,
+            theme.radii.badge,
+            1.0,
+            0.0,
         );
-        // Re-draw right-aligned mode pill cleanly at `bar_rect.right() - pill_w - 4.0` + interactive Phrase Bloom pills to its left.
-        let mode_pill_r = Rect::new(
-            bar_rect.right() - pill_w - 4.0,
-            bar_rect.y + 2.0,
-            pill_w,
-            bar_rect.h - 4.0,
-        );
-        if extra_toolbar_w > 0.0 {
-            // Cover the wider placeholder pill drawn by `draw_pattern_sub_header` so individual pills sit crisply on `surface.recessed`.
-            dl.fill(
-                Rect::new(
-                    bar_rect.right() - pill_w - extra_toolbar_w - 6.0,
-                    bar_rect.y + 1.0,
-                    pill_w + extra_toolbar_w + 5.0,
-                    bar_rect.h - 2.0,
-                ),
-                theme.surface.recessed,
+
+        let py = bar_rect.y + 2.0;
+        let ph = (bar_rect.h - 4.0).max(12.0);
+        let pfont = theme.font.micro;
+        let pcw = theme.char_width(pfont).max(1.0);
+        let mut rx = bar_rect.right() - 4.0;
+
+        // Rightmost pill: `[Bloom]` toggle (when editable) or semantic state badge (`BYPASSED`/`DERIVED`).
+        if step_editable && !has_zones {
+            let bloom_lbl = if view.edit_mode { "● Bloom" } else { "Bloom" };
+            let bw = (bloom_lbl.chars().count() as f32 * pcw + theme.scale_px(14.0))
+                .max(theme.scale_px(54.0));
+            rx -= bw;
+            let br = Rect::new(rx, py, bw, ph);
+            let (bg, bdr, fg) = if view.edit_mode {
+                let (pbg, _, pfg) = theme.pill_colors(theme.accent.edit, true);
+                (pbg, theme.focus_ring(theme.accent.edit), pfg)
+            } else {
+                (
+                    theme.surface.elevated,
+                    theme.border.hairline,
+                    theme.text.secondary,
+                )
+            };
+            dl.panel(
+                br,
+                bg,
+                bdr,
+                theme.radii.badge,
+                1.0,
+                if view.edit_mode { 0.14 } else { 0.0 },
             );
-            let (mbg, mborder, mfg) = theme.pill_colors(mode_col, view.edit_mode);
-            dl.panel(mode_pill_r, mbg, mborder, theme.radii.badge, 1.0, 0.0);
-            dl.text(
-                mode_pill_r,
-                pill_lbl,
-                theme.font.small - 1.5,
-                true,
-                mfg,
-                TextAlign::Center,
-            );
+            dl.text(br, bloom_lbl, pfont, view.edit_mode, fg, TextAlign::Center);
+            dl.push_hit_rect(br, HitTarget::Pattern(PatternHit::ComposeToggle));
+            rx -= 5.0;
+        } else if view.bypassed || !step_editable {
+            let (tag_lbl, tag_col) = if view.bypassed {
+                ("BYPASSED", theme.badges.bypass)
+            } else {
+                ("DERIVED", theme.accent.focus)
+            };
+            let tw = (tag_lbl.chars().count() as f32 * pcw + theme.scale_px(12.0))
+                .max(theme.scale_px(52.0));
+            rx -= tw;
+            let tr = Rect::new(rx, py, tw, ph);
+            let (bg, bdr, fg) = theme.pill_colors(tag_col, false);
+            dl.panel(tr, bg, bdr, theme.radii.badge, 1.0, 0.0);
+            dl.text(tr, tag_lbl, pfont, true, fg, TextAlign::Center);
+            rx -= 5.0;
         }
-        if step_editable {
-            dl.push_hit_rect(mode_pill_r, HitTarget::Pattern(PatternHit::ComposeToggle));
-        }
-        if extra_toolbar_w > 0.0 {
-            let mut rx = mode_pill_r.x - 5.0;
-            let py = bar_rect.y + 2.0;
-            let ph = bar_rect.h - 4.0;
-            let pfont = (theme.font.small - 2.0).max(8.5);
-            if step_editable && extra_toolbar_w >= 160.0 {
-                for (op_idx, lbl) in [(2_u8, "R"), (1_u8, "L"), (0_u8, "P")] {
-                    let pw = 20.0;
-                    rx -= pw;
-                    let pr = Rect::new(rx, py, pw, ph);
-                    let (pbg, pborder, pfg) = theme.pill_colors(theme.accent.modulation, false);
-                    dl.panel(pr, pbg, pborder, theme.radii.badge, 0.9, 0.0);
-                    dl.text(pr, lbl, pfont, true, pfg, TextAlign::Center);
-                    dl.push_hit_rect(pr, HitTarget::Pattern(PatternHit::HarmonyOp(op_idx)));
-                    rx -= 3.0;
-                }
-                rx -= 2.0;
-            }
-            let gw = 76.0;
+
+        // `[Ghosts]` toggle pill when horizontal room allows.
+        if !has_zones && bar_rect.w >= theme.scale_px(320.0) {
+            let g_lbl = if ghosts_visible {
+                "● Ghosts"
+            } else {
+                "Ghosts"
+            };
+            let gw = (g_lbl.chars().count() as f32 * pcw + theme.scale_px(14.0))
+                .max(theme.scale_px(56.0));
             rx -= gw;
             let gr = Rect::new(rx, py, gw, ph);
-            let g_lbl = if ghosts_visible {
-                "Ghosts ON"
-            } else {
-                "Ghosts OFF"
-            };
             let (gbg, gborder, gfg) = if ghosts_visible {
-                theme.pill_colors(theme.badges.pointer, false)
+                let (pbg, _, pfg) = theme.pill_colors(theme.badges.pointer, false);
+                (pbg, theme.subtle_border(theme.badges.pointer), pfg)
             } else {
                 (
                     theme.surface.elevated,
@@ -1529,10 +1649,26 @@ fn draw_notes_roll(
                     theme.text.muted,
                 )
             };
-            dl.panel(gr, gbg, gborder, theme.radii.badge, 0.9, 0.0);
+            dl.panel(gr, gbg, gborder, theme.radii.badge, 1.0, 0.0);
             dl.text(gr, g_lbl, pfont, ghosts_visible, gfg, TextAlign::Center);
             dl.push_hit_rect(gr, HitTarget::Pattern(PatternHit::GhostsToggle));
+            rx -= 6.0;
         }
+
+        let text_w = (rx - bar_rect.x - 10.0).max(20.0);
+        let max_c = (text_w / theme.char_width(theme.font.small)).max(6.0) as usize;
+        dl.text(
+            Rect::new(bar_rect.x + 8.0, bar_rect.y, text_w, bar_rect.h),
+            trim_label(&readout, max_c),
+            theme.font.small,
+            view.voice_readout.is_some(),
+            if view.voice_readout.is_some() {
+                theme.text.primary
+            } else {
+                theme.text.muted
+            },
+            TextAlign::Left,
+        );
     }
 
     let grid = Rect::new(
@@ -1598,9 +1734,7 @@ fn draw_notes_roll(
             );
         }
     });
-    let active_cur_col = if view.insert_mode {
-        theme.accent.playhead
-    } else if view.edit_mode {
+    let active_cur_col = if view.edit_mode {
         theme.accent.edit
     } else {
         theme.accent.focus
@@ -1892,7 +2026,7 @@ fn draw_notes_roll(
         if st.selected {
             dl.fill(
                 Rect::new(sx, grid.y, step_w, grid.h),
-                theme.translucent_tint(active_cur_col, if view.insert_mode { 0.48 } else { 0.28 }),
+                theme.translucent_tint(active_cur_col, 0.28),
             );
         }
         let line_col = if st.step_index % bar_steps == 0 {
@@ -2059,9 +2193,7 @@ fn draw_notes_roll(
                         .selected_notes
                         .binary_search(&(ev.step_index, ev.midi))
                         .is_ok();
-                    let (border_col, border_w, glow) = if ev.focused_voice && view.insert_mode {
-                        (theme.focus_ring(theme.accent.playhead), 2.0, 0.34)
-                    } else if ev.focused_voice && view.edit_mode {
+                    let (border_col, border_w, glow) = if ev.focused_voice && view.edit_mode {
                         (
                             theme.focus_ring(theme.accent.edit),
                             2.0,
@@ -2090,10 +2222,15 @@ fn draw_notes_roll(
                             ),
                         );
                     }
+                    let note_r = (nr.h * 0.46).min(6.0);
+                    if ev.gate < 0.96 && ev.offset < 0.001 && step_w >= 10.0 {
+                        let slot_r = Rect::new(sx + 0.5, ny, (step_w - 1.5).max(nr.w), nr.h);
+                        dl.rounded(slot_r, theme.translucent_tint(base_col, 0.14), note_r);
+                    }
                     dl.quad_full(
                         nr,
                         QuadStyle::gradient(fill_top, fill_bot)
-                            .with_radius(theme.radii.note)
+                            .with_radius(note_r)
                             .with_border(border_col, border_w)
                             .with_emissive(if hit {
                                 theme.glow.active_note.max(glow)
@@ -2102,7 +2239,17 @@ fn draw_notes_roll(
                             }),
                     );
                     if nr.w >= 10.0 && nr.h >= 7.0 {
-                        draw_glass_top_sheen(dl, nr, 2.0, theme.glass.highlight);
+                        draw_glass_top_sheen(dl, nr, note_r, theme.glass.highlight);
+                    }
+                    if nr.w >= 14.0 && nr.h >= 7.0 {
+                        let dot_r = (nr.h * 0.18).clamp(1.8, 2.6);
+                        let dx = nr.right() - dot_r - 2.5;
+                        let dy = nr.y + nr.h * 0.5;
+                        dl.rounded(
+                            Rect::new(dx - dot_r, dy - dot_r, dot_r * 2.0, dot_r * 2.0),
+                            theme.dimmed(theme.text.primary, 0.86),
+                            dot_r,
+                        );
                     }
                     if ev.primary && !occluded[ev_idx] && nr.w >= 24.0 && nr.h >= 12.0 {
                         dl.text(
@@ -2181,9 +2328,7 @@ fn draw_notes_roll(
                             .selected_notes
                             .binary_search(&(st.step_index, v.midi))
                             .is_ok();
-                        let (border_col, border_w, glow) = if v.selected && view.insert_mode {
-                            (theme.focus_ring(theme.accent.playhead), 2.0, 0.32)
-                        } else if v.selected && view.edit_mode {
+                        let (border_col, border_w, glow) = if v.selected && view.edit_mode {
                             (
                                 theme.focus_ring(theme.accent.edit),
                                 2.0,
@@ -2212,10 +2357,15 @@ fn draw_notes_roll(
                                 ),
                             );
                         }
+                        let note_r = (nr.h * 0.46).min(6.0);
+                        if v.gate < 0.96 && step_w >= 10.0 {
+                            let slot_r = Rect::new(sx + 1.0, ny, (step_w - 2.0).max(nr.w), nr.h);
+                            dl.rounded(slot_r, theme.translucent_tint(base_col, 0.14), note_r);
+                        }
                         dl.quad_full(
                             nr,
                             QuadStyle::gradient(fill_top, fill_bot)
-                                .with_radius(theme.radii.note)
+                                .with_radius(note_r)
                                 .with_border(border_col, border_w)
                                 .with_emissive(if hit {
                                     theme.glow.active_note.max(glow)
@@ -2224,7 +2374,17 @@ fn draw_notes_roll(
                                 }),
                         );
                         if nr.w >= 10.0 && nr.h >= 7.0 {
-                            draw_glass_top_sheen(dl, nr, 2.0, theme.glass.highlight);
+                            draw_glass_top_sheen(dl, nr, note_r, theme.glass.highlight);
+                        }
+                        if nr.w >= 14.0 && nr.h >= 7.0 {
+                            let dot_r = (nr.h * 0.18).clamp(1.8, 2.6);
+                            let dx = nr.right() - dot_r - 2.5;
+                            let dy = nr.y + nr.h * 0.5;
+                            dl.rounded(
+                                Rect::new(dx - dot_r, dy - dot_r, dot_r * 2.0, dot_r * 2.0),
+                                theme.dimmed(theme.text.primary, 0.86),
+                                dot_r,
+                            );
                         }
                         if nr.w >= 24.0 && nr.h >= 11.0 {
                             let lbl = if v.is_root && st.conditional {
@@ -2746,15 +2906,20 @@ fn draw_phrase_compose_halo(
             .enumerate()
         {
             let pcol = colors[idx];
+            // Quiet neutral frosted capsule with semantic accent signaled via subtle dot + subtitle.
             dl.quad_full(
                 *pr,
                 QuadStyle::gradient(theme.surface.overlay, theme.surface.recessed)
                     .with_radius(8.5)
-                    .with_border(theme.dimmed(pcol, 0.80), 1.2)
-                    .with_emissive(0.08),
+                    .with_border(theme.border.hairline, 1.0),
+            );
+            dl.rounded(
+                Rect::new(pr.x + 5.0, pr.y + (pr.h - 4.0) * 0.5, 4.0, 4.0),
+                pcol,
+                2.0,
             );
             dl.text(
-                Rect::new(pr.x + 4.0, pr.y + 1.5, pr.w - 8.0, top_h),
+                Rect::new(pr.x + 11.0, pr.y + 1.5, (pr.w - 15.0).max(8.0), top_h),
                 top_txt,
                 top_fz,
                 true,
@@ -2762,11 +2927,11 @@ fn draw_phrase_compose_halo(
                 TextAlign::Center,
             );
             dl.text(
-                Rect::new(pr.x + 4.0, pr.y + top_h, pr.w - 8.0, sub_h),
+                Rect::new(pr.x + 11.0, pr.y + top_h, (pr.w - 15.0).max(8.0), sub_h),
                 petal.label,
                 sub_fz,
                 false,
-                pcol,
+                theme.dimmed(pcol, 0.90),
                 TextAlign::Center,
             );
             dl.push_hit_rect(*pr, HitTarget::Pattern(PatternHit::ComposePetal(idx)));
@@ -3522,7 +3687,6 @@ mod tests {
             page_start: 0,
             page_steps: 16,
             cursor: 0,
-            insert_mode: false,
             edit_mode: false,
             selected_voice: 0,
             voice_readout: None,
@@ -3606,7 +3770,7 @@ mod tests {
     }
 
     #[test]
-    fn notes_sub_header_shows_add_note_cue_only_on_literal_or_placement_scope() {
+    fn notes_sub_header_shows_bloom_toggle_only_on_editable_scopes_and_derived_tag_otherwise() {
         let theme = Theme::cadence_dark();
         let area = Rect::new(0.0, 0.0, 960.0, 360.0);
 
@@ -3620,12 +3784,13 @@ mod tests {
         let mut dl_lit = DisplayList::new(960.0, 360.0, 1.0);
         draw_pattern(&mut dl_lit, area, &literal, UiModeKind::Normal, &theme);
         assert_eq!(dl_lit.current_clip(), dl_lit.viewport);
-        assert!(dl_lit
+        assert!(dl_lit.base.texts.iter().any(|t| t.text == "Bloom"));
+        assert!(dl_lit.base.texts.iter().any(|t| t.text.contains("Ghosts")));
+        assert!(!dl_lit
             .base
             .texts
             .iter()
-            .any(|t| t.text.contains("C Phrase Bloom · i step insert")));
-        assert!(dl_lit.base.texts.iter().any(|t| t.text == "STUDIO"));
+            .any(|t| t.text == "P" || t.text == "L" || t.text == "R"));
 
         let mut literal_edit = literal;
         literal_edit.edit_mode = true;
@@ -3637,9 +3802,9 @@ mod tests {
             UiModeKind::Compose,
             &theme,
         );
-        assert!(dl_edit.base.texts.iter().any(|t| t.text == "COMPOSE"));
+        assert!(dl_edit.base.texts.iter().any(|t| t.text == "● Bloom"));
 
-        // 2. Variation pattern shows `VARIATION` pill, `clear Δ` cue, and step delta/event badges.
+        // 2. Variation pattern shows Bloom toggle plus step delta/event badges.
         let mut var_steps = match empty_notes_content() {
             PatternContentView::Notes { steps, .. } => steps,
             _ => unreachable!(),
@@ -3675,13 +3840,13 @@ mod tests {
         let mut dl_var = DisplayList::new(960.0, 360.0, 1.0);
         draw_pattern(&mut dl_var, area, &variation, UiModeKind::Normal, &theme);
         assert_eq!(dl_var.current_clip(), dl_var.viewport);
-        assert!(dl_var.base.texts.iter().any(|t| t.text == "VARIATION"));
+        assert!(dl_var.base.texts.iter().any(|t| t.text == "Bloom"));
         assert!(dl_var.base.texts.iter().any(|t| t.text.contains("×3")));
         assert!(dl_var.base.texts.iter().any(|t| t.text.contains("Δ ×2")));
         assert!(dl_var.base.texts.iter().any(|t| t.text == "?60%"));
         assert!(dl_var.base.texts.iter().any(|t| t.text == "Δ⊘"));
 
-        // 3. Derived Transpose pattern hides `e edit · i step insert` and shows `H/L source`.
+        // 3. Derived Transpose pattern hides Bloom toggle and shows `DERIVED` badge + `BYP`.
         let mut derived = base_pattern_view(
             "Transpose",
             "SHARED DEFINITION",
@@ -3699,16 +3864,8 @@ mod tests {
         let mut dl_drv = DisplayList::new(960.0, 360.0, 1.0);
         draw_pattern(&mut dl_drv, area, &derived, UiModeKind::Normal, &theme);
         assert_eq!(dl_drv.current_clip(), dl_drv.viewport);
-        assert!(!dl_drv
-            .base
-            .texts
-            .iter()
-            .any(|t| t.text.contains("C Phrase Bloom · i step insert")));
-        assert!(dl_drv
-            .base
-            .texts
-            .iter()
-            .any(|t| t.text.contains("Click source to open")));
+        assert!(dl_drv.base.texts.iter().any(|t| t.text == "DERIVED"));
+        assert!(!dl_drv.base.texts.iter().any(|t| t.text == "Bloom"));
         assert!(dl_drv.base.texts.iter().any(|t| t.text.contains("BYP")));
 
         let placed = base_pattern_view(
@@ -3721,11 +3878,7 @@ mod tests {
         let mut dl_pl = DisplayList::new(960.0, 360.0, 1.0);
         draw_pattern(&mut dl_pl, area, &placed, UiModeKind::Normal, &theme);
         assert_eq!(dl_pl.current_clip(), dl_pl.viewport);
-        assert!(dl_pl
-            .base
-            .texts
-            .iter()
-            .any(|t| t.text.contains("C Phrase Bloom · i step insert")));
+        assert!(dl_pl.base.texts.iter().any(|t| t.text == "Bloom"));
     }
 
     #[test]
@@ -4191,7 +4344,7 @@ mod tests {
             .is_some());
         assert!(dl
             .hits
-            .find_target(HitTarget::Pattern(PatternHit::HarmonyOp(0)))
+            .find_target(HitTarget::Pattern(PatternHit::ComposeToggle))
             .is_some());
 
         // Verify all 9 `Phrase Bloom` petals and center duration badge separate without overlap

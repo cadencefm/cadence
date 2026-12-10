@@ -12,7 +12,7 @@ use crate::bounce::{parse_bar_range, parse_zone_midi_token, BounceScope, BounceT
 use crate::param_ops::parse_percent;
 use crate::recording::RecordingMode;
 use anyhow::{ensure, Context, Result};
-use cadence_core::macros::{MAX_MACRO_NAME_LEN, MAX_PROJECT_MACROS};
+use cadence_core::macros::MAX_PROJECT_MACROS;
 use cadence_core::material::{
     ConductorSlots, Id, Launchable, NodeType, PhaseMode, Project, SectionInstance, ValueUnit,
     VoiceSlots, MAX_GLOBAL_MODULATIONS, MAX_INSTRUMENTS, MAX_LANES, MAX_LITERAL_STEPS, MAX_NODES,
@@ -29,10 +29,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WorkflowKind {
     Instrument,
-    RenameInstrument(Id),
     Lane,
-    RenameLane(Id),
-    AddLaunchable(Id),
     EditLaunchable { lane: Id, node: Id },
     FreezeNode(Id),
     Place,
@@ -40,11 +37,7 @@ pub enum WorkflowKind {
     Section,
     EditSection(Id),
     Channel,
-    RenameChannel(Id),
-    RenameMacro(u8),
     Effect,
-    RenameEffect(Id),
-    MoveEffect(Id),
     Send,
     Duck,
     EditDuck(Id),
@@ -60,10 +53,7 @@ impl WorkflowKind {
     pub fn title(self) -> &'static str {
         match self {
             Self::Instrument => "NEW INSTRUMENT",
-            Self::RenameInstrument(_) => "RENAME INSTRUMENT",
             Self::Lane => "NEW LANE",
-            Self::RenameLane(_) => "RENAME LANE",
-            Self::AddLaunchable(_) => "ADD LAUNCH SLOT",
             Self::EditLaunchable { .. } => "EDIT LAUNCH SLOT",
             Self::FreezeNode(_) => "FREEZE NODE",
             Self::Place => "PLACE NODE",
@@ -71,11 +61,7 @@ impl WorkflowKind {
             Self::Section => "NEW SECTION",
             Self::EditSection(_) => "EDIT SECTION",
             Self::Channel => "NEW CHANNEL",
-            Self::RenameChannel(_) => "RENAME CHANNEL",
-            Self::RenameMacro(_) => "RENAME MACRO",
             Self::Effect => "ADD EFFECT",
-            Self::RenameEffect(_) => "RENAME EFFECT",
-            Self::MoveEffect(_) => "MOVE EFFECT",
             Self::Send => "CHANNEL SEND",
             Self::Duck => "NEW DUCK",
             Self::EditDuck(_) => "EDIT DUCK",
@@ -216,21 +202,7 @@ pub struct PlacementSpec {
 #[derive(Clone, Debug, PartialEq)]
 pub enum WorkflowPlan {
     Instrument(InstrumentSpec),
-    RenameInstrument {
-        instrument: Id,
-        name: String,
-    },
     Lane(LaneSpec),
-    RenameLane {
-        lane: Id,
-        name: String,
-    },
-    AddLaunchable {
-        lane: Id,
-        node: NodeChoice,
-        phase: PhaseMode,
-        offset_steps: i32,
-    },
     EditLaunchable {
         lane: Id,
         entry: Launchable,
@@ -257,26 +229,9 @@ pub enum WorkflowPlan {
         kind: ChannelKind,
         output: ChannelRef,
     },
-    RenameChannel {
-        channel: Id,
-        name: String,
-    },
-    RenameMacro {
-        index: u8,
-        name: String,
-    },
     Effect {
         channel: ChannelRef,
         kind: String,
-    },
-    RenameEffect {
-        device: Id,
-        name: String,
-    },
-    MoveEffect {
-        device: Id,
-        channel: ChannelRef,
-        position: usize,
     },
     Send {
         source: Id,
@@ -370,14 +325,6 @@ impl WorkflowDraft {
         }
         if is_name(field) {
             let name = self.named_text(project, field);
-            if field == DraftField::Name && matches!(self.kind, WorkflowKind::RenameEffect(_)) {
-                validate_printable_name("Effect", &name, 80)?;
-                return Ok(());
-            }
-            if field == DraftField::Name && matches!(self.kind, WorkflowKind::RenameMacro(_)) {
-                validate_printable_name("Macro", &name, MAX_MACRO_NAME_LEN)?;
-                return Ok(());
-            }
             let names: Vec<&str> = match field {
                 DraftField::Name => match self.kind {
                     WorkflowKind::Instrument => project
@@ -385,21 +332,9 @@ impl WorkflowDraft {
                         .iter()
                         .map(|i| i.name.as_str())
                         .collect(),
-                    WorkflowKind::RenameInstrument(edit_id) => project
-                        .instruments
-                        .iter()
-                        .filter(|i| i.id != edit_id)
-                        .map(|i| i.name.as_str())
-                        .collect(),
                     WorkflowKind::Lane | WorkflowKind::PlacedLane => {
                         project.lanes.iter().map(|l| l.name.as_str()).collect()
                     }
-                    WorkflowKind::RenameLane(edit_id) => project
-                        .lanes
-                        .iter()
-                        .filter(|l| l.id != edit_id)
-                        .map(|l| l.name.as_str())
-                        .collect(),
                     WorkflowKind::FreezeNode(_) => {
                         project.nodes.iter().filter_map(|n| n.name_str()).collect()
                     }
@@ -416,13 +351,6 @@ impl WorkflowDraft {
                         .mixer
                         .channels
                         .iter()
-                        .map(|c| c.name.as_str())
-                        .collect(),
-                    WorkflowKind::RenameChannel(edit_id) => project
-                        .mixer
-                        .channels
-                        .iter()
-                        .filter(|c| c.id != edit_id)
                         .map(|c| c.name.as_str())
                         .collect(),
                     WorkflowKind::Duck => project.ducks.iter().map(|d| d.name.as_str()).collect(),
@@ -462,11 +390,7 @@ impl WorkflowDraft {
             let limit = if field == DraftField::ChannelName
                 || matches!(
                     self.kind,
-                    WorkflowKind::Channel
-                        | WorkflowKind::RenameChannel(_)
-                        | WorkflowKind::RenameInstrument(_)
-                        | WorkflowKind::Duck
-                        | WorkflowKind::EditDuck(_)
+                    WorkflowKind::Channel | WorkflowKind::Duck | WorkflowKind::EditDuck(_)
                 ) {
                 80
             } else {
@@ -575,30 +499,7 @@ impl WorkflowDraft {
                         "Offset must be within ±1048576 steps"
                     );
                 }
-                DraftField::EffectSlot => {
-                    let mixer = self.mixer().context("Missing mixer form")?;
-                    let slot: usize = mixer
-                        .effect_slot
-                        .trim()
-                        .parse()
-                        .context("Enter a 1-based insert slot number")?;
-                    ensure!(slot >= 1, "Insert slots start at 1");
-                    let WorkflowKind::MoveEffect(device_id) = self.kind else {
-                        return Ok(());
-                    };
-                    let owner = project.device(device_id).map(|(c, _)| c);
-                    let dest = mixer.effect_channel;
-                    let count = channel_insert_count(project, dest).unwrap_or(0);
-                    let max_slot = if owner == Some(dest) {
-                        count.max(1)
-                    } else {
-                        (count + 1).min(MAX_INSERTS)
-                    };
-                    ensure!(
-                        slot <= max_slot,
-                        "Slot must be 1..={max_slot} on this channel"
-                    );
-                }
+                DraftField::EffectSlot => {}
                 DraftField::SendAmount => {
                     let mixer = self.mixer().context("Missing mixer form")?;
                     if !mixer.send_amount.trim().eq_ignore_ascii_case("off") {
@@ -697,28 +598,7 @@ impl WorkflowDraft {
         }
         let plan = match self.kind {
             WorkflowKind::Instrument => WorkflowPlan::Instrument(self.instrument_spec(project)?),
-            WorkflowKind::RenameInstrument(instrument) => WorkflowPlan::RenameInstrument {
-                instrument,
-                name: self.name.trim().into(),
-            },
             WorkflowKind::Lane => WorkflowPlan::Lane(self.lane_spec(project)?),
-            WorkflowKind::RenameLane(lane) => WorkflowPlan::RenameLane {
-                lane,
-                name: self.name.trim().into(),
-            },
-            WorkflowKind::AddLaunchable(lane) => {
-                let placement = self.placement().context("Missing placement form")?;
-                WorkflowPlan::AddLaunchable {
-                    lane,
-                    node: self.node_choice()?,
-                    phase: placement.phase,
-                    offset_steps: placement
-                        .offset
-                        .trim()
-                        .parse()
-                        .context("Enter a signed step offset")?,
-                }
-            }
             WorkflowKind::EditLaunchable { lane, node } => {
                 let placement = self.placement().context("Missing placement form")?;
                 WorkflowPlan::EditLaunchable {
@@ -794,32 +674,11 @@ impl WorkflowDraft {
                     },
                 }
             }
-            WorkflowKind::RenameChannel(channel) => WorkflowPlan::RenameChannel {
-                channel,
-                name: self.name.trim().into(),
-            },
-            WorkflowKind::RenameMacro(index) => WorkflowPlan::RenameMacro {
-                index,
-                name: self.name.trim().into(),
-            },
             WorkflowKind::Effect => {
                 let mixer = self.mixer().context("Missing mixer form")?;
                 WorkflowPlan::Effect {
                     channel: mixer.effect_channel,
                     kind: mixer.effect_kind.into(),
-                }
-            }
-            WorkflowKind::RenameEffect(device) => WorkflowPlan::RenameEffect {
-                device,
-                name: self.name.trim().into(),
-            },
-            WorkflowKind::MoveEffect(device) => {
-                let mixer = self.mixer().context("Missing mixer form")?;
-                let slot: usize = mixer.effect_slot.trim().parse()?;
-                WorkflowPlan::MoveEffect {
-                    device,
-                    channel: mixer.effect_channel,
-                    position: slot.saturating_sub(1),
                 }
             }
             WorkflowKind::Send => {
@@ -1155,47 +1014,7 @@ impl WorkflowPlan {
         let mut counts = [0usize; 4]; // nodes, instruments, Audio channels, lanes
         match self {
             Self::Instrument(i) => validate_instrument(project, i, &mut counts)?,
-            Self::RenameInstrument { instrument, name } => {
-                ensure!(
-                    project.instrument(*instrument).is_some(),
-                    "Instrument no longer exists"
-                );
-                validate_new_name(
-                    name,
-                    project
-                        .instruments
-                        .iter()
-                        .filter(|i| i.id != *instrument)
-                        .map(|i| i.name.as_str()),
-                    80,
-                )?;
-            }
             Self::Lane(l) => validate_lane(project, l, &mut counts)?,
-            Self::RenameLane { lane, name } => {
-                ensure!(project.lane(*lane).is_some(), "Lane no longer exists");
-                validate_new_name(
-                    name,
-                    project
-                        .lanes
-                        .iter()
-                        .filter(|l| l.id != *lane)
-                        .map(|l| l.name.as_str()),
-                    120,
-                )?;
-            }
-            Self::AddLaunchable {
-                lane,
-                node,
-                offset_steps,
-                ..
-            } => {
-                ensure!(project.lane(*lane).is_some(), "Lane no longer exists");
-                validate_node_choice(project, node, &mut counts)?;
-                ensure!(
-                    offset_steps.unsigned_abs() <= 1_048_576,
-                    "Offset must be within ±1048576 steps"
-                );
-            }
             Self::EditLaunchable { lane, entry } => {
                 ensure!(project.lane(*lane).is_some(), "Lane no longer exists");
                 ensure!(
@@ -1386,33 +1205,6 @@ impl WorkflowPlan {
                     }
                 }
             }
-            Self::RenameChannel { channel, name } => {
-                ensure!(
-                    project.channel(*channel).is_some(),
-                    "Channel no longer exists"
-                );
-                validate_new_name(
-                    name,
-                    project
-                        .mixer
-                        .channels
-                        .iter()
-                        .filter(|c| c.id != *channel)
-                        .map(|c| c.name.as_str()),
-                    80,
-                )?;
-            }
-            Self::RenameEffect { device, name } => {
-                ensure!(project.device(*device).is_some(), "Effect no longer exists");
-                validate_printable_name("Effect", name, 80)?;
-            }
-            Self::RenameMacro { index, name } => {
-                ensure!(
-                    usize::from(*index) < MAX_PROJECT_MACROS,
-                    "Macro slot must be 1..={MAX_PROJECT_MACROS}"
-                );
-                validate_printable_name("Macro", name, MAX_MACRO_NAME_LEN)?;
-            }
             Self::Effect { channel, kind } => {
                 ensure!(
                     cadence_core::mixer::EffectDevice::is_kind_name(kind),
@@ -1428,26 +1220,6 @@ impl WorkflowPlan {
                     total_effect_count(project) < MAX_EFFECT_DEVICES,
                     "Effect device limit reached ({MAX_EFFECT_DEVICES})"
                 );
-            }
-            Self::MoveEffect {
-                device,
-                channel,
-                position,
-            } => {
-                let (owner, _) = project
-                    .device(*device)
-                    .context("Effect device no longer exists")?;
-                let inserts = channel_insert_count(project, *channel)
-                    .context("Target channel no longer exists")?;
-                if owner == *channel {
-                    ensure!(*position < inserts, "Target slot is out of range");
-                } else {
-                    ensure!(
-                        inserts < MAX_INSERTS,
-                        "Destination channel already has {MAX_INSERTS} inserts"
-                    );
-                    ensure!(*position <= inserts, "Target slot is out of range");
-                }
             }
             Self::Send {
                 source,
@@ -1717,18 +1489,9 @@ impl WorkflowPlan {
             Self::Instrument(i) => inst(i),
             Self::Lane(l) => lane(l),
             Self::Channel { .. } => 1,
-            Self::AddLaunchable { node, .. } => {
-                usize::from(matches!(node, NodeChoice::NewNotes { .. }))
-            }
-            Self::RenameInstrument { .. }
-            | Self::RenameLane { .. }
-            | Self::EditLaunchable { .. }
+            Self::EditLaunchable { .. }
             | Self::FreezeNode { .. }
-            | Self::RenameChannel { .. }
-            | Self::RenameEffect { .. }
-            | Self::RenameMacro { .. }
             | Self::Effect { .. }
-            | Self::MoveEffect { .. }
             | Self::ZoneImportFolder { .. }
             | Self::SavePreset { .. }
             | Self::Bounce { .. }

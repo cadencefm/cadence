@@ -99,35 +99,32 @@ fn draw_module_pill_strip(
             let pr = strip.take_full(pw);
             if p.active {
                 let (bg, border, _) = theme.pill_colors(accent, true);
-                dl.panel(pr, bg, border, theme.radii.badge, 1.3, 0.18);
+                dl.panel(pr, bg, border, theme.radii.badge, 1.2, 0.16);
             } else {
                 dl.panel(
                     pr,
-                    theme.surface.recessed,
-                    theme.dimmed(accent, 0.34),
+                    theme.surface.elevated,
+                    theme.border.hairline,
                     theme.radii.badge,
                     1.0,
                     0.0,
                 );
                 dl.rounded(
                     Rect::new(pr.x + 1.0, pr.y + 3.0, 2.5, (pr.h - 6.0).max(4.0)),
-                    theme.dimmed(accent, 0.78),
+                    theme.dimmed(accent, 0.72),
                     1.0,
                 );
             }
 
             let tag_w = (p.tag.chars().count() as f32 * tcw + 6.0).min(pw * 0.42);
             let tag_rect = Rect::new(pr.x + 6.0, pr.y + 3.0, tag_w, (pr.h - 6.0).max(10.0));
-            let (tag_bg, _, tag_fg) = theme.pill_colors(accent, p.active);
-            dl.rounded(
-                tag_rect,
-                if p.active {
-                    theme.translucent_tint(accent, 0.95)
-                } else {
-                    tag_bg
-                },
-                theme.radii.badge,
-            );
+            if p.active {
+                dl.rounded(
+                    tag_rect,
+                    theme.translucent_tint(accent, 0.90),
+                    theme.radii.badge,
+                );
+            }
             dl.text(
                 tag_rect,
                 p.tag,
@@ -136,7 +133,7 @@ fn draw_module_pill_strip(
                 if p.active {
                     theme.focus_ring(accent)
                 } else {
-                    tag_fg
+                    theme.dimmed(accent, 0.80)
                 },
                 TextAlign::Center,
             );

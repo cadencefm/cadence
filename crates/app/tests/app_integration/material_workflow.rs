@@ -1006,31 +1006,6 @@ fn local_nudges_copy_an_occurrence_without_its_source_repeat_condition() {
 }
 
 #[test]
-fn insert_writes_one_octave_with_shift_accents_and_octave_keys() {
-    let mut app = empty_app();
-    placed_synth(&mut app, "Lead", &[1, 1, 1, 1]);
-    let id = app.selected_node().unwrap();
-    app.open_deck(DeckKind::Pattern).unwrap();
-    app.press_keys(["i"]).unwrap();
-    assert_eq!(app.mode_name(), "STEP INSERT");
-    let before = note(&app, id, 0).unwrap().velocity;
-    // Unmapped keys (`9` and `q`) write nothing and keep the cursor in place.
-    app.press_keys([cadence_app::KeyStep::text("z9q>Z.")])
-        .unwrap();
-    let first = note(&app, id, 0).unwrap();
-    let second = note(&app, id, 1).unwrap();
-    let project = app.project();
-    assert_eq!(
-        project.midi_of(second.pitch),
-        project.midi_of(first.pitch) + 12,
-        "> moved the octave up"
-    );
-    assert_eq!(first.velocity, before);
-    assert_eq!(second.velocity, 1.0, "Shift accents");
-    assert!(note(&app, id, 2).is_none(), ". writes a rest");
-}
-
-#[test]
 fn yank_and_paste_duplicate_a_placement_after_itself_and_copy_a_note() {
     let mut app = empty_app();
     placed_synth(&mut app, "Lead", &[1, 3, 5]);

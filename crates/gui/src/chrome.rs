@@ -3,7 +3,6 @@ use crate::decks::output::dsp_cpu_color;
 use crate::display::{DisplayList, QuadStyle, Rect, TextAlign};
 use crate::hit::{ChromeHit, HitTarget};
 use crate::theme::{Color, Theme};
-use crate::widgets::layout_stack::{ShedRule, SheddingRow, VStack};
 use crate::widgets::primitives::draw_glass_top_sheen;
 use crate::widgets::studio::{MeterOrientation, StereoMeter};
 use cadence_app::layout::{DeckKind, DropZone, SplitAxis, TileId, WorkspacePreset};
@@ -27,11 +26,14 @@ fn draw_chrome_pill(
     glow: f32,
     theme: &Theme,
 ) -> Option<Rect> {
-    let w = (label.chars().count() as f32 * small_cw + 16.0).max(48.0);
+    let pad_x = theme.scale_px(12.0).max(8.0);
+    let w = (label.chars().count() as f32 * small_cw + pad_x).max(theme.scale_px(38.0));
     if *cursor_x + w > max_right {
         return None;
     }
-    let rect = Rect::new(*cursor_x, row.y + 2.0, w, row.h - 4.0);
+    let pill_h = (row.h - 2.0).max(14.0);
+    let pill_y = row.y + (row.h - pill_h) * 0.5;
+    let rect = Rect::new(*cursor_x, pill_y, w, pill_h);
     let (fill, _, fg) = theme.pill_colors(accent, false);
     dl.panel(
         rect,
@@ -42,15 +44,32 @@ fn draw_chrome_pill(
         glow,
     );
     dl.text(
-        rect.inset(6.0, 0.0),
+        rect.inset(4.0, 0.0),
         label,
-        theme.font.small,
+        theme.font.caption,
         true,
         fg,
         TextAlign::Center,
     );
-    *cursor_x += w + 8.0;
+    *cursor_x += w + 5.0;
     Some(rect)
+}
+
+/// Format a compact single peak readout from the hotter of left/right master channels.
+fn compact_master_db_label(chrome: &ChromeView) -> String {
+    let l = chrome.master_peak_left_db.trim();
+    let r = chrome.master_peak_right_db.trim();
+    if l == "-inf" && r == "-inf" {
+        return "-- dB".into();
+    }
+    let lv = l.parse::<f32>().ok();
+    let rv = r.parse::<f32>().ok();
+    match (lv, rv) {
+        (Some(a), Some(b)) => format!("{:+.1} dB", a.max(b)),
+        (Some(a), None) => format!("{a:+.1} dB"),
+        (None, Some(b)) => format!("{b:+.1} dB"),
+        (None, None) => format!("{l} dB"),
+    }
 }
 
 pub fn draw_header(
@@ -64,154 +83,279 @@ pub fn draw_header(
         return;
     }
     dl.with_clip(area, |dl| {
-        let header_bot = theme.surface.recessed;
-        dl.quad_full(area, QuadStyle::gradient(theme.surface.header, header_bot));
-        // Crisp 1px hairline separator below header.
+        let s = theme.ui_scale().clamp(0.85, 1.50);
+        dl.quad_full(
+            area,
+            QuadStyle::gradient(theme.surface.header, theme.surface.recessed),
+        );
         dl.fill(
             Rect::new(area.x, area.bottom() - 1.0, area.w, 1.0),
             theme.border.hairline,
         );
 
-        let inner = area.inset(12.0, 5.0);
-        let row1_h = (inner.h * 0.5).floor().max(16.0);
-        let mut header_rows = VStack::new(inner, 0.0);
-        let row1 = header_rows.take(row1_h);
-        let row2 = header_rows.take_remaining();
-
-        // Row 1: Left title | Center workspace preset pills (+ Tile) | Right audio status & follow.
-        let small_cw = theme.char_width(theme.font.small).max(1.0);
-        let follow_color = match chrome.follow_mode {
-            FollowMode::Off => theme.text.muted,
-            FollowMode::Active => theme.accent.playhead,
-            FollowMode::Suspended => theme.accent.warning_key,
-        };
-        let follow_w =
-            (chrome.follow_mode.label().chars().count() as f32 * small_cw + 22.0).max(132.0);
-        let follow_rect = Rect::new(
-            row1.right() - follow_w,
-            row1.y + 1.0,
-            follow_w,
-            (row1.h - 2.0).max(12.0),
+        let pad_x = theme.scale_px(10.0).max(6.0);
+        let pill_h = (area.h - theme.scale_px(10.0).max(6.0)).clamp(16.0, (area.h - 4.0).max(16.0));
+        let row = Rect::new(
+            area.x + pad_x,
+            area.y + (area.h - pill_h) * 0.5,
+            (area.w - pad_x * 2.0).max(0.0),
+            pill_h,
         );
-        let (follow_bg, follow_border, follow_fg) = if chrome.follow_mode == FollowMode::Off {
-            (
-                theme.surface.recessed,
-                theme.border.subtle,
-                theme.text.muted,
-            )
-        } else {
-            let (bg, border, fg) = theme.pill_colors(follow_color, false);
-            (bg, border, fg)
-        };
+        if row.is_empty() {
+            return;
+        }
+
+        let pill_font = theme.font.caption;
+        let pill_cw = theme.char_width(pill_font).max(1.0);
+        let micro_font = theme.font.micro;
+        let micro_cw = theme.char_width(micro_font).max(1.0);
+        let gap = theme.scale_px(6.0).max(4.0);
+
+        // ── RIGHT CLUSTER (packed right-to-left) ──
+        let mut right_x = row.right();
+
+        // 1. `[?]` Help pill
+        let help_w = pill_h.max(theme.scale_px(22.0));
+        let help_rect = Rect::new(right_x - help_w, row.y, help_w, pill_h);
         dl.panel(
-            follow_rect,
-            follow_bg,
-            follow_border,
-            theme.radii.badge,
+            help_rect,
+            theme.surface.recessed,
+            theme.border.hairline,
+            pill_h * 0.5,
             1.0,
-            if chrome.follow_mode == FollowMode::Active {
-                0.12
-            } else {
-                0.0
-            },
+            0.0,
         );
         dl.text(
-            follow_rect.inset(6.0, 0.0),
-            chrome.follow_mode.label(),
-            theme.font.small,
+            help_rect,
+            "?",
+            pill_font,
             true,
-            follow_fg,
+            theme.text.secondary,
             TextAlign::Center,
         );
-        dl.push_hit_rect(follow_rect, HitTarget::Chrome(ChromeHit::FollowToggle));
+        dl.push_hit_rect(help_rect, HitTarget::Chrome(ChromeHit::HelpOpen));
+        right_x = help_rect.x - gap;
 
-        let health_pill: Option<(String, Color, f32)> = if chrome.audio_health.failed {
+        // 2. Compact Follow toggle pill
+        let follow_label = match chrome.follow_mode {
+            FollowMode::Off => "Follow",
+            FollowMode::Active => "● Follow",
+            FollowMode::Suspended => "◐ Follow",
+        };
+        let follow_w = (follow_label.chars().count() as f32 * pill_cw + theme.scale_px(14.0))
+            .max(theme.scale_px(54.0));
+        if right_x - follow_w > row.x + theme.scale_px(180.0) {
+            let follow_rect = Rect::new(right_x - follow_w, row.y, follow_w, pill_h);
+            let (follow_bg, follow_border, follow_fg) = match chrome.follow_mode {
+                FollowMode::Off => (
+                    theme.surface.recessed,
+                    theme.border.hairline,
+                    theme.text.muted,
+                ),
+                FollowMode::Active => {
+                    let (bg, _, fg) = theme.pill_colors(theme.accent.playhead, false);
+                    (bg, theme.subtle_border(theme.accent.playhead), fg)
+                }
+                FollowMode::Suspended => {
+                    let (bg, _, fg) = theme.pill_colors(theme.accent.warning_key, false);
+                    (bg, theme.subtle_border(theme.accent.warning_key), fg)
+                }
+            };
+            dl.panel(
+                follow_rect,
+                follow_bg,
+                follow_border,
+                pill_h * 0.5,
+                1.0,
+                0.0,
+            );
+            dl.text(
+                follow_rect.inset(4.0, 0.0),
+                follow_label,
+                pill_font,
+                chrome.follow_mode != FollowMode::Off,
+                follow_fg,
+                TextAlign::Center,
+            );
+            dl.push_hit_rect(follow_rect, HitTarget::Chrome(ChromeHit::FollowToggle));
+            right_x = follow_rect.x - gap;
+        }
+
+        // 3. Compact Master dB + Stereo Meter capsule (clickable ClipClear)
+        let db_str = compact_master_db_label(chrome);
+        let db_w = (8.0 * pill_cw + theme.scale_px(8.0)).ceil();
+        let show_meter_bar = chrome.show_compact_meter && row.w >= 720.0 * s;
+        let meter_bar_w = if show_meter_bar {
+            theme.scale_px(48.0).clamp(38.0, 72.0)
+        } else {
+            0.0
+        };
+        let master_w = db_w
+            + if show_meter_bar {
+                meter_bar_w + 8.0
+            } else {
+                4.0
+            };
+        if right_x - master_w > row.x + theme.scale_px(140.0) {
+            let mcap = Rect::new(right_x - master_w, row.y, master_w, pill_h);
+            let mborder = if chrome.master_clipped {
+                theme.focus_ring(theme.meter.clip)
+            } else if chrome.master_hot {
+                theme.focus_ring(theme.meter.hot)
+            } else {
+                theme.border.hairline
+            };
+            dl.panel(
+                mcap,
+                theme.surface.recessed,
+                mborder,
+                pill_h * 0.5,
+                1.0,
+                if chrome.master_clipped {
+                    theme.glow.clip * 0.25
+                } else {
+                    0.0
+                },
+            );
+            let mut mx = mcap.x + 6.0;
+            if show_meter_bar {
+                let bar_h = (pill_h - 8.0).clamp(8.0, 14.0);
+                let mi = Rect::new(mx, mcap.y + (mcap.h - bar_h) * 0.5, meter_bar_w, bar_h);
+                StereoMeter::from_norms(chrome.master_meter)
+                    .hot(chrome.master_hot)
+                    .clipped(chrome.master_clipped)
+                    .is_master(true)
+                    .observed(chrome.output_observed)
+                    .orientation(MeterOrientation::Horizontal)
+                    .channel_gap(1.5)
+                    .show_graticules(false)
+                    .draw(dl, mi, theme);
+                mx = mi.right() + 5.0;
+            }
+            let meter_col = if chrome.master_clipped {
+                theme.meter.clip
+            } else if chrome.master_hot {
+                theme.meter.hot
+            } else {
+                theme.text.secondary
+            };
+            let db_rect = Rect::new(mx, mcap.y, (mcap.right() - mx - 5.0).max(16.0), mcap.h);
+            dl.text(
+                db_rect,
+                db_str,
+                pill_font,
+                chrome.master_clipped,
+                meter_col,
+                TextAlign::Right,
+            );
+            dl.push_hit_rect(mcap, HitTarget::Chrome(ChromeHit::ClipClear));
+            right_x = mcap.x - gap;
+        }
+
+        // 4. Health / Clip / Overload alert pill — ONLY shown when unhealthy or clipping/hot.
+        let alert_pill: Option<(String, Color, f32, bool)> = if chrome.audio_health.failed {
             Some((
-                "!AUDIO ERR".into(),
+                "!AUDIO".into(),
                 theme.accent.alert,
-                theme.glow.clip * 0.45,
+                theme.glow.clip * 0.4,
+                false,
             ))
-        } else if chrome.audio_health.overloaded {
-            Some(("!OVERLOAD".into(), theme.accent.warning_key, 0.28))
+        } else if !chrome.ready {
+            Some(("!ASSETS".into(), theme.accent.alert, 0.24, false))
+        } else if chrome.master_clipped {
+            Some((
+                "!CLIP".into(),
+                theme.meter.clip,
+                theme.glow.clip * 0.4,
+                true,
+            ))
+        } else if chrome.audio_health.overloaded || chrome.audio_health.cpu_load >= 0.70 {
+            let pct = (chrome.audio_health.cpu_load.max(0.0) * 100.0)
+                .round()
+                .min(999.0);
+            Some((
+                format!("DSP {pct:.0}%"),
+                dsp_cpu_color(
+                    chrome.audio_health.cpu_load,
+                    chrome.audio_health.overloaded,
+                    theme,
+                ),
+                0.22,
+                false,
+            ))
         } else if chrome.audio_health.xrun_count > 0 {
             Some((
                 format!("XRUN {}", chrome.audio_health.xrun_count),
                 theme.accent.warning_key,
                 0.16,
+                false,
             ))
+        } else if chrome.master_hot {
+            Some(("HOT".into(), theme.meter.hot, 0.16, true))
         } else {
             None
         };
-        let health_reserve = if let Some((label, accent, glow)) = health_pill {
-            let pfont = theme.font.small - 1.0;
-            let pw =
-                (label.chars().count() as f32 * theme.char_width(pfont) + 16.0).clamp(64.0, 140.0);
-            let prect = Rect::new(
-                follow_rect.x - pw - 8.0,
-                row1.y + 1.0,
-                pw,
-                (row1.h - 2.0).max(12.0),
-            );
-            let (bg, _, fg) = theme.pill_colors(accent, false);
-            dl.panel(
-                prect,
-                bg,
-                theme.focus_ring(accent),
-                theme.radii.badge,
-                1.0,
-                glow,
-            );
-            dl.text(prect, label, pfont, true, fg, TextAlign::Center);
-            pw + 10.0
-        } else {
-            0.0
-        };
+        if let Some((label, accent, glow, is_clip)) = alert_pill {
+            let aw = (label.chars().count() as f32 * micro_cw + theme.scale_px(12.0))
+                .clamp(theme.scale_px(38.0), theme.scale_px(96.0));
+            if right_x - aw > row.x + theme.scale_px(120.0) {
+                let arect = Rect::new(right_x - aw, row.y, aw, pill_h);
+                let (bg, _, fg) = theme.pill_colors(accent, false);
+                dl.panel(arect, bg, theme.focus_ring(accent), pill_h * 0.5, 1.0, glow);
+                dl.text(arect, label, micro_font, true, fg, TextAlign::Center);
+                if is_clip {
+                    dl.push_hit_rect(arect, HitTarget::Chrome(ChromeHit::ClipClear));
+                }
+                right_x = arect.x - gap;
+            }
+        }
 
-        // Centered workspace preset pills (`Compose | Sound Design | Mix | Song Map` + `+ Tile`).
-        let pill_font = (theme.font.small - 0.5).max(9.0);
-        let pill_cw = theme.char_width(pill_font).max(1.0);
-        let pill_h = (row1.h - 2.0).max(14.0);
-        let pill_gap = 5.0;
-        let preset_widths: [f32; 4] = WorkspacePreset::ALL
-            .map(|p| (p.label().chars().count() as f32 * pill_cw + 16.0).max(52.0));
+        // ── CENTER CLUSTER: Workspace Preset Pills + `+ Tile` ──
+        let preset_pad = theme.scale_px(14.0).max(10.0);
+        let preset_widths: [f32; 4] = WorkspacePreset::ALL.map(|p| {
+            (p.label().chars().count() as f32 * pill_cw + preset_pad).max(theme.scale_px(44.0))
+        });
         let add_label = "+ Tile";
-        let add_w = (add_label.chars().count() as f32 * pill_cw + 14.0).max(50.0);
-        let group_w: f32 = preset_widths.iter().sum::<f32>() + add_w + pill_gap * 4.0 + 6.0;
-        let right_edge = follow_rect.x - health_reserve - 10.0;
+        let add_w =
+            (add_label.chars().count() as f32 * pill_cw + preset_pad).max(theme.scale_px(44.0));
+        let pill_gap = theme.scale_px(4.0).max(3.0);
+        let center_group_w: f32 = preset_widths.iter().sum::<f32>() + add_w + pill_gap * 4.0 + 4.0;
 
-        let title = format!(
-            "CADENCE  /  {}{}",
-            chrome.title,
-            if chrome.dirty { "  [+]" } else { "" }
-        );
-        let show_presets = row1.w >= 760.0 && group_w + 260.0 < right_edge - row1.x;
-        let (title_right, info_left) = if show_presets {
-            let ideal_x = row1.x + (row1.w - group_w) * 0.5;
-            let min_x = row1.x + 170.0;
-            let max_x = (right_edge - group_w - 8.0).max(min_x);
+        let live_pill_count = usize::from(chrome.recording_badge.is_some())
+            + usize::from(chrome.audition_badge.is_some())
+            + usize::from(chrome.take_armed)
+            + usize::from(chrome.midi_recording)
+            + usize::from(chrome.staged_count.is_some())
+            + usize::from(chrome.active_macro_count > 0)
+            + usize::from(chrome.midi_learning);
+        let min_left_reserve = theme.scale_px(220.0) + (live_pill_count.min(4) as f32) * 34.0 * s;
+        let show_presets =
+            row.w >= 760.0 * s && row.x + min_left_reserve + center_group_w + 16.0 <= right_x;
+
+        let max_left_right = if show_presets {
+            let ideal_x = row.x + (row.w - center_group_w) * 0.5;
+            let min_x = row.x + min_left_reserve;
+            let max_x = (right_x - center_group_w - gap).max(min_x);
             let mut px = ideal_x.clamp(min_x, max_x);
             let gx0 = px;
             for (preset, w) in WorkspacePreset::ALL.into_iter().zip(preset_widths) {
-                let r = Rect::new(px, row1.y + 1.0, w, pill_h);
+                let r = Rect::new(px, row.y, w, pill_h);
                 let active = active_preset == Some(preset);
                 let (bg, border, fg) = if active {
-                    theme.pill_colors(theme.accent.focus, false)
+                    let (pbg, _, pfg) = theme.pill_colors(theme.accent.focus, false);
+                    (pbg, theme.focus_ring(theme.accent.focus), pfg)
                 } else {
                     (
                         theme.surface.recessed,
-                        theme.border.subtle,
+                        theme.border.hairline,
                         theme.text.secondary,
                     )
                 };
                 dl.panel(
                     r,
                     bg,
-                    if active {
-                        theme.focus_ring(theme.accent.focus)
-                    } else {
-                        border
-                    },
-                    theme.radii.badge,
+                    border,
+                    pill_h * 0.5,
                     1.0,
                     if active { 0.14 } else { 0.0 },
                 );
@@ -220,12 +364,12 @@ pub fn draw_header(
                 px += w + pill_gap;
             }
             px += 4.0;
-            let add_r = Rect::new(px, row1.y + 1.0, add_w, pill_h);
+            let add_r = Rect::new(px, row.y, add_w, pill_h);
             dl.panel(
                 add_r,
                 theme.surface.recessed,
-                theme.border.subtle,
-                theme.radii.badge,
+                theme.border.hairline,
+                pill_h * 0.5,
                 1.0,
                 0.0,
             );
@@ -238,224 +382,136 @@ pub fn draw_header(
                 TextAlign::Center,
             );
             dl.push_hit_rect(add_r, HitTarget::Chrome(ChromeHit::AddTile));
-            ((gx0 - 10.0).max(row1.x), add_r.right() + 10.0)
+            (gx0 - gap * 1.5).max(row.x)
         } else {
-            let split = row1.x + row1.w * 0.45;
-            (split - 8.0, split)
+            (right_x - gap).max(row.x)
         };
 
-        let title_w = (title_right - row1.x).max(0.0);
-        let trimmed_title = trim_to_width(&title, title_w, theme.font.title, theme);
-        if !trimmed_title.is_empty() {
+        // ── LEFT CLUSTER: Brand Mark + Play/Pause + Active Badges + Compact Transport Pill ──
+        let mut cursor_x = row.x;
+
+        // 1. CADENCE mark
+        let brand = "CADENCE";
+        let brand_w = (brand.chars().count() as f32 * theme.char_width(theme.font.body) + 4.0)
+            .min((max_left_right - cursor_x).max(0.0));
+        if brand_w >= 40.0 {
             dl.text(
-                Rect::new(row1.x, row1.y, title_w, row1.h),
-                trimmed_title,
-                theme.font.title,
+                Rect::new(cursor_x, row.y, brand_w, pill_h),
+                brand,
+                theme.font.body,
                 true,
                 theme.accent.focus,
                 TextAlign::Left,
             );
+            cursor_x += brand_w + gap;
         }
 
-        let readiness = if chrome.ready {
-            "ready"
-        } else {
-            "ASSETS MISSING"
-        };
-        let info = format!("{}  ·  {readiness}", chrome.audio_status);
-        let info_w = (right_edge - info_left).max(0.0);
-        let trimmed_info = trim_to_width(&info, info_w, theme.font.small, theme);
-        if !trimmed_info.is_empty() && info_w >= 84.0 {
-            dl.text(
-                Rect::new(info_left, row1.y, info_w, row1.h),
-                trimmed_info,
-                theme.font.small,
-                false,
-                if chrome.ready {
-                    theme.text.muted
-                } else {
-                    theme.accent.alert
-                },
-                TextAlign::Right,
-            );
-        }
-
-        // Row 2: Live transport status pill + Staging/REC pills + BPM + bar.beat.step + key/scale + loop + master dBFS.
-        let play_badge_w = (row2.h + 2.0).max(24.0);
-        let play_rect = Rect::new(row2.x, row2.y + 2.0, play_badge_w, (row2.h - 4.0).max(12.0));
-        let play_color = if chrome.playing {
-            theme.accent.playhead
-        } else {
-            theme.text.muted
-        };
-        let play_fill = if chrome.playing {
-            theme.tint_surface(play_color, 0.72)
-        } else {
-            theme.surface.recessed
-        };
-        dl.rounded_glow(
-            play_rect,
-            play_fill,
-            theme.radii.badge,
-            if chrome.playing {
-                theme.glow.playhead * 0.5
+        // 2. Play/Pause toggle button
+        let play_w = (pill_h + 4.0).max(theme.scale_px(24.0));
+        if cursor_x + play_w <= max_left_right {
+            let play_rect = Rect::new(cursor_x, row.y, play_w, pill_h);
+            let play_color = if chrome.playing {
+                theme.accent.playhead
             } else {
-                0.0
-            },
-        );
-        dl.text(
-            play_rect,
-            if chrome.playing { "▶" } else { "■" },
-            theme.font.small,
-            true,
-            play_color,
-            TextAlign::Center,
-        );
-        dl.push_hit_rect(play_rect, HitTarget::Chrome(ChromeHit::PlayToggle));
-
-        let badge_font = theme.font.small - 1.0;
-        let badge_cw = theme.char_width(badge_font);
-        let status_pill: Option<(&'static str, Color, f32, f32)> = if chrome.master_clipped {
-            let w = (5.0 * badge_cw + 16.0).max(50.0);
-            Some(("!CLIP", theme.meter.clip, theme.glow.clip * 0.45, w))
-        } else if chrome.master_hot {
-            let w = (3.0 * badge_cw + 16.0).max(40.0);
-            Some(("HOT", theme.meter.hot, 0.18, w))
-        } else {
-            None
-        };
-        let status_pill_reserve = status_pill.map_or(0.0, |(_, _, _, w)| w + 6.0);
-        let s = theme.ui_scale().clamp(0.85, 1.50);
-        // Exact fixed width for `"FINAL  L -118.2  R -118.2 dBFS"` (30 monospace glyphs) so numbers never jitter.
-        let final_readout_w = (30.0 * small_cw + 4.0).ceil();
-        let compact_meter_w = 64.0_f32;
-        let cpu_pill_w = (8.0 * badge_cw + 22.0).max(72.0);
-        let status_w = status_pill.map_or(0.0, |(_, _, _, w)| w);
-        let mut row2_shed = SheddingRow::new(
-            &[
-                (640.0 * s, true, 8.0),
-                (cpu_pill_w, chrome.show_dsp_cpu, 8.0),
-                (compact_meter_w, chrome.show_compact_meter, 8.0),
-                (final_readout_w, true, 8.0),
-                (status_w, status_pill.is_some(), 6.0),
-            ],
-            play_badge_w,
-        );
-        row2_shed.solve(
-            row2.w,
-            &[
-                ShedRule::Shrink {
-                    slot: 0,
-                    min_w: 420.0 * s,
-                },
-                ShedRule::Hide { slot: 2 },
-                ShedRule::Shrink {
-                    slot: 0,
-                    min_w: 390.0 * s,
-                },
-                ShedRule::Hide { slot: 1 },
-                ShedRule::Shrink {
-                    slot: 0,
-                    min_w: 0.0,
-                },
-            ],
-        );
-        let show_dsp_cpu = row2_shed.is_visible(1);
-        let show_compact_meter = row2_shed.is_visible(2);
-        let compact_meter_reserve = if show_compact_meter {
-            compact_meter_w + 8.0
-        } else {
-            0.0
-        };
-        let cpu_pill_reserve = if show_dsp_cpu { cpu_pill_w + 8.0 } else { 0.0 };
-        let right_cluster_w =
-            status_pill_reserve + final_readout_w + compact_meter_reserve + cpu_pill_reserve;
-        let max_meta_right =
-            (row2.right() - right_cluster_w - 8.0).max(row2.x + play_badge_w + 8.0);
-        let mut cursor_x = row2.x + play_badge_w + 8.0;
-
-        if let Some(badge) = &chrome.recording_badge {
-            let (accent, glow) = match chrome.recording_phase {
-                CapturePhase::Recording => (theme.accent.alert, 0.36),
-                CapturePhase::Armed => (theme.accent.warning_key, 0.24),
-                CapturePhase::Finishing => (theme.accent.routing, 0.22),
-                CapturePhase::Idle => (theme.accent.focus, 0.14),
+                theme.text.secondary
             };
-            if let Some(pill_rect) = draw_chrome_pill(
-                dl,
-                row2,
-                &mut cursor_x,
-                max_meta_right,
-                small_cw,
-                badge,
-                accent,
-                glow,
-                theme,
-            ) {
-                dl.push_hit_rect(
-                    pill_rect,
-                    HitTarget::Chrome(ChromeHit::RecordBadge(DeckKind::Sample)),
-                );
-            }
-            if chrome.input_active && cursor_x + 48.0 <= max_meta_right {
-                let mw = 42.0_f32;
-                let mrect = Rect::new(cursor_x, row2.y + 3.0, mw, (row2.h - 6.0).max(12.0));
-                dl.panel(
-                    mrect,
-                    theme.surface.recessed,
-                    if chrome.input_clipped {
-                        theme.focus_ring(theme.accent.alert)
-                    } else {
-                        theme.border.hairline
-                    },
-                    theme.radii.badge,
-                    1.0,
-                    0.0,
-                );
-                let mi = mrect.inset(2.0, 1.5);
-                StereoMeter::from_norms(chrome.input_meter)
-                    .clipped(chrome.input_clipped)
-                    .orientation(MeterOrientation::Horizontal)
-                    .channel_gap(1.5)
-                    .show_graticules(false)
-                    .draw(dl, mi, theme);
-                cursor_x += mw + 8.0;
-            }
-            if chrome.input_monitoring {
-                let _ = draw_chrome_pill(
-                    dl,
-                    row2,
-                    &mut cursor_x,
-                    max_meta_right,
-                    small_cw,
-                    "◉ MON",
-                    theme.accent.playhead,
-                    0.16,
-                    theme,
-                );
-            }
-        } else if chrome.input_monitoring {
-            let _ = draw_chrome_pill(
-                dl,
-                row2,
-                &mut cursor_x,
-                max_meta_right,
-                small_cw,
-                "◉ IN MON",
-                theme.accent.playhead,
-                0.16,
-                theme,
+            let (play_fill, play_border) = if chrome.playing {
+                (
+                    theme.tint_surface(play_color, 0.34),
+                    theme.focus_ring(play_color),
+                )
+            } else {
+                (theme.surface.recessed, theme.border.hairline)
+            };
+            dl.panel(
+                play_rect,
+                play_fill,
+                play_border,
+                pill_h * 0.5,
+                1.0,
+                if chrome.playing {
+                    theme.glow.playhead * 0.35
+                } else {
+                    0.0
+                },
             );
+            dl.text(
+                play_rect,
+                if chrome.playing { "▶" } else { "■" },
+                pill_font,
+                true,
+                play_color,
+                TextAlign::Center,
+            );
+            dl.push_hit_rect(play_rect, HitTarget::Chrome(ChromeHit::PlayToggle));
+            cursor_x = play_rect.right() + gap;
         }
 
-        let mut draw_status_pill =
+        // 3. Compact Transport Pill (`001.1.1 · 128.0 BPM · D4 Minor · loop`) clickable → SongPropsOpen
+        let timecode = format!("{:03}.{}.{}", chrome.bar, chrome.beat, chrome.substep);
+        let bpm_txt = format!("{:.1} BPM", chrome.bpm);
+        let key_txt = format!("{} {}", chrome.root_note, chrome.scale_name);
+        let full_transport = format!("{timecode} · {bpm_txt} · {key_txt} · {}", chrome.loop_label);
+        let med_transport = format!("{timecode} · {bpm_txt} · {key_txt}");
+        let min_transport = format!("{timecode} · {bpm_txt}");
+
+        let avail_for_left = (max_left_right - cursor_x).max(0.0);
+        // Keep the core `001.1.1 · 128.0 BPM` readout legible whenever space allows; yield
+        // extra width to live capture/audition/macro pills only beyond the core transport pill.
+        let transport_pad = theme.scale_px(16.0).max(12.0);
+        let min_transport_w =
+            (min_transport.chars().count() as f32 * pill_cw + transport_pad).min(avail_for_left);
+        let transport_budget = if live_pill_count >= 3 {
+            min_transport_w
+        } else if live_pill_count > 0 {
+            (avail_for_left * 0.62).max(min_transport_w)
+        } else {
+            avail_for_left
+        };
+        let chosen_transport = [full_transport, med_transport, min_transport]
+            .into_iter()
+            .find(|s| (s.chars().count() as f32 * pill_cw + transport_pad) <= transport_budget)
+            .unwrap_or_else(|| {
+                trim_to_width(
+                    &format!("{timecode} · {bpm_txt}"),
+                    (transport_budget - transport_pad).max(0.0),
+                    pill_font,
+                    theme,
+                )
+            });
+        let tw =
+            (chosen_transport.chars().count() as f32 * pill_cw + transport_pad).min(avail_for_left);
+        if !chosen_transport.is_empty() && tw >= theme.scale_px(56.0) {
+            let trect = Rect::new(cursor_x, row.y, tw, pill_h);
+            dl.panel(
+                trect,
+                theme.surface.recessed,
+                theme.border.hairline,
+                pill_h * 0.5,
+                1.0,
+                0.0,
+            );
+            dl.text(
+                trect.inset(6.0, 0.0),
+                chosen_transport,
+                pill_font,
+                false,
+                theme.text.primary,
+                TextAlign::Center,
+            );
+            dl.push_hit_rect(trect, HitTarget::Chrome(ChromeHit::SongPropsOpen));
+            cursor_x = trect.right() + gap;
+        }
+
+        // 4. Transient live capture / audition / macro badges (shown strictly when active).
+        let mut draw_live_pill =
             |label: String, accent: Color, glow: f32, hit: Option<HitTarget>| {
                 if let Some(pill_rect) = draw_chrome_pill(
                     dl,
-                    row2,
+                    row,
                     &mut cursor_x,
-                    max_meta_right,
-                    small_cw,
+                    max_left_right,
+                    pill_cw,
                     &label,
                     accent,
                     glow,
@@ -466,322 +522,73 @@ pub fn draw_header(
                     }
                 }
             };
+        if let Some(badge) = &chrome.recording_badge {
+            let (accent, glow) = match chrome.recording_phase {
+                CapturePhase::Recording => (theme.accent.alert, 0.30),
+                CapturePhase::Armed => (theme.accent.warning_key, 0.22),
+                CapturePhase::Finishing => (theme.accent.routing, 0.18),
+                CapturePhase::Idle => (theme.accent.focus, 0.12),
+            };
+            draw_live_pill(
+                crate::display::trim_label(badge, 16),
+                accent,
+                glow,
+                Some(HitTarget::Chrome(ChromeHit::RecordBadge(DeckKind::Sample))),
+            );
+        }
         if let Some(badge) = &chrome.audition_badge {
-            draw_status_pill(
-                crate::display::trim_label(badge, 32),
+            draw_live_pill(
+                crate::display::trim_label(badge, 18),
                 theme.accent.audition,
-                0.26,
+                0.22,
                 Some(HitTarget::Chrome(ChromeHit::AuditionBadge)),
             );
         }
         if chrome.take_armed {
-            let rec_hit = Some(HitTarget::Chrome(ChromeHit::RecordBadge(DeckKind::Take)));
-            if let Some(n) = chrome.take_recording {
-                if chrome.take_capped {
-                    draw_status_pill(
-                        format!("● TAKE CAPPED ({n})"),
-                        theme.accent.alert,
-                        0.36,
-                        rec_hit,
-                    );
-                } else if chrome.playing {
-                    draw_status_pill(
-                        format!("● REC TAKE ({n})"),
-                        theme.accent.alert,
-                        0.30,
-                        rec_hit,
-                    );
+            let lbl = match chrome.take_recording {
+                Some(n) if chrome.take_capped => format!("● CAP ({n})"),
+                Some(n) => format!("● TAKE ({n})"),
+                None if chrome.playing => "● TAKE".into(),
+                None => "TAKE ARM".into(),
+            };
+            draw_live_pill(
+                lbl,
+                if chrome.playing || chrome.take_capped {
+                    theme.accent.alert
                 } else {
-                    draw_status_pill(
-                        format!("● REC TAKE ({n})"),
-                        theme.accent.warning_key,
-                        0.22,
-                        rec_hit,
-                    );
-                }
-            } else if chrome.playing {
-                draw_status_pill("● REC TAKE (0)".into(), theme.accent.alert, 0.30, rec_hit);
-            } else {
-                draw_status_pill("TAKE ARM".into(), theme.accent.warning_key, 0.18, rec_hit);
-            }
-        }
-        if let Some(n) = chrome.staged_count {
-            draw_status_pill(
-                format!("◇ STAGED ({n})"),
-                theme.accent.modulation,
-                0.30,
-                None,
+                    theme.accent.warning_key
+                },
+                0.24,
+                Some(HitTarget::Chrome(ChromeHit::RecordBadge(DeckKind::Take))),
             );
         }
         if chrome.midi_recording {
-            draw_status_pill(
-                "● REC · NOTE+CC".into(),
+            draw_live_pill(
+                "● MIDI".into(),
                 theme.accent.alert,
-                0.32,
+                0.26,
                 Some(HitTarget::Chrome(ChromeHit::RecordBadge(DeckKind::Midi))),
             );
-            if let Some(target) = &chrome.midi_cc_last_recorded {
-                let trimmed = crate::display::trim_label(target, 18);
-                draw_status_pill(
-                    format!("CC● {trimmed}"),
-                    theme.accent.modulation,
-                    0.20,
-                    None,
-                );
-            }
+        }
+        if let Some(n) = chrome.staged_count {
+            draw_live_pill(format!("◇ {n}"), theme.accent.modulation, 0.22, None);
         }
         if chrome.active_macro_count > 0 {
-            let label = if chrome.active_macro_automated > 0 {
-                format!(
-                    "◈ MACROS {} · {} MOD",
-                    chrome.active_macro_count, chrome.active_macro_automated
-                )
-            } else {
-                format!("◈ MACROS {}", chrome.active_macro_count)
-            };
+            let lbl = format!("◈ M{}", chrome.active_macro_count);
             let accent = if chrome.active_macro_automated > 0 {
                 theme.accent.modulation
             } else {
                 theme.accent.focus
             };
-            draw_status_pill(
-                label,
+            draw_live_pill(
+                lbl,
                 accent,
-                0.18,
+                0.14,
                 Some(HitTarget::Chrome(ChromeHit::MacroBadge)),
             );
         }
-
-        if chrome.live_values > 0 {
-            let label = if chrome.live_values == 1 {
-                "◆ 1 LIVE VALUE".to_string()
-            } else {
-                format!("◆ {} LIVE VALUES", chrome.live_values)
-            };
-            draw_status_pill(label, theme.accent.warning_key, 0.24, None);
-        }
-
-        if chrome.live_timing_cycle || chrome.live_edits_on_launch {
-            let q_label = if chrome.live_edits_on_launch {
-                format!("Q: {} · EDITS", chrome.live_timing_label)
-            } else {
-                format!("Q: {}", chrome.live_timing_label)
-            };
-            let accent = if chrome.live_timing_cycle {
-                theme.accent.modulation
-            } else {
-                theme.accent.routing
-            };
-            draw_status_pill(crate::display::trim_label(&q_label, 24), accent, 0.20, None);
-        }
-
-        let mut meta = vec![
-            chrome.source_label.to_string(),
-            format!("{:.1} BPM", chrome.bpm),
-            chrome.time_signature.clone(),
-            format!("{:03}.{}.{}", chrome.bar, chrome.beat, chrome.substep),
-            format!("{} {}", chrome.root_note, chrome.scale_name),
-        ];
-        if let Some(context) = &chrome.song_context {
-            meta.push(crate::display::trim_label(context, 34));
-        }
-        meta.push(chrome.loop_label.clone());
-        if !(chrome.live_timing_cycle || chrome.live_edits_on_launch) {
-            meta.push(format!("Q: {}", chrome.live_timing_label));
-        }
-        if chrome.override_count > 0 {
-            meta.push(format!(
-                "{} override{}",
-                chrome.override_count,
-                if chrome.override_count == 1 { "" } else { "s" }
-            ));
-        }
-        if chrome.pending_count > 0 {
-            meta.push(format!("{} pending", chrome.pending_count));
-        }
-        if let Some(end) = chrome.end_rule_label {
-            meta.push(format!("end: {end}"));
-        }
-        if chrome.from_here {
-            meta.push("' FROM HERE".into());
-        }
-        if chrome.jam_active {
-            meta.push("JAM".into());
-        }
         if chrome.midi_learning {
-            meta.push("◉ MIDI LEARN".into());
-        }
-        if let Some(port) = &chrome.midi_port {
-            let fb = if chrome.midi_out_port.is_some() {
-                "↔"
-            } else {
-                ""
-            };
-            let last = chrome
-                .midi_last
-                .as_ref()
-                .map_or_else(String::new, |m| format!(" {m}"));
-            meta.push(format!("MIDI{fb} {port}{last}"));
-        } else if let Some(out_port) = &chrome.midi_out_port {
-            meta.push(format!("MIDI→ {out_port}"));
-        }
-
-        let meta_w = (max_meta_right - cursor_x).max(0.0);
-        let meta_text = trim_to_width(&meta.join("  ·  "), meta_w, theme.font.body, theme);
-        if !meta_text.is_empty() {
-            dl.text(
-                Rect::new(cursor_x, row2.y, meta_w, row2.h),
-                meta_text,
-                theme.font.body,
-                false,
-                theme.text.primary,
-                TextAlign::Left,
-            );
-        }
-
-        let mut right_x = row2.right();
-        if let Some((label, accent, glow, w)) = status_pill {
-            let prect = Rect::new(right_x - w, row2.y + 2.0, w, (row2.h - 4.0).max(12.0));
-            let (bg, _, fg) = theme.pill_colors(accent, false);
-            dl.panel(
-                prect,
-                bg,
-                theme.focus_ring(accent),
-                theme.radii.badge,
-                1.0,
-                glow,
-            );
-            dl.text(prect, label, badge_font, true, fg, TextAlign::Center);
-            dl.push_hit_rect(prect, HitTarget::Chrome(ChromeHit::ClipClear));
-            right_x = prect.x - 6.0;
-        }
-
-        let meter_str = format!(
-            "FINAL  L {}  R {} dBFS",
-            chrome.master_peak_left_db, chrome.master_peak_right_db,
-        );
-        let meter_col = if chrome.master_clipped {
-            theme.meter.clip
-        } else if chrome.master_hot {
-            theme.meter.hot
-        } else {
-            theme.accent.routing
-        };
-        let final_rect = Rect::new(right_x - final_readout_w, row2.y, final_readout_w, row2.h);
-        dl.text(
-            final_rect,
-            meter_str,
-            theme.font.small,
-            chrome.master_clipped,
-            meter_col,
-            TextAlign::Right,
-        );
-        dl.push_hit_rect(final_rect, HitTarget::Chrome(ChromeHit::ClipClear));
-        right_x = final_rect.x;
-
-        // Optional compact stereo bar meter pill beside FINAL (Auto when Output Scope hidden / Always / Off).
-        if show_compact_meter {
-            let mrect = Rect::new(
-                right_x - 8.0 - compact_meter_w,
-                row2.y + 2.0,
-                compact_meter_w,
-                (row2.h - 4.0).max(12.0),
-            );
-            let border = if chrome.master_clipped {
-                theme.focus_ring(theme.meter.clip)
-            } else if chrome.master_hot {
-                theme.focus_ring(theme.meter.hot)
-            } else {
-                theme.border.hairline
-            };
-            dl.panel(
-                mrect,
-                theme.surface.recessed,
-                border,
-                theme.radii.badge,
-                1.0,
-                if chrome.master_clipped {
-                    theme.glow.clip * 0.25
-                } else {
-                    0.0
-                },
-            );
-            let mi = mrect.inset(2.0, 1.5);
-            StereoMeter::from_norms(chrome.master_meter)
-                .hot(chrome.master_hot)
-                .clipped(chrome.master_clipped)
-                .is_master(true)
-                .observed(chrome.output_observed)
-                .orientation(MeterOrientation::Horizontal)
-                .channel_gap(1.5)
-                .show_graticules(false)
-                .draw(dl, mi, theme);
-            dl.push_hit_rect(mrect, HitTarget::Chrome(ChromeHit::ClipClear));
-            right_x = mrect.x;
-        }
-
-        // Fixed-width top-bar DSP CPU pill (e.g. `"DSP  14%"`, `"DSP 100%"`) + mini bottom bar & peak tick.
-        if show_dsp_cpu {
-            let crect = Rect::new(
-                right_x - 8.0 - cpu_pill_w,
-                row2.y + 2.0,
-                cpu_pill_w,
-                (row2.h - 4.0).max(12.0),
-            );
-            let health = chrome.audio_health;
-            let has_cpu = chrome.output_observed || health.cpu_load > 0.0 || health.overloaded;
-            let cpu_pct = (health.cpu_load.max(0.0) * 100.0).round().min(999.0);
-            let cpu_col = if has_cpu {
-                dsp_cpu_color(health.cpu_load, health.overloaded, theme)
-            } else {
-                theme.text.muted
-            };
-            let cpu_label = if has_cpu {
-                format!("DSP {:3.0}%", cpu_pct)
-            } else {
-                "DSP  --%".into()
-            };
-            let warn = health.overloaded || health.cpu_load >= 0.70;
-            let (bg, border, text_col) = if warn {
-                let (pbg, _, pfg) = theme.pill_colors(cpu_col, false);
-                (pbg, theme.focus_ring(cpu_col), pfg)
-            } else {
-                (theme.surface.recessed, theme.border.hairline, cpu_col)
-            };
-            dl.panel(
-                crect,
-                bg,
-                border,
-                theme.radii.badge,
-                1.0,
-                if health.overloaded || health.cpu_load >= 0.85 {
-                    0.22
-                } else {
-                    0.0
-                },
-            );
-            dl.text(
-                Rect::new(crect.x + 2.0, crect.y, crect.w - 4.0, crect.h - 3.0),
-                cpu_label,
-                badge_font,
-                warn,
-                text_col,
-                TextAlign::Center,
-            );
-            // Subtle 2px load bar + peak hold tick along the bottom inside edge of the pill.
-            let bar = Rect::new(crect.x + 4.0, crect.bottom() - 3.5, crect.w - 8.0, 2.0);
-            dl.fill(bar, theme.meter.track_bg);
-            if has_cpu {
-                let fw = bar.w * health.cpu_load.clamp(0.0, 1.0);
-                if fw > 0.5 {
-                    dl.fill(Rect::new(bar.x, bar.y, fw, bar.h), cpu_col);
-                }
-                if health.peak_cpu_load > 0.01 {
-                    let px = (bar.x + bar.w * health.peak_cpu_load.clamp(0.0, 1.0) - 0.75)
-                        .clamp(bar.x, bar.right() - 1.5);
-                    dl.fill(Rect::new(px, bar.y, 1.5, bar.h), theme.meter.hold_tick);
-                }
-            }
+            draw_live_pill("◉ LEARN".into(), theme.accent.warning_key, 0.24, None);
         }
     });
 }
@@ -893,185 +700,162 @@ pub fn draw_footer(dl: &mut DisplayList, area: Rect, chrome: &ChromeView, theme:
             theme.border.hairline,
         );
 
-        let inner = area.inset(10.0, 4.0);
-        let top_h = (inner.h * (26.0 / 48.0)).round().clamp(20.0, inner.h);
-        let (top_row, bot_row) = inner.split_top(top_h);
+        let pad_x = theme.scale_px(10.0).max(6.0);
+        let pill_h = (area.h - 6.0).clamp(14.0, area.h);
+        let row = Rect::new(
+            area.x + pad_x,
+            area.y + (area.h - pill_h) * 0.5,
+            (area.w - pad_x * 2.0).max(0.0),
+            pill_h,
+        );
+        if row.is_empty() {
+            return;
+        }
 
-        // Mode pill on left of top row.
+        let font = theme.font.caption;
+        let cw = theme.char_width(font).max(1.0);
+        let gap = theme.scale_px(8.0).max(5.0);
+
+        // 1. Left: compact studio mode pill (`STUDIO` / `COMPOSE` / `JAM`).
         let mode_text = match chrome.pending_key_count {
             Some(n) => format!("{} · {n}", chrome.mode_name),
             None => chrome.mode_name.to_string(),
         };
-        let mode_w = (mode_text.chars().count() as f32 * theme.char_width(theme.font.small) + 20.0)
-            .clamp(78.0, 220.0);
-        let mode_rect = Rect::new(
-            top_row.x,
-            top_row.y + 2.0,
-            mode_w,
-            (top_row.h - 4.0).max(14.0),
-        );
+        let mode_w = (mode_text.chars().count() as f32 * cw + theme.scale_px(14.0))
+            .clamp(theme.scale_px(56.0), theme.scale_px(160.0));
+        let mode_rect = Rect::new(row.x, row.y, mode_w, pill_h);
         let (mode_accent, mode_border_w, mode_glow) = match chrome.mode_badge_tone {
-            ChromeModeBadgeTone::Jam => (theme.accent.jam, 1.5, theme.glow.jam_border * 0.75),
-            ChromeModeBadgeTone::Edit => (theme.accent.edit, 1.5, theme.glow.edit_border * 0.75),
-            ChromeModeBadgeTone::StepInsert => (theme.accent.playhead, 1.4, 0.26),
+            ChromeModeBadgeTone::Jam => (theme.accent.jam, 1.2, theme.glow.jam_border * 0.45),
+            ChromeModeBadgeTone::Edit => (theme.accent.edit, 1.2, theme.glow.edit_border * 0.45),
             ChromeModeBadgeTone::ValueEntry => {
-                (theme.accent.edit, 1.4, theme.glow.edit_border * 0.65)
+                (theme.accent.edit, 1.2, theme.glow.edit_border * 0.35)
             }
-            ChromeModeBadgeTone::Stage => (theme.accent.jam, 1.2, 0.22),
-            ChromeModeBadgeTone::CommandModal => (theme.accent.warning_key, 1.2, 0.18),
-            ChromeModeBadgeTone::Focus => (theme.accent.focus, 1.0, 0.16),
+            ChromeModeBadgeTone::Stage => (theme.accent.jam, 1.0, 0.14),
+            ChromeModeBadgeTone::CommandModal => (theme.accent.warning_key, 1.0, 0.14),
+            ChromeModeBadgeTone::Focus => (theme.accent.focus, 1.0, 0.08),
         };
         let (mode_bg, _, mode_fg) = theme.pill_colors(mode_accent, false);
         dl.panel(
             mode_rect,
             mode_bg,
-            theme.focus_ring(mode_accent),
+            theme.subtle_border(mode_accent),
             theme.radii.badge,
             mode_border_w,
             mode_glow,
         );
-        dl.text(
-            mode_rect,
-            mode_text,
-            theme.font.small,
-            true,
-            mode_fg,
-            TextAlign::Center,
-        );
+        dl.text(mode_rect, mode_text, font, true, mode_fg, TextAlign::Center);
         dl.push_hit_rect(mode_rect, HitTarget::Chrome(ChromeHit::ModeToggle));
 
-        let right_rect = Rect::new(
-            mode_rect.right() + 10.0,
-            top_row.y,
-            (top_row.w - mode_w - 10.0).max(0.0),
-            top_row.h,
-        );
+        // 2. Right: compact Palette pill (`Cmd+K`) + clickable Project name / dirty dot.
+        let mut right_x = row.right();
+        let pal_label = "` Cmd+K";
+        let pal_w = (pal_label.chars().count() as f32 * cw + theme.scale_px(12.0))
+            .max(theme.scale_px(54.0));
+        if right_x - pal_w > mode_rect.right() + theme.scale_px(80.0) {
+            let pal_r = Rect::new(right_x - pal_w, row.y, pal_w, pill_h);
+            dl.panel(
+                pal_r,
+                theme.surface.recessed,
+                theme.border.hairline,
+                theme.radii.badge,
+                1.0,
+                0.0,
+            );
+            dl.text(
+                pal_r,
+                pal_label,
+                font,
+                false,
+                theme.text.muted,
+                TextAlign::Center,
+            );
+            dl.push_hit_rect(pal_r, HitTarget::Chrome(ChromeHit::PaletteOpen));
+            right_x = pal_r.x - gap;
+        }
 
+        let project_prefix = if chrome.dirty { "● " } else { "" };
+        let project_full = format!("{project_prefix}{}", chrome.title);
+        let max_proj_w =
+            ((right_x - mode_rect.right() - gap * 2.0) * 0.30).clamp(0.0, theme.scale_px(180.0));
+        let proj_trimmed = trim_to_width(&project_full, max_proj_w, font, theme);
+        if !proj_trimmed.is_empty() && max_proj_w >= theme.scale_px(40.0) {
+            let proj_w = (proj_trimmed.chars().count() as f32 * cw + 6.0).min(max_proj_w);
+            let proj_r = Rect::new(right_x - proj_w, row.y, proj_w, pill_h);
+            dl.text(
+                proj_r,
+                proj_trimmed,
+                font,
+                chrome.dirty,
+                if chrome.dirty {
+                    theme.accent.warning_key
+                } else {
+                    theme.text.muted
+                },
+                TextAlign::Right,
+            );
+            dl.push_hit_rect(proj_r, HitTarget::Chrome(ChromeHit::FileHubOpen));
+            right_x = proj_r.x - gap;
+        }
+
+        // 3. Middle: active search input OR live 1-line status echo OR quiet chain echo.
+        let mid_rect = Rect::new(
+            mode_rect.right() + gap,
+            row.y,
+            (right_x - mode_rect.right() - gap).max(0.0),
+            pill_h,
+        );
+        if mid_rect.w < 24.0 {
+            return;
+        }
         if let Some(search) = &chrome.search_line {
             dl.panel(
-                right_rect.inset(0.0, 1.0),
+                mid_rect,
                 theme.surface.recessed,
                 theme.focus_ring(theme.accent.focus),
                 theme.radii.badge,
                 1.0,
-                0.14,
+                0.12,
             );
-            let search_rect = right_rect.inset(8.0, 0.0);
-            let search_text = trim_to_width(
-                &format!("/{search}▏"),
-                search_rect.w,
-                theme.font.body,
-                theme,
-            );
-            if !search_text.is_empty() {
+            let srect = mid_rect.inset(6.0, 0.0);
+            let stext = trim_to_width(&format!("/{search}▏"), srect.w, font, theme);
+            if !stext.is_empty() {
                 dl.text(
-                    search_rect,
-                    search_text,
-                    theme.font.body,
+                    srect,
+                    stext,
+                    font,
                     true,
                     theme.accent.focus,
                     TextAlign::Left,
                 );
             }
-        } else {
-            // Contextual keyboard hints strip.
-            let mut x = right_rect.x;
-            let cw = theme.char_width(theme.font.small);
-            for (key, desc) in &chrome.hints {
-                let kw = key.chars().count() as f32 * cw + 10.0;
-                let dw = desc.chars().count() as f32 * cw + 14.0;
-                if x + kw + dw > right_rect.right() {
-                    break;
-                }
-                let krect = Rect::new(x, right_rect.y + 3.0, kw, (right_rect.h - 6.0).max(12.0));
-                dl.panel(
-                    krect,
-                    theme.surface.elevated,
-                    theme.border.subtle,
-                    theme.radii.badge,
-                    1.0,
-                    0.0,
-                );
+        } else if !chrome.status.is_empty() {
+            let status_text = trim_to_width(chrome.status.as_str(), mid_rect.w, font, theme);
+            if !status_text.is_empty() {
                 dl.text(
-                    krect,
-                    key.as_str(),
-                    theme.font.small,
-                    true,
-                    theme.accent.warning_key,
-                    TextAlign::Center,
-                );
-                dl.text(
-                    Rect::new(
-                        krect.right() + 5.0,
-                        right_rect.y,
-                        (dw - 5.0).max(0.0),
-                        right_rect.h,
-                    ),
-                    desc.as_str(),
-                    theme.font.small,
-                    false,
-                    theme.text.secondary,
+                    mid_rect,
+                    status_text,
+                    font,
+                    chrome.status_alert,
+                    if chrome.status_alert {
+                        theme.accent.alert
+                    } else {
+                        theme.text.secondary
+                    },
                     TextAlign::Left,
                 );
-                x += kw + dw + 4.0;
             }
-        }
-
-        // Bottom row: chain breadcrumb on left, status message on right.
-        let small_cw = theme.char_width(theme.font.small).max(1.0);
-        let gap = 12.0;
-        let (chain_rect, status_rect) = if chrome.status.is_empty() {
-            (bot_row, Rect::default())
-        } else if chrome.chain.is_empty() {
-            (Rect::default(), bot_row)
-        } else {
-            let avail = (bot_row.w - gap).max(0.0);
-            let chain_need = (chrome.chain.chars().count() as f32 * small_cw + 2.0).ceil();
-            let status_need = (chrome.status.chars().count() as f32 * small_cw + 2.0).ceil();
-            let chain_w = if status_need < avail * 0.56 {
-                (avail - status_need).clamp(0.0, avail)
-            } else if chain_need < avail * 0.44 {
-                chain_need.clamp(0.0, avail)
-            } else {
-                avail * 0.44
-            };
-            let status_w = (avail - chain_w).max(0.0);
-            (
-                Rect::new(bot_row.x, bot_row.y, chain_w, bot_row.h),
-                Rect::new(bot_row.x + chain_w + gap, bot_row.y, status_w, bot_row.h),
-            )
-        };
-        let chain_text =
-            trim_to_width(chrome.chain.as_str(), chain_rect.w, theme.font.small, theme);
-        if !chain_text.is_empty() {
-            dl.text(
-                chain_rect,
-                chain_text,
-                theme.font.small,
-                false,
-                theme.text.muted,
-                TextAlign::Left,
-            );
-        }
-        let status_text = trim_to_width(
-            chrome.status.as_str(),
-            status_rect.w,
-            theme.font.small,
-            theme,
-        );
-        if !status_text.is_empty() {
-            dl.text(
-                status_rect,
-                status_text,
-                theme.font.small,
-                chrome.status_alert,
-                if chrome.status_alert {
-                    theme.accent.alert
-                } else {
-                    theme.text.secondary
-                },
-                TextAlign::Right,
-            );
+        } else if !chrome.chain.is_empty() {
+            let chain_text = trim_to_width(chrome.chain.as_str(), mid_rect.w, font, theme);
+            if !chain_text.is_empty() {
+                dl.text(
+                    mid_rect,
+                    chain_text,
+                    font,
+                    false,
+                    theme.text.muted,
+                    TextAlign::Left,
+                );
+            }
         }
     });
 }
@@ -1090,7 +874,7 @@ pub struct DeckFrameSpec<'a> {
 }
 
 /// Baseline height of a deck frame header strip at `ui_scale = 1.0`.
-const BASE_DECK_FRAME_HEADER_H: f32 = 24.0;
+const BASE_DECK_FRAME_HEADER_H: f32 = 26.0;
 /// Inner border inset of a deck frame in logical pixels.
 const DECK_FRAME_BORDER_INSET: f32 = 1.5;
 
@@ -1185,14 +969,14 @@ pub fn draw_deck_frame_with_badge_hit(
         .inset(DECK_FRAME_BORDER_INSET, DECK_FRAME_BORDER_INSET)
         .split_top(header_h);
     let (hdr_top, hdr_bot) = if focused {
-        let top_emph = if is_jam || is_compose { 0.36 } else { 0.22 };
-        let bot_emph = if is_jam || is_compose { 0.16 } else { 0.08 };
+        let top_emph = if is_jam || is_compose { 0.24 } else { 0.14 };
+        let bot_emph = if is_jam || is_compose { 0.10 } else { 0.05 };
         (
             theme.tint_surface(header_accent, top_emph),
             theme.tint_surface(header_accent, bot_emph),
         )
     } else {
-        (theme.surface.header, theme.surface.elevated)
+        (theme.surface.header, theme.surface.header)
     };
     let divider_col = if focused {
         theme.subtle_border(header_accent)
@@ -1209,20 +993,22 @@ pub fn draw_deck_frame_with_badge_hit(
             QuadStyle::gradient(hdr_top, hdr_bot).with_radius(inner_radius),
         );
         draw_glass_top_sheen(dl, hdr, inner_radius + 1.0, theme.glass.highlight);
-        if focused {
-            let bar_h = (hdr.h - 8.0).max(8.0);
-            dl.rounded(
-                Rect::new(hdr.x + 3.0, hdr.y + (hdr.h - bar_h) * 0.5, 2.5, bar_h),
-                header_accent,
-                1.25,
-            );
-        }
+        let bar_h = (hdr.h - 8.0).max(8.0);
+        dl.rounded(
+            Rect::new(hdr.x + 3.0, hdr.y + (hdr.h - bar_h) * 0.5, 2.5, bar_h),
+            if focused {
+                header_accent
+            } else {
+                theme.dimmed(accent, 0.55)
+            },
+            1.25,
+        );
         dl.fill(
             Rect::new(hdr.x, hdr.bottom() - 1.0, hdr.w, 1.0),
             divider_col,
         );
 
-        let title_x = hdr.x + if focused { 9.5 } else { 8.0 };
+        let title_x = hdr.x + 9.5;
         let controls_reserve = tile_header_controls_reserve(hdr.w, theme.ui_scale());
         let content_right = (hdr.right() - controls_reserve).max(title_x);
 
@@ -1940,9 +1726,9 @@ mod tests {
         assert!(empty_dl.base.texts.is_empty());
         assert_eq!(empty_dl.current_clip(), empty_dl.viewport);
 
-        // 2. Narrow 1024px header clamps row-1 title/info and row-2 meta strictly inside bounds.
-        let header_area = Rect::new(0.0, 0.0, 1024.0, 54.0);
         let mut hdr_dl = DisplayList::new(1024.0, 768.0, 1.0);
+        // 2. Narrow 1024px single-row 36px header stays strictly inside bounds without overlap.
+        let header_area = Rect::new(0.0, 0.0, 1024.0, 36.0);
         draw_header(
             &mut hdr_dl,
             header_area,
@@ -1963,67 +1749,25 @@ mod tests {
                 run.rect
             );
         }
-
-        let title_run = hdr_dl
-            .base
-            .texts
-            .iter()
-            .find(|r| (r.size - theme.font.title).abs() < 0.01)
-            .expect("header title text");
-        let info_run = hdr_dl
-            .base
-            .texts
-            .iter()
-            .find(|r| r.align == TextAlign::Right && r.rect.y < 26.0)
-            .expect("header audio info text");
         assert!(
-            title_run.text.ends_with('…'),
-            "long title must trim with ellipsis on 1024px, got {:?}",
-            title_run.text
+            hdr_dl.base.texts.iter().any(|r| r.text == "CADENCE"),
+            "single-row header should render CADENCE brand mark"
         );
         assert!(
-            title_run.text.chars().count() as f32 * title_cw <= title_run.rect.w + 0.01,
-            "trimmed title must fit its rect"
+            hdr_dl
+                .base
+                .texts
+                .iter()
+                .any(|r| r.text.contains("128.0 BPM")),
+            "single-row header should render compact transport readout"
         );
         assert!(
-            title_run.rect.right() < info_run.rect.x,
-            "title right ({}) must remain strictly left of info ({})",
-            title_run.rect.right(),
-            info_run.rect.x
+            hdr_dl.base.texts.iter().any(|r| r.text == "Compose"),
+            "single-row header should render workspace preset pills on 1024px"
         );
 
-        let meta_run = hdr_dl
-            .base
-            .texts
-            .iter()
-            .find(|r| (r.size - theme.font.body).abs() < 0.01 && r.align == TextAlign::Left)
-            .expect("header row-2 metadata text");
-        let dsp_run = hdr_dl
-            .base
-            .texts
-            .iter()
-            .find(|r| r.text.starts_with("DSP"))
-            .expect("header row-2 DSP pill text");
-        assert!(
-            meta_run.text.starts_with("SONG") && meta_run.text.ends_with('…'),
-            "overflowing row-2 meta must trim cleanly with ellipsis, got {:?}",
-            meta_run.text
-        );
-        assert!(
-            meta_run.text.chars().count() as f32 * body_cw <= meta_run.rect.w + 0.01,
-            "trimmed row-2 meta ({:.1}px) must fit its rect ({:.1}px)",
-            meta_run.text.chars().count() as f32 * body_cw,
-            meta_run.rect.w
-        );
-        assert!(
-            meta_run.rect.right() < dsp_run.rect.x,
-            "row-2 meta right ({}) must stay strictly left of DSP cluster ({})",
-            meta_run.rect.right(),
-            dsp_run.rect.x
-        );
-
-        // 3. Narrow 1024px footer clamps chain and status without collision or edge bleed.
-        let footer_area = Rect::new(0.0, 712.0, 1024.0, 56.0);
+        // 3. Narrow 1024px single-row 24px footer clamps status/project cleanly within bounds.
+        let footer_area = Rect::new(0.0, 744.0, 1024.0, 24.0);
         let mut ftr_dl = DisplayList::new(1024.0, 768.0, 1.0);
         draw_footer(&mut ftr_dl, footer_area, &chrome, &theme);
         assert_eq!(ftr_dl.current_clip(), ftr_dl.viewport);
@@ -2039,69 +1783,44 @@ mod tests {
                 run.rect
             );
         }
-
-        let bot_y_threshold = footer_area.y + 26.0;
-        let chain_run = ftr_dl
-            .base
-            .texts
-            .iter()
-            .find(|r| r.rect.y >= bot_y_threshold && r.align == TextAlign::Left)
-            .expect("footer chain text");
         let status_run = ftr_dl
             .base
             .texts
             .iter()
-            .find(|r| r.rect.y >= bot_y_threshold && r.align == TextAlign::Right)
-            .expect("footer status text");
+            .find(|r| r.align == TextAlign::Left)
+            .expect("footer echo text");
+        let project_run = ftr_dl
+            .base
+            .texts
+            .iter()
+            .find(|r| r.align == TextAlign::Right)
+            .expect("footer project text");
         assert!(
-            chain_run.text.ends_with('…'),
-            "long chain must trim with ellipsis on 1024px, got {:?}",
-            chain_run.text
+            status_run.text.chars().count() as f32 * theme.char_width(theme.font.caption)
+                <= status_run.rect.w + 0.5,
+            "trimmed footer echo must fit its rect"
         );
         assert!(
-            status_run.text.ends_with('…'),
-            "long status must trim with ellipsis on 1024px, got {:?}",
-            status_run.text
-        );
-        assert!(
-            chain_run.text.chars().count() as f32 * small_cw <= chain_run.rect.w + 0.01,
-            "trimmed chain ({:.1}px) must fit its rect ({:.1}px)",
-            chain_run.text.chars().count() as f32 * small_cw,
-            chain_run.rect.w
-        );
-        assert!(
-            status_run.text.chars().count() as f32 * small_cw <= status_run.rect.w + 0.01,
-            "trimmed status ({:.1}px) must fit its rect ({:.1}px)",
-            status_run.text.chars().count() as f32 * small_cw,
-            status_run.rect.w
-        );
-        assert!(
-            chain_run.rect.right() + 10.0 <= status_run.rect.x,
-            "chain right ({}) must remain strictly separated from status ({})",
-            chain_run.rect.right(),
-            status_run.rect.x
+            status_run.rect.right() <= project_run.rect.x + 0.5,
+            "footer echo ({}) must stay strictly left of project label ({})",
+            status_run.rect.right(),
+            project_run.rect.x
         );
 
-        // 4. Short chain yields unused horizontal slack so a longer status fits untruncated.
-        let mut slack_chrome = chrome;
-        slack_chrome.chain = "Pattern: Motif".into();
-        let mut slack_dl = DisplayList::new(1024.0, 768.0, 1.0);
-        draw_footer(&mut slack_dl, footer_area, &slack_chrome, &theme);
-        assert_eq!(slack_dl.current_clip(), slack_dl.viewport);
-        let slack_chain = slack_dl
+        // 4. Empty status falls back cleanly to quiet chain echo on the same single line.
+        let mut chain_chrome = chrome;
+        chain_chrome.status.clear();
+        chain_chrome.chain = "Pattern: Motif".into();
+        let mut chain_dl = DisplayList::new(1024.0, 768.0, 1.0);
+        draw_footer(&mut chain_dl, footer_area, &chain_chrome, &theme);
+        assert_eq!(chain_dl.current_clip(), chain_dl.viewport);
+        let chain_run = chain_dl
             .base
             .texts
             .iter()
-            .find(|r| r.rect.y >= bot_y_threshold && r.align == TextAlign::Left)
-            .expect("slack chain");
-        let slack_status = slack_dl
-            .base
-            .texts
-            .iter()
-            .find(|r| r.rect.y >= bot_y_threshold && r.align == TextAlign::Right)
-            .expect("slack status");
-        assert_eq!(slack_chain.text, slack_chrome.chain);
-        assert_eq!(slack_status.text, slack_chrome.status);
-        assert!(slack_chain.rect.right() + 10.0 <= slack_status.rect.x);
+            .find(|r| r.align == TextAlign::Left)
+            .expect("chain fallback echo");
+        assert_eq!(chain_run.text, "Pattern: Motif");
+        let _ = (small_cw, body_cw, title_cw);
     }
 }

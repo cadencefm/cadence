@@ -904,14 +904,14 @@ fn editing_a_fixed_note_moves_it_by_semitones_and_shows_it_as_typed() {
     app.press_keys(["q", "c", "s"]).unwrap();
     assert_eq!(note_at(&app, 1).chord[0].pitch, Pitch::Midi(kit_low + 1));
 
-    // Step insert: a piano key writes a fixed note for a kit, a digit still writes a degree.
-    app.apply_pointer_op(PointerOp::SelectPatternStep { step: 2 })
-        .unwrap();
-    app.press_keys(["i"]).unwrap();
-    app.press_keys(["z"]).unwrap();
-    assert!(matches!(note_at(&app, 2).pitch, Pitch::Midi(_)));
-    app.press_keys(["3", "Esc"]).unwrap();
-    assert_eq!(note_at(&app, 3).pitch, Pitch::degree(3));
+    // Direct note painting writes a fixed MIDI note for a kit.
+    app.apply_pointer_op(PointerOp::PaintPatternNote {
+        step: 2,
+        midi: kit_low,
+        gate: 0.9,
+    })
+    .unwrap();
+    assert_eq!(note_at(&app, 2).pitch, Pitch::Midi(kit_low));
 }
 
 #[test]
@@ -4793,8 +4793,14 @@ fn unnamed_multi_zone_pad_kit_writes_fixed_midi_notes_and_snaps_jam_octave() {
     assert_eq!(app.note_octave(), 2);
     app.press_keys(["Esc"]).unwrap();
 
-    // Entering Step Insert on the kit node writes fixed Pitch::Midi(36), not a scale degree.
-    app.press_keys(["2", "i", "z", "Esc"]).unwrap();
+    // Painting a note directly on the pad kit writes fixed Pitch::Midi(36), not a scale degree.
+    app.press_keys(["2"]).unwrap();
+    app.apply_pointer_op(PointerOp::PaintPatternNote {
+        step: 0,
+        midi: 36,
+        gate: 0.9,
+    })
+    .unwrap();
     let NodeBody::Notes { events, .. } = &app.project().node(3).unwrap().body else {
         panic!("expected Notes node");
     };

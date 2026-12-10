@@ -99,11 +99,11 @@ pub use devices::{
 pub use document::{load_document, load_document_with_io, load_project, load_project_with_io};
 pub use drafts::pattern as authoring;
 pub use drafts::workflow;
+pub use editing::snap_note_gate;
 pub use file_hub::{
     ExportMode, ExportScopeKind, ExportSummary, FileDialogRequest, FileEntryKind, FileHubTab,
 };
 pub use groove_browser::{GrooveBrowserItemView, GrooveBrowserPreview, GrooveBrowserView};
-pub use hints::TUTORIAL;
 pub use host_io::{CoreHostIo, DirEntryInfo, HostIo, MemoryHostIo};
 pub use input::{format_key_stroke, normalize_shifted_key, parse_key_stroke};
 pub use keys::{DecodedKey, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, KeySequence, KeyStep};
@@ -118,8 +118,9 @@ pub use preview::AUDITION_STOP_HINT;
 pub use rack::RackTab;
 pub use radial::{
     cap_petals_with_overflow, is_safe_radial_tag, BranchPatternPreset, PatternQuickTransform,
-    PlacementQuickWrap, RadialCommand, RadialLeader, RadialMenuState, RadialOrigin, RadialPetal,
-    RadialPetalKind, RadialRing, RadialTarget, SafeTag, MAX_RADIAL_PETALS, RESERVED_RADIAL_TAGS,
+    PlacementQuickWrap, QuantizeMode, RadialCommand, RadialLeader, RadialMenuState, RadialOrigin,
+    RadialPetal, RadialPetalKind, RadialRing, RadialTarget, RootMaterialKind, SafeTag,
+    MAX_RADIAL_PETALS, RESERVED_RADIAL_TAGS,
 };
 pub use recording::{
     CompletedRecording, RecordingHostCommand, RecordingMode, RecordingRequest, RecordingState,
@@ -1260,10 +1261,6 @@ impl App {
             && self.normal_scope() == commands::NormalScope::PatternNotes
     }
     #[inline]
-    pub fn is_insert(&self) -> bool {
-        self.overlays.is_empty() && self.input.workspace_mode == WorkspaceMode::Insert
-    }
-    #[inline]
     pub fn is_normal(&self) -> bool {
         self.overlays.is_empty() && self.input.workspace_mode == WorkspaceMode::Normal
     }
@@ -1294,7 +1291,7 @@ impl App {
             Some(_) => view::UiModeKind::Overlay,
             None => match self.input.workspace_mode {
                 WorkspaceMode::Normal if self.is_compose_halo_active() => view::UiModeKind::Compose,
-                WorkspaceMode::Normal | WorkspaceMode::Insert => view::UiModeKind::Normal,
+                WorkspaceMode::Normal => view::UiModeKind::Normal,
                 WorkspaceMode::Jam => view::UiModeKind::Jam,
             },
         }
@@ -1307,9 +1304,6 @@ impl App {
     }
     pub fn show_assets(&self) -> bool {
         matches!(self.overlays.top(), Some(ActiveOverlay::Assets))
-    }
-    pub fn show_tutorial(&self) -> bool {
-        matches!(self.overlays.top(), Some(ActiveOverlay::Tutorial))
     }
     pub fn in_confirm_mode(&self) -> bool {
         self.overlays.confirm().is_some()
@@ -1986,30 +1980,20 @@ impl App {
         out
     }
 
-    /// Open a destructive confirmation modal on [`OverlayStack`], exiting active step-insert mode.
+    /// Open a destructive confirmation modal on [`OverlayStack`].
     pub(crate) fn open_confirm_overlay(&mut self, action: ConfirmAction) {
         self.input.count = None;
-        if self.input.workspace_mode == crate::state::WorkspaceMode::Insert {
-            self.input.workspace_mode = crate::state::WorkspaceMode::Normal;
-        }
         self.overlays.open_confirm(action);
     }
 
-    /// Open a top-level modal sheet on [`OverlayStack`], clearing any pending numeric count prefix
-    /// and exiting active step-insert mode (preserving Jam for preview browsers).
+    /// Open a top-level modal sheet on [`OverlayStack`], clearing any pending numeric count prefix.
     pub(crate) fn open_sheet_overlay(&mut self, overlay: ActiveOverlay) {
         self.input.count = None;
         self.help_ui.draft_scroll_offset = None;
-        if !matches!(overlay, ActiveOverlay::Help | ActiveOverlay::Tutorial)
-            && self.input.workspace_mode == crate::state::WorkspaceMode::Insert
-        {
-            self.input.workspace_mode = crate::state::WorkspaceMode::Normal;
-        }
         self.overlays.open_sheet(overlay);
     }
 
-    /// Open the Help (`?`) modal sheet while preserving `WorkspaceMode` (`Edit`, `Jam`, etc.)
-    /// and any base `Tutorial` session underneath!
+    /// Open the Help (`?`) modal sheet.
     pub(crate) fn open_help_overlay(&mut self) {
         self.input.count = None;
         self.help_ui.searching = false;

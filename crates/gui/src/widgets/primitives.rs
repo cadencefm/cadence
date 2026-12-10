@@ -177,106 +177,6 @@ pub fn draw_safe_tag_ui(
     w
 }
 
-/// Parameters for [`draw_norm_gauge`].
-#[derive(Clone, Copy, Debug)]
-pub struct NormGaugeSpec {
-    pub base_norm: f32,
-    pub effective_norm: f32,
-    pub default_norm: Option<f32>,
-    pub bipolar: bool,
-    pub accent: Color,
-    pub emissive: f32,
-}
-
-/// Render a normalized `[0.0, 1.0]` continuous/bipolar fill gauge with bipolar center tick
-/// and live modulation span.
-pub fn draw_norm_gauge(dl: &mut DisplayList, rect: Rect, spec: NormGaugeSpec, theme: &Theme) {
-    if rect.is_empty() {
-        return;
-    }
-    let radius = (rect.h * 0.45).clamp(1.5, 4.0);
-    dl.panel(
-        rect,
-        theme.meter.track_bg,
-        theme.border.subtle,
-        radius,
-        1.0,
-        0.0,
-    );
-    let inner = rect.inset(1.0, 1.0);
-    if inner.is_empty() {
-        return;
-    }
-
-    let sanitize = |v: f32, fallback: f32| {
-        if v.is_finite() {
-            v.clamp(0.0, 1.0)
-        } else {
-            fallback
-        }
-    };
-    let origin: f32 = if spec.bipolar { 0.5 } else { 0.0 };
-    let base = sanitize(spec.base_norm, origin);
-    let eff = sanitize(spec.effective_norm, base);
-    let lo = origin.min(base);
-    let hi = origin.max(base);
-    if hi - lo > 0.004 {
-        dl.rounded_glow(
-            Rect::new(
-                inner.x + inner.w * lo,
-                inner.y,
-                (inner.w * (hi - lo)).max(1.5),
-                inner.h,
-            ),
-            spec.accent,
-            (radius - 0.5).max(1.0),
-            spec.emissive,
-        );
-    }
-
-    if (eff - base).abs() > 0.005 {
-        let m_lo = base.min(eff);
-        let m_hi = base.max(eff);
-        dl.rounded_glow(
-            Rect::new(
-                inner.x + inner.w * m_lo,
-                inner.y,
-                (inner.w * (m_hi - m_lo)).max(2.0),
-                inner.h,
-            ),
-            theme.dimmed(theme.accent.modulation, 0.85),
-            1.0,
-            theme.glow.override_bar * 0.6,
-        );
-    }
-
-    if spec.bipolar {
-        let cx = inner.x + inner.w * 0.5;
-        dl.fill(
-            Rect::new(cx - 0.5, inner.y, 1.0, inner.h),
-            theme.dimmed(theme.text.secondary, 0.65),
-        );
-    }
-    if let Some(def) = spec.default_norm.filter(|d| d.is_finite()) {
-        let def = def.clamp(0.0, 1.0);
-        if !spec.bipolar || (def - 0.5).abs() > 0.02 {
-            let dx = inner.x + inner.w * def;
-            dl.fill(
-                Rect::new(dx - 0.5, inner.y, 1.0, inner.h),
-                theme.dimmed(theme.text.muted, 0.55),
-            );
-        }
-    }
-
-    if spec.bipolar || eff > 0.004 {
-        let tx = (inner.x + inner.w * eff - 1.0).clamp(inner.x, (inner.right() - 2.0).max(inner.x));
-        dl.fill(
-            Rect::new(tx, inner.y, 2.0_f32.min(inner.w), inner.h),
-            theme.dimmed(theme.text.primary, 0.92),
-        );
-    }
-}
-
 /// Evaluate cubic Bezier `(p0, c1, c2, p3)` at parameter `t` in `[0.0, 1.0]`.
 #[inline]
 pub fn eval_cubic_bezier(
@@ -602,19 +502,6 @@ mod tests {
             "Cutoff",
             PillStyle::badge(theme.accent.focus, &theme),
             &ui,
-        );
-        draw_norm_gauge(
-            &mut dl,
-            Rect::new(18.0, 64.0, 140.0, 6.0),
-            NormGaugeSpec {
-                base_norm: 0.45,
-                effective_norm: 0.72,
-                default_norm: Some(0.5),
-                bipolar: false,
-                accent: theme.accent.focus,
-                emissive: 0.2,
-            },
-            &theme,
         );
         draw_dashed_rect_outline(
             &mut dl,

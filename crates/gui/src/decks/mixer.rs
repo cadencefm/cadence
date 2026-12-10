@@ -67,15 +67,20 @@ pub fn compute_strip_layout(
     area_w: f32,
     total_channels: usize,
     has_master: bool,
+    ui_scale: f32,
 ) -> MixerStripLayout {
+    let s = crate::metrics::sanitize_ui_scale(ui_scale);
+    let min_strip_w = (MIXER_MIN_STRIP_W * s).round();
+    let max_strip_w = (MIXER_MAX_STRIP_W * s).round();
+    let fallback_min_w = (64.0 * s).round();
     let safe_w = if area_w.is_finite() {
         area_w.max(0.0)
     } else {
         0.0
     };
     let can_pin_master =
-        has_master && total_channels >= 2 && safe_w >= 2.0 * MIXER_MIN_STRIP_W + MASTER_DIVIDER_W;
-    let bank_slots = mixer_bank_capacity_for_width(safe_w, total_channels, has_master);
+        has_master && total_channels >= 2 && safe_w >= 2.0 * min_strip_w + MASTER_DIVIDER_W;
+    let bank_slots = mixer_bank_capacity_for_width(safe_w / s, total_channels, has_master);
 
     if can_pin_master {
         let bank_len = total_channels - 1;
@@ -85,7 +90,7 @@ pub fn compute_strip_layout(
             let unscrolled_w = (safe_w - MASTER_DIVIDER_W).max(0.0);
             let gaps = bank_len.saturating_sub(1) as f32 * STRIP_GAP;
             let fit_w = (unscrolled_w - gaps) / total_channels as f32;
-            let strip_w = fit_w.clamp(MIXER_MIN_STRIP_W, MIXER_MAX_STRIP_W);
+            let strip_w = fit_w.clamp(min_strip_w, max_strip_w);
             let master_x = area_x + safe_w - strip_w;
             let divider_x = master_x - MASTER_DIVIDER_W;
             return MixerStripLayout {
@@ -108,10 +113,10 @@ pub fn compute_strip_layout(
             OVERFLOW_RAIL_W
         };
         let chrome_w = 2.0 * (rail_w + OVERFLOW_RAIL_GAP) + MASTER_DIVIDER_W;
-        let avail = (safe_w - chrome_w).max(MIXER_MIN_STRIP_W);
+        let avail = (safe_w - chrome_w).max(min_strip_w);
         let gaps = bank_slots.saturating_sub(1) as f32 * STRIP_GAP;
         let fit_w = (avail - gaps) / (bank_slots + 1) as f32;
-        let strip_w = fit_w.clamp(64.0, MIXER_MAX_STRIP_W);
+        let strip_w = fit_w.clamp(fallback_min_w, max_strip_w);
         let left_rail_x = area_x;
         let bank_x = left_rail_x + rail_w + OVERFLOW_RAIL_GAP;
         let master_x = area_x + safe_w - strip_w;
@@ -137,7 +142,7 @@ pub fn compute_strip_layout(
     if !bank_overflows {
         let gaps = bank_len.saturating_sub(1) as f32 * STRIP_GAP;
         let fit_w = (safe_w - gaps) / bank_len as f32;
-        let strip_w = fit_w.clamp(64.0, MIXER_MAX_STRIP_W).min(safe_w);
+        let strip_w = fit_w.clamp(fallback_min_w, max_strip_w).min(safe_w);
         return MixerStripLayout {
             master_pinned: false,
             bank_overflows: false,
@@ -158,10 +163,10 @@ pub fn compute_strip_layout(
         OVERFLOW_RAIL_W
     };
     let chrome_w = 2.0 * (rail_w + OVERFLOW_RAIL_GAP);
-    let avail = (safe_w - chrome_w).max(64.0);
+    let avail = (safe_w - chrome_w).max(fallback_min_w);
     let gaps = bank_slots.saturating_sub(1) as f32 * STRIP_GAP;
     let fit_w = (avail - gaps) / bank_slots as f32;
-    let strip_w = fit_w.clamp(64.0, MIXER_MAX_STRIP_W).min(avail);
+    let strip_w = fit_w.clamp(fallback_min_w, max_strip_w).min(avail);
     let left_rail_x = area_x;
     let bank_x = left_rail_x + rail_w + OVERFLOW_RAIL_GAP;
     let right_rail_x = area_x + safe_w - rail_w;
@@ -398,7 +403,13 @@ pub fn draw_mixer_with_scroll(
         .channels
         .last()
         .is_some_and(|c| c.role == MixerRole::Master);
-    let pre_layout = compute_strip_layout(0.0, est_inner_w, view.channels.len(), has_master);
+    let pre_layout = compute_strip_layout(
+        0.0,
+        est_inner_w,
+        view.channels.len(),
+        has_master,
+        theme.ui_scale(),
+    );
     let (pre_bank_len, pre_first, pre_shown) =
         resolve_bank_window(view, &pre_layout, bank_follow_selection);
     let badge = if pre_layout.bank_overflows && pre_shown > 0 {
@@ -451,6 +462,7 @@ pub fn draw_mixer_with_scroll(
             strips_area.w,
             view.channels.len(),
             has_master,
+            theme.ui_scale(),
         );
         let (bank_len, first, shown_bank) =
             resolve_bank_window(view, &layout, bank_follow_selection);
@@ -1723,7 +1735,7 @@ mod tests {
 
         // 1. Standard Mix split width (1060px): 13 bank + pinned Master overflows -> 9 bank + Master + `<` & `>` rails.
         let area = Rect::new(0.0, 0.0, 1075.0, 400.0);
-        let layout_a = compute_strip_layout(0.0, 1060.0, 14, true);
+        let layout_a = compute_strip_layout(0.0, 1060.0, 14, true, 1.0);
         assert!(layout_a.master_pinned);
         assert!(layout_a.bank_overflows);
         assert_eq!(layout_a.bank_slots, 9);
@@ -1797,7 +1809,7 @@ mod tests {
         );
 
         // 2. Small 4-channel project caps strips at MIXER_MAX_STRIP_W (112px) without ballooning.
-        let small = compute_strip_layout(0.0, 1060.0, 4, true);
+        let small = compute_strip_layout(0.0, 1060.0, 4, true, 1.0);
         assert!(small.master_pinned && !small.bank_overflows);
         assert!((small.strip_w - MIXER_MAX_STRIP_W).abs() < 0.01);
         assert!((small.master_x - (1060.0 - MIXER_MAX_STRIP_W)).abs() < 0.01);

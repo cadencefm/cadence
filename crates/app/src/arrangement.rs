@@ -794,4 +794,216 @@ impl App {
         self.show_detail(Detail::Instrument(note.instrument));
         Ok(Outcome::default())
     }
+
+    /// Resolve a bar-aligned `(start_step, length_steps)` span for zero-modal placement creation
+    /// at `step` on the arrangement timeline.
+    fn resolve_quick_placement_span(&self, step: u32) -> (u32, u32) {
+        let project = self.doc.project();
+        let span = project.bar_map().bar_at_step(u64::from(step));
+        let bar_start = span.start_step as u32;
+        let bar_len = span.length_steps.max(1);
+        if let Some((inst, sec)) = project.instance_at(u64::from(bar_start)) {
+            let sec_end = inst.start_step.saturating_add(sec.length_steps);
+            let remaining = sec_end.saturating_sub(bar_start);
+            let clamped = remaining.min(bar_len.saturating_mul(4)).max(bar_len);
+            (bar_start, clamped)
+        } else {
+            (bar_start, bar_len)
+        }
+    }
+
+    /// Directly create a fresh bar-length `Notes` material and place it on `lane_id` at the bar
+    /// containing `step` in one atomic undo commit, focusing it in the Pattern Lens.
+    pub(crate) fn create_and_place_pattern_on_lane(
+        &mut self,
+        lane_id: Id,
+        step: u32,
+    ) -> Result<Outcome> {
+        let lane_name = self.lane(lane_id).context("Lane missing")?.name.clone();
+        let (start_step, length_steps) = self.resolve_quick_placement_span(step);
+        let length_steps_node = self
+            .doc
+            .project()
+            .time_signature_at(u64::from(start_step))
+            .steps_per_bar()
+            .max(1) as u32;
+        let name = crate::unique_name_in(
+            &format!("{lane_name} clip"),
+            self.doc.project().nodes.iter().filter_map(Node::name_str),
+        );
+        let ids = self.doc.fresh_ids(2)?;
+        let (node_id, placement_id) = (ids[0], ids[1]);
+        let placement = Placement {
+            id: placement_id,
+            node: node_id,
+            start_step: start_step as i32,
+            length_steps,
+            phase: PhaseMode::Song,
+            offset_steps: 0,
+            context: ContextMode::Follow,
+            voice: VoiceSlots::default(),
+            exceptions: Vec::new(),
+        };
+        let out = self.commit(
+            vec![
+                Edit::PutNode {
+                    node: Node::named(
+                        node_id,
+                        name.clone(),
+                        NodeBody::Notes {
+                            length_steps: length_steps_node,
+                            events: Vec::new(),
+                        },
+                    ),
+                },
+                Edit::PutPlacement {
+                    lane: lane_id,
+                    placement,
+                },
+            ],
+            format!("Created and placed '{name}' on '{lane_name}'"),
+        )?;
+        if let Some(pat_tile) = self.find_follow_tile(layout::DeckKind::Pattern) {
+            self.stash_focused();
+            if self.layout.set_focus(pat_tile) {
+                self.load_focused();
+            }
+        } else {
+            self.show_workspace(Workspace::Pattern);
+        }
+        self.selected_lane = Some(lane_id);
+        self.selected_placement = Some(placement_id);
+        self.selected_node = Some(node_id);
+        self.arrange_ui.step = start_step;
+        self.scope = EditScope::Definition;
+        self.cursor = 0;
+        self.sync_kit_octave_for_node(node_id, EditScope::Definition, true);
+        self.sync_view();
+        self.status = format!("Created '{name}' on '{lane_name}' · Cmd/Ctrl+Z undoes");
+        Ok(out)
+    }
+
+    /// Directly place an existing `Notes` material `node_id` onto `lane_id` at the bar containing
+    /// `step` in one atomic undo commit.
+    pub(crate) fn place_existing_node_on_lane(
+        &mut self,
+        lane_id: Id,
+        node_id: Id,
+        step: u32,
+    ) -> Result<Outcome> {
+        let lane_name = self.lane(lane_id).context("Lane missing")?.name.clone();
+        let node_name = self
+            .node(node_id)
+            .context("Material node missing")?
+            .display_name();
+        let (start_step, length_steps) = self.resolve_quick_placement_span(step);
+        let ids = self.doc.fresh_ids(1)?;
+        let placement_id = ids[0];
+        let placement = Placement {
+            id: placement_id,
+            node: node_id,
+            start_step: start_step as i32,
+            length_steps,
+            phase: PhaseMode::Song,
+            offset_steps: 0,
+            context: ContextMode::Follow,
+            voice: VoiceSlots::default(),
+            exceptions: Vec::new(),
+        };
+        let out = self.commit(
+            vec![Edit::PutPlacement {
+                lane: lane_id,
+                placement,
+            }],
+            format!("Placed '{node_name}' on '{lane_name}'"),
+        )?;
+        self.selected_lane = Some(lane_id);
+        self.selected_placement = Some(placement_id);
+        self.selected_node = Some(node_id);
+        self.arrange_ui.step = start_step;
+        self.sync_view();
+        self.status = format!("Placed '{node_name}' on '{lane_name}' · Cmd/Ctrl+Z undoes");
+        Ok(out)
+    }
+
+    /// Directly add a new Audio channel + starter Synth Rack + Arrangement Lane in one atomic
+    /// undo commit (zero-modal `+ Lane` action).
+    pub(crate) fn quick_add_lane(&mut self) -> Result<Outcome> {
+        let project = self.doc.project();
+        ensure!(
+            project.lanes.len() < cadence_core::material::MAX_LANES,
+            "Lane limit reached ({})",
+            cadence_core::material::MAX_LANES
+        );
+        ensure!(
+            project.instruments.len() < cadence_core::material::MAX_INSTRUMENTS,
+            "Instrument limit reached ({})",
+            cadence_core::material::MAX_INSTRUMENTS
+        );
+        let base_idx = project.lanes.len() + 1;
+        let lane_name = crate::unique_name_in(
+            &format!("Track {base_idx}"),
+            project.lanes.iter().map(|l| l.name.as_str()),
+        );
+        let inst_name = crate::unique_name_in(
+            &format!("{lane_name} Synth"),
+            project.instruments.iter().map(|i| i.name.as_str()),
+        );
+        let ch_name = crate::unique_name_in(
+            &lane_name,
+            project.mixer.channels.iter().map(|c| c.name.as_str()),
+        );
+        let ids = self.doc.fresh_ids(3)?;
+        let (ch_id, inst_id, lane_id) = (ids[0], ids[1], ids[2]);
+        let rack =
+            cadence_core::rack::RackPatch::from_template(cadence_core::rack::RackTemplate::Synth);
+        let out = self.commit(
+            vec![
+                Edit::CreateChannel {
+                    channel: Channel::new(ch_id, ChannelKind::Audio, ch_name),
+                },
+                Edit::CreateInstrument {
+                    instrument: InstrumentInstance {
+                        id: inst_id,
+                        name: inst_name,
+                        rack,
+                        channel: ch_id,
+                    },
+                },
+                Edit::PutLane {
+                    lane: Lane {
+                        id: lane_id,
+                        name: lane_name.clone(),
+                        instrument: inst_id,
+                        voice: VoiceSlots::default(),
+                        launch: Vec::new(),
+                        placements: Vec::new(),
+                    },
+                },
+            ],
+            format!("Added lane '{lane_name}'"),
+        )?;
+        self.selected_lane = Some(lane_id);
+        self.selected_instrument = Some(inst_id);
+        self.selected_channel = ChannelRef::Channel(ch_id);
+        self.selected_placement = None;
+        self.sync_view();
+        self.status = format!("Added '{lane_name}' · Double-click lane to create a pattern");
+        Ok(out)
+    }
+
+    fn find_follow_tile(&self, kind: layout::DeckKind) -> Option<layout::TileId> {
+        self.layout
+            .visible()
+            .into_iter()
+            .find(|&id| {
+                self.layout.deck(id).is_some_and(|d| d.kind == kind) && !self.layout.is_pinned(id)
+            })
+            .or_else(|| {
+                self.layout
+                    .visible()
+                    .into_iter()
+                    .find(|&id| self.layout.deck(id).is_some_and(|d| d.kind == kind))
+            })
+    }
 }

@@ -297,7 +297,7 @@ fn preset_browser_category_filtering_live_preview_zero_undo_esc_single_undo_ente
     app.press_keys(["Esc"]).unwrap();
 
     // 8. Contextual `r` on Instrument deck renames focused Quick Pin on `QUICK` rows,
-    //    and opens modal WorkflowKind::RenameInstrument on module / routing rows!
+    //    and opens lightweight single-line InlineRename (`VALUE ENTRY`) on module / routing rows!
     app.press_keys(["r"]).unwrap();
     assert_eq!(app.mode_name(), "VALUE ENTRY");
     app.press_keys(["Esc"]).unwrap();
@@ -308,15 +308,22 @@ fn preset_browser_category_filtering_live_preview_zero_undo_esc_single_undo_ente
         .expect("non-QUICK control row");
     app.set_control_cursor(non_pin_idx);
     app.press_keys(["r"]).unwrap();
-    assert_eq!(app.mode_name(), "WORKFLOW");
-    let draft = app.authoring_view().expect("RenameInstrument draft");
-    assert_eq!(draft.title, "RENAME INSTRUMENT");
+    assert_eq!(app.mode_name(), "VALUE ENTRY");
+    let vi = match crate::common::snap_view(&app).overlay {
+        Some(OverlayView::ValueInput(v)) => v,
+        other => panic!("expected lightweight InlineRename ValueInput, got {other:?}"),
+    };
+    assert!(
+        vi.title.starts_with("Rename Instrument"),
+        "expected Rename Instrument inline popover title, got {:?}",
+        vi.title
+    );
     // Empty name is rejected by shared 1–80 validation.
     send_key(&mut app, KeyCode::Char('u'), KeyModifiers::CONTROL);
     app.press_keys(["Enter"]).unwrap();
     assert_eq!(
         app.mode_name(),
-        "WORKFLOW",
+        "VALUE ENTRY",
         "Empty instrument name must be rejected"
     );
     app.press_keys([

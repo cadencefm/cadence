@@ -215,6 +215,11 @@ pub enum PointerOp {
     ToggleLaneSolo {
         lane_id: Id,
     },
+    CreateAndPlacePatternAt {
+        lane_id: Id,
+        step: u32,
+    },
+    QuickAddLane,
     SelectArrangePlacement {
         lane_id: Id,
         placement_id: Id,

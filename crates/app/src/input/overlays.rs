@@ -1,8 +1,8 @@
 //! Modal overlay and line-editor key handlers (`Search`, `Help`, `Settings`, `Inspect`,
-//! `Assets`, `Tutorial`, `Confirm`) driven by declarative tables in [`crate::keymap`].
+//! `Assets`, `Confirm`) driven by declarative tables in [`crate::keymap`].
 use super::*;
 use crate::commands::{
-    self as keymap, ConfirmVerb, HelpVerb, InspectVerb, OverlaySubMode, SettingsVerb, TutorialVerb,
+    self as keymap, ConfirmVerb, HelpVerb, InspectVerb, OverlaySubMode, SettingsVerb,
 };
 
 impl App {
@@ -353,28 +353,6 @@ impl App {
             }
             InspectVerb::PageDown => {
                 self.help_ui.overlay_scroll = (self.help_ui.overlay_scroll + 12).min(max_scroll);
-            }
-        }
-        Ok(Outcome::default())
-    }
-
-    pub(super) fn handle_tutorial_overlay(&mut self, key: KeyEvent) -> Result<Outcome> {
-        let Some(binding) = keymap::resolve_tutorial_binding(key.code) else {
-            return Ok(Outcome::default());
-        };
-        if key.kind == KeyEventKind::Repeat && !binding.repeatable {
-            return Ok(Outcome::default());
-        }
-        match binding.verb {
-            TutorialVerb::NextLesson => {
-                self.help_ui.tutorial_step =
-                    (self.help_ui.tutorial_step + 1).min(TUTORIAL.len().saturating_sub(1));
-            }
-            TutorialVerb::PrevLesson => {
-                self.help_ui.tutorial_step = self.help_ui.tutorial_step.saturating_sub(1);
-            }
-            TutorialVerb::TryCommand => {
-                self.open_palette(TUTORIAL[self.help_ui.tutorial_step].2.into());
             }
         }
         Ok(Outcome::default())

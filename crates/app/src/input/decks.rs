@@ -111,7 +111,9 @@ impl App {
             CompositionTarget::Node(id) => {
                 Draft::edit(self.doc.project(), id).and_then(|draft| self.begin_authoring(draft))
             }
-            CompositionTarget::Lane(id) => self.begin_workflow(WorkflowKind::RenameLane(id)),
+            CompositionTarget::Lane(id) => {
+                self.begin_rename_entity(value_editor::RenameEntity::Lane(id))
+            }
             _ => return None,
         })
     }

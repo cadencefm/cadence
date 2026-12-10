@@ -135,7 +135,7 @@ fn draw_single_pod(
             theme.dimmed(theme.surface.canvas, 0.88),
         )
         .with_radius(theme.radii.panel)
-        .with_border(theme.border.subtle, 1.0),
+        .with_border(theme.border.hairline, 1.0),
     );
     let inner = rect.inset(5.0, 4.0);
     if inner.is_empty() {
@@ -271,7 +271,7 @@ fn draw_routing_sidebar_pod(
             theme.dimmed(theme.surface.canvas, 0.90),
         )
         .with_radius(theme.radii.panel)
-        .with_border(theme.subtle_border(theme.accent.modulation), 1.0),
+        .with_border(theme.border.hairline, 1.0),
     );
     let inner = rect.inset(6.0, 5.0);
     if inner.is_empty() {
@@ -417,10 +417,10 @@ pub(super) fn draw_rack_quick_strip(
         return;
     }
 
-    let gap = 6.0;
-    let show_out = !rack.quick_out_controls.is_empty() && area.w >= 340.0;
+    let gap = theme.scale_px(6.0).max(4.0);
+    let show_out = !rack.quick_out_controls.is_empty() && area.w >= theme.scale_px(320.0);
     let out_w = if show_out {
-        (area.w * 0.13).clamp(80.0, 124.0)
+        (area.w * 0.14).clamp(theme.scale_px(76.0), theme.scale_px(124.0))
     } else {
         0.0
     };
@@ -432,7 +432,7 @@ pub(super) fn draw_rack_quick_strip(
     let cards_area = Rect::new(area.x, area.y, cards_area_w, area.h);
 
     let total_cards = rack.quick_cards.len();
-    let min_card_w = 152.0;
+    let min_card_w = theme.scale_px(152.0).clamp(128.0, 210.0);
     let fit_cards =
         (((cards_area.w + gap) / (min_card_w + gap)).floor() as usize).clamp(1, total_cards);
     let overflows = total_cards > fit_cards;
@@ -508,14 +508,14 @@ fn draw_quick_module_card(
     theme: &Theme,
 ) {
     let accent: Color = module_tag_accent(card.kind, theme);
+    // Quiet resting frame: neutral hairline border + crisp 2px colored top accent rule.
     dl.quad_full(
         rect,
         QuadStyle::gradient(theme.surface.elevated, theme.surface.recessed)
             .with_radius(theme.radii.panel)
-            .with_border(theme.dimmed(accent, 0.44), 1.0),
+            .with_border(theme.border.hairline, 1.0),
     );
     draw_glass_top_sheen(dl, rect, theme.radii.panel, theme.glass.highlight);
-    // Colored top category accent rule along the module card crown.
     dl.rounded(
         Rect::new(rect.x + 6.0, rect.y + 1.0, (rect.w - 12.0).max(8.0), 2.0),
         theme.dimmed(accent, 0.82),
@@ -528,7 +528,7 @@ fn draw_quick_module_card(
     }
     dl.with_clip(inner, |dl| {
         // 1. Clickable module header bar (switches focus directly into that module's focused tab!).
-        let hdr_h = 20.0_f32.min(inner.h);
+        let hdr_h = theme.scale_px(20.0).clamp(17.0, 26.0).min(inner.h);
         let (hdr, body) = inner.split_top(hdr_h);
         dl.push_hit_rect(hdr, HitTarget::Rack(RackHit::ModulePill(card.pill_slot)));
 

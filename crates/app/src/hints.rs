@@ -48,9 +48,8 @@ pub(crate) fn normal_hints_for_scope(
             ("V / Q", "lens / pie"),
         ],
         NormalScope::PatternNotes => vec![
-            ("Click / Drag", "note / move"),
-            ("C / Mid-Click", "Phrase Bloom"),
-            ("i", "step insert"),
+            ("Click / Drag", "note / gate"),
+            ("Mid-Click", "Phrase Bloom"),
             ("E / 0", "exact / reset"),
             ("D / X", "fork / del"),
             ("A", "audition"),
@@ -318,10 +317,6 @@ pub(crate) fn inspect_overlay_hints(assets: bool) -> Vec<(&'static str, &'static
     }
 }
 
-pub(crate) fn tutorial_overlay_hints() -> Vec<(&'static str, &'static str)> {
-    vec![("↑/↓", "lesson"), ("Enter", "try action"), ("Esc", "back")]
-}
-
 pub(crate) fn file_hub_export_hints(editing_export: bool) -> Vec<(&'static str, &'static str)> {
     if editing_export {
         vec![
@@ -338,59 +333,6 @@ pub(crate) fn file_hub_export_hints(editing_export: bool) -> Vec<(&'static str, 
 pub(crate) fn file_hub_save_hints() -> Vec<(&'static str, &'static str)> {
     vec![("Enter", "run"), ("e", "edit path")]
 }
-
-pub const TUTORIAL: &[(&str, &str, &str)] = &[
-    (
-        "1 · Material before sound",
-        "Press 2 to open the Pattern deck and sculpt notes, rhythms, and value curves directly with the mouse or Phrase Bloom (C).",
-        "Open Pattern Deck",
-    ),
-    (
-        "2 · Author reusable nodes",
-        "Press C (or Cmd/Ctrl+N, or ` for the Action Palette) to create Notes, Rhythm, Values, or Euclidean material nodes.",
-        "New Node",
-    ),
-    (
-        "3 · Retain the relationship",
-        "Open the Action Palette (`) or Q target pie to derive or wrap a node (follow harmony, mask rhythm, swing, arp, transpose, velocity, control).",
-        "Derive Node",
-    ),
-    (
-        "4 · Give a sound a destination",
-        "Press 3 to open the Rack Instrument deck or create a unified Rack instrument (Synth, Sampler, Kit, or Modular) with its own Audio channel.",
-        "New Instrument",
-    ),
-    (
-        "5 · Bind a lane to an instrument",
-        "Create an arrangement Lane with its instrument, voice knobs, placements, and launch slots.",
-        "New Lane",
-    ),
-    (
-        "6 · Schedule material on the timeline",
-        "Place a Node onto a Lane and inspect its polyrhythmic phase ring in the Conductor Orbit stage.",
-        "Place Node on Arrangement",
-    ),
-    (
-        "7 · Create a placed lane in one step",
-        "Create a Node, Instrument, Lane, and Arrangement placement together in one workflow.",
-        "New Placed Lane",
-    ),
-    (
-        "8 · Listen and inspect",
-        "Space plays the song (Shift+Space plays from hovered bar). Inspect Node Dependencies reveals upstream sources and consumers.",
-        "Inspect Node Dependencies",
-    ),
-    (
-        "9 · Shape song properties",
-        "Press Cmd/Ctrl+I (or G pie → Song Props) to adjust Title, BPM, Key, Scale, Length, End Rule, and Live Timing on the undo stack.",
-        "Song Properties",
-    ),
-    (
-        "10 · Save the relationships",
-        "The project stores nodes, transforms, lanes, and placements—not expanded phrase banks. Press Cmd/Ctrl+S or open File Hub (Cmd/Ctrl+F).",
-        "Save Project / Save As / Bundle",
-    ),
-];
 
 impl App {
     pub fn mode_name(&self) -> &'static str {
@@ -417,12 +359,10 @@ impl App {
             Some(ActiveOverlay::FileHub(_)) => "FILES",
             Some(ActiveOverlay::Inspect) => "INSPECT",
             Some(ActiveOverlay::Assets) => "ASSETS",
-            Some(ActiveOverlay::Tutorial) => "TUTORIAL",
             Some(ActiveOverlay::ArrangementInspect) => "EVENT PROVENANCE",
             None => match self.input.workspace_mode {
                 WorkspaceMode::Normal if self.is_compose_halo_active() => "COMPOSE",
                 WorkspaceMode::Normal => "STUDIO",
-                WorkspaceMode::Insert => "STEP INSERT",
                 WorkspaceMode::Jam => "JAM",
             },
         }
@@ -430,7 +370,7 @@ impl App {
 
     pub fn mode_badge_tone(&self) -> crate::view::ChromeModeBadgeTone {
         use crate::radial::RadialLeader;
-        use crate::state::{ActiveOverlay, WorkspaceMode};
+        use crate::state::ActiveOverlay;
         use crate::view::{ChromeModeBadgeTone, UiModeKind};
 
         match self.ui_mode_kind() {
@@ -447,9 +387,6 @@ impl App {
                     | ActiveOverlay::SongProperties(_)
                     | ActiveOverlay::Search { .. },
                 ) => ChromeModeBadgeTone::CommandModal,
-                None if self.input.workspace_mode == WorkspaceMode::Insert => {
-                    ChromeModeBadgeTone::StepInsert
-                }
                 _ => ChromeModeBadgeTone::Focus,
             },
         }
@@ -715,7 +652,6 @@ impl App {
             }
             Some(ActiveOverlay::Inspect) => inspect_overlay_hints(false),
             Some(ActiveOverlay::Assets) => inspect_overlay_hints(true),
-            Some(ActiveOverlay::Tutorial) => tutorial_overlay_hints(),
             Some(ActiveOverlay::Picker(_)) => vec![
                 ("type", "filter"),
                 ("↑/↓", "select"),
@@ -758,14 +694,6 @@ impl App {
                     ]);
                     hints
                 }
-                WorkspaceMode::Insert => vec![
-                    ("1–8", "degree"),
-                    ("z–,", "piano notes"),
-                    ("Shift", "accent"),
-                    ("</>", "octave"),
-                    (".", "rest"),
-                    ("Esc", "studio"),
-                ],
                 WorkspaceMode::Normal if self.is_compose_halo_active() => phrase_bloom_hints(),
                 WorkspaceMode::Normal if self.staging.is_some() => vec![
                     ("Alt+Enter", "fire"),

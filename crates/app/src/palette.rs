@@ -151,7 +151,6 @@ enum PaletteAction {
     SetTheme(ThemeId),
     OpenHelp,
     OpenAssets,
-    OpenTutorial,
     Quit,
     Undo,
     Redo,
@@ -251,7 +250,6 @@ impl PaletteAction {
             Op::SetTheme(theme) => Self::SetTheme(theme),
             Op::OpenHelp => Self::OpenHelp,
             Op::OpenAssets => Self::OpenAssets,
-            Op::OpenTutorial => Self::OpenTutorial,
             Op::Quit => Self::Quit,
             Op::Undo => Self::Undo,
             Op::Redo => Self::Redo,
@@ -1472,17 +1470,7 @@ impl App {
 
         let idx = state.cursor.min(entries.len().saturating_sub(1));
         let action = entries[idx].action.clone();
-        let had_tutorial = self.overlays.has_tutorial_in_stack();
-        let result = self.execute_palette_action(action);
-        if had_tutorial {
-            if let Ok(ref out) = result {
-                if !out.quit {
-                    self.help_ui.tutorial_step =
-                        (self.help_ui.tutorial_step + 1).min(TUTORIAL.len().saturating_sub(1));
-                }
-            }
-        }
-        result
+        self.execute_palette_action(action)
     }
 
     pub(crate) fn move_palette_cursor(&mut self, delta: isize) {
@@ -1523,7 +1511,7 @@ impl App {
                     .active_instrument()
                     .or(self.selected_instrument)
                     .context("Select an instrument to rename")?;
-                self.begin_workflow(WorkflowKind::RenameInstrument(id))
+                self.begin_rename_entity(value_editor::RenameEntity::Instrument(id))
             }
             PaletteAction::DeleteInstrument => {
                 let id = self
@@ -1536,7 +1524,7 @@ impl App {
                 let ChannelRef::Channel(id) = self.selected_channel else {
                     bail!("Master channel cannot be renamed");
                 };
-                self.begin_workflow(WorkflowKind::RenameChannel(id))
+                self.begin_rename_entity(value_editor::RenameEntity::Channel(id))
             }
             PaletteAction::RenameEffect => {
                 let id = match self.detail {
@@ -1563,11 +1551,11 @@ impl App {
                     }),
                 }
                 .context("Select or open an effect to rename")?;
-                self.begin_workflow(WorkflowKind::RenameEffect(id))
+                self.begin_rename_entity(value_editor::RenameEntity::Effect(id))
             }
             PaletteAction::RenameNode => {
                 let id = self.selected_node.context("Select a node to rename")?;
-                self.begin_authoring(Draft::edit(self.doc.project(), id)?)
+                self.begin_rename_entity(value_editor::RenameEntity::Node(id))
             }
             PaletteAction::RenameLane => {
                 let id = match self.detail {
@@ -1575,7 +1563,7 @@ impl App {
                     _ => self.selected_lane,
                 }
                 .context("Select a lane to rename")?;
-                self.begin_workflow(WorkflowKind::RenameLane(id))
+                self.begin_rename_entity(value_editor::RenameEntity::Lane(id))
             }
             PaletteAction::ReloadSamples => self.apply(Action::ReloadSamples),
             PaletteAction::ReloadPresets => {
@@ -1876,11 +1864,6 @@ impl App {
             PaletteAction::OpenAssets => {
                 self.help_ui.overlay_scroll = 0;
                 self.open_sheet_overlay(crate::state::ActiveOverlay::Assets);
-                Ok(Outcome::default())
-            }
-            PaletteAction::OpenTutorial => {
-                self.help_ui.tutorial_step = 0;
-                self.open_sheet_overlay(crate::state::ActiveOverlay::Tutorial);
                 Ok(Outcome::default())
             }
             PaletteAction::Quit => Ok(self.request_quit()),

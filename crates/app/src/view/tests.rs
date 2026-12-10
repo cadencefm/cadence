@@ -138,7 +138,7 @@ fn zoom_bindings_adjust_arrange_and_pattern_zoom_with_clamping() {
 }
 
 #[test]
-fn palette_quit_tutorial_resume_and_window_state_persistence() {
+fn palette_quit_overlay_resume_and_window_state_persistence() {
     let mut app = demo_app();
 
     // 1. Quit is directly searchable and executable in Action Palette (dirty-checked).
@@ -171,50 +171,19 @@ fn palette_quit_tutorial_resume_and_window_state_persistence() {
     assert!(!out.quit, "dirty project must confirm before quitting");
     assert!(dirty_app.confirm_prompt().is_some());
 
-    // 2. Tutorial returns cleanly to Mode::Tutorial and advances step after running a lesson.
-    let mut tut = App::new_in_memory(Project::empty(), "tutorial_test.json".into()).unwrap();
-    tut.open_palette_view("tutorial");
-    tut.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
-        .unwrap();
-    assert!(tut.show_tutorial());
-    assert_eq!(tut.help_ui.tutorial_step, 0);
-    // Enter pre-fills Palette with step 1's command; Esc returns to Tutorial on same step.
-    tut.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
-        .unwrap();
-    assert!(tut.palette_view().is_some());
-    tut.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
-        .unwrap();
-    assert!(tut.show_tutorial());
-    assert_eq!(tut.help_ui.tutorial_step, 0);
-    // Running step 1 advances cleanly to step 2 while keeping Tutorial open!
-    tut.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
-        .unwrap();
-    tut.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
-        .unwrap();
-    assert!(tut.show_tutorial());
-    assert_eq!(tut.help_ui.tutorial_step, 1);
-    // Esc with no prior resume_mode returns cleanly to STUDIO.
-    tut.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
-        .unwrap();
-    assert_eq!(tut.mode_name(), "STUDIO");
-
-    // Opening Tutorial from Jam via Palette restores JAM workspace mode on Esc!
+    // 2. Opening Help from Jam restores JAM workspace mode on Esc.
     let mut resume_app = demo_app();
     resume_app.press_keys(["Ctrl+j"]).unwrap();
     assert_eq!(resume_app.mode_name(), "JAM");
-    resume_app.press_keys(["Ctrl+Shift+p"]).unwrap();
-    resume_app.type_text("tutorial").unwrap();
-    resume_app
-        .handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
-        .unwrap();
-    assert_eq!(resume_app.mode_name(), "TUTORIAL");
+    resume_app.press_keys(["?"]).unwrap();
+    assert_eq!(resume_app.mode_name(), "HELP");
     resume_app
         .handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
         .unwrap();
     assert_eq!(
         resume_app.mode_name(),
         "JAM",
-        "Esc in Tutorial must resume JAM when opened from Jam"
+        "Esc in Help must resume JAM when opened from Jam"
     );
 
     // 3. Derived node chips always indicate active source chip without Tabbing.

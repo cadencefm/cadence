@@ -8,11 +8,11 @@ use crate::document::CoalesceKey;
 use crate::drafts::{Draft, WorkflowKind};
 use crate::state::ActiveOverlay;
 use crate::{
-    Action, App, BounceScope, ChainSite, FileHubTab, GraphMode, KeyCode, KeyEvent, KeyEventKind,
-    KeyModifiers, Outcome, StageChoice,
+    value_editor, Action, App, BounceScope, ChainSite, FileHubTab, GraphMode, KeyCode, KeyEvent,
+    KeyEventKind, KeyModifiers, Outcome, StageChoice, Workspace,
 };
 use anyhow::{ensure, Context, Result};
-use cadence_core::material::{Id, Node, NodeBody, TransformOp, MAX_BARS};
+use cadence_core::material::{Id, Launchable, Node, NodeBody, TransformOp, MAX_BARS};
 use cadence_core::midi_map::MidiTarget;
 use cadence_core::mixer::ChannelRef;
 use cadence_core::params::{InstrumentParam, ParamAddress};
@@ -621,6 +621,12 @@ impl App {
             }
 
             // ── Arrange Lane ──
+            RadialCommand::CreateAndPlacePatternOnLane { lane_id } => {
+                self.create_and_place_pattern_on_lane(lane_id, self.arrange_ui.step)
+            }
+            RadialCommand::PlaceExistingOnLane { lane_id } => {
+                self.open_place_existing_on_lane_picker(lane_id, self.arrange_ui.step)
+            }
             RadialCommand::ToggleLaneMute { lane_id } => self.apply(Action::SetLaneMuted {
                 lane: lane_id,
                 muted: !self.effective_lane_muted(lane_id),
@@ -643,7 +649,7 @@ impl App {
                 Ok(Outcome::default())
             }
             RadialCommand::RenameLane { lane_id } => {
-                self.begin_workflow(WorkflowKind::RenameLane(lane_id))
+                self.begin_rename_entity(value_editor::RenameEntity::Lane(lane_id))
             }
             RadialCommand::ToggleFoldSharedLanes => self.toggle_fold_shared_lanes(),
             RadialCommand::DeleteLane { lane_id } => self.request_delete_lane(lane_id),
@@ -658,6 +664,45 @@ impl App {
             RadialCommand::DeleteSection { section_id } => self.request_delete_section(section_id),
 
             // ── Pattern ──
+            RadialCommand::CreateRootMaterial { tile, kind } => {
+                self.create_root_material_in_tile(tile, kind)
+            }
+            RadialCommand::OpenCreateChooser => self.begin_create(),
+            RadialCommand::QuantizePatternNotes {
+                node_id,
+                step,
+                mode,
+            } => self.quantize_pattern_notes(node_id, step, mode),
+            RadialCommand::RenameNode { node_id } => {
+                self.begin_rename_entity(value_editor::RenameEntity::Node(node_id))
+            }
+            RadialCommand::OpenMaterialInPattern { node_id } => {
+                self.select_node(node_id)?;
+                self.show_workspace(Workspace::Pattern);
+                Ok(Outcome::default())
+            }
+            RadialCommand::PlaceMaterialOnSelectedLane { node_id } => {
+                let lane_id = self
+                    .selected_lane
+                    .or_else(|| self.doc.project().lanes.first().map(|l| l.id))
+                    .context("No lane available to place material")?;
+                self.place_existing_node_on_lane(lane_id, node_id, self.arrange_ui.step)
+            }
+            RadialCommand::AddMaterialToLaunch { node_id } => {
+                let lane = self
+                    .doc
+                    .project()
+                    .lanes
+                    .get(self.view_state.bank_lane_idx)
+                    .or_else(|| self.selected_lane.and_then(|id| self.lane(id)))
+                    .or_else(|| self.doc.project().lanes.first())
+                    .map(|l| l.id)
+                    .context("No lane available for launch slot")?;
+                self.apply(Action::AddLaunchable {
+                    lane,
+                    entry: Launchable::new(node_id),
+                })
+            }
             RadialCommand::EditNodeDefinition { node_id } => {
                 Draft::edit(self.doc.project(), node_id).and_then(|d| self.begin_authoring(d))
             }
@@ -686,11 +731,6 @@ impl App {
                 } else {
                     self.start_audition(node_id, None)
                 }
-            }
-            RadialCommand::EnterStepInsert => {
-                self.view_state.pattern_compose.active = false;
-                self.view_state.pattern_compose.tuplet_split_prompt = false;
-                self.enter_step_insert()
             }
             RadialCommand::TogglePatternGhosts => Ok(self.toggle_pattern_ghosts()),
             RadialCommand::PatternVoicing { op } => self.apply_phrase_voicing_op(op),
@@ -835,7 +875,7 @@ impl App {
                 self.reorder_effect_in_channel(device_id, delta)
             }
             RadialCommand::MoveEffectChannel { device_id } => {
-                self.begin_workflow(WorkflowKind::MoveEffect(device_id))
+                self.open_move_effect_channel_picker(device_id)
             }
             RadialCommand::ShowModLinks => self.open_focused_links_menu(),
             RadialCommand::AddEffect { channel, kind } => self.apply(Action::AddEffect {
@@ -1020,7 +1060,7 @@ impl App {
             // ── Macros & Per-Parameter Bindings ──
             RadialCommand::RenameMacro { index } => {
                 self.view_state.macro_cursor = usize::from(index);
-                self.begin_workflow(WorkflowKind::RenameMacro(index))
+                self.begin_rename_entity(value_editor::RenameEntity::Macro(index))
             }
             RadialCommand::MacroAddBinding { index } => {
                 self.view_state.macro_cursor = usize::from(index);

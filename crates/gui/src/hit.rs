@@ -34,6 +34,10 @@ pub enum ChromeHit {
     ModeToggle,
     ClipClear,
     FollowToggle,
+    SongPropsOpen,
+    FileHubOpen,
+    PaletteOpen,
+    HelpOpen,
     PresetPill(WorkspacePreset),
     AddTile,
     MacroBadge,
@@ -82,6 +86,7 @@ pub enum ArrangeHit {
     },
     TimelineBody,
     EmptyCreate,
+    AddLaneButton,
 }
 
 /// Interactive targets inside the Pattern editor deck (Notes, Rhythm, Values, Sources).
@@ -98,13 +103,13 @@ pub enum PatternHit {
     SourceChip { node_id: u64 },
     TreeToggle(TileId),
     TreeNode { tile: TileId, node_id: u64 },
+    NewMaterialButton { tile: TileId },
     BranchButton { tile: TileId, node_id: u64 },
     TransformDial { node_id: u64, param: NodeParam },
     TransformBypass { node_id: u64 },
     TransformModeCycle { node_id: u64 },
     ComposeToggle,
     GhostsToggle,
-    HarmonyOp(u8),
     ComposePetal(usize),
     TupletOption(Option<u8>),
     TupletBackdrop,

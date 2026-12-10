@@ -510,20 +510,22 @@ pub fn draw_arrange_with_zoom_and_scroll(
     }
     dl.with_clip(inner, |dl| {
         let gutter_w = if view.mode == ArrangeView::Roll {
-            56.0
+            theme.scale_px(56.0).clamp(48.0, 84.0)
         } else {
-            (inner.w * 0.18).clamp(124.0, 184.0)
+            (inner.w * 0.18)
+                .clamp(theme.scale_px(124.0), theme.scale_px(192.0))
+                .min(inner.w * 0.34)
         };
         let has_sections = !view.sections.is_empty() && inner.h >= 110.0;
         let any_section_context = view.sections.iter().any(|s| s.context.is_some());
         let sec_h = if !has_sections {
             0.0
         } else if any_section_context && inner.h >= 120.0 {
-            22.0
+            theme.scale_px(22.0).clamp(18.0, 32.0)
         } else {
-            20.0
+            theme.scale_px(20.0).clamp(17.0, 28.0)
         };
-        let ruler_h = 22.0;
+        let ruler_h = theme.scale_px(22.0).clamp(18.0, 32.0);
 
         let (sec_row, rest) = inner.split_top(sec_h);
         let (ruler_row, body) = rest.split_top(ruler_h);

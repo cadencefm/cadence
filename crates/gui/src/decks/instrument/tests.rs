@@ -515,9 +515,17 @@ fn all_twelve_module_visuals_and_three_tabs_emit_balanced_display_lists() {
     assert!(dl_z.base.texts.iter().any(|t| t.text == "BD"));
     assert!(dl_z.base.texts.iter().any(|t| t.text == "CH"));
     assert!(dl_z.base.texts.iter().any(|t| t.text.contains("6m/7c")));
+    // Pinned controls signal with a 4px amber corner indicator dot instead of label-colliding text.
+    let warn_lin = theme.accent.warning_key.to_linear();
     assert!(
-        dl_z.base.texts.iter().any(|t| t.text == "✶"),
-        "pinned controls must render crisp ✶ badge"
+        dl_z.base.quads.iter().any(|q| {
+            q.rect[2] <= 7.0
+                && q.rect[3] <= 7.0
+                && (q.color_top[0] - warn_lin[0]).abs() < 1e-3
+                && (q.color_top[1] - warn_lin[1]).abs() < 1e-3
+                && (q.color_top[2] - warn_lin[2]).abs() < 1e-3
+        }),
+        "pinned controls must render crisp 4px amber corner dot"
     );
     assert_eq!(dl_z.current_clip(), dl_z.viewport);
 
@@ -967,29 +975,30 @@ fn pinned_quick_overview_dry_scope_renders_vertical_deflection_for_live_waveform
     let theme = Theme::cadence_dark();
     let area = Rect::new(0.0, 0.0, 960.0, 520.0);
 
-    let make_view = |wave: Vec<f32>| {
+    // 1. Blank modular rack (no Osc/Filter/Env cards) owns the full stage cleanly with DRY SCOPE.
+    let make_blank_view = |wave: Vec<f32>| {
         base_rack_view(
             RackTab::Panel,
             ModuleVisualView::PinnedOverview {
                 pin_count: 2,
                 freq_high_hz: 20_000.0,
                 freq_axis: FreqAxisView::for_high_hz(20_000.0),
-                osc_label: Some("303 Saw".into()),
-                osc_curve: sample_wave(),
-                filter_label: Some("Diode 303".into()),
-                filter_curve: vec![0.0, -3.0, -12.0, -24.0],
-                filter_base_curve: vec![0.0, -6.0, -18.0, -30.0],
+                osc_label: None,
+                osc_curve: Vec::new(),
+                filter_label: None,
+                filter_curve: Vec::new(),
+                filter_base_curve: Vec::new(),
                 filter_cutoff_norm: 0.45,
-                filter_mod_cutoff_norm: Some(0.62),
-                env_label: Some("Amp Env".into()),
-                env_curve: vec![(0.0, 0.0), (0.05, 1.0), (0.5, 0.8), (1.0, 0.0)],
+                filter_mod_cutoff_norm: None,
+                env_label: None,
+                env_curve: Vec::new(),
                 live_waveform: wave,
             },
         )
     };
 
-    let active_view = make_view(sample_wave());
-    let flat_view = make_view(vec![0.0; 64]);
+    let active_view = make_blank_view(sample_wave());
+    let flat_view = make_blank_view(vec![0.0; 64]);
 
     let mut dl_active = DisplayList::new(area.w, area.h, 1.0);
     draw_instrument(
@@ -1001,6 +1010,7 @@ fn pinned_quick_overview_dry_scope_renders_vertical_deflection_for_live_waveform
         &theme,
     );
     assert_eq!(dl_active.current_clip(), dl_active.viewport);
+    assert!(dl_active.base.texts.iter().any(|t| t.text == "DRY SCOPE"));
 
     let mut dl_flat = DisplayList::new(area.w, area.h, 1.0);
     draw_instrument(
@@ -1013,30 +1023,17 @@ fn pinned_quick_overview_dry_scope_renders_vertical_deflection_for_live_waveform
     );
     assert_eq!(dl_flat.current_clip(), dl_flat.viewport);
 
-    // Pinned module plots now span the full stage width (`x >= area.w * 0.90`), while
-    // DRY SCOPE renders as a compact top-right corner inset whose trace deflects vertically
-    // when live audio is active (`theme.accent.focus`) vs flat (`theme.dimmed(muted, 0.55)`).
-    assert!(
-        dl_flat
-            .base
-            .curve_vertices
-            .iter()
-            .any(|v| v.pos[0] >= area.w * 0.90 && v.pos[1] >= area.h * 0.65),
-        "PinnedOverview module plots must span full width instead of reserving a 25% DRY SCOPE column"
-    );
     let active_col = theme.accent.focus.to_linear();
-    let flat_col = theme.dimmed(theme.text.muted, 0.55).to_linear();
     let color_matches = |c: [f32; 4], target: [f32; 4]| -> bool {
-        (c[0] - target[0]).abs() < 1e-4
-            && (c[1] - target[1]).abs() < 1e-4
-            && (c[2] - target[2]).abs() < 1e-4
-            && (c[3] - target[3]).abs() < 1e-4
+        (c[0] - target[0]).abs() < 1e-3
+            && (c[1] - target[1]).abs() < 1e-3
+            && (c[2] - target[2]).abs() < 1e-3
     };
-    let scope_y_span = |dl: &DisplayList, col: [f32; 4]| -> f32 {
+    let scope_y_span = |dl: &DisplayList| -> f32 {
         let mut min_y = f32::INFINITY;
         let mut max_y = f32::NEG_INFINITY;
         for v in &dl.base.curve_vertices {
-            if v.pos[0] >= area.w * 0.80 && color_matches(v.color, col) {
+            if color_matches(v.color, active_col) {
                 min_y = min_y.min(v.pos[1]);
                 max_y = max_y.max(v.pos[1]);
             }
@@ -1047,11 +1044,44 @@ fn pinned_quick_overview_dry_scope_renders_vertical_deflection_for_live_waveform
             0.0
         }
     };
-    let active_span = scope_y_span(&dl_active, active_col);
-    let flat_span = scope_y_span(&dl_flat, flat_col);
+    let active_span = scope_y_span(&dl_active);
+    let flat_span = scope_y_span(&dl_flat);
     assert!(
         active_span > flat_span + 15.0,
-        "non-zero live_waveform in PINS Quick corner DRY SCOPE inset must deflect vertically (active={active_span:.1}px vs flat={flat_span:.1}px)"
+        "non-zero live_waveform in full-stage DRY SCOPE must deflect vertically (active={active_span:.1}px vs flat={flat_span:.1}px)"
+    );
+
+    // 2. Populated PinnedOverview renders unobstructed full-width module curves with zero floating DRY SCOPE occlusion.
+    let populated = base_rack_view(
+        RackTab::Panel,
+        ModuleVisualView::PinnedOverview {
+            pin_count: 2,
+            freq_high_hz: 20_000.0,
+            freq_axis: FreqAxisView::for_high_hz(20_000.0),
+            osc_label: Some("303 Saw".into()),
+            osc_curve: sample_wave(),
+            filter_label: Some("Diode 303".into()),
+            filter_curve: vec![0.0, -3.0, -12.0, -24.0],
+            filter_base_curve: vec![0.0, -6.0, -18.0, -30.0],
+            filter_cutoff_norm: 0.45,
+            filter_mod_cutoff_norm: Some(0.62),
+            env_label: Some("Amp Env".into()),
+            env_curve: vec![(0.0, 0.0), (0.05, 1.0), (0.5, 0.8), (1.0, 0.0)],
+            live_waveform: sample_wave(),
+        },
+    );
+    let mut dl_pop = DisplayList::new(area.w, area.h, 1.0);
+    draw_instrument(
+        &mut dl_pop,
+        area,
+        &populated,
+        true,
+        UiModeKind::Normal,
+        &theme,
+    );
+    assert!(
+        !dl_pop.base.texts.iter().any(|t| t.text == "DRY SCOPE"),
+        "populated module plots must never be occluded by a floating DRY SCOPE inset"
     );
 }
 
@@ -1324,15 +1354,8 @@ fn filter_and_noise_consume_freq_high_hz_and_env_renders_dense_curve_breakpoints
         "Filter Bode plot must span full stage width (>92% of deck width), got max_x={max_curve_x:.1} on w={:.1}",
         area.w
     );
-    let scope_text = dl_hp
-        .base
-        .texts
-        .iter()
-        .find(|t| t.text == "DRY SCOPE")
-        .expect("corner DRY SCOPE inset");
     assert!(
-        scope_text.rect.x > area.w * 0.75 && scope_text.rect.y < area.h * 0.45,
-        "DRY SCOPE inset must sit in the top-right corner of the plot stage, got {:?}",
-        scope_text.rect
+        !hp_texts.contains(&"DRY SCOPE"),
+        "Filter Bode plot must not be occluded by a floating DRY SCOPE inset"
     );
 }

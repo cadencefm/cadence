@@ -520,13 +520,6 @@ fn direct_left_hand_decks_split_tab_cycle_and_cua_chords_dispatch_cleanly() {
     send(&mut app, KeyCode::Char('+'), cs);
     send(&mut app, KeyCode::Char('-'), ctrl);
     send(&mut app, KeyCode::Char('0'), ctrl);
-    app.set_step_insert_mode().unwrap();
-    assert_eq!(app.mode_name(), "STEP INSERT");
-    send(&mut app, KeyCode::Char('='), ctrl);
-    send(&mut app, KeyCode::Char('-'), ctrl);
-    send(&mut app, KeyCode::Char('0'), ctrl);
-    assert_eq!(app.mode_name(), "STEP INSERT");
-    send(&mut app, KeyCode::Esc, KeyModifiers::NONE);
     assert_eq!(app.mode_name(), "STUDIO");
 }
 

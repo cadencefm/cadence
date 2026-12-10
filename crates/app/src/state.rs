@@ -49,8 +49,6 @@ pub(crate) enum WorkspaceMode {
     /// Modeless studio workspace: all parameters, faders, knobs, handles, clips, and notes are always live.
     #[default]
     Normal,
-    /// Piano-keyboard Pattern step entry (`i` on editable Notes).
-    Insert,
     /// Live performance Jam instrument mode (`G` Pie or `Cmd/Ctrl+J`).
     Jam,
 }
@@ -88,7 +86,6 @@ pub(crate) enum ActiveOverlay {
     Settings,
     Inspect,
     Assets,
-    Tutorial,
 }
 
 /// Hierarchical stack of open overlays (`Radial -> ValueInput`, `Workflow -> Browser`,
@@ -179,63 +176,36 @@ impl OverlayStack {
         }
     }
 
-    /// Open the Sample Browser, nesting cleanly above `Workflow` or `Tutorial` when present.
+    /// Open the Sample Browser, nesting cleanly above `Workflow` when present.
     pub(crate) fn open_browser(&mut self, state: Box<browser::BrowserState>) {
         self.pop_transient_menus();
-        if matches!(
-            self.top(),
-            Some(ActiveOverlay::Workflow { .. } | ActiveOverlay::Tutorial)
-        ) {
+        if matches!(self.top(), Some(ActiveOverlay::Workflow { .. })) {
             self.stack.push(ActiveOverlay::Browser(state));
         } else {
-            self.retain_tutorial_base();
+            self.stack.clear();
             self.stack.push(ActiveOverlay::Browser(state));
         }
     }
 
-    /// Open the Action Palette (`:`), nesting cleanly above `Tutorial` when active.
+    /// Open the Action Palette.
     pub(crate) fn open_palette(&mut self, state: Box<palette::PaletteState>) {
         if matches!(self.top(), Some(ActiveOverlay::Radial(_))) {
             self.stack.pop();
         }
         if let Some(ActiveOverlay::Palette(cur)) = self.top_mut() {
             *cur = state;
-        } else if matches!(self.top(), Some(ActiveOverlay::Tutorial)) {
-            self.stack.push(ActiveOverlay::Palette(state));
         } else {
-            self.retain_tutorial_base();
+            self.stack.clear();
             self.stack.push(ActiveOverlay::Palette(state));
         }
     }
 
     /// Open a top-level modal sheet (`FileHub`, `Settings`, `SongProperties`, `PresetBrowser`,
     /// `GrooveBrowser`, `Create`, `Authoring`, `Workflow`, `Search`, `ArrangementInspect`,
-    /// `Help`, `Inspect`, `Assets`, `Tutorial`), preserving a base `Tutorial` session if active.
+    /// `Help`, `Inspect`, `Assets`).
     pub(crate) fn open_sheet(&mut self, sheet: ActiveOverlay) {
-        if matches!(sheet, ActiveOverlay::Tutorial) {
-            self.stack.clear();
-            self.stack.push(ActiveOverlay::Tutorial);
-            return;
-        }
-        self.retain_tutorial_base();
-        self.stack.push(sheet);
-    }
-
-    fn retain_tutorial_base(&mut self) {
-        let had_tutorial = self
-            .stack
-            .first()
-            .is_some_and(|o| matches!(o, ActiveOverlay::Tutorial));
         self.stack.clear();
-        if had_tutorial {
-            self.stack.push(ActiveOverlay::Tutorial);
-        }
-    }
-
-    pub(crate) fn has_tutorial_in_stack(&self) -> bool {
-        self.stack
-            .iter()
-            .any(|o| matches!(o, ActiveOverlay::Tutorial))
+        self.stack.push(sheet);
     }
 
     pub(crate) fn is_preview_browser(&self) -> bool {
@@ -830,7 +800,7 @@ impl SettingsUiState {
     }
 }
 
-/// Help modal tab/search state, shared overlay scroll cursor, and tutorial step index.
+/// Help modal tab/search state and shared overlay scroll cursor.
 #[derive(Clone, Debug, Default)]
 pub struct HelpUiState {
     pub tab: usize,
@@ -842,7 +812,6 @@ pub struct HelpUiState {
     pub draft_scroll_offset: Option<usize>,
     /// Decoupled list scroll offset for `Picker` sheets.
     pub picker_scroll_offset: Option<usize>,
-    pub tutorial_step: usize,
 }
 
 impl HelpUiState {

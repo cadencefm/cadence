@@ -379,6 +379,7 @@ fn draw_macro_card(
                 bipolar: false,
                 show_inner_cap: false,
                 mod_from_origin: true,
+                rim_dot_only: true,
                 disabled: false,
                 active: slot.configured || slot.selected,
                 accent,

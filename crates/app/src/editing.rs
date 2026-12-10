@@ -1276,6 +1276,187 @@ impl App {
         self.retrack_slot(&events, target_slot);
         Ok(out)
     }
+}
+
+/// Authoritative SPOT step-grid gate quantizer shared between note-tail drag and Quantize actions.
+///
+/// Snaps sub-step gates (`<= 1.0` step) to quarter-step (`0.25`) grid lines (`0.25..=1.0`)
+/// and multi-step gates (`> 1.0` step) to half-step (`0.5`) grid lines (`1.0..=64.0`).
+#[inline]
+pub fn snap_note_gate(raw_gate: f32) -> f32 {
+    let g = raw_gate.clamp(0.05, 64.0);
+    if g <= 1.0 {
+        ((g * 4.0).round() * 0.25).clamp(0.25, 1.0)
+    } else {
+        ((g * 2.0).round() * 0.5).clamp(1.0, 64.0)
+    }
+}
+
+impl App {
+    /// Create a fresh standalone root material (`Notes`, `Rhythm`, or `Values`) in one atomic
+    /// undo commit and focus it inside `tile` (or the focused Pattern tile).
+    pub(crate) fn create_root_material_in_tile(
+        &mut self,
+        tile: Option<crate::layout::TileId>,
+        kind: crate::radial::RootMaterialKind,
+    ) -> Result<Outcome> {
+        use crate::radial::RootMaterialKind;
+        use cadence_core::material::{NodeBody, ValuePoint, ValueUnit};
+        use cadence_core::params::ValueMode;
+
+        let period = self
+            .doc
+            .project()
+            .time_signature_at(0)
+            .steps_per_bar()
+            .max(1) as u32;
+        let (base_name, body) = match kind {
+            RootMaterialKind::Notes => (
+                "Notes",
+                NodeBody::Notes {
+                    length_steps: period,
+                    events: Vec::new(),
+                },
+            ),
+            RootMaterialKind::Rhythm => (
+                "Rhythm",
+                NodeBody::Rhythm {
+                    steps: vec![false; period as usize],
+                },
+            ),
+            RootMaterialKind::Values => (
+                "Curve",
+                NodeBody::Values {
+                    unit: ValueUnit::Normalized,
+                    period,
+                    mode: ValueMode::Ramp,
+                    points: vec![
+                        ValuePoint {
+                            step: 0,
+                            value: 0.25,
+                        },
+                        ValuePoint {
+                            step: (period / 2).max(1),
+                            value: 0.75,
+                        },
+                    ],
+                },
+            ),
+        };
+        let name = crate::unique_name_in(
+            base_name,
+            self.doc.project().nodes.iter().filter_map(Node::name_str),
+        );
+        let prev_max = self.doc.project().max_id();
+        let out = self.apply(Action::CreateNode {
+            name: Some(name.clone()),
+            body,
+        })?;
+        let created_id = self
+            .doc
+            .project()
+            .nodes
+            .iter()
+            .rev()
+            .find(|n| n.id > prev_max)
+            .map(|n| n.id);
+        if let Some(new_id) = created_id {
+            if let Some(tile_id) = tile {
+                self.select_pattern_node_in_tile(tile_id, new_id)?;
+            } else {
+                self.select_node(new_id)?;
+            }
+            self.status = format!("Created '{name}' · Cmd/Ctrl+Z undoes");
+        }
+        Ok(out)
+    }
+
+    /// Quantize note start micro-timing (`offset_ticks -> 0`) and/or note gate length
+    /// (`snap_note_gate`) on the active marquee selection, the focused step (when populated),
+    /// or all notes in `node_id` in one atomic undo commit.
+    pub(crate) fn quantize_pattern_notes(
+        &mut self,
+        node_id: Id,
+        step: usize,
+        mode: crate::radial::QuantizeMode,
+    ) -> Result<Outcome> {
+        use crate::radial::QuantizeMode;
+
+        let Some(node) = self.node(node_id).cloned() else {
+            bail!("Pattern node missing");
+        };
+        let NodeBody::Notes {
+            length_steps,
+            mut events,
+        } = node.body
+        else {
+            bail!("Quantize applies to editable Notes patterns");
+        };
+        let has_multi = self.view_state.pattern_selection.node_id == Some(node_id)
+            && !self.view_state.pattern_selection.selected_notes.is_empty();
+        let step_has_notes = events.iter().any(|ev| ev.step as usize == step);
+
+        let mut changed = 0usize;
+        for ev in &mut events {
+            let selected = if has_multi {
+                let midi = self.editing_midi_of(ev.pitch);
+                self.view_state
+                    .pattern_selection
+                    .selected_notes
+                    .contains(&(ev.step as usize, midi))
+            } else if step_has_notes {
+                ev.step as usize == step
+            } else {
+                true
+            };
+            if !selected {
+                continue;
+            }
+            let mut touched = false;
+            if matches!(mode, QuantizeMode::Start | QuantizeMode::Both) && ev.offset.abs() > 1e-4 {
+                ev.offset = 0.0;
+                touched = true;
+            }
+            if matches!(mode, QuantizeMode::Gate | QuantizeMode::Both) {
+                let snapped = snap_note_gate(ev.gate);
+                if (snapped - ev.gate).abs() > 1e-4 {
+                    ev.gate = snapped;
+                    touched = true;
+                }
+            }
+            if touched {
+                changed += 1;
+            }
+        }
+        if changed == 0 {
+            self.status = "Notes are already quantized to grid".into();
+            return Ok(Outcome::default());
+        }
+        let kind_lbl = match mode {
+            QuantizeMode::Start => "start",
+            QuantizeMode::Gate => "gate",
+            QuantizeMode::Both => "start & gate",
+        };
+        let label = format!(
+            "Quantized {changed} note{} ({kind_lbl})",
+            if changed == 1 { "" } else { "s" }
+        );
+        let out = self.commit(
+            vec![Edit::PutNode {
+                node: Node {
+                    id: node.id,
+                    name: node.name,
+                    body: NodeBody::Notes {
+                        length_steps,
+                        events,
+                    },
+                },
+            }],
+            label.clone(),
+        )?;
+        self.status = format!("{label} · Cmd/Ctrl+Z undoes");
+        Ok(out)
+    }
 
     /// Create a non-destructive child `Apply` or `Variation` branch wired to `node_id` via
     /// `Action::CreateNode`, and inspect it inside `tile` (or the focused Pattern tile).
@@ -2232,12 +2413,15 @@ mod tests {
         assert_eq!(app.pitch_for_midi(67), Pitch::degree(1));
         assert_eq!(app.editing_midi_of(Pitch::degree(1)), 67);
 
-        // In Placement exception scope, typing 'b' (G at octave 4 = MIDI 67) writes a degree-1 exception.
+        // In Placement exception scope, painting G4 (MIDI 67) writes a degree-1 exception.
         app.scope = EditScope::Placement(pl_id);
         app.cursor = 0;
-        app.input.octave = 4;
-        app.handle_insert(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::NONE))
-            .unwrap();
+        app.apply_pointer_op(crate::PointerOp::PaintPatternNote {
+            step: 0,
+            midi: 67,
+            gate: 0.9,
+        })
+        .unwrap();
         let block = app.block(pl_id).unwrap();
         let pl = block.as_play().unwrap();
         let exc = pl

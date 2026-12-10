@@ -23,7 +23,7 @@ fn bank_launchpad_crud_adds_edits_phase_drops_and_immediate_launches() {
     let initial_launch = app.project().lanes[0].launch.len();
     assert!(initial_launch >= 1);
 
-    // `c` opens the Bank Add-Launchable Picker listing existing Notes nodes not yet on lane 0 + `[+] Configure Launch Slot…`.
+    // `c` opens the Bank Add-Launchable Picker listing `+ New Pattern Slot` + existing Notes nodes.
     app.press_keys(["c"]).unwrap();
     assert_eq!(app.mode_name(), "PICK");
     let picker = match snap_view(&app).overlay {
@@ -34,8 +34,8 @@ fn bank_launchpad_crud_adds_edits_phase_drops_and_immediate_launches() {
         picker
             .items
             .iter()
-            .any(|(name, _, _)| name.contains("Configure Launch Slot")),
-        "picker must offer a Configure Launch Slot entry"
+            .any(|(name, _, _)| name.contains("New Notes Pattern")),
+        "picker must offer an instant New Notes Pattern entry"
     );
     // Select first existing Notes node with Enter -> added to lane 0!
     app.press_keys(["Enter"]).unwrap();

@@ -141,6 +141,12 @@ pub enum RadialTarget {
         node_id: Id,
         step: usize,
     },
+    MaterialNode {
+        node_id: Id,
+    },
+    NewMaterial {
+        tile: Option<TileId>,
+    },
     RackModule {
         instrument_id: Id,
         zone_id: u16,
@@ -256,6 +262,22 @@ pub enum BranchPatternPreset {
     Ratchet,
 }
 
+/// Standalone root material type created from the Pattern Material Tree `+ New` radial.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RootMaterialKind {
+    Notes,
+    Rhythm,
+    Values,
+}
+
+/// Scope of note timing/length quantization executed from the Pattern `Notes` radial.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QuantizeMode {
+    Start,
+    Gate,
+    Both,
+}
+
 /// One-click / one-key in-place transforms offered inside the Pattern radial.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PatternQuickTransform {
@@ -319,6 +341,13 @@ pub enum RadialCommand {
     },
 
     // ── Arrange Lane ──
+    /// Quick-place or create material directly on an Arrange lane.
+    CreateAndPlacePatternOnLane {
+        lane_id: Id,
+    },
+    PlaceExistingOnLane {
+        lane_id: Id,
+    },
     ToggleLaneMute {
         lane_id: Id,
     },
@@ -351,6 +380,35 @@ pub enum RadialCommand {
     },
 
     // ── Pattern ──
+    /// Create a fresh standalone root material from the Pattern Material Tree (`+ New`).
+    CreateRootMaterial {
+        tile: Option<TileId>,
+        kind: RootMaterialKind,
+    },
+    /// Open the full create / generator chooser (`C`) for advanced algebra/generators.
+    OpenCreateChooser,
+    /// Quantize note start micro-timing and/or gate lengths to the step grid.
+    QuantizePatternNotes {
+        node_id: Id,
+        step: usize,
+        mode: QuantizeMode,
+    },
+    /// Open lightweight single-line rename popover for a Material node.
+    RenameNode {
+        node_id: Id,
+    },
+    /// Open a Material node in the Pattern Lens from Bank / Material radial.
+    OpenMaterialInPattern {
+        node_id: Id,
+    },
+    /// Place a Material node onto the currently selected Arrange lane at cursor bar.
+    PlaceMaterialOnSelectedLane {
+        node_id: Id,
+    },
+    /// Add a Material node as a launch slot on the currently selected Bank lane.
+    AddMaterialToLaunch {
+        node_id: Id,
+    },
     EditNodeDefinition {
         node_id: Id,
     },
@@ -367,7 +425,6 @@ pub enum RadialCommand {
     AuditionNode {
         node_id: Id,
     },
-    EnterStepInsert,
     TogglePatternGhosts,
     PatternVoicing {
         op: crate::phrase_bloom::PhraseVoicingOp,

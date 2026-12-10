@@ -56,7 +56,7 @@ impl App {
                 self.open_song_properties(crate::song_props::SongPropRow::Feel, false);
                 Ok(Outcome::default())
             }
-            _ => self.begin_workflow(WorkflowKind::RenameLane(id)),
+            _ => self.begin_rename_entity(value_editor::RenameEntity::Lane(id)),
         }
     }
 

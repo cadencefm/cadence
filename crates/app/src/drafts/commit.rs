@@ -864,26 +864,6 @@ impl App {
         plan.validate(self.doc.project())?;
         // Delegate single-action workflows directly to their authoritative SPOT actions.
         match plan {
-            WorkflowPlan::RenameInstrument { instrument, name } => {
-                if let Some(origin) = self.overlays.take_top_origin() {
-                    self.restore_navigation(origin);
-                }
-                let out = self.apply(Action::RenameInstrument {
-                    instrument: *instrument,
-                    name: name.clone(),
-                })?;
-                return self.finish_workflow_action(out);
-            }
-            WorkflowPlan::RenameLane { lane, name } => {
-                if let Some(origin) = self.overlays.take_top_origin() {
-                    self.restore_navigation(origin);
-                }
-                let out = self.apply(Action::RenameLane {
-                    lane: *lane,
-                    name: name.clone(),
-                })?;
-                return self.finish_workflow_action(out);
-            }
             WorkflowPlan::EditLaunchable { lane, entry } => {
                 if let Some(origin) = self.overlays.take_top_origin() {
                     self.restore_navigation(origin);
@@ -922,36 +902,6 @@ impl App {
                 })?;
                 return self.finish_workflow_action(out);
             }
-            WorkflowPlan::RenameChannel { channel, name } => {
-                if let Some(origin) = self.overlays.take_top_origin() {
-                    self.restore_navigation(origin);
-                }
-                let out = self.apply(Action::RenameChannel {
-                    channel: *channel,
-                    name: name.clone(),
-                })?;
-                return self.finish_workflow_action(out);
-            }
-            WorkflowPlan::RenameEffect { device, name } => {
-                if let Some(origin) = self.overlays.take_top_origin() {
-                    self.restore_navigation(origin);
-                }
-                let out = self.apply(Action::RenameEffect {
-                    device: *device,
-                    name: name.clone(),
-                })?;
-                return self.finish_workflow_action(out);
-            }
-            WorkflowPlan::RenameMacro { index, name } => {
-                if let Some(origin) = self.overlays.take_top_origin() {
-                    self.restore_navigation(origin);
-                }
-                let out = self.apply(Action::RenameMacro {
-                    index: *index,
-                    name: name.clone(),
-                })?;
-                return self.finish_workflow_action(out);
-            }
             WorkflowPlan::Effect { channel, kind } => {
                 if let Some(origin) = self.overlays.take_top_origin() {
                     self.restore_navigation(origin);
@@ -960,25 +910,6 @@ impl App {
                     channel: *channel,
                     kind: kind.clone(),
                 })?;
-                return self.finish_workflow_action(out);
-            }
-            WorkflowPlan::MoveEffect {
-                device,
-                channel,
-                position,
-            } => {
-                if let Some(origin) = self.overlays.take_top_origin() {
-                    self.restore_navigation(origin);
-                }
-                let out = self.apply(Action::MoveEffect {
-                    device: *device,
-                    channel: *channel,
-                    position: *position,
-                })?;
-                self.selected_channel = *channel;
-                if matches!(self.detail, Detail::Effect(id) if id == *device) {
-                    self.show_detail(Detail::Effect(*device));
-                }
                 return self.finish_workflow_action(out);
             }
             WorkflowPlan::Send {
@@ -1083,26 +1014,6 @@ impl App {
             WorkflowPlan::Lane(l) => {
                 builder.lane(l);
                 format!("Created lane '{}'", l.name)
-            }
-            WorkflowPlan::AddLaunchable {
-                lane,
-                node,
-                phase,
-                offset_steps,
-            } => {
-                let node_id = builder.node(node);
-                builder.selected.node = Some(node_id);
-                builder.selected.lane = Some(*lane);
-                builder.edits.push(Edit::AddLaunchable {
-                    lane: *lane,
-                    entry: Launchable {
-                        node: node_id,
-                        phase: *phase,
-                        offset_steps: *offset_steps,
-                    },
-                });
-                let lane_name = self.lane(*lane).map_or("Lane", |l| l.name.as_str());
-                format!("Added launch slot to '{lane_name}'")
             }
             WorkflowPlan::Place(p) | WorkflowPlan::PlacedLane(p) => {
                 builder.placement(p);
@@ -1284,15 +1195,9 @@ impl App {
                     format!("Created modulation {name}")
                 }
             }
-            WorkflowPlan::RenameInstrument { .. }
-            | WorkflowPlan::RenameLane { .. }
-            | WorkflowPlan::EditLaunchable { .. }
+            WorkflowPlan::EditLaunchable { .. }
             | WorkflowPlan::FreezeNode { .. }
-            | WorkflowPlan::RenameChannel { .. }
-            | WorkflowPlan::RenameEffect { .. }
-            | WorkflowPlan::RenameMacro { .. }
             | WorkflowPlan::Effect { .. }
-            | WorkflowPlan::MoveEffect { .. }
             | WorkflowPlan::ZoneImportFolder { .. }
             | WorkflowPlan::SavePreset { .. }
             | WorkflowPlan::Bounce { .. }
@@ -1323,23 +1228,6 @@ impl App {
                     | WorkflowPlan::Modulation { .. }
             );
         if stay_in_graph {
-            return Ok(outcome);
-        }
-        if let WorkflowPlan::AddLaunchable { lane, .. } = plan {
-            if let Some(node_id) = selected.node {
-                if let Some(lane_idx) = self.doc.project().lanes.iter().position(|l| l.id == *lane)
-                {
-                    self.view_state.bank_lane_idx = lane_idx;
-                    if let Some(slot_idx) = self.doc.project().lanes[lane_idx]
-                        .launch
-                        .iter()
-                        .position(|e| e.node == node_id)
-                    {
-                        self.view_state.bank_launch_idx = slot_idx;
-                    }
-                }
-                self.sync_bank_part_selection();
-            }
             return Ok(outcome);
         }
         if let Some(id) = selected.placement {

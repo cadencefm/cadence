@@ -186,6 +186,18 @@ pub(super) enum ValueInputTarget {
     SampleToolbar {
         field: SampleToolbarField,
     },
+    RenameEntity(RenameEntity),
+}
+
+/// Entity target for the unified lightweight single-line rename popover (`ValueInput`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RenameEntity {
+    Instrument(Id),
+    Lane(Id),
+    Channel(Id),
+    Effect(Id),
+    Macro(u8),
+    Node(Id),
 }
 
 enum ParsedValueOp {
@@ -293,6 +305,10 @@ enum ParsedValueOp {
     SampleToolbarSensitivity(f32),
     SampleToolbarMinGap(f32),
     SampleToolbarGridDivisions(usize),
+    RenameEntity {
+        entity: RenameEntity,
+        name: String,
+    },
 }
 
 struct ParsedValueInput {
@@ -305,6 +321,8 @@ pub(crate) struct ValueInput {
     target: ValueInputTarget,
     prompt: ValueInputPrompt,
     text: String,
+    /// When true (inline entity rename), the first typed character replaces the pre-filled name.
+    select_all: bool,
     live_preview: Option<String>,
     error: Option<String>,
 }
@@ -434,10 +452,12 @@ impl App {
         initial: String,
         status: String,
     ) -> Result<Outcome> {
+        let select_all = matches!(target, ValueInputTarget::RenameEntity(_)) && !initial.is_empty();
         let mut state = ValueInput {
             target,
             prompt,
             text: initial,
+            select_all,
             live_preview: None,
             error: None,
         };
@@ -1209,6 +1229,80 @@ impl App {
         )
     }
 
+    pub(crate) fn begin_rename_entity(&mut self, entity: RenameEntity) -> Result<Outcome> {
+        let project = self.doc.project();
+        let (kind_label, subtitle, current_name, units_hint) = match entity {
+            RenameEntity::Instrument(id) => {
+                let inst = project.instrument(id).context("Instrument missing")?;
+                (
+                    "Instrument",
+                    format!("RACK  ·  {}", inst.name),
+                    inst.name.clone(),
+                    "1–120 printable characters (unique instrument name)",
+                )
+            }
+            RenameEntity::Lane(id) => {
+                let lane = project.lane(id).context("Lane missing")?;
+                (
+                    "Lane",
+                    format!("ARRANGEMENT LANE  ·  {}", lane.name),
+                    lane.name.clone(),
+                    "1–120 printable characters (unique lane name)",
+                )
+            }
+            RenameEntity::Channel(id) => {
+                let ch = project.channel(id).context("Channel missing")?;
+                (
+                    "Channel",
+                    format!("MIXER {}  ·  {}", ch.kind.label(), ch.name),
+                    ch.name.clone(),
+                    "1–80 printable characters (unique channel name)",
+                )
+            }
+            RenameEntity::Effect(id) => {
+                let (ch, dev) = project.device(id).context("Effect device missing")?;
+                (
+                    "Effect",
+                    format!("{}  ·  {}", self.channel_name(ch), dev.kind.label()),
+                    dev.name.clone(),
+                    "1–80 printable characters",
+                )
+            }
+            RenameEntity::Macro(index) => {
+                let cur = project
+                    .macro_control(index)
+                    .map(|m| m.name.clone())
+                    .unwrap_or_else(|| cadence_core::macros::MacroControl::default_name(index));
+                (
+                    "Macro",
+                    format!("PROJECT MACRO M{}", usize::from(index) + 1),
+                    cur,
+                    "1–32 printable characters",
+                )
+            }
+            RenameEntity::Node(id) => {
+                let node = project.node(id).context("Material node missing")?;
+                (
+                    "Material",
+                    format!("MATERIAL  ·  {}", node.body.summary()),
+                    node.display_name(),
+                    "1–120 printable characters",
+                )
+            }
+        };
+        self.open_value_input_state(
+            ValueInputTarget::RenameEntity(entity),
+            ValueInputPrompt {
+                title: format!("Rename {kind_label} · {current_name}"),
+                subtitle,
+                units_hint: units_hint.into(),
+                current_display: current_name.clone(),
+            },
+            current_name.clone(),
+            format!("Rename {kind_label} '{current_name}' · Enter applies · Esc cancels"),
+        )
+    }
+
     fn block_time_signature(&self, block: &Block) -> TimeSignature {
         let project = self.doc.project();
         if let Some(at) = block.home.instance() {
@@ -1845,6 +1939,78 @@ impl App {
                     _ => keep(None),
                 }
             }
+            ValueInputTarget::RenameEntity(entity) => {
+                if trimmed.is_empty() {
+                    anyhow::bail!("Name cannot be empty");
+                }
+                let project = self.doc.project();
+                let clean = match entity {
+                    RenameEntity::Instrument(id) => {
+                        drafts::form::validate_new_name(
+                            trimmed,
+                            project
+                                .instruments
+                                .iter()
+                                .filter(|i| i.id != *id)
+                                .map(|i| i.name.as_str()),
+                            120,
+                        )?;
+                        trimmed.to_string()
+                    }
+                    RenameEntity::Lane(id) => {
+                        drafts::form::validate_new_name(
+                            trimmed,
+                            project
+                                .lanes
+                                .iter()
+                                .filter(|l| l.id != *id)
+                                .map(|l| l.name.as_str()),
+                            120,
+                        )?;
+                        trimmed.to_string()
+                    }
+                    RenameEntity::Channel(id) => {
+                        drafts::form::validate_new_name(
+                            trimmed,
+                            project
+                                .mixer
+                                .channels
+                                .iter()
+                                .filter(|c| c.id != *id)
+                                .map(|c| c.name.as_str()),
+                            80,
+                        )?;
+                        trimmed.to_string()
+                    }
+                    RenameEntity::Effect(_) => {
+                        drafts::form::validate_printable_name("Effect", trimmed, 80)?
+                    }
+                    RenameEntity::Macro(_) => drafts::form::validate_printable_name(
+                        "Macro",
+                        trimmed,
+                        cadence_core::macros::MAX_MACRO_NAME_LEN,
+                    )?,
+                    RenameEntity::Node(id) => {
+                        drafts::form::validate_new_name(
+                            trimmed,
+                            project
+                                .nodes
+                                .iter()
+                                .filter(|n| n.id != *id)
+                                .filter_map(|n| n.name.as_deref()),
+                            120,
+                        )?;
+                        trimmed.to_string()
+                    }
+                };
+                Ok(ParsedValueInput {
+                    preview: Some(clean.clone()),
+                    op: ParsedValueOp::RenameEntity {
+                        entity: *entity,
+                        name: clean,
+                    },
+                })
+            }
         }
     }
 
@@ -1903,13 +2069,20 @@ impl App {
         let Some(mut state) = self.overlays.take_value_input() else {
             return Ok(Outcome::default());
         };
+        let max_len = if matches!(state.target, ValueInputTarget::RenameEntity(_)) {
+            120
+        } else {
+            64
+        };
         let mut mutated = false;
         match key.code {
             KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                 state.text.clear();
+                state.select_all = false;
                 mutated = true;
             }
             KeyCode::Backspace => {
+                state.select_all = false;
                 state.text.pop();
                 mutated = true;
             }
@@ -1917,11 +2090,16 @@ impl App {
                 if !c.is_control()
                     && !key
                         .modifiers
-                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
-                    && state.text.len() < 64 =>
+                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
             {
-                state.text.push(c);
-                mutated = true;
+                if state.select_all {
+                    state.text.clear();
+                    state.select_all = false;
+                }
+                if state.text.len() < max_len {
+                    state.text.push(c);
+                    mutated = true;
+                }
             }
             _ => {}
         }
@@ -2210,6 +2388,21 @@ impl App {
                 self.status = format!("Grid divisions → {n} · press D to grid-slice");
                 Ok(Outcome::default())
             }
+            ParsedValueOp::RenameEntity { entity, name } => match entity {
+                RenameEntity::Instrument(instrument) => {
+                    self.apply(Action::RenameInstrument { instrument, name })
+                }
+                RenameEntity::Lane(lane) => self.apply(Action::RenameLane { lane, name }),
+                RenameEntity::Channel(channel) => {
+                    self.apply(Action::RenameChannel { channel, name })
+                }
+                RenameEntity::Effect(device) => self.apply(Action::RenameEffect { device, name }),
+                RenameEntity::Macro(index) => self.apply(Action::RenameMacro { index, name }),
+                RenameEntity::Node(node) => self.apply(Action::RenameNode {
+                    node,
+                    name: Some(name),
+                }),
+            },
         }
     }
 

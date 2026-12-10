@@ -1744,6 +1744,28 @@ fn gpu_renders_bsp_workspace_presets_and_tile_snap_overlay() {
         let px_light = render_checked(gpu, "bsp-05-compose-light.png", &f_compose, &light, 0.12);
         assert_ne!(px_dark, px_light);
 
+        // Multi-scale verification (`85%` compact and `150%` high-visibility UI scale).
+        let mut f_compose_85 = f_compose.clone();
+        f_compose_85.chrome.ui_scale = 0.85;
+        let mut f_compose_150 = f_compose.clone();
+        f_compose_150.chrome.ui_scale = 1.50;
+        let px_85 = render_checked(
+            gpu,
+            "bsp-07-compose-85pct-dark.png",
+            &f_compose_85,
+            &dark,
+            0.12,
+        );
+        let px_150 = render_checked(
+            gpu,
+            "bsp-08-compose-150pct-dark.png",
+            &f_compose_150,
+            &dark,
+            0.12,
+        );
+        assert_ne!(px_85, px_dark);
+        assert_ne!(px_150, px_dark);
+
         // Render live SNAP RIGHT preview overlay while dragging Rack header over Arrange right edge.
         let mut ctrl = PointerController::new();
         let dl_base =

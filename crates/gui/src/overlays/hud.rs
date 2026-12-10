@@ -297,67 +297,6 @@ pub(super) fn draw_inspect(
     });
 }
 
-pub(super) struct TutorialView<'a> {
-    pub step: usize,
-    pub total: usize,
-    pub title: &'a str,
-    pub body: &'a str,
-    pub command: &'a str,
-}
-
-pub(super) fn draw_tutorial(
-    dl: &mut DisplayList,
-    rect: Rect,
-    tutorial: &TutorialView<'_>,
-    theme: &Theme,
-) {
-    let inner = draw_modal_sheet(
-        dl,
-        rect,
-        &format!(
-            "TUTORIAL  {}/{}  ·  {}",
-            tutorial.step, tutorial.total, tutorial.title
-        ),
-        theme.accent.focus,
-        theme,
-    );
-    dl.with_clip(inner, |dl| {
-        dl.text(
-            Rect::new(inner.x, inner.y + 6.0, inner.w, 60.0),
-            tutorial.body,
-            theme.font.body,
-            false,
-            theme.text.primary,
-            TextAlign::Left,
-        );
-        let cmd_box = Rect::new(inner.x, inner.y + 78.0, inner.w, 34.0);
-        dl.panel(
-            cmd_box,
-            theme.surface.recessed,
-            theme.focus_ring(theme.accent.focus),
-            theme.radii.badge,
-            1.0,
-            0.10,
-        );
-        dl.text(
-            cmd_box.inset(10.0, 0.0),
-            format!(":{}", tutorial.command),
-            theme.font.body,
-            true,
-            theme.accent.focus,
-            TextAlign::Left,
-        );
-        dl.text(
-            Rect::new(inner.x, inner.bottom() - 20.0, inner.w, 20.0),
-            "Enter load into action palette  ·  ↑/↓ prev/next lesson  ·  Esc close",
-            theme.font.small,
-            true,
-            theme.accent.warning_key,
-            TextAlign::Left,
-        );
-    });
-}
-
 /// Dedicated translucent GPU Jam drawer anchored above the footer while in Jam mode:
 /// displays `1..0` sections, `q..p` lanes, and a live 13-key piano keyboard (`z..m ,` + black keys)
 /// that responds cleanly to narrow viewports without ever overflowing.

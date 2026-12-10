@@ -71,7 +71,6 @@ pub(crate) enum StaticPaletteOp {
     SetTheme(ThemeId),
     OpenHelp,
     OpenAssets,
-    OpenTutorial,
     Quit,
     Undo,
     Redo,
@@ -932,15 +931,6 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         StaticPaletteOp::OpenAssets,
     ),
     cmd(
-        "app.tutorial",
-        "APP",
-        "Interactive Tutorial",
-        "Guided 10-step material-first walkthrough",
-        "tutorial walkthrough guide learn",
-        "Palette",
-        StaticPaletteOp::OpenTutorial,
-    ),
-    cmd(
         "app.quit",
         "APP",
         "Quit Cadence",
@@ -1228,7 +1218,7 @@ mod tests {
         resolve_chord_binding, resolve_normal_binding, BindingScope, ChordContext, NormalScope,
         NormalVerb, OverlaySubMode, CHORD_BINDINGS, CONFIRM_BINDINGS, FILE_HUB_EXPORT_BINDINGS,
         FILE_HUB_SAVE_BINDINGS, HELP_BINDINGS, INSPECT_BINDINGS, NORMAL_BINDINGS,
-        SETTINGS_BINDINGS, SONG_PROPS_BINDINGS, TUTORIAL_BINDINGS,
+        SETTINGS_BINDINGS, SONG_PROPS_BINDINGS,
     };
     use crate::input::parse_key_stroke;
     use crate::radial::RadialLeader;
@@ -1346,10 +1336,6 @@ mod tests {
             (
                 "INSPECT",
                 INSPECT_BINDINGS.iter().map(|b| b.key).collect::<Vec<_>>(),
-            ),
-            (
-                "TUTORIAL",
-                TUTORIAL_BINDINGS.iter().map(|b| b.key).collect::<Vec<_>>(),
             ),
             (
                 "FILE_HUB_SAVE",

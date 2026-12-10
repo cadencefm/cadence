@@ -1587,26 +1587,6 @@ impl WorkflowDraft {
                     dynamics,
                 )
             }
-            WorkflowKind::RenameLane(_) => {
-                format!(
-                    "Rename lane to '{}' (preserves placements, launch slots & ID)",
-                    self.name
-                )
-            }
-            WorkflowKind::AddLaunchable(lane) => {
-                let l_name = project.lane(lane).map_or("Lane", |l| l.name.as_str());
-                let phase = self.placement().map_or(PhaseMode::Song, |p| p.phase);
-                let offset = self
-                    .placement()
-                    .and_then(|p| p.offset.trim().parse::<i32>().ok())
-                    .unwrap_or(0);
-                format!(
-                    "Add {} to '{l_name}' launch slots · {:?} {:+} steps",
-                    self.field_value(project, DraftField::Node),
-                    phase,
-                    offset
-                )
-            }
             WorkflowKind::EditLaunchable { lane, node } => {
                 let l_name = project.lane(lane).map_or("Lane", |l| l.name.as_str());
                 let n_name = project
@@ -1725,31 +1705,6 @@ impl WorkflowDraft {
                     }
                 )
             }
-            WorkflowKind::RenameInstrument(_) => {
-                format!(
-                    "Rename instrument to '{}' (preserves lanes, routing & ID)",
-                    self.name
-                )
-            }
-            WorkflowKind::RenameChannel(_) => {
-                format!(
-                    "Rename mixer channel to '{}' (preserves routing & ID)",
-                    self.name
-                )
-            }
-            WorkflowKind::RenameEffect(_) => {
-                format!(
-                    "Rename effect device to '{}' (preserves parameters, modulations & ID)",
-                    self.name
-                )
-            }
-            WorkflowKind::RenameMacro(index) => {
-                format!(
-                    "Rename M{} to '{}' (preserves bindings & automation)",
-                    usize::from(index) + 1,
-                    self.name
-                )
-            }
             WorkflowKind::Effect => format!(
                 "Insert {} onto {}",
                 self.mixer().map_or("eq", |m| m.effect_kind),
@@ -1759,20 +1714,6 @@ impl WorkflowDraft {
                         .map_or(ChannelRef::Master, |m| m.effect_channel)
                 )
             ),
-            WorkflowKind::MoveEffect(dev_id) => {
-                let dev_name = project
-                    .device(dev_id)
-                    .map_or_else(|| format!("Device #{dev_id}"), |(_, d)| d.name.clone());
-                format!(
-                    "Move {dev_name} → {} slot {}",
-                    channel_display_name(
-                        project,
-                        self.mixer()
-                            .map_or(ChannelRef::Master, |m| m.effect_channel)
-                    ),
-                    self.mixer().map_or("1", |m| m.effect_slot.as_str())
-                )
-            }
             WorkflowKind::Send => format!(
                 "{} → {} @ {}",
                 self.field_value(project, DraftField::SendSource),
@@ -1837,7 +1778,7 @@ impl WorkflowDraft {
             );
         }
         let preview_node = match self.kind {
-            WorkflowKind::Place | WorkflowKind::PlacedLane | WorkflowKind::AddLaunchable(_) => {
+            WorkflowKind::Place | WorkflowKind::PlacedLane => {
                 match self.placement().and_then(|p| p.node) {
                     Some(RefChoice::Existing(id)) => Some(id),
                     _ => None,

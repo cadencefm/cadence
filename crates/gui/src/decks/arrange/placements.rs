@@ -697,6 +697,32 @@ pub(super) fn draw_placements_with_zoom_and_scroll(
         });
     }
 
+    // Inline `+ Lane` button docked cleanly in the lane gutter below the last visible row.
+    let shown_rows = rows.len().saturating_sub(first).min(visible);
+    let add_btn_h = theme.scale_px(22.0).clamp(18.0, 30.0);
+    let after_rows_y = body.y + shown_rows as f32 * row_h;
+    if body.bottom() - after_rows_y >= add_btn_h + 6.0 && geom.gutter_w >= 64.0 {
+        let btn_w = (geom.gutter_w - 14.0).max(52.0);
+        let btn_r = Rect::new(body.x + 6.0, after_rows_y + 5.0, btn_w, add_btn_h);
+        dl.panel(
+            btn_r,
+            theme.surface.recessed,
+            theme.border.hairline,
+            theme.radii.badge,
+            1.0,
+            0.0,
+        );
+        dl.text(
+            btn_r,
+            "+ Lane",
+            theme.font.caption,
+            true,
+            theme.text.secondary,
+            TextAlign::Center,
+        );
+        dl.push_hit_rect(btn_r, HitTarget::Arrange(ArrangeHit::AddLaneButton));
+    }
+
     draw_gutter_scrollbar(dl, body, geom, scroll, view.focused, theme);
 }
 

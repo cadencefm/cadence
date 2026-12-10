@@ -2265,10 +2265,10 @@ fn effect_bypass_and_move_symmetry_across_mixer_and_channel_detail() {
         "key repeat on `w` must not flutter bypass state"
     );
     app.press_keys(["q", "c", "r"]).unwrap();
-    assert_eq!(app.mode_name(), "WORKFLOW");
+    assert_eq!(app.mode_name(), "PICK");
     app.press_keys(["Esc"]).unwrap();
 
-    // 2. Detail::Channel: `w` toggles bypass on focused ControlTarget::Effect, `q -> c -> r` opens MoveEffect,
+    // 2. Detail::Channel: `w` toggles bypass on focused ControlTarget::Effect, `q -> c -> r` opens MoveEffect picker,
     //    and `w` toggles channel mute on non-Effect rows!
     app.open_channel(ch0).unwrap();
     assert_eq!(app.detail(), Detail::Channel(ch0));
@@ -2281,7 +2281,7 @@ fn effect_bypass_and_move_symmetry_across_mixer_and_channel_detail() {
     app.press_keys(["w"]).unwrap();
     assert!(!app.effect(fx_id).unwrap().1.bypassed);
     app.press_keys(["q", "c", "r"]).unwrap();
-    assert_eq!(app.mode_name(), "WORKFLOW");
+    assert_eq!(app.mode_name(), "PICK");
     app.press_keys(["Esc"]).unwrap();
 
     let routing_row = app

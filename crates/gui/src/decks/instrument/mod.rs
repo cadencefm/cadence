@@ -107,14 +107,9 @@ pub fn draw_instrument_with_zoom_and_scroll(
         String::new()
     };
     let badge = if view.channel_name.is_empty() {
-        Some(format!("Q pie · R rename{zoom_tag}"))
-    } else if area.w >= 560.0 {
-        Some(format!(
-            "Q pie · R rename  ·  → {}{zoom_tag}",
-            view.channel_name
-        ))
+        (!zoom_tag.is_empty()).then(|| zoom_tag.trim().to_string())
     } else {
-        Some(format!("Q pie · → {}{zoom_tag}", view.channel_name))
+        Some(format!("→ {}{zoom_tag}", view.channel_name))
     };
     let title = format!("RACK  ·  {}", view.name);
     let inner = draw_deck_frame(
@@ -234,17 +229,6 @@ fn draw_rack_mode_bar(
         && !rack.active_zone_name.is_empty())
     .then(|| format!("ZONE: {} ({}z)", rack.active_zone_name, rack.zone_count));
     let _ = (focused, mode);
-    let hint = match rack.active_tab {
-        RackTab::Panel => {
-            "Drag knobs / 2D plot · Shift+Drag 10× fine · E exact · 0 reset · Q bind pie · V tab"
-        }
-        RackTab::Patchbay => {
-            "Drag port to patch · Drag cable knob · E exact · 0 reset · X cut · V tab"
-        }
-        RackTab::Zones => {
-            "Drag knobs / 2D zones · C/D/X zone · E exact · 0 reset · Q bind pie · V tab"
-        }
-    };
     let tab_labels: Vec<(&'static str, bool)> = rack
         .tabs
         .iter()
@@ -263,7 +247,7 @@ fn draw_rack_mode_bar(
             tab_hits: &tab_hits,
             active_accent: theme.accent.focus,
             badge: zone_badge.as_deref().map(|b| (b, theme.accent.modulation)),
-            right_hint: Some(hint),
+            right_hint: None,
         },
         theme,
     );

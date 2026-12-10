@@ -1091,21 +1091,16 @@ impl Theme {
             let bdr = self.focus_ring(accent);
             (top, base_bot, bdr, self.text.primary)
         } else {
-            let top = self
-                .surface
-                .overlay
-                .mix(accent, if self.is_light() { 0.08 } else { 0.12 })
-                .with_alpha(1.0);
-            let bdr = self.subtle_border(accent);
+            let top = self.surface.overlay.with_alpha(1.0);
+            let bdr = self.border.hairline;
             (top, base_bot, bdr, self.text.primary)
         }
     }
 
     /// Polarity-aware `(fill_top, fill_bottom, border, label_text)` for a Capsule Radial petal.
     ///
-    /// Both selected and unselected petals use 100% opaque elevated popover fills (`alpha = 1.0`)
-    /// so bright underlying graphics and white knob readouts never bleed through the capsule body,
-    /// and every unselected petal carries a crisp semantic `accent`-derived outline.
+    /// Resting capsules use calm opaque frosted surfaces with neutral `border.hairline`; only the
+    /// aimed/selected petal illuminates with a semantic accent border and surface lift.
     pub fn radial_petal_surface(
         &self,
         accent: Color,
@@ -1126,60 +1121,19 @@ impl Theme {
             .with_alpha(1.0);
         if selected {
             let top = self
-                .tint_surface(accent, if self.is_light() { 0.38 } else { 0.46 })
+                .tint_surface(accent, if self.is_light() { 0.34 } else { 0.40 })
                 .with_alpha(1.0);
             let bot = self
-                .tint_surface(accent, if self.is_light() { 0.20 } else { 0.26 })
+                .tint_surface(accent, if self.is_light() { 0.16 } else { 0.22 })
                 .mix(base_bot, 0.50)
                 .with_alpha(1.0);
             let border = self.focus_ring(accent);
             (top, bot, border, self.text.primary)
         } else {
-            let top = self
-                .surface
-                .overlay
-                .mix(accent, if self.is_light() { 0.08 } else { 0.13 })
-                .with_alpha(1.0);
-            let border = self.subtle_border(accent);
+            let top = self.surface.overlay.with_alpha(1.0);
+            let border = self.border.hairline;
             (top, base_bot, border, self.text.primary)
         }
-    }
-
-    /// Polarity-aware `(recessed_track_fill, track_border, active_gauge_fill, base_tick_color)`
-    /// for capsule parameter sliders inside radials and stage pill strips.
-    pub fn radial_slider_colors(
-        &self,
-        accent: Color,
-        selected: bool,
-        disabled: bool,
-    ) -> (Color, Color, Color, Color) {
-        let track_fill = self.surface.canvas.mix(
-            self.surface.recessed,
-            if self.is_light() { 0.35 } else { 0.45 },
-        );
-        if disabled {
-            return (
-                track_fill,
-                self.border.hairline,
-                self.border.subtle,
-                self.text.muted,
-            );
-        }
-        let track_border = if selected {
-            self.subtle_border(accent)
-        } else {
-            self.border.subtle
-        };
-        let gauge_fill = if selected {
-            self.focus_ring(accent)
-        } else {
-            accent.mix(
-                self.surface.elevated,
-                if self.is_light() { 0.14 } else { 0.18 },
-            )
-        };
-        let tick = self.text.primary;
-        (track_fill, track_border, gauge_fill, tick)
     }
 
     /// Polarity-aware `(ray_stroke, tip_glow)` for the `0ms` Right-Hold Marking-Menu ray.

@@ -22,6 +22,10 @@ pub(super) fn cursor_for_target(target: HitTarget, frame: &FrameView) -> Pointer
             | ChromeHit::ModeToggle
             | ChromeHit::ClipClear
             | ChromeHit::FollowToggle
+            | ChromeHit::SongPropsOpen
+            | ChromeHit::FileHubOpen
+            | ChromeHit::PaletteOpen
+            | ChromeHit::HelpOpen
             | ChromeHit::PresetPill(_)
             | ChromeHit::AddTile
             | ChromeHit::MacroBadge
@@ -49,7 +53,8 @@ pub(super) fn cursor_for_target(target: HitTarget, frame: &FrameView) -> Pointer
             | ArrangeHit::LaneHeader { .. }
             | ArrangeHit::LaneMute { .. }
             | ArrangeHit::LaneSolo { .. }
-            | ArrangeHit::EmptyCreate => PointerCursorKind::Pointer,
+            | ArrangeHit::EmptyCreate
+            | ArrangeHit::AddLaneButton => PointerCursorKind::Pointer,
             ArrangeHit::Placement { .. } => PointerCursorKind::Grab,
             ArrangeHit::PlacementResizeRight { .. } => PointerCursorKind::EwResize,
             ArrangeHit::TimelineBody | ArrangeHit::LaneTimelineRow { .. } => {
@@ -63,12 +68,12 @@ pub(super) fn cursor_for_target(target: HitTarget, frame: &FrameView) -> Pointer
             | PatternHit::SourceChip { .. }
             | PatternHit::TreeToggle(_)
             | PatternHit::TreeNode { .. }
+            | PatternHit::NewMaterialButton { .. }
             | PatternHit::BranchButton { .. }
             | PatternHit::TransformBypass { .. }
             | PatternHit::TransformModeCycle { .. }
             | PatternHit::ComposeToggle
             | PatternHit::GhostsToggle
-            | PatternHit::HarmonyOp(_)
             | PatternHit::ComposePetal(_)
             | PatternHit::TupletOption(_) => PointerCursorKind::Pointer,
             PatternHit::TupletBackdrop => PointerCursorKind::Default,

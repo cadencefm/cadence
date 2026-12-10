@@ -270,27 +270,6 @@ pub fn draw_overlay(
                 theme,
             );
         }
-        OverlayView::Tutorial {
-            step,
-            total,
-            title,
-            body,
-            command,
-        } => {
-            draw_scrim(dl, viewport, theme);
-            hud::draw_tutorial(
-                dl,
-                centered(viewport, 680.0, 280.0),
-                &hud::TutorialView {
-                    step: *step,
-                    total: *total,
-                    title,
-                    body,
-                    command,
-                },
-                theme,
-            );
-        }
     }
 }
 

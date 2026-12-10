@@ -522,7 +522,8 @@ enum ActiveDrag {
         voice: usize,
         px_per_step: f32,
         last_pos: [f32; 2],
-        gate: f32,
+        raw_gate: f32,
+        last_emitted_gate: f32,
     },
     /// Pattern velocity stem vertical drag (`VelocityStem`).
     PatternVelocity {

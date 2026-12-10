@@ -16,12 +16,11 @@ pub enum ResponderId {
     Radial,
     ModalSheet,
     Jam,
-    StepInsert,
     ActiveDeck,
 }
 
 /// Authoritative ordered responder stack evaluated on every physical/scripted keystroke.
-pub(crate) const RESPONDER_STACK: [ResponderId; 9] = [
+pub(crate) const RESPONDER_STACK: [ResponderId; 8] = [
     ResponderId::Confirm,
     ResponderId::ValueEntry,
     ResponderId::SheetTextCapture,
@@ -29,7 +28,6 @@ pub(crate) const RESPONDER_STACK: [ResponderId; 9] = [
     ResponderId::Radial,
     ResponderId::ModalSheet,
     ResponderId::Jam,
-    ResponderId::StepInsert,
     ResponderId::ActiveDeck,
 ];
 
@@ -51,7 +49,6 @@ impl App {
             Some(_) => ResponderId::ModalSheet,
             None => match self.input.workspace_mode {
                 WorkspaceMode::Jam => ResponderId::Jam,
-                WorkspaceMode::Insert => ResponderId::StepInsert,
                 WorkspaceMode::Normal => ResponderId::ActiveDeck,
             },
         }
@@ -266,16 +263,6 @@ impl App {
                 ResponderDecision::Consumed(self.handle_jam(key, sustain_notes))
             }
 
-            ResponderId::StepInsert => {
-                if self.input.workspace_mode != WorkspaceMode::Insert {
-                    return ResponderDecision::Pass;
-                }
-                if key.code == KeyCode::Esc {
-                    return ResponderDecision::Consumed(self.handle_escape());
-                }
-                ResponderDecision::Consumed(self.handle_insert(key))
-            }
-
             ResponderId::ActiveDeck => {
                 if self.input.workspace_mode != WorkspaceMode::Normal {
                     return ResponderDecision::Pass;
@@ -347,15 +334,6 @@ impl App {
                     return self.handle_escape();
                 }
                 self.handle_inspect_overlay(key)
-            }
-            Some(ActiveOverlay::Tutorial) => {
-                if key.modifiers.contains(KeyModifiers::CONTROL) {
-                    return Ok(Outcome::default());
-                }
-                if key.code == KeyCode::Esc {
-                    return self.handle_escape();
-                }
-                self.handle_tutorial_overlay(key)
             }
             Some(
                 ActiveOverlay::Confirm(_) | ActiveOverlay::ValueInput(_) | ActiveOverlay::Radial(_),

@@ -187,14 +187,87 @@ fn compact_value_readout(display: &str) -> &str {
     }
 }
 
-fn cell_badge_text(ctrl: &ControlView) -> Option<&str> {
-    if ctrl.midi_learning {
-        Some("LRN")
-    } else if let Some(drv) = ctrl.driver_pills.first() {
-        Some(drv.as_str())
-    } else {
-        ctrl.midi_badge.as_deref()
+/// Compact numeric readout tailored for centered inside a compact 270° rotary dial ring.
+fn compact_dial_center_value(display: &str) -> String {
+    let raw = compact_value_readout(display).trim();
+    if raw.eq_ignore_ascii_case("center") {
+        return "C".into();
     }
+    if let Some(num) = raw.strip_suffix(" kHz") {
+        if let Ok(v) = num.trim().parse::<f32>() {
+            return if v.abs() >= 10.0 {
+                format!("{v:.0}k")
+            } else {
+                format!("{v:.1}k")
+            };
+        }
+        return format!("{}k", num.trim());
+    }
+    if let Some(num) = raw.strip_suffix(" Hz") {
+        if let Ok(v) = num.trim().parse::<f32>() {
+            return format!("{v:.0}");
+        }
+        return num.trim().to_string();
+    }
+    if let Some(num) = raw.strip_suffix(" ms") {
+        if let Ok(v) = num.trim().parse::<f32>() {
+            return if v >= 10.0 {
+                format!("{v:.0}m")
+            } else {
+                format!("{v:.1}m")
+            };
+        }
+        return format!("{}m", num.trim());
+    }
+    if let Some(num) = raw.strip_suffix(" s") {
+        if let Ok(v) = num.trim().parse::<f32>() {
+            return format!("{v:.1}s");
+        }
+        return format!("{}s", num.trim());
+    }
+    if let Some(num) = raw.strip_suffix(" dB") {
+        if let Ok(v) = num.trim().parse::<f32>() {
+            return if (v - v.round()).abs() < 0.05 {
+                format!("{v:+.0}")
+            } else {
+                format!("{v:+.1}")
+            };
+        }
+        return num.trim().to_string();
+    }
+    if let Some(num) = raw.strip_suffix(" st") {
+        if let Ok(v) = num.trim().parse::<f32>() {
+            return if (v - v.round()).abs() < 0.05 {
+                format!("{v:+.0}st")
+            } else {
+                format!("{v:+.1}")
+            };
+        }
+        return format!("{}st", num.trim());
+    }
+    if let Some(num) = raw.strip_suffix(" oct") {
+        if let Ok(v) = num.trim().parse::<f32>() {
+            return format!("{v:+.1}o");
+        }
+        return format!("{}o", num.trim());
+    }
+    if let Some(num) = raw.strip_suffix(" bits") {
+        if let Ok(v) = num.trim().parse::<f32>() {
+            return if (v - v.round()).abs() < 0.05 {
+                format!("{v:.0}b")
+            } else {
+                format!("{v:.1}b")
+            };
+        }
+        return format!("{}b", num.trim());
+    }
+    if let Some(num) = raw.strip_suffix(" bit") {
+        return format!("{}b", num.trim());
+    }
+    if let Some(num) = raw.strip_suffix(" ct") {
+        return format!("{}c", num.trim());
+    }
+    raw.to_string()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -228,9 +301,10 @@ fn draw_param_grid_cell(
         theme.accent.routing
     };
 
+    // Quiet resting structure: neutral hairline border unless actively edited/learning.
     let (fill_top, fill_bot, border) = if selected && deck_focused && !ctrl.disabled {
         (
-            theme.tint_surface(accent, 0.22),
+            theme.tint_surface(accent, 0.20),
             theme.surface.elevated,
             theme.focus_ring(accent),
         )
@@ -238,11 +312,7 @@ fn draw_param_grid_cell(
         (
             theme.surface.elevated,
             theme.surface.recessed,
-            if selected || ctrl.controlled {
-                theme.subtle_border(accent)
-            } else {
-                theme.border.subtle
-            },
+            theme.border.hairline,
         )
     };
     let border_w = if selected && deck_focused { 1.4 } else { 1.0 };
@@ -260,6 +330,40 @@ fn draw_param_grid_cell(
             .with_emissive(glow),
     );
 
+    // Subtle 4px corner indicators (zero collision with dial label or centered readout).
+    let dot_sz = theme.scale_px(4.5).clamp(4.0, 6.5);
+    if ctrl.pinned {
+        dl.rounded(
+            Rect::new(rect.x + 4.0, rect.y + 4.0, dot_sz, dot_sz),
+            theme.accent.warning_key,
+            dot_sz * 0.5,
+        );
+    }
+    if ctrl.midi_learning {
+        let lrn_w = (3.0 * theme.char_width(badge_font) + 6.0).min(rect.w * 0.45);
+        let lrn_h = (11.0 * s).clamp(9.0, 14.0);
+        let lrn_r = Rect::new(rect.right() - lrn_w - 3.0, rect.y + 2.5, lrn_w, lrn_h);
+        dl.text(
+            lrn_r,
+            "LRN",
+            badge_font,
+            true,
+            theme.accent.warning_key,
+            TextAlign::Right,
+        );
+    } else if ctrl.controlled || !ctrl.driver_pills.is_empty() || ctrl.midi_badge.is_some() {
+        let dot_col = if ctrl.controlled || !ctrl.driver_pills.is_empty() {
+            theme.accent.modulation
+        } else {
+            theme.accent.warning_key
+        };
+        dl.rounded(
+            Rect::new(rect.right() - dot_sz - 4.0, rect.y + 4.0, dot_sz, dot_sz),
+            dot_col,
+            dot_sz * 0.5,
+        );
+    }
+
     let pad_x = (4.0 * s).round().max(3.0);
     let pad_y = (2.5 * s).floor().max(2.0);
     let inner = rect.inset(pad_x, pad_y);
@@ -267,58 +371,6 @@ fn draw_param_grid_cell(
         return;
     }
 
-    // 1. Top label row (+ subtle pin/mod corner indicator).
-    let top_h = (12.0 * s).clamp(10.0, 15.0);
-    let bot_h = (12.5 * s).clamp(10.5, 16.0);
-    let top_row = Rect::new(inner.x, inner.y, inner.w, top_h);
-
-    if ctrl.pinned {
-        dl.text(
-            Rect::new(top_row.x, top_row.y, 10.0 * s, top_row.h),
-            "✶",
-            badge_font,
-            true,
-            theme.accent.warning_key,
-            TextAlign::Left,
-        );
-    }
-    if let Some(badge) = cell_badge_text(ctrl) {
-        let dot_col = if ctrl.midi_learning || ctrl.midi_badge.is_some() {
-            theme.accent.warning_key
-        } else {
-            theme.accent.modulation
-        };
-        let bw = (badge.chars().count().min(4) as f32 * theme.char_width(badge_font) + 4.0)
-            .min(top_row.w * 0.36);
-        dl.text(
-            Rect::new(top_row.right() - bw, top_row.y, bw, top_row.h),
-            trim_label(badge, 4),
-            badge_font,
-            true,
-            dot_col,
-            TextAlign::Right,
-        );
-    }
-
-    let lbl_inset = if ctrl.pinned || cell_badge_text(ctrl).is_some() {
-        11.0 * s
-    } else {
-        0.0
-    };
-    let lbl_rect = Rect::new(
-        top_row.x + if ctrl.pinned { lbl_inset } else { 0.0 },
-        top_row.y,
-        (top_row.w
-            - lbl_inset
-            - if cell_badge_text(ctrl).is_some() {
-                lbl_inset
-            } else {
-                0.0
-            })
-        .max(16.0),
-        top_row.h,
-    );
-    let max_lbl_chars = (lbl_rect.w / lcw).floor().max(3.0) as usize;
     let lbl_col = if ctrl.disabled || is_bypassed {
         theme.text.muted
     } else if selected && deck_focused {
@@ -326,19 +378,6 @@ fn draw_param_grid_cell(
     } else {
         theme.text.secondary
     };
-    dl.text(
-        lbl_rect,
-        trim_label(&ctrl.label, max_lbl_chars),
-        label_font,
-        selected,
-        lbl_col,
-        if ctrl.pinned || cell_badge_text(ctrl).is_some() {
-            TextAlign::Left
-        } else {
-            TextAlign::Center
-        },
-    );
-
     let val_str = compact_value_readout(&ctrl.display);
     let val_col = if ctrl.disabled || is_bypassed {
         theme.text.muted
@@ -354,13 +393,15 @@ fn draw_param_grid_cell(
         let eff_norm =
             (ctrl.controlled && (cur_norm - base_norm).abs() > 0.003).then_some(cur_norm);
 
-        let mid_h = (inner.h - top_h - bot_h).max(8.0);
-        if mid_h >= 13.0 {
-            // Standard vertical 3-tier synth knob cell: Label -> 270° Rotary Dial -> Value.
-            let dial_cy = top_row.bottom() + mid_h * 0.54;
+        let bot_h = (12.5 * s).clamp(11.0, 16.0);
+        let dial_stage_h = (inner.h - bot_h - 1.0).max(0.0);
+
+        if dial_stage_h >= 24.0 * s && inner.w >= 44.0 * s {
+            // Centered-value 270° Rotary Dial above full-width short parameter label.
+            let radius = (dial_stage_h.min(inner.w * 0.72) * 0.45).clamp(11.0 * s, 18.0 * s);
+            let stroke = (radius * 0.17).clamp(2.0, 3.0 * s);
             let dial_cx = inner.x + inner.w * 0.5;
-            let radius = (mid_h.min(inner.w * 0.44) * 0.44).clamp(6.5, 15.0 * s);
-            let stroke = (radius * 0.22).clamp(1.8, 3.2 * s);
+            let dial_cy = inner.y + dial_stage_h * 0.50;
 
             draw_rotary_dial(
                 dl,
@@ -374,6 +415,7 @@ fn draw_param_grid_cell(
                     bipolar: ctrl.bipolar,
                     show_inner_cap: true,
                     mod_from_origin: false,
+                    rim_dot_only: true,
                     disabled: ctrl.disabled,
                     active: selected && deck_focused,
                     accent,
@@ -381,18 +423,56 @@ fn draw_param_grid_cell(
                 theme,
             );
 
-            let bot_row = Rect::new(inner.x, inner.bottom() - bot_h, inner.w, bot_h);
-            let max_val_chars = (bot_row.w / vcw).floor().max(3.0) as usize;
+            // Compact numeric value centered inside the dial cap.
+            let center_font = if radius >= 15.0 * s {
+                theme.font.micro
+            } else {
+                theme.font.nano
+            };
+            let ccw = theme.char_width(center_font).max(1.0);
+            let cap_inner_w = (radius * 2.10).clamp(16.0, (inner.w - 4.0).max(16.0));
+            let max_c = (cap_inner_w / ccw).floor().max(2.0) as usize;
+            let compact_val = compact_dial_center_value(&ctrl.display);
+            let val_r = Rect::new(
+                dial_cx - cap_inner_w * 0.5,
+                dial_cy - center_font * 0.65,
+                cap_inner_w,
+                center_font * 1.30,
+            );
             dl.text(
-                bot_row,
-                trim_label(val_str, max_val_chars),
-                val_font,
+                val_r,
+                trim_label(&compact_val, max_c),
+                center_font,
                 true,
                 val_col,
                 TextAlign::Center,
             );
+
+            // Clean unobstructed parameter label centered below dial.
+            let lbl_row = Rect::new(inner.x, inner.bottom() - bot_h, inner.w, bot_h);
+            let max_lbl_chars = (lbl_row.w / lcw).floor().max(3.0) as usize;
+            dl.text(
+                lbl_row,
+                trim_label(&ctrl.label, max_lbl_chars),
+                label_font,
+                selected,
+                lbl_col,
+                TextAlign::Center,
+            );
         } else {
-            // Ultra-compact split-pane fallback: left mini rotary knob + right value readout.
+            // Ultra-compact split-pane fallback: label top + left mini dial + right value.
+            let top_h = (11.5 * s).clamp(10.0, 14.0);
+            let top_row = Rect::new(inner.x, inner.y, inner.w, top_h);
+            let max_lbl_chars = (top_row.w / lcw).floor().max(3.0) as usize;
+            dl.text(
+                top_row,
+                trim_label(&ctrl.label, max_lbl_chars),
+                label_font,
+                selected,
+                lbl_col,
+                TextAlign::Center,
+            );
+
             let low_row = Rect::new(
                 inner.x,
                 top_row.bottom() + 1.0,
@@ -414,6 +494,7 @@ fn draw_param_grid_cell(
                     bipolar: ctrl.bipolar,
                     show_inner_cap: false,
                     mod_from_origin: false,
+                    rim_dot_only: false,
                     disabled: ctrl.disabled,
                     active: selected && deck_focused,
                     accent,
@@ -438,7 +519,19 @@ fn draw_param_grid_cell(
             );
         }
     } else {
-        // Discrete / Enum / Switch Selector Cell: recessed tactile switch capsule (`◂ Value ▸`).
+        // Discrete / Enum / Switch Selector Cell: recessed tactile switch capsule above clean label.
+        let top_h = (12.0 * s).clamp(10.0, 15.0);
+        let top_row = Rect::new(inner.x, inner.y, inner.w, top_h);
+        let max_lbl_chars = (top_row.w / lcw).floor().max(3.0) as usize;
+        dl.text(
+            top_row,
+            trim_label(&ctrl.label, max_lbl_chars),
+            label_font,
+            selected,
+            lbl_col,
+            TextAlign::Center,
+        );
+
         let sw_top = top_row.bottom() + (2.0 * s).max(1.5);
         let sw_h = (inner.bottom() - sw_top).clamp(14.0, 26.0 * s);
         let sw_rect = Rect::new(inner.x, inner.bottom() - sw_h, inner.w, sw_h);

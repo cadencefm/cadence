@@ -355,7 +355,7 @@ impl App {
                         return self.begin_rack_rename_module(instrument_id, zone.id, mod_id);
                     }
                 }
-                self.begin_workflow(WorkflowKind::RenameInstrument(instrument_id))
+                self.begin_rename_entity(value_editor::RenameEntity::Instrument(instrument_id))
             }
             RackTab::Panel => {
                 if let Some((_, Some(mod_id))) = self.active_panel_pill(instrument_id) {
@@ -383,7 +383,7 @@ impl App {
                         }
                     }
                 }
-                self.begin_workflow(WorkflowKind::RenameInstrument(instrument_id))
+                self.begin_rename_entity(value_editor::RenameEntity::Instrument(instrument_id))
             }
             RackTab::Zones => {
                 if let Some(ctrl) = self.selected_control() {
@@ -395,7 +395,7 @@ impl App {
                         );
                     }
                 }
-                self.begin_workflow(WorkflowKind::RenameInstrument(instrument_id))
+                self.begin_rename_entity(value_editor::RenameEntity::Instrument(instrument_id))
             }
         }
     }

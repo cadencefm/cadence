@@ -10,13 +10,12 @@ pub(crate) use bindings::{
     normalize_chord_key, resolve_chord_binding, resolve_confirm_binding,
     resolve_file_hub_export_binding, resolve_file_hub_save_binding, resolve_help_binding,
     resolve_inspect_binding, resolve_normal_binding, resolve_settings_binding,
-    resolve_song_props_binding, resolve_tutorial_binding,
+    resolve_song_props_binding,
 };
 #[cfg(test)]
 pub(crate) use bindings::{
     CHORD_BINDINGS, CONFIRM_BINDINGS, FILE_HUB_EXPORT_BINDINGS, FILE_HUB_SAVE_BINDINGS,
     HELP_BINDINGS, INSPECT_BINDINGS, NORMAL_BINDINGS, SETTINGS_BINDINGS, SONG_PROPS_BINDINGS,
-    TUTORIAL_BINDINGS,
 };
 pub use catalog::HELP_ENTRIES;
 pub(crate) use catalog::{StaticPaletteOp, COMMANDS};
@@ -145,11 +144,10 @@ impl NormalScope {
 }
 
 /// Set of [`NormalScope`]s a binding applies to, ordered by specificity:
-/// [`ScopeSet::Exact`] (`3`) > group sets (`2`) > [`ScopeSet::Global`] (`1`).
+/// group sets (`2`) > [`ScopeSet::Global`] (`1`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ScopeSet {
     Global,
-    Exact(NormalScope),
     PatternAll,
     ObjectDeck,
 }
@@ -157,7 +155,6 @@ pub(crate) enum ScopeSet {
 impl ScopeSet {
     pub(crate) const fn specificity_const(self) -> u8 {
         match self {
-            Self::Exact(_) => 3,
             Self::Global => 1,
             Self::PatternAll | Self::ObjectDeck => 2,
         }
@@ -166,7 +163,6 @@ impl ScopeSet {
     pub(crate) const fn matches(self, scope: NormalScope) -> bool {
         match self {
             Self::Global => true,
-            Self::Exact(target) => scope as u8 == target as u8,
             Self::PatternAll => matches!(
                 scope,
                 NormalScope::PatternNotes
@@ -227,7 +223,6 @@ impl ChordMod {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum ChordContext {
     Workspace,
-    Insert,
     Jam,
     Help,
     Settings,
@@ -240,7 +235,6 @@ impl ChordContext {
     #[cfg(test)]
     pub(crate) const ALL: &'static [ChordContext] = &[
         Self::Workspace,
-        Self::Insert,
         Self::Jam,
         Self::Help,
         Self::Settings,
@@ -254,7 +248,6 @@ impl ChordContext {
 pub(crate) enum ChordScope {
     Any,
     Workspace,
-    WorkspaceOrInsert,
     WorkspaceOrJam,
     WorkspaceJamOrHelp,
     WorkspaceJamOrPreview,
@@ -267,9 +260,6 @@ impl ChordScope {
         match self {
             Self::Any => true,
             Self::Workspace => matches!(ctx, ChordContext::Workspace),
-            Self::WorkspaceOrInsert => {
-                matches!(ctx, ChordContext::Workspace | ChordContext::Insert)
-            }
             Self::WorkspaceOrJam => matches!(ctx, ChordContext::Workspace | ChordContext::Jam),
             Self::WorkspaceJamOrHelp => matches!(
                 ctx,
@@ -394,11 +384,10 @@ pub(crate) enum NormalVerb {
     ActivateOrOpen,
     GoBack,
 
-    // ── Transport & Step Insert ──
+    // ── Transport ──
     TogglePlay,
     PlayFromTarget,
     ToggleSongLoop,
-    EnterStepInsert,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -499,13 +488,6 @@ pub(crate) enum InspectVerb {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum TutorialVerb {
-    NextLesson,
-    PrevLesson,
-    TryCommand,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum FileHubSaveVerb {
     PrevTab,
     NextTab,
@@ -561,7 +543,6 @@ impl CommandIntent {
                 NormalVerb::DeleteOrClear
                 | NormalVerb::DuplicateOrDerive
                 | NormalVerb::DeriveTransform
-                | NormalVerb::EnterStepInsert
                     if ws == Workspace::Pattern =>
                 {
                     FollowEffect::Suspend

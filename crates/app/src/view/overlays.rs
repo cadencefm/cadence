@@ -1,12 +1,12 @@
 //! Semantic modal overlays (Capsule Radial, Browser, Authoring/Workflow drafts,
 //! ValueInput, Picker, Event Provenance, Confirm, Tabbed & Searchable Help, Settings,
-//! File Hub, Inspect/Assets, and Tutorial).
+//! File Hub, and Inspect/Assets).
 use crate::authoring::DraftView;
 use crate::radial::{RadialOrigin, RadialPetalKind};
 use crate::state::ActiveOverlay;
 use crate::{
     App, BrowserView, EventInspectionView, GrooveBrowserView, PaletteView, PickerView,
-    PresetBrowserView, SongPropertiesView, ValueInputView, TUTORIAL,
+    PresetBrowserView, SongPropertiesView, ValueInputView,
 };
 use cadence_core::music::note_name;
 use cadence_core::params::{ParamAddress, VoiceSlotParam};
@@ -151,13 +151,6 @@ pub enum OverlayView {
         lines: Vec<String>,
         scroll: usize,
         allow_sample_reload: bool,
-    },
-    Tutorial {
-        step: usize,
-        total: usize,
-        title: &'static str,
-        body: &'static str,
-        command: &'static str,
     },
 }
 
@@ -1247,7 +1240,10 @@ impl App {
                 }
                 _ => None,
             },
-            RadialTarget::TileLens { .. } | RadialTarget::BranchPattern { .. } => None,
+            RadialTarget::TileLens { .. }
+            | RadialTarget::BranchPattern { .. }
+            | RadialTarget::MaterialNode { .. }
+            | RadialTarget::NewMaterial { .. } => None,
             RadialTarget::DeckGeneric { deck } => match deck {
                 crate::layout::DeckKind::Take => {
                     Some(FocusedEntityAnchor::TakeBar(self.takes.cursor_bar))
@@ -1321,20 +1317,6 @@ impl App {
                     lines,
                     scroll: self.help_ui.overlay_scroll.min(max_scroll),
                     allow_sample_reload,
-                })
-            }
-            ActiveOverlay::Tutorial => {
-                let idx = self
-                    .help_ui
-                    .tutorial_step
-                    .min(TUTORIAL.len().saturating_sub(1));
-                let (title, body, command) = TUTORIAL[idx];
-                Some(OverlayView::Tutorial {
-                    step: idx + 1,
-                    total: TUTORIAL.len(),
-                    title,
-                    body,
-                    command,
                 })
             }
             ActiveOverlay::Search { .. } => None,

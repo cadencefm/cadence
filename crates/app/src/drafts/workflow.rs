@@ -14,7 +14,7 @@ pub use super::plan::{
     WorkflowPlan,
 };
 use crate::keys::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use cadence_core::macros::{MacroControl, MAX_PROJECT_MACROS};
+use cadence_core::macros::MAX_PROJECT_MACROS;
 use cadence_core::material::{Id, NodeType, PhaseMode, Project, ValueUnit};
 use cadence_core::mixer::{ChannelKind, ChannelRef};
 use cadence_core::music::{note_name, scale_label, scale_spec};
@@ -237,7 +237,6 @@ pub(super) struct BounceRecordForm {
 /// form state unrepresentable by construction.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum WorkflowForm {
-    Rename,
     Sound(Box<SoundForm>),
     PlacementOnly(PlacementForm),
     PlacedSound {
@@ -319,10 +318,7 @@ impl WorkflowDraft {
             WorkflowKind::Lane | WorkflowKind::PlacedLane | WorkflowKind::Place => {
                 unique_name("Lane", project.lanes.iter().map(|l| l.name.as_str()), 120)
             }
-            WorkflowKind::RenameLane(id) => project
-                .lane(id)
-                .map_or_else(|| "Lane".into(), |l| l.name.clone()),
-            WorkflowKind::AddLaunchable(_) | WorkflowKind::EditLaunchable { .. } => String::new(),
+            WorkflowKind::EditLaunchable { .. } => String::new(),
             WorkflowKind::FreezeNode(id) => {
                 let base = project
                     .node(id)
@@ -348,21 +344,7 @@ impl WorkflowDraft {
                 project.mixer.channels.iter().map(|c| c.name.as_str()),
                 80,
             ),
-            WorkflowKind::RenameInstrument(id) => project
-                .instrument(id)
-                .map_or_else(|| "Instrument".into(), |i| i.name.clone()),
-            WorkflowKind::RenameChannel(id) => project
-                .channel(id)
-                .map_or_else(|| "Channel".into(), |c| c.name.clone()),
-            WorkflowKind::RenameEffect(id) => project
-                .device(id)
-                .map_or_else(|| "Effect".into(), |(_, d)| d.name.clone()),
-            WorkflowKind::RenameMacro(index) => project
-                .macro_control(index)
-                .map_or_else(|| MacroControl::default_name(index), |m| m.name.clone()),
-            WorkflowKind::Effect | WorkflowKind::MoveEffect(_) | WorkflowKind::Send => {
-                String::new()
-            }
+            WorkflowKind::Effect | WorkflowKind::Send => String::new(),
             WorkflowKind::Duck => {
                 unique_name("Duck", project.ducks.iter().map(|d| d.name.as_str()), 80)
             }
@@ -487,26 +469,7 @@ impl WorkflowDraft {
             ),
         };
 
-        let (init_fx_ch, init_fx_slot) = match kind {
-            WorkflowKind::MoveEffect(dev_id) => {
-                if let Some((owner, _)) = project.device(dev_id) {
-                    let inserts = match owner {
-                        ChannelRef::Master => &project.mixer.master.inserts,
-                        ChannelRef::Channel(id) => project
-                            .channel(id)
-                            .map_or(&[][..], |c| c.inserts.as_slice()),
-                    };
-                    let slot = inserts
-                        .iter()
-                        .position(|d| d.id == dev_id)
-                        .map_or(1, |i| i + 1);
-                    (owner, slot.to_string())
-                } else {
-                    (default_mixer_ch, "1".into())
-                }
-            }
-            _ => (default_mixer_ch, "1".into()),
-        };
+        let (init_fx_ch, init_fx_slot) = (default_mixer_ch, "1".to_string());
 
         let init_send_source = match default_mixer_ch {
             ChannelRef::Channel(id)
@@ -679,11 +642,10 @@ impl WorkflowDraft {
         };
 
         let initial_field = match kind {
-            WorkflowKind::Place | WorkflowKind::AddLaunchable(_) => DraftField::Node,
+            WorkflowKind::Place => DraftField::Node,
             WorkflowKind::EditLaunchable { .. } => DraftField::Phase,
             WorkflowKind::Channel => DraftField::ChannelKind,
             WorkflowKind::Effect => DraftField::EffectKind,
-            WorkflowKind::MoveEffect(_) => DraftField::EffectChannel,
             WorkflowKind::Send => DraftField::SendSource,
             WorkflowKind::Modulation | WorkflowKind::EditModulation(_) => DraftField::ModNode,
             WorkflowKind::ZoneImportFolder(_) => DraftField::SampleFolder,
@@ -793,10 +755,7 @@ impl WorkflowDraft {
             preset_category: init_preset_category,
         };
         let build_placement_form = |start_str: String, dur_str: String| PlacementForm {
-            node: if matches!(
-                kind,
-                WorkflowKind::PlacedLane | WorkflowKind::AddLaunchable(_)
-            ) {
+            node: if kind == WorkflowKind::PlacedLane {
                 Some(RefChoice::New)
             } else {
                 context
@@ -823,17 +782,10 @@ impl WorkflowDraft {
         };
 
         let form = match kind {
-            WorkflowKind::RenameInstrument(_)
-            | WorkflowKind::RenameLane(_)
-            | WorkflowKind::RenameChannel(_)
-            | WorkflowKind::RenameEffect(_)
-            | WorkflowKind::RenameMacro(_) => WorkflowForm::Rename,
             WorkflowKind::Instrument
             | WorkflowKind::ZoneImportFolder(_)
             | WorkflowKind::SavePreset(_) => WorkflowForm::Sound(Box::new(build_sound_form())),
-            WorkflowKind::AddLaunchable(_)
-            | WorkflowKind::EditLaunchable { .. }
-            | WorkflowKind::FreezeNode(_) => {
+            WorkflowKind::EditLaunchable { .. } | WorkflowKind::FreezeNode(_) => {
                 WorkflowForm::PlacementOnly(build_placement_form(init_start_str, init_duration_str))
             }
             WorkflowKind::Lane | WorkflowKind::Place | WorkflowKind::PlacedLane => {
@@ -856,7 +808,6 @@ impl WorkflowDraft {
             }
             WorkflowKind::Channel
             | WorkflowKind::Effect
-            | WorkflowKind::MoveEffect(_)
             | WorkflowKind::Send
             | WorkflowKind::Duck
             | WorkflowKind::EditDuck(_) => WorkflowForm::Mixer(MixerForm {
@@ -918,12 +869,7 @@ impl WorkflowDraft {
                 replace_on_type: true,
                 name_edited: matches!(
                     kind,
-                    WorkflowKind::RenameInstrument(_)
-                        | WorkflowKind::RenameLane(_)
-                        | WorkflowKind::RenameChannel(_)
-                        | WorkflowKind::RenameEffect(_)
-                        | WorkflowKind::RenameMacro(_)
-                        | WorkflowKind::EditSection(_)
+                    WorkflowKind::EditSection(_)
                         | WorkflowKind::EditDuck(_)
                         | WorkflowKind::EditModulation(_)
                         | WorkflowKind::FreezeNode(_)
@@ -944,7 +890,6 @@ impl WorkflowDraft {
 
     fn ensure_initial_references(&mut self, project: &Project) {
         let initial_fields: &[DraftField] = match &self.form {
-            WorkflowForm::Rename => &[],
             WorkflowForm::Sound(_) => &[DraftField::Instrument, DraftField::Channel],
             WorkflowForm::PlacementOnly(_) => &[DraftField::Node],
             WorkflowForm::PlacedSound { .. } => &[
@@ -1415,13 +1360,6 @@ impl WorkflowDraft {
                 fields.push(Name);
                 self.lane_voice_and_instrument_fields(&mut fields);
             }
-            WorkflowKind::AddLaunchable(_) => {
-                fields.push(Node);
-                if self.placement().and_then(|p| p.node) == Some(RefChoice::New) {
-                    fields.push(NodeLength);
-                }
-                fields.extend([Phase, Offset]);
-            }
             WorkflowKind::EditLaunchable { .. } => fields.extend([Phase, Offset]),
             WorkflowKind::FreezeNode(_) => fields.extend([Name, Start, NodeLength]),
             WorkflowKind::Place => {
@@ -1465,18 +1403,8 @@ impl WorkflowDraft {
                     fields.push(ChannelOutput);
                 }
             }
-            WorkflowKind::RenameInstrument(_)
-            | WorkflowKind::RenameChannel(_)
-            | WorkflowKind::RenameEffect(_)
-            | WorkflowKind::RenameLane(_)
-            | WorkflowKind::RenameMacro(_) => {
-                fields.push(Name);
-            }
             WorkflowKind::Effect => {
                 fields.extend([EffectKind, EffectChannel]);
-            }
-            WorkflowKind::MoveEffect(_) => {
-                fields.extend([EffectChannel, EffectSlot]);
             }
             WorkflowKind::Send => {
                 fields.extend([SendSource, SendTarget]);
@@ -1751,22 +1679,6 @@ impl WorkflowDraft {
                     | WorkflowForm::PlacedSound { placement: p, .. } => p.duration = new_dur,
                     WorkflowForm::Section(s) => s.duration = new_dur,
                     _ => {}
-                }
-            }
-        }
-        if self.field == DraftField::EffectChannel && !self.input.slot_edited {
-            if let WorkflowKind::MoveEffect(dev_id) = self.kind {
-                if let Some(mixer) = self.mixer_mut() {
-                    let owner = project.device(dev_id).map(|(c, _)| c);
-                    let count = match mixer.effect_channel {
-                        ChannelRef::Master => project.mixer.master.inserts.len(),
-                        ChannelRef::Channel(id) => {
-                            project.channel(id).map_or(0, |c| c.inserts.len())
-                        }
-                    };
-                    if owner != Some(mixer.effect_channel) {
-                        mixer.effect_slot = (count + 1).to_string();
-                    }
                 }
             }
         }
@@ -2693,19 +2605,7 @@ mod tests {
         let project = Project::demo();
         let presets = PresetCatalog::empty();
         let ctx = WorkflowContext::default();
-        let inst_id = project.instruments[0].id;
-        let lane_id = project.lanes[0].id;
         let node_id = project.nodes[0].id;
-        let ch_id = project.mixer.channels[0].id;
-
-        let rename = WorkflowDraft::new(
-            WorkflowKind::RenameInstrument(inst_id),
-            &project,
-            ctx,
-            &presets,
-        );
-        assert!(matches!(rename.form, WorkflowForm::Rename));
-        assert!(rename.sound().is_none() && rename.placement().is_none());
 
         let sound = WorkflowDraft::new(WorkflowKind::Instrument, &project, ctx, &presets);
         assert!(matches!(sound.form, WorkflowForm::Sound(_)));
@@ -2734,7 +2634,5 @@ mod tests {
         let capture = WorkflowDraft::new(WorkflowKind::Bounce, &project, ctx, &presets);
         assert!(matches!(capture.form, WorkflowForm::Capture(_)));
         assert!(capture.capture().is_some() && capture.sound().is_none());
-
-        let _ = (lane_id, ch_id);
     }
 }

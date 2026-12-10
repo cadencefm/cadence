@@ -59,6 +59,9 @@ pub struct RotaryDialSpec {
     pub show_inner_cap: bool,
     /// When true (`Deck::Macros`), draws the outer modulation arc from `0.0..eff` instead of `base..eff`.
     pub mod_from_origin: bool,
+    /// When true (centered value readout inside dial ring), draws a crisp outer-rim indicator dot
+    /// instead of an inward-pointing needle so center text never collides with the pointer.
+    pub rim_dot_only: bool,
     pub disabled: bool,
     pub active: bool,
     pub accent: Color,
@@ -152,14 +155,7 @@ pub fn draw_rotary_dial(dl: &mut DisplayList, spec: &RotaryDialSpec, theme: &The
         dl.polyline(&val_pts, spec.stroke, static_col, static_glow, None);
     }
 
-    // 5. Crisp pointer tick on inner perimeter showing authored knob angle.
-    let tick_inner_r = if spec.show_inner_cap {
-        (spec.radius - spec.stroke * 2.15).max(2.0)
-    } else {
-        (spec.radius - spec.stroke * 1.45).max(4.0)
-    };
-    let p_in = rotary_arc_point(spec.cx, spec.cy, tick_inner_r, base);
-    let p_out = rotary_arc_point(spec.cx, spec.cy, spec.radius + 0.4, base);
+    // 5. Crisp pointer indicator: outer-rim dot when centered text sits inside, else perimeter tick.
     let tick_col = if spec.disabled {
         theme.dimmed(theme.text.muted, 0.45)
     } else if spec.active {
@@ -167,13 +163,30 @@ pub fn draw_rotary_dial(dl: &mut DisplayList, spec: &RotaryDialSpec, theme: &The
     } else {
         theme.dimmed(theme.text.primary, if automated { 0.58 } else { 0.88 })
     };
-    dl.polyline(
-        &[p_in, p_out],
-        if spec.radius >= 20.0 { 2.0 } else { 1.6 },
-        tick_col,
-        0.0,
-        None,
-    );
+    if spec.rim_dot_only {
+        let dot_r = (spec.stroke * 0.72).clamp(1.6, 3.0);
+        let (dx, dy) = rotary_arc_point(spec.cx, spec.cy, spec.radius, base);
+        dl.rounded(
+            Rect::new(dx - dot_r, dy - dot_r, dot_r * 2.0, dot_r * 2.0),
+            tick_col,
+            dot_r,
+        );
+    } else {
+        let tick_inner_r = if spec.show_inner_cap {
+            (spec.radius - spec.stroke * 2.15).max(2.0)
+        } else {
+            (spec.radius - spec.stroke * 1.45).max(4.0)
+        };
+        let p_in = rotary_arc_point(spec.cx, spec.cy, tick_inner_r, base);
+        let p_out = rotary_arc_point(spec.cx, spec.cy, spec.radius + 0.4, base);
+        dl.polyline(
+            &[p_in, p_out],
+            if spec.radius >= 20.0 { 2.0 } else { 1.6 },
+            tick_col,
+            0.0,
+            None,
+        );
+    }
 
     // 6. Live glowing modulation rim sweep arc + effective pointer dot.
     if let Some(raw_eff) = spec.effective_norm.filter(|_| !spec.disabled) {

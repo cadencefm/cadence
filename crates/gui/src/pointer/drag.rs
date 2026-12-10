@@ -811,7 +811,8 @@ pub(super) fn promote_drag(
                 voice,
                 px_per_step: pattern_px_per_step(hits, frame),
                 last_pos: origin,
-                gate: start_gate,
+                raw_gate: start_gate,
+                last_emitted_gate: start_gate,
             })
         }
         HitTarget::Pattern(PatternHit::VelocityStem { step, voice }) => {
@@ -1162,18 +1163,24 @@ pub(super) fn step_active_drag(
             voice,
             px_per_step,
             last_pos,
-            gate,
+            raw_gate,
+            last_emitted_gate,
         } => {
             let dx = pos[0] - last_pos[0];
             *last_pos = pos;
             if dx.abs() < 1e-4 {
                 return;
             }
-            let next = (*gate + (dx * scale) / (*px_per_step).max(1.0)).clamp(0.05, 32.0);
-            if (next - *gate).abs() < 1e-4 {
+            *raw_gate = (*raw_gate + (dx * scale) / (*px_per_step).max(1.0)).clamp(0.05, 64.0);
+            let next = if mods.alt || mods.shift {
+                *raw_gate
+            } else {
+                cadence_app::snap_note_gate(*raw_gate)
+            };
+            if (next - *last_emitted_gate).abs() < 1e-4 {
                 return;
             }
-            *gate = next;
+            *last_emitted_gate = next;
             apply_op(
                 app,
                 PointerOp::SetPatternNoteGate {

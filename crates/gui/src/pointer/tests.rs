@@ -2754,3 +2754,261 @@ fn pattern_material_tree_branch_transform_dials_and_free_polyphonic_paint() {
     assert_eq!(tile1_node, Some(branch_id), "pinned child stays locked");
     assert_eq!(tile2_node, Some(idea_id), "sibling tile inspects parent");
 }
+
+#[test]
+fn zero_modal_creation_quantized_gate_drag_and_material_node_radial() {
+    use cadence_app::view::OverlayView;
+    use cadence_core::material::NodeBody;
+
+    let mut app = demo_app();
+    let theme = Theme::cadence_dark();
+    let mut ctrl = PointerController::new();
+
+    // 1. Clicking inline `+ Lane` in Arrange lane gutter adds a lane + synth rack + channel in 1 click.
+    let lanes_before = app.project().lanes.len();
+    let f0 = snapshot_frame(&app);
+    let dl0 = build_display_list(&f0, 1440.0, 900.0, 1.0, &theme);
+    let add_lane_hit = dl0
+        .hits()
+        .find_target(HitTarget::Arrange(ArrangeHit::AddLaneButton))
+        .expect("inline + Lane button hit")
+        .bounds;
+    ctrl.apply_synthetic_gesture(
+        SyntheticPointerGesture::Click {
+            x: add_lane_hit.center()[0],
+            y: add_lane_hit.center()[1],
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &f0,
+        dl0.hits(),
+    );
+    assert_eq!(app.project().lanes.len(), lanes_before + 1);
+    let new_lane_id = app.project().lanes.last().unwrap().id;
+    assert!(app
+        .project()
+        .lane(new_lane_id)
+        .unwrap()
+        .placements
+        .is_empty());
+
+    // 2. Double-clicking empty space on the newly added lane creates & places a pattern immediately.
+    let f1 = snapshot_frame(&app);
+    let dl1 = build_display_list(&f1, 1440.0, 900.0, 1.0, &theme);
+    let empty_row = dl1
+        .hits()
+        .find_target(HitTarget::Arrange(ArrangeHit::LaneTimelineRow {
+            lane_id: new_lane_id,
+        }))
+        .expect("new lane timeline row hit")
+        .bounds;
+    let click_x = empty_row.x + 24.0;
+    let click_y = empty_row.center()[1];
+    let t0 = Instant::now();
+    for dt in [0_u64, 40] {
+        let now = t0 + Duration::from_millis(dt);
+        ctrl.handle_event_at(
+            now,
+            PointerEvent::ButtonDown {
+                x: click_x,
+                y: click_y,
+                button: PointerButtonKind::Left,
+                mods: PointerMods::default(),
+            },
+            &mut app,
+            &f1,
+            dl1.hits(),
+        );
+        ctrl.handle_event_at(
+            now + Duration::from_millis(10),
+            PointerEvent::ButtonUp {
+                x: click_x,
+                y: click_y,
+                button: PointerButtonKind::Left,
+                mods: PointerMods::default(),
+            },
+            &mut app,
+            &f1,
+            dl1.hits(),
+        );
+    }
+    let placements_after = app.project().lane(new_lane_id).unwrap().placements.len();
+    assert_eq!(
+        placements_after, 1,
+        "double-clicking an empty lane row must create and place a new pattern"
+    );
+    let created_node_id = app.project().lane(new_lane_id).unwrap().placements[0].node;
+    assert_eq!(app.selected_node(), Some(created_node_id));
+
+    // Single Undo removes the created pattern + placement atomically; redo restores it for next steps.
+    app.apply(Action::Undo).unwrap();
+    assert!(app
+        .project()
+        .lane(new_lane_id)
+        .unwrap()
+        .placements
+        .is_empty());
+    app.apply(Action::Redo).unwrap();
+    assert_eq!(app.project().lane(new_lane_id).unwrap().placements.len(), 1);
+    app.apply(Action::SelectNode {
+        node: created_node_id,
+    })
+    .unwrap();
+
+    // 3. Clicking `+ New` in Pattern Material Tree opens the `NewMaterial` radial (never a giant form).
+    app.open_deck(DeckKind::Pattern).unwrap();
+    app.set_zoomed(true);
+    let f2 = snapshot_frame(&app);
+    let pat_tile = f2.focused;
+    let dl2 = build_display_list(&f2, 1440.0, 900.0, 1.0, &theme);
+    let new_mat_btn = dl2
+        .hits()
+        .find_target(HitTarget::Pattern(PatternHit::NewMaterialButton {
+            tile: pat_tile,
+        }))
+        .expect("+ New Material Tree button")
+        .bounds;
+    ctrl.apply_synthetic_gesture(
+        SyntheticPointerGesture::Click {
+            x: new_mat_btn.center()[0],
+            y: new_mat_btn.center()[1],
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &f2,
+        dl2.hits(),
+    );
+    let f_new_rad = snapshot_frame(&app);
+    let new_rad = match &f_new_rad.overlay {
+        Some(OverlayView::Radial(r)) => r,
+        other => panic!("expected NewMaterial radial, got {other:?}"),
+    };
+    assert!(
+        new_rad.petals.iter().any(|p| p.label.contains("Notes"))
+            && new_rad.petals.iter().any(|p| p.label.contains("Rhythm"))
+            && new_rad.petals.iter().any(|p| p.label.contains("Values")),
+        "NewMaterial radial must offer Notes, Rhythm, and Values root creators"
+    );
+    app.apply_pointer_op(PointerOp::CloseRadial).unwrap();
+
+    // 4. Right-clicking a Material Tree node opens MaterialNode radial (not Note editing radial).
+    let tree_hit = dl2
+        .hits()
+        .find_target(HitTarget::Pattern(PatternHit::TreeNode {
+            tile: pat_tile,
+            node_id: created_node_id,
+        }))
+        .expect("TreeNode hit")
+        .bounds;
+    ctrl.apply_synthetic_gesture(
+        SyntheticPointerGesture::Click {
+            x: tree_hit.center()[0],
+            y: tree_hit.center()[1],
+            button: PointerButtonKind::Right,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &f2,
+        dl2.hits(),
+    );
+    let f_mat_rad = snapshot_frame(&app);
+    let mat_rad = match &f_mat_rad.overlay {
+        Some(OverlayView::Radial(r)) => r,
+        other => panic!("expected MaterialNode radial on TreeNode right-click, got {other:?}"),
+    };
+    assert!(
+        mat_rad.petals.iter().any(|p| p.label.contains("Rename"))
+            && !mat_rad.petals.iter().any(|p| p.label == "Delete Note"),
+        "MaterialNode radial must offer material actions, not Note editing petals: {:?}",
+        mat_rad.petals.iter().map(|p| &p.label).collect::<Vec<_>>()
+    );
+    app.apply_pointer_op(PointerOp::CloseRadial).unwrap();
+
+    // 5. Quantized note-tail drag snaps by default (`0.25`/`0.5`/`1.0`), while Alt allows free continuous gate.
+    app.apply_pointer_op(PointerOp::PaintPatternNote {
+        step: 0,
+        midi: 60,
+        gate: 1.0,
+    })
+    .unwrap();
+    let f3 = snapshot_frame(&app);
+    let dl3 = build_display_list(&f3, 1440.0, 900.0, 1.0, &theme);
+    let tail_hit = dl3
+        .hits()
+        .find_target(HitTarget::Pattern(PatternHit::NoteResizeRight {
+            step: 0,
+            voice: 0,
+            midi: 60,
+        }))
+        .expect("NoteResizeRight hit")
+        .bounds;
+    let roll = dl3
+        .hits()
+        .find_target(HitTarget::Pattern(PatternHit::PianoRollBody))
+        .expect("PianoRollBody")
+        .bounds;
+    let step_w = roll.w / 16.0;
+    // Default drag (+0.83 steps -> ~1.83) snaps cleanly to 2.0 (0.5-step grid above 1.0).
+    ctrl.apply_synthetic_gesture(
+        SyntheticPointerGesture::Drag {
+            from_x: tail_hit.center()[0],
+            from_y: tail_hit.center()[1],
+            to_x: tail_hit.center()[0] + step_w * 0.83,
+            to_y: tail_hit.center()[1],
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+            steps: 4,
+        },
+        &mut app,
+        &f3,
+        dl3.hits(),
+    );
+    let snapped_gate = match &app.project().node(created_node_id).unwrap().body {
+        NodeBody::Notes { events, .. } => events[0].gate,
+        _ => panic!("expected Notes"),
+    };
+    assert!(
+        (snapped_gate * 2.0 - (snapped_gate * 2.0).round()).abs() < 1e-4,
+        "default gate-tail drag must snap to grid increments, got {snapped_gate}"
+    );
+
+    // Alt-drag bypasses quantization for smooth continuous gate length.
+    let f4 = snapshot_frame(&app);
+    let dl4 = build_display_list(&f4, 1440.0, 900.0, 1.0, &theme);
+    let tail_hit4 = dl4
+        .hits()
+        .find_target(HitTarget::Pattern(PatternHit::NoteResizeRight {
+            step: 0,
+            voice: 0,
+            midi: 60,
+        }))
+        .expect("NoteResizeRight hit")
+        .bounds;
+    ctrl.apply_synthetic_gesture(
+        SyntheticPointerGesture::Drag {
+            from_x: tail_hit4.center()[0],
+            from_y: tail_hit4.center()[1],
+            to_x: tail_hit4.center()[0] + step_w * 0.37,
+            to_y: tail_hit4.center()[1],
+            button: PointerButtonKind::Left,
+            mods: PointerMods {
+                alt: true,
+                ..PointerMods::default()
+            },
+            steps: 4,
+        },
+        &mut app,
+        &f4,
+        dl4.hits(),
+    );
+    let free_gate = match &app.project().node(created_node_id).unwrap().body {
+        NodeBody::Notes { events, .. } => events[0].gate,
+        _ => panic!("expected Notes"),
+    };
+    assert!(
+        (free_gate * 4.0 - (free_gate * 4.0).round()).abs() > 0.05,
+        "Alt+drag on note tail must bypass grid snap for continuous gate, got {free_gate}"
+    );
+}

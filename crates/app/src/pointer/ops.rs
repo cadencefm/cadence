@@ -23,9 +23,6 @@ impl App {
             let prev = self.layout.focus();
             self.stash_focused();
             if self.layout.set_focus(tile_id) {
-                if tile_id != prev && self.input.workspace_mode == state::WorkspaceMode::Insert {
-                    self.input.workspace_mode = state::WorkspaceMode::Normal;
-                }
                 self.load_focused();
                 if tile_id != prev {
                     self.reset_midi_pickup();
@@ -166,6 +163,10 @@ impl App {
                 lane: lane_id,
                 solo: !self.effective_lane_solo(lane_id),
             }),
+            PointerOp::CreateAndPlacePatternAt { lane_id, step } => {
+                self.create_and_place_pattern_on_lane(lane_id, step)
+            }
+            PointerOp::QuickAddLane => self.quick_add_lane(),
             PointerOp::SelectArrangePlacement {
                 lane_id,
                 placement_id,
@@ -1210,9 +1211,6 @@ impl App {
     // ── Private PointerOp Helpers ──
 
     fn pointer_open_deck(&mut self, kind: DeckKind) -> Result<Outcome> {
-        if self.input.workspace_mode == state::WorkspaceMode::Insert {
-            self.input.workspace_mode = state::WorkspaceMode::Normal;
-        }
         match kind {
             DeckKind::Lane => {
                 if let Some(id) = self.selected_lane {
@@ -1325,10 +1323,7 @@ impl App {
                 self.overlays.pop();
                 Ok(Outcome::default())
             }
-            ActiveOverlay::Help
-            | ActiveOverlay::Inspect
-            | ActiveOverlay::Assets
-            | ActiveOverlay::Tutorial => {
+            ActiveOverlay::Help | ActiveOverlay::Inspect | ActiveOverlay::Assets => {
                 self.help_ui.searching = false;
                 self.help_ui.query.clear();
                 self.overlays.pop();
@@ -1712,10 +1707,6 @@ impl App {
                 self.help_ui.overlay_scroll = row.min(max);
                 Ok(Outcome::default())
             }
-            ActiveOverlay::Tutorial => {
-                self.help_ui.tutorial_step = row.min(TUTORIAL.len().saturating_sub(1));
-                Ok(Outcome::default())
-            }
             ActiveOverlay::ArrangementInspect => {
                 let count = self
                     .arrangement_inspection()
@@ -1881,6 +1872,13 @@ impl App {
             Some(ActiveOverlay::Create { .. }) => {
                 if index == 0 {
                     self.handle_create(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+                } else {
+                    self.dismiss_active_overlay()
+                }
+            }
+            Some(ActiveOverlay::ValueInput(_)) => {
+                if index == 0 {
+                    self.handle_value_input(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
                 } else {
                     self.dismiss_active_overlay()
                 }

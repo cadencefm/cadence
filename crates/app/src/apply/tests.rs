@@ -821,8 +821,6 @@ fn public_view_focus_and_overlay_helpers_control_session_state() {
     assert_eq!(app.mode_name(), "COMPOSE");
     app.press_keys(["c"]).unwrap();
     assert_eq!(app.mode_name(), "STUDIO");
-    app.set_step_insert_mode().unwrap();
-    assert_eq!(app.mode_name(), "STEP INSERT");
 
     // Overlays: Settings, Help, SongProperties, PresetBrowser, GrooveBrowser, Palette.
     app.open_settings_view();

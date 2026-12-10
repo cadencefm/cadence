@@ -446,14 +446,10 @@ impl App {
                 None
             }
 
-            // ── Transport & Step Insert ──
+            // ── Transport ──
             NormalVerb::TogglePlay => Some(self.toggle_play_or_stop_preview()),
             NormalVerb::PlayFromTarget => Some(self.play_from_hovered_or_selected_target()),
             NormalVerb::ToggleSongLoop => Some(self.toggle_song_loop()),
-            NormalVerb::EnterStepInsert => {
-                self.sync_hovered_selection_for_action();
-                Some(self.enter_step_insert())
-            }
 
             // ── Hover-First Left-Hand Studio Verbs ──
             NormalVerb::MuteOrBypass => self.execute_hover_mute_or_bypass(repeat),
@@ -557,6 +553,32 @@ impl App {
         self.sync_hovered_selection_for_action();
         if let Some(HoveredEntity::Effect { device_id, .. }) = hovered_entity {
             return Some(self.toggle_effect_bypass(device_id));
+        }
+        if let Some(
+            HoveredEntity::RackModule { instrument_id, .. }
+            | HoveredEntity::RackZone { instrument_id, .. },
+        ) = hovered_entity
+        {
+            if let Some(ch_id) = self.instrument(instrument_id).map(|i| i.channel) {
+                let channel = ChannelRef::Channel(ch_id);
+                return Some(self.apply(Action::SetChannelMuted {
+                    channel,
+                    muted: !self.doc.flags().channel_muted(channel),
+                }));
+            }
+        }
+        if let Some(
+            HoveredEntity::RackModule { instrument_id, .. }
+            | HoveredEntity::RackZone { instrument_id, .. },
+        ) = hovered_entity
+        {
+            if let Some(ch_id) = self.instrument(instrument_id).map(|i| i.channel) {
+                let channel = ChannelRef::Channel(ch_id);
+                return Some(self.apply(Action::SetChannelSolo {
+                    channel,
+                    solo: !self.doc.flags().channel_solo(channel),
+                }));
+            }
         }
         if let Some(lane) = self.hovered_explicit_lane(hovered_entity) {
             return Some(self.apply(Action::SetLaneMuted {
@@ -706,6 +728,19 @@ impl App {
     fn execute_hover_solo(&mut self) -> Option<Result<Outcome>> {
         let hovered_entity = self.view_state.hovered.and_then(|h| h.entity);
         self.sync_hovered_selection_for_action();
+        if let Some(
+            HoveredEntity::RackModule { instrument_id, .. }
+            | HoveredEntity::RackZone { instrument_id, .. },
+        ) = hovered_entity
+        {
+            if let Some(ch_id) = self.instrument(instrument_id).map(|i| i.channel) {
+                let channel = ChannelRef::Channel(ch_id);
+                return Some(self.apply(Action::SetChannelSolo {
+                    channel,
+                    solo: !self.doc.flags().channel_solo(channel),
+                }));
+            }
+        }
         if let Some(lane) = self.hovered_explicit_lane(hovered_entity) {
             return Some(self.apply(Action::SetLaneSolo {
                 lane,
@@ -969,7 +1004,7 @@ impl App {
                 let Detail::Effect(id) = self.detail else {
                     return None;
                 };
-                Some(self.begin_workflow(WorkflowKind::RenameEffect(id)))
+                Some(self.begin_rename_entity(value_editor::RenameEntity::Effect(id)))
             }
             NormalScope::DetailChannel => Some(self.rename_channel_target()),
             NormalScope::Mixer => Some(self.rename_mixer_target()),
@@ -994,7 +1029,7 @@ impl App {
             }
             NormalScope::Macros => {
                 let slot = self.view_state.macro_cursor as u8;
-                Some(self.begin_workflow(WorkflowKind::RenameMacro(slot)))
+                Some(self.begin_rename_entity(value_editor::RenameEntity::Macro(slot)))
             }
             NormalScope::Sample => {
                 let (inst, zone, module) = self.focused_sample_target()?;
@@ -1391,20 +1426,6 @@ impl App {
         self.apply(Action::SetEffectBypass { device, bypassed })
     }
 
-    pub(crate) fn enter_step_insert(&mut self) -> Result<Outcome> {
-        ensure!(
-            self.can_edit_current_node_notes(),
-            "Open a literal note source, variation, or local occurrence first"
-        );
-        if let Some(node_id) = self.selected_node {
-            self.sync_kit_octave_for_node(node_id, self.scope, false);
-        }
-        self.clamp_note_voice();
-        self.input.workspace_mode = crate::state::WorkspaceMode::Insert;
-        self.status = "STEP INSERT · 1–8 degree · z–, notes · . rest · Esc studio".into();
-        Ok(Outcome::default())
-    }
-
     pub(super) fn edit_selected_node(&mut self) -> Result<Outcome> {
         let id = self.selected_node.context("Select a node to edit")?;
         self.begin_authoring(Draft::edit(self.doc.project(), id)?)
@@ -1465,7 +1486,7 @@ impl App {
             return self.begin_workflow(WorkflowKind::EditSection(sec.section));
         }
         if let Some(lane_id) = self.selected_lane {
-            return self.begin_workflow(WorkflowKind::RenameLane(lane_id));
+            return self.begin_rename_entity(value_editor::RenameEntity::Lane(lane_id));
         }
         bail!("No section or lane selected to edit");
     }
@@ -1485,7 +1506,7 @@ impl App {
         match self.view_state.mixer_slot {
             MixerSlot::Insert(idx) => {
                 if let Some(device) = self.mixer_focused_insert(idx) {
-                    return self.begin_workflow(WorkflowKind::RenameEffect(device));
+                    return self.begin_rename_entity(value_editor::RenameEntity::Effect(device));
                 }
             }
             MixerSlot::Duck(idx) => {
@@ -1498,14 +1519,14 @@ impl App {
         let ChannelRef::Channel(id) = self.selected_channel else {
             bail!("Master channel cannot be renamed");
         };
-        self.begin_workflow(WorkflowKind::RenameChannel(id))
+        self.begin_rename_entity(value_editor::RenameEntity::Channel(id))
     }
 
     fn rename_channel_target(&mut self) -> Result<Outcome> {
         if let Some(ctrl) = self.control_descriptors().get(self.control_cursor) {
             match ctrl.target {
                 ControlTarget::Effect(device) => {
-                    return self.begin_workflow(WorkflowKind::RenameEffect(device));
+                    return self.begin_rename_entity(value_editor::RenameEntity::Effect(device));
                 }
                 ControlTarget::Duck(id)
                 | ControlTarget::DuckDepth(id)
@@ -1518,7 +1539,7 @@ impl App {
         let Detail::Channel(ChannelRef::Channel(id)) = self.detail else {
             bail!("Master channel cannot be renamed");
         };
-        self.begin_workflow(WorkflowKind::RenameChannel(id))
+        self.begin_rename_entity(value_editor::RenameEntity::Channel(id))
     }
 
     fn delete_focused_channel(&mut self) -> Result<Outcome> {

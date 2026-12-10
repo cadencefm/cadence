@@ -2,8 +2,8 @@
 
 use super::{
     dynamic_petal_tag, BranchPatternPreset, NoteSculptField, PatternNoteTweak,
-    PatternQuickTransform, PlacementQuickWrap, RadialCommand, RadialPetal, RadialRing,
-    RadialTarget,
+    PatternQuickTransform, PlacementQuickWrap, QuantizeMode, RadialCommand, RadialPetal,
+    RadialRing, RadialTarget, RootMaterialKind,
 };
 use crate::layout::{DeckKind, TileId};
 use crate::sample_deck::{active_slice_index_for_cursor, effective_sampler_bounds};
@@ -179,7 +179,7 @@ impl App {
             ControlTarget::Node(node_id)
             | ControlTarget::SongHarmony(node_id)
             | ControlTarget::ModulationLink { node: node_id, .. } => {
-                Some(RadialTarget::PatternStep { node_id, step: 0 })
+                Some(RadialTarget::MaterialNode { node_id })
             }
             _ => None,
         }
@@ -189,10 +189,7 @@ impl App {
     pub fn radial_target_for_bank_material(&self, index: usize) -> Option<RadialTarget> {
         self.visible_nodes()
             .get(index)
-            .map(|n| RadialTarget::PatternStep {
-                node_id: n.id,
-                step: 0,
-            })
+            .map(|n| RadialTarget::MaterialNode { node_id: n.id })
     }
 
     /// Resolve the authoritative [`RadialTarget`] for `BankHit::SectionPill(index)` by pill index.
@@ -464,7 +461,7 @@ impl App {
                 if self.bank_target_is_material() {
                     if let Some(node_id) = self.selected_node.filter(|&id| self.node(id).is_some())
                     {
-                        RadialTarget::PatternStep { node_id, step: 0 }
+                        RadialTarget::MaterialNode { node_id }
                     } else {
                         RadialTarget::Bank {
                             lane_idx: self.view_state.bank_lane_idx,
@@ -803,6 +800,8 @@ impl App {
                 self.build_arrange_section_ring(instance_id)
             }
             RadialTarget::PatternStep { node_id, step } => self.build_pattern_ring(node_id, step),
+            RadialTarget::MaterialNode { node_id } => self.build_material_node_ring(node_id),
+            RadialTarget::NewMaterial { tile } => self.build_new_material_ring(tile),
             RadialTarget::RackModule {
                 instrument_id,
                 zone_id,
@@ -1267,8 +1266,8 @@ impl App {
                 Some("Fader".into()),
                 false,
             ));
-            petals.push(RadialPetal::sculpt(
-                Some('2'),
+            voice_sends.push(RadialPetal::sculpt(
+                dynamic_petal_tag(p_idx),
                 "Pan",
                 ParamAddress::Channel {
                     channel: ch,
@@ -1277,6 +1276,7 @@ impl App {
                 Some("Pan".into()),
                 false,
             ));
+            p_idx += 1;
             if let ChannelRef::Channel(cid) = ch {
                 if let Some(c) = self.channel(cid) {
                     for send in &c.sends {
@@ -1313,6 +1313,20 @@ impl App {
         }
 
         petals.push(RadialPetal::action(
+            'c',
+            "New Pattern Here",
+            RadialCommand::CreateAndPlacePatternOnLane { lane_id },
+            Some("NEW".into()),
+            false,
+        ));
+        petals.push(RadialPetal::action(
+            'd',
+            "Place Existing…",
+            RadialCommand::PlaceExistingOnLane { lane_id },
+            Some("PICK".into()),
+            false,
+        ));
+        petals.push(RadialPetal::action(
             'w',
             "Toggle Mute",
             RadialCommand::ToggleLaneMute { lane_id },
@@ -1338,7 +1352,7 @@ impl App {
         if !voice_sends.is_empty() {
             petals.push(RadialPetal::subring(
                 'v',
-                "Voice & Sends",
+                "Pan & Sends",
                 format!("LANE · {lane_name}"),
                 voice_sends,
             ));
@@ -1381,19 +1395,19 @@ impl App {
                 None,
                 false,
             ),
+            RadialPetal::action(
+                'x',
+                "Delete Lane",
+                RadialCommand::DeleteLane { lane_id },
+                None,
+                true,
+            ),
         ];
         petals.push(RadialPetal::subring(
             'f',
-            "Bounce & Edit",
+            "Lane Tools",
             format!("LANE · {lane_name}"),
             util_petals,
-        ));
-        petals.push(RadialPetal::action(
-            'x',
-            "Delete Lane",
-            RadialCommand::DeleteLane { lane_id },
-            None,
-            true,
         ));
 
         RadialRing::new(
@@ -1709,7 +1723,7 @@ impl App {
                     false,
                 ),
             ];
-            let note_expr_petals = vec![
+            let mut note_expr_petals = vec![
                 RadialPetal::action(
                     'c',
                     "Condition Next",
@@ -1785,13 +1799,6 @@ impl App {
                     "Fork Pattern",
                     RadialCommand::ForkNode { node_id },
                     None,
-                    false,
-                ),
-                RadialPetal::action(
-                    'w',
-                    "Step Insert (Piano)",
-                    RadialCommand::EnterStepInsert,
-                    Some("KEYS".into()),
                     false,
                 ),
                 RadialPetal::action(
@@ -1888,6 +1895,48 @@ impl App {
                 tools_sub,
             ));
 
+            let quantize_petals = vec![
+                RadialPetal::action(
+                    'q',
+                    "Quantize Both",
+                    RadialCommand::QuantizePatternNotes {
+                        node_id,
+                        step,
+                        mode: QuantizeMode::Both,
+                    },
+                    Some("START+GATE".into()),
+                    false,
+                ),
+                RadialPetal::action(
+                    's',
+                    "Snap Start",
+                    RadialCommand::QuantizePatternNotes {
+                        node_id,
+                        step,
+                        mode: QuantizeMode::Start,
+                    },
+                    Some("OFFSET 0".into()),
+                    false,
+                ),
+                RadialPetal::action(
+                    'g',
+                    "Snap Gate",
+                    RadialCommand::QuantizePatternNotes {
+                        node_id,
+                        step,
+                        mode: QuantizeMode::Gate,
+                    },
+                    Some("GRID".into()),
+                    false,
+                ),
+            ];
+            note_expr_petals.push(RadialPetal::subring(
+                'q',
+                "Quantize",
+                format!("QUANTIZE · {name}"),
+                quantize_petals.clone(),
+            ));
+
             if has_step_note {
                 // Top-ring immediate Note Sculpt sliders (`Velocity`, `Gate`, `Probability`)
                 // when a Note exists at `(node_id, step)` (`<= 8` petals total).
@@ -1959,13 +2008,6 @@ impl App {
                 ),
                 false,
             ));
-            petals.push(RadialPetal::action(
-                'd',
-                "Step Insert (Piano)",
-                RadialCommand::EnterStepInsert,
-                Some("KEYS".into()),
-                false,
-            ));
             petals.push(RadialPetal::subring(
                 'c',
                 "Chord & Triad",
@@ -1997,6 +2039,12 @@ impl App {
                     .into(),
                 ),
                 false,
+            ));
+            petals.push(RadialPetal::subring(
+                'q',
+                "Quantize",
+                format!("QUANTIZE · {name}"),
+                quantize_petals,
             ));
             petals.push(RadialPetal::action(
                 'f',
@@ -2087,6 +2135,128 @@ impl App {
         ));
 
         RadialRing::new(format!("PATTERN · {name}"), subtitle, petals)
+    }
+
+    fn build_material_node_ring(&self, node_id: Id) -> RadialRing {
+        let node = self.node(node_id);
+        let name = node.map_or_else(|| "Material".to_string(), Node::display_name);
+        let subtitle = node.map(|n| n.body.summary());
+        let node_ty = self.doc.project().node_type(node_id).ok();
+        let mut petals = Vec::new();
+
+        petals.push(RadialPetal::action(
+            'e',
+            "Open in Pattern",
+            RadialCommand::OpenMaterialInPattern { node_id },
+            Some("EDIT".into()),
+            false,
+        ));
+        if node_ty == Some(NodeType::Notes) {
+            petals.push(RadialPetal::action(
+                'a',
+                "Audition",
+                RadialCommand::AuditionNode { node_id },
+                None,
+                false,
+            ));
+            if self.selected_lane.is_some() || !self.doc.project().lanes.is_empty() {
+                petals.push(RadialPetal::action(
+                    'd',
+                    "Place on Lane",
+                    RadialCommand::PlaceMaterialOnSelectedLane { node_id },
+                    Some("ARRANGE".into()),
+                    false,
+                ));
+                petals.push(RadialPetal::action(
+                    's',
+                    "Add to Launch",
+                    RadialCommand::AddMaterialToLaunch { node_id },
+                    Some("SLOT".into()),
+                    false,
+                ));
+            }
+        }
+        petals.push(RadialPetal::subring(
+            'c',
+            "+ Branch Child",
+            format!("BRANCH · {name}"),
+            self.branch_pattern_petals(None, node_id),
+        ));
+        if let Some(n) = node {
+            let params = n.body.supported_params();
+            if let Some(&param) = params.first() {
+                petals.push(RadialPetal::sculpt(
+                    Some('1'),
+                    param.label(),
+                    ParamAddress::Node { node: n.id, param },
+                    Some(param.label().into()),
+                    false,
+                ));
+            }
+        }
+        petals.push(RadialPetal::action(
+            'r',
+            "Rename",
+            RadialCommand::RenameNode { node_id },
+            None,
+            false,
+        ));
+        petals.push(RadialPetal::action(
+            'x',
+            "Delete Material",
+            RadialCommand::DeleteNode { node_id },
+            None,
+            true,
+        ));
+
+        RadialRing::new(format!("MATERIAL · {name}"), subtitle, petals)
+    }
+
+    fn build_new_material_ring(&self, tile: Option<TileId>) -> RadialRing {
+        let petals = vec![
+            RadialPetal::action(
+                'q',
+                "New Notes",
+                RadialCommand::CreateRootMaterial {
+                    tile,
+                    kind: RootMaterialKind::Notes,
+                },
+                Some("PIANO ROLL".into()),
+                false,
+            ),
+            RadialPetal::action(
+                'w',
+                "New Rhythm",
+                RadialCommand::CreateRootMaterial {
+                    tile,
+                    kind: RootMaterialKind::Rhythm,
+                },
+                Some("STEPS".into()),
+                false,
+            ),
+            RadialPetal::action(
+                'e',
+                "New Values",
+                RadialCommand::CreateRootMaterial {
+                    tile,
+                    kind: RootMaterialKind::Values,
+                },
+                Some("CURVE".into()),
+                false,
+            ),
+            RadialPetal::action(
+                'a',
+                "Generator / Algebra…",
+                RadialCommand::OpenCreateChooser,
+                Some("ADVANCED".into()),
+                false,
+            ),
+        ];
+        RadialRing::new(
+            "NEW MATERIAL",
+            Some("Standalone root material".into()),
+            petals,
+        )
     }
 
     fn build_rack_module_ring(

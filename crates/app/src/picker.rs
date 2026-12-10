@@ -146,6 +146,13 @@ pub(super) enum Purpose {
         zone: u16,
         module: u16,
     },
+    MoveEffectToChannel {
+        device_id: Id,
+    },
+    PlaceExistingOnLane {
+        lane: Id,
+        start_step: u32,
+    },
 }
 
 impl Purpose {
@@ -180,6 +187,8 @@ impl Purpose {
             Self::RackAddZone { .. } | Self::RackZonePreset { .. } => "Zones unchanged",
             Self::SliceToKit { .. } => "Slice to Rack Kit cancelled",
             Self::SampleEdit { .. } => "Sample edit cancelled",
+            Self::MoveEffectToChannel { .. } => "Effect channel unchanged",
+            Self::PlaceExistingOnLane { .. } => "Nothing placed",
             Self::Replace { .. } | Self::ReplaceLaneInstrument { .. } => "Nothing replaced",
         }
     }
@@ -190,6 +199,7 @@ impl Purpose {
             Self::Replace { .. }
                 | Self::ReplaceLaneInstrument { .. }
                 | Self::BankAddLaunchable { .. }
+                | Self::PlaceExistingOnLane { .. }
                 | Self::LaunchCycle
                 | Self::FilterEnvSource { .. }
         )
@@ -571,12 +581,94 @@ impl App {
             candidates.into_iter().map(|(_, item)| item).collect();
         items.push((
             0,
-            "[+] Configure Launch Slot…".into(),
-            format!("Open form to pick a node and custom phase/label for {lane_name}"),
+            "[+] New Notes Pattern".into(),
+            format!("Create a fresh 1-bar Notes pattern and add it to {lane_name}"),
         ));
         self.open_picker(Picker {
             purpose: Purpose::BankAddLaunchable { lane },
             title: format!("ADD LAUNCH SLOT · {lane_name}"),
+            items,
+            current: None,
+            query: String::new(),
+            searching: false,
+            cursor: 0,
+        });
+        Ok(Outcome::default())
+    }
+
+    pub(crate) fn open_move_effect_channel_picker(&mut self, device_id: Id) -> Result<Outcome> {
+        let (owner, dev) = self
+            .doc
+            .project()
+            .device(device_id)
+            .context("Effect device missing")?;
+        let dev_name = dev.name.clone();
+        let mut items: Vec<(Id, String, String)> = self
+            .doc
+            .project()
+            .mixer
+            .channels
+            .iter()
+            .map(|c| {
+                let is_cur = owner == ChannelRef::Channel(c.id);
+                let detail = if is_cur {
+                    format!("{} · current ({} FX)", c.kind.label(), c.inserts.len())
+                } else {
+                    format!("{} · {} FX", c.kind.label(), c.inserts.len())
+                };
+                (c.id, c.name.clone(), detail)
+            })
+            .collect();
+        let master_fx = self.doc.project().mixer.master.inserts.len();
+        items.push((
+            0,
+            "Master".into(),
+            if owner == ChannelRef::Master {
+                format!("Master · current ({master_fx} FX)")
+            } else {
+                format!("Master · {master_fx} FX")
+            },
+        ));
+        let current = match owner {
+            ChannelRef::Master => Some(0),
+            ChannelRef::Channel(cid) => Some(cid),
+        };
+        self.open_picker(Picker {
+            purpose: Purpose::MoveEffectToChannel { device_id },
+            title: format!("MOVE EFFECT TO CHANNEL · {dev_name}"),
+            items,
+            current,
+            query: String::new(),
+            searching: false,
+            cursor: 0,
+        });
+        Ok(Outcome::default())
+    }
+
+    pub(crate) fn open_place_existing_on_lane_picker(
+        &mut self,
+        lane: Id,
+        start_step: u32,
+    ) -> Result<Outcome> {
+        let lane_name = self.lane(lane).context("Lane missing")?.name.clone();
+        let project = self.doc.project();
+        let mut items: Vec<(Id, String, String)> = self
+            .visible_nodes()
+            .into_iter()
+            .filter(|n| project.node_type(n.id).is_ok_and(|t| t == NodeType::Notes))
+            .map(|n| (n.id, n.display_name(), n.body.summary()))
+            .collect();
+        items.insert(
+            0,
+            (
+                0,
+                "[+] New Notes Pattern".into(),
+                format!("Create a fresh Notes pattern and place on {lane_name}"),
+            ),
+        );
+        self.open_picker(Picker {
+            purpose: Purpose::PlaceExistingOnLane { lane, start_step },
+            title: format!("PLACE MATERIAL ON {lane_name}"),
             items,
             current: None,
             query: String::new(),
@@ -2196,7 +2288,13 @@ impl App {
                     | Purpose::AudioSampleRate { .. }
                     | Purpose::AudioBufferSize { .. }
                     | Purpose::SliceToKit { .. }
-                    | Purpose::SampleEdit { .. } => {}
+                    | Purpose::SampleEdit { .. }
+                    | Purpose::MoveEffectToChannel { .. } => {}
+                    Purpose::PlaceExistingOnLane { .. } => {
+                        if chosen_id != 0 {
+                            return self.start_audition(chosen_id, None);
+                        }
+                    }
                 }
             }
             _ => {}
@@ -2279,9 +2377,48 @@ impl App {
             }
             Purpose::BankAddLaunchable { lane } => {
                 if chosen == 0 {
-                    let mut ctx = self.workflow_context();
-                    ctx.lane = Some(lane);
-                    self.begin_workflow_with_context(WorkflowKind::AddLaunchable(lane), ctx)?
+                    let lane_name = self.lane(lane).context("Lane missing")?.name.clone();
+                    let name = crate::unique_name_in(
+                        &format!("{lane_name} clip"),
+                        self.doc.project().nodes.iter().filter_map(Node::name_str),
+                    );
+                    let steps = self.doc.project().time_signature_at(0).steps_per_bar();
+                    let ids = self.doc.fresh_ids(1)?;
+                    let node_id = ids[0];
+                    let res = self.commit(
+                        vec![
+                            Edit::PutNode {
+                                node: Node {
+                                    id: node_id,
+                                    name: Some(name.clone()),
+                                    body: NodeBody::Notes {
+                                        length_steps: steps.max(1) as u32,
+                                        events: Vec::new(),
+                                    },
+                                },
+                            },
+                            Edit::AddLaunchable {
+                                lane,
+                                entry: Launchable::new(node_id),
+                            },
+                        ],
+                        format!("Created '{name}' and added to {lane_name} launch"),
+                    )?;
+                    self.selected_node = Some(node_id);
+                    if let Some(lane_idx) =
+                        self.doc.project().lanes.iter().position(|l| l.id == lane)
+                    {
+                        self.view_state.bank_lane_idx = lane_idx;
+                        if let Some(slot_idx) = self.doc.project().lanes[lane_idx]
+                            .launch
+                            .iter()
+                            .position(|e| e.node == node_id)
+                        {
+                            self.view_state.bank_launch_idx = slot_idx;
+                        }
+                    }
+                    self.sync_bank_part_selection();
+                    res
                 } else {
                     let res = self.apply(Action::AddLaunchable {
                         lane,
@@ -2601,6 +2738,44 @@ impl App {
                         edit,
                     })?,
                     None => Outcome::default(),
+                }
+            }
+            Purpose::MoveEffectToChannel { device_id } => {
+                let target = if chosen == 0 {
+                    ChannelRef::Master
+                } else {
+                    ChannelRef::Channel(chosen)
+                };
+                let position = match target {
+                    ChannelRef::Master => self.doc.project().mixer.master.inserts.len(),
+                    ChannelRef::Channel(cid) => self.channel(cid).map_or(0, |c| c.inserts.len()),
+                };
+                let (owner, _) = self
+                    .doc
+                    .project()
+                    .device(device_id)
+                    .context("Effect device missing")?;
+                if owner == target {
+                    self.status = "Effect already on that channel".into();
+                    Outcome::default()
+                } else {
+                    let res = self.apply(Action::MoveEffect {
+                        device: device_id,
+                        channel: target,
+                        position,
+                    })?;
+                    self.selected_channel = target;
+                    if matches!(self.detail, Detail::Effect(id) if id == device_id) {
+                        self.show_detail(Detail::Effect(device_id));
+                    }
+                    res
+                }
+            }
+            Purpose::PlaceExistingOnLane { lane, start_step } => {
+                if chosen == 0 {
+                    self.create_and_place_pattern_on_lane(lane, start_step)?
+                } else {
+                    self.place_existing_node_on_lane(lane, chosen, start_step)?
                 }
             }
         };

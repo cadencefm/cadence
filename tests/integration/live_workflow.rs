@@ -617,13 +617,13 @@ fn press(app: &mut App, c: char) -> cadence_app::Outcome {
 }
 
 #[test]
-fn the_alt_layer_launches_slots_from_insert_without_leaving_it() {
+fn the_alt_layer_launches_slots_from_compose_without_leaving_it() {
     let mut app = app();
     playing_live(&mut app);
     let motif = node(&app, "Motif");
     app.apply(Action::SelectNode { node: motif }).unwrap();
-    app.set_step_insert_mode().unwrap();
-    assert_eq!(app.mode_name(), "STEP INSERT");
+    keys(&mut app, ["c"]);
+    assert_eq!(app.mode_name(), "COMPOSE");
     let cursor = app.cursor();
     keys(&mut app, ["Alt+w", "1"]);
     assert_eq!(
@@ -631,8 +631,12 @@ fn the_alt_layer_launches_slots_from_insert_without_leaving_it() {
         1,
         "Alt-w and then 1 launches Bass's first slot"
     );
-    assert_eq!(app.mode_name(), "STEP INSERT");
-    assert_eq!(app.cursor(), cursor, "the digit chose a slot, not a degree");
+    assert_eq!(app.mode_name(), "COMPOSE");
+    assert_eq!(
+        app.cursor(),
+        cursor,
+        "the digit chose a slot, not a duration"
+    );
 }
 
 #[test]

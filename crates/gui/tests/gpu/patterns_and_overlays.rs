@@ -159,19 +159,8 @@ fn gpu_renders_patterns_edit_mode_jam_and_overlays() {
         render_checked(gpu, "pat-02-chords-light.png", &fv_pat, &light, 0.20);
         assert!(
             frame_diff_ratio(&px_pat_dark, &px_edit_dark) > 0.001,
-            "Mode::Edit amber border and pill must visibly differ from Mode::Normal"
+            "Phrase Bloom compose mode amber border and pill must visibly differ from resting Studio"
         );
-
-        app.set_step_insert_mode().unwrap();
-        let px_ins = render_checked(
-            gpu,
-            "pat-03-step-insert-dark.png",
-            &app.frame_view(&snap, STATUS),
-            &dark,
-            0.20,
-        );
-        assert!(frame_diff_ratio(&px_pat_dark, &px_ins) > 0.001);
-        app.press_keys(["Esc"]).unwrap();
 
         // 2. Values Pattern Deck: literal `VALUES` vs derived `DERIVED` pill
         app.apply(Action::CreateNode {

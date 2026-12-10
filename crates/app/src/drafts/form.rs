@@ -564,7 +564,7 @@ pub(crate) fn validate_printable_name(entity: &str, name: &str, limit: usize) ->
     Ok(trimmed.to_string())
 }
 
-pub(super) fn validate_new_name<'a>(
+pub(crate) fn validate_new_name<'a>(
     name: &str,
     names: impl Iterator<Item = &'a str>,
     limit: usize,

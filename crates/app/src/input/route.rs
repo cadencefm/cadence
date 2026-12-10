@@ -91,7 +91,6 @@ impl App {
             Some(_) => ChordContext::Other,
             None => match self.input.workspace_mode {
                 WorkspaceMode::Normal => ChordContext::Workspace,
-                WorkspaceMode::Insert => ChordContext::Insert,
                 WorkspaceMode::Jam => ChordContext::Jam,
             },
         }
@@ -332,11 +331,6 @@ impl App {
                     return Ok(out);
                 }
                 self.back()
-            }
-            WorkspaceMode::Insert => {
-                self.input.count = None;
-                self.input.workspace_mode = WorkspaceMode::Normal;
-                Ok(self.release_held())
             }
             WorkspaceMode::Jam => Ok(self.leave_jam()),
         }

@@ -316,9 +316,6 @@ impl App {
             }
         }
         let origin = self.navigation();
-        if self.input.workspace_mode == crate::state::WorkspaceMode::Insert {
-            self.input.workspace_mode = crate::state::WorkspaceMode::Normal;
-        }
         self.overlays.open_browser(Box::new(BrowserState {
             target,
             origin,

@@ -12,11 +12,12 @@ use crate::hit::{
 };
 use crate::metrics::UiMetrics;
 use crate::theme::{Color, Theme};
-use crate::widgets::layout_stack::{Dock, VStack};
+use crate::widgets::layout_stack::Dock;
 use crate::widgets::primitives::{
-    draw_circle_outline, draw_dashed_polyline, draw_mono_text_ui, draw_norm_gauge, draw_pill_ui,
-    draw_safe_tag_ui, measure_pill_width_ui, mono_text_width_ui, NormGaugeSpec, PillStyle,
+    draw_circle_outline, draw_dashed_polyline, draw_mono_text_ui, draw_pill_ui, draw_safe_tag_ui,
+    measure_pill_width_ui, mono_text_width_ui, PillStyle,
 };
+use crate::widgets::rotary_dial::{draw_rotary_dial, RotaryDialSpec};
 use cadence_app::view::{
     FocusedEntityAnchor, MixerSlot, OverlayView, RadialAnchor, RadialHaloView, RadialPetalKindView,
     RadialPetalView,
@@ -330,23 +331,18 @@ pub fn compute_radial_layout_with_hits(
     let es = s * fit;
     let orbit_s = (1.0 + (s - 1.0) * 0.55).clamp(0.85, 1.28) * fit;
 
-    let action_h = (28.0 * es)
-        .max((theme.font.body * 1.65).min(28.0 * s))
+    let action_h = (32.0 * es)
+        .max((theme.font.body * 1.80).min(34.0 * s))
         .ceil();
-    let sculpt_h = (44.0 * es)
-        .max((theme.font.body * 2.55).min(44.0 * s))
+    let sculpt_h = (38.0 * es)
+        .max((theme.font.body * 2.35).min(42.0 * s))
         .ceil();
-    let max_w = ((246.0 * es).min((viewport.w * 0.34).max(128.0))).ceil();
-    let base_w = (if has_sculpt {
-        (172.0 * es).ceil()
-    } else {
-        (146.0 * es).ceil()
-    })
-    .min(max_w);
+    let max_w = ((204.0 * es).min((viewport.w * 0.32).max(128.0))).ceil();
+    let base_w = (152.0 * es).ceil().min(max_w);
 
     let inner_void_r = ((if view.compact { 34.0 } else { 40.0 }) * orbit_s).ceil();
     let density_boost = (n.saturating_sub(4) as f32) * 9.5 * orbit_s;
-    let sculpt_boost = if has_sculpt { 14.0 * orbit_s } else { 0.0 };
+    let sculpt_boost = if has_sculpt { 10.0 * orbit_s } else { 0.0 };
     let max_orbit_y = ((viewport.h - sculpt_h * 2.0 - 72.0 * fit) * 0.5).max(inner_void_r + 18.0);
     let orbit_r =
         (((if view.compact { 76.0 } else { 86.0 }) * orbit_s + density_boost + sculpt_boost)
@@ -424,12 +420,13 @@ pub fn compute_radial_layout_with_hits(
         }
     }
 
-    // Crown capsule sits cleanly above the topmost petal (or above the orbit ring when empty).
+    // Crown capsule sits cleanly above the outermost top petal with generous clearance.
     let (crown_w, crown_h) = measure_crown_size(view, es, ui, theme, viewport.w);
     let min_petal_y = local_rects.iter().map(|r| r.y).fold(-orbit_r, f32::min);
+    let crown_gap = (10.0 * es).max(8.0).ceil();
     let local_crown = Rect::new(
         -crown_w * 0.5,
-        min_petal_y - crown_h - (8.0 * es).max(5.0).ceil(),
+        min_petal_y - crown_h - crown_gap,
         crown_w,
         crown_h,
     );
@@ -499,9 +496,9 @@ pub fn compute_radial_layout_with_hits(
     // Final viewport-bounded separation pass in case extreme outer-edge clamping nudged any capsule inward.
     for _ in 0..4 {
         for r in &mut petal_rects {
-            let inter_c = r.expand(2.0).intersect(crown_rect.expand(2.0));
+            let inter_c = r.expand(3.0).intersect(crown_rect.expand(3.0));
             if !inter_c.is_empty() {
-                r.y = (crown_rect.bottom() + 4.0)
+                r.y = (crown_rect.bottom() + 8.0)
                     .min((outer_bot - r.h).max(outer_top))
                     .round();
             }
@@ -575,16 +572,16 @@ fn measure_petal_size(
             driver_badge,
             ..
         } => {
+            // Mini 270° circular arc gauge (`r = 10px * s`) sits on the left beside stacked Label / Value.
+            let dial_reserve = (28.0 * s).ceil();
             let badge_w = driver_badge.as_deref().map_or(0.0, |b| {
                 measure_pill_width_ui(b, PillStyle::badge(theme.accent.modulation, theme), ui)
-                    + 6.0 * s
+                    + 5.0 * s
             });
-            let text_w = mono_text_width_ui(&petal.label, ui.font.body, ui)
-                + mono_text_width_ui(value_label, ui.font.small, ui)
-                + tag_reserve
-                + badge_w
-                + 34.0 * s;
-            (text_w.clamp(base_w, max_w).ceil(), sculpt_h)
+            let text_col_w = mono_text_width_ui(&petal.label, ui.font.small, ui)
+                .max(mono_text_width_ui(value_label, ui.font.caption, ui) + badge_w);
+            let total_w = tag_reserve + dial_reserve + text_col_w + 24.0 * s;
+            (total_w.clamp(base_w, max_w).ceil(), sculpt_h)
         }
         RadialPetalKindView::SubRing { .. } => {
             let text_w =
@@ -991,21 +988,16 @@ fn draw_petal_capsule(
     let (accent, disabled) = petal_accent(&petal.kind, theme);
     let (fill_top, fill_bot, border, label_col) =
         theme.radial_petal_surface(accent, petal.is_selected, disabled);
-    let radius = match petal.kind {
-        RadialPetalKindView::Sculpt { .. } => theme.radii.panel.max(8.0 * s),
-        _ => (rect.h * 0.48)
-            .min(theme.radii.pill * 1.35)
-            .max(theme.radii.badge),
-    };
+    let radius = (10.0 * s).min(rect.h * 0.46).max(theme.radii.badge);
     let border_w = if disabled {
         1.0
     } else if petal.is_selected {
-        1.75
+        1.6
     } else {
-        1.25
+        1.0
     };
     let emissive = if petal.is_selected && !disabled {
-        theme.glow.focus_border * 0.55
+        theme.glow.focus_border * 0.45
     } else {
         0.0
     };
@@ -1138,35 +1130,24 @@ fn draw_petal_capsule(
         RadialPetalKindView::Sculpt {
             base_norm,
             effective_norm,
-            default_norm,
             bipolar,
             disabled,
             value_label,
             driver_badge,
             ..
         } => {
-            let pad_y = (4.0 * s).floor();
+            let pad_y = (3.0 * s).floor().max(2.0);
             let inner = rect.inset(pad_x, pad_y);
-            let gauge_h = (6.5 * s).clamp(5.0, 9.0);
-            let top_h = (inner.h - gauge_h - 3.0 * s).max(ui.font.body);
-            let mut rows = VStack::new(inner, 0.0);
-            let top_strip = rows.take(top_h);
-            let gauge_rect = Rect::new(
-                inner.x,
-                (inner.bottom() - gauge_h).max(top_strip.bottom()),
-                inner.w,
-                gauge_h,
-            );
-            let mut top_dock = Dock::new(top_strip);
+            let mut dock = Dock::new(inner);
 
             if let Some(ch) = petal.tag {
                 let mut buf = [0u8; 4];
                 let tag_s = ch.encode_utf8(&mut buf);
-                let tag_h = (16.0 * s).max(ui.font.small + 2.0).min(top_strip.h);
+                let tag_h = (16.0 * s).max(ui.font.small + 2.0).min(inner.h);
                 let tw = draw_safe_tag_ui(
                     dl,
-                    top_dock.center().x,
-                    top_strip.y + (top_strip.h - tag_h) * 0.5,
+                    dock.center().x,
+                    inner.y + (inner.h - tag_h) * 0.5,
                     tag_h,
                     tag_s,
                     petal.is_selected && !*disabled,
@@ -1174,87 +1155,97 @@ fn draw_petal_capsule(
                     ui,
                     theme,
                 );
-                let _ = top_dock.left(tw + 5.0 * s);
+                let _ = dock.left(tw + 6.0 * s);
             }
 
-            let top_row = top_dock.center();
-
-            let val_w = (mono_text_width_ui(value_label, ui.font.small, ui) + 4.0 * s)
-                .min(top_row.w * 0.48);
-            let (mut name_rect, val_rect) = top_row.split_right(val_w);
-            let val_col = if *disabled {
-                theme.text.muted
-            } else if petal.is_selected {
-                theme.focus_ring(accent)
-            } else {
-                theme.text.secondary
-            };
-            draw_mono_text_ui(
+            // Embedded mini 270° circular arc gauge (`r = 10px` at 1.0x) with live violet mod arc.
+            let dial_r = (10.0 * s).clamp(7.5, (inner.h * 0.42).max(7.5));
+            let dial_slot = dock.left(dial_r * 2.0 + 4.0 * s);
+            let _ = dock.left(5.0 * s);
+            let dial_cx = dial_slot.x + dial_slot.w * 0.5;
+            let dial_cy = dial_slot.y + dial_slot.h * 0.52;
+            let eff_opt = (!*disabled && (*effective_norm - *base_norm).abs() > 0.005)
+                .then_some(*effective_norm);
+            draw_rotary_dial(
                 dl,
-                val_rect,
-                value_label,
-                ui.font.small,
-                true,
-                val_col,
-                TextAlign::Right,
-                ui,
+                &RotaryDialSpec {
+                    cx: dial_cx,
+                    cy: dial_cy,
+                    radius: dial_r,
+                    stroke: (2.1 * s).clamp(1.7, 3.0),
+                    base_norm: *base_norm,
+                    effective_norm: eff_opt,
+                    bipolar: *bipolar,
+                    show_inner_cap: false,
+                    mod_from_origin: false,
+                    rim_dot_only: true,
+                    disabled: *disabled,
+                    active: petal.is_selected && !*disabled,
+                    accent,
+                },
+                theme,
             );
 
-            if let Some(drv) = driver_badge {
+            // Right 2-line vertical stack: Parameter label (top) + Live value & optional driver badge (bottom).
+            let text_box = dock.center();
+            let top_h = (text_box.h * 0.52).max(ui.font.small);
+            let top_row = Rect::new(text_box.x, text_box.y, text_box.w, top_h);
+            let bot_row = Rect::new(
+                text_box.x,
+                text_box.y + top_h,
+                text_box.w,
+                (text_box.h - top_h).max(ui.font.caption),
+            );
+
+            let (mut name_rect, drv_opt) = if let Some(drv) = driver_badge {
                 let style = PillStyle::badge(theme.accent.modulation, theme);
-                let label_need =
-                    mono_text_width_ui(&petal.label, ui.font.body, ui).min(name_rect.w * 0.56);
-                let dw = measure_pill_width_ui(drv, style, ui)
-                    .min((name_rect.w - label_need - 4.0 * s).max(name_rect.w * 0.42));
-                let dh = (ui.font.small + 2.0 * s).min(name_rect.h);
-                let (nl, nr) = name_rect.split_right(dw + 4.0 * s);
+                let dw = measure_pill_width_ui(drv, style, ui).min(top_row.w * 0.36);
+                let (nl, nr) = top_row.split_right(dw + 4.0 * s);
+                (nl, Some((nr, drv, style, dw)))
+            } else {
+                (top_row, None)
+            };
+            if let Some((nr, drv, style, dw)) = drv_opt {
+                let dh = (ui.font.micro + 3.0 * s).min(top_row.h);
                 draw_pill_ui(
                     dl,
-                    Rect::new(nr.x, name_rect.y + (name_rect.h - dh) * 0.5, dw, dh),
+                    Rect::new(nr.x + 2.0, top_row.y + (top_row.h - dh) * 0.5, dw, dh),
                     drv,
                     style,
                     ui,
                 );
-                name_rect = nl;
             }
-
+            if name_rect.w < 12.0 {
+                name_rect = top_row;
+            }
             draw_mono_text_ui(
                 dl,
                 name_rect,
                 &petal.label,
-                ui.font.body,
+                ui.font.small,
                 petal.is_selected && !*disabled,
                 label_col,
                 TextAlign::Left,
                 ui,
             );
 
-            // Bottom recessed capsule slider track (visible even at 0%, bipolar center-outward,
-            // modulated span, and muted disabled state).
-            let (track_fill, track_border, gauge_fill, _tick_col) =
-                theme.radial_slider_colors(accent, petal.is_selected, *disabled);
-            if *disabled {
-                let r = (gauge_rect.h * 0.45).clamp(1.5, 4.0);
-                dl.panel(gauge_rect, track_fill, track_border, r, 1.0, 0.0);
+            let val_col = if *disabled {
+                theme.text.muted
+            } else if petal.is_selected {
+                theme.focus_ring(accent)
             } else {
-                draw_norm_gauge(
-                    dl,
-                    gauge_rect,
-                    NormGaugeSpec {
-                        base_norm: *base_norm,
-                        effective_norm: *effective_norm,
-                        default_norm: *default_norm,
-                        bipolar: *bipolar,
-                        accent: gauge_fill,
-                        emissive: if petal.is_selected {
-                            theme.glow.edit_border * 0.35
-                        } else {
-                            0.0
-                        },
-                    },
-                    theme,
-                );
-            }
+                theme.dimmed(accent, 0.88)
+            };
+            draw_mono_text_ui(
+                dl,
+                bot_row,
+                value_label,
+                ui.font.caption,
+                true,
+                val_col,
+                TextAlign::Left,
+                ui,
+            );
         }
     }
 }
@@ -1273,22 +1264,33 @@ pub fn draw_marking_ray_overlay(
     if !dist.is_finite() || dist < 4.0 {
         return;
     }
-    let (stroke, glow) = theme.radial_ray_colors(theme.accent.edit, locked);
-    let emissive = if locked {
-        theme.glow.edit_border * 0.65
+    let ray_accent = if locked {
+        theme.accent.playhead
     } else {
-        theme.glow.focus_border * 0.30
+        theme.accent.edit
+    };
+    let (stroke, glow) = theme.radial_ray_colors(ray_accent, locked);
+    let emissive = if locked {
+        theme.glow.playhead * 0.55
+    } else {
+        theme.glow.edit_border * 0.30
     };
     dl.stroke_pts(
         &[origin, tip],
-        if locked { 2.2 } else { 1.6 },
+        if locked { 2.0 } else { 1.5 },
         stroke,
         emissive,
     );
-    let r = if locked { 7.0 } else { 5.0 };
+    let r = if locked { 7.5 } else { 5.0 };
     dl.quad(
         Rect::new(tip[0] - r, tip[1] - r, r * 2.0, r * 2.0),
-        QuadStyle::radial_glow(glow, r, 0.22),
+        QuadStyle::radial_glow(glow, r, 0.24),
+    );
+    let dot_r = if locked { 3.0 } else { 2.2 };
+    dl.rounded(
+        Rect::new(tip[0] - dot_r, tip[1] - dot_r, dot_r * 2.0, dot_r * 2.0),
+        stroke,
+        dot_r,
     );
 }
 
