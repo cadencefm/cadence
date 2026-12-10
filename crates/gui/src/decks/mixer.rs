@@ -179,13 +179,6 @@ pub fn compute_strip_layout(
     }
 }
 
-/// Number of scrollable bank strips visible in a Mixer pane of width `inner_w`,
-/// delegated to the single source of truth in `cadence_app::view`.
-#[cfg(test)]
-pub(crate) fn mixer_bank_capacity(inner_w: f32, total_channels: usize, has_master: bool) -> usize {
-    mixer_bank_capacity_for_width(inner_w, total_channels, has_master)
-}
-
 struct DetailRow {
     slot: MixerSlot,
     tag: String,

@@ -83,20 +83,20 @@ impl App {
         NormalScope::Global
     }
 
-    /// Focus the hovered split pane (without overriding the deck's cursor/selection).
+    /// Focus the hovered tile (without overriding the deck's cursor/selection).
     pub(crate) fn focus_hovered_spot_for_action(&mut self) {
         let Some(hov) = self.view_state.hovered else {
             return;
         };
-        let target_spot = hov.spot.or_else(|| {
+        let target_tile = hov.tile.or_else(|| {
             let kind = hov.deck?;
             self.layout
                 .focusable()
                 .into_iter()
-                .find(|&s| self.layout.deck(s).is_some_and(|d| d.kind == kind))
+                .find(|&id| self.layout.deck(id).is_some_and(|d| d.kind == kind))
         });
-        if let Some(spot) = target_spot {
-            self.focus_spot_if_focusable(spot);
+        if let Some(tile_id) = target_tile {
+            self.focus_tile_if_focusable(tile_id);
         }
     }
 

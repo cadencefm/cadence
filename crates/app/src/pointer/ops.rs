@@ -14,16 +14,20 @@ impl App {
         res
     }
 
-    pub(crate) fn focus_spot_if_focusable(&mut self, spot: Spot) {
-        if self.layout.deck(spot).is_some_and(|d| d.kind.focusable()) {
+    pub(crate) fn focus_tile_if_focusable(&mut self, tile_id: TileId) {
+        if self
+            .layout
+            .deck(tile_id)
+            .is_some_and(|d| d.kind.focusable())
+        {
             let prev = self.layout.focus();
             self.stash_focused();
-            if self.layout.set_focus(spot) {
-                if spot != prev && self.input.workspace_mode == state::WorkspaceMode::Insert {
+            if self.layout.set_focus(tile_id) {
+                if tile_id != prev && self.input.workspace_mode == state::WorkspaceMode::Insert {
                     self.input.workspace_mode = state::WorkspaceMode::Normal;
                 }
                 self.load_focused();
-                if spot != prev {
+                if tile_id != prev {
                     self.reset_midi_pickup();
                 }
                 self.sync_view();
@@ -36,15 +40,60 @@ impl App {
             self.doc.break_coalesce();
         }
         match op {
-            // ── Chrome & Focus ──
+            // ── Chrome, Focus & BSP Tiling ──
             PointerOp::TogglePlay => self.toggle_play_or_stop_preview(),
             PointerOp::ClearClips => self.apply(Action::ClearMeters { channel: None }),
             PointerOp::CycleFollow => self.apply(Action::ToggleFollow),
-            PointerOp::FocusSpot(spot) => {
-                self.focus_spot_if_focusable(spot);
+            PointerOp::FocusTile(tile_id) => {
+                self.focus_tile_if_focusable(tile_id);
                 Ok(Outcome::default())
             }
             PointerOp::OpenDeck(kind) => self.pointer_open_deck(kind),
+            PointerOp::ApplyWorkspacePreset(preset) => {
+                self.apply_workspace_preset(preset);
+                Ok(Outcome::default())
+            }
+            PointerOp::ResizeSplit { split, ratio } => {
+                self.resize_split(split, ratio);
+                Ok(Outcome::default())
+            }
+            PointerOp::DockTile { src, dst, zone } => {
+                self.dock_tile(src, dst, zone);
+                Ok(Outcome::default())
+            }
+            PointerOp::SplitTile { tile, axis, kind } => {
+                let _ = self.split_tile(tile, axis, kind);
+                Ok(Outcome::default())
+            }
+            PointerOp::CloseTile(tile) => {
+                let _ = self.close_tile(tile);
+                Ok(Outcome::default())
+            }
+            PointerOp::ToggleTilePin(tile) => {
+                let _ = self.toggle_tile_pin(tile);
+                Ok(Outcome::default())
+            }
+            PointerOp::SetTileKind { tile, kind } => {
+                self.set_tile_kind(tile, kind);
+                Ok(Outcome::default())
+            }
+            PointerOp::CycleTileKind(tile) => {
+                self.cycle_tile_kind(tile);
+                Ok(Outcome::default())
+            }
+            PointerOp::ToggleTileTree(tile) => {
+                self.toggle_tile_tree(tile);
+                Ok(Outcome::default())
+            }
+            PointerOp::ToggleTileForm(tile) => {
+                self.toggle_tile_form(tile);
+                Ok(Outcome::default())
+            }
+            PointerOp::ToggleTileZoom(tile) => {
+                self.focus_tile_if_focusable(tile);
+                self.zoom_active();
+                Ok(Outcome::default())
+            }
             PointerOp::ActivateTrailCrumb(index) => {
                 self.activate_trail_crumb(index);
                 Ok(Outcome::default())
@@ -1020,12 +1069,12 @@ impl App {
                 self.close_radial();
                 Ok(Outcome::default())
             }
-            PointerOp::TogglePhraseBloom { spot } => {
+            PointerOp::TogglePhraseBloom { tile } => {
                 if !self.overlays.is_empty() {
                     return self.dismiss_active_overlay();
                 }
-                if let Some(target_spot) = spot {
-                    self.focus_spot_if_focusable(target_spot);
+                if let Some(target_tile) = tile {
+                    self.focus_tile_if_focusable(target_tile);
                 }
                 self.toggle_phrase_bloom_halo(None)
             }

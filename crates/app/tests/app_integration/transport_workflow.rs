@@ -342,10 +342,8 @@ fn monitor_keys_and_actions_are_session_preferences() {
     let before = a.project().clone();
     let revision = a.revision();
     let dirty = a.dirty();
-    assert!(a.monitor_visible());
-    a.press_keys(["g", "e", "5"]).unwrap();
     assert!(!a.monitor_visible());
-    a.apply(Action::SetMonitor { visible: true }).unwrap();
+    a.press_keys(["g", "e", "5"]).unwrap();
     assert!(a.monitor_visible());
     a.apply(Action::SetMonitor { visible: false }).unwrap();
     assert!(!a.monitor_visible());

@@ -225,7 +225,7 @@ impl FreqAxisView {
     }
 }
 
-use crate::layout::{Deck, DeckKind, Shape, Spot, Target};
+use crate::layout::{Deck, DeckKind, Target, TileId, TileNode, WorkspacePreset};
 use crate::{App, Detail, EditScope, LANE_KEYS, SECTION_KEYS};
 use cadence_core::live::Change;
 use cadence_core::music::{scale_label, EndRule};
@@ -260,8 +260,10 @@ pub struct DeckZoomView {
 #[derive(Clone, Debug)]
 pub struct FrameView {
     pub chrome: ChromeView,
+    pub tile_tree: TileNode,
+    pub active_preset: Option<WorkspacePreset>,
     pub zoomed: bool,
-    pub focused: Spot,
+    pub focused: TileId,
     pub deck_zoom: DeckZoomView,
     pub decks: Vec<DeckSlot>,
     pub jam_hud: Option<JamHudView>,
@@ -367,16 +369,18 @@ pub struct ChromeView {
     pub status: String,
     pub status_alert: bool,
     pub trail: Vec<String>,
+    pub has_back_history: bool,
 }
 
-/// One visible deck placed in the workspace layout.
+/// One visible tiled lens placed in the BSP workspace layout.
 #[derive(Clone, Debug)]
 pub struct DeckSlot {
-    pub spot: Spot,
+    pub id: TileId,
     pub kind: DeckKind,
-    pub shape: Shape,
     pub pinned: bool,
     pub focused: bool,
+    pub show_tree: bool,
+    pub show_form: bool,
     pub title: String,
     pub view: DeckView,
 }
@@ -439,22 +443,19 @@ impl App {
     pub fn frame_view(&self, snapshot: &AudioSnapshot, audio_status: &str) -> FrameView {
         let chrome = self.build_chrome_view(snapshot, audio_status);
         let layout = self.layout();
-        let focused_spot = layout.focus();
+        let focused_id = layout.focus();
         let mut decks = Vec::new();
-        for spot in layout.visible() {
-            let Some(deck) = layout.deck(spot) else {
-                continue;
-            };
-            let focused = spot == focused_spot;
-            let pinned = layout.is_pinned(spot);
-            let title = self.deck_label(deck);
-            let view = self.build_deck_view(deck, focused, snapshot);
+        for tile in layout.tiles() {
+            let focused = tile.id == focused_id;
+            let title = self.deck_label(&tile.deck);
+            let view = self.build_deck_view(&tile.deck, focused, snapshot);
             decks.push(DeckSlot {
-                spot,
-                kind: deck.kind,
-                shape: deck.kind.shape(),
-                pinned,
+                id: tile.id,
+                kind: tile.deck.kind,
+                pinned: tile.pinned,
                 focused,
+                show_tree: tile.show_tree,
+                show_form: tile.show_form,
                 title,
                 view,
             });
@@ -519,8 +520,10 @@ impl App {
         };
         FrameView {
             chrome,
+            tile_tree: layout.root().clone(),
+            active_preset: layout.active_preset(),
             zoomed: layout.zoomed(),
-            focused: focused_spot,
+            focused: focused_id,
             deck_zoom,
             decks,
             jam_hud,
@@ -839,6 +842,7 @@ impl App {
             status,
             status_alert: !self.ready() || snapshot.health.overloaded || snapshot.health.failed,
             trail: self.trail(),
+            has_back_history: !self.back.is_empty(),
         }
     }
 

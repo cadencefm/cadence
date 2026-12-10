@@ -28,9 +28,9 @@ impl PointerController {
             entry.target,
             HitTarget::Overlay(_) | HitTarget::Radial(_) | HitTarget::Chrome(_)
         ) {
-            if let Some(spot) = resolve_spot_at(x, y, entry.target, frame, hits) {
-                if spot != frame.focused {
-                    apply_op(app, PointerOp::FocusSpot(spot), &mut outcome, &mut redraw);
+            if let Some(tile) = resolve_tile_at(x, y, entry.target, frame, hits) {
+                if tile != frame.focused {
+                    apply_op(app, PointerOp::FocusTile(tile), &mut outcome, &mut redraw);
                 }
             }
         }
@@ -111,6 +111,7 @@ impl PointerController {
                 frame,
                 hits,
             ) {
+                self.last_click = None;
                 if promoted.uses_undo_drag_session() {
                     app.begin_pointer_drag();
                 }
@@ -124,6 +125,7 @@ impl PointerController {
                         | ActiveDrag::PatternValueCanvas { .. }
                         | ActiveDrag::ArrangeMultiPlacement { .. }
                         | ActiveDrag::PatternMultiNote { .. }
+                        | ActiveDrag::TileHeaderDock { .. }
                 ))
                 .then_some(target);
                 self.active_drag = Some(promoted);
@@ -174,6 +176,25 @@ pub(super) fn promote_drag(
     }
 
     match target {
+        HitTarget::Chrome(ChromeHit::SplitGutter { split_id, axis }) => {
+            let (resolved_axis, split_bounds) =
+                crate::layout::split_bounds_in_viewport(frame, hits.viewport(), split_id)
+                    .unwrap_or((axis, bounds));
+            Some(ActiveDrag::SplitGutter {
+                split_id,
+                axis: resolved_axis,
+                split_bounds,
+                last_ratio: f32::NAN,
+            })
+        }
+        HitTarget::Chrome(ChromeHit::TileHeader(src)) => {
+            let drop_target = resolve_tile_drop_target(src, current, hits);
+            Some(ActiveDrag::TileHeaderDock {
+                src,
+                current_pos: current,
+                drop_target,
+            })
+        }
         HitTarget::Mixer(MixerHit::Fader(channel)) => {
             let norm = app
                 .read_param_normalized(ParamAddress::Channel {
@@ -1441,8 +1462,72 @@ pub(super) fn step_active_drag(
                 }
             }
         }
+        ActiveDrag::SplitGutter {
+            split_id,
+            axis,
+            split_bounds,
+            last_ratio,
+        } => {
+            let raw = match axis {
+                SplitAxis::Horizontal => {
+                    if split_bounds.w > 1.0 {
+                        (pos[0] - split_bounds.x) / split_bounds.w
+                    } else {
+                        0.5
+                    }
+                }
+                SplitAxis::Vertical => {
+                    if split_bounds.h > 1.0 {
+                        (pos[1] - split_bounds.y) / split_bounds.h
+                    } else {
+                        0.5
+                    }
+                }
+            };
+            let clamped = cadence_app::layout::sanitize_ratio(raw);
+            if !last_ratio.is_finite() || (clamped - *last_ratio).abs() >= 0.002 {
+                *last_ratio = clamped;
+                apply_op(
+                    app,
+                    PointerOp::ResizeSplit {
+                        split: *split_id,
+                        ratio: clamped,
+                    },
+                    outcome,
+                    redraw,
+                );
+            }
+        }
+        ActiveDrag::TileHeaderDock {
+            src,
+            current_pos,
+            drop_target,
+        } => {
+            *current_pos = pos;
+            let next = resolve_tile_drop_target(*src, pos, hits);
+            if *drop_target != next {
+                *drop_target = next;
+                *redraw = true;
+            }
+        }
         ActiveDrag::Pending { .. } => {}
     }
+}
+
+fn resolve_tile_drop_target(
+    src: TileId,
+    pos: [f32; 2],
+    hits: &HitMap,
+) -> Option<(TileId, Rect, DropZone)> {
+    for entry in hits.entries().iter().rev() {
+        if let HitTarget::Chrome(ChromeHit::DeckBody { tile, .. }) = entry.target {
+            if tile != src && entry.contains(pos[0], pos[1]) {
+                let zone = crate::layout::drop_zone_for_point(entry.bounds, pos[0], pos[1]);
+                return Some((tile, entry.bounds, zone));
+            }
+        }
+    }
+    None
 }
 
 fn union_rect_opt(acc: Option<Rect>, r: Rect) -> Option<Rect> {

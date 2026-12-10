@@ -1,5 +1,4 @@
 use crate::common::{demo_app, snap_view};
-use cadence_app::layout::Spot;
 use cadence_app::pointer::{BankPane, HoveredContext, HoveredEntity, PointerOp};
 use cadence_app::view::{DeckView, InstrumentVisualView, OverlayView, RackDeckView, RackTab};
 use cadence_app::{Action, DeckKind};
@@ -31,9 +30,10 @@ fn rack_view_of(app: &cadence_app::App) -> RackDeckView {
 }
 
 fn hover_bank_pane(app: &mut cadence_app::App, pane: BankPane) {
+    let tile = app.layout().find_kind(DeckKind::Bank);
     app.set_hovered_context(Some(HoveredContext {
         cursor_pos: [0.0, 0.0],
-        spot: Some(Spot::Working),
+        tile,
         deck: Some(DeckKind::Bank),
         entity: Some(HoveredEntity::BankPane(pane)),
         param: None,

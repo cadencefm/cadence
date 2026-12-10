@@ -7,7 +7,7 @@
 
 use crate::display::Rect;
 use crate::widgets::primitives::eval_cubic_bezier;
-use cadence_app::layout::{DeckKind, Spot};
+use cadence_app::layout::{DeckKind, SplitAxis, SplitId, TileId, WorkspacePreset};
 use cadence_app::view::{ChannelRef, DevicesTab, MixerSlot, RackTab};
 
 /// Coarse chord sample count bracketing all local minima along a quadratic Bézier curve.
@@ -27,19 +27,26 @@ pub enum HitLayer {
     Overlay = 2,
 }
 
-/// Interactive targets in the top transport bar, breadcrumb trail, and deck frames.
+/// Interactive targets in the top transport bar, breadcrumb trail, BSP gutters, and tile frames.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ChromeHit {
     PlayToggle,
     ModeToggle,
     ClipClear,
     FollowToggle,
+    PresetPill(WorkspacePreset),
+    AddTile,
     MacroBadge,
     RecordBadge(DeckKind),
     AuditionBadge,
     TrailCrumb(usize),
-    DeckFrame(Spot),
-    DeckBody { spot: Spot, kind: DeckKind },
+    SplitGutter { split_id: SplitId, axis: SplitAxis },
+    TileHeader(TileId),
+    TileLensButton(TileId),
+    TilePinButton(TileId),
+    TileSplitButton(TileId),
+    TileCloseButton(TileId),
+    DeckBody { tile: TileId, kind: DeckKind },
 }
 
 /// Interactive targets inside the Arrange timeline deck.
@@ -638,6 +645,7 @@ impl HitEntry {
 /// Immediate-mode hit-testing catalog cleared and populated alongside [`crate::display::DisplayList`].
 #[derive(Clone, Debug, Default)]
 pub struct HitMap {
+    viewport: Rect,
     entries: Vec<HitEntry>,
 }
 
@@ -645,8 +653,21 @@ impl HitMap {
     /// Construct an empty `HitMap` with pre-allocated entry capacity.
     pub fn with_capacity(cap: usize) -> Self {
         Self {
+            viewport: Rect::ZERO,
             entries: Vec::with_capacity(cap),
         }
+    }
+
+    /// Update the logical viewport `Rect` associated with this `HitMap`.
+    #[inline]
+    pub fn set_viewport(&mut self, viewport: Rect) {
+        self.viewport = viewport;
+    }
+
+    /// Logical viewport `Rect` recorded when this `HitMap` was built.
+    #[inline]
+    pub const fn viewport(&self) -> Rect {
+        self.viewport
     }
 
     /// Clear all recorded hit entries while retaining allocated capacity.
@@ -1218,7 +1239,7 @@ mod tests {
         assert!(dl.hits().is_empty());
 
         let base_target = HitTarget::Chrome(ChromeHit::DeckBody {
-            spot: Spot::Working,
+            tile: TileId(1),
             kind: DeckKind::Arrange,
         });
         let cable_target = HitTarget::Rack(RackHit::PatchbayCable { cable_id: 7 });
@@ -1278,10 +1299,10 @@ mod tests {
         let mut set = HashSet::new();
         let targets = [
             HitTarget::Chrome(ChromeHit::PlayToggle),
-            HitTarget::Chrome(ChromeHit::DeckFrame(Spot::Working)),
-            HitTarget::Chrome(ChromeHit::DeckFrame(Spot::Pinned(0))),
+            HitTarget::Chrome(ChromeHit::TileHeader(TileId(1))),
+            HitTarget::Chrome(ChromeHit::TilePinButton(TileId(2))),
             HitTarget::Chrome(ChromeHit::DeckBody {
-                spot: Spot::Pinned(1),
+                tile: TileId(2),
                 kind: DeckKind::Mixer,
             }),
             HitTarget::Arrange(ArrangeHit::Ruler),

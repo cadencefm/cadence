@@ -1061,6 +1061,8 @@ mod tests {
         let snap = AudioSnapshot::default();
 
         // Bank 1: Arrange badges 1..10 with '1'..='0', 11..12 with None; Bank/Jam HUD show 1..10.
+        // Open Bank deck so Bank 1/2 sections are projected alongside Arrange, then enter Jam.
+        app.open_deck(DeckKind::Bank).unwrap();
         let frame1 = app.frame_view(&snap, "");
         let arr1 = frame1
             .decks
@@ -1214,6 +1216,8 @@ mod tests {
         // Select the last lane (Lane 12, index 11) in Bank 1.
         app.view_state.bank_lane_idx = 11;
         assert_eq!(app.view_state.bank_lane_idx, 11);
+        // Open Bank deck so Bank 1/2 sections are projected alongside Arrange, then enter Jam.
+        app.open_deck(DeckKind::Bank).unwrap();
         let frame1 = app.frame_view(&snap, "");
         let bank1 = frame1
             .decks

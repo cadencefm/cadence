@@ -442,7 +442,7 @@ fn wheel_zoom_modifier_routing_and_pinch_dispatch() {
         HitShape::Rect(full),
         full,
         HitTarget::Chrome(ChromeHit::DeckBody {
-            spot: Spot::Pinned(0),
+            tile: frame.focused,
             kind: DeckKind::Arrange,
         }),
     );
@@ -1675,14 +1675,23 @@ fn bank_material_click_and_double_click_never_jump_scroll_and_preview_then_open_
     let theme = Theme::cadence_dark();
     let mut ctrl = PointerController::new();
 
-    // Ensure >= 9 material nodes exist (`Project::demo()` has 9 nodes), open Pattern in the
-    // unpinned Working spot while dual-live Bank is pinned on the right, and focus Arrange.
+    // Ensure >= 9 material nodes exist (`Project::demo()` has 9 nodes), keep Arrange top +
+    // unpinned Follow Pattern bottom-left, switch the bottom-right tile to Bank, and focus Arrange.
     assert!(app.project().nodes.len() >= 9);
     let initial_node = app.project().nodes[0].id;
     app.apply(Action::SelectNode { node: initial_node })
         .unwrap();
-    app.open_deck(DeckKind::Pattern).unwrap();
-    app.open_deck(DeckKind::Bank).unwrap();
+    let rack_tile = snapshot_frame(&app)
+        .decks
+        .iter()
+        .find(|d| d.kind == DeckKind::Instrument)
+        .expect("default Compose layout has Instrument tile")
+        .id;
+    app.apply_pointer_op(PointerOp::SetTileKind {
+        tile: rack_tile,
+        kind: DeckKind::Bank,
+    })
+    .unwrap();
     app.press_keys(["1"]).unwrap();
     assert_eq!(app.focused_deck_kind(), Some(DeckKind::Arrange));
 
@@ -2119,4 +2128,314 @@ fn piano_roll_ruler_enharmonics_orbit_leader_lines_and_radial_badges_render_clea
         dl_orbit.base.curve_vertices.len() > 60,
         "Motion section Conductor Orbit must emit ring arcs, phase rays, and callout leader lines"
     );
+}
+
+#[test]
+fn bsp_workspace_preset_gutter_resize_header_dock_and_tile_controls() {
+    use cadence_app::layout::{SplitAxis, TileNode, WorkspacePreset};
+
+    let mut app = demo_app();
+    let theme = Theme::cadence_dark();
+    let mut ctrl = PointerController::new();
+
+    // 1. Default Compose workspace exposes 4 top-bar PresetPills + AddTile + split gutters.
+    let f0 = snapshot_frame(&app);
+    assert_eq!(f0.active_preset, Some(WorkspacePreset::Compose));
+    assert_eq!(f0.decks.len(), 3);
+    let dl0 = build_display_list(&f0, 1440.0, 900.0, 1.0, &theme);
+
+    let mix_pill = dl0
+        .hits()
+        .find_target(HitTarget::Chrome(ChromeHit::PresetPill(
+            WorkspacePreset::Mix,
+        )))
+        .expect("Mix preset pill hit target")
+        .bounds
+        .center();
+    ctrl.apply_synthetic_gesture(
+        SyntheticPointerGesture::Click {
+            x: mix_pill[0],
+            y: mix_pill[1],
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &f0,
+        dl0.hits(),
+    );
+    let f_mix = snapshot_frame(&app);
+    assert_eq!(f_mix.active_preset, Some(WorkspacePreset::Mix));
+    assert!(f_mix.decks.iter().any(|d| d.kind == DeckKind::Mixer));
+
+    // Switch back to Compose via top-bar pill.
+    let dl_mix = build_display_list(&f_mix, 1440.0, 900.0, 1.0, &theme);
+    let compose_pill = dl_mix
+        .hits()
+        .find_target(HitTarget::Chrome(ChromeHit::PresetPill(
+            WorkspacePreset::Compose,
+        )))
+        .expect("Compose preset pill hit target")
+        .bounds
+        .center();
+    ctrl.apply_synthetic_gesture(
+        SyntheticPointerGesture::Click {
+            x: compose_pill[0],
+            y: compose_pill[1],
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &f_mix,
+        dl_mix.hits(),
+    );
+    let f1 = snapshot_frame(&app);
+    assert_eq!(f1.active_preset, Some(WorkspacePreset::Compose));
+    let dl1 = build_display_list(&f1, 1440.0, 900.0, 1.0, &theme);
+
+    // 2. Drag vertical split gutter downward and confirm BSP root split ratio updates live.
+    let root_ratio_before = match &f1.tile_tree {
+        TileNode::Split { ratio, .. } => *ratio,
+        TileNode::Leaf(_) => panic!("Compose preset must have a root split"),
+    };
+    let v_gutter = dl1
+        .hits()
+        .entries()
+        .iter()
+        .find(|e| {
+            matches!(
+                e.target,
+                HitTarget::Chrome(ChromeHit::SplitGutter {
+                    axis: SplitAxis::Vertical,
+                    ..
+                })
+            )
+        })
+        .expect("vertical split gutter hit target")
+        .bounds
+        .center();
+    ctrl.apply_synthetic_gesture(
+        SyntheticPointerGesture::Drag {
+            from_x: v_gutter[0],
+            from_y: v_gutter[1],
+            to_x: v_gutter[0],
+            to_y: v_gutter[1] + 90.0,
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+            steps: 6,
+        },
+        &mut app,
+        &f1,
+        dl1.hits(),
+    );
+    let f_resized = snapshot_frame(&app);
+    let root_ratio_after = match &f_resized.tile_tree {
+        TileNode::Split { ratio, .. } => *ratio,
+        TileNode::Leaf(_) => panic!("expected root split after resize"),
+    };
+    assert!(
+        root_ratio_after > root_ratio_before + 0.05,
+        "dragging vertical split gutter down must grow top ratio ({root_ratio_before} -> {root_ratio_after})"
+    );
+
+    // 3. Click Pin button on Pattern tile -> flips from Follow (false) to Pinned (true).
+    let dl_resized = build_display_list(&f_resized, 1440.0, 900.0, 1.0, &theme);
+    let pat_tile = f_resized
+        .decks
+        .iter()
+        .find(|d| d.kind == DeckKind::Pattern)
+        .expect("Pattern tile")
+        .id;
+    let pin_btn = dl_resized
+        .hits()
+        .find_target(HitTarget::Chrome(ChromeHit::TilePinButton(pat_tile)))
+        .expect("Pattern pin button")
+        .bounds
+        .center();
+    ctrl.apply_synthetic_gesture(
+        SyntheticPointerGesture::Click {
+            x: pin_btn[0],
+            y: pin_btn[1],
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &f_resized,
+        dl_resized.hits(),
+    );
+    let f_pinned = snapshot_frame(&app);
+    assert!(
+        f_pinned
+            .decks
+            .iter()
+            .find(|d| d.id == pat_tile)
+            .expect("Pattern tile")
+            .pinned
+    );
+
+    // 4. Click Split button on Pattern tile -> adds a sibling Pattern tile with show_tree auto-collapsed.
+    let dl_pinned = build_display_list(&f_pinned, 1440.0, 900.0, 1.0, &theme);
+    let split_btn = dl_pinned
+        .hits()
+        .find_target(HitTarget::Chrome(ChromeHit::TileSplitButton(pat_tile)))
+        .expect("Pattern split button")
+        .bounds
+        .center();
+    ctrl.apply_synthetic_gesture(
+        SyntheticPointerGesture::Click {
+            x: split_btn[0],
+            y: split_btn[1],
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &f_pinned,
+        dl_pinned.hits(),
+    );
+    let f_split = snapshot_frame(&app);
+    assert_eq!(f_split.decks.len(), 4);
+    let new_pat = f_split
+        .decks
+        .iter()
+        .find(|d| d.kind == DeckKind::Pattern && d.id != pat_tile)
+        .expect("new sibling Pattern tile");
+    assert!(
+        !new_pat.show_tree,
+        "sibling Pattern split must auto-collapse duplicate Material Tree rail"
+    );
+
+    // 5. Click Lens button on new sibling tile -> opens TileLens 8-petal radial picker.
+    let dl_split = build_display_list(&f_split, 1440.0, 900.0, 1.0, &theme);
+    let lens_btn = dl_split
+        .hits()
+        .find_target(HitTarget::Chrome(ChromeHit::TileLensButton(new_pat.id)))
+        .expect("sibling lens button")
+        .bounds
+        .center();
+    ctrl.apply_synthetic_gesture(
+        SyntheticPointerGesture::Click {
+            x: lens_btn[0],
+            y: lens_btn[1],
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &f_split,
+        dl_split.hits(),
+    );
+    let f_rad = snapshot_frame(&app);
+    assert!(
+        matches!(f_rad.overlay, Some(OverlayView::Radial(ref r)) if r.petals.len() == 8),
+        "clicking tile lens button must open 8-petal TileLens radial picker"
+    );
+    app.press_keys(["Esc"]).unwrap();
+
+    // 6. Drag Rack tile header onto Arrange right edge -> auto-snap preview draws cleanly and docks on drop!
+    let f_pre_dock = snapshot_frame(&app);
+    let dl_pre_dock = build_display_list(&f_pre_dock, 1440.0, 900.0, 1.0, &theme);
+    let rack_tile = f_pre_dock
+        .decks
+        .iter()
+        .find(|d| d.kind == DeckKind::Instrument)
+        .expect("Instrument tile")
+        .id;
+    let arrange_body = dl_pre_dock
+        .hits()
+        .entries()
+        .iter()
+        .find(|e| {
+            matches!(
+                e.target,
+                HitTarget::Chrome(ChromeHit::DeckBody {
+                    kind: DeckKind::Arrange,
+                    ..
+                })
+            )
+        })
+        .expect("Arrange body hit")
+        .bounds;
+    let rack_hdr = dl_pre_dock
+        .hits()
+        .find_target(HitTarget::Chrome(ChromeHit::TileHeader(rack_tile)))
+        .expect("Rack tile header hit")
+        .bounds;
+    let start = [rack_hdr.x + 24.0, rack_hdr.center()[1]];
+    let drop_right = [arrange_body.right() - 20.0, arrange_body.center()[1]];
+
+    ctrl.handle_event(
+        PointerEvent::ButtonDown {
+            x: start[0],
+            y: start[1],
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &f_pre_dock,
+        dl_pre_dock.hits(),
+    );
+    ctrl.handle_event(
+        PointerEvent::Move {
+            x: drop_right[0],
+            y: drop_right[1],
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &f_pre_dock,
+        dl_pre_dock.hits(),
+    );
+    let mut overlay_dl = build_display_list(&f_pre_dock, 1440.0, 900.0, 1.0, &theme);
+    ctrl.draw_pointer_overlays(&mut overlay_dl, &theme);
+    assert!(
+        overlay_dl
+            .base_float
+            .texts
+            .iter()
+            .any(|t| t.text == "SNAP RIGHT"),
+        "dragging tile header over another tile's right edge must draw SNAP RIGHT preview overlay"
+    );
+    ctrl.handle_event(
+        PointerEvent::ButtonUp {
+            x: drop_right[0],
+            y: drop_right[1],
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &f_pre_dock,
+        dl_pre_dock.hits(),
+    );
+    let f_docked = snapshot_frame(&app);
+    assert_eq!(f_docked.decks.len(), 4);
+    assert!(
+        matches!(
+            &f_docked.tile_tree,
+            TileNode::Split { first, .. }
+                if matches!(
+                    first.as_ref(),
+                    TileNode::Split { axis: SplitAxis::Horizontal, second, .. }
+                        if matches!(second.as_ref(), TileNode::Leaf(t) if t.id == rack_tile)
+                )
+        ),
+        "releasing Rack on Arrange right edge must dock Rack horizontally beside Arrange"
+    );
+
+    // 7. Click Close button on new sibling tile -> returns to 3 tiles cleanly.
+    let dl_docked = build_display_list(&f_docked, 1440.0, 900.0, 1.0, &theme);
+    let close_btn = dl_docked
+        .hits()
+        .find_target(HitTarget::Chrome(ChromeHit::TileCloseButton(new_pat.id)))
+        .expect("sibling close button")
+        .bounds
+        .center();
+    ctrl.apply_synthetic_gesture(
+        SyntheticPointerGesture::Click {
+            x: close_btn[0],
+            y: close_btn[1],
+            button: PointerButtonKind::Left,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &f_docked,
+        dl_docked.hits(),
+    );
+    assert_eq!(snapshot_frame(&app).decks.len(), 3);
 }

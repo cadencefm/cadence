@@ -438,6 +438,8 @@ pub struct DisplayList {
 impl DisplayList {
     pub fn new(logical_width: f32, logical_height: f32, scale: f32) -> Self {
         let viewport = Rect::new(0.0, 0.0, logical_width, logical_height);
+        let mut hits = HitMap::with_capacity(INITIAL_HIT_MAP_CAP);
+        hits.set_viewport(viewport);
         Self {
             scale: scale.max(1.0),
             viewport,
@@ -447,7 +449,7 @@ impl DisplayList {
             polyline_scratch: Vec::with_capacity(INITIAL_POLYLINE_SCRATCH_CAP),
             glyph_scratch: Vec::with_capacity(INITIAL_GLYPH_SCRATCH_CAP),
             first_missing_glyph: None,
-            hits: HitMap::with_capacity(INITIAL_HIT_MAP_CAP),
+            hits,
             base: DisplayLayer {
                 quads: Vec::with_capacity(INITIAL_BASE_QUADS_CAP),
                 curve_vertices: Vec::with_capacity(INITIAL_BASE_CURVE_VERTS_CAP),
@@ -491,6 +493,7 @@ impl DisplayList {
     pub fn reset(&mut self, logical_width: f32, logical_height: f32, scale: f32) {
         self.scale = scale.max(1.0);
         self.viewport = Rect::new(0.0, 0.0, logical_width, logical_height);
+        self.hits.set_viewport(self.viewport);
         self.clear();
     }
 

@@ -41,8 +41,8 @@ fn frame_view_projects_smooth_substep_playhead_and_chrome() {
     assert_eq!(fv.chrome.substep, 1);
     assert!(fv.chrome.output_observed);
     assert!(fv.decks.iter().any(|d| d.kind == DeckKind::Arrange));
-    assert!(fv.decks.iter().any(|d| d.kind == DeckKind::Bank));
-    assert!(fv.decks.iter().any(|d| d.kind == DeckKind::Output));
+    assert!(fv.decks.iter().any(|d| d.kind == DeckKind::Pattern));
+    assert!(fv.decks.iter().any(|d| d.kind == DeckKind::Instrument));
 
     let arrange = fv
         .decks
@@ -1074,6 +1074,8 @@ fn float_metering_projects_chrome_mixer_gr_and_output_views() {
     snap.set_effect_meter(comp_id, 4.3, 6.8);
     snap.set_effect_meter(lim_id, 2.9, 5.1);
 
+    app.apply(crate::Action::SetMonitor { visible: true })
+        .unwrap();
     let fv = app.frame_view(&snap, "CoreAudio 48 kHz");
     assert!(fv.chrome.master_hot && !fv.chrome.master_clipped);
 
@@ -2292,11 +2294,11 @@ fn monitoring_ergonomics_top_bar_cpu_auto_meter_and_arrange_lane_meters() {
         ..AudioSnapshot::default()
     };
 
-    // Default: Output Scope visible -> Auto compact top-bar meter is hidden; DSP CPU pill is visible;
+    // Default Compose preset (no Output Scope): Auto compact top-bar meter is visible; DSP CPU pill is visible;
     // Arrange lane meters are hidden.
     let fv_default = app.frame_view(&snap, "Metal · 48 kHz");
     assert!(fv_default.chrome.show_dsp_cpu);
-    assert!(!fv_default.chrome.show_compact_meter);
+    assert!(fv_default.chrome.show_compact_meter);
     let arr0 = fv_default
         .decks
         .iter()
@@ -2308,7 +2310,13 @@ fn monitoring_ergonomics_top_bar_cpu_auto_meter_and_arrange_lane_meters() {
     assert!(!arr0.show_lane_meters);
     assert!(arr0.lanes.iter().all(|l| l.meter_peak.is_none()));
 
-    // Hiding Output Scope automatically reveals the compact top-bar stereo meter under Auto!
+    // Opening Output Scope automatically hides the compact top-bar stereo meter under Auto!
+    app.apply(crate::Action::SetMonitor { visible: true })
+        .unwrap();
+    let fv_with_out = app.frame_view(&snap, "Metal · 48 kHz");
+    assert!(!fv_with_out.chrome.show_compact_meter);
+
+    // Hiding Output Scope reveals the compact top-bar stereo meter again under Auto!
     app.apply(crate::Action::SetMonitor { visible: false })
         .unwrap();
     let fv_hidden_out = app.frame_view(&snap, "Metal · 48 kHz");
@@ -3064,7 +3072,7 @@ fn graph_and_mixer_reflect_live_channel_gain_and_driver_pills() {
 
 #[test]
 fn output_deck_projects_master_rms_and_stereo_correlation() {
-    let app = demo_app();
+    let mut app = demo_app();
     let snap = AudioSnapshot {
         playing: true,
         sample_rate: 48_000,
@@ -3079,6 +3087,8 @@ fn output_deck_projects_master_rms_and_stereo_correlation() {
         }],
         ..AudioSnapshot::default()
     };
+    app.apply(crate::Action::SetMonitor { visible: true })
+        .unwrap();
     let fv = app.frame_view(&snap, "CoreAudio 48 kHz");
     let out = fv
         .decks

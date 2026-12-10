@@ -51,8 +51,8 @@ fn hover_first_left_hand_verbs_act_on_hovered_param_and_entity_with_focus_fallba
     assert_eq!(app.mode_name(), "STUDIO");
     assert_eq!(app.ui_mode_kind(), UiModeKind::Normal);
 
-    // Split layout: Arrange focused in Primary while hovering Mixer channel 1 in Working.
-    app.press_keys(["z", "d", "4"]).unwrap();
+    // Split layout: Arrange focused on top while hovering Mixer channel 1 in the Mix preset.
+    app.press_keys(["z", "d", "3"]).unwrap();
     app.press_keys(["1"]).unwrap();
     assert_eq!(app.focused_deck_kind(), Some(DeckKind::Arrange));
 
@@ -69,7 +69,7 @@ fn hover_first_left_hand_verbs_act_on_hovered_param_and_entity_with_focus_fallba
     app.set_hovered_context(Some(HoveredContext {
         cursor_pos: [640.0, 620.0],
         deck: Some(DeckKind::Mixer),
-        spot: None,
+        tile: None,
         param: Some(ch1_gain),
         entity: Some(HoveredEntity::MixerChannel {
             channel: ch1,
@@ -131,7 +131,7 @@ fn hover_first_left_hand_verbs_act_on_hovered_param_and_entity_with_focus_fallba
         app.set_hovered_context(Some(HoveredContext {
             cursor_pos: [480.0, 210.0],
             deck: Some(DeckKind::Arrange),
-            spot: None,
+            tile: None,
             param: None,
             entity: Some(HoveredEntity::ArrangePlacement {
                 lane_id: lid,

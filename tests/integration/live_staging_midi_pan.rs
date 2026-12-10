@@ -155,6 +155,7 @@ fn live_staging_s_key_queues_launches_releases_mutes_solos_section_jump_and_fire
     assert_eq!(app.staging().unwrap().len(), 5);
     assert_eq!(app.staged_section(), Some(motion_id));
 
+    app.open_deck(DeckKind::Bank).unwrap();
     let fv = frame(&app);
     assert_eq!(fv.chrome.staged_count, Some(5));
     let arr = fv

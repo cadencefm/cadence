@@ -6,7 +6,7 @@ use crate::theme::{Color, Theme};
 use crate::widgets::layout_stack::{ShedRule, SheddingRow, VStack};
 use crate::widgets::primitives::draw_glass_top_sheen;
 use crate::widgets::studio::{MeterOrientation, StereoMeter};
-use cadence_app::layout::DeckKind;
+use cadence_app::layout::{DeckKind, DropZone, SplitAxis, TileId, WorkspacePreset};
 use cadence_app::view::{CapturePhase, ChromeModeBadgeTone, ChromeView, FollowMode, UiModeKind};
 
 fn trim_to_width(text: &str, width: f32, font_size: f32, theme: &Theme) -> String {
@@ -53,7 +53,13 @@ fn draw_chrome_pill(
     Some(rect)
 }
 
-pub fn draw_header(dl: &mut DisplayList, area: Rect, chrome: &ChromeView, theme: &Theme) {
+pub fn draw_header(
+    dl: &mut DisplayList,
+    area: Rect,
+    chrome: &ChromeView,
+    active_preset: Option<WorkspacePreset>,
+    theme: &Theme,
+) {
     if area.is_empty() {
         return;
     }
@@ -72,27 +78,8 @@ pub fn draw_header(dl: &mut DisplayList, area: Rect, chrome: &ChromeView, theme:
         let row1 = header_rows.take(row1_h);
         let row2 = header_rows.take_remaining();
 
-        // Row 1: Brand + Project title + dirty badge on left; audio status + follow badge on right.
-        let info_left = row1.x + row1.w * 0.45;
-        let title = format!(
-            "CADENCE  /  {}{}",
-            chrome.title,
-            if chrome.dirty { "  [+]" } else { "" }
-        );
-        let title_w = (info_left - row1.x - 8.0).max(0.0);
-        let trimmed_title = trim_to_width(&title, title_w, theme.font.title, theme);
-        if !trimmed_title.is_empty() {
-            dl.text(
-                Rect::new(row1.x, row1.y, title_w, row1.h),
-                trimmed_title,
-                theme.font.title,
-                true,
-                theme.accent.focus,
-                TextAlign::Left,
-            );
-        }
-
-        let small_cw = theme.char_width(theme.font.small);
+        // Row 1: Left title | Center workspace preset pills (+ Tile) | Right audio status & follow.
+        let small_cw = theme.char_width(theme.font.small).max(1.0);
         let follow_color = match chrome.follow_mode {
             FollowMode::Off => theme.text.muted,
             FollowMode::Active => theme.accent.playhead,
@@ -180,15 +167,105 @@ pub fn draw_header(dl: &mut DisplayList, area: Rect, chrome: &ChromeView, theme:
             0.0
         };
 
+        // Centered workspace preset pills (`Compose | Sound Design | Mix | Song Map` + `+ Tile`).
+        let pill_font = (theme.font.small - 0.5).max(9.0);
+        let pill_cw = theme.char_width(pill_font).max(1.0);
+        let pill_h = (row1.h - 2.0).max(14.0);
+        let pill_gap = 5.0;
+        let preset_widths: [f32; 4] = WorkspacePreset::ALL
+            .map(|p| (p.label().chars().count() as f32 * pill_cw + 16.0).max(52.0));
+        let add_label = "+ Tile";
+        let add_w = (add_label.chars().count() as f32 * pill_cw + 14.0).max(50.0);
+        let group_w: f32 = preset_widths.iter().sum::<f32>() + add_w + pill_gap * 4.0 + 6.0;
+        let right_edge = follow_rect.x - health_reserve - 10.0;
+
+        let title = format!(
+            "CADENCE  /  {}{}",
+            chrome.title,
+            if chrome.dirty { "  [+]" } else { "" }
+        );
+        let show_presets = row1.w >= 760.0 && group_w + 260.0 < right_edge - row1.x;
+        let (title_right, info_left) = if show_presets {
+            let ideal_x = row1.x + (row1.w - group_w) * 0.5;
+            let min_x = row1.x + 170.0;
+            let max_x = (right_edge - group_w - 8.0).max(min_x);
+            let mut px = ideal_x.clamp(min_x, max_x);
+            let gx0 = px;
+            for (preset, w) in WorkspacePreset::ALL.into_iter().zip(preset_widths) {
+                let r = Rect::new(px, row1.y + 1.0, w, pill_h);
+                let active = active_preset == Some(preset);
+                let (bg, border, fg) = if active {
+                    theme.pill_colors(theme.accent.focus, false)
+                } else {
+                    (
+                        theme.surface.recessed,
+                        theme.border.subtle,
+                        theme.text.secondary,
+                    )
+                };
+                dl.panel(
+                    r,
+                    bg,
+                    if active {
+                        theme.focus_ring(theme.accent.focus)
+                    } else {
+                        border
+                    },
+                    theme.radii.badge,
+                    1.0,
+                    if active { 0.14 } else { 0.0 },
+                );
+                dl.text(r, preset.label(), pill_font, active, fg, TextAlign::Center);
+                dl.push_hit_rect(r, HitTarget::Chrome(ChromeHit::PresetPill(preset)));
+                px += w + pill_gap;
+            }
+            px += 4.0;
+            let add_r = Rect::new(px, row1.y + 1.0, add_w, pill_h);
+            dl.panel(
+                add_r,
+                theme.surface.recessed,
+                theme.border.subtle,
+                theme.radii.badge,
+                1.0,
+                0.0,
+            );
+            dl.text(
+                add_r,
+                add_label,
+                pill_font,
+                false,
+                theme.text.secondary,
+                TextAlign::Center,
+            );
+            dl.push_hit_rect(add_r, HitTarget::Chrome(ChromeHit::AddTile));
+            ((gx0 - 10.0).max(row1.x), add_r.right() + 10.0)
+        } else {
+            let split = row1.x + row1.w * 0.45;
+            (split - 8.0, split)
+        };
+
+        let title_w = (title_right - row1.x).max(0.0);
+        let trimmed_title = trim_to_width(&title, title_w, theme.font.title, theme);
+        if !trimmed_title.is_empty() {
+            dl.text(
+                Rect::new(row1.x, row1.y, title_w, row1.h),
+                trimmed_title,
+                theme.font.title,
+                true,
+                theme.accent.focus,
+                TextAlign::Left,
+            );
+        }
+
         let readiness = if chrome.ready {
             "ready"
         } else {
             "ASSETS MISSING"
         };
         let info = format!("{}  ·  {readiness}", chrome.audio_status);
-        let info_w = (follow_rect.x - health_reserve - info_left - 10.0).max(0.0);
+        let info_w = (right_edge - info_left).max(0.0);
         let trimmed_info = trim_to_width(&info, info_w, theme.font.small, theme);
-        if !trimmed_info.is_empty() {
+        if !trimmed_info.is_empty() && info_w >= 84.0 {
             dl.text(
                 Rect::new(info_left, row1.y, info_w, row1.h),
                 trimmed_info,
@@ -1146,17 +1223,20 @@ pub fn draw_deck_frame_with_badge_hit(
         );
 
         let title_x = hdr.x + if focused { 9.5 } else { 8.0 };
+        let controls_reserve = tile_header_controls_reserve(hdr.w, theme.ui_scale());
+        let content_right = (hdr.right() - controls_reserve).max(title_x);
 
         let small_cw = theme.char_width(theme.font.small).max(1.0);
-        let title_min_w = (title.chars().count() as f32 * small_cw + 8.0).min(hdr.w * 0.45);
-        let max_badge_w = (hdr.right() - title_x - title_min_w - 14.0).max(0.0);
+        let title_min_w =
+            (title.chars().count() as f32 * small_cw + 8.0).min((content_right - title_x) * 0.52);
+        let max_badge_w = (content_right - title_x - title_min_w - 14.0).max(0.0);
         let badge_w = right_badge.map_or(0.0, |b| {
             (b.chars().count() as f32 * small_cw + 16.0).min(max_badge_w)
         });
-        let title_w = if right_badge.is_some() {
-            (hdr.right() - badge_w - title_x - 14.0).max(0.0)
+        let title_w = if right_badge.is_some() && badge_w >= 24.0 {
+            (content_right - badge_w - title_x - 14.0).max(0.0)
         } else {
-            (hdr.right() - title_x - 8.0).max(0.0)
+            (content_right - title_x - 8.0).max(0.0)
         };
         let title_max_chars = (title_w / small_cw).floor() as usize;
         let trimmed_title = crate::display::trim_label(title, title_max_chars);
@@ -1175,26 +1255,249 @@ pub fn draw_deck_frame_with_badge_hit(
             );
         }
         if let Some(badge) = right_badge {
-            let badge_max_chars = ((badge_w - 4.0).max(0.0) / small_cw).floor() as usize;
-            let trimmed_badge = crate::display::trim_label(badge, badge_max_chars);
-            if !trimmed_badge.is_empty() {
-                let badge_rect = Rect::new(hdr.right() - badge_w - 6.0, hdr.y, badge_w, hdr.h);
-                dl.text(
-                    badge_rect,
-                    trimmed_badge,
-                    theme.font.small,
-                    false,
-                    theme.text.muted,
-                    TextAlign::Right,
-                );
-                if let Some(hit) = right_badge_hit {
-                    dl.push_hit_rect(badge_rect, hit);
+            if badge_w >= 24.0 {
+                let badge_max_chars = ((badge_w - 4.0).max(0.0) / small_cw).floor() as usize;
+                let trimmed_badge = crate::display::trim_label(badge, badge_max_chars);
+                if !trimmed_badge.is_empty() {
+                    let badge_rect =
+                        Rect::new(content_right - badge_w - 6.0, hdr.y, badge_w, hdr.h);
+                    dl.text(
+                        badge_rect,
+                        trimmed_badge,
+                        theme.font.small,
+                        false,
+                        theme.text.muted,
+                        TextAlign::Right,
+                    );
+                    if let Some(hit) = right_badge_hit {
+                        dl.push_hit_rect(badge_rect, hit);
+                    }
                 }
             }
         }
     });
 
     body.inset(6.0, 5.0)
+}
+
+/// Width reserved on the right edge of every tile header for the unified `[▾] [Follow/Pin] [+] [×]` pills.
+#[inline]
+pub fn tile_header_controls_reserve(header_w: f32, ui_scale: f32) -> f32 {
+    let s = crate::metrics::sanitize_ui_scale(ui_scale);
+    if header_w < 190.0 * s {
+        0.0
+    } else if header_w < 280.0 * s {
+        (68.0 * s).round()
+    } else {
+        (126.0 * s).round()
+    }
+}
+
+/// Draw the unified BSP tile action pills (`[▾]` Lens switch, `[Pin]`/`[Follow]`, `[+]` Split, `[×]` Close)
+/// inside a tile's header strip on `Base` above the tile drag strip.
+pub fn draw_tile_header_controls(
+    dl: &mut DisplayList,
+    tile_rect: Rect,
+    tile_id: TileId,
+    pinned: bool,
+    can_close: bool,
+    theme: &Theme,
+) {
+    let hdr = deck_frame_header_rect_scaled(tile_rect, theme.ui_scale());
+    let s = crate::metrics::sanitize_ui_scale(theme.ui_scale());
+    if hdr.w < 190.0 * s || hdr.h < 14.0 {
+        return;
+    }
+    let btn_h = (hdr.h - 6.0).max(13.0);
+    let btn_y = hdr.y + (hdr.h - btn_h) * 0.5;
+    let gap = 4.0;
+    let font = (theme.font.small - 1.0).max(8.5);
+    let sq_w = (18.0 * s).round().max(16.0);
+    let compact = hdr.w < 280.0 * s;
+
+    let mut rx = hdr.right() - 5.0;
+
+    dl.with_clip(hdr, |dl| {
+        // [×] Close tile (only when more than 1 tile exists)
+        if can_close {
+            rx -= sq_w;
+            let r = Rect::new(rx, btn_y, sq_w, btn_h);
+            dl.panel(
+                r,
+                theme.surface.recessed,
+                theme.border.subtle,
+                theme.radii.badge,
+                1.0,
+                0.0,
+            );
+            dl.text(r, "×", font, true, theme.text.muted, TextAlign::Center);
+            dl.push_hit_rect(r, HitTarget::Chrome(ChromeHit::TileCloseButton(tile_id)));
+            rx -= gap;
+        }
+
+        // [+] Split tile
+        rx -= sq_w;
+        let split_r = Rect::new(rx, btn_y, sq_w, btn_h);
+        dl.panel(
+            split_r,
+            theme.surface.recessed,
+            theme.border.subtle,
+            theme.radii.badge,
+            1.0,
+            0.0,
+        );
+        dl.text(
+            split_r,
+            "+",
+            font,
+            true,
+            theme.text.secondary,
+            TextAlign::Center,
+        );
+        dl.push_hit_rect(
+            split_r,
+            HitTarget::Chrome(ChromeHit::TileSplitButton(tile_id)),
+        );
+        rx -= gap;
+
+        if !compact {
+            // [Pin] / [Follow] pill
+            let pin_label = if pinned { "Pin" } else { "Follow" };
+            let pin_w = (48.0 * s).round().max(42.0);
+            rx -= pin_w;
+            let pin_r = Rect::new(rx, btn_y, pin_w, btn_h);
+            let (bg, border, fg) = if pinned {
+                theme.pill_colors(theme.accent.edit, false)
+            } else {
+                (
+                    theme.surface.recessed,
+                    theme.border.subtle,
+                    theme.text.muted,
+                )
+            };
+            dl.panel(
+                pin_r,
+                bg,
+                if pinned {
+                    theme.focus_ring(theme.accent.edit)
+                } else {
+                    border
+                },
+                theme.radii.badge,
+                1.0,
+                if pinned { 0.12 } else { 0.0 },
+            );
+            dl.text(pin_r, pin_label, font, pinned, fg, TextAlign::Center);
+            dl.push_hit_rect(pin_r, HitTarget::Chrome(ChromeHit::TilePinButton(tile_id)));
+            rx -= gap;
+
+            // [▾] Cycle Lens kind
+            rx -= sq_w;
+            let lens_r = Rect::new(rx, btn_y, sq_w, btn_h);
+            dl.panel(
+                lens_r,
+                theme.surface.recessed,
+                theme.border.subtle,
+                theme.radii.badge,
+                1.0,
+                0.0,
+            );
+            dl.text(
+                lens_r,
+                "▾",
+                font,
+                true,
+                theme.accent.focus,
+                TextAlign::Center,
+            );
+            dl.push_hit_rect(
+                lens_r,
+                HitTarget::Chrome(ChromeHit::TileLensButton(tile_id)),
+            );
+        }
+    });
+}
+
+/// Draw a subtle interactive split gutter grip between two adjacent BSP tiles.
+pub fn draw_split_gutter(
+    dl: &mut DisplayList,
+    visual_rect: Rect,
+    hit_rect: Rect,
+    split_id: cadence_app::layout::SplitId,
+    axis: SplitAxis,
+    theme: &Theme,
+) {
+    // Subtle center handle bar inside the gutter gap.
+    let grip = match axis {
+        SplitAxis::Horizontal => {
+            let gh = (visual_rect.h * 0.16).clamp(18.0, 44.0);
+            Rect::new(
+                visual_rect.x + (visual_rect.w - 2.0) * 0.5,
+                visual_rect.y + (visual_rect.h - gh) * 0.5,
+                2.0,
+                gh,
+            )
+        }
+        SplitAxis::Vertical => {
+            let gw = (visual_rect.w * 0.12).clamp(24.0, 56.0);
+            Rect::new(
+                visual_rect.x + (visual_rect.w - gw) * 0.5,
+                visual_rect.y + (visual_rect.h - 2.0) * 0.5,
+                gw,
+                2.0,
+            )
+        }
+    };
+    dl.rounded(grip, theme.border.subtle, 1.0);
+    dl.push_hit_rect(
+        hit_rect,
+        HitTarget::Chrome(ChromeHit::SplitGutter { split_id, axis }),
+    );
+}
+
+/// Draw the translucent cyan auto-snap drop preview overlay while dragging a tile header.
+pub fn draw_tile_snap_overlay(
+    dl: &mut DisplayList,
+    preview_rect: Rect,
+    zone: DropZone,
+    theme: &Theme,
+) {
+    if preview_rect.is_empty() {
+        return;
+    }
+    let accent = theme.accent.focus;
+    let fill = theme.translucent_tint(accent, 0.18);
+    let border = theme.glow_tint(accent, 0.88);
+    dl.panel(preview_rect, fill, border, theme.radii.panel, 2.0, 0.28);
+
+    let label = zone.label();
+    let badge_w = (label.chars().count() as f32 * theme.char_width(theme.font.small) + 22.0)
+        .min((preview_rect.w - 16.0).max(0.0));
+    let badge_h = 24.0_f32.min((preview_rect.h - 12.0).max(0.0));
+    if badge_w >= 48.0 && badge_h >= 16.0 {
+        let badge = Rect::new(
+            preview_rect.x + (preview_rect.w - badge_w) * 0.5,
+            preview_rect.y + (preview_rect.h - badge_h) * 0.5,
+            badge_w,
+            badge_h,
+        );
+        dl.panel(
+            badge,
+            theme.translucent_tint(theme.surface.header, 0.94),
+            border,
+            theme.radii.badge,
+            1.2,
+            0.16,
+        );
+        dl.text(
+            badge,
+            label,
+            theme.font.small,
+            true,
+            accent,
+            TextAlign::Center,
+        );
+    }
 }
 
 /// Semantic specification for a shared top deck mode tab bar (`Rack`, `Devices`).
@@ -1284,18 +1587,20 @@ pub fn draw_deck_tab_bar(
 
         if let Some(hint) = spec.right_hint {
             let rem_w = (bar.right() - tx - 8.0).max(0.0);
-            if rem_w >= 110.0 {
+            let hint_w = (rem_w - 6.0).max(0.0);
+            if hint_w >= 104.0 {
                 let hfont = theme.font.small - 1.0;
-                let hcw = theme.char_width(hfont);
-                let max_c = (rem_w / hcw).floor().max(6.0) as usize;
-                dl.text(
-                    Rect::new(tx + 6.0, pill_y, rem_w - 6.0, pill_h),
-                    crate::display::trim_label(hint, max_c),
-                    hfont,
-                    false,
-                    theme.text.muted,
-                    TextAlign::Right,
-                );
+                let trimmed = trim_to_width(hint, hint_w, hfont, theme);
+                if !trimmed.is_empty() {
+                    dl.text(
+                        Rect::new(tx + 6.0, pill_y, hint_w, pill_h),
+                        trimmed,
+                        hfont,
+                        false,
+                        theme.text.muted,
+                        TextAlign::Right,
+                    );
+                }
             }
         }
 
@@ -1605,6 +1910,7 @@ mod tests {
             status: "Copied 16 note steps (bars 1–2) to clipboard · press Cmd/Ctrl+V to paste or Shift+Click to extend".into(),
             status_alert: false,
             trail: Vec::new(),
+            has_back_history: false,
         }
     }
 
@@ -1622,6 +1928,7 @@ mod tests {
             &mut empty_dl,
             Rect::new(0.0, 0.0, 0.0, 54.0),
             &chrome,
+            Some(WorkspacePreset::Compose),
             &theme,
         );
         draw_footer(
@@ -1636,7 +1943,13 @@ mod tests {
         // 2. Narrow 1024px header clamps row-1 title/info and row-2 meta strictly inside bounds.
         let header_area = Rect::new(0.0, 0.0, 1024.0, 54.0);
         let mut hdr_dl = DisplayList::new(1024.0, 768.0, 1.0);
-        draw_header(&mut hdr_dl, header_area, &chrome, &theme);
+        draw_header(
+            &mut hdr_dl,
+            header_area,
+            &chrome,
+            Some(WorkspacePreset::Compose),
+            &theme,
+        );
         assert_eq!(hdr_dl.current_clip(), hdr_dl.viewport);
         for run in &hdr_dl.base.texts {
             assert!(

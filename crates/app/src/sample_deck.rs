@@ -205,12 +205,10 @@ impl App {
                 return Some(t);
             }
         }
-        if let Some(deck) = self.layout.working() {
-            if let Some(t) = extract(deck) {
-                return Some(t);
-            }
-        }
-        self.layout.pinned().iter().find_map(extract)
+        self.layout
+            .tiles()
+            .into_iter()
+            .find_map(|t| extract(&t.deck))
     }
 
     /// Resolve the best Sampler module target in the project for opening or acting on the Sample deck.

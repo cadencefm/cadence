@@ -108,15 +108,14 @@ impl App {
     pub(super) fn set_deck_visible(&mut self, visible: bool) -> Result<()> {
         if visible {
             // An object deck already on screen takes focus, pinned ones first.
-            let layout = &self.layout;
-            let shown = (0..layout.pinned().len())
-                .map(layout::Spot::Pinned)
-                .chain([layout::Spot::Working])
-                .find(|spot| layout.deck(*spot).is_some_and(|d| d.kind.is_object()));
-            if let Some(spot) = shown {
-                if let Some(deck) = layout.deck(spot).copied() {
-                    self.show_deck(deck);
-                }
+            let tiles = self.layout.tiles();
+            let shown = tiles
+                .iter()
+                .find(|t| t.pinned && t.deck.kind.is_object())
+                .or_else(|| tiles.iter().find(|t| t.deck.kind.is_object()))
+                .map(|t| t.deck);
+            if let Some(deck) = shown {
+                self.show_deck(deck);
                 return Ok(());
             }
             let target = if self.workspace() == Workspace::Mixer {

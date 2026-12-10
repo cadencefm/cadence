@@ -8,7 +8,7 @@ mod exec;
 mod leaders;
 
 use crate::drafts::WorkflowKind;
-use crate::layout::DeckKind;
+use crate::layout::{DeckKind, TileId};
 use crate::{ArrangeView, ChainSite, SampleEditOp, StageChoice};
 use cadence_core::material::Id;
 use cadence_core::mixer::{ChannelRef, EffectKindTag};
@@ -187,6 +187,9 @@ pub enum RadialTarget {
     },
     FocusedParam {
         address: ParamAddress,
+    },
+    TileLens {
+        tile: TileId,
     },
     DeckGeneric {
         deck: DeckKind,
@@ -657,6 +660,10 @@ pub enum RadialCommand {
     ToggleDeckZoom,
     OpenPalette,
     OpenHelp,
+    SetTileKind {
+        tile: TileId,
+        kind: DeckKind,
+    },
 }
 
 /// Semantic kind of one petal on a [`RadialRing`].

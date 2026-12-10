@@ -16,7 +16,10 @@ pub(crate) mod sample;
 pub(crate) mod take;
 pub(crate) mod vis;
 
-use crate::chrome::{deck_frame_header_rect_scaled, draw_footer, draw_header, draw_trail};
+use crate::chrome::{
+    deck_frame_header_rect_scaled, draw_footer, draw_header, draw_split_gutter,
+    draw_tile_header_controls, draw_trail,
+};
 use crate::display::{DisplayList, Rect};
 use crate::hit::{ChromeHit, HitTarget};
 use crate::layout::compute_layout;
@@ -64,7 +67,7 @@ pub fn populate_display_list_animated(
     dl.set_font_family(frame.chrome.font_family);
     let rects = compute_layout(frame, viewport);
 
-    draw_header(dl, rects.header, &frame.chrome, theme);
+    draw_header(dl, rects.header, &frame.chrome, frame.active_preset, theme);
     if let Some(trail_rect) = rects.trail {
         draw_trail(dl, trail_rect, &frame.chrome.trail, theme);
     }
@@ -74,18 +77,19 @@ pub fn populate_display_list_animated(
     } else {
         frame.chrome.mode_kind
     };
+    let can_close_tile = rects.decks.len() > 1;
     for (idx, rect) in &rects.decks {
         let slot = &frame.decks[*idx];
         dl.push_hit_rect(
             *rect,
             HitTarget::Chrome(ChromeHit::DeckBody {
-                spot: slot.spot,
+                tile: slot.id,
                 kind: slot.kind,
             }),
         );
         dl.push_hit_rect(
             deck_frame_header_rect_scaled(*rect, frame.chrome.ui_scale),
-            HitTarget::Chrome(ChromeHit::DeckFrame(slot.spot)),
+            HitTarget::Chrome(ChromeHit::TileHeader(slot.id)),
         );
         match &slot.view {
             DeckView::Arrange(v) => arrange::draw_arrange_with_zoom_and_scroll(
@@ -196,6 +200,18 @@ pub fn populate_display_list_animated(
             DeckView::Object(v) => object::draw_object(dl, *rect, v, slot.focused, mode, theme),
             DeckView::Output(v) => output::draw_output(dl, *rect, v, theme),
         }
+        draw_tile_header_controls(dl, *rect, slot.id, slot.pinned, can_close_tile, theme);
+    }
+
+    for gutter in &rects.gutters {
+        draw_split_gutter(
+            dl,
+            gutter.visual_rect,
+            gutter.hit_rect,
+            gutter.split_id,
+            gutter.axis,
+            theme,
+        );
     }
 
     draw_footer(dl, rects.footer, &frame.chrome, theme);
@@ -399,20 +415,20 @@ mod tests {
         }
 
         let first_slot = &frame.decks[0];
-        let frame_hit = HitTarget::Chrome(ChromeHit::DeckFrame(first_slot.spot));
+        let header_hit = HitTarget::Chrome(ChromeHit::TileHeader(first_slot.id));
         let body_hit = HitTarget::Chrome(ChromeHit::DeckBody {
-            spot: first_slot.spot,
+            tile: first_slot.id,
             kind: first_slot.kind,
         });
-        assert!(dl.hits().find_target(frame_hit).is_some());
+        assert!(dl.hits().find_target(header_hit).is_some());
         assert!(dl.hits().find_target(body_hit).is_some());
-        // DeckFrame must sit above DeckBody in reverse painter's order.
-        let frame_entry = dl.hits().find_target(frame_hit).unwrap();
-        let pt = [frame_entry.bounds.x + 8.0, frame_entry.bounds.center()[1]];
+        // TileHeader must sit above DeckBody in reverse painter's order.
+        let header_entry = dl.hits().find_target(header_hit).unwrap();
+        let pt = [header_entry.bounds.x + 8.0, header_entry.bounds.center()[1]];
         let stack = dl.hits().hit_test_all(pt[0], pt[1]);
-        let frame_pos = stack.iter().position(|e| e.target == frame_hit).unwrap();
+        let header_pos = stack.iter().position(|e| e.target == header_hit).unwrap();
         let body_pos = stack.iter().position(|e| e.target == body_hit).unwrap();
-        assert!(frame_pos < body_pos);
+        assert!(header_pos < body_pos);
     }
 
     #[test]

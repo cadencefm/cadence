@@ -4,7 +4,7 @@ use super::{
     dynamic_petal_tag, NoteSculptField, PatternNoteTweak, PatternQuickTransform,
     PlacementQuickWrap, RadialCommand, RadialPetal, RadialRing, RadialTarget,
 };
-use crate::layout::DeckKind;
+use crate::layout::{DeckKind, TileId};
 use crate::sample_deck::{active_slice_index_for_cursor, effective_sampler_bounds};
 use crate::{App, ControlTarget, Detail, EditScope, MixerSlot, RackTab, SampleEditOp};
 use cadence_core::macros::{MacroControl, MAX_MACRO_BINDINGS, MAX_PROJECT_MACROS};
@@ -838,6 +838,7 @@ impl App {
                 node_id,
                 curve_id,
             } => self.build_chain_stage_ring(site, node_id, curve_id),
+            RadialTarget::TileLens { tile } => self.build_tile_lens_ring(tile),
             RadialTarget::DeckGeneric { deck } => self.build_deck_generic_ring(deck),
         }
     }
@@ -3211,6 +3212,37 @@ impl App {
         RadialRing::new(
             format!("{} RADIAL", deck.label().to_ascii_uppercase()),
             None,
+            petals,
+        )
+    }
+
+    fn build_tile_lens_ring(&self, tile: TileId) -> RadialRing {
+        let current = self.layout.deck(tile).map(|d| d.kind);
+        let choices: [(char, DeckKind, &str); 8] = [
+            ('1', DeckKind::Arrange, "Arrange"),
+            ('2', DeckKind::Pattern, "Pattern"),
+            ('3', DeckKind::Instrument, "Rack"),
+            ('4', DeckKind::Mixer, "Mixer"),
+            ('5', DeckKind::Graph, "Graph"),
+            ('w', DeckKind::Bank, "Bank"),
+            ('e', DeckKind::Sample, "Sample"),
+            ('r', DeckKind::Macros, "Macros"),
+        ];
+        let petals = choices
+            .into_iter()
+            .map(|(tag, kind, label)| {
+                RadialPetal::action(
+                    tag,
+                    label,
+                    RadialCommand::SetTileKind { tile, kind },
+                    (current == Some(kind)).then(|| "ACTIVE".into()),
+                    false,
+                )
+            })
+            .collect();
+        RadialRing::new(
+            "SWITCH TILE LENS",
+            current.map(|k| format!("Current: {}", k.label())),
             petals,
         )
     }

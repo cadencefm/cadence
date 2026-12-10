@@ -6,7 +6,7 @@
 //! reusing the exact same validation, follow, staging, live-riding, and Undo invariants as
 //! keyboard and MIDI actions.
 use crate::document::CoalesceKey;
-use crate::layout::{DeckKind, Spot};
+use crate::layout::{DeckKind, DropZone, SplitAxis, SplitId, TileId, WorkspacePreset};
 use crate::sample_deck::{sample_deck_window, SAMPLE_MIN_VISIBLE_FRAMES};
 use crate::*;
 use cadence_core::macros::MAX_PROJECT_MACROS;
@@ -149,7 +149,7 @@ pub enum HoveredEntity {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HoveredContext {
     pub cursor_pos: [f32; 2],
-    pub spot: Option<Spot>,
+    pub tile: Option<TileId>,
     pub deck: Option<DeckKind>,
     pub entity: Option<HoveredEntity>,
     pub param: Option<ParamAddress>,
@@ -159,12 +159,37 @@ pub struct HoveredContext {
 /// Typed, frontend-neutral pointer operation covering workspace chrome, every deck, and overlays.
 #[derive(Clone, Debug, PartialEq)]
 pub enum PointerOp {
-    // ── Chrome & Focus ──
+    // ── Chrome, Focus & BSP Tiling ──
     TogglePlay,
     ClearClips,
     CycleFollow,
-    FocusSpot(Spot),
+    FocusTile(TileId),
     OpenDeck(DeckKind),
+    ApplyWorkspacePreset(WorkspacePreset),
+    ResizeSplit {
+        split: SplitId,
+        ratio: f32,
+    },
+    DockTile {
+        src: TileId,
+        dst: TileId,
+        zone: DropZone,
+    },
+    SplitTile {
+        tile: TileId,
+        axis: SplitAxis,
+        kind: Option<DeckKind>,
+    },
+    CloseTile(TileId),
+    ToggleTilePin(TileId),
+    SetTileKind {
+        tile: TileId,
+        kind: DeckKind,
+    },
+    CycleTileKind(TileId),
+    ToggleTileTree(TileId),
+    ToggleTileForm(TileId),
+    ToggleTileZoom(TileId),
     ActivateTrailCrumb(usize),
     DismissOverlay,
 
@@ -516,7 +541,7 @@ pub enum PointerOp {
     PopRadial,
     CloseRadial,
     TogglePhraseBloom {
-        spot: Option<Spot>,
+        tile: Option<TileId>,
     },
 
     // ── Conductor Orbit & Object Stage ──

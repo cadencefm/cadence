@@ -693,7 +693,7 @@ impl App {
             doc,
             io,
             input: Input::default(),
-            layout: Self::default_layout(),
+            layout: Self::default_layout_for(selected_node, selected_instrument),
             overlays: OverlayStack::default(),
             clipboard: None,
             back: Vec::new(),

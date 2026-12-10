@@ -17,7 +17,7 @@ use crate::widgets::primitives::{draw_arc_polyline, draw_circle_outline, eval_cu
 use crate::widgets::radial_halo::{
     draw_marking_ray_overlay, radial_sector_for_ray, MARKING_RAY_DEADZONE_PX,
 };
-use cadence_app::layout::{DeckKind, Spot};
+use cadence_app::layout::{DeckKind, DropZone, SplitAxis, SplitId, TileId};
 use cadence_app::pointer::PointerOp;
 use cadence_app::view::{
     ArrangeDeckView, ControlView, DeckView, EffectDeckView, EffectVisualView, FrameView,
@@ -316,7 +316,7 @@ enum MiddleGesture {
     /// Middle button is pressed within [`MIDDLE_PAN_SLOP_PX`]; stationary release toggles `Phrase Bloom` on Pattern `Notes` or opens Target Pie.
     Pending {
         origin: [f32; 2],
-        spot: Option<Spot>,
+        tile: Option<TileId>,
         deck: DeckKind,
     },
     /// Promoted (`>= 4.0 px`) into 2D canvas grab-panning across the hovered deck.
@@ -588,6 +588,19 @@ enum ActiveDrag {
         row_h: f32,
         duplicate_on_drop: bool,
         body_bounds: Rect,
+    },
+    /// Mutual-edge BSP split gutter resize drag (`ResizeSplit`).
+    SplitGutter {
+        split_id: SplitId,
+        axis: SplitAxis,
+        split_bounds: Rect,
+        last_ratio: f32,
+    },
+    /// Tile header drag-to-dock auto-snap (`DockTile` on release).
+    TileHeaderDock {
+        src: TileId,
+        current_pos: [f32; 2],
+        drop_target: Option<(TileId, Rect, DropZone)>,
     },
     /// Multi-selected Arrange placements group 2D move or `Alt + Left-Drag` duplicate.
     ArrangeMultiPlacement {
@@ -905,7 +918,7 @@ impl PointerController {
         match self.cursor_pos {
             Some(pos) if pos[0].is_finite() && pos[1].is_finite() => {
                 let ctx = build_hovered_context(pos, self.hovered, app, frame, hits);
-                if suppressed && ctx.spot != Some(frame.focused) {
+                if suppressed && ctx.tile != Some(frame.focused) {
                     let cleared = self.hovered.take().is_some();
                     return changed || cleared;
                 }
@@ -943,12 +956,22 @@ impl PointerController {
             }
             _ => None,
         };
+        let tile_snap_state = match &self.active_drag {
+            Some(ActiveDrag::TileHeaderDock {
+                drop_target: Some((_, tile_rect, zone)),
+                ..
+            }) => Some((*tile_rect, *zone)),
+            _ => None,
+        };
         let ghost_state = self.active_duplicate_ghost_rects(dl);
         let is_promoted_drag = self
             .active_drag
             .as_ref()
             .is_some_and(ActiveDrag::is_promoted);
-        let hover_state = if patch_state.is_some() || ray_state.is_some() || marquee_state.is_some()
+        let hover_state = if patch_state.is_some()
+            || ray_state.is_some()
+            || marquee_state.is_some()
+            || tile_snap_state.is_some()
         {
             None
         } else if is_promoted_drag {
@@ -984,6 +1007,7 @@ impl PointerController {
         if patch_state.is_none()
             && ray_state.is_none()
             && marquee_state.is_none()
+            && tile_snap_state.is_none()
             && ghost_state.is_none()
             && hover_state.is_none()
         {
@@ -1053,6 +1077,11 @@ impl PointerController {
 
         if let Some((origin, tip, locked)) = ray_state {
             draw_marking_ray_overlay(dl, origin, tip, locked, theme);
+        }
+
+        if let Some((tile_rect, zone)) = tile_snap_state {
+            let preview = crate::layout::drop_zone_preview_rect(tile_rect, zone);
+            crate::chrome::draw_tile_snap_overlay(dl, preview, zone, theme);
         }
 
         if let Some((canvas_bounds, origin, current)) = marquee_state {
@@ -1412,13 +1441,13 @@ impl PointerController {
         frame: &FrameView,
         hits: &HitMap,
     ) -> PointerResult {
-        let spot = self
+        let tile = self
             .hovered
-            .and_then(|h| resolve_spot_at(x, y, h.target, frame, hits));
+            .and_then(|h| resolve_tile_at(x, y, h.target, frame, hits));
         let deck = resolve_deck_at(x, y, frame, hits);
         self.middle_gesture = Some(MiddleGesture::Pending {
             origin: [x, y],
-            spot,
+            tile,
             deck,
         });
         self.idle_result(frame, hover_changed)
@@ -1503,7 +1532,7 @@ impl PointerController {
         let mut redraw = hover_changed;
         let mut radial = None;
         if let Some(MiddleGesture::Pending {
-            origin, spot, deck, ..
+            origin, tile, deck, ..
         }) = self.middle_gesture.take()
         {
             if (x - origin[0]).hypot(y - origin[1]) < MIDDLE_PAN_SLOP_PX {
@@ -1513,7 +1542,7 @@ impl PointerController {
                 if on_editable_pattern_notes {
                     apply_op(
                         app,
-                        PointerOp::TogglePhraseBloom { spot },
+                        PointerOp::TogglePhraseBloom { tile },
                         &mut outcome,
                         &mut redraw,
                     );
@@ -1594,7 +1623,17 @@ impl PointerController {
                 ActiveDrag::PatternVelocity { .. } | ActiveDrag::PatternValuePoint { .. } => {
                     PointerCursorKind::NsResize
                 }
-                ActiveDrag::PatchCable { .. } => PointerCursorKind::Grabbing,
+                ActiveDrag::PatchCable { .. } | ActiveDrag::TileHeaderDock { .. } => {
+                    PointerCursorKind::Grabbing
+                }
+                ActiveDrag::SplitGutter {
+                    axis: SplitAxis::Horizontal,
+                    ..
+                } => PointerCursorKind::EwResize,
+                ActiveDrag::SplitGutter {
+                    axis: SplitAxis::Vertical,
+                    ..
+                } => PointerCursorKind::NsResize,
             }
         } else if let Some(h) = self.hovered {
             cursor_for_target(h.target, frame)

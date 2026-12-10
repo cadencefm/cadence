@@ -799,6 +799,7 @@ fn arrange_draws_overrides_what_they_cover_and_what_waits_to_land() {
     );
 
     advance(&mut app, 16);
+    app.open_deck(cadence_app::layout::DeckKind::Bank).unwrap();
     let playing = frame(&app);
     assert_eq!(playing.chrome.override_count, 1);
     let arr_play = playing

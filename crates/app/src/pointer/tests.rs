@@ -190,11 +190,19 @@ fn chrome_focus_trail_and_arrange_pointer_ops() {
         .unwrap();
     assert_eq!(app.focused_deck_kind(), Some(DeckKind::Arrange));
 
-    // FocusSpot switches between visible pinned decks cleanly
-    app.apply_pointer_op(PointerOp::FocusSpot(Spot::Pinned(1)))
+    // FocusTile switches between visible BSP tiles cleanly
+    let arrange_tile = app.layout().find_kind(DeckKind::Arrange).unwrap();
+    let other_tile = app
+        .layout()
+        .visible()
+        .into_iter()
+        .find(|&id| id != arrange_tile && app.layout().deck(id).is_some_and(|d| d.kind.focusable()))
         .unwrap();
-    assert_eq!(app.focused_deck_kind(), Some(DeckKind::Bank));
-    app.apply_pointer_op(PointerOp::FocusSpot(Spot::Pinned(0)))
+    let other_kind = app.layout().deck(other_tile).unwrap().kind;
+    app.apply_pointer_op(PointerOp::FocusTile(other_tile))
+        .unwrap();
+    assert_eq!(app.focused_deck_kind(), Some(other_kind));
+    app.apply_pointer_op(PointerOp::FocusTile(arrange_tile))
         .unwrap();
     assert_eq!(app.focused_deck_kind(), Some(DeckKind::Arrange));
 

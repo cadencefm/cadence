@@ -83,6 +83,7 @@ impl PointerController {
         if raw_dx.abs() < 1e-4 && raw_dy.abs() < 1e-4 {
             return self.idle_result(frame, false);
         }
+        self.last_click = None;
 
         let (dx, dy) = apply_dominant_axis_deadzone(raw_dx, raw_dy);
 
@@ -225,6 +226,7 @@ impl PointerController {
         if (factor - 1.0).abs() < 1e-4 {
             return self.idle_result(frame, false);
         }
+        self.last_click = None;
         let deck = resolve_deck_at(pos[0], pos[1], frame, hits);
         let mut outcome = Outcome::default();
         let mut redraw = false;

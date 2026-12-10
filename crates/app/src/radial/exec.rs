@@ -42,8 +42,8 @@ impl App {
     /// anchored at the current mouse cursor when present (falling back to focused deck/window center).
     pub fn open_leader_radial(&mut self, leader: RadialLeader) {
         if leader == RadialLeader::Lens {
-            if let Some(spot) = self.hovered_context().and_then(|h| h.spot) {
-                self.focus_spot_if_focusable(spot);
+            if let Some(tile_id) = self.hovered_context().and_then(|h| h.tile) {
+                self.focus_tile_if_focusable(tile_id);
             }
         }
         let origin =
@@ -1230,6 +1230,10 @@ impl App {
                 self.open_help_overlay();
                 Ok(Outcome::default())
             }
+            RadialCommand::SetTileKind { tile, kind } => {
+                self.set_tile_kind(tile, kind);
+                Ok(Outcome::default())
+            }
         }
     }
 
@@ -1583,10 +1587,10 @@ mod tests {
             .id;
         app.apply(Action::SelectNode { node: notes_id }).unwrap();
 
-        // 1. Layout preset 3 (`Pattern + Instrument + Output`): Pattern owns focus while Instrument
-        //    is visible in `Spot::Working`. Toggling `c` Phrase Bloom on Pattern and pressing `q`
+        // 1. Compose preset (`Arrange + Pattern + Rack`): focus Pattern while Rack
+        //    is visible in its adjacent tile. Toggling `c` Phrase Bloom on Pattern and pressing `q`
         //    must open `PatternStep`, never the unfocused Instrument's `FocusedParam`.
-        app.press_keys(["z", "d", "3", "c"]).unwrap();
+        app.press_keys(["z", "d", "1", "2", "c"]).unwrap();
         assert_eq!(app.focused_deck_kind(), Some(DeckKind::Pattern));
         assert_eq!(app.mode_name(), "COMPOSE");
         app.press_keys(["q"]).unwrap();
@@ -1601,7 +1605,7 @@ mod tests {
         //    resumes so `w` writes another continuation step instead of Mute.
         app.press_keys(["w"]).unwrap();
         let rev_after_first_note = app.revision();
-        app.press_keys(["Tab", "Tab"]).unwrap();
+        app.press_keys(["Tab", "Shift+Tab"]).unwrap();
         assert_eq!(app.focused_deck_kind(), Some(DeckKind::Pattern));
         assert_eq!(app.mode_name(), "COMPOSE");
         app.press_keys(["w"]).unwrap();
@@ -1616,7 +1620,7 @@ mod tests {
         };
         app.set_hovered_context(Some(HoveredContext {
             cursor_pos: [320.0, 260.0],
-            spot: None,
+            tile: None,
             deck: Some(DeckKind::Mixer),
             entity: Some(HoveredEntity::MixerChannel {
                 channel: ch,

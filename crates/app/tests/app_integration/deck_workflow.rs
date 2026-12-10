@@ -215,7 +215,7 @@ fn window_prefix_pins_zooms_closes_and_cycles_decks_without_touching_the_project
         a.press_keys(["Tab"]).unwrap();
         seen.push(a.focus());
     }
-    for focus in [Focus::Canvas, Focus::Inspector, Focus::Library] {
+    for focus in [Focus::Canvas, Focus::Inspector] {
         assert!(seen.contains(&focus), "{focus:?} in {seen:?}");
     }
     let one = instrument(&a, "One sound");
@@ -226,9 +226,9 @@ fn window_prefix_pins_zooms_closes_and_cycles_decks_without_touching_the_project
         Focus::Inspector,
         "showing its sound focuses the pin"
     );
-    assert_eq!(
-        a.layout().focused().unwrap().target,
-        a.layout().pinned()[3].target
+    assert!(
+        a.layout().is_pinned(a.layout().focus())
+            && a.layout().focused().unwrap().target == cadence_app::layout::Target::Instrument(one)
     );
     a.press_keys(["z", "z"]).unwrap();
     assert!(a.deck_zoomed() && !a.workspace_zoomed());
@@ -393,7 +393,7 @@ fn nested_back_restores_complete_canvas_and_control_context() {
     );
     assert!(a.workspace_zoomed());
     assert!(
-        !a.deck_visible(),
+        !a.deck_pinned(),
         "the pin came after this point in the trail"
     );
     assert_eq!(a.source_cursor(), 1);
@@ -434,10 +434,9 @@ fn local_source_navigation_keeps_pinned_deck_and_deletion_sanitizes_return_state
     .unwrap();
     let shows_unused = |a: &App| {
         a.layout()
-            .pinned()
-            .iter()
-            .chain(a.layout().working())
-            .any(|d| d.target == Target::Instrument(unused))
+            .tiles()
+            .into_iter()
+            .any(|t| t.deck.target == Target::Instrument(unused))
     };
     assert!(!shows_unused(&a), "the deleted sound's deck is gone");
     assert_eq!(a.detail(), Detail::Instrument(one), "the other pin remains");
@@ -584,7 +583,7 @@ fn derived_source_navigation_uses_hl_chips_braces_bars_and_wb_evaluated_events()
     // Clicking a source chip (or hovering + Enter) opens the selected source with back-trail return.
     a.set_hovered_context(Some(HoveredContext {
         cursor_pos: [120.0, 24.0],
-        spot: None,
+        tile: None,
         deck: Some(cadence_app::layout::DeckKind::Pattern),
         entity: Some(HoveredEntity::PatternSource { node_id: harmony }),
         param: None,
@@ -617,17 +616,15 @@ fn a_pinned_pattern_keeps_its_target_while_its_source_opens_below_with_a_trail()
     use cadence_app::layout::{DeckKind, Target};
     let mut a = demo_app();
     let moving = node_id(&a, "Moving lead");
-    // Arrange, the Bank and Output start pinned; nothing is working yet.
-    assert!(a.layout().working().is_none());
+    // Compose preset starts with Arrange (pinned) + Pattern (Follow) + Rack (Follow).
+    assert_eq!(a.layout().tile_count(), 3);
     a.apply(Action::SelectNode { node: moving }).unwrap();
     a.press_keys(["z", "w"]).unwrap();
-    assert!(a
-        .layout()
-        .pinned()
-        .iter()
-        .any(|d| d.kind == DeckKind::Pattern && d.target == Target::Node(moving)));
+    assert!(a.layout().tiles().into_iter().any(|t| t.pinned
+        && t.deck.kind == DeckKind::Pattern
+        && t.deck.target == Target::Node(moving)));
     a.press_keys(["g", "e", "s"]).unwrap();
-    let source = a.layout().working().unwrap().target;
+    let source = a.layout().focused().unwrap().target;
     assert_eq!(
         source,
         Target::Node(node_id(&a, "Motif")),
@@ -635,14 +632,14 @@ fn a_pinned_pattern_keeps_its_target_while_its_source_opens_below_with_a_trail()
     );
     assert!(
         a.layout()
-            .pinned()
-            .iter()
-            .any(|d| d.target == Target::Node(moving)),
-        "the pinned deck keeps its node"
+            .tiles()
+            .into_iter()
+            .any(|t| t.pinned && t.deck.target == Target::Node(moving)),
+        "the pinned tile keeps its node"
     );
     assert!(a.trail().last().unwrap().contains("Motif"));
     a.press_keys(["Esc"]).unwrap();
-    assert!(a.layout().working().is_none_or(|d| d.target != source));
+    assert!(a.layout().focused().is_none_or(|d| d.target != source));
     assert_eq!(a.revision(), 0);
 }
 
@@ -945,19 +942,16 @@ fn take_deck_bank_launchpad_from_here_and_layout_presets_work_end_to_end() {
         "x in Bank launchpad releases the lane's override"
     );
 
-    // 2. Layout presets (`Z -> D -> 1..4`) switch deck layouts cleanly.
+    // 2. Layout presets (`Z -> D -> 1..4`) switch BSP tiled layouts cleanly.
     a.press_keys(["z", "d", "1"]).unwrap();
-    assert!(a
-        .layout()
-        .working()
-        .is_some_and(|d| d.kind == DeckKind::Pattern));
+    assert!(a.deck_visible_kind(DeckKind::Arrange));
+    assert!(a.deck_visible_kind(DeckKind::Pattern));
+    a.press_keys(["z", "d", "3"]).unwrap();
+    assert!(a.deck_visible_kind(DeckKind::Mixer));
     a.press_keys(["z", "d", "4"]).unwrap();
-    assert!(a
-        .layout()
-        .working()
-        .is_some_and(|d| d.kind == DeckKind::Mixer));
+    assert!(a.deck_visible_kind(DeckKind::Graph));
     a.press_keys(["z", "d", "2"]).unwrap();
-    assert!(a.deck_visible_kind(DeckKind::Bank));
+    assert!(a.deck_visible_kind(DeckKind::Instrument));
 
     // 3. `from_here` forks edited node & splits straddling placements from cursor bar in 1 undo!
     let mut b = demo_app();

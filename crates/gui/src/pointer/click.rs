@@ -210,6 +210,19 @@ impl PointerController {
                     );
                 }
             }
+            ActiveDrag::TileHeaderDock {
+                src, drop_target, ..
+            } => {
+                redraw = true;
+                if let Some((dst, _, zone)) = drop_target {
+                    apply_op(
+                        app,
+                        PointerOp::DockTile { src, dst, zone },
+                        &mut outcome,
+                        &mut redraw,
+                    );
+                }
+            }
             other => {
                 if other.uses_undo_drag_session() {
                     app.end_pointer_drag();
@@ -241,16 +254,23 @@ impl PointerController {
         redraw: &mut bool,
     ) {
         match effective_target {
-            HitTarget::Chrome(ChromeHit::DeckBody { spot, .. } | ChromeHit::DeckFrame(spot)) => {
-                if spot != frame.focused {
-                    apply_op(app, PointerOp::FocusSpot(spot), outcome, redraw);
+            HitTarget::Chrome(
+                ChromeHit::DeckBody { tile, .. }
+                | ChromeHit::TileHeader(tile)
+                | ChromeHit::TileLensButton(tile)
+                | ChromeHit::TilePinButton(tile)
+                | ChromeHit::TileSplitButton(tile)
+                | ChromeHit::TileCloseButton(tile),
+            ) => {
+                if tile != frame.focused {
+                    apply_op(app, PointerOp::FocusTile(tile), outcome, redraw);
                 }
             }
             HitTarget::Overlay(_) | HitTarget::Radial(_) | HitTarget::Chrome(_) => {}
             _ => {
-                if let Some(spot) = resolve_spot_at(x, y, effective_target, frame, hits) {
-                    if spot != frame.focused {
-                        apply_op(app, PointerOp::FocusSpot(spot), outcome, redraw);
+                if let Some(tile) = resolve_tile_at(x, y, effective_target, frame, hits) {
+                    if tile != frame.focused {
+                        apply_op(app, PointerOp::FocusTile(tile), outcome, redraw);
                     }
                 }
             }
@@ -516,7 +536,7 @@ impl PointerController {
                 .filter(|e| !matches!(e.target, HitTarget::Overlay(_) | HitTarget::Radial(_)))
                 .filter(|e| {
                     !cross_deck_suppressed
-                        || resolve_spot_at(x, y, e.target, frame, hits) == Some(frame.focused)
+                        || resolve_tile_at(x, y, e.target, frame, hits) == Some(frame.focused)
                 })
             {
                 self.focus_and_select_entity(
@@ -574,13 +594,13 @@ impl PointerController {
                     if !cross_deck_suppressed {
                         if let Some([cx, cy]) = self.cursor_pos {
                             if let Some(entry) = hits.hit_test(cx, cy).copied() {
-                                if let Some(spot) =
-                                    resolve_spot_at(cx, cy, entry.target, frame, hits)
+                                if let Some(tile) =
+                                    resolve_tile_at(cx, cy, entry.target, frame, hits)
                                 {
-                                    if spot != frame.focused {
+                                    if tile != frame.focused {
                                         apply_op(
                                             app,
-                                            PointerOp::FocusSpot(spot),
+                                            PointerOp::FocusTile(tile),
                                             &mut outcome,
                                             &mut redraw,
                                         );
@@ -847,6 +867,10 @@ pub(super) fn dispatch_left_click(
 
     if is_double_click {
         match target {
+            HitTarget::Chrome(ChromeHit::TileHeader(tile)) => {
+                apply_op(app, PointerOp::ToggleTileZoom(tile), outcome, redraw);
+                return;
+            }
             HitTarget::Arrange(ArrangeHit::SectionBand { instance_id }) => {
                 apply_op(
                     app,
@@ -1442,7 +1466,7 @@ pub(super) fn dispatch_left_click(
                 {
                     apply_op(
                         app,
-                        PointerOp::TogglePhraseBloom { spot: None },
+                        PointerOp::TogglePhraseBloom { tile: None },
                         outcome,
                         redraw,
                     );
@@ -1457,6 +1481,26 @@ pub(super) fn dispatch_left_click(
             ChromeHit::FollowToggle => {
                 apply_op(app, PointerOp::CycleFollow, outcome, redraw);
             }
+            ChromeHit::PresetPill(preset) => {
+                apply_op(
+                    app,
+                    PointerOp::ApplyWorkspacePreset(preset),
+                    outcome,
+                    redraw,
+                );
+            }
+            ChromeHit::AddTile => {
+                apply_op(
+                    app,
+                    PointerOp::SplitTile {
+                        tile: frame.focused,
+                        axis: SplitAxis::Horizontal,
+                        kind: None,
+                    },
+                    outcome,
+                    redraw,
+                );
+            }
             ChromeHit::MacroBadge => {
                 apply_op(app, PointerOp::OpenDeck(DeckKind::Macros), outcome, redraw);
             }
@@ -1466,8 +1510,40 @@ pub(super) fn dispatch_left_click(
             ChromeHit::TrailCrumb(i) => {
                 apply_op(app, PointerOp::ActivateTrailCrumb(i), outcome, redraw);
             }
-            ChromeHit::DeckFrame(spot) | ChromeHit::DeckBody { spot, .. } => {
-                apply_op(app, PointerOp::FocusSpot(spot), outcome, redraw);
+            ChromeHit::SplitGutter { .. } => {}
+            ChromeHit::TileLensButton(tile) => {
+                apply_op(app, PointerOp::FocusTile(tile), outcome, redraw);
+                apply_op(
+                    app,
+                    PointerOp::OpenRadial {
+                        target: RadialTarget::TileLens { tile },
+                        anchor_x: pos[0],
+                        anchor_y: pos[1],
+                    },
+                    outcome,
+                    redraw,
+                );
+            }
+            ChromeHit::TilePinButton(tile) => {
+                apply_op(app, PointerOp::ToggleTilePin(tile), outcome, redraw);
+            }
+            ChromeHit::TileSplitButton(tile) => {
+                apply_op(
+                    app,
+                    PointerOp::SplitTile {
+                        tile,
+                        axis: SplitAxis::Horizontal,
+                        kind: None,
+                    },
+                    outcome,
+                    redraw,
+                );
+            }
+            ChromeHit::TileCloseButton(tile) => {
+                apply_op(app, PointerOp::CloseTile(tile), outcome, redraw);
+            }
+            ChromeHit::TileHeader(tile) | ChromeHit::DeckBody { tile, .. } => {
+                apply_op(app, PointerOp::FocusTile(tile), outcome, redraw);
             }
         },
         HitTarget::Arrange(h) => match h {
@@ -1513,7 +1589,7 @@ pub(super) fn dispatch_left_click(
             PatternHit::ComposeToggle => {
                 apply_op(
                     app,
-                    PointerOp::TogglePhraseBloom { spot: None },
+                    PointerOp::TogglePhraseBloom { tile: None },
                     outcome,
                     redraw,
                 );
@@ -2513,8 +2589,8 @@ pub(super) fn radial_target_for_hit_with_param(
                 Some(app.radial_target_from_focus())
             }
         }
-        HitTarget::Chrome(ChromeHit::DeckFrame(spot)) => {
-            frame.decks.iter().find(|p| p.spot == spot).map(|p| {
+        HitTarget::Chrome(ChromeHit::TileHeader(tile)) => {
+            frame.decks.iter().find(|p| p.id == tile).map(|p| {
                 if p.kind == DeckKind::Output {
                     RadialTarget::DeckGeneric {
                         deck: DeckKind::Output,
@@ -2524,6 +2600,7 @@ pub(super) fn radial_target_for_hit_with_param(
                 }
             })
         }
+        HitTarget::Chrome(ChromeHit::TileLensButton(tile)) => Some(RadialTarget::TileLens { tile }),
         HitTarget::Chrome(_) | HitTarget::Overlay(_) | HitTarget::Radial(_) => None,
     }
 }

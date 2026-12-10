@@ -4,7 +4,7 @@ use super::*;
 pub(super) fn should_highlight_hover(target: HitTarget) -> bool {
     !matches!(
         target,
-        HitTarget::Chrome(ChromeHit::DeckFrame(_) | ChromeHit::DeckBody { .. })
+        HitTarget::Chrome(ChromeHit::TileHeader(_) | ChromeHit::DeckBody { .. })
             | HitTarget::Arrange(ArrangeHit::TimelineBody | ArrangeHit::LaneTimelineRow { .. })
             | HitTarget::Pattern(PatternHit::PianoRollBody)
             | HitTarget::Sample(SampleHit::WaveformCanvas | SampleHit::MinimapCanvas)
@@ -22,11 +22,26 @@ pub(super) fn cursor_for_target(target: HitTarget, frame: &FrameView) -> Pointer
             | ChromeHit::ModeToggle
             | ChromeHit::ClipClear
             | ChromeHit::FollowToggle
+            | ChromeHit::PresetPill(_)
+            | ChromeHit::AddTile
             | ChromeHit::MacroBadge
             | ChromeHit::RecordBadge(_)
             | ChromeHit::AuditionBadge
-            | ChromeHit::TrailCrumb(_) => PointerCursorKind::Pointer,
-            ChromeHit::DeckFrame(_) | ChromeHit::DeckBody { .. } => PointerCursorKind::Default,
+            | ChromeHit::TrailCrumb(_)
+            | ChromeHit::TileLensButton(_)
+            | ChromeHit::TilePinButton(_)
+            | ChromeHit::TileSplitButton(_)
+            | ChromeHit::TileCloseButton(_) => PointerCursorKind::Pointer,
+            ChromeHit::SplitGutter {
+                axis: SplitAxis::Horizontal,
+                ..
+            } => PointerCursorKind::EwResize,
+            ChromeHit::SplitGutter {
+                axis: SplitAxis::Vertical,
+                ..
+            } => PointerCursorKind::NsResize,
+            ChromeHit::TileHeader(_) => PointerCursorKind::Grab,
+            ChromeHit::DeckBody { .. } => PointerCursorKind::Default,
         },
         HitTarget::Arrange(h) => match h {
             ArrangeHit::Ruler
@@ -201,23 +216,29 @@ pub(super) fn deck_kind_for_target(target: HitTarget) -> Option<DeckKind> {
     }
 }
 
-pub(super) fn resolve_spot_at(
+pub(super) fn resolve_tile_at(
     x: f32,
     y: f32,
     target: HitTarget,
     frame: &FrameView,
     hits: &HitMap,
-) -> Option<Spot> {
+) -> Option<TileId> {
     for entry in hits.hit_test_all(x, y) {
-        match entry.target {
-            HitTarget::Chrome(ChromeHit::DeckBody { spot, .. })
-            | HitTarget::Chrome(ChromeHit::DeckFrame(spot)) => return Some(spot),
-            _ => {}
+        if let HitTarget::Chrome(
+            ChromeHit::DeckBody { tile, .. }
+            | ChromeHit::TileHeader(tile)
+            | ChromeHit::TileLensButton(tile)
+            | ChromeHit::TilePinButton(tile)
+            | ChromeHit::TileSplitButton(tile)
+            | ChromeHit::TileCloseButton(tile),
+        ) = entry.target
+        {
+            return Some(tile);
         }
     }
     if let Some(kind) = deck_kind_for_target(target) {
         if let Some(slot) = frame.decks.iter().find(|d| d.kind == kind) {
-            return Some(slot.spot);
+            return Some(slot.id);
         }
     }
     if matches!(target, HitTarget::Object(_)) {
@@ -226,7 +247,7 @@ pub(super) fn resolve_spot_at(
             .iter()
             .find(|d| matches!(d.view, DeckView::Object(_)))
         {
-            return Some(slot.spot);
+            return Some(slot.id);
         }
     }
     None
@@ -237,8 +258,15 @@ pub(super) fn resolve_deck_at(x: f32, y: f32, frame: &FrameView, hits: &HitMap) 
         if let Some(kind) = deck_kind_for_target(entry.target) {
             return kind;
         }
-        if let HitTarget::Chrome(ChromeHit::DeckFrame(spot)) = entry.target {
-            if let Some(slot) = frame.decks.iter().find(|d| d.spot == spot) {
+        if let HitTarget::Chrome(
+            ChromeHit::TileHeader(tile)
+            | ChromeHit::TileLensButton(tile)
+            | ChromeHit::TilePinButton(tile)
+            | ChromeHit::TileSplitButton(tile)
+            | ChromeHit::TileCloseButton(tile),
+        ) = entry.target
+        {
+            if let Some(slot) = frame.decks.iter().find(|d| d.id == tile) {
                 return slot.kind;
             }
         }
@@ -394,7 +422,8 @@ pub(super) fn resolve_mixer_send_param(
 
 pub(super) fn is_target_draggable(target: HitTarget, frame: &FrameView) -> bool {
     match target {
-        HitTarget::Mixer(
+        HitTarget::Chrome(ChromeHit::SplitGutter { .. } | ChromeHit::TileHeader(_))
+        | HitTarget::Mixer(
             MixerHit::Fader(_)
             | MixerHit::Pan(_)
             | MixerHit::DetailRow {
@@ -768,7 +797,7 @@ pub(super) fn build_hovered_context(
 ) -> cadence_app::pointer::HoveredContext {
     use cadence_app::pointer::{HoveredContext, HoveredEntity};
 
-    let spot = hover.and_then(|h| resolve_spot_at(pos[0], pos[1], h.target, frame, hits));
+    let tile = hover.and_then(|h| resolve_tile_at(pos[0], pos[1], h.target, frame, hits));
     let deck = resolve_deck_at(pos[0], pos[1], frame, hits);
     let param = hover.and_then(|h| primary_param_for_hit(h.target, app, frame));
     let radial_target = hover.and_then(|h| {
@@ -1031,7 +1060,7 @@ pub(super) fn build_hovered_context(
 
     HoveredContext {
         cursor_pos: pos,
-        spot,
+        tile,
         deck: Some(deck),
         entity,
         param,

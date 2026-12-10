@@ -317,37 +317,37 @@ fn chrome_play_follow_breadcrumb_and_deck_focus_dispatch() {
     );
     assert_ne!(app.follow_mode(), follow_before);
 
-    // Deck focus switch between visible pinned decks (Arrange -> Bank -> Arrange).
+    // Deck focus switch between visible tiled decks (Arrange -> Pattern -> Arrange).
     assert_eq!(app.focused_deck_kind(), Some(DeckKind::Arrange));
     let (frame, dl) = render_frame(&app);
-    let bank_spot = frame
+    let pattern_tile = frame
         .decks
         .iter()
-        .find(|d| d.kind == DeckKind::Bank)
-        .expect("Bank pinned deck")
-        .spot;
+        .find(|d| d.kind == DeckKind::Pattern)
+        .expect("Pattern tile")
+        .id;
     click_target(
         &mut ctrl,
         &mut app,
         &frame,
         &dl,
-        HitTarget::Chrome(ChromeHit::DeckFrame(bank_spot)),
+        HitTarget::Chrome(ChromeHit::TileHeader(pattern_tile)),
     );
-    assert_eq!(app.focused_deck_kind(), Some(DeckKind::Bank));
+    assert_eq!(app.focused_deck_kind(), Some(DeckKind::Pattern));
 
-    let arrange_spot = frame
+    let arrange_tile = frame
         .decks
         .iter()
         .find(|d| d.kind == DeckKind::Arrange)
-        .expect("Arrange pinned deck")
-        .spot;
+        .expect("Arrange tile")
+        .id;
     let (frame, dl) = render_frame(&app);
     click_target(
         &mut ctrl,
         &mut app,
         &frame,
         &dl,
-        HitTarget::Chrome(ChromeHit::DeckFrame(arrange_spot)),
+        HitTarget::Chrome(ChromeHit::TileHeader(arrange_tile)),
     );
     assert_eq!(app.focused_deck_kind(), Some(DeckKind::Arrange));
 
@@ -3933,10 +3933,22 @@ fn kit_authoring_empty_pills_one_click_choices_hover_focus_patchbay_jacks_and_gr
     app.apply_pointer_op(PointerOp::SelectRackTab(RackTab::Panel))
         .unwrap();
     let (_, dl_smp_quick) = render_frame(&app);
+    let has_single_prompt = dl_smp_quick.base.texts.iter().any(|t| {
+        t.text
+            .contains("Click header or press Cmd/Ctrl+B to browse")
+    });
+    let has_wrapped_prompt = dl_smp_quick
+        .base
+        .texts
+        .iter()
+        .any(|t| t.text.contains("Click header or press"))
+        && dl_smp_quick
+            .base
+            .texts
+            .iter()
+            .any(|t| t.text.contains("Cmd/Ctrl+B to browse"));
     assert!(
-        dl_smp_quick.base.texts.iter().any(|t| t
-            .text
-            .contains("Click header or press Cmd/Ctrl+B to browse"))
+        (has_single_prompt || has_wrapped_prompt)
             && dl_smp_quick
                 .base
                 .texts

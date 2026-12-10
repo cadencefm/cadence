@@ -947,6 +947,21 @@ fn gpu_renders_a_section_placed_twice_as_two_bands_with_conductor_badges() {
         assert!(motion_ctx.contains("straight"));
         assert!(motion_ctx.contains("1 value"));
 
+        // Show Bank alongside Arrange so section placement counts render and verify cleanly.
+        if let Some(rack_tile) = app
+            .layout()
+            .tiles()
+            .into_iter()
+            .find(|t| t.deck.kind == cadence_app::layout::DeckKind::Instrument)
+            .map(|t| t.id)
+        {
+            app.apply_pointer_op(cadence_app::PointerOp::SetTileKind {
+                tile: rack_tile,
+                kind: cadence_app::layout::DeckKind::Bank,
+            })
+            .unwrap();
+        }
+        let frame = app.frame_view(&snap, STATUS);
         let bank = frame
             .decks
             .iter()
@@ -1438,13 +1453,11 @@ fn gpu_renders_arrange_vertical_scroll_cue_and_single_line_trail() {
             })
             .unwrap();
         }
-        // Build a 6-crumb trail ending on the Arp Lead pattern deck while Arrange stays pinned above.
-        let node_ids: Vec<u64> = app.project().nodes.iter().map(|n| n.id).collect();
-        for id in node_ids {
-            app.apply(Action::SelectNode { node: id }).unwrap();
+        // Build a 6-crumb trail ending on the Arp Lead pattern deck while Arrange stays tiled above.
+        for lane_idx in [0usize, 1, 2, 3] {
+            let lane_id = app.project().lanes[lane_idx].id;
+            app.apply(Action::SelectLane { lane: lane_id }).unwrap();
         }
-        let mid_lane = app.project().lanes[3].id;
-        app.apply(Action::SelectLane { lane: mid_lane }).unwrap();
         let last_node = app.project().nodes.last().unwrap().id;
         app.apply(Action::SelectNode { node: last_node }).unwrap();
 
@@ -1707,5 +1720,108 @@ fn gpu_renders_mixed_meter_arrange_and_sub_step_pattern_focus() {
             &neon,
             0.15,
         );
+    });
+}
+
+#[test]
+fn gpu_renders_bsp_workspace_presets_and_tile_snap_overlay() {
+    use cadence_app::layout::WorkspacePreset;
+    use cadence_app::PointerOp;
+    use cadence_gui::decks::build_display_list;
+    use cadence_gui::hit::{ChromeHit, HitTarget};
+    use cadence_gui::pointer::{PointerButtonKind, PointerController, PointerEvent, PointerMods};
+
+    with_gpu(DEFAULT_W, DEFAULT_H, |gpu| {
+        let dark = Theme::cadence_dark();
+        let light = Theme::studio_light();
+        let (project, path) = build_showcase_project();
+        let mut app = App::new_in_memory(project, path).unwrap();
+        let snap = build_snapshot(app.project(), 24);
+
+        let f_compose = app.frame_view(&snap, STATUS);
+        assert_eq!(f_compose.active_preset, Some(WorkspacePreset::Compose));
+        let px_dark = render_checked(gpu, "bsp-01-compose-dark.png", &f_compose, &dark, 0.12);
+        let px_light = render_checked(gpu, "bsp-05-compose-light.png", &f_compose, &light, 0.12);
+        assert_ne!(px_dark, px_light);
+
+        // Render live SNAP RIGHT preview overlay while dragging Rack header over Arrange right edge.
+        let mut ctrl = PointerController::new();
+        let dl_base =
+            build_display_list(&f_compose, DEFAULT_W as f32, DEFAULT_H as f32, 1.0, &dark);
+        let rack_tile = f_compose
+            .decks
+            .iter()
+            .find(|d| d.kind == DeckKind::Instrument)
+            .expect("Compose Instrument tile")
+            .id;
+        let rack_hdr = dl_base
+            .hits()
+            .find_target(HitTarget::Chrome(ChromeHit::TileHeader(rack_tile)))
+            .expect("Rack tile header")
+            .bounds;
+        let arrange_body = dl_base
+            .hits()
+            .entries()
+            .iter()
+            .find(|e| {
+                matches!(
+                    e.target,
+                    HitTarget::Chrome(ChromeHit::DeckBody {
+                        kind: DeckKind::Arrange,
+                        ..
+                    })
+                )
+            })
+            .expect("Arrange tile body")
+            .bounds;
+        let start = [rack_hdr.x + 28.0, rack_hdr.center()[1]];
+        let over_right = [arrange_body.right() - 24.0, arrange_body.center()[1]];
+        ctrl.handle_event(
+            PointerEvent::ButtonDown {
+                x: start[0],
+                y: start[1],
+                button: PointerButtonKind::Left,
+                mods: PointerMods::default(),
+            },
+            &mut app,
+            &f_compose,
+            dl_base.hits(),
+        );
+        ctrl.handle_event(
+            PointerEvent::Move {
+                x: over_right[0],
+                y: over_right[1],
+                mods: PointerMods::default(),
+            },
+            &mut app,
+            &f_compose,
+            dl_base.hits(),
+        );
+        let mut dl_snap =
+            build_display_list(&f_compose, DEFAULT_W as f32, DEFAULT_H as f32, 1.0, &dark);
+        ctrl.draw_pointer_overlays(&mut dl_snap, &dark);
+        let snap_rgba = gpu
+            .render_display_list_rgba8(&dl_snap, &dark)
+            .expect("snap preview GPU render");
+        assert_ne!(snap_rgba, px_dark, "snap preview overlay must be visible");
+        crate::common::maybe_save_png(
+            "bsp-06-tile-snap-preview-dark.png",
+            DEFAULT_W,
+            DEFAULT_H,
+            &snap_rgba,
+        );
+        ctrl.cancel_active_drag(&mut app);
+
+        for (preset, file) in [
+            (WorkspacePreset::SoundDesign, "bsp-02-sound-design-dark.png"),
+            (WorkspacePreset::Mix, "bsp-03-mix-dark.png"),
+            (WorkspacePreset::SongMap, "bsp-04-song-map-dark.png"),
+        ] {
+            app.apply_pointer_op(PointerOp::ApplyWorkspacePreset(preset))
+                .unwrap();
+            let fv = app.frame_view(&snap, STATUS);
+            assert_eq!(fv.active_preset, Some(preset));
+            render_checked(gpu, file, &fv, &dark, 0.12);
+        }
     });
 }

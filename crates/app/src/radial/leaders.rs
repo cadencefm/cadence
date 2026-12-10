@@ -327,28 +327,28 @@ impl App {
         let layout_petals = vec![
             RadialPetal::action(
                 '1',
-                "1 · Compose (Arrange + Pattern)",
+                "1 · Compose (Arrange + Pattern + Rack)",
                 RadialCommand::WindowLayoutPreset(1),
                 None,
                 false,
             ),
             RadialPetal::action(
                 '2',
-                "2 · Perform (Arrange + Bank)",
+                "2 · Sound Design (Arrange + Pattern + Wide Rack)",
                 RadialCommand::WindowLayoutPreset(2),
                 None,
                 false,
             ),
             RadialPetal::action(
                 '3',
-                "3 · Sound Design (Pattern + Rack)",
+                "3 · Mix (Arrange + Mixer)",
                 RadialCommand::WindowLayoutPreset(3),
                 None,
                 false,
             ),
             RadialPetal::action(
                 '4',
-                "4 · Mix (Arrange + Mixer)",
+                "4 · Song Map (Graph + Pattern + Rack)",
                 RadialCommand::WindowLayoutPreset(4),
                 None,
                 false,
