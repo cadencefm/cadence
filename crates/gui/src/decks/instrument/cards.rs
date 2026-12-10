@@ -985,14 +985,27 @@ fn draw_quick_module_card(
             TextAlign::Left,
         );
         let max_s = (sub_w / theme.char_width(sub_font)).floor().max(2.0) as usize;
+        let sub_rect = Rect::new(hdr.right() - sub_w, hdr.y, sub_w, hdr_h);
         dl.text(
-            Rect::new(hdr.right() - sub_w, hdr.y, sub_w, hdr_h),
+            sub_rect,
             trim_label(&sub_lbl, max_s),
             sub_font,
             false,
             theme.text.secondary,
             TextAlign::Right,
         );
+        if matches!(
+            card.visual,
+            cadence_app::view::ModuleVisualView::Sampler { .. }
+        ) && !card.subtitle.is_empty()
+        {
+            dl.push_hit_rect(
+                sub_rect,
+                HitTarget::Rack(RackHit::OpenSampleDeck {
+                    module_id: card.module_id,
+                }),
+            );
+        }
 
         if body.h < 32.0 {
             return;

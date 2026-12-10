@@ -47,6 +47,7 @@ impl PointerController {
             target: entry.target,
             bounds: entry.bounds,
             shape: entry.shape,
+            clip: entry.clip,
             origin: [x, y],
             press_mods: mods,
             draggable,
@@ -78,6 +79,7 @@ impl PointerController {
             target,
             bounds,
             shape,
+            clip,
             origin,
             press_mods,
             draggable,
@@ -110,6 +112,7 @@ impl PointerController {
                 target,
                 bounds,
                 shape,
+                clip,
                 origin,
                 [x, y],
                 effective_press_mods,
@@ -171,6 +174,7 @@ pub(super) fn promote_drag(
     target: HitTarget,
     bounds: Rect,
     shape: HitShape,
+    clip: Rect,
     origin: [f32; 2],
     current: [f32; 2],
     press_mods: PointerMods,
@@ -182,6 +186,16 @@ pub(super) fn promote_drag(
         return promote_marquee_drag(target, bounds, origin, current, frame, hits);
     }
     let tile = resolve_tile_at(origin[0], origin[1], target, frame, hits);
+    let plot_span_x = if clip.w > 1.0 && clip.w < 1200.0 {
+        clip.w.max(60.0)
+    } else {
+        HANDLE_2D_X_SENSITIVITY_PX
+    };
+    let plot_span_y = if clip.h > 1.0 && clip.h < 900.0 {
+        clip.h.max(60.0)
+    } else {
+        HANDLE_2D_Y_SENSITIVITY_PX
+    };
 
     match target {
         HitTarget::Chrome(ChromeHit::SplitGutter { split_id, axis }) => {
@@ -354,8 +368,8 @@ pub(super) fn promote_drag(
             Some(ActiveDrag::Param2D {
                 addr_x,
                 addr_y,
-                span_x_px: HANDLE_2D_X_SENSITIVITY_PX,
-                span_y_px: HANDLE_2D_Y_SENSITIVITY_PX,
+                span_x_px: plot_span_x,
+                span_y_px: plot_span_y,
                 last_pos: origin,
                 norm_x: app.read_param_normalized(addr_x).unwrap_or(0.5),
                 norm_y: app.read_param_normalized(addr_y).unwrap_or(0.2),
@@ -369,10 +383,13 @@ pub(super) fn promote_drag(
                         device: fx.id,
                         param: EffectParam::Hpf,
                     };
+                    let (lo, hi) = EffectParam::Hpf.range();
+                    let ratio =
+                        ((hi / lo).log10() / (20_000.0_f32 / 20.0).log10()).clamp(0.15, 1.0);
                     Some(ActiveDrag::Param1D {
                         kind: Param1DKind::Param(addr),
                         axis: DragAxis::Horizontal,
-                        span_px: HANDLE_2D_X_SENSITIVITY_PX,
+                        span_px: (plot_span_x * ratio).max(60.0),
                         last_pos: origin,
                         norm: app.read_param_normalized(addr).unwrap_or(0.0),
                     })
@@ -385,7 +402,7 @@ pub(super) fn promote_drag(
                     Some(ActiveDrag::Param1D {
                         kind: Param1DKind::Param(addr),
                         axis: DragAxis::Vertical,
-                        span_px: HANDLE_2D_Y_SENSITIVITY_PX,
+                        span_px: plot_span_y,
                         last_pos: origin,
                         norm: app.read_param_normalized(addr).unwrap_or(0.5),
                     })
@@ -398,7 +415,7 @@ pub(super) fn promote_drag(
                     Some(ActiveDrag::Param1D {
                         kind: Param1DKind::Param(addr),
                         axis: DragAxis::Vertical,
-                        span_px: HANDLE_2D_Y_SENSITIVITY_PX,
+                        span_px: plot_span_y,
                         last_pos: origin,
                         norm: app.read_param_normalized(addr).unwrap_or(0.5),
                     })
@@ -412,11 +429,14 @@ pub(super) fn promote_drag(
                         device: fx.id,
                         param: EffectParam::Mid,
                     };
+                    let (lo, hi) = EffectParam::MidFreq.range();
+                    let ratio =
+                        ((hi / lo).log10() / (20_000.0_f32 / 20.0).log10()).clamp(0.15, 1.0);
                     Some(ActiveDrag::Param2D {
                         addr_x,
                         addr_y,
-                        span_x_px: HANDLE_2D_X_SENSITIVITY_PX,
-                        span_y_px: HANDLE_2D_Y_SENSITIVITY_PX,
+                        span_x_px: (plot_span_x * ratio).max(60.0),
+                        span_y_px: plot_span_y,
                         last_pos: origin,
                         norm_x: app.read_param_normalized(addr_x).unwrap_or(0.5),
                         norm_y: app.read_param_normalized(addr_y).unwrap_or(0.5),
@@ -439,8 +459,8 @@ pub(super) fn promote_drag(
                     Some(ActiveDrag::Param2D {
                         addr_x,
                         addr_y,
-                        span_x_px: HANDLE_2D_X_SENSITIVITY_PX,
-                        span_y_px: HANDLE_2D_Y_SENSITIVITY_PX,
+                        span_x_px: plot_span_x,
+                        span_y_px: plot_span_y,
                         last_pos: origin,
                         norm_x: app.read_param_normalized(addr_x).unwrap_or(0.25),
                         norm_y: app.read_param_normalized(addr_y).unwrap_or(0.9),
@@ -458,8 +478,8 @@ pub(super) fn promote_drag(
                     Some(ActiveDrag::Param2D {
                         addr_x,
                         addr_y,
-                        span_x_px: HANDLE_2D_X_SENSITIVITY_PX,
-                        span_y_px: HANDLE_2D_Y_SENSITIVITY_PX,
+                        span_x_px: plot_span_x,
+                        span_y_px: plot_span_y,
                         last_pos: origin,
                         norm_x: app.read_param_normalized(addr_x).unwrap_or(0.5),
                         norm_y: app.read_param_normalized(addr_y).unwrap_or(0.4),
@@ -480,8 +500,8 @@ pub(super) fn promote_drag(
             Some(ActiveDrag::Param2D {
                 addr_x,
                 addr_y,
-                span_x_px: HANDLE_2D_X_SENSITIVITY_PX,
-                span_y_px: HANDLE_2D_Y_SENSITIVITY_PX,
+                span_x_px: plot_span_x,
+                span_y_px: plot_span_y,
                 last_pos: origin,
                 norm_x: app.read_param_normalized(addr_x).unwrap_or(0.5),
                 norm_y: app.read_param_normalized(addr_y).unwrap_or(0.5),
@@ -510,8 +530,8 @@ pub(super) fn promote_drag(
             Some(ActiveDrag::Param2D {
                 addr_x,
                 addr_y,
-                span_x_px: HANDLE_2D_X_SENSITIVITY_PX,
-                span_y_px: HANDLE_2D_Y_SENSITIVITY_PX,
+                span_x_px: plot_span_x,
+                span_y_px: plot_span_y,
                 last_pos: origin,
                 norm_x: app.read_param_normalized(addr_x).unwrap_or(0.5),
                 norm_y: app.read_param_normalized(addr_y).unwrap_or(0.2),
@@ -532,7 +552,7 @@ pub(super) fn promote_drag(
                     Some(ActiveDrag::Param1D {
                         kind: Param1DKind::Param(addr),
                         axis: DragAxis::Horizontal,
-                        span_px: HANDLE_2D_X_SENSITIVITY_PX,
+                        span_px: plot_span_x,
                         last_pos: origin,
                         norm: app.read_param_normalized(addr).unwrap_or(0.1),
                     })
@@ -553,8 +573,8 @@ pub(super) fn promote_drag(
                     Some(ActiveDrag::Param2D {
                         addr_x,
                         addr_y,
-                        span_x_px: HANDLE_2D_X_SENSITIVITY_PX,
-                        span_y_px: HANDLE_2D_Y_SENSITIVITY_PX,
+                        span_x_px: plot_span_x,
+                        span_y_px: plot_span_y,
                         last_pos: origin,
                         norm_x: app.read_param_normalized(addr_x).unwrap_or(0.3),
                         norm_y: app.read_param_normalized(addr_y).unwrap_or(0.7),
@@ -576,8 +596,8 @@ pub(super) fn promote_drag(
                     Some(ActiveDrag::Param2D {
                         addr_x,
                         addr_y,
-                        span_x_px: HANDLE_2D_X_SENSITIVITY_PX,
-                        span_y_px: HANDLE_2D_Y_SENSITIVITY_PX,
+                        span_x_px: plot_span_x,
+                        span_y_px: plot_span_y,
                         last_pos: origin,
                         norm_x: app.read_param_normalized(addr_x).unwrap_or(0.3),
                         norm_y: app.read_param_normalized(addr_y).unwrap_or(0.7),
@@ -593,7 +613,7 @@ pub(super) fn promote_drag(
                     Some(ActiveDrag::Param1D {
                         kind: Param1DKind::Param(addr),
                         axis: DragAxis::Horizontal,
-                        span_px: HANDLE_2D_X_SENSITIVITY_PX,
+                        span_px: plot_span_x,
                         last_pos: origin,
                         norm: app.read_param_normalized(addr).unwrap_or(0.3),
                     })

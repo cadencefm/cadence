@@ -112,7 +112,7 @@ const ASCII_COUNT: usize = (ASCII_END - ASCII_START + 1) as usize;
 
 /// Cadence's core UI & musical symbol vocabulary pre-compiled at startup alongside ASCII.
 pub const PRECOMPILED_SYMBOLS: &str =
-    "·→↪›▸●○▏⌥✓–—…←↑↓↕−≤≥■□▲▶▼◀◆◇◈◉♭♯°±Δ∥↩↔∾✶§‡⊘⚠⊕⟲¹²³⁴⁵⁶⁷⁸⁹╰╯×≠⊞⏎─▌▪◂∞♪♫";
+    "·→↪›▸▾↗●○▏⌥✓–—…←↑↓↕−≤≥■□▲▶▼◀◆◇◈◉♭♯°±Δ∥↩↔∾✶§‡⊘⚠⊕¹²³⁴⁵⁶⁷⁸⁹╰╯×≠⊞⏎─▌▪◂∞";
 
 /// 32-byte GPU storage record for one quadratic Bézier curve in Y-up em-space.
 #[repr(C)]
@@ -1656,5 +1656,43 @@ mod tests {
         let safe = overflow_builder.pack_curves(42, 0.6, &too_many, [0.0, 0.0, 1.0, 1.0], false);
         assert!(safe.is_missing && !safe.has_outline());
         assert!(overflow_builder.curves.is_empty());
+    }
+
+    #[test]
+    fn static_chrome_and_precompiled_symbols_have_zero_missing_glyphs_across_all_families() {
+        let atlas = SlugFontAtlas::new_embedded();
+        let chrome_samples = [
+            PRECOMPILED_SYMBOLS,
+            "● Follow",
+            "○ Follow",
+            "Follow",
+            "?",
+            "×",
+            "▾",
+            "◀",
+            "▶",
+            "↗",
+            "§ Form",
+            "⊕",
+            "RIFF CUE ✓",
+            "SPLIT ÷3 ╰3╯",
+        ];
+        for family in [FontFamily::IntelOneMono, FontFamily::JetBrainsMono] {
+            for bold in [false, true] {
+                for sample in chrome_samples {
+                    for ch in sample.chars() {
+                        if ch == ' ' {
+                            continue;
+                        }
+                        let g = atlas.ensure_char_for(family, ch, bold);
+                        assert!(
+                            !g.is_missing && g.has_outline(),
+                            "missing glyph U+{:04X} ('{ch}') in {family:?} (bold={bold}) from sample {sample:?}",
+                            ch as u32
+                        );
+                    }
+                }
+            }
+        }
     }
 }

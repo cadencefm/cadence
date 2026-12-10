@@ -1037,7 +1037,7 @@ impl Theme {
 
     /// Translucent backdrop scrim rendered behind all open Capsule Radials (`Q`, `Right-Click`, `G`, `T`, `Z`, `V`).
     pub fn radial_scrim(&self) -> Color {
-        self.scrim(if self.is_light() { 0.42 } else { 0.50 })
+        self.scrim(if self.is_light() { 0.42 } else { 0.56 })
     }
 
     /// Polarity-aware `(orbit_guide_stroke, focal_reticle_stroke)` for Capsule Radial rings.
@@ -1076,31 +1076,46 @@ impl Theme {
         accent: Color,
         active_input: bool,
     ) -> (Color, Color, Color, Color) {
-        let base_bot = self
-            .surface
-            .recessed
-            .mix(
-                self.surface.overlay,
-                if self.is_light() { 0.78 } else { 0.68 },
-            )
-            .with_alpha(1.0);
+        let lifted = if self.is_light() {
+            self.surface.overlay.with_alpha(1.0)
+        } else {
+            self.surface
+                .elevated
+                .brighten(0.05)
+                .mix(accent, 0.08)
+                .with_alpha(1.0)
+        };
+        let base_bot = if self.is_light() {
+            self.surface
+                .recessed
+                .mix(self.surface.overlay, 0.80)
+                .with_alpha(1.0)
+        } else {
+            self.surface
+                .elevated
+                .mix(self.surface.recessed, 0.25)
+                .with_alpha(1.0)
+        };
         if active_input {
             let top = self
-                .tint_surface(accent, if self.is_light() { 0.30 } else { 0.36 })
+                .tint_surface(accent, if self.is_light() { 0.30 } else { 0.38 })
                 .with_alpha(1.0);
             let bdr = self.focus_ring(accent);
             (top, base_bot, bdr, self.text.primary)
         } else {
-            let top = self.surface.overlay.with_alpha(1.0);
-            let bdr = self.border.hairline;
-            (top, base_bot, bdr, self.text.primary)
+            let bdr = self
+                .surface
+                .elevated
+                .mix(accent, if self.is_light() { 0.42 } else { 0.48 });
+            (lifted, base_bot, bdr, self.text.primary)
         }
     }
 
     /// Polarity-aware `(fill_top, fill_bottom, border, label_text)` for a Capsule Radial petal.
     ///
-    /// Resting capsules use calm opaque frosted surfaces with neutral `border.hairline`; only the
-    /// aimed/selected petal illuminates with a semantic accent border and surface lift.
+    /// Resting capsules match Material Tree cards: lifted opaque elevated fill + subtle
+    /// semantic-tinted resting border (paired with an inset `3px` left semantic rail).
+    /// Only the aimed/selected petal illuminates with a full bright accent rim and stronger tint.
     pub fn radial_petal_surface(
         &self,
         accent: Color,
@@ -1111,28 +1126,56 @@ impl Theme {
             let fill = self.surface.recessed.with_alpha(1.0);
             return (fill, fill, self.border.subtle, self.text.muted);
         }
-        let base_bot = self
-            .surface
-            .recessed
-            .mix(
-                self.surface.overlay,
-                if self.is_light() { 0.78 } else { 0.68 },
-            )
-            .with_alpha(1.0);
+        let base_bot = if self.is_light() {
+            self.surface
+                .recessed
+                .mix(self.surface.overlay, 0.80)
+                .with_alpha(1.0)
+        } else {
+            self.surface
+                .elevated
+                .mix(self.surface.recessed, 0.24)
+                .mix(accent, 0.06)
+                .with_alpha(1.0)
+        };
         if selected {
             let top = self
-                .tint_surface(accent, if self.is_light() { 0.34 } else { 0.40 })
+                .tint_surface(accent, if self.is_light() { 0.34 } else { 0.44 })
                 .with_alpha(1.0);
             let bot = self
-                .tint_surface(accent, if self.is_light() { 0.16 } else { 0.22 })
-                .mix(base_bot, 0.50)
+                .tint_surface(accent, if self.is_light() { 0.18 } else { 0.24 })
+                .mix(base_bot, 0.46)
                 .with_alpha(1.0);
             let border = self.focus_ring(accent);
             (top, bot, border, self.text.primary)
         } else {
-            let top = self.surface.overlay.with_alpha(1.0);
-            let border = self.border.hairline;
+            let top = if self.is_light() {
+                self.surface.overlay.mix(accent, 0.04).with_alpha(1.0)
+            } else {
+                self.surface
+                    .elevated
+                    .brighten(0.06)
+                    .mix(accent, 0.09)
+                    .with_alpha(1.0)
+            };
+            let border = self
+                .surface
+                .elevated
+                .mix(accent, if self.is_light() { 0.42 } else { 0.48 });
             (top, base_bot, border, self.text.primary)
+        }
+    }
+
+    /// Inset `3px` left vertical semantic color strip for Capsule Radial petals.
+    pub fn radial_petal_rail(&self, accent: Color, selected: bool, disabled: bool) -> Color {
+        if disabled {
+            self.border.subtle
+        } else if selected {
+            self.focus_ring(accent)
+        } else if self.is_light() {
+            accent.scale_rgb(0.92).with_alpha(0.88)
+        } else {
+            accent.with_alpha(0.86)
         }
     }
 

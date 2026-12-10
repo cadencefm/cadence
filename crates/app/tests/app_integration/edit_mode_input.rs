@@ -543,8 +543,8 @@ fn conductor_orbit_isolates_sections_evaluates_pickups_exposes_chain_stage_pie_a
         stage_ring
             .petals
             .iter()
-            .any(|p| p.label.contains("Open in Pattern")),
-        "ChainStage pie must offer Open in Pattern: {:?}",
+            .any(|p| p.label.contains("Open Pattern")),
+        "ChainStage pie must offer Open Pattern: {:?}",
         stage_ring.petals
     );
     assert!(

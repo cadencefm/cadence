@@ -135,11 +135,11 @@ pub fn mixer_detail_visible_rows_for_height(inner_h: f32) -> usize {
         0
     } else if inner_h < 300.0 {
         2
-    } else if inner_h < 500.0 {
+    } else if inner_h < 380.0 {
         3
-    } else if inner_h < 680.0 {
+    } else if inner_h < 460.0 {
         4
-    } else if inner_h < 840.0 {
+    } else if inner_h < 580.0 {
         5
     } else {
         6
@@ -210,6 +210,7 @@ pub fn mixer_bank_capacity_for_width(
 pub struct MixerDeckView {
     pub channels: Vec<MixerChannelView>,
     pub selected_index: usize,
+    pub hovered_channel: Option<ChannelRef>,
     pub focused_slot: crate::MixerSlot,
     /// Leftmost visible non-Master bank strip index (smoothly tracked across frames).
     pub bank_scroll: usize,
@@ -589,9 +590,15 @@ impl App {
             0
         };
 
+        let hovered_channel = self.hovered_context().and_then(|h| match h.entity {
+            Some(crate::pointer::HoveredEntity::MixerChannel { channel, .. }) => Some(channel),
+            _ => None,
+        });
+
         MixerDeckView {
             channels,
             selected_index,
+            hovered_channel,
             focused_slot,
             bank_scroll,
             detail_scroll,

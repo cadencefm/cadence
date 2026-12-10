@@ -331,7 +331,7 @@ impl App {
         };
     }
 
-    pub(crate) fn describe_patchbay_cable(&self, zone: &RackZone, cable_id: u16) -> String {
+    pub(crate) fn patchbay_cable_summary(&self, zone: &RackZone, cable_id: u16) -> String {
         let Some(c) = zone.cable(cable_id) else {
             return format!("Cable c{cable_id}");
         };
@@ -349,9 +349,18 @@ impl App {
             .unwrap_or(false);
         let fb = if is_fb { " [z-1]" } else { "" };
         format!(
-            "Cable c{cable_id} · {from_name} → {to_name}.{} ({amt}){fb} · E/Dbl-Click amt · X cut · Q/R-Click pie",
+            "Cable c{cable_id} · {from_name} → {to_name}.{} ({amt}){fb}",
             c.to_port.slug()
         )
+    }
+
+    pub(crate) fn describe_patchbay_cable(&self, zone: &RackZone, cable_id: u16) -> String {
+        let summary = self.patchbay_cable_summary(zone, cable_id);
+        if zone.cable(cable_id).is_some() {
+            format!("{summary} · E/Dbl-Click amt · X cut · Q/R-Click pie")
+        } else {
+            summary
+        }
     }
 
     /// Open the Sample / Waveform deck for a Sampler module inside `instrument_id` (`W`).

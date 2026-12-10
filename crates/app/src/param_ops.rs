@@ -1065,7 +1065,11 @@ impl App {
             edits.extend(param_edits);
         }
         if !edits.is_empty() {
-            let label = format!("{name_a} {val_a} · {name_b} {val_b}");
+            let short_b = match (name_a.rsplit_once(" · "), name_b.rsplit_once(" · ")) {
+                (Some((pa, _)), Some((pb, tail_b))) if pa == pb => tail_b,
+                _ => name_b.as_str(),
+            };
+            let label = format!("{name_a} {val_a} · {short_b} {val_b}");
             let committed = self.commit_coalesced(edits, label, key, true)?;
             let suffix_a = (!driven_a)
                 .then(|| self.macro_override_status_suffix(addr_a))

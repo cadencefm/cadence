@@ -1155,6 +1155,9 @@ pub struct ViewState {
     pub bank_lane_scroll: usize,
     /// True when keyboard cursor movement should edge-scroll `bank_lane_scroll` to keep selection visible.
     pub bank_lane_follow_selection: bool,
+    /// Visible row capacities reported by the active Bank pane geometry for jump-free wheel clamping.
+    pub bank_lane_rows: Option<usize>,
+    pub bank_material_rows: Option<usize>,
     /// Which graph the Graph deck shows; `V` switches.
     pub graph_mode: crate::GraphMode,
     /// Selected column (`0..5`) and row in the Signal Graph.
@@ -1218,6 +1221,8 @@ impl Default for ViewState {
             bank_material_follow_selection: true,
             bank_lane_scroll: 0,
             bank_lane_follow_selection: true,
+            bank_lane_rows: None,
+            bank_material_rows: None,
             graph_mode: crate::GraphMode::Signal,
             graph_col: 0,
             graph_row: 0,

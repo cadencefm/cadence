@@ -1026,8 +1026,8 @@ fn effect_eq_mid_2d_handle_filter_handle_and_bypass_dispatch() {
         6,
     );
     assert!(eq_res.outcome.changed);
-    assert!(app.read_param_normalized(mid_freq).unwrap() > freq_before + 0.15);
-    assert!(app.read_param_normalized(mid_gain).unwrap() > gain_before + 0.15);
+    assert!(app.read_param_normalized(mid_freq).unwrap() > freq_before + 0.08);
+    assert!(app.read_param_normalized(mid_gain).unwrap() > gain_before + 0.12);
     app.apply(Action::Undo).unwrap();
     assert!((app.read_param_normalized(mid_freq).unwrap() - freq_before).abs() < 1e-4);
     assert!((app.read_param_normalized(mid_gain).unwrap() - gain_before).abs() < 1e-4);

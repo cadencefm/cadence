@@ -329,7 +329,7 @@ pub fn compute_radial_layout_with_hits(
     let fit_h = ((viewport.w - 24.0).max(320.0) / (680.0 * s)).clamp(0.58, 1.0);
     let fit = fit_v.min(fit_h);
     let es = s * fit;
-    let orbit_s = (1.0 + (s - 1.0) * 0.55).clamp(0.85, 1.28) * fit;
+    let orbit_s = (1.0 + (s - 1.0) * 0.88).clamp(0.85, 1.44) * fit;
 
     let action_h = (32.0 * es)
         .max((theme.font.body * 1.80).min(34.0 * s))
@@ -337,15 +337,15 @@ pub fn compute_radial_layout_with_hits(
     let sculpt_h = (38.0 * es)
         .max((theme.font.body * 2.35).min(42.0 * s))
         .ceil();
-    let max_w = ((204.0 * es).min((viewport.w * 0.32).max(128.0))).ceil();
-    let base_w = (152.0 * es).ceil().min(max_w);
+    let max_w = ((236.0 * es).min((viewport.w * 0.36).max(140.0))).ceil();
+    let base_w = (156.0 * es).ceil().min(max_w);
 
     let inner_void_r = ((if view.compact { 34.0 } else { 40.0 }) * orbit_s).ceil();
-    let density_boost = (n.saturating_sub(4) as f32) * 9.5 * orbit_s;
-    let sculpt_boost = if has_sculpt { 10.0 * orbit_s } else { 0.0 };
+    let density_boost = (n.saturating_sub(4) as f32) * 11.5 * orbit_s;
+    let sculpt_boost = if has_sculpt { 11.0 * orbit_s } else { 0.0 };
     let max_orbit_y = ((viewport.h - sculpt_h * 2.0 - 72.0 * fit) * 0.5).max(inner_void_r + 18.0);
     let orbit_r =
-        (((if view.compact { 76.0 } else { 86.0 }) * orbit_s + density_boost + sculpt_boost)
+        (((if view.compact { 78.0 } else { 88.0 }) * orbit_s + density_boost + sculpt_boost)
             .min(max_orbit_y))
             * bloom;
 
@@ -372,10 +372,10 @@ pub fn compute_radial_layout_with_hits(
         local_rects.push(Rect::new(x, y, pw, ph));
     }
 
-    // Pairwise AABB collision relaxation + hollow-center exclusion (6 deterministic passes).
-    let min_gap = (6.0 * es).max(4.0).ceil();
+    // Pairwise AABB collision relaxation + hollow-center exclusion (10 deterministic passes).
+    let min_gap = (7.0 * es).max(5.0).ceil();
     let void_clear_r = inner_void_r + 4.0 * es;
-    for _ in 0..6 {
+    for _ in 0..10 {
         // 1. Push capsules clear of the hollow focal void.
         for (idx, r) in local_rects.iter_mut().enumerate() {
             let closest_x = 0.0_f32.clamp(r.x, r.right());
@@ -494,7 +494,7 @@ pub fn compute_radial_layout_with_hits(
         .collect();
 
     // Final viewport-bounded separation pass in case extreme outer-edge clamping nudged any capsule inward.
-    for _ in 0..4 {
+    for _ in 0..8 {
         for r in &mut petal_rects {
             let inter_c = r.expand(3.0).intersect(crown_rect.expand(3.0));
             if !inter_c.is_empty() {
@@ -507,8 +507,8 @@ pub fn compute_radial_layout_with_hits(
             for j in (i + 1)..n {
                 let a = petal_rects[i];
                 let b = petal_rects[j];
-                let ox = (a.right().min(b.right()) - a.x.max(b.x)) + 4.0;
-                let oy = (a.bottom().min(b.bottom()) - a.y.max(b.y)) + 4.0;
+                let ox = (a.right().min(b.right()) - a.x.max(b.x)) + min_gap;
+                let oy = (a.bottom().min(b.bottom()) - a.y.max(b.y)) + min_gap;
                 if ox > 0.0 && oy > 0.0 {
                     if oy <= ox * 1.25 {
                         let sign = if (a.y + a.h * 0.5) <= (b.y + b.h * 0.5) {
@@ -561,11 +561,13 @@ fn measure_petal_size(
     theme: &Theme,
 ) -> (f32, f32) {
     let s = ui.ui_scale.clamp(0.85, 1.50);
-    let tag_reserve = if petal.tag.is_some() {
-        28.0 * s
-    } else {
-        4.0 * s
-    };
+    let rail_reserve = 5.0 * s;
+    let tag_reserve = rail_reserve
+        + if petal.tag.is_some() {
+            28.0 * s
+        } else {
+            4.0 * s
+        };
     match &petal.kind {
         RadialPetalKindView::Sculpt {
             value_label,
@@ -1010,10 +1012,32 @@ fn draw_petal_capsule(
             .with_emissive(emissive),
     );
 
-    let pad_x = (8.0 * s).ceil();
+    // Inset 3px left vertical semantic color strip (matching Material Tree / chip card language).
+    let rail_w = (2.8 * s).clamp(2.5, 4.0);
+    let rail_inset_y = (5.0 * s).min(rect.h * 0.22).max(3.0);
+    let rail_rect = Rect::new(
+        rect.x + (3.0 * s).clamp(2.5, 4.5),
+        rect.y + rail_inset_y,
+        rail_w,
+        (rect.h - rail_inset_y * 2.0).max(6.0),
+    );
+    dl.rounded(
+        rail_rect,
+        theme.radial_petal_rail(accent, petal.is_selected, disabled),
+        rail_w * 0.5,
+    );
+
+    let pad_left = (11.0 * s).ceil();
+    let pad_right = (8.0 * s).ceil();
+    let content_rect = Rect::new(
+        rect.x + pad_left,
+        rect.y,
+        (rect.w - pad_left - pad_right).max(0.0),
+        rect.h,
+    );
     match &petal.kind {
         RadialPetalKindView::Action { badge, destructive } => {
-            let mut dock = Dock::new(rect.inset(pad_x, 0.0));
+            let mut dock = Dock::new(content_rect);
             if let Some(ch) = petal.tag {
                 let mut buf = [0u8; 4];
                 let tag_s = ch.encode_utf8(&mut buf);
@@ -1062,7 +1086,7 @@ fn draw_petal_capsule(
         }
 
         RadialPetalKindView::SubRing { count } => {
-            let mut dock = Dock::new(rect.inset(pad_x, 0.0));
+            let mut dock = Dock::new(content_rect);
             if let Some(ch) = petal.tag {
                 let mut buf = [0u8; 4];
                 let tag_s = ch.encode_utf8(&mut buf);
@@ -1137,7 +1161,12 @@ fn draw_petal_capsule(
             ..
         } => {
             let pad_y = (3.0 * s).floor().max(2.0);
-            let inner = rect.inset(pad_x, pad_y);
+            let inner = Rect::new(
+                content_rect.x,
+                content_rect.y + pad_y,
+                content_rect.w,
+                (content_rect.h - pad_y * 2.0).max(0.0),
+            );
             let mut dock = Dock::new(inner);
 
             if let Some(ch) = petal.tag {

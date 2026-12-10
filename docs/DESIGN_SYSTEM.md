@@ -118,7 +118,7 @@ Every widget below is authored once in `crates/gui/src/widgets/` and composed ac
   - **Crown cleanly above the outer top petal** (`orbit_top - crown_h - 10px`) displaying breadcrumb trail `Target ▸ Sub-Ring` and inline `= <buf>▏` exact entry — never colliding with petals.
   - **Circular center hub (`r = 18px` at `1.0×`):** hollow dashed cancel circle (turning rose `×` when cursor retreats inside deadzone) on root rings; solid circular cyan `[←]` Back button on sub-rings.
   - **Aiming ray:** Clean straight amber (inside deadzone) → emerald (armed) vector ray with glowing cursor tip dot.
-  - **Uniform capsules (`~152px × 38px` at `1.0×`, `10px` radius):** Dark frosted glass fill + **quiet neutral `border.hairline` at rest**; semantic color signaled via small dot/chevron/value tint; **only the aimed/hovered petal illuminates** with a bright accent border and surface lift.
+  - **Uniform capsules (`~152px × 38px` at `1.0×`, `8–10px` radius):** Match our Material Tree card language — lifted opaque elevated fill, **inset `3px` left vertical semantic color strip** (sculpt amber, primary cyan, sub-ring/transform violet, destructive red), and a **subtle semantic-tinted `1px` resting border** so capsules carve cleanly out from dark waveforms, grids, and faders; **only the aimed/hovered petal illuminates** with a full bright accent rim, stronger tinted lift, and subtle glow.
   - **Sculpt parameter petals:** Embed a **mini 270° circular arc gauge** (`r = 10px` at `1.0×`, with inner violet live-modulation arc) on the left of the capsule for uniform ring symmetry and visual cohesion with rotary dials.
 
 ---

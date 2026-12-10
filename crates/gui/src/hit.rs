@@ -130,6 +130,9 @@ pub enum RackHit {
     ToggleKitGrid,
     KitZoneCard(usize),
     ChannelInsert(u64),
+    OpenSampleDeck {
+        module_id: u16,
+    },
     ZoneBlock {
         zone_id: u16,
     },
@@ -201,6 +204,11 @@ pub enum SampleHit {
     LoopStart,
     LoopEnd,
     ToolbarField(usize),
+    ToggleLoop,
+    ToggleSnapZero,
+    RiffSyncButton,
+    WavEditButton,
+    SliceActionButton,
     Browse,
 }
 
@@ -231,6 +239,9 @@ pub enum GraphHit {
 pub enum MacroHit {
     Dial(u8),
     AssignHandle(u8),
+    ScrollStrip {
+        target_first: usize,
+    },
     BindingRow {
         macro_index: u8,
         binding_index: usize,

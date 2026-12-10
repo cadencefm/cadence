@@ -503,7 +503,25 @@ fn draw_bank_parts_rows(
     if area.h < 36.0 || area.w < 80.0 {
         return 0.0;
     }
-    dl.push_hit_rect(area, HitTarget::Bank(BankHit::LaunchPane));
+    let header_h = if zoomed { 22.0 } else { 18.0 };
+    let body_h_est = (area.h - header_h).max(0.0);
+    let row_h_est: f32 = if zoomed {
+        56.0
+    } else if area.w >= 380.0 && body_h_est >= 140.0 {
+        36.0
+    } else {
+        26.0
+    };
+    let avail_est = (body_h_est / row_h_est).floor().max(1.0) as usize;
+    let exact_h = if view.lanes.is_empty() {
+        (header_h + 32.0).min(area.h)
+    } else {
+        (header_h + view.lanes.len().min(avail_est) as f32 * row_h_est).min(area.h)
+    };
+    dl.push_hit_rect(
+        Rect::new(area.x, area.y, area.w, exact_h),
+        HitTarget::Bank(BankHit::LaunchPane),
+    );
     let mut y = area.y;
 
     let lane_hdr_w = if zoomed {

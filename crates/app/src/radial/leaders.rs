@@ -147,8 +147,8 @@ impl App {
                 None,
                 false,
             ),
-            RadialPetal::subring('e', "More Decks", "GO · MORE DECKS", more_decks),
-            RadialPetal::subring('f', "Session & Files", "GO · SESSION", session_petals),
+            RadialPetal::subring('e', "More Decks", "MORE DECKS", more_decks),
+            RadialPetal::subring('f', "Session & Files", "SESSION", session_petals),
         ];
         RadialRing::new("GO", Some("Decks & Session".into()), petals)
     }
@@ -293,8 +293,8 @@ impl App {
                 Some(self.end_rule().label().into()),
                 false,
             ),
-            RadialPetal::subring('r', "Record & Bounce", "TRANSPORT · RECORD", rec_petals),
-            RadialPetal::subring('s', "Cue & Pending", "TRANSPORT · CUE", cue_petals),
+            RadialPetal::subring('r', "Record & Bounce", "RECORD", rec_petals),
+            RadialPetal::subring('s', "Cue & Pending", "CUE", cue_petals),
         ];
         RadialRing::new("TRANSPORT", Some("Playback, Loop & Record".into()), petals)
     }
@@ -401,13 +401,13 @@ impl App {
             ),
             RadialPetal::action(
                 'f',
-                "Fit / Reset View Zoom",
+                "Reset View Zoom",
                 RadialCommand::WindowZoomViewReset,
                 None,
                 false,
             ),
-            RadialPetal::subring('r', "View Zoom", "LAYOUT · VIEW ZOOM", zoom_petals),
-            RadialPetal::subring('d', "Layout Presets", "LAYOUT · PRESETS", layout_petals),
+            RadialPetal::subring('r', "View Zoom", "VIEW ZOOM", zoom_petals),
+            RadialPetal::subring('d', "Layout Presets", "PRESETS", layout_petals),
         ];
         RadialRing::new("LAYOUT", Some("Panes, Presets & Zoom".into()), petals)
     }
@@ -519,7 +519,7 @@ impl App {
                 let petals = vec![
                     RadialPetal::action(
                         'w',
-                        "Bank (Launch & Material)",
+                        "Bank Launch",
                         RadialCommand::GoDeck(DeckKind::Bank),
                         (!is_sample).then(|| "ACTIVE".into()),
                         false,
@@ -546,7 +546,7 @@ impl App {
                     ),
                     RadialPetal::action(
                         'e',
-                        "MIDI & Controllers",
+                        "MIDI Setup",
                         RadialCommand::SetDevicesTab(DevicesTab::Midi),
                         (cur == DevicesTab::Midi).then(|| "ACTIVE".into()),
                         false,
@@ -584,7 +584,7 @@ impl App {
                             if is_local {
                                 "Shared Definition"
                             } else {
-                                "Placement Exceptions"
+                                "Exceptions"
                             },
                             RadialCommand::TogglePatternEditScope,
                             Some(if is_local { "LOCAL" } else { "DEF" }.into()),

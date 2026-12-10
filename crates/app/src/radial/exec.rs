@@ -783,6 +783,65 @@ impl App {
                 self.clamp_note_voice();
                 self.delete_selected_voice()
             }
+            RadialCommand::ToggleRhythmStep { node_id, step } => {
+                self.selected_node = Some(node_id);
+                if let Some(NodeBody::Rhythm { steps }) =
+                    self.node(node_id).map(|n| &n.body).cloned()
+                {
+                    if !steps.is_empty() {
+                        let idx = step % steps.len();
+                        self.cursor = idx;
+                        return self.apply(Action::Edit {
+                            edit: cadence_core::material::Edit::SetRhythm {
+                                node: node_id,
+                                step: idx,
+                                active: !steps[idx],
+                            },
+                        });
+                    }
+                }
+                Ok(Outcome::default())
+            }
+            RadialCommand::ClearRhythmStep { node_id, step } => {
+                self.selected_node = Some(node_id);
+                if let Some(NodeBody::Rhythm { steps }) =
+                    self.node(node_id).map(|n| &n.body).cloned()
+                {
+                    if !steps.is_empty() {
+                        let idx = step % steps.len();
+                        self.cursor = idx;
+                        return self.apply(Action::Edit {
+                            edit: cadence_core::material::Edit::SetRhythm {
+                                node: node_id,
+                                step: idx,
+                                active: false,
+                            },
+                        });
+                    }
+                }
+                Ok(Outcome::default())
+            }
+            RadialCommand::NewEuclideanNode => {
+                if let Some(draft) = Draft::new_node_for_key('e', self.doc.project()) {
+                    self.begin_authoring(draft)
+                } else {
+                    self.begin_create()
+                }
+            }
+            RadialCommand::SetNodeValueMode { node_id, mode } => {
+                self.set_value_mode(node_id, Some(mode))
+            }
+            RadialCommand::DeleteValuePoint { node_id, step } => {
+                self.selected_node = Some(node_id);
+                let max_step = self.current_length().saturating_sub(1);
+                self.cursor = step.min(max_step);
+                self.delete_value_point()
+            }
+            RadialCommand::AssignValueToParam { node_id } => {
+                let mut ctx = self.workflow_context();
+                ctx.node = Some(node_id);
+                self.begin_workflow_with_context(WorkflowKind::Modulation, ctx)
+            }
             RadialCommand::FreezeNode { node_id } => {
                 self.selected_node = Some(node_id);
                 self.freeze_selected_node()
@@ -1293,6 +1352,16 @@ impl App {
             RadialCommand::ClearPattern { node_id } => self.clear_pattern_node(node_id),
             RadialCommand::ClearPatternPitchRow { node_id, midi } => {
                 self.clear_pattern_pitch_row(node_id, midi)
+            }
+            RadialCommand::KeepTakeSelection => self.keep_take_selection(),
+            RadialCommand::DiscardTake => self.discard_take_action(),
+            RadialCommand::DevicesRescan => self.apply_rescan_audio(),
+            RadialCommand::DevicesRestartAudio => self.apply_restart_audio(),
+            RadialCommand::DevicesAudioPanic => self.apply_audio_panic(),
+            RadialCommand::DevicesSaveConfig => {
+                self.save_config()?;
+                self.status = "Saved audio & MIDI configuration".into();
+                Ok(Outcome::default())
             }
         }
     }

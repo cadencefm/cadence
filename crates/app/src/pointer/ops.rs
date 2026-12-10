@@ -225,7 +225,6 @@ impl App {
             PointerOp::SelectArrangeLane { lane_id } => {
                 if self.lane(lane_id).is_some() {
                     self.seed_cursor_from_playhead_for_deck(DeckKind::Arrange);
-                    self.suspend_follow();
                     self.set_arrange_click_target(Some(lane_id), self.arrange_ui.step);
                     self.selected_lane = Some(lane_id);
                     self.select_at_cursor();
@@ -601,6 +600,7 @@ impl App {
                 if let Some(inst_id) = self.detail_instrument().or(self.selected_instrument) {
                     if let Some(rack) = self.instrument(inst_id).map(|i| i.rack.clone()) {
                         self.rack_ui.zone_cursor = rack.clamp_zone_index(index);
+                        self.rack_ui.kit_grid = false;
                         self.rack_ui.panel_slot = 0;
                         self.rack_ui.patchbay_cable_id = None;
                         self.clamp_rack_state(&rack);
@@ -641,6 +641,14 @@ impl App {
             PointerOp::OpenEffectDevice(device_id) => {
                 if self.effect(device_id).is_some() {
                     self.open_effect(device_id)?;
+                }
+                Ok(Outcome::default())
+            }
+            PointerOp::OpenRackSampleDeck { module_id } => {
+                if let Some(inst_id) = self.detail_instrument().or(self.selected_instrument) {
+                    if let Some(zone_id) = self.active_rack_zone(inst_id).map(|z| z.id) {
+                        return self.open_sample_deck_for(inst_id, zone_id, module_id);
+                    }
                 }
                 Ok(Outcome::default())
             }
@@ -755,7 +763,9 @@ impl App {
                 Ok(Outcome::default())
             }
             PointerOp::SelectMixerSlot(slot) => {
+                self.view_state.mixer_detail_follow_selection = true;
                 self.set_mixer_slot(slot);
+                self.status = self.mixer_slot_status();
                 Ok(Outcome::default())
             }
             PointerOp::SetChannelFader { channel, norm } => {
@@ -900,6 +910,86 @@ impl App {
                 }
                 Ok(Outcome::default())
             }
+            PointerOp::CycleSampleLoopMode => {
+                let Some((inst, zone, module)) = self
+                    .focused_sample_target()
+                    .or_else(|| self.resolve_sample_deck_target())
+                else {
+                    return Ok(Outcome::default());
+                };
+                use cadence_core::sampler::SampleLoopMode;
+                let cur = self
+                    .instrument(inst)
+                    .and_then(|i| i.rack.zone(zone))
+                    .and_then(|z| z.module(module))
+                    .and_then(|m| match &m.kind {
+                        ModuleKind::Sampler(s) => Some(s.loop_mode),
+                        _ => None,
+                    })
+                    .unwrap_or(SampleLoopMode::Off);
+                let next = match cur {
+                    SampleLoopMode::Off => SampleLoopMode::Forward,
+                    SampleLoopMode::Forward => SampleLoopMode::PingPong,
+                    SampleLoopMode::PingPong => SampleLoopMode::Off,
+                };
+                self.apply(Action::SetSamplerRegion {
+                    instrument: inst,
+                    zone,
+                    module,
+                    sample_start: None,
+                    sample_end: None,
+                    loop_mode: Some(next),
+                    loop_start: None,
+                    loop_end: None,
+                    loop_xfade_ms: None,
+                })
+            }
+            PointerOp::ToggleSampleSnapZero => {
+                self.sample_ui.snap_zero = !self.sample_ui.snap_zero;
+                self.status = format!(
+                    "Sample zero-crossing snap → {}",
+                    if self.sample_ui.snap_zero {
+                        "ON"
+                    } else {
+                        "OFF"
+                    }
+                );
+                Ok(Outcome::default())
+            }
+            PointerOp::WriteSampleRiffMetadata => {
+                let Some((inst, zone, module)) = self
+                    .focused_sample_target()
+                    .or_else(|| self.resolve_sample_deck_target())
+                else {
+                    return Ok(Outcome::default());
+                };
+                self.apply(Action::WriteSampleRiffMetadata {
+                    instrument: inst,
+                    zone,
+                    module,
+                })
+            }
+            PointerOp::SampleSliceOrKitAction => {
+                let Some((inst, zone, module)) = self
+                    .focused_sample_target()
+                    .or_else(|| self.resolve_sample_deck_target())
+                else {
+                    return Ok(Outcome::default());
+                };
+                let has_slices = self
+                    .instrument(inst)
+                    .and_then(|i| i.rack.zone(zone))
+                    .and_then(|z| z.module(module))
+                    .is_some_and(|m| match &m.kind {
+                        ModuleKind::Sampler(s) => !s.slices.is_empty(),
+                        _ => false,
+                    });
+                if has_slices {
+                    self.open_slice_to_kit_picker(inst, zone, module)
+                } else {
+                    self.auto_slice_transients(inst, zone, module)
+                }
+            }
             PointerOp::BrowseSamples => self.browse_samples(),
 
             // ── Bank, Macros, Graphs, Devices, Overlays ──
@@ -991,6 +1081,11 @@ impl App {
                 })
             }
             PointerOp::ActivateMacroFocused => self.activate_macro_focused(),
+            PointerOp::SetMacroStripScroll(first) => {
+                self.view_state.macro_strip_scroll =
+                    Some(first.min(cadence_core::macros::MAX_PROJECT_MACROS.saturating_sub(1)));
+                Ok(Outcome::default())
+            }
             PointerOp::SelectTakeBar {
                 bar_index,
                 extend_mark,

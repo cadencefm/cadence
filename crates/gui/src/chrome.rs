@@ -140,7 +140,7 @@ pub fn draw_header(
         let follow_label = match chrome.follow_mode {
             FollowMode::Off => "Follow",
             FollowMode::Active => "● Follow",
-            FollowMode::Suspended => "◐ Follow",
+            FollowMode::Suspended => "○ Follow",
         };
         let follow_w = (follow_label.chars().count() as f32 * pill_cw + theme.scale_px(14.0))
             .max(theme.scale_px(54.0));

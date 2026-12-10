@@ -1101,6 +1101,7 @@ pub(crate) fn dispatch_pointer_on_frame(
         app.config().ui_scale,
     );
     app.set_viewport_metrics(metrics.mixer_inner_w, metrics.mixer_inner_h);
+    app.set_bank_viewport_rows(metrics.bank_lane_rows, metrics.bank_material_rows);
     let frame_view = app.frame_view(snapshot, audio_status);
     let mut controller = cadence_gui::pointer::PointerController::new();
     let res = cadence_gui::pointer::dispatch_pointer_gesture_on_frame(

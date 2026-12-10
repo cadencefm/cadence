@@ -454,6 +454,26 @@ pub enum RadialCommand {
     DeletePatternNote {
         step: usize,
     },
+    ToggleRhythmStep {
+        node_id: Id,
+        step: usize,
+    },
+    ClearRhythmStep {
+        node_id: Id,
+        step: usize,
+    },
+    NewEuclideanNode,
+    SetNodeValueMode {
+        node_id: Id,
+        mode: ValueMode,
+    },
+    DeleteValuePoint {
+        node_id: Id,
+        step: usize,
+    },
+    AssignValueToParam {
+        node_id: Id,
+    },
     FreezeNode {
         node_id: Id,
     },
@@ -758,6 +778,12 @@ pub enum RadialCommand {
         node_id: Id,
         midi: u8,
     },
+    KeepTakeSelection,
+    DiscardTake,
+    DevicesRescan,
+    DevicesRestartAudio,
+    DevicesAudioPanic,
+    DevicesSaveConfig,
 }
 
 /// Semantic kind of one petal on a [`RadialRing`].

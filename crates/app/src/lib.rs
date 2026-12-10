@@ -802,6 +802,12 @@ impl App {
         self.sync_viewports();
     }
 
+    /// Update Bank pane visible row capacities from rendered GPU geometry for jump-free wheel scroll.
+    pub fn set_bank_viewport_rows(&mut self, lane_rows: usize, material_rows: usize) {
+        self.view_state.bank_lane_rows = Some(lane_rows.max(1));
+        self.view_state.bank_material_rows = Some(material_rows.max(1));
+    }
+
     pub(crate) fn sync_viewports(&mut self) {
         self.sync_arrange_viewport();
         self.sync_mixer_scroll();

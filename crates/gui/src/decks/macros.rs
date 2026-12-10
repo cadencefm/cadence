@@ -184,6 +184,22 @@ fn draw_macro_console(
             GUTTER_W - 2.0,
             area.h,
         );
+        if has_left {
+            dl.push_hit_rect(
+                left_r,
+                HitTarget::Macros(MacroHit::ScrollStrip {
+                    target_first: first.saturating_sub(1),
+                }),
+            );
+        }
+        if has_right {
+            dl.push_hit_rect(
+                right_r,
+                HitTarget::Macros(MacroHit::ScrollStrip {
+                    target_first: (first + 1).min(total.saturating_sub(visible)),
+                }),
+            );
+        }
         dl.text(
             left_r,
             "◀",

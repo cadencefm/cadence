@@ -969,7 +969,20 @@ impl App {
                         };
                         let pills = self.param_driver_pills_cached(*address, &mut cache);
                         let automated = is_dynamic || !pills.is_empty();
-                        let driver_badge = pills.into_iter().next();
+                        let driver_badge = pills.into_iter().next().map(|pill| {
+                            if pill.chars().count() > 7 {
+                                if matches!(address, ParamAddress::Macro { .. })
+                                    || (!pill.starts_with('§') && !pill.starts_with('‡'))
+                                {
+                                    "MOD".into()
+                                } else {
+                                    let short: String = pill.chars().take(6).collect();
+                                    format!("{short}…")
+                                }
+                            } else {
+                                pill
+                            }
+                        });
                         let display_label = label_override
                             .clone()
                             .unwrap_or_else(|| petal.label.clone());

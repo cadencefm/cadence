@@ -94,6 +94,7 @@ pub(super) fn cursor_for_target(target: HitTarget, frame: &FrameView) -> Pointer
             | RackHit::ToggleKitGrid
             | RackHit::KitZoneCard(_)
             | RackHit::ChannelInsert(_)
+            | RackHit::OpenSampleDeck { .. }
             | RackHit::ZoneBlock { .. }
             | RackHit::PatchbayNode { .. }
             | RackHit::PatchbayCable { .. } => PointerCursorKind::Pointer,
@@ -137,7 +138,13 @@ pub(super) fn cursor_for_target(target: HitTarget, frame: &FrameView) -> Pointer
         },
         HitTarget::Sample(h) => match h {
             SampleHit::WaveformCanvas => PointerCursorKind::Crosshair,
-            SampleHit::MinimapCanvas | SampleHit::Browse => PointerCursorKind::Pointer,
+            SampleHit::MinimapCanvas
+            | SampleHit::Browse
+            | SampleHit::ToggleLoop
+            | SampleHit::ToggleSnapZero
+            | SampleHit::RiffSyncButton
+            | SampleHit::WavEditButton
+            | SampleHit::SliceActionButton => PointerCursorKind::Pointer,
             SampleHit::ToolbarField(_) => PointerCursorKind::NsResize,
             SampleHit::SliceFlag(_)
             | SampleHit::CropStart
@@ -164,7 +171,9 @@ pub(super) fn cursor_for_target(target: HitTarget, frame: &FrameView) -> Pointer
         HitTarget::Macros(h) => match h {
             MacroHit::Dial(_) => PointerCursorKind::NsResize,
             MacroHit::AssignHandle(_) => PointerCursorKind::Grab,
-            MacroHit::BindingRow { .. } => PointerCursorKind::Pointer,
+            MacroHit::ScrollStrip { .. } | MacroHit::BindingRow { .. } => {
+                PointerCursorKind::Pointer
+            }
         },
         HitTarget::Devices(_) | HitTarget::Take(_) => PointerCursorKind::Pointer,
         HitTarget::Object(h) => match h {
@@ -1210,7 +1219,7 @@ pub(super) fn build_hovered_context(
                     panel_slot: None,
                     patchbay_pos: Some((col, row)),
                 }),
-                RackHit::PatchbayPort { module_id, .. } => {
+                RackHit::PatchbayPort { module_id, .. } | RackHit::OpenSampleDeck { module_id } => {
                     rack.map(|(inst_id, r)| HoveredEntity::RackModule {
                         instrument_id: inst_id,
                         zone_id: r.active_zone_id,
@@ -1327,9 +1336,22 @@ pub(super) fn build_hovered_context(
             Some(HoveredEntity::BankSlot { lane_idx, slot_idx })
         }
         HitTarget::Bank(BankHit::MaterialRow(index)) => Some(HoveredEntity::BankMaterial { index }),
+        HitTarget::Bank(BankHit::EmptyCreate { material }) => {
+            Some(HoveredEntity::BankPane(if material {
+                cadence_app::BankPane::Material
+            } else {
+                cadence_app::BankPane::Launch
+            }))
+        }
         HitTarget::Macros(MacroHit::Dial(index) | MacroHit::AssignHandle(index)) => {
             Some(HoveredEntity::MacroSlot {
                 index,
+                binding: None,
+            })
+        }
+        HitTarget::Macros(MacroHit::ScrollStrip { target_first }) => {
+            Some(HoveredEntity::MacroSlot {
+                index: target_first.min(7) as u8,
                 binding: None,
             })
         }

@@ -447,6 +447,7 @@ enum ActiveDrag {
         target: HitTarget,
         bounds: Rect,
         shape: HitShape,
+        clip: Rect,
         origin: [f32; 2],
         press_mods: PointerMods,
         draggable: bool,
@@ -699,6 +700,10 @@ pub struct PointerController {
     last_wheel_at: Option<Instant>,
     last_click: Option<(Instant, [f32; 2], HitTarget)>,
     last_radial_request: Option<RadialRequest>,
+    /// Tracks active radial `(title, depth)` so edge-clamped radials arm `radial_open_cursor`
+    /// and never pre-highlight a shifted petal underneath the stationary cursor.
+    radial_sig: Option<(String, usize)>,
+    radial_open_cursor: Option<[f32; 2]>,
 }
 
 impl PointerController {
@@ -930,6 +935,14 @@ impl PointerController {
 
     /// Re-synchronize cached hover state AND update `App`'s hover-first [`HoveredContext`].
     pub fn sync_hover_with_app(&mut self, app: &mut App, frame: &FrameView, hits: &HitMap) -> bool {
+        let next_sig = match frame.overlay.as_ref() {
+            Some(OverlayView::Radial(rad)) => Some((rad.title.clone(), rad.breadcrumb.len())),
+            _ => None,
+        };
+        if next_sig != self.radial_sig {
+            self.radial_sig = next_sig;
+            self.radial_open_cursor = self.radial_sig.as_ref().and(self.cursor_pos);
+        }
         let suppressed = app.is_hover_suppressed_until_move();
         let changed = self.sync_hover(hits);
         match self.cursor_pos {
@@ -1026,9 +1039,17 @@ impl PointerController {
                     clip: entry.clip,
                     layer: entry.layer,
                 })
-                .filter(|h| should_highlight_hover(h.target))
+                .filter(|h| {
+                    should_highlight_hover(h.target)
+                        && !(self.radial_open_cursor.is_some()
+                            && matches!(h.target, HitTarget::Radial(RadialHit::Petal(_))))
+                })
         } else {
-            self.hovered.filter(|h| should_highlight_hover(h.target))
+            self.hovered.filter(|h| {
+                should_highlight_hover(h.target)
+                    && !(self.radial_open_cursor.is_some()
+                        && matches!(h.target, HitTarget::Radial(RadialHit::Petal(_))))
+            })
         };
 
         if patch_state.is_none()
@@ -1318,6 +1339,11 @@ impl PointerController {
                 if physically_moved {
                     app.clear_hover_suppression();
                 }
+                if let Some(origin) = self.radial_open_cursor {
+                    if (x - origin[0]).hypot(y - origin[1]) >= 6.0 {
+                        self.radial_open_cursor = None;
+                    }
+                }
                 if app.is_hover_suppressed_until_move()
                     && self.right_ray.is_none()
                     && self.middle_gesture.is_none()
@@ -1350,23 +1376,30 @@ impl PointerController {
                 let mut outcome = Outcome::default();
                 let mut redraw = hover_changed;
                 if let Some(OverlayView::Radial(rad)) = frame.overlay.as_ref() {
-                    match self.hovered.map(|h| h.target) {
-                        Some(HitTarget::Radial(RadialHit::Petal(index))) => {
-                            if hover_changed || rad.selected != Some(index) {
+                    if self.radial_open_cursor.is_none() {
+                        match self.hovered.map(|h| h.target) {
+                            Some(HitTarget::Radial(RadialHit::Petal(index))) => {
+                                if hover_changed || rad.selected != Some(index) {
+                                    apply_op(
+                                        app,
+                                        PointerOp::HoverRadialPetal { index },
+                                        &mut outcome,
+                                        &mut redraw,
+                                    );
+                                }
+                            }
+                            Some(HitTarget::Radial(
+                                RadialHit::CenterCancel | RadialHit::CenterBack,
+                            )) if rad.selected.is_some() => {
                                 apply_op(
                                     app,
-                                    PointerOp::HoverRadialPetal { index },
+                                    PointerOp::ClearRadialHover,
                                     &mut outcome,
                                     &mut redraw,
                                 );
                             }
+                            _ => {}
                         }
-                        Some(HitTarget::Radial(
-                            RadialHit::CenterCancel | RadialHit::CenterBack,
-                        )) if rad.selected.is_some() => {
-                            apply_op(app, PointerOp::ClearRadialHover, &mut outcome, &mut redraw);
-                        }
-                        _ => {}
                     }
                 }
 

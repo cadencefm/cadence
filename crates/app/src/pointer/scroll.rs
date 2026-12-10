@@ -227,9 +227,28 @@ impl App {
                         if dy != 0 {
                             let lane_count = self.doc.project().lanes.len();
                             if lane_count > 0 {
-                                self.view_state.bank_lane_follow_selection = false;
-                                self.view_state.bank_lane_scroll =
-                                    step_clamped(self.view_state.bank_lane_scroll, dy, lane_count);
+                                let vis_lanes = self.view_state.bank_lane_rows;
+                                if self.view_state.bank_lane_follow_selection {
+                                    if let Some(vis) = vis_lanes {
+                                        self.view_state.bank_lane_scroll =
+                                            crate::view::mixer_detail_scroll_window(
+                                                Some(self.view_state.bank_lane_idx),
+                                                lane_count,
+                                                vis.max(1),
+                                                self.view_state.bank_lane_scroll,
+                                            );
+                                    }
+                                    self.view_state.bank_lane_follow_selection = false;
+                                }
+                                let max_scroll = match vis_lanes {
+                                    Some(vis) => lane_count.saturating_sub(vis.max(1)),
+                                    None => lane_count.saturating_sub(1),
+                                };
+                                self.view_state.bank_lane_scroll = step_clamped(
+                                    self.view_state.bank_lane_scroll.min(max_scroll),
+                                    dy,
+                                    max_scroll + 1,
+                                );
                             }
                         }
                         if dx != 0 {
@@ -242,7 +261,11 @@ impl App {
                                 .max()
                                 .unwrap_or(0);
                             if max_launches > 0 {
-                                self.view_state.bank_part_follow_selection = false;
+                                if self.view_state.bank_part_follow_selection {
+                                    self.view_state.bank_part_scroll =
+                                        self.view_state.bank_launch_idx.min(max_launches - 1);
+                                    self.view_state.bank_part_follow_selection = false;
+                                }
                                 self.view_state.bank_part_scroll = step_clamped(
                                     self.view_state.bank_part_scroll,
                                     dx,
@@ -253,11 +276,34 @@ impl App {
                     }
                     BankPane::Material => {
                         let delta = if dy != 0 { dy } else { dx };
-                        let total = self.visible_nodes().len();
+                        let visible_nodes = self.visible_nodes();
+                        let total = visible_nodes.len();
                         if total > 0 && delta != 0 {
-                            self.view_state.bank_material_follow_selection = false;
-                            self.view_state.bank_material_scroll =
-                                step_clamped(self.view_state.bank_material_scroll, delta, total);
+                            let vis_mats = self.view_state.bank_material_rows;
+                            if self.view_state.bank_material_follow_selection {
+                                if let Some(vis) = vis_mats {
+                                    let sel_idx = self.selected_node.and_then(|id| {
+                                        visible_nodes.iter().position(|n| n.id == id)
+                                    });
+                                    self.view_state.bank_material_scroll =
+                                        crate::view::mixer_detail_scroll_window(
+                                            sel_idx,
+                                            total,
+                                            vis.max(1),
+                                            self.view_state.bank_material_scroll,
+                                        );
+                                }
+                                self.view_state.bank_material_follow_selection = false;
+                            }
+                            let max_scroll = match vis_mats {
+                                Some(vis) => total.saturating_sub(vis.max(1)),
+                                None => total.saturating_sub(1),
+                            };
+                            self.view_state.bank_material_scroll = step_clamped(
+                                self.view_state.bank_material_scroll.min(max_scroll),
+                                delta,
+                                max_scroll + 1,
+                            );
                         }
                     }
                 }
@@ -327,15 +373,26 @@ impl App {
                 }
             },
             DeckKind::Macros => {
-                if dx != 0 {
+                let over_strip = matches!(
+                    self.view_state.hovered.as_ref().and_then(|h| h.entity),
+                    Some(HoveredEntity::MacroSlot { binding: None, .. })
+                );
+                let strip_dx = if dx != 0 {
+                    dx
+                } else if over_strip && dy != 0 {
+                    dy
+                } else {
+                    0
+                };
+                if strip_dx != 0 {
                     let cur = self
                         .view_state
                         .macro_strip_scroll
                         .unwrap_or(self.view_state.macro_cursor);
                     self.view_state.macro_strip_scroll =
-                        Some(step_clamped(cur, dx, MAX_PROJECT_MACROS));
+                        Some(step_clamped(cur, strip_dx, MAX_PROJECT_MACROS));
                 }
-                if dy != 0 {
+                if dy != 0 && (!over_strip || dx != 0) {
                     let sel = self.view_state.macro_cursor.min(MAX_PROJECT_MACROS - 1) as u8;
                     let total = self
                         .doc

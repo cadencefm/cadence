@@ -306,49 +306,68 @@ fn draw_top_strip(
     let cw = theme.char_width(theme.font.small - 0.5);
     let mut right_x = rect.right();
 
-    let mut draw_right_pill = |dl: &mut DisplayList, label: &str, accent: Option<Color>| {
-        let w = (label.chars().count() as f32 * cw + 14.0).max(46.0);
-        if right_x - w < rect.x + 120.0 {
-            return;
-        }
-        right_x -= w;
-        let pr = Rect::new(right_x, rect.y + 3.0, w, (rect.h - 6.0).max(14.0));
-        let (bg, border, fg) = match accent {
-            Some(col) => theme.pill_colors(col, false),
-            None => (
-                theme.surface.recessed,
-                theme.border.subtle,
-                theme.text.muted,
-            ),
+    let mut draw_right_pill =
+        |dl: &mut DisplayList, label: &str, accent: Option<Color>, hit: Option<SampleHit>| {
+            let w = (label.chars().count() as f32 * cw + 14.0).max(46.0);
+            if right_x - w < rect.x + 120.0 {
+                return;
+            }
+            right_x -= w;
+            let pr = Rect::new(right_x, rect.y + 3.0, w, (rect.h - 6.0).max(14.0));
+            let (bg, border, fg) = match accent {
+                Some(col) => theme.pill_colors(col, false),
+                None => (
+                    theme.surface.recessed,
+                    theme.border.subtle,
+                    theme.text.muted,
+                ),
+            };
+            dl.panel(pr, bg, border, theme.radii.badge, 1.0, 0.0);
+            dl.text(
+                pr.inset(5.0, 0.0),
+                label,
+                theme.font.small - 0.5,
+                true,
+                fg,
+                TextAlign::Center,
+            );
+            if let Some(target) = hit {
+                dl.push_hit_rect(pr, HitTarget::Sample(target));
+            }
+            right_x -= 6.0;
         };
-        dl.panel(pr, bg, border, theme.radii.badge, 1.0, 0.0);
-        dl.text(
-            pr.inset(5.0, 0.0),
-            label,
-            theme.font.small - 0.5,
-            true,
-            fg,
-            TextAlign::Center,
-        );
-        right_x -= 6.0;
-    };
 
     // RIFF WAV sync badge
     if view.is_wav_file {
         if view.riff_sync_dirty {
-            draw_right_pill(dl, "RIFF MOD · W", Some(theme.accent.warning_key));
+            draw_right_pill(
+                dl,
+                "RIFF MOD",
+                Some(theme.accent.warning_key),
+                Some(SampleHit::RiffSyncButton),
+            );
         } else if view.has_riff_cues {
-            draw_right_pill(dl, "RIFF CUE ✓", Some(theme.meter.low));
+            draw_right_pill(
+                dl,
+                "RIFF CUE ✓",
+                Some(theme.meter.low),
+                Some(SampleHit::RiffSyncButton),
+            );
         } else {
-            draw_right_pill(dl, "WAV · W save", None);
+            draw_right_pill(dl, "WAV", None, Some(SampleHit::RiffSyncButton));
         }
     }
 
     // Zero-crossing snap badge
     if view.snap_zero {
-        draw_right_pill(dl, "SNAP ZC", Some(theme.accent.routing));
+        draw_right_pill(
+            dl,
+            "SNAP ZC",
+            Some(theme.accent.routing),
+            Some(SampleHit::ToggleSnapZero),
+        );
     } else {
-        draw_right_pill(dl, "SNAP FREE", None);
+        draw_right_pill(dl, "SNAP FREE", None, Some(SampleHit::ToggleSnapZero));
     }
 
     // Loop mode badge (with pre-formatted loop range when room permits)
@@ -371,11 +390,16 @@ fn draw_top_strip(
             true,
         ),
     };
-    draw_right_pill(dl, &loop_lbl, loop_active.then_some(theme.accent.playhead));
+    draw_right_pill(
+        dl,
+        &loop_lbl,
+        loop_active.then_some(theme.accent.playhead),
+        Some(SampleHit::ToggleLoop),
+    );
 
     if (v_zoom - 1.0).abs() > 0.05 {
         let vz_lbl = format!("V {v_zoom:.1}×");
-        draw_right_pill(dl, &vz_lbl, Some(theme.accent.focus));
+        draw_right_pill(dl, &vz_lbl, Some(theme.accent.focus), None);
     }
 
     // Left breadcrumb + cropped musical length + pre-formatted root/crop + active slice summary.
@@ -1140,12 +1164,13 @@ fn draw_toolbar(
         dl.panel(edit_rect, ebg, ebdr, theme.radii.pill, 1.0, 0.0);
         dl.text(
             edit_rect.inset(4.0, 0.0),
-            "[Q] WAV EDIT",
+            "WAV EDIT",
             theme.font.small - 0.5,
             true,
             efg,
             TextAlign::Center,
         );
+        dl.push_hit_rect(edit_rect, HitTarget::Sample(SampleHit::WavEditButton));
     }
 
     if kit_w > 0.0 {
@@ -1177,15 +1202,16 @@ fn draw_toolbar(
         dl.text(
             kit_rect.inset(6.0, 0.0),
             if ready {
-                format!("[Q] KIT ({})", view.slices.len().min(32))
+                format!("KIT ({})", view.slices.len().min(32))
             } else {
-                "[C] SLICE".into()
+                "SLICE".into()
             },
             theme.font.small - 0.5,
             true,
             kfg,
             TextAlign::Center,
         );
+        dl.push_hit_rect(kit_rect, HitTarget::Sample(SampleHit::SliceActionButton));
     }
 }
 

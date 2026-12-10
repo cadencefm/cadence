@@ -1760,6 +1760,14 @@ pub(super) fn dispatch_left_click(
         HitTarget::Rack(RackHit::ChannelInsert(device_id)) => {
             apply_op(app, PointerOp::OpenEffectDevice(device_id), outcome, redraw);
         }
+        HitTarget::Rack(RackHit::OpenSampleDeck { module_id }) => {
+            apply_op(
+                app,
+                PointerOp::OpenRackSampleDeck { module_id },
+                outcome,
+                redraw,
+            );
+        }
         HitTarget::Effect(EffectHit::BypassToggle) => {
             apply_op(app, PointerOp::ToggleFocusedEffectBypass, outcome, redraw);
         }
@@ -1794,6 +1802,38 @@ pub(super) fn dispatch_left_click(
             }
             SampleHit::ToolbarField(idx) => {
                 apply_op(app, PointerOp::SelectSampleToolbar(idx), outcome, redraw);
+            }
+            SampleHit::ToggleLoop => {
+                apply_op(app, PointerOp::CycleSampleLoopMode, outcome, redraw);
+            }
+            SampleHit::ToggleSnapZero => {
+                apply_op(app, PointerOp::ToggleSampleSnapZero, outcome, redraw);
+            }
+            SampleHit::RiffSyncButton => {
+                apply_op(app, PointerOp::WriteSampleRiffMetadata, outcome, redraw);
+            }
+            SampleHit::WavEditButton => {
+                if let Some(smp) = find_sample_view(frame) {
+                    let center = bounds.center();
+                    apply_op(
+                        app,
+                        PointerOp::OpenRadial {
+                            target: RadialTarget::Sample {
+                                instrument_id: smp.instrument_id,
+                                zone_id: smp.zone_id,
+                                module_id: smp.module_id,
+                                slice_index: None,
+                            },
+                            anchor_x: center[0],
+                            anchor_y: center[1],
+                        },
+                        outcome,
+                        redraw,
+                    );
+                }
+            }
+            SampleHit::SliceActionButton => {
+                apply_op(app, PointerOp::SampleSliceOrKitAction, outcome, redraw);
             }
             SampleHit::Browse => {
                 apply_op(app, PointerOp::BrowseSamples, outcome, redraw);
@@ -1834,6 +1874,14 @@ pub(super) fn dispatch_left_click(
                 usize::from(index) + 1
             ));
             *redraw = true;
+        }
+        HitTarget::Macros(MacroHit::ScrollStrip { target_first }) => {
+            apply_op(
+                app,
+                PointerOp::SetMacroStripScroll(target_first),
+                outcome,
+                redraw,
+            );
         }
         HitTarget::Devices(DevicesHit::Tab(tab)) => {
             apply_op(app, PointerOp::SelectDevicesTab(tab), outcome, redraw);
@@ -2553,7 +2601,8 @@ pub(super) fn radial_target_for_hit_with_param(
                     })
                 }
                 RackHit::PatchbayNode { module_id, .. }
-                | RackHit::PatchbayPort { module_id, .. } => {
+                | RackHit::PatchbayPort { module_id, .. }
+                | RackHit::OpenSampleDeck { module_id } => {
                     rack.map(|(inst_id, r)| RadialTarget::RackModule {
                         instrument_id: inst_id,
                         zone_id: r.active_zone_id,
@@ -2739,6 +2788,9 @@ pub(super) fn radial_target_for_hit_with_param(
             | MacroHit::BindingRow {
                 macro_index: index, ..
             } => Some(RadialTarget::MacroSlot { index }),
+            MacroHit::ScrollStrip { .. } => Some(RadialTarget::DeckGeneric {
+                deck: DeckKind::Macros,
+            }),
         },
         HitTarget::Devices(_) => Some(RadialTarget::DeckGeneric {
             deck: DeckKind::Midi,
@@ -2760,28 +2812,135 @@ pub(super) fn radial_target_for_hit_with_param(
             start_step,
         }),
         HitTarget::Object(_) => Some(app.radial_target_from_focus()),
-        HitTarget::Chrome(ChromeHit::DeckBody { kind, .. }) => {
-            if kind == DeckKind::Output {
-                Some(RadialTarget::DeckGeneric {
-                    deck: DeckKind::Output,
-                })
-            } else {
-                Some(app.radial_target_from_focus())
-            }
+        HitTarget::Chrome(ChromeHit::DeckBody { tile, kind }) => {
+            Some(radial_target_for_deck_tile(kind, Some(tile), app, frame))
         }
-        HitTarget::Chrome(ChromeHit::TileHeader(tile)) => {
-            frame.decks.iter().find(|p| p.id == tile).map(|p| {
-                if p.kind == DeckKind::Output {
-                    RadialTarget::DeckGeneric {
-                        deck: DeckKind::Output,
-                    }
-                } else {
-                    app.radial_target_from_focus()
-                }
-            })
-        }
+        HitTarget::Chrome(ChromeHit::TileHeader(tile)) => frame
+            .decks
+            .iter()
+            .find(|p| p.id == tile)
+            .map(|p| radial_target_for_deck_tile(p.kind, Some(tile), app, frame)),
         HitTarget::Chrome(ChromeHit::TileLensButton(tile)) => Some(RadialTarget::TileLens { tile }),
         HitTarget::Chrome(_) | HitTarget::Overlay(_) | HitTarget::Radial(_) => None,
+    }
+}
+
+/// Resolve the contextual [`RadialTarget`] for a hovered deck body or tile header without
+/// falling back to a sibling focused tile's entity (e.g. pressing `Q` while hovering an
+/// unfocused derived `Pattern` tile opens that `Pattern`'s radial rather than `Arrange`'s).
+fn radial_target_for_deck_tile(
+    kind: DeckKind,
+    tile: Option<TileId>,
+    app: &App,
+    frame: &FrameView,
+) -> RadialTarget {
+    match kind {
+        DeckKind::Pattern => find_pattern_view_for_tile(frame, tile)
+            .and_then(|p| p.node_id)
+            .or(app.selected_node())
+            .map(|node_id| RadialTarget::PatternStep {
+                node_id,
+                step: app.cursor(),
+            })
+            .unwrap_or(RadialTarget::DeckGeneric {
+                deck: DeckKind::Pattern,
+            }),
+        DeckKind::Instrument => find_instrument_view_for_tile(frame, tile)
+            .and_then(|inst| match &inst.visual {
+                InstrumentVisualView::Rack(r) => {
+                    let mod_id = r
+                        .modules
+                        .iter()
+                        .find(|m| m.active)
+                        .and_then(|m| m.module_id);
+                    Some(match mod_id {
+                        Some(module_id) => RadialTarget::RackModule {
+                            instrument_id: inst.id,
+                            zone_id: r.active_zone_id,
+                            module_id,
+                        },
+                        None => RadialTarget::RackZone {
+                            instrument_id: inst.id,
+                            zone_id: r.active_zone_id,
+                        },
+                    })
+                }
+                _ => None,
+            })
+            .unwrap_or(RadialTarget::DeckGeneric {
+                deck: DeckKind::Instrument,
+            }),
+        DeckKind::Effect => find_effect_view_for_tile(frame, tile)
+            .and_then(|fx| {
+                app.effect(fx.id).map(|(channel, _)| RadialTarget::Effect {
+                    channel,
+                    device_id: fx.id,
+                })
+            })
+            .unwrap_or(RadialTarget::DeckGeneric {
+                deck: DeckKind::Effect,
+            }),
+        DeckKind::Mixer => frame
+            .decks
+            .iter()
+            .find_map(|d| match &d.view {
+                DeckView::Mixer(m) => m.channels.get(m.selected_index).map(|c| c.channel),
+                _ => None,
+            })
+            .map(|channel| RadialTarget::MixerChannel { channel })
+            .unwrap_or(RadialTarget::DeckGeneric {
+                deck: DeckKind::Mixer,
+            }),
+        DeckKind::Sample => find_sample_view(frame)
+            .map(|smp| RadialTarget::Sample {
+                instrument_id: smp.instrument_id,
+                zone_id: smp.zone_id,
+                module_id: smp.module_id,
+                slice_index: None,
+            })
+            .unwrap_or(RadialTarget::DeckGeneric {
+                deck: DeckKind::Sample,
+            }),
+        DeckKind::Bank => frame
+            .decks
+            .iter()
+            .find_map(|d| match &d.view {
+                DeckView::Bank(b) => Some(RadialTarget::Bank {
+                    lane_idx: b.selected_lane_idx,
+                    slot_idx: None,
+                }),
+                _ => None,
+            })
+            .unwrap_or(RadialTarget::DeckGeneric {
+                deck: DeckKind::Bank,
+            }),
+        DeckKind::Macros => frame
+            .decks
+            .iter()
+            .find_map(|d| match &d.view {
+                DeckView::Macros(m) => Some(RadialTarget::MacroSlot {
+                    index: m.selected_index.min(7) as u8,
+                }),
+                _ => None,
+            })
+            .unwrap_or(RadialTarget::DeckGeneric {
+                deck: DeckKind::Macros,
+            }),
+        DeckKind::Output | DeckKind::Take | DeckKind::Midi => {
+            RadialTarget::DeckGeneric { deck: kind }
+        }
+        DeckKind::Arrange
+        | DeckKind::Graph
+        | DeckKind::Placement
+        | DeckKind::Section
+        | DeckKind::Lane
+        | DeckKind::Channel => {
+            if app.focused_deck_kind() == Some(kind) {
+                app.radial_target_from_focus()
+            } else {
+                RadialTarget::DeckGeneric { deck: kind }
+            }
+        }
     }
 }
 

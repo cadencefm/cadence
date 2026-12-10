@@ -595,7 +595,7 @@ fn effect_2d_eq_handle_drag_updates_freq_and_gain_atomically() {
     let freq_before = app.read_param_normalized(addr_freq).unwrap();
     let gain_before = app.read_param_normalized(addr_gain).unwrap();
 
-    let full = Rect::new(0.0, 0.0, 1200.0, 800.0);
+    let plot = Rect::new(60.0, 80.0, 480.0, 260.0);
     let mut hits = HitMap::default();
     hits.push(
         HitLayer::Base,
@@ -603,7 +603,7 @@ fn effect_2d_eq_handle_drag_updates_freq_and_gain_atomically() {
             center: [300.0, 220.0],
             radius: 12.0,
         },
-        full,
+        plot,
         HitTarget::Effect(EffectHit::EqBandHandle(EqBandKind::Mid)),
     );
 
@@ -3479,5 +3479,98 @@ fn song_graph_follow_sync_mode_pills_and_cross_tile_macro_assign() {
             .macro_control(0)
             .map_or(0, |m| m.bindings.len()),
         before_bindings
+    );
+}
+
+#[test]
+fn deck_controls_preserve_follow_exit_kit_grid_sync_mixer_slot_and_target_hovered_tile_radial() {
+    let mut app = demo_app();
+    let theme = Theme::cadence_dark();
+
+    // 1. Clicking an Arrange lane header preserves active Playhead Follow.
+    app.apply(Action::SetFollow { enabled: true }).unwrap();
+    let lane_id = app.project().lanes[0].id;
+    app.apply_pointer_op(PointerOp::SelectArrangeLane { lane_id })
+        .unwrap();
+    assert_eq!(
+        app.follow_mode(),
+        cadence_core::follow::FollowMode::Active,
+        "selecting a vertical Arrange lane header must not suspend horizontal playhead Follow"
+    );
+
+    // 2. Clicking a Rack zone bar pill exits Kit Grid back into that zone's circuit view.
+    let inst_id = app.project().instruments[0].id;
+    app.open_instrument(inst_id).unwrap();
+    app.apply_pointer_op(PointerOp::ToggleRackKitGrid).unwrap();
+    assert!(app.rack_ui().kit_grid);
+    app.apply_pointer_op(PointerOp::SelectRackZone(0)).unwrap();
+    assert!(
+        !app.rack_ui().kit_grid,
+        "clicking a Rack Zone Bar pill must exit Kit Grid into the selected zone circuit"
+    );
+
+    // 3. Selecting Mixer Insert(N) updates both mixer_slot and status to the exact clicked FX.
+    let master = ChannelRef::Master;
+    app.apply(Action::AddEffect {
+        channel: master,
+        kind: "eq".into(),
+    })
+    .unwrap();
+    app.apply(Action::AddEffect {
+        channel: master,
+        kind: "limiter".into(),
+    })
+    .unwrap();
+    let last_idx = app.project().mixer.master.inserts.len() - 1;
+    let last_name = app.project().mixer.master.inserts[last_idx].name.clone();
+    app.apply_pointer_op(PointerOp::SelectMixerChannel(master))
+        .unwrap();
+    app.apply_pointer_op(PointerOp::SelectMixerSlot(MixerSlot::Insert(last_idx)))
+        .unwrap();
+    assert_eq!(app.view_state().mixer_slot, MixerSlot::Insert(last_idx));
+    assert!(
+        app.status().contains(&last_name),
+        "selecting Mixer Insert({last_idx}) must report '{last_name}' in status, got: {}",
+        app.status()
+    );
+
+    // 4. Hovering an unfocused Pattern tile body and opening Q radial targets that Pattern, not Arrange.
+    app.apply_pointer_op(PointerOp::ApplyWorkspacePreset(
+        cadence_app::layout::WorkspacePreset::Compose,
+    ))
+    .unwrap();
+    let arrange_tile = app.layout().find_kind(DeckKind::Arrange).expect("Arrange");
+    let pattern_tile = app.layout().find_kind(DeckKind::Pattern).expect("Pattern");
+    app.apply_pointer_op(PointerOp::FocusTile(arrange_tile))
+        .unwrap();
+    let frame = snapshot_frame(&app);
+    let dl = build_display_list(&frame, 1440.0, 900.0, 1.0, &theme);
+    let pat_body = dl
+        .hits()
+        .find_target(HitTarget::Chrome(ChromeHit::DeckBody {
+            tile: pattern_tile,
+            kind: DeckKind::Pattern,
+        }))
+        .expect("Pattern DeckBody hit");
+    let target = click::radial_target_for_hit_with_param(
+        pat_body.target,
+        pat_body.bounds,
+        pat_body.bounds.center(),
+        Some(pattern_tile),
+        None,
+        &app,
+        &frame,
+    );
+    assert!(
+        matches!(
+            target,
+            Some(
+                RadialTarget::PatternStep { .. }
+                    | RadialTarget::DeckGeneric {
+                        deck: DeckKind::Pattern
+                    }
+            )
+        ),
+        "Q over an unfocused sibling Pattern tile must resolve Pattern radial, got: {target:?}"
     );
 }

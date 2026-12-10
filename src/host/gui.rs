@@ -447,6 +447,10 @@ impl HostBridge for EngineBridge<'_> {
                             app_mut.config().ui_scale,
                         );
                         app_mut.set_viewport_metrics(metrics.mixer_inner_w, metrics.mixer_inner_h);
+                        app_mut.set_bank_viewport_rows(
+                            metrics.bank_lane_rows,
+                            metrics.bank_material_rows,
+                        );
                     }
                     return result.map(Some);
                 }

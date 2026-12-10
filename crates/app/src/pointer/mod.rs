@@ -394,6 +394,9 @@ pub enum PointerOp {
     ToggleRackKitGrid,
     SelectRackKitZone(usize),
     OpenEffectDevice(Id),
+    OpenRackSampleDeck {
+        module_id: u16,
+    },
     SelectRackCable(u16),
     SelectPatchbayNode {
         col: usize,
@@ -479,6 +482,10 @@ pub enum PointerOp {
     OpenSampleToolbarValueInput {
         field_idx: usize,
     },
+    CycleSampleLoopMode,
+    ToggleSampleSnapZero,
+    WriteSampleRiffMetadata,
+    SampleSliceOrKitAction,
     BrowseSamples,
 
     // ── Bank, Macros, Graphs, Devices, Overlays ──
@@ -512,6 +519,7 @@ pub enum PointerOp {
         address: ParamAddress,
     },
     ActivateMacroFocused,
+    SetMacroStripScroll(usize),
     SelectTakeBar {
         bar_index: usize,
         extend_mark: bool,

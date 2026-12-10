@@ -45,6 +45,32 @@ pub struct FrameLayoutRects {
 pub struct ViewportPaneMetrics {
     pub mixer_inner_w: f32,
     pub mixer_inner_h: f32,
+    pub bank_lane_rows: usize,
+    pub bank_material_rows: usize,
+}
+
+fn bank_rows_for_pane(rect: Rect, zoomed: bool, inset_y: f32) -> (usize, usize) {
+    let inner_w = (rect.w - DECK_FRAME_INSET_X).max(0.0);
+    let inner_h = (rect.h - inset_y).max(0.0);
+    let sec_h = if inner_h >= 160.0 { 44.0 } else { 0.0 };
+    let parts_cap = if zoomed {
+        inner_h * 0.62 - sec_h
+    } else {
+        inner_h * 0.52 - sec_h
+    }
+    .max(0.0);
+    let parts_body = (parts_cap - if zoomed { 22.0 } else { 18.0 }).max(0.0);
+    let lane_row_h: f32 = if zoomed {
+        56.0
+    } else if inner_w >= 380.0 && parts_body >= 140.0 {
+        36.0
+    } else {
+        26.0
+    };
+    let lane_rows = (parts_body / lane_row_h).floor().max(1.0) as usize;
+    let mat_body = (inner_h - sec_h - parts_cap - 29.0).max(34.0);
+    let mat_rows = (mat_body / 34.0).floor().max(1.0) as usize;
+    (lane_rows, mat_rows)
 }
 
 fn solve_tree(
@@ -198,9 +224,12 @@ pub fn compute_pane_metrics_scaled(
 
     let inset_y = deck_frame_inset_y_scaled(ui_scale);
     if layout.zoomed() {
+        let (bank_lane_rows, bank_material_rows) = bank_rows_for_pane(body, true, inset_y);
         return ViewportPaneMetrics {
             mixer_inner_w: (body.w - DECK_FRAME_INSET_X).max(0.0),
             mixer_inner_h: (body.h - inset_y).max(0.0),
+            bank_lane_rows,
+            bank_material_rows,
         };
     }
 
@@ -212,10 +241,18 @@ pub fn compute_pane_metrics_scaled(
         .find(|&&(id, _)| layout.deck(id).is_some_and(|d| d.kind == DeckKind::Mixer))
         .map(|&(_, r)| r)
         .unwrap_or(body);
+    let bank_rect = tiles
+        .iter()
+        .find(|&&(id, _)| layout.deck(id).is_some_and(|d| d.kind == DeckKind::Bank))
+        .map(|&(_, r)| r)
+        .unwrap_or(body);
+    let (bank_lane_rows, bank_material_rows) = bank_rows_for_pane(bank_rect, false, inset_y);
 
     ViewportPaneMetrics {
         mixer_inner_w: (mixer_rect.w - DECK_FRAME_INSET_X).max(0.0),
         mixer_inner_h: (mixer_rect.h - inset_y).max(0.0),
+        bank_lane_rows,
+        bank_material_rows,
     }
 }
 

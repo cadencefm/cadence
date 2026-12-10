@@ -779,6 +779,8 @@ impl GuiApp<'_> {
             compute_pane_metrics_scaled(self.app.layout(), viewport, self.app.config().ui_scale);
         self.app
             .set_viewport_metrics(metrics.mixer_inner_w, metrics.mixer_inner_h);
+        self.app
+            .set_bank_viewport_rows(metrics.bank_lane_rows, metrics.bank_material_rows);
     }
 
     fn record_normal_window_size(&mut self, lw: f32, lh: f32) {
