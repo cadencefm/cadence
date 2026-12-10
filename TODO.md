@@ -287,5 +287,16 @@
   - In `execute_hover_solo` (`S`) and `execute_hover_mute` (`W`), resolve explicit hovered lane targets (`HoveredEntity::ArrangePlacement`, `HoveredEntity::ArrangeLane`, `HoveredEntity::OrbitPhase`) directly to `Action::SetLaneSolo` / `Action::SetLaneMuted` (and route `NormalScope::DetailSection` fallback to `selected_lane` when available) so hovering or inspecting a placement / `Conductor Orbit` card and pressing `S` or `W` toggles the Lane `S`/`M` badge instead of falling through to Mixer Channel solo/mute.
   - Update `DraftView` authoring sheet footer copy in `crates/gui/src/overlays/authoring.rs` from `"Ctrl+Enter commit"` to `"Cmd/Ctrl+Enter commit"` and add clickable `[Commit]` / `[Cancel]` footer pills.
 
+### 9E. Deferred Radial, Modal Footer & Cross-Pane Hover Follow-Ups
+
+- [ ] **First-Class `RadialTarget::MaterialNode { node_id }` for `Bank` Material Rows (`crates/app/src/radial/builders.rs:178-195, 463-467`, `crates/gui/src/pointer/click.rs:2434-2462`):**
+  - Stop routing `BankHit::MaterialRow`, `BankHit::MaterialPane`, `NormalScope::Bank` material focus, and non-grid `ControlTarget::Node` references to `RadialTarget::PatternStep { node_id, step: 0 }` (which inspects `step 0` and opens a Piano Roll single-note radial with `Velocity`, `Gate`, `Probability`, `Delete Note`, and `Phrase Bloom` whenever step 1 contains a note).
+  - Introduce a dedicated `RadialTarget::MaterialNode { node_id }` (`MATERIAL · <name>`) with library-level actions (`Open in Pattern`, `Audition`, `Place on Lane`, `Add to Launch`, `Create Variation` / `Derive Transform…`, `Rename`, `Delete Material`, plus node-level `ParamAddress::Node` sculpt sliders for generator/transform nodes).
+- [ ] **Consistent `[Commit]` / `[Cancel]` Footer Pills & `"Cmd/Ctrl+u"` Copy on `ValueInputView` (`crates/gui/src/overlays/authoring.rs:435-443`, `crates/app/src/pointer/ops.rs:1772-1816`):**
+  - Wire `draw_value_input` onto the shared `draw_sheet_footer_actions` helper used by `draw_authoring` and `draw_confirm` so the exact-value entry modal offers clickable `[Commit]` / `[Cancel]` pills and cross-platform `"Cmd/Ctrl+u clear"` copy.
+- [ ] **Cross-Pane Hover-First `W` / `S` Targeting for `HoveredEntity::RackModule` & `HoveredEntity::RackZone` (`crates/app/src/input/normal.rs:558-567, 709-716`):**
+  - Handle `HoveredEntity::RackModule` (bypass module) and `HoveredEntity::RackZone` (solo zone) directly in `execute_hover_mute` (`W`) and `execute_hover_solo` (`S`) so hovering a Rack module or kit zone from an adjacent split pane acts on that module/zone instead of falling through `_ => active_track_channel()` to Mixer Channel mute/solo.
+
+
 
 
