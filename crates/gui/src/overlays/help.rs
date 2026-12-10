@@ -429,7 +429,7 @@ mod tests {
 
         for (vw, vh) in [(1440.0_f32, 860.0_f32), (1100.0_f32, 720.0_f32)] {
             let viewport = Rect::new(0.0, 0.0, vw, vh);
-            let modal = centered(viewport, 1120.0, 590.0);
+            let modal = centered(viewport, 1120.0, 590.0, &theme);
 
             // Check Navigate tab (DECKS, GRAPH) and Sound & FX tab (RACK PANEL, PATCHBAY, RACK ZONES, STUDIO FX).
             for tab in [HelpTab::Navigate, HelpTab::SoundFx, HelpTab::LiveJam] {

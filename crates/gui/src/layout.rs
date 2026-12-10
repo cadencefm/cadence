@@ -33,7 +33,6 @@ pub struct FrameLayoutRects {
     pub header: Rect,
     pub body: Rect,
     pub footer: Rect,
-    pub trail: Option<Rect>,
     pub decks: Vec<(usize, Rect)>,
     pub gutters: Vec<SplitGutterRect>,
 }
@@ -221,23 +220,12 @@ pub fn compute_pane_metrics_scaled(
 }
 
 pub fn compute_layout(frame: &FrameView, viewport: Rect) -> FrameLayoutRects {
-    let (header_h, footer_h, trail_h, _output_h) =
+    let (header_h, footer_h, _trail_h, _output_h) =
         scaled_chrome_heights(frame.chrome.ui_scale, viewport.h);
     let mut root = Dock::new(viewport);
     let header = root.top(header_h);
     let footer = root.bottom(footer_h);
-    let mut body_dock = Dock::new(root.center().inset(GAP, GAP));
-
-    let trail = if (frame.chrome.trail.len() > 1 || frame.chrome.has_back_history)
-        && body_dock.center().h >= 200.0
-    {
-        let t = body_dock.top(trail_h);
-        let _gap = body_dock.top(2.0);
-        Some(t)
-    } else {
-        None
-    };
-    let body = body_dock.center();
+    let body = root.center().inset(GAP, GAP);
 
     if frame.zoomed {
         let decks = frame
@@ -251,7 +239,6 @@ pub fn compute_layout(frame: &FrameView, viewport: Rect) -> FrameLayoutRects {
             header,
             body,
             footer,
-            trail,
             decks,
             gutters: Vec::new(),
         };
@@ -272,7 +259,6 @@ pub fn compute_layout(frame: &FrameView, viewport: Rect) -> FrameLayoutRects {
         header,
         body,
         footer,
-        trail,
         decks,
         gutters,
     }
@@ -304,5 +290,75 @@ mod tests {
         let m = compute_pane_metrics(&layout, vp);
         assert!(m.mixer_inner_w > 1000.0);
         assert!(m.mixer_inner_h > 300.0 && m.mixer_inner_h < 600.0);
+    }
+
+    #[test]
+    fn navigation_breadcrumbs_never_shift_workspace_tile_geometry() {
+        let app = cadence_app::App::new_in_memory(
+            cadence_core::material::Project::demo(),
+            std::path::PathBuf::from("trail_reflow.json"),
+        )
+        .unwrap();
+        let snap = cadence_core::runtime::AudioSnapshot::default();
+        let vp = Rect::new(0.0, 0.0, 1440.0, 900.0);
+
+        let mut f_empty = app.frame_view(&snap, "");
+        f_empty.chrome.trail.clear();
+        f_empty.chrome.has_back_history = false;
+
+        let mut f_deep = f_empty.clone();
+        f_deep.chrome.trail = vec!["ARRANGE".into(), "PATTERN Motif".into(), "RACK Saw".into()];
+        f_deep.chrome.has_back_history = true;
+
+        let l_empty = compute_layout(&f_empty, vp);
+        let l_deep = compute_layout(&f_deep, vp);
+        assert_eq!(l_empty.body, l_deep.body);
+        assert_eq!(l_empty.decks, l_deep.decks);
+    }
+
+    #[test]
+    fn output_tile_defaults_compact_and_resizes_below_100px() {
+        let mut app = cadence_app::App::new_in_memory(
+            cadence_core::material::Project::demo(),
+            std::path::PathBuf::from("output_resize.json"),
+        )
+        .unwrap();
+        app.apply(cadence_app::Action::SetMonitor { visible: true })
+            .unwrap();
+        let snap = cadence_core::runtime::AudioSnapshot::default();
+        let vp = Rect::new(0.0, 0.0, 1440.0, 900.0);
+
+        let frame = app.frame_view(&snap, "");
+        let rects = compute_layout(&frame, vp);
+        let output_rect = rects
+            .decks
+            .iter()
+            .find_map(|(i, r)| (frame.decks[*i].kind == DeckKind::Output).then_some(*r))
+            .expect("Output tile rect");
+        assert!(
+            output_rect.h <= 120.0,
+            "default Output tile height should be compact (<=120px), got {}",
+            output_rect.h
+        );
+
+        // Resize the root split gutter right up to MAX_SPLIT_RATIO (0.92) -> compact ~66px strip.
+        let root_split = rects.gutters[0].split_id;
+        app.apply_pointer_op(cadence_app::PointerOp::ResizeSplit {
+            split: root_split,
+            ratio: 0.95,
+        })
+        .unwrap();
+        let frame_min = app.frame_view(&snap, "");
+        let rects_min = compute_layout(&frame_min, vp);
+        let min_out = rects_min
+            .decks
+            .iter()
+            .find_map(|(i, r)| (frame_min.decks[*i].kind == DeckKind::Output).then_some(*r))
+            .expect("resized Output tile rect");
+        assert!(
+            min_out.h < 90.0 && min_out.h >= 55.0,
+            "minimum Output strip height should shrink cleanly under 90px, got {}",
+            min_out.h
+        );
     }
 }

@@ -142,6 +142,8 @@ pub enum OverlayView {
     Confirm {
         title: &'static str,
         message: String,
+        confirm_label: &'static str,
+        save_label: Option<&'static str>,
     },
     Help(HelpView),
     Settings(SettingsView),
@@ -1270,7 +1272,14 @@ impl App {
                 let message = self
                     .confirm_detail()
                     .unwrap_or_else(|| fallback.to_string());
-                Some(OverlayView::Confirm { title, message })
+                let (confirm_label, save_label) =
+                    self.confirm_button_labels().unwrap_or(("Confirm", None));
+                Some(OverlayView::Confirm {
+                    title,
+                    message,
+                    confirm_label,
+                    save_label,
+                })
             }
             ActiveOverlay::Radial(_) => self
                 .build_radial_halo_view(snapshot)

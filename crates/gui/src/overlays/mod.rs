@@ -203,55 +203,83 @@ pub fn draw_overlay(
         }
         OverlayView::Browser(browser) => {
             draw_scrim(dl, viewport, theme);
-            browser::draw_browser(dl, centered(viewport, 920.0, 560.0), browser, theme);
+            browser::draw_browser(dl, centered(viewport, 920.0, 560.0, theme), browser, theme);
         }
         OverlayView::PresetBrowser(pb) => {
             draw_scrim(dl, viewport, theme);
-            preset_browser::draw_preset_browser(dl, centered(viewport, 920.0, 560.0), pb, theme);
+            preset_browser::draw_preset_browser(
+                dl,
+                centered(viewport, 920.0, 560.0, theme),
+                pb,
+                theme,
+            );
         }
         OverlayView::GrooveBrowser(gb) => {
             draw_scrim(dl, viewport, theme);
-            groove_browser::draw_groove_browser(dl, centered(viewport, 920.0, 560.0), gb, theme);
+            groove_browser::draw_groove_browser(
+                dl,
+                centered(viewport, 920.0, 560.0, theme),
+                gb,
+                theme,
+            );
         }
         OverlayView::SongProperties(sp) => {
             draw_scrim(dl, viewport, theme);
-            song_props::draw_song_properties(dl, centered(viewport, 840.0, 624.0), sp, theme);
+            song_props::draw_song_properties(
+                dl,
+                centered(viewport, 840.0, 624.0, theme),
+                sp,
+                theme,
+            );
         }
         OverlayView::Palette(pal) => {
             draw_scrim(dl, viewport, theme);
-            palette::draw_palette(dl, centered(viewport, 780.0, 510.0), pal, theme);
+            palette::draw_palette(dl, centered(viewport, 780.0, 510.0, theme), pal, theme);
         }
         OverlayView::Authoring(draft) => {
             draw_scrim(dl, viewport, theme);
-            authoring::draw_authoring(dl, centered(viewport, 780.0, 440.0), draft, theme);
+            authoring::draw_authoring(dl, centered(viewport, 780.0, 440.0, theme), draft, theme);
         }
         OverlayView::ValueInput(input) => {
             draw_scrim(dl, viewport, theme);
-            authoring::draw_value_input(dl, centered(viewport, 540.0, 248.0), input, theme);
+            authoring::draw_value_input(dl, centered(viewport, 540.0, 248.0, theme), input, theme);
         }
         OverlayView::Picker(picker) => {
             draw_scrim(dl, viewport, theme);
-            browser::draw_picker(dl, centered(viewport, 640.0, 420.0), picker, theme);
+            browser::draw_picker(dl, centered(viewport, 640.0, 420.0, theme), picker, theme);
         }
         OverlayView::EventInspection(insp) => {
             draw_scrim(dl, viewport, theme);
-            hud::draw_event_inspection(dl, centered(viewport, 740.0, 420.0), insp, theme);
+            hud::draw_event_inspection(dl, centered(viewport, 740.0, 420.0, theme), insp, theme);
         }
-        OverlayView::Confirm { title, message } => {
+        OverlayView::Confirm {
+            title,
+            message,
+            confirm_label,
+            save_label,
+        } => {
             draw_scrim(dl, viewport, theme);
-            authoring::draw_confirm(dl, centered(viewport, 520.0, 150.0), title, message, theme);
+            authoring::draw_confirm(
+                dl,
+                centered(viewport, 560.0, 168.0, theme),
+                title,
+                message,
+                confirm_label,
+                *save_label,
+                theme,
+            );
         }
         OverlayView::Help(help) => {
             draw_scrim(dl, viewport, theme);
-            help::draw_help(dl, centered(viewport, 1120.0, 590.0), help, theme);
+            help::draw_help(dl, centered(viewport, 1120.0, 590.0, theme), help, theme);
         }
         OverlayView::Settings(settings) => {
             draw_scrim(dl, viewport, theme);
-            settings::draw_settings(dl, centered(viewport, 760.0, 540.0), settings, theme);
+            settings::draw_settings(dl, centered(viewport, 760.0, 540.0, theme), settings, theme);
         }
         OverlayView::FileHub(hub) => {
             draw_scrim(dl, viewport, theme);
-            file_hub::draw_file_hub(dl, centered(viewport, 1020.0, 610.0), hub, theme);
+            file_hub::draw_file_hub(dl, centered(viewport, 1020.0, 610.0, theme), hub, theme);
         }
         OverlayView::Inspect {
             title,
@@ -262,7 +290,7 @@ pub fn draw_overlay(
             draw_scrim(dl, viewport, theme);
             hud::draw_inspect(
                 dl,
-                centered(viewport, 820.0, 540.0),
+                centered(viewport, 820.0, 540.0, theme),
                 title,
                 lines,
                 *scroll,
@@ -278,9 +306,9 @@ pub(super) fn draw_scrim(dl: &mut DisplayList, viewport: Rect, theme: &Theme) {
     dl.push_hit_rect(viewport, HitTarget::Overlay(OverlayHit::Backdrop));
 }
 
-pub(super) fn centered(viewport: Rect, max_w: f32, max_h: f32) -> Rect {
-    let w = max_w.min((viewport.w - 48.0).max(260.0));
-    let h = max_h.min((viewport.h - 64.0).max(120.0));
+pub(super) fn centered(viewport: Rect, base_w: f32, base_h: f32, theme: &Theme) -> Rect {
+    let w = theme.scale_px(base_w).min((viewport.w - 32.0).max(260.0));
+    let h = theme.scale_px(base_h).min((viewport.h - 48.0).max(120.0));
     Rect::new(
         viewport.x + (viewport.w - w) * 0.5,
         viewport.y + (viewport.h - h) * 0.5,

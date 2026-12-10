@@ -344,8 +344,15 @@ fn confirm_delete_for_node_and_lane_cascades_and_undoes_atomically() {
     app.press_keys(["X"]).unwrap();
     assert_eq!(app.mode_name(), "CONFIRM");
     let confirm_msg = match snap_view(&app).overlay {
-        Some(OverlayView::Confirm { title, message }) => {
+        Some(OverlayView::Confirm {
+            title,
+            message,
+            confirm_label,
+            save_label,
+        }) => {
             assert_eq!(title, "DELETE NODE");
+            assert_eq!(confirm_label, "Delete");
+            assert_eq!(save_label, None);
             message
         }
         other => panic!("expected Confirm overlay on Material X, got {other:?}"),
@@ -732,5 +739,96 @@ fn take_deck_save_load_shortcuts_and_file_hub_new_project_and_export_copy() {
         !export_item.detail.contains("24-bit") && !export_item.detail.contains("32-bit"),
         "Export palette detail must not claim 24-bit or 32-bit WAV output: {}",
         export_item.detail
+    );
+}
+
+#[test]
+fn dirty_confirm_save_and_continue_supports_named_save_and_untitled_save_as() {
+    let dir = tempfile::tempdir().unwrap();
+    let named_path = dir.path().join("song.json");
+    let mut app = hermetic_app(Project::demo(), named_path.clone());
+    app.apply(Action::SetTempo { bpm: 132.0 }).unwrap();
+    assert!(app.dirty());
+
+    // 1. Trigger dirty New from FileHub Quick tab: Cancel restores FileHub underneath.
+    app.open_file_hub(FileHubTab::Quick);
+    app.press_keys(["Enter"]).unwrap();
+    match snap_view(&app).overlay {
+        Some(OverlayView::Confirm {
+            title,
+            confirm_label,
+            save_label,
+            ..
+        }) => {
+            assert_eq!(title, "UNSAVED MATERIAL");
+            assert_eq!(confirm_label, "Discard & New");
+            assert_eq!(save_label, Some("Save & New"));
+        }
+        other => panic!("expected 3-button Confirm overlay, got {other:?}"),
+    }
+    app.press_keys(["Esc"]).unwrap();
+    assert!(
+        matches!(snap_view(&app).overlay, Some(OverlayView::FileHub(_))),
+        "cancelling Confirm opened from FileHub must restore FileHub"
+    );
+
+    // 2. Pressing `s` on dirty New saves named file first, then starts a fresh blank (untitled) project.
+    app.press_keys(["Enter"]).unwrap();
+    app.press_keys(["s"]).unwrap();
+    let saved_json = std::fs::read_to_string(&named_path)
+        .expect("Save & New must write existing project to disk");
+    assert!(
+        saved_json.contains("132"),
+        "saved project must include updated 132 BPM"
+    );
+    assert!(snap_view(&app).overlay.is_none());
+    assert!(app.project().nodes.is_empty());
+
+    // 3. Now we are on an untitled project: dirty it, trigger Quit -> `s` opens FileHub Save tab;
+    //    saving auto-completes the pending Quit!
+    let untitled_target = dir.path().join("saved_untitled.json");
+    app.apply(Action::SetTempo { bpm: 124.0 }).unwrap();
+    assert!(app.dirty());
+    let _ = app.request_quit();
+    match snap_view(&app).overlay {
+        Some(OverlayView::Confirm {
+            confirm_label,
+            save_label,
+            ..
+        }) => {
+            assert_eq!(confirm_label, "Discard & Quit");
+            assert_eq!(save_label, Some("Save As…"));
+        }
+        other => panic!("expected untitled Save As Confirm, got {other:?}"),
+    }
+    app.press_keys(["s"]).unwrap();
+    assert!(
+        matches!(snap_view(&app).overlay, Some(OverlayView::FileHub(_))),
+        "Save As… on untitled dirty Confirm must open FileHub Save"
+    );
+    let outcome = app
+        .apply(Action::Save {
+            path: untitled_target.clone(),
+        })
+        .unwrap();
+    assert!(untitled_target.exists());
+    assert!(
+        outcome.quit,
+        "saving untitled project after Save As… must automatically complete the pending Quit"
+    );
+
+    // 4. Esc out of FileHub Save clears pending confirm action so a later Save does not Quit.
+    let mut app2 = hermetic_app(Project::demo(), dir.path().join("song2.json"));
+    app2.open_file_hub(FileHubTab::Quick);
+    app2.press_keys(["Enter"]).unwrap(); // fresh untitled blank project (not dirty, starts immediately)
+    app2.apply(Action::SetTempo { bpm: 125.0 }).unwrap();
+    let _ = app2.request_quit();
+    app2.press_keys(["s"]).unwrap();
+    app2.press_keys(["Esc"]).unwrap();
+    let later_save = dir.path().join("later_save.json");
+    let later_out = app2.apply(Action::Save { path: later_save }).unwrap();
+    assert!(
+        !later_out.quit,
+        "cancelling FileHub Save must clear pending confirm action"
     );
 }

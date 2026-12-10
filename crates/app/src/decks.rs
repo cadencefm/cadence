@@ -461,6 +461,7 @@ impl App {
     /// Show or hide the Output deck.
     pub(super) fn set_output_visible(&mut self, visible: bool) {
         if visible {
+            self.layout.set_zoom(false);
             self.layout.pin_deck(Deck::song(DeckKind::Output));
         } else {
             self.layout.close_kind(DeckKind::Output);

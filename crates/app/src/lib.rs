@@ -551,6 +551,7 @@ pub struct App {
     input: Input,
     layout: layout::Layout,
     pub(crate) overlays: OverlayStack,
+    pub(crate) pending_confirm_action: Option<ConfirmAction>,
 
     // ── Session Infrastructure & Persisted Global Preferences ──
     clipboard: Option<clipboard::Clip>,
@@ -696,6 +697,7 @@ impl App {
             input: Input::default(),
             layout: Self::default_layout_for(selected_node, selected_instrument),
             overlays: OverlayStack::default(),
+            pending_confirm_action: None,
             clipboard: None,
             back: Vec::new(),
             last_edit: None,
@@ -1308,37 +1310,126 @@ impl App {
     pub fn in_confirm_mode(&self) -> bool {
         self.overlays.confirm().is_some()
     }
+    /// Action-specific labels for the active [`ConfirmAction`]:
+    /// `(confirm_button_label, optional_save_and_continue_button_label)`.
+    pub(crate) fn confirm_button_labels(&self) -> Option<(&'static str, Option<&'static str>)> {
+        let action = self.overlays.confirm()?;
+        let untitled = self.doc.is_untitled();
+        let dirty = self.dirty();
+        Some(match action {
+            ConfirmAction::Quit if dirty => (
+                "Discard & Quit",
+                Some(if untitled {
+                    "Save As…"
+                } else {
+                    "Save & Quit"
+                }),
+            ),
+            ConfirmAction::Quit => ("Quit", None),
+            ConfirmAction::New(_) if dirty => (
+                "Discard & New",
+                Some(if untitled { "Save As…" } else { "Save & New" }),
+            ),
+            ConfirmAction::New(_) => ("New Project", None),
+            ConfirmAction::Open(_) if dirty => (
+                "Discard & Open",
+                Some(if untitled {
+                    "Save As…"
+                } else {
+                    "Save & Open"
+                }),
+            ),
+            ConfirmAction::Open(_) => ("Open", None),
+            ConfirmAction::ImportExternal(_) if dirty => (
+                "Discard & Import",
+                Some(if untitled {
+                    "Save As…"
+                } else {
+                    "Save & Import"
+                }),
+            ),
+            ConfirmAction::ImportExternal(_) => ("Import", None),
+            ConfirmAction::LoadTake(_) if dirty => (
+                "Discard & Load",
+                Some(if untitled {
+                    "Save As…"
+                } else {
+                    "Save & Load"
+                }),
+            ),
+            ConfirmAction::LoadTake(_) => ("Load Take", None),
+            ConfirmAction::DeleteChannel(_)
+            | ConfirmAction::DeleteEffect(_)
+            | ConfirmAction::DeleteNode(_)
+            | ConfirmAction::DeleteLane(_)
+            | ConfirmAction::DeleteSection(_)
+            | ConfirmAction::DeleteInstrument(_) => ("Delete", None),
+            ConfirmAction::DiscardTake => ("Discard Take", None),
+            ConfirmAction::ClearMidiMappings => ("Clear All", None),
+            ConfirmAction::SwitchMidiProfile(_) => ("Switch", None),
+        })
+    }
+
     pub fn confirm_prompt(&self) -> Option<(&'static str, String)> {
         let action = self.overlays.confirm()?;
         Some(match action {
             ConfirmAction::Quit if self.dirty() && self.doc.is_untitled() => (
                 "UNSAVED MATERIAL",
-                "s save as · y / Enter discard and quit · Esc cancel".into(),
+                "Unsaved changes in this untitled project will be lost.\nChoose Save As… to keep your work before quitting."
+                    .into(),
             ),
             ConfirmAction::Quit if self.dirty() => (
                 "UNSAVED MATERIAL",
-                "s save & quit · y / Enter discard and quit · Esc cancel".into(),
+                "Unsaved changes will be lost.\nSave before quitting, or discard them?".into(),
             ),
-            ConfirmAction::Quit => ("QUIT CADENCE", "y / Enter quit · Esc cancel".into()),
-            ConfirmAction::New(_) => (
+            ConfirmAction::Quit => ("QUIT CADENCE", "Quit Cadence now?".into()),
+            ConfirmAction::New(_) if self.dirty() && self.doc.is_untitled() => (
                 "UNSAVED MATERIAL",
-                "y / Enter discard and start new · Esc cancel".into(),
+                "Unsaved changes in this untitled project will be lost.\nChoose Save As… before starting a new project."
+                    .into(),
             ),
-            ConfirmAction::Open(_) => (
+            ConfirmAction::New(_) if self.dirty() => (
                 "UNSAVED MATERIAL",
-                "y / Enter discard and open · Esc cancel".into(),
+                "Unsaved changes will be lost.\nSave before starting a new project, or discard them?"
+                    .into(),
             ),
+            ConfirmAction::New(_) => ("NEW PROJECT", "Start a fresh blank project?".into()),
+            ConfirmAction::Open(_) if self.dirty() && self.doc.is_untitled() => (
+                "UNSAVED MATERIAL",
+                "Unsaved changes in this untitled project will be lost.\nChoose Save As… before opening another project."
+                    .into(),
+            ),
+            ConfirmAction::Open(_) if self.dirty() => (
+                "UNSAVED MATERIAL",
+                "Unsaved changes will be lost.\nSave before opening another project, or discard them?"
+                    .into(),
+            ),
+            ConfirmAction::Open(_) => ("OPEN PROJECT", "Open the selected project?".into()),
             ConfirmAction::ImportExternal(path) => {
                 let label = cadence_formats::find_import_format_for_path(path)
                     .map_or("external song", |spec| spec.label);
-                (
-                    "UNSAVED MATERIAL",
-                    format!("y / Enter discard and import {label} · Esc cancel"),
-                )
+                let msg = if self.dirty() && self.doc.is_untitled() {
+                    format!("Unsaved changes in this untitled project will be lost.\nChoose Save As… before importing {label}.")
+                } else if self.dirty() {
+                    format!("Unsaved changes will be lost.\nSave before importing {label}, or discard them?")
+                } else {
+                    format!("Import {label} into a new project?")
+                };
+                ("UNSAVED MATERIAL", msg)
             }
+            ConfirmAction::LoadTake(_) if self.dirty() && self.doc.is_untitled() => (
+                "UNSAVED TAKE",
+                "Unsaved changes in this untitled project will be lost.\nChoose Save As… before loading this take."
+                    .into(),
+            ),
+            ConfirmAction::LoadTake(_) if self.dirty() => (
+                "UNSAVED TAKE",
+                "Unsaved changes will be lost.\nSave before loading this take, or seal & load?"
+                    .into(),
+            ),
             ConfirmAction::LoadTake(_) => (
                 "UNSAVED TAKE",
-                "y / Enter seal & load new take · Esc cancel".into(),
+                "Seal the active take and load the selected take?".into(),
             ),
             ConfirmAction::DeleteChannel(_) => (
                 "DELETE CHANNEL",

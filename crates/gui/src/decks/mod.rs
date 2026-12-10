@@ -18,7 +18,7 @@ pub(crate) mod vis;
 
 use crate::chrome::{
     deck_frame_header_rect_scaled, draw_footer, draw_header, draw_split_gutter,
-    draw_tile_header_controls, draw_trail,
+    draw_tile_header_controls,
 };
 use crate::display::{DisplayList, Rect};
 use crate::hit::{ChromeHit, HitTarget};
@@ -68,9 +68,6 @@ pub fn populate_display_list_animated(
     let rects = compute_layout(frame, viewport);
 
     draw_header(dl, rects.header, &frame.chrome, frame.active_preset, theme);
-    if let Some(trail_rect) = rects.trail {
-        draw_trail(dl, trail_rect, &frame.chrome.trail, theme);
-    }
 
     let mode = if frame.overlay.is_some() {
         UiModeKind::Overlay
@@ -1289,11 +1286,13 @@ mod tests {
         assert_target_topmost(&dl, HitTarget::Overlay(OverlayHit::Search));
         assert_target_topmost(&dl, HitTarget::Overlay(OverlayHit::Row(0)));
 
-        // 6. Confirm dialog (backdrop + card + Confirm/Cancel action pills)
+        // 6. Confirm dialog (backdrop + card + Save/Discard/Cancel action pills)
         let mut confirm_frame = app.frame_view(&snap, STATUS);
         confirm_frame.overlay = Some(OverlayView::Confirm {
-            title: "Discard Changes?",
-            message: "Unsaved changes will be lost.".into(),
+            title: "UNSAVED MATERIAL",
+            message: "s save & quit · y / Enter discard and quit · Esc cancel".into(),
+            confirm_label: "Discard & Quit",
+            save_label: Some("Save & Quit"),
         });
         let dl = build_dl(&confirm_frame);
         assert_eq!(
@@ -1304,6 +1303,7 @@ mod tests {
             .hits()
             .find_target(HitTarget::Overlay(OverlayHit::Card))
             .is_some());
+        assert_target_topmost(&dl, HitTarget::Overlay(OverlayHit::ActionButton(2)));
         assert_target_topmost(&dl, HitTarget::Overlay(OverlayHit::ActionButton(0)));
         assert_target_topmost(&dl, HitTarget::Overlay(OverlayHit::ActionButton(1)));
 

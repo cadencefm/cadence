@@ -593,9 +593,8 @@ pub fn draw_header(
     });
 }
 
-const TRAIL_INDENT: &str = "  ";
-const TRAIL_SEP: &str = "  ›  ";
-const TRAIL_ELLIPSIS_PREFIX: &str = "  …  ›  ";
+const TRAIL_SEP: &str = " › ";
+const TRAIL_ELLIPSIS_PREFIX: &str = "… › ";
 
 /// Fit a breadcrumb trail on one line and return `(text, Vec<(crumb_idx, char_start, char_len)>)`.
 fn fit_trail_layout(trail: &[String], max_chars: usize) -> (String, Vec<(usize, usize, usize)>) {
@@ -614,9 +613,9 @@ fn fit_trail_layout(trail: &[String], max_chars: usize) -> (String, Vec<(usize, 
         spans
     };
 
-    let full = format!("{TRAIL_INDENT}{}", trail.join(TRAIL_SEP));
+    let full = trail.join(TRAIL_SEP);
     if full.chars().count() <= max_chars {
-        let spans = collect_spans(TRAIL_INDENT.chars().count(), 0);
+        let spans = collect_spans(0, 0);
         return (full, spans);
     }
     let prefix_chars = TRAIL_ELLIPSIS_PREFIX.chars().count();
@@ -636,13 +635,6 @@ fn fit_trail_layout(trail: &[String], max_chars: usize) -> (String, Vec<(usize, 
             format!("{TRAIL_ELLIPSIS_PREFIX}{trimmed}"),
             vec![(last_idx, prefix_chars, len)],
         )
-    } else if max_chars > TRAIL_INDENT.len() + 1 {
-        let trimmed = crate::display::trim_label(current, max_chars - TRAIL_INDENT.len());
-        let len = trimmed.chars().count();
-        (
-            format!("{TRAIL_INDENT}{trimmed}"),
-            vec![(last_idx, TRAIL_INDENT.chars().count(), len)],
-        )
     } else {
         let trimmed = crate::display::trim_label(current, max_chars);
         let len = trimmed.chars().count();
@@ -650,40 +642,63 @@ fn fit_trail_layout(trail: &[String], max_chars: usize) -> (String, Vec<(usize, 
     }
 }
 
-pub fn draw_trail(dl: &mut DisplayList, area: Rect, trail: &[String], theme: &Theme) {
-    if trail.is_empty() || area.is_empty() {
-        return;
+/// Draw clickable navigation breadcrumbs inline inside the bottom echo bar (zero vertical jump),
+/// returning the horizontal width consumed in logical pixels.
+fn draw_trail_inline(
+    dl: &mut DisplayList,
+    area: Rect,
+    trail: &[String],
+    font: f32,
+    theme: &Theme,
+) -> f32 {
+    if trail.is_empty() || area.w < 24.0 || area.h <= 0.0 {
+        return 0.0;
     }
-    dl.with_clip(area, |dl| {
-        dl.rounded(area, theme.surface.recessed, theme.radii.badge);
-        let text_rect = area.inset(6.0, 0.0);
-        let cw = theme.char_width(theme.font.small).max(1.0);
-        let max_chars = (text_rect.w / cw).floor().max(0.0) as usize;
-        let (text, spans) = fit_trail_layout(trail, max_chars);
-        if !text.is_empty() {
-            dl.text(
-                text_rect,
-                text,
-                theme.font.small,
-                false,
-                theme.text.secondary,
-                TextAlign::Left,
-            );
-            for (crumb_idx, char_start, char_len) in spans {
-                if char_len == 0 {
-                    continue;
-                }
-                let x = text_rect.x + char_start as f32 * cw;
-                let w = (char_len as f32 * cw).min((text_rect.right() - x).max(0.0));
-                if w > 0.5 {
-                    dl.push_hit_rect(
-                        Rect::new(x, area.y, w, area.h),
-                        HitTarget::Chrome(ChromeHit::TrailCrumb(crumb_idx)),
-                    );
-                }
+    let cw = theme.char_width(font).max(1.0);
+    let pad_x = theme.scale_px(6.0).max(4.0);
+    let inner_w = (area.w - pad_x * 2.0).max(0.0);
+    let max_chars = (inner_w / cw).floor().max(0.0) as usize;
+    let (text, spans) = fit_trail_layout(trail, max_chars);
+    if text.is_empty() {
+        return 0.0;
+    }
+    let text_w = (text.chars().count() as f32 * cw).min(inner_w);
+    let pill_w = (text_w + pad_x * 2.0).min(area.w);
+    let pill_rect = Rect::new(area.x, area.y, pill_w, area.h);
+    let text_rect = Rect::new(area.x + pad_x, area.y, text_w, area.h);
+
+    dl.with_clip(pill_rect, |dl| {
+        dl.panel(
+            pill_rect,
+            theme.surface.recessed,
+            theme.border.hairline,
+            theme.radii.badge,
+            1.0,
+            0.0,
+        );
+        dl.text(
+            text_rect,
+            text,
+            font,
+            false,
+            theme.text.secondary,
+            TextAlign::Left,
+        );
+        for (crumb_idx, char_start, char_len) in spans {
+            if char_len == 0 {
+                continue;
+            }
+            let x = text_rect.x + char_start as f32 * cw;
+            let w = (char_len as f32 * cw).min((text_rect.right() - x).max(0.0));
+            if w > 0.5 {
+                dl.push_hit_rect(
+                    Rect::new(x, pill_rect.y, w, pill_rect.h),
+                    HitTarget::Chrome(ChromeHit::TrailCrumb(crumb_idx)),
+                );
             }
         }
     });
+    pill_w
 }
 
 pub fn draw_footer(dl: &mut DisplayList, area: Rect, chrome: &ChromeView, theme: &Theme) {
@@ -828,33 +843,70 @@ pub fn draw_footer(dl: &mut DisplayList, area: Rect, chrome: &ChromeView, theme:
                     TextAlign::Left,
                 );
             }
-        } else if !chrome.status.is_empty() {
-            let status_text = trim_to_width(chrome.status.as_str(), mid_rect.w, font, theme);
-            if !status_text.is_empty() {
-                dl.text(
-                    mid_rect,
-                    status_text,
+        } else {
+            let show_trail =
+                chrome.trail.len() > 1 || (chrome.has_back_history && !chrome.trail.is_empty());
+            let echo_rect = if show_trail {
+                let trail_budget = if chrome.status.is_empty() {
+                    mid_rect.w
+                } else {
+                    (mid_rect.w * 0.48)
+                        .max(theme.scale_px(140.0))
+                        .min(mid_rect.w)
+                };
+                let used = draw_trail_inline(
+                    dl,
+                    Rect::new(mid_rect.x, mid_rect.y, trail_budget, mid_rect.h),
+                    &chrome.trail,
                     font,
-                    chrome.status_alert,
-                    if chrome.status_alert {
-                        theme.accent.alert
-                    } else {
-                        theme.text.secondary
-                    },
-                    TextAlign::Left,
+                    theme,
                 );
-            }
-        } else if !chrome.chain.is_empty() {
-            let chain_text = trim_to_width(chrome.chain.as_str(), mid_rect.w, font, theme);
-            if !chain_text.is_empty() {
-                dl.text(
-                    mid_rect,
-                    chain_text,
-                    font,
-                    false,
-                    theme.text.muted,
-                    TextAlign::Left,
-                );
+                if used > 0.0 {
+                    let next_x = mid_rect.x + used + gap;
+                    Rect::new(
+                        next_x,
+                        mid_rect.y,
+                        (mid_rect.right() - next_x).max(0.0),
+                        mid_rect.h,
+                    )
+                } else {
+                    mid_rect
+                }
+            } else {
+                mid_rect
+            };
+
+            if echo_rect.w >= 24.0 {
+                if !chrome.status.is_empty() {
+                    let status_text =
+                        trim_to_width(chrome.status.as_str(), echo_rect.w, font, theme);
+                    if !status_text.is_empty() {
+                        dl.text(
+                            echo_rect,
+                            status_text,
+                            font,
+                            chrome.status_alert,
+                            if chrome.status_alert {
+                                theme.accent.alert
+                            } else {
+                                theme.text.secondary
+                            },
+                            TextAlign::Left,
+                        );
+                    }
+                } else if !show_trail && !chrome.chain.is_empty() {
+                    let chain_text = trim_to_width(chrome.chain.as_str(), echo_rect.w, font, theme);
+                    if !chain_text.is_empty() {
+                        dl.text(
+                            echo_rect,
+                            chain_text,
+                            font,
+                            false,
+                            theme.text.muted,
+                            TextAlign::Left,
+                        );
+                    }
+                }
             }
         }
     });
@@ -1529,9 +1581,10 @@ mod tests {
     }
 
     #[test]
-    fn draw_trail_left_truncates_long_trails_on_one_line_with_balanced_clips() {
+    fn draw_trail_inline_left_truncates_long_trails_on_one_line_with_balanced_clips() {
         let theme = Theme::cadence_dark();
-        let small_cw = theme.char_width(theme.font.small);
+        let font = theme.font.caption;
+        let cw = theme.char_width(font);
         let long_trail: Vec<String> = vec![
             "ARRANGE".into(),
             "PLACEMENT Kick on Kick".into(),
@@ -1542,17 +1595,17 @@ mod tests {
             "PATTERN Bass".into(),
         ];
 
-        // Narrow area (360px -> 348px inner -> 50 chars): drops oldest leading crumbs from the
-        // left, prefixes `…  ›  `, retains the 2 rightmost crumbs (47 chars) on one line, and
-        // balances push_clip/pop_clip.
-        let area = Rect::new(10.0, 40.0, 360.0, 22.0);
+        // Narrow area drops oldest leading crumbs from the left, prefixes `… › `, retains
+        // the rightmost crumbs on one line, and balances push_clip/pop_clip.
+        let area = Rect::new(10.0, 40.0, 320.0, 18.0);
         let mut dl = DisplayList::new(640.0, 200.0, 1.0);
-        draw_trail(&mut dl, area, &long_trail, &theme);
+        let used = draw_trail_inline(&mut dl, area, &long_trail, font, &theme);
+        assert!(used > 0.0 && used <= area.w + 0.01);
         assert_eq!(dl.current_clip(), dl.viewport);
         assert_eq!(dl.base.texts.len(), 1);
         let run = &dl.base.texts[0];
         assert!(
-            run.text.starts_with("  …  ›  "),
+            run.text.starts_with("… › "),
             "expected left-truncated prefix, got {:?}",
             run.text
         );
@@ -1567,20 +1620,20 @@ mod tests {
             run.text
         );
         assert!(
-            run.text.chars().count() as f32 * small_cw <= run.rect.w,
+            run.text.chars().count() as f32 * cw <= run.rect.w + 0.5,
             "trail text ({:?}) must fit on a single line inside {:.1}px",
             run.text,
             run.rect.w
         );
-        assert_eq!(run.clip, area.inset(6.0, 0.0));
 
         // Very narrow area where even the single current crumb overflows trims cleanly with `…`.
-        let tight = Rect::new(10.0, 40.0, 140.0, 22.0);
+        let tight = Rect::new(10.0, 40.0, 120.0, 18.0);
         let mut tight_dl = DisplayList::new(640.0, 200.0, 1.0);
-        draw_trail(
+        draw_trail_inline(
             &mut tight_dl,
             tight,
             &["PATTERN Extremely Long Arpeggio Lead".into()],
+            font,
             &theme,
         );
         assert_eq!(tight_dl.current_clip(), tight_dl.viewport);
@@ -1592,21 +1645,22 @@ mod tests {
             tight_run.text
         );
         assert!(
-            tight_run.text.chars().count() as f32 * small_cw <= tight_run.rect.w,
+            tight_run.text.chars().count() as f32 * cw <= tight_run.rect.w + 0.5,
             "trimmed single crumb must fit on one line"
         );
 
         // Wide area renders the full trail untruncated.
-        let wide = Rect::new(10.0, 40.0, 1000.0, 22.0);
+        let wide = Rect::new(10.0, 40.0, 1000.0, 18.0);
         let mut wide_dl = DisplayList::new(1200.0, 200.0, 1.0);
-        draw_trail(
+        draw_trail_inline(
             &mut wide_dl,
             wide,
             &["ARRANGE".into(), "PATTERN Kick".into()],
+            font,
             &theme,
         );
         assert_eq!(wide_dl.current_clip(), wide_dl.viewport);
-        assert_eq!(wide_dl.base.texts[0].text, "  ARRANGE  ›  PATTERN Kick");
+        assert_eq!(wide_dl.base.texts[0].text, "ARRANGE › PATTERN Kick");
     }
 
     fn busy_chrome_view() -> ChromeView {

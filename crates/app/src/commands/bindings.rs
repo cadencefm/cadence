@@ -717,7 +717,7 @@ pub(crate) fn resolve_song_props_binding(
 }
 
 pub(crate) const CONFIRM_BINDINGS: &[ScopedBinding<Unscoped, ConfirmVerb>] = &[
-    ubind(ch('s'), ConfirmVerb::SaveAndQuit, false),
+    ubind(ch('s'), ConfirmVerb::SaveAndContinue, false),
     ubind(ch('y'), ConfirmVerb::Confirm, false),
     ubind(KeyCode::Enter, ConfirmVerb::Confirm, false),
 ];

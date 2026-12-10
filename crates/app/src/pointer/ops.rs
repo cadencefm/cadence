@@ -1319,7 +1319,12 @@ impl App {
                 self.close_radial();
                 Ok(Outcome::default())
             }
-            ActiveOverlay::FileHub(_) | ActiveOverlay::SongProperties(_) => {
+            ActiveOverlay::FileHub(_) => {
+                self.pending_confirm_action = None;
+                self.overlays.pop();
+                Ok(Outcome::default())
+            }
+            ActiveOverlay::SongProperties(_) => {
                 self.overlays.pop();
                 Ok(Outcome::default())
             }
@@ -1846,13 +1851,16 @@ impl App {
         match self.overlays.top() {
             Some(ActiveOverlay::Confirm(action)) => {
                 let act = action.clone();
-                if index == 0 {
-                    self.handle_confirm_overlay(
+                match index {
+                    0 => self.handle_confirm_overlay(
                         act,
                         KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
-                    )
-                } else {
-                    self.dismiss_active_overlay()
+                    ),
+                    2 => self.handle_confirm_overlay(
+                        act,
+                        KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE),
+                    ),
+                    _ => self.dismiss_active_overlay(),
                 }
             }
             Some(ActiveOverlay::Workflow { .. }) => {

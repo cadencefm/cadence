@@ -19,19 +19,26 @@ pub fn draw_output(dl: &mut DisplayList, area: Rect, view: &OutputDeckView, them
     } else {
         theme.accent.routing
     };
+    let right_badge = if view.clipped {
+        Some("!CLIP")
+    } else if view.hot {
+        Some("HOT")
+    } else {
+        None
+    };
     let inner = draw_deck_frame(
         dl,
         area,
         &DeckFrameSpec {
             title: view.title,
-            right_badge: Some("G → E → 5 hide · T → S → F clear clips"),
+            right_badge,
             accent: frame_accent,
             focused: false,
             mode: UiModeKind::Normal,
         },
         theme,
     );
-    if inner.w < 120.0 || inner.h < 28.0 {
+    if inner.w < 120.0 || inner.h < 22.0 {
         return;
     }
 
@@ -77,16 +84,25 @@ pub fn draw_output(dl: &mut DisplayList, area: Rect, view: &OutputDeckView, them
         // Right stereo VU meters on -60..+6 dBFS scale: L/R peak + inner RMS + peak-hold +
         // pre-fader input ticks + live stereo phase correlation bar (-1..+1).
         let show_corr = meter_area.h >= 34.0;
-        let meter_block_h = if meter_area.h >= 62.0 {
-            38.0
-        } else {
-            (meter_area.h - 18.0).clamp(20.0, 36.0)
-        };
         let lbl_w = 14.0;
-        let readout_w = 72.0;
+        let readout_w = theme.scale_px(72.0).max(66.0);
         let track_x = meter_area.x + lbl_w + 3.0;
         let track_w = (meter_area.w - lbl_w - readout_w - 8.0).max(32.0);
-        let meter_rect = Rect::new(track_x, meter_area.y, track_w, meter_block_h);
+        let show_ruler = meter_area.h >= 62.0 && (track_w - 2.0) >= 110.0;
+        let ruler_h = if show_ruler { 13.0 } else { 0.0 };
+        let status_gap = if show_ruler { 0.0 } else { 3.0 };
+        let show_status = meter_area.h >= 50.0;
+        let status_h = if show_status { 16.0 } else { 0.0 };
+        let extra_h = ruler_h + status_gap + status_h;
+        let max_meter_h = theme.scale_px(64.0).max(52.0);
+        let meter_block_h = if meter_area.h >= 62.0 {
+            (meter_area.h - extra_h).clamp(38.0, max_meter_h)
+        } else {
+            (meter_area.h - extra_h).clamp(20.0, 38.0)
+        };
+        let total_block_h = meter_block_h + extra_h;
+        let block_y = meter_area.y + ((meter_area.h - total_block_h) * 0.5).max(0.0);
+        let meter_rect = Rect::new(track_x, block_y, track_w, meter_block_h);
 
         let corr = if view.observed && view.stereo_correlation.is_finite() {
             view.stereo_correlation.clamp(-1.0, 1.0)
@@ -184,7 +200,6 @@ pub fn draw_output(dl: &mut DisplayList, area: Rect, view: &OutputDeckView, them
         }
 
         let inner_track = meter_rect.inset(1.0, 0.0);
-        let show_ruler = meter_area.h >= 62.0 && inner_track.w >= 110.0;
         if show_ruler {
             let ruler_y = meter_rect.bottom() + 1.0;
             let font_sz = theme.font.nano.max(theme.font.small - 2.5);

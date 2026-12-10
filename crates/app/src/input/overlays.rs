@@ -370,57 +370,66 @@ impl App {
             return Ok(Outcome::default());
         }
         match binding.verb {
-            ConfirmVerb::SaveAndQuit => {
-                if !(matches!(action, ConfirmAction::Quit) && self.dirty()) {
+            ConfirmVerb::SaveAndContinue => {
+                let supports_save = matches!(
+                    action,
+                    ConfirmAction::Quit
+                        | ConfirmAction::New(_)
+                        | ConfirmAction::Open(_)
+                        | ConfirmAction::ImportExternal(_)
+                        | ConfirmAction::LoadTake(_)
+                );
+                if !(supports_save && self.dirty()) {
                     return Ok(Outcome::default());
                 }
                 self.overlays.take_confirm();
                 if self.doc.is_untitled() {
+                    self.pending_confirm_action = Some(action);
                     self.open_file_hub(FileHubTab::Save);
+                    self.status = "Choose a save path before continuing".into();
                     return Ok(Outcome::default());
                 }
                 let mut out = self.apply(Action::Save {
                     path: self.doc.save_path().clone(),
                 })?;
-                out.quit = true;
+                let next = self.execute_confirmed_action(action)?;
+                out.merge(next);
                 Ok(out)
             }
             ConfirmVerb::Confirm => {
                 self.overlays.take_confirm();
-                match action {
-                    ConfirmAction::Quit => Ok(Outcome {
-                        quit: true,
-                        discard_recovery: true,
-                        ..Outcome::default()
-                    }),
-                    ConfirmAction::New(title) => self.apply(Action::New { title }),
-                    ConfirmAction::Open(path) => self.apply(Action::Load { path }),
-                    ConfirmAction::ImportExternal(path) => {
-                        self.apply(Action::ImportExternal { path })
-                    }
-                    ConfirmAction::LoadTake(path) => {
-                        let out = self.apply(Action::LoadTake { path })?;
-                        self.overlays.take_file_hub();
-                        Ok(out)
-                    }
-                    ConfirmAction::DeleteChannel(channel) => {
-                        self.apply(Action::DeleteChannel { channel })
-                    }
-                    ConfirmAction::DeleteEffect(device) => {
-                        self.apply(Action::DeleteEffect { device })
-                    }
-                    ConfirmAction::DeleteNode(node) => self.delete_node_safe(node),
-                    ConfirmAction::DeleteLane(lane) => self.delete_lane_safe(lane),
-                    ConfirmAction::DeleteSection(section) => self.delete_section_confirmed(section),
-                    ConfirmAction::DeleteInstrument(instrument) => {
-                        self.apply(Action::DeleteInstrument { instrument })
-                    }
-                    ConfirmAction::DiscardTake => self.apply(Action::DiscardTake),
-                    ConfirmAction::ClearMidiMappings => Ok(self.clear_user_midi_mappings()),
-                    ConfirmAction::SwitchMidiProfile(target_id) => {
-                        Ok(self.apply_builtin_midi_profile(&target_id, true))
-                    }
-                }
+                self.execute_confirmed_action(action)
+            }
+        }
+    }
+
+    pub(crate) fn execute_confirmed_action(&mut self, action: ConfirmAction) -> Result<Outcome> {
+        match action {
+            ConfirmAction::Quit => Ok(Outcome {
+                quit: true,
+                discard_recovery: true,
+                ..Outcome::default()
+            }),
+            ConfirmAction::New(title) => self.apply(Action::New { title }),
+            ConfirmAction::Open(path) => self.apply(Action::Load { path }),
+            ConfirmAction::ImportExternal(path) => self.apply(Action::ImportExternal { path }),
+            ConfirmAction::LoadTake(path) => {
+                let out = self.apply(Action::LoadTake { path })?;
+                self.overlays.take_file_hub();
+                Ok(out)
+            }
+            ConfirmAction::DeleteChannel(channel) => self.apply(Action::DeleteChannel { channel }),
+            ConfirmAction::DeleteEffect(device) => self.apply(Action::DeleteEffect { device }),
+            ConfirmAction::DeleteNode(node) => self.delete_node_safe(node),
+            ConfirmAction::DeleteLane(lane) => self.delete_lane_safe(lane),
+            ConfirmAction::DeleteSection(section) => self.delete_section_confirmed(section),
+            ConfirmAction::DeleteInstrument(instrument) => {
+                self.apply(Action::DeleteInstrument { instrument })
+            }
+            ConfirmAction::DiscardTake => self.apply(Action::DiscardTake),
+            ConfirmAction::ClearMidiMappings => Ok(self.clear_user_midi_mappings()),
+            ConfirmAction::SwitchMidiProfile(target_id) => {
+                Ok(self.apply_builtin_midi_profile(&target_id, true))
             }
         }
     }

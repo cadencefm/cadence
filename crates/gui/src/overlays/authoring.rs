@@ -447,6 +447,8 @@ pub(super) fn draw_confirm(
     rect: Rect,
     title: &str,
     message: &str,
+    confirm_label: &str,
+    save_label: Option<&str>,
     theme: &Theme,
 ) {
     let inner = draw_modal_sheet(dl, rect, title, theme.accent.alert, theme);
@@ -457,10 +459,12 @@ pub(super) fn draw_confirm(
         let max_small_chars = ((inner.w - 4.0) / theme.char_width(theme.font.small))
             .floor()
             .max(20.0) as usize;
+        let line0_h = theme.scale_px(24.0).max(20.0);
+        let line_step = theme.scale_px(20.0).max(16.0);
         let lines: Vec<&str> = message.lines().collect();
         if let Some(first) = lines.first() {
             dl.text(
-                Rect::new(inner.x, inner.y + 6.0, inner.w, 24.0),
+                Rect::new(inner.x, inner.y + 4.0, inner.w, line0_h),
                 trim_label(first, max_body_chars),
                 theme.font.body,
                 lines.len() > 1,
@@ -470,7 +474,12 @@ pub(super) fn draw_confirm(
         }
         for (idx, line) in lines.iter().skip(1).take(2).enumerate() {
             dl.text(
-                Rect::new(inner.x, inner.y + 34.0 + idx as f32 * 20.0, inner.w, 18.0),
+                Rect::new(
+                    inner.x,
+                    inner.y + 8.0 + line0_h + idx as f32 * line_step,
+                    inner.w,
+                    line_step,
+                ),
                 trim_label(line, max_small_chars),
                 theme.font.small,
                 false,
@@ -478,13 +487,104 @@ pub(super) fn draw_confirm(
                 TextAlign::Left,
             );
         }
-        draw_sheet_footer_actions(
-            dl,
-            inner,
-            "y / Enter confirm  ·  Esc cancel",
-            Some(("Confirm", theme.accent.alert)),
-            theme,
+
+        // Bottom action row: [Save & …] (optional emerald primary), [Discard / Delete] (alert), [Cancel] (neutral).
+        let foot_h = theme.scale_px(24.0).max(22.0);
+        let foot_y = inner.bottom() - foot_h;
+        let cw = theme.char_width(theme.font.small);
+        let btn_pad = theme.scale_px(22.0).max(18.0);
+        let gap = theme.scale_px(8.0).max(6.0);
+
+        let cancel_w = ("Cancel".len() as f32 * cw + btn_pad).max(theme.scale_px(68.0));
+        let confirm_w =
+            (confirm_label.chars().count() as f32 * cw + btn_pad).max(theme.scale_px(76.0));
+        let save_w = save_label
+            .map(|lbl| (lbl.chars().count() as f32 * cw + btn_pad).max(theme.scale_px(82.0)))
+            .unwrap_or(0.0);
+
+        let mut right_x = inner.right();
+
+        // 1. Cancel (far right, ActionButton(1))
+        let cancel_rect = Rect::new(right_x - cancel_w, foot_y, cancel_w, foot_h);
+        dl.panel(
+            cancel_rect,
+            theme.surface.recessed,
+            theme.border.subtle,
+            theme.radii.badge,
+            1.0,
+            0.0,
         );
+        dl.text(
+            cancel_rect,
+            "Cancel",
+            theme.font.small,
+            false,
+            theme.text.secondary,
+            TextAlign::Center,
+        );
+        dl.push_hit_rect(cancel_rect, HitTarget::Overlay(OverlayHit::ActionButton(1)));
+        right_x = cancel_rect.x - gap;
+
+        // 2. Destructive / confirm button (ActionButton(0))
+        let confirm_rect = Rect::new(right_x - confirm_w, foot_y, confirm_w, foot_h);
+        let (ok_bg, ok_bdr, ok_fg) = theme.pill_colors(theme.accent.alert, save_label.is_none());
+        dl.panel(
+            confirm_rect,
+            ok_bg,
+            ok_bdr,
+            theme.radii.badge,
+            1.1,
+            if save_label.is_none() { 0.16 } else { 0.08 },
+        );
+        dl.text(
+            confirm_rect,
+            confirm_label,
+            theme.font.small,
+            true,
+            ok_fg,
+            TextAlign::Center,
+        );
+        dl.push_hit_rect(
+            confirm_rect,
+            HitTarget::Overlay(OverlayHit::ActionButton(0)),
+        );
+        right_x = confirm_rect.x - gap;
+
+        // 3. Optional Save & Continue button (ActionButton(2), emerald recommended primary)
+        if let Some(lbl) = save_label {
+            let save_rect = Rect::new(right_x - save_w, foot_y, save_w, foot_h);
+            let (s_bg, s_bdr, s_fg) = theme.pill_colors(theme.accent.playhead, true);
+            dl.panel(save_rect, s_bg, s_bdr, theme.radii.badge, 1.2, 0.18);
+            dl.text(
+                save_rect,
+                lbl,
+                theme.font.small,
+                true,
+                s_fg,
+                TextAlign::Center,
+            );
+            dl.push_hit_rect(save_rect, HitTarget::Overlay(OverlayHit::ActionButton(2)));
+            right_x = save_rect.x - gap;
+        }
+
+        // Left key hint if enough room remains
+        let hint = if save_label.is_some() {
+            "S save · Y discard · Esc cancel"
+        } else {
+            "Y/Enter confirm · Esc cancel"
+        };
+        let hint_w = (right_x - inner.x).max(0.0);
+        if hint_w >= theme.scale_px(96.0) {
+            let max_hint = (hint_w / cw).floor().max(8.0) as usize;
+            dl.text(
+                Rect::new(inner.x, foot_y, hint_w, foot_h),
+                trim_label(hint, max_hint),
+                theme.font.small,
+                true,
+                theme.accent.warning_key,
+                TextAlign::Left,
+            );
+        }
     });
 }
 

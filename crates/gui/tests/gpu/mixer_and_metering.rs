@@ -459,5 +459,28 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
             &dark,
             0.25,
         );
+
+        // 5. Compact bottom Output monitor strip + 3-button dirty Confirm dialog.
+        auto_app
+            .apply(Action::SetMonitor { visible: true })
+            .unwrap();
+        let fv_out = auto_app.frame_view(&auto_snap, STATUS);
+        render_checked(gpu, "output-compact-strip-dark.png", &fv_out, &dark, 0.20);
+        let _ = auto_app.request_quit();
+        let fv_confirm = auto_app.frame_view(&auto_snap, STATUS);
+        assert!(matches!(
+            fv_confirm.overlay,
+            Some(cadence_app::view::OverlayView::Confirm {
+                save_label: Some(_),
+                ..
+            })
+        ));
+        render_checked(
+            gpu,
+            "confirm-3button-dirty-dark.png",
+            &fv_confirm,
+            &dark,
+            0.15,
+        );
     });
 }

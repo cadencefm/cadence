@@ -319,5 +319,14 @@
   - Remove remaining inline `right_hint` keyboard shortcut strings from `Devices` and `Sample` deck bars to align 100% with `docs/DESIGN_SYSTEM.md` §2.2.
 - [ ] **Preserve Selection Across `Undo` → `Redo` of Newly Created Material/Placements (`crates/app/src/document.rs`, `crates/app/src/state.rs`):**
   - Record pre/post selection hints on undo entries so `Undo` followed by `Redo` of a newly created pattern or placement re-selects the restored entity cleanly.
+- [x] **Output Deck Minimum Resize Floor, Meter Vertical Fit & Header Cleanup (`crates/app/src/layout.rs:10`, `crates/gui/src/decks/output.rs`):**
+  - Lowered `MIN_SPLIT_RATIO` / `MAX_SPLIT_RATIO` to `0.08..=0.92` and `DeckKind::Output` default split ratio to `0.87` (~104px compact strip) so Output shrinks cleanly below `90px`, vertically scaled & centered the stereo VU meter + phase correlation + ruler block inside `meter_area`, auto-unzoomed when showing Output, and retired the stale `"G → E → 5 hide · T → S → F clear clips"` header text.
+- [x] **Zero-Reflow Breadcrumb Navigation (`crates/gui/src/layout.rs`, `crates/gui/src/chrome.rs`):**
+  - Removed the dynamic `trail_h` vertical splice above the BSP workspace so tiles never shift vertically during navigation, and embedded clickable inline trail crumbs (`ChromeHit::TrailCrumb`) directly inside the single-row bottom echo bar.
+- [x] **Three-Button Dirty `Confirm` (`Save & Continue` / `Discard` / `Cancel`) & Suspended Sheet Restore (`crates/app/src/input/overlays.rs`, `crates/app/src/apply/session.rs`, `crates/app/src/view/overlays.rs`, `crates/gui/src/overlays/authoring.rs`):**
+  - Upgraded `OverlayView::Confirm` across all dirty guards (`Quit`, `New`, `Open`, `ImportExternal`, `LoadTake`) with 3 clickable action-specific buttons (`Save & …` / `Save As…`, `Discard & …`, `Cancel`), `pending_confirm_action` auto-continuation after untitled Save As (cleared cleanly on Cancel/Esc), preserved underlying `FileHub` on Confirm Cancel via `OverlayStack`, and scaled all centered modal frames via `theme.scale_px(...)`.
+- [ ] **Modal Sheet Consolidation & Preview Safety (`crates/gui/src/overlays/mod.rs`, `crates/app/src/browser.rs`):**
+  - Unify Earned-Split (`SinglePane` vs `SplitPane`) sheet chrome & wrapped subtitles across remaining Tier 2/3 modals, add revision-guarded `PreviewSession` rollback safety on sample/preset browsers, and deduplicate transient status/recovery notifications.
+
 
 

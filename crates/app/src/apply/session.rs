@@ -104,10 +104,16 @@ impl App {
         self.record_recent_project(&path);
         self.maybe_persist_config();
         self.status = format!("Saved {}", path.display());
-        Ok(Outcome {
+        let mut out = Outcome {
             samples_changed: base_changed || bindings_changed,
             ..Outcome::default()
-        })
+        };
+        if let Some(pending) = self.pending_confirm_action.take() {
+            self.overlays.take_file_hub();
+            let next = self.execute_confirmed_action(pending)?;
+            out.merge(next);
+        }
+        Ok(out)
     }
 
     pub(super) fn apply_load(&mut self, path: PathBuf) -> Result<Outcome> {

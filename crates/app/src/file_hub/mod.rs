@@ -599,6 +599,7 @@ impl App {
                     self.warm_file_hub_preview(hub);
                     return Ok(Outcome::default());
                 }
+                self.pending_confirm_action = None;
                 self.close_modal();
                 return Ok(Outcome::default());
             }

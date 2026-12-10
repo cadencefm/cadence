@@ -472,7 +472,7 @@ pub(crate) enum SongPropsVerb {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum ConfirmVerb {
-    SaveAndQuit,
+    SaveAndContinue,
     Confirm,
 }
 

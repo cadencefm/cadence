@@ -7,9 +7,9 @@ use cadence_core::material::Id;
 use cadence_core::mixer::ChannelRef;
 
 /// Minimum allowed fraction for either child of a split node.
-pub const MIN_SPLIT_RATIO: f32 = 0.16;
+pub const MIN_SPLIT_RATIO: f32 = 0.08;
 /// Maximum allowed fraction for either child of a split node.
-pub const MAX_SPLIT_RATIO: f32 = 0.84;
+pub const MAX_SPLIT_RATIO: f32 = 0.92;
 /// Maximum number of tiles allowed simultaneously in one workspace.
 pub const MAX_TILES: usize = 12;
 
@@ -1071,7 +1071,7 @@ impl Layout {
             SplitAxis::Horizontal
         };
         let ratio = if deck.kind == DeckKind::Output {
-            0.78
+            0.87
         } else {
             0.72
         };
