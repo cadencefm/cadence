@@ -24,5 +24,6 @@
 
 # Engineering
 
+- [Design System](DESIGN_SYSTEM.md)
 - [Design Decisions](design-decisions.md)
 - [Verification & Testing](verification.md)

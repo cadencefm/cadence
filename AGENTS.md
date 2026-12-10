@@ -22,6 +22,7 @@ Read this before designing, editing, or reviewing code in this repository.
   - **Zero duplicated DSP/UI math:** Views (`crates/app/src/view/`) call `cadence_core::dsp::*` directly and resolve live modulation/Macros exclusively through `view/live_params.rs` (matching exact compiler precedence).
   - **Unified parameter handling:** Route `ParamAddress` resolution, parsing, formatting, and nudging through `crates/app/src/param_ops.rs`.
 - **`crates/gui` (`cadence-gui`):** Pure `wgpu`/`winit` GPU renderer consuming `FrameView`.
+  - **Design System compliance:** Follow [`docs/DESIGN_SYSTEM.md`](docs/DESIGN_SYSTEM.md) for visual hierarchy (quiet neutral resting hairlines vs active/signal color), chrome budgets, `Slug` GPU text, `1.0×` `ui_scale` scaling (`theme.scale_px` / `UiMetrics`), widget anatomy, and zero-modal creation rules. Raise any justified exception for explicit discussion rather than silently drifting.
   - **Zero hardcoded RGBA outside `crates/gui/src/theme.rs`:** All colors come from `&Theme`.
   - **Painter's order:** Emit quads and curves into the single ordered `DisplayList` (`Vec<DrawCmd>`) with balanced `push_clip`/`pop_clip`.
 - **`src/` (`cadence` host binary):** Owns CLI, OS I/O, native file dialogs, audio/MIDI host bridge, and control socket.
@@ -46,5 +47,5 @@ Run all applicable gates after your final edit and report exact results:
 4. `cargo test -p cadence-engine --lib` (debug stack safety)
 5. `cargo test --workspace` (all unit, integration, and headless GPU suites)
 6. `cargo test --release --test audio_invariants` (required whenever touching `core`, `engine`, or `examples`)
-7. Visually inspect regenerated Metal GPU PNGs via `read_file` whenever modifying GUI rendering or layouts.
+7. Visually inspect regenerated Metal GPU PNGs via `read_file` whenever modifying GUI rendering or layouts (verifying `docs/DESIGN_SYSTEM.md` compliance across `85%`, `100%`, and `150%` `ui_scale` when changing chrome or layout metrics).
 8. Include **`### Smells / Follow-ups Spotted`** (or explicitly state `None spotted`) in every `[done]` report.
