@@ -740,7 +740,7 @@ impl App {
                             if self.dirty() {
                                 self.open_confirm_overlay(ConfirmAction::New(None));
                                 self.status =
-                                    "Unsaved changes · y / Enter discard and start new · Esc cancel"
+                                    "Unsaved changes · s save · y discard & new · Esc cancel"
                                         .into();
                                 return Ok(Outcome::default());
                             }

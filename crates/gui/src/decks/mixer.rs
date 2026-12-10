@@ -700,10 +700,11 @@ fn draw_routing_gutter(
             }
         }
 
-        let draw_cable = |dl: &mut DisplayList,
-                          link: RoutingLink,
-                          lane_idx: usize,
-                          highlighted: bool| {
+        let mut drawn_send_pills: Vec<Rect> = Vec::new();
+        let mut draw_cable = |dl: &mut DisplayList,
+                              link: RoutingLink,
+                              lane_idx: usize,
+                              highlighted: bool| {
             let (Some(src_loc), Some(dst_loc)) = (resolve_loc(link.src), resolve_loc(link.dst))
             else {
                 return;
@@ -777,22 +778,37 @@ fn draw_routing_gutter(
                 RoutingLinkKind::Send { amount, .. } => {
                     draw_dashed_polyline(dl, &pts_arr, width, col, 5.0, 3.0, emissive);
                     if highlighted && (x1 - x0).abs() >= 48.0 {
-                        let mid = eval_cubic_bezier(p0, c1, c2, p3, 0.5);
                         let lbl = format!("{:.0}%", amount * 100.0);
                         let pfont = (theme.font.caption - 1.5).max(8.0);
                         let pw = (lbl.len() as f32 * theme.char_width(pfont) + 8.0).max(24.0);
                         let ph = 12.0;
-                        let pr = Rect::new(
-                            (mid[0] - pw * 0.5)
-                                .clamp(area.x + 2.0, (area.right() - pw - 2.0).max(area.x + 2.0)),
-                            (mid[1] - ph * 0.5)
-                                .clamp(area.y + 4.0, (area.bottom() - ph - 1.0).max(area.y + 4.0)),
-                            pw,
-                            ph,
-                        );
-                        let (pbg, pbdr, pfg) = theme.pill_colors(base_col, false);
-                        dl.panel(pr, pbg, pbdr, theme.radii.badge, 0.8, 0.0);
-                        dl.text(pr, lbl, pfont, true, pfg, TextAlign::Center);
+                        let candidate_ts = [0.50_f32, 0.36, 0.64, 0.26, 0.74];
+                        let chosen = candidate_ts.iter().find_map(|&t| {
+                            let pt = eval_cubic_bezier(p0, c1, c2, p3, t);
+                            let pr = Rect::new(
+                                (pt[0] - pw * 0.5).clamp(
+                                    area.x + 2.0,
+                                    (area.right() - pw - 2.0).max(area.x + 2.0),
+                                ),
+                                (pt[1] - ph * 0.5).clamp(
+                                    area.y + 4.0,
+                                    (area.bottom() - ph - 1.0).max(area.y + 4.0),
+                                ),
+                                pw,
+                                ph,
+                            );
+                            let padded = pr.expand(2.0);
+                            (!drawn_send_pills
+                                .iter()
+                                .any(|other| !other.intersect(padded).is_empty()))
+                            .then_some(pr)
+                        });
+                        if let Some(pr) = chosen {
+                            let (pbg, pbdr, pfg) = theme.pill_colors(base_col, false);
+                            dl.panel(pr, pbg, pbdr, theme.radii.badge, 0.8, 0.0);
+                            dl.text(pr, lbl, pfont, true, pfg, TextAlign::Center);
+                            drawn_send_pills.push(pr);
+                        }
                     }
                 }
                 RoutingLinkKind::Duck => {

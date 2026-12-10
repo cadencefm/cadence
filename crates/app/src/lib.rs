@@ -2002,12 +2002,16 @@ impl App {
         self.follow
             .set_enabled(cfg.default_follow == FollowMode::Active);
         let _ = self.set_take_armed(cfg.auto_record_takes);
+        let prev_status = self.status.clone();
         if cfg.default_preset != 1 {
             self.apply_layout_preset(cfg.default_preset);
         }
-        let _ = self.apply(Action::SetMonitor {
-            visible: cfg.show_output_monitor,
-        });
+        if cfg.show_output_monitor {
+            self.set_output_visible(true);
+        } else {
+            self.set_output_visible(false);
+        }
+        self.status = prev_status;
         self.view_state.tips = cfg.show_key_hints;
     }
 

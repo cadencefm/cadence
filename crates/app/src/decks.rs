@@ -445,6 +445,9 @@ impl App {
             .selected_instrument
             .map(|id| Deck::new(DeckKind::Instrument, Target::Instrument(id)));
         self.layout = Layout::from_preset(preset, pat_deck, inst_deck);
+        if preset == WorkspacePreset::SongMap {
+            self.sync_graph_cursors_from_selection();
+        }
         self.load_focused();
         self.sync_view();
         self.suppress_cross_deck_hover_on_focus();

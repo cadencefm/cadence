@@ -1162,7 +1162,7 @@ impl App {
             if can_fork_pass {
                 petals.push(RadialPetal::action(
                     'v',
-                    "Fork This Pass Only (Δ)",
+                    "Fork Pass",
                     RadialCommand::OwnSectionBlock {
                         placement_id,
                         start_step,
@@ -1173,7 +1173,7 @@ impl App {
             } else {
                 petals.push(RadialPetal::action(
                     'v',
-                    "Revert to Shared (§)",
+                    "Revert Shared",
                     RadialCommand::RevertSectionBlock { placement_id },
                     Some("§ SYNC".into()),
                     false,

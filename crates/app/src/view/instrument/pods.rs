@@ -281,23 +281,36 @@ fn module_card_subtitle(module: &RackModule) -> String {
     }
 }
 
-fn strip_redundant_module_prefix(label: &str, module_name: &str, badge: &str) -> String {
-    let trimmed = label.trim();
-    for prefix in [module_name, badge] {
-        if !prefix.is_empty() && trimmed.len() > prefix.len() + 1 {
-            let head = &trimmed[..prefix.len()];
-            let rest = &trimmed[prefix.len()..];
-            if head.eq_ignore_ascii_case(prefix)
-                && (rest.starts_with(' ') || rest.starts_with(" · "))
-            {
-                let cleaned = rest.trim_start_matches([' ', '·']).trim();
-                if !cleaned.is_empty() {
-                    return cleaned.to_string();
+fn strip_redundant_module_prefix(
+    label: &str,
+    zone_name: &str,
+    module_name: &str,
+    badge: &str,
+) -> String {
+    let mut cur = label.trim();
+    loop {
+        let mut stripped = false;
+        for prefix in [zone_name, module_name, badge] {
+            if !prefix.is_empty() && cur.len() > prefix.len() + 1 {
+                let head = &cur[..prefix.len()];
+                let rest = &cur[prefix.len()..];
+                if head.eq_ignore_ascii_case(prefix)
+                    && (rest.starts_with(' ') || rest.starts_with(" · "))
+                {
+                    let cleaned = rest.trim_start_matches([' ', '·']).trim();
+                    if !cleaned.is_empty() {
+                        cur = cleaned;
+                        stripped = true;
+                        break;
+                    }
                 }
             }
         }
+        if !stripped {
+            break;
+        }
     }
-    trimmed.to_string()
+    cur.to_string()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -337,7 +350,7 @@ pub(super) fn build_quick_cards_and_out(
         for pin in &rack.panel_pins {
             if pin_owner_module_id(zone, pin.target) == Some(mid) {
                 if let Some(mut cv) = find_ctrl(pin.target) {
-                    cv.label = strip_redundant_module_prefix(&cv.label, &m.name, tag);
+                    cv.label = strip_redundant_module_prefix(&cv.label, &zone.name, &m.name, tag);
                     if !card_controls
                         .iter()
                         .any(|x| x.control_index == cv.control_index)

@@ -26,26 +26,49 @@ pub(super) fn draw_empty_arrange_prompt(dl: &mut DisplayList, body: Rect, theme:
     if inner.is_empty() {
         return;
     }
-    let pill_w = 88.0_f32.min(inner.w);
-    let pill_h = 22.0_f32.min(inner.h);
-    let pill = Rect::new(inner.x, inner.y, pill_w, pill_h);
-    let (pbg, pbdr, pfg) = theme.pill_colors(theme.accent.focus, true);
-    dl.panel(pill, pbg, pbdr, theme.radii.pill, 1.1, 0.16);
+    let pill_h = theme.scale_px(22.0).clamp(20.0, inner.h);
+    let lane_w = theme.scale_px(76.0).min(inner.w);
+    let lane_pill = Rect::new(inner.x, inner.y, lane_w, pill_h);
+    let (lbg, lbdr, lfg) = theme.pill_colors(theme.accent.focus, true);
+    dl.panel(lane_pill, lbg, lbdr, theme.radii.pill, 1.1, 0.16);
     dl.text(
-        pill,
-        "+ Create",
+        lane_pill,
+        "+ Lane",
         theme.font.small,
         true,
-        pfg,
+        lfg,
         TextAlign::Center,
     );
-    dl.push_hit_rect(pill, HitTarget::Arrange(ArrangeHit::EmptyCreate));
+    dl.push_hit_rect(lane_pill, HitTarget::Arrange(ArrangeHit::AddLaneButton));
 
-    let text_x = pill.right() + 10.0;
-    if text_x < inner.right() {
+    let mut next_x = lane_pill.right() + 8.0;
+    let create_w = theme.scale_px(82.0).min((inner.right() - next_x).max(0.0));
+    if create_w >= 56.0 {
+        let create_pill = Rect::new(next_x, inner.y, create_w, pill_h);
+        dl.panel(
+            create_pill,
+            theme.surface.elevated,
+            theme.border.hairline,
+            theme.radii.pill,
+            1.0,
+            0.0,
+        );
         dl.text(
-            Rect::new(text_x, inner.y, inner.right() - text_x, pill_h),
-            "No lanes yet  ·  Click + Create or press C to create a lane or material",
+            create_pill,
+            "+ Create",
+            theme.font.small,
+            true,
+            theme.text.secondary,
+            TextAlign::Center,
+        );
+        dl.push_hit_rect(create_pill, HitTarget::Arrange(ArrangeHit::EmptyCreate));
+        next_x = create_pill.right() + 10.0;
+    }
+
+    if next_x < inner.right() {
+        dl.text(
+            Rect::new(next_x, inner.y, inner.right() - next_x, pill_h),
+            "No lanes yet  ·  Click + Lane to start immediately, or + Create for a menu",
             theme.font.body,
             false,
             theme.text.muted,

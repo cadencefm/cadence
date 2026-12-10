@@ -215,7 +215,7 @@ impl App {
     pub(crate) fn request_new_project(&mut self) -> Result<Outcome> {
         if self.dirty() {
             self.open_confirm_overlay(ConfirmAction::New(None));
-            self.status = "Unsaved changes · y / Enter discard and start new · Esc cancel".into();
+            self.status = "Unsaved changes · s save · y discard & new · Esc cancel".into();
             return Ok(Outcome::default());
         }
         self.apply(Action::New { title: None })

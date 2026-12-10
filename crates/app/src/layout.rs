@@ -980,7 +980,14 @@ impl Layout {
     /// Close the first tile matching `kind` (if more than one tile is open).
     pub fn close_kind(&mut self, kind: DeckKind) -> Option<Deck> {
         let id = self.find_kind(kind)?;
-        self.close_tile(id)
+        let saved_preset = (kind == DeckKind::Output)
+            .then_some(self.active_preset)
+            .flatten();
+        let closed = self.close_tile(id);
+        if let Some(p) = saved_preset {
+            self.active_preset = Some(p);
+        }
+        closed
     }
 
     /// Resize a mutual-edge split divider cleanly inside `[MIN_SPLIT_RATIO, MAX_SPLIT_RATIO]`.
@@ -1147,7 +1154,9 @@ impl Layout {
             first: Box::new(old_root),
             second: Box::new(TileNode::Leaf(new_tile)),
         };
-        self.active_preset = None;
+        if deck.kind != DeckKind::Output {
+            self.active_preset = None;
+        }
         if self.tile(prev_focus).is_some() {
             self.focus = prev_focus;
         }

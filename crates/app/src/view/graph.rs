@@ -507,6 +507,21 @@ impl App {
         }
     }
 
+    /// Seed both Signal Graph and Composition Graph cursors from the currently active global selection
+    /// (so entering `Song Map` immediately illuminates the active signal/material chain).
+    pub(crate) fn sync_graph_cursors_from_selection(&mut self) {
+        let sig_cols = self.graph_target_columns();
+        if let Some((c, r)) = self.resolve_signal_follow_cell(&sig_cols) {
+            self.view_state.graph_col = c;
+            self.view_state.graph_row = r;
+        }
+        let comp_cols = self.composition_columns();
+        if let Some((c, r)) = self.resolve_composition_follow_cell(&comp_cols) {
+            self.view_state.composition_col = c;
+            self.view_state.composition_row = r;
+        }
+    }
+
     fn resolve_signal_follow_cell(&self, raw_cols: &[Vec<GraphTarget>]) -> Option<(usize, usize)> {
         let find_target = |needle: GraphTarget| -> Option<(usize, usize)> {
             raw_cols

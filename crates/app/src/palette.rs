@@ -922,9 +922,9 @@ impl App {
             "VIEW",
             "Toggle Top-Bar DSP CPU Pill",
             if self.config.show_top_bar_cpu {
-                "Currently visible · hide DSP CPU pill beside FINAL"
+                "Currently visible · hide DSP CPU pill in the top bar"
             } else {
-                "Currently hidden · show DSP CPU pill beside FINAL"
+                "Currently hidden · show DSP CPU pill in the top bar"
             },
             "toggle top bar dsp cpu load meter chrome monitoring",
             "Cmd/Ctrl+,",

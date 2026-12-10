@@ -684,7 +684,7 @@ impl App {
         }
     }
 
-    fn resolve_composition_follow_cell(
+    pub(super) fn resolve_composition_follow_cell(
         &self,
         raw_columns: &[Vec<CompositionTarget>],
     ) -> Option<(usize, usize)> {

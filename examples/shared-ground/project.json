@@ -3327,7 +3327,7 @@
               "module": 1,
               "param": "fixed_hz"
             },
-            "label": "BD BD Tune"
+            "label": "BD Tune"
           },
           {
             "target": {
@@ -3336,7 +3336,7 @@
               "module": 1,
               "param": "fixed_hz"
             },
-            "label": "SD SD Tune"
+            "label": "SD Tune"
           },
           {
             "target": {
@@ -3345,7 +3345,7 @@
               "module": 1,
               "param": "fixed_hz"
             },
-            "label": "LT LT Tune"
+            "label": "LT Tune"
           },
           {
             "target": {
@@ -3354,7 +3354,7 @@
               "module": 1,
               "param": "fixed_hz"
             },
-            "label": "MT MT Tune"
+            "label": "MT Tune"
           },
           {
             "target": {
@@ -3363,7 +3363,7 @@
               "module": 1,
               "param": "fixed_hz"
             },
-            "label": "HT HT Tune"
+            "label": "HT Tune"
           },
           {
             "target": {
@@ -3372,7 +3372,7 @@
               "module": 1,
               "param": "fixed_hz"
             },
-            "label": "RS RS Tune"
+            "label": "RS Tune"
           },
           {
             "target": {
@@ -3381,7 +3381,7 @@
               "module": 9,
               "param": "decay"
             },
-            "label": "CH CH Decay"
+            "label": "CH Decay"
           },
           {
             "target": {
@@ -3390,7 +3390,7 @@
               "module": 3,
               "param": "burst_spacing_ms"
             },
-            "label": "CP CP Spread"
+            "label": "CP Spread"
           },
           {
             "target": {
@@ -3399,7 +3399,7 @@
               "module": 4,
               "param": "resonator_decay"
             },
-            "label": "CR CR Ring"
+            "label": "CR Ring"
           },
           {
             "target": {
@@ -3408,7 +3408,7 @@
               "module": 5,
               "param": "resonator_decay"
             },
-            "label": "RD RD Ring"
+            "label": "RD Ring"
           },
           {
             "target": {
@@ -3417,7 +3417,7 @@
               "module": 9,
               "param": "decay"
             },
-            "label": "OH OH Decay"
+            "label": "OH Decay"
           },
           {
             "target": {
@@ -3426,7 +3426,7 @@
               "module": 3,
               "param": "decay"
             },
-            "label": "BD BD Decay"
+            "label": "BD Decay"
           },
           {
             "target": {
@@ -3435,7 +3435,7 @@
               "module": 7,
               "param": "decay"
             },
-            "label": "SD SD Snappy"
+            "label": "SD Snappy"
           },
           {
             "target": {
@@ -3444,7 +3444,7 @@
               "module": 8,
               "param": "cutoff"
             },
-            "label": "CH CH Tone"
+            "label": "CH Tone"
           },
           {
             "target": {
@@ -3453,7 +3453,7 @@
               "module": 5,
               "param": "decay"
             },
-            "label": "CP CP Room"
+            "label": "CP Room"
           },
           {
             "target": {
@@ -3462,7 +3462,7 @@
               "module": 9,
               "param": "decay"
             },
-            "label": "CR CR Wash"
+            "label": "CR Wash"
           }
         ]
       },

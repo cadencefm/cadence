@@ -313,7 +313,7 @@ impl App {
         }
         self.open_sheet_overlay(ActiveOverlay::FileHub(Box::new(state)));
         self.status = format!(
-            "File Hub · {} · H/L or Tab switch · F native Finder · Esc close",
+            "File Hub · {} · ←/→ or Tab switch · F native Finder · Esc close",
             tab.label()
         );
     }

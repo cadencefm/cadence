@@ -211,14 +211,37 @@ pub fn draw_pattern_with_zoom_and_scroll(
     }
     dl.with_clip(inner, |dl| {
         if view.empty {
-            dl.text(
-                inner.inset(12.0, 12.0),
-                "No pattern selected  ·  Click a row in Bank or press C to create material",
-                theme.font.body,
-                false,
-                theme.text.muted,
-                TextAlign::Left,
-            );
+            let prompt = inner.inset(12.0, 12.0);
+            if !prompt.is_empty() {
+                let pill_h = theme.scale_px(22.0).clamp(20.0, prompt.h);
+                let pill_w = theme.scale_px(110.0).min(prompt.w);
+                let pill = Rect::new(prompt.x, prompt.y, pill_w, pill_h);
+                let (pbg, pbdr, pfg) = theme.pill_colors(theme.accent.focus, true);
+                dl.panel(pill, pbg, pbdr, theme.radii.pill, 1.1, 0.14);
+                dl.text(
+                    pill,
+                    "+ New Material",
+                    theme.font.small,
+                    true,
+                    pfg,
+                    TextAlign::Center,
+                );
+                dl.push_hit_rect(
+                    pill,
+                    HitTarget::Pattern(PatternHit::NewMaterialButton { tile: tile_id }),
+                );
+                let text_x = pill.right() + 10.0;
+                if text_x < prompt.right() {
+                    dl.text(
+                        Rect::new(text_x, prompt.y, prompt.right() - text_x, pill_h),
+                        "No pattern selected  ·  Click + New Material or double-click a lane",
+                        theme.font.body,
+                        false,
+                        theme.text.muted,
+                        TextAlign::Left,
+                    );
+                }
+            }
             return;
         }
 

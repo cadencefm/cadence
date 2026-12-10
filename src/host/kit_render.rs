@@ -120,7 +120,17 @@ fn remap_pin_to_zone(pin: &PanelPin, zone_id: u16, voice_name: &str) -> Option<P
         },
         InstrumentParam::Rack { .. } => return None,
     };
-    let raw_label = format!("{} {}", voice_name.trim(), pin.display_label());
+    let voice_trimmed = voice_name.trim();
+    let pin_label = pin.display_label().trim();
+    let already_prefixed = !voice_trimmed.is_empty()
+        && pin_label.len() > voice_trimmed.len()
+        && pin_label[..voice_trimmed.len()].eq_ignore_ascii_case(voice_trimmed)
+        && pin_label[voice_trimmed.len()..].starts_with([' ', '-', '·', ':']);
+    let raw_label = if already_prefixed || voice_trimmed.is_empty() {
+        pin_label.to_string()
+    } else {
+        format!("{voice_trimmed} {pin_label}")
+    };
     let label: String = raw_label
         .chars()
         .filter(|c| !c.is_control())

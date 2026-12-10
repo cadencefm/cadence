@@ -1004,7 +1004,7 @@ pub const HELP_ENTRIES: &[HelpEntry] = &[
         tab: HelpTab::Navigate,
         category: "LAYOUT & ZOOM",
         keys: "Z pie (Z max · W pin · E next · X close · S only · D → 1–4 presets) · F fit · Ctrl+=/−/0",
-        summary: "Layout presets (Compose/Perform/Sound/Mix) · maximize/pin/close/only panes via Z Cursor Pie · F frames full song/wave/pattern",
+        summary: "Workspace presets (Compose / Sound Design / Mix / Song Map) · maximize/pin/close/only panes via Z Cursor Pie · F frames full song/wave/pattern",
     },
     HelpEntry {
         tab: HelpTab::Navigate,

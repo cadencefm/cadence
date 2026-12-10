@@ -371,7 +371,7 @@ impl App {
                         } else {
                             "Hidden".into()
                         },
-                        "Show the Final Output oscilloscope & peak meter strip (Cmd/Ctrl+O)",
+                        "Show the compact bottom Output oscilloscope & peak meter strip (G → Output)",
                     ),
                     crate::SettingsCoreRow::TopBarCpu => (
                         "Top-Bar DSP CPU",
@@ -380,12 +380,12 @@ impl App {
                         } else {
                             "Hidden".into()
                         },
-                        "Show the fixed-width DSP CPU load pill beside FINAL in the top chrome",
+                        "Show the fixed-width DSP CPU load pill in the top bar",
                     ),
                     crate::SettingsCoreRow::TopBarMeter => (
                         "Top-Bar Stereo Meter",
                         self.config.top_bar_meter.label().to_string(),
-                        "Compact L/R bar beside FINAL (Auto hides when Output is shown)",
+                        "Compact L/R bar in the top bar (Auto hides when Output is shown)",
                     ),
                     crate::SettingsCoreRow::ArrangeLaneMeters => (
                         "Arrange Lane Meters",

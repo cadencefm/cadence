@@ -3146,8 +3146,8 @@ fn arrange_form_rail_sibling_pass_fork_and_mixer_routing_gutter() {
     let fork_idx = ring
         .petals
         .iter()
-        .position(|p| p.label.contains("Fork This Pass Only"))
-        .expect("Fork This Pass Only (Δ) petal on repeated section placement");
+        .position(|p| p.label.contains("Fork Pass"))
+        .expect("Fork Pass (Δ PASS) petal on repeated section placement");
     app.apply_pointer_op(PointerOp::OpenRadial {
         target: cadence_app::RadialTarget::ArrangePlacement {
             lane_id,
@@ -3176,8 +3176,8 @@ fn arrange_form_rail_sibling_pass_fork_and_mixer_routing_gutter() {
         ring_own
             .petals
             .iter()
-            .any(|p| p.label.contains("Revert to Shared")),
-        "pass-local override radial must offer Revert to Shared (§)"
+            .any(|p| p.label.contains("Revert Shared")),
+        "pass-local override radial must offer Revert Shared (§ SYNC)"
     );
 
     // 4. Form toggle pill collapses and expands the form rail cleanly; `+ §` adds a new section.
