@@ -261,7 +261,7 @@ impl App {
         snapshot: &AudioSnapshot,
     ) -> SampleDeckView {
         let rack = self.rack(rack_id);
-        let zone = rack.and_then(|r| r.voice.as_ref()?.zone(zone_id));
+        let zone = rack.and_then(|r| r.voice_patch()?.zone(zone_id));
         let module = zone.and_then(|z| z.module(module_id));
         let smp = module.and_then(|m| match &m.kind {
             ModuleKind::Sampler(s) => Some(s),

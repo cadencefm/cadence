@@ -167,7 +167,7 @@ impl App {
     pub(crate) fn apply_new(&mut self, title: Option<String>) -> Result<Outcome> {
         let mut project = Project::empty_with_config(&self.config);
         if let Some(title) = title {
-            project.title = title;
+            project.title = cadence_core::domain::SongName::new(title, "Project")?;
         }
         let untitled_path = self.doc.asset_base().join("untitled.json");
         self.replace_document(
@@ -182,7 +182,7 @@ impl App {
     pub(crate) fn apply_export(&mut self, path: PathBuf, bars: Option<u32>) -> Result<Outcome> {
         self.ensure_samples_ready()?;
         let project = self.doc.project();
-        let bars = bars.unwrap_or(project.bars as u32);
+        let bars = bars.unwrap_or(project.bars.get() as u32);
         let steps = project.bar_map().bar_start(bars as usize);
         self.status = format!("Exporting {}...", path.display());
         Ok(Outcome {

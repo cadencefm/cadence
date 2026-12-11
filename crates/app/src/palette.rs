@@ -261,10 +261,10 @@ impl App {
             format!(
                 "{} · {:.0} BPM · {} {} · {} bars",
                 p.title,
-                p.bpm,
+                p.bpm.as_f64(),
                 song_root,
                 scale_label(&p.scale),
-                p.bars
+                p.bars.get()
             ),
             "project properties tempo bpm key scale bars end rule timing",
             "Cmd/Ctrl+I · G → F → R",
@@ -289,7 +289,7 @@ impl App {
             &mut entries,
             "SONG",
             "Set Tempo (BPM)",
-            format!("Currently {:.1} BPM", p.bpm),
+            format!("Currently {:.1} BPM", p.bpm.as_f64()),
             "song tempo bpm speed",
             "Cmd/Ctrl+I",
             PaletteAction::SongProperties {
@@ -301,7 +301,7 @@ impl App {
             &mut entries,
             "SONG",
             "Set Song Length (Bars)",
-            format!("Currently {} bars", p.bars),
+            format!("Currently {} bars", p.bars.get()),
             "song length bars arrangement duration",
             "Cmd/Ctrl+I",
             PaletteAction::SongProperties {
@@ -327,7 +327,7 @@ impl App {
             .active_voice_rack_id()
             .and_then(|id| self.rack(id))
             .map(|r| {
-                let voice = r.voice.as_ref();
+                let voice = r.voice_patch();
                 let zones = voice.map_or(0, |v| v.zones.len());
                 let mods: usize =
                     voice.map_or(0, |v| v.zones.iter().map(|z| z.modules.len()).sum());
@@ -1003,7 +1003,7 @@ impl App {
                 "SECTION",
                 format!("Set Section Tempo: {}", sec.name),
                 sec.conductor.tempo.map_or_else(
-                    || format!("Currently inherited ({:.1} BPM)", p.bpm),
+                    || format!("Currently inherited ({:.1} BPM)", p.bpm.as_f64()),
                     |t| format!("Currently {t:.1} BPM"),
                 ),
                 format!("set section tempo bpm {}", sec.name),
@@ -1065,7 +1065,7 @@ impl App {
                 RackRef::Master => format!("Master Rack · {} FX", p.master.chain.len()),
                 RackRef::Rack(rid) => self.rack(rid).map_or_else(
                     || "Rack".into(),
-                    |r| match r.voice.as_ref() {
+                    |r| match r.voice_patch() {
                         Some(voice) => {
                             let zones = voice.zones.len();
                             let mods: usize = voice.zones.iter().map(|z| z.modules.len()).sum();
@@ -1077,7 +1077,7 @@ impl App {
                         }
                         None => format!(
                             "{} → {} · {} FX",
-                            r.role.label(),
+                            r.role().label(),
                             self.rack_name(r.out.output),
                             r.chain.len()
                         ),

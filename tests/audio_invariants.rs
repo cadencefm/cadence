@@ -263,9 +263,9 @@ fn synthetic_parity_project(sample_rel_path: Option<&str>) -> cadence_core::mate
     use cadence_core::rack::RackPatch;
 
     let mut p = Project::empty();
-    p.title = "SyntheticParity".into();
-    p.bpm = 124.0;
-    p.bars = 2;
+    p.title = cadence_core::domain::SongName::parse("SyntheticParity").unwrap();
+    p.bpm = cadence_core::domain::Bpm::new(124.0).unwrap();
+    p.bars = cadence_core::domain::BarCount::new(2).unwrap();
     p.root_midi = 60;
     p.master.out.gain = 0.85;
 
@@ -714,8 +714,8 @@ fn equal_power_pan_law_preserves_stereo_power_across_synth_and_sampler() {
     let sr = 24_000u32;
     let measure_power = |rack: RackPatch, bank: cadence_core::runtime::SampleBank| -> f64 {
         let mut p = Project::empty();
-        p.bpm = 120.0;
-        p.bars = 1;
+        p.bpm = cadence_core::domain::Bpm::DEFAULT;
+        p.bars = cadence_core::domain::BarCount::new(1).unwrap();
         p.master.out.gain = 1.0;
         p.racks.push(Rack::voice(1, "Src", rack));
         p.nodes.push(Node::named(
@@ -922,8 +922,8 @@ fn unity_master_and_limiter_ceiling_enforce_exact_dbfs_bounds() {
 
     let sr = 24_000u32;
     let mut p = Project::empty();
-    p.bpm = 120.0;
-    p.bars = 1;
+    p.bpm = cadence_core::domain::Bpm::DEFAULT;
+    p.bars = cadence_core::domain::BarCount::new(1).unwrap();
     p.root_midi = 60;
     p.master.out.gain = 1.0;
     let events: Vec<NoteEvent> = (0..16)
@@ -1101,8 +1101,8 @@ fn rack_zone_velocity_split_gain_and_choke_invariants() {
         panel_pins: Vec::new(),
     };
     let mut p = Project::empty();
-    p.bpm = 120.0;
-    p.bars = 1;
+    p.bpm = cadence_core::domain::Bpm::DEFAULT;
+    p.bars = cadence_core::domain::BarCount::new(1).unwrap();
     p.root_midi = 60;
     p.master.out.gain = 1.0;
     p.racks.push(Rack::voice(1, "SplitKit", kit));
@@ -1137,7 +1137,7 @@ fn rack_zone_velocity_split_gain_and_choke_invariants() {
         env.sustain = 0.0;
         env.release_ms = 5.0;
     }
-    p.racks[0].voice.as_mut().unwrap().zones.push(z_choker);
+    p.racks[0].voice_patch_mut().unwrap().zones.push(z_choker);
     p.nodes[0].body = NodeBody::Notes {
         length_steps: 4,
         events: vec![
@@ -1174,10 +1174,10 @@ fn mixed_meter_sections_and_sub_step_offsets_render_with_exact_timing() {
     let meter_6_8 = TimeSignature::new(6, 8).unwrap();
 
     let mut project = Project::empty();
-    project.title = "Mixed Meter Timing".into();
-    project.bpm = 120.0;
+    project.title = cadence_core::domain::SongName::parse("Mixed Meter Timing").unwrap();
+    project.bpm = cadence_core::domain::Bpm::DEFAULT;
     project.time_signature = meter_4_4;
-    project.bars = 6; // 2 bars 4/4 (32) + 2 bars 7/8 (28) + 2 bars 6/8 (24) = 84 steps
+    project.bars = cadence_core::domain::BarCount::new(6).unwrap(); // 2 bars 4/4 (32) + 2 bars 7/8 (28) + 2 bars 6/8 (24) = 84 steps
     project.root_midi = 60;
     project.master.out.gain = 0.8;
     project.racks.push(Rack::voice(
@@ -1491,8 +1491,8 @@ fn factory_synth_drum_kits_satisfy_module_budgets_crash_acoustics_choke_and_mult
                              sr: u32|
      -> (RenderReport, Vec<f64>) {
         let mut proj = Project::empty();
-        proj.bpm = 120.0;
-        proj.bars = 4;
+        proj.bpm = cadence_core::domain::Bpm::DEFAULT;
+        proj.bars = cadence_core::domain::BarCount::new(4).unwrap();
         let mut kit_rack = Rack::voice(2, "Kit", rack);
         kit_rack.out.gain = 0.85;
         proj.racks.push(kit_rack);

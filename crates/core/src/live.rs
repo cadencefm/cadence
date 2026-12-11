@@ -671,11 +671,11 @@ mod tests {
         );
         assert_eq!(perf.pending.len(), 1);
         let mut updated = project.clone();
-        updated.bpm = 144.0;
+        updated.bpm = crate::domain::Bpm::new(144.0).unwrap();
         let mut flags = LiveFlags::default();
         flags.set_lane_muted(project.lanes[1].id, true);
         perf.update_heard_project(&updated, &flags);
-        assert_eq!(perf.heard().bpm, 144.0);
+        assert_eq!(perf.heard().bpm.as_f64(), 144.0);
         assert!(perf.heard_flags().lane_muted(project.lanes[1].id));
         assert_eq!(
             perf.pending.len(),

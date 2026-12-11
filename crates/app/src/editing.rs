@@ -2735,7 +2735,7 @@ mod tests {
         use cadence_core::music::TimeSignature;
 
         let mut project = Project::empty();
-        project.bars = 12; // 4 bars 4/4 (64) + 4 bars 7/8 (56) + 4 bars 6/8 (48) = 168 steps
+        project.bars = cadence_core::domain::BarCount::new(12).unwrap(); // 4 bars 4/4 (64) + 4 bars 7/8 (56) + 4 bars 6/8 (48) = 168 steps
         let rack_id = 2;
         let node_7_8 = 3;
         let lane_id = 4;

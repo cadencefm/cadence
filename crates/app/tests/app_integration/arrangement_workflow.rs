@@ -86,7 +86,7 @@ fn placed_on_rack(app: &mut App, name: &str, rack: Id, notes: Vec<Option<NoteEve
 }
 fn project() -> Project {
     let mut p = Project::empty();
-    p.bars = 8;
+    p.bars = cadence_core::domain::BarCount::new(8).unwrap();
     let (motif_len, motif_events) =
         slots_to_events([0, 2, 4, 7, 6].into_iter().map(|d| step(d, 0.75)).collect());
     p.nodes = vec![
@@ -1463,7 +1463,7 @@ fn a_section_is_defined_once_and_placed_as_instances() {
         start_step: 160,
     })
     .unwrap();
-    assert_eq!(app.project().bars, 12);
+    assert_eq!(app.project().bars.get(), 12);
 
     // Deleting the section takes its instances with it; undo brings both back.
     app.apply(Action::DeleteSection { section: chorus })
@@ -4129,7 +4129,7 @@ fn action_new_and_load_reset_arrange_cursor_scroll_and_folded_lanes() {
 
     let saved_path = PathBuf::from("/virtual/short.json");
     let mut long = Project::demo();
-    long.bars = 164;
+    long.bars = cadence_core::domain::BarCount::new(164).unwrap();
     let mut app = App::new_in_memory(long, PathBuf::from("/virtual/long.json")).unwrap();
     app.arrange_ui_mut().step = 144 * 16; // bar 145
     app.arrange_ui_mut().zoom = 1.5;
@@ -4793,7 +4793,7 @@ fn keep_take_range_across_full_song_loop_wrap_aligns_bars_without_extending_song
     assert_eq!(take_view.bars[8].overrides, vec![(0, "Hook".to_string())]);
 
     // Keep take bars 7..=9: must land at bar-aligned song bars B03..=B05 (steps 32..80)
-    // without extending project.bars or injecting negative loop-wrap offsets.
+    // without extending project.bars.get() or injecting negative loop-wrap offsets.
     app.apply(Action::KeepRange {
         start_bar: 7,
         end_bar: 9,
@@ -4801,9 +4801,9 @@ fn keep_take_range_across_full_song_loop_wrap_aligns_bars_without_extending_song
     .unwrap();
 
     assert_eq!(
-        app.project().bars,
+        app.project().bars.get(),
         32,
-        "full-song EndRule::Loop KeepRange must not extend project.bars"
+        "full-song EndRule::Loop KeepRange must not extend project.bars.get()"
     );
     let placements = &app.project().lane(lead_lane).unwrap().placements;
     assert_eq!(
@@ -4834,7 +4834,7 @@ fn keep_take_range_across_full_song_loop_wrap_aligns_bars_without_extending_song
     assert_eq!(origin_node_at(80), main_node);
 
     app.apply(Action::Undo).unwrap();
-    assert_eq!(app.project().bars, 32);
+    assert_eq!(app.project().bars.get(), 32);
     assert_eq!(app.project().lane(lead_lane).unwrap().placements.len(), 1);
 }
 

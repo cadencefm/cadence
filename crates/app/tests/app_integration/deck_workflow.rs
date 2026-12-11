@@ -134,7 +134,7 @@ fn end_and_start_navigation_follow_focus_without_seeking_transport() {
         .unwrap();
     assert_eq!(a.cursor(), 4);
     a.press_keys(["1"]).unwrap();
-    let end_step = (a.project().bars as u32 - 1) * 16;
+    let end_step = (a.project().bars.get() as u32 - 1) * 16;
     a.set_arrange_cursor(None, end_step);
     assert_eq!(a.arrange_ui().step, end_step);
     a.set_arrange_cursor(None, 0);
@@ -520,7 +520,7 @@ fn library_browse_search_and_edges_leave_local_scope_when_material_changes() {
             Some("One motif")
         );
         assert_eq!(a.cursor(), 37);
-        assert_eq!(a.current_length(), a.project().bars * 16);
+        assert_eq!(a.current_length(), a.project().bars.get() * 16);
         assert_eq!(a.project(), &before);
         assert_eq!(a.revision(), revision);
     }

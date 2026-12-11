@@ -1009,8 +1009,8 @@ mod tests {
 
     fn app_with_sections_and_lanes(section_count: usize, lane_count: usize) -> App {
         let mut proj = Project::empty();
-        proj.title = "Bank Test".into();
-        proj.bars = section_count.max(4) * 2;
+        proj.title = cadence_core::domain::SongName::parse("Bank Test").unwrap();
+        proj.bars = (section_count.max(4) * 2).try_into().unwrap();
         proj.racks.push(cadence_core::mixer::Rack::voice(
             51,
             "Synth",

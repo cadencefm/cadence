@@ -14,6 +14,45 @@ use anyhow::{bail, ensure, Context, Result};
 use std::fmt;
 use std::ops::Deref;
 
+/// Positive arrangement horizon, measured in whole bars.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct BarCount(usize);
+
+impl BarCount {
+    pub fn new(bars: usize) -> Result<Self> {
+        use crate::material::MAX_BARS;
+        ensure!(
+            (1..=MAX_BARS).contains(&bars),
+            "Arrangement must have 1..={MAX_BARS} bars"
+        );
+        Ok(Self(bars))
+    }
+
+    pub const fn get(self) -> usize {
+        self.0
+    }
+}
+
+impl Default for BarCount {
+    fn default() -> Self {
+        Self(16)
+    }
+}
+
+impl fmt::Display for BarCount {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl TryFrom<usize> for BarCount {
+    type Error = anyhow::Error;
+
+    fn try_from(bars: usize) -> Result<Self> {
+        Self::new(bars)
+    }
+}
+
 /// Validated musical tempo in beats per minute (`20.0..=300.0`, strictly finite).
 #[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
 pub struct Bpm(f64);
@@ -325,6 +364,15 @@ pub type MacroName = EntityName<32>;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn arrangement_horizon_is_nonzero_and_bounded() {
+        use crate::material::MAX_BARS;
+        assert!(BarCount::new(0).is_err());
+        assert_eq!(BarCount::new(1).unwrap().get(), 1);
+        assert_eq!(BarCount::new(MAX_BARS).unwrap().get(), MAX_BARS);
+        assert!(BarCount::new(MAX_BARS + 1).is_err());
+    }
 
     #[test]
     fn bpm_validates_parses_clamps_and_roundtrips_json() {

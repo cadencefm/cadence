@@ -937,8 +937,8 @@ fn run() -> Result<()> {
                     .iter()
                     .map(cadence_formats::dto::inspect::ControlWarningDto::from)
                     .collect::<Vec<_>>(),
-                "title": app.project().title,
-                "bpm": app.project().bpm,
+                "title": app.project().title.as_str(),
+                "bpm": app.project().bpm.as_f64(),
                 "time_signature": app.project().time_signature.label(),
                 "nodes": app.project().nodes.len(),
                 "racks": app.project().racks.len(),
@@ -946,7 +946,7 @@ fn run() -> Result<()> {
                 "lanes": app.project().lanes.len(),
                 "sections": app.project().sections.len(),
                 "instances": app.project().instances.len(),
-                "bars": app.project().bars,
+                "bars": app.project().bars.get(),
                 "arrangement_steps": app.project().arrangement_steps(),
                 "revision": app.revision(),
             })
@@ -983,7 +983,7 @@ fn run() -> Result<()> {
         );
     } else if let Some(path) = &args.render {
         app.ensure_samples_ready()?;
-        let bars = args.bars.unwrap_or(app.project().bars as u32);
+        let bars = args.bars.unwrap_or(app.project().bars.get() as u32);
         let report = audio::render_wav_with_samples_report(
             app.compiled_project(),
             app.sample_bank(),
@@ -1003,7 +1003,7 @@ fn run() -> Result<()> {
     }
     if let Some(stems_dir) = &args.stems {
         app.ensure_samples_ready()?;
-        let bars = args.bars.unwrap_or(app.project().bars as u32);
+        let bars = args.bars.unwrap_or(app.project().bars.get() as u32);
         let stem_steps = app.project().bar_map().bar_start(bars as usize);
         let grooves = app.filter_grooves().compiled_bank();
         let stems = audio::render_stems_with_grooves_and_samples_report(

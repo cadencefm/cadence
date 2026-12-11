@@ -353,8 +353,7 @@ impl App {
             .rack(rack_id)
             .context("Selected Voice Rack is missing")?;
         let voice = rack
-            .voice
-            .as_ref()
+            .voice_patch()
             .context("Selected Rack has no voice stage")?;
         let rack_name = rack.name.clone();
         let original_patch = voice.clone();
@@ -402,7 +401,7 @@ impl App {
     /// Shared SPOT used by Sound Rack deck (`A` / Edit `A`) and Preset Browser (`A`).
     pub(crate) fn audition_rack_preview(&mut self, rack_id: Id) -> Result<Outcome> {
         let Some((rack_name, zone_count, zone_info)) = self.rack(rack_id).and_then(|rack| {
-            let voice = rack.voice.as_ref()?;
+            let voice = rack.voice_patch()?;
             let info = voice.zones.first().map(|zone| {
                 let has_synth_src = zone
                     .modules

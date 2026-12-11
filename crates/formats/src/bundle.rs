@@ -123,7 +123,7 @@ pub fn save_portable_bundle(
     // so an earlier Voice Rack with a colliding basename cannot clobber a later in-place sample.
     let mut resolved_plan: Vec<Option<PathBuf>> = Vec::new();
     for rack in &bundled.racks {
-        let Some(voice) = &rack.voice else {
+        let Some(voice) = rack.voice_patch() else {
             continue;
         };
         let rack_id = rack.id;
@@ -155,7 +155,7 @@ pub fn save_portable_bundle(
     // Pass 2: copy external (or unsanitized in-place) samples and rewrite paths.
     let mut plan_iter = resolved_plan.into_iter();
     for rack in &mut bundled.racks {
-        let Some(voice) = &mut rack.voice else {
+        let Some(voice) = rack.voice_patch_mut() else {
             continue;
         };
         for (_, _, smp) in voice.sampler_modules_mut() {

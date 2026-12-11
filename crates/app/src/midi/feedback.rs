@@ -310,7 +310,7 @@ impl App {
                     .project()
                     .racks
                     .iter()
-                    .find(|r| r.voice.is_some())
+                    .find(|r| r.is_voice())
                     .map(|r| r.id)
             });
         let Some(id) = rack_id else {
@@ -319,7 +319,7 @@ impl App {
         let Some(rack_obj) = self.rack(id) else {
             return Vec::new();
         };
-        let Some(voice) = rack_obj.voice.as_ref() else {
+        let Some(voice) = rack_obj.voice_patch() else {
             return Vec::new();
         };
         let is_continuous = |target: InstrumentParam| match target {
@@ -534,7 +534,7 @@ impl App {
             out.midi_feedback.push(MidiFeedback::InitDawMode(true));
             out.midi_feedback.push(MidiFeedback::Display {
                 line1: "Cadence".into(),
-                line2: self.doc.project().title.clone(),
+                line2: self.doc.project().title.to_string(),
                 value_bar: None,
             });
             self.sync_midi_feedback(&mut out);

@@ -774,7 +774,7 @@ mod tests {
                 next_id,
                 song_end + (n as u32 - 3) * 16,
             ));
-            project_secs.bars += 1;
+            project_secs.bars = (project_secs.bars.get() + 1).try_into().unwrap();
             next_id += 2;
         }
         let mut app_secs = App::new_in_memory(project_secs, path).unwrap();

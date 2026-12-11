@@ -91,8 +91,8 @@ fn quantized_audio_recording_lands_24bit_wav_sampler_placement_audibly_and_undoe
     let dir = tempfile::tempdir().unwrap();
     let project_path = dir.path().join("session.json");
     let mut project = Project::empty();
-    project.bpm = 300.0; // Fast tempo: 1 bar (16 steps) = 0.8s wall clock.
-    project.bars = 4;
+    project.bpm = cadence_core::domain::Bpm::new(300.0).unwrap(); // Fast tempo: 1 bar (16 steps) = 0.8s wall clock.
+    project.bars = cadence_core::domain::BarCount::new(4).unwrap();
 
     let lib = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&project_path));
     let mut app = crate::common::app_with_os_io(project, project_path, lib);
@@ -306,8 +306,8 @@ fn free_time_count_in_rack_zone_and_record_workflow_dialog_all_work() {
     let dir = tempfile::tempdir().unwrap();
     let project_path = dir.path().join("modes.json");
     let mut project = Project::empty();
-    project.bpm = 300.0;
-    project.bars = 4;
+    project.bpm = cadence_core::domain::Bpm::new(300.0).unwrap();
+    project.bars = cadence_core::domain::BarCount::new(4).unwrap();
 
     let lib = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&project_path));
     let mut app = crate::common::app_with_os_io(project, project_path, lib);
@@ -495,8 +495,8 @@ fn stopped_transport_recording_preserves_active_loop_region_across_quantized_and
     let dir = tempfile::tempdir().unwrap();
     let project_path = dir.path().join("loop_rec.json");
     let mut project = Project::empty();
-    project.bpm = 300.0;
-    project.bars = 4;
+    project.bpm = cadence_core::domain::Bpm::new(300.0).unwrap();
+    project.bars = cadence_core::domain::BarCount::new(4).unwrap();
 
     let lib = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&project_path));
     let mut app = crate::common::app_with_os_io(project, project_path, lib);

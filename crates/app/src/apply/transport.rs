@@ -156,7 +156,7 @@ impl App {
     }
 
     pub(crate) fn apply_cue_bar(&mut self, bar: usize) -> Result<Outcome> {
-        ensure!(bar < self.doc.project().bars, "Bar out of range");
+        ensure!(bar < self.doc.project().bars.get(), "Bar out of range");
         let bar_map = self.doc.project().bar_map();
         let target_step = bar_map.bar_start(bar);
         if !self.session.perf.playing || self.is_solo_auditioning() {

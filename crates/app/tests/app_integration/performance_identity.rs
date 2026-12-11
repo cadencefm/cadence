@@ -93,7 +93,7 @@ fn document_boundaries_release_input_and_reset_but_ordinary_edits_preserve_trans
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("same-ids.json");
     let mut other = a.project().clone();
-    other.title = "Other project".into();
+    other.title = cadence_core::domain::SongName::parse("Other project").unwrap();
     cadence_formats::project::save_document(
         &path,
         &other,

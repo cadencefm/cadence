@@ -30,10 +30,10 @@ impl Project {
     }
 
     fn prune_stale_voice_refs(&mut self, rack_id: Id) {
-        if let Some(voice) = self.rack_mut(rack_id).and_then(|r| r.voice.as_mut()) {
+        if let Some(voice) = self.rack_mut(rack_id).and_then(|r| r.voice_patch_mut()) {
             voice.prune_invalid_pins();
         }
-        let Some(voice) = self.rack(rack_id).and_then(|r| r.voice.clone()) else {
+        let Some(voice) = self.rack(rack_id).and_then(|r| r.voice_patch().cloned()) else {
             return;
         };
         self.prune_address_refs(|addr| {
@@ -151,12 +151,12 @@ impl Project {
     fn check_rack_role_invariance(&self, rack: &Rack) -> Result<()> {
         if let Some(existing) = self.rack(rack.id) {
             ensure!(
-                existing.role == rack.role,
+                existing.role() == rack.role(),
                 "Cannot change rack '{}' (#{}) role from {} to {}",
                 existing.name,
                 rack.id,
-                existing.role.label(),
-                rack.role.label()
+                existing.role().label(),
+                rack.role().label()
             );
         }
         Ok(())
@@ -193,12 +193,7 @@ impl Project {
         let rack = self
             .rack_mut(rack_id)
             .with_context(|| format!("Rack #{rack_id} does not exist"))?;
-        let name: &str = rack.name.as_str();
-        let role_label = rack.role.label();
-        let Some(voice) = rack.voice.as_mut() else {
-            bail!("Rack '{name}' ({role_label}) has no voice patch");
-        };
-        Ok((name, voice))
+        rack.require_voice_patch_mut()
     }
 
     fn remove_device_owned(&mut self, device: Id) -> Option<EffectDevice> {
@@ -1286,7 +1281,7 @@ impl Project {
             }
             Edit::PutDuck { duck } => upsert(&mut self.ducks, duck.clone(), |p| p.id),
             Edit::RemoveDuck { id } => remove(&mut self.ducks, *id, |p| p.id, "Duck")?,
-            Edit::SetTempo { bpm } => self.bpm = *bpm,
+            Edit::SetTempo { bpm } => self.bpm = crate::domain::Bpm::new(*bpm)?,
             Edit::SetTimeSignature { time_signature } => self.time_signature = *time_signature,
             Edit::SetKey { root_midi, scale } => {
                 self.root_midi = *root_midi;
@@ -1294,9 +1289,11 @@ impl Project {
             }
             Edit::SetHarmony { node } => self.harmony = *node,
             Edit::SetFeel { amount } => self.feel = *amount,
-            Edit::SetBars { bars } => self.bars = *bars,
+            Edit::SetBars { bars } => self.bars = (*bars).try_into()?,
             Edit::SetEndRule { end } => self.end = *end,
-            Edit::RenameProject { title } => self.title = title.trim().into(),
+            Edit::RenameProject { title } => {
+                self.title = crate::domain::SongName::new(title.trim(), "Project")?
+            }
             Edit::SetLiveTiming { timing } => self.timing = *timing,
             Edit::SetMacroValue { index, value } => self.set_macro_value(*index, *value)?,
             Edit::PutMacro { macro_control } => {
@@ -1445,7 +1442,9 @@ impl Project {
             ParamRef::Song { slot } => {
                 slot.validate_native(value)?;
                 match slot {
-                    ConductorSlotParam::Tempo => self.bpm = f64::from(value),
+                    ConductorSlotParam::Tempo => {
+                        self.bpm = crate::domain::Bpm::new(f64::from(value))?
+                    }
                     ConductorSlotParam::Feel => self.feel = Some(value),
                 }
             }

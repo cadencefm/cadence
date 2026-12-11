@@ -226,8 +226,8 @@ fn limiter_enforces_brickwall_ceiling_reports_live_gr_and_wires_fx_add_command()
     // 3. Live AudioRuntime publishes positive Limiter GR dB into AudioSnapshot::effect_meters,
     //    and clears back to 0.0 dB when bypassed!
     let mut p = Project::empty();
-    p.bpm = 120.0;
-    p.bars = 2;
+    p.bpm = cadence_core::domain::Bpm::DEFAULT;
+    p.bars = cadence_core::domain::BarCount::new(2).unwrap();
     p.end = EndRule::Loop;
     p.master.out.gain = 1.0;
     let rt_lim_id = 77_u64;
@@ -504,8 +504,8 @@ fn rack_linear_fm_silent_modulator_sidebands_automation_and_serde_roundtrip() {
     // 4. ParamRef::Cable { rack: 1, zone: 1, cable: 4 } modulation changes rendered audio!
     let make_project = |with_fm_mod: bool| {
         let mut p = Project::empty();
-        p.bpm = 120.0;
-        p.bars = 1;
+        p.bpm = cadence_core::domain::Bpm::DEFAULT;
+        p.bars = cadence_core::domain::BarCount::new(1).unwrap();
         p.master.out.gain = 0.9;
         let events = (0..16u32)
             .map(|step| {
@@ -573,7 +573,7 @@ fn rack_linear_fm_silent_modulator_sidebands_automation_and_serde_roundtrip() {
 
     // 5. RackLensView reflects the FM cable on both PinnedOverview and VCO A module faceplate!
     let mut proj_view = make_project(false);
-    proj_view.racks[0].voice = Some(build_fm_rack(0.45));
+    *proj_view.racks[0].voice_patch_mut().unwrap() = build_fm_rack(0.45);
     let mut app = App::new_in_memory(proj_view, "fm.json".into()).unwrap();
     app.apply(cadence_app::Action::SelectRack {
         rack: RackRef::Rack(1),

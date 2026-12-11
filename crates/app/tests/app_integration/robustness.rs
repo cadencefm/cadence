@@ -165,9 +165,9 @@ fn document_replacement_resets_performance_tracks_save_path_and_seals_take_on_sh
     let session_takes = dir.path().join("session-takes");
 
     let mut p1 = Project::demo();
-    p1.title = "First Song".into();
+    p1.title = cadence_core::domain::SongName::parse("First Song").unwrap();
     let mut p2 = Project::demo();
-    p2.title = "Second Song".into();
+    p2.title = cadence_core::domain::SongName::parse("Second Song").unwrap();
 
     let app1 = hermetic_app(p1.clone(), first.clone());
     app1.save_project(&first).unwrap();
@@ -203,8 +203,8 @@ fn document_replacement_resets_performance_tracks_save_path_and_seals_take_on_sh
         path: restored_path,
     })
     .unwrap();
-    assert_eq!(load_project(&first).unwrap().bpm, 144.0);
-    assert_eq!(load_project(&second).unwrap().bpm, 136.0);
+    assert_eq!(load_project(&first).unwrap().bpm.as_f64(), 144.0);
+    assert_eq!(load_project(&second).unwrap().bpm.as_f64(), 136.0);
 
     // `Action::New` starts untitled with a fresh default path (never overwriting `first`)
     app.apply(Action::New { title: None }).unwrap();
@@ -229,7 +229,7 @@ fn armed_take_writes_minimal_undo_deltas_seals_at_stopping_end_and_recovers() {
     let dir = tempfile::tempdir().unwrap();
     let session_takes = dir.path().join("takes");
     let mut project = Project::demo();
-    project.bars = 2;
+    project.bars = cadence_core::domain::BarCount::new(2).unwrap();
     project.end = EndRule::Stop;
     for lane in &mut project.lanes {
         lane.placements.retain(|p| p.start_step < 32);
@@ -275,13 +275,13 @@ fn armed_take_writes_minimal_undo_deltas_seals_at_stopping_end_and_recovers() {
 
     // Crash-recovery restore marks dirty without touching disk and is undoable back to disk.
     let mut recovered = app.project().clone();
-    recovered.bpm = 152.0;
+    recovered.bpm = cadence_core::domain::Bpm::new(152.0).unwrap();
     app.restore_recovered_snapshot(recovered, app.flags().clone())
         .unwrap();
     assert!(app.dirty());
-    assert_eq!(app.project().bpm, 152.0);
+    assert_eq!(app.project().bpm.as_f64(), 152.0);
     app.apply(Action::Undo).unwrap();
-    assert_eq!(app.project().bpm, 136.0);
+    assert_eq!(app.project().bpm.as_f64(), 136.0);
 }
 
 #[test]
@@ -543,12 +543,12 @@ fn ctrl_r_redo_is_blocked_in_modal_overlays_and_repeat_nudges_coalesce() {
     // 1. Ctrl-r does not fire Redo while inside Command/Palette or Help overlays.
     app.apply(Action::SetTempo { bpm: 140.0 }).unwrap();
     app.apply(Action::Undo).unwrap();
-    assert_eq!(app.project().bpm, 136.0);
+    assert_eq!(app.project().bpm.as_f64(), 136.0);
     app.press_keys([cadence_app::KeyStep::text("`")]).unwrap();
     app.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL))
         .unwrap();
     assert_eq!(
-        app.project().bpm,
+        app.project().bpm.as_f64(),
         136.0,
         "Ctrl-r must not fire Redo while in Palette/Command mode"
     );
@@ -558,7 +558,7 @@ fn ctrl_r_redo_is_blocked_in_modal_overlays_and_repeat_nudges_coalesce() {
     app.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL))
         .unwrap();
     assert_eq!(
-        app.project().bpm,
+        app.project().bpm.as_f64(),
         136.0,
         "Ctrl-r must not fire Redo while in Help mode"
     );

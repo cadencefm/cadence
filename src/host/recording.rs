@@ -270,7 +270,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let project_path = dir.path().join("step0.json");
         let mut project = Project::empty();
-        project.bpm = 240.0;
+        project.bpm = cadence_core::domain::Bpm::new(240.0).unwrap();
         let lib = SampleLibrary::from_roots(&[], Some(&project_path));
         let mut app = App::with_host_io(
             project,

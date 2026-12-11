@@ -197,9 +197,9 @@ fn synthetic_rbs_42_parses_converts_validates_and_compiles() {
     let bytes = build_synthetic_rbs_42();
     let (project, summary) = import_rbs_bytes(&bytes, "fallback").unwrap();
     assert_eq!(project.version, VERSION);
-    assert_eq!(project.title, "Acid Test 1998");
-    assert!((project.bpm - 136.0).abs() < 1e-6);
-    assert_eq!(project.bars, 4);
+    assert_eq!(project.title.as_str(), "Acid Test 1998");
+    assert!((project.bpm.as_f64() - 136.0).abs() < 1e-6);
+    assert_eq!(project.bars.get(), 4);
     assert_eq!(summary.version.major, 4);
     assert_eq!(summary.version.minor, 2);
     let voice_racks: Vec<_> = project.voice_racks().collect();
@@ -345,10 +345,10 @@ fn synthetic_rebirth_1x_smf_parses_and_compiles() {
     smf.extend_from_slice(&t2);
 
     let (project, summary) = import_rbs_bytes(&smf, "fallback").unwrap();
-    assert_eq!(project.title, "Retro 1x RB");
-    assert!((project.bpm - 132.0).abs() < 1e-6);
+    assert_eq!(project.title.as_str(), "Retro 1x RB");
+    assert!((project.bpm.as_f64() - 132.0).abs() < 1e-6);
     assert_eq!(summary.version.major, 3);
-    assert_eq!(project.bars, 2);
+    assert_eq!(project.bars.get(), 2);
     // ReBirth 1.x has no TR-909 -> exactly 3 voice racks, 3 lanes, 6 total racks (3 Voice + 2 Bus + 1 Return)!
     assert_eq!(project.voice_racks().count(), 3);
     assert!(!project.racks.iter().any(|r| r.name == "TR-909"));
@@ -358,10 +358,10 @@ fn synthetic_rebirth_1x_smf_parses_and_compiles() {
     assert!(summary.status_line().contains("ReBirth v3.1"));
     assert!(summary.status_line().contains("Retro 1x RB"));
     let preview = peek_rbs_header_bytes(&smf, "fallback").unwrap();
-    assert_eq!(preview.title, project.title);
-    assert_eq!(preview.bars, project.bars);
+    assert_eq!(preview.title, project.title.as_str());
+    assert_eq!(preview.bars, project.bars.get());
     assert_eq!(preview.version, summary.version);
-    assert!((preview.bpm - project.bpm).abs() < 1e-6);
+    assert!((preview.bpm - project.bpm.as_f64()).abs() < 1e-6);
     let score = project.compile().unwrap();
     assert!(!score.events.is_empty());
 }

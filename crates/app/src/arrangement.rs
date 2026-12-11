@@ -294,8 +294,8 @@ impl App {
         let visible_bars = self.arrange_visible_bars();
         let bar_map = project.bar_map();
         let cur_bar = bar_map.bar_at_step(u64::from(self.arrange_ui.step)).bar;
-        let start_bar = cur_bar.min(project.bars.saturating_sub(visible_bars));
-        let end_bar = (start_bar + visible_bars).min(project.bars.max(1));
+        let start_bar = cur_bar.min(project.bars.get().saturating_sub(visible_bars));
+        let end_bar = (start_bar + visible_bars).min(project.bars.get());
         let span = bar_map
             .bar_start(end_bar)
             .saturating_sub(bar_map.bar_start(start_bar)) as usize;

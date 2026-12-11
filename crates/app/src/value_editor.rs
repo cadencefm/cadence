@@ -512,7 +512,7 @@ impl App {
         let (title, subtitle, current_display) = self
             .rack(rack)
             .and_then(|r| {
-                let voice = r.voice.as_ref()?;
+                let voice = r.voice_patch()?;
                 let idx = self.active_zone_index(voice);
                 let z = voice.zones.get(idx)?;
                 let cur = match field {
@@ -798,7 +798,7 @@ impl App {
 
     pub(crate) fn begin_cue_bar_value_input(&mut self) -> Result<Outcome> {
         let project = self.doc.project();
-        let max_bars = project.bars.max(1);
+        let max_bars = project.bars.get();
         let current_bar =
             (project.bar_map().bar_at_step(self.song_step_heard()).bar + 1).min(max_bars);
         self.open_value_input_state(
@@ -971,7 +971,7 @@ impl App {
     }
 
     pub(crate) fn begin_song_bars_value_input(&mut self, initial: String) -> Result<Outcome> {
-        let current_bars = self.doc.project().bars;
+        let current_bars = self.doc.project().bars.get();
         self.open_value_input_state(
             ValueInputTarget::SongBars,
             ValueInputPrompt {
@@ -1076,7 +1076,7 @@ impl App {
         to_port: InPort,
     ) -> Result<Outcome> {
         let rack_obj = self.rack(rack).context("Rack missing")?;
-        let voice = rack_obj.voice.as_ref().context("Rack has no voice stage")?;
+        let voice = rack_obj.voice_patch().context("Rack has no voice stage")?;
         let z = voice
             .zone(zone)
             .with_context(|| format!("Zone z{zone} missing"))?;
@@ -1133,7 +1133,7 @@ impl App {
 
     pub(crate) fn begin_rack_rename_pin(&mut self, rack: Id, pin_index: usize) -> Result<Outcome> {
         let rack_obj = self.rack(rack).context("Rack missing")?;
-        let voice = rack_obj.voice.as_ref().context("Rack has no voice stage")?;
+        let voice = rack_obj.voice_patch().context("Rack has no voice stage")?;
         let pin = voice
             .panel_pins
             .get(pin_index)
@@ -1168,7 +1168,7 @@ impl App {
                     "Rack",
                     format!(
                         "{} RACK  ·  {}",
-                        rack.role.label().to_ascii_uppercase(),
+                        rack.role().label().to_ascii_uppercase(),
                         rack.name
                     ),
                     rack.name.clone(),
@@ -1227,7 +1227,7 @@ impl App {
             }
             EntityRef::Module { rack, zone, module } => {
                 let rack_obj = project.rack(rack).context("Rack missing")?;
-                let voice = rack_obj.voice.as_ref().context("Rack has no voice stage")?;
+                let voice = rack_obj.voice_patch().context("Rack has no voice stage")?;
                 let z = voice.zone(zone).context("Rack zone missing")?;
                 let m = z.module(module).context("Rack module missing")?;
                 (
@@ -2673,7 +2673,7 @@ mod tests {
         app.press_keys(["1", "3", "0", "Enter"]).unwrap();
         assert_eq!(app.mode_name(), "STUDIO");
         assert!(app.overlays.song_props().is_none());
-        assert!((app.doc.project().bpm - 130.0).abs() < 1e-6);
+        assert!((app.doc.project().bpm.as_f64() - 130.0).abs() < 1e-6);
 
         app.begin_song_bars_value_input(String::new()).unwrap();
         app.press_keys(["Esc"]).unwrap();

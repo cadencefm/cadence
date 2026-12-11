@@ -1086,7 +1086,7 @@ impl App {
                 let lanes = project.lanes.iter().filter(|lane| lane.rack == id).count();
                 (
                     rack.name.clone(),
-                    if rack.voice.as_ref().is_some_and(|p| p.is_kit()) {
+                    if rack.voice_patch().is_some_and(|p| p.is_kit()) {
                         "KIT"
                     } else {
                         "RACK"
@@ -1248,7 +1248,7 @@ mod tests {
     #[test]
     fn composition_graph_folds_inline_nodes_and_marks_bypassed_stages() {
         let mut project = Project::empty();
-        project.bars = 8;
+        project.bars = cadence_core::domain::BarCount::new(8).unwrap();
         let mut next_id = 1u64;
         let mut alloc = || {
             let id = next_id;
@@ -1433,7 +1433,7 @@ mod tests {
     #[test]
     fn composition_graph_wires_section_harmony_for_captured_and_uncaptured_song_placements() {
         let mut project = Project::empty();
-        project.bars = 12;
+        project.bars = cadence_core::domain::BarCount::new(12).unwrap();
         let mut next_id = 1u64;
         let mut alloc = || {
             let id = next_id;

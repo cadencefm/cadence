@@ -691,8 +691,8 @@ mod tests {
         write_wav_with_metadata(&wav_path, &left, None, 8_000, &SampleMetadata::default()).unwrap();
 
         let mut proj = Project::empty();
-        proj.bpm = 120.0;
-        proj.bars = 2;
+        proj.bpm = cadence_core::domain::Bpm::DEFAULT;
+        proj.bars = cadence_core::domain::BarCount::new(2).unwrap();
         let mut rack = RackPatch::default_sampler();
         if let Some((_, _, smp)) = rack.sampler_modules_mut().next() {
             smp.path = Some("./samples/hit.wav".into());
@@ -874,8 +874,8 @@ mod tests {
         // Bar 2: 3/4 (12 steps) @ 60 BPM (3.0s) completely silent.
         // Uniform frame slicing would give Bar 1 2.5s and Bar 2 2.5s; exact slicing gives 2.0s / 3.0s!
         let mut proj = Project::empty();
-        proj.bpm = 120.0;
-        proj.bars = 2;
+        proj.bpm = cadence_core::domain::Bpm::DEFAULT;
+        proj.bars = cadence_core::domain::BarCount::new(2).unwrap();
         proj.time_signature = TimeSignature::new(4, 4).unwrap();
         proj.master.out.gain = 1.0;
         proj.racks
@@ -964,7 +964,7 @@ mod tests {
         }
         proj.sections.clear();
         proj.instances.clear();
-        proj.bars = 2;
+        proj.bars = cadence_core::domain::BarCount::new(2).unwrap();
         proj.time_signature = TimeSignature::new(4, 4).unwrap();
         proj.sections.push(Section {
             id: 90,

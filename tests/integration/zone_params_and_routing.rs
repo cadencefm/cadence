@@ -85,8 +85,8 @@ fn note_event(step: u32, degree: i16, velocity: f32, gate: f32) -> NoteEvent {
 
 fn build_hybrid_kit_project(sample_rel: &str) -> Project {
     let mut p = Project::empty();
-    p.bpm = 120.0;
-    p.bars = 2;
+    p.bpm = cadence_core::domain::Bpm::DEFAULT;
+    p.bars = cadence_core::domain::BarCount::new(2).unwrap();
     p.master.out.gain = 1.0;
 
     let bd_zone = RackZone {
@@ -1022,7 +1022,7 @@ fn group_to_group_routing_ui_cycler_cycle_rejection_graph_and_stems() {
         .project()
         .racks
         .iter()
-        .find(|r| r.role == RackRole::Voice)
+        .find(|r| r.role() == RackRole::Voice)
         .unwrap()
         .id;
 
@@ -1147,7 +1147,7 @@ fn param_address_send_modulation_compilation_views_and_midi_cc() {
         .project()
         .racks
         .iter()
-        .find(|r| r.role == RackRole::Return)
+        .find(|r| r.role() == RackRole::Return)
         .unwrap()
         .id;
 

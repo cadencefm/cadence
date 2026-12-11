@@ -111,7 +111,7 @@ fn full_scope_app() -> (tempfile::TempDir, App) {
     let rack_id = voice_rack.id;
     let cutoff = InstrumentParam::parse_for_rack(
         "cutoff",
-        voice_rack.voice.as_ref().expect("voice patch"),
+        voice_rack.voice_patch().expect("voice patch"),
         true,
     )
     .expect("cutoff param on first demo voice rack");
@@ -433,28 +433,28 @@ fn direct_left_hand_decks_split_tab_cycle_and_cua_chords_dispatch_cleanly() {
     assert_eq!(app.mode_name(), "STUDIO");
 
     // 4. `Ctrl+Z`, `Ctrl+Shift+Z`, `Ctrl+Y`, and `Ctrl+R` Undo & Redo in Workspace AND SongProperties.
-    let bpm_orig = app.project().bpm;
+    let bpm_orig = app.project().bpm.as_f64();
     app.apply(Action::SetTempo { bpm: 142.0 }).unwrap();
-    assert_eq!(app.project().bpm, 142.0);
+    assert_eq!(app.project().bpm.as_f64(), 142.0);
     send(&mut app, KeyCode::Char('z'), ctrl);
-    assert_eq!(app.project().bpm, bpm_orig);
+    assert_eq!(app.project().bpm.as_f64(), bpm_orig);
     send(&mut app, KeyCode::Char('Z'), cs);
-    assert_eq!(app.project().bpm, 142.0);
+    assert_eq!(app.project().bpm.as_f64(), 142.0);
     send(&mut app, KeyCode::Char('z'), ctrl);
-    assert_eq!(app.project().bpm, bpm_orig);
+    assert_eq!(app.project().bpm.as_f64(), bpm_orig);
     send(&mut app, KeyCode::Char('y'), ctrl);
-    assert_eq!(app.project().bpm, 142.0);
+    assert_eq!(app.project().bpm.as_f64(), 142.0);
     send(&mut app, KeyCode::Char('z'), ctrl);
-    assert_eq!(app.project().bpm, bpm_orig);
+    assert_eq!(app.project().bpm.as_f64(), bpm_orig);
     send(&mut app, KeyCode::Char('r'), ctrl);
-    assert_eq!(app.project().bpm, 142.0);
+    assert_eq!(app.project().bpm.as_f64(), 142.0);
 
     app.open_song_properties_view(SongPropRow::Tempo, false);
     assert_eq!(app.mode_name(), "SONG PROPS");
     send(&mut app, KeyCode::Char('z'), ctrl);
-    assert_eq!(app.project().bpm, bpm_orig);
+    assert_eq!(app.project().bpm.as_f64(), bpm_orig);
     send(&mut app, KeyCode::Char('Z'), cs);
-    assert_eq!(app.project().bpm, 142.0);
+    assert_eq!(app.project().bpm.as_f64(), 142.0);
     send(&mut app, KeyCode::Esc, KeyModifiers::NONE);
 
     // 5. `Ctrl+X/C/V/A` CUA clipboard & selection on Pattern Notes.
@@ -725,11 +725,11 @@ fn repeat_gating_and_alt_live_layer_isolation_hold_across_studio_and_modals() {
     send(&mut app, KeyCode::Esc, KeyModifiers::NONE);
 
     app.open_song_properties_view(SongPropRow::Tempo, false);
-    let bpm_before = app.project().bpm;
+    let bpm_before = app.project().bpm.as_f64();
     send(&mut app, KeyCode::Right, KeyModifiers::NONE);
-    assert_eq!(app.project().bpm, bpm_before + 1.0);
+    assert_eq!(app.project().bpm.as_f64(), bpm_before + 1.0);
     send(&mut app, KeyCode::Char('z'), ctrl);
-    assert_eq!(app.project().bpm, bpm_before);
+    assert_eq!(app.project().bpm.as_f64(), bpm_before);
     send(&mut app, KeyCode::Esc, KeyModifiers::NONE);
     assert_eq!(app.mode_name(), "STUDIO");
 }

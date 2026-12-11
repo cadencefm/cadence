@@ -1330,7 +1330,7 @@ fn typed_rack_and_effect_edits_enforce_structural_invariants_and_round_trip() {
         rack: ret_rack.clone(),
     })
     .expect("CreateRack must accept fresh Return rack");
-    assert_eq!(p.rack(ret_id).unwrap().role, RackRole::Return);
+    assert_eq!(p.rack(ret_id).unwrap().role(), RackRole::Return);
 
     // Sneaky RemoveRack + CreateRack changing RackRole in one tx is rejected!
     let ret_as_bus = Rack::bus(ret_id, "Morph Attempt");
@@ -1363,7 +1363,7 @@ fn typed_rack_and_effect_edits_enforce_structural_invariants_and_round_trip() {
     .expect("UpdateRackMeta must succeed");
     let updated_rack = p.rack(voice_id).unwrap();
     assert_eq!(updated_rack.name, "Lead Bus");
-    assert_eq!(updated_rack.role, RackRole::Voice);
+    assert_eq!(updated_rack.role(), RackRole::Voice);
     assert_eq!(updated_rack.out.output, RackRef::Rack(bus_id));
     assert_eq!(updated_rack.out.sends.len(), 1);
     assert_eq!(updated_rack.out.sends[0].target, ret_id);
@@ -2289,7 +2289,7 @@ fn placement_param_address_evaluates_live_macro_and_prunes_on_remove() {
 /// Two bars of a literal Notes node placed on one lane of a default synth.
 fn one_lane_song(length_steps: u32, events: Vec<NoteEvent>) -> Project {
     let mut p = Project::empty();
-    p.bars = 2;
+    p.bars = crate::domain::BarCount::new(2).unwrap();
     p.racks.push(crate::mixer::Rack::voice(
         11,
         "Voice",
@@ -2754,7 +2754,7 @@ fn a_section_sets_the_key_and_harmony_for_every_lane_inside_it() {
     );
 
     // Placed again, the chorus brings its key, and its harmony starts over there.
-    p.bars = 4;
+    p.bars = crate::domain::BarCount::new(4).unwrap();
     p.lanes[0].placements[0].length_steps = 64;
     p.apply(place(2, 48)).unwrap();
     assert_eq!(p.key_at(40).0, song_root, "between the two the song's key");
@@ -3077,7 +3077,7 @@ fn a_take_replays_live_values_on_the_steps_they_were_set_and_released() {
 /// 8 steps, placed at steps 16 and 41.
 fn song_with_a_chorus_that_plays_a_riff(phase: PhaseMode) -> Project {
     let mut p = one_lane_song(2, vec![note_ev(0, 1, 0.4), note_ev(1, 3, 0.4)]);
-    p.bars = 4;
+    p.bars = crate::domain::BarCount::new(4).unwrap();
     p.lanes[0].placements[0].length_steps = 64;
     p.nodes.push(Node::named(
         2,
@@ -3817,7 +3817,7 @@ fn pickups_and_tails_clip_at_song_edges_and_later_instance_wins_overlaps() {
             .map(|step| note_ev(step, step as i16 + 1, 0.4))
             .collect(),
     );
-    p.bars = 4; // 64 steps
+    p.bars = crate::domain::BarCount::new(4).unwrap(); // 64 steps
     p.lanes[0].placements.clear();
     // Node 2 (1 step): held degree 7 ("Tail").
     p.nodes.push(Node::named(
@@ -3968,7 +3968,7 @@ fn pickups_and_tails_clip_at_song_edges_and_later_instance_wins_overlaps() {
 #[test]
 fn pickup_and_tail_harmony_clamps_negative_section_clock_without_underflow() {
     let mut p = one_lane_song(1, vec![note_ev(0, 1, 0.4)]);
-    p.bars = 4; // 64 steps
+    p.bars = crate::domain::BarCount::new(4).unwrap(); // 64 steps
     p.root_midi = 60; // C major
     p.lanes[0].placements.clear();
 
@@ -4113,7 +4113,7 @@ fn negative_section_offsets_wrap_via_euclidean_modulo() {
             .map(|step| note_ev(step, step as i16 + 1, 0.4))
             .collect(),
     );
-    p.bars = 2; // 32 steps
+    p.bars = crate::domain::BarCount::new(2).unwrap(); // 32 steps
     p.lanes[0].placements.clear();
 
     // Derived NotesFromValues: 4-step Rhythm (all active) + 3-step Values (offsets 1, 3, 5 -> degrees 2, 4, 6).
@@ -4347,7 +4347,7 @@ fn unnamed_zero_pointer_gc_fixed_point_and_inline_detection() {
     use crate::mixer::FilterPatch;
 
     let mut p = Project::empty();
-    p.bars = 4;
+    p.bars = crate::domain::BarCount::new(4).unwrap();
     let mut lead_rack = test_voice_rack(1, "Lead", RackPatch::default_synth());
     let fp = FilterPatch {
         env_node_id: Some(19),
@@ -4591,7 +4591,7 @@ fn variation_and_placement_exceptions_share_unified_step_change() {
     use crate::music::StepCondition;
 
     let mut p = Project::empty();
-    p.bars = 1;
+    p.bars = crate::domain::BarCount::new(1).unwrap();
     p.root_midi = 60;
     p.scale = vec![0, 2, 4, 5, 7, 9, 11]; // C major
     p.racks
@@ -4808,7 +4808,7 @@ fn variation_and_placement_exceptions_share_unified_step_change() {
 #[test]
 fn transform_velocity_and_bypass_enforce_can_bypass_and_inheritance() {
     let mut p = Project::empty();
-    p.bars = 1;
+    p.bars = crate::domain::BarCount::new(1).unwrap();
     p.root_midi = 60;
     p.scale = vec![0, 2, 4, 5, 7, 9, 11];
     p.feel = Some(0.2);
@@ -5356,7 +5356,7 @@ fn control_four_tier_resolution_and_check_control_warnings() {
 
     // Now test Project::check_control_warnings() + compile() cap & fault tolerance.
     let mut p = Project::empty();
-    p.bars = 1;
+    p.bars = crate::domain::BarCount::new(1).unwrap();
     p.racks.push(test_voice_rack(1, "Synth", rack));
     p.nodes.push(Node::named(
         1,
@@ -5510,8 +5510,8 @@ fn control_four_tier_resolution_and_check_control_warnings() {
 #[test]
 fn conductor_vs_voice_context_modes_pickup_clamping_and_instance_removal() {
     let mut p = Project::empty();
-    p.bars = 24; // 384 steps: Verse [0..128], Chorus #1 [128..256], Chorus #2 [256..384]
-    p.bpm = 124.0;
+    p.bars = crate::domain::BarCount::new(24).unwrap(); // 384 steps: Verse [0..128], Chorus #1 [128..256], Chorus #2 [256..384]
+    p.bpm = crate::domain::Bpm::new(124.0).unwrap();
     p.root_midi = 62; // D minor
     p.scale = vec![0, 2, 3, 5, 7, 8, 10];
     p.feel = Some(0.18);
@@ -5782,8 +5782,8 @@ fn unified_param_precedence_section_values_score_live_values_and_step_bpm() {
     use crate::timeline::Segment;
 
     let mut p = Project::empty();
-    p.bars = 4; // 64 steps: Inst A [0..32], Inst B [32..64] (both of Section 50)
-    p.bpm = 120.0;
+    p.bars = crate::domain::BarCount::new(4).unwrap(); // 64 steps: Inst A [0..32], Inst B [32..64] (both of Section 50)
+    p.bpm = crate::domain::Bpm::DEFAULT;
     p.root_midi = 60;
     p.scale = vec![0, 2, 4, 5, 7, 9, 11];
     p.racks
@@ -6005,8 +6005,8 @@ fn unified_param_precedence_section_values_score_live_values_and_step_bpm() {
     // Live values on all 4 Score address kinds (Node, Lane, Song, Section) + ScoreWindow.step_bpm
     // verified via compile_with_live, Performance::compile, and Take::compile replay.
     let mut p2 = Project::empty();
-    p2.bars = 2; // 32 steps
-    p2.bpm = 120.0;
+    p2.bars = crate::domain::BarCount::new(2).unwrap(); // 32 steps
+    p2.bpm = crate::domain::Bpm::DEFAULT;
     p2.root_midi = 60;
     p2.scale = vec![0, 2, 4, 5, 7, 9, 11];
     p2.racks
@@ -6228,7 +6228,7 @@ fn compatibility_classification_mixed_macros_section_values_and_tempo_overrides(
         .values
         .push((song_tempo_addr, 142.0));
     let mut sec_val_tempo_bpm = sec_val_tempo.clone();
-    sec_val_tempo_bpm.bpm = 130.0;
+    sec_val_tempo_bpm.bpm = crate::domain::Bpm::new(130.0).unwrap();
     assert!(!sec_val_tempo.sound_patch_compatible(&sec_val_tempo_bpm));
 
     let mut mod_tempo = base.clone();
@@ -6239,7 +6239,7 @@ fn compatibility_classification_mixed_macros_section_values_and_tempo_overrides(
         node: 7,
     });
     let mut mod_tempo_bpm = mod_tempo.clone();
-    mod_tempo_bpm.bpm = 130.0;
+    mod_tempo_bpm.bpm = crate::domain::Bpm::new(130.0).unwrap();
     assert!(!mod_tempo.sound_patch_compatible(&mod_tempo_bpm));
 
     let mut macro_tempo = base.clone();
@@ -6247,7 +6247,7 @@ fn compatibility_classification_mixed_macros_section_values_and_tempo_overrides(
         .bindings
         .push(MacroBinding::new(song_tempo_addr, 0.2, 0.8));
     let mut macro_tempo_bpm = macro_tempo.clone();
-    macro_tempo_bpm.bpm = 130.0;
+    macro_tempo_bpm.bpm = crate::domain::Bpm::new(130.0).unwrap();
     assert!(!macro_tempo.sound_patch_compatible(&macro_tempo_bpm));
 
     // Sound-only edit (rack cutoff + sound-only macro + uniform BPM) IS sound-patch-compatible
@@ -6256,7 +6256,7 @@ fn compatibility_classification_mixed_macros_section_values_and_tempo_overrides(
     let mut sound_only = base.clone();
     sound_only.racks[0].voice_patch_mut().unwrap().gain_db = -4.5;
     sound_only.macros[0].value = 0.8;
-    sound_only.bpm = 128.0;
+    sound_only.bpm = crate::domain::Bpm::new(128.0).unwrap();
     assert!(!base.timeline_compatible(&sound_only));
     assert!(base.sound_patch_compatible(&sound_only));
     let patched = sound_only
@@ -6272,8 +6272,8 @@ fn conductor_slot_precedence_resolves_section_before_song_overrides() {
     use crate::macros::{MacroBinding, MacroControl};
 
     let mut project = Project::empty();
-    project.bars = 4; // 64 steps
-    project.bpm = 120.0;
+    project.bars = crate::domain::BarCount::new(4).unwrap(); // 64 steps
+    project.bpm = crate::domain::Bpm::DEFAULT;
     project.feel = Some(0.18);
 
     project
@@ -6655,7 +6655,7 @@ fn patch_score_sound_updates_section_pinned_params_and_tracks_structural_compati
 #[test]
 fn swing_and_ratchet_at_step_zero_never_wrap_and_use_previous_step_harmony() {
     let mut p = Project::empty();
-    p.bars = 1;
+    p.bars = crate::domain::BarCount::new(1).unwrap();
     p.racks
         .push(test_voice_rack(1, "Lead", RackPatch::default_synth()));
     // Event ONLY on step 15 (last step of 16-step bar), NEVER on step 0.
@@ -6819,7 +6819,7 @@ fn mutate_prunes_references_across_removals_resizes_values_and_rejects_zero_ids(
 #[test]
 fn is_inline_node_sample_placement_step_and_adjacent_event_substep_invariants() {
     let mut p = Project::empty();
-    p.bars = 1;
+    p.bars = crate::domain::BarCount::new(1).unwrap();
     p.racks
         .push(test_voice_rack(1, "Lead", RackPatch::default_synth()));
     // Unnamed node with 1 pointer is inline; 0 or 2 pointers is not.
@@ -6972,7 +6972,7 @@ fn values_shift_honors_dynamic_shift_steps_and_swing_carryover_respects_context_
 
     // 1. Dynamic `NodeParam::ShiftSteps` override shifts `Values` nodes.
     let mut p = Project::empty();
-    p.bars = 1;
+    p.bars = crate::domain::BarCount::new(1).unwrap();
     p.racks
         .push(Rack::voice(1, "Lead", RackPatch::default_synth()));
     // Curve: 0.2 at steps 0..4, 0.9 at steps 4..8.
@@ -7037,7 +7037,7 @@ fn values_shift_honors_dynamic_shift_steps_and_swing_carryover_respects_context_
     // 2. `Swing` carry-over across a section pickup boundary (`step 15 -> step 16`) honors
     //    `ContextMode::Own` vs `ContextMode::Follow` on `prev_ctx`.
     let mut sp = Project::empty();
-    sp.bars = 2;
+    sp.bars = crate::domain::BarCount::new(2).unwrap();
     sp.root_midi = 60; // Song root = C4 (60)
     sp.racks
         .push(Rack::voice(1, "Keys", RackPatch::default_synth()));

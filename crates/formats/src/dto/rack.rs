@@ -1565,8 +1565,8 @@ impl From<&Rack> for RackDto {
         Self {
             id: r.id,
             name: r.name.clone(),
-            role: r.role.into(),
-            voice: r.voice.as_ref().map(Into::into),
+            role: r.role().into(),
+            voice: r.voice_patch().map(Into::into),
             chain: r.chain.iter().map(Into::into).collect(),
             modulators: r.modulators.iter().map(Into::into).collect(),
             mod_links: r.mod_links.iter().copied().map(Into::into).collect(),
@@ -1575,18 +1575,34 @@ impl From<&Rack> for RackDto {
     }
 }
 
-impl From<RackDto> for Rack {
-    fn from(dto: RackDto) -> Self {
-        Self {
-            id: dto.id,
-            name: dto.name,
-            role: dto.role.into_inner(),
-            voice: dto.voice.map(Into::into),
-            chain: dto.chain.into_iter().map(Into::into).collect(),
-            modulators: dto.modulators.into_iter().map(Into::into).collect(),
-            mod_links: dto.mod_links.into_iter().map(Into::into).collect(),
-            out: dto.out.into(),
-        }
+impl TryFrom<RackDto> for Rack {
+    type Error = anyhow::Error;
+
+    fn try_from(dto: RackDto) -> anyhow::Result<Self> {
+        let mut rack = match (dto.role.into_inner(), dto.voice) {
+            (RackRole::Voice, Some(voice)) => Rack::voice(dto.id, dto.name, voice.into()),
+            (RackRole::Voice, None) => {
+                anyhow::bail!("Voice Rack '{}' must have a voice patch", dto.name)
+            }
+            (RackRole::Bus, None) => Rack::bus(dto.id, dto.name),
+            (RackRole::Return, None) => Rack::return_rack(dto.id, dto.name),
+            (RackRole::Master, None) => {
+                anyhow::ensure!(dto.id == 0, "Master rack must have id 0");
+                let mut master = Rack::master();
+                master.name = dto.name;
+                master
+            }
+            (role, Some(_)) => anyhow::bail!(
+                "{} Rack '{}' cannot have a voice patch",
+                role.label(),
+                dto.name
+            ),
+        };
+        rack.chain = dto.chain.into_iter().map(Into::into).collect();
+        rack.modulators = dto.modulators.into_iter().map(Into::into).collect();
+        rack.mod_links = dto.mod_links.into_iter().map(Into::into).collect();
+        rack.out = dto.out.into();
+        Ok(rack)
     }
 }
 

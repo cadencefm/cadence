@@ -726,7 +726,7 @@ impl App {
                         Some(t) => format!("Saves live take ({} bars · {} changes) as portable .take.jsonl", t.bars(), t.events.len()),
                         None => "No live take recorded yet · press T for Transport Pie to arm take recording, or load a .take.jsonl in Open/Import.".into(),
                     },
-                    _ => format!("Active project: \"{}\" · {} bars @ {:.1} BPM · {} racks", self.doc.project().title, self.doc.project().bars, self.doc.project().bpm, self.doc.project().racks.len()),
+                    _ => format!("Active project: \"{}\" · {} bars @ {:.1} BPM · {} racks", self.doc.project().title, self.doc.project().bars.get(), self.doc.project().bpm.as_f64(), self.doc.project().racks.len()),
                 };
                 (rows, preview)
             }
@@ -734,7 +734,7 @@ impl App {
                 let bar_map = self.doc.project().bar_map();
                 let scope_text = match hub.export_scope {
                     crate::ExportScopeKind::FullSong => {
-                        format!("Full Song ({} bars)", self.doc.project().bars)
+                        format!("Full Song ({} bars)", self.doc.project().bars.get())
                     }
                     crate::ExportScopeKind::LoopRegion => match self.playing_loop() {
                         Some((s, e)) => {
@@ -743,7 +743,10 @@ impl App {
                             format!("Loop Region (B{b0:02}–{b1:02})")
                         }
                         None => {
-                            format!("Loop Region (none → full {} bars)", self.doc.project().bars)
+                            format!(
+                                "Loop Region (none → full {} bars)",
+                                self.doc.project().bars.get()
+                            )
                         }
                     },
                     crate::ExportScopeKind::CustomBars => {
@@ -843,7 +846,7 @@ impl App {
                     format!(
                         "Ready to render \"{}\" @ {:.1} BPM · 32-bit float mix, 16-bit PCM WAV output",
                         self.doc.project().title,
-                        self.doc.project().bpm
+                        self.doc.project().bpm.as_f64()
                     )
                 } else {
                     "Missing sample assets · inspect Sample Assets from Action Palette (:) before exporting".into()

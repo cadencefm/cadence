@@ -1252,7 +1252,7 @@ fn mixer_workflows_rack_effect_send_duck_and_case_insensitive_delete() {
         .project()
         .racks
         .iter()
-        .find(|r| r.name == "DrumBus" && r.role == RackRole::Bus)
+        .find(|r| r.name == "DrumBus" && r.role() == RackRole::Bus)
         .expect("DrumBus bus rack created")
         .id;
     app.press_keys(["4"]).unwrap();
@@ -1267,7 +1267,7 @@ fn mixer_workflows_rack_effect_send_duck_and_case_insensitive_delete() {
         .project()
         .racks
         .iter()
-        .find(|r| r.name == "HallRet" && r.role == RackRole::Return)
+        .find(|r| r.name == "HallRet" && r.role() == RackRole::Return)
         .expect("HallRet return created")
         .id;
     app.press_keys(["4"]).unwrap();
@@ -1282,7 +1282,7 @@ fn mixer_workflows_rack_effect_send_duck_and_case_insensitive_delete() {
         .project()
         .racks
         .iter()
-        .find(|r| r.name == "ExtraBus" && r.role == RackRole::Bus)
+        .find(|r| r.name == "ExtraBus" && r.role() == RackRole::Bus)
         .expect("ExtraBus bus rack created")
         .id;
 
@@ -2100,7 +2100,7 @@ fn clip_meter_clearing_via_c_tc_and_palette_plus_count_row_status() {
         app.project()
             .racks
             .iter()
-            .find(|r| r.role == RackRole::Bus)
+            .find(|r| r.role() == RackRole::Bus)
             .unwrap()
             .id,
     );
@@ -2137,7 +2137,7 @@ fn effect_rename_action_shortcuts_and_commands() {
         .project()
         .racks
         .iter()
-        .find(|r| r.role == RackRole::Bus)
+        .find(|r| r.role() == RackRole::Bus)
         .unwrap()
         .id;
     let bus_ref = RackRef::Rack(bus_id);
@@ -2224,7 +2224,7 @@ fn effect_bypass_and_move_symmetry_across_mixer_and_rack_detail() {
         .project()
         .racks
         .iter()
-        .find(|r| r.role == RackRole::Bus)
+        .find(|r| r.role() == RackRole::Bus)
         .unwrap()
         .id;
     let bus_ref = RackRef::Rack(bus_id);

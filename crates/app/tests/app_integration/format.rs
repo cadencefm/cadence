@@ -31,7 +31,7 @@ fn document_round_trips_live_flags_outside_undo_and_prunes_stale_flags() {
     app.apply(Action::SetTempo { bpm: 144.0 }).unwrap();
     assert_eq!(app.revision(), rev0 + 1);
     app.apply(Action::Undo).unwrap();
-    assert_eq!(app.project().bpm, 136.0);
+    assert_eq!(app.project().bpm.as_f64(), 136.0);
     assert!(app.flags().lane_muted(lead));
     assert!(app.flags().rack_solo(rack));
 

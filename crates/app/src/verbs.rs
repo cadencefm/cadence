@@ -350,7 +350,7 @@ impl App {
             );
         }
         let mut edits = Vec::new();
-        if home == Home::Song && end_bar > self.doc.project().bars {
+        if home == Home::Song && end_bar > self.doc.project().bars.get() {
             edits.push(Edit::SetBars { bars: end_bar });
         }
         let what = self.block_label(&block);
@@ -507,7 +507,7 @@ impl App {
         duplicated.start_step = start_step as i32;
         let node_name = self.node_name(duplicated.node);
         let mut edits = Vec::new();
-        if end_bar > self.doc.project().bars {
+        if end_bar > self.doc.project().bars.get() {
             edits.push(Edit::SetBars { bars: end_bar });
         }
         let label = match self.placed_section_of(home) {

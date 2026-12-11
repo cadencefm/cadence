@@ -359,14 +359,14 @@ fn rack_modulators_and_links_validate_edit_prune_and_diff_cleanly() {
     let bus_id = project
         .racks
         .iter()
-        .find(|r| r.role == RackRole::Bus)
+        .find(|r| r.role() == RackRole::Bus)
         .expect("demo bus rack")
         .id;
     let bus_ref = RackRef::Rack(bus_id);
     let ret_id = project
         .racks
         .iter()
-        .find(|r| r.role == RackRole::Return)
+        .find(|r| r.role() == RackRole::Return)
         .expect("demo return rack")
         .id;
     let lane_id = project.lanes[0].id;

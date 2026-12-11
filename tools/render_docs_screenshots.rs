@@ -209,7 +209,7 @@ fn capture_live_telemetry(
     }
 
     let rel_focus = focus_step.saturating_sub(start_step);
-    let main_wave = extract_scope_wave(&frames, project.bpm, rel_focus);
+    let main_wave = extract_scope_wave(&frames, project.bpm.as_f64(), rel_focus);
     LiveTelemetry { report, main_wave }
 }
 

@@ -1018,9 +1018,9 @@ fn gpu_renders_shared_ground_form_in_arrange_and_the_composition_graph() {
     with_gpu(DEFAULT_W, DEFAULT_H, |gpu| {
         let dark = Theme::cadence_dark();
         let mut project = Project::empty();
-        project.title = "Shared Ground".into();
-        project.bars = 32;
-        project.bpm = 124.0;
+        project.title = cadence_core::domain::SongName::parse("Shared Ground").unwrap();
+        project.bars = cadence_core::domain::BarCount::new(32).unwrap();
+        project.bpm = cadence_core::domain::Bpm::new(124.0).unwrap();
         project.feel = Some(0.16);
         project.root_midi = parse_root_midi("D4").unwrap();
         project.scale = named_scale("minor").unwrap();
@@ -1457,10 +1457,10 @@ fn gpu_renders_mixed_meter_arrange_and_sub_step_pattern_focus() {
         let meter_6_8 = TimeSignature::new(6, 8).unwrap();
 
         let mut project = Project::empty();
-        project.title = "Mixed Meter Showcase".into();
-        project.bpm = 124.0;
+        project.title = cadence_core::domain::SongName::parse("Mixed Meter Showcase").unwrap();
+        project.bpm = cadence_core::domain::Bpm::new(124.0).unwrap();
         project.time_signature = meter_4_4;
-        project.bars = 6;
+        project.bars = cadence_core::domain::BarCount::new(6).unwrap();
         project.root_midi = 60;
         project.racks.push(Rack::voice(
             1,
@@ -1921,7 +1921,7 @@ fn gpu_renders_arrange_form_rail_and_return_arcs_dark_and_light() {
         let dark = Theme::cadence_dark();
         let light = Theme::studio_light();
         let (mut project, path) = build_showcase_project();
-        project.bars = project.bars.max(24);
+        project.bars = project.bars.get().max(24).try_into().unwrap();
         let lane_id = project.lanes[0].id;
         let node_id = project.nodes[0].id;
         let base_id = project.max_id() + 1;

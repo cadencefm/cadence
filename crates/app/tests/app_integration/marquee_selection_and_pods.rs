@@ -1178,7 +1178,7 @@ fn zones_semantic_pods_scale_degree_box_paste_sub_bar_placement_paste_and_alt_ov
 
     // 5. `ResetOverlayRow` (`Alt+Click`) resets Song Properties & Settings rows, and clicking a
     //    `FileHub` row while search is active activates the row in 1 click.
-    let default_bpm = cadence_core::material::Project::default().bpm;
+    let default_bpm = cadence_core::material::Project::default().bpm.as_f64();
     app.press_keys(["Ctrl+i"]).unwrap();
     app.apply_pointer_op(PointerOp::SelectOverlayRow {
         row: 1,
@@ -1186,10 +1186,10 @@ fn zones_semantic_pods_scale_degree_box_paste_sub_bar_placement_paste_and_alt_ov
     })
     .unwrap();
     app.press_keys(["Right", "Right", "Right"]).unwrap();
-    assert!((app.project().bpm - default_bpm).abs() > 1.0);
+    assert!((app.project().bpm.as_f64() - default_bpm).abs() > 1.0);
     app.apply_pointer_op(PointerOp::ResetOverlayRow { row: 1 })
         .unwrap();
-    assert!((app.project().bpm - default_bpm).abs() < 1e-3);
+    assert!((app.project().bpm.as_f64() - default_bpm).abs() < 1e-3);
     app.press_keys(["Esc"]).unwrap();
 
     app.open_settings_view();

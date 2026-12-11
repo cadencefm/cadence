@@ -462,22 +462,26 @@ impl WorkflowDraft {
         let (init_fx_rack, init_fx_slot) = (default_rack_ref, "1".to_string());
 
         let init_send_source = match default_rack_ref {
-            RackRef::Rack(id) if project.rack(id).is_some_and(|r| r.role.can_send()) => Some(id),
+            RackRef::Rack(id) if project.rack(id).is_some_and(|r| r.role().can_send()) => Some(id),
             _ => project
                 .racks
                 .iter()
-                .find(|r| r.role.can_send())
+                .find(|r| r.role().can_send())
                 .map(|r| r.id),
         };
         let init_send_target = context
             .send_target
-            .filter(|&id| project.rack(id).is_some_and(|r| r.role == RackRole::Return))
+            .filter(|&id| {
+                project
+                    .rack(id)
+                    .is_some_and(|r| r.role() == RackRole::Return)
+            })
             .map(RefChoice::Existing)
             .or_else(|| {
                 project
                     .racks
                     .iter()
-                    .find(|r| r.role == RackRole::Return)
+                    .find(|r| r.role() == RackRole::Return)
                     .map(|r| RefChoice::Existing(r.id))
             })
             .or(Some(RefChoice::New));
@@ -797,7 +801,7 @@ impl WorkflowDraft {
                     },
                     lane: default_bounce_lane,
                     node: default_bounce_node,
-                    range: format!("1..{}", project.bars.max(1)),
+                    range: format!("1..{}", project.bars.get()),
                     target_kind: BounceTargetKind::NewSampler,
                     zone_rack: default_bounce_rack,
                     zone_index: 0,

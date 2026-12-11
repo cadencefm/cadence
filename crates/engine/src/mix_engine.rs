@@ -1136,13 +1136,13 @@ impl MixerEngine {
                 .unwrap_or(MASTER)
         };
         let source_solo = visible_racks.iter().any(|sr| {
-            sr.rack.role != RackRole::Return && flags.rack_solo(RackRef::Rack(sr.rack.id))
+            sr.rack.role() != RackRole::Return && flags.rack_solo(RackRef::Rack(sr.rack.id))
         });
 
         // Slots 0..MAX_RACKS map 1:1 to `score.racks`, and slot MASTER maps to `score.master`.
         for (slot, sr) in visible_racks.iter().enumerate() {
             let rref = RackRef::Rack(sr.rack.id);
-            let role = match sr.rack.role {
+            let role = match sr.rack.role() {
                 RackRole::Voice => RackSlotRole::Voice,
                 RackRole::Bus => RackSlotRole::Bus,
                 RackRole::Return => RackSlotRole::Return,
@@ -1541,7 +1541,7 @@ impl MixerEngine {
         // Ignore muted returns when deciding whether soloed returns isolate wet-only monitoring.
         self.wet_only = visible_racks.iter().any(|sr| {
             let rref = RackRef::Rack(sr.rack.id);
-            sr.rack.role == RackRole::Return && flags.rack_solo(rref) && !flags.rack_muted(rref)
+            sr.rack.role() == RackRole::Return && flags.rack_solo(rref) && !flags.rack_muted(rref)
         });
     }
 
@@ -1627,7 +1627,7 @@ impl MixerEngine {
             }
             if let Some(target) = visible_racks
                 .iter()
-                .position(|sr| sr.rack.id == send.target && sr.rack.role == RackRole::Return)
+                .position(|sr| sr.rack.id == send.target && sr.rack.role() == RackRole::Return)
             {
                 let target_tag = Some(target as u8);
                 let prev_amount = old_plan

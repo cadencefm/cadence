@@ -1144,12 +1144,15 @@ impl RbsSong {
 
         let project = Project {
             version: VERSION,
-            title: sanitize_title(&self.title, fallback_title),
-            bpm: song_bpm,
+            title: cadence_core::domain::SongName::parse(sanitize_title(
+                &self.title,
+                fallback_title,
+            ))?,
+            bpm: cadence_core::domain::Bpm::new(song_bpm)?,
             time_signature: TimeSignature::COMMON,
             root_midi: drum_midi::BD, // C2 (36)
             scale: (0..12).collect(), // Chromatic scale for exact 303 notes (drums use fixed MIDI)
-            bars,
+            bars: bars.try_into()?,
             harmony: None,
             feel: None,
             nodes,

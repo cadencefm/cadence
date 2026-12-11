@@ -59,7 +59,7 @@ impl App {
             DeckKind::Arrange => {
                 let vis_bars_pre = self
                     .arrange_visible_bars()
-                    .min(self.doc.project().bars.max(1))
+                    .min(self.doc.project().bars.get())
                     .max(1);
                 let pre_follow_start = if self.arrange_ui.viewport_follow_cursor
                     || self.follow_mode() == FollowMode::Active
@@ -74,7 +74,7 @@ impl App {
                 self.arrange_ui.viewport_follow_cursor = false;
                 if dx != 0 {
                     let project = self.doc.project();
-                    let song_bars = project.bars.max(1);
+                    let song_bars = project.bars.get();
                     let song_steps = project.arrangement_steps().max(1);
                     let vis_bars = self.arrange_visible_bars().min(song_bars).max(1);
                     let bar_map = project.bar_map();
@@ -517,7 +517,7 @@ impl App {
             RackRef::Master => (false, self.doc.project().master.chain.len(), 0usize),
             RackRef::Rack(id) => match self.rack(id) {
                 Some(r) => (
-                    r.role.can_route_to_bus(),
+                    r.role().can_route_to_bus(),
                     r.chain.len(),
                     self.rack_send_targets(id).len(),
                 ),

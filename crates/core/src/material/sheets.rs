@@ -640,7 +640,7 @@ mod tests {
 
     fn two_section_project() -> Project {
         let mut p = Project::empty();
-        p.bars = 12; // 192 steps: Verse at 0..128, Chorus at 128..192
+        p.bars = crate::domain::BarCount::new(12).unwrap(); // 192 steps: Verse at 0..128, Chorus at 128..192
         p.racks
             .push(Rack::voice(10, "Lead", RackPatch::default_synth()));
         for (id, degree) in [(1, 1), (2, 3), (3, 5), (4, 7)] {

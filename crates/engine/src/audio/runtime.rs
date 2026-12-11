@@ -2226,8 +2226,8 @@ mod effect_meter_tests {
     #[test]
     fn silent_runtime_publishes_live_effect_gr_and_hold_db() {
         let mut p = Project::empty();
-        p.bpm = 120.0;
-        p.bars = 2;
+        p.bpm = cadence_core::domain::Bpm::DEFAULT;
+        p.bars = cadence_core::domain::BarCount::new(2).unwrap();
         p.end = EndRule::Loop;
         p.master.out.gain = 1.0;
         let comp_id = 42_u64;

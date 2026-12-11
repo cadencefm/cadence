@@ -48,12 +48,12 @@ pub type Id = u64;
 #[derive(Clone, Debug, PartialEq)]
 pub struct Project {
     pub version: u32,
-    pub title: String,
-    pub bpm: f64,
+    pub title: crate::domain::SongName,
+    pub bpm: crate::domain::Bpm,
     pub time_signature: TimeSignature,
     pub root_midi: u8,
     pub scale: Vec<i8>,
-    pub bars: usize,
+    pub bars: crate::domain::BarCount,
     /// The harmony every lane follows: a degree curve added to degree notes where they
     /// enter a chain, read at the song step they sound at. A chain that contains
     /// `TransformOp::Follow` does not also take this one.
@@ -1623,11 +1623,11 @@ impl Project {
     }
 
     pub fn arrangement_steps(&self) -> usize {
-        self.bar_map().bar_start(self.bars) as usize
+        self.bar_map().bar_start(self.bars.get()) as usize
     }
 
     pub fn step_seconds(&self) -> f64 {
-        crate::dsp::step_seconds_at_bpm(self.bpm)
+        self.bpm.step_seconds()
     }
 
     pub fn node(&self, id: Id) -> Option<&Node> {
@@ -1661,23 +1661,25 @@ impl Project {
     }
 
     pub fn voice_racks(&self) -> impl Iterator<Item = &Rack> {
-        self.racks.iter().filter(|r| r.role == RackRole::Voice)
+        self.racks.iter().filter(|r| r.role() == RackRole::Voice)
     }
 
     pub fn voice_racks_mut(&mut self) -> impl Iterator<Item = &mut Rack> {
-        self.racks.iter_mut().filter(|r| r.role == RackRole::Voice)
+        self.racks
+            .iter_mut()
+            .filter(|r| r.role() == RackRole::Voice)
     }
 
     pub fn voice_rack(&self, id: Id) -> Option<&Rack> {
-        self.rack(id).filter(|r| r.role == RackRole::Voice)
+        self.rack(id).filter(|r| r.role() == RackRole::Voice)
     }
 
     pub fn voice_rack_mut(&mut self, id: Id) -> Option<&mut Rack> {
-        self.rack_mut(id).filter(|r| r.role == RackRole::Voice)
+        self.rack_mut(id).filter(|r| r.role() == RackRole::Voice)
     }
 
     pub fn voice_patch(&self, id: Id) -> Option<&crate::rack::RackPatch> {
-        self.voice_rack(id).and_then(|r| r.voice.as_ref())
+        self.voice_rack(id).and_then(|r| r.voice_patch())
     }
 
     pub fn voice_rack_count(&self) -> usize {

@@ -449,8 +449,7 @@ fn browser_new_sampler_is_staged_after_choice_and_failure_is_recoverable() {
         .voice_racks()
         .next()
         .unwrap()
-        .voice
-        .as_ref()
+        .voice_patch()
         .unwrap()
         .has_samplers());
     let before = a.project().clone();
@@ -470,8 +469,7 @@ fn browser_new_sampler_is_staged_after_choice_and_failure_is_recoverable() {
         .voice_racks()
         .next()
         .unwrap()
-        .voice
-        .as_ref()
+        .voice_patch()
         .unwrap()
         .sampler_modules()
         .next()
@@ -511,8 +509,7 @@ fn browser_handles_symlink_identity_and_rejects_a_retargeted_selection() {
         .voice_racks()
         .next()
         .unwrap()
-        .voice
-        .as_ref()
+        .voice_patch()
         .unwrap()
         .sampler_modules()
         .next()
@@ -606,7 +603,7 @@ fn action_new_honors_user_config_defaults_clears_overlays_and_supports_kit_place
             .is_none(),
         "Action::New must clear file_hub overlay"
     );
-    assert_eq!(a.project().bpm, 127.0);
+    assert_eq!(a.project().bpm.as_f64(), 127.0);
     assert_eq!(a.project().root_midi, 62);
 
     // 2. `Action::PlacedLane` supports Rack kit presets ("tr-808").
@@ -623,8 +620,7 @@ fn action_new_honors_user_config_defaults_clears_overlays_and_supports_kit_place
     .unwrap();
     assert!(a.project().voice_racks().any(|r| {
         r.name == "EightOhEight"
-            && r.voice
-                .as_ref()
+            && r.voice_patch()
                 .is_some_and(|p| p.zones.len() == 16 && p.has_samplers())
     }));
 

@@ -167,7 +167,7 @@ mod tests {
             .find(|r| r.name == "Saw")
             .expect("demo Saw rack");
         let saw_id = saw.id;
-        let saw_patch = saw.voice.as_ref().expect("Saw voice patch");
+        let saw_patch = saw.voice_patch().expect("Saw voice patch");
         let zone_id = saw_patch.zones[0].id;
         let filter_mod_id = saw_patch.zones[0]
             .modules

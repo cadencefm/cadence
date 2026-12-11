@@ -301,7 +301,7 @@ fn a_knob_on_a_driven_macro_rides_it_and_recording_writes_the_curve_instead() {
         .find(|r| r.name == "Saw")
         .expect("demo Saw rack");
     let saw_id = saw.id;
-    let patch = saw.voice.as_ref().expect("Saw voice");
+    let patch = saw.voice_patch().expect("Saw voice");
     let zone_id = patch.zones[0].id;
     let filter_mod_id = patch.zones[0]
         .modules
@@ -686,7 +686,7 @@ fn focused_macro_targets_covers_detail_section_and_mixer_sends() {
         .project()
         .racks
         .iter()
-        .find(|r| r.role == cadence_core::mixer::RackRole::Return)
+        .find(|r| r.role() == cadence_core::mixer::RackRole::Return)
         .expect("demo Return rack")
         .id;
     let src_id = app.project().racks[0].id;

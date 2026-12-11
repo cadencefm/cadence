@@ -592,8 +592,8 @@ fn factory_sources_presets_samples_metadata_and_24khz_kit_audition_are_valid() {
             .clone();
         let is_sample_kit = rack.has_samplers();
         let mut p = Project::empty();
-        p.bpm = 126.0;
-        p.bars = 1;
+        p.bpm = cadence_core::domain::Bpm::new(126.0).unwrap();
+        p.bars = cadence_core::domain::BarCount::new(1).unwrap();
         p.root_midi = drum_midi::BD; // 36
         p.scale = (0..12).collect(); // chromatic degrees -> direct pad mapping
         p.racks.push(Rack::voice(1, kit_id, rack));

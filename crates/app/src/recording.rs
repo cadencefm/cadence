@@ -653,7 +653,7 @@ mod tests {
     #[test]
     fn armed_recording_status_and_sample_monitor_report_song_position_after_cue() {
         let mut project = Project::demo();
-        project.bars = 32;
+        project.bars = cadence_core::domain::BarCount::new(32).unwrap();
         project.timing.launch = Boundary::Bar;
         project.timing.late_tolerance_steps = 0;
         let mut app = App::new_in_memory(project, "recording-song-bar.json".into()).unwrap();
@@ -720,7 +720,7 @@ mod tests {
         use cadence_core::music::TimeSignature;
 
         let mut project = Project::empty();
-        project.bars = 4;
+        project.bars = cadence_core::domain::BarCount::new(4).unwrap();
         let mut sec = Section::new(500, "SevenEight", 56); // 4 bars of 7/8 (14 steps each)
         sec.conductor.time_signature = Some(TimeSignature::new(7, 8).unwrap());
         project.sections.push(sec);

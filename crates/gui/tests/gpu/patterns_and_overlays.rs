@@ -625,9 +625,9 @@ fn gpu_renders_takes_filehub_settings_help_authoring_and_inspect() {
         ]));
         io.set_home_dir("/virtual/home");
         let mut afterglow = Project::empty();
-        afterglow.title = "Afterglow".into();
-        afterglow.bpm = 128.0;
-        afterglow.bars = 16;
+        afterglow.title = cadence_core::domain::SongName::parse("Afterglow").unwrap();
+        afterglow.bpm = cadence_core::domain::Bpm::new(128.0).unwrap();
+        afterglow.bars = Default::default();
         io.insert_document(
             "/virtual/studio/session.json",
             afterglow,
@@ -1168,7 +1168,7 @@ fn gpu_renders_capsule_radial_tether_sculpt_petals_bind_subring_and_leaders() {
             .project()
             .racks
             .iter()
-            .find(|r| r.role == cadence_core::mixer::RackRole::Return)
+            .find(|r| r.role() == cadence_core::mixer::RackRole::Return)
             .map(|r| r.id)
         {
             app.apply(Action::SetParam {

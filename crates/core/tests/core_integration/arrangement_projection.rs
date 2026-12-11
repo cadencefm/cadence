@@ -21,7 +21,7 @@ fn note(step: u32, degree: i16, gate: f32) -> NoteEvent {
 
 fn fixture() -> Project {
     let mut project = Project::empty();
-    project.bars = 8;
+    project.bars = cadence_core::domain::BarCount::new(8).unwrap();
     project.nodes = vec![
         Node::named(
             1,
@@ -491,7 +491,7 @@ fn shared_source_dags_are_traced_as_bounded_references() {
 fn dense_supported_view_and_invalid_requests_are_bounded_without_silent_truncation() {
     let mut project = fixture();
     let flags = LiveFlags::default();
-    project.bars = 32;
+    project.bars = cadence_core::domain::BarCount::new(32).unwrap();
     project.lanes.clear();
     project.racks.clear();
     let dense = note(0, 0, 16.0).with_chord(
@@ -554,7 +554,7 @@ fn dense_supported_view_and_invalid_requests_are_bounded_without_silent_truncati
     let end = arrangement_notes(&project, &compiled, &flags, request(510, 16, None)).unwrap();
     assert_eq!(end.step_count, 2);
     let mut stale = project.clone();
-    stale.bars = 31;
+    stale.bars = cadence_core::domain::BarCount::new(31).unwrap();
     assert!(arrangement_notes(&stale, &compiled, &flags, request(0, 1, None)).is_err());
     let mut stale = project.clone();
     stale.lanes[0].placements[0].offset_steps = 1;
@@ -575,7 +575,7 @@ fn dense_supported_view_and_invalid_requests_are_bounded_without_silent_truncati
 #[test]
 fn sub_step_offsets_and_wide_zoom_windows_preserve_every_note() {
     let mut project = fixture();
-    project.bars = 64; // 1024 steps
+    project.bars = cadence_core::domain::BarCount::new(64).unwrap(); // 1024 steps
     project.nodes.push(Node::named(
         10,
         "Substep Triplets",

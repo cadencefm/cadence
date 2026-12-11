@@ -251,11 +251,11 @@ impl App {
         let returns: Vec<Id> = project
             .racks
             .iter()
-            .filter(|r| r.role == RackRole::Return)
+            .filter(|r| r.role() == RackRole::Return)
             .map(|r| r.id)
             .collect();
         for r in &project.racks {
-            if r.role.can_send() {
+            if r.role().can_send() {
                 for &ret_id in &returns {
                     push_addr(ParamRef::Send {
                         rack: r.rack_ref(),

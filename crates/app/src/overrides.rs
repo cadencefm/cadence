@@ -67,7 +67,7 @@ impl App {
     /// widest active bar meter.
     pub(crate) fn arrange_max_visible_bars(&self) -> usize {
         let project = self.doc.project();
-        let song_bars = project.bars.max(1);
+        let song_bars = project.bars.get();
         let max_bar_steps = project
             .sections
             .iter()
@@ -83,7 +83,7 @@ impl App {
     /// Base viewport (`100%`) is `song_bars.min(16)` bars at `arrange_zoom = 1.0`, scaling cleanly
     /// from `1` bar up to the song horizon (bounded by `MAX_VISIBLE_STEPS`).
     pub fn arrange_visible_bars(&self) -> usize {
-        let song_bars = self.doc.project().bars.max(1);
+        let song_bars = self.doc.project().bars.get();
         let max_visible_bars = self.arrange_max_visible_bars();
         let default_bars = song_bars.min(16).min(max_visible_bars);
         let zoom = if self.arrange_ui.zoom.is_finite() && self.arrange_ui.zoom > 0.0 {
@@ -96,7 +96,7 @@ impl App {
 
     /// Effective Arrange zoom factor relative to the default `song_bars.min(16)`-bar viewport.
     pub fn arrange_effective_zoom(&self) -> f32 {
-        let default_bars = self.doc.project().bars.clamp(1, 16) as f32;
+        let default_bars = self.doc.project().bars.get().clamp(1, 16) as f32;
         default_bars / self.arrange_visible_bars().max(1) as f32
     }
 
@@ -161,7 +161,7 @@ impl App {
                 self.status = format!("Pattern zoom {pct:.0}% · {target_steps} {unit}");
             }
         } else if self.arrange_canvas_focused() {
-            let song_bars = self.doc.project().bars.max(1);
+            let song_bars = self.doc.project().bars.get();
             let max_visible_bars = self.arrange_max_visible_bars();
             let default_bars = song_bars.min(16).min(max_visible_bars);
             let cur_bars = self.arrange_visible_bars();
@@ -235,7 +235,7 @@ impl App {
         let snap_unity = |v: f32| if (v - 1.0).abs() < 0.01 { 1.0 } else { v };
         match deck {
             crate::layout::DeckKind::Arrange => {
-                let song_bars = self.doc.project().bars.max(1);
+                let song_bars = self.doc.project().bars.get();
                 let max_visible_bars = self.arrange_max_visible_bars();
                 let default_bars = song_bars.min(16).min(max_visible_bars);
                 let min_zoom = default_bars as f32 / max_visible_bars as f32;
@@ -450,7 +450,7 @@ impl App {
                 self.arrange_ui.page_steps = None;
                 let visible = self.arrange_visible_bars();
                 self.sync_arrange_viewport();
-                let song_bars = self.doc.project().bars.max(1);
+                let song_bars = self.doc.project().bars.get();
                 let unit = if visible == 1 { "bar" } else { "bars" };
                 self.status = if visible == song_bars {
                     format!("Arrange zoom 100% · full song ({visible} {unit})")
@@ -741,7 +741,7 @@ impl App {
                         } else {
                             let from_step = seg.song_step(anchor_t, song_len).unwrap_or(0);
                             let last_bar_start =
-                                bar_map.bar_start(self.doc.project().bars.saturating_sub(1));
+                                bar_map.bar_start(self.doc.project().bars.get().saturating_sub(1));
                             let from = bar_map.snap_bar_down(from_step).min(last_bar_start) as u32;
                             (from, song_len_u32)
                         }
@@ -1540,7 +1540,7 @@ mod tests {
     #[test]
     fn keep_override_and_grow_respect_end_rule_loop_without_extending_song() {
         let mut project = Project::demo();
-        project.bars = 4;
+        project.bars = cadence_core::domain::BarCount::new(4).unwrap();
         project.end = EndRule::Loop;
         project.timing.launch = Boundary::Now;
         project.sections.clear();
@@ -1575,7 +1575,7 @@ mod tests {
         app.apply(Action::KeepOverride { lane: Some(lane0) })
             .unwrap();
         assert_eq!(
-            app.project().bars,
+            app.project().bars.get(),
             4,
             "keeping an override on pass 2 under EndRule::Loop must not extend song length"
         );
@@ -1586,7 +1586,7 @@ mod tests {
         // Advance across the song end into pass 3: keep grows up to bar 4 (step 64) and stops.
         app.advance(48);
         assert_eq!(
-            app.project().bars,
+            app.project().bars.get(),
             4,
             "growing keep under EndRule::Loop must never grow past the song's bar length"
         );

@@ -58,7 +58,7 @@ fn arrange_d_duplicates_placement_preserving_exceptions_extending_bars_and_empty
     app.set_selected_placement(Some(with_exc.id));
 
     let count_before = app.lane(lane0_id).unwrap().placements.len();
-    let bars_before = app.project().bars;
+    let bars_before = app.project().bars.get();
     app.press_keys(["d"]).unwrap();
 
     let placements = &app.lane(lane0_id).unwrap().placements;
@@ -78,14 +78,14 @@ fn arrange_d_duplicates_placement_preserving_exceptions_extending_bars_and_empty
     assert_eq!(app.arrange_ui().step as i32, dup.start_step);
     assert!(app.status().contains("Duplicated"));
     assert!(
-        app.project().bars > bars_before,
+        app.project().bars.get() > bars_before,
         "duplicating trailing placement past end of song must auto-extend bars"
     );
 
     // Single atomic undo removes the duplicate AND restores the previous bar length!
     app.apply(Action::Undo).unwrap();
     assert_eq!(app.lane(lane0_id).unwrap().placements.len(), count_before);
-    assert_eq!(app.project().bars, bars_before);
+    assert_eq!(app.project().bars.get(), bars_before);
 
     // Duplicating a placement whose next bar is already occupied rejects cleanly without mutating state.
     if app.lane(lane0_id).unwrap().placements.len() >= 2 {

@@ -1479,7 +1479,7 @@ impl App {
 
             // Build a musically timed sequential chromatic slice node (C2 = MIDI 36 + i).
             let crop_span = crop_end.saturating_sub(crop_start).max(1);
-            let step_secs = 60.0 / project.bpm.max(20.0) / 4.0;
+            let step_secs = project.bpm.step_seconds();
             let crop_secs = crop_span as f64 / f64::from(sample.sample_rate.max(1));
             let raw_steps = (crop_secs / step_secs).round() as usize;
             let spb = project.time_signature.steps_per_bar().max(1);
@@ -1552,7 +1552,7 @@ impl App {
             let bar_spb = bar_map.bar_at_step(u64::from(start_step)).length_steps;
             let length_steps = (pat_len as u32).max(bar_spb).div_ceil(bar_spb) * bar_spb;
             let needed_bars = bar_map.bars_covering(u64::from(start_step + length_steps));
-            if needed_bars > project.bars && needed_bars <= material::MAX_BARS {
+            if needed_bars > project.bars.get() && needed_bars <= material::MAX_BARS {
                 edits.push(Edit::SetBars { bars: needed_bars });
             }
 

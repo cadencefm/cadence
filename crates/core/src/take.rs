@@ -217,7 +217,7 @@ impl TakeJournal {
     ) -> Result<Self> {
         let header = TakeHeader {
             take: TAKE_VERSION,
-            title: project.title.clone(),
+            title: project.title.to_string(),
             start_step,
             active: active.to_vec(),
             project: Box::new(project.clone()),
@@ -415,11 +415,13 @@ pub fn diff_project_edits(before: &Project, after: &Project) -> Vec<Edit> {
     let mut edits = Vec::new();
     if before.title != after.title {
         edits.push(Edit::RenameProject {
-            title: after.title.clone(),
+            title: after.title.to_string(),
         });
     }
-    if (before.bpm - after.bpm).abs() > f64::EPSILON {
-        edits.push(Edit::SetTempo { bpm: after.bpm });
+    if (before.bpm.as_f64() - after.bpm.as_f64()).abs() > f64::EPSILON {
+        edits.push(Edit::SetTempo {
+            bpm: after.bpm.as_f64(),
+        });
     }
     if before.time_signature != after.time_signature {
         edits.push(Edit::SetTimeSignature {
@@ -436,7 +438,9 @@ pub fn diff_project_edits(before: &Project, after: &Project) -> Vec<Edit> {
         edits.push(Edit::SetFeel { amount: after.feel });
     }
     if before.bars != after.bars {
-        edits.push(Edit::SetBars { bars: after.bars });
+        edits.push(Edit::SetBars {
+            bars: after.bars.get(),
+        });
     }
     if before.end != after.end {
         edits.push(Edit::SetEndRule { end: after.end });
@@ -466,8 +470,8 @@ pub fn diff_project_edits(before: &Project, after: &Project) -> Vec<Edit> {
                         sends,
                     });
                 }
-                if prev.voice != rack.voice {
-                    if let Some(voice) = &rack.voice {
+                if prev.voice_patch() != rack.voice_patch() {
+                    if let Some(voice) = rack.voice_patch() {
                         edits.push(Edit::UpdateRackVoice {
                             id: rack.id,
                             voice: voice.clone(),
@@ -1069,8 +1073,8 @@ mod tests {
     fn diff_project_edits_reconstructs_modified_project() {
         let base = Project::demo();
         let mut modified = base.clone();
-        modified.title = "Edited Demo".into();
-        modified.bpm = 142.5;
+        modified.title = crate::domain::SongName::parse("Edited Demo").unwrap();
+        modified.bpm = crate::domain::Bpm::new(142.5).unwrap();
         modified.end = EndRule::Continue;
         modified.nodes[0].name = Some("Motif Prime".into());
         modified.lanes[0].placements.pop();
@@ -1110,8 +1114,7 @@ mod tests {
             param: ModuleParam::Cutoff,
         };
         modified.racks[1]
-            .voice
-            .as_mut()
+            .voice_patch_mut()
             .unwrap()
             .write_param_native(filter_target, 1_800.0)
             .unwrap();
@@ -1285,7 +1288,7 @@ mod tests {
         let take = Take {
             header: TakeHeader {
                 take: TAKE_VERSION,
-                title: project.title.clone(),
+                title: project.title.to_string(),
                 start_step: 64,
                 active: Vec::new(),
                 project: Box::new(project),
@@ -1315,7 +1318,7 @@ mod tests {
         let take = Take {
             header: TakeHeader {
                 take: TAKE_VERSION,
-                title: project.title.clone(),
+                title: project.title.to_string(),
                 start_step: 0,
                 active: Vec::new(),
                 project: Box::new(project),

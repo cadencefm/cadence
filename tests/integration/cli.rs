@@ -110,9 +110,9 @@ fn script_conflicts_and_invalid_edits_preserve_the_last_valid_revision() {
     assert_eq!(lines[4]["ok"], true);
 
     let mut expected = Project::demo();
-    expected.bpm = 128.0;
+    expected.bpm = cadence_core::domain::Bpm::new(128.0).unwrap();
     let mut saved_expected = exported_demo();
-    saved_expected.bpm = 128.0;
+    saved_expected.bpm = cadence_core::domain::Bpm::new(128.0).unwrap();
     assert_eq!(load_project(&saved).unwrap(), saved_expected);
     assert_eq!(
         cadence_formats::project::parse_document_json(
@@ -164,8 +164,8 @@ fn script_save_load_and_output_round_trip_the_edited_score() {
     assert!(lines.iter().all(|line| line["ok"] == true));
     assert_eq!(lines[5]["revision"], 4);
     let mut expected = exported_demo();
-    expected.bpm = 132.0;
-    expected.title = "Retained relationships".into();
+    expected.bpm = cadence_core::domain::Bpm::new(132.0).unwrap();
+    expected.title = cadence_core::domain::SongName::parse("Retained relationships").unwrap();
     assert_eq!(load_project(&checkpoint).unwrap(), expected);
     assert_eq!(load_project(&final_score).unwrap(), expected);
     assert_eq!(load_project(&original).unwrap(), exported_demo());
@@ -240,7 +240,10 @@ fn stdio_play_and_pause_report_live_transport_without_changing_the_score() {
                 && response["transport"]["pending"] == false
             {
                 assert!(response["transport"]["absolute_step"].is_u64());
-                assert_eq!(response["transport"]["active_bpm"], Project::demo().bpm);
+                assert_eq!(
+                    response["transport"]["active_bpm"],
+                    Project::demo().bpm.as_f64()
+                );
                 break;
             }
             assert!(
@@ -375,7 +378,10 @@ fn key_scripts_build_real_material_and_reject_failed_expectations() {
     assert_eq!(project.voice_rack_count(), 1);
     assert_eq!(project.racks.len(), 1);
     assert_eq!(project.lanes.len(), 1);
-    assert_eq!(project.compile().unwrap().bars() * 16, project.bars * 16);
+    assert_eq!(
+        project.compile().unwrap().bars() * 16,
+        project.bars.get() * 16
+    );
     write_script(
         &script,
         &[json!({
@@ -911,7 +917,7 @@ fn cli_empty_honors_user_config_default_bpm_and_root_midi() {
     };
     cadence_formats::config::save_user_config_to(&cfg_path, &custom_cfg).unwrap();
     let empty_proj = Project::empty_with_config(&custom_cfg);
-    assert_eq!(empty_proj.bpm, 118.0);
+    assert_eq!(empty_proj.bpm.as_f64(), 118.0);
     assert_eq!(empty_proj.root_midi, 65);
 
     let out_json = dir.path().join("cli-empty.json");
@@ -927,7 +933,7 @@ fn cli_empty_honors_user_config_default_bpm_and_root_midi() {
         String::from_utf8_lossy(&output.stderr)
     );
     let loaded = load_project(&out_json).unwrap();
-    assert_eq!(loaded.bpm, 118.0);
+    assert_eq!(loaded.bpm.as_f64(), 118.0);
     assert_eq!(loaded.root_midi, 65);
 }
 
@@ -1496,7 +1502,7 @@ fn cli_check_reports_control_warnings_in_json_and_stderr_while_staying_valid() {
     // 2. Project with both an unresolved and an ambiguous `TransformOp::Control` target
     // stays `valid: true` (exit 0) while surfacing both diagnostics in JSON and stderr.
     let mut proj = Project::empty();
-    proj.bars = 1;
+    proj.bars = cadence_core::domain::BarCount::new(1).unwrap();
     let mut rack = RackPatch::default_synth();
     rack.panel_pins.clear();
     let next_mod_id = rack.zones[0]

@@ -352,7 +352,7 @@ impl App {
                             )
                         },
                         |r| {
-                            let role = MixerRole::from(r.role);
+                            let role = MixerRole::from(r.role());
                             let route = self.rack_name(r.out.output).to_string();
                             let output_target = Some(r.out.output);
                             let send_targets = self.rack_send_targets(id);
@@ -654,7 +654,7 @@ impl App {
             RackRef::Master => (false, self.project().master.chain.len(), 0usize),
             RackRef::Rack(id) => match self.rack(id) {
                 Some(r) => (
-                    r.role.can_route_to_bus(),
+                    r.role().can_route_to_bus(),
                     r.chain.len(),
                     self.rack_send_targets(id).len(),
                 ),

@@ -54,7 +54,7 @@ impl App {
         self.ensure_samples_ready()?;
         let project = self.doc.project();
         let bar_map = project.bar_map();
-        let project_bars = project.bars as u32;
+        let project_bars = project.bars.get() as u32;
         let full_steps = project.arrangement_steps().max(1) as u64;
         let (start_step, steps, bars, use_take) = match scope {
             ExportScopeKind::FullSong => (0, full_steps, project_bars, false),
@@ -180,7 +180,7 @@ impl App {
         let (scope, custom_bars, sample_rate) = self.overlays.file_hub().map_or(
             (
                 ExportScopeKind::FullSong,
-                self.doc.project().bars as u32,
+                self.doc.project().bars.get() as u32,
                 48_000,
             ),
             |h| (h.export_scope, h.export_custom_bars, h.export_sample_rate),
@@ -539,7 +539,7 @@ impl App {
                 }
             }
             FileHubExportVerb::AdjustOption(dir) => {
-                let title = self.doc.project().title.clone();
+                let title = self.doc.project().title.to_string();
                 adjust_row(hub, dir, &title);
             }
             FileHubExportVerb::AdjustCustomBars(delta) => {
@@ -572,7 +572,7 @@ impl App {
                         ..Outcome::default()
                     });
                 } else {
-                    let title = self.doc.project().title.clone();
+                    let title = self.doc.project().title.to_string();
                     adjust_row(hub, 1, &title);
                 }
             }

@@ -23,20 +23,20 @@ fn demo_memory_app() -> (App, Arc<MemoryHostIo>) {
 #[test]
 fn song_node_chain_and_filter_env_actions_apply_and_undo_cleanly() {
     let (mut app, _) = demo_memory_app();
-    let orig_bpm = app.project().bpm;
-    let orig_bars = app.project().bars;
+    let orig_bpm = app.project().bpm.as_f64();
+    let orig_bars = app.project().bars.get();
     let orig_root = app.project().root_midi;
-    let orig_title = app.project().title.clone();
+    let orig_title = app.project().title.to_string();
 
     app.apply(Action::SetTempo { bpm: 142.0 }).unwrap();
-    assert_eq!(app.project().bpm, 142.0);
+    assert_eq!(app.project().bpm.as_f64(), 142.0);
     app.apply(Action::Undo).unwrap();
-    assert_eq!(app.project().bpm, orig_bpm);
+    assert_eq!(app.project().bpm.as_f64(), orig_bpm);
 
     app.apply(Action::SetBars { bars: 24 }).unwrap();
-    assert_eq!(app.project().bars, 24);
+    assert_eq!(app.project().bars.get(), 24);
     app.apply(Action::Undo).unwrap();
-    assert_eq!(app.project().bars, orig_bars);
+    assert_eq!(app.project().bars.get(), orig_bars);
 
     let major = cadence_core::music::named_scale("major").unwrap();
     app.apply(Action::SetKey {
@@ -53,9 +53,9 @@ fn song_node_chain_and_filter_env_actions_apply_and_undo_cleanly() {
         title: "Solstice".into(),
     })
     .unwrap();
-    assert_eq!(app.project().title, "Solstice");
+    assert_eq!(app.project().title.as_str(), "Solstice");
     app.apply(Action::Undo).unwrap();
-    assert_eq!(app.project().title, orig_title);
+    assert_eq!(app.project().title.as_str(), orig_title);
 
     app.apply(Action::SetTiming {
         launch: Some(Boundary::Beat),
@@ -706,7 +706,7 @@ fn rename_rack_and_section_duplicate_name_guards() {
         .is_err());
 
     // Action::CreateSection and Action::RenameSection reject case-insensitive duplicate names.
-    let start = (app.project().bars as u32) * 16;
+    let start = (app.project().bars.get() as u32) * 16;
     app.apply(Action::CreateSection {
         name: "Intro".into(),
         start_step: start,

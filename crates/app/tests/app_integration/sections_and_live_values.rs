@@ -690,7 +690,7 @@ fn live_values_on_sound_and_score_addresses_keep_breakpoint_flatten_and_keep_all
         .unwrap();
     assert!(app.live().live_values().is_empty());
     assert!(app.project().driver(cutoff_addr).is_some());
-    assert!((app.project().bpm - 150.0).abs() < 0.05);
+    assert!((app.project().bpm.as_f64() - 150.0).abs() < 0.05);
     assert!((app.lane(lane0_id).unwrap().voice.dynamics.unwrap() - 0.50).abs() < 0.02);
     match &app.node(cut_curve_id).unwrap().body {
         NodeBody::Values { points, .. } => {

@@ -998,11 +998,11 @@ fn synthetic_full_song_mode_fade_in_transpose_echo_send_and_zero_clips() {
     assert!(proj
         .racks
         .iter()
-        .any(|r| r.role == RackRole::Bus && r.name == "Synths"));
+        .any(|r| r.role() == RackRole::Bus && r.name == "Synths"));
     assert!(proj
         .racks
         .iter()
-        .any(|r| r.role == RackRole::Bus && r.name == "Drums"));
+        .any(|r| r.role() == RackRole::Bus && r.name == "Drums"));
     assert!(
         proj.nodes.iter().any(|n| matches!(
             n.body,
@@ -1034,7 +1034,7 @@ fn synthetic_full_song_mode_fade_in_transpose_echo_send_and_zero_clips() {
     let echo_rack = proj
         .racks
         .iter()
-        .find(|r| r.role == RackRole::Return && r.name == "Echo")
+        .find(|r| r.role() == RackRole::Return && r.name == "Echo")
         .expect("Echo Return rack");
     assert!(
         proj.racks[0]
@@ -1139,11 +1139,11 @@ fn peek_rbs_header_matches_full_import_for_iff_and_1x_smf_without_ghost_909() {
     std::fs::write(&looped_path, looped.build("Looped IFF")).unwrap();
     let p_looped = peek_rbs_header(&looped_path).unwrap();
     let (proj_looped, sum_looped) = import_rbs_file(&looped_path).unwrap();
-    assert_eq!(p_looped.title, proj_looped.title);
+    assert_eq!(p_looped.title, proj_looped.title.as_str());
     assert_eq!(p_looped.bars, sum_looped.bars);
     assert_eq!(p_looped.bars, 12);
     assert_eq!(p_looped.version, sum_looped.version);
-    assert!((p_looped.bpm - proj_looped.bpm).abs() < 1e-6);
+    assert!((p_looped.bpm - proj_looped.bpm.as_f64()).abs() < 1e-6);
 
     // 2. IFF unlooped Song Mode (bars inferred from last track event)
     let mut unlooped = SyntheticRbs::new(4);
@@ -1154,7 +1154,7 @@ fn peek_rbs_header_matches_full_import_for_iff_and_1x_smf_without_ghost_909() {
     std::fs::write(&unlooped_path, unlooped.build("Unlooped IFF")).unwrap();
     let p_unlooped = peek_rbs_header(&unlooped_path).unwrap();
     let (proj_unlooped, sum_unlooped) = import_rbs_file(&unlooped_path).unwrap();
-    assert_eq!(p_unlooped.title, proj_unlooped.title);
+    assert_eq!(p_unlooped.title, proj_unlooped.title.as_str());
     assert_eq!(p_unlooped.bars, sum_unlooped.bars);
     assert_eq!(p_unlooped.bars, 6);
 
@@ -1164,10 +1164,10 @@ fn peek_rbs_header_matches_full_import_for_iff_and_1x_smf_without_ghost_909() {
     std::fs::write(&smf_path, &smf_bytes).unwrap();
     let p_smf = peek_rbs_header(&smf_path).unwrap();
     let (proj_smf, sum_smf) = import_rbs_file(&smf_path).unwrap();
-    assert_eq!(p_smf.title, proj_smf.title);
+    assert_eq!(p_smf.title, proj_smf.title.as_str());
     assert_eq!(p_smf.bars, sum_smf.bars);
     assert_eq!(p_smf.version, sum_smf.version);
-    assert!((p_smf.bpm - proj_smf.bpm).abs() < 1e-6);
+    assert!((p_smf.bpm - proj_smf.bpm.as_f64()).abs() < 1e-6);
     assert_eq!(
         proj_smf.voice_rack_count(),
         3,
@@ -1210,7 +1210,7 @@ fn echo_send_via_channel_sends_and_param_address_send_renders_wet_tail() {
     let echo_id = wet_proj
         .racks
         .iter()
-        .find(|r| r.role == RackRole::Return && r.name == "Echo")
+        .find(|r| r.role() == RackRole::Return && r.name == "Echo")
         .unwrap()
         .id;
     assert!(wet_proj.modulations.iter().any(|m| {
@@ -1727,19 +1727,19 @@ fn mixer_routes_synths_and_drums_through_unity_group_busses() {
     let drums = &proj.racks[5];
     let echo = &proj.racks[6];
     assert_eq!(synths.name, "Synths");
-    assert_eq!(synths.role, RackRole::Bus);
+    assert_eq!(synths.role(), RackRole::Bus);
     assert_eq!(synths.out.output, RackRef::Master);
     assert!((synths.out.gain - 1.0).abs() < 1e-6 && synths.out.pan.abs() < 1e-6);
     assert!(synths.chain.is_empty());
 
     assert_eq!(drums.name, "Drums");
-    assert_eq!(drums.role, RackRole::Bus);
+    assert_eq!(drums.role(), RackRole::Bus);
     assert_eq!(drums.out.output, RackRef::Master);
     assert!((drums.out.gain - 1.0).abs() < 1e-6 && drums.out.pan.abs() < 1e-6);
     assert!(drums.chain.is_empty());
 
     assert_eq!(echo.name, "Echo");
-    assert_eq!(echo.role, RackRole::Return);
+    assert_eq!(echo.role(), RackRole::Return);
     assert_eq!(echo.out.output, RackRef::Master);
     assert!(
         (echo.out.gain - 1.0).abs() < 1e-6,
@@ -1816,7 +1816,7 @@ fn rbs_import_leaves_macros_unbound_so_direct_knob_edits_take_effect() {
     let echo_delay_id = pat_proj
         .racks
         .iter()
-        .find(|r| r.role == RackRole::Return && r.name == "Echo")
+        .find(|r| r.role() == RackRole::Return && r.name == "Echo")
         .unwrap()
         .chain[0]
         .id;

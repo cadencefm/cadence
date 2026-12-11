@@ -3035,7 +3035,7 @@ fn arrange_form_rail_sibling_pass_fork_and_mixer_routing_gutter() {
     use cadence_core::mixer::{Rack, RackRef, RackSend};
 
     let mut project = Project::demo();
-    project.bars = 24;
+    project.bars = cadence_core::domain::BarCount::new(24).unwrap();
     let lane_id = project.lanes[0].id;
     let node_id = project.nodes[0].id;
     let base_id = project.max_id() + 1;
@@ -3757,7 +3757,7 @@ fn mixer_bus_and_master_double_click_opens_sound_rack_chain_and_add_effect_radia
         .project()
         .racks
         .iter()
-        .find(|r| r.role == RackRole::Bus)
+        .find(|r| r.role() == RackRole::Bus)
         .expect("demo Bus rack")
         .id;
     let bus_ref = RackRef::Rack(bus_id);

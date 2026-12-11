@@ -18,7 +18,7 @@ fn note(step: u32, degree: i16) -> NoteEvent {
 #[test]
 fn empty_workspace_has_a_real_horizon_and_no_phony_racks() {
     let mut p = Project::empty();
-    p.bars = 256;
+    p.bars = cadence_core::domain::BarCount::new(256).unwrap();
     let prepared = p.compile().unwrap();
     assert!(prepared.racks.is_empty());
     assert_eq!(prepared.bars(), 256);
@@ -389,7 +389,7 @@ fn unplaced_sampler_keeps_identity_without_becoming_a_required_render_asset() {
 #[test]
 fn full_horizon_compilation_has_direct_positions_and_preserves_source_bounds() {
     let mut p = Project::demo();
-    p.bars = 256;
+    p.bars = cadence_core::domain::BarCount::new(256).unwrap();
     p.lanes.truncate(1);
     p.ducks.clear();
     p.lanes[0].placements = vec![Placement::new(1, 1, 0, 4096)];
@@ -511,7 +511,7 @@ fn eval_memo_keys_by_song_step_across_swing_carryover_and_shared_stack_dags() {
     use cadence_core::rack::RackPatch;
 
     let mut p = Project::empty();
-    p.bars = 1;
+    p.bars = cadence_core::domain::BarCount::new(1).unwrap();
     p.root_midi = 60;
     p.scale = vec![0, 2, 4, 5, 7, 9, 11];
     p.racks

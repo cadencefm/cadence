@@ -158,9 +158,9 @@ pub fn app_with_sample_library(
 /// (32 bars, 13 racks, 9 voice racks, Conductor section badges, Macros, and inline transforms).
 pub fn build_showcase_project() -> (Project, PathBuf) {
     let mut project = Project::demo();
-    project.title = "Afterglow Showcase".into();
-    project.bars = 32;
-    project.bpm = 124.0;
+    project.title = cadence_core::domain::SongName::parse("Afterglow Showcase").unwrap();
+    project.bars = cadence_core::domain::BarCount::new(32).unwrap();
+    project.bpm = cadence_core::domain::Bpm::new(124.0).unwrap();
     project.feel = Some(0.16);
 
     // Rename lead voice rack to "Anthem Lead" and add extra racks so Mixer
@@ -169,13 +169,13 @@ pub fn build_showcase_project() -> (Project, PathBuf) {
     let music_bus_id = project
         .racks
         .iter()
-        .find(|r| r.role == RackRole::Bus)
+        .find(|r| r.role() == RackRole::Bus)
         .expect("Music bus rack")
         .id;
     let echo_return_id = project
         .racks
         .iter()
-        .find(|r| r.role == RackRole::Return)
+        .find(|r| r.role() == RackRole::Return)
         .expect("Echo return rack")
         .id;
 
@@ -595,7 +595,7 @@ pub fn voice_param_addr(app: &App, rack_name: &str, param_name: &str) -> ParamRe
         .voice_racks()
         .find(|r| r.name.eq_ignore_ascii_case(rack_name))
         .unwrap_or_else(|| panic!("voice rack '{rack_name}' missing"));
-    let patch = rack.voice.as_ref().expect("voice patch present");
+    let patch = rack.voice_patch().expect("voice patch present");
     let param = InstrumentParam::parse_for_rack(param_name, patch, true)
         .unwrap_or_else(|| panic!("automatable parameter '{param_name}' missing on '{rack_name}'"));
     ParamRef::from_voice(rack.id, param)
@@ -724,7 +724,7 @@ fn fixture_normalization_survives_max_fx_budget_and_conflicting_gain_automation(
         kind: EffectKind::Compressor(CompressorPatch::default()),
     });
     alloc_id += 1;
-    if let Some(bus) = project.racks.iter_mut().find(|r| r.role == RackRole::Bus) {
+    if let Some(bus) = project.racks.iter_mut().find(|r| r.role() == RackRole::Bus) {
         bus.chain.push(EffectDevice {
             id: alloc_id,
             name: "Test Bus Comp".into(),

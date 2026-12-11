@@ -1274,7 +1274,7 @@ impl Shared {
         // Live events can then target an existing Voice Rack across a queued reordering.
         let mut count = 0usize;
         for sr in &project.racks {
-            if sr.rack.role == RackRole::Voice && count < MAX_VOICE_RACKS {
+            if sr.rack.role() == RackRole::Voice && count < MAX_VOICE_RACKS {
                 self.input_track_ids[count].store(sr.rack.id, Ordering::Relaxed);
                 count += 1;
             }

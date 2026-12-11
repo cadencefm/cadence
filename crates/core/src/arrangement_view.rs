@@ -3,9 +3,7 @@
 //! The caller supplies a Project and its matching compiled ScoreWindow from one
 //! accepted revision. Queries never compile, flatten, or edit musical material.
 //! Notes are scheduled events, not measurements of audible voices or FX tails.
-use crate::material::{
-    EventOrigin, Id, NodeValue, Project, MAX_BARS, MAX_LANES, MAX_NODES, MAX_PLACEMENTS,
-};
+use crate::material::{EventOrigin, Id, NodeValue, Project, MAX_LANES, MAX_NODES, MAX_PLACEMENTS};
 use crate::mixer::{LiveFlags, RackRef, MAX_RACKS};
 use crate::music::MAX_CHORD_TONES;
 use crate::score::{ScoreEvent, ScoreWindow};
@@ -448,10 +446,6 @@ pub fn inspect_event(
 }
 
 fn check_snapshot_shape(project: &Project, compiled: &ScoreWindow) -> Result<()> {
-    ensure!(
-        (1..=MAX_BARS).contains(&project.bars),
-        "Invalid song horizon"
-    );
     ensure!(
         project.nodes.len() <= MAX_NODES
             && project.racks.len() <= MAX_RACKS

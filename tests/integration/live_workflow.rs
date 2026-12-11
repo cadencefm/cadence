@@ -86,7 +86,7 @@ fn mute_and_solo_are_live_state_outside_undo_and_revision() {
     app.apply(Action::SetTempo { bpm: 140.0 }).unwrap();
     assert_eq!(app.revision(), revision + 1);
     app.apply(Action::Undo).unwrap();
-    assert_eq!(app.project().bpm, 136.0);
+    assert_eq!(app.project().bpm.as_f64(), 136.0);
     assert!(
         app.flags().lane_muted(lead),
         "undo restores material, not live flags"
@@ -473,7 +473,7 @@ fn scripted_live_performance_lands_on_planned_bars_and_replays_deterministically
 
     // Self-contained synthetic 4-section, 3-lane, 10-node performance fixture.
     let mut fixture = Project::demo();
-    fixture.title = "Live Set Fixture".into();
+    fixture.title = cadence_core::domain::SongName::parse("Live Set Fixture").unwrap();
     fixture.timing.edits = EditTiming::Launch;
     let drive_id = fixture.max_id() + 1;
     let drive_events: Vec<NoteEvent> = (0..16u32)

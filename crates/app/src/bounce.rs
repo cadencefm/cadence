@@ -68,7 +68,7 @@ pub(crate) struct SampleLandingSpec {
     pub steps: u64,
     pub create_lane: bool,
     /// When `Some(start_step)`, places the created trigger `Node` on the new lane at
-    /// `start_step` with `length_steps = steps`, expanding `project.bars` if needed.
+    /// `start_step` with `length_steps = steps`, expanding `project.bars.get()` if needed.
     pub place_in_arrange_at: Option<u32>,
     pub status_summary: String,
 }
@@ -199,7 +199,7 @@ impl App {
                 let end_bar = bar_map
                     .bars_covering(u64::from(end_step))
                     .max(start_bar)
-                    .min(project.bars.max(1));
+                    .min(project.bars.get());
                 return Ok(BounceScope::Range { start_bar, end_bar });
             }
         }
@@ -224,7 +224,7 @@ impl App {
                     return Ok(BounceScope::Lane(lane_id));
                 }
                 let bar = (bar_map.bar_at_step(u64::from(self.arrange_ui.step)).bar + 1)
-                    .clamp(1, project.bars.max(1));
+                    .clamp(1, project.bars.get());
                 return Ok(BounceScope::Range {
                     start_bar: bar,
                     end_bar: bar,
@@ -245,7 +245,7 @@ impl App {
         }
         Ok(BounceScope::Range {
             start_bar: 1,
-            end_bar: project.bars.max(1),
+            end_bar: project.bars.get(),
         })
     }
 
@@ -412,7 +412,7 @@ impl App {
                         as u32;
                     let next_id = isolated.max_id() + 1;
                     let spb = isolated.time_signature.steps_per_bar();
-                    isolated.bars = (period as usize).div_ceil(spb).max(1);
+                    isolated.bars = (period as usize).div_ceil(spb).max(1).try_into()?;
                     isolated.end = EndRule::Stop;
                     isolated.sections.clear();
                     isolated.instances.clear();
@@ -496,7 +496,7 @@ impl App {
                 let lane_id = next_id;
                 let placement_id = next_id + 1;
                 let spb = isolated.time_signature.steps_per_bar();
-                isolated.bars = (period as usize).div_ceil(spb).max(1);
+                isolated.bars = (period as usize).div_ceil(spb).max(1).try_into()?;
                 isolated.end = EndRule::Stop;
                 isolated.sections.clear();
                 isolated.instances.clear();
@@ -540,9 +540,9 @@ impl App {
                     "Bounce bar range must satisfy 1 <= start <= end"
                 );
                 ensure!(
-                    end_bar <= project.bars,
+                    end_bar <= project.bars.get(),
                     "Bounce bar range {start_bar}..{end_bar} exceeds project length ({} bars)",
-                    project.bars
+                    project.bars.get()
                 );
                 let bar_map = project.bar_map();
                 let start_step = bar_map.bar_start(start_bar - 1);
@@ -816,7 +816,7 @@ impl App {
                 .bar_map()
                 .bars_covering(u64::from(start_step) + u64::from(length_steps))
                 .min(material::MAX_BARS);
-            if needed_bars > self.doc.project().bars {
+            if needed_bars > self.doc.project().bars.get() {
                 edits.push(Edit::SetBars { bars: needed_bars });
             }
         }

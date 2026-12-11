@@ -735,7 +735,11 @@ fn pattern_rhythm_pad_velocity_gate_coalesced_drags_and_zoom_dispatch() {
 fn rack_tabs_module_pills_patchbay_double_click_magnetic_cable_and_filter_drag() {
     let mut project = Project::demo();
     let rack_id = project.voice_racks().next().unwrap().id;
-    project.rack_mut(rack_id).unwrap().voice = Some(RackPatch {
+    *project
+        .rack_mut(rack_id)
+        .unwrap()
+        .voice_patch_mut()
+        .unwrap() = RackPatch {
         zones: vec![RackZone {
             id: 1,
             name: "Main".into(),
@@ -785,7 +789,7 @@ fn rack_tabs_module_pills_patchbay_double_click_magnetic_cable_and_filter_drag()
         cutoff_hz: 18_500.0,
         resonance: 0.0,
         panel_pins: Vec::new(),
-    });
+    };
     let mut app = App::new_in_memory(project, PathBuf::from("rack_dispatch.json")).unwrap();
     app.set_zoomed(true);
     app.open_rack(RackRef::Rack(rack_id)).unwrap();
@@ -3576,7 +3580,7 @@ fn kit_authoring_empty_pills_one_click_choices_hover_focus_patchbay_jacks_and_gr
     // 3. `Blank Synth Kit` seeds 4 pure-synthesis starter zones (BD 36, SD 37, CH 42 choke 1, OH 46 choke 1)
     //    with curated `panel_pins`, 0 `Sampler` modules, and 0 missing-asset warnings!
     let kit_rack = app.project().voice_racks().next().unwrap();
-    let kit_patch = kit_rack.voice.as_ref().unwrap();
+    let kit_patch = kit_rack.voice_patch().unwrap();
     assert_eq!(kit_patch.zones.len(), 4);
     assert_eq!(kit_patch.zones[0].name, "BD");
     assert_eq!(kit_patch.zones[0].low_midi, 36);
@@ -4684,7 +4688,7 @@ fn bus_and_master_sound_rack_chain_and_add_effect_radial_dispatch() {
         .project()
         .racks
         .iter()
-        .find(|r| r.role == RackRole::Bus)
+        .find(|r| r.role() == RackRole::Bus)
         .expect("demo Bus rack")
         .id;
     let bus_ref = RackRef::Rack(bus_id);

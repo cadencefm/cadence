@@ -884,7 +884,7 @@ impl App {
             };
         };
 
-        let role = rack_obj.role;
+        let role = rack_obj.role();
         let output_label = if rack_ref.is_master() {
             "DAC / WAV".to_string()
         } else {
@@ -1046,7 +1046,7 @@ impl App {
             _ => None,
         };
 
-        let (RackRef::Rack(id), Some(rack)) = (rack_ref, rack_obj.voice.as_ref()) else {
+        let (RackRef::Rack(id), Some(rack)) = (rack_ref, rack_obj.voice_patch()) else {
             let project = self.project();
             let incoming_sources: Vec<(String, RackRole)> = project
                 .racks
@@ -1057,7 +1057,7 @@ impl App {
                             .id()
                             .is_some_and(|tid| r.out.sends.iter().any(|s| s.target == tid))
                 })
-                .map(|r| (r.name.clone(), r.role))
+                .map(|r| (r.name.clone(), r.role()))
                 .collect();
             let mut out_controls = Vec::new();
             let mut send_controls = Vec::new();
@@ -1443,7 +1443,7 @@ mod tests {
             .find(|r| r.is_voice())
             .expect("demo voice rack");
         let rack_id = rack.id;
-        let patch = rack.voice.as_mut().expect("voice patch");
+        let patch = rack.voice_patch_mut().expect("voice patch");
         let zone_id = patch.zones[0].id;
         let filter_mod_id = patch.zones[0]
             .modules

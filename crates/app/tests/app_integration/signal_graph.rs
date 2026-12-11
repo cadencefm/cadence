@@ -418,7 +418,7 @@ fn signal_graph_macro_cables_control_edges_bus_route_and_zeroed_sends() {
         .project()
         .racks
         .iter()
-        .find(|r| r.role == RackRole::Return)
+        .find(|r| r.role() == RackRole::Return)
         .unwrap()
         .id;
     let control_stage = app

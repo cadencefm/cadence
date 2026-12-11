@@ -258,7 +258,7 @@ impl Engine {
                 let role = self
                     .project
                     .rack_ref(meter.rack)
-                    .map_or(RackRole::Master, |r| r.role);
+                    .map_or(RackRole::Master, |r| r.role());
                 RenderRackReport {
                     rack: meter.rack,
                     role,
@@ -386,7 +386,7 @@ impl Engine {
         let mut voice_count = 0usize;
         let mut voice_ids = [0u64; MAX_VOICE_RACKS];
         for (rack_idx, sr) in self.project.racks.iter().take(MAX_RACKS).enumerate() {
-            if sr.rack.role == RackRole::Voice && voice_count < MAX_VOICE_RACKS {
+            if sr.rack.role() == RackRole::Voice && voice_count < MAX_VOICE_RACKS {
                 self.voice_scope_racks[voice_count] = rack_idx as u8;
                 voice_ids[voice_count] = sr.rack.id;
                 voice_count += 1;
@@ -716,7 +716,7 @@ impl Engine {
             .project
             .racks
             .iter()
-            .position(|sr| sr.rack.id == event.track_id && sr.rack.role == RackRole::Voice)
+            .position(|sr| sr.rack.id == event.track_id && sr.rack.role() == RackRole::Voice)
         else {
             self.shared
                 .clear_audition_pending_for(event.audition_generation);

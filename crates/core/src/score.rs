@@ -62,7 +62,7 @@ pub struct ParamLock {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ScoreRack {
     pub rack: Rack,
-    /// Pre-compiled flat topological DAGs aligned 1:1 with `rack.voice.zones` (empty for Bus/Return).
+    /// Pre-compiled flat topological DAGs aligned 1:1 with `the voice patch’s zones` (empty for Bus/Return).
     pub compiled_zones: Vec<CompiledZoneGraph>,
 }
 
@@ -86,24 +86,24 @@ impl ScoreRack {
 
     #[inline]
     pub const fn role(&self) -> RackRole {
-        self.rack.role
+        self.rack.role()
     }
 
     #[inline]
     pub fn voice(&self) -> Option<&RackPatch> {
-        self.rack.voice.as_ref()
+        self.rack.voice_patch()
     }
 
     #[inline]
     pub fn voice_mut(&mut self) -> Option<&mut RackPatch> {
-        self.rack.voice.as_mut()
+        self.rack.voice_patch_mut()
     }
 
-    /// Re-compile all `rack.voice.zones` into flat [`CompiledZoneGraph`] programs.
+    /// Re-compile all `the voice patch’s zones` into flat [`CompiledZoneGraph`] programs.
     /// Must be called after any static macro mutation so `CompiledCable.amount` matches `rack`.
     pub fn compile_zones(&mut self) -> Result<()> {
         self.compiled_zones.clear();
-        let Some(voice) = &self.rack.voice else {
+        let Some(voice) = self.rack.voice_patch() else {
             return Ok(());
         };
         self.compiled_zones.reserve(voice.zones.len());
@@ -121,10 +121,7 @@ impl ScoreRack {
 
     /// True if any zone inside this Rack contains a `Sampler` module.
     pub fn has_samplers(&self) -> bool {
-        self.rack
-            .voice
-            .as_ref()
-            .is_some_and(RackPatch::has_samplers)
+        self.rack.voice_patch().is_some_and(RackPatch::has_samplers)
     }
 }
 
@@ -452,7 +449,7 @@ impl ScoreWindow {
             self.arrangement_steps() as u32,
         )?;
         for sr in &self.racks {
-            if let Some(voice) = &sr.rack.voice {
+            if let Some(voice) = sr.rack.voice_patch() {
                 ensure!(
                     sr.compiled_zones.len() == voice.zones.len(),
                     "Score rack '{}' compiled zone graph count mismatch",
@@ -553,7 +550,7 @@ impl ScoreWindow {
                 )
             })?;
             ensure!(
-                rack.rack.role == RackRole::Voice,
+                rack.rack.role() == RackRole::Voice,
                 "Score event rack_idx {} targets non-voice rack '{}'",
                 ev.rack_idx,
                 rack.rack.name
@@ -614,7 +611,7 @@ impl ScoreWindow {
                     )
                 })?;
             ensure!(
-                rack.rack.role == RackRole::Voice,
+                rack.rack.role() == RackRole::Voice,
                 "Score mod_lane rack_idx {} targets non-voice rack '{}'",
                 lane.rack_idx,
                 rack.rack.name

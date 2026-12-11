@@ -29,7 +29,7 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
         let grp_id = project
             .racks
             .iter()
-            .find(|r| r.role == RackRole::Bus)
+            .find(|r| r.role() == RackRole::Bus)
             .map(|r| r.id)
             .unwrap_or(ch2_id);
 

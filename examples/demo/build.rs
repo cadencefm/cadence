@@ -3896,12 +3896,12 @@ fn build_afterglow() -> Result<Project> {
 
     let project = Project {
         version: VERSION,
-        title: "Afterglow".into(),
-        bpm: 128.0,
+        title: cadence_core::domain::SongName::parse("Afterglow")?,
+        bpm: cadence_core::domain::Bpm::new(128.0)?,
         time_signature: cadence_core::music::TimeSignature::default(),
         root_midi: ROOT_MIDI,
         scale: F_MINOR.to_vec(),
-        bars: 64,
+        bars: cadence_core::domain::BarCount::new(64)?,
         harmony: None,
         feel: None,
         nodes: nl.0,
@@ -3993,7 +3993,7 @@ fn main() -> Result<()> {
             report.output.dc[0].abs().max(report.output.dc[1].abs()),
         );
         let form = project.form();
-        let total_steps = (project.bars * 16).max(1);
+        let total_steps = (project.bars.get() * 16).max(1);
         for (i, (inst, sec)) in form.iter().enumerate() {
             let start = (inst.start_step as usize * frames) / total_steps;
             let end = (((inst.start_step + sec.length_steps) as usize * frames) / total_steps)

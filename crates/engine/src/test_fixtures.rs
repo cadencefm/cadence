@@ -413,9 +413,9 @@ fn sampler_resonator_rack(sample_frames: usize) -> RackPatch {
 /// sub-step fractional offsets, chokes, mono legato glide, and P-locks.
 pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
     let mut p = Project::empty();
-    p.title = "KitchenSink".into();
-    p.bpm = 126.0;
-    p.bars = 4;
+    p.title = cadence_core::domain::SongName::parse("KitchenSink").unwrap();
+    p.bpm = cadence_core::domain::Bpm::new(126.0).unwrap();
+    p.bars = cadence_core::domain::BarCount::new(4).unwrap();
     p.root_midi = 48;
     p.end = EndRule::Loop;
     p.master.out.gain = 0.85;
@@ -991,7 +991,7 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
 /// score replacement parity tests.
 pub(crate) fn kitchen_sink_hotswap_variant(base: &Project) -> ScoreWindow {
     let mut next = base.clone();
-    next.bpm = 134.0;
+    next.bpm = cadence_core::domain::Bpm::new(134.0).unwrap();
     let mut flags = LiveFlags::default();
     flags.muted_racks.insert(4);
     for dev in next.all_effects_mut() {

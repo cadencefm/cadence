@@ -116,7 +116,7 @@ impl App {
         let project = self.doc.project();
         let bar_map = project.bar_map();
         if !self.session.follow.active() && !self.arrange_ui.viewport_follow_cursor {
-            let song_bars = project.bars.max(1);
+            let song_bars = project.bars.get();
             let vis_bars = visible_bars.clamp(1, MAX_BARS).min(song_bars);
             let song_steps = project.arrangement_steps().max(1);
             if self.arrange_ui.view == crate::ArrangeView::Placements {
@@ -155,7 +155,7 @@ impl App {
             self.arrange_ui.step as usize,
             Some(prev),
             visible_bars.clamp(1, MAX_BARS),
-            project.bars,
+            project.bars.get(),
             &bar_map,
         )
         .expect("validated project and observed integer transport")

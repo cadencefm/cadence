@@ -1574,7 +1574,7 @@ pub fn execute_host_request(
                 "revision": app.revision(),
                 "playing": playing,
                 "step": step,
-                "bpm": app.project().bpm,
+                "bpm": app.project().bpm.as_f64(),
                 "active_bpm": active_bpm,
                 "time_signature": app.project().time_signature.label(),
                 "active_time_signature": app.project().time_signature_at(app.song_position(step)).label(),
@@ -2223,8 +2223,8 @@ mod tests {
         };
         assert!(!failed);
         assert_eq!(response["ok"], true);
-        assert_eq!(response["bpm"], app.project().bpm);
-        assert_eq!(response["active_bpm"], app.project().bpm);
+        assert_eq!(response["bpm"], app.project().bpm.as_f64());
+        assert_eq!(response["active_bpm"], app.project().bpm.as_f64());
         assert_eq!(response["health"]["status"], "silent");
         assert_eq!(response["health"]["overloaded"], false);
         assert_eq!(response["health"]["failed"], false);
@@ -2254,8 +2254,11 @@ mod tests {
         };
         assert!(!rescan_failed);
         assert_eq!(rescan_resp["ok"], true);
-        assert_eq!(rescan_resp["active_bpm"], app.project().bpm);
-        assert_eq!(rescan_resp["transport"]["active_bpm"], app.project().bpm);
+        assert_eq!(rescan_resp["active_bpm"], app.project().bpm.as_f64());
+        assert_eq!(
+            rescan_resp["transport"]["active_bpm"],
+            app.project().bpm.as_f64()
+        );
         assert_eq!(rescan_resp["transport"]["health"]["status"], "silent");
         assert!(app.devices().inventory.silent_mode);
         assert_eq!(app.devices().inventory.active_sample_rate, 48_000);

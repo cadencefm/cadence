@@ -806,7 +806,7 @@ impl App {
             theme: self.config.theme,
             font_family: self.config.font_family,
             ui_scale: self.config.ui_scale,
-            title: self.project().title.clone(),
+            title: self.project().title.to_string(),
             dirty: self.dirty(),
             audio_status: audio_status.into(),
             audio_health: snapshot.health,

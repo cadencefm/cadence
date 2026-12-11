@@ -263,7 +263,7 @@ fn rack_zone_sample_loading_params_and_audio_effect() {
         launch: Vec::new(),
         placements: vec![Placement::new(6, 3, 0, 16)],
     });
-    project.bars = 1;
+    project.bars = cadence_core::domain::BarCount::new(1).unwrap();
 
     let kit_path = dir.path().join("kit_audio.json");
     let lib = common::factory_sample_library(Some(&kit_path), false);
@@ -576,7 +576,7 @@ fn bounce_lane_node_and_bars_to_playable_sampler_end_to_end() {
 
     // Play ONLY the newly bounced Sampler lane in a 2-bar render and confirm non-silent audio!
     let mut playback_proj = app.project().clone();
-    playback_proj.bars = 2;
+    playback_proj.bars = cadence_core::domain::BarCount::new(2).unwrap();
     playback_proj.sections.clear();
     playback_proj.instances.clear();
     playback_proj.ducks.clear();

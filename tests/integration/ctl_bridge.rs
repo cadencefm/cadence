@@ -52,9 +52,9 @@ fn minimal_rbs_bytes() -> Vec<u8> {
 /// Build a loud 2-rack synth project with a Master Compressor so live meters + GR + solo work deterministically.
 fn build_loud_synth_project() -> (Project, u64) {
     let mut p = Project::empty();
-    p.title = "Ctl Bridge Test".into();
-    p.bpm = 128.0;
-    p.bars = 4;
+    p.title = cadence_core::domain::SongName::parse("Ctl Bridge Test").unwrap();
+    p.bpm = cadence_core::domain::Bpm::new(128.0).unwrap();
+    p.bars = cadence_core::domain::BarCount::new(4).unwrap();
     p.end = EndRule::Loop;
     p.master.out.gain = 1.0;
     let comp_id = 900;
@@ -154,7 +154,7 @@ fn app_runs_100_percent_in_memory_via_memory_host_io() {
 
     let reloaded =
         load_project_with_io(wrapped.as_ref(), Path::new("/virtual/studio/saved.json")).unwrap();
-    assert_eq!(reloaded.bpm, 140.0);
+    assert_eq!(reloaded.bpm.as_f64(), 140.0);
 
     // Save & load RackPreset purely in memory.
     let preset_path = Path::new("/virtual/studio/lead.preset.json");
@@ -213,7 +213,7 @@ fn app_runs_100_percent_in_memory_via_memory_host_io() {
             path: rbs_path.to_path_buf(),
         })
         .unwrap();
-        assert_eq!(app.project().title, "Synthetic RBS Test");
+        assert_eq!(app.project().title.as_str(), "Synthetic RBS Test");
         assert_eq!(app.project().voice_rack_count(), 4);
     }
     #[cfg(not(feature = "rbs"))]
@@ -507,7 +507,7 @@ fn headless_script_executes_bounce_and_export_wav_without_audio_runtime() {
 
     // Bounced WAV & new Sampler Voice Rack must be present in saved project!
     let after = cadence_formats::project::load_project(&out_proj).unwrap();
-    assert_eq!(after.bpm, 134.0);
+    assert_eq!(after.bpm.as_f64(), 134.0);
     let bounced_rack = after
         .voice_racks()
         .find(|r| r.name == "ResampledBass")
@@ -603,7 +603,7 @@ fn cli_rejects_flag_conflicts_standalone_output_and_handles_project_rbs_batch() 
             String::from_utf8_lossy(&out.stderr)
         );
         let converted = cadence_formats::project::load_project(&json_path).unwrap();
-        assert_eq!(converted.title, "Synthetic RBS Test");
+        assert_eq!(converted.title.as_str(), "Synthetic RBS Test");
         assert_eq!(converted.voice_rack_count(), 4);
     }
 }

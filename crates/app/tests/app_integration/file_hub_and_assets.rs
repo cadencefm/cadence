@@ -53,8 +53,8 @@ fn filehub_take_bundle_preset_library_open_json_routing_and_reload_presets() {
 
     // Seed a portable Bundle directory (`/virtual/studio/MyBundle` with `project.json` + `samples/`).
     let mut bundled_proj = Project::empty();
-    bundled_proj.title = "Portable Bundle Song".into();
-    bundled_proj.bpm = 134.0;
+    bundled_proj.title = cadence_core::domain::SongName::parse("Portable Bundle Song").unwrap();
+    bundled_proj.bpm = cadence_core::domain::Bpm::new(134.0).unwrap();
     io.insert_document(
         "/virtual/studio/MyBundle/project.json",
         bundled_proj,
@@ -186,11 +186,11 @@ fn filehub_take_bundle_preset_library_open_json_routing_and_reload_presets() {
     assert!(file_hub_view(&app).preview.contains("Portable Bundle"));
 
     // Selecting a preset `.json` in Browse tab loads it onto the active Voice Rack.
-    let orig_title = app.project().title.clone();
+    let orig_title = app.project().title.to_string();
     move_file_hub_cursor(&mut app, preset_json_idx);
     app.press_keys(["Enter"]).unwrap();
     assert_eq!(
-        app.project().title,
+        app.project().title.as_str(),
         orig_title,
         "Opening a preset .json must not replace the active project"
     );
@@ -227,8 +227,8 @@ fn filehub_take_bundle_preset_library_open_json_routing_and_reload_presets() {
         .unwrap();
     move_file_hub_cursor(&mut app, bundle_idx);
     app.press_keys(["Enter"]).unwrap();
-    assert_eq!(app.project().title, "Portable Bundle Song");
-    assert_eq!(app.project().bpm, 134.0);
+    assert_eq!(app.project().title.as_str(), "Portable Bundle Song");
+    assert_eq!(app.project().bpm.as_f64(), 134.0);
 
     // Create a Kit Voice Rack so PRESET LIBRARY direct load targets it cleanly.
     app.apply(Action::CreateRack {
@@ -644,17 +644,17 @@ fn file_hub_preserves_state_on_error_bounds_preview_guards_dirty_and_ctrl_c_clos
         "Opening a project while dirty must prompt Confirm instead of silently clobbering"
     );
     assert_eq!(
-        app.project().bpm,
+        app.project().bpm.as_f64(),
         144.0,
         "Dirty project must remain intact until confirmed"
     );
 
     app.press_keys(["Esc"]).unwrap();
-    assert_eq!(app.project().bpm, 144.0);
+    assert_eq!(app.project().bpm.as_f64(), 144.0);
     app.apply_file_dialog_result(FileDialogRequest::OpenProject, valid_proj)
         .unwrap();
     app.press_keys(["y"]).unwrap();
-    assert_eq!(app.project().bpm, 136.0);
+    assert_eq!(app.project().bpm.as_f64(), 136.0);
     assert!(!app.dirty());
 }
 
@@ -902,7 +902,7 @@ fn import_external_command_respects_dirty_confirm_guard_and_direct_action() {
             _catalog: &cadence_core::presets::PresetCatalog,
         ) -> anyhow::Result<cadence_app::ImportedProject> {
             let mut project = Project::empty();
-            project.title = fallback_title.to_string();
+            project.title = cadence_core::domain::SongName::parse(fallback_title)?;
             Ok(cadence_app::ImportedProject {
                 format_id: "ext",
                 project,

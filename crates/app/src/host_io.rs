@@ -1013,9 +1013,9 @@ impl HostIo for MemoryHostIo {
         let norm = normalize_path(&fs.cwd, path);
         if let Some((proj, _)) = fs.documents.get(&norm) {
             return Some(FileMetadataSummary::Project {
-                title: proj.title.clone(),
-                bars: proj.bars,
-                bpm: proj.bpm,
+                title: proj.title.to_string(),
+                bars: proj.bars.get(),
+                bpm: proj.bpm.as_f64(),
                 racks: proj.racks.len(),
                 nodes: proj.nodes.len(),
             });

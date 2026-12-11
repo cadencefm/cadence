@@ -1724,12 +1724,12 @@ fn build_glass_cathedral() -> Result<Project> {
 
     let project = Project {
         version: VERSION,
-        title: "Glass Cathedral".into(),
-        bpm: 108.0,
+        title: cadence_core::domain::SongName::parse("Glass Cathedral")?,
+        bpm: cadence_core::domain::Bpm::new(108.0)?,
         time_signature: cadence_core::music::TimeSignature::default(),
         root_midi: 50, // D3 (D Dorian)
         scale: vec![0, 2, 3, 5, 7, 9, 10],
-        bars: 32,
+        bars: cadence_core::domain::BarCount::new(32)?,
         harmony: None,
         feel: None,
         nodes: nl.0,
@@ -1792,7 +1792,7 @@ fn main() -> Result<()> {
             lin_to_db_f64(tail_peak),
             rep.output.full_scale_samples
         );
-        let total_steps = (project.bars * 16).max(1) as usize;
+        let total_steps = (project.bars.get() * 16).max(1) as usize;
         for (instance, sec) in project.form() {
             let start = (instance.start_step as usize * pcm.len()) / total_steps;
             let end = (((instance.start_step + sec.length_steps) as usize * pcm.len())

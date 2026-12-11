@@ -163,7 +163,7 @@ fn resolve_rack_voice(rack: &Rack) -> Result<&RackPatch> {
         rack.name,
         rack.chain.len()
     );
-    let patch = rack.voice.as_ref().with_context(|| {
+    let patch = rack.voice_patch().with_context(|| {
         format!(
             "Sound Rack '{}' has no voice patch for synth kit export",
             rack.name
@@ -306,7 +306,7 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
     let voice_racks: Vec<_> = project
         .racks
         .iter()
-        .filter(|r| r.role == RackRole::Voice)
+        .filter(|r| r.role() == RackRole::Voice)
         .filter(|r| !base_flags.rack_muted(RackRef::Rack(r.id)))
         .collect();
     ensure!(

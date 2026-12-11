@@ -76,7 +76,7 @@ impl App {
         let mut device = EffectDevice::from_kind_name(id, &kind)
             .with_context(|| format!("Effects: {}", EffectDevice::kind_names_hint()))?;
         if device.supports_param(EffectParam::Mix) {
-            if matches!(rack, RackRef::Rack(rid) if self.rack(rid).is_some_and(|r| r.role == RackRole::Return))
+            if matches!(rack, RackRef::Rack(rid) if self.rack(rid).is_some_and(|r| r.role() == RackRole::Return))
             {
                 device.write_normalized(EffectParam::Mix, 1.0)?;
             } else if device.prefers_subtle_insert_mix() {
@@ -626,7 +626,7 @@ impl App {
                 if macro_count == 1 { "" } else { "s" }
             ));
         }
-        let role_label = rack.role.label();
+        let role_label = rack.role().label();
         let detail = if deps.is_empty() {
             format!(
                 "Delete {role_label} Rack '{}'?\nNo dependent lanes or routing · undoable with u.",
@@ -689,7 +689,7 @@ impl App {
         let project = self.doc.project();
         let rack = project.rack(id).context("Rack missing")?;
         let rack_name = rack.name.clone();
-        let was_voice = rack.role == RackRole::Voice;
+        let was_voice = rack.role() == RackRole::Voice;
         let chain_ids: Vec<Id> = rack.chain.iter().map(|d| d.id).collect();
         let lane_ids: Vec<Id> = project
             .lanes

@@ -7,9 +7,9 @@ use crate::editing::{
 use cadence_core::material::{PlayedKind, MAX_BARS};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-fn apply_sheet_edit_to_staging(staging: &mut Project, edit: &Edit) {
+fn apply_sheet_edit_to_staging(staging: &mut Project, edit: &Edit) -> Result<()> {
     match edit {
-        Edit::SetBars { bars } => staging.bars = *bars,
+        Edit::SetBars { bars } => staging.bars = (*bars).try_into()?,
         Edit::PutSection { section } => {
             if let Some(slot) = staging.sections.iter_mut().find(|s| s.id == section.id) {
                 *slot = section.clone();
@@ -30,6 +30,7 @@ fn apply_sheet_edit_to_staging(staging: &mut Project, edit: &Edit) {
         }
         _ => {}
     }
+    Ok(())
 }
 
 /// One copied note voice relative to the selection's `(start_step, anchor_midi)`.
@@ -1094,7 +1095,7 @@ impl App {
         let bar_map = self.doc.project().bar_map();
 
         let mut planned: Vec<(Id, Placement)> = Vec::new();
-        let mut max_end_bar = self.doc.project().bars;
+        let mut max_end_bar = self.doc.project().bars.get();
         for item in items {
             let dst_lane_isize = target_lane_idx as isize + item.rel_lane_offset;
             if dst_lane_isize < 0 || (dst_lane_isize as usize) >= lane_ids.len() {
@@ -1125,9 +1126,9 @@ impl App {
         let fresh = self.doc.fresh_ids(planned.len())?;
         let mut staging = self.doc.project().clone();
         let mut edits = Vec::with_capacity(planned.len() + 1);
-        if max_end_bar > staging.bars {
+        if max_end_bar > staging.bars.get() {
             let set_bars = Edit::SetBars { bars: max_end_bar };
-            apply_sheet_edit_to_staging(&mut staging, &set_bars);
+            apply_sheet_edit_to_staging(&mut staging, &set_bars)?;
             edits.push(set_bars);
         }
         let mut new_selected = BTreeSet::new();
@@ -1153,7 +1154,7 @@ impl App {
             let edit = staging
                 .put_block(home, lane_id, pl)
                 .context("The section this block belongs to is gone")?;
-            apply_sheet_edit_to_staging(&mut staging, &edit);
+            apply_sheet_edit_to_staging(&mut staging, &edit)?;
             edits.push(edit);
         }
 
@@ -1232,7 +1233,7 @@ impl App {
 
         let bar_map = self.doc.project().bar_map();
         let mut staging = self.doc.project().clone();
-        let mut max_end_bar = staging.bars;
+        let mut max_end_bar = staging.bars.get();
         let mut edits = Vec::new();
         let mut first_moved: Option<(Id, Id, u32)> = None;
         let mut min_dst_step = u32::MAX;
@@ -1281,7 +1282,7 @@ impl App {
                     .put_silence(block.home, id, dst_lane, start_i32, length_u32)
                     .context("Silence section missing")?,
             };
-            apply_sheet_edit_to_staging(&mut staging, &edit);
+            apply_sheet_edit_to_staging(&mut staging, &edit)?;
             edits.push(edit);
         }
 
@@ -1289,7 +1290,7 @@ impl App {
             return Ok(Outcome::default());
         }
         let moved_count = edits.len();
-        if max_end_bar > self.doc.project().bars {
+        if max_end_bar > self.doc.project().bars.get() {
             edits.insert(0, Edit::SetBars { bars: max_end_bar });
         }
         let label = format!(

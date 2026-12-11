@@ -104,7 +104,7 @@ mod tests {
 
     fn test_project() -> Project {
         let mut p = Project::empty();
-        p.bars = 4;
+        p.bars = crate::domain::BarCount::new(4).unwrap();
         p.racks
             .push(Rack::voice(10, "Lead", RackPatch::default_synth()));
         p.lanes.push(Lane::new(20, "Lead", 10));

@@ -460,7 +460,7 @@ fn confirm_load_take_save_and_continue_saves_current_take_without_touching_proje
         "untitled dirty project must not hijack LoadTake SaveAndContinue into FileHub Save As"
     );
     assert!(app.dirty(), "project dirty flag must remain untouched");
-    assert_eq!(app.project().bpm, 135.0);
+    assert_eq!(app.project().bpm.as_f64(), 135.0);
     assert_eq!(
         app.last_sealed_take_path(),
         Some(target_take_path.as_path())

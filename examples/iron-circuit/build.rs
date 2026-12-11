@@ -3158,12 +3158,12 @@ fn build_iron_circuit() -> Result<Project> {
 
     let project = Project {
         version: VERSION,
-        title: "Iron Circuit".into(),
-        bpm: 132.0,
+        title: cadence_core::domain::SongName::parse("Iron Circuit")?,
+        bpm: cadence_core::domain::Bpm::new(132.0)?,
         time_signature: cadence_core::music::TimeSignature::default(),
         root_midi: ROOT_MIDI,
         scale: SCALE_A_MINOR.to_vec(),
-        bars: 48,
+        bars: cadence_core::domain::BarCount::new(48)?,
         harmony: None,
         feel: None,
         nodes: nl.0,
@@ -3216,8 +3216,8 @@ fn main() -> Result<()> {
         "Built {} ({} bytes · {} bars @ {:.0} BPM · {} racks ({} voice) · {} FX · {} nodes ({} named) · {} lanes · {} macros · {} samples) -> {}",
         project.title,
         json.len(),
-        project.bars,
-        project.bpm,
+        project.bars.get(),
+        project.bpm.as_f64(),
         project.racks.len(),
         project.voice_rack_count(),
         total_fx,
@@ -3231,7 +3231,7 @@ fn main() -> Result<()> {
 
     if std::env::args().any(|a| a == "--analyze") {
         let sr = 48_000_u32;
-        let total_steps = project.bars as u64 * 16;
+        let total_steps = project.bars.get() as u64 * 16;
         let (rep, pcm) = render_schedule_pcm(&[(0, &compiled)], 0, total_steps, samples.bank, sr)?;
         let peak_db = lin_to_db_f64(rep.output.peak[0].max(rep.output.peak[1]));
         let rms_l = lin_to_db_f64(rep.output.rms[0]);
@@ -3242,7 +3242,7 @@ fn main() -> Result<()> {
             "48 kHz Full Render: peak={peak_db:+.2} dBFS  RMS L/R={rms_l:+.2}/{rms_r:+.2} dBFS  clips={}  DC={dc_max:.6}  tail={tail_db:+.2} dBFS",
             rep.output.full_scale_samples
         );
-        let frames_per_step = (f64::from(sr) * 60.0 / project.bpm) / 4.0;
+        let frames_per_step = f64::from(sr) * project.bpm.step_seconds();
         for (instance, sec) in project.form() {
             let f0 = ((instance.start_step as f64) * frames_per_step).round() as usize;
             let f1 = (((instance.start_step + sec.length_steps) as f64) * frames_per_step).round()

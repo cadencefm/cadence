@@ -93,7 +93,7 @@ impl App {
             editing_values: false,
         };
         if edit_title && initial_row == SongPropRow::Title {
-            state.title_buf = Some(self.doc.project().title.clone());
+            state.title_buf = Some(self.doc.project().title.to_string());
             self.status = "Rename Song · Enter saves · Ctrl+u clear · Esc cancels".into();
         } else {
             self.status =
@@ -174,13 +174,13 @@ impl App {
                 let (label, value, detail, adjustable) = match row {
                     SongPropRow::Title => (
                         "Title",
-                        p.title.clone(),
+                        p.title.to_string(),
                         "Song title shown in chrome and saved project metadata (Click to edit)",
                         false,
                     ),
                     SongPropRow::Tempo => (
                         "Tempo (BPM)",
-                        format!("{:.1} BPM", p.bpm),
+                        format!("{:.1} BPM", p.bpm.as_f64()),
                         "Song tempo (20–300 BPM · Click for exact · ←/→ ±1)",
                         true,
                     ),
@@ -229,7 +229,7 @@ impl App {
                     ),
                     SongPropRow::Bars => (
                         "Length (Bars)",
-                        format!("{} bars ({} steps)", p.bars, p.arrangement_steps()),
+                        format!("{} bars ({} steps)", p.bars.get(), p.arrangement_steps()),
                         "Arrangement length (Click for exact · ←/→ ±1 bar)",
                         true,
                     ),
@@ -286,11 +286,11 @@ impl App {
         let summary = format!(
             "{}  ·  {:.1} BPM  ·  {}  ·  {} {}  ·  {} bars",
             p.title,
-            p.bpm,
+            p.bpm.as_f64(),
             p.time_signature,
             note_name_in_key(p.root_midi, key_prefers_flats(p.root_midi, &p.scale)),
             scale_label(&p.scale),
-            p.bars
+            p.bars.get()
         );
         Some(SongPropertiesView {
             rows,
@@ -394,7 +394,7 @@ impl App {
             ),
             SongPropRow::Bars => {
                 let delta = isize::from(direction) * if coarse { 8 } else { 1 };
-                let bars = (p.bars as isize + delta).clamp(1, MAX_BARS as isize) as usize;
+                let bars = (p.bars.get() as isize + delta).clamp(1, MAX_BARS as isize) as usize;
                 self.commit_coalesced(
                     vec![Edit::SetBars { bars }],
                     format!("Arrangement length → {bars} bars"),
@@ -515,9 +515,9 @@ impl App {
             }
             SongPropRow::Bars => self.commit(
                 vec![Edit::SetBars {
-                    bars: defaults.bars,
+                    bars: defaults.bars.get(),
                 }],
-                format!("Reset Arrangement length → {} bars", defaults.bars),
+                format!("Reset Arrangement length → {} bars", defaults.bars.get()),
             ),
             SongPropRow::EndRule => self.set_end_rule(defaults.end),
             SongPropRow::LaunchQuantize => {
@@ -711,7 +711,7 @@ impl App {
     pub(crate) fn activate_song_property(&mut self, active_row: SongPropRow) -> Result<Outcome> {
         match active_row {
             SongPropRow::Title => {
-                let title = self.doc.project().title.clone();
+                let title = self.doc.project().title.to_string();
                 if let Some(sp) = self.overlays.song_props_mut() {
                     sp.title_buf = Some(title);
                 }

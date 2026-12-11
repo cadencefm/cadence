@@ -926,7 +926,7 @@ impl App {
     pub fn set_selected_rack(&mut self, rack: RackRef) {
         self.selected_rack = rack;
         if let RackRef::Rack(id) = rack {
-            if self.rack(id).is_some_and(|r| r.role.is_voice()) {}
+            if self.rack(id).is_some_and(|r| r.role().is_voice()) {}
         }
         self.sync_mixer_scroll();
     }
@@ -1557,7 +1557,7 @@ impl App {
         self.rack(id).filter(|r| r.is_voice())
     }
     pub fn voice_patch(&self, id: Id) -> Option<&RackPatch> {
-        self.rack(id).and_then(|r| r.voice.as_ref())
+        self.rack(id).and_then(|r| r.voice_patch())
     }
     pub fn lane(&self, id: Id) -> Option<&Lane> {
         self.doc.project().lanes.iter().find(|p| p.id == id)
@@ -1707,7 +1707,7 @@ impl App {
         } {
             Detail::Rack(r) => {
                 let label = match self.rack_ref(r) {
-                    Some(rk) => format!("{} · {}", rk.role.label(), rk.name),
+                    Some(rk) => format!("{} · {}", rk.role().label(), rk.name),
                     None => format!("{r}"),
                 };
                 label

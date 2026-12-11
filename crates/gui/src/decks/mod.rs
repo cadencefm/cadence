@@ -796,7 +796,11 @@ mod tests {
             panel_pins: Vec::new(),
         };
         let rack_id = project.voice_racks().next().unwrap().id;
-        project.rack_mut(rack_id).unwrap().voice = Some(rack);
+        *project
+            .rack_mut(rack_id)
+            .unwrap()
+            .voice_patch_mut()
+            .unwrap() = rack;
 
         let mut app = App::new_in_memory(project, PathBuf::from("rack_hits.json")).unwrap();
         app.set_zoomed(true);

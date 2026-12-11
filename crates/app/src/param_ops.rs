@@ -121,7 +121,7 @@ impl App {
                     .unwrap_or(0.0)
             }),
             ParamRef::Section { section, slot } => project.section(section).map(|_| match slot {
-                ConductorSlotParam::Tempo => project.bpm as f32,
+                ConductorSlotParam::Tempo => project.bpm.as_f32(),
                 ConductorSlotParam::Feel => project.feel.unwrap_or(0.0),
             }),
             ParamRef::Macro { index }
@@ -893,7 +893,7 @@ mod tests {
             .project()
             .racks
             .iter()
-            .find(|r| r.role == RackRole::Return)
+            .find(|r| r.role() == RackRole::Return)
             .map_or(voice_id, |r| r.id);
         let addr = ParamRef::Send {
             rack: RackRef::Rack(voice_id),

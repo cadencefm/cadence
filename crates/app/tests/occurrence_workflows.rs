@@ -16,7 +16,7 @@ use cadence_core::{
 };
 fn shared_chord_two_visit_project() -> Project {
     let mut p = Project::empty();
-    p.bars = 4; // 64 steps: Build I at 0..32, Build II at 32..64
+    p.bars = cadence_core::domain::BarCount::new(4).unwrap(); // 64 steps: Build I at 0..32, Build II at 32..64
     p.root_midi = 60; // C4
     p.scale = vec![0, 2, 4, 5, 7, 9, 11]; // C major
 

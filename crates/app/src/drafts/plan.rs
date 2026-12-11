@@ -512,7 +512,7 @@ impl WorkflowDraft {
                     let capture = self.capture().context("Missing capture form")?;
                     let tok = capture.range.trim().to_string();
                     let (start_bar, end_bar, _) = parse_bar_range(&[tok])?;
-                    let max_bars = project.bars.max(1);
+                    let max_bars = project.bars.get();
                     ensure!(
                         start_bar >= 1 && start_bar <= end_bar && end_bar <= max_bars,
                         "Bar range must satisfy 1 <= start <= end <= {max_bars}"
@@ -1105,7 +1105,7 @@ impl WorkflowPlan {
                         project
                             .racks
                             .iter()
-                            .filter(|r| r.role == RackRole::Bus)
+                            .filter(|r| r.role() == RackRole::Bus)
                             .count(),
                         MAX_BUS_RACKS,
                         "Bus",
@@ -1114,7 +1114,7 @@ impl WorkflowPlan {
                         project
                             .racks
                             .iter()
-                            .filter(|r| r.role == RackRole::Return)
+                            .filter(|r| r.role() == RackRole::Return)
                             .count(),
                         MAX_RETURN_RACKS,
                         "Return",
@@ -1132,7 +1132,7 @@ impl WorkflowPlan {
                         ensure!(
                             project
                                 .rack(*dest_id)
-                                .is_some_and(|r| r.role == RackRole::Bus),
+                                .is_some_and(|r| r.role() == RackRole::Bus),
                             "Output destination must be Master or an existing Bus Rack"
                         );
                     }
@@ -1163,9 +1163,9 @@ impl WorkflowPlan {
                     .rack(*source)
                     .context("Source Rack no longer exists")?;
                 ensure!(
-                    src.role.can_send(),
+                    src.role().can_send(),
                     "{} Racks cannot send to a Return",
-                    src.role.label()
+                    src.role().label()
                 );
                 ensure!(
                     amount.is_finite() && (0.0..=1.0).contains(amount),
@@ -1176,7 +1176,7 @@ impl WorkflowPlan {
                         ensure!(
                             project
                                 .rack(*ret_id)
-                                .is_some_and(|r| r.role == RackRole::Return),
+                                .is_some_and(|r| r.role() == RackRole::Return),
                             "Send target must be an existing Return Rack"
                         );
                         let already = src.out.sends.iter().any(|s| s.target == *ret_id);
@@ -1190,7 +1190,7 @@ impl WorkflowPlan {
                         let returns = project
                             .racks
                             .iter()
-                            .filter(|r| r.role == RackRole::Return)
+                            .filter(|r| r.role() == RackRole::Return)
                             .count();
                         ensure!(
                             returns < MAX_RETURN_RACKS,
@@ -1342,7 +1342,7 @@ impl WorkflowPlan {
                         );
                     }
                     BounceScope::Range { start_bar, end_bar } => {
-                        let max_bars = project.bars.max(1);
+                        let max_bars = project.bars.get();
                         ensure!(
                             start_bar >= 1 && start_bar <= end_bar && end_bar <= max_bars,
                             "Bar range must satisfy 1 <= start <= end <= {max_bars}"
@@ -1448,7 +1448,7 @@ fn validate_rack(project: &Project, rack: &RackSpec, counts: &mut [usize; 3]) ->
         ensure!(
             project
                 .rack(dest_id)
-                .is_some_and(|r| r.role == RackRole::Bus),
+                .is_some_and(|r| r.role() == RackRole::Bus),
             "Output destination must be Master or an existing Bus Rack"
         );
     }

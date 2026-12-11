@@ -259,7 +259,10 @@ impl App {
                 self.arrange_ui.step = if end {
                     let project = self.doc.project();
                     if self.arrange_ui.view == ArrangeView::Placements {
-                        project.bar_map().bar_start(project.bars.saturating_sub(1)) as u32
+                        project
+                            .bar_map()
+                            .bar_start(project.bars.get().saturating_sub(1))
+                            as u32
                     } else {
                         project.arrangement_steps().saturating_sub(1) as u32
                     }
@@ -525,8 +528,8 @@ impl App {
     pub fn open_rack(&mut self, rack: RackRef) -> Result<()> {
         let rack_obj = self.rack_ref(rack).context("Rack missing")?;
         let name = rack_obj.name.clone();
-        let is_voice = rack_obj.role.is_voice();
-        let role_label = rack_obj.role.label();
+        let is_voice = rack_obj.role().is_voice();
+        let role_label = rack_obj.role().label();
         let prev = match self.detail {
             Detail::Rack(cur) => Some(cur),
             _ => Some(self.selected_rack),

@@ -74,7 +74,7 @@ fn close(actual: f32, expected: f32) {
 
 fn stereo_score() -> ScoreWindow {
     let mut p = Project::empty();
-    p.bars = 4;
+    p.bars = cadence_core::domain::BarCount::new(4).unwrap();
     p.master.out.gain = 1.0;
     p.racks = vec![
         Rack::voice(1, "Lead", RackPatch::default_synth()),
@@ -686,7 +686,7 @@ fn bus_to_bus_chained_routing_pdc_and_mute_solo_ancestry() {
     //   rk2 (Voice) -> Master (direct parallel path)
     // Put rk4 BEFORE rk3 in `racks` to prove topological ordering does not depend on vec order!
     let mut p = Project::empty();
-    p.bars = 4;
+    p.bars = cadence_core::domain::BarCount::new(4).unwrap();
     p.master.out.gain = 1.0;
     let mut rk1 = Rack::voice(1, "Drum", RackPatch::default_synth());
     rk1.out.gain = 1.0;
@@ -963,7 +963,7 @@ fn fader_headroom_boost_out_gain_scale_and_automated_macro_sweep() {
     // 3. Automated Project Macro targeting OutParam::Gain compiles and sweeps 0.0 -> +6.02 dB
     //    with zero RT allocations!
     let mut proj = Project::empty();
-    proj.bars = 1;
+    proj.bars = cadence_core::domain::BarCount::new(1).unwrap();
     proj.master.out.gain = 1.0;
     proj.racks
         .push(Rack::voice(1, "Lead", RackPatch::default_synth()));

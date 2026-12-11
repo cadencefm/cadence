@@ -322,7 +322,7 @@ impl Project {
             let Some(rack) = self.voice_rack(lane.rack) else {
                 continue;
             };
-            let Some(voice) = rack.voice.as_ref() else {
+            let Some(voice) = rack.voice_patch() else {
                 continue;
             };
             let roots = self.lane_root_nodes(lane);
@@ -515,7 +515,7 @@ impl Project {
     ) -> Result<ScoreWindow> {
         let length = self.arrangement_steps().max(1);
         let mut out = self.score_builder_with_live_and_grooves(
-            self.bars,
+            self.bars.get(),
             length,
             flags,
             live_values,
@@ -595,8 +595,8 @@ impl Project {
         let mut mod_lanes = Vec::new();
         let (racks, master) = build_score_racks(self, &mut mod_lanes, length, live_values)?;
         Ok(ScoreBuilder {
-            title: self.title.clone(),
-            bpm: self.bpm,
+            title: self.title.to_string(),
+            bpm: self.bpm.as_f64(),
             time_signature: self.time_signature,
             root_midi: self.root_midi,
             scale: self.scale.clone(),
@@ -607,7 +607,7 @@ impl Project {
             master,
             mixer,
             buckets: vec![Vec::new(); length],
-            step_bpm: vec![self.bpm; length],
+            step_bpm: vec![self.bpm.as_f64(); length],
             locks: Vec::new(),
             mod_lanes,
             provenance: Vec::new(),
@@ -649,7 +649,7 @@ impl Project {
             &[],
             |at| (self, Some(at as u64), &[]),
         )?;
-        let mut next = base.with_sound_updates(self.bpm, racks, master, mixer);
+        let mut next = base.with_sound_updates(self.bpm.as_f64(), racks, master, mixer);
         next.mod_lanes = mod_lanes;
         Ok(next)
     }
@@ -1101,7 +1101,7 @@ impl ScoreBuilder {
         // keeping at most `MAX_LINKS` unique targets and cleanly ignoring unresolved/ambiguous names.
         let lock_start = self.locks.len() as u32;
         if !controls.is_empty() {
-            if let Some(voice) = &self.racks[index].rack.voice {
+            if let Some(voice) = self.racks[index].rack.voice_patch() {
                 let mut resolved_locks: Vec<ParamLock> =
                     Vec::with_capacity(controls.len().min(MAX_LINKS));
                 for (name, val) in controls {
@@ -1617,7 +1617,7 @@ fn build_score_racks(
         );
     }
     for sr in &mut racks {
-        // Compile zone DAGs AFTER static macros mutate `sr.rack.voice` so `CompiledCable.amount`
+        // Compile zone DAGs AFTER static macros mutate the voice patch so `CompiledCable.amount`
         // reflects any static macro overrides on patch cables.
         sr.compile_zones()?;
     }
@@ -1701,7 +1701,7 @@ fn apply_static_macros(
                 } else if let Some(voice) = racks
                     .iter_mut()
                     .find(|r| r.rack.id == rack_id)
-                    .and_then(|r| r.rack.voice.as_mut())
+                    .and_then(|r| r.rack.voice_patch_mut())
                 {
                     voice.write_param_normalized(param, norm, 0);
                 }
@@ -1836,7 +1836,7 @@ mod tests {
     #[test]
     fn placement_notes_at_matches_compiler_with_local_exceptions_retrigger_and_swing_carry() {
         let mut p = Project::empty();
-        p.bars = 2;
+        p.bars = crate::domain::BarCount::new(2).unwrap();
         p.feel = Some(0.35);
         p.racks
             .push(Rack::voice(1, "Lead", RackPatch::default_synth()));

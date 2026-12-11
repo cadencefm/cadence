@@ -1052,7 +1052,7 @@ impl App {
             .project()
             .bar_map()
             .bars_covering(u64::from(end_step));
-        if bars > self.doc.project().bars {
+        if bars > self.doc.project().bars.get() {
             vec![Edit::SetBars { bars }]
         } else {
             Vec::new()
@@ -1397,10 +1397,10 @@ impl App {
         let candidate_map = candidate.bar_map();
         let needed_bars = candidate_map
             .bars_covering(min_steps)
-            .max(candidate.bars)
+            .max(candidate.bars.get())
             .min(cadence_core::material::MAX_BARS);
         let mut edits = vec![Edit::PutSection { section }];
-        if needed_bars > project.bars {
+        if needed_bars > project.bars.get() {
             edits.push(Edit::SetBars { bars: needed_bars });
         }
         self.commit_coalesced(
@@ -2428,10 +2428,10 @@ impl App {
         let candidate_map = candidate.bar_map();
         let needed_bars = candidate_map
             .bars_covering(min_steps)
-            .max(project.bars)
+            .max(project.bars.get())
             .min(cadence_core::material::MAX_BARS);
         let mut edits = vec![Edit::SetTimeSignature { time_signature }];
-        if needed_bars > project.bars {
+        if needed_bars > project.bars.get() {
             edits.push(Edit::SetBars { bars: needed_bars });
         }
         edits

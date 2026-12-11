@@ -126,7 +126,7 @@ pub fn replay_key_script_str(app: &mut App, text: &str) -> Result<serde_json::Va
                 .filter(|item| !item.is_silence())
                 .count();
         let state = serde_json::json!({
-            "title": app.project().title,
+            "title": app.project().title.as_str(),
             "nodes": app.project().nodes.len(),
             "racks": app.project().racks.len(),
             "voice_racks": app.project().voice_rack_count(),
@@ -135,7 +135,7 @@ pub fn replay_key_script_str(app: &mut App, text: &str) -> Result<serde_json::Va
             "sections": app.project().sections.len(),
             "instances": app.project().instances.len(),
             "ducks": app.project().ducks.len(),
-            "bpm": app.project().bpm,
+            "bpm": app.project().bpm.as_f64(),
             "active_bpm": active_bpm,
             "time_signature": app.project().time_signature.label(),
             "active_time_signature": active_time_signature,
@@ -176,7 +176,7 @@ pub fn replay_key_script_str(app: &mut App, text: &str) -> Result<serde_json::Va
         }
     }
     Ok(
-        serde_json::json!({"ok":true,"key_steps":count,"revision":app.revision(),"title":app.project().title}),
+        serde_json::json!({"ok":true,"key_steps":count,"revision":app.revision(),"title":app.project().title.as_str()}),
     )
 }
 
@@ -200,7 +200,7 @@ mod tests {
     #[test]
     fn replay_key_script_executes_action_actions_keys_advance_and_expect_in_order() {
         let mut app = test_app();
-        let orig_bars = app.project().bars;
+        let orig_bars = app.project().bars.get();
         let expanded_bars = orig_bars + 4;
         let script = format!(
             concat!(
@@ -219,7 +219,7 @@ mod tests {
         let summary = replay_key_script_str(&mut app, &script).unwrap();
         assert_eq!(summary["ok"], true);
         assert_eq!(summary["key_steps"], 4);
-        assert_eq!(app.project().bpm, 140.0);
+        assert_eq!(app.project().bpm.as_f64(), 140.0);
     }
 
     #[test]
@@ -255,7 +255,7 @@ mod tests {
         let summary = replay_key_script_str(&mut app, script).unwrap();
         assert_eq!(summary["ok"], true);
         assert_eq!(summary["key_steps"], 1);
-        assert_ne!(app.project().bpm, 199.0);
+        assert_ne!(app.project().bpm.as_f64(), 199.0);
 
         // 2. Triggering an interactive file dialog in headless key replay surfaces the host error
         // instead of silently discarding `Outcome`.

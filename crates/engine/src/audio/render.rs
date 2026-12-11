@@ -948,7 +948,7 @@ fn render_stems_inner(
             let Some(bus) = project.rack(bid) else {
                 return false;
             };
-            if bus.role != RackRole::Bus {
+            if bus.role() != RackRole::Bus {
                 return false;
             }
             out = bus.out.output;

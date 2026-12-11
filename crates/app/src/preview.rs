@@ -496,7 +496,7 @@ impl InspectionReport {
                         "Rack: {} (#{}) · {:?} · {} FX",
                         rack.name,
                         rack.id,
-                        rack.role,
+                        rack.role(),
                         rack.chain.len()
                     ));
                 }
@@ -644,7 +644,7 @@ impl App {
         let Some(rack) = self.rack(rack_id) else {
             return Ok(());
         };
-        let Some(voice) = rack.voice.as_ref() else {
+        let Some(voice) = rack.voice_patch() else {
             return Ok(());
         };
         let zone_count = voice.zones.len();
@@ -841,7 +841,7 @@ mod tests {
     #[test]
     fn live_audition_status_reports_song_bar_position_after_cue() {
         let mut project = Project::demo();
-        project.bars = 32;
+        project.bars = cadence_core::domain::BarCount::new(32).unwrap();
         project.timing.launch = Boundary::Bar;
         project.timing.late_tolerance_steps = 0;
         let node = project.lanes[0].placements[0].node;
@@ -962,7 +962,7 @@ mod tests {
         let take = cadence_core::take::Take {
             header: cadence_core::take::TakeHeader {
                 take: cadence_core::take::TAKE_VERSION,
-                title: app.project().title.clone(),
+                title: app.project().title.to_string(),
                 start_step: 0,
                 active: Vec::new(),
                 project: Box::new(app.project().clone()),

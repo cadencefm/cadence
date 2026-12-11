@@ -742,7 +742,7 @@ mod tests {
     /// topology, plus an explicit `Item::Silence` occlusion in `Build II`.
     fn shared_chord_two_visit_project() -> Project {
         let mut p = Project::empty();
-        p.bars = 4; // 64 steps: Build I at 0..32, Build II at 32..64
+        p.bars = crate::domain::BarCount::new(4).unwrap(); // 64 steps: Build I at 0..32, Build II at 32..64
         p.root_midi = 60; // C4
         p.scale = vec![0, 2, 4, 5, 7, 9, 11]; // C major
 
@@ -1350,7 +1350,7 @@ mod tests {
         // Inheritance opt-out under override: Song harmony (+2 deg) applies to raw Chord Cell (1),
         // unless Build II overrides it with Pad Chords (3, which contains active Follow with +0 deg at step 0).
         let mut p2 = Project::empty();
-        p2.bars = 2;
+        p2.bars = crate::domain::BarCount::new(2).unwrap();
         p2.root_midi = 60;
         p2.scale = vec![0, 2, 4, 5, 7, 9, 11];
         p2.racks
@@ -1524,7 +1524,7 @@ mod tests {
     #[test]
     fn trace_node_chain_maps_clocks_through_temporal_variation_bypass_and_control_stages() {
         let mut p = Project::empty();
-        p.bars = 2;
+        p.bars = crate::domain::BarCount::new(2).unwrap();
         p.root_midi = 60;
         p.scale = vec![0, 2, 4, 5, 7, 9, 11];
         p.racks

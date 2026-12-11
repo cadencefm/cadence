@@ -101,8 +101,8 @@ fn all_committed_examples_and_presets_parse_and_roundtrip_identically() {
         );
         match peek_json_summary(&bytes) {
             JsonFileSummary::Project { title, bars, .. } => {
-                assert_eq!(title, project.title);
-                assert_eq!(bars, project.bars);
+                assert_eq!(title, project.title.as_str());
+                assert_eq!(bars, project.bars.get());
             }
             other => panic!(
                 "expected Project summary for {}, got {other:?}",
@@ -150,7 +150,7 @@ fn all_committed_examples_and_presets_parse_and_roundtrip_identically() {
 fn document_codec_roundtrips_sections_flags_recovery_and_strictly_rejects_unknown_fields() {
     let mut p = Project::empty();
     p.version = VERSION;
-    p.bars = 4;
+    p.bars = cadence_core::domain::BarCount::new(4).unwrap();
     p.feel = Some(0.18);
     p.racks
         .push(Rack::voice(10, "Lead", RackPatch::default_synth()));
@@ -456,8 +456,7 @@ fn portable_bundle_copies_samples_and_uses_resolved_hints() {
     let paths: Vec<Option<&str>> = reloaded
         .voice_rack(rack_id)
         .unwrap()
-        .voice
-        .as_ref()
+        .voice_patch()
         .unwrap()
         .sampler_modules()
         .map(|(_, _, _, smp)| smp.path.as_deref())
@@ -517,7 +516,7 @@ fn take_journal_disk_and_memory_sinks_enforce_caps_recovery_and_strict_schema() 
         label: "launch".into(),
     }]);
     let mut edited = project.clone();
-    edited.title = "Edited".into();
+    edited.title = cadence_core::domain::SongName::parse("Edited").unwrap();
     let edits = diff_project_edits(&project, &edited);
     journal.record_song(32, Some(edits), &edited, "rename");
     let sealed = journal.seal(48).unwrap().unwrap();
@@ -542,7 +541,7 @@ fn take_journal_disk_and_memory_sinks_enforce_caps_recovery_and_strict_schema() 
     // 3. Disk and MemoryJsonlSink enforce byte caps synchronously and seal readably.
     let header = TakeHeader {
         take: TAKE_VERSION,
-        title: project.title.clone(),
+        title: project.title.to_string(),
         start_step: 0,
         active: Vec::new(),
         project: Box::new(project.clone()),
@@ -1075,4 +1074,29 @@ fn dto_schemas_enforce_strict_bounds_choice_slugs_and_compact_defaults() {
     });
     let silence_val = serde_json::to_value(SectionInstanceDto::from(&silence_inst)).unwrap();
     assert_eq!(silence_val["overrides"][0]["kind"], "silence");
+}
+
+#[test]
+fn project_dto_rejects_invalid_song_fields_and_mismatched_rack_payloads() {
+    use cadence_formats::dto::project::ProjectDto;
+    let project = Project::demo();
+    let mut dto = ProjectDto::from(&project);
+    dto.bpm = f64::NAN;
+    assert!(Project::try_from(dto).is_err());
+
+    let mut dto = ProjectDto::from(&project);
+    dto.title.clear();
+    assert!(Project::try_from(dto).is_err());
+
+    let mut dto = ProjectDto::from(&project);
+    dto.bars = 0;
+    assert!(Project::try_from(dto).is_err());
+
+    let mut dto = ProjectDto::from(&project);
+    let patch = dto.racks[0].voice.take().unwrap();
+    assert!(Project::try_from(dto).is_err());
+
+    let mut dto = ProjectDto::from(&project);
+    dto.master.voice = Some(patch);
+    assert!(Project::try_from(dto).is_err());
 }

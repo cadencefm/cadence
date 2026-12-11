@@ -281,7 +281,7 @@ impl App {
             .display()
             .to_string();
         let export_dest = dir.join(format!("{slug}.wav")).display().to_string();
-        let export_custom_bars = self.doc.project().bars as u32;
+        let export_custom_bars = self.doc.project().bars.get() as u32;
 
         let mut state = FileHubState {
             tab,

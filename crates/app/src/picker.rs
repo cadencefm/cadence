@@ -320,7 +320,7 @@ impl App {
                 .racks
                 .iter()
                 .filter_map(|r| {
-                    let voice = r.voice.as_ref()?;
+                    let voice = r.voice_patch()?;
                     let zones = voice.zones.len();
                     let mods: usize = voice.zones.iter().map(|z| z.modules.len()).sum();
                     Some((r.id, r.name.clone(), format!("Rack · {zones}z/{mods}m")))
@@ -623,9 +623,9 @@ impl App {
             .map(|r| {
                 let is_cur = owner == RackRef::Rack(r.id);
                 let detail = if is_cur {
-                    format!("{} · current ({} FX)", r.role.label(), r.chain.len())
+                    format!("{} · current ({} FX)", r.role().label(), r.chain.len())
                 } else {
-                    format!("{} · {} FX", r.role.label(), r.chain.len())
+                    format!("{} · {} FX", r.role().label(), r.chain.len())
                 };
                 (r.id, r.name.clone(), detail)
             })
@@ -1242,7 +1242,7 @@ impl App {
     pub(super) fn open_graph_route_rack_picker(&mut self, rack: Id) -> Result<Outcome> {
         let r = self.rack(rack).context("Rack missing")?;
         ensure!(
-            r.role != RackRole::Return,
+            r.role() != RackRole::Return,
             "Return racks always route directly to Master"
         );
         let rack_name = r.name.clone();
@@ -1369,7 +1369,7 @@ impl App {
 
     pub(crate) fn open_rack_add_zone_picker(&mut self, rack: Id) -> Result<Outcome> {
         let r = self.rack(rack).context("Rack missing")?;
-        let voice = r.voice.as_ref().context("Rack has no voice stage")?;
+        let voice = r.voice_patch().context("Rack has no voice stage")?;
         let rack_name = r.name.clone();
         let active_zone = voice
             .zones
@@ -1442,7 +1442,7 @@ impl App {
         replace_active: bool,
     ) -> Result<Outcome> {
         let r = self.rack(rack).context("Rack missing")?;
-        let voice = r.voice.as_ref().context("Rack has no voice stage")?;
+        let voice = r.voice_patch().context("Rack has no voice stage")?;
         let title = if replace_active {
             let zname = voice
                 .zones
@@ -1853,7 +1853,7 @@ impl App {
         let rack_name = self.rack_name(rack).to_string();
         let can_send = match rack {
             RackRef::Master => false,
-            RackRef::Rack(rid) => self.rack(rid).is_some_and(|r| r.role != RackRole::Return),
+            RackRef::Rack(rid) => self.rack(rid).is_some_and(|r| r.role() != RackRole::Return),
         };
         let mut items: Vec<(Id, String, String)> = vec![(
             0,

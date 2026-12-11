@@ -32,13 +32,13 @@ fn universal_slash_search_semantics_across_browser_filehub_picker_and_help() {
 
     // Seed two project JSON files in `dir` for FileHub filtering.
     let mut p_alpha = Project::demo();
-    p_alpha.title = "Alpha Project".into();
+    p_alpha.title = cadence_core::domain::SongName::parse("Alpha Project").unwrap();
     let app_a = hermetic_app_with_roots(p_alpha, dir.path().join("alpha-song.json"), &[]);
     app_a
         .save_project(&dir.path().join("alpha-song.json"))
         .unwrap();
     let mut p_beta = Project::demo();
-    p_beta.title = "Beta Project".into();
+    p_beta.title = cadence_core::domain::SongName::parse("Beta Project").unwrap();
     let app_b = hermetic_app_with_roots(p_beta, dir.path().join("beta-song.json"), &[]);
     app_b
         .save_project(&dir.path().join("beta-song.json"))
@@ -465,7 +465,7 @@ fn help_and_inspect_scrolling_preserve_control_cursor_and_ctrl_u_clears_help_que
     let synth_id = app
         .project()
         .voice_racks()
-        .find(|r| r.voice.as_ref().is_some_and(|p| !p.has_samplers()))
+        .find(|r| r.voice_patch().is_some_and(|p| !p.has_samplers()))
         .unwrap()
         .id;
     app.open_rack(RackRef::Rack(synth_id)).unwrap();

@@ -250,7 +250,7 @@ impl App {
         let mut voice_racks: Vec<GraphTarget> = Vec::new();
         let mut buses_master: Vec<GraphTarget> = Vec::new();
         for rack in &project.racks {
-            let bucket = if rack.role == RackRole::Voice {
+            let bucket = if rack.role() == RackRole::Voice {
                 &mut voice_racks
             } else {
                 &mut buses_master
@@ -761,7 +761,7 @@ impl App {
                     GraphTarget::Rack(RackRef::Rack(id)) => {
                         let rack = project.rack(id);
                         let name = rack.map_or_else(|| format!("Rack {id}"), |r| r.name.clone());
-                        let badge = match rack.map(|r| r.role) {
+                        let badge = match rack.map(|r| r.role()) {
                             Some(RackRole::Voice) => "RACK",
                             Some(RackRole::Bus) => "BUS",
                             Some(RackRole::Return) => "RETURN",
@@ -777,7 +777,7 @@ impl App {
                             query_time,
                         );
                         let gain_str = cadence_core::dsp::format_gain_db(eff_gain);
-                        let detail = match rack.and_then(|r| r.voice.as_ref()) {
+                        let detail = match rack.and_then(|r| r.voice_patch()) {
                             Some(patch) => {
                                 let zones = patch.zones.len();
                                 let mods: usize = patch.zones.iter().map(|z| z.modules.len()).sum();
@@ -1012,7 +1012,7 @@ impl App {
                         format!("{:.0}%", send.amount * 100.0),
                     ));
                 }
-                if rack.role == RackRole::Return {
+                if rack.role() == RackRole::Return {
                     for src in &project.racks {
                         for send in &src.out.sends {
                             if send.target == rack.id {
@@ -1107,7 +1107,7 @@ impl App {
         // 5. Non-Master Bus output route (editable via bus picker / resettable to Master).
         if let GraphTarget::Rack(RackRef::Rack(rid)) = target {
             if let Some(rack) = project.rack(rid) {
-                if rack.role.can_route_to_bus() && rack.out.output != RackRef::Master {
+                if rack.role().can_route_to_bus() && rack.out.output != RackRef::Master {
                     out.push((
                         GraphCable::BusRoute {
                             rack: rack.id,
@@ -1168,11 +1168,11 @@ mod tests {
     #[test]
     fn graph_nodes_format_gain_db_and_preserve_unclamped_float_headroom_and_flags() {
         let mut proj = Project::demo();
-        let r0_idx = proj.racks.iter().position(|r| r.voice.is_some()).unwrap();
+        let r0_idx = proj.racks.iter().position(|r| r.is_voice()).unwrap();
         let r0_id = proj.racks[r0_idx].id;
         proj.racks[r0_idx].out.gain = 0.0;
         proj.master.out.gain = 2.0; // +6.0 dB
-        let r0_patch = proj.racks[r0_idx].voice.as_ref().unwrap();
+        let r0_patch = proj.racks[r0_idx].voice_patch().unwrap();
         let r0_zones = r0_patch.zones.len();
         let r0_mods: usize = r0_patch.zones.iter().map(|z| z.modules.len()).sum();
         let duck_info = proj

@@ -1331,15 +1331,10 @@ mod tests {
         // 1. Every element & leader radial ring + sub-ring respects `<= 8` petals and unique SafeTags.
         let lane_id = app.project().lanes[0].id;
         let pl_id = app.project().lanes[0].placements[0].id;
-        let voice_rack = app
-            .project()
-            .racks
-            .iter()
-            .find(|r| r.voice.is_some())
-            .unwrap();
+        let voice_rack = app.project().racks.iter().find(|r| r.is_voice()).unwrap();
         let rack_id = voice_rack.id;
-        let zone_id = voice_rack.voice.as_ref().unwrap().zones[0].id;
-        let mod_id = voice_rack.voice.as_ref().unwrap().zones[0].modules[0].id;
+        let zone_id = voice_rack.voice_patch().unwrap().zones[0].id;
+        let mod_id = voice_rack.voice_patch().unwrap().zones[0].modules[0].id;
         let node_id = app.project().nodes[0].id;
         let rack = RackRef::Rack(app.project().racks[0].id);
         for target in [

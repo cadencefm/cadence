@@ -124,10 +124,6 @@ pub fn pattern_playback_live(
             && project.modulations.len() <= MAX_GLOBAL_MODULATIONS,
         "Playback projection exceeds authoring bounds"
     );
-    ensure!(
-        (1..=MAX_BARS).contains(&project.bars),
-        "Invalid song horizon"
-    );
     let period = match request.scope {
         PlaybackScope::Definition => project.editor_period(request.node)?,
         PlaybackScope::Placement(id) => {
@@ -634,8 +630,8 @@ mod tests {
             .voice_racks()
             .flat_map(|rack| {
                 let rack_id = rack.id;
-                rack.voice
-                    .iter()
+                rack.voice_patch()
+                    .into_iter()
                     .flat_map(move |voice| voice.zones.iter())
                     .flat_map(move |z| {
                         let z_id = z.id;

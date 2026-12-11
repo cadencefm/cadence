@@ -333,7 +333,7 @@ fn slice_to_rack_kit_creates_chromatic_kit_node_and_undoes_atomically() {
     assert_eq!(app.project().lanes.len(), lane_count_before + 1);
 
     let kit = app.project().voice_racks().last().unwrap();
-    let kit_patch = kit.voice.as_ref().unwrap();
+    let kit_patch = kit.voice_patch().unwrap();
     assert_eq!(kit_patch.zones.len(), 4);
     assert_eq!(kit_patch.zones[0].name, "Kick");
     assert_eq!(kit_patch.zones[0].low_midi, 36);
@@ -398,7 +398,7 @@ fn slice_to_rack_kit_creates_chromatic_kit_node_and_undoes_atomically() {
         "replace must not add a new voice rack"
     );
     let replaced = app.project().voice_racks().last().unwrap();
-    let replaced_patch = replaced.voice.as_ref().unwrap();
+    let replaced_patch = replaced.voice_patch().unwrap();
     assert_eq!(replaced_patch.zones.len(), 4);
     assert_eq!(replaced_patch.zones[0].name, "Boom");
 }
@@ -466,7 +466,7 @@ fn offline_sample_ops_trim_normalize_reverse_fade_write_portable_wavs_and_undo_c
             .voice_racks()
             .find(|r| r.name == "EditTrack")
             .unwrap();
-        match &rack.voice.as_ref().unwrap().zones[0].modules[0].kind {
+        match &rack.voice_patch().unwrap().zones[0].modules[0].kind {
             ModuleKind::Sampler(s) => s.clone(),
             _ => panic!("expected Sampler"),
         }

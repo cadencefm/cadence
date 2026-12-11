@@ -100,7 +100,7 @@ impl App {
             out.extend(
                 racks
                     .iter()
-                    .filter(|r| r.role == role)
+                    .filter(|r| r.role() == role)
                     .map(|r| RackRef::Rack(r.id)),
             );
         }
@@ -115,7 +115,7 @@ impl App {
         let Some(r) = self.rack(rack_id) else {
             return Vec::new();
         };
-        if !r.role.can_send() {
+        if !r.role().can_send() {
             return Vec::new();
         }
         let rack_ref = RackRef::Rack(rack_id);
@@ -133,7 +133,7 @@ impl App {
                         && !out.iter().any(|&(t, _)| t == target)
                         && self
                             .rack(target)
-                            .is_some_and(|dst| dst.role == RackRole::Return)
+                            .is_some_and(|dst| dst.role() == RackRole::Return)
                     {
                         out.push((target, None));
                     }
@@ -146,7 +146,7 @@ impl App {
                     && !out.iter().any(|&(t, _)| t == target)
                     && self
                         .rack(target)
-                        .is_some_and(|dst| dst.role == RackRole::Return)
+                        .is_some_and(|dst| dst.role() == RackRole::Return)
                 {
                     out.push((target, None));
                 }
@@ -168,7 +168,7 @@ impl App {
                 for i in 0..self.rack_send_targets(id).len() {
                     slots.push(MixerSlot::Send(i));
                 }
-                if r.role.can_route_to_bus() {
+                if r.role().can_route_to_bus() {
                     slots.push(MixerSlot::Output);
                 }
             }
@@ -1022,7 +1022,7 @@ impl App {
                         .into(),
                         ControlTarget::Mute(rack_ref),
                     ));
-                    if rack_obj.role.can_solo() {
+                    if rack_obj.role().can_solo() {
                         result.push(text(
                             "OUT",
                             "Solo",
@@ -1036,7 +1036,7 @@ impl App {
                         ));
                     }
                     if let RackRef::Rack(id) = rack_ref {
-                        let output_target = if rack_obj.role.can_route_to_bus() {
+                        let output_target = if rack_obj.role().can_route_to_bus() {
                             ControlTarget::RackOutput(id)
                         } else {
                             ControlTarget::Text

@@ -2345,7 +2345,7 @@ impl App {
 
     fn build_rack_module_ring(&self, rack_id: Id, zone_id: u16, module_id: u16) -> RadialRing {
         let rack = self.rack(rack_id);
-        let patch = rack.and_then(|r| r.voice.as_ref());
+        let patch = rack.and_then(|r| r.voice_patch());
         let zone = patch.and_then(|p| p.zone(zone_id));
         let module = zone.and_then(|z| z.module(module_id));
         let rack_name = rack.map_or_else(|| "Rack".to_string(), |r| r.name.clone());
@@ -2580,7 +2580,7 @@ impl App {
 
     fn build_rack_zone_ring(&self, rack_id: Id, zone_id: u16) -> RadialRing {
         let rack = self.rack(rack_id);
-        let patch = rack.and_then(|r| r.voice.as_ref());
+        let patch = rack.and_then(|r| r.voice_patch());
         let zone = patch.and_then(|p| p.zone(zone_id));
         let rack_name = rack.map_or_else(|| "Rack".to_string(), |r| r.name.clone());
         let zone_name = zone.map_or_else(|| format!("Zone #{zone_id}"), |z| z.name.clone());
@@ -3034,7 +3034,7 @@ impl App {
         let can_send = matches!(
             rack,
             RackRef::Rack(id)
-                if self.rack(id).is_some_and(|r| r.role.can_send())
+                if self.rack(id).is_some_and(|r| r.role().can_send())
         );
 
         let mut petals = vec![
@@ -3189,7 +3189,7 @@ impl App {
 
         let role = match rack {
             RackRef::Master => "Master Rack",
-            RackRef::Rack(id) => match self.rack(id).map(|r| r.role) {
+            RackRef::Rack(id) => match self.rack(id).map(|r| r.role()) {
                 Some(RackRole::Voice) => "Voice Rack",
                 Some(RackRole::Bus) => "Group Bus",
                 Some(RackRole::Return) => "Return Bus",
@@ -3572,7 +3572,7 @@ impl App {
                         GraphTarget::Macro(_) => "Project Macro",
                         GraphTarget::Rack(RackRef::Master) => "Master Rack",
                         GraphTarget::Rack(RackRef::Rack(id)) => {
-                            match self.rack(id).map(|r| r.role) {
+                            match self.rack(id).map(|r| r.role()) {
                                 Some(RackRole::Voice) => "Voice Rack",
                                 Some(RackRole::Bus) => "Group Bus",
                                 Some(RackRole::Return) => "Return Bus",

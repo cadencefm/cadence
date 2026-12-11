@@ -157,7 +157,7 @@ impl App {
                 let (rack_name, zone_name, mod_label) = self
                     .rack(rack)
                     .map(|r| {
-                        let z = r.voice.as_ref().and_then(|v| v.zone(zone_id));
+                        let z = r.voice_patch().and_then(|v| v.zone(zone_id));
                         let zn = z.map_or("zone", |z| z.name.as_str());
                         let ml = module_id
                             .and_then(|mid| z.and_then(|z| z.module(mid)).map(|m| m.name.as_str()))
@@ -592,8 +592,8 @@ impl App {
                     .context("The destination rack no longer exists")?;
                 let rack_name = rack_obj.name.clone();
                 let mut voice = rack_obj
-                    .voice
-                    .clone()
+                    .voice_patch()
+                    .cloned()
                     .context("The destination rack has no voice stage")?;
                 let zone = voice
                     .zone_mut(zone_id)
@@ -643,8 +643,7 @@ impl App {
                     .rack(id)
                     .context("The destination rack no longer exists")?;
                 let voice = rack_obj
-                    .voice
-                    .as_ref()
+                    .voice_patch()
                     .context("The destination rack has no voice stage")?;
                 ensure!(
                     voice.zones.len() < cadence_core::rack::MAX_ZONES,

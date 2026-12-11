@@ -1083,7 +1083,7 @@ impl App {
         self.sync_hovered_selection_for_action();
         match self.focused_deck_kind() {
             Some(layout::DeckKind::Arrange) => {
-                let song_bars = self.doc.project().bars.max(1);
+                let song_bars = self.doc.project().bars.get();
                 let max_visible_bars = self.arrange_max_visible_bars();
                 let default_bars = song_bars.min(16).min(max_visible_bars);
                 let fit_zoom = default_bars as f32 / max_visible_bars as f32;
@@ -1759,7 +1759,7 @@ mod tests {
             .project()
             .racks
             .iter()
-            .find(|r| r.voice.is_some())
+            .find(|r| r.is_voice())
             .unwrap()
             .id;
         app.open_rack(RackRef::Rack(voice_rack_id)).unwrap();

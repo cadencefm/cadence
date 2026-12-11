@@ -433,7 +433,7 @@ impl App {
                 _ => None,
             })
             .unwrap_or((240.0, 2.0));
-        let bpm = self.doc.project().bpm;
+        let bpm = self.doc.project().bpm.as_f64();
 
         let selected_preview = gb.selected_item().map(|g| {
             let compiled = g.compile();

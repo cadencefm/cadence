@@ -673,8 +673,7 @@ fn unified_sound_choice_and_rack_template_creation() {
             .voice_racks()
             .find(|r| r.name == name)
             .unwrap()
-            .voice
-            .as_ref()
+            .voice_patch()
             .unwrap()
             .clone()
     };
@@ -698,7 +697,7 @@ fn unified_sound_choice_and_rack_template_creation() {
     };
     app.apply(action).unwrap();
     assert!(app.project().voice_racks().any(|r| {
-        r.name == "PresetKit" && r.voice.as_ref().is_some_and(|p| p.zones.len() == 16)
+        r.name == "PresetKit" && r.voice_patch().is_some_and(|p| p.zones.len() == 16)
     }));
 }
 

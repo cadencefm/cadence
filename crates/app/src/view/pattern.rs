@@ -3177,7 +3177,7 @@ mod tests {
         use cadence_core::music::{ChordTone, Pitch};
 
         let mut project = Project::empty();
-        project.bars = 2;
+        project.bars = cadence_core::domain::BarCount::new(2).unwrap();
         project.root_midi = 60; // C4
         project.scale = vec![0, 2, 4, 5, 7, 9, 11]; // Major
         project.racks.push(cadence_core::mixer::Rack::voice(

@@ -363,7 +363,7 @@ impl App {
                 let home = under.map_or(Home::Song, |block| block.home);
                 // Pasting past the end lengthens the song in the same edit.
                 let mut edits = Vec::new();
-                if end_bar > self.doc.project().bars {
+                if end_bar > self.doc.project().bars.get() {
                     edits.push(Edit::SetBars { bars: end_bar });
                 }
                 edits.push(self.put_placement_in(home, lane, placement)?);

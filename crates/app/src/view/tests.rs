@@ -1105,7 +1105,7 @@ fn macro_bindings_project_live_curves_across_rack_effect_mixer_and_loop_wrap() {
     let (synth_id, zone_id, filter_mod_id) = project
         .voice_racks()
         .find_map(|r| {
-            let z = r.voice.as_ref()?.zones.first()?;
+            let z = r.voice_patch()?.zones.first()?;
             let fm = z
                 .modules
                 .iter()
@@ -1417,7 +1417,7 @@ fn direct_modulation_overrides_macro_and_last_write_wins_matching_compiler() {
     let (synth_id, zone_id, filter_mod_id) = project
         .voice_racks()
         .find_map(|r| {
-            let z = r.voice.as_ref()?.zones.first()?;
+            let z = r.voice_patch()?.zones.first()?;
             let fm = z
                 .modules
                 .iter()
@@ -1884,7 +1884,7 @@ fn arrange_and_pattern_zoom_are_monotonic_across_short_and_long_horizons_and_foc
     // 1. Short 4-bar and 12-bar songs: `-` at full song stays 100%, `=` zooms in monotonically, `-` returns to 100%.
     for song_bars in [4usize, 12] {
         let mut proj = Project::empty();
-        proj.bars = song_bars;
+        proj.bars = song_bars.try_into().unwrap();
         let mut app = App::new_in_memory(proj, "short-zoom.json".into()).unwrap();
         assert_eq!(app.arrange_visible_bars(), song_bars);
         assert!((app.arrange_effective_zoom() - 1.0).abs() < 1e-6);
@@ -1939,7 +1939,7 @@ fn arrange_and_pattern_zoom_are_monotonic_across_short_and_long_horizons_and_foc
         (160, 128, false),
     ] {
         let mut proj = Project::empty();
-        proj.bars = song_bars;
+        proj.bars = song_bars.try_into().unwrap();
         let mut app = App::new_in_memory(proj, "long-zoom.json".into()).unwrap();
         assert_eq!(app.arrange_visible_bars(), 16);
         assert_eq!(app.arrange_page_steps(), 16 * 16);
@@ -2091,7 +2091,7 @@ fn arrange_and_pattern_zoom_are_monotonic_across_short_and_long_horizons_and_foc
 #[test]
 fn arrange_tail_clamping_and_paging_stride_match_visible_bars() {
     let mut proj = Project::empty();
-    proj.bars = 12;
+    proj.bars = cadence_core::domain::BarCount::new(12).unwrap();
     let mut app = App::new_in_memory(proj, "tail-clamp.json".into()).unwrap();
     // Zoom in once from 12 bars -> 10 bars.
     app.zoom_view(1);
@@ -2139,7 +2139,7 @@ fn arrange_tail_clamping_and_paging_stride_match_visible_bars() {
 #[test]
 fn arrange_smooth_scrolloff_tracks_cursor_walk_follow_and_handoff() {
     let mut proj = Project::empty();
-    proj.bars = 32;
+    proj.bars = cadence_core::domain::BarCount::new(32).unwrap();
     let mut app = App::new_in_memory(proj, "scrolloff.json".into()).unwrap();
     app.open_deck(DeckKind::Arrange).unwrap();
     // Zoom in from 16 bars -> 8 bars (scrolloff = 2 bars).
@@ -2598,8 +2598,7 @@ fn live_params_transform_control_respects_placement_bounds_and_syncs_visuals() {
     let rack = project
         .voice_racks()
         .find(|r| {
-            r.voice
-                .as_ref()
+            r.voice_patch()
                 .and_then(|v| v.zones.first())
                 .is_some_and(|z| {
                     z.modules
@@ -2610,7 +2609,7 @@ fn live_params_transform_control_respects_placement_bounds_and_syncs_visuals() {
         .expect("demo voice rack with Filter")
         .clone();
     let rack_id = rack.id;
-    let zone = &rack.voice.as_ref().unwrap().zones[0];
+    let zone = &rack.voice_patch().unwrap().zones[0];
     let zone_id = zone.id;
     let filter_mod = zone
         .modules
@@ -3273,7 +3272,7 @@ fn rack_visuals_respect_cable_attenuverters_and_section_tempo() {
     use cadence_core::rack::{InPort, LfoModule, ModuleKind, PatchCable, RackModule, RackPatch};
 
     let mut project = Project::demo();
-    project.bpm = 120.0;
+    project.bpm = cadence_core::domain::Bpm::DEFAULT;
     let rack_id = project.voice_racks().next().unwrap().id;
     let mut voice = RackPatch::default_synth();
     // Add an LFO and patch it solely into Filter cutoff with negative attenuverter (-0.5),

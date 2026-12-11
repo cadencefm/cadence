@@ -46,8 +46,8 @@ fn render_single_hit(
     bank: cadence_core::runtime::SampleBank,
 ) -> Vec<[f32; 2]> {
     let mut p = Project::empty();
-    p.bpm = 120.0;
-    p.bars = (steps.div_ceil(16) as usize).max(1);
+    p.bpm = cadence_core::domain::Bpm::DEFAULT;
+    p.bars = (steps.div_ceil(16) as usize).max(1).try_into().unwrap();
     p.root_midi = 60;
     p.master.out.gain = 1.0;
     p.nodes.push(Node::named(
@@ -949,8 +949,8 @@ fn cable_modulation_macro_binding_and_json_round_trip() {
     assert!(cable_addr.is_automatable());
 
     let mut p = Project::empty();
-    p.bpm = 120.0;
-    p.bars = 2;
+    p.bpm = cadence_core::domain::Bpm::DEFAULT;
+    p.bars = cadence_core::domain::BarCount::new(2).unwrap();
     p.racks.push(Rack::voice(1, "Acid303", rack.clone()));
     p.nodes.push(Node::named(
         1,
@@ -1051,9 +1051,9 @@ fn render_kit_round_trip_emits_rack_kit_and_plays_back_with_choke_groups() {
 
     // Build a self-contained synthetic 3-voice drum source project: BD, CH, OH.
     let mut src = Project::empty();
-    src.title = "Mini 909".into();
-    src.bpm = 120.0;
-    src.bars = 1;
+    src.title = cadence_core::domain::SongName::parse("Mini 909").unwrap();
+    src.bpm = cadence_core::domain::Bpm::DEFAULT;
+    src.bars = cadence_core::domain::BarCount::new(1).unwrap();
     src.master.out.gain = 1.0;
 
     let make_hat_rack = |decay_ms: f32| RackPatch {
@@ -1237,8 +1237,8 @@ fn render_kit_round_trip_emits_rack_kit_and_plays_back_with_choke_groups() {
     // Load the rendered Rack kit into a new Project and verify CH chokes OH cleanly.
     let render_kit_hits = |include_choke_hit: bool| -> Vec<[f32; 2]> {
         let mut kit_proj = Project::empty();
-        kit_proj.bpm = 120.0;
-        kit_proj.bars = 1;
+        kit_proj.bpm = cadence_core::domain::Bpm::DEFAULT;
+        kit_proj.bars = cadence_core::domain::BarCount::new(1).unwrap();
         kit_proj.master.out.gain = 1.0;
         // Make kit sample paths relative to `dir.path()` for clean Project validation!
         let mut patch = discovered.patch.clone();
@@ -1305,8 +1305,8 @@ fn render_kit_round_trip_emits_rack_kit_and_plays_back_with_choke_groups() {
     // Verify rendered baked kit and live synth kit match 1:1 in playback level (BD @ vel 1.0).
     let render_bd = |patch: RackPatch| -> (f64, f64) {
         let mut p = Project::empty();
-        p.bpm = 120.0;
-        p.bars = 1;
+        p.bpm = cadence_core::domain::Bpm::DEFAULT;
+        p.bars = cadence_core::domain::BarCount::new(1).unwrap();
         p.master.out.gain = 1.0;
         p.racks.push(Rack::voice(1, "Kit", patch));
         p.nodes.push(Node::named(

@@ -449,7 +449,7 @@ impl Project {
             .resolve_dynamic_native_at(song_addr, Some(song_step), live_values)
             .filter(|v| v.is_finite())
             .map(f64::from)
-            .unwrap_or(self.bpm);
+            .unwrap_or(self.bpm.as_f64());
         sanitize_bpm(bpm)
     }
 
@@ -790,8 +790,7 @@ impl Project {
         if let Some((rack_id, param)) = address.as_voice() {
             return self
                 .voice_rack(rack_id)?
-                .voice
-                .as_ref()?
+                .voice_patch()?
                 .read_param_native(param);
         }
         match address {
@@ -807,12 +806,12 @@ impl Project {
                     return None;
                 };
                 let src = self.rack(id)?;
-                if !src.role.can_send() {
+                if !src.role().can_send() {
                     return None;
                 }
                 if !self
                     .rack(target)
-                    .is_some_and(|r| r.role == RackRole::Return)
+                    .is_some_and(|r| r.role() == RackRole::Return)
                 {
                     return None;
                 }
@@ -856,7 +855,7 @@ impl Project {
                 }
             }
             ParamRef::Song { slot } => Some(match slot {
-                ConductorSlotParam::Tempo => self.bpm as f32,
+                ConductorSlotParam::Tempo => self.bpm.as_f32(),
                 ConductorSlotParam::Feel => self.feel.unwrap_or(0.0),
             }),
             ParamRef::Section { section, slot } => self.section(section)?.conductor.get_slot(slot),
@@ -873,7 +872,7 @@ impl Project {
             ParamRef::Rack { rack, .. } => self.voice_rack(rack).is_some(),
             ParamRef::Zone { rack, zone, .. } => self
                 .voice_rack(rack)
-                .and_then(|r| r.voice.as_ref()?.zone(zone))
+                .and_then(|r| r.voice_patch()?.zone(zone))
                 .is_some(),
             ParamRef::Module {
                 rack,
@@ -882,12 +881,12 @@ impl Project {
                 param,
             } => self
                 .voice_rack(rack)
-                .and_then(|r| r.voice.as_ref()?.zone(zone))
+                .and_then(|r| r.voice_patch()?.zone(zone))
                 .and_then(|z| z.module(module))
                 .is_some_and(|m| m.kind.supports_param(param)),
             ParamRef::Cable { rack, zone, cable } => self
                 .voice_rack(rack)
-                .and_then(|r| r.voice.as_ref()?.zone(zone))
+                .and_then(|r| r.voice_patch()?.zone(zone))
                 .and_then(|z| {
                     let c = z.cable(cable)?;
                     z.module(c.to_module)
@@ -898,10 +897,10 @@ impl Project {
                 let RackRef::Rack(id) = rack else {
                     return false;
                 };
-                self.rack(id).is_some_and(|src| src.role.can_send())
+                self.rack(id).is_some_and(|src| src.role().can_send())
                     && self
                         .rack(target)
-                        .is_some_and(|dst| dst.role == RackRole::Return)
+                        .is_some_and(|dst| dst.role() == RackRole::Return)
             }
             ParamRef::Effect { device, param } => self
                 .device(device)
@@ -973,7 +972,7 @@ impl Project {
                 .and_then(|r| r.modulator(modulator))
                 .and_then(|m| m.kind.kind_tag().default_kind().read_native(param)),
             ParamRef::Section { slot, .. } => Some(match slot {
-                ConductorSlotParam::Tempo => self.bpm as f32,
+                ConductorSlotParam::Tempo => self.bpm.as_f32(),
                 ConductorSlotParam::Feel => self.feel.unwrap_or(0.0),
             }),
             _ => None,
@@ -1469,8 +1468,7 @@ impl Project {
         if let Some((rack_id, param)) = address.as_voice() {
             return self
                 .voice_rack(rack_id)?
-                .voice
-                .as_ref()?
+                .voice_patch()?
                 .read_param_normalized(param, 0);
         }
         if let ParamRef::Effect { device, param } = address {

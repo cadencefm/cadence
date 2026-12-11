@@ -623,11 +623,11 @@ fn preset_browser_multizone_rack_preview_preserves_zone_modulations_section_valu
 #[test]
 fn song_properties_modal_all_fields_thirteen_scales_and_undo_redo() {
     let mut app = demo_app();
-    let orig_title = app.project().title.clone();
-    let orig_bpm = app.project().bpm;
+    let orig_title = app.project().title.to_string();
+    let orig_bpm = app.project().bpm.as_f64();
     let orig_root = app.project().root_midi;
     let orig_scale = app.project().scale.clone();
-    let orig_bars = app.project().bars;
+    let orig_bars = app.project().bars.get();
     let orig_end = app.project().end;
 
     // Open Song Properties via `Ctrl+i` (or `G → f → r`).
@@ -644,15 +644,15 @@ fn song_properties_modal_all_fields_thirteen_scales_and_undo_redo() {
         cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap();
-    assert_eq!(app.project().title, "Neon Horizon");
+    assert_eq!(app.project().title.as_str(), "Neon Horizon");
 
     // 2. Row 1: Tempo (BPM) `Down` -> modeless `Right` (+1), `Shift+Right` (+10), exact `<Enter>142.5<Enter>`.
     app.press_keys(["Down"]).unwrap();
     assert_eq!(app.mode_name(), "SONG PROPS");
     app.press_keys(["Right"]).unwrap();
-    assert!((app.project().bpm - (orig_bpm + 1.0)).abs() < 1e-6);
+    assert!((app.project().bpm.as_f64() - (orig_bpm + 1.0)).abs() < 1e-6);
     app.press_keys(["Shift+Right"]).unwrap();
-    assert!((app.project().bpm - (orig_bpm + 11.0)).abs() < 1e-6);
+    assert!((app.project().bpm.as_f64() - (orig_bpm + 11.0)).abs() < 1e-6);
     // Repeat nudge coalesces into a single undo entry!
     let rev_before_repeat = app.revision();
     app.handle_key(KeyEvent::new_with_kind(
@@ -667,7 +667,7 @@ fn song_properties_modal_all_fields_thirteen_scales_and_undo_redo() {
         KeyEventKind::Repeat,
     ))
     .unwrap();
-    assert!((app.project().bpm - (orig_bpm + 13.0)).abs() < 1e-6);
+    assert!((app.project().bpm.as_f64() - (orig_bpm + 13.0)).abs() < 1e-6);
     assert!(app.revision() > rev_before_repeat);
     // Exact BPM via unified ValueInput returns cleanly to Song Properties!
     app.press_keys([
@@ -677,7 +677,7 @@ fn song_properties_modal_all_fields_thirteen_scales_and_undo_redo() {
     ])
     .unwrap();
     assert_eq!(app.mode_name(), "SONG PROPS");
-    assert!((app.project().bpm - 142.5).abs() < 1e-6);
+    assert!((app.project().bpm.as_f64() - 142.5).abs() < 1e-6);
 
     // 2b. Row 2: Time Signature (`Down` -> `Right` cycles preset, exact `<Enter>7/8<Enter>` auto-grows bars so nothing clips, `Ctrl+z` restores both cleanly!).
     app.press_keys(["Down", "Right"]).unwrap();
@@ -696,7 +696,7 @@ fn song_properties_modal_all_fields_thirteen_scales_and_undo_redo() {
         cadence_core::music::TimeSignature::new(7, 8).unwrap()
     );
     assert!(
-        app.project().bars > orig_bars,
+        app.project().bars.get() > orig_bars,
         "switching 4/4 -> 7/8 auto-expands bars so existing placements never clip"
     );
     app.press_keys(["Ctrl+z", "Ctrl+z"]).unwrap();
@@ -704,7 +704,7 @@ fn song_properties_modal_all_fields_thirteen_scales_and_undo_redo() {
         app.project().time_signature,
         cadence_core::music::TimeSignature::COMMON
     );
-    assert_eq!(app.project().bars, orig_bars);
+    assert_eq!(app.project().bars.get(), orig_bars);
 
     // 3. Row 3: Key Root (`Down` -> `Right` +1 st, exact `<Enter>F#3<Enter>`).
     app.press_keys(["Down", "Right"]).unwrap();
@@ -736,9 +736,9 @@ fn song_properties_modal_all_fields_thirteen_scales_and_undo_redo() {
 
     // 5. Past Harmony and Feel to Length (Bars): `Right` (+1 bar), `Shift+Right` (+8 bars).
     app.press_keys(["Down", "Down", "Down", "Right"]).unwrap();
-    assert_eq!(app.project().bars, orig_bars + 1);
+    assert_eq!(app.project().bars.get(), orig_bars + 1);
     app.press_keys(["Shift+Right"]).unwrap();
-    assert_eq!(app.project().bars, orig_bars + 9);
+    assert_eq!(app.project().bars.get(), orig_bars + 9);
 
     // 6. End Rule cycles Loop -> Stop -> Continue -> Loop!
     app.press_keys(["Down", "Right"]).unwrap();
@@ -768,7 +768,7 @@ fn song_properties_modal_all_fields_thirteen_scales_and_undo_redo() {
     // Single Esc closes modeless Song Properties directly back to STUDIO.
     app.press_keys(["Esc"]).unwrap();
     assert_eq!(app.mode_name(), "STUDIO");
-    assert_ne!(app.project().title, orig_title);
+    assert_ne!(app.project().title.as_str(), orig_title);
     assert_eq!(app.project().scale, orig_scale);
 }
 
@@ -1011,14 +1011,14 @@ fn fuzzy_action_palette_search_dynamic_items_and_jam_resume() {
     );
 
     // 6. Unmatched query closes Palette cleanly with an informative status.
-    let bpm_before = app.project().bpm;
+    let bpm_before = app.project().bpm.as_f64();
     app.press_keys([cadence_app::KeyStep::text("`zzzxxyy_no_such_action")])
         .unwrap();
     let unmatched = app.palette_view().unwrap();
     assert!(unmatched.items.is_empty());
     app.press_keys(["Enter"]).unwrap();
     assert_eq!(app.mode_name(), "STUDIO");
-    assert_eq!(app.project().bpm, bpm_before);
+    assert_eq!(app.project().bpm.as_f64(), bpm_before);
     assert!(app.status().contains("No matching action"));
 
     // 7. Palette from Jam mode (`:` / `Ctrl+Shift+p`) returns cleanly to Jam on `Esc`!

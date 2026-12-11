@@ -13,12 +13,12 @@ impl Project {
     pub fn empty() -> Self {
         Self {
             version: VERSION,
-            title: "Untitled".into(),
-            bpm: DEFAULT_PROJECT_BPM,
+            title: crate::domain::SongName::parse("Untitled").expect("valid project title"),
+            bpm: crate::domain::Bpm::clamped(DEFAULT_PROJECT_BPM),
             time_signature: TimeSignature::COMMON,
             root_midi: 62,
             scale: vec![0, 2, 3, 5, 7, 8, 10],
-            bars: 16,
+            bars: crate::domain::BarCount::default(),
             harmony: None,
             feel: None,
             nodes: Vec::new(),
@@ -40,13 +40,9 @@ impl Project {
     pub fn empty_with_config(config: &crate::config::UserConfig) -> Self {
         use crate::config::{MAX_DEFAULT_ROOT_MIDI, MIN_DEFAULT_ROOT_MIDI};
         let mut project = Self::empty();
-        project.bpm = if config.default_bpm.is_finite() {
-            config
-                .default_bpm
-                .clamp(crate::dsp::MIN_TEMPO_BPM, crate::dsp::MAX_TEMPO_BPM)
-        } else {
-            project.bpm
-        };
+        if config.default_bpm.is_finite() {
+            project.bpm = crate::domain::Bpm::clamped(config.default_bpm);
+        }
         project.root_midi = config
             .default_root_midi
             .clamp(MIN_DEFAULT_ROOT_MIDI, MAX_DEFAULT_ROOT_MIDI);
@@ -60,9 +56,10 @@ impl Project {
     /// it, but no sample assets or external plugin are required to play it.
     pub fn demo() -> Self {
         let mut project = Self::empty();
-        project.title = "Material Sketch".into();
+        project.title =
+            crate::domain::SongName::parse("Material Sketch").expect("valid demo title");
         project.end = EndRule::Loop;
-        project.bpm = 136.0;
+        project.bpm = crate::domain::Bpm::clamped(136.0);
 
         let motif_events: Vec<NoteEvent> = [0, 2, 4, 7, 6]
             .into_iter()

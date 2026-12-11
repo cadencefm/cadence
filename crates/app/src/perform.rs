@@ -1874,7 +1874,7 @@ mod tests {
             .find(|r| r.name == "Saw")
             .expect("demo Saw rack");
         let saw_id = saw.id;
-        let saw_voice = saw.voice.as_ref().expect("Saw voice patch");
+        let saw_voice = saw.voice_patch().expect("Saw voice patch");
         let zone_id = saw_voice.zones[0].id;
         let filter_mod_id = saw_voice.zones[0]
             .modules
@@ -2205,7 +2205,7 @@ mod tests {
     #[test]
     fn record_landed_and_describe_landing_report_song_position_after_cue_and_loop() {
         let mut project = Project::demo();
-        project.bars = 164;
+        project.bars = cadence_core::domain::BarCount::new(164).unwrap();
         project.timing.launch = Boundary::Bar;
         project.timing.late_tolerance_steps = 0;
         let lane_id = project.lanes[0].id;

@@ -151,10 +151,10 @@ pub fn import_rbs_bytes_with_presets(
             .filter(|item| !item.is_silence())
             .count();
     let summary = RbsImportSummary {
-        title: project.title.clone(),
+        title: project.title.to_string(),
         version: song.version,
-        bpm: project.bpm,
-        bars: project.bars,
+        bpm: project.bpm.as_f64(),
+        bars: project.bars.get(),
         song_mode: song.song_mode,
         nodes: project.nodes.len(),
         placements,

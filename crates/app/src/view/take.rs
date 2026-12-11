@@ -73,8 +73,8 @@ fn take_cache_key(
         last_event_at: last.map(|e| e.at),
         last_event_label: last.map(|e| e.label.clone()),
         initial_active_len: header.active.len(),
-        header_bpm_bits: header.project.bpm.to_bits(),
-        header_bars: header.project.bars,
+        header_bpm_bits: header.project.bpm.as_f64().to_bits(),
+        header_bars: header.project.bars.get(),
     };
     (key, steps_per_bar, total_bars)
 }
@@ -199,7 +199,7 @@ impl App {
                 take_capped,
                 visual_selecting: false,
                 empty: true,
-                title: self.project().title.clone(),
+                title: self.project().title.to_string(),
                 total_bars: 0,
                 cursor_bar: 0,
                 mark_range: None,

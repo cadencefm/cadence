@@ -37,13 +37,13 @@ impl Project {
                     matches!(
                         rack,
                         RackRef::Rack(id)
-                            if self.rack(id).is_some_and(|r| r.role.can_send())
+                            if self.rack(id).is_some_and(|r| r.role().can_send())
                     ),
                     "Send source rack must be an existing Voice or Bus Rack"
                 );
                 ensure!(
                     self.rack(target)
-                        .is_some_and(|r| r.role == RackRole::Return),
+                        .is_some_and(|r| r.role() == RackRole::Return),
                     "Send target must be an existing Return Rack"
                 );
             }
@@ -555,16 +555,10 @@ impl Project {
             "Unsupported authoring project version {}; expected {VERSION}",
             self.version
         );
-        valid_name(&self.title)?;
-        crate::domain::Bpm::new(self.bpm)?;
         self.time_signature
             .validate()
             .context("Invalid song time signature")?;
         valid_key(self.root_midi, &self.scale)?;
-        ensure!(
-            (1..=MAX_BARS).contains(&self.bars),
-            "Arrangement must have 1..={MAX_BARS} bars"
-        );
         if let Some(harmony) = self.harmony {
             ensure!(
                 self.node(harmony).is_some(),
@@ -721,7 +715,7 @@ impl Project {
 
         // Validate Voice Rack sample paths (full Sound Rack topology validated below).
         for rack in &self.racks {
-            if let Some(voice) = &rack.voice {
+            if let Some(voice) = rack.voice_patch() {
                 for (_, zone, _, smp) in voice.sampler_modules() {
                     if let Some(path) = &smp.path {
                         ensure!(

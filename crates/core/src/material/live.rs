@@ -743,7 +743,7 @@ impl Project {
                     && a.bindings == b.bindings
                     && (!macro_has_score_binding(a) || (a.value - b.value).abs() <= f32::EPSILON)
             });
-        let voice_structural_equal = |va: &Option<RackPatch>, vb: &Option<RackPatch>| match (va, vb)
+        let voice_structural_equal = |va: Option<&RackPatch>, vb: Option<&RackPatch>| match (va, vb)
         {
             (None, None) => true,
             (Some(a), Some(b)) => {
@@ -773,8 +773,8 @@ impl Project {
         let racks_structural_equal = self.racks.len() == next.racks.len()
             && self.racks.iter().zip(&next.racks).all(|(a, b)| {
                 a.id == b.id
-                    && a.role == b.role
-                    && voice_structural_equal(&a.voice, &b.voice)
+                    && a.role() == b.role()
+                    && voice_structural_equal(a.voice_patch(), b.voice_patch())
                     && a.chain
                         .iter()
                         .map(|d| d.id)
@@ -786,7 +786,7 @@ impl Project {
                 .iter()
                 .map(|d| d.id)
                 .eq(next.master.chain.iter().map(|d| d.id));
-        let bpm_compatible = (self.bpm - next.bpm).abs() <= f64::EPSILON
+        let bpm_compatible = (self.bpm.as_f64() - next.bpm.as_f64()).abs() <= f64::EPSILON
             || (!self.has_dynamic_tempo() && !next.has_dynamic_tempo());
 
         self.title == next.title
@@ -840,12 +840,12 @@ mod tests {
         // 2. Rack/chain/uniform-BPM edits: immediate (not timeline-compatible),
         //    AND fast-path sound-patch-compatible!
         let mut rack_edit = base.clone();
-        rack_edit.racks[0].voice.as_mut().unwrap().gain_db = -3.0;
+        rack_edit.racks[0].voice_patch_mut().unwrap().gain_db = -3.0;
         assert!(!base.timeline_compatible(&rack_edit));
         assert!(base.sound_patch_compatible(&rack_edit));
 
         let mut bpm_edit = base.clone();
-        bpm_edit.bpm = 140.0;
+        bpm_edit.bpm = crate::domain::Bpm::new(140.0).unwrap();
         assert!(!base.timeline_compatible(&bpm_edit));
         assert!(base.sound_patch_compatible(&bpm_edit));
 
@@ -853,7 +853,7 @@ mod tests {
         let mut with_sec_tempo = base.clone();
         with_sec_tempo.sections[1].conductor.tempo = Some(144.0);
         let mut with_sec_tempo_bpm = with_sec_tempo.clone();
-        with_sec_tempo_bpm.bpm = 130.0;
+        with_sec_tempo_bpm.bpm = crate::domain::Bpm::new(130.0).unwrap();
         assert!(!with_sec_tempo.sound_patch_compatible(&with_sec_tempo_bpm));
 
         // 4. Sound-bound macro vs Score-bound macro!

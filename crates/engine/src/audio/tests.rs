@@ -32,8 +32,8 @@ fn all_notes(len: u32, degree: i16) -> Vec<NoteEvent> {
 
 fn rack_project(length_steps: u32, events: Vec<NoteEvent>, rack: RackPatch) -> Project {
     let mut p = Project::empty();
-    p.bpm = 120.0;
-    p.bars = 2;
+    p.bpm = cadence_core::domain::Bpm::DEFAULT;
+    p.bars = cadence_core::domain::BarCount::new(2).unwrap();
     p.end = EndRule::Loop;
     p.master.out.gain = 1.0;
     p.nodes.push(Node::named(
@@ -600,8 +600,8 @@ fn acid_303_accent_and_percussion_rack_with_hat_choke_render_cleanly() {
 
     let build_kit_project = |events: Vec<NoteEvent>| -> Project {
         let mut project = Project::empty();
-        project.bpm = 128.0;
-        project.bars = 1;
+        project.bpm = cadence_core::domain::Bpm::new(128.0).unwrap();
+        project.bars = cadence_core::domain::BarCount::new(1).unwrap();
         project.root_midi = drum_midi::BD; // C2 = 36
         project.scale = (0..12).collect(); // chromatic so degrees map directly to kit pads
         project.racks.push(Rack::voice(1, "Test Kit", kit.clone()));
@@ -766,8 +766,8 @@ fn unity_master_output_has_no_hidden_tanh_attenuation() {
         meta: SampleMetadata::default(),
     });
     let mut p = Project::empty();
-    p.bpm = 120.0;
-    p.bars = 1;
+    p.bpm = cadence_core::domain::Bpm::DEFAULT;
+    p.bars = cadence_core::domain::BarCount::new(1).unwrap();
     p.root_midi = 60;
     p.master.out.gain = 1.0;
     let hit = note(0, 1).with_velocity(1.0).with_gate(4.0);
@@ -861,8 +861,8 @@ fn multizone_rack_survives_live_edit_unclamped_gain_choke_and_filter_isolation()
     kit.validate().unwrap();
 
     let mut p = Project::empty();
-    p.bpm = 120.0;
-    p.bars = 1;
+    p.bpm = cadence_core::domain::Bpm::DEFAULT;
+    p.bars = cadence_core::domain::BarCount::new(1).unwrap();
     p.root_midi = 60;
     p.master.out.gain = 1.0;
     p.racks.push(Rack::voice(10, "Kit", kit));
@@ -964,7 +964,7 @@ fn end_rule_stop_sub_step_ordering_bpm_phase_and_continue_clamp() {
     // 1. EndRule::Stop does not insert a 16th-note silence gap when Play resumes.
     let sr = 16_000u32;
     let mut p = rack_project(16, all_notes(16, 1), RackPatch::default_synth());
-    p.bars = 1;
+    p.bars = cadence_core::domain::BarCount::new(1).unwrap();
     p.lanes[0].placements[0].length_steps = 16;
     p.end = EndRule::Stop;
     let score = p.compile().unwrap();
@@ -1042,7 +1042,7 @@ fn end_rule_stop_sub_step_ordering_bpm_phase_and_continue_clamp() {
         env.sustain = 1.0;
     }
     let mut p_cont = rack_project(16, all_notes(16, 1), tail_rack);
-    p_cont.bars = 1;
+    p_cont.bars = cadence_core::domain::BarCount::new(1).unwrap();
     p_cont.lanes[0].placements[0].length_steps = 16;
     p_cont.end = EndRule::Continue;
     let mut s_cont = p_cont.compile().unwrap();
@@ -1090,8 +1090,8 @@ fn sampler_forward_loop_xfade_zero_loop_end_pingpong_and_long_oneshot() {
     // 1. Forward loop with `loop_end == 0` loops full sample and `loop_xfade_ms > 0` wraps smoothly.
     let sample = synthetic_sample(2400, sr, 200.0); // exact 20 cycles in 2400 frames -> seamless loop
     let mut p = Project::empty();
-    p.bpm = 120.0;
-    p.bars = 2;
+    p.bpm = cadence_core::domain::Bpm::DEFAULT;
+    p.bars = cadence_core::domain::BarCount::new(2).unwrap();
     p.root_midi = 60;
     p.master.out.gain = 1.0;
     let hit = note(0, 1).with_velocity(1.0).with_gate(8.0);
@@ -1168,8 +1168,8 @@ fn sampler_forward_loop_xfade_zero_loop_end_pingpong_and_long_oneshot() {
     let long_frames = long_sr as usize * 14; // 14 seconds
     let long_sample = synthetic_sample(long_frames, long_sr, 110.0);
     let mut long_proj = p;
-    long_proj.bpm = 60.0; // 1 bar = 4 s -> 4 bars = 16 s
-    long_proj.bars = 4;
+    long_proj.bpm = cadence_core::domain::Bpm::new(60.0).unwrap(); // 1 bar = 4 s -> 4 bars = 16 s
+    long_proj.bars = cadence_core::domain::BarCount::new(4).unwrap();
     long_proj.lanes[0].placements[0].length_steps = 64;
     long_proj.nodes[0].body = NodeBody::Notes {
         length_steps: 64,
@@ -1192,7 +1192,7 @@ fn sampler_forward_loop_xfade_zero_loop_end_pingpong_and_long_oneshot() {
         flt.cutoff_hz = 20_000.0;
         flt.resonance = 0.0;
     }
-    long_proj.racks[0].voice = Some(long_rack);
+    *long_proj.racks[0].voice_patch_mut().unwrap() = long_rack;
     let long_score = long_proj.compile().unwrap();
     let (_, long_pcm) = render_schedule_pcm(
         &[(0, &long_score)],
@@ -1228,8 +1228,8 @@ fn sampler_forward_loop_xfade_zero_loop_end_pingpong_and_long_oneshot() {
 fn render_stems_skips_voice_racks_under_muted_parent_bus() {
     let dir = tempfile::tempdir().unwrap();
     let mut p = Project::empty();
-    p.bpm = 120.0;
-    p.bars = 1;
+    p.bpm = cadence_core::domain::Bpm::DEFAULT;
+    p.bars = cadence_core::domain::BarCount::new(1).unwrap();
     let mut rk_a = Rack::voice(1, "LeadA", RackPatch::default_synth());
     rk_a.out.output = RackRef::Rack(10);
     let rk_b = Rack::voice(2, "LeadB", RackPatch::default_synth());
@@ -1272,8 +1272,8 @@ fn render_report_records_float_rack_headroom_and_compressor_limiter_gr_stats() {
     use cadence_core::mixer::{CompressorPatch, DrivePatch, EffectKind, LimiterPatch};
 
     let mut p = Project::empty();
-    p.bpm = 120.0;
-    p.bars = 2; // 4 seconds (> 1.5s hold window) to prove session maxima never decay!
+    p.bpm = cadence_core::domain::Bpm::DEFAULT;
+    p.bars = cadence_core::domain::BarCount::new(2).unwrap(); // 4 seconds (> 1.5s hold window) to prove session maxima never decay!
     p.master.out.gain = 1.0;
 
     let comp_id = 101_u64;
@@ -1503,8 +1503,8 @@ fn resample_stereo_and_write_wav_16bit_preserve_pitch_and_clamping() {
 #[test]
 fn plock_vs_modlane_precedence_across_module_cable_zone_and_rack_params() {
     let mut p = Project::empty();
-    p.bpm = 120.0;
-    p.bars = 2;
+    p.bpm = cadence_core::domain::Bpm::DEFAULT;
+    p.bars = cadence_core::domain::BarCount::new(2).unwrap();
     p.end = EndRule::Loop;
     p.master.out.gain = 1.0;
     p.nodes.push(Node::named(
@@ -2143,8 +2143,8 @@ fn engine_and_mixer_multi_sample_rate_stability_pdc_and_zero_rt_allocs() {
 
     // Build a full mix with Synth + Sampler + Group + Return + Delay + Reverb + Compressor + Limiter (PDC!).
     let mut p = Project::empty();
-    p.bpm = 128.0;
-    p.bars = 2;
+    p.bpm = cadence_core::domain::Bpm::new(128.0).unwrap();
+    p.bars = cadence_core::domain::BarCount::new(2).unwrap();
     p.end = EndRule::Loop;
     p.master.out.gain = 1.0;
 
@@ -3273,7 +3273,7 @@ fn rack_bus_wide_open_cutoff_bypasses_svf_at_all_sample_rates() {
         let render_rms = |rack_cutoff: f32| -> (f64, bool) {
             let held = NoteEvent::degree(0, 1).with_velocity(1.0).with_gate(1.0);
             let mut p = rack_project(1, vec![held], make_rack(rack_cutoff));
-            p.bars = 1;
+            p.bars = cadence_core::domain::BarCount::new(1).unwrap();
             p.lanes[0].placements[0].length_steps = 16;
             let score = p.compile().unwrap();
             let shared = Shared::new_arc();
@@ -3810,7 +3810,7 @@ fn voice_steal_micro_fade_contributes_to_track_scope() {
     }
 
     let mut project = Project::empty();
-    project.bars = 1;
+    project.bars = cadence_core::domain::BarCount::new(1).unwrap();
     project.racks.push(Rack::voice(1, "Sampler", track0_rack));
     project.racks.push(Rack::voice(2, "Delayed", track1_rack));
     let score = project.compile().unwrap();
@@ -4266,7 +4266,7 @@ fn runtime_replace_project_coalesces_rapid_effect_adds_kind_swaps_and_boundary_r
         }),
     }];
     let mut reload_tweak = reload_proj.clone();
-    reload_tweak.bpm = 132.0;
+    reload_tweak.bpm = cadence_core::domain::Bpm::new(132.0).unwrap();
 
     let sample = synthetic_sample(4_800, sr, 440.0);
     let bank = vec![(module_sample_key(1, 1, 1), sample)];
@@ -4947,8 +4947,8 @@ fn lane_triggered_sidechain_duck_triggers_only_from_source_lane_on_shared_instru
     // Only `KickLane` (id 1) drives the sidechain Duck on Instrument 2's Channel 2 ("Pad")!
     let sr = 16_000u32;
     let mut p = Project::empty();
-    p.bpm = 120.0;
-    p.bars = 1;
+    p.bpm = cadence_core::domain::Bpm::DEFAULT;
+    p.bars = cadence_core::domain::BarCount::new(1).unwrap();
     p.end = EndRule::Loop;
     p.master.out.gain = 1.0;
 
@@ -5521,7 +5521,7 @@ fn render_stems_with_grooves_uses_explicit_groove_bank_and_supports_high_sample_
     use cadence_core::rack::RackPatch;
 
     let mut p = Project::empty();
-    p.bars = 1;
+    p.bars = cadence_core::domain::BarCount::new(1).unwrap();
     let mut rk = Rack::voice(1, "Acid", RackPatch::default_synth());
     rk.chain.push(EffectDevice {
         id: 10,
@@ -5696,7 +5696,7 @@ fn schedule_segment_rendering_adopts_mid_take_sample_swaps() {
             smp.one_shot = true;
         }
         let mut p = rack_project(8, vec![note(0, 1), note(4, 1)], rack);
-        p.bars = 1;
+        p.bars = cadence_core::domain::BarCount::new(1).unwrap();
         p.lanes[0].placements[0].length_steps = 8;
         p.compile().unwrap()
     };
@@ -5985,7 +5985,7 @@ fn rack_zone_mute_and_solo_isolate_kit_voices_and_release_ringing_notes() {
     use cadence_core::rack::RackPatch;
 
     let mut base = Project::empty();
-    base.bars = 1;
+    base.bars = cadence_core::domain::BarCount::new(1).unwrap();
     base.racks
         .push(Rack::voice(1, "Kit", RackPatch::default_synth_kit()));
     // BD (MIDI 36) on step 0, SD (MIDI 37) on step 4.

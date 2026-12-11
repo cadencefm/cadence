@@ -276,7 +276,7 @@ fn gpu_renders_rack_panel_all_modules_patchbay_and_midi_learn_badges() {
         {
             let r0 = project.rack_mut(rack0_id).unwrap();
             r0.name = "Eurorack Lead".into();
-            r0.voice = Some(build_full_modular_rack("samples/brass-pad.wav"));
+            *r0.voice_patch_mut().unwrap() = build_full_modular_rack("samples/brass-pad.wav");
         }
         project
             .modulations
@@ -877,7 +877,7 @@ fn gpu_renders_bus_and_master_sound_rack_chain_meter_and_controls() {
         let bus_id = project
             .racks
             .iter()
-            .find(|r| r.role == RackRole::Bus)
+            .find(|r| r.role() == RackRole::Bus)
             .expect("Music bus rack")
             .id;
 

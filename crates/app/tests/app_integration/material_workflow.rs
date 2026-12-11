@@ -589,7 +589,7 @@ fn synth_unison_controls_are_registry_backed_and_parameters_keep_native_units() 
     .unwrap();
     let patch = app
         .selected_rack_object()
-        .and_then(|r| r.voice.as_ref())
+        .and_then(|r| r.voice_patch())
         .unwrap();
     let ModuleKind::Vco(vco) = patch.zones[0].module(1).unwrap().kind else {
         panic!("expected VCO 1")
@@ -829,8 +829,8 @@ fn palette_clear_and_search_keep_hidden_focus_reachable() {
         cadence_app::KeyStep::stroke("Esc"),
     ])
     .unwrap();
-    assert_eq!(app.project().bpm, before.bpm);
-    assert_eq!(app.project().title, "Cleared");
+    assert_eq!(app.project().bpm.as_f64(), before.bpm.as_f64());
+    assert_eq!(app.project().title.as_str(), "Cleared");
     app.press_keys(["2", "z", "z", "g", "w"]).unwrap();
     app.press_keys(["/"]).unwrap();
     assert!(!app.workspace_zoomed());

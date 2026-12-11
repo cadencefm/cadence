@@ -25,7 +25,7 @@ fn has_bus_cycle(racks: &[&Rack], start_id: u64, first_hop: RackRef) -> bool {
         let Some(next_rack) = racks.iter().find(|r| r.id == next_id) else {
             break;
         };
-        if next_rack.role != RackRole::Bus {
+        if next_rack.role() != RackRole::Bus {
             break;
         }
         cur = next_rack.out.output;
@@ -36,14 +36,10 @@ fn has_bus_cycle(racks: &[&Rack], start_id: u64, first_hop: RackRef) -> bool {
 /// Validate the Sound Rack graph (`master` + `racks` + `ducks`) without cloning.
 pub fn validate_rack_graph(master: &Rack, racks: &[&Rack], ducks: &[Duck]) -> Result<()> {
     ensure!(
-        master.id == 0 && master.role == RackRole::Master,
+        master.id == 0 && master.role() == RackRole::Master,
         "Master rack must have id 0 and role Master"
     );
     validate_name(&master.name, "Master rack")?;
-    ensure!(
-        master.voice.is_none(),
-        "Master rack cannot carry a voice patch"
-    );
     ensure!(
         master.out.output == RackRef::Master,
         "Master rack must output to Master"
@@ -54,9 +50,12 @@ pub fn validate_rack_graph(master: &Rack, racks: &[&Rack], ducks: &[Duck]) -> Re
     );
     master.out.validate()?;
 
-    let voice_count = racks.iter().filter(|r| r.role == RackRole::Voice).count();
-    let bus_count = racks.iter().filter(|r| r.role == RackRole::Bus).count();
-    let return_count = racks.iter().filter(|r| r.role == RackRole::Return).count();
+    let voice_count = racks.iter().filter(|r| r.role() == RackRole::Voice).count();
+    let bus_count = racks.iter().filter(|r| r.role() == RackRole::Bus).count();
+    let return_count = racks
+        .iter()
+        .filter(|r| r.role() == RackRole::Return)
+        .count();
     ensure!(
         voice_count <= MAX_VOICE_RACKS,
         "At most {MAX_VOICE_RACKS} Voice Racks are supported"
@@ -77,46 +76,32 @@ pub fn validate_rack_graph(master: &Rack, racks: &[&Rack], ducks: &[Duck]) -> Re
         ensure!(rack.id > 0, "Rack ID must be nonzero");
         ensure!(rack_ids.insert(rack.id), "Duplicate rack ID {}", rack.id);
         ensure!(
-            rack.role != RackRole::Master,
+            rack.role() != RackRole::Master,
             "Only the dedicated master field may carry role Master"
         );
         validate_name(&rack.name, "Rack")?;
         rack.out.validate()?;
-        match rack.role {
-            RackRole::Voice => {
-                let voice = rack.voice.as_ref().with_context(|| {
-                    format!("Voice Rack '{}' must have a voice patch", rack.name)
-                })?;
-                voice
-                    .validate()
-                    .with_context(|| format!("Voice Rack '{}'", rack.name))?;
-            }
-            RackRole::Bus | RackRole::Return => {
-                ensure!(
-                    rack.voice.is_none(),
-                    "{} Rack '{}' cannot have a voice patch",
-                    rack.role.label(),
-                    rack.name
-                );
-            }
-            RackRole::Master => unreachable!(),
+        if let Some(voice) = rack.voice_patch() {
+            voice
+                .validate()
+                .with_context(|| format!("Voice Rack '{}'", rack.name))?;
         }
         ensure!(
-            rack.role.can_send() || rack.out.sends.is_empty(),
+            rack.role().can_send() || rack.out.sends.is_empty(),
             "Return Rack '{}' cannot send to other racks",
             rack.name
         );
-        match (rack.role, rack.out.output) {
+        match (rack.role(), rack.out.output) {
             (_, RackRef::Master) => {}
             (RackRole::Voice, RackRef::Rack(id)) => ensure!(
-                find_rack(id).is_some_and(|r| r.role == RackRole::Bus),
+                find_rack(id).is_some_and(|r| r.role() == RackRole::Bus),
                 "Voice Rack '{}' may output only to Master or a Bus Rack",
                 rack.name
             ),
             (RackRole::Bus, RackRef::Rack(id)) => {
                 ensure!(id != rack.id, "Bus '{}' cannot output to itself", rack.name);
                 ensure!(
-                    find_rack(id).is_some_and(|r| r.role == RackRole::Bus),
+                    find_rack(id).is_some_and(|r| r.role() == RackRole::Bus),
                     "Bus Rack '{}' may output only to Master or another Bus Rack",
                     rack.name
                 );
@@ -130,7 +115,7 @@ pub fn validate_rack_graph(master: &Rack, racks: &[&Rack], ducks: &[Duck]) -> Re
 
     // Reject any Bus -> ... -> Bus routing cycle via explicit walk.
     for &rack in racks {
-        if rack.role == RackRole::Bus {
+        if rack.role() == RackRole::Bus {
             ensure!(
                 !has_bus_cycle(racks, rack.id, rack.out.output),
                 "Bus routing cycle detected involving bus '{}' (#{})",
@@ -391,7 +376,7 @@ fn validate_sends(racks: &[&Rack], sends: &[RackSend]) -> Result<()> {
         ensure!(
             racks
                 .iter()
-                .any(|r| r.id == send.target && r.role == RackRole::Return),
+                .any(|r| r.id == send.target && r.role() == RackRole::Return),
             "Send target must be an existing Return Rack"
         );
         ensure!(
@@ -412,11 +397,11 @@ pub fn valid_output_targets(racks: &[Rack], source_id: u64) -> Vec<RackRef> {
     };
     let refs: Vec<&Rack> = racks.iter().collect();
     let mut out = vec![RackRef::Master];
-    match source.role {
+    match source.role() {
         RackRole::Return | RackRole::Master => out,
         RackRole::Voice => {
             for r in racks {
-                if r.role == RackRole::Bus {
+                if r.role() == RackRole::Bus {
                     out.push(RackRef::Rack(r.id));
                 }
             }
@@ -424,7 +409,7 @@ pub fn valid_output_targets(racks: &[Rack], source_id: u64) -> Vec<RackRef> {
         }
         RackRole::Bus => {
             for r in racks {
-                if r.role != RackRole::Bus || r.id == source_id {
+                if r.role() != RackRole::Bus || r.id == source_id {
                     continue;
                 }
                 if !has_bus_cycle(&refs, source_id, RackRef::Rack(r.id)) {

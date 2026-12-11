@@ -215,7 +215,7 @@ impl App {
         // Fallback: learn active Voice Rack's first pinned control, first Filter cutoff, or Rack Cutoff.
         if let Some(id) = self.selected_voice_rack_id() {
             if let Some(rack_obj) = self.rack(id) {
-                if let Some(voice) = rack_obj.voice.as_ref() {
+                if let Some(voice) = rack_obj.voice_patch() {
                     if let Some(pin) = voice
                         .panel_pins
                         .iter()

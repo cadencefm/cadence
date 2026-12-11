@@ -381,7 +381,10 @@ impl App {
                     crate::view::GraphTarget::Rack(r) => {
                         ctx.rack = Some(r);
                         if let RackRef::Rack(id) = r {
-                            if self.rack(id).is_some_and(|rk| rk.role == RackRole::Return) {
+                            if self
+                                .rack(id)
+                                .is_some_and(|rk| rk.role() == RackRole::Return)
+                            {
                                 ctx.send_target = Some(id);
                             }
                         }
@@ -954,7 +957,7 @@ impl App {
                     RackRole::Return => Rack::return_rack(id, name.clone()),
                     _ => Rack::bus(id, name.clone()),
                 };
-                if rack.role == RackRole::Bus {
+                if rack.role() == RackRole::Bus {
                     rack.out.output = *output;
                 }
                 builder.edits.push(Edit::CreateRack { rack });
@@ -1296,8 +1299,10 @@ mod tests {
             })
             .max()
             .unwrap_or(0);
-        project.bars =
-            (project.bar_map().bars_covering(u64::from(next_free_step)) + 8).max(project.bars);
+        project.bars = (project.bar_map().bars_covering(u64::from(next_free_step)) + 8)
+            .max(project.bars.get())
+            .try_into()
+            .unwrap();
         let mut app = App::new_in_memory(project, "wf-commit.json".into()).unwrap();
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
         let ctrl_enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL);

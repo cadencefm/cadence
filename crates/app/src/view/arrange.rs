@@ -304,7 +304,7 @@ impl App {
         snapshot: &AudioSnapshot,
     ) -> ArrangeDeckView {
         let project = self.project();
-        let song_bars = project.bars.max(1);
+        let song_bars = project.bars.get();
         let bar_map = project.bar_map();
         let song_steps = project.arrangement_steps().max(1);
         let playhead_step = self.song_position_smooth(snapshot);
@@ -1210,7 +1210,7 @@ impl App {
                     format!("{} stp", sec.length_steps)
                 };
                 let tempo_label = sec.conductor.tempo.map_or_else(
-                    || format!("{:.0} BPM", project.bpm),
+                    || format!("{:.0} BPM", project.bpm.as_f64()),
                     |t| format!("{t:.0} BPM"),
                 );
                 let meter = sec
@@ -1631,7 +1631,7 @@ mod tests {
     #[test]
     fn zoomed_out_overview_and_roll_project_all_notes_and_sub_step_offsets() {
         let mut project = Project::demo();
-        project.bars = 64;
+        project.bars = cadence_core::domain::BarCount::new(64).unwrap();
         let bell_rack_id = project.max_id() + 1;
         let bell_node_id = bell_rack_id + 1;
         let bell_place_id = bell_rack_id + 2;

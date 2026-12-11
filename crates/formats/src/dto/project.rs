@@ -15,6 +15,7 @@ use cadence_core::material::{
     Modulation, Node, NodeBody, Override, PhaseMode, Placement, Project, Section, SectionInstance,
     TransformOp, ValuePoint, ValueUnit, VoiceSlots,
 };
+use cadence_core::mixer::Rack;
 use cadence_core::music::{EndRule, NoteEvent, StepChange, TimeSignature};
 use cadence_core::params::ValueMode;
 use serde::{Deserialize, Serialize};
@@ -980,12 +981,12 @@ impl From<&Project> for ProjectDto {
     fn from(p: &Project) -> Self {
         Self {
             version: p.version,
-            title: p.title.clone(),
-            bpm: p.bpm,
+            title: p.title.to_string(),
+            bpm: p.bpm.as_f64(),
             time_signature: p.time_signature.into(),
             root_midi: p.root_midi,
             scale: p.scale.clone(),
-            bars: p.bars,
+            bars: p.bars.get(),
             harmony: p.harmony,
             feel: p.feel,
             nodes: p.nodes.iter().map(Into::into).collect(),
@@ -1009,12 +1010,12 @@ impl TryFrom<ProjectDto> for Project {
     fn try_from(dto: ProjectDto) -> Result<Self> {
         Ok(Self {
             version: dto.version,
-            title: dto.title,
-            bpm: dto.bpm,
+            title: cadence_core::domain::SongName::new(dto.title, "Project")?,
+            bpm: cadence_core::domain::Bpm::new(dto.bpm)?,
             time_signature: TimeSignature::try_from(dto.time_signature)?,
             root_midi: dto.root_midi,
             scale: dto.scale,
-            bars: dto.bars,
+            bars: dto.bars.try_into()?,
             harmony: dto.harmony,
             feel: dto.feel,
             nodes: dto
@@ -1022,8 +1023,12 @@ impl TryFrom<ProjectDto> for Project {
                 .into_iter()
                 .map(Node::try_from)
                 .collect::<Result<Vec<_>>>()?,
-            racks: dto.racks.into_iter().map(Into::into).collect(),
-            master: dto.master.into(),
+            racks: dto
+                .racks
+                .into_iter()
+                .map(Rack::try_from)
+                .collect::<Result<_>>()?,
+            master: dto.master.try_into()?,
             lanes: dto
                 .lanes
                 .into_iter()
@@ -1837,7 +1842,9 @@ impl TryFrom<EditDto> for Edit {
                     .transpose()?,
             },
             EditDto::SetNodeBypass { node, bypassed } => Self::SetNodeBypass { node, bypassed },
-            EditDto::CreateRack { rack } => Self::CreateRack { rack: rack.into() },
+            EditDto::CreateRack { rack } => Self::CreateRack {
+                rack: rack.try_into()?,
+            },
             EditDto::UpdateRackMeta {
                 id,
                 name,

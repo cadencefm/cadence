@@ -366,7 +366,7 @@ impl VoicePool {
             if let Some(index) = project
                 .racks
                 .iter()
-                .position(|sr| sr.rack.id == voice.track_id && sr.rack.role == RackRole::Voice)
+                .position(|sr| sr.rack.id == voice.track_id && sr.rack.role() == RackRole::Voice)
             {
                 voice.track = index as u8;
             } else {
@@ -377,7 +377,7 @@ impl VoicePool {
             if !project
                 .racks
                 .iter()
-                .any(|sr| Some(sr.rack.id) == held.track_id && sr.rack.role == RackRole::Voice)
+                .any(|sr| Some(sr.rack.id) == held.track_id && sr.rack.role() == RackRole::Voice)
             {
                 *held = HeldNotes::default();
             }
@@ -387,7 +387,7 @@ impl VoicePool {
                 && !project
                     .racks
                     .iter()
-                    .any(|sr| sr.rack.id == slot.track_id && sr.rack.role == RackRole::Voice)
+                    .any(|sr| sr.rack.id == slot.track_id && sr.rack.role() == RackRole::Voice)
             {
                 *slot = MonoPitchSlot::default();
             }
@@ -399,7 +399,7 @@ impl VoicePool {
             if let Some(index) = project
                 .racks
                 .iter()
-                .position(|sr| sr.rack.id == fade.track_id && sr.rack.role == RackRole::Voice)
+                .position(|sr| sr.rack.id == fade.track_id && sr.rack.role() == RackRole::Voice)
             {
                 fade.track = index as u8;
             } else {

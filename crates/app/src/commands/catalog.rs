@@ -1583,7 +1583,7 @@ mod tests {
             .find(|r| r.name == "KitForRadial")
             .unwrap()
             .id;
-        let cable_id = app.project().racks[0].voice.as_ref().unwrap().zones[0].cables[0].id;
+        let cable_id = app.project().racks[0].voice_patch().unwrap().zones[0].cables[0].id;
         let filter_fx = app.project().master.chain[0].id;
         let reverb_fx = app.project().master.chain[1].id;
         let rack0 = RackRef::Rack(synth_id);

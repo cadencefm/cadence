@@ -51,7 +51,7 @@ fn push_all_racks(project: &Project, out: &mut Vec<Candidate>) {
                 label: r.name.clone(),
                 detail: format!(
                     "{} · {}/{MAX_CHAIN_EFFECTS} FX · #{}",
-                    r.role.label(),
+                    r.role().label(),
                     r.chain.len(),
                     r.id
                 ),
@@ -418,7 +418,7 @@ impl WorkflowDraft {
                     choice: Choice::RackRef(RackRef::Master),
                 });
                 for r in &project.racks {
-                    if r.role == RackRole::Bus {
+                    if r.role() == RackRole::Bus {
                         out.push(Candidate {
                             view: DraftCandidate {
                                 id: Some(r.id),
@@ -487,7 +487,7 @@ impl WorkflowDraft {
             }
             DraftField::SendSource => {
                 for r in &project.racks {
-                    if r.role.can_send() {
+                    if r.role().can_send() {
                         out.push(Candidate {
                             view: DraftCandidate {
                                 id: Some(r.id),
@@ -495,7 +495,7 @@ impl WorkflowDraft {
                                 label: r.name.clone(),
                                 detail: format!(
                                     "{} · {} sends · #{}",
-                                    r.role.label(),
+                                    r.role().label(),
                                     r.out.sends.len(),
                                     r.id
                                 ),
@@ -507,7 +507,7 @@ impl WorkflowDraft {
             }
             DraftField::SendTarget => {
                 for r in &project.racks {
-                    if r.role == RackRole::Return {
+                    if r.role() == RackRole::Return {
                         let current_send = self
                             .mixer()
                             .and_then(|m| m.send_source)
@@ -555,7 +555,7 @@ impl WorkflowDraft {
                 for r in &project.racks {
                     let detail = match r.voice_patch() {
                         Some(p) => format!("Sound Rack ({}z) · #{}", p.zones.len(), r.id),
-                        None => format!("{} Rack · #{}", r.role.label(), r.id),
+                        None => format!("{} Rack · #{}", r.role().label(), r.id),
                     };
                     out.push(Candidate {
                         view: DraftCandidate {
@@ -853,9 +853,11 @@ impl WorkflowDraft {
                                         param: OutParam::Pan,
                                     }),
                                 });
-                                if rack_obj.role.can_send() {
-                                    for ret in
-                                        project.racks.iter().filter(|r| r.role == RackRole::Return)
+                                if rack_obj.role().can_send() {
+                                    for ret in project
+                                        .racks
+                                        .iter()
+                                        .filter(|r| r.role() == RackRole::Return)
                                     {
                                         out.push(Candidate {
                                             view: DraftCandidate {
@@ -1950,7 +1952,7 @@ impl WorkflowDraft {
                 if tempo.trim().is_empty() {
                     format!(
                         "Song ({})",
-                        ConductorSlotParam::Tempo.format_native(project.bpm as f32)
+                        ConductorSlotParam::Tempo.format_native(project.bpm.as_f32())
                     )
                 } else {
                     tempo.to_string()

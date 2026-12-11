@@ -389,15 +389,22 @@ impl OutStrip {
     }
 }
 
+/// Only a voice rack can allocate voices. Its patch and its role change together.
+#[derive(Clone, Debug, PartialEq)]
+enum RackKind {
+    Voice(RackPatch),
+    Bus,
+    Return,
+    Master,
+}
+
 /// Unified Sound Rack: every voice instrument, submix bus, parallel FX return, and the
 /// terminal Master strip shares one signal architecture terminating in [`OutStrip`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct Rack {
     pub id: u64,
     pub name: String,
-    pub role: RackRole,
-    /// Polyphonic/monophonic modular voice graph (present iff `role == RackRole::Voice`).
-    pub voice: Option<RackPatch>,
+    kind: RackKind,
     /// Ordered rack-level stereo studio processors running pre-`out`.
     pub chain: Vec<EffectDevice>,
     /// Rack-level control-rate modulators (`Lfo` / `Env`) animating `chain`, `out`, or `sends`.
@@ -409,64 +416,46 @@ pub struct Rack {
 }
 
 impl Rack {
-    /// Construct a `Voice` Rack wrapping a modular `RackPatch`.
+    fn new(id: u64, name: String, kind: RackKind) -> Self {
+        Self {
+            id,
+            name,
+            kind,
+            chain: Vec::new(),
+            modulators: Vec::new(),
+            mod_links: Vec::new(),
+            out: OutStrip::default(),
+        }
+    }
+
+    /// A polyphonic or monophonic instrument.
     pub fn voice(id: u64, name: impl Into<String>, voice: RackPatch) -> Self {
-        Self {
-            id,
-            name: name.into(),
-            role: RackRole::Voice,
-            voice: Some(voice),
-            chain: Vec::new(),
-            modulators: Vec::new(),
-            mod_links: Vec::new(),
-            out: OutStrip::default(),
-        }
+        Self::new(id, name.into(), RackKind::Voice(voice))
     }
 
-    /// Construct a `Bus` Rack (`0` voice zones; sums child Racks into its stereo chain and `Out`).
+    /// A stereo submix for routed child racks.
     pub fn bus(id: u64, name: impl Into<String>) -> Self {
-        Self {
-            id,
-            name: name.into(),
-            role: RackRole::Bus,
-            voice: None,
-            chain: Vec::new(),
-            modulators: Vec::new(),
-            mod_links: Vec::new(),
-            out: OutStrip::default(),
-        }
+        Self::new(id, name.into(), RackKind::Bus)
     }
 
-    /// Construct a `Return` Rack (`0` voice zones; sums parallel sends and outputs to `Master`).
+    /// A stereo destination for parallel sends.
     pub fn return_rack(id: u64, name: impl Into<String>) -> Self {
-        Self {
-            id,
-            name: name.into(),
-            role: RackRole::Return,
-            voice: None,
-            chain: Vec::new(),
-            modulators: Vec::new(),
-            mod_links: Vec::new(),
-            out: OutStrip::default(),
-        }
+        Self::new(id, name.into(), RackKind::Return)
     }
 
-    /// Construct the singular terminal `Master` Rack (`id = 0`, default `0.72` headroom fader).
+    /// The singular terminal rack with a default headroom fader.
     pub fn master() -> Self {
-        Self {
-            id: 0,
-            name: "Master".into(),
-            role: RackRole::Master,
-            voice: None,
-            chain: Vec::new(),
-            modulators: Vec::new(),
-            mod_links: Vec::new(),
-            out: OutStrip {
-                gain: 0.72,
-                pan: 0.0,
-                output: RackRef::Master,
-                sends: Vec::new(),
-            },
+        let mut rack = Self::new(0, "Master".into(), RackKind::Master);
+        rack.out.gain = 0.72;
+        rack
+    }
+
+    pub const fn role(&self) -> RackRole {
+        match self.kind {
+            RackKind::Voice(_) => RackRole::Voice,
+            RackKind::Bus => RackRole::Bus,
+            RackKind::Return => RackRole::Return,
+            RackKind::Master => RackRole::Master,
         }
     }
 
@@ -534,12 +523,12 @@ impl Rack {
 
     #[inline]
     pub const fn is_voice(&self) -> bool {
-        self.role.is_voice()
+        self.role().is_voice()
     }
 
     #[inline]
     pub const fn rack_ref(&self) -> RackRef {
-        if self.role.is_master() {
+        if self.role().is_master() {
             RackRef::Master
         } else {
             RackRef::Rack(self.id)
@@ -548,21 +537,36 @@ impl Rack {
 
     #[inline]
     pub fn voice_patch(&self) -> Option<&RackPatch> {
-        self.voice.as_ref()
+        match &self.kind {
+            RackKind::Voice(voice) => Some(voice),
+            RackKind::Bus | RackKind::Return | RackKind::Master => None,
+        }
     }
 
     #[inline]
     pub fn voice_patch_mut(&mut self) -> Option<&mut RackPatch> {
-        self.voice.as_mut()
+        match &mut self.kind {
+            RackKind::Voice(voice) => Some(voice),
+            RackKind::Bus | RackKind::Return | RackKind::Master => None,
+        }
+    }
+
+    /// Borrow the label and patch together for voice-only edits and diagnostics.
+    pub(crate) fn require_voice_patch_mut(&mut self) -> Result<(&str, &mut RackPatch)> {
+        let role = self.role();
+        let RackKind::Voice(voice) = &mut self.kind else {
+            bail!("Rack '{}' ({}) has no voice patch", self.name, role.label());
+        };
+        Ok((&self.name, voice))
     }
 
     /// Validate that `target` is supported and automatable on this Voice Rack.
     pub fn validate_voice_param(&self, target: InstrumentParam) -> Result<()> {
-        let Some(patch) = &self.voice else {
+        let Some(patch) = self.voice_patch() else {
             bail!(
                 "Rack '{}' ({}) has no voice patch",
                 self.name,
-                self.role.label()
+                self.role().label()
             );
         };
         patch
