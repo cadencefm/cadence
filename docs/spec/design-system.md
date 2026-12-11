@@ -106,10 +106,12 @@ Every widget below is implemented **once** in `crates/gui/src/widgets/` and comp
 ### 4.2 Unified Rack Shell — Sound Rack & Material Rack
 Both **Sound Rack** and **Material Rack** share one visual grammar (`Panel | Patchbay` header, clickable horizontal stage strip, bypass/uses indicators, typed-port `Patchbay`, and terminal `Out` strip):
 
-- **Sound Rack `Panel` (Macro Circuit & Drill-In):**
-  - **Macro Circuit (overview):** L2 module cards (`6px` radius, neutral `1px` `border.hairline`, `2px` colored top accent stripe, clear header click zone for Drill-In) showing clean L0 2D plot wells (waveform/Bode/ADSR/transfer curves with white interactive handles and **zero floating scope insets**) and each module's curated pinned dials directly on its own card — **eliminating any separate disconnected `PINS` page**. Multi-zone Voice Racks display their 2D `Zones` / voice-card grid cleanly.
-  - **Drill-In (focused module):** Clicking any module header (or stage chip in the top horizontal strip) opens that module's full-width editor directly beneath the clickable module strip — matching Material Rack's `Panel` layout 1:1.
-- **Material Rack `Panel` (Stage Strip, Focused Stage Editor, Trace & `Placement Out`):**
+- **Sound Rack `Panel` (`[PINS Quick]` Macro Circuit & Module Editor):**
+  - **Top clickable chip strip:** Starts with **`[PINS Quick]`** (curated Macro Circuit overview) followed by every individual module chip (`[VCO A]`, `[Filter]`, `[VCA]`, `[Amp Env]`, …, `[Out]`).
+  - **`[PINS Quick]` (Macro Circuit overview):** L2 pinned module cards (`6px` radius, neutral `1px` `border.hairline`, `2px` colored top accent stripe, clear header click zone for Drill-In) showing clean L0 2D plot wells (waveform/Bode/ADSR/transfer curves with white interactive handles and **zero floating scope insets**) and each module's curated pinned dials grouped directly on its own card, plus the terminal `OUT` card. Multi-zone Voice Racks display their 2D `Zones` / voice-card grid cleanly.
+  - **Focused module editor (Drill-In):** Clicking any module chip (or card header from `[PINS Quick]`) opens that module's full-width editor directly beneath the chip strip — matching Material Rack's `Panel` layout 1:1 — with amber pin dots marking controls pinned onto `[PINS Quick]` and `Pin Quick Panel` in the module radial.
+- **Material Rack `Panel` (Stage Chip Strip, Focused Stage Editor, Trace & `Placement Out`):**
+  - No separate `PINS Quick` tab is required: the top clickable stage strip opens each stage's full-width editor directly beneath it.
   - **Collapsible `Trace step` provenance ribbon:** Horizontal stage-by-stage readout chips (`Chord Cell F3 A♭3 C4 F4` → `Harmony -1°` → `Pulse Mask Off` → `Rhythm Gate Rest`) clarifying why any step sounded or rested (`Rest from material` vs. `Explicit Silence`).
   - **Horizontal stage strip + `Side Inputs` pills:** Left-to-right chain cards (`NOTES`, `FOLLOW`, `ARP`, `SHAPE`, `MASK`, `VELOCITY`, etc.) displaying live miniature sparklines, bypass state, and `+ Stage` insertion, with typed `Side Inputs` pills (`Harmony Degrees`, `Accent Normalized`, `Pulse Mask Rhythm`) directly beneath.
   - **Full-width focused stage editor:** Clicking any stage card or side-input pill opens its native editor immediately below:
