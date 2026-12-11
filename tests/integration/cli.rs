@@ -1,4 +1,5 @@
 use crate::common;
+use cadence_core::domain::Velocity;
 use cadence_core::material::{NodeBody, Project, TransformOp};
 use cadence_formats::project::load_project;
 use serde_json::{json, Value};
@@ -1523,7 +1524,7 @@ fn cli_check_reports_control_warnings_in_json_and_stderr_while_staying_valid() {
         "Riff",
         NodeBody::Notes {
             length_steps: 4,
-            events: vec![NoteEvent::degree(0, 1).with_velocity(0.85)],
+            events: vec![NoteEvent::degree(0, 1).with_velocity(Velocity::new(0.85).unwrap())],
         },
     ));
     proj.nodes.push(Node::named(

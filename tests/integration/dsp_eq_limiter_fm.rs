@@ -3,6 +3,7 @@
 
 use cadence_app::view::{DeckView, EffectVisualView, ModuleVisualView, RackLensVisualView};
 use cadence_app::{Action, App};
+use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::dsp::{Eq, Limiter};
 use cadence_core::material::{
     Lane, Modulation, Node, NodeBody, Placement, Project, ValuePoint, ValueUnit,
@@ -245,8 +246,8 @@ fn limiter_enforces_brickwall_ceiling_reports_live_gr_and_wires_fx_add_command()
     let events = (0..16u32)
         .map(|step| {
             NoteEvent::degree(step, 1)
-                .with_velocity(1.0)
-                .with_gate(0.95)
+                .with_velocity(Velocity::MAX)
+                .with_gate(NoteGate::new(0.95).unwrap())
         })
         .collect();
     p.nodes.push(Node::named(
@@ -510,8 +511,8 @@ fn rack_linear_fm_silent_modulator_sidebands_automation_and_serde_roundtrip() {
         let events = (0..16u32)
             .map(|step| {
                 NoteEvent::degree(step, 1)
-                    .with_velocity(0.9)
-                    .with_gate(0.95)
+                    .with_velocity(Velocity::new(0.9).unwrap())
+                    .with_gate(NoteGate::new(0.95).unwrap())
             })
             .collect();
         p.nodes.push(Node::named(

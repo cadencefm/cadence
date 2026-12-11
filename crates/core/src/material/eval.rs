@@ -2728,9 +2728,9 @@ impl Project {
             .unwrap_or_else(|| placement_voice.dynamics.unwrap_or(1.0));
         let total_dynamics = lane_dynamics * pl_dynamics;
         if (total_dynamics - 1.0).abs() > 1e-6 {
-            event.velocity = (event.velocity * total_dynamics).clamp(0.0, 1.0);
+            event.velocity = event.velocity.scaled(total_dynamics);
             for tone in &mut event.chord {
-                tone.velocity = (tone.velocity * total_dynamics).clamp(0.0, 1.0);
+                tone.velocity = tone.velocity.scaled(total_dynamics);
             }
         }
     }

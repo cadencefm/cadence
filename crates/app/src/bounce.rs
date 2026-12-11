@@ -6,6 +6,7 @@
 //! and `App::complete_bounce` ingests the rendered file as a playable `Sampler`.
 use super::*;
 use cadence_core::assets::ensure_sample_bank_ready;
+use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::material::{ContextMode, Launchable, Node, NodeBody, NodeType, VoiceSlots};
 use cadence_core::music::{note_name, EndRule, NoteEvent};
 use cadence_core::params::{parse_midi_note, ParamRef};
@@ -836,8 +837,8 @@ impl App {
             cursor += 1;
             // The bounce plays back at its recorded pitch whatever the key becomes.
             let mut trig = NoteEvent::midi(0, 60);
-            trig.velocity = 1.0;
-            trig.gate = (length_steps as f32).clamp(1.0, 64.0);
+            trig.velocity = Velocity::MAX;
+            trig.gate = NoteGate::clamped((length_steps as f32).max(1.0));
             edits.push(Edit::PutNode {
                 node: Node::named(
                     node_id,

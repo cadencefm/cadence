@@ -94,6 +94,7 @@ pub fn evaluate_node_at(project: &Project, node_id: Id, step: i64) -> Result<Nod
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::{NoteGate, Velocity};
     use crate::material::{
         ArpMode, Lane, Node, NodeBody, Placement, TransformOp, ValuePoint, ValueUnit,
     };
@@ -138,13 +139,17 @@ mod tests {
                 length_steps: 4,
                 events: vec![
                     // Step 0: single note with 4 retriggers inside the slot.
-                    NoteEvent::degree(0, 1).with_gate(0.8).with_retrigger(4),
+                    NoteEvent::degree(0, 1)
+                        .with_gate(NoteGate::new(0.8).unwrap())
+                        .with_retrigger(4),
                     // Step 1: two subdivided events in one slot, first with retrigger=2.
                     NoteEvent::degree(1, 3)
                         .with_offset(0.0)
-                        .with_gate(0.5)
+                        .with_gate(NoteGate::new(0.5).unwrap())
                         .with_retrigger(2),
-                    NoteEvent::degree(1, 5).with_offset(0.5).with_gate(0.5),
+                    NoteEvent::degree(1, 5)
+                        .with_offset(0.5)
+                        .with_gate(NoteGate::new(0.5).unwrap()),
                     // Step 2: chord with probability 0.5 and pass condition 2:2.
                     NoteEvent::degree(2, 1)
                         .with_condition(StepCondition { turn: 2, every: 2 })
@@ -152,13 +157,13 @@ mod tests {
                         .with_chord(vec![
                             ChordTone {
                                 pitch: Pitch::degree(3),
-                                velocity: 0.75,
-                                gate: 1.0,
+                                velocity: Velocity::new(0.75).unwrap(),
+                                gate: NoteGate::new(1.0).unwrap(),
                             },
                             ChordTone {
                                 pitch: Pitch::degree(5),
-                                velocity: 0.7,
-                                gate: 1.0,
+                                velocity: Velocity::new(0.7).unwrap(),
+                                gate: NoteGate::new(1.0).unwrap(),
                             },
                         ]),
                     // Step 3: probability 0.0 never sounds.
@@ -172,7 +177,7 @@ mod tests {
         assert_eq!(s0.len(), 4);
         for (k, ev) in s0.iter().enumerate() {
             assert!((ev.offset - k as f32 * 0.25).abs() < 1e-5);
-            assert!((ev.event.gate - 0.2).abs() < 1e-5);
+            assert!((ev.event.gate.as_f32() - 0.2).abs() < 1e-5);
             assert_eq!(ev.event.retrigger, 1);
         }
 
@@ -251,18 +256,18 @@ mod tests {
             NodeBody::Notes {
                 length_steps: 4,
                 events: vec![NoteEvent::degree(0, 1)
-                    .with_velocity(0.8)
-                    .with_gate(4.0)
+                    .with_velocity(Velocity::new(0.8).unwrap())
+                    .with_gate(NoteGate::new(4.0).unwrap())
                     .with_chord(vec![
                         ChordTone {
                             pitch: Pitch::degree(3),
-                            velocity: 0.8,
-                            gate: 4.0,
+                            velocity: Velocity::new(0.8).unwrap(),
+                            gate: NoteGate::new(4.0).unwrap(),
                         },
                         ChordTone {
                             pitch: Pitch::degree(5),
-                            velocity: 0.8,
-                            gate: 4.0,
+                            velocity: Velocity::new(0.8).unwrap(),
+                            gate: NoteGate::new(4.0).unwrap(),
                         },
                     ])],
             },
@@ -304,7 +309,7 @@ mod tests {
             },
         ));
         let soft = evaluate_notes_at(&p, vel_id, 0).unwrap();
-        assert!((soft[0].event.velocity - 0.4).abs() < 1e-5);
+        assert!((soft[0].event.velocity.as_f32() - 0.4).abs() < 1e-5);
 
         let bypassed_vel_id = alloc();
         p.nodes.push(Node::named(
@@ -318,7 +323,7 @@ mod tests {
             },
         ));
         let unsoft = evaluate_notes_at(&p, bypassed_vel_id, 0).unwrap();
-        assert!((unsoft[0].event.velocity - 0.8).abs() < 1e-5);
+        assert!((unsoft[0].event.velocity.as_f32() - 0.8).abs() < 1e-5);
 
         // 4. Control transform attaches per-note locks resolved against the lane Rack
         let curve_id = alloc();
@@ -369,9 +374,9 @@ mod tests {
             NodeBody::Notes {
                 length_steps: 3,
                 events: vec![
-                    NoteEvent::degree(0, 1).with_gate(1.0),
-                    NoteEvent::degree(1, 2).with_gate(1.0),
-                    NoteEvent::degree(2, 3).with_gate(1.0),
+                    NoteEvent::degree(0, 1).with_gate(NoteGate::new(1.0).unwrap()),
+                    NoteEvent::degree(1, 2).with_gate(NoteGate::new(1.0).unwrap()),
+                    NoteEvent::degree(2, 3).with_gate(NoteGate::new(1.0).unwrap()),
                 ],
             },
         ));

@@ -5,6 +5,7 @@
 use super::*;
 use crate::document::CoalesceKey;
 use crate::layout::{Deck, DeckKind, Target};
+use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::dsp::{
     default_zero_snap_radius, detect_grid_slices, detect_transient_slices, fade_sample_buffers,
     normalize_sample_buffers, reverse_sample_buffers, slice_regions, snap_to_zero_crossing,
@@ -1532,8 +1533,8 @@ impl App {
                 // A slice is triggered by its own key whatever the song key becomes.
                 let midi = (36usize + slice_i).min(127) as u8;
                 let mut ev = cadence_core::music::NoteEvent::midi(step_idx as u32, midi);
-                ev.velocity = 0.9;
-                ev.gate = gate;
+                ev.velocity = Velocity::new(0.9)?;
+                ev.gate = NoteGate::new(gate)?;
                 events.push(ev);
             }
 

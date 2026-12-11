@@ -6,6 +6,7 @@ use super::calibration::{
 };
 use super::controls::TR808_SELECTOR_SPECS;
 use super::model::{DrumPattern, Tb303Pattern, Tb303Step};
+use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::material::{Node, NodeBody, TransformOp};
 use cadence_core::music::{NoteEvent, Pitch};
 use cadence_core::rack::drum_midi;
@@ -80,8 +81,8 @@ pub(super) fn tb303_step_to_event(
     };
     Some(
         NoteEvent::degree(step, degree)
-            .with_velocity(velocity)
-            .with_gate(gate),
+            .with_velocity(Velocity::clamped(velocity))
+            .with_gate(NoteGate::clamped(gate)),
     )
 }
 
@@ -198,8 +199,8 @@ pub(super) fn drum_pattern_to_notes(
             };
             events.push(
                 NoteEvent::midi(step, midi)
-                    .with_velocity(vel)
-                    .with_gate(0.5),
+                    .with_velocity(Velocity::clamped(vel))
+                    .with_gate(NoteGate::clamped(0.5)),
             );
         }
 
@@ -215,8 +216,8 @@ pub(super) fn drum_pattern_to_notes(
                     events.push(
                         NoteEvent::midi(step, midi)
                             .with_offset(flam_offset)
-                            .with_velocity(main_vel)
-                            .with_gate(0.5),
+                            .with_velocity(Velocity::clamped(main_vel))
+                            .with_gate(NoteGate::clamped(0.5)),
                     );
                 }
             }

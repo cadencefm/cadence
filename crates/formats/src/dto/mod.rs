@@ -239,8 +239,8 @@ impl From<ChordTone> for ChordToneDto {
             degree,
             accidental,
             midi,
-            velocity: tone.velocity,
-            gate: tone.gate,
+            velocity: tone.velocity.as_f32(),
+            gate: tone.gate.as_f32(),
         }
     }
 }
@@ -251,8 +251,8 @@ impl TryFrom<ChordToneDto> for ChordTone {
     fn try_from(dto: ChordToneDto) -> Result<Self> {
         Ok(Self {
             pitch: fields_to_pitch(dto.degree, dto.accidental, dto.midi)?,
-            velocity: dto.velocity,
-            gate: dto.gate,
+            velocity: dto.velocity.try_into()?,
+            gate: dto.gate.try_into()?,
         })
     }
 }
@@ -326,8 +326,8 @@ impl From<&NoteEvent> for NoteEventDto {
             degree,
             accidental,
             midi,
-            velocity: event.velocity,
-            gate: event.gate,
+            velocity: event.velocity.as_f32(),
+            gate: event.gate.as_f32(),
             condition: event.condition.into(),
             probability: event.probability,
             retrigger: event.retrigger,
@@ -349,8 +349,8 @@ impl TryFrom<NoteEventDto> for NoteEvent {
             step: dto.step,
             offset: dto.offset,
             pitch: fields_to_pitch(dto.degree, dto.accidental, dto.midi)?,
-            velocity: dto.velocity,
-            gate: dto.gate,
+            velocity: dto.velocity.try_into()?,
+            gate: dto.gate.try_into()?,
             condition: dto.condition.into(),
             probability: dto.probability,
             retrigger: dto.retrigger,

@@ -2505,7 +2505,7 @@ fn pattern_material_tree_branch_transform_dials_and_free_polyphonic_paint() {
     };
     assert_eq!(first_events.len(), 1);
     assert!(
-        first_events[0].gate >= 3.5,
+        first_events[0].gate.as_f32() >= 3.5,
         "click-drag across 4 steps must paint sustained duration, got {}",
         first_events[0].gate
     );
@@ -2569,7 +2569,7 @@ fn pattern_material_tree_branch_transform_dials_and_free_polyphonic_paint() {
         "painting at a different pitch on step 0 must stack an independent voice without overwriting"
     );
     assert!(
-        (stacked[0].gate - stacked[0].chord[0].gate).abs() >= 1.0,
+        (stacked[0].gate.as_f32() - stacked[0].chord[0].gate.as_f32()).abs() >= 1.0,
         "stacked voices retain independent painted durations ({} vs {})",
         stacked[0].gate,
         stacked[0].chord[0].gate
@@ -2982,7 +2982,7 @@ fn zero_modal_creation_quantized_gate_drag_and_material_node_radial() {
         dl3.hits(),
     );
     let snapped_gate = match &app.project().node(created_node_id).unwrap().body {
-        NodeBody::Notes { events, .. } => events[0].gate,
+        NodeBody::Notes { events, .. } => events[0].gate.as_f32(),
         _ => panic!("expected Notes"),
     };
     assert!(
@@ -3020,7 +3020,7 @@ fn zero_modal_creation_quantized_gate_drag_and_material_node_radial() {
         dl4.hits(),
     );
     let free_gate = match &app.project().node(created_node_id).unwrap().body {
-        NodeBody::Notes { events, .. } => events[0].gate,
+        NodeBody::Notes { events, .. } => events[0].gate.as_f32(),
         _ => panic!("expected Notes"),
     };
     assert!(

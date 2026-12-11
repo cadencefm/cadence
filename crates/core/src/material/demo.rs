@@ -4,6 +4,7 @@ use super::{
     Lane, Launchable, LiveTiming, Modulation, Node, NodeBody, Placement, Project, Section,
     SectionInstance, TransformOp, ValuePoint, ValueUnit, DEFAULT_PROJECT_BPM, VERSION,
 };
+use crate::domain::{NoteGate, Velocity};
 use crate::mixer::{Duck, EffectDevice, OutParam, Rack, RackRef, RackSend};
 use crate::music::{EndRule, NoteEvent, TimeSignature};
 use crate::params::{ParamRef, ValueMode};
@@ -66,13 +67,13 @@ impl Project {
             .enumerate()
             .map(|(step, degree)| {
                 NoteEvent::degree(step as u32, degree + 1)
-                    .with_velocity(0.78)
-                    .with_gate(0.68)
+                    .with_velocity(Velocity::clamped(0.78))
+                    .with_gate(NoteGate::clamped(0.68))
             })
             .collect();
         let pulse_events: Vec<NoteEvent> = (0..16u32)
             .filter(|i| i % 4 == 0)
-            .map(|step| NoteEvent::degree(step, 1).with_velocity(0.92))
+            .map(|step| NoteEvent::degree(step, 1).with_velocity(Velocity::clamped(0.92)))
             .collect();
 
         project.nodes = vec![

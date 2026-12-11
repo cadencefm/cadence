@@ -515,8 +515,8 @@ impl SubNoteCollector<'_> {
             offset: offset.clamp(0.0, 0.9999),
             midi: emidi,
             note_name: note_name_in_key(emidi, prefers_flats),
-            velocity: ev.velocity,
-            gate: ev.gate,
+            velocity: ev.velocity.as_f32(),
+            gate: ev.gate.as_f32(),
             primary: true,
             selected,
             focused_voice: focused_slot == Some(crate::editing::StepVoiceSlot::Event(ev_idx)),
@@ -531,8 +531,8 @@ impl SubNoteCollector<'_> {
                 offset: offset.clamp(0.0, 0.9999),
                 midi: cmidi,
                 note_name: note_name_in_key(cmidi, prefers_flats),
-                velocity: tone.velocity,
-                gate: tone.gate,
+                velocity: tone.velocity.as_f32(),
+                gate: tone.gate.as_f32(),
                 primary: false,
                 selected,
                 focused_voice: focused_slot
@@ -891,21 +891,21 @@ impl App {
                                 let cmidi = tone.pitch.midi(step_root, step_scale);
                                 min_midi = min_midi.min(cmidi);
                                 max_midi = max_midi.max(cmidi);
-                                chord.push((cmidi, tone.velocity, tone.gate));
+                                chord.push((cmidi, tone.velocity.as_f32(), tone.gate.as_f32()));
                             }
                             for extra in events.iter().skip(1) {
                                 let emidi = extra.pitch.midi(step_root, step_scale);
                                 min_midi = min_midi.min(emidi);
                                 max_midi = max_midi.max(emidi);
-                                chord.push((emidi, extra.velocity, extra.gate));
+                                chord.push((emidi, extra.velocity.as_f32(), extra.gate.as_f32()));
                                 for tone in &extra.chord {
                                     let cmidi = tone.pitch.midi(step_root, step_scale);
                                     min_midi = min_midi.min(cmidi);
                                     max_midi = max_midi.max(cmidi);
-                                    chord.push((cmidi, tone.velocity, tone.gate));
+                                    chord.push((cmidi, tone.velocity.as_f32(), tone.gate.as_f32()));
                                 }
                             }
-                            (primary_midi, first.velocity, first.gate)
+                            (primary_midi, first.velocity.as_f32(), first.gate.as_f32())
                         } else {
                             (step_root, 0.8, 1.0)
                         };
@@ -1838,7 +1838,8 @@ impl App {
             let step = page_start + ((b as f32 * stride).floor() as usize);
             let mag = match project.evaluate_node_in(eval_ctx, node_id, step as i64) {
                 Ok(NodeValue::Notes(evs)) if !evs.is_empty() => {
-                    let avg_vel = evs.iter().map(|e| e.velocity).sum::<f32>() / evs.len() as f32;
+                    let avg_vel =
+                        evs.iter().map(|e| e.velocity.as_f32()).sum::<f32>() / evs.len() as f32;
                     avg_vel.clamp(0.28, 1.0)
                 }
                 Ok(NodeValue::Rhythm(true)) => 0.85,
@@ -2250,12 +2251,12 @@ impl App {
                             let m = ev.pitch.midi(step_root, step_scale);
                             lo = lo.min(m);
                             hi = hi.max(m);
-                            notes.push((i, m, ev.gate));
+                            notes.push((i, m, ev.gate.as_f32()));
                             for ct in &ev.chord {
                                 let cm = ct.pitch.midi(step_root, step_scale);
                                 lo = lo.min(cm);
                                 hi = hi.max(cm);
-                                notes.push((i, cm, ct.gate));
+                                notes.push((i, cm, ct.gate.as_f32()));
                             }
                         }
                     }
@@ -2766,6 +2767,7 @@ mod tests {
     use crate::host_io::MemoryHostIo;
     use crate::view::DeckView;
     use crate::Action;
+    use cadence_core::domain::{NoteGate, Velocity};
     use cadence_core::material::{
         Lane, Node, NodeBody, Placement, Project, TransformOp, ValuePoint,
     };
@@ -3195,8 +3197,8 @@ mod tests {
                         .with_offset(0.0)
                         .with_chord(vec![ChordTone {
                             pitch: Pitch::degree(3),
-                            velocity: 0.7,
-                            gate: 1.0,
+                            velocity: Velocity::new(0.7).unwrap(),
+                            gate: NoteGate::new(1.0).unwrap(),
                         }]),
                     NoteEvent::degree(0, 5).with_offset(0.5),
                 ],

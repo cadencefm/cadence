@@ -8,6 +8,7 @@ use cadence_app::workflow::SoundChoice;
 use cadence_app::{
     Action, App, ControlTarget, Detail, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, PlacedSound,
 };
+use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::material::{
     ArpMode, Boundary, Edit, EditTiming, Node, NodeBody, NodeType, NodeValue, PhaseMode, Project,
     TransformOp, ValuePoint, ValueUnit, VoiceSlots,
@@ -119,18 +120,18 @@ fn all_node_kinds_authored_via_drafts_and_edited_in_place() {
             node: notes_id,
             step: 0,
             events: vec![NoteEvent::degree(0, 1)
-                .with_velocity(0.8)
-                .with_gate(1.0)
+                .with_velocity(Velocity::new(0.8).unwrap())
+                .with_gate(NoteGate::new(1.0).unwrap())
                 .with_chord(vec![
                     ChordTone {
                         pitch: Pitch::degree(3),
-                        velocity: 0.8,
-                        gate: 1.0,
+                        velocity: Velocity::new(0.8).unwrap(),
+                        gate: NoteGate::new(1.0).unwrap(),
                     },
                     ChordTone {
                         pitch: Pitch::degree(5),
-                        velocity: 0.8,
-                        gate: 1.0,
+                        velocity: Velocity::new(0.8).unwrap(),
+                        gate: NoteGate::new(1.0).unwrap(),
                     },
                 ])],
         },

@@ -675,6 +675,7 @@ pub(crate) fn replay_view_keys(app: &mut App, keys: &KeySequence) -> Result<bool
 mod tests {
     use super::*;
     use cadence_app::{Action, ExportMode, ExportRequest};
+    use cadence_core::domain::{NoteGate, Velocity};
     use cadence_core::material::{Edit, Lane, Node, NodeBody, Placement, Project};
     use cadence_core::mixer::Rack;
     use cadence_core::music::NoteEvent;
@@ -700,7 +701,11 @@ mod tests {
         proj.racks.push(Rack::voice(1, "HitSampler", rack));
         let events: Vec<NoteEvent> = (0..16)
             .step_by(4)
-            .map(|i| NoteEvent::degree(i, 1).with_velocity(0.9).with_gate(1.0))
+            .map(|i| {
+                NoteEvent::degree(i, 1)
+                    .with_velocity(Velocity::new(0.9).unwrap())
+                    .with_gate(NoteGate::new(1.0).unwrap())
+            })
             .collect();
         proj.nodes.push(Node::named(
             1,
@@ -885,7 +890,9 @@ mod tests {
             "Hit",
             NodeBody::Notes {
                 length_steps: 16,
-                events: vec![NoteEvent::midi(0, 60).with_velocity(0.9).with_gate(1.0)],
+                events: vec![NoteEvent::midi(0, 60)
+                    .with_velocity(Velocity::new(0.9).unwrap())
+                    .with_gate(NoteGate::new(1.0).unwrap())],
             },
         ));
         let mut lane = Lane::new(1, "Lead", 1);

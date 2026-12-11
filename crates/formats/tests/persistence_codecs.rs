@@ -4,6 +4,7 @@
 use cadence_core::config::{
     FontFamily, ThemeId, TopBarMeterMode, UserConfig, DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH,
 };
+use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::filter_patterns::{FilterEnvPreset, MAX_FILTER_GROOVES_BYTES};
 use cadence_core::follow::FollowMode;
 use cadence_core::live::{Change, Landed};
@@ -159,7 +160,7 @@ fn document_codec_roundtrips_sections_flags_recovery_and_strictly_rejects_unknow
         "Motif",
         NodeBody::Notes {
             length_steps: 4,
-            events: vec![NoteEvent::degree(0, 1).with_gate(2.0)],
+            events: vec![NoteEvent::degree(0, 1).with_gate(NoteGate::new(2.0).unwrap())],
         },
     ));
     p.nodes.push(Node::new(
@@ -865,15 +866,15 @@ fn dto_schemas_enforce_strict_bounds_choice_slugs_and_compact_defaults() {
         },
     )
     .with_offset(0.5)
-    .with_velocity(0.95)
-    .with_gate(2.0)
+    .with_velocity(Velocity::new(0.95).unwrap())
+    .with_gate(NoteGate::new(2.0).unwrap())
     .with_condition(StepCondition { turn: 2, every: 4 })
     .with_probability(0.6)
     .with_retrigger(3)
     .with_chord(vec![ChordTone {
         pitch: Pitch::degree(7),
-        velocity: 0.7,
-        gate: 1.5,
+        velocity: Velocity::new(0.7).unwrap(),
+        gate: NoteGate::new(1.5).unwrap(),
     }]);
     let rich_json = serde_json::to_string(&NoteEventDto::from(&rich)).unwrap();
     let rich_back: NoteEvent = serde_json::from_str::<NoteEventDto>(&rich_json)
@@ -881,6 +882,23 @@ fn dto_schemas_enforce_strict_bounds_choice_slugs_and_compact_defaults() {
         .try_into()
         .unwrap();
     assert_eq!(rich_back, rich);
+
+    for bad_velocity in [f32::NAN, f32::INFINITY, -0.1, 1.01] {
+        let mut root = NoteEventDto::from(&rich);
+        root.velocity = bad_velocity;
+        assert!(NoteEvent::try_from(root).is_err());
+        let mut chord = NoteEventDto::from(&rich);
+        chord.chord[0].velocity = bad_velocity;
+        assert!(NoteEvent::try_from(chord).is_err());
+    }
+    for bad_gate in [f32::NAN, f32::INFINITY, 0.01, 65.0] {
+        let mut root = NoteEventDto::from(&rich);
+        root.gate = bad_gate;
+        assert!(NoteEvent::try_from(root).is_err());
+        let mut chord = NoteEventDto::from(&rich);
+        chord.chord[0].gate = bad_gate;
+        assert!(NoteEvent::try_from(chord).is_err());
+    }
 
     assert!(serde_json::from_str::<NoteEventDto>(r#"{"step":0,"degree":1,"extra":true}"#).is_err());
     let both_dto: NoteEventDto =

@@ -5,6 +5,7 @@
 use super::common::{demo_app, empty_app, snap_view};
 use cadence_app::workflow::SoundChoice;
 use cadence_app::{Action, ChainSite};
+use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::material::{
     ConductorSlots, ContextMode, Edit, Item, Key, NodeBody, PhaseMode, Placement, TransformOp,
     ValuePoint, ValueUnit, VoiceSlots,
@@ -991,7 +992,9 @@ fn section_and_instance_node_overrides_apply_trace_and_undo_atomically() {
         name: Some("ChordCell".into()),
         body: NodeBody::Notes {
             length_steps: 4,
-            events: vec![NoteEvent::degree(0, 1).with_velocity(0.8).with_gate(1.0)],
+            events: vec![NoteEvent::degree(0, 1)
+                .with_velocity(Velocity::new(0.8).unwrap())
+                .with_gate(NoteGate::new(1.0).unwrap())],
         },
     })
     .unwrap();
@@ -1001,7 +1004,9 @@ fn section_and_instance_node_overrides_apply_trace_and_undo_atomically() {
         name: Some("ChordAlt".into()),
         body: NodeBody::Notes {
             length_steps: 4,
-            events: vec![NoteEvent::degree(0, 5).with_velocity(0.8).with_gate(1.0)],
+            events: vec![NoteEvent::degree(0, 5)
+                .with_velocity(Velocity::new(0.8).unwrap())
+                .with_gate(NoteGate::new(1.0).unwrap())],
         },
     })
     .unwrap();

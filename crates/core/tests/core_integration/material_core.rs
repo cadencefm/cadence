@@ -1,3 +1,4 @@
+use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::{
     material::{
         Edit, Lane, LiveFlags, Modulation, Node, NodeBody, NodeType, NodeValue, PhaseMode,
@@ -11,8 +12,8 @@ use cadence_core::{
 
 fn note(step: u32, degree: i16) -> NoteEvent {
     NoteEvent::degree(step, degree)
-        .with_velocity(0.8)
-        .with_gate(0.75)
+        .with_velocity(Velocity::new(0.8).unwrap())
+        .with_gate(NoteGate::new(0.75).unwrap())
 }
 
 #[test]
@@ -523,7 +524,9 @@ fn eval_memo_keys_by_song_step_across_swing_carryover_and_shared_stack_dags() {
         "LateOdd",
         NodeBody::Notes {
             length_steps: 2,
-            events: vec![NoteEvent::degree(1, 1).with_offset(0.75).with_velocity(0.8)],
+            events: vec![NoteEvent::degree(1, 1)
+                .with_offset(0.75)
+                .with_velocity(Velocity::new(0.8).unwrap())],
         },
     ));
     // Transpose modulated per song_step: +12 at song_step 1, 0 at song_step 2.

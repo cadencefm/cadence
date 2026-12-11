@@ -5,6 +5,7 @@ use super::common::empty_app;
 use cadence_app::view::DeckView;
 use cadence_app::workflow::SoundChoice;
 use cadence_app::{Action, ChainSite, EditScope, KeyStep, PlacedSound};
+use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::material::{
     ContextMode, NodeBody, PhaseMode, TransformOp, ValuePoint, ValueUnit, VoiceSlots,
 };
@@ -212,11 +213,13 @@ fn variation_edits_preserve_probability_and_retrigger_detach_flattens_and_except
 
     // Create a base Notes node with probability and retrigger metadata.
     let base_ev0 = NoteEvent::degree(0, 1)
-        .with_velocity(0.85)
-        .with_gate(0.75)
+        .with_velocity(Velocity::new(0.85).unwrap())
+        .with_gate(NoteGate::new(0.75).unwrap())
         .with_probability(0.65)
         .with_retrigger(3);
-    let base_ev2 = NoteEvent::degree(2, 5).with_velocity(0.70).with_gate(1.0);
+    let base_ev2 = NoteEvent::degree(2, 5)
+        .with_velocity(Velocity::new(0.70).unwrap())
+        .with_gate(NoteGate::new(1.0).unwrap());
     app.apply(Action::CreateNode {
         name: Some("BaseLead".into()),
         body: NodeBody::Notes {
@@ -243,7 +246,7 @@ fn variation_edits_preserve_probability_and_retrigger_detach_flattens_and_except
     app.apply(Action::SetNote {
         node: base_id,
         step: 2,
-        events: vec![NoteEvent::degree(2, 6).with_velocity(0.9)],
+        events: vec![NoteEvent::degree(2, 6).with_velocity(Velocity::new(0.9).unwrap())],
     })
     .unwrap();
     assert_eq!(
@@ -257,8 +260,8 @@ fn variation_edits_preserve_probability_and_retrigger_detach_flattens_and_except
 
     // 2. Step edits on Variation write sparse overrides preserving probability & retrigger.
     let varied_ev0 = NoteEvent::degree(0, 4)
-        .with_velocity(0.85)
-        .with_gate(0.75)
+        .with_velocity(Velocity::new(0.85).unwrap())
+        .with_gate(NoteGate::new(0.75).unwrap())
         .with_probability(0.50)
         .with_retrigger(4);
     app.apply(Action::SetVariationStep {
@@ -449,7 +452,7 @@ fn velocity_and_control_transforms_bypass_and_control_warnings() {
         name: "Acid".into(),
         sound: PlacedSound::New(SoundChoice::Template(RackTemplate::Synth)),
         length_steps: 16,
-        events: vec![NoteEvent::degree(0, 1).with_velocity(0.8)],
+        events: vec![NoteEvent::degree(0, 1).with_velocity(Velocity::new(0.8).unwrap())],
         start_step: 0,
         duration_steps: Some(16),
         phase: PhaseMode::Song,

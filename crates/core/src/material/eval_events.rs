@@ -5,6 +5,7 @@ use super::{
     ArpMode, EvalContext, Id, NodeBody, NodeType, Project, TransformOp, ARP_RATE, MAX_DEPTH,
     RATCHET_COUNT, SWING_AMOUNT, VELOCITY_SCALE,
 };
+use crate::domain::{NoteGate, Velocity};
 use crate::evaluate::EvaluatedEvent;
 use crate::music::{self, NoteEvent, StepCondition};
 use crate::params::NodeParam;
@@ -12,7 +13,7 @@ use anyhow::{bail, ensure, Context, Result};
 
 struct ArpTone {
     pitch: music::Pitch,
-    velocity: f32,
+    velocity: Velocity,
     controls: Vec<(String, f32)>,
 }
 
@@ -116,11 +117,9 @@ impl Project {
                     let offset = (ev.offset + f32::from(k) * step_span).clamp(0.0, 0.9999);
                     let mut hit = base.clone();
                     hit.offset = offset;
-                    hit.gate =
-                        (hit.gate / gate_div).clamp(music::MIN_GATE_STEPS, music::MAX_GATE_STEPS);
+                    hit.gate = NoteGate::clamped(hit.gate.as_f32() / gate_div);
                     for tone in &mut hit.chord {
-                        tone.gate = (tone.gate / gate_div)
-                            .clamp(music::MIN_GATE_STEPS, music::MAX_GATE_STEPS);
+                        tone.gate = NoteGate::clamped(tone.gate.as_f32() / gate_div);
                     }
                     out.push(EvaluatedEvent {
                         offset,
@@ -524,9 +523,9 @@ impl Project {
                             out,
                         )?;
                         for ev in &mut out[start..] {
-                            ev.event.velocity = (ev.event.velocity * factor).clamp(0.0, 1.0);
+                            ev.event.velocity = ev.event.velocity.scaled(factor);
                             for tone in &mut ev.event.chord {
-                                tone.velocity = (tone.velocity * factor).clamp(0.0, 1.0);
+                                tone.velocity = tone.velocity.scaled(factor);
                             }
                         }
                     }
@@ -555,9 +554,11 @@ impl Project {
                                     ctx.live_values,
                                 )?
                                 .clamp(0.0, 1.0);
-                            ev.event.velocity = (ev.event.velocity * v).clamp(0.01, 1.0);
+                            ev.event.velocity =
+                                Velocity::clamped((ev.event.velocity.as_f32() * v).max(0.01));
                             for tone in &mut ev.event.chord {
-                                tone.velocity = (tone.velocity * v).clamp(0.01, 1.0);
+                                tone.velocity =
+                                    Velocity::clamped((tone.velocity.as_f32() * v).max(0.01));
                             }
                             if let Some(g_id) = gate {
                                 let g = self
@@ -569,11 +570,9 @@ impl Project {
                                         ctx.live_values,
                                     )?
                                     .clamp(0.05, 1.0);
-                                ev.event.gate = (ev.event.gate * g * 2.0)
-                                    .clamp(music::MIN_GATE_STEPS, music::MAX_GATE_STEPS);
+                                ev.event.gate = ev.event.gate.scaled(g * 2.0);
                                 for tone in &mut ev.event.chord {
-                                    tone.gate = (tone.gate * g * 2.0)
-                                        .clamp(music::MIN_GATE_STEPS, music::MAX_GATE_STEPS);
+                                    tone.gate = tone.gate.scaled(g * 2.0);
                                 }
                             }
                         }
@@ -620,12 +619,18 @@ impl Project {
                                 f32::from(*degree_offset),
                             )
                             .round() as i16;
-                        let vel = self
-                            .effective_node_param(ctx, id, NodeParam::NotesVel, *velocity)
-                            .clamp(0.0, 1.0);
-                        let g = self
-                            .effective_node_param(ctx, id, NodeParam::NotesGate, *gate)
-                            .clamp(music::MIN_GATE_STEPS, music::MAX_GATE_STEPS);
+                        let velocity = Velocity::clamped(self.effective_node_param(
+                            ctx,
+                            id,
+                            NodeParam::NotesVel,
+                            *velocity,
+                        ));
+                        let gate = NoteGate::clamped(self.effective_node_param(
+                            ctx,
+                            id,
+                            NodeParam::NotesGate,
+                            *gate,
+                        ));
                         let mut offsets = Vec::with_capacity(4);
                         self.evaluate_rhythm_offsets_memoized(
                             ctx,
@@ -651,8 +656,8 @@ impl Project {
                                 as i16;
                             let mut event = NoteEvent::degree(0, degree)
                                 .with_offset(offset)
-                                .with_velocity(vel)
-                                .with_gate(g);
+                                .with_velocity(velocity)
+                                .with_gate(gate);
                             shift_degrees(&mut event, ctx.harmony);
                             out.push(EvaluatedEvent {
                                 offset,
@@ -682,11 +687,11 @@ impl Project {
                                         ((exact_src - src_start) / rate).clamp(0.0, 0.9999) as f32;
                                     ev.offset = new_off;
                                     ev.event.offset = new_off;
-                                    ev.event.gate = (ev.event.gate / rate as f32)
-                                        .clamp(music::MIN_GATE_STEPS, music::MAX_GATE_STEPS);
+                                    ev.event.gate =
+                                        NoteGate::clamped(ev.event.gate.as_f32() / rate as f32);
                                     for tone in &mut ev.event.chord {
-                                        tone.gate = (tone.gate / rate as f32)
-                                            .clamp(music::MIN_GATE_STEPS, music::MAX_GATE_STEPS);
+                                        tone.gate =
+                                            NoteGate::clamped(tone.gate.as_f32() / rate as f32);
                                     }
                                     out.push(ev);
                                 }
@@ -810,13 +815,15 @@ impl Project {
                                     let mut hit = ev.event.clone();
                                     let scale = (1.0 - 0.05 * f32::from(k)).max(0.5);
                                     hit.offset = off;
-                                    hit.velocity = (hit.velocity * scale).clamp(0.05, 1.0);
-                                    hit.gate = (hit.gate * step_span)
-                                        .clamp(music::MIN_GATE_STEPS, music::MAX_GATE_STEPS);
+                                    hit.velocity = Velocity::clamped(
+                                        (hit.velocity.as_f32() * scale).max(0.05),
+                                    );
+                                    hit.gate = hit.gate.scaled(step_span);
                                     for tone in &mut hit.chord {
-                                        tone.velocity = (tone.velocity * scale).clamp(0.05, 1.0);
-                                        tone.gate = (tone.gate * step_span)
-                                            .clamp(music::MIN_GATE_STEPS, music::MAX_GATE_STEPS);
+                                        tone.velocity = Velocity::clamped(
+                                            (tone.velocity.as_f32() * scale).max(0.05),
+                                        );
+                                        tone.gate = tone.gate.scaled(step_span);
                                     }
                                     dest.push(EvaluatedEvent {
                                         offset: off,
@@ -983,7 +990,8 @@ impl Project {
                                 &mut probe,
                             )?;
                             for ev in &probe {
-                                let held = back == 0 || (ev.offset + ev.event.gate) > back as f32;
+                                let held =
+                                    back == 0 || (ev.offset + ev.event.gate.as_f32()) > back as f32;
                                 if held {
                                     pitches.push(ArpTone {
                                         pitch: ev.event.pitch,
@@ -992,7 +1000,7 @@ impl Project {
                                     });
                                 }
                                 for t in &ev.event.chord {
-                                    if back == 0 || (ev.offset + t.gate) > back as f32 {
+                                    if back == 0 || (ev.offset + t.gate.as_f32()) > back as f32 {
                                         pitches.push(ArpTone {
                                             pitch: t.pitch,
                                             velocity: t.velocity,
@@ -1044,7 +1052,9 @@ impl Project {
                                 event: NoteEvent::note(0, tone.pitch)
                                     .with_offset(off)
                                     .with_velocity(tone.velocity)
-                                    .with_gate((0.72 * sub_span).clamp(0.08, 2.0)),
+                                    .with_gate(NoteGate::clamped(
+                                        (0.72 * sub_span).clamp(0.08, 2.0),
+                                    )),
                                 controls: tone.controls.clone(),
                             });
                         }

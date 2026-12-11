@@ -2,6 +2,7 @@ use crate::common::{demo_app, snap_view};
 use cadence_app::pointer::{BankPane, HoveredContext, HoveredEntity, PointerOp};
 use cadence_app::view::{DeckView, OverlayView, RackLensVisualView, RackTab, VoiceRackView};
 use cadence_app::{Action, DeckKind};
+use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::follow::FollowMode;
 use cadence_core::material::{
     Edit, Launchable, NodeBody, Placement, Section, SectionInstance, ValuePoint, ValueUnit,
@@ -442,37 +443,37 @@ fn pattern_notes_2d_box_copy_transposing_paste_chord_safe_cut_delete_duplicate_a
                 NoteEvent {
                     step: 0,
                     pitch: Pitch::Midi(60),
-                    velocity: 0.80,
-                    gate: 0.75,
+                    velocity: Velocity::new(0.80).unwrap(),
+                    gate: NoteGate::new(0.75).unwrap(),
                     ..NoteEvent::default()
                 },
                 NoteEvent {
                     step: 0,
                     pitch: Pitch::Midi(64),
-                    velocity: 0.85,
-                    gate: 0.75,
+                    velocity: Velocity::new(0.85).unwrap(),
+                    gate: NoteGate::new(0.75).unwrap(),
                     ..NoteEvent::default()
                 },
                 NoteEvent {
                     step: 0,
                     pitch: Pitch::Midi(67),
-                    velocity: 0.90,
-                    gate: 0.50,
+                    velocity: Velocity::new(0.90).unwrap(),
+                    gate: NoteGate::new(0.50).unwrap(),
                     ..NoteEvent::default()
                 },
                 // Step 2 dyad: D4 (62), F4 (65)
                 NoteEvent {
                     step: 2,
                     pitch: Pitch::Midi(62),
-                    velocity: 0.75,
-                    gate: 1.0,
+                    velocity: Velocity::new(0.75).unwrap(),
+                    gate: NoteGate::new(1.0).unwrap(),
                     ..NoteEvent::default()
                 },
                 NoteEvent {
                     step: 2,
                     pitch: Pitch::Midi(65),
-                    velocity: 0.88,
-                    gate: 1.0,
+                    velocity: Velocity::new(0.88).unwrap(),
+                    gate: NoteGate::new(1.0).unwrap(),
                     ..NoteEvent::default()
                 },
             ],
@@ -834,8 +835,8 @@ fn arrange_2d_multi_placement_box_copy_paste_exceptions_clamp_cut_delete_duplica
         events: vec![NoteEvent {
             step: 2,
             pitch: Pitch::Midi(72),
-            velocity: 0.95,
-            gate: 0.5,
+            velocity: Velocity::new(0.95).unwrap(),
+            gate: NoteGate::new(0.5).unwrap(),
             ..NoteEvent::default()
         }],
     });

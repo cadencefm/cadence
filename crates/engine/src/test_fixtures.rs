@@ -3,6 +3,7 @@
 //! path, muted-channel metering path, silent sleep window, and live modulation
 //! lane — with zero dependency on `Project::demo()` or bundled `examples/`.
 
+use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::material::{
     Lane, Modulation, Node, NodeBody, Placement, Project, TransformOp, ValuePoint, ValueUnit,
 };
@@ -66,8 +67,8 @@ fn synthetic_stereo_sample(frames: usize, sample_rate: u32) -> Arc<SampleData> {
 
 fn hit(step: u32, degree: i16, velocity: f32, gate: f32) -> NoteEvent {
     NoteEvent::degree(step, degree)
-        .with_velocity(velocity)
-        .with_gate(gate)
+        .with_velocity(Velocity::new(velocity).unwrap())
+        .with_gate(NoteGate::new(gate).unwrap())
 }
 
 fn kit_rack() -> RackPatch {
@@ -691,22 +692,22 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
     for s in [0u32, 4, 8, 12] {
         kit_events.push(
             NoteEvent::midi(s, drum_midi::BD)
-                .with_velocity(0.95)
-                .with_gate(0.5),
+                .with_velocity(Velocity::new(0.95).unwrap())
+                .with_gate(NoteGate::new(0.5).unwrap()),
         );
     }
     for s in [2u32, 10] {
         kit_events.push(
             NoteEvent::midi(s, drum_midi::OH)
-                .with_velocity(0.8)
-                .with_gate(0.5),
+                .with_velocity(Velocity::new(0.8).unwrap())
+                .with_gate(NoteGate::new(0.5).unwrap()),
         );
     }
     for s in [3u32, 11] {
         kit_events.push(
             NoteEvent::midi(s, drum_midi::CH)
-                .with_velocity(0.85)
-                .with_gate(0.25),
+                .with_velocity(Velocity::new(0.85).unwrap())
+                .with_gate(NoteGate::new(0.25).unwrap()),
         );
     }
     // Node 2: Mono legato bass with overlapping gates and velocity accents (> 0.85).
@@ -728,16 +729,16 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
                 degree: 10,
                 accidental: 0,
             },
-            velocity: 0.8,
-            gate: 3.5,
+            velocity: Velocity::new(0.8).unwrap(),
+            gate: NoteGate::new(3.5).unwrap(),
         },
         ChordTone {
             pitch: cadence_core::music::Pitch::Degree {
                 degree: 12,
                 accidental: 0,
             },
-            velocity: 0.78,
-            gate: 3.5,
+            velocity: Velocity::new(0.78).unwrap(),
+            gate: NoteGate::new(3.5).unwrap(),
         },
     ];
     let air_events = vec![

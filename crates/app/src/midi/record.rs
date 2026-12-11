@@ -1,5 +1,6 @@
 //! Live MIDI Note + CC + Project Macro automation recording (`R`).
 use crate::*;
+use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::midi_map::MidiFeedback;
 use cadence_core::music::{note_name, ChordTone, MAX_CHORD_TONES};
 use std::time::Instant;
@@ -350,15 +351,13 @@ impl App {
         };
         let node_len = self.node_period(node_id).max(1);
 
-        let vel = (f32::from(velocity) / 127.0).clamp(0.05, 1.0);
+        let vel = Velocity::new(Velocity::from_midi_u7(velocity).as_f32().max(0.05))?;
 
         let (step_idx, step_events, label) = if !self.session.perf.playing {
             // A played key records the note it sounds: fixed for a kit, a degree otherwise.
             let pitch = self.pitch_for_midi(midi);
             let idx = self.workspace.pattern_state().cursor % node_len;
-            let mut event = NoteEvent::note(idx as u32, pitch);
-            event.velocity = vel;
-            event.gate = 0.75;
+            let event = NoteEvent::note(idx as u32, pitch).with_velocity(vel);
             self.workspace.pattern_state_mut().cursor = (idx + 1) % node_len;
             (
                 idx as u32,
@@ -382,13 +381,10 @@ impl App {
                 step_events[0].chord.push(ChordTone {
                     pitch,
                     velocity: vel,
-                    gate: 0.75,
+                    gate: NoteGate::DEFAULT,
                 });
             } else {
-                let mut event = NoteEvent::note(idx, pitch);
-                event.velocity = vel;
-                event.gate = 0.75;
-                step_events = vec![event];
+                step_events = vec![NoteEvent::note(idx, pitch).with_velocity(vel)];
             }
             self.capture.midi.last_rec_step = Some(song_step);
             (

@@ -5,6 +5,7 @@ use cadence_app::{
     workflow::SoundChoice, Action, App, ChainSite, ControlTarget, DeckKind, Detail, EditScope,
     Focus, InspectionReport, PlacedSound, PointerOp, RackTab, Workspace,
 };
+use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::{
     material::{
         ContextMode, Edit, NodeBody, NodeValue, PhaseMode, Project, TransformOp, ValuePoint,
@@ -225,8 +226,8 @@ fn sources_stay_shared_and_local_exceptions_are_placement_relative_and_undoable(
             placement,
             step: 0,
             events: Some(vec![NoteEvent::degree(0, 10)
-                .with_velocity(0.7)
-                .with_gate(2.0)]),
+                .with_velocity(Velocity::new(0.7).unwrap())
+                .with_gate(NoteGate::new(2.0).unwrap())]),
         },
     })
     .unwrap();
@@ -245,7 +246,7 @@ fn sources_stay_shared_and_local_exceptions_are_placement_relative_and_undoable(
     };
     let n = &events[0];
     assert_eq!(n.pitch, Pitch::degree(10));
-    assert!((n.velocity - 0.85).abs() < 1e-6);
+    assert!((n.velocity.as_f32() - 0.85).abs() < 1e-6);
     app.apply(Action::Undo).unwrap();
     assert_eq!(app.current_value(0).unwrap(), local);
     app.apply(Action::Edit {
@@ -792,18 +793,18 @@ fn local_edit_scope_never_compounds_lane_voice_pitch_or_velocity() {
     app.apply_pointer_op(PointerOp::SetPatternNoteVelocity {
         step: 0,
         voice: 0,
-        velocity: before.velocity + 0.1,
+        velocity: before.velocity.as_f32() + 0.1,
     })
     .unwrap();
     let raw = &app.placement(placement).unwrap().1.exceptions[0].events[0];
     assert_eq!(raw.pitch, before.pitch);
-    assert!((raw.velocity - (before.velocity + 0.1)).abs() < 1e-5);
+    assert!((raw.velocity.as_f32() - (before.velocity.as_f32() + 0.1)).abs() < 1e-5);
     let heard = &app
         .project()
         .resolve_placement(placement, 0)
         .unwrap()
         .events[0];
-    assert!((heard.velocity - raw.velocity * 0.5).abs() < 1e-6);
+    assert!((heard.velocity.as_f32() - raw.velocity.as_f32() * 0.5).abs() < 1e-6);
     assert_eq!(
         app.project().midi_of(heard.pitch),
         app.project().midi_of(raw.pitch.transposed(

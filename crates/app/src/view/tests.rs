@@ -1,6 +1,7 @@
 use super::*;
 use crate::keys::{KeyCode, KeyEvent, KeyModifiers};
 use crate::layout::DeckKind;
+use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::material::Project;
 use cadence_core::mixer::RackRef;
 use cadence_core::runtime::{AudioSnapshot, RackMeter};
@@ -426,13 +427,13 @@ fn node_algebra_graph_deck_and_instrument_navigation() {
     chord_ev.chord = vec![
         ChordTone {
             pitch: Pitch::Midi(64),
-            velocity: 0.8,
-            gate: 0.75,
+            velocity: Velocity::new(0.8).unwrap(),
+            gate: NoteGate::new(0.75).unwrap(),
         },
         ChordTone {
             pitch: Pitch::Midi(67),
-            velocity: 0.8,
-            gate: 0.75,
+            velocity: Velocity::new(0.8).unwrap(),
+            gate: NoteGate::new(0.75).unwrap(),
         },
     ];
     app.apply(crate::Action::CreateNode {

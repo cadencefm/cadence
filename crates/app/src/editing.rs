@@ -4,6 +4,7 @@
 //! highest pitch), per-voice pitch/accidental/gate/velocity/probability/retrigger editing, chord
 //! stacking (`o`), single-voice deletion (`x`), and whole-step clear (`X`).
 use super::*;
+use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::music::{Pitch, DEFAULT_GATE, DEFAULT_VELOCITY, MAX_CHORD_TONES, MAX_RETRIGGER};
 
 /// Musical sub-step snap positions inside a single 16th-note step (`0`, 16th-quarters, triplets).
@@ -118,8 +119,8 @@ pub(crate) fn step_voices_sorted_in_key(
             pitch: ev.pitch,
             midi: ev.pitch.midi(root_midi, scale),
             offset: ev.offset,
-            velocity: ev.velocity,
-            gate: ev.gate,
+            velocity: ev.velocity.as_f32(),
+            gate: ev.gate.as_f32(),
             probability: ev.probability,
             retrigger: ev.retrigger,
         });
@@ -132,8 +133,8 @@ pub(crate) fn step_voices_sorted_in_key(
                 pitch: tone.pitch,
                 midi: tone.pitch.midi(root_midi, scale),
                 offset: ev.offset,
-                velocity: tone.velocity,
-                gate: tone.gate,
+                velocity: tone.velocity.as_f32(),
+                gate: tone.gate.as_f32(),
                 probability: ev.probability,
                 retrigger: ev.retrigger,
             });
@@ -277,15 +278,15 @@ pub(crate) fn insert_voice_into_step_events(
     }) {
         ev.chord.push(cadence_core::music::ChordTone {
             pitch: new_pitch,
-            velocity,
-            gate,
+            velocity: Velocity::clamped(velocity),
+            gate: NoteGate::clamped(gate),
         });
         return true;
     }
     let mut ev = NoteEvent::note(dst_step as u32, new_pitch)
         .with_offset(offset)
-        .with_velocity(velocity)
-        .with_gate(gate)
+        .with_velocity(Velocity::clamped(velocity))
+        .with_gate(NoteGate::clamped(gate))
         .with_probability(probability);
     ev.retrigger = retrigger.max(1);
     events.push(ev);
@@ -305,18 +306,20 @@ fn voice_pitch_mut(events: &mut [NoteEvent], slot: StepVoiceSlot) -> Option<&mut
 
 fn slot_gate(events: &[NoteEvent], slot: StepVoiceSlot) -> Result<f32> {
     match slot {
-        StepVoiceSlot::Event(idx) => Ok(events.get(idx).context("Event missing")?.gate),
+        StepVoiceSlot::Event(idx) => Ok(events.get(idx).context("Event missing")?.gate.as_f32()),
         StepVoiceSlot::Chord { event, tone } => Ok(events
             .get(event)
             .and_then(|ev| ev.chord.get(tone))
             .context("Chord voice missing")?
-            .gate),
+            .gate
+            .as_f32()),
     }
 }
 
 fn write_slot_gate(events: &mut [NoteEvent], slot: StepVoiceSlot, raw_gate: f32) -> Result<()> {
     let clamped = ((raw_gate * 100.0).round() / 100.0)
         .clamp(param_ops::MIN_STEP_GATE, param_ops::MAX_STEP_GATE);
+    let clamped = NoteGate::new(clamped)?;
     match slot {
         StepVoiceSlot::Event(idx) => {
             events.get_mut(idx).context("Event missing")?.gate = clamped;
@@ -334,12 +337,15 @@ fn write_slot_gate(events: &mut [NoteEvent], slot: StepVoiceSlot, raw_gate: f32)
 
 fn slot_velocity(events: &[NoteEvent], slot: StepVoiceSlot) -> Result<f32> {
     match slot {
-        StepVoiceSlot::Event(idx) => Ok(events.get(idx).context("Event missing")?.velocity),
+        StepVoiceSlot::Event(idx) => {
+            Ok(events.get(idx).context("Event missing")?.velocity.as_f32())
+        }
         StepVoiceSlot::Chord { event, tone } => Ok(events
             .get(event)
             .and_then(|ev| ev.chord.get(tone))
             .context("Chord voice missing")?
-            .velocity),
+            .velocity
+            .as_f32()),
     }
 }
 
@@ -349,6 +355,7 @@ fn write_slot_velocity(
     raw_velocity: f32,
 ) -> Result<()> {
     let clamped = ((raw_velocity * 100.0).round() / 100.0).clamp(0.05, 1.0);
+    let clamped = Velocity::new(clamped)?;
     match slot {
         StepVoiceSlot::Event(idx) => {
             events.get_mut(idx).context("Event missing")?.velocity = clamped;
@@ -732,11 +739,9 @@ impl App {
         let mut events = self.current_notes()?;
         let step_u32 = self.workspace.pattern_state().cursor as u32;
         let (target_slot, new_midi, new_vel) = if events.is_empty() {
-            let ev = NoteEvent::note(step_u32, self.first_note_pitch())
-                .with_velocity(DEFAULT_VELOCITY)
-                .with_gate(DEFAULT_GATE);
+            let ev = NoteEvent::note(step_u32, self.first_note_pitch());
             let midi = self.editing_midi_of(ev.pitch);
-            let vel = ev.velocity;
+            let vel = ev.velocity.as_f32();
             events.push(ev);
             (StepVoiceSlot::Event(0), midi, vel)
         } else {
@@ -758,8 +763,8 @@ impl App {
             };
             let tone = ChordTone {
                 pitch,
-                velocity: highest.velocity,
-                gate: highest.gate,
+                velocity: Velocity::clamped(highest.velocity),
+                gate: NoteGate::clamped(highest.gate),
             };
             events[owner_idx].chord.push(tone);
             let slot = StepVoiceSlot::Chord {
@@ -767,7 +772,7 @@ impl App {
                 tone: events[owner_idx].chord.len() - 1,
             };
             let midi = self.editing_midi_of(tone.pitch);
-            (slot, midi, tone.velocity)
+            (slot, midi, tone.velocity.as_f32())
         };
         let edit = self.edits_for_current_notes(events.clone())?;
         let mut out = self.commit_material_edit(edit)?;
@@ -1209,11 +1214,7 @@ impl App {
         let pitch = self.pitch_for_midi(midi);
         let step_u32 = self.workspace.pattern_state().cursor as u32;
         let target_slot = if events.is_empty() {
-            events.push(
-                NoteEvent::note(step_u32, pitch)
-                    .with_velocity(DEFAULT_VELOCITY)
-                    .with_gate(DEFAULT_GATE),
-            );
+            events.push(NoteEvent::note(step_u32, pitch));
             StepVoiceSlot::Event(0)
         } else {
             ensure!(
@@ -1223,8 +1224,8 @@ impl App {
             );
             events[0].chord.push(cadence_core::music::ChordTone {
                 pitch,
-                velocity: DEFAULT_VELOCITY,
-                gate: DEFAULT_GATE,
+                velocity: Velocity::DEFAULT,
+                gate: NoteGate::DEFAULT,
             });
             StepVoiceSlot::Chord {
                 event: 0,
@@ -1249,10 +1250,7 @@ impl App {
         key: document::CoalesceKey,
     ) -> Result<Outcome> {
         ensure!(gate.is_finite(), "Gate must be finite");
-        let clamped_gate = gate.clamp(
-            cadence_core::music::MIN_GATE_STEPS,
-            cadence_core::music::MAX_GATE_STEPS,
-        );
+        let clamped_gate = NoteGate::clamped(gate);
         self.suspend_follow();
         let max_step = self.current_length().saturating_sub(1);
         self.workspace.pattern_state_mut().cursor = step.min(max_step);
@@ -1265,7 +1263,7 @@ impl App {
         let (root_midi, scale) = self.editing_key();
         let voices = step_voices_sorted_in_key(root_midi, scale, &events);
         if let Some(existing) = voices.iter().find(|v| v.midi == midi) {
-            write_slot_gate(&mut events, existing.slot, clamped_gate)?;
+            write_slot_gate(&mut events, existing.slot, clamped_gate.as_f32())?;
             let out = self.commit_step_coalesced_with_key(events.clone(), key, true)?;
             self.retrack_slot(&events, existing.slot);
             return Ok(out);
@@ -1273,11 +1271,7 @@ impl App {
         let pitch = self.pitch_for_midi(midi);
         let step_u32 = self.workspace.pattern_state().cursor as u32;
         let target_slot = if events.is_empty() {
-            events.push(
-                NoteEvent::note(step_u32, pitch)
-                    .with_velocity(DEFAULT_VELOCITY)
-                    .with_gate(clamped_gate),
-            );
+            events.push(NoteEvent::note(step_u32, pitch).with_gate(clamped_gate));
             StepVoiceSlot::Event(0)
         } else {
             ensure!(
@@ -1287,7 +1281,7 @@ impl App {
             );
             events[0].chord.push(cadence_core::music::ChordTone {
                 pitch,
-                velocity: DEFAULT_VELOCITY,
+                velocity: Velocity::DEFAULT,
                 gate: clamped_gate,
             });
             StepVoiceSlot::Chord {
@@ -1308,7 +1302,7 @@ impl App {
 /// and multi-step gates (`> 1.0` step) to half-step (`0.5`) grid lines (`1.0..=64.0`).
 #[inline]
 pub fn snap_note_gate(raw_gate: f32) -> f32 {
-    let g = raw_gate.clamp(0.05, 64.0);
+    let g = NoteGate::clamped(raw_gate).as_f32();
     if g <= 1.0 {
         ((g * 4.0).round() * 0.25).clamp(0.25, 1.0)
     } else {
@@ -1439,9 +1433,9 @@ impl App {
                 touched = true;
             }
             if matches!(mode, QuantizeMode::Gate | QuantizeMode::Both) {
-                let snapped = snap_note_gate(ev.gate);
-                if (snapped - ev.gate).abs() > 1e-4 {
-                    ev.gate = snapped;
+                let snapped = snap_note_gate(ev.gate.as_f32());
+                if (snapped - ev.gate.as_f32()).abs() > 1e-4 {
+                    ev.gate = NoteGate::new(snapped)?;
                     touched = true;
                 }
             }
@@ -1941,8 +1935,8 @@ impl App {
                 {
                     src_events[0].chord.push(cadence_core::music::ChordTone {
                         pitch: new_pitch,
-                        velocity,
-                        gate,
+                        velocity: Velocity::clamped(velocity),
+                        gate: NoteGate::clamped(gate),
                     });
                 }
             } else if src_voices.iter().any(|v| v.midi == to_midi) {
@@ -1979,14 +1973,14 @@ impl App {
             if dst_events.is_empty() {
                 dst_events.push(
                     NoteEvent::note(dst_step as u32, new_pitch)
-                        .with_velocity(velocity)
-                        .with_gate(gate),
+                        .with_velocity(Velocity::clamped(velocity))
+                        .with_gate(NoteGate::clamped(gate)),
                 );
             } else if dst_events[0].chord.len() < MAX_CHORD_TONES {
                 dst_events[0].chord.push(cadence_core::music::ChordTone {
                     pitch: new_pitch,
-                    velocity,
-                    gate,
+                    velocity: Velocity::clamped(velocity),
+                    gate: NoteGate::clamped(gate),
                 });
             }
         }

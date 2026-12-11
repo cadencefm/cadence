@@ -1,3 +1,4 @@
+use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::{
     arrangement_view::{
         adjacent_event, arrangement_notes, event_at, event_by_key, inspect_event,
@@ -15,8 +16,8 @@ use cadence_core::{
 
 fn note(step: u32, degree: i16, gate: f32) -> NoteEvent {
     NoteEvent::degree(step, degree + 1)
-        .with_velocity(0.8)
-        .with_gate(gate)
+        .with_velocity(Velocity::new(0.8).unwrap())
+        .with_gate(NoteGate::new(gate).unwrap())
 }
 
 fn fixture() -> Project {
@@ -137,8 +138,8 @@ fn viewport_notes_match_compiler_with_independent_clocks_and_voice_transforms() 
         assert!(sample.eligible);
         let ev = &sample.events[usize::from(event.key.sub_step)];
         assert_eq!(event.midi, project.midi_of(ev.pitch));
-        assert_eq!(event.velocity, ev.velocity);
-        assert_eq!(event.gate, ev.gate);
+        assert_eq!(event.velocity, ev.velocity.as_f32());
+        assert_eq!(event.gate, ev.gate.as_f32());
     }
     let source_event = event_by_key(
         &project,
@@ -186,13 +187,13 @@ fn incoming_chord_gates_keep_true_onset_and_independent_voice_lengths() {
     *events = vec![note(0, 0, 1.0).with_chord(vec![
         ChordTone {
             pitch: Pitch::degree(3),
-            velocity: 0.6,
-            gate: 7.5,
+            velocity: Velocity::new(0.6).unwrap(),
+            gate: NoteGate::new(7.5).unwrap(),
         },
         ChordTone {
             pitch: Pitch::degree(5),
-            velocity: 0.3,
-            gate: 16.0,
+            velocity: Velocity::new(0.3).unwrap(),
+            gate: NoteGate::new(16.0).unwrap(),
         },
     ])];
     project.lanes[1].placements[0].length_steps = 16;
@@ -262,8 +263,8 @@ fn local_override_replaces_one_occurrence_and_inspection_marks_displaced_sources
             27,
             vec![note(27, 0, 12.0).with_chord(vec![ChordTone {
                 pitch: Pitch::degree(8),
-                velocity: 0.9,
-                gate: 9.0,
+                velocity: Velocity::new(0.9).unwrap(),
+                gate: NoteGate::new(9.0).unwrap(),
             }])],
         ));
     let compiled = project.compile().unwrap();
@@ -393,8 +394,8 @@ fn event_navigation_reaches_individual_chord_voices_across_silent_gaps() {
     };
     *events = vec![note(0, 0, 1.0).with_chord(vec![ChordTone {
         pitch: Pitch::degree(5),
-        velocity: 0.7,
-        gate: 1.0,
+        velocity: Velocity::new(0.7).unwrap(),
+        gate: NoteGate::new(1.0).unwrap(),
     }])];
     let compiled = project.compile().unwrap();
     let cursor = |song_step, tone| EventCursor {
@@ -498,8 +499,8 @@ fn dense_supported_view_and_invalid_requests_are_bounded_without_silent_truncati
         (1..=5)
             .map(|i| ChordTone {
                 pitch: Pitch::degree(i + 1),
-                velocity: 0.5,
-                gate: 16.0,
+                velocity: Velocity::new(0.5).unwrap(),
+                gate: NoteGate::new(16.0).unwrap(),
             })
             .collect(),
     );

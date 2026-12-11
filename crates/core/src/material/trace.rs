@@ -726,6 +726,7 @@ impl Project {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::{NoteGate, Velocity};
     use crate::material::{
         ArpMode, Edit, Item, Lane, LiveFlags, Modulation, Node, NodeBody, Placement, Section,
         SectionInstance, ValuePoint, ValueUnit,
@@ -758,18 +759,18 @@ mod tests {
             NodeBody::Notes {
                 length_steps: 4,
                 events: vec![NoteEvent::degree(0, 1)
-                    .with_velocity(0.8)
-                    .with_gate(4.0)
+                    .with_velocity(Velocity::new(0.8).unwrap())
+                    .with_gate(NoteGate::new(4.0).unwrap())
                     .with_chord(vec![
                         ChordTone {
                             pitch: Pitch::degree(3),
-                            velocity: 0.75,
-                            gate: 4.0,
+                            velocity: Velocity::new(0.75).unwrap(),
+                            gate: NoteGate::new(4.0).unwrap(),
                         },
                         ChordTone {
                             pitch: Pitch::degree(5),
-                            velocity: 0.70,
-                            gate: 4.0,
+                            velocity: Velocity::new(0.70).unwrap(),
+                            gate: NoteGate::new(4.0).unwrap(),
                         },
                     ])],
             },
@@ -881,18 +882,18 @@ mod tests {
             NodeBody::Notes {
                 length_steps: 4,
                 events: vec![NoteEvent::degree(0, 4)
-                    .with_velocity(0.85)
-                    .with_gate(4.0)
+                    .with_velocity(Velocity::new(0.85).unwrap())
+                    .with_gate(NoteGate::new(4.0).unwrap())
                     .with_chord(vec![
                         ChordTone {
                             pitch: Pitch::degree(6),
-                            velocity: 0.8,
-                            gate: 4.0,
+                            velocity: Velocity::new(0.8).unwrap(),
+                            gate: NoteGate::new(4.0).unwrap(),
                         },
                         ChordTone {
                             pitch: Pitch::degree(8),
-                            velocity: 0.75,
-                            gate: 4.0,
+                            velocity: Velocity::new(0.75).unwrap(),
+                            gate: NoteGate::new(4.0).unwrap(),
                         },
                     ])],
             },
@@ -1360,7 +1361,9 @@ mod tests {
             "Motif",
             NodeBody::Notes {
                 length_steps: 4,
-                events: vec![NoteEvent::degree(0, 1).with_velocity(0.8).with_gate(1.0)],
+                events: vec![NoteEvent::degree(0, 1)
+                    .with_velocity(Velocity::new(0.8).unwrap())
+                    .with_gate(NoteGate::new(1.0).unwrap())],
             },
         ));
         p2.nodes.push(Node::named(
@@ -1405,7 +1408,9 @@ mod tests {
             "LeadBase",
             NodeBody::Notes {
                 length_steps: 4,
-                events: vec![NoteEvent::degree(0, 1).with_velocity(0.8).with_gate(1.0)],
+                events: vec![NoteEvent::degree(0, 1)
+                    .with_velocity(Velocity::new(0.8).unwrap())
+                    .with_gate(NoteGate::new(1.0).unwrap())],
             },
         ));
         p2.harmony = Some(2);
@@ -1503,7 +1508,9 @@ mod tests {
             Edit::SetException {
                 placement: 101,
                 step: 3,
-                events: Some(vec![NoteEvent::midi(3, 76).with_velocity(0.9)]),
+                events: Some(vec![
+                    NoteEvent::midi(3, 76).with_velocity(Velocity::new(0.9).unwrap())
+                ]),
             },
         ])
         .unwrap();
@@ -1537,7 +1544,10 @@ mod tests {
             NodeBody::Notes {
                 length_steps: 4,
                 events: (0..4u32)
-                    .map(|s| NoteEvent::degree(s, (s + 1) as i16).with_velocity(0.8))
+                    .map(|s| {
+                        NoteEvent::degree(s, (s + 1) as i16)
+                            .with_velocity(Velocity::new(0.8).unwrap())
+                    })
                     .collect(),
             },
         ));
@@ -1549,7 +1559,7 @@ mod tests {
                 base: 1,
                 changes: vec![StepChange::events(
                     1,
-                    vec![NoteEvent::degree(1, 7).with_velocity(0.9)],
+                    vec![NoteEvent::degree(1, 7).with_velocity(Velocity::new(0.9).unwrap())],
                 )],
             },
         ));

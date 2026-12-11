@@ -11,6 +11,7 @@
 use crate::view::{ComposeContinuationView, ComposePetalView, GhostNoteView};
 use crate::{App, EditScope, Outcome};
 use anyhow::{bail, ensure, Context, Result};
+use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::material::{Edit, Id, NodeBody, NodeValue};
 use cadence_core::music::{
     analyze_chord, format_tick_duration, key_prefers_flats, note_name_in_key, step_midi_in_scale,
@@ -137,8 +138,7 @@ pub fn event_start_tick(ev: &NoteEvent) -> u32 {
 
 #[inline]
 pub fn event_dur_ticks(ev: &NoteEvent) -> u32 {
-    ((ev.gate.clamp(MIN_GATE_STEPS, MAX_GATE_STEPS) * TICKS_PER_STEP as f32).round() as u32)
-        .max(MIN_PHRASE_DUR_TICKS)
+    ((ev.gate.as_f32() * TICKS_PER_STEP as f32).round() as u32).max(MIN_PHRASE_DUR_TICKS)
 }
 
 #[inline]
@@ -259,9 +259,11 @@ pub fn carve_event_window(events: &[NoteEvent], win_start: u32, win_end: u32) ->
             let trimmed_dur = win_start.saturating_sub(st);
             if trimmed_dur >= MIN_PHRASE_DUR_TICKS {
                 let mut trimmed = ev.clone();
-                trimmed.gate = ticks_to_gate(trimmed_dur);
+                trimmed.gate = NoteGate::clamped(ticks_to_gate(trimmed_dur));
                 for tone in &mut trimmed.chord {
-                    tone.gate = tone.gate.min(trimmed.gate);
+                    if tone.gate > trimmed.gate {
+                        tone.gate = trimmed.gate;
+                    }
                 }
                 out.push(trimmed);
             }
@@ -351,8 +353,8 @@ impl App {
         let primary_midi = pitches.first().copied().unwrap_or(60);
         let mut ev = NoteEvent::note(step, self.pitch_for_midi(primary_midi))
             .with_offset(offset)
-            .with_velocity(velocity.clamp(0.05, 1.0))
-            .with_gate(gate.clamp(MIN_GATE_STEPS, MAX_GATE_STEPS));
+            .with_velocity(Velocity::clamped(velocity.max(0.05)))
+            .with_gate(NoteGate::clamped(gate));
         ev.chord = pitches
             .iter()
             .skip(1)
@@ -685,7 +687,7 @@ impl App {
             // when chaining forward so `u` from step 0 writes cleanly onto step 1.
             let slot_advance = if same_step_count == 1
                 && st.is_multiple_of(TICKS_PER_STEP)
-                && (ev.gate - DEFAULT_GATE).abs() < 0.02
+                && (ev.gate.as_f32() - DEFAULT_GATE).abs() < 0.02
             {
                 TICKS_PER_STEP
             } else {
@@ -696,7 +698,7 @@ impl App {
             if p.is_empty() {
                 p.push(fallback_midi);
             }
-            (next_tick, p, ev.velocity)
+            (next_tick, p, ev.velocity.as_f32())
         } else {
             (cursor_tick, vec![fallback_midi], DEFAULT_VELOCITY)
         };
@@ -861,7 +863,7 @@ impl App {
                 sub_step,
                 sub_offset,
                 &sub_pitches,
-                target.velocity,
+                target.velocity.as_f32(),
                 ticks_to_gate(sub_dur),
             );
             sub_ev.probability = target.probability;
@@ -886,7 +888,7 @@ impl App {
             format!("Split span into ÷{divisor} tuplet"),
         )?;
         if let Some(&first_m) = orig_pitches.first() {
-            self.attach_note_audition(&mut out, first_m, target.velocity);
+            self.attach_note_audition(&mut out, first_m, target.velocity.as_f32());
         }
         Ok(out)
     }
@@ -915,9 +917,9 @@ impl App {
             .saturating_sub(cur_start)
             .clamp(MIN_PHRASE_DUR_TICKS, total_ticks);
         let merged_gate = ticks_to_gate(merged_ticks);
-        cur.gate = merged_gate;
+        cur.gate = NoteGate::new(merged_gate)?;
         for tone in &mut cur.chord {
-            tone.gate = merged_gate;
+            tone.gate = cur.gate;
         }
         let cur_step = cur.step as usize;
 
@@ -992,8 +994,8 @@ impl App {
             let root_midi = resolve_voicing_root_midi(&cur_pitches, fallback_midi);
             let next_pitches =
                 build_voiced_pitches(&cur_pitches, root_midi, key_root, &scale_vec, op);
-            let vel = events[idx].velocity;
-            let gate = events[idx].gate;
+            let vel = events[idx].velocity.as_f32();
+            let gate = events[idx].gate.as_f32();
             let mut replacement = self.build_note_event_from_midis(
                 events[idx].step,
                 events[idx].offset,
@@ -1066,8 +1068,8 @@ impl App {
             return Ok(Outcome::default());
         };
         let after_lbl = format_pitches_preview_in_key(&transformed, prefers_flats);
-        let vel = events[idx].velocity;
-        let gate = events[idx].gate;
+        let vel = events[idx].velocity.as_f32();
+        let gate = events[idx].gate.as_f32();
         let mut replacement = self.build_note_event_from_midis(
             events[idx].step,
             events[idx].offset,

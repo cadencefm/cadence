@@ -2,6 +2,7 @@
 //! unified Rack preset loading, zone presets, Filter Groove bank browsing/forking/saving,
 //! missing-asset resilience, and factory kit audio integrity.
 use crate::common;
+use cadence_core::domain::{NoteGate, Velocity};
 
 use cadence_app::{
     authoring::DraftField,
@@ -599,8 +600,8 @@ fn factory_sources_presets_samples_metadata_and_24khz_kit_audition_are_valid() {
         p.racks.push(Rack::voice(1, kit_id, rack));
         let hit = |step: u32, deg: i16, vel: f32| {
             NoteEvent::degree(step, deg)
-                .with_velocity(vel)
-                .with_gate(1.0)
+                .with_velocity(Velocity::new(vel).unwrap())
+                .with_gate(NoteGate::new(1.0).unwrap())
         };
         let events = vec![
             // Four-on-the-floor BD (36->1), SD (37->2), CH (42->7), CP (43->8), CB/CR (44->9), OH (46->11)

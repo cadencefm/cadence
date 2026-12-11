@@ -793,12 +793,12 @@ fn tb303_slide_legato_glides_under_max_shuffle_and_accent_barks_cleanly() {
     let ev0 = events.iter().find(|e| e.step == 0).expect("step 0 note");
     let ev1 = events.iter().find(|e| e.step == 1).expect("step 1 note");
     assert!(
-        ev0.gate > 1.45,
+        ev0.gate.as_f32() > 1.45,
         "slid 303 step gate must exceed 1.0 + max_swing, got {}",
         ev0.gate
     );
     assert!(
-        ev1.gate < 0.55,
+        ev1.gate.as_f32() < 0.55,
         "non-slid 303 step gate must stay < 0.55 to avoid accidental legato, got {}",
         ev1.gate
     );

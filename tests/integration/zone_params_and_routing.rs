@@ -3,6 +3,7 @@
 //! bus routing, `ParamRef::Send` modulation, and unified parameter operations.
 use cadence_app::view::{DeckView, GraphEdgeKind, GraphTarget};
 use cadence_app::{Action, App, ChainSite, ControlTarget, DeckKind, Detail, MemoryHostIo, RackTab};
+use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::dsp::EnvMode;
 use cadence_core::material::{
     Edit, Lane, LiveFlags, Modulation, Node, NodeBody, Placement, Project, TransformOp, ValuePoint,
@@ -79,8 +80,8 @@ fn synthetic_sample_data(frames: usize, sample_rate: u32, freq_hz: f32) -> Arc<S
 
 fn note_event(step: u32, degree: i16, velocity: f32, gate: f32) -> NoteEvent {
     NoteEvent::degree(step, degree)
-        .with_velocity(velocity)
-        .with_gate(gate)
+        .with_velocity(Velocity::new(velocity).unwrap())
+        .with_gate(NoteGate::new(gate).unwrap())
 }
 
 fn build_hybrid_kit_project(sample_rel: &str) -> Project {
@@ -520,7 +521,7 @@ fn zone_params_commands_macros_mods_plocks_midi_pruning_and_audio_diffs() {
         .unwrap();
     if let NodeBody::Notes { events, .. } = &mut sweep_proj.nodes[0].body {
         events.retain(|ev| ev.step == 0); // isolate BD so SMP doesn't overlap centered at step 8
-        events[0].gate = 14.0;
+        events[0].gate = NoteGate::new(14.0).unwrap();
     }
     let sweep_score = sweep_proj.compile().unwrap();
     let (_, sweep_audio) =
@@ -1375,7 +1376,7 @@ fn step_gate_reaches_64_step_ceiling_on_pointer_resize() {
     .unwrap();
     let node = app.node(node_id).unwrap();
     let gate = match &node.body {
-        NodeBody::Notes { events, .. } => events[0].gate,
+        NodeBody::Notes { events, .. } => events[0].gate.as_f32(),
         other => panic!("expected Notes, got {other:?}"),
     };
     assert!(

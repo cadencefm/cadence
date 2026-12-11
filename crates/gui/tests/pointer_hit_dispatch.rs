@@ -13,6 +13,7 @@ use cadence_app::view::{
     PatternContentView, PatternDeckView, RackLensVisualView, RackTab, SampleDeckView,
 };
 use cadence_app::{Action, App, FileDialogRequest, FileHubTab, GraphMode};
+use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::material::{Edit, Node, NodeBody, Project, ValuePoint, ValueUnit};
 use cadence_core::mixer::{
     EffectDevice, EffectKind, EffectParam, EqPatch, FilterPatch, OutParam, RackRef, RackRole,
@@ -621,8 +622,12 @@ fn pattern_rhythm_pad_velocity_gate_coalesced_drags_and_zoom_dispatch() {
                 NodeBody::Notes {
                     length_steps: 16,
                     events: vec![
-                        NoteEvent::midi(2, 60).with_velocity(0.60).with_gate(2.0),
-                        NoteEvent::midi(8, 67).with_velocity(0.75).with_gate(1.5),
+                        NoteEvent::midi(2, 60)
+                            .with_velocity(Velocity::new(0.60).unwrap())
+                            .with_gate(NoteGate::new(2.0).unwrap()),
+                        NoteEvent::midi(8, 67)
+                            .with_velocity(Velocity::new(0.75).unwrap())
+                            .with_gate(NoteGate::new(1.5).unwrap()),
                     ],
                 },
             ),
@@ -642,7 +647,7 @@ fn pattern_rhythm_pad_velocity_gate_coalesced_drags_and_zoom_dispatch() {
         else {
             panic!("expected notes node");
         };
-        (events[0].velocity, events[0].gate)
+        (events[0].velocity.as_f32(), events[0].gate.as_f32())
     };
     let (vel_before, gate_before) = read_note0(&app);
 
@@ -3215,15 +3220,15 @@ fn discrete_switch_single_click_folded_lane_group_drag_rigid_note_clamp_ghosts_a
                 cadence_core::music::NoteEvent {
                     step: 2,
                     pitch: cadence_core::music::Pitch::Midi(64),
-                    velocity: 0.8,
-                    gate: 0.8,
+                    velocity: Velocity::new(0.8).unwrap(),
+                    gate: NoteGate::new(0.8).unwrap(),
                     ..cadence_core::music::NoteEvent::default()
                 },
                 cadence_core::music::NoteEvent {
                     step: 6,
                     pitch: cadence_core::music::Pitch::Midi(67),
-                    velocity: 0.8,
-                    gate: 0.8,
+                    velocity: Velocity::new(0.8).unwrap(),
+                    gate: NoteGate::new(0.8).unwrap(),
                     ..cadence_core::music::NoteEvent::default()
                 },
             ],

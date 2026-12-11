@@ -1,6 +1,7 @@
 use crate::common::{demo_app, empty_app, hermetic_app_with_roots, write_synthetic_wav};
 use cadence_app::workflow::SoundChoice;
 use cadence_app::{authoring::DraftField, pointer::PointerOp, Action, App, PlacedSound};
+use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::{
     material::{ContextMode, NodeBody, PhaseMode, Project, VoiceSlots},
     mixer::{RackRef, RackRole},
@@ -611,7 +612,9 @@ fn action_new_honors_user_config_defaults_clears_overlays_and_supports_kit_place
         name: "EightOhEight".into(),
         sound: cadence_app::PlacedSound::New(SoundChoice::Preset("tr-808".into())),
         length_steps: 1,
-        events: vec![NoteEvent::degree(0, 0).with_velocity(0.9).with_gate(1.0)],
+        events: vec![NoteEvent::degree(0, 0)
+            .with_velocity(Velocity::new(0.9).unwrap())
+            .with_gate(NoteGate::new(1.0).unwrap())],
         start_step: 0,
         duration_steps: Some(16),
         phase: PhaseMode::Song,
@@ -657,7 +660,9 @@ fn action_new_honors_user_config_defaults_clears_overlays_and_supports_kit_place
         name: "DefaultPlaced".into(),
         sound: cadence_app::PlacedSound::New(SoundChoice::Template(RackTemplate::Synth)),
         length_steps: 1,
-        events: vec![NoteEvent::degree(0, 1).with_velocity(0.8).with_gate(1.0)],
+        events: vec![NoteEvent::degree(0, 1)
+            .with_velocity(Velocity::new(0.8).unwrap())
+            .with_gate(NoteGate::new(1.0).unwrap())],
         start_step: 0,
         duration_steps: Some(16),
         phase: PhaseMode::Song,
@@ -678,7 +683,9 @@ fn action_new_honors_user_config_defaults_clears_overlays_and_supports_kit_place
             name: "BadScale".into(),
             sound: cadence_app::PlacedSound::New(SoundChoice::Template(RackTemplate::Synth)),
             length_steps: 1,
-            events: vec![NoteEvent::degree(0, 1).with_velocity(0.9).with_gate(1.0)],
+            events: vec![NoteEvent::degree(0, 1)
+                .with_velocity(Velocity::new(0.9).unwrap())
+                .with_gate(NoteGate::new(1.0).unwrap())],
             start_step: 0,
             duration_steps: Some(16),
             phase: PhaseMode::Song,
@@ -694,7 +701,9 @@ fn action_new_honors_user_config_defaults_clears_overlays_and_supports_kit_place
         name: "ScaledPlaced".into(),
         sound: cadence_app::PlacedSound::New(SoundChoice::Template(RackTemplate::Synth)),
         length_steps: 1,
-        events: vec![NoteEvent::degree(0, 1).with_velocity(0.9).with_gate(1.0)],
+        events: vec![NoteEvent::degree(0, 1)
+            .with_velocity(Velocity::new(0.9).unwrap())
+            .with_gate(NoteGate::new(1.0).unwrap())],
         start_step: 0,
         duration_steps: Some(16),
         phase: PhaseMode::Song,

@@ -1,6 +1,7 @@
 //! Core musical primitives shared across material definitions, evaluation, and playback.
 //!
 //! Pure types only: notes, chord tones, step conditions, scales, pitch helpers, and end rules.
+use crate::domain::{NoteGate, Velocity};
 use anyhow::{bail, ensure, Context, Result};
 
 /// Exact rational quarter-note pulse resolution (`960 PPQ`: divisible by 2, 3, 4, 5, 6, 8, 10, 12, 16, 24, 32).
@@ -468,8 +469,8 @@ impl Pitch {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ChordTone {
     pub pitch: Pitch,
-    pub velocity: f32,
-    pub gate: f32,
+    pub velocity: Velocity,
+    pub gate: NoteGate,
 }
 
 /// One authored musical note event inside a `Notes` node, a `Variation` step change,
@@ -481,9 +482,9 @@ pub struct NoteEvent {
     pub offset: f32,
     pub pitch: Pitch,
     /// Normalized note velocity (`0.0..=1.0`, default `0.8`).
-    pub velocity: f32,
+    pub velocity: Velocity,
     /// Gate duration in 16th-note steps (`MIN_GATE_STEPS..=MAX_GATE_STEPS`, default `0.75`).
-    pub gate: f32,
+    pub gate: NoteGate,
     /// Pass condition (`turn:every`, default `StepCondition::ALWAYS`).
     pub condition: StepCondition,
     /// Deterministic trigger probability (`0.0..=1.0`, default `1.0`).
@@ -499,8 +500,8 @@ impl Default for NoteEvent {
             step: 0,
             offset: 0.0,
             pitch: Pitch::degree(1),
-            velocity: DEFAULT_VELOCITY,
-            gate: DEFAULT_GATE,
+            velocity: Velocity::DEFAULT,
+            gate: NoteGate::DEFAULT,
             condition: StepCondition::ALWAYS,
             probability: 1.0,
             retrigger: 1,
@@ -526,12 +527,12 @@ impl NoteEvent {
         Self::note(step, Pitch::Midi(midi))
     }
 
-    pub fn with_velocity(mut self, velocity: f32) -> Self {
+    pub fn with_velocity(mut self, velocity: Velocity) -> Self {
         self.velocity = velocity;
         self
     }
 
-    pub fn with_gate(mut self, gate: f32) -> Self {
+    pub fn with_gate(mut self, gate: NoteGate) -> Self {
         self.gate = gate;
         self
     }
@@ -1717,8 +1718,6 @@ pub fn validate_note_event(event: &NoteEvent) -> Result<()> {
         "Note sub-step offset must be finite and within [0.0, 1.0)"
     );
     event.pitch.validate("Note")?;
-    crate::domain::Velocity::new(event.velocity)?;
-    crate::domain::NoteGate::new(event.gate)?;
     ensure!(
         (1..=16).contains(&event.condition.every)
             && (1..=event.condition.every).contains(&event.condition.turn),
@@ -1740,8 +1739,6 @@ pub fn validate_note_event(event: &NoteEvent) -> Result<()> {
     );
     for tone in &event.chord {
         tone.pitch.validate("Chord tone")?;
-        crate::domain::Velocity::new(tone.velocity).context("Chord tone velocity invalid")?;
-        crate::domain::NoteGate::new(tone.gate).context("Chord tone gate invalid")?;
     }
     Ok(())
 }
@@ -1787,15 +1784,15 @@ mod tests {
             },
         )
         .with_offset(0.5)
-        .with_velocity(0.95)
-        .with_gate(2.0)
+        .with_velocity(Velocity::new(0.95).unwrap())
+        .with_gate(NoteGate::new(2.0).unwrap())
         .with_condition(StepCondition { turn: 2, every: 4 })
         .with_probability(0.6)
         .with_retrigger(3)
         .with_chord(vec![ChordTone {
             pitch: Pitch::degree(7),
-            velocity: 0.7,
-            gate: 1.5,
+            velocity: Velocity::new(0.7).unwrap(),
+            gate: NoteGate::new(1.5).unwrap(),
         }]);
         assert!(rich.validate().is_ok());
 
@@ -1820,7 +1817,7 @@ mod tests {
             .with_retrigger(9)
             .validate()
             .is_err());
-        assert!(NoteEvent::degree(0, 1).with_gate(0.01).validate().is_err());
+        assert!(NoteGate::new(0.01).is_err());
         assert!(NoteEvent::midi(0, 128).validate().is_err());
 
         let rest = StepChange::rest(3);

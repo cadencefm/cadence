@@ -1,5 +1,7 @@
 //! Selection, focus, the context deck and back navigation.
 use super::*;
+#[cfg(test)]
+use cadence_core::domain::{NoteGate, Velocity};
 
 impl App {
     pub(super) fn navigation(&self) -> Navigation {
@@ -1600,7 +1602,9 @@ mod tests {
                 events: Vec::new(),
             },
         ));
-        let filled = vec![NoteEvent::midi(0, 36).with_velocity(0.9).with_gate(0.5)];
+        let filled = vec![NoteEvent::midi(0, 36)
+            .with_velocity(Velocity::new(0.9).unwrap())
+            .with_gate(NoteGate::new(0.5).unwrap())];
         project.nodes.push(Node::named(
             nonempty_node_id,
             "Kick Groove",

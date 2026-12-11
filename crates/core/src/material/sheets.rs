@@ -16,6 +16,8 @@
 //! [`Project::sheets`] is the one place that decides this. The song compiler, the live
 //! compiler, playback projection and every view read what it returns.
 use super::{Edit, Id, Item, Lane, PhaseMode, Placement, Project, Section, SectionInstance};
+#[cfg(test)]
+use crate::domain::{NoteGate, Velocity};
 use std::borrow::Cow;
 
 /// The sheet a stretch of a lane comes from.
@@ -650,8 +652,8 @@ mod tests {
                 NodeBody::Notes {
                     length_steps: 1,
                     events: vec![NoteEvent::degree(0, degree)
-                        .with_velocity(0.8)
-                        .with_gate(0.5)],
+                        .with_velocity(Velocity::new(0.8).unwrap())
+                        .with_gate(NoteGate::new(0.5).unwrap())],
                 },
             ));
         }

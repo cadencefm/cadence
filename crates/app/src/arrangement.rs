@@ -533,8 +533,8 @@ impl App {
                                         format!("fixed {}", cadence_core::music::note_name(midi))
                                     }
                                 },
-                                ev.velocity * 100.0,
-                                ev.gate,
+                                ev.velocity.as_f32() * 100.0,
+                                ev.gate.as_f32(),
                                 if ev.chord.is_empty() {
                                     String::new()
                                 } else {

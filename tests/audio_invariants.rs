@@ -1,3 +1,4 @@
+use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::{
     assets::load_project_samples, dsp::lin_to_db_f64, mixer::LiveFlags, sampler::SampleLibrary,
     score::ScoreWindow,
@@ -347,16 +348,16 @@ fn synthetic_parity_project(sample_rel_path: Option<&str>) -> cadence_core::mate
     .into_iter()
     .map(|(step, deg, vel)| {
         NoteEvent::degree(step, deg)
-            .with_velocity(vel)
-            .with_gate(1.5)
+            .with_velocity(Velocity::new(vel).unwrap())
+            .with_gate(NoteGate::new(1.5).unwrap())
     })
     .collect();
     let smp_events: Vec<NoteEvent> = [2_u32, 6, 10, 14]
         .into_iter()
         .map(|step| {
             NoteEvent::degree(step, 1)
-                .with_velocity(0.85)
-                .with_gate(1.0)
+                .with_velocity(Velocity::new(0.85).unwrap())
+                .with_gate(NoteGate::new(1.0).unwrap())
         })
         .collect();
     p.nodes = vec![
@@ -486,7 +487,7 @@ fn same_host_render_is_sample_deterministic() {
     let mut mutated = project.clone();
     if let cadence_core::material::NodeBody::Notes { events, .. } = &mut mutated.nodes[0].body {
         if let Some(ev) = events.first_mut() {
-            ev.velocity = (ev.velocity - 0.05).max(0.05);
+            ev.velocity = Velocity::new((ev.velocity.as_f32() - 0.05).max(0.05)).unwrap();
         }
     }
     let compiled_mut = mutated.compile().unwrap();
@@ -723,7 +724,9 @@ fn equal_power_pan_law_preserves_stereo_power_across_synth_and_sampler() {
             "Hold",
             NodeBody::Notes {
                 length_steps: 4,
-                events: vec![NoteEvent::degree(0, 1).with_velocity(0.9).with_gate(4.0)],
+                events: vec![NoteEvent::degree(0, 1)
+                    .with_velocity(Velocity::new(0.9).unwrap())
+                    .with_gate(NoteGate::new(4.0).unwrap())],
             },
         ));
         let mut lane = Lane::new(1, "Pan", 1);
@@ -927,7 +930,11 @@ fn unity_master_and_limiter_ceiling_enforce_exact_dbfs_bounds() {
     p.root_midi = 60;
     p.master.out.gain = 1.0;
     let events: Vec<NoteEvent> = (0..16)
-        .map(|s| NoteEvent::degree(s, 1).with_velocity(1.0).with_gate(4.0))
+        .map(|s| {
+            NoteEvent::degree(s, 1)
+                .with_velocity(Velocity::MAX)
+                .with_gate(NoteGate::new(4.0).unwrap())
+        })
         .collect();
     p.nodes.push(Node::named(
         1,
@@ -1111,7 +1118,9 @@ fn rack_zone_velocity_split_gain_and_choke_invariants() {
         "Split",
         NodeBody::Notes {
             length_steps: 4,
-            events: vec![NoteEvent::degree(0, 1).with_velocity(0.5).with_gate(2.0)],
+            events: vec![NoteEvent::degree(0, 1)
+                .with_velocity(Velocity::new(0.5).unwrap())
+                .with_gate(NoteGate::new(2.0).unwrap())],
         },
     ));
     let mut lane = Lane::new(1, "Kit", 1);
@@ -1141,8 +1150,12 @@ fn rack_zone_velocity_split_gain_and_choke_invariants() {
     p.nodes[0].body = NodeBody::Notes {
         length_steps: 4,
         events: vec![
-            NoteEvent::degree(0, 1).with_velocity(0.8).with_gate(3.5),
-            NoteEvent::degree(1, 2).with_velocity(0.8).with_gate(0.25),
+            NoteEvent::degree(0, 1)
+                .with_velocity(Velocity::new(0.8).unwrap())
+                .with_gate(NoteGate::new(3.5).unwrap()),
+            NoteEvent::degree(1, 2)
+                .with_velocity(Velocity::new(0.8).unwrap())
+                .with_gate(NoteGate::new(0.25).unwrap()),
         ],
     };
     let choke_score = p.compile().unwrap();
@@ -1193,22 +1206,30 @@ fn mixed_meter_sections_and_sub_step_offsets_render_with_exact_timing() {
         NodeBody::Notes {
             length_steps: 16,
             events: vec![
-                NoteEvent::midi(0, 60).with_velocity(0.85).with_gate(0.3),
+                NoteEvent::midi(0, 60)
+                    .with_velocity(Velocity::new(0.85).unwrap())
+                    .with_gate(NoteGate::new(0.3).unwrap()),
                 NoteEvent::midi(0, 64)
                     .with_offset(1.0 / 3.0)
-                    .with_velocity(0.75)
-                    .with_gate(0.3),
+                    .with_velocity(Velocity::new(0.75).unwrap())
+                    .with_gate(NoteGate::new(0.3).unwrap()),
                 NoteEvent::midi(0, 67)
                     .with_offset(2.0 / 3.0)
-                    .with_velocity(0.80)
-                    .with_gate(0.3),
-                NoteEvent::midi(4, 62).with_velocity(0.82).with_gate(0.4),
+                    .with_velocity(Velocity::new(0.80).unwrap())
+                    .with_gate(NoteGate::new(0.3).unwrap()),
+                NoteEvent::midi(4, 62)
+                    .with_velocity(Velocity::new(0.82).unwrap())
+                    .with_gate(NoteGate::new(0.4).unwrap()),
                 NoteEvent::midi(4, 69)
                     .with_offset(0.5)
-                    .with_velocity(0.78)
-                    .with_gate(0.4),
-                NoteEvent::midi(8, 65).with_velocity(0.85).with_gate(0.75),
-                NoteEvent::midi(12, 67).with_velocity(0.82).with_gate(0.75),
+                    .with_velocity(Velocity::new(0.78).unwrap())
+                    .with_gate(NoteGate::new(0.4).unwrap()),
+                NoteEvent::midi(8, 65)
+                    .with_velocity(Velocity::new(0.85).unwrap())
+                    .with_gate(NoteGate::new(0.75).unwrap()),
+                NoteEvent::midi(12, 67)
+                    .with_velocity(Velocity::new(0.82).unwrap())
+                    .with_gate(NoteGate::new(0.75).unwrap()),
             ],
         },
     ));
@@ -1219,10 +1240,18 @@ fn mixed_meter_sections_and_sub_step_offsets_render_with_exact_timing() {
         NodeBody::Notes {
             length_steps: 14,
             events: vec![
-                NoteEvent::midi(0, 62).with_velocity(0.86).with_gate(0.5),
-                NoteEvent::midi(4, 65).with_velocity(0.82).with_gate(0.5),
-                NoteEvent::midi(8, 69).with_velocity(0.84).with_gate(0.5),
-                NoteEvent::midi(12, 72).with_velocity(0.88).with_gate(0.5),
+                NoteEvent::midi(0, 62)
+                    .with_velocity(Velocity::new(0.86).unwrap())
+                    .with_gate(NoteGate::new(0.5).unwrap()),
+                NoteEvent::midi(4, 65)
+                    .with_velocity(Velocity::new(0.82).unwrap())
+                    .with_gate(NoteGate::new(0.5).unwrap()),
+                NoteEvent::midi(8, 69)
+                    .with_velocity(Velocity::new(0.84).unwrap())
+                    .with_gate(NoteGate::new(0.5).unwrap()),
+                NoteEvent::midi(12, 72)
+                    .with_velocity(Velocity::new(0.88).unwrap())
+                    .with_gate(NoteGate::new(0.5).unwrap()),
             ],
         },
     ));
@@ -1233,8 +1262,12 @@ fn mixed_meter_sections_and_sub_step_offsets_render_with_exact_timing() {
         NodeBody::Notes {
             length_steps: 12,
             events: vec![
-                NoteEvent::midi(0, 60).with_velocity(0.88).with_gate(0.8),
-                NoteEvent::midi(6, 67).with_velocity(0.84).with_gate(0.8),
+                NoteEvent::midi(0, 60)
+                    .with_velocity(Velocity::new(0.88).unwrap())
+                    .with_gate(NoteGate::new(0.8).unwrap()),
+                NoteEvent::midi(6, 67)
+                    .with_velocity(Velocity::new(0.84).unwrap())
+                    .with_gate(NoteGate::new(0.8).unwrap()),
             ],
         },
     ));
@@ -1527,8 +1560,8 @@ fn factory_synth_drum_kits_satisfy_module_budgets_crash_acoustics_choke_and_mult
     let (rep_cr, mono_cr) = render_kit_events(
         rack_909,
         vec![NoteEvent::midi(0, drum_midi::CB_OR_CR)
-            .with_velocity(0.92)
-            .with_gate(1.0)],
+            .with_velocity(Velocity::new(0.92).unwrap())
+            .with_gate(NoteGate::new(1.0).unwrap())],
         16,
         sr_crash,
     );
@@ -1592,8 +1625,8 @@ fn factory_synth_drum_kits_satisfy_module_budgets_crash_acoustics_choke_and_mult
         let (_, open_mono) = render_kit_events(
             patch.clone(),
             vec![NoteEvent::midi(0, drum_midi::OH)
-                .with_velocity(0.90)
-                .with_gate(1.0)],
+                .with_velocity(Velocity::new(0.90).unwrap())
+                .with_gate(NoteGate::new(1.0).unwrap())],
             8,
             sr_choke,
         );
@@ -1601,11 +1634,11 @@ fn factory_synth_drum_kits_satisfy_module_budgets_crash_acoustics_choke_and_mult
             patch.clone(),
             vec![
                 NoteEvent::midi(0, drum_midi::OH)
-                    .with_velocity(0.90)
-                    .with_gate(1.0),
+                    .with_velocity(Velocity::new(0.90).unwrap())
+                    .with_gate(NoteGate::new(1.0).unwrap()),
                 NoteEvent::midi(1, drum_midi::CH)
-                    .with_velocity(0.85)
-                    .with_gate(0.5),
+                    .with_velocity(Velocity::new(0.85).unwrap())
+                    .with_gate(NoteGate::new(0.5).unwrap()),
             ],
             8,
             sr_choke,

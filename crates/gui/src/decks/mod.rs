@@ -294,6 +294,7 @@ mod tests {
     };
     use cadence_app::workflow::SoundChoice;
     use cadence_app::{Action, App, BrowserEntryView, BrowserView, FileHubTab, GraphMode};
+    use cadence_core::domain::{NoteGate, Velocity};
     use cadence_core::follow::FollowMode;
     use cadence_core::material::{
         Edit, Node, NodeBody, Project, TransformOp, ValuePoint, ValueUnit,
@@ -554,8 +555,12 @@ mod tests {
                     NodeBody::Notes {
                         length_steps: 16,
                         events: vec![
-                            NoteEvent::midi(0, 60).with_velocity(0.85).with_gate(3.0),
-                            NoteEvent::midi(4, 67).with_velocity(0.75).with_gate(2.0),
+                            NoteEvent::midi(0, 60)
+                                .with_velocity(Velocity::new(0.85).unwrap())
+                                .with_gate(NoteGate::new(3.0).unwrap()),
+                            NoteEvent::midi(4, 67)
+                                .with_velocity(Velocity::new(0.75).unwrap())
+                                .with_gate(NoteGate::new(2.0).unwrap()),
                         ],
                     },
                 ),

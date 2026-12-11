@@ -1,6 +1,7 @@
 use super::*;
 use crate::audio::engine::Engine;
 use crate::audio::shared::Shared;
+use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::dsp::{resample_stereo, EnvMode};
 use cadence_core::material::{
     Lane, Modulation, Node, NodeBody, Placement, Project, TransformOp, ValuePoint, ValueUnit,
@@ -22,8 +23,8 @@ use std::time::{Duration, Instant};
 
 fn note(step: u32, degree: i16) -> NoteEvent {
     NoteEvent::degree(step, degree)
-        .with_velocity(0.85)
-        .with_gate(0.5)
+        .with_velocity(Velocity::new(0.85).unwrap())
+        .with_gate(NoteGate::new(0.5).unwrap())
 }
 
 fn all_notes(len: u32, degree: i16) -> Vec<NoteEvent> {
@@ -248,16 +249,16 @@ fn polyphonic_chords_and_channel_send_delay_render_cleanly() {
                 degree: 3,
                 accidental: 0,
             },
-            velocity: 0.7,
-            gate: 0.5,
+            velocity: Velocity::new(0.7).unwrap(),
+            gate: NoteGate::new(0.5).unwrap(),
         },
         ChordTone {
             pitch: cadence_core::music::Pitch::Degree {
                 degree: 5,
                 accidental: 0,
             },
-            velocity: 0.7,
-            gate: 0.5,
+            velocity: Velocity::new(0.7).unwrap(),
+            gate: NoteGate::new(0.5).unwrap(),
         },
     ]);
     let mut p = rack_project(4, vec![chord_step], RackPatch::default_synth());
@@ -567,7 +568,7 @@ fn acid_303_accent_and_percussion_rack_with_hat_choke_render_cleanly() {
         flt.vel_amount = 2.8;
     }
     let render_single = |vel: f32| -> f64 {
-        let s = note(0, 1).with_velocity(vel);
+        let s = note(0, 1).with_velocity(Velocity::new(vel).unwrap());
         let p = rack_project(4, vec![s], acid.clone());
         let score = p.compile().unwrap();
         let report = render_measure_report(&score, Vec::new(), 1, 24_000).unwrap();
@@ -770,7 +771,9 @@ fn unity_master_output_has_no_hidden_tanh_attenuation() {
     p.bars = cadence_core::domain::BarCount::new(1).unwrap();
     p.root_midi = 60;
     p.master.out.gain = 1.0;
-    let hit = note(0, 1).with_velocity(1.0).with_gate(4.0);
+    let hit = note(0, 1)
+        .with_velocity(Velocity::MAX)
+        .with_gate(NoteGate::new(4.0).unwrap());
     p.nodes.push(Node::named(
         1,
         "Hit",
@@ -866,7 +869,9 @@ fn multizone_rack_survives_live_edit_unclamped_gain_choke_and_filter_isolation()
     p.root_midi = 60;
     p.master.out.gain = 1.0;
     p.racks.push(Rack::voice(10, "Kit", kit));
-    let hit = note(0, 1).with_velocity(1.0).with_gate(4.0);
+    let hit = note(0, 1)
+        .with_velocity(Velocity::MAX)
+        .with_gate(NoteGate::new(4.0).unwrap());
     p.nodes.push(Node::named(
         1,
         "Trig",
@@ -1094,7 +1099,9 @@ fn sampler_forward_loop_xfade_zero_loop_end_pingpong_and_long_oneshot() {
     p.bars = cadence_core::domain::BarCount::new(2).unwrap();
     p.root_midi = 60;
     p.master.out.gain = 1.0;
-    let hit = note(0, 1).with_velocity(1.0).with_gate(8.0);
+    let hit = note(0, 1)
+        .with_velocity(Velocity::MAX)
+        .with_gate(NoteGate::new(8.0).unwrap());
     p.nodes.push(Node::named(
         1,
         "Hold",
@@ -1328,7 +1335,11 @@ fn render_report_records_float_rack_headroom_and_compressor_limiter_gr_stats() {
     }];
     // Loud hit on bar 1 only, followed by >2.5s of quiet/silence so 1.5s live hold decays!
     let events: Vec<NoteEvent> = (0..4u32)
-        .map(|step| NoteEvent::degree(step, 1).with_velocity(1.0).with_gate(0.9))
+        .map(|step| {
+            NoteEvent::degree(step, 1)
+                .with_velocity(Velocity::MAX)
+                .with_gate(NoteGate::new(0.9).unwrap())
+        })
         .collect();
     p.nodes.push(Node::named(
         1,
@@ -3271,7 +3282,9 @@ fn rack_bus_wide_open_cutoff_bypasses_svf_at_all_sample_rates() {
         };
 
         let render_rms = |rack_cutoff: f32| -> (f64, bool) {
-            let held = NoteEvent::degree(0, 1).with_velocity(1.0).with_gate(1.0);
+            let held = NoteEvent::degree(0, 1)
+                .with_velocity(Velocity::MAX)
+                .with_gate(NoteGate::new(1.0).unwrap());
             let mut p = rack_project(1, vec![held], make_rack(rack_cutoff));
             p.bars = cadence_core::domain::BarCount::new(1).unwrap();
             p.lanes[0].placements[0].length_steps = 16;
@@ -3334,8 +3347,8 @@ fn mono_portamento_glides_across_detached_rests_after_voice_retirement_and_clear
     env.sustain = 0.8;
     env.release_ms = 15.0;
 
-    let n1 = note(0, 1).with_gate(0.25);
-    let n2 = note(8, 8).with_gate(0.75); // +1 octave above degree 1
+    let n1 = note(0, 1).with_gate(NoteGate::new(0.25).unwrap());
+    let n2 = note(8, 8).with_gate(NoteGate::new(0.75).unwrap()); // +1 octave above degree 1
     let score = rack_project(16, vec![n1, n2], rack).compile().unwrap();
     let shared = Shared::new_arc();
     shared.playing.store(true, Ordering::Release);
@@ -4491,7 +4504,9 @@ fn dry_track_waveform_captures_active_rack_audio_and_zeroes_during_rests() {
 
     // Step 0 plays a short staccato note (0.4 steps = 50 ms at 120 BPM + 10 ms release),
     // followed by 7.6 steps (~950 ms) of silence.
-    let staccato = NoteEvent::degree(0, -7).with_velocity(1.0).with_gate(0.4);
+    let staccato = NoteEvent::degree(0, -7)
+        .with_velocity(Velocity::MAX)
+        .with_gate(NoteGate::new(0.4).unwrap());
     let mut proj = rack_project(8, vec![staccato], bass_rack);
     proj.racks
         .push(Rack::voice(2, "Idle Rack", RackPatch::default_synth()));
@@ -4691,14 +4706,22 @@ fn section_tempo_map_shifts_onsets_and_updates_synced_delay_and_lfo_zero_alloc()
     // 1. Offline WAV schedule & frame timing across 120 -> 150 BPM section boundary
     //    (including downbeats AND a fractional sub-step offset inside the 150 BPM bar).
     let onset_events = vec![
-        note(0, 1).with_velocity(0.95).with_gate(0.2),
-        note(4, 1).with_velocity(0.95).with_gate(0.2),
-        note(16, 1).with_velocity(0.95).with_gate(0.2),
-        note(20, 1).with_velocity(0.95).with_gate(0.2),
+        note(0, 1)
+            .with_velocity(Velocity::new(0.95).unwrap())
+            .with_gate(NoteGate::new(0.2).unwrap()),
+        note(4, 1)
+            .with_velocity(Velocity::new(0.95).unwrap())
+            .with_gate(NoteGate::new(0.2).unwrap()),
+        note(16, 1)
+            .with_velocity(Velocity::new(0.95).unwrap())
+            .with_gate(NoteGate::new(0.2).unwrap()),
+        note(20, 1)
+            .with_velocity(Velocity::new(0.95).unwrap())
+            .with_gate(NoteGate::new(0.2).unwrap()),
         note(24, 1)
             .with_offset(0.5)
-            .with_velocity(0.95)
-            .with_gate(0.2),
+            .with_velocity(Velocity::new(0.95).unwrap())
+            .with_gate(NoteGate::new(0.2).unwrap()),
     ];
     let mut onset_proj = rack_project(32, onset_events, perc_rack.clone());
     onset_proj.sections.push(fast_section.clone());
@@ -4753,8 +4776,12 @@ fn section_tempo_map_shifts_onsets_and_updates_synced_delay_and_lfo_zero_alloc()
     // 2. Tempo-synced Delay (100% wet, 2-step echo) updates tap time from 4000 -> 3200 frames
     //    across the 120 -> 150 BPM boundary with zero RT heap allocations!
     let delay_events = vec![
-        note(0, 1).with_velocity(0.95).with_gate(0.2), // frame 0 -> 120 BPM 2-step echo at 4_000
-        note(18, 1).with_velocity(0.95).with_gate(0.2), // frame 35_200 -> 150 BPM 2-step echo at 38_400 (not 39_200!)
+        note(0, 1)
+            .with_velocity(Velocity::new(0.95).unwrap())
+            .with_gate(NoteGate::new(0.2).unwrap()), // frame 0 -> 120 BPM 2-step echo at 4_000
+        note(18, 1)
+            .with_velocity(Velocity::new(0.95).unwrap())
+            .with_gate(NoteGate::new(0.2).unwrap()), // frame 35_200 -> 150 BPM 2-step echo at 38_400 (not 39_200!)
     ];
     let mut delay_proj = rack_project(32, delay_events, perc_rack);
     delay_proj.racks[0].chain.push(EffectDevice {
@@ -4886,7 +4913,9 @@ fn section_tempo_map_shifts_onsets_and_updates_synced_delay_and_lfo_zero_alloc()
         resonance: 0.0,
         panel_pins: Vec::new(),
     };
-    let held_note = note(0, 1).with_velocity(1.0).with_gate(32.0);
+    let held_note = note(0, 1)
+        .with_velocity(Velocity::MAX)
+        .with_gate(NoteGate::new(32.0).unwrap());
     let mut lfo_proj = rack_project(32, vec![held_note], lfo_rack);
     lfo_proj.sections.push(fast_section);
     lfo_proj.instances.push(SectionInstance::new(1, 1, 16));
@@ -5008,11 +5037,11 @@ fn lane_triggered_sidechain_duck_triggers_only_from_source_lane_on_shared_instru
             NodeBody::Notes {
                 length_steps: 16,
                 events: vec![
-                    NoteEvent::midi(0, drum_midi::BD).with_velocity(0.95),
-                    NoteEvent::midi(8, drum_midi::BD).with_velocity(0.95),
+                    NoteEvent::midi(0, drum_midi::BD).with_velocity(Velocity::new(0.95).unwrap()),
+                    NoteEvent::midi(8, drum_midi::BD).with_velocity(Velocity::new(0.95).unwrap()),
                     NoteEvent::midi(14, drum_midi::BD)
                         .with_offset(0.5)
-                        .with_velocity(0.95),
+                        .with_velocity(Velocity::new(0.95).unwrap()),
                 ],
             },
         ),
@@ -5022,8 +5051,8 @@ fn lane_triggered_sidechain_duck_triggers_only_from_source_lane_on_shared_instru
             NodeBody::Notes {
                 length_steps: 16,
                 events: vec![
-                    NoteEvent::midi(4, drum_midi::CH).with_velocity(0.9),
-                    NoteEvent::midi(12, drum_midi::CH).with_velocity(0.9),
+                    NoteEvent::midi(4, drum_midi::CH).with_velocity(Velocity::new(0.9).unwrap()),
+                    NoteEvent::midi(12, drum_midi::CH).with_velocity(Velocity::new(0.9).unwrap()),
                 ],
             },
         ),
@@ -5032,7 +5061,9 @@ fn lane_triggered_sidechain_duck_triggers_only_from_source_lane_on_shared_instru
             "PadHold",
             NodeBody::Notes {
                 length_steps: 16,
-                events: vec![NoteEvent::midi(0, 60).with_velocity(1.0).with_gate(16.0)],
+                events: vec![NoteEvent::midi(0, 60)
+                    .with_velocity(Velocity::MAX)
+                    .with_gate(NoteGate::new(16.0).unwrap())],
             },
         ),
     ];
@@ -5995,8 +6026,12 @@ fn rack_zone_mute_and_solo_isolate_kit_voices_and_release_ringing_notes() {
         NodeBody::Notes {
             length_steps: 16,
             events: vec![
-                NoteEvent::midi(0, 36).with_velocity(0.9).with_gate(0.5),
-                NoteEvent::midi(4, 37).with_velocity(0.9).with_gate(0.5),
+                NoteEvent::midi(0, 36)
+                    .with_velocity(Velocity::new(0.9).unwrap())
+                    .with_gate(NoteGate::new(0.5).unwrap()),
+                NoteEvent::midi(4, 37)
+                    .with_velocity(Velocity::new(0.9).unwrap())
+                    .with_gate(NoteGate::new(0.5).unwrap()),
             ],
         },
     ));

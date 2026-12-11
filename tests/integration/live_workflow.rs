@@ -1,5 +1,6 @@
 //! Performing over the arrangement through the real application session.
 use cadence_app::{Action, App, KeyStep, StageChoice};
+use cadence_core::domain::Velocity;
 use cadence_core::{
     material::{
         Boundary, Edit, EditTiming, Id, Launchable, LiveFlags, Node, NodeBody, PhaseMode, Project,
@@ -478,7 +479,7 @@ fn scripted_live_performance_lands_on_planned_bars_and_replays_deterministically
     let drive_id = fixture.max_id() + 1;
     let drive_events: Vec<NoteEvent> = (0..16u32)
         .step_by(2)
-        .map(|step| NoteEvent::degree(step, 1).with_velocity(0.9))
+        .map(|step| NoteEvent::degree(step, 1).with_velocity(Velocity::new(0.9).unwrap()))
         .collect();
     fixture.nodes.push(Node::named(
         drive_id,

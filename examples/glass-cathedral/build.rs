@@ -13,6 +13,7 @@
 
 use anyhow::Result;
 use cadence_core::assets::load_project_samples;
+use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::dsp::lin_to_db_f64;
 use cadence_core::macros::{MacroBinding, MacroControl};
 use cadence_core::material::{
@@ -67,8 +68,8 @@ impl IdGen {
 
 fn note_ev(step: u32, degree: i16, velocity: f32, gate: f32) -> NoteEvent {
     NoteEvent::degree(step, degree)
-        .with_velocity(velocity)
-        .with_gate(gate)
+        .with_velocity(Velocity::clamped(velocity))
+        .with_gate(NoteGate::clamped(gate))
 }
 
 fn chord_ev(step: u32, degrees: &[i16], velocity: f32, gate: f32) -> NoteEvent {
@@ -77,8 +78,8 @@ fn chord_ev(step: u32, degrees: &[i16], velocity: f32, gate: f32) -> NoteEvent {
             .iter()
             .map(|&d| ChordTone {
                 pitch: Pitch::degree(d),
-                velocity,
-                gate,
+                velocity: Velocity::clamped(velocity),
+                gate: NoteGate::clamped(gate),
             })
             .collect(),
     )

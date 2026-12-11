@@ -1,6 +1,7 @@
 //! End-to-end integration tests for the Interactive Rack Zone Editor
 //! and Resampling / Bounce-to-Sampler (`Action::Zone*`, `Action::Bounce`, `execute_bounce_request`).
 use crate::common;
+use cadence_core::domain::{NoteGate, Velocity};
 
 use cadence::host::execute_bounce_request;
 use cadence_app::{
@@ -243,8 +244,8 @@ fn rack_zone_sample_loading_params_and_audio_effect() {
                     accidental: acc,
                 },
             )
-            .with_velocity(0.85)
-            .with_gate(1.0)
+            .with_velocity(Velocity::new(0.85).unwrap())
+            .with_gate(NoteGate::new(1.0).unwrap())
         })
         .collect();
     project.nodes.push(Node::named(

@@ -3,6 +3,7 @@ use cadence_app::{
     pointer::PointerOp, workflow::SoundChoice, Action, App, ArrangeView, ChainSite, DeckKind,
     EditScope, Focus, InspectionReport, PlacedSound, Workspace,
 };
+use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::{
     arrangement_view::EventKey,
     follow::FollowMode,
@@ -17,7 +18,7 @@ use cadence_core::{
 };
 
 fn step(degree: i16, gate: f32) -> Option<NoteEvent> {
-    Some(NoteEvent::degree(0, degree + 1).with_gate(gate))
+    Some(NoteEvent::degree(0, degree + 1).with_gate(NoteGate::new(gate).unwrap()))
 }
 fn step_deg(degree: i16) -> Option<NoteEvent> {
     step(degree, 0.75)
@@ -218,16 +219,16 @@ fn evaluated_navigation_has_step_chord_lane_and_page_semantics() {
                 degree: 3,
                 accidental: 0,
             },
-            velocity: 0.7,
-            gate: 1.0,
+            velocity: Velocity::new(0.7).unwrap(),
+            gate: NoteGate::new(1.0).unwrap(),
         },
         ChordTone {
             pitch: cadence_core::music::Pitch::Degree {
                 degree: 5,
                 accidental: 0,
             },
-            velocity: 0.6,
-            gate: 2.0,
+            velocity: Velocity::new(0.6).unwrap(),
+            gate: NoteGate::new(2.0).unwrap(),
         },
     ];
     let mut a = app(p);
@@ -330,7 +331,7 @@ fn local_follow_uses_occurrence_coordinates_and_pre_voice_note_values() {
     let mut p = project();
     p.lanes[0].placements[0].exceptions.push(StepChange {
         step: 27,
-        events: vec![NoteEvent::degree(27, 1).with_gate(3.0)],
+        events: vec![NoteEvent::degree(27, 1).with_gate(NoteGate::new(3.0).unwrap())],
     });
     let mut a = app(p);
     select(&mut a, key(43, 0));
@@ -370,7 +371,7 @@ fn incoming_tail_inspects_and_edits_its_owner_across_a_different_placement() {
     p.lanes[0].voice.transpose = None;
     p.nodes[0].body = NodeBody::Notes {
         length_steps: 16,
-        events: vec![NoteEvent::degree(15, 1).with_gate(8.0)],
+        events: vec![NoteEvent::degree(15, 1).with_gate(NoteGate::new(8.0).unwrap())],
     };
     p.nodes.push(Node::named(
         5,
@@ -598,7 +599,9 @@ fn a_new_lane_can_play_an_instrument_that_another_lane_already_plays() {
         name: "Clap".into(),
         sound: PlacedSound::Rack(kit),
         length_steps: 1,
-        events: vec![NoteEvent::degree(0, 1).with_velocity(0.8).with_gate(0.75)],
+        events: vec![NoteEvent::degree(0, 1)
+            .with_velocity(Velocity::new(0.8).unwrap())
+            .with_gate(NoteGate::new(0.75).unwrap())],
         start_step: 0,
         duration_steps: None,
         phase: PhaseMode::Song,
@@ -665,7 +668,9 @@ fn a_placement_local_edit_says_it_changed_only_that_placement() {
         edit: Edit::SetException {
             placement,
             step: 2,
-            events: Some(vec![NoteEvent::degree(2, 4).with_gate(0.5)]),
+            events: Some(vec![
+                NoteEvent::degree(2, 4).with_gate(NoteGate::new(0.5).unwrap())
+            ]),
         },
     })
     .unwrap();

@@ -1,6 +1,5 @@
 //! Live CPAL audio device runtime, RT-safe callback watchdog/circuit breaker,
 //! explicit device/rate/buffer selection, hot-plug detection, and silent fallback clock.
-#[cfg(feature = "audio")]
 use super::engine::resolve_reconfigure_start_step;
 use super::engine::Engine;
 #[cfg(feature = "audio")]
@@ -8,6 +7,9 @@ use super::input::{build_input_stream_for_format, resolve_input_stream};
 use super::input::{process_input_slice, InputMeterState};
 use super::shared::*;
 use super::*;
+#[cfg(feature = "audio")]
+#[cfg(test)]
+use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::dsp::{
     decay_factor_secs, hann_fade_out, one_pole_alpha_secs, sanitize_bpm, sanitize_clamp_f32,
     sanitize_sample, smooth_step_f64, stereo_mid_f32, AUDIO_SUB_BLOCK_FRAMES,
@@ -2245,7 +2247,11 @@ mod effect_meter_tests {
             }),
         });
         let events: Vec<NoteEvent> = (0..16u32)
-            .map(|step| NoteEvent::degree(step, 1).with_velocity(1.0).with_gate(0.9))
+            .map(|step| {
+                NoteEvent::degree(step, 1)
+                    .with_velocity(Velocity::MAX)
+                    .with_gate(NoteGate::new(0.9).unwrap())
+            })
             .collect();
         p.nodes.push(Node::named(
             1,

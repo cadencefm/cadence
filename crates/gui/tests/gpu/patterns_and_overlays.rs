@@ -10,6 +10,7 @@ use cadence_app::{
     SongPropRow,
 };
 use cadence_core::config::ThemeId;
+use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::material::{
     Boundary, ContextMode, EditTiming, NodeBody, PhaseMode, Project, TransformOp, ValuePoint,
     ValueUnit, VoiceSlots,
@@ -58,20 +59,24 @@ fn gpu_renders_patterns_edit_mode_jam_and_overlays() {
             body: NodeBody::Notes {
                 length_steps: 16,
                 events: vec![
-                    NoteEvent::midi(0, 60).with_velocity(0.92).with_gate(0.5),
+                    NoteEvent::midi(0, 60)
+                        .with_velocity(Velocity::new(0.92).unwrap())
+                        .with_gate(NoteGate::new(0.5).unwrap()),
                     NoteEvent::midi(0, 64)
                         .with_offset(0.5)
-                        .with_velocity(0.76)
-                        .with_gate(0.45),
+                        .with_velocity(Velocity::new(0.76).unwrap())
+                        .with_gate(NoteGate::new(0.45).unwrap()),
                     NoteEvent::midi(4, 67)
-                        .with_velocity(0.84)
-                        .with_gate(0.75)
+                        .with_velocity(Velocity::new(0.84).unwrap())
+                        .with_gate(NoteGate::new(0.75).unwrap())
                         .with_probability(0.65),
                     NoteEvent::midi(8, 72)
-                        .with_velocity(0.90)
-                        .with_gate(1.0)
+                        .with_velocity(Velocity::new(0.90).unwrap())
+                        .with_gate(NoteGate::new(1.0).unwrap())
                         .with_retrigger(3),
-                    NoteEvent::midi(12, 65).with_velocity(0.80).with_gate(1.0),
+                    NoteEvent::midi(12, 65)
+                        .with_velocity(Velocity::new(0.80).unwrap())
+                        .with_gate(NoteGate::new(1.0).unwrap()),
                 ],
             },
         })
@@ -101,13 +106,13 @@ fn gpu_renders_patterns_edit_mode_jam_and_overlays() {
         chord_events[0].chord = vec![
             ChordTone {
                 pitch: Pitch::degree(3),
-                velocity: 0.8,
-                gate: 2.75,
+                velocity: Velocity::new(0.8).unwrap(),
+                gate: NoteGate::new(2.75).unwrap(),
             },
             ChordTone {
                 pitch: Pitch::degree(5),
-                velocity: 0.8,
-                gate: 0.75,
+                velocity: Velocity::new(0.8).unwrap(),
+                gate: NoteGate::new(0.75).unwrap(),
             },
         ];
         app.apply(Action::CreateNode {
@@ -325,8 +330,8 @@ fn gpu_renders_patterns_edit_mode_jam_and_overlays() {
                     StepChange {
                         step: 2,
                         events: vec![NoteEvent::degree(0, 6)
-                            .with_velocity(0.92)
-                            .with_gate(1.0)
+                            .with_velocity(Velocity::new(0.92).unwrap())
+                            .with_gate(NoteGate::new(1.0).unwrap())
                             .with_probability(0.75)],
                     },
                     StepChange {

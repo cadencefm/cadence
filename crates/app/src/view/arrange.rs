@@ -1441,7 +1441,7 @@ pub fn compute_placement_density_bins(
                         let mut step_vel = 0.0_f32;
                         let mut voices = 0usize;
                         for ev in &ev_buf {
-                            step_vel = step_vel.max(ev.event.velocity);
+                            step_vel = step_vel.max(ev.event.velocity.as_f32());
                             voices += 1 + ev.event.chord.len();
                         }
                         let density =
@@ -1620,6 +1620,7 @@ fn instance_context_and_badges(
 #[cfg(test)]
 mod tests {
     use crate::{Action, App, ArrangeView};
+    use cadence_core::domain::NoteGate;
     use cadence_core::material::{
         Key, Lane, Launchable, Node, NodeBody, Placement, Project, Section, SectionInstance,
         ValuePoint, ValueUnit, VoiceSlots,
@@ -1649,20 +1650,20 @@ mod tests {
                 events: vec![
                     NoteEvent::note(0, Pitch::Midi(72))
                         .with_offset(0.0)
-                        .with_gate(0.33),
+                        .with_gate(NoteGate::new(0.33).unwrap()),
                     NoteEvent::note(0, Pitch::Midi(76))
                         .with_offset(1.0 / 3.0)
-                        .with_gate(0.33),
+                        .with_gate(NoteGate::new(0.33).unwrap()),
                     NoteEvent::note(0, Pitch::Midi(79))
                         .with_offset(2.0 / 3.0)
-                        .with_gate(0.33),
+                        .with_gate(NoteGate::new(0.33).unwrap()),
                     NoteEvent::note(1, Pitch::Midi(81)),
                     NoteEvent::note(3, Pitch::Midi(74))
                         .with_offset(0.0)
-                        .with_gate(0.5),
+                        .with_gate(NoteGate::new(0.5).unwrap()),
                     NoteEvent::note(3, Pitch::Midi(77))
                         .with_offset(0.5)
-                        .with_gate(0.5),
+                        .with_gate(NoteGate::new(0.5).unwrap()),
                 ],
             },
         ));
@@ -1713,13 +1714,13 @@ mod tests {
                 events: vec![
                     NoteEvent::note(0, Pitch::Midi(72))
                         .with_offset(0.0)
-                        .with_gate(0.33),
+                        .with_gate(NoteGate::new(0.33).unwrap()),
                     NoteEvent::note(0, Pitch::Midi(76))
                         .with_offset(1.0 / 3.0)
-                        .with_gate(0.33),
+                        .with_gate(NoteGate::new(0.33).unwrap()),
                     NoteEvent::note(0, Pitch::Midi(79))
                         .with_offset(2.0 / 3.0)
-                        .with_gate(0.33),
+                        .with_gate(NoteGate::new(0.33).unwrap()),
                     NoteEvent::note(1, Pitch::Midi(81)),
                 ],
             },

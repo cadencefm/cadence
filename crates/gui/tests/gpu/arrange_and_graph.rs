@@ -6,6 +6,7 @@ use crate::common::{
 use cadence_app::view::{CompositionEdgeKind, DeckView, GraphTarget};
 use cadence_app::workflow::SoundChoice;
 use cadence_app::{Action, App, ArrangeView, ChainSite, DeckKind, GraphMode, PlacedSound};
+use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::material::{
     Boundary, ConductorSlots, Edit, Item, Key, Lane, Launchable, Node, NodeBody, PhaseMode,
     Placement, Project, Section, SectionInstance, TransformOp, ValuePoint, ValueUnit, VoiceSlots,
@@ -75,27 +76,37 @@ fn gpu_renders_arrange_overview_roll_scrolloff_and_signal_graph_cables() {
             NodeBody::Notes {
                 length_steps: 8,
                 events: vec![
-                    NoteEvent::midi(0, 60).with_velocity(0.90).with_gate(0.75),
-                    NoteEvent::midi(1, 64).with_velocity(0.82).with_gate(0.45),
+                    NoteEvent::midi(0, 60)
+                        .with_velocity(Velocity::new(0.90).unwrap())
+                        .with_gate(NoteGate::new(0.75).unwrap()),
+                    NoteEvent::midi(1, 64)
+                        .with_velocity(Velocity::new(0.82).unwrap())
+                        .with_gate(NoteGate::new(0.45).unwrap()),
                     NoteEvent::midi(1, 67)
                         .with_offset(0.5)
-                        .with_velocity(0.78)
-                        .with_gate(0.45),
+                        .with_velocity(Velocity::new(0.78).unwrap())
+                        .with_gate(NoteGate::new(0.45).unwrap()),
                     NoteEvent::midi(2, 71)
-                        .with_velocity(0.88)
-                        .with_gate(0.9)
+                        .with_velocity(Velocity::new(0.88).unwrap())
+                        .with_gate(NoteGate::new(0.9).unwrap())
                         .with_retrigger(3),
-                    NoteEvent::midi(3, 67).with_velocity(0.80).with_gate(0.75),
-                    NoteEvent::midi(4, 69).with_velocity(0.85).with_gate(0.4),
+                    NoteEvent::midi(3, 67)
+                        .with_velocity(Velocity::new(0.80).unwrap())
+                        .with_gate(NoteGate::new(0.75).unwrap()),
+                    NoteEvent::midi(4, 69)
+                        .with_velocity(Velocity::new(0.85).unwrap())
+                        .with_gate(NoteGate::new(0.4).unwrap()),
                     NoteEvent::midi(4, 72)
                         .with_offset(0.33)
-                        .with_velocity(0.82)
-                        .with_gate(0.4),
+                        .with_velocity(Velocity::new(0.82).unwrap())
+                        .with_gate(NoteGate::new(0.4).unwrap()),
                     NoteEvent::midi(4, 76)
                         .with_offset(0.66)
-                        .with_velocity(0.86)
-                        .with_gate(0.4),
-                    NoteEvent::midi(6, 64).with_velocity(0.78).with_gate(0.75),
+                        .with_velocity(Velocity::new(0.86).unwrap())
+                        .with_gate(NoteGate::new(0.4).unwrap()),
+                    NoteEvent::midi(6, 64)
+                        .with_velocity(Velocity::new(0.78).unwrap())
+                        .with_gate(NoteGate::new(0.75).unwrap()),
                 ],
             },
         ));
@@ -115,18 +126,26 @@ fn gpu_renders_arrange_overview_roll_scrolloff_and_signal_graph_cables() {
             NodeBody::Notes {
                 length_steps: 4,
                 events: vec![
-                    NoteEvent::midi(0, 72).with_velocity(0.9).with_gate(0.4),
+                    NoteEvent::midi(0, 72)
+                        .with_velocity(Velocity::new(0.9).unwrap())
+                        .with_gate(NoteGate::new(0.4).unwrap()),
                     NoteEvent::midi(0, 76)
                         .with_offset(0.33)
-                        .with_velocity(0.85)
-                        .with_gate(0.4),
+                        .with_velocity(Velocity::new(0.85).unwrap())
+                        .with_gate(NoteGate::new(0.4).unwrap()),
                     NoteEvent::midi(0, 79)
                         .with_offset(0.66)
-                        .with_velocity(0.88)
-                        .with_gate(0.4),
-                    NoteEvent::midi(1, 71).with_velocity(0.84).with_gate(0.5),
-                    NoteEvent::midi(2, 69).with_velocity(0.86).with_gate(0.5),
-                    NoteEvent::midi(3, 67).with_velocity(0.82).with_gate(0.5),
+                        .with_velocity(Velocity::new(0.88).unwrap())
+                        .with_gate(NoteGate::new(0.4).unwrap()),
+                    NoteEvent::midi(1, 71)
+                        .with_velocity(Velocity::new(0.84).unwrap())
+                        .with_gate(NoteGate::new(0.5).unwrap()),
+                    NoteEvent::midi(2, 69)
+                        .with_velocity(Velocity::new(0.86).unwrap())
+                        .with_gate(NoteGate::new(0.5).unwrap()),
+                    NoteEvent::midi(3, 67)
+                        .with_velocity(Velocity::new(0.82).unwrap())
+                        .with_gate(NoteGate::new(0.5).unwrap()),
                 ],
             },
         ));
@@ -1116,7 +1135,7 @@ fn gpu_renders_shared_ground_form_in_arrange_and_the_composition_graph() {
                     length_steps: 16,
                     events: (0..16)
                         .step_by(4)
-                        .map(|s| NoteEvent::midi(s, 36).with_velocity(0.95))
+                        .map(|s| NoteEvent::midi(s, 36).with_velocity(Velocity::new(0.95).unwrap()))
                         .collect(),
                 },
             ),
@@ -1127,7 +1146,7 @@ fn gpu_renders_shared_ground_form_in_arrange_and_the_composition_graph() {
                     length_steps: 16,
                     events: (0..16)
                         .step_by(2)
-                        .map(|s| NoteEvent::midi(s, 42).with_velocity(0.65))
+                        .map(|s| NoteEvent::midi(s, 42).with_velocity(Velocity::new(0.65).unwrap()))
                         .collect(),
                 },
             ),
@@ -1137,8 +1156,8 @@ fn gpu_renders_shared_ground_form_in_arrange_and_the_composition_graph() {
                 NodeBody::Notes {
                     length_steps: 16,
                     events: vec![
-                        NoteEvent::midi(4, 39).with_velocity(0.88),
-                        NoteEvent::midi(12, 39).with_velocity(0.88),
+                        NoteEvent::midi(4, 39).with_velocity(Velocity::new(0.88).unwrap()),
+                        NoteEvent::midi(12, 39).with_velocity(Velocity::new(0.88).unwrap()),
                     ],
                 },
             ),
@@ -1478,10 +1497,18 @@ fn gpu_renders_mixed_meter_arrange_and_sub_step_pattern_focus() {
             NodeBody::Notes {
                 length_steps: 16,
                 events: vec![
-                    NoteEvent::midi(0, 60).with_velocity(0.9).with_gate(0.75),
-                    NoteEvent::midi(4, 64).with_velocity(0.84).with_gate(0.75),
-                    NoteEvent::midi(8, 67).with_velocity(0.88).with_gate(0.75),
-                    NoteEvent::midi(12, 72).with_velocity(0.86).with_gate(0.75),
+                    NoteEvent::midi(0, 60)
+                        .with_velocity(Velocity::new(0.9).unwrap())
+                        .with_gate(NoteGate::new(0.75).unwrap()),
+                    NoteEvent::midi(4, 64)
+                        .with_velocity(Velocity::new(0.84).unwrap())
+                        .with_gate(NoteGate::new(0.75).unwrap()),
+                    NoteEvent::midi(8, 67)
+                        .with_velocity(Velocity::new(0.88).unwrap())
+                        .with_gate(NoteGate::new(0.75).unwrap()),
+                    NoteEvent::midi(12, 72)
+                        .with_velocity(Velocity::new(0.86).unwrap())
+                        .with_gate(NoteGate::new(0.75).unwrap()),
                 ],
             },
         ));
@@ -1492,25 +1519,39 @@ fn gpu_renders_mixed_meter_arrange_and_sub_step_pattern_focus() {
             NodeBody::Notes {
                 length_steps: 14,
                 events: vec![
-                    NoteEvent::midi(0, 60).with_velocity(0.92).with_gate(0.32),
+                    NoteEvent::midi(0, 60)
+                        .with_velocity(Velocity::new(0.92).unwrap())
+                        .with_gate(NoteGate::new(0.32).unwrap()),
                     NoteEvent::midi(0, 64)
                         .with_offset(1.0 / 3.0)
-                        .with_velocity(0.74)
-                        .with_gate(0.32),
+                        .with_velocity(Velocity::new(0.74).unwrap())
+                        .with_gate(NoteGate::new(0.32).unwrap()),
                     NoteEvent::midi(0, 67)
                         .with_offset(2.0 / 3.0)
-                        .with_velocity(0.84)
-                        .with_gate(0.32),
-                    NoteEvent::midi(2, 65).with_velocity(0.80).with_gate(0.75),
-                    NoteEvent::midi(4, 69).with_velocity(0.88).with_gate(0.45),
+                        .with_velocity(Velocity::new(0.84).unwrap())
+                        .with_gate(NoteGate::new(0.32).unwrap()),
+                    NoteEvent::midi(2, 65)
+                        .with_velocity(Velocity::new(0.80).unwrap())
+                        .with_gate(NoteGate::new(0.75).unwrap()),
+                    NoteEvent::midi(4, 69)
+                        .with_velocity(Velocity::new(0.88).unwrap())
+                        .with_gate(NoteGate::new(0.45).unwrap()),
                     NoteEvent::midi(4, 72)
                         .with_offset(0.5)
-                        .with_velocity(0.76)
-                        .with_gate(0.45),
-                    NoteEvent::midi(6, 71).with_velocity(0.82).with_gate(0.75),
-                    NoteEvent::midi(8, 67).with_velocity(0.86).with_gate(0.75),
-                    NoteEvent::midi(10, 64).with_velocity(0.78).with_gate(0.75),
-                    NoteEvent::midi(12, 74).with_velocity(0.90).with_gate(0.75),
+                        .with_velocity(Velocity::new(0.76).unwrap())
+                        .with_gate(NoteGate::new(0.45).unwrap()),
+                    NoteEvent::midi(6, 71)
+                        .with_velocity(Velocity::new(0.82).unwrap())
+                        .with_gate(NoteGate::new(0.75).unwrap()),
+                    NoteEvent::midi(8, 67)
+                        .with_velocity(Velocity::new(0.86).unwrap())
+                        .with_gate(NoteGate::new(0.75).unwrap()),
+                    NoteEvent::midi(10, 64)
+                        .with_velocity(Velocity::new(0.78).unwrap())
+                        .with_gate(NoteGate::new(0.75).unwrap()),
+                    NoteEvent::midi(12, 74)
+                        .with_velocity(Velocity::new(0.90).unwrap())
+                        .with_gate(NoteGate::new(0.75).unwrap()),
                 ],
             },
         ));
@@ -1521,12 +1562,24 @@ fn gpu_renders_mixed_meter_arrange_and_sub_step_pattern_focus() {
             NodeBody::Notes {
                 length_steps: 12,
                 events: vec![
-                    NoteEvent::midi(0, 60).with_velocity(0.92).with_gate(0.85),
-                    NoteEvent::midi(2, 64).with_velocity(0.74).with_gate(0.60),
-                    NoteEvent::midi(4, 67).with_velocity(0.78).with_gate(0.60),
-                    NoteEvent::midi(6, 72).with_velocity(0.90).with_gate(0.85),
-                    NoteEvent::midi(8, 67).with_velocity(0.76).with_gate(0.60),
-                    NoteEvent::midi(10, 64).with_velocity(0.74).with_gate(0.60),
+                    NoteEvent::midi(0, 60)
+                        .with_velocity(Velocity::new(0.92).unwrap())
+                        .with_gate(NoteGate::new(0.85).unwrap()),
+                    NoteEvent::midi(2, 64)
+                        .with_velocity(Velocity::new(0.74).unwrap())
+                        .with_gate(NoteGate::new(0.60).unwrap()),
+                    NoteEvent::midi(4, 67)
+                        .with_velocity(Velocity::new(0.78).unwrap())
+                        .with_gate(NoteGate::new(0.60).unwrap()),
+                    NoteEvent::midi(6, 72)
+                        .with_velocity(Velocity::new(0.90).unwrap())
+                        .with_gate(NoteGate::new(0.85).unwrap()),
+                    NoteEvent::midi(8, 67)
+                        .with_velocity(Velocity::new(0.76).unwrap())
+                        .with_gate(NoteGate::new(0.60).unwrap()),
+                    NoteEvent::midi(10, 64)
+                        .with_velocity(Velocity::new(0.74).unwrap())
+                        .with_gate(NoteGate::new(0.60).unwrap()),
                 ],
             },
         ));
@@ -1536,8 +1589,12 @@ fn gpu_renders_mixed_meter_arrange_and_sub_step_pattern_focus() {
             NodeBody::Notes {
                 length_steps: 8,
                 events: vec![
-                    NoteEvent::midi(0, 48).with_velocity(0.9).with_gate(1.5),
-                    NoteEvent::midi(4, 53).with_velocity(0.85).with_gate(1.5),
+                    NoteEvent::midi(0, 48)
+                        .with_velocity(Velocity::new(0.9).unwrap())
+                        .with_gate(NoteGate::new(1.5).unwrap()),
+                    NoteEvent::midi(4, 53)
+                        .with_velocity(Velocity::new(0.85).unwrap())
+                        .with_gate(NoteGate::new(1.5).unwrap()),
                 ],
             },
         ));

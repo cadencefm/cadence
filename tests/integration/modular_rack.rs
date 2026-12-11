@@ -12,6 +12,7 @@
 
 use cadence::host::{render_kit, KitRenderOptions};
 use cadence_core::assets::load_project_samples;
+use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::dsp::EnvMode;
 use cadence_core::macros::{MacroBinding, MacroControl};
 use cadence_core::material::{
@@ -56,8 +57,8 @@ fn render_single_hit(
         NodeBody::Notes {
             length_steps: steps as u32,
             events: vec![NoteEvent::midi(0, midi)
-                .with_velocity(0.9)
-                .with_gate(gate_steps)],
+                .with_velocity(Velocity::new(0.9).unwrap())
+                .with_gate(NoteGate::new(gate_steps).unwrap())],
         },
     ));
     p.racks.push(Rack::voice(1, "Rack", rack));
@@ -958,8 +959,12 @@ fn cable_modulation_macro_binding_and_json_round_trip() {
         NodeBody::Notes {
             length_steps: 4,
             events: vec![
-                NoteEvent::degree(0, 1).with_velocity(0.85).with_gate(0.75),
-                NoteEvent::degree(2, 1).with_velocity(0.85).with_gate(0.75),
+                NoteEvent::degree(0, 1)
+                    .with_velocity(Velocity::new(0.85).unwrap())
+                    .with_gate(NoteGate::new(0.75).unwrap()),
+                NoteEvent::degree(2, 1)
+                    .with_velocity(Velocity::new(0.85).unwrap())
+                    .with_gate(NoteGate::new(0.75).unwrap()),
             ],
         },
     ));
@@ -1126,7 +1131,9 @@ fn render_kit_round_trip_emits_rack_kit_and_plays_back_with_choke_groups() {
         "SingleHit",
         NodeBody::Notes {
             length_steps: 16,
-            events: vec![NoteEvent::degree(0, 1).with_velocity(0.85).with_gate(1.0)],
+            events: vec![NoteEvent::degree(0, 1)
+                .with_velocity(Velocity::new(0.85).unwrap())
+                .with_gate(NoteGate::new(1.0).unwrap())],
         },
     ));
     for (idx, (name, rack)) in voice_specs.into_iter().enumerate() {
@@ -1250,13 +1257,13 @@ fn render_kit_round_trip_emits_rack_kit_and_plays_back_with_choke_groups() {
         }
         kit_proj.racks.push(Rack::voice(1, "Mini909", patch));
         let mut events = vec![NoteEvent::midi(0, drum_midi::OH)
-            .with_velocity(0.9)
-            .with_gate(1.0)];
+            .with_velocity(Velocity::new(0.9).unwrap())
+            .with_gate(NoteGate::new(1.0).unwrap())];
         if include_choke_hit {
             events.push(
                 NoteEvent::midi(1, drum_midi::CH)
-                    .with_velocity(0.9)
-                    .with_gate(1.0),
+                    .with_velocity(Velocity::new(0.9).unwrap())
+                    .with_gate(NoteGate::new(1.0).unwrap()),
             );
         }
         kit_proj.nodes.push(Node::named(
@@ -1315,8 +1322,8 @@ fn render_kit_round_trip_emits_rack_kit_and_plays_back_with_choke_groups() {
             NodeBody::Notes {
                 length_steps: 16,
                 events: vec![NoteEvent::midi(0, drum_midi::BD)
-                    .with_velocity(1.0)
-                    .with_gate(1.0)],
+                    .with_velocity(Velocity::MAX)
+                    .with_gate(NoteGate::new(1.0).unwrap())],
             },
         ));
         let mut lane = Lane::new(1, "Kit", 1);

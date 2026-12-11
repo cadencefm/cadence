@@ -1,4 +1,5 @@
 use super::*;
+use crate::domain::{NoteGate, Velocity};
 use crate::evaluate::evaluate_notes_at;
 use crate::mixer::{EffectDevice, EffectKind};
 use crate::music::{self, ChordTone, EndRule, NoteEvent, Pitch, StepChange};
@@ -13,8 +14,8 @@ use crate::rack::{
 
 fn note_ev(step: u32, degree: i16, gate: f32) -> NoteEvent {
     NoteEvent::degree(step, degree)
-        .with_velocity(0.8)
-        .with_gate(gate)
+        .with_velocity(Velocity::new(0.8).unwrap())
+        .with_gate(NoteGate::new(gate).unwrap())
 }
 
 #[test]
@@ -507,13 +508,13 @@ fn arp_held_chord_survives_intervening_short_note() {
     let chord = note_ev(0, 1, 4.0).with_chord(vec![
         ChordTone {
             pitch: Pitch::degree(3),
-            velocity: 0.8,
-            gate: 4.0,
+            velocity: Velocity::new(0.8).unwrap(),
+            gate: NoteGate::new(4.0).unwrap(),
         },
         ChordTone {
             pitch: Pitch::degree(5),
-            velocity: 0.8,
-            gate: 4.0,
+            velocity: Velocity::new(0.8).unwrap(),
+            gate: NoteGate::new(4.0).unwrap(),
         },
     ]);
     // Step 0: 3-note chord held for 4 steps; Step 1: short passing note (gate=0.5); Step 2..3: rest.
@@ -2870,8 +2871,8 @@ fn node_notes_at_is_what_the_compiler_writes_for_the_step() {
             note_ev(0, 1, 0.4),
             note_ev(1, 3, 0.4).with_chord(vec![ChordTone {
                 pitch: Pitch::degree(5),
-                velocity: 0.6,
-                gate: 0.3,
+                velocity: Velocity::new(0.6).unwrap(),
+                gate: NoteGate::new(0.3).unwrap(),
             }]),
         ],
     );
@@ -4215,9 +4216,15 @@ fn extract_rhythm_and_contour_work_for_literal_derived_and_empty_notes() {
         NodeBody::Notes {
             length_steps: 4,
             events: vec![
-                NoteEvent::degree(0, 1).with_velocity(0.9).with_gate(1.5),
-                NoteEvent::midi(2, 67).with_velocity(0.65).with_gate(0.5), // G4 = degree 5 -> offset 4
-                NoteEvent::degree(3, 3).with_velocity(0.8).with_gate(1.0), // offset 2
+                NoteEvent::degree(0, 1)
+                    .with_velocity(Velocity::new(0.9).unwrap())
+                    .with_gate(NoteGate::new(1.5).unwrap()),
+                NoteEvent::midi(2, 67)
+                    .with_velocity(Velocity::new(0.65).unwrap())
+                    .with_gate(NoteGate::new(0.5).unwrap()), // G4 = degree 5 -> offset 4
+                NoteEvent::degree(3, 3)
+                    .with_velocity(Velocity::new(0.8).unwrap())
+                    .with_gate(NoteGate::new(1.0).unwrap()), // offset 2
             ],
         },
     ));
@@ -4632,18 +4639,18 @@ fn variation_and_placement_exceptions_share_unified_step_change() {
 
     // Override step 1 with a conditional multi-event chord (every 2nd pass) and silence step 2.
     let chord_ev = NoteEvent::degree(1, 5)
-        .with_velocity(0.9)
-        .with_gate(1.0)
+        .with_velocity(Velocity::new(0.9).unwrap())
+        .with_gate(NoteGate::new(1.0).unwrap())
         .with_condition(StepCondition { every: 2, turn: 2 })
         .with_chord(vec![ChordTone {
             pitch: Pitch::degree(7),
-            velocity: 0.7,
-            gate: 1.0,
+            velocity: Velocity::new(0.7).unwrap(),
+            gate: NoteGate::new(1.0).unwrap(),
         }]);
     let passing_ev = NoteEvent::degree(1, 6)
         .with_offset(0.5)
-        .with_velocity(0.6)
-        .with_gate(0.5)
+        .with_velocity(Velocity::new(0.6).unwrap())
+        .with_gate(NoteGate::new(0.5).unwrap())
         .with_condition(StepCondition { every: 2, turn: 2 });
     p.apply_transaction(&[
         Edit::SetVariationStep {
@@ -4776,8 +4783,10 @@ fn variation_and_placement_exceptions_share_unified_step_change() {
     place.exceptions.push(StepChange {
         step: 2,
         events: vec![
-            NoteEvent::midi(2, 72).with_velocity(0.85),
-            NoteEvent::midi(2, 76).with_offset(0.5).with_velocity(0.65),
+            NoteEvent::midi(2, 72).with_velocity(Velocity::new(0.85).unwrap()),
+            NoteEvent::midi(2, 76)
+                .with_offset(0.5)
+                .with_velocity(Velocity::new(0.65).unwrap()),
         ],
     });
     lane.placements.push(place);
@@ -4823,14 +4832,16 @@ fn transform_velocity_and_bypass_enforce_can_bypass_and_inheritance() {
             length_steps: 4,
             events: vec![
                 NoteEvent::degree(0, 1)
-                    .with_velocity(0.8)
-                    .with_gate(1.0)
+                    .with_velocity(Velocity::new(0.8).unwrap())
+                    .with_gate(NoteGate::new(1.0).unwrap())
                     .with_chord(vec![ChordTone {
                         pitch: Pitch::degree(3),
-                        velocity: 0.6,
-                        gate: 1.0,
+                        velocity: Velocity::new(0.6).unwrap(),
+                        gate: NoteGate::new(1.0).unwrap(),
                     }]),
-                NoteEvent::degree(1, 2).with_velocity(0.8).with_gate(1.0),
+                NoteEvent::degree(1, 2)
+                    .with_velocity(Velocity::new(0.8).unwrap())
+                    .with_gate(NoteGate::new(1.0).unwrap()),
             ],
         },
     ));
@@ -5569,8 +5580,8 @@ fn conductor_vs_voice_context_modes_pickup_clamping_and_instance_removal() {
         NodeBody::Notes {
             length_steps: 2,
             events: vec![
-                NoteEvent::midi(0, 36).with_velocity(0.9),
-                NoteEvent::midi(1, 38).with_velocity(0.8),
+                NoteEvent::midi(0, 36).with_velocity(Velocity::new(0.9).unwrap()),
+                NoteEvent::midi(1, 38).with_velocity(Velocity::new(0.8).unwrap()),
             ],
         },
     ));
@@ -5581,8 +5592,8 @@ fn conductor_vs_voice_context_modes_pickup_clamping_and_instance_removal() {
         NodeBody::Notes {
             length_steps: 2,
             events: vec![
-                NoteEvent::degree(0, 1).with_velocity(0.8),
-                NoteEvent::degree(1, 1).with_velocity(0.8),
+                NoteEvent::degree(0, 1).with_velocity(Velocity::new(0.8).unwrap()),
+                NoteEvent::degree(1, 1).with_velocity(Velocity::new(0.8).unwrap()),
             ],
         },
     ));
@@ -5796,8 +5807,8 @@ fn unified_param_precedence_section_values_score_live_values_and_step_bpm() {
         NodeBody::Notes {
             length_steps: 2,
             events: vec![
-                NoteEvent::degree(0, 1).with_velocity(0.5),
-                NoteEvent::degree(1, 1).with_velocity(0.5),
+                NoteEvent::degree(0, 1).with_velocity(Velocity::new(0.5).unwrap()),
+                NoteEvent::degree(1, 1).with_velocity(Velocity::new(0.5).unwrap()),
             ],
         },
     ));
@@ -6017,8 +6028,8 @@ fn unified_param_precedence_section_values_score_live_values_and_step_bpm() {
         NodeBody::Notes {
             length_steps: 2,
             events: vec![
-                NoteEvent::degree(0, 1).with_velocity(0.5),
-                NoteEvent::degree(1, 1).with_velocity(0.5),
+                NoteEvent::degree(0, 1).with_velocity(Velocity::new(0.5).unwrap()),
+                NoteEvent::degree(1, 1).with_velocity(Velocity::new(0.5).unwrap()),
             ],
         },
     ));

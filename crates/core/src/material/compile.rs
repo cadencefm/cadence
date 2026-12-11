@@ -79,7 +79,7 @@ impl Project {
                             if ev.offset >= 0.125 {
                                 has_substep = true;
                             }
-                            hits.push((ev.offset, ev.event.velocity));
+                            hits.push((ev.offset, ev.event.velocity.as_f32()));
                         }
                         per_step.push(hits);
                     } else {
@@ -970,15 +970,15 @@ pub(super) fn push_sounding_notes(sounding: Vec<Sounding<'_>>, out: &mut Vec<Sou
         out.push(SoundingNote {
             offset: event.offset,
             midi: event.ctx.midi_of(event.event.pitch),
-            velocity: event.event.velocity,
-            gate: event.event.gate,
+            velocity: event.event.velocity.as_f32(),
+            gate: event.event.gate.as_f32(),
             local_exception,
         });
         out.extend(event.event.chord.iter().map(|tone| SoundingNote {
             offset: event.offset,
             midi: event.ctx.midi_of(tone.pitch),
-            velocity: tone.velocity,
-            gate: tone.gate,
+            velocity: tone.velocity.as_f32(),
+            gate: tone.gate.as_f32(),
             local_exception,
         }));
     }
@@ -1130,8 +1130,8 @@ impl ScoreBuilder {
         for (i, tone) in event.chord.iter().take(chord_len).enumerate() {
             chord[i] = crate::score::ResolvedChordTone {
                 midi: ctx.midi_of(tone.pitch),
-                velocity: tone.velocity,
-                gate: tone.gate,
+                velocity: tone.velocity.as_f32(),
+                gate: tone.gate.as_f32(),
             };
         }
         let score_event = ScoreEvent {
@@ -1139,8 +1139,8 @@ impl ScoreBuilder {
             lane_id: (origin.lane != 0).then_some(origin.lane),
             offset: clamped_offset,
             midi,
-            velocity: event.velocity,
-            gate: event.gate,
+            velocity: event.velocity.as_f32(),
+            gate: event.gate.as_f32(),
             chord,
             chord_len: chord_len as u8,
             lock_start,
@@ -1828,6 +1828,7 @@ fn upsert_mixer_automation(automations: &mut Vec<MixerAutomation>, lane: MixerAu
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::{NoteGate, Velocity};
     use crate::material::{Key, Node, Section, SectionInstance, StepChange};
     use crate::mixer::Rack;
     use crate::music::{ChordTone, Pitch};
@@ -1846,12 +1847,16 @@ mod tests {
             NodeBody::Notes {
                 length_steps: 4,
                 events: vec![
-                    NoteEvent::degree(0, 1).with_velocity(0.8).with_gate(0.5),
+                    NoteEvent::degree(0, 1)
+                        .with_velocity(Velocity::new(0.8).unwrap())
+                        .with_gate(NoteGate::new(0.5).unwrap()),
                     NoteEvent::degree(1, 3)
                         .with_offset(0.75)
-                        .with_velocity(0.7)
-                        .with_gate(0.4),
-                    NoteEvent::degree(2, 5).with_velocity(0.9).with_gate(0.6),
+                        .with_velocity(Velocity::new(0.7).unwrap())
+                        .with_gate(NoteGate::new(0.4).unwrap()),
+                    NoteEvent::degree(2, 5)
+                        .with_velocity(Velocity::new(0.9).unwrap())
+                        .with_gate(NoteGate::new(0.6).unwrap()),
                 ],
             },
         ));
@@ -1876,14 +1881,17 @@ mod tests {
                     .with_retrigger(2)
                     .with_chord(vec![ChordTone {
                         pitch: Pitch::degree(6),
-                        velocity: 0.6,
-                        gate: 0.5,
+                        velocity: Velocity::new(0.6).unwrap(),
+                        gate: NoteGate::new(0.5).unwrap(),
                     }])],
             ),
             // Even step 2 explicit rest -> still receives swing carry-over from odd step 1 exception.
             StepChange::rest(2),
             // Even step 6 exception -> receives swing carry-over from non-exception odd step 5.
-            StepChange::events(6, vec![NoteEvent::degree(6, 7).with_velocity(0.95)]),
+            StepChange::events(
+                6,
+                vec![NoteEvent::degree(6, 7).with_velocity(Velocity::new(0.95).unwrap())],
+            ),
         ];
         lane.placements.push(pl);
         p.lanes.push(lane);

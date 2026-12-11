@@ -3,6 +3,7 @@ use cadence_app::{
     view::DeckView,
     App, MaterialEditScope, PointerOp,
 };
+use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::{
     material::{
         ArpMode, Item, Lane, Node, NodeBody, Placement, Project, Section, SectionInstance,
@@ -32,18 +33,18 @@ fn shared_chord_two_visit_project() -> Project {
         NodeBody::Notes {
             length_steps: 4,
             events: vec![NoteEvent::degree(0, 1)
-                .with_velocity(0.8)
-                .with_gate(4.0)
+                .with_velocity(Velocity::new(0.8).unwrap())
+                .with_gate(NoteGate::new(4.0).unwrap())
                 .with_chord(vec![
                     ChordTone {
                         pitch: Pitch::degree(3),
-                        velocity: 0.75,
-                        gate: 4.0,
+                        velocity: Velocity::new(0.75).unwrap(),
+                        gate: NoteGate::new(4.0).unwrap(),
                     },
                     ChordTone {
                         pitch: Pitch::degree(5),
-                        velocity: 0.70,
-                        gate: 4.0,
+                        velocity: Velocity::new(0.70).unwrap(),
+                        gate: NoteGate::new(4.0).unwrap(),
                     },
                 ])],
         },

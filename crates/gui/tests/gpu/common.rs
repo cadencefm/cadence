@@ -1,5 +1,6 @@
 use cadence_app::view::FrameView;
 use cadence_app::App;
+use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::macros::{MacroBinding, MacroControl};
 use cadence_core::material::{
     ConductorSlots, Id, Item, Key, Lane, Launchable, Modulation, Node, NodeBody, Placement,
@@ -541,8 +542,8 @@ pub fn degree_events(degrees: &[Option<i16>]) -> Vec<NoteEvent> {
         .filter_map(|(step, deg)| {
             deg.map(|d| {
                 NoteEvent::degree(step as u32, d + 1)
-                    .with_velocity(0.8)
-                    .with_gate(0.75)
+                    .with_velocity(Velocity::new(0.8).unwrap())
+                    .with_gate(NoteGate::new(0.75).unwrap())
             })
         })
         .collect()

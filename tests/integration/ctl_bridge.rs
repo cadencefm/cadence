@@ -15,6 +15,7 @@ use cadence_app::{
     load_project_with_io, workflow::SoundChoice, Action, App, ExportMode, ExportRequest,
     FileDialogRequest, FileHubTab, HostIo, MemoryHostIo, MidiConnectRequest, Outcome,
 };
+use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::material::{Lane, Node, NodeBody, Placement, Project};
 use cadence_core::midi_map::MidiFeedback;
 use cadence_core::mixer::{CompressorPatch, EffectDevice, EffectKind, Rack, RackRef, RackRole};
@@ -75,15 +76,15 @@ fn build_loud_synth_project() -> (Project, u64) {
     let bass_events: Vec<NoteEvent> = (0..16u32)
         .map(|step| {
             NoteEvent::note(step, Pitch::degree(1))
-                .with_velocity(1.0)
-                .with_gate(0.9)
+                .with_velocity(Velocity::MAX)
+                .with_gate(NoteGate::new(0.9).unwrap())
         })
         .collect();
     let lead_events: Vec<NoteEvent> = (0..16u32)
         .map(|step| {
             NoteEvent::note(step, Pitch::degree(8))
-                .with_velocity(0.9)
-                .with_gate(0.8)
+                .with_velocity(Velocity::new(0.9).unwrap())
+                .with_gate(NoteGate::new(0.8).unwrap())
         })
         .collect();
     p.nodes.push(Node::named(
