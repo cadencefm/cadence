@@ -822,7 +822,7 @@ impl App {
         let Some(voice) = voices.get(self.note_voice).or_else(|| voices.first()) else {
             return Ok(Outcome::default());
         };
-        let (midi, velocity) = (voice.midi, voice.velocity);
+        let (midi, velocity) = (voice.midi, voice.properties.velocity.as_f32());
         let rack_id = self.selected_voice_rack_id();
         if let Some(id) = rack_id {
             self.rack_samples_ready(id)?;

@@ -842,7 +842,7 @@ impl App {
         let voices = self.current_step_voices();
         let current_offset = voices
             .get(self.note_voice.min(voices.len().saturating_sub(1)))
-            .map_or(events[0].offset, |v| v.offset);
+            .map_or(events[0].offset, |v| v.properties.offset);
         self.open_value_input_state(
             ValueInputTarget::NoteOffset,
             ValueInputPrompt {

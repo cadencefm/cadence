@@ -353,9 +353,9 @@ fn pattern_notes_rhythm_values_and_source_pointer_ops() {
         .unwrap();
     }
     app.end_pointer_drag();
-    assert!((app.current_step_voices()[0].gate - 2.5).abs() < 1e-4);
+    assert!((app.current_step_voices()[0].properties.gate.as_f32() - 2.5).abs() < 1e-4);
     app.apply(Action::Undo).unwrap();
-    assert!((app.current_step_voices()[0].gate - DEFAULT_GATE).abs() < 1e-4);
+    assert!((app.current_step_voices()[0].properties.gate.as_f32() - DEFAULT_GATE).abs() < 1e-4);
 
     app.begin_pointer_drag();
     for v in [0.4f32, 0.6, 0.95] {
@@ -367,9 +367,11 @@ fn pattern_notes_rhythm_values_and_source_pointer_ops() {
         .unwrap();
     }
     app.end_pointer_drag();
-    assert!((app.current_step_voices()[1].velocity - 0.95).abs() < 1e-4);
+    assert!((app.current_step_voices()[1].properties.velocity.as_f32() - 0.95).abs() < 1e-4);
     app.apply(Action::Undo).unwrap();
-    assert!((app.current_step_voices()[1].velocity - DEFAULT_VELOCITY).abs() < 1e-4);
+    assert!(
+        (app.current_step_voices()[1].properties.velocity.as_f32() - DEFAULT_VELOCITY).abs() < 1e-4
+    );
 
     // Rhythm toggle
     app.apply(Action::CreateNode {

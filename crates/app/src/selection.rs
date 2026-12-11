@@ -38,11 +38,7 @@ fn apply_sheet_edit_to_staging(staging: &mut Project, edit: &Edit) -> Result<()>
 pub(crate) struct CopiedNoteVoice {
     pub rel_step: usize,
     pub midi: u8,
-    pub offset: f32,
-    pub velocity: f32,
-    pub gate: f32,
-    pub probability: f32,
-    pub retrigger: u8,
+    pub properties: editing::VoiceProperties,
 }
 
 /// One copied placement relative to the Arrange selection's `(anchor_lane_idx, anchor_step)`.
@@ -482,11 +478,7 @@ impl App {
                         voices.push(CopiedNoteVoice {
                             rel_step: step - s0,
                             midi: v.midi,
-                            offset: v.offset,
-                            velocity: v.velocity,
-                            gate: v.gate,
-                            probability: v.probability,
-                            retrigger: v.retrigger,
+                            properties: v.properties,
                         });
                     }
                 }
@@ -847,19 +839,14 @@ impl App {
             };
             for (dst_midi, v) in step_voices {
                 let new_pitch = self.pitch_for_midi(dst_midi);
-                let resolved_midi = new_pitch.midi(step_root, &step_scale);
-                let _ = insert_voice_into_step_events(
+
+                let resolved_midi = insert_voice_into_step_events(
                     step_root,
                     &step_scale,
                     &mut dst_events,
                     dst_step,
                     new_pitch,
-                    resolved_midi,
-                    v.offset,
-                    v.velocity,
-                    v.gate,
-                    v.probability,
-                    v.retrigger,
+                    v.properties,
                 );
                 new_selected.insert((dst_step, resolved_midi));
             }
@@ -966,25 +953,20 @@ impl App {
                 (r, s.to_vec())
             };
             let new_pitch = self.pitch_for_midi(dst_midi);
-            let resolved_midi = new_pitch.midi(step_root, &step_scale);
+
             let dst_events = match step_buffers.entry(dst_step) {
                 std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
                 std::collections::btree_map::Entry::Vacant(e) => {
                     e.insert(self.notes_at_step_for_edit(dst_step)?)
                 }
             };
-            let _ = insert_voice_into_step_events(
+            let resolved_midi = insert_voice_into_step_events(
                 step_root,
                 &step_scale,
                 dst_events,
                 dst_step,
                 new_pitch,
-                resolved_midi,
-                v.offset,
-                v.velocity,
-                v.gate,
-                v.probability,
-                v.retrigger,
+                v.properties,
             );
             new_selected.insert((dst_step, resolved_midi));
         }

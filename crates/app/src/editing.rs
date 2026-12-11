@@ -5,7 +5,9 @@
 //! stacking (`o`), single-voice deletion (`x`), and whole-step clear (`X`).
 use super::*;
 use cadence_core::domain::{NoteGate, Velocity};
-use cadence_core::music::{Pitch, DEFAULT_GATE, DEFAULT_VELOCITY, MAX_CHORD_TONES, MAX_RETRIGGER};
+use cadence_core::music::{
+    Pitch, StepCondition, DEFAULT_GATE, DEFAULT_VELOCITY, MAX_CHORD_TONES, MAX_RETRIGGER,
+};
 
 /// Musical sub-step snap positions inside a single 16th-note step (`0`, 16th-quarters, triplets).
 pub(crate) const SUB_STEP_GRID: [f32; 6] = [0.0, 0.25, 1.0 / 3.0, 0.5, 2.0 / 3.0, 0.75];
@@ -98,11 +100,27 @@ pub(crate) struct StepVoiceInfo {
     pub slot: StepVoiceSlot,
     pub pitch: Pitch,
     pub midi: u8,
+    pub properties: VoiceProperties,
+}
+
+/// Musical attributes that must travel with a note when its step or pitch changes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct VoiceProperties {
     pub offset: f32,
-    pub velocity: f32,
-    pub gate: f32,
+    pub velocity: Velocity,
+    pub gate: NoteGate,
+    pub condition: StepCondition,
     pub probability: f32,
     pub retrigger: u8,
+}
+
+impl VoiceProperties {
+    fn shares_trigger(self, event: &NoteEvent) -> bool {
+        self.offset == event.offset
+            && self.condition == event.condition
+            && self.probability == event.probability
+            && self.retrigger == event.retrigger
+    }
 }
 
 /// Return all sounding voices of `events` sorted visually from lowest pitch (`0`) to highest
@@ -114,15 +132,19 @@ pub(crate) fn step_voices_sorted_in_key(
 ) -> Vec<StepVoiceInfo> {
     let mut out = Vec::with_capacity(events.len() * 2);
     for (ev_idx, ev) in events.iter().enumerate() {
+        let properties = VoiceProperties {
+            offset: ev.offset,
+            velocity: ev.velocity,
+            gate: ev.gate,
+            condition: ev.condition,
+            probability: ev.probability,
+            retrigger: ev.retrigger,
+        };
         out.push(StepVoiceInfo {
             slot: StepVoiceSlot::Event(ev_idx),
             pitch: ev.pitch,
             midi: ev.pitch.midi(root_midi, scale),
-            offset: ev.offset,
-            velocity: ev.velocity.as_f32(),
-            gate: ev.gate.as_f32(),
-            probability: ev.probability,
-            retrigger: ev.retrigger,
+            properties,
         });
         for (tone_idx, tone) in ev.chord.iter().enumerate() {
             out.push(StepVoiceInfo {
@@ -132,11 +154,11 @@ pub(crate) fn step_voices_sorted_in_key(
                 },
                 pitch: tone.pitch,
                 midi: tone.pitch.midi(root_midi, scale),
-                offset: ev.offset,
-                velocity: tone.velocity.as_f32(),
-                gate: tone.gate.as_f32(),
-                probability: ev.probability,
-                retrigger: ev.retrigger,
+                properties: VoiceProperties {
+                    velocity: tone.velocity,
+                    gate: tone.gate,
+                    ..properties
+                },
             });
         }
     }
@@ -144,7 +166,7 @@ pub(crate) fn step_voices_sorted_in_key(
         (
             v.midi,
             v.pitch,
-            (v.offset * 10_000.0).round() as i32,
+            (v.properties.offset * 10_000.0).round() as i32,
             v.slot.sort_key(),
         )
     });
@@ -186,21 +208,21 @@ pub(crate) fn format_voice_readout(
     let idx = selected.min(voices.len() - 1);
     let v = voices[idx];
     let mut text = format!(
-        "Voice {}/{} · {} · len {:.2} · vel {:.0}%",
+        "Voice {}/{} · {} · len {:.2} · vel {}",
         idx + 1,
         voices.len(),
         v.name_in_key(prefers_flats),
-        v.gate,
-        v.velocity * 100.0
+        v.properties.gate.as_f32(),
+        v.properties.velocity
     );
-    if v.offset > 0.001 {
-        text.push_str(&format!(" · +{:.2}s", v.offset));
+    if v.properties.offset > 0.001 {
+        text.push_str(&format!(" · +{:.2}s", v.properties.offset));
     }
-    if v.probability < 0.999 {
-        text.push_str(&format!(" · prob {:.0}%", v.probability * 100.0));
+    if v.properties.probability < 0.999 {
+        text.push_str(&format!(" · prob {:.0}%", v.properties.probability * 100.0));
     }
-    if v.retrigger > 1 {
-        text.push_str(&format!(" · ×{}", v.retrigger));
+    if v.properties.retrigger > 1 {
+        text.push_str(&format!(" · ×{}", v.properties.retrigger));
     }
     Some(text)
 }
@@ -249,48 +271,61 @@ pub(crate) fn remove_midis_from_step_events(
 
 /// Insert one note voice onto `dst_step`'s `events` (merging as a chord tone onto a matching
 /// sub-step event when possible, or appending a new `NoteEvent`), skipping duplicate pitches.
-#[allow(clippy::too_many_arguments)]
+/// Returns the resolved destination MIDI key for selection.
 pub(crate) fn insert_voice_into_step_events(
     root_midi: u8,
     scale: &[i8],
     events: &mut Vec<NoteEvent>,
     dst_step: usize,
-    new_pitch: Pitch,
-    new_midi: u8,
-    offset: f32,
-    velocity: f32,
-    gate: f32,
-    probability: f32,
-    retrigger: u8,
-) -> bool {
-    let existing = step_voices_sorted_in_key(root_midi, scale, events);
-    if existing
-        .iter()
-        .any(|v| v.midi == new_midi && (v.offset - offset).abs() < 0.005)
+    pitch: Pitch,
+    properties: VoiceProperties,
+) -> u8 {
+    let VoiceProperties {
+        offset,
+        velocity,
+        gate,
+        condition,
+        probability,
+        retrigger,
+    } = properties;
+    let midi = pitch.midi(root_midi, scale);
+    // Only voices with the same trigger can share an event. When a chord is full, a new
+    // event retains the voice without displacing the destination's existing tones.
+    let mut available = None;
+    for event in events
+        .iter_mut()
+        .filter(|event| properties.shares_trigger(event))
     {
-        return false;
+        if event.pitch.midi(root_midi, scale) == midi
+            || event
+                .chord
+                .iter()
+                .any(|tone| tone.pitch.midi(root_midi, scale) == midi)
+        {
+            return midi;
+        }
+        if event.chord.len() < MAX_CHORD_TONES && available.is_none() {
+            available = Some(event);
+        }
     }
-    if let Some(ev) = events.iter_mut().find(|ev| {
-        (ev.offset - offset).abs() < 0.005
-            && (ev.probability - probability).abs() < 0.005
-            && ev.retrigger == retrigger
-            && ev.chord.len() < MAX_CHORD_TONES
-    }) {
-        ev.chord.push(cadence_core::music::ChordTone {
-            pitch: new_pitch,
-            velocity: Velocity::clamped(velocity),
-            gate: NoteGate::clamped(gate),
+    if let Some(event) = available {
+        event.chord.push(ChordTone {
+            pitch,
+            velocity,
+            gate,
         });
-        return true;
+    } else {
+        events.push(
+            NoteEvent::note(dst_step as u32, pitch)
+                .with_offset(offset)
+                .with_velocity(velocity)
+                .with_gate(gate)
+                .with_condition(condition)
+                .with_probability(probability)
+                .with_retrigger(retrigger),
+        );
     }
-    let mut ev = NoteEvent::note(dst_step as u32, new_pitch)
-        .with_offset(offset)
-        .with_velocity(Velocity::clamped(velocity))
-        .with_gate(NoteGate::clamped(gate))
-        .with_probability(probability);
-    ev.retrigger = retrigger.max(1);
-    events.push(ev);
-    true
+    midi
 }
 
 /// The pitch of the voice at `slot`, to change in place.
@@ -763,8 +798,8 @@ impl App {
             };
             let tone = ChordTone {
                 pitch,
-                velocity: Velocity::clamped(highest.velocity),
-                gate: NoteGate::clamped(highest.gate),
+                velocity: highest.properties.velocity,
+                gate: highest.properties.gate,
             };
             events[owner_idx].chord.push(tone);
             let slot = StepVoiceSlot::Chord {
@@ -997,19 +1032,19 @@ impl App {
         let voice = *voices.get(self.note_voice.min(voices.len().saturating_sub(1)))?;
         Some(match field {
             NoteSculptField::Velocity => (
-                NodeParam::NotesVel.normalize(voice.velocity),
+                NodeParam::NotesVel.normalize(voice.properties.velocity.as_f32()),
                 NodeParam::NotesVel.normalize(DEFAULT_VELOCITY),
-                NodeParam::NotesVel.format_native(voice.velocity),
+                NodeParam::NotesVel.format_native(voice.properties.velocity.as_f32()),
             ),
             NoteSculptField::Gate => (
-                NodeParam::NotesGate.normalize(voice.gate),
+                NodeParam::NotesGate.normalize(voice.properties.gate.as_f32()),
                 NodeParam::NotesGate.normalize(DEFAULT_GATE),
-                format!("{:.2} stp", voice.gate),
+                voice.properties.gate.to_string(),
             ),
             NoteSculptField::Probability => (
-                NodeParam::ChanceProb.normalize(voice.probability),
+                NodeParam::ChanceProb.normalize(voice.properties.probability),
                 NodeParam::ChanceProb.normalize(1.0),
-                NodeParam::ChanceProb.format_native(voice.probability),
+                NodeParam::ChanceProb.format_native(voice.properties.probability),
             ),
         })
     }
@@ -1200,7 +1235,7 @@ impl App {
         let voices = step_voices_sorted_in_key(root_midi, scale, &events);
         if let Some(pos) = voices.iter().position(|v| v.midi == midi) {
             self.note_voice = pos;
-            let vel = voices[pos].velocity;
+            let vel = voices[pos].properties.velocity.as_f32();
             if let Some(readout) = format_voice_readout(&voices, pos, prefers_flats) {
                 self.status = format!(
                     "Step {} · {readout}",
@@ -1924,22 +1959,23 @@ impl App {
         let new_pitch = self.pitch_for_midi(to_midi);
         self.workspace.pattern_state_mut().cursor = saved_cursor;
 
-        let velocity = src_voice.velocity;
-        let gate = src_voice.gate;
-
+        let velocity = src_voice.properties.velocity.as_f32();
         if src_step == dst_step {
             if duplicate {
-                if !src_voices.iter().any(|v| v.midi == to_midi)
-                    && !src_events.is_empty()
-                    && src_events[0].chord.len() < MAX_CHORD_TONES
-                {
-                    src_events[0].chord.push(cadence_core::music::ChordTone {
-                        pitch: new_pitch,
-                        velocity: Velocity::clamped(velocity),
-                        gate: NoteGate::clamped(gate),
-                    });
-                }
-            } else if src_voices.iter().any(|v| v.midi == to_midi) {
+                insert_voice_into_step_events(
+                    root_midi,
+                    scale,
+                    &mut src_events,
+                    dst_step,
+                    new_pitch,
+                    src_voice.properties,
+                );
+            } else if src_voices.iter().any(|v| {
+                v.midi == to_midi
+                    && src_voice
+                        .properties
+                        .shares_trigger(&src_events[v.slot.event_index()])
+            }) {
                 remove_voice_slot(&mut src_events, src_voice.slot);
             } else if let Some(p) = voice_pitch_mut(&mut src_events, src_voice.slot) {
                 *p = new_pitch;
@@ -1968,22 +2004,14 @@ impl App {
         }
 
         let mut dst_events = self.notes_at_step_for_edit(dst_step)?;
-        let dst_voices = step_voices_sorted_in_key(root_midi, scale, &dst_events);
-        if !dst_voices.iter().any(|v| v.midi == to_midi) {
-            if dst_events.is_empty() {
-                dst_events.push(
-                    NoteEvent::note(dst_step as u32, new_pitch)
-                        .with_velocity(Velocity::clamped(velocity))
-                        .with_gate(NoteGate::clamped(gate)),
-                );
-            } else if dst_events[0].chord.len() < MAX_CHORD_TONES {
-                dst_events[0].chord.push(cadence_core::music::ChordTone {
-                    pitch: new_pitch,
-                    velocity: Velocity::clamped(velocity),
-                    gate: NoteGate::clamped(gate),
-                });
-            }
-        }
+        insert_voice_into_step_events(
+            root_midi,
+            scale,
+            &mut dst_events,
+            dst_step,
+            new_pitch,
+            src_voice.properties,
+        );
         let mut edits = Vec::new();
         if !duplicate {
             remove_voice_slot(&mut src_events, src_voice.slot);
@@ -2488,6 +2516,63 @@ mod tests {
     use cadence_core::music::named_scale;
     use cadence_core::rack::RackTemplate;
     use std::path::PathBuf;
+
+    #[test]
+    fn moving_and_copying_a_chord_tone_retains_its_trigger_and_per_voice_dynamics() {
+        let mut project = Project::demo();
+        let tone = ChordTone {
+            pitch: Pitch::Midi(67),
+            velocity: Velocity::new(0.32).unwrap(),
+            gate: NoteGate::new(2.75).unwrap(),
+        };
+        let source = NoteEvent::midi(0, 60)
+            .with_offset(0.5)
+            .with_probability(0.4)
+            .with_condition(StepCondition { turn: 2, every: 3 })
+            .with_retrigger(2)
+            .with_chord(vec![tone]);
+        let other = NoteEvent::midi(1, 60)
+            .with_offset(0.5)
+            .with_probability(0.4)
+            .with_retrigger(2);
+        let id = project.nodes[0].id;
+        let NodeBody::Notes { events, .. } = &mut project.nodes[0].body else {
+            panic!("expected motif")
+        };
+        *events = vec![source.clone(), other.clone()];
+        let mut app = App::new_in_memory(project, PathBuf::from("voices.json")).unwrap();
+        app.apply(Action::SelectNode { node: id }).unwrap();
+        app.workspace.set_pattern_scope(EditScope::Definition);
+        app.move_or_duplicate_step_note(0, 67, 1, 69, true, None)
+            .unwrap();
+        let copied = app.notes_at_step_for_edit(1).unwrap();
+        assert_eq!(copied.len(), 2);
+        assert!(copied.contains(&other));
+        let copy = copied
+            .iter()
+            .find(|e| e.condition == source.condition)
+            .unwrap();
+        assert_eq!(copy.velocity, tone.velocity);
+        assert_eq!(copy.gate, tone.gate);
+        assert_eq!(copy.offset, source.offset);
+        assert_eq!(copy.probability, source.probability);
+        assert_eq!(copy.retrigger, source.retrigger);
+        assert_eq!(app.notes_at_step_for_edit(0).unwrap(), vec![source.clone()]);
+        app.move_or_duplicate_step_note(0, 67, 1, 71, false, None)
+            .unwrap();
+        let moved = app.notes_at_step_for_edit(1).unwrap();
+        assert_eq!(moved.len(), 2);
+        let merged = moved
+            .iter()
+            .find(|e| e.condition == source.condition)
+            .unwrap();
+        assert_eq!(merged.chord.len(), 1);
+        assert_eq!(merged.chord[0].velocity, tone.velocity);
+        assert_eq!(merged.chord[0].gate, tone.gate);
+        app.apply(Action::Undo).unwrap();
+        assert_eq!(app.notes_at_step_for_edit(0).unwrap(), vec![source]);
+        assert_eq!(app.notes_at_step_for_edit(1).unwrap(), copied);
+    }
 
     #[test]
     fn editing_key_spells_typed_notes_in_section_key_instead_of_song_key() {

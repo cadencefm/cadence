@@ -875,8 +875,8 @@ impl App {
                             .map(|(vi, v)| PatternVoiceView {
                                 midi: v.midi,
                                 note_name: v.name_in_key(step_prefers_flats),
-                                velocity: v.velocity,
-                                gate: v.gate,
+                                velocity: v.properties.velocity.as_f32(),
+                                gate: v.properties.gate.as_f32(),
                                 is_root: v.slot.is_root(),
                                 selected: step_index == cursor && vi == clamped_voice,
                             })
