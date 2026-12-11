@@ -86,7 +86,7 @@ pub use noise::{
 pub use osc::{
     fm_depth_from_amount, ideal_waveform, ideal_waveform_f64, oscillator_sample, phase_wrap,
     poly_blamp, poly_blep, step_vco_bank, step_vco_bank_fm_2x, unison_detune_ratio,
-    unison_gain_comp, unison_offsets, UnisonVoiceOffset, VcoStepParams, MAX_UNISON,
+    unison_gain_comp, unison_offsets, PhaseClock, UnisonVoiceOffset, VcoStepParams, MAX_UNISON,
 };
 pub use resample::resample_stereo;
 pub use resonator::{

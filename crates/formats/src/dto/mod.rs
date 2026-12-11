@@ -25,6 +25,18 @@ use cadence_core::params::{
 use cadence_core::timeline::Segment;
 use serde::{de, Deserialize, Deserializer, Serialize, Serializer};
 
+/// Deserialize an optional nullable field so omitted -> `None`, explicit `null` -> `Some(None)`,
+/// and a present value -> `Some(Some(value))`.
+pub fn deserialize_double_option<'de, T, D>(
+    deserializer: D,
+) -> std::result::Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
 // ─── Generic Zero-Duplication Choice & Parameter Slug DTOs ──────────────────
 
 /// Transparent `serde` wrapper for any `cadence_core::params::ChoiceEnum`.

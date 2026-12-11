@@ -25,6 +25,41 @@ pub fn phase_wrap(phase: f64) -> f64 {
     }
 }
 
+/// A phase clock for control-rate oscillators. While the rate is constant,
+/// compute phase from the total elapsed sample count, independent of block boundaries.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PhaseClock {
+    anchor: f64,
+    cycles_per_frame: f64,
+    frames: u64,
+}
+
+impl PhaseClock {
+    #[inline]
+    fn cycles(self) -> f64 {
+        self.anchor + self.frames as f64 * self.cycles_per_frame
+    }
+
+    #[inline]
+    pub fn phase(self) -> f64 {
+        phase_wrap(self.cycles())
+    }
+
+    /// Return the number of completed cycles, including sample-and-hold transitions.
+    #[inline]
+    pub fn advance(&mut self, frames: usize, hz: f64, sample_rate: f64) -> u32 {
+        let rate = sanitize_sample_f64(hz).max(0.0) / sample_rate.max(1.0);
+        if rate != self.cycles_per_frame {
+            self.anchor = self.phase();
+            self.frames = 0;
+            self.cycles_per_frame = rate;
+        }
+        let before = self.cycles().floor();
+        self.frames = self.frames.saturating_add(frames as u64);
+        (self.cycles().floor() - before) as u32
+    }
+}
+
 /// Polynomial Band-Limited Step (PolyBLEP) residual at wrapped phase `t ∈ [0, 1)`
 /// for signed phase increment `dt` (supports reverse phase crossings during through-zero FM).
 ///

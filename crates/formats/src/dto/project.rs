@@ -1389,7 +1389,11 @@ pub enum EditDto {
         name: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         bypassed: Option<bool>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "super::deserialize_double_option"
+        )]
         trigger_lane: Option<Option<Id>>,
     },
     AddRackModLink {

@@ -2347,3 +2347,48 @@ fn rack_level_lfo_autopan_and_env_filter_pump_run_zero_alloc_and_respect_bypass(
         center_lr[1]
     );
 }
+
+#[test]
+fn square_lfo_pan_is_independent_of_callback_partition() {
+    use cadence_core::mixer::{OutParam, RackModKind, RackModLink, RackModTarget, RackModulator};
+    use cadence_core::rack::{LfoModule, LfoShape};
+    let mut voice = Rack::voice(1, "Lead", RackPatch::default_synth());
+    let mut lfo = RackModulator::lfo(1, "AutoPan");
+    lfo.kind = RackModKind::Lfo(LfoModule {
+        shape: LfoShape::Square,
+        rate_hz: 5.0,
+        sync: false,
+        division_steps: 16.0,
+        retrigger: false,
+        bipolar: true,
+    });
+    voice.modulators.push(lfo);
+    voice.mod_links.push(RackModLink::new(
+        1,
+        1,
+        RackModTarget::Out {
+            param: OutParam::Pan,
+        },
+        0.5,
+    ));
+    let mut score = Project::empty().compile().unwrap();
+    score.racks.push(ScoreRack::new(voice));
+    let render = |frames: usize| {
+        let mut mix = MixerEngine::new(&score, 48000);
+        let blk = [[[0.5_f32; 2]; AUDIO_SUB_BLOCK_FRAMES]; 1];
+        let mut out = [[0.0_f32; 2]; AUDIO_SUB_BLOCK_FRAMES];
+        for t in (0..4800).step_by(frames) {
+            if t % 64 == 0 {
+                mix.update_controls(&score, 0., 0., 120.);
+            }
+            mix.process_block(&blk, 1, &[], &[], &mut out[..frames]);
+        }
+        mix.update_controls(&score, 0., 0., 120.);
+        mix.process_block(&blk, 1, &[], &[], &mut out[..32]);
+        out[31]
+    };
+    let expected = render(AUDIO_SUB_BLOCK_FRAMES);
+    for size in [1, 2, 4, 8, 16, 32] {
+        assert_eq!(render(size), expected);
+    }
+}

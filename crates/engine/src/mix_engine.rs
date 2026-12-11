@@ -3,9 +3,9 @@
 //! independent of frontend, filesystem, and audio-device APIs.
 use cadence_core::dsp::{
     apply_fader_gain, duck_recovery_gain, limiter_lookahead_frames, one_pole_coeff_ms,
-    one_pole_decay_ms, pan_stereo_balance, peak_follower_step, phase_wrap, sanitize_frame,
-    sanitize_sample, smooth_step_f32, Chorus, Compressor, Delay, DelayLine, Drive, Eq, Limiter,
-    ModularEnv, PeakHold, Reverb, RhythmicFilter, StereoEffect, StereoMeterBallistics, XorShift32,
+    one_pole_decay_ms, pan_stereo_balance, peak_follower_step, sanitize_frame, sanitize_sample,
+    smooth_step_f32, Chorus, Compressor, Delay, DelayLine, Drive, Eq, Limiter, ModularEnv,
+    PeakHold, PhaseClock, Reverb, RhythmicFilter, StereoEffect, StereoMeterBallistics, XorShift32,
     AUDIO_SUB_BLOCK_FRAMES, SECONDARY_WEYL_SALT_32,
 };
 use cadence_core::mixer::{
@@ -693,7 +693,7 @@ struct RackModSlot {
     kind: RackModKind,
     bypassed: bool,
     trigger_lane: Option<u64>,
-    phase: f64,
+    clock: PhaseClock,
     rng: XorShift32,
     hold: f64,
     env: ModularEnv,
@@ -711,7 +711,7 @@ impl RackModSlot {
             kind: RackModKind::Lfo(LfoModule::default()),
             bypassed: true,
             trigger_lane: None,
-            phase: 0.0,
+            clock: PhaseClock::default(),
             rng,
             hold,
             env: ModularEnv::new_idle(sr, cadence_core::rack::EnvModule::default().to_dsp_params()),
@@ -730,7 +730,7 @@ impl RackModSlot {
     }
 
     fn reset(&mut self, rack: RackRef, sr: f64) {
-        self.phase = 0.0;
+        self.clock = PhaseClock::default();
         let mut rng = XorShift32::new(Self::seed_for(rack, self.id));
         self.hold = rng.next_bipolar_f64();
         self.rng = rng;
@@ -749,7 +749,7 @@ impl RackModSlot {
             return;
         }
         self.output = match self.kind {
-            RackModKind::Lfo(lfo) => lfo.eval_sample(self.phase, self.hold) as f32,
+            RackModKind::Lfo(lfo) => lfo.eval_sample(self.clock.phase(), self.hold) as f32,
             RackModKind::Env(_) => self.env_level.clamp(0.0, 1.0),
         };
     }
@@ -769,7 +769,7 @@ impl RackModSlot {
             }
             RackModKind::Lfo(lfo) => {
                 if lfo.retrigger {
-                    self.phase = 0.0;
+                    self.clock = PhaseClock::default();
                     self.refresh_output();
                 }
             }
@@ -783,14 +783,9 @@ impl RackModSlot {
         }
         match self.kind {
             RackModKind::Lfo(lfo) => {
-                let inc = lfo.effective_hz(bpm) * (frames as f64 / sr.max(1.0));
-                if inc.is_finite() && inc > 0.0 {
-                    let next = self.phase + inc;
-                    let wraps = next.floor() as u32;
-                    self.phase = phase_wrap(next);
-                    for _ in 0..wraps.min(8) {
-                        self.hold = self.rng.next_bipolar_f64();
-                    }
+                let wraps = self.clock.advance(frames, lfo.effective_hz(bpm), sr);
+                for _ in 0..wraps {
+                    self.hold = self.rng.next_bipolar_f64();
                 }
             }
             RackModKind::Env(env_mod) => {
@@ -1457,7 +1452,7 @@ impl MixerEngine {
                                 .find(|om| om.id == m.id && om.kind.tag() == m.kind.tag())
                         });
                         if let Some(old) = preserved {
-                            mslot.phase = old.phase;
+                            mslot.clock = old.clock;
                             mslot.rng = old.rng;
                             mslot.hold = old.hold;
                             mslot.env = old.env;

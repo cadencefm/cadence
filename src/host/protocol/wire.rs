@@ -28,17 +28,7 @@ use cadence_formats::dto::{
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::path::PathBuf;
 
-/// Deserialize an optional nullable field so omitted -> `None`, explicit `null` -> `Some(None)`,
-/// and a string value -> `Some(Some(value))`.
-fn deserialize_double_option<'de, T, D>(
-    deserializer: D,
-) -> std::result::Result<Option<Option<T>>, D::Error>
-where
-    T: Deserialize<'de>,
-    D: Deserializer<'de>,
-{
-    Option::<T>::deserialize(deserializer).map(Some)
-}
+use cadence_formats::dto::deserialize_double_option;
 
 // ─── Small App-Layer Wire Enums ─────────────────────────────────────────────
 
