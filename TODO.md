@@ -9,7 +9,7 @@
 
 ```text
 Stage 2 (Core Domain & Unified Racks — ARCHITECTURE.md Systems 1, 2, 6)
-  ├── 2B. Unified Sound Rack-as-Channel Model & Engine (incl. per-module bypass & per-zone mute/solo)
+  ├── 2B. Unified Sound Rack-as-Channel Model & Engine (Voice / Bus / Return / Master Racks + Mixer Projection)
   ├── 2C. Scoped Material node_overrides & Pure Stage Provenance (trace_step / Compare)
   └── 2D. Universal EntityRef & ParamRef / ParamSpec Metadata SPOT
 
@@ -32,9 +32,8 @@ Stage 5 (Cross-Tile Capabilities & User Documentation)
 
 ## Stage 2 — Core Domain & Unified Racks (`ARCHITECTURE.md` Systems 1, 2, 6)
 
-### 2B. Unified Sound Rack-as-Channel Model & Engine *(subsumes former Tier 4B)*
+### 2B. Unified Sound Rack-as-Channel Model & Engine
 - [ ] **Unify `InstrumentInstance`, `Channel`, and `MasterChannel` into `Rack` (`Sound Rack`):** Model every signal strip as `Rack { role: Voice | Bus | Return | Master, zones, chain, out: OutStrip, sends, output, panel_pins }`, letting Bus/Return/Master Racks host modulators and all 8 `StereoEffect` processors natively in the same modular chain, with Lanes targeting Voice Racks directly and acyclic `Bus → Bus` PDC routing.
-- [ ] **Add per-module `bypassed: bool` and per-zone `muted`/`solo`:** Evaluate click-free module bypass and zone mute/solo in the engine, render indicators in the Sound Rack & Kit Zone Grid, and route hover-first `W`/`S` directly to module bypass and zone mute/solo.
 - [ ] **Project Mixer Lens from Sound Rack `Out` strips:** Make Mixer a clean side-by-side console view over every Sound Rack's `OutStrip`, sends, quick processor chips, and selective routing wires.
 
 ### 2C. Scoped Material `node_overrides` & Pure Stage Provenance (`trace_step`)

@@ -130,6 +130,7 @@ pub struct RackModulePillView {
     pub tag: &'static str,
     pub column: u8,
     pub active: bool,
+    pub bypassed: bool,
 }
 
 /// Pre-sampled DSP visualization for the active `Panel` module (or `Quick` pinned overview).
@@ -330,6 +331,7 @@ pub struct PatchbayNodeView {
     /// True when an audio module exceeds 0 dBFS (`> 1.0`) internal float headroom.
     pub hot: bool,
     pub selected: bool,
+    pub bypassed: bool,
     pub in_path: bool,
     pub incoming_ports: Vec<InPort>,
     pub has_output: bool,
@@ -413,6 +415,9 @@ pub struct RackZoneView {
     pub source_kind: RackZoneSourceKind,
     pub source_tag: &'static str,
     pub choke_group: Option<u8>,
+    pub muted: bool,
+    pub solo: bool,
+    pub audible: bool,
     pub selected: bool,
 }
 

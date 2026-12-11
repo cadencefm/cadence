@@ -876,6 +876,50 @@ impl App {
                 zone_id,
                 module_id,
             } => self.begin_rack_rename_module(instrument_id, zone_id, module_id),
+            RadialCommand::RackToggleModuleBypass {
+                instrument_id,
+                zone_id,
+                module_id,
+            } => {
+                let bypassed = self
+                    .instrument(instrument_id)
+                    .and_then(|i| i.rack.zone(zone_id)?.module(module_id))
+                    .is_some_and(|m| m.bypassed);
+                self.apply(Action::RackSetModuleBypass {
+                    instrument: instrument_id,
+                    zone: zone_id,
+                    module: module_id,
+                    bypassed: !bypassed,
+                })
+            }
+            RadialCommand::RackToggleZoneMuted {
+                instrument_id,
+                zone_id,
+            } => {
+                let muted = self
+                    .instrument(instrument_id)
+                    .and_then(|i| i.rack.zone(zone_id))
+                    .is_some_and(|z| z.muted);
+                self.apply(Action::RackSetZoneMuted {
+                    instrument: instrument_id,
+                    zone: zone_id,
+                    muted: !muted,
+                })
+            }
+            RadialCommand::RackToggleZoneSolo {
+                instrument_id,
+                zone_id,
+            } => {
+                let solo = self
+                    .instrument(instrument_id)
+                    .and_then(|i| i.rack.zone(zone_id))
+                    .is_some_and(|z| z.solo);
+                self.apply(Action::RackSetZoneSolo {
+                    instrument: instrument_id,
+                    zone: zone_id,
+                    solo: !solo,
+                })
+            }
             RadialCommand::OpenPresetBrowser { instrument_id } => {
                 self.selected_instrument = Some(instrument_id);
                 self.open_preset_browser()

@@ -216,6 +216,22 @@ impl App {
                 module,
                 name,
             } => self.apply_rack_rename_module(instrument, zone, module, name),
+            Action::RackSetModuleBypass {
+                instrument,
+                zone,
+                module,
+                bypassed,
+            } => self.apply_rack_set_module_bypass(instrument, zone, module, bypassed),
+            Action::RackSetZoneMuted {
+                instrument,
+                zone,
+                muted,
+            } => self.apply_rack_set_zone_muted(instrument, zone, muted),
+            Action::RackSetZoneSolo {
+                instrument,
+                zone,
+                solo,
+            } => self.apply_rack_set_zone_solo(instrument, zone, solo),
             Action::RackConnectCable {
                 instrument,
                 zone,

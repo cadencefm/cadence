@@ -368,6 +368,8 @@ fn make_kick_zone(id: u16, midi: u8) -> RackZone {
         gain_db: 0.0,
         pan: 0.0,
         choke_group: None,
+        muted: false,
+        solo: false,
         voice: VoiceSettings {
             pitch_tracking: PitchTracking::Fixed,
             ..VoiceSettings::default()
@@ -438,6 +440,8 @@ fn make_snare_zone(id: u16, midi: u8) -> RackZone {
         gain_db: 0.0,
         pan: 0.0,
         choke_group: None,
+        muted: false,
+        solo: false,
         voice: VoiceSettings {
             pitch_tracking: PitchTracking::Fixed,
             ..VoiceSettings::default()
@@ -502,6 +506,8 @@ fn make_hat_zone(id: u16, name: &str, midi: u8, choke: Option<u8>, decay_ms: f32
         gain_db: 0.0,
         pan: 0.0,
         choke_group: choke,
+        muted: false,
+        solo: false,
         voice: VoiceSettings {
             pitch_tracking: PitchTracking::Fixed,
             ..VoiceSettings::default()
@@ -3327,6 +3333,8 @@ fn rack_bus_wide_open_cutoff_bypasses_svf_at_all_sample_rates() {
                 gain_db: 0.0,
                 pan: 0.0,
                 choke_group: None,
+                muted: false,
+                solo: false,
                 voice: VoiceSettings::default(),
                 modules: vec![
                     RackModule::new(
@@ -4939,6 +4947,8 @@ fn section_tempo_map_shifts_onsets_and_updates_synced_delay_and_lfo_zero_alloc()
             gain_db: 0.0,
             pan: 0.0,
             choke_group: None,
+            muted: false,
+            solo: false,
             voice: VoiceSettings::default(),
             modules: vec![
                 RackModule::new(
@@ -5073,6 +5083,8 @@ fn lane_triggered_sidechain_duck_triggers_only_from_source_lane_on_shared_instru
             gain_db: 0.0,
             pan: 0.0,
             choke_group: None,
+            muted: false,
+            solo: false,
             voice: VoiceSettings::default(),
             modules: vec![
                 RackModule::new(
@@ -6130,4 +6142,74 @@ fn atomic_stream_error_codes_synthesize_diagnostics_without_rt_mutex() {
     shared.set_input_last_error(None);
     shared.reset_input_stream_state();
     assert_eq!(shared.input_last_error(), None);
+}
+
+#[test]
+fn rack_zone_mute_and_solo_isolate_kit_voices_and_release_ringing_notes() {
+    use cadence_core::material::{InstrumentInstance, Lane, Node, NodeBody, Placement, Project};
+    use cadence_core::mixer::{Channel, ChannelKind};
+    use cadence_core::music::NoteEvent;
+    use cadence_core::rack::RackPatch;
+
+    let mut base = Project::empty();
+    base.bars = 1;
+    base.mixer
+        .channels
+        .push(Channel::new(1, ChannelKind::Audio, "Kit"));
+    base.instruments.push(InstrumentInstance {
+        id: 1,
+        name: "Kit".into(),
+        rack: RackPatch::default_synth_kit(),
+        channel: 1,
+    });
+    // BD (MIDI 36) on step 0, SD (MIDI 37) on step 4.
+    base.nodes.push(Node::named(
+        10,
+        "Pattern",
+        NodeBody::Notes {
+            length_steps: 16,
+            events: vec![
+                NoteEvent::midi(0, 36).with_velocity(0.9).with_gate(0.5),
+                NoteEvent::midi(4, 37).with_velocity(0.9).with_gate(0.5),
+            ],
+        },
+    ));
+    let mut lane = Lane::new(20, "Drums", 1);
+    lane.placements.push(Placement::new(30, 10, 0, 16));
+    base.lanes.push(lane);
+
+    let peak_of = |proj: &Project| -> f32 {
+        let score = proj.compile().unwrap();
+        let (rep, _) =
+            render_schedule_pcm(&[(0, &score)], 0, 16, SampleBank::default(), 24_000).unwrap();
+        rep.output.peak[0].max(rep.output.peak[1]) as f32
+    };
+
+    // Baseline: both BD and SD sound loudly.
+    assert!(peak_of(&base) > 0.1);
+
+    // Mute both BD and SD zones -> complete silence.
+    let mut both_muted = base.clone();
+    both_muted.instruments[0].rack.zones[0].muted = true; // BD
+    both_muted.instruments[0].rack.zones[1].muted = true; // SD
+    assert!(
+        peak_of(&both_muted) < 1e-5,
+        "muting all triggered zones must yield silence"
+    );
+
+    // Solo BD even while BD is muted -> solo overrides mute and silences SD!
+    let mut solo_bd = both_muted.clone();
+    solo_bd.instruments[0].rack.zones[0].solo = true;
+    assert!(
+        peak_of(&solo_bd) > 0.1,
+        "zone solo must override zone mute and play the soloed pad"
+    );
+
+    // Solo CH (zone 2, never triggered in pattern) -> silences both BD and SD.
+    let mut solo_ch = base.clone();
+    solo_ch.instruments[0].rack.zones[2].solo = true;
+    assert!(
+        peak_of(&solo_ch) < 1e-5,
+        "soloing an untriggered zone must silence non-soloed sibling zones"
+    );
 }

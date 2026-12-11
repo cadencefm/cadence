@@ -817,11 +817,7 @@ impl App {
             .map(|n| n.trim().to_string())
             .filter(|n| !n.is_empty())
             .unwrap_or_else(|| next_module_name(zone, kind));
-        let module = RackModule {
-            id: mod_id,
-            name: resolved_name.clone(),
-            kind: kind.default_kind(),
-        };
+        let module = RackModule::new(mod_id, resolved_name.clone(), kind.default_kind());
         let label = format!("Added {} '{}' (m{mod_id})", kind.label(), resolved_name);
         let out = self.commit(
             vec![Edit::AddRackModule {
@@ -914,6 +910,85 @@ impl App {
                 name: trimmed,
             }],
             label,
+        )
+    }
+
+    pub(super) fn apply_rack_set_module_bypass(
+        &mut self,
+        instrument: Id,
+        zone_id: u16,
+        module_id: u16,
+        bypassed: bool,
+    ) -> Result<Outcome> {
+        let inst = self.instrument(instrument).context("Instrument missing")?;
+        let zone = inst
+            .rack
+            .zone(zone_id)
+            .with_context(|| format!("Zone z{zone_id} missing"))?;
+        let module = zone
+            .module(module_id)
+            .with_context(|| format!("Module m{module_id} missing"))?;
+        ensure!(
+            !(bypassed && !module.kind.tag().is_bypassable()),
+            "Mandatory Out module '{}' cannot be bypassed",
+            module.name
+        );
+        let name = module.name.clone();
+        let verb = if bypassed { "Bypassed" } else { "Active" };
+        self.commit(
+            vec![Edit::SetRackModuleBypass {
+                instrument,
+                zone: zone_id,
+                module: module_id,
+                bypassed,
+            }],
+            format!("{verb} {name}"),
+        )
+    }
+
+    pub(super) fn apply_rack_set_zone_muted(
+        &mut self,
+        instrument: Id,
+        zone_id: u16,
+        muted: bool,
+    ) -> Result<Outcome> {
+        let inst = self.instrument(instrument).context("Instrument missing")?;
+        let zone = inst
+            .rack
+            .zone(zone_id)
+            .with_context(|| format!("Zone z{zone_id} missing"))?;
+        let name = zone.name.clone();
+        let verb = if muted { "Muted" } else { "Unmuted" };
+        self.commit(
+            vec![Edit::SetRackZoneMuted {
+                instrument,
+                zone: zone_id,
+                muted,
+            }],
+            format!("{verb} zone {name}"),
+        )
+    }
+
+    pub(super) fn apply_rack_set_zone_solo(
+        &mut self,
+        instrument: Id,
+        zone_id: u16,
+        solo: bool,
+    ) -> Result<Outcome> {
+        let inst = self.instrument(instrument).context("Instrument missing")?;
+        let zone = inst
+            .rack
+            .zone(zone_id)
+            .with_context(|| format!("Zone z{zone_id} missing"))?;
+        let name = zone.name.clone();
+        let verb = if solo { "Soloed" } else { "Unsoloed" };
+        self.commit(
+            vec![Edit::SetRackZoneSolo {
+                instrument,
+                zone: zone_id,
+                solo,
+            }],
+            format!("{verb} zone {name}"),
         )
     }
 

@@ -165,27 +165,38 @@ fn draw_zone_pill_strip(
 
         for idx in start..end {
             let z = &zones[idx];
-            let accent = zone_source_accent(z, theme);
+            let accent = if z.audible {
+                zone_source_accent(z, theme)
+            } else {
+                theme.badges.bypass
+            };
             let pw = widths[idx].min((right_limit - x).max(0.0));
             if pw < 36.0 {
                 break;
             }
             let pr = Rect::new(x, pill_y, pw, pill_h);
             if z.selected {
-                let (bg, border, _) = theme.pill_colors(accent, true);
-                dl.panel(pr, bg, border, theme.radii.badge, 1.3, 0.18);
+                let (bg, border, _) = theme.pill_colors(accent, z.audible);
+                dl.panel(
+                    pr,
+                    bg,
+                    border,
+                    theme.radii.badge,
+                    1.3,
+                    if z.audible { 0.18 } else { 0.0 },
+                );
             } else {
                 dl.panel(
                     pr,
                     theme.surface.recessed,
-                    theme.dimmed(accent, 0.34),
+                    theme.border.hairline,
                     theme.radii.badge,
                     1.0,
                     0.0,
                 );
                 dl.rounded(
                     Rect::new(pr.x + 1.0, pr.y + 3.0, 2.5, (pr.h - 6.0).max(4.0)),
-                    theme.dimmed(accent, 0.78),
+                    theme.dimmed(accent, if z.audible { 0.78 } else { 0.35 }),
                     1.0,
                 );
             }
@@ -193,10 +204,10 @@ fn draw_zone_pill_strip(
             let tag_str = &tags[idx];
             let tag_w = (tag_str.chars().count() as f32 * tcw + 6.0).min(pw * 0.45);
             let tag_rect = Rect::new(pr.x + 6.0, pr.y + 3.0, tag_w, (pr.h - 6.0).max(10.0));
-            let (tag_bg, _, tag_fg) = theme.pill_colors(accent, z.selected);
+            let (tag_bg, _, tag_fg) = theme.pill_colors(accent, z.selected && z.audible);
             dl.rounded(
                 tag_rect,
-                if z.selected {
+                if z.selected && z.audible {
                     theme.translucent_tint(accent, 0.95)
                 } else {
                     tag_bg
@@ -208,7 +219,7 @@ fn draw_zone_pill_strip(
                 tag_str.as_str(),
                 tag_font,
                 true,
-                if z.selected {
+                if z.selected && z.audible {
                     theme.focus_ring(accent)
                 } else {
                     tag_fg
@@ -216,12 +227,20 @@ fn draw_zone_pill_strip(
                 TextAlign::Center,
             );
 
-            let choke_w = if z.choke_group.is_some() && pw >= 92.0 {
+            let badge_spec: Option<(String, Color, bool)> = if z.solo {
+                Some(("S".into(), theme.accent.warning_key, true))
+            } else if z.muted {
+                Some(("M".into(), theme.accent.alert, true))
+            } else {
+                z.choke_group
+                    .map(|group| (format!("C{group}"), theme.accent.warning_key, false))
+            };
+            let choke_w = if badge_spec.is_some() && pw >= 84.0 {
                 22.0
             } else {
                 0.0
             };
-            if let Some(group) = z.choke_group {
+            if let Some((badge_text, badge_color, active)) = badge_spec {
                 if choke_w > 0.0 {
                     let cr = Rect::new(
                         pr.right() - choke_w - 4.0,
@@ -229,16 +248,9 @@ fn draw_zone_pill_strip(
                         choke_w,
                         (pr.h - 6.0).max(10.0),
                     );
-                    let (cbg, _, cfg) = theme.pill_colors(theme.accent.warning_key, false);
+                    let (cbg, _, cfg) = theme.pill_colors(badge_color, active);
                     dl.rounded(cr, cbg, theme.radii.badge);
-                    dl.text(
-                        cr,
-                        format!("C{group}"),
-                        tag_font,
-                        true,
-                        cfg,
-                        TextAlign::Center,
-                    );
+                    dl.text(cr, badge_text, tag_font, true, cfg, TextAlign::Center);
                 }
             }
 
@@ -250,8 +262,10 @@ fn draw_zone_pill_strip(
                     Rect::new(lbl_x, pr.y, lbl_w, pr.h),
                     trim_label(&z.name, max_c),
                     font,
-                    z.selected,
-                    if z.selected {
+                    z.selected && z.audible,
+                    if !z.audible {
+                        theme.text.muted
+                    } else if z.selected {
                         theme.text.primary
                     } else {
                         theme.text.secondary

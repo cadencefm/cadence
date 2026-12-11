@@ -348,6 +348,8 @@ fn rack_linear_fm_silent_modulator_sidebands_automation_and_serde_roundtrip() {
             gain_db: 0.0,
             pan: 0.0,
             choke_group: None,
+            muted: false,
+            solo: false,
             voice: VoiceSettings::default(),
             modules: vec![
                 RackModule::new(

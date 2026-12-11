@@ -98,6 +98,7 @@ pub(super) fn draw_patchbay_tab(
                     cn.activity = node.activity_norm;
                     cn.hot = node.hot;
                     cn.selected = node.selected;
+                    cn.bypassed = node.bypassed;
                     cn.in_path = node.in_path;
                     cn.hit = Some(HitTarget::Rack(RackHit::PatchbayNode {
                         col: node.col,

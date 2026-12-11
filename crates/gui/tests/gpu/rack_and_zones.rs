@@ -36,6 +36,8 @@ fn build_full_modular_rack(sample_rel_path: &str) -> RackPatch {
         gain_db: 0.0,
         pan: 0.0,
         choke_group: None,
+        muted: false,
+        solo: false,
         voice: VoiceSettings::default(),
         modules: vec![
             RackModule::new(
@@ -722,7 +724,7 @@ fn gpu_renders_rack_zones_tr909_full_keyboard_and_preset_browser() {
         );
         assert_ne!(px_full_dark, px_full_light);
 
-        // 2b. Multi-zone Kit on `Panel`: Zone Bar + Kit Zone Macro Card Grid -> 1-click Zone Circuit.
+        // 2b. Multi-zone Kit on `Panel`: Zone Bar + Kit Zone Macro Card Grid (with M/S states) -> 1-click Zone Circuit (with BYP module).
         app.set_rack_tab(RackTab::Panel);
         app.apply_pointer_op(cadence_app::PointerOp::ToggleRackKitGrid)
             .unwrap();
@@ -734,8 +736,40 @@ fn gpu_renders_rack_zones_tr909_full_keyboard_and_preset_browser() {
             &dark,
             0.20,
         );
+        app.apply_pointer_op(cadence_app::PointerOp::ToggleRackZoneMuted { zone_index: 0 })
+            .unwrap();
+        app.apply_pointer_op(cadence_app::PointerOp::ToggleRackZoneSolo { zone_index: 1 })
+            .unwrap();
+        let fv_kit_ms_dark = app.frame_view(&kit_snap, STATUS);
+        let px_kit_ms_dark = render_checked(
+            gpu,
+            "rack-27-kit-zone-mute-solo-dark.png",
+            &fv_kit_ms_dark,
+            &dark,
+            0.20,
+        );
+        let mut fv_kit_ms_light = fv_kit_ms_dark;
+        fv_kit_ms_light.chrome.theme = ThemeId::StudioLight;
+        let px_kit_ms_light = render_checked(
+            gpu,
+            "rack-28-kit-zone-mute-solo-light.png",
+            &fv_kit_ms_light,
+            &light,
+            0.20,
+        );
+        assert_ne!(px_kit_ms_dark, px_kit_ms_light);
+        // Reset mute/solo and drill into zone 0 circuit with one bypassed module for inspection.
+        app.apply_pointer_op(cadence_app::PointerOp::ToggleRackZoneMuted { zone_index: 0 })
+            .unwrap();
+        app.apply_pointer_op(cadence_app::PointerOp::ToggleRackZoneSolo { zone_index: 1 })
+            .unwrap();
         app.apply_pointer_op(cadence_app::PointerOp::SelectRackKitZone(0))
             .unwrap();
+        let first_mod_id = app.project().instruments[0].rack.zones[0].modules[0].id;
+        app.apply_pointer_op(cadence_app::PointerOp::ToggleRackModuleBypass {
+            module_id: first_mod_id,
+        })
+        .unwrap();
         let fv_kit_circuit = app.frame_view(&kit_snap, STATUS);
         render_checked(
             gpu,
@@ -744,6 +778,10 @@ fn gpu_renders_rack_zones_tr909_full_keyboard_and_preset_browser() {
             &dark,
             0.20,
         );
+        app.apply_pointer_op(cadence_app::PointerOp::ToggleRackModuleBypass {
+            module_id: first_mod_id,
+        })
+        .unwrap();
 
         // 3. Preset Browser with all 6 category filter pills (`All..Modular`, Dark & Light).
         app.open_preset_browser_view().unwrap();

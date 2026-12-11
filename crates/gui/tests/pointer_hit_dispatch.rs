@@ -748,6 +748,8 @@ fn rack_tabs_module_pills_patchbay_double_click_magnetic_cable_and_filter_drag()
             gain_db: 0.0,
             pan: 0.0,
             choke_group: None,
+            muted: false,
+            solo: false,
             voice: VoiceSettings::default(),
             modules: vec![
                 RackModule::new(
@@ -3753,6 +3755,8 @@ fn kit_authoring_empty_pills_one_click_choices_hover_focus_patchbay_jacks_and_gr
             gain_db: 0.0,
             pan: 0.0,
             choke_group: None,
+            muted: false,
+            solo: false,
             voice: VoiceSettings::default(),
             modules: vec![
                 RackModule::new(1, "Carrier VCO", ModuleKind::Vco(VcoModule::default())),
@@ -3969,6 +3973,8 @@ fn kit_authoring_empty_pills_one_click_choices_hover_focus_patchbay_jacks_and_gr
             gain_db: 0.0,
             pan: 0.0,
             choke_group: None,
+            muted: false,
+            solo: false,
             voice: VoiceSettings::default(),
             modules: vec![
                 RackModule::new(
@@ -4471,5 +4477,135 @@ fn hover_solo_and_mute_target_lanes_on_placements_and_conductor_orbit_and_author
     assert!(
         !app.is_authoring() && app.project().nodes.len() == nodes_before + 1,
         "clicking [Commit] pill must also commit active pattern authoring draft in 1 click"
+    );
+}
+
+#[test]
+fn rack_module_bypass_and_kit_zone_mute_solo_dispatch_via_hover_and_clicks() {
+    let mut app = App::new_in_memory(Project::empty(), "rack_byp_ms.json".into()).unwrap();
+    app.apply(Action::CreateInstrument {
+        name: "Kit".into(),
+        sound: cadence_app::workflow::SoundChoice::Template(
+            cadence_core::rack::RackTemplate::SynthKit,
+        ),
+        channel: None,
+    })
+    .unwrap();
+    let inst_id = app.project().instruments[0].id;
+    app.open_instrument(inst_id).unwrap();
+    app.set_rack_tab(RackTab::Panel);
+    app.apply_pointer_op(PointerOp::ToggleRackKitGrid).unwrap();
+
+    let mut ctrl = PointerController::new();
+    let (frame, dl) = render_frame(&app);
+
+    // 1. Direct click on ZoneMute(0) and ZoneSolo(1) on Kit Zone cards.
+    click_target(
+        &mut ctrl,
+        &mut app,
+        &frame,
+        &dl,
+        HitTarget::Rack(RackHit::ZoneMute(0)),
+    );
+    assert!(app.project().instruments[0].rack.zones[0].muted);
+    assert!(!app.project().instruments[0]
+        .rack
+        .zone_audible(&app.project().instruments[0].rack.zones[0]));
+
+    let (frame2, dl2) = render_frame(&app);
+    click_target(
+        &mut ctrl,
+        &mut app,
+        &frame2,
+        &dl2,
+        HitTarget::Rack(RackHit::ZoneSolo(1)),
+    );
+    assert!(app.project().instruments[0].rack.zones[1].solo);
+    assert!(app.project().instruments[0]
+        .rack
+        .zone_audible(&app.project().instruments[0].rack.zones[1]));
+    assert!(!app.project().instruments[0]
+        .rack
+        .zone_audible(&app.project().instruments[0].rack.zones[2]));
+
+    // 2. Hover-first `w` and `s` on KitZoneCard(0) toggle zone mute and solo directly.
+    let (frame3, dl3) = render_frame(&app);
+    let [cx, cy] = visible_hit_point(&dl3, HitTarget::Rack(RackHit::KitZoneCard(0)));
+    ctrl.handle_event(
+        PointerEvent::Move {
+            x: cx,
+            y: cy,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &frame3,
+        dl3.hits(),
+    );
+    app.press_keys(["w"]).unwrap();
+    assert!(
+        !app.project().instruments[0].rack.zones[0].muted,
+        "hover-first w on KitZoneCard(0) must unmute zone 0"
+    );
+    app.press_keys(["s"]).unwrap();
+    assert!(
+        app.project().instruments[0].rack.zones[0].solo,
+        "hover-first s on KitZoneCard(0) must solo zone 0"
+    );
+
+    // 3. Open zone 0 circuit, hover a bypassable module pill, press `w` -> bypassed, then click `BYP` pill -> active.
+    app.apply_pointer_op(PointerOp::SelectRackKitZone(0))
+        .unwrap();
+    let (frame4, dl4) = render_frame(&app);
+    let mod_entry = find_first_entry(
+        &dl4,
+        |e| matches!(e.target, HitTarget::Rack(RackHit::ModulePill(slot)) if slot >= 1),
+    );
+    let HitTarget::Rack(RackHit::ModulePill(pill_slot)) = mod_entry.target else {
+        unreachable!();
+    };
+    let target_mid = frame4
+        .decks
+        .iter()
+        .find_map(|d| match &d.view {
+            DeckView::Instrument(inst) => match &inst.visual {
+                InstrumentVisualView::Rack(r) => r.modules.get(pill_slot).and_then(|m| m.module_id),
+                InstrumentVisualView::Missing => None,
+            },
+            _ => None,
+        })
+        .expect("resolved module_id for hovered pill");
+    let [mx, my] = visible_hit_point(&dl4, mod_entry.target);
+    ctrl.handle_event(
+        PointerEvent::Move {
+            x: mx,
+            y: my,
+            mods: PointerMods::default(),
+        },
+        &mut app,
+        &frame4,
+        dl4.hits(),
+    );
+    app.press_keys(["w"]).unwrap();
+    assert!(
+        app.project().instruments[0].rack.zones[0]
+            .module(target_mid)
+            .is_some_and(|m| m.bypassed),
+        "hover-first w on Rack module pill must bypass that module"
+    );
+
+    // Clicking the rendered BYP badge on the Quick card re-enables the module.
+    let (frame5, dl5) = render_frame(&app);
+    click_target(
+        &mut ctrl,
+        &mut app,
+        &frame5,
+        &dl5,
+        HitTarget::Rack(RackHit::ModuleBypass(target_mid)),
+    );
+    assert!(
+        !app.project().instruments[0].rack.zones[0]
+            .module(target_mid)
+            .is_some_and(|m| m.bypassed),
+        "clicking BYP badge on bypassed Quick module card must re-enable it"
     );
 }

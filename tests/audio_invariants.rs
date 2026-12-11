@@ -764,6 +764,8 @@ fn equal_power_pan_law_preserves_stereo_power_across_synth_and_sampler() {
             gain_db: 0.0,
             pan: 0.0,
             choke_group: None,
+            muted: false,
+            solo: false,
             voice: VoiceSettings::default(),
             modules: vec![
                 RackModule::new(
@@ -852,6 +854,8 @@ fn equal_power_pan_law_preserves_stereo_power_across_synth_and_sampler() {
             gain_db: 0.0,
             pan: 0.0,
             choke_group: None,
+            muted: false,
+            solo: false,
             voice: VoiceSettings::default(),
             modules: vec![
                 RackModule::new(
@@ -959,6 +963,8 @@ fn unity_master_and_limiter_ceiling_enforce_exact_dbfs_bounds() {
             gain_db: 0.0,
             pan: 0.0,
             choke_group: None,
+            muted: false,
+            solo: false,
             voice: VoiceSettings::default(),
             modules: vec![
                 RackModule::new(
@@ -1057,6 +1063,8 @@ fn rack_zone_velocity_split_gain_and_choke_invariants() {
         gain_db,
         pan: 0.0,
         choke_group,
+        muted: false,
+        solo: false,
         voice: VoiceSettings::default(),
         modules: vec![
             RackModule::new(

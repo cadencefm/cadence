@@ -844,8 +844,13 @@ pub(super) fn draw_kit_zone_macro_grid(
                 RackZoneSourceKind::Noise => theme.accent.warning_key,
                 RackZoneSourceKind::Modular => theme.accent.modulation,
             };
+            let display_accent = if z.audible {
+                accent
+            } else {
+                theme.badges.bypass
+            };
             let border = if z.selected {
-                theme.focus_ring(accent)
+                theme.focus_ring(display_accent)
             } else {
                 theme.border.hairline
             };
@@ -854,11 +859,20 @@ pub(super) fn draw_kit_zone_macro_grid(
                 QuadStyle::gradient(theme.surface.elevated, theme.surface.recessed)
                     .with_radius(theme.radii.panel)
                     .with_border(border, if z.selected { 1.3 } else { 1.0 })
-                    .with_emissive(if z.selected { 0.12 } else { 0.0 }),
+                    .with_emissive(if z.selected && z.audible { 0.12 } else { 0.0 }),
             );
             dl.rounded(
                 Rect::new(rect.x + 6.0, rect.y + 1.0, (rect.w - 12.0).max(8.0), 2.0),
-                theme.dimmed(accent, if z.selected { 0.95 } else { 0.72 }),
+                theme.dimmed(
+                    display_accent,
+                    if !z.audible {
+                        0.38
+                    } else if z.selected {
+                        0.95
+                    } else {
+                        0.72
+                    },
+                ),
                 1.0,
             );
             dl.push_hit_rect(rect, HitTarget::Rack(RackHit::KitZoneCard(idx)));
@@ -875,20 +889,88 @@ pub(super) fn draw_kit_zone_macro_grid(
                 let key_w = (z.note_range.chars().count() as f32 * ccw + 10.0)
                     .clamp(24.0, (hdr.w * 0.36).max(24.0));
                 let key_r = Rect::new(hdr.x, hdr.y + 1.0, key_w, (hdr.h - 2.0).max(12.0));
-                let (kbg, kbdr, kfg) = theme.pill_colors(accent, z.selected);
+                let (kbg, kbdr, kfg) = theme.pill_colors(display_accent, z.selected && z.audible);
                 dl.panel(key_r, kbg, kbdr, theme.radii.badge, 0.9, 0.0);
                 dl.text(key_r, &z.note_range, cap_font, true, kfg, TextAlign::Center);
 
-                // Optional choke badge on far right (`C1`).
-                let choke_w = if z.choke_group.is_some() && hdr.w >= 110.0 {
-                    24.0
+                // Compact clickable `M` and `S` toggles on the far right of each Kit zone card.
+                let ms_btn_w = theme.scale_px(16.0).clamp(14.0, 20.0);
+                let ms_gap = theme.scale_px(3.0).clamp(2.0, 4.0);
+                let show_ms = hdr.w >= theme.scale_px(96.0);
+                let mut right_edge = hdr.right();
+                if show_ms {
+                    let s_r = Rect::new(
+                        right_edge - ms_btn_w,
+                        hdr.y + 1.0,
+                        ms_btn_w,
+                        (hdr.h - 2.0).max(12.0),
+                    );
+                    let m_r = Rect::new(
+                        s_r.x - ms_gap - ms_btn_w,
+                        hdr.y + 1.0,
+                        ms_btn_w,
+                        (hdr.h - 2.0).max(12.0),
+                    );
+                    if z.solo {
+                        let (bg, bdr, fg) = theme.pill_colors(theme.accent.warning_key, true);
+                        dl.panel(s_r, bg, bdr, theme.radii.badge, 0.9, 0.12);
+                        dl.text(s_r, "S", cap_font, true, fg, TextAlign::Center);
+                    } else {
+                        dl.panel(
+                            s_r,
+                            theme.surface.recessed,
+                            theme.border.hairline,
+                            theme.radii.badge,
+                            0.8,
+                            0.0,
+                        );
+                        dl.text(
+                            s_r,
+                            "S",
+                            cap_font,
+                            false,
+                            theme.text.muted,
+                            TextAlign::Center,
+                        );
+                    }
+                    dl.push_hit_rect(s_r, HitTarget::Rack(RackHit::ZoneSolo(idx)));
+
+                    if z.muted {
+                        let (bg, bdr, fg) = theme.pill_colors(theme.accent.alert, true);
+                        dl.panel(m_r, bg, bdr, theme.radii.badge, 0.9, 0.12);
+                        dl.text(m_r, "M", cap_font, true, fg, TextAlign::Center);
+                    } else {
+                        dl.panel(
+                            m_r,
+                            theme.surface.recessed,
+                            theme.border.hairline,
+                            theme.radii.badge,
+                            0.8,
+                            0.0,
+                        );
+                        dl.text(
+                            m_r,
+                            "M",
+                            cap_font,
+                            false,
+                            theme.text.muted,
+                            TextAlign::Center,
+                        );
+                    }
+                    dl.push_hit_rect(m_r, HitTarget::Rack(RackHit::ZoneMute(idx)));
+                    right_edge = m_r.x - ms_gap;
+                }
+
+                // Optional choke badge (`C1`) beside M/S when space permits.
+                let choke_w = if z.choke_group.is_some() && (right_edge - key_r.right()) >= 64.0 {
+                    theme.scale_px(22.0).clamp(18.0, 26.0)
                 } else {
                     0.0
                 };
                 if let Some(choke) = z.choke_group {
                     if choke_w > 0.0 {
                         let cr = Rect::new(
-                            hdr.right() - choke_w,
+                            right_edge - choke_w,
                             hdr.y + 1.0,
                             choke_w,
                             (hdr.h - 2.0).max(12.0),
@@ -903,18 +985,23 @@ pub(super) fn draw_kit_zone_macro_grid(
                             cfg,
                             TextAlign::Center,
                         );
+                        right_edge = cr.x - ms_gap;
                     }
                 }
 
                 let name_x = key_r.right() + 6.0;
-                let name_w = (hdr.right() - choke_w - name_x - 2.0).max(12.0);
+                let name_w = (right_edge - name_x - 2.0).max(12.0);
                 let max_n = (name_w / cw).floor().max(2.0) as usize;
                 dl.text(
                     Rect::new(name_x, hdr.y, name_w, hdr.h),
                     trim_label(&z.name, max_n),
                     font,
-                    true,
-                    theme.text.primary,
+                    z.audible,
+                    if z.audible {
+                        theme.text.primary
+                    } else {
+                        theme.text.muted
+                    },
                     TextAlign::Left,
                 );
 
@@ -963,7 +1050,11 @@ fn draw_quick_module_card(
     focused: bool,
     theme: &Theme,
 ) {
-    let accent: Color = module_tag_accent(card.kind, theme);
+    let accent: Color = if card.bypassed {
+        theme.badges.bypass
+    } else {
+        module_tag_accent(card.kind, theme)
+    };
     // Quiet resting frame: neutral hairline border + crisp 2px colored top accent rule.
     dl.quad_full(
         rect,
@@ -974,7 +1065,7 @@ fn draw_quick_module_card(
     draw_glass_top_sheen(dl, rect, theme.radii.panel, theme.glass.highlight);
     dl.rounded(
         Rect::new(rect.x + 6.0, rect.y + 1.0, (rect.w - 12.0).max(8.0), 2.0),
-        theme.dimmed(accent, 0.82),
+        theme.dimmed(accent, if card.bypassed { 0.38 } else { 0.82 }),
         1.0,
     );
 
@@ -988,21 +1079,28 @@ fn draw_quick_module_card(
         let (hdr, body) = inner.split_top(hdr_h);
         dl.push_hit_rect(hdr, HitTarget::Rack(RackHit::ModulePill(card.pill_slot)));
 
-        let tag_font = (theme.font.small - 1.8).max(8.2);
-        let title_font = (theme.font.small - 0.3).max(9.5);
-        let tag_w = (card.tag.chars().count() as f32 * theme.char_width(tag_font) + 8.0)
+        let tag_font = theme.font.caption;
+        let title_font = theme.font.small;
+        let tag_text = if card.bypassed { "BYP" } else { card.tag };
+        let tag_w = (tag_text.chars().count() as f32 * theme.char_width(tag_font) + 8.0)
             .clamp(24.0, (hdr.w * 0.34).max(24.0));
         let tag_rect = Rect::new(hdr.x, hdr.y + 2.0, tag_w, (hdr_h - 4.0).max(12.0));
-        let (tbg, tborder, tfg) = theme.pill_colors(accent, false);
+        let (tbg, tborder, tfg) = theme.pill_colors(accent, card.bypassed);
         dl.panel(tag_rect, tbg, tborder, theme.radii.badge, 0.9, 0.0);
-        dl.text(tag_rect, card.tag, tag_font, true, tfg, TextAlign::Center);
+        dl.text(tag_rect, tag_text, tag_font, true, tfg, TextAlign::Center);
+        if card.bypassed {
+            dl.push_hit_rect(
+                tag_rect,
+                HitTarget::Rack(RackHit::ModuleBypass(card.module_id)),
+            );
+        }
 
         let sub_lbl = if card.subtitle.is_empty() {
             "↗".to_string()
         } else {
             format!("{} ↗", card.subtitle)
         };
-        let sub_font = (theme.font.small - 1.5).max(8.5);
+        let sub_font = theme.font.caption;
         let sub_w =
             (sub_lbl.chars().count() as f32 * theme.char_width(sub_font) + 4.0).min(hdr.w * 0.44);
         let title_x = tag_rect.right() + 5.0;
@@ -1012,8 +1110,12 @@ fn draw_quick_module_card(
             Rect::new(title_x, hdr.y, title_w, hdr_h),
             trim_label(&card.title, max_t),
             title_font,
-            true,
-            accent,
+            !card.bypassed,
+            if card.bypassed {
+                theme.text.muted
+            } else {
+                accent
+            },
             TextAlign::Left,
         );
         let max_s = (sub_w / theme.char_width(sub_font)).floor().max(2.0) as usize;

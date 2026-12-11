@@ -1021,7 +1021,10 @@ impl VoicePool {
         let mut match_count = 0usize;
         let mut choke_mask: u16 = 0;
         for (z_idx, zone) in inst.rack.zones.iter().enumerate() {
-            if zone.matches(req.midi, raw_vel) && match_count < MAX_MATCHED_ZONES {
+            if inst.rack.zone_audible(zone)
+                && zone.matches(req.midi, raw_vel)
+                && match_count < MAX_MATCHED_ZONES
+            {
                 matched[match_count] = z_idx;
                 match_count += 1;
                 if let Some(g) = zone.choke_group {
@@ -1399,6 +1402,12 @@ impl VoicePool {
 
                     if dirty {
                         if let Some(zone) = base_zone {
+                            if !inst.rack.zone_audible(zone)
+                                && voice.origin != VoiceOrigin::Audition
+                            {
+                                voice.force_release();
+                                continue;
+                            }
                             voice.modular.update_continuous_from_zone(
                                 zone,
                                 z_pan,

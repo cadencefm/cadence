@@ -30,6 +30,7 @@ pub struct RackQuickCardView {
     pub tag: &'static str,
     pub title: String,
     pub subtitle: String,
+    pub bypassed: bool,
     pub visual: ModuleVisualView,
     pub controls: Vec<ControlView>,
 }
@@ -436,6 +437,7 @@ pub(super) fn build_quick_cards_and_out(
             tag,
             title: m.name.clone(),
             subtitle: module_card_subtitle(&eff_mod),
+            bypassed: m.bypassed,
             visual,
             controls: card_controls,
         });

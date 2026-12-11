@@ -224,11 +224,11 @@ impl App {
         );
         let mod_id = zone.next_module_id();
         let name = crate::rack::next_module_name(zone, ModuleKindTag::Sampler);
-        zone.modules.push(RackModule {
-            id: mod_id,
+        zone.modules.push(RackModule::new(
+            mod_id,
             name,
-            kind: ModuleKindTag::Sampler.default_kind(),
-        });
+            ModuleKindTag::Sampler.default_kind(),
+        ));
         if let Some(out_id) = zone.out_module().map(|m| m.id) {
             if zone.cables.len() < cadence_core::rack::MAX_CABLES_PER_ZONE {
                 let cid = zone.next_cable_id();

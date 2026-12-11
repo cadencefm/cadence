@@ -103,6 +103,8 @@ fn build_hybrid_kit_project(sample_rel: &str) -> Project {
         gain_db: 0.0,
         pan: 0.0,
         choke_group: None,
+        muted: false,
+        solo: false,
         voice: VoiceSettings::default(),
         modules: vec![
             RackModule::new(
@@ -165,6 +167,8 @@ fn build_hybrid_kit_project(sample_rel: &str) -> Project {
         gain_db: 0.0,
         pan: 0.0,
         choke_group: None,
+        muted: false,
+        solo: false,
         voice: VoiceSettings::default(),
         modules: vec![
             RackModule::new(

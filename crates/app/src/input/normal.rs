@@ -536,16 +536,30 @@ impl App {
             return Some(Ok(Outcome::default()));
         }
         let hovered_entity = self.view_state.hovered.and_then(|h| h.entity);
-        self.sync_hovered_selection_for_action();
         if let Some(HoveredEntity::Effect { device_id, .. }) = hovered_entity {
             return Some(self.toggle_effect_bypass(device_id));
         }
-        if let Some(
-            HoveredEntity::RackModule { instrument_id, .. }
-            | HoveredEntity::RackZone { instrument_id, .. },
-        ) = hovered_entity
+        if let Some(HoveredEntity::RackModule {
+            instrument_id,
+            zone_id,
+            module_id,
+            ..
+        }) = hovered_entity
         {
-            if let Some(ch_id) = self.instrument(instrument_id).map(|i| i.channel) {
+            if let Some((bypassed, bypassable, ch_id)) =
+                self.instrument(instrument_id).and_then(|i| {
+                    let m = i.rack.zone(zone_id)?.module(module_id)?;
+                    Some((m.bypassed, m.kind.tag().is_bypassable(), i.channel))
+                })
+            {
+                if bypassable {
+                    return Some(self.apply(Action::RackSetModuleBypass {
+                        instrument: instrument_id,
+                        zone: zone_id,
+                        module: module_id,
+                        bypassed: !bypassed,
+                    }));
+                }
                 let channel = ChannelRef::Channel(ch_id);
                 return Some(self.apply(Action::SetChannelMuted {
                     channel,
@@ -553,19 +567,25 @@ impl App {
                 }));
             }
         }
-        if let Some(
-            HoveredEntity::RackModule { instrument_id, .. }
-            | HoveredEntity::RackZone { instrument_id, .. },
-        ) = hovered_entity
+        if let Some(HoveredEntity::RackZone {
+            instrument_id,
+            zone_id,
+            ..
+        }) = hovered_entity
         {
-            if let Some(ch_id) = self.instrument(instrument_id).map(|i| i.channel) {
-                let channel = ChannelRef::Channel(ch_id);
-                return Some(self.apply(Action::SetChannelSolo {
-                    channel,
-                    solo: !self.doc.flags().channel_solo(channel),
+            if let Some(muted) = self
+                .instrument(instrument_id)
+                .and_then(|i| i.rack.zone(zone_id))
+                .map(|z| z.muted)
+            {
+                return Some(self.apply(Action::RackSetZoneMuted {
+                    instrument: instrument_id,
+                    zone: zone_id,
+                    muted: !muted,
                 }));
             }
         }
+        self.sync_hovered_selection_for_action();
         if let Some(lane) = self.hovered_explicit_lane(hovered_entity) {
             return Some(self.apply(Action::SetLaneMuted {
                 lane,
@@ -701,6 +721,53 @@ impl App {
                 }
             }
             NormalScope::Macros => self.invert_macro_focused(),
+            NormalScope::DetailInstrumentPanel
+            | NormalScope::DetailInstrumentPatchbay
+            | NormalScope::DetailInstrumentZones => {
+                if let Detail::Instrument(inst_id) = self.detail {
+                    if self.rack_ui.tab == RackTab::Zones || self.rack_ui.kit_grid {
+                        if let Some((zone_id, muted)) = self.instrument(inst_id).and_then(|i| {
+                            let idx = i.rack.clamp_zone_index(self.rack_ui.zone_cursor);
+                            i.rack.zones.get(idx).map(|z| (z.id, z.muted))
+                        }) {
+                            return Some(self.apply(Action::RackSetZoneMuted {
+                                instrument: inst_id,
+                                zone: zone_id,
+                                muted: !muted,
+                            }));
+                        }
+                    } else if let Some((zone_id, module_id, bypassed)) =
+                        self.instrument(inst_id).and_then(|i| {
+                            let idx = i.rack.clamp_zone_index(self.rack_ui.zone_cursor);
+                            let zone = i.rack.zones.get(idx)?;
+                            let mid = match self.rack_ui.tab {
+                                RackTab::Patchbay => self.focused_patchbay_module_in(zone),
+                                RackTab::Panel => crate::rack::rack_panel_pills(&i.rack, zone)
+                                    .get(self.rack_ui.panel_slot)
+                                    .and_then(|p| p.module_id),
+                                RackTab::Zones => None,
+                            }?;
+                            let m = zone.module(mid)?;
+                            m.kind
+                                .tag()
+                                .is_bypassable()
+                                .then_some((zone.id, mid, m.bypassed))
+                        })
+                    {
+                        return Some(self.apply(Action::RackSetModuleBypass {
+                            instrument: inst_id,
+                            zone: zone_id,
+                            module: module_id,
+                            bypassed: !bypassed,
+                        }));
+                    }
+                }
+                let channel = self.active_track_channel()?;
+                Some(self.apply(Action::SetChannelMuted {
+                    channel,
+                    muted: !self.doc.flags().channel_muted(channel),
+                }))
+            }
             _ => {
                 let channel = self.active_track_channel()?;
                 Some(self.apply(Action::SetChannelMuted {
@@ -713,12 +780,25 @@ impl App {
 
     fn execute_hover_solo(&mut self) -> Option<Result<Outcome>> {
         let hovered_entity = self.view_state.hovered.and_then(|h| h.entity);
-        self.sync_hovered_selection_for_action();
-        if let Some(
-            HoveredEntity::RackModule { instrument_id, .. }
-            | HoveredEntity::RackZone { instrument_id, .. },
-        ) = hovered_entity
+        if let Some(HoveredEntity::RackZone {
+            instrument_id,
+            zone_id,
+            ..
+        }) = hovered_entity
         {
+            if let Some(solo) = self
+                .instrument(instrument_id)
+                .and_then(|i| i.rack.zone(zone_id))
+                .map(|z| z.solo)
+            {
+                return Some(self.apply(Action::RackSetZoneSolo {
+                    instrument: instrument_id,
+                    zone: zone_id,
+                    solo: !solo,
+                }));
+            }
+        }
+        if let Some(HoveredEntity::RackModule { instrument_id, .. }) = hovered_entity {
             if let Some(ch_id) = self.instrument(instrument_id).map(|i| i.channel) {
                 let channel = ChannelRef::Channel(ch_id);
                 return Some(self.apply(Action::SetChannelSolo {
@@ -727,6 +807,7 @@ impl App {
                 }));
             }
         }
+        self.sync_hovered_selection_for_action();
         if let Some(lane) = self.hovered_explicit_lane(hovered_entity) {
             return Some(self.apply(Action::SetLaneSolo {
                 lane,
@@ -782,6 +863,32 @@ impl App {
             }
             NormalScope::Mixer => {
                 let channel = self.selected_channel;
+                if channel == ChannelRef::Master {
+                    return None;
+                }
+                Some(self.apply(Action::SetChannelSolo {
+                    channel,
+                    solo: !self.doc.flags().channel_solo(channel),
+                }))
+            }
+            NormalScope::DetailInstrumentPanel
+            | NormalScope::DetailInstrumentPatchbay
+            | NormalScope::DetailInstrumentZones => {
+                if let Detail::Instrument(inst_id) = self.detail {
+                    if self.rack_ui.tab == RackTab::Zones || self.rack_ui.kit_grid {
+                        if let Some((zone_id, solo)) = self.instrument(inst_id).and_then(|i| {
+                            let idx = i.rack.clamp_zone_index(self.rack_ui.zone_cursor);
+                            i.rack.zones.get(idx).map(|z| (z.id, z.solo))
+                        }) {
+                            return Some(self.apply(Action::RackSetZoneSolo {
+                                instrument: inst_id,
+                                zone: zone_id,
+                                solo: !solo,
+                            }));
+                        }
+                    }
+                }
+                let channel = self.active_track_channel()?;
                 if channel == ChannelRef::Master {
                     return None;
                 }

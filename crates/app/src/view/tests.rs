@@ -3285,16 +3285,16 @@ fn rack_visuals_respect_cable_attenuverters_and_section_tempo() {
         .expect("Filter")
         .id;
     let lfo_id = zone.modules.iter().map(|m| m.id).max().unwrap_or(0) + 1;
-    zone.modules.push(RackModule {
-        id: lfo_id,
-        name: "LFO".into(),
-        kind: ModuleKind::Lfo(LfoModule {
+    zone.modules.push(RackModule::new(
+        lfo_id,
+        "LFO",
+        ModuleKind::Lfo(LfoModule {
             sync: true,
             division_steps: 4.0,
             bipolar: true,
             ..LfoModule::default()
         }),
-    });
+    ));
     let cab_id = zone.cables.iter().map(|c| c.id).max().unwrap_or(0) + 1;
     // Filter::Cv spans ±6 octaves; -3.0 octaves maps to -0.5 normalized attenuverter depth.
     zone.cables

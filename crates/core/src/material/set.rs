@@ -182,6 +182,9 @@ pub fn edit_label(edit: &Edit) -> &'static str {
         | Edit::AddRackModule { .. }
         | Edit::RemoveRackModule { .. }
         | Edit::RenameRackModule { .. }
+        | Edit::SetRackModuleBypass { .. }
+        | Edit::SetRackZoneMuted { .. }
+        | Edit::SetRackZoneSolo { .. }
         | Edit::ConnectCable { .. }
         | Edit::DisconnectCable { .. }
         | Edit::PinPanelControl { .. }

@@ -501,6 +501,19 @@ pub enum RadialCommand {
         zone_id: u16,
         module_id: u16,
     },
+    RackToggleModuleBypass {
+        instrument_id: Id,
+        zone_id: u16,
+        module_id: u16,
+    },
+    RackToggleZoneMuted {
+        instrument_id: Id,
+        zone_id: u16,
+    },
+    RackToggleZoneSolo {
+        instrument_id: Id,
+        zone_id: u16,
+    },
     OpenPresetBrowser {
         instrument_id: Id,
     },

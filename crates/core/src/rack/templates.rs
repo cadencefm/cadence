@@ -41,6 +41,8 @@ impl RackPatch {
             gain_db: 0.0,
             pan: 0.0,
             choke_group: None,
+            muted: false,
+            solo: false,
             voice: VoiceSettings::default(),
             modules: vec![
                 RackModule::new(1, "VCO 1", ModuleKind::Vco(VcoModule::default())),
@@ -137,6 +139,8 @@ impl RackPatch {
             gain_db: 0.0,
             pan: 0.0,
             choke_group: None,
+            muted: false,
+            solo: false,
             voice: VoiceSettings::default(),
             modules: vec![
                 RackModule::new(1, "Sampler", ModuleKind::Sampler(SamplerModule::default())),
@@ -252,6 +256,8 @@ impl RackPatch {
             gain_db: 0.0,
             pan: 0.0,
             choke_group: None,
+            muted: false,
+            solo: false,
             voice: fixed_voice,
             modules: vec![
                 RackModule::new(
@@ -293,6 +299,8 @@ impl RackPatch {
             gain_db: 0.0,
             pan: 0.0,
             choke_group: None,
+            muted: false,
+            solo: false,
             voice: fixed_voice,
             modules: vec![
                 RackModule::new(
@@ -345,6 +353,8 @@ impl RackPatch {
             gain_db: 0.0,
             pan: 0.0,
             choke_group: Some(1),
+            muted: false,
+            solo: false,
             voice: fixed_voice,
             modules: vec![
                 RackModule::new(
@@ -423,6 +433,8 @@ impl RackPatch {
             gain_db: 0.0,
             pan: 0.0,
             choke_group: None,
+            muted: false,
+            solo: false,
             voice: VoiceSettings::default(),
             modules: vec![RackModule::new(
                 1,
@@ -457,6 +469,8 @@ impl RackPatch {
             gain_db: 0.0,
             pan: 0.0,
             choke_group: None,
+            muted: false,
+            solo: false,
             voice: VoiceSettings {
                 voice_mode: VoiceMode::Mono,
                 legato: true,
@@ -564,6 +578,8 @@ impl RackPatch {
             gain_db: 0.0,
             pan: 0.0,
             choke_group: None,
+            muted: false,
+            solo: false,
             voice: VoiceSettings {
                 voice_mode: VoiceMode::Mono,
                 legato: true,
@@ -715,6 +731,8 @@ impl RackPatch {
             gain_db: 0.0,
             pan: 0.0,
             choke_group: None,
+            muted: false,
+            solo: false,
             voice: VoiceSettings {
                 voice_mode: VoiceMode::Mono,
                 legato: true,
@@ -813,6 +831,8 @@ impl RackPatch {
             gain_db: 0.0,
             pan: 0.0,
             choke_group: None,
+            muted: false,
+            solo: false,
             voice: VoiceSettings {
                 voice_mode: VoiceMode::Poly,
                 legato: false,

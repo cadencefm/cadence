@@ -138,6 +138,7 @@ impl App {
                     activity_norm,
                     hot: is_audio_module && activity > 1.0,
                     selected: selected_cable.is_none() && selected_module == Some(mid),
+                    bypassed: module.bypassed,
                     in_path: path_modules.contains(&mid),
                     incoming_ports: tag.in_ports().to_vec(),
                     has_output: tag.has_output(),

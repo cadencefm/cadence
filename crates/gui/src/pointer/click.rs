@@ -2284,8 +2284,35 @@ pub(super) fn select_hit_entity(
             apply_op(app, PointerOp::SelectRackModule(slot), outcome, redraw);
             true
         }
+        HitTarget::Rack(RackHit::ModuleBypass(module_id)) => {
+            apply_op(
+                app,
+                PointerOp::ToggleRackModuleBypass { module_id },
+                outcome,
+                redraw,
+            );
+            true
+        }
         HitTarget::Rack(RackHit::ZonePill(idx)) => {
             apply_op(app, PointerOp::SelectRackZone(idx), outcome, redraw);
+            true
+        }
+        HitTarget::Rack(RackHit::ZoneMute(zone_index)) => {
+            apply_op(
+                app,
+                PointerOp::ToggleRackZoneMuted { zone_index },
+                outcome,
+                redraw,
+            );
+            true
+        }
+        HitTarget::Rack(RackHit::ZoneSolo(zone_index)) => {
+            apply_op(
+                app,
+                PointerOp::ToggleRackZoneSolo { zone_index },
+                outcome,
+                redraw,
+            );
             true
         }
         HitTarget::Rack(RackHit::ZoneBlock { zone_id }) => {
@@ -2638,7 +2665,8 @@ pub(super) fn radial_target_for_hit_with_param(
                 }
                 RackHit::PatchbayNode { module_id, .. }
                 | RackHit::PatchbayPort { module_id, .. }
-                | RackHit::OpenSampleDeck { module_id } => {
+                | RackHit::OpenSampleDeck { module_id }
+                | RackHit::ModuleBypass(module_id) => {
                     rack.map(|(inst_id, r)| RadialTarget::RackModule {
                         instrument_id: inst_id,
                         zone_id: r.active_zone_id,
@@ -2659,14 +2687,15 @@ pub(super) fn radial_target_for_hit_with_param(
                             zone_id: r.active_zone_id,
                         }))
                 }),
-                RackHit::ZonePill(idx) | RackHit::KitZoneCard(idx) => {
-                    rack.and_then(|(inst_id, r)| {
-                        r.zones.get(idx).map(|z| RadialTarget::RackZone {
-                            instrument_id: inst_id,
-                            zone_id: z.id,
-                        })
+                RackHit::ZonePill(idx)
+                | RackHit::KitZoneCard(idx)
+                | RackHit::ZoneMute(idx)
+                | RackHit::ZoneSolo(idx) => rack.and_then(|(inst_id, r)| {
+                    r.zones.get(idx).map(|z| RadialTarget::RackZone {
+                        instrument_id: inst_id,
+                        zone_id: z.id,
                     })
-                }
+                }),
                 RackHit::ChannelInsert(device_id) => app
                     .effect(device_id)
                     .map(|(channel, _)| RadialTarget::Effect { channel, device_id }),

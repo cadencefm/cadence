@@ -181,6 +181,8 @@ fn sample_zone(
         gain_db,
         pan,
         choke_group,
+        muted: false,
+        solo: false,
         voice: VoiceSettings::default(),
         modules: vec![
             RackModule::new(
@@ -428,6 +430,8 @@ fn tr808_kick_rack() -> RackPatch {
         gain_db: 0.0,
         pan: 0.0,
         choke_group: None,
+        muted: false,
+        solo: false,
         voice: VoiceSettings::default(),
         modules: vec![
             RackModule::new(
@@ -618,6 +622,8 @@ fn electro_stab_rack() -> RackPatch {
         gain_db: 0.0,
         pan: 0.0,
         choke_group: None,
+        muted: false,
+        solo: false,
         voice: VoiceSettings::default(),
         modules: vec![
             RackModule::new(
@@ -704,6 +710,8 @@ fn acid_303_rack() -> RackPatch {
         gain_db: 0.0,
         pan: 0.0,
         choke_group: None,
+        muted: false,
+        solo: false,
         voice: VoiceSettings {
             voice_mode: VoiceMode::Mono,
             legato: true,
@@ -798,6 +806,8 @@ fn fold_bass_rack() -> RackPatch {
         gain_db: 0.0,
         pan: 0.0,
         choke_group: None,
+        muted: false,
+        solo: false,
         voice: VoiceSettings {
             voice_mode: VoiceMode::Mono,
             legato: true,
@@ -900,6 +910,8 @@ fn gate_pad_rack() -> RackPatch {
         gain_db: -11.0,
         pan: 0.0,
         choke_group: None,
+        muted: false,
+        solo: false,
         voice: VoiceSettings {
             phase_reset: false,
             ..VoiceSettings::default()

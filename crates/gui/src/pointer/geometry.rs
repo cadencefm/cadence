@@ -91,7 +91,10 @@ pub(super) fn cursor_for_target(target: HitTarget, frame: &FrameView) -> Pointer
         HitTarget::Rack(h) => match h {
             RackHit::Tab(_)
             | RackHit::ModulePill(_)
+            | RackHit::ModuleBypass(_)
             | RackHit::ZonePill(_)
+            | RackHit::ZoneMute(_)
+            | RackHit::ZoneSolo(_)
             | RackHit::ToggleKitGrid
             | RackHit::KitZoneCard(_)
             | RackHit::ChannelInsert(_)
@@ -1223,7 +1226,9 @@ pub(super) fn build_hovered_context(
                     panel_slot: None,
                     patchbay_pos: Some((col, row)),
                 }),
-                RackHit::PatchbayPort { module_id, .. } | RackHit::OpenSampleDeck { module_id } => {
+                RackHit::PatchbayPort { module_id, .. }
+                | RackHit::OpenSampleDeck { module_id }
+                | RackHit::ModuleBypass(module_id) => {
                     rack.map(|(inst_id, r)| HoveredEntity::RackModule {
                         instrument_id: inst_id,
                         zone_id: r.active_zone_id,
@@ -1232,15 +1237,16 @@ pub(super) fn build_hovered_context(
                         patchbay_pos: None,
                     })
                 }
-                RackHit::ZonePill(zone_idx) | RackHit::KitZoneCard(zone_idx) => {
-                    rack.and_then(|(inst_id, r)| {
-                        r.zones.get(zone_idx).map(|z| HoveredEntity::RackZone {
-                            instrument_id: inst_id,
-                            zone_id: z.id,
-                            zone_idx,
-                        })
+                RackHit::ZonePill(zone_idx)
+                | RackHit::KitZoneCard(zone_idx)
+                | RackHit::ZoneMute(zone_idx)
+                | RackHit::ZoneSolo(zone_idx) => rack.and_then(|(inst_id, r)| {
+                    r.zones.get(zone_idx).map(|z| HoveredEntity::RackZone {
+                        instrument_id: inst_id,
+                        zone_id: z.id,
+                        zone_idx,
                     })
-                }
+                }),
                 RackHit::ZoneBlock { zone_id } => rack.and_then(|(inst_id, r)| {
                     r.zones
                         .iter()

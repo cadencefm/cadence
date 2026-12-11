@@ -315,6 +315,22 @@ pub enum Action {
         module: u16,
         name: String,
     },
+    RackSetModuleBypass {
+        instrument: Id,
+        zone: u16,
+        module: u16,
+        bypassed: bool,
+    },
+    RackSetZoneMuted {
+        instrument: Id,
+        zone: u16,
+        muted: bool,
+    },
+    RackSetZoneSolo {
+        instrument: Id,
+        zone: u16,
+        solo: bool,
+    },
     RackConnectCable {
         instrument: Id,
         zone: u16,

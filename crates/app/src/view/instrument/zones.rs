@@ -88,6 +88,9 @@ pub(super) fn build_rack_zone_views(rack: &RackPatch, selected_zone: usize) -> V
                 source_kind,
                 source_tag,
                 choke_group: z.choke_group,
+                muted: z.muted,
+                solo: z.solo,
+                audible: rack.zone_audible(z),
                 selected: i == selected_zone,
             }
         })
@@ -121,13 +124,20 @@ pub(super) fn build_rack_module_pills(
                 },
                 column: 0,
                 active: idx == active_slot,
+                bypassed: false,
             },
             Some(mid) => {
-                let (kind, label, tag, column) = zone.module(mid).map_or_else(
-                    || (None, format!("Mod {mid}"), "MOD", 0),
+                let (kind, label, tag, column, bypassed) = zone.module(mid).map_or_else(
+                    || (None, format!("Mod {mid}"), "MOD", 0, false),
                     |m| {
                         let t = m.kind.tag();
-                        (Some(t), m.name.clone(), t.short_badge(), m.kind.column())
+                        (
+                            Some(t),
+                            m.name.clone(),
+                            t.short_badge(),
+                            m.kind.column(),
+                            m.bypassed,
+                        )
                     },
                 );
                 RackModulePillView {
@@ -137,6 +147,7 @@ pub(super) fn build_rack_module_pills(
                     tag,
                     column,
                     active: idx == active_slot,
+                    bypassed,
                 }
             }
         })

@@ -252,6 +252,9 @@ pub struct ModularVoice {
     // Stereo audio/CV slot buffers (`prev_slots` serves `z⁻¹` feedback edges).
     slots: [[f64; 2]; MAX_MODULES_PER_ZONE],
     prev_slots: [[f64; 2]; MAX_MODULES_PER_ZONE],
+    /// Per-slot click-free bypass crossfade (`0.0 = active`, `1.0 = bypassed`).
+    bypass_mix: [f64; MAX_MODULES_PER_ZONE],
+    bypass_target: [f64; MAX_MODULES_PER_ZONE],
 
     // Inline per-voice P-lock overrides (zero heap allocs).
     locked_keys: [Option<VoiceLockKey>; MAX_VOICE_LOCKS],
@@ -316,6 +319,8 @@ impl ModularVoice {
                 .into_boxed_slice(),
             slots: [[0.0; 2]; MAX_MODULES_PER_ZONE],
             prev_slots: [[0.0; 2]; MAX_MODULES_PER_ZONE],
+            bypass_mix: [0.0; MAX_MODULES_PER_ZONE],
+            bypass_target: [0.0; MAX_MODULES_PER_ZONE],
             locked_keys: [None; MAX_VOICE_LOCKS],
             locked_count: 0,
         })
@@ -566,8 +571,14 @@ impl ModularVoice {
             let orig_idx = usize::from(graph.ops[s].module_index);
             if let Some(module) = zone.modules.get(orig_idx) {
                 self.nodes[s].stage_from_kind(&module.kind, sr);
+                self.bypass_target[s] = if module.bypassed && module.kind.tag().is_bypassable() {
+                    1.0
+                } else {
+                    0.0
+                };
             } else {
                 self.nodes[s] = ModuleNode::default();
+                self.bypass_target[s] = 0.0;
             }
             if let ModuleNode::Sampler(smp) = &mut self.nodes[s] {
                 let new_key = module_sample_key(inst_id, zone.id, self.ops[s].module_id);
@@ -786,6 +797,7 @@ impl ModularVoice {
             self.zone_pan = self.target_zone_pan;
             self.rack_tune = self.target_rack_tune;
             self.cable_current[..cable_count].copy_from_slice(&self.cable_target[..cable_count]);
+            self.bypass_mix[..op_count].copy_from_slice(&self.bypass_target[..op_count]);
         }
 
         if !eff_retarget {
@@ -881,6 +893,11 @@ impl ModularVoice {
             }
             let locks = VoiceLocks::new(&self.locked_keys[..self.locked_count]);
             self.nodes[slot].update_continuous(&m.kind, m.id, locks);
+            self.bypass_target[slot] = if m.bypassed && m.kind.tag().is_bypassable() {
+                1.0
+            } else {
+                0.0
+            };
         }
 
         for c in &zone.cables {
@@ -999,6 +1016,16 @@ impl ModularVoice {
             smooth_step_f32(&mut self.cable_current[ci], self.cable_target[ci], s32);
         }
 
+        for s in 0..self.op_count {
+            let target = self.bypass_target[s];
+            let cur = &mut self.bypass_mix[s];
+            if (*cur - target).abs() > 1e-5 {
+                smooth_step_f64(cur, target, s64);
+            } else {
+                *cur = target;
+            }
+        }
+
         for node in &mut self.nodes[..self.op_count] {
             node.smooth_step(s64);
         }
@@ -1097,7 +1124,25 @@ impl ModularVoice {
                 &self.prev_slots[..op_count],
                 cable_peaks,
             );
-            let out = self.nodes[s].process(&inputs, &mut pctx);
+            let wet = self.nodes[s].process(&inputs, &mut pctx);
+            let b = self.bypass_mix[s];
+            let out = if b <= 0.0 {
+                wet
+            } else {
+                let dry = if self.ops[s].kind.is_audio_processor() {
+                    inputs.in_audio
+                } else {
+                    [0.0, 0.0]
+                };
+                if b >= 1.0 {
+                    dry
+                } else {
+                    [
+                        wet[0] + (dry[0] - wet[0]) * b,
+                        wet[1] + (dry[1] - wet[1]) * b,
+                    ]
+                }
+            };
             let flushed = [flush_denormal_f64(out[0]), flush_denormal_f64(out[1])];
             self.slots[s] = flushed;
             if RECORD_ACTIVITY {
@@ -1203,9 +1248,15 @@ impl ModularVoice {
         }
         self.env_gated_vcas[..self.env_gated_vca_count]
             .iter()
-            .all(|&s| match self.nodes.get(usize::from(s)) {
-                Some(ModuleNode::Vca(node)) => node.is_bias_closed(),
-                _ => true,
+            .all(|&s| {
+                let idx = usize::from(s);
+                if self.bypass_target[idx] >= 0.5 {
+                    return false;
+                }
+                match self.nodes.get(idx) {
+                    Some(ModuleNode::Vca(node)) => node.is_bias_closed(),
+                    _ => true,
+                }
             })
     }
 
@@ -1248,9 +1299,15 @@ impl ModularVoice {
         let envs_done = if self.lifetime_env_count > 0 {
             self.lifetime_envs[..self.lifetime_env_count]
                 .iter()
-                .all(|&s| match self.nodes.get(usize::from(s)) {
-                    Some(ModuleNode::Env(node)) => node.env.is_done(),
-                    _ => true,
+                .all(|&s| {
+                    let idx = usize::from(s);
+                    if self.bypass_target[idx] >= 0.5 && self.bypass_mix[idx] >= 0.999 {
+                        return true;
+                    }
+                    match self.nodes.get(idx) {
+                        Some(ModuleNode::Env(node)) => node.env.is_done(),
+                        _ => true,
+                    }
                 })
         } else {
             true
@@ -1259,9 +1316,15 @@ impl ModularVoice {
         let samplers_done = if self.sampler_slot_count > 0 {
             self.sampler_slots[..self.sampler_slot_count]
                 .iter()
-                .all(|&s| match self.nodes.get(usize::from(s)) {
-                    Some(ModuleNode::Sampler(node)) => !node.cursor.is_playing(),
-                    _ => true,
+                .all(|&s| {
+                    let idx = usize::from(s);
+                    if self.bypass_target[idx] >= 0.5 && self.bypass_mix[idx] >= 0.999 {
+                        return true;
+                    }
+                    match self.nodes.get(idx) {
+                        Some(ModuleNode::Sampler(node)) => !node.cursor.is_playing(),
+                        _ => true,
+                    }
                 })
         } else {
             true

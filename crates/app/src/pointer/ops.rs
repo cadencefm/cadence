@@ -622,6 +622,67 @@ impl App {
                 }
                 Ok(Outcome::default())
             }
+            PointerOp::ToggleRackModuleBypass { module_id } => {
+                let Some(inst_id) = self.detail_instrument().or(self.selected_instrument) else {
+                    return Ok(Outcome::default());
+                };
+                let target = self.instrument(inst_id).and_then(|inst| {
+                    let z_idx = inst.rack.clamp_zone_index(self.rack_ui.zone_cursor);
+                    let z = inst.rack.zones.get(z_idx)?;
+                    let m = z.module(module_id)?;
+                    Some((z.id, m.bypassed, m.kind.tag().is_bypassable(), inst.channel))
+                });
+                let Some((zone_id, bypassed, bypassable, ch_id)) = target else {
+                    return Ok(Outcome::default());
+                };
+                if !bypassable {
+                    let channel = ChannelRef::Channel(ch_id);
+                    return self.apply(Action::SetChannelMuted {
+                        channel,
+                        muted: !self.doc.flags().channel_muted(channel),
+                    });
+                }
+                self.apply(Action::RackSetModuleBypass {
+                    instrument: inst_id,
+                    zone: zone_id,
+                    module: module_id,
+                    bypassed: !bypassed,
+                })
+            }
+            PointerOp::ToggleRackZoneMuted { zone_index } => {
+                let Some(inst_id) = self.detail_instrument().or(self.selected_instrument) else {
+                    return Ok(Outcome::default());
+                };
+                let target = self
+                    .instrument(inst_id)
+                    .and_then(|inst| inst.rack.zones.get(zone_index))
+                    .map(|z| (z.id, z.muted));
+                let Some((zone_id, muted)) = target else {
+                    return Ok(Outcome::default());
+                };
+                self.apply(Action::RackSetZoneMuted {
+                    instrument: inst_id,
+                    zone: zone_id,
+                    muted: !muted,
+                })
+            }
+            PointerOp::ToggleRackZoneSolo { zone_index } => {
+                let Some(inst_id) = self.detail_instrument().or(self.selected_instrument) else {
+                    return Ok(Outcome::default());
+                };
+                let target = self
+                    .instrument(inst_id)
+                    .and_then(|inst| inst.rack.zones.get(zone_index))
+                    .map(|z| (z.id, z.solo));
+                let Some((zone_id, solo)) = target else {
+                    return Ok(Outcome::default());
+                };
+                self.apply(Action::RackSetZoneSolo {
+                    instrument: inst_id,
+                    zone: zone_id,
+                    solo: !solo,
+                })
+            }
             PointerOp::ToggleRackKitGrid => {
                 self.rack_ui.kit_grid = !self.rack_ui.kit_grid;
                 if self.rack_ui.kit_grid {

@@ -391,6 +391,15 @@ pub enum PointerOp {
     SelectRackTab(RackTab),
     SelectRackModule(usize),
     SelectRackZone(usize),
+    ToggleRackModuleBypass {
+        module_id: u16,
+    },
+    ToggleRackZoneMuted {
+        zone_index: usize,
+    },
+    ToggleRackZoneSolo {
+        zone_index: usize,
+    },
     ToggleRackKitGrid,
     SelectRackKitZone(usize),
     OpenEffectDevice(Id),

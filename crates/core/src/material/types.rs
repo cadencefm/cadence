@@ -895,6 +895,22 @@ pub enum Edit {
         module: u16,
         name: String,
     },
+    SetRackModuleBypass {
+        instrument: Id,
+        zone: u16,
+        module: u16,
+        bypassed: bool,
+    },
+    SetRackZoneMuted {
+        instrument: Id,
+        zone: u16,
+        muted: bool,
+    },
+    SetRackZoneSolo {
+        instrument: Id,
+        zone: u16,
+        solo: bool,
+    },
     ConnectCable {
         instrument: Id,
         zone: u16,

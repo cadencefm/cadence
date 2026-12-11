@@ -2518,6 +2518,22 @@ impl App {
         ));
 
         if tag != Some(ModuleKindTag::Out) {
+            let is_bypassed = module.is_some_and(|m| m.bypassed);
+            petals.push(RadialPetal::action(
+                'w',
+                if is_bypassed {
+                    "Enable Module"
+                } else {
+                    "Bypass Module"
+                },
+                RadialCommand::RackToggleModuleBypass {
+                    instrument_id,
+                    zone_id,
+                    module_id,
+                },
+                Some(if is_bypassed { "BYP" } else { "ON" }.into()),
+                false,
+            ));
             petals.push(RadialPetal::action(
                 'x',
                 "Delete Module",
@@ -2591,6 +2607,8 @@ impl App {
         let zone_name = zone.map_or_else(|| format!("Zone #{zone_id}"), |z| z.name.clone());
         let can_delete = inst.is_some_and(|i| i.rack.zones.len() > 1);
 
+        let zone_muted = zone.is_some_and(|z| z.muted);
+        let zone_solo = zone.is_some_and(|z| z.solo);
         let rack_tone = vec![
             RadialPetal::sculpt(
                 Some('1'),
@@ -2610,6 +2628,17 @@ impl App {
                     param: RackParam::Resonance,
                 },
                 Some("Rack Reso".into()),
+                false,
+            ),
+            RadialPetal::sculpt(
+                Some('3'),
+                "Glide",
+                ParamAddress::Zone {
+                    instrument: instrument_id,
+                    zone: zone_id,
+                    param: ZoneParam::Glide,
+                },
+                Some("Glide".into()),
                 false,
             ),
         ];
@@ -2676,15 +2705,32 @@ impl App {
                 Some("Pan".into()),
                 false,
             ),
-            RadialPetal::sculpt(
-                Some('3'),
-                "Glide",
-                ParamAddress::Zone {
-                    instrument: instrument_id,
-                    zone: zone_id,
-                    param: ZoneParam::Glide,
+            RadialPetal::action(
+                'w',
+                if zone_muted {
+                    "Unmute Zone"
+                } else {
+                    "Mute Zone"
                 },
-                Some("Glide".into()),
+                RadialCommand::RackToggleZoneMuted {
+                    instrument_id,
+                    zone_id,
+                },
+                Some(if zone_muted { "MUTED" } else { "M" }.into()),
+                false,
+            ),
+            RadialPetal::action(
+                's',
+                if zone_solo {
+                    "Unsolo Zone"
+                } else {
+                    "Solo Zone"
+                },
+                RadialCommand::RackToggleZoneSolo {
+                    instrument_id,
+                    zone_id,
+                },
+                Some(if zone_solo { "SOLO" } else { "S" }.into()),
                 false,
             ),
             RadialPetal::subring('t', "Rack Tone", format!("TONE · {inst_name}"), rack_tone),

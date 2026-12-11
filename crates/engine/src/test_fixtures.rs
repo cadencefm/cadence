@@ -83,6 +83,8 @@ fn kit_rack() -> RackPatch {
         gain_db: 0.0,
         pan: 0.0,
         choke_group: None,
+        muted: false,
+        solo: false,
         voice: VoiceSettings::default(),
         modules: vec![
             RackModule::new(
@@ -142,6 +144,8 @@ fn kit_rack() -> RackPatch {
         gain_db: -3.0,
         pan: 0.25,
         choke_group: Some(1),
+        muted: false,
+        solo: false,
         voice: VoiceSettings::default(),
         modules: vec![
             RackModule::new(
@@ -187,6 +191,8 @@ fn kit_rack() -> RackPatch {
         gain_db: -4.0,
         pan: -0.2,
         choke_group: Some(1),
+        muted: false,
+        solo: false,
         voice: VoiceSettings::default(),
         modules: vec![
             RackModule::new(
@@ -255,6 +261,8 @@ fn poly_air_rack() -> RackPatch {
             gain_db: -3.0,
             pan: 0.0,
             choke_group: None,
+            muted: false,
+            solo: false,
             voice: VoiceSettings {
                 voice_mode: VoiceMode::Poly,
                 ..VoiceSettings::default()
@@ -338,6 +346,8 @@ fn sampler_resonator_rack(sample_frames: usize) -> RackPatch {
             gain_db: -3.0,
             pan: 0.0,
             choke_group: None,
+            muted: false,
+            solo: false,
             voice: VoiceSettings::default(),
             modules: vec![
                 RackModule::new(

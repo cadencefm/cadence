@@ -32,6 +32,7 @@ fn base_rack_view(tab: RackTab, visual: ModuleVisualView) -> InstrumentDeckView 
                     activity_norm: cadence_core::dsp::lin_to_meter_norm(0.78),
                     hot: false,
                     selected: true,
+                    bypassed: false,
                     in_path: true,
                     incoming_ports: vec![InPort::PitchCv, InPort::FmIn],
                     has_output: true,
@@ -56,6 +57,7 @@ fn base_rack_view(tab: RackTab, visual: ModuleVisualView) -> InstrumentDeckView 
                     activity_norm: cadence_core::dsp::lin_to_meter_norm(0.62),
                     hot: false,
                     selected: false,
+                    bypassed: false,
                     in_path: true,
                     incoming_ports: vec![InPort::In, InPort::Cv],
                     has_output: true,
@@ -76,6 +78,7 @@ fn base_rack_view(tab: RackTab, visual: ModuleVisualView) -> InstrumentDeckView 
                     activity_norm: cadence_core::dsp::lin_to_meter_norm(0.55),
                     hot: false,
                     selected: false,
+                    bypassed: false,
                     in_path: true,
                     incoming_ports: vec![InPort::In],
                     has_output: false,
@@ -153,6 +156,9 @@ fn base_rack_view(tab: RackTab, visual: ModuleVisualView) -> InstrumentDeckView 
             source_tag: "SYNTH",
             source_kind: RackZoneSourceKind::Synth,
             choke_group: None,
+            muted: false,
+            solo: false,
+            audible: true,
             selected: true,
         },
         RackZoneView {
@@ -174,6 +180,9 @@ fn base_rack_view(tab: RackTab, visual: ModuleVisualView) -> InstrumentDeckView 
             source_tag: "SAMPLER",
             source_kind: RackZoneSourceKind::Sampler,
             choke_group: Some(1),
+            muted: false,
+            solo: false,
+            audible: true,
             selected: false,
         },
     ];
@@ -202,6 +211,7 @@ fn base_rack_view(tab: RackTab, visual: ModuleVisualView) -> InstrumentDeckView 
                     tag: "PINS",
                     column: 0,
                     active: true,
+                    bypassed: false,
                 },
                 RackModulePillView {
                     module_id: Some(1),
@@ -210,6 +220,7 @@ fn base_rack_view(tab: RackTab, visual: ModuleVisualView) -> InstrumentDeckView 
                     tag: "VCO",
                     column: 0,
                     active: false,
+                    bypassed: false,
                 },
                 RackModulePillView {
                     module_id: Some(2),
@@ -218,6 +229,7 @@ fn base_rack_view(tab: RackTab, visual: ModuleVisualView) -> InstrumentDeckView 
                     tag: "FLT",
                     column: 2,
                     active: false,
+                    bypassed: false,
                 },
             ],
             visual,
@@ -568,6 +580,9 @@ fn all_twelve_module_visuals_and_three_tabs_emit_balanced_display_lists() {
                 source_tag: "SAMPLER",
                 source_kind: RackZoneSourceKind::Sampler,
                 choke_group: None,
+                muted: false,
+                solo: false,
+                audible: true,
                 selected: i == 6,
             })
             .collect();
@@ -609,6 +624,9 @@ fn zone_map_midi_window_frames_kits_splits_and_full_range() {
         source_tag: "SAMPLER",
         source_kind: RackZoneSourceKind::Sampler,
         choke_group: None,
+        muted: false,
+        solo: false,
+        audible: true,
         selected: true,
     };
 
@@ -666,6 +684,9 @@ fn make_zone_view(
         source_tag: "SYNTH",
         source_kind: RackZoneSourceKind::Synth,
         choke_group: None,
+        muted: false,
+        solo: false,
+        audible: true,
         selected,
     }
 }

@@ -59,6 +59,8 @@ fn rack_quick_cards_focused_module_semantic_pods_routing_pod_and_all_effect_pods
         gain_db: 0.0,
         pan: 0.0,
         choke_group: None,
+        muted: false,
+        solo: false,
         voice: VoiceSettings::default(),
         modules: vec![
             RackModule::new(1, "VCO A", ModuleKind::Vco(VcoModule::default())),

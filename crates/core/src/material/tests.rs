@@ -5342,6 +5342,8 @@ fn control_four_tier_resolution_and_check_control_warnings() {
             gain_db: 0.0,
             pan: 0.0,
             choke_group: None,
+            muted: false,
+            solo: false,
             voice: VoiceSettings::default(),
             modules,
             cables: vec![

@@ -2435,6 +2435,8 @@ fn multi_vco_synth_drum_tune_automation_preserves_intervals_and_base_pitch() {
         gain_db: 0.0,
         pan: 0.0,
         choke_group: None,
+        muted: false,
+        solo: false,
         voice: VoiceSettings::default(),
         modules: vcos
             .iter()

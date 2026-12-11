@@ -247,7 +247,11 @@ fn draw_module_pill_strip(
 
         for idx in start..end {
             let p = &pills[idx];
-            let accent = pill_accent(p, theme);
+            let accent = if p.bypassed {
+                theme.badges.bypass
+            } else {
+                pill_accent(p, theme)
+            };
             let pw = widths[idx].min(strip.remaining());
             if pw < 32.0 {
                 break;
@@ -255,7 +259,14 @@ fn draw_module_pill_strip(
             let pr = strip.take_full(pw);
             if p.active {
                 let (bg, border, _) = theme.pill_colors(accent, true);
-                dl.panel(pr, bg, border, theme.radii.badge, 1.2, 0.16);
+                dl.panel(
+                    pr,
+                    bg,
+                    border,
+                    theme.radii.badge,
+                    1.2,
+                    if p.bypassed { 0.0 } else { 0.16 },
+                );
             } else {
                 dl.panel(
                     pr,
@@ -267,12 +278,13 @@ fn draw_module_pill_strip(
                 );
                 dl.rounded(
                     Rect::new(pr.x + 1.0, pr.y + 3.0, 2.5, (pr.h - 6.0).max(4.0)),
-                    theme.dimmed(accent, 0.72),
+                    theme.dimmed(accent, if p.bypassed { 0.35 } else { 0.72 }),
                     1.0,
                 );
             }
 
-            let tag_w = (p.tag.chars().count() as f32 * tcw + 6.0).min(pw * 0.42);
+            let tag_text = if p.bypassed { "BYP" } else { p.tag };
+            let tag_w = (tag_text.chars().count() as f32 * tcw + 6.0).min(pw * 0.42);
             let tag_rect = Rect::new(pr.x + 6.0, pr.y + 3.0, tag_w, (pr.h - 6.0).max(10.0));
             if p.active {
                 dl.rounded(
@@ -283,13 +295,13 @@ fn draw_module_pill_strip(
             }
             dl.text(
                 tag_rect,
-                p.tag,
+                tag_text,
                 tag_font,
                 true,
                 if p.active {
                     theme.focus_ring(accent)
                 } else {
-                    theme.dimmed(accent, 0.80)
+                    theme.dimmed(accent, if p.bypassed { 0.65 } else { 0.80 })
                 },
                 TextAlign::Center,
             );
@@ -302,8 +314,10 @@ fn draw_module_pill_strip(
                     Rect::new(lbl_x, pr.y, lbl_w, pr.h),
                     trim_label(&p.label, max_c),
                     font,
-                    p.active,
-                    if p.active {
+                    p.active && !p.bypassed,
+                    if p.bypassed {
+                        theme.text.muted
+                    } else if p.active {
                         theme.text.primary
                     } else {
                         theme.text.secondary

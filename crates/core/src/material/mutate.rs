@@ -713,6 +713,57 @@ impl Project {
                     .with_context(|| format!("Module m{module} does not exist"))?;
                 m.name = name.trim().into();
             }
+            Edit::SetRackModuleBypass {
+                instrument,
+                zone,
+                module,
+                bypassed,
+            } => {
+                let inst = self
+                    .instrument_mut(*instrument)
+                    .with_context(|| format!("Instrument #{instrument} does not exist"))?;
+                let z = inst
+                    .rack
+                    .zone_mut(*zone)
+                    .with_context(|| format!("Zone z{zone} does not exist"))?;
+                let m = z
+                    .module_mut(*module)
+                    .with_context(|| format!("Module m{module} does not exist"))?;
+                ensure!(
+                    !(*bypassed && !m.kind.tag().is_bypassable()),
+                    "Mandatory Out module '{}' cannot be bypassed",
+                    m.name
+                );
+                m.bypassed = *bypassed;
+            }
+            Edit::SetRackZoneMuted {
+                instrument,
+                zone,
+                muted,
+            } => {
+                let inst = self
+                    .instrument_mut(*instrument)
+                    .with_context(|| format!("Instrument #{instrument} does not exist"))?;
+                let z = inst
+                    .rack
+                    .zone_mut(*zone)
+                    .with_context(|| format!("Zone z{zone} does not exist"))?;
+                z.muted = *muted;
+            }
+            Edit::SetRackZoneSolo {
+                instrument,
+                zone,
+                solo,
+            } => {
+                let inst = self
+                    .instrument_mut(*instrument)
+                    .with_context(|| format!("Instrument #{instrument} does not exist"))?;
+                let z = inst
+                    .rack
+                    .zone_mut(*zone)
+                    .with_context(|| format!("Zone z{zone} does not exist"))?;
+                z.solo = *solo;
+            }
             Edit::ConnectCable {
                 instrument,
                 zone,

@@ -159,6 +159,23 @@ impl ModuleKindTag {
         self.label()
     }
 
+    /// True for inline audio processors (`Filter`, `Drive`, `LoFi`, `Resonator`, `Vca`) that
+    /// pass their summed `InPort::In` audio straight through when bypassed. Sources and
+    /// modulators (`Vco`, `Sampler`, `Noise`, `Env`, `Lfo`) output silence (`0.0`) when bypassed.
+    #[inline]
+    pub const fn is_audio_processor(self) -> bool {
+        matches!(
+            self,
+            Self::Filter | Self::Drive | Self::LoFi | Self::Resonator | Self::Vca
+        )
+    }
+
+    /// True for every module kind except the zone's mandatory terminal `Out` module.
+    #[inline]
+    pub const fn is_bypassable(self) -> bool {
+        !matches!(self, Self::Out)
+    }
+
     /// Semantic Patchbay column (`0=SOURCES`, `1=MODULATORS`, `2=PROCESSORS`, `3=VCA/OUT`).
     pub const fn column(self) -> u8 {
         match self {

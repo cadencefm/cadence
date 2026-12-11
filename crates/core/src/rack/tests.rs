@@ -374,6 +374,8 @@ fn compiled_post_gate_tail_slots_track_frontier_env_gated_vcas() {
             gain_db: 0.0,
             pan: 0.0,
             choke_group: None,
+            muted: false,
+            solo: false,
             voice: VoiceSettings::default(),
             modules,
             cables,
@@ -536,4 +538,44 @@ fn frame_based_sampler_params_honor_total_frames_and_zone_param_is_discrete() {
     assert!(ZoneParam::Legato.is_discrete());
     assert!(!ZoneParam::Gain.is_discrete());
     assert!(!ZoneParam::Pan.is_discrete());
+}
+
+#[test]
+fn rack_module_bypass_and_zone_mute_solo_invariants() {
+    let mut patch = RackPatch::default_synth();
+    let zone = &mut patch.zones[0];
+    // Out module cannot be bypassed.
+    let out_idx = zone
+        .modules
+        .iter()
+        .position(|m| m.kind.tag() == ModuleKindTag::Out)
+        .unwrap();
+    zone.modules[out_idx].bypassed = true;
+    assert!(zone.validate().is_err());
+    zone.modules[out_idx].bypassed = false;
+
+    // Bypassing the Amp Env or VCA updates compiled lifetime_envs / env_gated_vcas cleanly.
+    let base_graph = compile_zone_graph(zone).unwrap();
+    assert!(!base_graph.lifetime_envs.is_empty());
+    let vca_idx = zone
+        .modules
+        .iter()
+        .position(|m| m.kind.tag() == ModuleKindTag::Vca)
+        .unwrap();
+    zone.modules[vca_idx].bypassed = true;
+    zone.validate().unwrap();
+    let bypassed_vca_graph = compile_zone_graph(zone).unwrap();
+    assert!(bypassed_vca_graph.env_gated_vcas.is_empty());
+    assert!(bypassed_vca_graph.lifetime_envs.is_empty());
+
+    // Zone mute / solo audibility rules: solo overrides mute across sibling zones.
+    let mut kit = RackPatch::default_synth_kit();
+    assert!(kit.zones.len() >= 3);
+    assert!(kit.zone_audible(&kit.zones[0]));
+    kit.zones[0].muted = true;
+    assert!(!kit.zone_audible(&kit.zones[0]));
+    assert!(kit.zone_audible(&kit.zones[1]));
+    kit.zones[0].solo = true;
+    assert!(kit.zone_audible(&kit.zones[0]));
+    assert!(!kit.zone_audible(&kit.zones[1]));
 }

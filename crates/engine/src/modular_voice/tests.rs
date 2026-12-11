@@ -83,6 +83,8 @@ fn build_zone(modules: Vec<RackModule>, cables: Vec<PatchCable>) -> RackZone {
         gain_db: 0.0,
         pan: 0.0,
         choke_group: None,
+        muted: false,
+        solo: false,
         voice: VoiceSettings::default(),
         modules,
         cables,
@@ -3987,5 +3989,147 @@ fn lofi_node_stays_continuous_above_48khz_and_reports_quiet_tail() {
     assert!(
         !v_tail.is_active(),
         "post-VCA LoFiNode voice must retire cleanly once ZOH register settles to zero"
+    );
+}
+
+#[test]
+fn module_bypass_passes_processor_audio_silences_sources_and_crossfades_click_free() {
+    let bank = SampleBank::default();
+    let sr = 48_000.0_f64;
+
+    // 1. Heavily closed LP Filter (45 Hz) on high note C6 (MIDI 84, ~1046 Hz):
+    //    active filter heavily attenuates audio; bypassed filter passes dry VCO cleanly.
+    let mut zone = build_zone(
+        vec![
+            RackModule::new(
+                1,
+                "VCO",
+                ModuleKind::Vco(VcoModule {
+                    waveform: Waveform::Saw,
+                    level: 0.9,
+                    ..VcoModule::default()
+                }),
+            ),
+            RackModule::new(
+                2,
+                "Env",
+                ModuleKind::Env(EnvModule {
+                    attack_ms: 1.0,
+                    decay_ms: 50.0,
+                    sustain: 1.0,
+                    release_ms: 20.0,
+                    ..EnvModule::default()
+                }),
+            ),
+            RackModule::new(
+                3,
+                "Filter",
+                ModuleKind::Filter(FilterModule {
+                    mode: FilterMode::LowPass,
+                    cutoff_hz: 45.0,
+                    resonance: 0.0,
+                    ..FilterModule::default()
+                }),
+            ),
+            RackModule::new(4, "VCA", ModuleKind::Vca(VcaModule::default())),
+            RackModule::new(5, "Out", ModuleKind::Out(OutModule::default())),
+        ],
+        vec![
+            PatchCable::new(1, 1, 3, InPort::In, 1.0),
+            PatchCable::new(2, 3, 4, InPort::In, 1.0),
+            PatchCable::new(3, 2, 4, InPort::Cv, 1.0),
+            PatchCable::new(4, 4, 5, InPort::In, 1.0),
+        ],
+    );
+    let graph_active = compile_zone_graph(&zone).unwrap();
+    let mut voice_active = ModularVoice::new_boxed(
+        &spec(&zone, &graph_active, sr, 120.0),
+        start(84, Some(4_800)),
+    );
+    let mut active_energy = 0.0_f64;
+    for _ in 0..2_400 {
+        let f = voice_active.next_frame(&bank, None);
+        active_energy += f64::from(f[0]) * f64::from(f[0]);
+    }
+    let active_rms = (active_energy / 2_400.0).sqrt();
+
+    zone.modules[2].bypassed = true; // Bypass Filter
+    let graph_byp = compile_zone_graph(&zone).unwrap();
+    let mut voice_byp =
+        ModularVoice::new_boxed(&spec(&zone, &graph_byp, sr, 120.0), start(84, Some(4_800)));
+    let mut byp_energy = 0.0_f64;
+    for _ in 0..2_400 {
+        let f = voice_byp.next_frame(&bank, None);
+        byp_energy += f64::from(f[0]) * f64::from(f[0]);
+    }
+    let byp_rms = (byp_energy / 2_400.0).sqrt();
+    assert!(
+        byp_rms > active_rms * 8.0 && byp_rms > 0.25,
+        "bypassing 45 Hz LP filter must pass bright VCO audio directly (active={active_rms}, bypassed={byp_rms})"
+    );
+
+    // 2. Live mid-note bypass toggle crossfades with zero heap allocations and finite samples.
+    let mut live_zone = zone.clone();
+    live_zone.modules[2].bypassed = false;
+    let mut live_voice = ModularVoice::new_boxed(
+        &spec(&live_zone, &graph_active, sr, 120.0),
+        start(84, Some(9_600)),
+    );
+    let mut post_energy = 0.0_f64;
+    assert_no_heap_operations(|| {
+        for _ in 0..1_200 {
+            let f = live_voice.next_frame(&bank, None);
+            assert!(f[0].is_finite() && f[1].is_finite());
+        }
+        live_zone.modules[2].bypassed = true;
+        live_voice.update_continuous_from_zone(&live_zone, 0.0, 0.0, 120.0);
+        for i in 0..2_400 {
+            let f = live_voice.next_frame(&bank, None);
+            assert!(f[0].is_finite() && f[1].is_finite());
+            if i >= 1_200 {
+                post_energy += f64::from(f[0]) * f64::from(f[0]);
+            }
+        }
+    });
+    let post_rms = (post_energy / 1_200.0).sqrt();
+    assert!(
+        post_rms > active_rms * 8.0,
+        "live Filter bypass crossfade must reach dry VCO level (post_rms={post_rms}, active_rms={active_rms})"
+    );
+
+    // 3. Bypassing a source (VCO) produces exact silence.
+    let mut silent_zone = zone.clone();
+    silent_zone.modules[0].bypassed = true;
+    let graph_silent = compile_zone_graph(&silent_zone).unwrap();
+    let mut silent_voice = ModularVoice::new_boxed(
+        &spec(&silent_zone, &graph_silent, sr, 120.0),
+        start(84, Some(2_400)),
+    );
+    let mut silent_peak = 0.0_f32;
+    for _ in 0..1_200 {
+        let f = silent_voice.next_frame(&bank, None);
+        silent_peak = silent_peak.max(f[0].abs().max(f[1].abs()));
+    }
+    assert!(
+        silent_peak < 1e-6,
+        "bypassing sole VCO source must output silence, got peak {silent_peak}"
+    );
+
+    // 4. Bypassing the gating VCA still retires the voice cleanly via fallback release after note_off.
+    let mut byp_vca_zone = zone.clone();
+    byp_vca_zone.modules[3].bypassed = true;
+    let graph_byp_vca = compile_zone_graph(&byp_vca_zone).unwrap();
+    let mut byp_vca_voice = ModularVoice::new_boxed(
+        &spec(&byp_vca_zone, &graph_byp_vca, sr, 120.0),
+        start(60, Some(240)),
+    );
+    let mut frames = 0usize;
+    while byp_vca_voice.is_active() && frames < 24_000 {
+        let _ = byp_vca_voice.next_frame(&bank, None);
+        frames += 1;
+    }
+    assert!(
+        !byp_vca_voice.is_active(),
+        "voice with bypassed VCA must still retire cleanly after note gate ends"
     );
 }

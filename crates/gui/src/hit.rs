@@ -127,7 +127,10 @@ pub enum PatternHit {
 pub enum RackHit {
     Tab(RackTab),
     ModulePill(usize),
+    ModuleBypass(u16),
     ZonePill(usize),
+    ZoneMute(usize),
+    ZoneSolo(usize),
     ToggleKitGrid,
     KitZoneCard(usize),
     ChannelInsert(u64),

@@ -253,6 +253,8 @@ fn edm_zone(id: u16, spec: ZoneSpec<'_>) -> RackZone {
         gain_db: spec.gain_db,
         pan: spec.pan,
         choke_group: spec.choke_group,
+        muted: false,
+        solo: false,
         voice: VoiceSettings::default(),
         modules,
         cables,
@@ -441,6 +443,8 @@ fn kick_rack() -> RackPatch {
         gain_db: 0.0,
         pan: 0.0,
         choke_group: None,
+        muted: false,
+        solo: false,
         voice: VoiceSettings {
             pitch_tracking: PitchTracking::Fixed,
             ..VoiceSettings::default()
@@ -557,6 +561,8 @@ fn perc_rack() -> RackPatch {
         gain_db: 0.0,
         pan: 0.0,
         choke_group: None,
+        muted: false,
+        solo: false,
         voice: VoiceSettings::default(),
         modules: vec![
             RackModule::new(
@@ -689,6 +695,8 @@ fn bass_rack() -> RackPatch {
         gain_db: 0.0,
         pan: 0.0,
         choke_group: None,
+        muted: false,
+        solo: false,
         voice: VoiceSettings {
             voice_mode: VoiceMode::Mono,
             legato: true,
@@ -811,6 +819,8 @@ fn supersaw_rack() -> RackPatch {
         gain_db: -12.0,
         pan: 0.0,
         choke_group: None,
+        muted: false,
+        solo: false,
         voice: VoiceSettings {
             phase_reset: false,
             ..VoiceSettings::default()
@@ -937,6 +947,8 @@ fn lead_rack() -> RackPatch {
         gain_db: -5.5,
         pan: 0.0,
         choke_group: None,
+        muted: false,
+        solo: false,
         voice: VoiceSettings {
             voice_mode: VoiceMode::Poly,
             phase_reset: false,
@@ -1091,6 +1103,8 @@ fn arp_rack() -> RackPatch {
         gain_db: 0.0,
         pan: 0.0,
         choke_group: None,
+        muted: false,
+        solo: false,
         voice: VoiceSettings::default(),
         modules: vec![
             RackModule::new(
@@ -1221,6 +1235,8 @@ fn bell_rack() -> RackPatch {
         gain_db: -2.0,
         pan: 0.0,
         choke_group: None,
+        muted: false,
+        solo: false,
         voice: VoiceSettings::default(),
         modules: vec![
             RackModule::new(
@@ -1352,6 +1368,8 @@ fn fx_sweep_rack() -> RackPatch {
         gain_db: -3.0,
         pan: 0.0,
         choke_group: None,
+        muted: false,
+        solo: false,
         voice: VoiceSettings {
             voice_mode: VoiceMode::Mono,
             legato: true,

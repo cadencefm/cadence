@@ -306,6 +306,10 @@ fn default_true() -> bool {
     true
 }
 
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
 fn default_one() -> f32 {
     1.0
 }
@@ -447,6 +451,8 @@ pub struct RackModule {
     pub id: u16,
     pub name: String,
     pub kind: ModuleKind,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub bypassed: bool,
 }
 
 impl RackModule {
@@ -455,12 +461,19 @@ impl RackModule {
             id,
             name: name.into(),
             kind,
+            bypassed: false,
         }
     }
 
     pub fn validate(&self) -> Result<()> {
         ensure!(self.id > 0, "Module ID must be nonzero");
         crate::params::validate_entity_name(&self.name, 32, "Module")?;
+        ensure!(
+            !(self.bypassed && !self.kind.tag().is_bypassable()),
+            "Mandatory Out module '{}' (#{}) cannot be bypassed",
+            self.name,
+            self.id
+        );
         self.kind
             .validate()
             .with_context(|| format!("Module '{}' (#{})", self.name, self.id))
@@ -486,6 +499,10 @@ pub struct RackZone {
     pub pan: f32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub choke_group: Option<u8>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub muted: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub solo: bool,
     #[serde(default)]
     pub voice: VoiceSettings,
     pub modules: Vec<RackModule>,
@@ -512,6 +529,8 @@ impl RackZone {
             gain_db: 0.0,
             pan: 0.0,
             choke_group: None,
+            muted: false,
+            solo: false,
             voice: VoiceSettings::default(),
             modules: vec![
                 RackModule::new(1, "Sampler", ModuleKind::Sampler(SamplerModule::default())),
@@ -1112,6 +1131,22 @@ impl RackPatch {
 
     pub fn zone_index(&self, zone_id: u16) -> Option<usize> {
         self.zones.iter().position(|z| z.id == zone_id)
+    }
+
+    /// True if any zone in this Rack currently has `solo == true`.
+    #[inline]
+    pub fn any_zone_solo(&self) -> bool {
+        self.zones.iter().any(|z| z.solo)
+    }
+
+    /// Effective audibility of `zone` within this Rack (`solo` overrides `muted`).
+    #[inline]
+    pub fn zone_audible(&self, zone: &RackZone) -> bool {
+        if self.any_zone_solo() {
+            zone.solo
+        } else {
+            !zone.muted
+        }
     }
 
     pub fn next_zone_id(&self) -> u16 {
