@@ -47,15 +47,15 @@ cargo run --release -- --empty
 
 ## What's Inside
 
-### Modeless Bimanual Lenses & Direct Manipulation
+### Two-Axis Material Rack, Sound Rack & Direct Manipulation
 
-A freely tiled BSP workspace of pinnable **Lenses** (`Compose | Sound Design | Mix | Song Map`) pairs direct pointer manipulation with stationary left-hand verbs and dwell-free capsule radials:
+A freely tiled BSP workspace of pinnable **Lenses** (**`Score`**, **`Material Rack`**, **`Sound Rack`**, **`Mixer`**, **`Map`**) pairs direct pointer manipulation with stationary left-hand verbs and dwell-free capsule radials:
 
-- **Direct manipulation everywhere:** Drag rotary dials, faders, clips, piano-roll notes, quantized gate handles, 2D curve points, and modular patch cables directly with `Shift` fine precision (`0.1×`) and `Alt+Click` reset.
-- **Zero-modal creation:** Double-click an empty Arrange lane to create and place a pattern, click `+ Lane` to add a lane and Voice Rack, click `+ New` / `+ Branch` in Pattern's `MATERIAL` tree rail, and press `R` for inline rename.
+- **One Rack grammar on both axes:** Select any placement on the **Score** to open its upstream composition chain in the **Material Rack** (`Panel | Patchbay`, clickable stage strip + Piano Roll / Step Grid / Curve / `INPUT → OUTPUT` diff, `Trace step` provenance, `Uses` cross-highlighting, `This visit` / `Shared source` edit scope); select any lane or bus to open its **Sound Rack** (Macro Circuit + Drill-In + `Patchbay` + `Zones` + terminal `Out`).
+- **Direct manipulation & zero-modal creation:** Drag dials, faders, clips, piano-roll notes, quantized gate handles, 2D curves, and patch cables directly (`Shift` `0.1×` fine, `Alt+Click` reset); double-click empty Score lanes to create and place material, click `+ Lane` / `+ Stage`, and press `R` for inline rename.
 - **Dwell-free Capsule Radials & Phrase Bloom:** `Right-Click` / `Q` opens contextual marking and sculpt pies (`G`/`T`/`V`/`Z` for navigation, transport, view, and layout); `Middle-Click` toggles on-canvas `Phrase Bloom` melodic continuation.
 - **Perform live (`Alt`) & search anywhere:** `Alt+1..0` / `Alt+q..p` / `Alt+m/s/x/c` / `Alt+Enter` for live performance, `Cmd/Ctrl+J` for Jam Mode, `` ` `` / `Cmd+K` for the Action Palette, and `?` for searchable Help.
-- Full reference: [Lenses & Interaction Spec](docs/spec/lenses-and-interaction.md) · [Design System](docs/spec/design-system.md).
+- Full reference: [Material Rack and Sound Rack](docs/material-and-sound-racks.md) · [Lenses & Interaction Spec](docs/spec/lenses-and-interaction.md) · [Design System](docs/spec/design-system.md).
 
 ### Modular Rack & Preset Library
 
@@ -191,5 +191,5 @@ See [CLI, Scripting & Remote Control](docs/guide/08-cli-scripting-and-live-ctl.m
 ## Documentation & Contributing
 
 - **User Guide ([cadence.fm](https://cadence.fm)):** [Overview](docs/guide/README.md) · [Quick Tour](docs/guide/01-quick-tour.md) · [Patterns & Algebra](docs/guide/02-patterns-and-algebra.md) · [Instruments & Assets](docs/guide/03-instruments-and-assets.md) · [Mixing, FX & Routing](docs/guide/04-mixing-fx-and-routing.md) · [Macros & Modulation](docs/guide/05-macros-and-modulation.md) · [Audio & MIDI](docs/guide/06-devices-audio-and-midi.md) · [Live Performance & Takes](docs/guide/07-performing-and-takes.md) · [CLI & `--ctl`](docs/guide/08-cli-scripting-and-live-ctl.md)
-- **Architecture & Specs:** [ARCHITECTURE.md](ARCHITECTURE.md) · [Arrangement Space](docs/spec/arrangement-space.md) · [Material & Timing](docs/spec/material-and-timing.md) · [DSP & Audio Engine](docs/spec/dsp-and-audio-engine.md) · [Lenses & Interaction](docs/spec/lenses-and-interaction.md) · [Design System](docs/spec/design-system.md) · [Protocols](docs/spec/protocols.md)
+- **Architecture & Specs:** [ARCHITECTURE.md](ARCHITECTURE.md) · [Material & Sound Racks](docs/material-and-sound-racks.md) · [Arrangement Space](docs/spec/arrangement-space.md) · [Material & Timing](docs/spec/material-and-timing.md) · [DSP & Audio Engine](docs/spec/dsp-and-audio-engine.md) · [Lenses & Interaction](docs/spec/lenses-and-interaction.md) · [Design System](docs/spec/design-system.md) · [Protocols](docs/spec/protocols.md)
 - **Development:** [CONTRIBUTING.md](CONTRIBUTING.md) · [Verification & Testing](docs/verification.md) · [Issues & Roadmap](https://github.com/cadencefm/cadence/issues) · [MIT License](LICENSE)

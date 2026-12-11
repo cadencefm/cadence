@@ -42,7 +42,7 @@ cargo run --release -- --empty
 
 ## Core Capabilities
 
-- **Modeless Bimanual Lenses:** Freely tiled, dockable, pinnable Lenses (`Compose | Sound Design | Mix | Song Map`) combining direct pointer manipulation (drag dials, clips, piano-roll notes, quantized gate handles, and patch cables) with stationary left-hand verbs, dwell-free capsule radials (`Right-Click` / `Q`/`G`/`T`/`V`/`Z`), opt-in `Phrase Bloom`, zero-modal creation, and the Action Palette (`` ` `` / `Cmd+K`).
+- **Two-Axis Material Rack & Sound Rack Lenses:** Freely tiled, dockable, pinnable Lenses (**`Score`**, **`Material Rack`**, **`Sound Rack`**, **`Mixer`**, **`Map`**) pairing direct pointer manipulation with stationary left-hand verbs, dwell-free capsule radials (`Right-Click` / `Q`/`G`/`T`/`V`/`Z`), `Trace step` provenance, Score `Compare`, opt-in `Phrase Bloom`, zero-modal creation, and the Action Palette (`` ` `` / `Cmd+K`).
 - **Unified Rack-as-Channel Architecture:** Every instrument, bus, return, and Master is a modular `Rack` terminating in an `Out` console strip — combining 11 voice modules, 8 zero-alloc studio FX processors, bipolar attenuverter cables with `z-1` feedback, multi-zone drum kits with choke groups, and chained PDC in one unified graph.
 - **Arrangement Space, Retained Node Algebra & Mixed Meters:** Addressable `Node`s (5 source generators, live `Variation`s, and 18 composable `TransformOp`s with inline unnamed chains), layered sheets (`Song → Section → Instance → Live`), fractional sub-step timing (`offset ∈ [0.0, 1.0)`), and song/per-section `Time Signature` with proportional `BarMap` bar rulers and compound `/8` beat grouping.
 - **32-Bit Float Headroom, Live Performance & Capture:** Unclipped 32-bit float audio with `+6 dB` fader headroom, quantized lane launching (`Bank` & `Jam`), staging, armed crash-safe `.take.jsonl` journals, 24-bit WAV audio recording directly into samplers, undoable offline WAV edits, and 1-key MIDI Learn (`M`) with bi-directional controller feedback.
@@ -53,6 +53,7 @@ cargo run --release -- --empty
 ## Explore the Documentation
 
 - **[Architecture](../ARCHITECTURE.md)** — Flagship system baseline: 6 orthogonal systems, crate firewalls, subsystem boundaries, and compiler-enforced Rust contracts.
+- **[Material Rack and Sound Rack](material-and-sound-racks.md)** — Design note on the two-axis composition/signal duality, control ownership, and Score/Rack workflow.
 - **[Arrangement Space Spec](spec/arrangement-space.md)** — Addressable nodes, inline chains, layered sheets, and conductor/voice context inheritance.
 - **[Material & Timing Spec](spec/material-and-timing.md)** — Pure domain model, authoritative bounds, mixed-meter `BarMap`, single-clock timeline, and 5-tier parameter precedence.
 - **[DSP & Audio Engine Spec](spec/dsp-and-audio-engine.md)** — Pure `cadence-core::dsp` signal math, Unified Rack-as-Channel engine, 8 studio processors, PDC, and real-time audio invariants.

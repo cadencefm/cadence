@@ -14,6 +14,10 @@
   - [Live Performance & Armed Takes](guide/07-performing-and-takes.md)
   - [CLI, Scripting & Remote Control](guide/08-cli-scripting-and-live-ctl.md)
 
+# Design Notes
+
+- [Material Rack and Sound Rack](material-and-sound-racks.md)
+
 # Specifications
 
 - [Arrangement Space](spec/arrangement-space.md)

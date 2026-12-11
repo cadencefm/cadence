@@ -2,7 +2,7 @@
 
 Canonical visual language, theme token contract, typography and scaling rules, chrome budget, and core widget anatomy for `cadence-gui`. Every Lens, chrome bar, widget, overlay, and theme token must conform to this specification.
 
-> **Related specifications:** [Architecture](../../ARCHITECTURE.md) · [Lenses & Interaction](lenses-and-interaction.md) · [Arrangement Space](arrangement-space.md) · [DSP & Audio Engine](dsp-and-audio-engine.md)
+> **Related specifications:** [Architecture](../../ARCHITECTURE.md) · [Material Rack and Sound Rack](../material-and-sound-racks.md) · [Lenses & Interaction](lenses-and-interaction.md) · [Arrangement Space](arrangement-space.md) · [DSP & Audio Engine](dsp-and-audio-engine.md)
 
 ---
 
@@ -84,9 +84,9 @@ Baseline spacing rhythm at `1.0×`: `6px` tile gap · `8–10px` card internal p
 ### 3.3 Tile Header (`26px`)
 Strict 5-slot budget:
 1. `3px` semantic accent stripe.
-2. `[Lens ▾]` pill opening the Lens switcher.
-3. **Target Name** (at most one compact semantic tag such as `×3` linked count or meter; `R` opens single-line `InlineRename`).
-4. Optional single lens-specific rail toggle (e.g., `[Tree]` on Pattern, `[§ Form]` on Arrange).
+2. `[Lens ▾]` pill opening the Lens switcher (`Score`, `Material Rack`, `Sound Rack`, `Mixer`, `Map`, plus utility Lenses).
+3. **Target Name & Context** (e.g., `Build II · Arp Shimmer` or `Lead Synth · Macro Circuit`, at most one compact semantic tag; `R` opens single-line `InlineRename`).
+4. Optional single lens-specific view toggle (e.g., `[§ Form]` on Score, `[Panel | Patchbay]` on Racks).
 5. Right tile controls: `[Pin | Follow]` · `[+]` split · `[×]` close.
 
 ---
@@ -103,32 +103,35 @@ Every widget below is implemented **once** in `crates/gui/src/widgets/` and comp
   - **Modulation / Macro indication:** Live modulation draws as a violet arc overlay along the ring; active macro/MIDI/curve bindings display a **`4px` violet corner dot** in the top-right of the dial cell — never prepending binding tags into narrow label slots. Full binding details appear in the bottom echo bar on hover and in the `Q` / `Right-Click` Bind Pie.
 - **Hero Dial (`r = 22–30px` at `1.0×` — Macros Lens, Expanded Module Stage):** Same geometry scaled up with full formatted value inside and parameter name + binding subtitle cleanly below.
 
-### 4.2 Rack Module & Processor Card (Macro Circuit & Drill-In)
-- **Resting frame:** L2 card surface, `6px` radius, neutral `1px` `border.hairline`, and a `2px` colored top accent stripe (no bright 4-sided neon outline when idle).
-- **Clean 2D plot well:** L0 recessed background, crisp waveform/Bode/ADSR/transfer curve precomputed from `cadence-core::dsp`, interactive white control handle dot(s), and **zero floating scope insets occluding module curves**.
-- **Control footer:** Comfortably spaced rotary dials/switches sized via the shared dial widget.
-- **Circuit wiring:** Circular left-in / right-out port jacks connected by quiet cubic Bézier signal/CV cables (highlighting on hover, selection, or active drag; `z-1` feedback cables arc-length dashed).
+### 4.2 Unified Rack Shell — Sound Rack & Material Rack
+Both **Sound Rack** and **Material Rack** share one visual grammar (`Panel | Patchbay` header, clickable horizontal stage strip, bypass/uses indicators, typed-port `Patchbay`, and terminal `Out` strip):
+
+- **Sound Rack `Panel` (Macro Circuit & Drill-In):**
+  - **Macro Circuit (overview):** L2 module cards (`6px` radius, neutral `1px` `border.hairline`, `2px` colored top accent stripe, clear header click zone for Drill-In) showing clean L0 2D plot wells (waveform/Bode/ADSR/transfer curves with white interactive handles and **zero floating scope insets**) and each module's curated pinned dials directly on its own card — **eliminating any separate disconnected `PINS` page**. Multi-zone Voice Racks display their 2D `Zones` / voice-card grid cleanly.
+  - **Drill-In (focused module):** Clicking any module header (or stage chip in the top horizontal strip) opens that module's full-width editor directly beneath the clickable module strip — matching Material Rack's `Panel` layout 1:1.
+- **Material Rack `Panel` (Stage Strip, Focused Stage Editor, Trace & `Placement Out`):**
+  - **Collapsible `Trace step` provenance ribbon:** Horizontal stage-by-stage readout chips (`Chord Cell F3 A♭3 C4 F4` → `Harmony -1°` → `Pulse Mask Off` → `Rhythm Gate Rest`) clarifying why any step sounded or rested (`Rest from material` vs. `Explicit Silence`).
+  - **Horizontal stage strip + `Side Inputs` pills:** Left-to-right chain cards (`NOTES`, `FOLLOW`, `ARP`, `SHAPE`, `MASK`, `VELOCITY`, etc.) displaying live miniature sparklines, bypass state, and `+ Stage` insertion, with typed `Side Inputs` pills (`Harmony Degrees`, `Accent Normalized`, `Pulse Mask Rhythm`) directly beneath.
+  - **Full-width focused stage editor:** Clicking any stage card or side-input pill opens its native editor immediately below:
+    - `Notes`: **Pill-rounded piano roll (`radius = min(h/2, 6px)`)** with translucent step silhouette (`~16%`) + velocity-modulated filled gate capsule (`~88%`) + crisp **right-edge white gate-handle dot (`r = 2.5px` at `1.0×`)**, scale-degree row tinting, melodic contour filament, tuplet brackets, synced `VEL` strip, and opt-in **`Phrase Bloom`** 9-petal continuation halo.
+    - `Rhythm`: Step trigger grid with sub-step markers.
+    - `Values`: Step/ramp curve editor with draggable breakpoints.
+    - `Transform` (`Apply` / `Variation`): Stage controls (shared rotary dials/selectors), `Bypass`, clickable **`Uses N`** consumer pill (cross-highlighting all consuming placements on the Score), and side-by-side **`INPUT → OUTPUT`** live musical diff with independent audition triggers.
+  - **Terminal `Placement Out` strip:** Compact bar-by-bar output preview at the bottom of the Material Rack (showing computed notes and hatched/amber `Silence` spans), mirroring Sound Rack's terminal `Out` strip.
+- **Shared `Patchbay` & `Map` (`CableGraph`):**
+  - Both Material Rack `Patchbay` and Sound Rack `Patchbay` (plus project-wide `Material Map` / `Signal Map`) use one dotted-grid typed-port node-and-wire canvas (`Notes`, `Degrees`, `Normalized`, `Rhythm` ports in Material; `Audio`, `CV`, `Pitch`, `FM`, `Trig` ports + arc-length-dashed `z-1` feedback cables in Sound) with smooth horizontal pan/fit when tiled at narrow widths.
 
 ### 4.3 Mixer `Out` Strip & Routing Gutter
-- **Uniform Rack `Out` strip:** Every Rack (`Voice`, `Bus`, `Return`, `Master`) projects one consistent strip: top identity/color bar, compact processor/FX slot chips, parallel send slots, stereo pre/post meter with peak hold + `0 dB` hairline + `hot`/`clip` LEDs, console power-taper fader (`+6 dB` headroom, `0.0 dB` detent at `75%`), pan dial, and `[M]` / `[S]` micro-buttons.
+- **Uniform Sound Rack `Out` strip:** Every Sound Rack (`Voice`, `Bus`, `Return`, `Master`) projects one consistent strip: top identity/color bar, compact processor/FX slot chips, parallel send slots, stereo pre/post meter with peak hold + `0 dB` hairline + `hot`/`clip` LEDs, console power-taper fader (`+6 dB` headroom, `0.0 dB` detent at `75%`), pan dial, and `[M]` / `[S]` micro-buttons.
 - **Selective routing cables:** Bottom routing gutter draws Bezier cables strictly for the selected or hovered strip (avoiding permanent visual spaghetti across large projects).
 
-### 4.4 Arrange Clips, Lane Gutter & `§ Form` Rail
-- **Lane headers:** `3px` lane color stripe, lane title, target Rack subtitle, rounded `[M]` / `[S]` micro-buttons (neutral when off; amber `M` / cyan `S` when active), compact stereo meter bar, and an inline **`+ Lane`** button docked below the last lane row.
-- **Placement clips:** Rounded translucent tinted body (`~18%` lane accent over L1), `2px` solid top accent bar, quiet `1px` neutral hairline border (brightening on hover/selection), crisp title + `×N` linked-reuse badge, and inline musical preview (melodic contour polyline, drum hit density bars, or value curve).
-- **`§ Form` rail:** Collapsible section strip above the timeline showing reusable section blocks, pass counts, and jump/inspect affordances.
+### 4.4 Score Clips, Lane Gutter, `Compare` & Inline `Placement` Bar
+- **Lane headers:** `3px` lane color stripe, lane title, target Voice Sound Rack subtitle, rounded `[M]` / `[S]` micro-buttons (neutral when off; amber `M` / cyan `S` when active), compact stereo meter bar, and an inline **`+ Lane`** button docked below the last lane row.
+- **Placement clips & `Silence`:** Rounded translucent tinted body (`~18%` lane accent over L1), `2px` solid top accent bar, quiet `1px` neutral hairline border (brightening on hover, selection, or Material Rack `Uses` cross-highlight), crisp title + reuse indicator, inline musical preview, and hatched explicit `Silence` overlays.
+- **`Compare` overlay:** When active for a Material Rack transform stage, renders the stage's input (outlined) and output (filled) simultaneously on the Score clips.
+- **Collapsible `§ Form` rail & inline `Placement` bar:** Section headers/form rail above the timeline; compact bottom placement bar exposing step navigation, trace status (`Material rest` / `Explicit Silence`), `Loop`, `Compare`, inline `Placement` properties (`Start`, `Length`, `Slip`, `Pitch`, `Silence`), `Edit scope`, and `Replace…`.
 
-### 4.5 Pattern Lens — `MATERIAL` Tree Rail, Piano Roll & Phrase Bloom Halo
-- **`MATERIAL` Tree Rail (`176px` at `1.0×`, collapsible):**
-  - Header: `▾ MATERIAL` toggle + **`+ New`** (standalone root material) + **`+ Branch`** (non-destructive child transform/variation).
-  - Continuous vertical connector spine linking `UPSTREAM` → `ACTIVE` → `BRANCHES` cards, with neutral borders on resting stages, focused accent border strictly on the active stage, and live `×N` / `→N` fan-out badges.
-- **Piano Roll Notes:**
-  - **Pill-rounded notes (`radius = min(h/2, 6px)`)** with dual-layer rendering: faint translucent step-slot silhouette (`~16%` opacity) + solid filled gate capsule (`~88%` opacity, velocity-modulated) + crisp **right-edge white gate-handle dot (`r = 2.5px` at `1.0×`)** indicating quantized tail drag.
-  - Subtle scale-degree row tinting, quiet bar/beat gridlines, thin Bézier melodic pitch-contour filament, tuplet brackets (`╰3╯`), and synced bottom `VEL` lollipop stem strip.
-- **Opt-In On-Canvas `Phrase Bloom` Continuation Halo:**
-  - 9-petal circular continuation halo anchored near the focused note with quiet neutral capsules, clear pitch preview (`F4 · Step ↑`), subtle dashed orbit guide, and selective hover/active highlight.
-
-### 4.6 Unified Dwell-Free Capsule Radial
+### 4.5 Unified Dwell-Free Capsule Radial
 - **Visual anatomy:**
   - Calm full-viewport scrim (`~40%` dark / `~18%` light) + subtle **dashed** orbital guide ring.
   - **Crown cleanly above the outer top petal** (`orbit_top - crown_h - space.md`) displaying breadcrumb trail `Target ▸ Sub-Ring` and inline `= <buf>▏` exact entry — never colliding with petals.
@@ -137,7 +140,7 @@ Every widget below is implemented **once** in `crates/gui/src/widgets/` and comp
   - **Uniform capsules (`~152px × 38px` at `1.0×`, `8–10px` radius):** Lifted opaque elevated fill, **inset `3px` left vertical semantic color strip** (sculpt amber, primary cyan, sub-ring/transform violet, destructive red), and a **subtle semantic-tinted `1px` resting border** so capsules carve cleanly out from busy backgrounds; **only the aimed/hovered petal illuminates** with a bright accent rim, tinted lift, and subtle glow.
   - **Sculpt parameter petals:** Embed a **mini 270° circular arc gauge** (`r = 10px` at `1.0×`, with inner violet live-modulation arc) on the left of the capsule for uniform ring symmetry and cohesion with rotary dials.
 
-### 4.7 Unified Scrollable Overlay Sheet (`OverlaySheet`)
+### 4.6 Unified Scrollable Overlay Sheet (`OverlaySheet`)
 - All Tier 2 and Tier 3 modal overlays compose one shared scrollable sheet primitive supporting `SinglePane` and `SplitPane` (`Earned-Split`) layouts:
   - Consistent scaled header (title, optional category/tab strip with overflow handling, close affordance), scrollable inner viewport with synchronized thumb/track scrollbar and wheel/trackpad scrolling, wrapped subtitles that never clip descenders, and pointer-first action buttons (`Load`, `Audition`, `Save`, `Fork`, `Cancel`).
   - Zero per-overlay custom grouped-row renderers or duplicated scroll math.

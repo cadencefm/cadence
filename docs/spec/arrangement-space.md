@@ -2,7 +2,7 @@
 
 This specification defines Cadence's arrangement-space material model: addressable nodes, lanes targeting Voice Racks, sections whose sheets override the song beneath them, unified parameter addressing, and musical context resolved by conductor time or by voice. See [Material & Timing](material-and-timing.md) for authoritative bounds, meter mapping, transaction invariants, and score compilation.
 
-> **Related specifications:** [Architecture](../../ARCHITECTURE.md) · [Material & Timing](material-and-timing.md) · [Lenses & Interaction](lenses-and-interaction.md) · [Design System](design-system.md) · [DSP & Audio Engine](dsp-and-audio-engine.md) · [Protocols & Persistence](protocols.md)
+> **Related specifications:** [Architecture](../../ARCHITECTURE.md) · [Material Rack and Sound Rack](../material-and-sound-racks.md) · [Material & Timing](material-and-timing.md) · [Lenses & Interaction](lenses-and-interaction.md) · [Design System](design-system.md) · [DSP & Audio Engine](dsp-and-audio-engine.md) · [Protocols & Persistence](protocols.md)
 
 ---
 
@@ -227,7 +227,7 @@ struct Placement {
 - **Song placements live on `Lane.placements` (`start_step >= 0`).** Section items and instance overrides live in `Section.items` and `SectionInstance.overrides` using `Item::{Play, Silence}`. `PhaseMode` (`Song | Section | Restart`) is shared by placements and launch slots.
 - **A section is defined once and placed as disjoint `SectionInstance`s.** Nominal spans `[start_step, start_step + length_steps)` never overlap and fit within `Project::arrangement_steps()`. Sections and instances carry strictly Conductor context and pinned section values across all lanes; sections do not nest.
 - **Pickups and tails extend past nominal section boundaries.** An item inside a section or instance may carry a negative `start_step` (pickup) or run past `section.length_steps` (tail). Spans outside `[0, arrangement_steps)` clip cleanly at sheet resolution time.
-- **Instance overrides localize changes.** `SectionInstance.{conductor, values, overrides}` override the section for that single instance (such as modulating a final chorus up a step, pinning a parameter value, or replacing/silencing a lane). When creating an instance override from a section item with `start_step < 0`, the override spans the item's full relative range so the pickup does not leak through from the `Section` sheet underneath.
+- **Instance overrides localize changes.** `SectionInstance.{conductor, values, node_overrides, overrides}` override the section for that single visit (modulating a final chorus up a step, pinning a parameter value, substituting a shared upstream node via `node_overrides` so a visit-local edit reaches every consuming branch inside that visit without cloning chains, or replacing/silencing a lane). When creating an instance override from a section item with `start_step < 0`, the override spans the item's full relative range so the pickup does not leak through from the `Section` sheet underneath.
 - **`Item::Silence` is content.** It occludes lower sheets on its lane so a section or instance override can close a lane running underneath (including when keeping a muted lane over a section).
 
 ### 5.2 Sheet Stack
@@ -430,14 +430,13 @@ Every authoring and performance move reduces to this core vocabulary, exposed un
 
 ## 11. Workspace Lenses
 
-The arrangement-space model surfaces across Cadence's tiled Lenses (see [Lenses & Interaction](lenses-and-interaction.md)):
+The arrangement-space model surfaces across Cadence's five primary Lenses (see [Material Rack and Sound Rack](../material-and-sound-racks.md) and [Lenses & Interaction](lenses-and-interaction.md)):
 
-- **Arrange Lens:** Draws section sheets (`§`) and instance overrides (`‡`) over the song sheet with a collapsible `§ Form` rail, lane headers with inline `+ Lane`, proportional mixed-meter `BarMap` bars, and direct double-click creation.
-- **Pattern Lens:** Pairs a collapsible `MATERIAL` Tree rail (`+ New`, `+ Branch`, live `×N`/`→N` badges) with a direct-manipulation piano roll, quantized gate-dot dragging, sub-step micro-timing, upstream transform controls, explicit edit-scope indicators (definition, variation, or local exception), and opt-in `Phrase Bloom`.
-- **Rack & Mixer Lenses:** Every Rack opens in the unified Macro Circuit + Drill-In Rack Lens; the Mixer Lens projects every Rack's terminal `Out` strip side by side with selective routing wires.
-- **Bank Lens:** Lists named and shared (`>= 2` pointers) nodes with live pointer counts (keeping unnamed single-consumer nodes inline), alongside the Section strip and quantized Lane Launchpad.
-- **Graph Lens:** Toggles between the **Signal Graph** (Rack audio, send, duck, and modulation routing) and the **Composition Graph** (material sources, inline chains, lanes, and Voice Racks).
-- **Entity Inspector Lens:** Focuses any `Section`, `Placement`, or `Lane` with its timing, phase, conductor/voice slots, exceptions, and Conductor Orbit preview.
+- **Score Lens:** Draws section sheets (`§`), instance overrides (`‡`), and hatched explicit `Silence` spans over the song sheet with a collapsible `§ Form` rail, lane headers with inline `+ Lane`, proportional mixed-meter `BarMap` bars, `Compare` input/output transform overlays, an inline `Placement` drawer (`Start`, `Length`, `Slip`, `Pitch`, `Silence`, `Edit scope`), and direct double-click creation.
+- **Material Rack Lens:** Gathers the upstream node DAG of any material output (optionally anchored at a `(visit, lane, placement, step)`) into a unified `Panel | Patchbay` Rack: horizontal stage strip with live sparklines, `Side Inputs` pills, full-width focused stage editor (Piano Roll / Step Grid / Value Curve / Transform `INPUT → OUTPUT` diff), collapsible `Trace step` provenance ribbon, `Uses N` cross-highlighting across the Score, explicit `Edit scope` (`This visit` / `Shared section` / `Shared source`), and terminal `Placement Out` bar strip.
+- **Sound Rack & Mixer Lenses:** Every Sound Rack (`Voice`, `Bus`, `Return`, `Master`) opens in the matching `Panel` (Macro Circuit + Drill-In) / `Patchbay` / `Zones` Rack shell; the **Mixer Lens** projects every Sound Rack's terminal `Out` strip side by side with selective routing wires.
+- **Map Lens (`Material Map` / `Signal Map`):** Zooms out across shared sources, chains, branches, and Sound Rack audio/send/duck/modulation topology with direct `Open rack ↗` jumps.
+- **Launchpad (Bank) Lens:** Provides quantized live lane clip launching, Section switching, Staging, and `Keep`.
 
 ---
 

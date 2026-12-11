@@ -1,6 +1,6 @@
 # Cadence `feat/main-lenses` — Active Architecture & Engineering Backlog
 
-> **Authoritative baseline:** Every item below drives the codebase toward [ARCHITECTURE.md](ARCHITECTURE.md), [AGENTS.md](AGENTS.md), and [`docs/spec/`](docs/spec/design-system.md).
+> **Authoritative baseline:** Every item below drives the codebase toward [ARCHITECTURE.md](ARCHITECTURE.md), [Material Rack and Sound Rack](docs/material-and-sound-racks.md), [AGENTS.md](AGENTS.md), and [`docs/spec/`](docs/spec/design-system.md).
 > **Scope:** Open items only (git history records completed work). Organized strictly by **dependency order and leverage** so foundational contracts land before downstream deck/overlay work.
 
 ---
@@ -14,12 +14,13 @@ Stage 1 (Correctness, RT Safety & Dead-Stub Hardening — land first, zero archi
 
 Stage 2 (Core Domain & Edge-Codec Architecture — ARCHITECTURE.md Systems 1, 2, 6)
   ├── 2A. Parse-Don't-Validate Core Types & Zero-serde Edge Quarantine (cadence-formats)
-  ├── 2B. Unified Rack-as-Channel Model & Engine (incl. per-module bypass & per-zone mute/solo)
-  └── 2C. Universal EntityRef & ParamRef / ParamSpec Metadata SPOT
+  ├── 2B. Unified Sound Rack-as-Channel Model & Engine (incl. per-module bypass & per-zone mute/solo)
+  ├── 2C. Scoped Material node_overrides & Pure Stage Provenance (trace_step / Compare)
+  └── 2D. Universal EntityRef & ParamRef / ParamSpec Metadata SPOT
 
 Stage 3 (Controller Decomposition & Pure Rust Ops — ARCHITECTURE.md Systems 3 & 4)
   ├── 3A. Quarantine Wire RPC Action to Host Edge (zero serde in cadence-app)
-  ├── 3B. App Sub-Controller Decomposition, Self-Contained Lenses & Draft/Picker Prune
+  ├── 3B. App Sub-Controller Decomposition, Unified Score / Material Rack / Sound Rack Lenses & Draft Prune
   └── 3C. Composable 3-Primitive OverlayStack, Banded Palette Ranking & Settings Hygiene
 
 Stage 4 (GUI Token Discipline, Shared Scene Primitives & Pointer Boundary — System 5)
@@ -76,12 +77,16 @@ Stage 5 (Cross-Tile Capabilities & User Documentation)
 - [ ] **Move all on-disk `serde` DTOs into `cadence-formats`:** Migrate native `.cadence.json` project/bundle, preset, filter-groove, MIDI-profile, config, and `.take.jsonl` `serde` DTOs (`#[serde(deny_unknown_fields)]`, `TryFrom<Dto>` / `From<&Domain>`) into `crates/formats`, share `PresetCatalog::default_roots` with `rbs/mod.rs:68`, and strip `serde` / `serde_json` from `crates/core/Cargo.toml` and `crates/engine/Cargo.toml`.
 - [ ] **Make `HostIo` speak typed domain values:** Update `HostIo` to return/accept validated domain snapshots (`Project`, `InstrumentPreset`, `UserConfig`, `ImportedProject`) bridged by `CoreHostIo` + `cadence-formats`, allowing `crates/app/Cargo.toml` to drop `cadence-formats`.
 
-### 2B. Unified Rack-as-Channel Model & Engine *(subsumes former Tier 4B)*
-- [ ] **Unify `InstrumentInstance`, `Channel`, and `MasterChannel` into `Rack`:** Model every signal strip as `Rack { role: Voice | Bus | Return | Master, zones, chain, out: OutStrip, sends, output, panel_pins }`, letting Bus/Return/Master Racks host modulators and all 8 `StereoEffect` processors natively in the same modular chain, with Lanes targeting Voice Racks directly and acyclic `Bus → Bus` PDC routing.
-- [ ] **Add per-module `bypassed: bool` and per-zone `muted`/`solo`:** Evaluate click-free module bypass and zone mute/solo in the engine, render indicators in the Rack & Kit Zone Grid, and route hover-first `W`/`S` directly to module bypass and zone mute/solo.
-- [ ] **Project Mixer Lens from Rack `Out` strips:** Make Mixer a clean side-by-side console view over every Rack's `OutStrip`, sends, quick processor chips, and selective routing wires.
+### 2B. Unified Sound Rack-as-Channel Model & Engine *(subsumes former Tier 4B)*
+- [ ] **Unify `InstrumentInstance`, `Channel`, and `MasterChannel` into `Rack` (`Sound Rack`):** Model every signal strip as `Rack { role: Voice | Bus | Return | Master, zones, chain, out: OutStrip, sends, output, panel_pins }`, letting Bus/Return/Master Racks host modulators and all 8 `StereoEffect` processors natively in the same modular chain, with Lanes targeting Voice Racks directly and acyclic `Bus → Bus` PDC routing.
+- [ ] **Add per-module `bypassed: bool` and per-zone `muted`/`solo`:** Evaluate click-free module bypass and zone mute/solo in the engine, render indicators in the Sound Rack & Kit Zone Grid, and route hover-first `W`/`S` directly to module bypass and zone mute/solo.
+- [ ] **Project Mixer Lens from Sound Rack `Out` strips:** Make Mixer a clean side-by-side console view over every Sound Rack's `OutStrip`, sends, quick processor chips, and selective routing wires.
 
-### 2C. Universal `EntityRef` & `ParamRef` / `ParamSpec` Metadata SPOT
+### 2C. Scoped Material `node_overrides` & Pure Stage Provenance (`trace_step`)
+- [ ] **Add visit/section-scoped `node_overrides` (`Section` & `SectionInstance`):** Thread `node_overrides: Vec<(NodeId, NodeId)>` through `EvalContext` (with cycle validation and reference pruning on commit) so editing a shared upstream node under **`This visit`** or **`Shared section`** reaches every consuming branch inside that visit (`Lush Pad` + `Arp Shimmer`) without cloning downstream transform chains.
+- [ ] **Add pure stage-level evaluation trace (`trace_step`):** Expose a stateless read-only evaluator query returning per-stage input/output previews and sheet-resolution provenance (`Sounded`, `MaterialRest`, `ExplicitSilence`) at any `(visit, lane, step)` to drive Material Rack's `Trace step`, `INPUT → OUTPUT` stage diff, and Score `Compare`.
+
+### 2D. Universal `EntityRef` & `ParamRef` / `ParamSpec` Metadata SPOT
 - [ ] **Consolidate addressing and parameter metadata:** Unify `ParamAddress`, `ControlTarget`, `ValueInputTarget`, `links_ui.rs:201` formatter, and `param_ops.rs:83` `TransformOp::Control` DFS onto one closed `EntityRef` + `ParamRef`/`ParamSpec` descriptor table (bounds, taper, unit, parse, format, compact dial format, normalize, nudge, reset, capabilities).
 - [ ] **Eliminate scattered duplicate parsers:** Collapse all 5 MIDI note parsers (`drafts/form.rs:731`, `zones/edit.rs:17`, `bounce.rs:121`, `value_editor.rs:1713,1770`) and duplicate BPM/percent/voice-slot parsers (`value_editor.rs:1657,1745`, `drafts/form.rs:624,698`, `drafts/plan.rs:78`) onto `ParamSpec::parse`, and consolidate sample-rate / portable-sample-locator helpers (`view/effect.rs:238` vs `visuals.rs:177`, `browser.rs:580` vs `apply/rack.rs:303`, `midi/record.rs:198`).
 
@@ -93,9 +98,12 @@ Stage 5 (Cross-Tile Capabilities & User Documentation)
 - [ ] **Split wire RPC DTOs from internal controller operations:** Move the serialized JSON wire RPC schema (`--script`, `--stdio`, `--ctl`, `cadence mcp`) strictly to `src/host/protocol`, translating wire DTOs onto pure Rust `cadence-app` commands and `Document` `EditTx` commits.
 - [ ] **Eliminate `self.apply(Action::...)` internal ceremony (352 sites) & overlapping command enums:** Unify internal verbs, pointer ops, radial actions, and palette commands onto pure Rust `Command` / `PointerOp` parameterized by `EntityRef` / `ParamRef` / `FocusContext`, and remove `serde` + `serde_json` from `crates/app/Cargo.toml`.
 
-### 3B. `App` Sub-Controller Decomposition, Self-Contained Lenses & Draft Prune
+### 3B. `App` Sub-Controller Decomposition, Unified `Score` / `Material Rack` / `Sound Rack` Lenses & Draft Prune
 - [ ] **Decompose `App` into privately encapsulated sub-controllers:** Move fields and impl blocks out of the monolithic `App` struct into cohesive owners (`Document`, `LiveSession` with unified `Audition` state machine, `CaptureSession`, `Workspace`, `OverlayStack`, `AssetCatalog`).
-- [ ] **Make tiled Lenses self-contained:** Move per-Lens cursor, scroll, zoom, tab, and rail state onto each Lens instance (eliminating focus unpack/repack) exposing a uniform `FocusContext` / `HoverContext` query.
+- [ ] **Consolidate onto the 5 primary self-contained Lenses (`Score`, `Material Rack`, `Sound Rack`, `Mixer`, `Map`):**
+  - Move per-Lens cursor, scroll, zoom, tab, edit scope, and selection state onto each Lens instance exposing a uniform `FocusContext` / `HoverContext` (`visit`, `lane`, `entity`, `param`, `step`, `musical_scope`) driving `Follow`/`Pin` and `Uses N` cross-highlighting.
+  - Replace the multi-panel `Pattern` deck (competing `MATERIAL` tree rail + upstream strip + transform bar), the standalone `Object`/`Placement`/`Lane` Inspector, and `Conductor Orbit` with **Score** (+ inline `Placement` bar + `Compare`) and **Material Rack** (`Panel | Patchbay`, clickable stage strip + full-width stage editor + `Side Inputs` + `Trace step` + `Edit scope` + `Placement Out`).
+  - Retire Sound Rack's separate disconnected `PINS Quick` tab (curated pinned controls live directly on their owning module cards in Macro Circuit, with clickable module chips/headers opening the full-width module editor).
 - [ ] **Audit & prune obsolete modal wizards in `drafts/` & `picker.rs` (~10k LOC):** Delete dead/inflated multi-pane creation wizards superseded by zero-modal creation and migrate remaining justified multi-field sheets (`Bounce`, `Record`, `SavePreset`, `FreezeNode`, advanced `Authoring`) onto `PropertySheet`.
 
 ### 3C. Composable 3-Primitive `OverlayStack`, Palette Ranking & Settings Hygiene *(subsumes former Tier 3A/3B/3C controller work)*

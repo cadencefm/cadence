@@ -2,7 +2,7 @@
 
 This specification defines Cadence's pure in-memory song domain (`cadence-core`), authoritative capacity bounds, parse-don't-validate domain invariants, Unified Rack-as-Channel ownership, universal `EntityRef` / `ParamRef` addressing, single-clock timeline and performance overlay semantics, and flat executable score compilation (`ScoreWindow`). On-disk `serde` DTOs and wire schemas live strictly at the edge (see [Protocols & Persistence](protocols.md)).
 
-> **Related specifications:** [Architecture](../../ARCHITECTURE.md) · [Arrangement Space](arrangement-space.md) · [DSP & Audio Engine](dsp-and-audio-engine.md) · [Lenses & Interaction](lenses-and-interaction.md) · [Protocols & Persistence](protocols.md)
+> **Related specifications:** [Architecture](../../ARCHITECTURE.md) · [Material Rack and Sound Rack](../material-and-sound-racks.md) · [Arrangement Space](arrangement-space.md) · [DSP & Audio Engine](dsp-and-audio-engine.md) · [Lenses & Interaction](lenses-and-interaction.md) · [Protocols & Persistence](protocols.md)
 
 ---
 
@@ -22,8 +22,8 @@ Project (pure in-memory domain value)
 ├── nodes: Vec<Node>                   (flat shared DAG: { id, name?: EntityName, body: NodeBody })
 ├── racks: Vec<Rack>                   (Unified Rack-as-Channel: Voice, Bus, Return, and singular Master)
 ├── lanes: Vec<Lane>                   (targets a Voice Rack, owns VoiceSlots, launch slots, song placements)
-├── sections: Vec<Section>             (reusable bar spans with ConductorSlots, pinned values, items)
-├── instances: Vec<SectionInstance>    (disjoint timeline placements of Sections with local overrides)
+├── sections: Vec<Section>             (reusable bar spans with ConductorSlots, pinned values, node_overrides, items)
+├── instances: Vec<SectionInstance>    (disjoint timeline placements of Sections with local values, node_overrides, overrides)
 ├── ducks: Vec<Duck>                   (lane-triggered sidechain envelopes targeting any Rack Out strip)
 ├── modulations: Vec<Modulation>       ({ id, name, target: ParamRef, node: Id })
 ├── macros: Vec<MacroControl>          (up to 8 Project Macros M1..M8)
@@ -129,7 +129,10 @@ Every `Node { id, name, body }` in `Project.nodes` has a statically validated `(
 | `Concat` | Any + `0..=15` same-type | — | No | Same, `sum(p_i)` | Sequences up to 16 inputs end-to-end |
 | `Stack` | `Notes \| Rhythm` + `0..=15` | — | No | Same, `lcm(p_i)` | Layers up to 16 inputs simultaneously |
 
-- **Pure stateless evaluation:** Offline rendering, sliding-ring compilation, and UI previews evaluate through one stateless memoized evaluator (`det_hash` SplitMix64 + shared temporal step-mapping function) so querying any step in any order is bit-identical.
+- **Pure stateless evaluation, scoped `node_overrides`, & stage provenance (`trace_step`):**
+  - Offline rendering, sliding-ring compilation, and UI previews evaluate through one stateless memoized evaluator (`det_hash` SplitMix64 + shared temporal step-mapping function) so querying any step in any order is bit-identical.
+  - **`Section` and `SectionInstance` `node_overrides: Vec<(NodeId, NodeId)>`:** Threaded through `EvalContext` (instance overrides taking precedence over section overrides, checked acyclic at transaction commit), allowing visit-local or section-local edits to a shared upstream node (e.g. `Chord Cell`) to reach every consuming branch inside that visit (`Lush Pad` and `Arp Shimmer`) without duplicating downstream transform chains.
+  - **Stage-level provenance query (`trace_step`):** Pure read-only query over the same stateless evaluator returning the per-stage input/output values and sheet-resolution reason (`Sounded`, `MaterialRest`, `ExplicitSilence`) at any `(visit, lane, step)` — powering Material Rack's `Trace step` ribbon, `INPUT → OUTPUT` transform diffs, and Score `Compare` overlays with zero audio-path cost.
 
 ---
 

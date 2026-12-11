@@ -4,6 +4,7 @@ This document is Cadence's authoritative architectural baseline. It defines the 
 
 All subsystem specifications under [`docs/spec/`](docs/spec/) align to this baseline:
 
+- **[Material Rack and Sound Rack](docs/material-and-sound-racks.md)** — Design note on the two-axis composition/signal duality, control ownership, and Score/Rack synergy.
 - **[Arrangement Space](docs/spec/arrangement-space.md)** — Musical mental model: addressable nodes, layered sheets, and conductor/voice context.
 - **[Material & Timing](docs/spec/material-and-timing.md)** — Authoritative domain model, bounds, single-clock timeline, parameter addressing, and score compilation.
 - **[DSP & Audio Engine](docs/spec/dsp-and-audio-engine.md)** — Pure DSP library, unified Rack-as-Channel audio architecture, studio processors, PDC, 32-bit float headroom, and RT execution contract.
@@ -75,12 +76,19 @@ flowchart LR
 
 ## 2. Core Architectural Pillars
 
-### 2.1 Retained Material Graph & Unified Rack-as-Channel
-- **Musical definitions outlive clips:** Saved songs store addressable `Node`s (5 source generators, live sparse `Variation`s, and 18 composable `TransformOp`s in a bounded DAG), reusable `Section`s and `SectionInstance`s, layered sheets (`Song → Section → Instance → Live`), and inherited Conductor/Voice context — never flattened clip copies.
-- **Unified Rack-as-Channel:** Every audio/CV signal strip in Cadence is a **`Rack`** terminating in a mandatory **`Out` strip** (gain with `+6 dB` console headroom, unity-normalized equal-power stereo balance, mute/solo live flags, sends, output target, lane-triggered ducking, metering):
-  - **Voice Racks (instruments)** hold `1..=32` polyphonic/monophonic `Zone`s (each running a modular per-voice graph of sources, modulators, and processors) summing into a rack-level stereo processor/modulator chain and terminal `Out`. Multiple arrangement `Lane`s may target the same Voice Rack (e.g., separate Kick/Snare/Hat lanes driving one multi-zone Drum Kit Rack).
-  - **Bus, Return, and Master Racks** hold `0` voice zones: routed or sent stereo audio feeds straight into the same rack-level processor/modulator graph (so modulating a Return reverb with an LFO or sidechaining a Filter on a Drum Bus works natively with zero special cases) and terminates in `Out`.
-  - **The Mixer Lens is a view, not a separate domain engine:** It projects every Rack's terminal `Out` strip, sends, meters, quick processor summary, and routing wires side by side under one uniform model.
+### 2.1 Two-Axis Material Rack & Sound Rack Architecture
+Cadence unifies musical composition and sound design around a symmetric two-axis model over the **Score** (see [Material Rack and Sound Rack](docs/material-and-sound-racks.md)):
+
+- **Horizontal axis — Material Racks (composition graphs over Time / Sections):**
+  - Saved songs store a flat, shared DAG of addressable `Node`s (5 source generators, live sparse `Variation`s, and 18 composable `TransformOp`s), reusable `Section`s and `SectionInstance`s, layered sheets (`Song → Section → Instance → Live`), scoped `node_overrides` (allowing visit-local edits to shared upstream nodes to propagate cleanly across all consuming branches inside that visit without cloning chains), and inherited Conductor/Voice context.
+  - A **Material Rack** is a Lens projection gathered upstream from any `Node` output (optionally anchored at a `(visit, lane, placement, step)`), never a walled container — so one shared node can simultaneously be placed directly on one lane and serve as an intermediate stage in another lane's chain.
+  - Material evaluation is a **pure, stateless, random-access function** of `(score_time, EvalContext) -> Events | Rhythm | Values`, supporting exact stage-level provenance (`trace_step`) and `Compare` overlays with zero audio-path overhead.
+- **Vertical axis — Sound Racks (Unified Rack-as-Channel signal graphs over Lanes):**
+  - Every audio/CV signal strip in Cadence is a **`Sound Rack`** (`Rack`) terminating in a mandatory **`Out` strip** (gain with `+6 dB` console headroom, unity-normalized equal-power stereo balance, mute/solo live flags, sends, output target, lane-triggered ducking, metering):
+    - **Voice Racks (instruments)** hold `1..=32` polyphonic/monophonic `Zone`s summing into a rack-level stereo processor/modulator chain and terminal `Out`. Multiple arrangement `Lane`s may target the same Voice Rack.
+    - **Bus, Return, and Master Racks** hold `0` voice zones: routed or sent stereo audio feeds straight into the same rack-level processor/modulator graph and terminates in `Out`.
+  - **The Mixer Lens is a view, not a separate domain engine:** It projects every Sound Rack's terminal `Out` strip, sends, meters, quick processor summary, and selective routing wires side by side.
+- **Keep pure composition and stateful DSP distinct in `core`/`engine`:** Material Racks and Sound Racks share one UX/controller vocabulary (`Panel | Patchbay`, clickable stage strip + full-width focused editor, `Bypass`, `Uses`, terminal `Out`, `Follow | Pin`) and one typed-port `CableGraph` renderer, while remaining strictly separate Rust types in `cadence-core` and `cadence-engine` connected at three explicit bridges: `Lane → Voice Rack` (compiled note events), `TransformOp::Control` (per-note control locks traveling with the motif), and song-clock `Modulation` (`Values` driving any `ParamRef`).
 
 ### 2.2 Edge Quarantine of `serde` & Pure Rust Internal Operations
 - **`serde` lives strictly in System 6 (`cadence-formats` for disk files; `src/host/protocol` for wire RPC/CTL/MCP).**
@@ -119,9 +127,9 @@ Core and engine stay compact because their abstractions are narrow and compiler-
 | **`AssetCatalog`** | Bounded sample library, decoded waveform cache, external preset catalog, and external filter-groove bank loaded through `HostIo`. |
 
 ### 3.2 Self-Contained Lenses & `FocusContext` / `HoverContext`
-- Each open tiled **Lens** (`Arrange`, `Pattern`, `Rack`, `Mixer`, `Sample`, `Macros`, `Bank`, `Graph`, `Take`, `Devices`, `Output`, or entity inspector) **owns its own typed viewport, scroll, zoom, tab, and selection state**.
-- Switching focus between tiles changes only the active tile ID — **never unpacking or repacking focused state into global `App` fields**.
-- Lenses expose a uniform **`FocusContext` / `HoverContext`** query returning `{ entity: Option<EntityRef>, param: Option<ParamRef>, musical_scope }` so global verbs (`Rename`, `Delete`, `Audition`, `Reset`, `Bind`, `MIDI Learn`, `Quantize`, `Pin`) compose cleanly without deck-specific switch ladders.
+- The workspace centers on **five primary Lenses** (**`Score`**, **`Material Rack`**, **`Sound Rack`**, **`Mixer`**, **`Map`**) plus focused utility Lenses (`Sample`, `Macros`, `Launchpad`, `Take`, `Devices`, `Output`).
+- Each open tiled **Lens** **owns its own typed viewport, scroll, zoom, tab, edit scope, and selection state**. Switching focus between tiles changes only the active tile ID — **never unpacking or repacking focused state into global `App` fields**.
+- Lenses expose a uniform **`FocusContext` / `HoverContext`** query carrying `(visit/occurrence, lane, entity: Option<EntityRef>, param: Option<ParamRef>, step, musical_scope)` so `Follow`/`Pin`, cross-highlighting (`Uses N`, `Compare`, `Trace step`), and global verbs (`Rename`, `Delete`, `Audition`, `Reset`, `Bind`, `MIDI Learn`, `Quantize`) compose cleanly without deck-specific switch ladders.
 
 ### 3.3 Composable `OverlayStack` Primitives (Zero Bespoke Modal Loops)
 Everyday creation is **zero-modal** (direct clicks, double-click to create/place, inline `+ Lane` / `+ New`, compact single-line `InlineRename`). Every remaining overlay composes from **three reusable primitives** on `OverlayStack` instead of per-modal state machines or flattened multi-pane draft wizards:
