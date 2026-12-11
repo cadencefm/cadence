@@ -11,7 +11,7 @@ use crate::rack::{PanelPin, PatchCable, RackModule, RackPatch, RackZone};
 use anyhow::{bail, Result};
 use std::ops::RangeInclusive;
 
-pub(super) const MAX_DERIVED_OFFSET: u32 = 1_048_576;
+pub const MAX_DERIVED_OFFSET: u32 = 1_048_576;
 
 pub const VERSION: u32 = 2;
 /// Default tempo (BPM) for a new empty [`Project`] and [`ConductorSlotParam::Tempo`] reset.

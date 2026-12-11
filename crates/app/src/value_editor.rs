@@ -6,7 +6,7 @@
 //! Length) with live keystroke parse validation.
 use super::*;
 use crate::param_ops::{parse_normalized, parse_percent};
-use cadence_core::material::{DEGREE_OFFSET, MAX_BARS};
+use cadence_core::material::{DEGREE_OFFSET, MAX_BARS, MAX_DERIVED_OFFSET};
 use cadence_core::music::{note_name, TimeSignature, MAX_STEPS_PER_BAR};
 use cadence_core::params::parse_midi_note;
 
@@ -130,14 +130,7 @@ pub(super) enum ValueInputTarget {
     PlacementOffset {
         placement: Id,
     },
-    SectionValue {
-        section: Id,
-        address: ParamRef,
-    },
-    InstanceValue {
-        instance: Id,
-        address: ParamRef,
-    },
+    Pin(ScorePin),
     CueBar {
         max_bars: usize,
     },
@@ -224,14 +217,8 @@ enum ParsedValueOp {
         placement: Id,
         offset: i32,
     },
-    SectionValue {
-        section: Id,
-        address: ParamRef,
-        value: Option<f32>,
-    },
-    InstanceValue {
-        instance: Id,
-        address: ParamRef,
+    Pin {
+        pin: ScorePin,
         value: Option<f32>,
     },
     CueBar(usize),
@@ -303,12 +290,16 @@ impl App {
             return false;
         };
         match (&vi.target, target) {
+            (ValueInputTarget::Param { address }, crate::ControlTarget::Param(target)) => {
+                address == target
+            }
+            (ValueInputTarget::Pin(pin), crate::ControlTarget::Param(target)) => {
+                pin.address == *target
+            }
             (
-                ValueInputTarget::Param { address: a }
-                | ValueInputTarget::SectionValue { address: a, .. }
-                | ValueInputTarget::InstanceValue { address: a, .. },
-                crate::ControlTarget::Param(b),
-            ) => a == b,
+                ValueInputTarget::Pin(pin),
+                crate::ControlTarget::Score(ScoreControl::Pin(target)),
+            ) => pin == target,
             (
                 ValueInputTarget::Param {
                     address: ParamRef::Macro { index: a },
@@ -332,15 +323,15 @@ impl App {
             }
             (
                 ValueInputTarget::PlacementStart { placement: a },
-                crate::ControlTarget::PlacementStart(b),
+                crate::ControlTarget::Score(ScoreControl::PlacementStart(b)),
             ) => a == b,
             (
                 ValueInputTarget::PlacementLength { placement: a },
-                crate::ControlTarget::PlacementLength(b),
+                crate::ControlTarget::Score(ScoreControl::PlacementLength(b)),
             ) => a == b,
             (
                 ValueInputTarget::PlacementOffset { placement: a },
-                crate::ControlTarget::PlacementOffset(b),
+                crate::ControlTarget::Score(ScoreControl::PlacementOffset(b)),
             ) => a == b,
             _ => false,
         }
@@ -694,7 +685,9 @@ impl App {
             ValueInputPrompt {
                 title: format!("{node_name} Offset"),
                 subtitle: "PLACEMENT PHASE OFFSET".into(),
-                units_hint: "signed integer steps (-1048576..1048576)".into(),
+                units_hint: format!(
+                    "signed integer steps (-{MAX_DERIVED_OFFSET}..{MAX_DERIVED_OFFSET})"
+                ),
                 current_display: format!("{current_offset:+} steps"),
             },
             initial,
@@ -702,96 +695,31 @@ impl App {
         )
     }
 
-    pub(crate) fn begin_section_value_input(
-        &mut self,
-        section: Id,
-        address: ParamRef,
-        initial: String,
-    ) -> Result<Outcome> {
-        let sec = self
-            .doc
-            .project()
-            .section(section)
-            .context("Section missing")?;
-        let sec_name = sec.name.clone();
-        let pinned = sec
-            .values
-            .iter()
-            .find(|(a, _)| *a == address)
-            .map(|(_, v)| *v);
-        let param_label = self.param_label(address);
-        let current_display = match pinned {
-            Some(v) => format!("{} (pinned)", self.format_param(address, v)),
-            None => self.read_param_native(address).map_or_else(
-                || "Unpinned".into(),
-                |v| format!("{} (default)", self.format_param(address, v)),
-            ),
+    pub(crate) fn begin_pin_value_input(&mut self, pin: ScorePin) -> Result<Outcome> {
+        let owner = pin.scope.label(self.doc.project())?;
+        let source = if pin.value(self.doc.project())?.is_some() {
+            "pinned"
+        } else {
+            match pin.scope {
+                PinScope::Section(_) => "default",
+                PinScope::Instance(_) => "inherited",
+            }
         };
-        let units_hint = self.param_units_hint(address);
-        let title = format!("{sec_name} · {param_label}");
+        let current = self.format_param(pin.address, self.score_pin_native(pin)?);
+        let units_hint = self.param_units_hint(pin.address);
+        let title = format!("{owner} · {}", self.param_label(pin.address));
         let status = format!(
             "Pin {title} ({units_hint}, or 'clear' to unpin) · Enter applies · Esc cancels"
         );
         self.open_value_input_state(
-            ValueInputTarget::SectionValue { section, address },
+            ValueInputTarget::Pin(pin),
             ValueInputPrompt {
                 title,
-                subtitle: format!("SECTION PINNED VALUE · {sec_name}"),
+                subtitle: format!("{} PINNED VALUE · {owner}", pin.scope.kind()),
                 units_hint: format!("{units_hint} · or 'clear' to unpin"),
-                current_display,
+                current_display: format!("{current} ({source})"),
             },
-            initial,
-            status,
-        )
-    }
-
-    pub(crate) fn begin_instance_value_input(
-        &mut self,
-        instance: Id,
-        address: ParamRef,
-        initial: String,
-    ) -> Result<Outcome> {
-        let project = self.doc.project();
-        let inst = project
-            .instance(instance)
-            .context("Section instance missing")?;
-        let sec_name = project
-            .section(inst.section)
-            .map_or("Section", |s| s.name.as_str())
-            .to_string();
-        let bar = project
-            .bar_map()
-            .bar_at_step(u64::from(inst.start_step))
-            .bar
-            + 1;
-        let inst_label = format!("{sec_name} @ bar {bar}");
-        let pinned = inst
-            .values
-            .iter()
-            .find(|(a, _)| *a == address)
-            .map(|(_, v)| *v);
-        let param_label = self.param_label(address);
-        let current_display = match pinned {
-            Some(v) => format!("{} (pinned)", self.format_param(address, v)),
-            None => self.read_param_native(address).map_or_else(
-                || "Inherited".into(),
-                |v| format!("{} (inherited)", self.format_param(address, v)),
-            ),
-        };
-        let units_hint = self.param_units_hint(address);
-        let title = format!("{inst_label} · {param_label}");
-        let status = format!(
-            "Pin {title} ({units_hint}, or 'clear' to unpin) · Enter applies · Esc cancels"
-        );
-        self.open_value_input_state(
-            ValueInputTarget::InstanceValue { instance, address },
-            ValueInputPrompt {
-                title,
-                subtitle: format!("INSTANCE PINNED VALUE · {inst_label}"),
-                units_hint: format!("{units_hint} · or 'clear' to unpin"),
-                current_display,
-            },
-            initial,
+            String::new(),
             status,
         )
     }
@@ -1510,8 +1438,8 @@ impl App {
                     .parse()
                     .context("Enter a signed integer step offset")?;
                 ensure!(
-                    offset.unsigned_abs() <= 1_048_576,
-                    "Offset must be within ±1048576 steps"
+                    offset.unsigned_abs() <= MAX_DERIVED_OFFSET,
+                    "Offset must be within ±{MAX_DERIVED_OFFSET} steps"
                 );
                 Ok(ParsedValueInput {
                     preview: Some(format!("{offset:+} steps")),
@@ -1521,42 +1449,19 @@ impl App {
                     },
                 })
             }
-            ValueInputTarget::SectionValue { section, address } => {
+            ValueInputTarget::Pin(pin) => {
                 if trimmed.is_empty() {
-                    return keep(Some("Kept current section value".into()));
+                    return keep(Some("Kept current pinned value".into()));
                 }
                 let (value, preview) = if is_clear_keyword(trimmed) {
                     (None, "Unpin (inherit)".into())
                 } else {
-                    let native = self.parse_param_native(*address, trimmed)?;
-                    (Some(native), self.describe_param(*address, native))
+                    let native = self.parse_param_native(pin.address, trimmed)?;
+                    (Some(native), self.describe_param(pin.address, native))
                 };
                 Ok(ParsedValueInput {
                     preview: Some(preview),
-                    op: ParsedValueOp::SectionValue {
-                        section: *section,
-                        address: *address,
-                        value,
-                    },
-                })
-            }
-            ValueInputTarget::InstanceValue { instance, address } => {
-                if trimmed.is_empty() {
-                    return keep(Some("Kept current instance value".into()));
-                }
-                let (value, preview) = if is_clear_keyword(trimmed) {
-                    (None, "Unpin (inherit)".into())
-                } else {
-                    let native = self.parse_param_native(*address, trimmed)?;
-                    (Some(native), self.describe_param(*address, native))
-                };
-                Ok(ParsedValueInput {
-                    preview: Some(preview),
-                    op: ParsedValueOp::InstanceValue {
-                        instance: *instance,
-                        address: *address,
-                        value,
-                    },
+                    op: ParsedValueOp::Pin { pin: *pin, value },
                 })
             }
             ValueInputTarget::CueBar { max_bars } => {
@@ -2100,26 +2005,9 @@ impl App {
                 self.reshape_placement(placement, 0, resize, false)
             }
             ParsedValueOp::PlacementOffset { placement, offset } => {
-                let phase = self
-                    .block(placement)
-                    .context("Placement missing")?
-                    .phase()
-                    .context("Silence block has no offset")?;
-                self.commit(
-                    vec![self.put_placement_clock(placement, phase, offset)?],
-                    format!("Placement offset → {offset:+} steps"),
-                )
+                self.set_score_offset(placement, offset, None)
             }
-            ParsedValueOp::SectionValue {
-                section,
-                address,
-                value,
-            } => self.apply_set_section_value(section, address, value),
-            ParsedValueOp::InstanceValue {
-                instance,
-                address,
-                value,
-            } => self.apply_set_instance_value(instance, address, value),
+            ParsedValueOp::Pin { pin, value } => self.set_score_pin(pin, value, None),
             ParsedValueOp::CueBar(bar) => self.apply_cue_bar(bar - 1),
             ParsedValueOp::AudioLatencyTrim(ms) => Ok(self.set_audio_latency_trim_ms(ms)),
             ParsedValueOp::SongTimeSignature(time_signature) => {

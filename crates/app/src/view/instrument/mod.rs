@@ -651,18 +651,7 @@ pub(in crate::view) fn map_controls_with_cache(
             let steppable = address.is_some()
                 || matches!(
                     c.target,
-                    crate::ControlTarget::PlacementStart(_)
-                        | crate::ControlTarget::PlacementLength(_)
-                        | crate::ControlTarget::PlacementOffset(_)
-                        | crate::ControlTarget::PlacementPhase(_)
-                        | crate::ControlTarget::PlacementContext(_)
-                        | crate::ControlTarget::PlacementScope(_)
-                        | crate::ControlTarget::SectionLength(_)
-                        | crate::ControlTarget::SectionRepeat { .. }
-                        | crate::ControlTarget::SectionTimeSignature(_)
-                        | crate::ControlTarget::SectionKey(_)
-                        | crate::ControlTarget::SectionValue { .. }
-                        | crate::ControlTarget::InstanceValue { .. }
+                    crate::ControlTarget::Score(_)
                         | crate::ControlTarget::Mute(_)
                         | crate::ControlTarget::Solo(_)
                         | crate::ControlTarget::LaneMute(_)

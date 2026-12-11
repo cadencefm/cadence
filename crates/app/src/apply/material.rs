@@ -1435,53 +1435,6 @@ impl App {
         self.commit_section_update(section, label)
     }
 
-    pub(crate) fn apply_set_section_value(
-        &mut self,
-        section_id: Id,
-        address: ParamRef,
-        value: Option<f32>,
-    ) -> Result<Outcome> {
-        self.apply_set_section_value_with_coalesce(section_id, address, value, None)
-    }
-
-    pub(crate) fn apply_set_section_value_with_coalesce(
-        &mut self,
-        section_id: Id,
-        address: ParamRef,
-        value: Option<f32>,
-        coalesce: Option<bool>,
-    ) -> Result<Outcome> {
-        let project = self.doc.project();
-        let sec_name = project
-            .section(section_id)
-            .context("Section missing")?
-            .name
-            .clone();
-        project.validate_address(address)?;
-        let param_label = self.param_label(address);
-        let label = match value {
-            Some(v) => format!("{sec_name} · {param_label} → {v:.3}"),
-            None => format!("Cleared {sec_name} · {param_label}"),
-        };
-        let edits = vec![Edit::SetSectionValue {
-            section: section_id,
-            address,
-            value,
-        }];
-        match coalesce {
-            Some(merge) => self.commit_coalesced(
-                edits,
-                label,
-                document::CoalesceKey::SectionValue {
-                    section: section_id,
-                    address,
-                },
-                merge,
-            ),
-            None => self.commit(edits, label),
-        }
-    }
-
     pub(crate) fn apply_set_instance_conductor(
         &mut self,
         instance_id: Id,
@@ -1504,57 +1457,6 @@ impl App {
             vec![Edit::PutInstance { instance }],
             format!("Updated conductor overrides on {sec_name}"),
         )
-    }
-
-    pub(crate) fn apply_set_instance_value(
-        &mut self,
-        instance_id: Id,
-        address: ParamRef,
-        value: Option<f32>,
-    ) -> Result<Outcome> {
-        self.apply_set_instance_value_with_coalesce(instance_id, address, value, None)
-    }
-
-    pub(crate) fn apply_set_instance_value_with_coalesce(
-        &mut self,
-        instance_id: Id,
-        address: ParamRef,
-        value: Option<f32>,
-        coalesce: Option<bool>,
-    ) -> Result<Outcome> {
-        let project = self.doc.project();
-        let instance = project
-            .instances
-            .iter()
-            .find(|i| i.id == instance_id)
-            .context("Section instance missing")?;
-        let sec_name = project
-            .section(instance.section)
-            .map_or("Section", |s| s.name.as_str())
-            .to_string();
-        project.validate_address(address)?;
-        let param_label = self.param_label(address);
-        let label = match value {
-            Some(v) => format!("This {sec_name} · {param_label} → {v:.3}"),
-            None => format!("Cleared this {sec_name} · {param_label}"),
-        };
-        let edits = vec![Edit::SetInstanceValue {
-            instance: instance_id,
-            address,
-            value,
-        }];
-        match coalesce {
-            Some(merge) => self.commit_coalesced(
-                edits,
-                label,
-                document::CoalesceKey::InstanceValue {
-                    instance: instance_id,
-                    address,
-                },
-                merge,
-            ),
-            None => self.commit(edits, label),
-        }
     }
 
     pub(crate) fn apply_set_section_node_override(

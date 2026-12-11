@@ -50,22 +50,8 @@ pub(crate) enum LinkMenuAction {
         site: ChainSite,
         target_name: String,
     },
-    PinSectionValue {
-        section: Id,
-        address: ParamRef,
-    },
-    PinInstanceValue {
-        instance: Id,
-        address: ParamRef,
-    },
-    ClearSectionValue {
-        section: Id,
-        address: ParamRef,
-    },
-    ClearInstanceValue {
-        instance: Id,
-        address: ParamRef,
-    },
+    PinValue(ScorePin),
+    ClearPin(ScorePin),
     UnlinkFilterEnv {
         device: Id,
     },
@@ -646,18 +632,13 @@ impl App {
                 }
             }
             if let Some(ctrl) = self.selected_control() {
-                match ctrl.target {
-                    ControlTarget::Param(addr)
-                    | ControlTarget::SectionValue { address: addr, .. }
-                    | ControlTarget::InstanceValue { address: addr, .. } => return Some(addr),
-                    ControlTarget::Chain { node, .. } => {
-                        if let Some(param) =
-                            self.node(node).and_then(|n| n.body.primary_node_param())
-                        {
-                            return Some(ParamRef::Node { node, param });
-                        }
+                if let Some(address) = ctrl.target.parameter() {
+                    return Some(address);
+                }
+                if let ControlTarget::Chain { node, .. } = ctrl.target {
+                    if let Some(param) = self.node(node).and_then(|n| n.body.primary_node_param()) {
+                        return Some(ParamRef::Node { node, param });
                     }
-                    _ => {}
                 }
             }
         }
@@ -824,37 +805,25 @@ impl App {
                     "This chain stage has no automatable parameter · press C to wrap".into();
                 Ok(Outcome::default())
             }
-            ControlTarget::SectionValue { section, address } => {
-                let lbl = self.param_label(address);
+            ControlTarget::Score(ScoreControl::Pin(pin)) => {
+                let lbl = self.param_label(pin.address);
+                let (scope, explanation) = match pin.scope {
+                    PinScope::Section(_) => ("section", "revert to inherited/written value"),
+                    PinScope::Instance(_) => ("instance", "revert to section/written value"),
+                };
                 let entries = vec![
                     (
-                        LinkMenuAction::JumpToParam(address),
+                        LinkMenuAction::JumpToParam(pin.address),
                         format!("Jump to {lbl}"),
                         "open target parameter".into(),
                     ),
                     (
-                        LinkMenuAction::ClearSectionValue { section, address },
-                        format!("Unpin {lbl} from section"),
-                        "revert to inherited/written value".into(),
+                        LinkMenuAction::ClearPin(pin),
+                        format!("Unpin {lbl} from {scope}"),
+                        explanation.into(),
                     ),
                 ];
-                self.open_link_menu_picker(format!("SECTION PIN · {lbl}"), entries)
-            }
-            ControlTarget::InstanceValue { instance, address } => {
-                let lbl = self.param_label(address);
-                let entries = vec![
-                    (
-                        LinkMenuAction::JumpToParam(address),
-                        format!("Jump to {lbl}"),
-                        "open target parameter".into(),
-                    ),
-                    (
-                        LinkMenuAction::ClearInstanceValue { instance, address },
-                        format!("Unpin {lbl} from instance"),
-                        "revert to section/written value".into(),
-                    ),
-                ];
-                self.open_link_menu_picker(format!("INSTANCE PIN · {lbl}"), entries)
+                self.open_link_menu_picker(format!("{} PIN · {lbl}", pin.scope.kind()), entries)
             }
             ControlTarget::MacroBinding { index, binding } => {
                 if let Some(addr) = self
@@ -1104,10 +1073,7 @@ impl App {
                 .section(sec.section)
                 .is_some_and(|s| s.values.iter().any(|(a, _)| *a == address));
             entries.push((
-                LinkMenuAction::PinSectionValue {
-                    section: sec.section,
-                    address,
-                },
+                LinkMenuAction::PinValue(ScorePin::section(sec.section, address)),
                 if already_sec {
                     format!("Update pin on every {}…", sec.name)
                 } else {
@@ -1123,10 +1089,7 @@ impl App {
                 .bar
                 + 1;
             entries.push((
-                LinkMenuAction::PinInstanceValue {
-                    instance: sec.instance,
-                    address,
-                },
+                LinkMenuAction::PinValue(ScorePin::instance(sec.instance, address)),
                 format!("+ Pin value on this {} (B{sec_bar})…", sec.name),
                 "instance value override".into(),
             ));
@@ -1607,18 +1570,8 @@ impl App {
                     None,
                 )
             }
-            LinkMenuAction::PinSectionValue { section, address } => {
-                self.begin_section_value_input(section, address, String::new())
-            }
-            LinkMenuAction::PinInstanceValue { instance, address } => {
-                self.begin_instance_value_input(instance, address, String::new())
-            }
-            LinkMenuAction::ClearSectionValue { section, address } => {
-                self.apply_set_section_value(section, address, None)
-            }
-            LinkMenuAction::ClearInstanceValue { instance, address } => {
-                self.apply_set_instance_value(instance, address, None)
-            }
+            LinkMenuAction::PinValue(pin) => self.begin_pin_value_input(pin),
+            LinkMenuAction::ClearPin(pin) => self.set_score_pin(pin, None, None),
             LinkMenuAction::UnlinkFilterEnv { device } => self.set_filter_env_source(device, None),
             LinkMenuAction::OpenSongHarmony => {
                 self.open_song_properties(crate::song_props::SongPropRow::Harmony, false);
@@ -1778,8 +1731,8 @@ impl App {
         }
     }
 
-    /// Unlink the focused link control row (`ModulationLink`, `ControlStage`, `SectionValue`,
-    /// `InstanceValue`, `MacroBinding`, or `FilterEnvSource`).
+    /// Unlink the focused link control row (`ModulationLink`, `ControlStage`, `ScoreControl::Pin`,
+    /// `MacroBinding`, or `FilterEnvSource`).
     pub(crate) fn unlink_focused_control_link(&mut self) -> Option<Result<Outcome>> {
         let target = self.selected_control().map(|c| c.target)?;
         match target {
@@ -1788,11 +1741,8 @@ impl App {
                 .sole_reader_site(stage)
                 .ok()
                 .map(|site| self.apply_unwrap(site, stage)),
-            ControlTarget::SectionValue { section, address } => {
-                Some(self.apply_set_section_value(section, address, None))
-            }
-            ControlTarget::InstanceValue { instance, address } => {
-                Some(self.apply_set_instance_value(instance, address, None))
+            ControlTarget::Score(ScoreControl::Pin(pin)) => {
+                Some(self.set_score_pin(pin, None, None))
             }
             ControlTarget::MacroBinding { index, binding } => {
                 Some(self.apply_unbind_macro(index, Some(binding)))

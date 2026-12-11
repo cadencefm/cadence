@@ -77,29 +77,19 @@ impl App {
                 .control_descriptors()
                 .get(self.workspace.control_cursor())
             {
-                match ctrl.target {
-                    ControlTarget::Param(address)
-                    | ControlTarget::SectionValue { address, .. }
-                    | ControlTarget::InstanceValue { address, .. } => {
-                        return address.is_automatable().then(|| {
-                            (
-                                MidiTarget::Param { address },
-                                format!("{} · {}", ctrl.group, ctrl.label),
-                            )
-                        });
+                if let Some(address) = ctrl.target.parameter() {
+                    return address.is_automatable().then(|| {
+                        (
+                            MidiTarget::Param { address },
+                            format!("{} · {}", ctrl.group, ctrl.label),
+                        )
+                    });
+                }
+                if let ControlTarget::Chain { node, .. } = ctrl.target {
+                    if let Some(param) = self.node(node).and_then(|n| n.body.primary_node_param()) {
+                        let address = ParamRef::Node { node, param };
+                        return Some((MidiTarget::Param { address }, self.param_label(address)));
                     }
-                    ControlTarget::Chain { node, .. } => {
-                        if let Some(param) =
-                            self.node(node).and_then(|n| n.body.primary_node_param())
-                        {
-                            let address = ParamRef::Node { node, param };
-                            return Some((
-                                MidiTarget::Param { address },
-                                self.param_label(address),
-                            ));
-                        }
-                    }
-                    _ => {}
                 }
             }
         }

@@ -99,14 +99,7 @@ pub(super) enum CoalesceKey {
     SongFeel,
     SongBars,
     SongTiming,
-    SectionValue {
-        section: Id,
-        address: ParamRef,
-    },
-    InstanceValue {
-        instance: Id,
-        address: ParamRef,
-    },
+    ScorePin(ScorePin),
     SectionLength(Id),
     SectionTimeSignature(Id),
     SectionKey(Id),

@@ -119,6 +119,7 @@ pub use layout::{
 };
 pub use midi::{MidiConnectRequest, MidiLogEntry};
 pub use palette::{PaletteCategoryTone, PaletteItemView, PaletteView};
+pub use param_ops::{PinScope, ScoreControl, ScorePin};
 pub use perform::{
     LiveAuditionSummary, LivePendingItem, LiveStateSnapshot, LiveTakeSummary, StageChoice,
     LANE_KEYS, SECTION_KEYS,

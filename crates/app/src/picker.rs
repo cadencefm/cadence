@@ -45,12 +45,8 @@ pub(super) enum Purpose {
         placement: Id,
         choices: Vec<ContextMode>,
     },
-    PinSectionValue {
-        section: Id,
-        targets: Vec<ParamRef>,
-    },
-    PinInstanceValue {
-        instance: Id,
+    PinValue {
+        scope: PinScope,
         targets: Vec<ParamRef>,
     },
     SectionConductorSlot {
@@ -180,7 +176,7 @@ impl Purpose {
             Self::RackAddModule { .. } => "No module added",
             Self::BankAddLaunchable { .. } => "No launchable added to lane",
             Self::PlacementContext { .. } => "Placement context unchanged",
-            Self::PinSectionValue { .. } | Self::PinInstanceValue { .. } => "No value pinned",
+            Self::PinValue { .. } => "No value pinned",
             Self::SectionConductorSlot { .. } => "Section conductor unchanged",
             Self::MacroBindTarget { .. } => "No binding added",
             Self::LinkMenu { .. } => "Links unchanged",
@@ -424,14 +420,10 @@ impl App {
         Ok(Outcome::default())
     }
 
-    pub(crate) fn open_pin_section_value_picker(&mut self, section: Id) -> Result<Outcome> {
-        let sec = self
-            .doc
-            .project()
-            .section(section)
-            .context("Section missing")?;
-        let sec_name = sec.name.clone();
-        let existing: Vec<(ParamRef, f32)> = sec.values.clone();
+    pub(crate) fn open_pin_value_picker(&mut self, scope: PinScope) -> Result<Outcome> {
+        let project = self.doc.project();
+        let label = scope.label(project)?;
+        let existing = scope.values(project)?;
         let all = self.all_bindable_macro_targets();
         ensure!(
             !all.is_empty(),
@@ -449,8 +441,8 @@ impl App {
             items.push((idx, name, detail));
         }
         self.open_picker(Picker {
-            purpose: Purpose::PinSectionValue { section, targets },
-            title: format!("PIN VALUE ON SECTION · {sec_name}"),
+            purpose: Purpose::PinValue { scope, targets },
+            title: format!("PIN VALUE ON {} · {label}", scope.kind()),
             items,
             current: None,
             query: String::new(),
@@ -458,53 +450,7 @@ impl App {
             cursor: 0,
         });
         self.status =
-            format!("Pin parameter on '{sec_name}' · / search · Enter enters value · Esc cancels");
-        Ok(Outcome::default())
-    }
-
-    pub(crate) fn open_pin_instance_value_picker(&mut self, instance: Id) -> Result<Outcome> {
-        let project = self.doc.project();
-        let inst = project
-            .instance(instance)
-            .context("Section instance missing")?;
-        let sec_name = project
-            .section(inst.section)
-            .map_or("Section", |s| s.name.as_str())
-            .to_string();
-        let bar = project
-            .bar_map()
-            .bar_at_step(u64::from(inst.start_step))
-            .bar
-            + 1;
-        let existing: Vec<(ParamRef, f32)> = inst.values.clone();
-        let all = self.all_bindable_macro_targets();
-        ensure!(
-            !all.is_empty(),
-            "No parameters available to pin in this project yet"
-        );
-        let mut targets = Vec::with_capacity(all.len());
-        let mut items = Vec::with_capacity(all.len());
-        for (addr, name, cur) in all {
-            let detail = match existing.iter().find(|(a, _)| *a == addr) {
-                Some((_, v)) => format!("{} · [pinned]", self.format_param(addr, *v)),
-                None => cur,
-            };
-            let idx = targets.len() as Id;
-            targets.push(addr);
-            items.push((idx, name, detail));
-        }
-        self.open_picker(Picker {
-            purpose: Purpose::PinInstanceValue { instance, targets },
-            title: format!("PIN VALUE ON {sec_name} @ BAR {bar}"),
-            items,
-            current: None,
-            query: String::new(),
-            searching: false,
-            cursor: 0,
-        });
-        self.status = format!(
-            "Pin parameter on '{sec_name}' @ bar {bar} · / search · Enter enters value · Esc cancels"
-        );
+            format!("Pin parameter on '{label}' · / search · Enter enters value · Esc cancels");
         Ok(Outcome::default())
     }
 
@@ -2695,8 +2641,7 @@ impl App {
                         }
                     }
                     Purpose::PlacementContext { .. }
-                    | Purpose::PinSectionValue { .. }
-                    | Purpose::PinInstanceValue { .. }
+                    | Purpose::PinValue { .. }
                     | Purpose::SectionConductorSlot { .. }
                     | Purpose::GraphRouteRack { .. }
                     | Purpose::GraphEditCable { .. }
@@ -2787,17 +2732,11 @@ impl App {
                     voice: None,
                 })?
             }
-            Purpose::PinSectionValue { section, targets } => {
+            Purpose::PinValue { scope, targets } => {
                 let address = *targets
                     .get(chosen as usize)
                     .context("Target parameter missing")?;
-                self.begin_section_value_input(section, address, String::new())?
-            }
-            Purpose::PinInstanceValue { instance, targets } => {
-                let address = *targets
-                    .get(chosen as usize)
-                    .context("Target parameter missing")?;
-                self.begin_instance_value_input(instance, address, String::new())?
+                self.begin_pin_value_input(ScorePin { scope, address })?
             }
             Purpose::SectionConductorSlot { slot, sections } => {
                 let section = *sections

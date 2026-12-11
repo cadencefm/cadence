@@ -22,7 +22,7 @@ mod tests;
 
 use compile::ScoreBuilder;
 pub use eval::{eval_value_points, ConductorAnchor, EvalContext, Inheritance};
-use types::MAX_DERIVED_OFFSET;
+pub use types::MAX_DERIVED_OFFSET;
 
 pub use crate::macros::{MacroBinding, MacroControl, MAX_MACRO_BINDINGS, MAX_PROJECT_MACROS};
 pub use crate::mixer::LiveFlags;

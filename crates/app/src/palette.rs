@@ -81,8 +81,7 @@ enum PaletteAction {
     SetSongTimeSignature,
     SetSectionTimeSignature(Id),
     SetNoteSubStepOffset,
-    PinSectionValue(Id),
-    PinInstanceValue(Id),
+    PinValue(PinScope),
     SetPlacementContext(Id),
     QuickAddEffect(&'static str),
     OpenSettingsRow(SettingsCoreRow),
@@ -946,7 +945,7 @@ impl App {
                     "Pin any sound or score parameter override for this section instance only",
                     format!("pin value parameter override instance section {}", sec.name),
                     "",
-                    PaletteAction::PinInstanceValue(placed_here.instance),
+                    PaletteAction::PinValue(PinScope::Instance(placed_here.instance)),
                 );
                 push(
                     &mut entries,
@@ -996,7 +995,7 @@ impl App {
                 "Pin any sound or score parameter value across every instance of this section",
                 format!("pin value parameter section conductor {}", sec.name),
                 "",
-                PaletteAction::PinSectionValue(sec.id),
+                PaletteAction::PinValue(PinScope::Section(sec.id)),
             );
             push(
                 &mut entries,
@@ -1611,10 +1610,7 @@ impl App {
                 self.begin_section_time_signature_value_input(section, String::new())
             }
             PaletteAction::SetNoteSubStepOffset => self.begin_note_offset_value_input(),
-            PaletteAction::PinSectionValue(section) => self.open_pin_section_value_picker(section),
-            PaletteAction::PinInstanceValue(instance) => {
-                self.open_pin_instance_value_picker(instance)
-            }
+            PaletteAction::PinValue(scope) => self.open_pin_value_picker(scope),
             PaletteAction::SetPlacementContext(placement) => {
                 self.open_placement_context_picker(placement)
             }

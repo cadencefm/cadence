@@ -154,6 +154,9 @@ impl App {
     /// without mutating `self.workspace.control_cursor()` during hover inspection.
     pub fn radial_target_for_object_control(&self, row: usize) -> Option<RadialTarget> {
         let ctrl = self.control_descriptors().into_iter().nth(row)?;
+        if let Some(address) = ctrl.target.parameter().filter(|a| a.is_automatable()) {
+            return Some(RadialTarget::FocusedParam { address });
+        }
         match ctrl.target {
             ControlTarget::Chain { node, site } => Some(RadialTarget::ChainStage {
                 site,
@@ -172,13 +175,6 @@ impl App {
             ControlTarget::Effect(device_id) => self
                 .effect(device_id)
                 .map(|(rack, _)| RadialTarget::Effect { rack, device_id }),
-            ControlTarget::Param(address)
-            | ControlTarget::SectionValue { address, .. }
-            | ControlTarget::InstanceValue { address, .. }
-                if address.is_automatable() =>
-            {
-                Some(RadialTarget::FocusedParam { address })
-            }
             ControlTarget::Lane(lane_id)
             | ControlTarget::LaneMute(lane_id)
             | ControlTarget::LaneSolo(lane_id) => Some(RadialTarget::ArrangeLane { lane_id }),
@@ -508,16 +504,8 @@ impl App {
             let controls = self.control_descriptors();
             return controls
                 .get(self.workspace.control_cursor())
-                .and_then(|c| match c.target {
-                    ControlTarget::Param(addr)
-                    | ControlTarget::SectionValue { address: addr, .. }
-                    | ControlTarget::InstanceValue { address: addr, .. }
-                        if addr.is_automatable() =>
-                    {
-                        Some(addr)
-                    }
-                    _ => None,
-                });
+                .and_then(|c| c.target.parameter())
+                .filter(|address| address.is_automatable());
         }
         if self.mixer_canvas_focused() {
             let rack = self.selected_rack;

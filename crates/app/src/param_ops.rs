@@ -2,9 +2,11 @@
 //! `ParamRef` and parameter text values across controls, typed actions, MIDI,
 //! Macros, Rack zones/modules/cables, score parameters (`Node`, `Lane`, `Song`, `Section`),
 //! authoring drafts, and value/step editors.
+mod score;
 use super::*;
 use cadence_core::filter_patterns::FILTER_ENV_PATTERN_COUNT;
 use cadence_core::rack::module_sample_key;
+pub use score::{PinScope, ScoreControl, ScorePin};
 
 /// Minimum and maximum step gate length (in 16th-note steps), composing `cadence_core::music`.
 pub(crate) const MIN_STEP_GATE: f32 = cadence_core::music::MIN_GATE_STEPS;
@@ -556,18 +558,21 @@ impl App {
             let name = self.param_label(address);
             return self.nudge_live_value(target, &name, direction, coarse);
         }
-        let out = self.nudge_param_inner(address, direction, coarse, coalesce)?;
+        let next = self.nudged_native(address, None, direction, coarse)?;
+        let label = self.describe_param(address, next);
+        let out = self.commit_param(address, next, label, coalesce)?;
         self.append_macro_override_status(address);
         Ok(out)
     }
 
-    fn nudge_param_inner(
-        &mut self,
+    /// Use the same physical step sizes for a direct edit or a scoped pin.
+    fn nudged_native(
+        &self,
         address: ParamRef,
+        pinned: Option<f32>,
         direction: i8,
         coarse: bool,
-        coalesce: bool,
-    ) -> Result<Outcome> {
+    ) -> Result<f32> {
         if address.is_frame_based()
             || matches!(
                 address,
@@ -583,18 +588,17 @@ impl App {
                     .context("Voice Rack missing")?
                     .clone();
                 let frames = self.total_frames_for_voice_param(rack_id, ip);
-                let next = voice.nudge_param(ip, direction, coarse, frames)?;
-                let label = self.describe_param(address, next);
-                return self.commit_param(address, next, label, coalesce);
+                if let Some(current) = pinned {
+                    voice.write_param_native(ip, current)?;
+                }
+                return voice.nudge_param(ip, direction, coarse, frames);
             }
         }
         let spec = self.editable_param_spec(address)?;
-        let cur = self
-            .effective_base_native(address)
+        let cur = pinned
+            .or_else(|| self.effective_base_native(address))
             .unwrap_or(spec.default_native);
-        let next = spec.nudge_native(cur, direction, coarse, &self.assets.filter_grooves);
-        let label = self.describe_param(address, next);
-        self.commit_param(address, next, label, coalesce)
+        Ok(spec.nudge_native(cur, direction, coarse, &self.assets.filter_grooves))
     }
 
     /// Authoritative default native value for any [`ParamRef`], derived from [`ParamSpec`].

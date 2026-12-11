@@ -33,27 +33,7 @@ pub enum ControlTarget {
         binding: usize,
     },
     Placement(Id),
-    PlacementScope(Id),
-    SectionLength(Id),
-    SectionRepeat {
-        instance: Id,
-        section: Id,
-    },
-    SectionKey(Id),
-    SectionTimeSignature(Id),
-    PlacementContext(Id),
-    PlacementStart(Id),
-    PlacementLength(Id),
-    PlacementPhase(Id),
-    PlacementOffset(Id),
-    SectionValue {
-        section: Id,
-        address: ParamRef,
-    },
-    InstanceValue {
-        instance: Id,
-        address: ParamRef,
-    },
+    Score(ScoreControl),
     /// The song harmony a lane or placement follows.
     SongHarmony(Id),
     /// One node in a placement or lane's chain, and its immediate wrap site.
@@ -75,6 +55,18 @@ pub enum ControlTarget {
         field: ZoneControl,
     },
     Text,
+}
+
+impl ControlTarget {
+    /// A scoped pin and its base parameter share MIDI, links and radial address identity.
+    pub(crate) fn parameter(&self) -> Option<ParamRef> {
+        match self {
+            Self::Param(address) | Self::Score(ScoreControl::Pin(ScorePin { address, .. })) => {
+                Some(*address)
+            }
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -1331,82 +1323,8 @@ impl App {
                 let bypassed = self.node(stage).is_some_and(|n| n.body.is_bypassed());
                 self.apply_set_node_bypass(stage, !bypassed)
             }
-            ControlTarget::PlacementContext(id) => {
-                let block = self.block(id).context("Placement missing")?;
-                let pl = block.as_play().context("Silence block has no context")?;
-                let candidates = self.context_mode_candidates(block.home);
-                let pos = candidates
-                    .iter()
-                    .position(|&c| c == pl.context)
-                    .unwrap_or(0) as isize;
-                let step = if direction >= 0 { 1 } else { -1 };
-                let next = candidates[(pos + step).rem_euclid(candidates.len() as isize) as usize];
-                let mut updated = pl.clone();
-                updated.context = next;
-                let label = format!("Updated {}", self.block_name(block.home, pl.node));
-                let edit = self.put_placement(block.lane, updated)?;
-                self.commit_coalesced(
-                    vec![edit],
-                    label,
-                    document::CoalesceKey::PlacementContext(id),
-                    coalesce,
-                )
-            }
-            ControlTarget::SectionValue { section, address } => {
-                let cur = self
-                    .doc
-                    .project()
-                    .section(section)
-                    .and_then(|s| {
-                        s.values
-                            .iter()
-                            .find(|(a, _)| *a == address)
-                            .map(|(_, v)| *v)
-                    })
-                    .or_else(|| self.read_param_native(address))
-                    .unwrap_or(0.0);
-                let norm0 = self.normalized_for_native(address, cur).unwrap_or(0.0);
-                let norm1 = self.param_native_nudge_normalized(
-                    address,
-                    norm0,
-                    i32::from(direction),
-                    coarse,
-                );
-                let (native, _, _) = self.resolve_param_normalized_display(address, norm1)?;
-                self.apply_set_section_value_with_coalesce(
-                    section,
-                    address,
-                    Some(native),
-                    Some(coalesce),
-                )
-            }
-            ControlTarget::InstanceValue { instance, address } => {
-                let cur = self
-                    .doc
-                    .project()
-                    .instance(instance)
-                    .and_then(|i| {
-                        i.values
-                            .iter()
-                            .find(|(a, _)| *a == address)
-                            .map(|(_, v)| *v)
-                    })
-                    .or_else(|| self.read_param_native(address))
-                    .unwrap_or(0.0);
-                let norm0 = self.normalized_for_native(address, cur).unwrap_or(0.0);
-                let norm1 = self.param_native_nudge_normalized(
-                    address,
-                    norm0,
-                    i32::from(direction),
-                    coarse,
-                );
-                let (native, _, _) = self.resolve_param_normalized_display(address, norm1)?;
-                self.apply_set_instance_value_with_coalesce(
-                    instance,
-                    address,
-                    Some(native),
-                    Some(coalesce),
-                )
+            ControlTarget::Score(target) => {
+                self.nudge_score_control(target, direction, coarse, coalesce)
             }
             ControlTarget::Mute(rack) => {
                 self.set_rack_muted(rack, !self.doc.flags().rack_muted(rack))
@@ -1419,77 +1337,6 @@ impl App {
             }
             ControlTarget::LaneSolo(lane) => {
                 self.set_lane_solo(lane, !self.effective_lane_solo(lane))
-            }
-            ControlTarget::SectionLength(section_id) => {
-                let project = self.doc.project();
-                let sec = project.section(section_id).context("Section missing")?;
-                let spb = sec
-                    .conductor
-                    .time_signature
-                    .unwrap_or(project.time_signature)
-                    .steps_per_bar()
-                    .max(1) as i64;
-                let step_bars = if coarse { 4 } else { 1 } * i64::from(direction.signum());
-                let next_steps =
-                    (i64::from(sec.length_steps) + step_bars * spb).clamp(spb, 4096) as u32;
-                self.apply_resize_section_with_coalesce(section_id, next_steps, Some(coalesce))
-            }
-            ControlTarget::SectionRepeat { section, .. } => {
-                if direction >= 0 {
-                    let project = self.doc.project();
-                    let len = project
-                        .section(section)
-                        .map_or(16, |s| s.length_steps.max(1));
-                    let next_start = project
-                        .instances
-                        .iter()
-                        .filter(|i| i.section == section)
-                        .map(|i| i.start_step.saturating_add(len))
-                        .max()
-                        .unwrap_or(0);
-                    self.apply_place_section(section, next_start)
-                } else {
-                    let mut instances: Vec<SectionInstance> = self
-                        .doc
-                        .project()
-                        .instances
-                        .iter()
-                        .filter(|i| i.section == section)
-                        .cloned()
-                        .collect();
-                    if instances.len() <= 1 {
-                        return Ok(Outcome::default());
-                    }
-                    instances.sort_by_key(|i| i.start_step);
-                    let last = instances.last().context("Instance missing")?.id;
-                    self.apply_unplace_section(last)
-                }
-            }
-            ControlTarget::SectionKey(section_id) => {
-                let project = self.doc.project();
-                let sec = project.section(section_id).context("Section missing")?;
-                let cur_root = sec.conductor.key.as_ref().map(|k| k.root_midi);
-                let base_scale = sec
-                    .conductor
-                    .key
-                    .as_ref()
-                    .map(|k| k.scale.clone())
-                    .unwrap_or_else(|| project.scale.clone());
-                let next_key = match cur_root {
-                    None => Some(cadence_core::material::Key {
-                        root_midi: project.root_midi,
-                        scale: base_scale,
-                    }),
-                    Some(root) => {
-                        let next_root =
-                            (i16::from(root) + i16::from(direction.signum())).clamp(48, 71) as u8;
-                        Some(cadence_core::material::Key {
-                            root_midi: next_root,
-                            scale: base_scale,
-                        })
-                    }
-                };
-                self.apply_set_section_key_with_coalesce(section_id, next_key, Some(coalesce))
             }
             ControlTarget::Bypass(id) | ControlTarget::Effect(id) => self.apply_set_effect_bypass(
                 id,
@@ -1515,76 +1362,6 @@ impl App {
             ControlTarget::RackOutput(id) => self.cycle_rack_output(id, direction),
             ControlTarget::Zone { rack, field } => {
                 self.nudge_zone_control(rack, field, direction, coarse, coalesce)
-            }
-            ControlTarget::PlacementScope(id) => {
-                let block = self.block(id).context("Placement missing")?;
-                match block.home {
-                    Home::Section(_) => self.own_section_block(Some(id)),
-                    Home::Instance(_) => self.revert_section_block(id),
-                    Home::Song => Ok(Outcome::default()),
-                }
-            }
-            ControlTarget::SectionTimeSignature(section_id) => {
-                let cur = self
-                    .doc
-                    .project()
-                    .section(section_id)
-                    .context("Section missing")?
-                    .conductor
-                    .time_signature;
-                let mut choices: Vec<Option<cadence_core::music::TimeSignature>> = vec![None];
-                choices.extend(
-                    cadence_core::music::TimeSignature::PRESETS
-                        .iter()
-                        .copied()
-                        .map(Some),
-                );
-                let idx = choices.iter().position(|&c| c == cur).unwrap_or(0) as isize;
-                let step = if coarse { 3 } else { 1 } * isize::from(direction.signum());
-                let next = (idx + step).rem_euclid(choices.len() as isize) as usize;
-                self.apply_set_section_time_signature_coalesced(section_id, choices[next], coalesce)
-            }
-            ControlTarget::PlacementStart(id) => {
-                let shift = i64::from(direction) * self.placement_nudge_stride(id, coarse);
-                self.reshape_placement(id, shift, 0, coalesce)
-            }
-            ControlTarget::PlacementLength(id) => {
-                let resize = i64::from(direction) * self.placement_nudge_stride(id, coarse);
-                self.reshape_placement(id, 0, resize, coalesce)
-            }
-            ControlTarget::PlacementPhase(id) => {
-                let block = self.block(id).context("Placement missing")?;
-                let cur_phase = block.phase().context("Silence block has no phase")?;
-                let cur_offset = block.offset_steps().unwrap_or(0);
-                let phases = block.home.phases();
-                let at = phases.iter().position(|phase| *phase == cur_phase);
-                let next = phases[at.map_or(0, |at| {
-                    (at as i64 + i64::from(direction)).rem_euclid(phases.len() as i64) as usize
-                })];
-                self.commit_coalesced(
-                    vec![self.put_placement_clock(id, next, cur_offset)?],
-                    format!("Placement phase → {}", next.label()),
-                    document::CoalesceKey::PlacementPhase(id),
-                    coalesce,
-                )
-            }
-            ControlTarget::PlacementOffset(id) => {
-                let block = self.block(id).context("Placement missing")?;
-                let cur_phase = block.phase().context("Silence block has no offset")?;
-                let cur_offset = block.offset_steps().unwrap_or(0);
-                let step = i32::from(direction)
-                    * if coarse {
-                        self.placement_nudge_stride(id, true) as i32
-                    } else {
-                        1
-                    };
-                let offset = (cur_offset + step).clamp(-1_048_576, 1_048_576);
-                self.commit_coalesced(
-                    vec![self.put_placement_clock(id, cur_phase, offset)?],
-                    format!("Placement offset → {offset:+} steps"),
-                    document::CoalesceKey::PlacementOffset(id),
-                    coalesce,
-                )
             }
             ControlTarget::EffectRack(id) => {
                 let (owner, _) = self.effect(id).context("Effect missing")?;
@@ -1732,60 +1509,9 @@ impl App {
                 Ok(Outcome::default())
             }
             ControlTarget::ControlStage { stage, .. } => self.apply_set_node_bypass(stage, false),
-            ControlTarget::PlacementContext(id) => {
-                let block = self.block(id).context("Placement missing")?;
-                let default_ctx = if block.home == Home::Song {
-                    ContextMode::Follow
-                } else {
-                    ContextMode::Own
-                };
-                self.apply_update_placement(crate::apply::UpdatePlacementSpec {
-                    placement: id,
-                    node: None,
-                    start_step: None,
-                    length_steps: None,
-                    phase: None,
-                    offset_steps: None,
-                    context: Some(default_ctx),
-                    voice: None,
-                })
-            }
-            ControlTarget::SectionValue { section, address } => {
-                self.apply_set_section_value(section, address, None)
-            }
-            ControlTarget::InstanceValue { instance, address } => {
-                self.apply_set_instance_value(instance, address, None)
-            }
-            ControlTarget::PlacementScope(id) => {
-                let block = self.block(id).context("Placement missing")?;
-                match block.home {
-                    Home::Instance(_) => self.revert_section_block(id),
-                    Home::Section(_) | Home::Song => Ok(Outcome::default()),
-                }
-            }
-            ControlTarget::SectionTimeSignature(section_id) => {
-                self.apply_set_section_time_signature(section_id, None)
-            }
-            ControlTarget::SectionKey(section_id) => self.apply_set_section_key(section_id, None),
+            ControlTarget::Score(target) => self.reset_score_control(target),
             ControlTarget::LaneMute(lane) => self.set_lane_muted(lane, false),
             ControlTarget::LaneSolo(lane) => self.set_lane_solo(lane, false),
-            ControlTarget::PlacementOffset(id) => {
-                let block = self.block(id).context("Placement missing")?;
-                let cur_phase = block.phase().context("Silence block has no offset")?;
-                self.commit(
-                    vec![self.put_placement_clock(id, cur_phase, 0)?],
-                    "Reset placement offset → 0 steps".into(),
-                )
-            }
-            ControlTarget::PlacementPhase(id) => {
-                let block = self.block(id).context("Placement missing")?;
-                let cur_offset = block.offset_steps().unwrap_or(0);
-                let phase = block.home.phases()[0];
-                self.commit(
-                    vec![self.put_placement_clock(id, phase, cur_offset)?],
-                    format!("Reset placement phase → {}", phase.label()),
-                )
-            }
             ControlTarget::Mute(rack) => self.set_rack_muted(rack, false),
             ControlTarget::Solo(rack) => self.set_rack_solo(rack, false),
             ControlTarget::Bypass(id) | ControlTarget::Effect(id) => {
@@ -1915,7 +1641,7 @@ mod tests {
         .unwrap();
         // 1. SectionLength: 3 consecutive coalesced nudges collapse into 1 undo entry.
         let orig_len = app.project().section(sec_id).unwrap().length_steps;
-        let len_target = ControlTarget::SectionLength(sec_id);
+        let len_target = ControlTarget::Score(ScoreControl::SectionLength(sec_id));
         app.nudge_control_target(len_target.clone(), 1, false, false)
             .unwrap();
         app.nudge_control_target(len_target.clone(), 1, false, true)
@@ -1932,7 +1658,7 @@ mod tests {
 
         // 2. SectionKey: 3 consecutive coalesced nudges collapse into 1 undo entry.
         let orig_key = app.project().section(sec_id).unwrap().conductor.key.clone();
-        let key_target = ControlTarget::SectionKey(sec_id);
+        let key_target = ControlTarget::Score(ScoreControl::SectionKey(sec_id));
         app.nudge_control_target(key_target.clone(), 1, false, false)
             .unwrap();
         app.nudge_control_target(key_target.clone(), 1, false, true)
@@ -1961,10 +1687,8 @@ mod tests {
                 .map(|(_, v)| *v)
         };
         let orig_sec_val = read_sec_val(&app);
-        let sec_val_target = ControlTarget::SectionValue {
-            section: sec_id,
-            address: gain_addr,
-        };
+        let sec_val_target =
+            ControlTarget::Score(ScoreControl::Pin(ScorePin::section(sec_id, gain_addr)));
         app.nudge_control_target(sec_val_target.clone(), 1, false, false)
             .unwrap();
         app.nudge_control_target(sec_val_target.clone(), 1, false, true)
@@ -1990,10 +1714,8 @@ mod tests {
                 .map(|(_, v)| *v)
         };
         let orig_inst_val = read_inst_val(&app);
-        let inst_val_target = ControlTarget::InstanceValue {
-            instance: inst.id,
-            address: pan_addr,
-        };
+        let inst_val_target =
+            ControlTarget::Score(ScoreControl::Pin(ScorePin::instance(inst.id, pan_addr)));
         app.nudge_control_target(inst_val_target.clone(), 1, false, false)
             .unwrap();
         app.nudge_control_target(inst_val_target.clone(), 1, false, true)
@@ -2034,7 +1756,7 @@ mod tests {
             .unwrap()
             .conductor
             .time_signature;
-        let ts_target = ControlTarget::SectionTimeSignature(sec_id);
+        let ts_target = ControlTarget::Score(ScoreControl::SectionTimeSignature(sec_id));
         app.nudge_control_target(ts_target.clone(), 1, false, false)
             .unwrap();
         app.nudge_control_target(ts_target.clone(), 1, false, true)
@@ -2061,7 +1783,7 @@ mod tests {
 
         // 2. PlacementContext & PlacementPhase: held-key repeats coalesce into 1 Undo step.
         let orig_ctx = app.block(pl_id).unwrap().as_play().unwrap().context;
-        let ctx_target = ControlTarget::PlacementContext(pl_id);
+        let ctx_target = ControlTarget::Score(ScoreControl::PlacementContext(pl_id));
         app.nudge_control_target(ctx_target.clone(), 1, false, false)
             .unwrap();
         app.nudge_control_target(ctx_target, 1, false, true)
@@ -2076,7 +1798,7 @@ mod tests {
         );
 
         let orig_phase = app.block(pl_id).unwrap().phase().unwrap();
-        let phase_target = ControlTarget::PlacementPhase(pl_id);
+        let phase_target = ControlTarget::Score(ScoreControl::PlacementPhase(pl_id));
         app.nudge_control_target(phase_target.clone(), 1, false, false)
             .unwrap();
         app.nudge_control_target(phase_target.clone(), 1, false, true)

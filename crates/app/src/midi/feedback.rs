@@ -129,9 +129,6 @@ impl App {
             let mut out = Vec::new();
             for c in self.control_descriptors() {
                 let maybe_addr = match c.target {
-                    ControlTarget::Param(addr)
-                    | ControlTarget::SectionValue { address: addr, .. }
-                    | ControlTarget::InstanceValue { address: addr, .. } => Some((c.label, addr)),
                     ControlTarget::Chain { node, .. } => self
                         .node(node)
                         .and_then(|n| n.body.primary_node_param())
@@ -139,7 +136,7 @@ impl App {
                             let addr = ParamRef::Node { node, param };
                             (self.param_label(addr), addr)
                         }),
-                    _ => None,
+                    _ => c.target.parameter().map(|address| (c.label, address)),
                 };
                 if let Some((label, addr)) = maybe_addr {
                     if addr.is_automatable() && !out.iter().any(|(_, existing)| *existing == addr) {

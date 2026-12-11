@@ -419,7 +419,7 @@ impl App {
                 section,
                 address,
                 value,
-            } => self.apply_set_section_value(section, address, value),
+            } => self.set_score_pin(ScorePin::section(section, address), value, None),
             Action::SetInstanceConductor {
                 instance,
                 conductor,
@@ -428,7 +428,7 @@ impl App {
                 instance,
                 address,
                 value,
-            } => self.apply_set_instance_value(instance, address, value),
+            } => self.set_score_pin(ScorePin::instance(instance, address), value, None),
             Action::SetSectionNodeOverride {
                 section,
                 target,

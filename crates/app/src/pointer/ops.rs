@@ -226,14 +226,14 @@ impl App {
                 self.workspace.score_state_mut().inline_focus = focus;
                 Ok(Outcome::default())
             }
-            PointerOp::CyclePlacementPhase { placement_id } => self.nudge_control_target(
-                crate::controls::ControlTarget::PlacementPhase(placement_id),
+            PointerOp::CyclePlacementPhase { placement_id } => self.nudge_score_control(
+                crate::ScoreControl::PlacementPhase(placement_id),
                 1,
                 false,
                 false,
             ),
-            PointerOp::TogglePlacementOwn { placement_id } => self.nudge_control_target(
-                crate::controls::ControlTarget::PlacementScope(placement_id),
+            PointerOp::TogglePlacementOwn { placement_id } => self.nudge_score_control(
+                crate::ScoreControl::PlacementScope(placement_id),
                 1,
                 false,
                 false,
@@ -250,22 +250,12 @@ impl App {
                 Ok(Outcome::default())
             }
             PointerOp::LoopSection { section_id } => self.apply_loop_section(section_id),
-            PointerOp::DuplicateSection { section_id } => {
-                let end_step = self
-                    .doc
-                    .project()
-                    .instances
-                    .iter()
-                    .filter_map(|i| {
-                        self.doc
-                            .project()
-                            .section(i.section)
-                            .map(|s| i.start_step.saturating_add(s.length_steps))
-                    })
-                    .max()
-                    .unwrap_or(0);
-                self.apply_place_section(section_id, end_step)
-            }
+            PointerOp::DuplicateSection { section_id } => self.nudge_score_control(
+                crate::ScoreControl::SectionRepeat(section_id),
+                1,
+                false,
+                false,
+            ),
             PointerOp::EditSection { section_id } => {
                 self.begin_workflow(WorkflowKind::EditSection(section_id))
             }
@@ -1637,16 +1627,8 @@ impl App {
                 placement_id,
                 offset_steps,
             } => {
-                let block = self.block(placement_id).context("Placement missing")?;
-                let cur_phase = block.phase().context("Silence block has no offset")?;
-                let offset = offset_steps.clamp(-1_048_576, 1_048_576);
                 let key = self.pointer_coalesce_key(CoalesceKey::PlacementOffset(placement_id));
-                let out = self.commit_coalesced(
-                    vec![self.put_placement_clock(placement_id, cur_phase, offset)?],
-                    format!("Placement offset → {offset:+} steps"),
-                    key,
-                    true,
-                )?;
+                let out = self.set_score_offset(placement_id, offset_steps, Some((key, true)))?;
                 self.record_pointer_drag_edit(&out);
                 Ok(out)
             }

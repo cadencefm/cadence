@@ -991,17 +991,33 @@ impl App {
                         self.sync_kit_octave_for_node(node_id, EditScope::Placement(id), true);
                     }
                 }
-                ControlTarget::PlacementContext(id) => {
-                    return self.open_placement_context_picker(id);
-                }
-                ControlTarget::SectionValue { section, address } => {
-                    return self.begin_section_value_input(section, address, String::new());
-                }
-                ControlTarget::SectionTimeSignature(section) => {
-                    return self.begin_section_time_signature_value_input(section, String::new());
-                }
-                ControlTarget::InstanceValue { instance, address } => {
-                    return self.begin_instance_value_input(instance, address, String::new());
+                ControlTarget::Score(target) => {
+                    return match target {
+                        ScoreControl::PlacementContext(id) => {
+                            self.open_placement_context_picker(id)
+                        }
+                        ScoreControl::Pin(pin) => self.begin_pin_value_input(pin),
+                        ScoreControl::SectionTimeSignature(id) => {
+                            self.begin_section_time_signature_value_input(id, String::new())
+                        }
+                        ScoreControl::PlacementStart(id) => {
+                            self.begin_placement_start_value_input(id, String::new())
+                        }
+                        ScoreControl::PlacementLength(id) => {
+                            self.begin_placement_length_value_input(id, String::new())
+                        }
+                        ScoreControl::PlacementOffset(id) => {
+                            self.begin_placement_offset_value_input(id, String::new())
+                        }
+                        ScoreControl::SectionLength(id) | ScoreControl::SectionKey(id) => {
+                            self.begin_workflow(WorkflowKind::EditSection(id))
+                        }
+                        ScoreControl::PlacementScope(_)
+                        | ScoreControl::PlacementPhase(_)
+                        | ScoreControl::SectionRepeat(_) => {
+                            self.nudge_score_control(target, 1, false, false)
+                        }
+                    }
                 }
                 ControlTarget::Duck(id) => {
                     return self.begin_workflow(WorkflowKind::EditDuck(id));
@@ -1036,32 +1052,17 @@ impl App {
                         _ => self.begin_zone_field_value_input(rack, field, String::new()),
                     };
                 }
-                ControlTarget::PlacementStart(id) => {
-                    return self.begin_placement_start_value_input(id, String::new());
-                }
-                ControlTarget::PlacementLength(id) => {
-                    return self.begin_placement_length_value_input(id, String::new());
-                }
-                ControlTarget::PlacementOffset(id) => {
-                    return self.begin_placement_offset_value_input(id, String::new());
-                }
                 ControlTarget::RackOutput(id) => {
                     return self.open_graph_route_rack_picker(id);
                 }
                 ControlTarget::FilterEnvSource(id) => {
                     return self.open_filter_env_source_picker(id);
                 }
-                ControlTarget::SectionLength(section) | ControlTarget::SectionKey(section) => {
-                    return self.begin_workflow(WorkflowKind::EditSection(section));
-                }
                 ControlTarget::Mute(_)
                 | ControlTarget::Solo(_)
                 | ControlTarget::LaneMute(_)
                 | ControlTarget::LaneSolo(_)
-                | ControlTarget::Bypass(_)
-                | ControlTarget::PlacementScope(_)
-                | ControlTarget::PlacementPhase(_)
-                | ControlTarget::SectionRepeat { .. } => {
+                | ControlTarget::Bypass(_) => {
                     return self.nudge_control(1, false, false);
                 }
                 _ => {}
