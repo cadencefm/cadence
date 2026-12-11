@@ -10,7 +10,7 @@ use cadence_core::mixer::{
     CompressorPatch, EffectDevice, EffectKind, LimiterPatch, OutParam, Rack, RackRef, RackRole,
     RackSend,
 };
-use cadence_core::params::{ParamAddress, ValueMode};
+use cadence_core::params::{ParamRef, ValueMode};
 use cadence_core::runtime::{AudioHealth, AudioSnapshot, RackMeter};
 use cadence_gui::theme::Theme;
 
@@ -338,7 +338,7 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
             auto_proj.modulations.push(Modulation {
                 id: pan_mod,
                 name: format!("Rack{} Pan", idx + 1),
-                target: ParamAddress::Out {
+                target: ParamRef::Out {
                     rack: RackRef::Rack(rack_id),
                     param: OutParam::Pan,
                 },
@@ -376,7 +376,7 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
             auto_proj.modulations.push(Modulation {
                 id: g_mod,
                 name: format!("Rack{} Gain", idx + 1),
-                target: ParamAddress::Out {
+                target: ParamRef::Out {
                     rack: RackRef::Rack(rack_id),
                     param: OutParam::Gain,
                 },
@@ -424,7 +424,7 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
         auto_app.set_mixer_slot(MixerSlot::Pan);
         auto_app
             .apply(Action::SetParam {
-                address: ParamAddress::Out {
+                address: ParamRef::Out {
                     rack: RackRef::Rack(rack_ids[0]),
                     param: OutParam::Pan,
                 },

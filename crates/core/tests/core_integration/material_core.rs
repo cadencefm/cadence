@@ -5,7 +5,7 @@ use cadence_core::{
     },
     mixer::{CompiledMixerTarget, OutParam, Rack, RackRef},
     music::{NoteEvent, StepCondition},
-    params::{InstrumentParam, ParamAddress, ValueMode},
+    params::{InstrumentParam, ParamRef, ValueMode},
     rack::{ModuleParam, RackPatch},
 };
 
@@ -319,7 +319,7 @@ fn per_note_controls_do_not_leak_and_global_values_remain_separate() {
     p.modulations.push(Modulation {
         id: 2,
         name: "Global pan".into(),
-        target: ParamAddress::from_voice(1, target),
+        target: ParamRef::from_voice(1, target),
         node: 10,
     });
     p.apply(Edit::SetException {
@@ -360,7 +360,7 @@ fn out_trim_is_not_flattened_into_level_shape_or_ducking() {
     let mut p = Project::demo();
     let prepared = p
         .apply(Edit::SetParam {
-            address: ParamAddress::Out {
+            address: ParamRef::Out {
                 rack: RackRef::Rack(4),
                 param: OutParam::Gain,
             },
@@ -510,7 +510,7 @@ fn local_exceptions_reject_repeating_conditions_without_mutating_the_project() {
 #[test]
 fn eval_memo_keys_by_song_step_across_swing_carryover_and_shared_stack_dags() {
     use cadence_core::material::{Modulation, ValuePoint, ValueUnit};
-    use cadence_core::params::{NodeParam, ParamAddress, ValueMode};
+    use cadence_core::params::{NodeParam, ParamRef, ValueMode};
     use cadence_core::rack::RackPatch;
 
     let mut p = Project::empty();
@@ -568,7 +568,7 @@ fn eval_memo_keys_by_song_step_across_swing_carryover_and_shared_stack_dags() {
     p.modulations.push(Modulation {
         id: 100,
         name: "TransMod".into(),
-        target: ParamAddress::Node {
+        target: ParamRef::Node {
             node: 2,
             param: NodeParam::Transpose,
         },

@@ -9,7 +9,7 @@ use crate::{
     PresetBrowserView, SongPropertiesView, ValueInputView,
 };
 use cadence_core::music::note_name;
-use cadence_core::params::{ParamAddress, VoiceSlotParam};
+use cadence_core::params::{ParamRef, VoiceSlotParam};
 use cadence_core::runtime::AudioSnapshot;
 
 /// Focused domain entity descriptor used by the GPU renderer to tether keyboard-summoned (`;`)
@@ -918,7 +918,7 @@ impl App {
                             .and_then(|v| self.normalized_for_native(*address, v));
                         let (base_norm, effective_norm, value_label, is_dynamic) = if *disabled {
                             (0.0, 0.0, "Empty".into(), false)
-                        } else if let ParamAddress::Out {
+                        } else if let ParamRef::Out {
                             rack,
                             param: cadence_core::mixer::OutParam::Gain,
                         } = *address
@@ -951,8 +951,8 @@ impl App {
                                 && raw_native.is_none()
                                 && matches!(
                                     address,
-                                    ParamAddress::Section { .. }
-                                        | ParamAddress::Lane {
+                                    ParamRef::Section { .. }
+                                        | ParamRef::Lane {
                                             slot: VoiceSlotParam::Feel,
                                             ..
                                         }
@@ -972,7 +972,7 @@ impl App {
                         let automated = is_dynamic || !pills.is_empty();
                         let driver_badge = pills.into_iter().next().map(|pill| {
                             if pill.chars().count() > 7 {
-                                if matches!(address, ParamAddress::Macro { .. })
+                                if matches!(address, ParamRef::Macro { .. })
                                     || (!pill.starts_with('§') && !pill.starts_with('‡'))
                                 {
                                     "MOD".into()

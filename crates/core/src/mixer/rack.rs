@@ -544,7 +544,7 @@ impl Rack {
     }
 
     /// Remove any [`RackModLink`] whose source modulator or destination effect/send no longer exists.
-    /// Returns the removed link IDs so callers can prune dependent [`crate::params::ParamAddress`] refs.
+    /// Returns the removed link IDs so callers can prune dependent [`crate::params::ParamRef`] refs.
     pub fn prune_mod_links(&mut self) -> Vec<u16> {
         let mut removed = Vec::new();
         self.mod_links.retain(|link| {
@@ -777,7 +777,7 @@ impl MixerParamTarget {
 pub enum CompiledMixerTarget {
     Param(MixerParamTarget),
     /// Internal multiplicative level-shape envelope (`0.0..=1.0`) driven by a direct
-    /// modulation (or live ride) of `ParamAddress::Out { param: OutParam::Gain, .. }`.
+    /// modulation (or live ride) of `ParamRef::Out { param: OutParam::Gain, .. }`.
     OutGainScale {
         rack: RackRef,
     },

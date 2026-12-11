@@ -2276,12 +2276,7 @@ impl App {
             return Ok(Outcome::default());
         };
         if let Some(param) = node_obj.body.primary_node_param() {
-            return self.nudge_param(
-                ParamAddress::Node { node, param },
-                direction,
-                coarse,
-                coalesce,
-            );
+            return self.nudge_param(ParamRef::Node { node, param }, direction, coarse, coalesce);
         }
         let Some(body) = node_obj.body.nudged(i32::from(direction), coarse) else {
             return Ok(Outcome::default());

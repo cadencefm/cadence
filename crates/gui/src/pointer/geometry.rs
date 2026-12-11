@@ -625,7 +625,7 @@ pub(super) fn find_object_view_for_tile(
 
 pub(super) fn control_view_is_draggable(ctrl: &ControlView) -> bool {
     ctrl.address
-        .is_some_and(|addr| matches!(addr, ParamAddress::Macro { .. }) || ctrl.normalized.is_some())
+        .is_some_and(|addr| matches!(addr, ParamRef::Macro { .. }) || ctrl.normalized.is_some())
         || (!ctrl.is_chain_item && ctrl.steppable)
 }
 
@@ -673,7 +673,7 @@ pub(super) fn resolve_control_drag_target_for_tile(
     let ctrl = find_control_view_for_tile(target, tile, frame)?;
     let address = ctrl.address?;
     match address {
-        ParamAddress::Macro { index } => {
+        ParamRef::Macro { index } => {
             let start = app
                 .read_param_normalized(address)
                 .or(ctrl.normalized)
@@ -697,7 +697,7 @@ pub(super) fn resolve_mixer_send_param_for_tile(
     tile: Option<TileId>,
     app: &App,
     frame: &FrameView,
-) -> Option<(ParamAddress, f32)> {
+) -> Option<(ParamRef, f32)> {
     let ch = find_mixer_view_for_tile(frame, tile)?
         .racks
         .iter()
@@ -967,7 +967,7 @@ pub(super) fn resolve_rack_module_id(
         return Some((zone_id, mod_id));
     }
     inst.controls.iter().find_map(|c| match c.address {
-        Some(ParamAddress::Module {
+        Some(ParamRef::Module {
             zone,
             module,
             param,
@@ -1014,7 +1014,7 @@ pub(super) fn primary_param_for_hit(
     target: HitTarget,
     app: &App,
     frame: &FrameView,
-) -> Option<ParamAddress> {
+) -> Option<ParamRef> {
     primary_param_for_hit_for_tile(target, None, app, frame)
 }
 
@@ -1023,18 +1023,18 @@ pub(super) fn primary_param_for_hit_for_tile(
     tile: Option<TileId>,
     app: &App,
     frame: &FrameView,
-) -> Option<ParamAddress> {
+) -> Option<ParamRef> {
     match target {
         HitTarget::Rack(RackHit::ControlRow(_))
         | HitTarget::Effect(EffectHit::ControlRow(_))
         | HitTarget::Object(ObjectHit::ControlRow(_)) => {
             find_control_view_for_tile(target, tile, frame).and_then(|c| c.address)
         }
-        HitTarget::Mixer(MixerHit::Fader(rack)) => Some(ParamAddress::Out {
+        HitTarget::Mixer(MixerHit::Fader(rack)) => Some(ParamRef::Out {
             rack,
             param: OutParam::Gain,
         }),
-        HitTarget::Mixer(MixerHit::Pan(rack)) => Some(ParamAddress::Out {
+        HitTarget::Mixer(MixerHit::Pan(rack)) => Some(ParamRef::Out {
             rack,
             param: OutParam::Pan,
         }),
@@ -1043,19 +1043,17 @@ pub(super) fn primary_param_for_hit_for_tile(
             slot: MixerSlot::Send(send_idx),
         }) => resolve_mixer_send_param_for_tile(rack, send_idx, tile, app, frame)
             .map(|(addr, _)| addr),
-        HitTarget::Macros(MacroHit::Dial(index)) => Some(ParamAddress::Macro { index }),
-        HitTarget::Pattern(PatternHit::TransformDial { node_id, param }) => {
-            Some(ParamAddress::Node {
-                node: node_id,
-                param,
-            })
-        }
+        HitTarget::Macros(MacroHit::Dial(index)) => Some(ParamRef::Macro { index }),
+        HitTarget::Pattern(PatternHit::TransformDial { node_id, param }) => Some(ParamRef::Node {
+            node: node_id,
+            param,
+        }),
         HitTarget::Rack(RackHit::ParamDial(addr)) => Some(addr),
         HitTarget::Rack(RackHit::PatchbayCable { cable_id }) => {
             find_rack_view_for_tile(frame, tile).and_then(|inst| {
                 let rack_id = inst.rack_ref.id()?;
                 match &inst.visual {
-                    RackLensVisualView::Voice(r) => Some(ParamAddress::Cable {
+                    RackLensVisualView::Voice(r) => Some(ParamRef::Cable {
                         rack: rack_id,
                         zone: r.active_zone_id,
                         cable: cable_id,
@@ -1073,7 +1071,7 @@ pub(super) fn primary_param_for_hit_for_tile(
                 ModuleKindTag::Filter,
                 ModuleParam::Cutoff,
             )?;
-            Some(ParamAddress::Module {
+            Some(ParamRef::Module {
                 rack: rack_id,
                 zone,
                 module,
@@ -1090,7 +1088,7 @@ pub(super) fn primary_param_for_hit_for_tile(
                 2 => ModuleParam::Decay,
                 _ => ModuleParam::Release,
             };
-            Some(ParamAddress::Module {
+            Some(ParamRef::Module {
                 rack: rack_id,
                 zone,
                 module,
@@ -1112,7 +1110,7 @@ pub(super) fn primary_param_for_hit_for_tile(
                 EffectHit::DriveHandle => EffectParam::Drive,
                 _ => return None,
             };
-            Some(ParamAddress::Effect {
+            Some(ParamRef::Effect {
                 device: fx.id,
                 param,
             })

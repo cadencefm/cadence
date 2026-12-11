@@ -19,7 +19,7 @@ use cadence_app::view::{DeckView, PatternContentView, UiModeKind};
 use cadence_app::{Action, App, ArrangeView, ObjectStageMode, PointerOp, RackTab, RadialTarget};
 use cadence_core::material::{Id, NodeBody, Project};
 use cadence_core::mixer::{OutParam, RackRef};
-use cadence_core::params::ParamAddress;
+use cadence_core::params::ParamRef;
 use cadence_core::rack::{ModuleKind, ModuleParam};
 
 fn temp_demo_app(name: &str) -> (tempfile::TempDir, App) {
@@ -28,7 +28,7 @@ fn temp_demo_app(name: &str) -> (tempfile::TempDir, App) {
     (dir, app)
 }
 
-fn filter_param_addr(app: &App, rack_id: Id, param: ModuleParam) -> ParamAddress {
+fn filter_param_addr(app: &App, rack_id: Id, param: ModuleParam) -> ParamRef {
     let rack = app.project().voice_patch(rack_id).unwrap();
     let zone = rack.zones[0].id;
     let module = rack.zones[0]
@@ -37,7 +37,7 @@ fn filter_param_addr(app: &App, rack_id: Id, param: ModuleParam) -> ParamAddress
         .find(|m| matches!(m.kind, ModuleKind::Filter(_)))
         .expect("filter module")
         .id;
-    ParamAddress::Module {
+    ParamRef::Module {
         rack: rack_id,
         zone,
         module,
@@ -58,7 +58,7 @@ fn hover_first_left_hand_verbs_act_on_hovered_param_and_entity_with_focus_fallba
 
     let r1_id = app.project().racks[1].id;
     let r1 = RackRef::Rack(r1_id);
-    let r1_gain = ParamAddress::Out {
+    let r1_gain = ParamRef::Out {
         rack: r1,
         param: OutParam::Gain,
     };

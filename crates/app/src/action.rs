@@ -289,7 +289,7 @@ pub enum Action {
         device: Id,
     },
     SetParam {
-        address: ParamAddress,
+        address: ParamRef,
         value: f32,
     },
     SetRackPatch {
@@ -537,7 +537,7 @@ pub enum Action {
     /// Pin (`Some(native)`) or clear (`None`) a section-level parameter value across all instances.
     SetSectionValue {
         section: Id,
-        address: ParamAddress,
+        address: ParamRef,
         #[serde(default)]
         value: Option<f32>,
     },
@@ -549,7 +549,7 @@ pub enum Action {
     /// Pin (`Some(native)`) or clear (`None`) an instance-local parameter value override.
     SetInstanceValue {
         instance: Id,
-        address: ParamAddress,
+        address: ParamRef,
         #[serde(default)]
         value: Option<f32>,
     },
@@ -688,10 +688,10 @@ pub enum Action {
     LoopSection {
         section: Id,
     },
-    /// Drive any automatable [`ParamAddress`] from a normalized `Values` node.
+    /// Drive any automatable [`ParamRef`] from a normalized `Values` node.
     AddModulation {
         name: String,
-        target: ParamAddress,
+        target: ParamRef,
         node: Id,
     },
     /// Create a sidechain duck triggered by `source_lane` attenuating `target`.
@@ -1039,7 +1039,7 @@ pub enum Action {
     /// Give any valid parameter address a live value (`0.0..=1.0`) heard in place of its written
     /// or driven value, or release it when `value` is absent. Not an edit: the song is unchanged.
     LiveValue {
-        target: ParamAddress,
+        target: ParamRef,
         #[serde(default)]
         value: Option<f32>,
     },
@@ -1049,7 +1049,7 @@ pub enum Action {
     /// breakpoint at the current step if a curve drives `target` or writes the constant otherwise;
     /// when `flatten: true`, writes the constant directly.
     KeepLiveValue {
-        target: ParamAddress,
+        target: ParamRef,
         #[serde(default)]
         flatten: bool,
     },
@@ -1066,7 +1066,7 @@ pub enum Action {
     /// Bind a normalized target parameter range (`min..max` in `0.0..=1.0`, allowing `min > max`) onto a Project Macro.
     BindMacro {
         index: u8,
-        target: ParamAddress,
+        target: ParamRef,
         min: f32,
         max: f32,
     },

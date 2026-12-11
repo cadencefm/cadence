@@ -45,11 +45,11 @@ pub(super) enum Purpose {
     },
     PinSectionValue {
         section: Id,
-        targets: Vec<ParamAddress>,
+        targets: Vec<ParamRef>,
     },
     PinInstanceValue {
         instance: Id,
-        targets: Vec<ParamAddress>,
+        targets: Vec<ParamRef>,
     },
     SectionConductorSlot {
         slot: ConductorSlotParam,
@@ -104,7 +104,7 @@ pub(super) enum Purpose {
     },
     MacroBindTarget {
         slot: u8,
-        targets: Vec<ParamAddress>,
+        targets: Vec<ParamRef>,
     },
     LinkMenu {
         actions: Vec<LinkMenuAction>,
@@ -414,7 +414,7 @@ impl App {
             .section(section)
             .context("Section missing")?;
         let sec_name = sec.name.clone();
-        let existing: Vec<(ParamAddress, f32)> = sec.values.clone();
+        let existing: Vec<(ParamRef, f32)> = sec.values.clone();
         let all = self.all_bindable_macro_targets();
         ensure!(
             !all.is_empty(),
@@ -459,7 +459,7 @@ impl App {
             .bar_at_step(u64::from(inst.start_step))
             .bar
             + 1;
-        let existing: Vec<(ParamAddress, f32)> = inst.values.clone();
+        let existing: Vec<(ParamRef, f32)> = inst.values.clone();
         let all = self.all_bindable_macro_targets();
         ensure!(
             !all.is_empty(),
@@ -503,7 +503,7 @@ impl App {
         );
         if sections.len() == 1 {
             return self.begin_param_value_input(
-                ParamAddress::Section {
+                ParamRef::Section {
                     section: sections[0],
                     slot,
                 },
@@ -1254,7 +1254,7 @@ impl App {
     }
 
     pub(crate) fn open_macro_bind_picker(&mut self, slot: u8) -> Result<Outcome> {
-        let existing_bindings: Vec<ParamAddress> = self
+        let existing_bindings: Vec<ParamRef> = self
             .project()
             .macro_control(slot)
             .map(|m| m.bindings.iter().map(|b| b.target).collect())
@@ -1749,7 +1749,7 @@ impl App {
         }
 
         // 4. Master & Lanes (Gain / Mute / Solo / Bank Part launch)
-        let master_gain = ParamAddress::Out {
+        let master_gain = ParamRef::Out {
             rack: RackRef::Master,
             param: OutParam::Gain,
         };
@@ -1798,7 +1798,7 @@ impl App {
             }
         }
 
-        // 5. All automatable ParamAddress targets across Rack, Zone, Module, Cable, Channel,
+        // 5. All automatable ParamRef targets across Rack, Zone, Module, Cable, Channel,
         //    Send, Effect, Node, Lane, Song, and Section (shared SPOT with Macro Bind picker).
         for (address, label, current) in self.all_bindable_macro_targets() {
             if address == master_gain {
@@ -2312,10 +2312,7 @@ impl App {
                 let section = *sections
                     .get(chosen as usize)
                     .context("Section choice missing")?;
-                self.begin_param_value_input(
-                    ParamAddress::Section { section, slot },
-                    String::new(),
-                )?
+                self.begin_param_value_input(ParamRef::Section { section, slot }, String::new())?
             }
             Purpose::BankAddLaunchable { lane } => {
                 if chosen == 0 {
@@ -2489,7 +2486,7 @@ impl App {
                 self.sync_active_rack_ui(Some(rack));
                 self.rack_ui_mut().patchbay_cable_id = Some(cid);
                 self.begin_param_value_input(
-                    ParamAddress::Cable {
+                    ParamRef::Cable {
                         rack,
                         zone: zone_id,
                         cable: cid,

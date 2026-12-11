@@ -1,11 +1,10 @@
 //! Single source of truth for resolving, parsing, formatting, nudging, and mapping
-//! `ParamAddress` and parameter text values across controls, typed actions, MIDI,
+//! `ParamRef` and parameter text values across controls, typed actions, MIDI,
 //! Macros, Rack zones/modules/cables, score parameters (`Node`, `Lane`, `Song`, `Section`),
 //! authoring drafts, and value/step editors.
 use super::*;
 use cadence_core::filter_patterns::FILTER_ENV_PATTERN_COUNT;
-use cadence_core::rack::{module_sample_key, Unit};
-use std::collections::HashSet;
+use cadence_core::rack::module_sample_key;
 
 /// Minimum and maximum step gate length (in 16th-note steps), composing `cadence_core::music`.
 pub(crate) const MIN_STEP_GATE: f32 = cadence_core::music::MIN_GATE_STEPS;
@@ -48,9 +47,8 @@ pub(crate) fn parse_normalized(raw: &str) -> Result<f32> {
 /// Unified percentage/unit-decimal parser (`40`, `40%`, or `0.4` → `0.40`, re-exported from `cadence_core::params`).
 pub(crate) use cadence_core::params::parse_percent;
 
-/// Unified pan parser accepting `C`/`center`, `L50`/`R50`/`L50%`/`R50%`,
-/// `-0.5`/`+0.5`/`0`, and `-50%`/`+50%` (re-exported from `cadence_core::params`).
-pub(crate) use cadence_core::params::parse_pan;
+#[cfg(test)]
+use cadence_core::params::parse_pan;
 
 impl App {
     /// Total decoded sample frames for a Sampler module `(rack, zone_id, module_id)`,
@@ -69,110 +67,50 @@ impl App {
         }
     }
 
+    pub(crate) fn total_frames_for_param(&self, address: ParamRef) -> usize {
+        match address {
+            ParamRef::Module {
+                rack, zone, module, ..
+            } => self.module_sample_frames(rack, zone, module),
+            _ => 0,
+        }
+    }
+
     /// Whether any active `TransformOp::Control` transform reachable from a lane naming
     /// `address`'s Voice Rack resolves to `address`.
-    pub(crate) fn param_has_note_control(&self, address: ParamAddress) -> bool {
-        let Some((rack_id, voice_param)) = address.as_voice() else {
-            return false;
-        };
-        let project = self.doc.project();
-        let Some(patch) = project.voice_rack(rack_id).and_then(Rack::voice_patch) else {
-            return false;
-        };
-        let mut target_lanes: Vec<Id> = project
-            .lanes
-            .iter()
-            .filter(|l| l.rack == rack_id)
-            .map(|l| l.id)
-            .collect();
-        if target_lanes.is_empty() {
-            return false;
-        }
-        target_lanes.sort_unstable();
-        let mut pending: Vec<Id> = Vec::new();
-        for lane in &project.lanes {
-            if lane.rack == rack_id {
-                pending.extend(lane.placements.iter().map(|p| p.node));
-                pending.extend(lane.launch.iter().map(|l| l.node));
-            }
-        }
-        for item in project.sheet_items() {
-            if target_lanes.binary_search(&item.lane()).is_ok() {
-                if let Some(place) = item.as_play() {
-                    pending.push(place.node);
-                }
-            }
-        }
-        let mut seen = HashSet::new();
-        while let Some(node_id) = pending.pop() {
-            if !seen.insert(node_id) {
-                continue;
-            }
-            let Some(node) = project.node(node_id) else {
-                continue;
-            };
-            match &node.body {
-                NodeBody::Apply {
-                    op,
-                    bypassed,
-                    main,
-                    side,
-                } => {
-                    if *bypassed && op.can_bypass() {
-                        pending.push(*main);
-                        continue;
-                    }
-                    if let TransformOp::Control { target } = op {
-                        if cadence_core::params::resolve_control_for_rack(target, patch).ok()
-                            == Some(voice_param)
-                        {
-                            return true;
-                        }
-                    }
-                    pending.push(*main);
-                    if matches!(
-                        op,
-                        TransformOp::Every { .. } | TransformOp::Concat | TransformOp::Stack
-                    ) {
-                        pending.extend_from_slice(side);
-                    }
-                }
-                NodeBody::Variation { base, .. } => pending.push(*base),
-                _ => {}
-            }
-        }
-        false
+    pub(crate) fn param_has_note_control(&self, address: ParamRef) -> bool {
+        self.doc.project().param_has_note_control(address)
     }
 
     /// Check whether `address` is driven by a Modulation, Section/Instance value, Macro binding,
     /// active live value, or per-note `TransformOp::Control` lock.
-    pub(crate) fn param_is_controlled(&self, address: ParamAddress) -> bool {
+    pub(crate) fn param_is_controlled(&self, address: ParamRef) -> bool {
         self.doc.project().is_driven(address)
             || self.live.live_value(address).is_some()
             || self.param_has_note_control(address)
     }
 
-    /// Read the written native-unit value at any `ParamAddress` (all 12 variants).
+    /// Read the written native-unit value at any `ParamRef` (all 12 variants).
     /// Optional inherited slots (`Lane { Feel }`, `Section { Tempo | Feel }`) return `None`
     /// when unset.
-    pub fn read_param_native(&self, address: ParamAddress) -> Option<f32> {
+    pub fn read_param_native(&self, address: ParamRef) -> Option<f32> {
         self.doc.project().read_param_native(address)
     }
 
     /// Effective native starting value for nudging `address`, falling back to inherited song
     /// values on unset optional slots (`Lane { Feel }`, `Section { Tempo | Feel }`) and `0.0`
     /// on unconfigured Macro slots.
-    fn effective_base_native(&self, address: ParamAddress) -> Option<f32> {
+    fn effective_base_native(&self, address: ParamRef) -> Option<f32> {
         if let Some(value) = self.read_param_native(address) {
             return Some(value);
         }
         let project = self.doc.project();
         match address {
-            ParamAddress::Lane {
+            ParamRef::Lane {
                 lane,
                 slot: VoiceSlotParam::Feel,
             } => project.lane(lane).map(|_| project.feel.unwrap_or(0.0)),
-            ParamAddress::Placement {
+            ParamRef::Placement {
                 placement,
                 slot: VoiceSlotParam::Feel,
             } => project.any_placement(placement).map(|(lane_id, _)| {
@@ -182,13 +120,11 @@ impl App {
                     .or(project.feel)
                     .unwrap_or(0.0)
             }),
-            ParamAddress::Section { section, slot } => {
-                project.section(section).map(|_| match slot {
-                    ConductorSlotParam::Tempo => project.bpm as f32,
-                    ConductorSlotParam::Feel => project.feel.unwrap_or(0.0),
-                })
-            }
-            ParamAddress::Macro { index }
+            ParamRef::Section { section, slot } => project.section(section).map(|_| match slot {
+                ConductorSlotParam::Tempo => project.bpm as f32,
+                ConductorSlotParam::Feel => project.feel.unwrap_or(0.0),
+            }),
+            ParamRef::Macro { index }
                 if usize::from(index) < cadence_core::material::MAX_PROJECT_MACROS =>
             {
                 Some(0.0)
@@ -197,15 +133,15 @@ impl App {
         }
     }
 
-    /// Read any `ParamAddress` in normalized `0.0..=1.0` space (all 13 variants, honoring
+    /// Read any `ParamRef` in normalized `0.0..=1.0` space (all 13 variants, honoring
     /// decoded sample frame counts for frame-based Sampler parameters).
-    pub fn read_param_normalized(&self, address: ParamAddress) -> Option<f32> {
+    pub fn read_param_normalized(&self, address: ParamRef) -> Option<f32> {
         if let Some((rack_id, ip)) = address.as_voice() {
             let patch = self.voice_patch(rack_id)?;
             let frames = self.total_frames_for_voice_param(rack_id, ip);
             return patch.read_param_normalized(ip, frames);
         }
-        if let ParamAddress::Effect { device, param } = address {
+        if let ParamRef::Effect { device, param } = address {
             return self.effect(device)?.1.read_normalized(param);
         }
         let native = self.read_param_native(address)?;
@@ -217,810 +153,219 @@ impl App {
         param.format_native_with(value, &self.assets.filter_grooves)
     }
 
-    /// Format a native-unit value for any `ParamAddress` (all 13 variants).
-    pub(crate) fn format_param(&self, address: ParamAddress, native: f32) -> String {
-        if let Some((rack_id, ip)) = address.as_voice() {
-            let frames = self.total_frames_for_voice_param(rack_id, ip);
-            if let Some(patch) = self.voice_patch(rack_id) {
-                let mut voice = patch.clone();
-                if voice.write_param_native(ip, native).is_ok() {
-                    if let Some(formatted) = voice.format_param(ip, frames) {
-                        return formatted;
+    /// Format a native-unit value for any [`ParamRef`].
+    pub(crate) fn format_param(&self, address: ParamRef, native: f32) -> String {
+        let frames = self.total_frames_for_param(address);
+        if address.is_frame_based() {
+            if let Some((rack_id, ip)) = address.as_voice() {
+                if let Some(patch) = self.voice_patch(rack_id) {
+                    let mut voice = patch.clone();
+                    if voice.write_param_native(ip, native).is_ok() {
+                        if let Some(formatted) = voice.format_param(ip, frames) {
+                            return formatted;
+                        }
                     }
                 }
             }
-            return match ip {
-                InstrumentParam::Rack { param } => param.format_normalized(param.normalize(native)),
-                InstrumentParam::Zone { param, .. } => {
-                    param.format_normalized(param.normalize(native))
-                }
-                InstrumentParam::Module { param, .. } => {
-                    match param.normalize_with_frames(native, frames) {
-                        Some(norm) => param.format_normalized(norm, frames),
-                        None => param.format_native(native, frames),
-                    }
-                }
-                InstrumentParam::Cable { .. } => format!("{:+.0}%", native * 100.0),
-            };
         }
-        match address {
-            ParamAddress::Effect { param, .. } => self.format_effect_param_native(param, native),
-            ParamAddress::Out { param, .. } => match param {
-                OutParam::Gain => cadence_core::dsp::format_gain_db(native),
-                OutParam::Pan => cadence_core::params::format_pan(native),
-            },
-            ParamAddress::Send { .. } | ParamAddress::Macro { .. } => {
-                format!("{:.0}%", native.clamp(0.0, 1.0) * 100.0)
-            }
-            ParamAddress::RackMod { param, .. } => match param.normalize_with_frames(native, 0) {
-                Some(norm) => param.format_normalized(norm, 0),
-                None => param.format_native(native, 0),
-            },
-            ParamAddress::RackModLink { .. } => {
-                format!("{:+.0}%", native.clamp(-1.0, 1.0) * 100.0)
-            }
-            ParamAddress::Node { param, .. } => param.format_native(native),
-            ParamAddress::Lane { slot, .. } | ParamAddress::Placement { slot, .. } => {
-                slot.format_native(native)
-            }
-            ParamAddress::Song { slot } | ParamAddress::Section { slot, .. } => {
-                slot.format_native(native)
-            }
-            ParamAddress::Rack { .. }
-            | ParamAddress::Zone { .. }
-            | ParamAddress::Module { .. }
-            | ParamAddress::Cable { .. } => unreachable!(),
-        }
+        self.doc.project().param_spec_or_fallback(address).format(
+            native,
+            frames,
+            &self.assets.filter_grooves,
+        )
     }
 
-    /// Format a normalized `0.0..=1.0` value in native display units for any `ParamAddress`
-    /// (all 13 variants).
-    pub(crate) fn format_param_normalized_value(&self, address: ParamAddress, norm: f32) -> String {
-        let n = norm.clamp(0.0, 1.0);
-        if let Some((rack_id, ip)) = address.as_voice() {
-            let frames = self.total_frames_for_voice_param(rack_id, ip);
-            if let Some(patch) = self.voice_patch(rack_id) {
-                return patch.format_param_normalized(ip, n, frames);
-            }
-            return match ip {
-                InstrumentParam::Rack { param } => param.format_normalized(n),
-                InstrumentParam::Zone { param, .. } => param.format_normalized(n),
-                InstrumentParam::Module { param, .. } => param.format_normalized(n, frames),
-                InstrumentParam::Cable { .. } => format!("{:+.0}%", (-2.0 + n * 4.0) * 100.0),
-            };
-        }
-        match address {
-            ParamAddress::Effect { param, .. } => {
-                self.format_effect_param_native(param, param.denormalize(n))
-            }
-            ParamAddress::Out { param, .. } => match param {
-                OutParam::Gain => cadence_core::dsp::format_gain_db(param.denormalize(n)),
-                OutParam::Pan => cadence_core::params::format_pan(param.denormalize(n)),
-            },
-            ParamAddress::Send { .. } | ParamAddress::Macro { .. } => format!("{:.0}%", n * 100.0),
-            ParamAddress::RackMod { param, .. } => param.format_normalized(n, 0),
-            ParamAddress::RackModLink { .. } => format!(
-                "{:+.0}%",
-                cadence_core::mixer::RackModLink::denormalize_amount(n) * 100.0
-            ),
-            ParamAddress::Node { param, .. } => param.format_normalized(n),
-            ParamAddress::Lane { slot, .. } | ParamAddress::Placement { slot, .. } => {
-                slot.format_normalized(n)
-            }
-            ParamAddress::Song { slot } | ParamAddress::Section { slot, .. } => {
-                slot.format_normalized(n)
-            }
-            ParamAddress::Rack { .. }
-            | ParamAddress::Zone { .. }
-            | ParamAddress::Module { .. }
-            | ParamAddress::Cable { .. } => unreachable!(),
-        }
+    /// Format a normalized `0.0..=1.0` value in native display units for any [`ParamRef`].
+    pub(crate) fn format_param_normalized_value(&self, address: ParamRef, norm: f32) -> String {
+        let frames = self.total_frames_for_param(address);
+        self.doc
+            .project()
+            .param_spec_or_fallback(address)
+            .format_normalized(norm, frames, &self.assets.filter_grooves)
+    }
+
+    /// Format a compact centered dial readout directly from native units for any [`ParamRef`].
+    #[allow(dead_code)]
+    pub(crate) fn format_param_compact_dial(&self, address: ParamRef, native: f32) -> String {
+        let frames = self.total_frames_for_param(address);
+        self.doc
+            .project()
+            .param_spec_or_fallback(address)
+            .format_compact_dial(native, frames, &self.assets.filter_grooves)
     }
 
     /// Convert a normalized `0.0..=1.0` value into `(native_value, short_name, formatted_value)`
-    /// for any `ParamAddress` (all 13 variants).
+    /// for any [`ParamRef`].
     pub(crate) fn resolve_param_normalized_display(
         &self,
-        address: ParamAddress,
+        address: ParamRef,
         norm: f32,
     ) -> Result<(f32, String, String)> {
         let norm = norm.clamp(0.0, 1.0);
-        if let Some((rack_id, ip)) = address.as_voice() {
-            let rack_obj = self.voice_rack(rack_id).context("Voice Rack missing")?;
-            let mut voice = rack_obj
-                .voice_patch()
-                .context("Rack has no voice patch")?
-                .clone();
-            let frames = self.total_frames_for_voice_param(rack_id, ip);
+        let frames = self.total_frames_for_param(address);
+        if address.is_frame_based() {
+            if let Some((rack_id, ip)) = address.as_voice() {
+                let rack_obj = self.voice_rack(rack_id).context("Voice Rack missing")?;
+                let mut voice = rack_obj
+                    .voice_patch()
+                    .context("Rack has no voice patch")?
+                    .clone();
+                ensure!(
+                    voice.write_param_normalized(ip, norm, frames),
+                    "Rack '{}' does not contain parameter target",
+                    rack_obj.name
+                );
+                let native = voice
+                    .read_param_native(ip)
+                    .context("Rack parameter missing after write")?;
+                let val_str = voice
+                    .format_param(ip, frames)
+                    .unwrap_or_else(|| voice.format_param_normalized(ip, norm, frames));
+                return Ok((native, self.param_label(address), val_str));
+            }
+        }
+        let spec = self.editable_param_spec(address)?;
+        let native = spec
+            .denormalize(norm, frames)
+            .context("Parameter requires loaded sample frames")?;
+        let val_str = spec.format(native, frames, &self.assets.filter_grooves);
+        Ok((native, self.param_label(address), val_str))
+    }
+
+    /// Resolve a [`ParamSpec`] for interactive editing/nudging, allowing lazy unconfigured
+    /// Project Macro slots (`0..MAX_PROJECT_MACROS`) that materialize on first write.
+    fn editable_param_spec(&self, address: ParamRef) -> Result<ParamSpec> {
+        if let ParamRef::Macro { index } = address {
             ensure!(
-                voice.write_param_normalized(ip, norm, frames),
-                "Rack '{}' does not contain parameter target",
-                rack_obj.name
+                usize::from(index) < cadence_core::material::MAX_PROJECT_MACROS,
+                "Macro index {} exceeds 0..{}",
+                index,
+                cadence_core::material::MAX_PROJECT_MACROS
             );
-            let native = voice
-                .read_param_native(ip)
-                .context("Rack parameter missing after write")?;
-            let val_str = voice
-                .format_param(ip, frames)
-                .unwrap_or_else(|| voice.format_param_normalized(ip, norm, frames));
-            return Ok((native, self.param_label(address), val_str));
+            return Ok(self.doc.project().param_spec_or_fallback(address));
         }
-        let result = match address {
-            ParamAddress::Effect { device, param } => {
-                let (_, dev) = self.effect(device).context("Effect missing")?;
-                ensure!(dev.supports_param(param), "Effect parameter unsupported");
-                let native = param.denormalize(norm);
-                let val_str = self.format_effect_param_native(param, native);
-                (native, format!("{} {}", dev.name, param.label()), val_str)
-            }
-            ParamAddress::Out { rack, param } => {
-                let rack_name = self.rack_name(rack).to_string();
-                let native = param.denormalize(norm);
-                let val_str = self.format_param(address, native);
-                (native, format!("{rack_name} {}", param.label()), val_str)
-            }
-            ParamAddress::Send { rack, target } => {
-                let src_name = self.rack_name(rack).to_string();
-                let dst_name = self.rack_name(RackRef::Rack(target)).to_string();
-                (
-                    norm,
-                    format!("{src_name} -> {dst_name}"),
-                    format!("{:.0}%", norm * 100.0),
-                )
-            }
-            ParamAddress::RackMod {
-                rack,
-                modulator,
-                param,
-            } => {
-                let r = self.rack_ref(rack).context("Rack missing")?;
-                let mut kind = r
-                    .modulator(modulator)
-                    .context("Rack modulator missing")?
-                    .kind;
-                ensure!(
-                    kind.write_normalized(param, norm),
-                    "Rack modulator does not support parameter {}",
-                    param.label()
-                );
-                let native = kind
-                    .read_native(param)
-                    .context("Rack modulator parameter missing after write")?;
-                let val_str = param.format_normalized(norm, 0);
-                (native, self.param_label(address), val_str)
-            }
-            ParamAddress::RackModLink { rack, link } => {
-                let r = self.rack_ref(rack).context("Rack missing")?;
-                ensure!(r.mod_link(link).is_some(), "Rack modulation link missing");
-                let native = cadence_core::mixer::RackModLink::denormalize_amount(norm);
-                (
-                    native,
-                    self.param_label(address),
-                    format!("{:+.0}%", native * 100.0),
-                )
-            }
-            ParamAddress::Macro { index } => {
-                ensure!(
-                    usize::from(index) < cadence_core::material::MAX_PROJECT_MACROS,
-                    "Macro index {} exceeds 0..{}",
-                    index,
-                    cadence_core::material::MAX_PROJECT_MACROS
-                );
-                (
-                    norm,
-                    self.param_label(address),
-                    format!("{:.0}%", norm * 100.0),
-                )
-            }
-            ParamAddress::Node { node, param } => {
-                let target = self.node(node).context("Node missing")?;
-                ensure!(
-                    target.body.supported_params().contains(&param),
-                    "Node '{}' does not support parameter {}",
-                    target.display_name(),
-                    param.label()
-                );
-                let native = param.denormalize(norm);
-                (
-                    native,
-                    self.param_label(address),
-                    param.format_native(native),
-                )
-            }
-            ParamAddress::Lane { lane, slot } => {
-                ensure!(self.lane(lane).is_some(), "Lane missing");
-                let native = slot.denormalize(norm);
-                (
-                    native,
-                    self.param_label(address),
-                    slot.format_native(native),
-                )
-            }
-            ParamAddress::Placement { placement, slot } => {
-                ensure!(
-                    self.doc.project().any_placement(placement).is_some(),
-                    "Placement missing"
-                );
-                let native = slot.denormalize(norm);
-                (
-                    native,
-                    self.param_label(address),
-                    slot.format_native(native),
-                )
-            }
-            ParamAddress::Song { slot } => {
-                let native = slot.denormalize(norm);
-                (
-                    native,
-                    self.param_label(address),
-                    slot.format_native(native),
-                )
-            }
-            ParamAddress::Section { section, slot } => {
-                ensure!(
-                    self.doc.project().section(section).is_some(),
-                    "Section missing"
-                );
-                let native = slot.denormalize(norm);
-                (
-                    native,
-                    self.param_label(address),
-                    slot.format_native(native),
-                )
-            }
-            ParamAddress::Rack { .. }
-            | ParamAddress::Zone { .. }
-            | ParamAddress::Module { .. }
-            | ParamAddress::Cable { .. } => unreachable!(),
-        };
-        Ok(result)
+        self.doc
+            .project()
+            .param_spec(address)
+            .context("Parameter target missing")
     }
 
-    /// Short uppercase category badge for any `ParamAddress` (all 13 variants).
-    pub(crate) const fn param_badge(address: ParamAddress) -> &'static str {
-        match address {
-            ParamAddress::Rack { .. } => "RACK",
-            ParamAddress::Zone { .. } => "ZONE",
-            ParamAddress::Module { .. } => "MOD",
-            ParamAddress::Cable { .. } => "CABLE",
-            ParamAddress::Effect { .. } => "FX",
-            ParamAddress::Out { .. } => "OUT",
-            ParamAddress::Send { .. } => "SEND",
-            ParamAddress::RackMod { .. } => "MOD",
-            ParamAddress::RackModLink { .. } => "LINK",
-            ParamAddress::Macro { .. } => "MACRO",
-            ParamAddress::Node { .. } => "NODE",
-            ParamAddress::Lane { .. } => "LANE",
-            ParamAddress::Placement { .. } => "PL",
-            ParamAddress::Song { .. } => "SONG",
-            ParamAddress::Section { .. } => "SEC",
-        }
+    /// Short uppercase category badge for any [`ParamRef`].
+    pub(crate) const fn param_badge(address: ParamRef) -> &'static str {
+        address.badge()
     }
 
-    /// Human-readable target label for any `ParamAddress` (all 13 variants).
-    pub fn param_label(&self, address: ParamAddress) -> String {
-        match address {
-            ParamAddress::Rack { rack, param } => {
-                let name = self
-                    .rack(rack)
-                    .map_or_else(|| format!("Rack #{rack}"), |r| r.name.clone());
-                format!("{name} · {}", param.label())
-            }
-            ParamAddress::Zone { rack, zone, param } => {
-                let r = self.rack(rack);
-                let rack_name = r.map_or_else(|| format!("Rack #{rack}"), |r| r.name.clone());
-                let z_name = r
-                    .and_then(Rack::voice_patch)
-                    .and_then(|p| p.zone(zone))
-                    .map_or_else(|| format!("z{zone}"), |z| z.name.clone());
-                format!("{rack_name}.{z_name} · {}", param.label())
-            }
-            ParamAddress::Module {
-                rack,
-                zone,
-                module,
-                param,
-            } => {
-                let r = self.rack(rack);
-                let rack_name = r.map_or_else(|| format!("Rack #{rack}"), |r| r.name.clone());
-                let patch = r.and_then(Rack::voice_patch);
-                let z = patch.and_then(|p| p.zone(zone));
-                let m_name = z
-                    .and_then(|z| z.module(module))
-                    .map_or_else(|| format!("m{module}"), |m| m.name.clone());
-                let multi_zone = patch.is_some_and(|p| p.zones.len() > 1);
-                if multi_zone {
-                    let z_name = z.map_or_else(|| format!("z{zone}"), |z| z.name.clone());
-                    format!("{rack_name}.{z_name}.{m_name} · {}", param.label())
-                } else {
-                    format!("{rack_name} · {m_name} {}", param.label())
-                }
-            }
-            ParamAddress::Cable { rack, zone, cable } => {
-                let r = self.rack(rack);
-                let rack_name = r.map_or_else(|| format!("Rack #{rack}"), |r| r.name.clone());
-                let detail = r
-                    .and_then(Rack::voice_patch)
-                    .and_then(|p| p.zone(zone))
-                    .and_then(|z| {
-                        let c = z.cable(cable)?;
-                        let from = z
-                            .module(c.from_module)
-                            .map_or_else(|| format!("m{}", c.from_module), |m| m.name.clone());
-                        let to = z
-                            .module(c.to_module)
-                            .map_or_else(|| format!("m{}", c.to_module), |m| m.name.clone());
-                        Some(format!("{from}→{to}.{}", c.to_port.slug()))
-                    })
-                    .unwrap_or_else(|| format!("c{cable}"));
-                format!("{rack_name} · {detail}")
-            }
-            ParamAddress::Effect { device, param } => {
-                let name = self
-                    .effect(device)
-                    .map_or_else(|| format!("FX #{device}"), |(_, d)| d.name.clone());
-                format!("{name} · {}", param.label())
-            }
-            ParamAddress::Out { rack, param } => {
-                format!("{} · {}", self.rack_name(rack), param.label())
-            }
-            ParamAddress::Send { rack, target } => format!(
-                "{} → {}",
-                self.rack_name(rack),
-                self.rack_name(RackRef::Rack(target))
-            ),
-            ParamAddress::RackMod {
-                rack,
-                modulator,
-                param,
-            } => {
-                let m_name = self
-                    .rack_ref(rack)
-                    .and_then(|r| r.modulator(modulator))
-                    .map_or_else(|| format!("Mod #{modulator}"), |m| m.name.clone());
-                format!("{} · {m_name} {}", self.rack_name(rack), param.label())
-            }
-            ParamAddress::RackModLink { rack, link } => {
-                let detail = self
-                    .rack_ref(rack)
-                    .and_then(|r| {
-                        let l = r.mod_link(link)?;
-                        let m_name = r
-                            .modulator(l.from_mod)
-                            .map_or_else(|| format!("Mod #{}", l.from_mod), |m| m.name.clone());
-                        Some(format!(
-                            "{m_name} → {}",
-                            crate::links_ui::format_rack_mod_target(self.project(), rack, l.target)
-                        ))
-                    })
-                    .unwrap_or_else(|| format!("Link #{link}"));
-                format!("{} · {detail}", self.rack_name(rack))
-            }
-            ParamAddress::Macro { index } => {
-                let num = usize::from(index) + 1;
-                match self.doc.project().macro_control(index) {
-                    Some(mac) => format!("M{num} {}", mac.name),
-                    None => format!("M{num}"),
-                }
-            }
-            ParamAddress::Node { node, param } => {
-                let name = self
-                    .node(node)
-                    .map_or_else(|| format!("Node #{node}"), |n| n.display_name());
-                format!("{name} · {}", param.label())
-            }
-            ParamAddress::Lane { lane, slot } => {
-                let name = self
-                    .lane(lane)
-                    .map_or_else(|| format!("Lane #{lane}"), |l| l.name.clone());
-                format!("{name} · {}", slot.label())
-            }
-            ParamAddress::Placement { placement, slot } => {
-                let name = self.doc.project().any_placement(placement).map_or_else(
-                    || format!("Placement #{placement}"),
-                    |(_, pl)| format!("{} #{placement}", self.node_name(pl.node)),
-                );
-                format!("{name} · {}", slot.label())
-            }
-            ParamAddress::Song { slot } => format!("Song · {}", slot.label()),
-            ParamAddress::Section { section, slot } => {
-                let name = self
-                    .doc
-                    .project()
-                    .section(section)
-                    .map_or_else(|| format!("Section #{section}"), |s| s.name.clone());
-                format!("{name} · {}", slot.label())
-            }
-        }
+    /// Human-readable target label for any [`ParamRef`].
+    pub fn param_label(&self, address: ParamRef) -> String {
+        self.doc.project().param_label(address)
     }
 
-    /// Resolve `(target_kind, human_readable_label)` for any `ParamAddress` (all 12 variants).
-    pub(crate) fn format_macro_target(
-        &self,
-        address: ParamAddress,
-    ) -> (view::MacroTargetKind, String) {
+    /// Resolve `(target_kind, human_readable_label)` for any [`ParamRef`].
+    pub(crate) fn format_macro_target(&self, address: ParamRef) -> (view::MacroTargetKind, String) {
         use view::MacroTargetKind;
         let kind = match address {
-            ParamAddress::Rack { .. } => MacroTargetKind::Rack,
-            ParamAddress::Zone { .. } => MacroTargetKind::Zone,
-            ParamAddress::Module { .. } => MacroTargetKind::Module,
-            ParamAddress::Cable { .. } => MacroTargetKind::Cable,
-            ParamAddress::Effect { .. } => MacroTargetKind::Effect,
-            ParamAddress::Out { .. } => MacroTargetKind::Out,
-            ParamAddress::Send { .. } => MacroTargetKind::Send,
-            ParamAddress::RackMod { .. } => MacroTargetKind::Module,
-            ParamAddress::RackModLink { .. } => MacroTargetKind::Cable,
-            ParamAddress::Macro { .. } => MacroTargetKind::Macro,
-            ParamAddress::Node { .. } => MacroTargetKind::Node,
-            ParamAddress::Lane { .. } => MacroTargetKind::Lane,
-            ParamAddress::Placement { .. } => MacroTargetKind::Placement,
-            ParamAddress::Song { .. } => MacroTargetKind::Song,
-            ParamAddress::Section { .. } => MacroTargetKind::Section,
+            ParamRef::Rack { .. } => MacroTargetKind::Rack,
+            ParamRef::Zone { .. } => MacroTargetKind::Zone,
+            ParamRef::Module { .. } | ParamRef::RackMod { .. } => MacroTargetKind::Module,
+            ParamRef::Cable { .. } | ParamRef::RackModLink { .. } => MacroTargetKind::Cable,
+            ParamRef::Effect { .. } => MacroTargetKind::Effect,
+            ParamRef::Out { .. } => MacroTargetKind::Out,
+            ParamRef::Send { .. } => MacroTargetKind::Send,
+            ParamRef::Macro { .. } => MacroTargetKind::Macro,
+            ParamRef::Node { .. } => MacroTargetKind::Node,
+            ParamRef::Lane { .. } => MacroTargetKind::Lane,
+            ParamRef::Placement { .. } => MacroTargetKind::Placement,
+            ParamRef::Song { .. } => MacroTargetKind::Song,
+            ParamRef::Section { .. } => MacroTargetKind::Section,
         };
         (kind, self.param_label(address))
     }
 
-    /// Human-readable status description after setting `address` to native `value`
-    /// (all 13 variants).
-    pub(crate) fn describe_param(&self, address: ParamAddress, value: f32) -> String {
-        if let Some((rack_id, ip)) = address.as_voice() {
-            if self.voice_rack(rack_id).is_some() {
-                let formatted = self.format_param(address, value);
-                let label = self.param_label(address);
-                return format!("{label} → {formatted}");
-            }
-            return format!("{ip:?} → {value:.2}");
-        }
-        match address {
-            ParamAddress::Out { rack, param } => {
-                format!(
-                    "{} {} → {}",
-                    self.rack_name(rack),
-                    param.label(),
-                    self.format_param(address, value)
-                )
-            }
-            ParamAddress::Send { rack, target } => format!(
-                "{} send → {} {:.0}%",
-                self.rack_name(rack),
-                self.rack_name(RackRef::Rack(target)),
-                value.clamp(0.0, 1.0) * 100.0
-            ),
-            ParamAddress::Effect { param, .. } => {
-                format!(
-                    "{} → {}",
-                    param.label(),
-                    self.format_effect_param_native(param, value)
-                )
-            }
-            ParamAddress::RackMod { .. }
-            | ParamAddress::RackModLink { .. }
-            | ParamAddress::Macro { .. }
-            | ParamAddress::Node { .. }
-            | ParamAddress::Lane { .. }
-            | ParamAddress::Placement { .. }
-            | ParamAddress::Song { .. }
-            | ParamAddress::Section { .. } => {
-                format!(
-                    "{} → {}",
-                    self.param_label(address),
-                    self.format_param(address, value)
-                )
-            }
-            ParamAddress::Rack { .. }
-            | ParamAddress::Zone { .. }
-            | ParamAddress::Module { .. }
-            | ParamAddress::Cable { .. } => unreachable!(),
-        }
+    /// Human-readable status description after setting `address` to native `value`.
+    pub(crate) fn describe_param(&self, address: ParamRef, value: f32) -> String {
+        format!(
+            "{} → {}",
+            self.param_label(address),
+            self.format_param(address, value)
+        )
     }
 
-    /// Parse native text input for any `ParamAddress`, honoring unified pan, cable, `%`,
-    /// note-name, and score-parameter forms across all 13 variants.
-    pub(crate) fn parse_param_native(&self, address: ParamAddress, raw: &str) -> Result<f32> {
-        if let Some((rack_id, ip)) = address.as_voice() {
-            if let Some(patch) = self.voice_patch(rack_id) {
-                return patch.parse_param_value_native(ip, raw);
-            }
-            return match ip {
-                InstrumentParam::Rack { param } => param.parse_value_native(raw),
-                InstrumentParam::Zone { param, .. } => param.parse_value_native(raw),
-                InstrumentParam::Module { param, .. } => param.parse_value_native(raw),
-                InstrumentParam::Cable { .. } => bail!("Voice Rack #{rack_id} not found"),
-            };
-        }
-        match address {
-            ParamAddress::Effect { param, .. } => {
-                param.parse_value_native_with(raw, &self.assets.filter_grooves)
-            }
-            ParamAddress::Out {
-                param: OutParam::Gain,
-                ..
-            } => cadence_core::params::parse_channel_gain(raw),
-            ParamAddress::Out {
-                param: OutParam::Pan,
-                ..
-            } => parse_pan(raw),
-            ParamAddress::Send { .. } | ParamAddress::Macro { .. } => parse_percent(raw),
-            ParamAddress::RackMod { param, .. } => param.parse_value_native(raw),
-            ParamAddress::RackModLink { .. } => cadence_core::mixer::RackModLink::parse_amount(raw),
-            ParamAddress::Node { param, .. } => param.parse_native(raw),
-            ParamAddress::Lane { slot, .. } | ParamAddress::Placement { slot, .. } => {
-                slot.parse_native(raw)
-            }
-            ParamAddress::Song { slot } | ParamAddress::Section { slot, .. } => {
-                slot.parse_native(raw)
-            }
-            ParamAddress::Rack { .. }
-            | ParamAddress::Zone { .. }
-            | ParamAddress::Module { .. }
-            | ParamAddress::Cable { .. } => unreachable!(),
-        }
+    /// Parse native text input for any [`ParamRef`], honoring unified pan, cable, `%`,
+    /// note-name, and score-parameter forms.
+    pub(crate) fn parse_param_native(&self, address: ParamRef, raw: &str) -> Result<f32> {
+        self.doc
+            .project()
+            .param_spec_or_fallback(address)
+            .parse(raw, &self.assets.filter_grooves)
     }
 
-    /// Human-readable accepted units hint for unified `ValueInput` exact entry
-    /// across all 12 `ParamAddress` variants.
-    pub(crate) fn param_units_hint(&self, address: ParamAddress) -> &'static str {
-        match address {
-            ParamAddress::Rack { param, .. } => match param {
-                RackParam::Gain => "dB (-24dB..+12dB)",
-                RackParam::Pan => "L50 / C / R50, -1..+1, or -100%..+100%",
-                RackParam::Tune => "semitones (-24..+24)",
-                RackParam::Cutoff => "Hz or kHz (e.g. 1200hz, 1.8khz)",
-                RackParam::Resonance => "0..0.92 or 0%..92%",
-            },
-            ParamAddress::Zone { param, .. } => match param {
-                ZoneParam::Gain => "dB (-36dB..+12dB)",
-                ZoneParam::Pan => "L50 / C / R50, -1..+1, or -100%..+100%",
-                ZoneParam::Glide => "ms or s (e.g. 40ms, 0.2s)",
-                ZoneParam::RootMidi => "MIDI 0–127 or note name (e.g. C3, F#4)",
-                ZoneParam::VoiceMode
-                | ZoneParam::Legato
-                | ZoneParam::PitchTracking
-                | ZoneParam::PhaseReset => "named mode or on/off",
-            },
-            ParamAddress::Module { param, .. } | ParamAddress::RackMod { param, .. } => {
-                match param.unit() {
-                    Unit::Hz => "Hz or kHz (e.g. 1200hz, 1.8khz)",
-                    Unit::Ms => "ms or s (e.g. 25ms, 0.4s)",
-                    Unit::Db => "dB (e.g. -6db, +3db, 0db)",
-                    Unit::Pan => "L50 / C / R50, -1..+1, or -100%..+100%",
-                    Unit::Semitones => "semitones (e.g. -12, +7)",
-                    Unit::Cents => "cents (e.g. -12, +7.5)",
-                    Unit::Degrees => "degrees (0..360)",
-                    Unit::Octaves => "octaves (e.g. +2.0)",
-                    Unit::Note => "MIDI 0–127 or note name (e.g. C3, F#4)",
-                    Unit::Bits => "bits (2..24)",
-                    Unit::Percent => "0..1 or 0%..100%",
-                    Unit::BipolarPercent => "-1..+1 or -100%..+100%",
-                    Unit::Plain => {
-                        if param.is_discrete() {
-                            "named mode or index"
-                        } else {
-                            "numeric value or % (e.g. 0.5, 50%)"
-                        }
-                    }
-                }
-            }
-            ParamAddress::Cable { rack, zone, cable } => {
-                if let Some(port) = self
-                    .voice_patch(rack)
-                    .and_then(|p| p.zone(zone))
-                    .and_then(|z| z.cable(cable))
-                    .map(|c| c.to_port)
-                {
-                    match port {
-                        InPort::PitchCv => "semitones (e.g. +12st, -24st, 0)",
-                        InPort::In => "0..2 or 0%..200% (e.g. 1.0, 100%)",
-                        InPort::Cv => "attenuverter (-200%..+200% or octaves)",
-                        InPort::FmIn | InPort::PwCv | InPort::TrigIn => {
-                            "depth (-100%..+100% or 0..1)"
-                        }
-                    }
-                } else {
-                    "cable attenuverter amount (e.g. 100%, +50%, -0.5)"
-                }
-            }
-            ParamAddress::Effect { param, .. } => match param.unit() {
-                cadence_core::mixer::ParameterUnit::SixteenthSteps => {
-                    "16th-note steps or fractions (e.g. 3, 1.5, 3/16, 1/8)"
-                }
-                cadence_core::mixer::ParameterUnit::Ratio => "0..1 or 0%..100% (e.g. 0.5, 50%)",
-                cadence_core::mixer::ParameterUnit::BipolarRatio => {
-                    "-1..+1 or -100%..+100% (e.g. +25%, -0.5, sym)"
-                }
-                cadence_core::mixer::ParameterUnit::Seconds => "s or ms (e.g. 2.5s, 400ms)",
-                cadence_core::mixer::ParameterUnit::Milliseconds => "ms or s (e.g. 25ms, 0.2s)",
-                cadence_core::mixer::ParameterUnit::Hertz => "Hz or kHz (e.g. 1200hz, 1.8khz)",
-                cadence_core::mixer::ParameterUnit::Decibels => "dB (e.g. -6db, +3db, 0db)",
-                cadence_core::mixer::ParameterUnit::FilterMode => {
-                    "lp / bp / hp / acid / lp6 (or index)"
-                }
-                cadence_core::mixer::ParameterUnit::DelayMode => "ping_pong / stereo (or index)",
-                cadence_core::mixer::ParameterUnit::DriveMode => {
-                    "tape / hard_clip / fold (or index)"
-                }
-                cadence_core::mixer::ParameterUnit::CompressionRatio => "ratio (e.g. 4, 8:1)",
-                cadence_core::mixer::ParameterUnit::Octaves => "octaves (e.g. +2.5, -1.5, off)",
-                cadence_core::mixer::ParameterUnit::FilterPattern => {
-                    "groove ID 0–127 or groove name"
-                }
-                cadence_core::mixer::ParameterUnit::QFactor => "Q factor (e.g. 0.7, 2.5, 6.0)",
-            },
-            ParamAddress::Out {
-                param: OutParam::Gain,
-                ..
-            } => "dB (-inf..+6.0 dB, e.g. 0, -3, -inf) or % (0%..200%)",
-            ParamAddress::Out {
-                param: OutParam::Pan,
-                ..
-            } => "L50 / C / R50, -1..+1, or -100%..+100%",
-            ParamAddress::Send { .. } | ParamAddress::Macro { .. } => "0–100%",
-            ParamAddress::RackModLink { .. } => "-100%..+100% or -1..+1 (e.g. +50%, -0.25)",
-            ParamAddress::Node { param, .. } => match param {
-                NodeParam::Transpose => "semitones (-96..+96, e.g. +12, -5st)",
-                NodeParam::Velocity => "0..2 or 0%..200% (e.g. 80%, 1.2)",
-                NodeParam::SwingAmount => "0..0.45 or 0%..45% (e.g. 18%)",
-                NodeParam::RatchetCount => "1..8 (e.g. 2, ×4)",
-                NodeParam::ShiftSteps => "steps (-64..+64, e.g. +1, -4)",
-                NodeParam::ChanceProb => "0..1 or 0%..100% (e.g. 50%)",
-                NodeParam::ArpRate => "1..4 (e.g. 1, ×2)",
-                NodeParam::RangeLow | NodeParam::RangeHigh => {
-                    "MIDI 0–127 or note name (e.g. C3, F#4)"
-                }
-                NodeParam::DegreeOffset => "scale degrees (-63..+63, e.g. -7, +2)",
-                NodeParam::NotesVel => "0..1 or 0%..100% (e.g. 80%)",
-                NodeParam::NotesGate => "16th-note steps (0.05..64, e.g. 0.75, 2)",
-            },
-            ParamAddress::Lane { slot, .. } => match slot {
-                VoiceSlotParam::Transpose => "semitones (-96..+96, e.g. +12, -5st)",
-                VoiceSlotParam::Dynamics => "0..2 or 0%..200% (e.g. 80%, 1.2)",
-                VoiceSlotParam::Feel => "0..0.45 or 0%..45% (e.g. 18%) · or 'clear'",
-            },
-            ParamAddress::Placement { slot, .. } => match slot {
-                VoiceSlotParam::Transpose => "semitones (-96..+96, e.g. +12, -5st) · or 'clear'",
-                VoiceSlotParam::Dynamics => "0..2 or 0%..200% (e.g. 80%, 1.2) · or 'clear'",
-                VoiceSlotParam::Feel => "0..0.45 or 0%..45% (e.g. 18%) · or 'clear'",
-            },
-            ParamAddress::Song { slot } | ParamAddress::Section { slot, .. } => match slot {
-                ConductorSlotParam::Tempo => "BPM (20..300, e.g. 128, 128bpm)",
-                ConductorSlotParam::Feel => "0..0.45 or 0%..45% (e.g. 18%)",
-            },
-        }
+    /// Human-readable accepted units hint for unified `ValueInput` exact entry.
+    pub(crate) fn param_units_hint(&self, address: ParamRef) -> &'static str {
+        self.doc
+            .project()
+            .param_spec_or_fallback(address)
+            .units_hint
     }
 
     /// Step a normalized parameter value (`0.0..=1.0`) by `dir` parameter-native fine/coarse
-    /// increments (e.g. ±1 / ±12 st on transpose, ±1 / ±10 BPM on tempo, ±1 / ±3 dB on fader,
-    /// integer steps on `RatchetCount`/`ArpRate`) and return the next clamped normalized value.
+    /// increments and return the next clamped normalized value.
     pub fn param_native_nudge_normalized(
         &self,
-        address: ParamAddress,
+        address: ParamRef,
         current_norm: f32,
         dir: i32,
         coarse: bool,
     ) -> f32 {
-        let mut norm = if current_norm.is_finite() {
-            current_norm.clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        if dir == 0 {
-            return norm;
-        }
-        let step_dir: i8 = if dir > 0 { 1 } else { -1 };
-        let steps = dir.unsigned_abs().min(64);
-
-        if let Some((rack_id, ip)) = address.as_voice() {
-            if let Some(patch) = self.voice_patch(rack_id) {
-                let mut voice = patch.clone();
-                let frames = self.total_frames_for_voice_param(rack_id, ip);
-                if voice.write_param_normalized(ip, norm, frames) {
-                    for _ in 0..steps {
-                        if voice.nudge_param(ip, step_dir, coarse, frames).is_err() {
-                            break;
-                        }
+        let frames = self.total_frames_for_param(address);
+        if address.is_frame_based()
+            || matches!(
+                address,
+                ParamRef::Module {
+                    param: ModuleParam::LoopMode,
+                    ..
+                }
+            )
+        {
+            if let Some((rack_id, ip)) = address.as_voice() {
+                if let Some(patch) = self.voice_patch(rack_id) {
+                    let norm = if current_norm.is_finite() {
+                        current_norm.clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    if dir == 0 {
+                        return norm;
                     }
-                    if let Some(next_norm) = voice.read_param_normalized(ip, frames) {
-                        return next_norm.clamp(0.0, 1.0);
+                    let step_dir: i8 = if dir > 0 { 1 } else { -1 };
+                    let steps = dir.unsigned_abs().min(64);
+                    let mut voice = patch.clone();
+                    if voice.write_param_normalized(ip, norm, frames) {
+                        for _ in 0..steps {
+                            if voice.nudge_param(ip, step_dir, coarse, frames).is_err() {
+                                break;
+                            }
+                        }
+                        if let Some(next_norm) = voice.read_param_normalized(ip, frames) {
+                            return next_norm.clamp(0.0, 1.0);
+                        }
                     }
                 }
             }
-            let delta = if coarse { 0.10 } else { 0.02 };
-            return (norm + dir as f32 * delta).clamp(0.0, 1.0);
         }
-
-        for _ in 0..steps {
-            norm = match address {
-                ParamAddress::Effect { device, param } => {
-                    if let Some((_, dev)) = self.effect(device) {
-                        let mut scratch = dev.clone();
-                        if scratch.write_normalized(param, norm).is_ok() {
-                            match scratch.nudge_native_with(
-                                param,
-                                step_dir,
-                                coarse,
-                                &self.assets.filter_grooves,
-                            ) {
-                                Ok(next_native) => param.normalize(next_native),
-                                Err(_) => break,
-                            }
-                        } else {
-                            break;
-                        }
-                    } else {
-                        break;
-                    }
-                }
-                ParamAddress::Out { param, .. } => match param {
-                    OutParam::Gain => {
-                        let cur = param.denormalize(norm);
-                        let delta_db = f32::from(step_dir) * if coarse { 3.0 } else { 1.0 };
-                        param.normalize(cadence_core::dsp::nudge_channel_gain_db(cur, delta_db))
-                    }
-                    OutParam::Pan => {
-                        let cur = param.denormalize(norm);
-                        let step_pct = if coarse { 10.0 } else { 1.0 };
-                        let next = (((cur * 100.0).round() + f32::from(step_dir) * step_pct)
-                            / 100.0)
-                            .clamp(-1.0, 1.0);
-                        param.normalize(next)
-                    }
-                },
-                ParamAddress::Send { .. } | ParamAddress::Macro { .. } => {
-                    let step_pct = if coarse { 5.0 } else { 1.0 };
-                    (((norm * 100.0).round() + f32::from(step_dir) * step_pct) / 100.0)
-                        .clamp(0.0, 1.0)
-                }
-                ParamAddress::RackMod {
-                    rack,
-                    modulator,
-                    param,
-                } => {
-                    if let Some(mut kind) = self
-                        .rack_ref(rack)
-                        .and_then(|r| r.modulator(modulator))
-                        .map(|m| m.kind)
-                    {
-                        if kind.write_normalized(param, norm)
-                            && kind.nudge_param(param, step_dir, coarse).is_ok()
-                        {
-                            kind.read_normalized(param).unwrap_or(norm)
-                        } else {
-                            break;
-                        }
-                    } else {
-                        break;
-                    }
-                }
-                ParamAddress::RackModLink { .. } => {
-                    let cur = cadence_core::mixer::RackModLink::denormalize_amount(norm);
-                    let step_pct = if coarse { 5.0 } else { 1.0 };
-                    let next = (((cur * 100.0).round() + f32::from(step_dir) * step_pct) / 100.0)
-                        .clamp(-1.0, 1.0);
-                    cadence_core::mixer::RackModLink::normalize_amount(next)
-                }
-                ParamAddress::Node { param, .. } => {
-                    let cur = param.denormalize(norm);
-                    param.normalize(param.nudge_native(cur, step_dir, coarse))
-                }
-                ParamAddress::Lane { slot, .. } | ParamAddress::Placement { slot, .. } => {
-                    let cur = slot.denormalize(norm);
-                    slot.normalize(slot.nudge_native(cur, step_dir, coarse))
-                }
-                ParamAddress::Song { slot } | ParamAddress::Section { slot, .. } => {
-                    let cur = slot.denormalize(norm);
-                    slot.normalize(slot.nudge_native(cur, step_dir, coarse))
-                }
-                ParamAddress::Rack { .. }
-                | ParamAddress::Zone { .. }
-                | ParamAddress::Module { .. }
-                | ParamAddress::Cable { .. } => unreachable!(),
-            };
-        }
-        norm.clamp(0.0, 1.0)
+        self.doc
+            .project()
+            .param_spec_or_fallback(address)
+            .nudge_normalized(
+                current_norm,
+                dir,
+                coarse,
+                frames,
+                &self.assets.filter_grooves,
+            )
     }
 
     /// Title, subtitle badge, and current display readout for unified `ValueInput` on `address`.
-    pub(crate) fn param_value_input_meta(&self, address: ParamAddress) -> (String, String, String) {
+    pub(crate) fn param_value_input_meta(&self, address: ParamRef) -> (String, String, String) {
         let full_label = self.param_label(address);
         let badge = Self::param_badge(address).to_string();
         let current = if let Some((rack_id, ip)) = address.as_voice() {
@@ -1032,15 +377,15 @@ impl App {
             self.read_param_native(address)
                 .map(|v| self.format_param(address, v))
                 .unwrap_or_else(|| match address {
-                    ParamAddress::Lane {
+                    ParamRef::Lane {
                         slot: VoiceSlotParam::Feel,
                         ..
                     }
-                    | ParamAddress::Placement {
+                    | ParamRef::Placement {
                         slot: VoiceSlotParam::Feel,
                         ..
                     }
-                    | ParamAddress::Section { .. } => "Inherited".into(),
+                    | ParamRef::Section { .. } => "Inherited".into(),
                     _ => "—".into(),
                 })
         };
@@ -1049,7 +394,7 @@ impl App {
 
     /// If `address` is bound to one or more Project Macros, return a concise status suffix
     /// naming the driving Macro(s) and the currently effective live value.
-    pub(crate) fn macro_override_status_suffix(&self, address: ParamAddress) -> Option<String> {
+    pub(crate) fn macro_override_status_suffix(&self, address: ParamRef) -> Option<String> {
         let labels = self.macro_modulator_labels(address);
         if labels.is_empty() {
             return None;
@@ -1073,7 +418,7 @@ impl App {
 
     /// Append Macro-override context to `self.status` after writing a base parameter that is
     /// currently held by one or more Project Macros.
-    pub(crate) fn append_macro_override_status(&mut self, address: ParamAddress) {
+    pub(crate) fn append_macro_override_status(&mut self, address: ParamRef) {
         if let Some(suffix) = self.macro_override_status_suffix(address) {
             self.status.push_str(&suffix);
         }
@@ -1088,7 +433,7 @@ impl App {
     /// Macro-override context to `self.status`.
     pub(crate) fn set_param_normalized_with_key(
         &mut self,
-        address: ParamAddress,
+        address: ParamRef,
         norm: f32,
         key: Option<document::CoalesceKey>,
     ) -> Result<Outcome> {
@@ -1116,8 +461,8 @@ impl App {
     /// and deduplicated Macro-override status suffixing with [`Self::set_param_normalized_with_key`].
     pub(crate) fn set_param_pair_normalized_with_key(
         &mut self,
-        a: (ParamAddress, f32),
-        b: (ParamAddress, f32),
+        a: (ParamRef, f32),
+        b: (ParamRef, f32),
         key: document::CoalesceKey,
     ) -> Result<Outcome> {
         let (addr_a, norm_a) = a;
@@ -1196,7 +541,7 @@ impl App {
             cadence_core::material::MAX_PROJECT_MACROS
         );
         let clamped = value.clamp(0.0, 1.0);
-        let target = ParamAddress::Macro { index };
+        let target = ParamRef::Macro { index };
         if self.doc.project().is_driven(target) || self.live.live_value(target).is_some() {
             return self.set_macro_by_hand(index, clamped, true);
         }
@@ -1206,10 +551,10 @@ impl App {
         }
     }
 
-    /// Nudge any `ParamAddress` (all 12 variants) by one fine/coarse step and commit cleanly.
+    /// Nudge any `ParamRef` (all 12 variants) by one fine/coarse step and commit cleanly.
     pub(crate) fn nudge_param(
         &mut self,
-        address: ParamAddress,
+        address: ParamRef,
         direction: i8,
         coarse: bool,
         coalesce: bool,
@@ -1230,232 +575,75 @@ impl App {
 
     fn nudge_param_inner(
         &mut self,
-        address: ParamAddress,
+        address: ParamRef,
         direction: i8,
         coarse: bool,
         coalesce: bool,
     ) -> Result<Outcome> {
-        if let Some((rack_id, ip)) = address.as_voice() {
-            let mut voice = self
-                .voice_patch(rack_id)
-                .context("Voice Rack missing")?
-                .clone();
-            let frames = self.total_frames_for_voice_param(rack_id, ip);
-            let next = voice.nudge_param(ip, direction, coarse, frames)?;
-            let label = self.describe_param(address, next);
-            return self.commit_param(address, next, label, coalesce);
+        if address.is_frame_based()
+            || matches!(
+                address,
+                ParamRef::Module {
+                    param: ModuleParam::LoopMode,
+                    ..
+                }
+            )
+        {
+            if let Some((rack_id, ip)) = address.as_voice() {
+                let mut voice = self
+                    .voice_patch(rack_id)
+                    .context("Voice Rack missing")?
+                    .clone();
+                let frames = self.total_frames_for_voice_param(rack_id, ip);
+                let next = voice.nudge_param(ip, direction, coarse, frames)?;
+                let label = self.describe_param(address, next);
+                return self.commit_param(address, next, label, coalesce);
+            }
         }
-        match address {
-            ParamAddress::Effect { device, param } => {
-                let dev = self.effect(device).context("Effect missing")?.1;
-                let next =
-                    dev.nudge_native_with(param, direction, coarse, &self.assets.filter_grooves)?;
-                let label = self.describe_param(address, next);
-                self.commit_param(address, next, label, coalesce)
-            }
-            ParamAddress::Out { rack, param } => {
-                let out = self.out_strip(rack).context("Rack missing")?;
-                let next = match param {
-                    OutParam::Gain => {
-                        let delta_db = f32::from(direction) * if coarse { 3.0 } else { 1.0 };
-                        cadence_core::dsp::nudge_channel_gain_db(out.gain, delta_db)
-                    }
-                    OutParam::Pan => {
-                        let step_pct = if coarse { 10.0 } else { 1.0 };
-                        (((out.pan * 100.0).round() + f32::from(direction) * step_pct) / 100.0)
-                            .clamp(-1.0, 1.0)
-                    }
-                };
-                let label = self.describe_param(address, next);
-                self.commit_param(address, next, label, coalesce)
-            }
-            ParamAddress::Send { .. } | ParamAddress::Macro { .. } => {
-                let step_pct = if coarse { 5.0 } else { 1.0 };
-                let cur = self.effective_base_native(address).unwrap_or(0.0);
-                let next = (((cur * 100.0).round() + f32::from(direction) * step_pct) / 100.0)
-                    .clamp(0.0, 1.0);
-                let label = self.describe_param(address, next);
-                self.commit_param(address, next, label, coalesce)
-            }
-            ParamAddress::RackMod {
-                rack,
-                modulator,
-                param,
-            } => {
-                let mut kind = self
-                    .rack_ref(rack)
-                    .and_then(|r| r.modulator(modulator))
-                    .context("Rack modulator missing")?
-                    .kind;
-                let next = kind.nudge_param(param, direction, coarse)?;
-                let label = self.describe_param(address, next);
-                self.commit_param(address, next, label, coalesce)
-            }
-            ParamAddress::RackModLink { .. } => {
-                let step_pct = if coarse { 5.0 } else { 1.0 };
-                let cur = self.effective_base_native(address).unwrap_or(0.0);
-                let next = (((cur * 100.0).round() + f32::from(direction) * step_pct) / 100.0)
-                    .clamp(-1.0, 1.0);
-                let label = self.describe_param(address, next);
-                self.commit_param(address, next, label, coalesce)
-            }
-            ParamAddress::Node { param, .. } => {
-                let cur = self
-                    .read_param_native(address)
-                    .context("Node or parameter missing")?;
-                let next = param.nudge_native(cur, direction, coarse);
-                let label = self.describe_param(address, next);
-                self.commit_param(address, next, label, coalesce)
-            }
-            ParamAddress::Lane { slot, .. } => {
-                let cur = self
-                    .effective_base_native(address)
-                    .context("Lane missing")?;
-                let next = slot.nudge_native(cur, direction, coarse);
-                let label = self.describe_param(address, next);
-                self.commit_param(address, next, label, coalesce)
-            }
-            ParamAddress::Placement { slot, .. } => {
-                let cur = self
-                    .effective_base_native(address)
-                    .context("Placement missing")?;
-                let next = slot.nudge_native(cur, direction, coarse);
-                let label = self.describe_param(address, next);
-                self.commit_param(address, next, label, coalesce)
-            }
-            ParamAddress::Song { slot } => {
-                let cur = self
-                    .effective_base_native(address)
-                    .unwrap_or_else(|| slot.bounds().0);
-                let next = slot.nudge_native(cur, direction, coarse);
-                let label = self.describe_param(address, next);
-                self.commit_param(address, next, label, coalesce)
-            }
-            ParamAddress::Section { slot, .. } => {
-                let cur = self
-                    .effective_base_native(address)
-                    .context("Section missing")?;
-                let next = slot.nudge_native(cur, direction, coarse);
-                let label = self.describe_param(address, next);
-                self.commit_param(address, next, label, coalesce)
-            }
-            ParamAddress::Rack { .. }
-            | ParamAddress::Zone { .. }
-            | ParamAddress::Module { .. }
-            | ParamAddress::Cable { .. } => unreachable!(),
-        }
+        let spec = self.editable_param_spec(address)?;
+        let cur = self
+            .effective_base_native(address)
+            .unwrap_or(spec.default_native);
+        let next = spec.nudge_native(cur, direction, coarse, &self.assets.filter_grooves);
+        let label = self.describe_param(address, next);
+        self.commit_param(address, next, label, coalesce)
     }
 
-    /// Authoritative default native value for any `ParamAddress` (all 12 variants), derived
-    /// directly from `cadence-core`.
-    pub(crate) fn default_param_native(&self, address: ParamAddress) -> Option<f32> {
-        match address {
-            ParamAddress::Rack { param, .. } => Some(param.default_native()),
-            ParamAddress::Zone { param, .. } => Some(param.default_native()),
-            ParamAddress::Module {
-                rack,
-                zone,
-                module,
-                param,
-            } => self
-                .voice_patch(rack)?
-                .zone(zone)?
-                .module(module)?
-                .kind
-                .tag()
-                .default_kind()
-                .read_native(param),
-            ParamAddress::Cable { rack, zone, cable } => {
-                let z = self.voice_patch(rack)?.zone(zone)?;
-                let c = z.cable(cable)?;
-                let to_kind = z.module(c.to_module)?.kind.tag();
-                Some(cadence_core::rack::cable_default_amount(to_kind, c.to_port))
-            }
-            ParamAddress::Effect { device, param } => {
-                let def = self.effect(device)?.1.kind.tag().default_device(0);
-                def.read_normalized(param).map(|n| param.denormalize(n))
-            }
-            ParamAddress::Out { param, .. } => {
-                let def = cadence_core::mixer::OutStrip::default();
-                Some(match param {
-                    OutParam::Gain => def.gain,
-                    OutParam::Pan => def.pan,
-                })
-            }
-            ParamAddress::Send { .. } | ParamAddress::Macro { .. } => Some(0.0),
-            ParamAddress::RackMod {
-                rack,
-                modulator,
-                param,
-            } => self
-                .rack_ref(rack)?
-                .modulator(modulator)?
-                .kind
-                .kind_tag()
-                .default_kind()
-                .read_native(param),
-            ParamAddress::RackModLink { .. } => Some(0.0),
-            ParamAddress::Node { param, .. } => Some(match param {
-                NodeParam::Transpose
-                | NodeParam::ShiftSteps
-                | NodeParam::DegreeOffset
-                | NodeParam::SwingAmount => 0.0,
-                NodeParam::Velocity
-                | NodeParam::ChanceProb
-                | NodeParam::RatchetCount
-                | NodeParam::ArpRate => 1.0,
-                NodeParam::RangeLow => 36.0,
-                NodeParam::RangeHigh => 84.0,
-                NodeParam::NotesVel => cadence_core::music::DEFAULT_VELOCITY,
-                NodeParam::NotesGate => cadence_core::music::DEFAULT_GATE,
-            }),
-            ParamAddress::Lane { slot, .. } | ParamAddress::Placement { slot, .. } => {
-                Some(match slot {
-                    VoiceSlotParam::Transpose => 0.0,
-                    VoiceSlotParam::Dynamics => 1.0,
-                    VoiceSlotParam::Feel => 0.0,
-                })
-            }
-            ParamAddress::Song { slot } => Some(match slot {
-                ConductorSlotParam::Tempo => Project::default().bpm as f32,
-                ConductorSlotParam::Feel => 0.0,
-            }),
-            ParamAddress::Section { slot, .. } => Some(match slot {
-                ConductorSlotParam::Tempo => self.doc.project().bpm as f32,
-                ConductorSlotParam::Feel => self.doc.project().feel.unwrap_or(0.0),
-            }),
-        }
+    /// Authoritative default native value for any [`ParamRef`], derived from [`ParamSpec`].
+    pub(crate) fn default_param_native(&self, address: ParamRef) -> Option<f32> {
+        self.editable_param_spec(address)
+            .ok()
+            .map(|spec| spec.default_native)
     }
 
     /// The normalized position (`0.0..=1.0`) of `native` on the control at `address`
-    /// (all 13 variants, honoring frame-based Sampler modules).
-    pub(crate) fn normalized_for_native(&self, address: ParamAddress, native: f32) -> Option<f32> {
-        if let Some((rack_id, ip)) = address.as_voice() {
-            let mut voice = self.voice_patch(rack_id)?.clone();
-            voice.write_param_native(ip, native).ok()?;
-            let frames = self.total_frames_for_voice_param(rack_id, ip);
-            return voice.read_param_normalized(ip, frames);
+    /// (honoring frame-based Sampler modules).
+    pub(crate) fn normalized_for_native(&self, address: ParamRef, native: f32) -> Option<f32> {
+        let frames = self.total_frames_for_param(address);
+        if address.is_frame_based() {
+            if let Some((rack_id, ip)) = address.as_voice() {
+                let mut voice = self.voice_patch(rack_id)?.clone();
+                voice.write_param_native(ip, native).ok()?;
+                return voice.read_param_normalized(ip, frames);
+            }
         }
-        if let ParamAddress::Effect { device, param } = address {
-            let mut device = self.effect(device)?.1.clone();
-            device.write_native(param, native).ok()?;
-            return device.read_normalized(param);
-        }
-        self.doc.project().normalize_param_native(address, native)
+        self.doc
+            .project()
+            .normalize_param_native_with_frames(address, native, frames)
     }
 
     /// Returns `Some(address)` when a direct modulation curve overwrites `address`'s written
     /// constant, so hand gestures ride its live value instead of writing an unheard constant.
     /// Direct `Out { Gain }` modulations multiply with the fader (`OutGainScale`)
     /// rather than replacing it, so the fader trim remains directly editable.
-    pub(crate) fn driven_target(&self, address: ParamAddress) -> Option<ParamAddress> {
+    pub(crate) fn driven_target(&self, address: ParamRef) -> Option<ParamRef> {
         (!address.is_out_gain() && self.doc.project().driver(address).is_some()).then_some(address)
     }
 
-    /// Reset any `ParamAddress` back to its authoritative default value (`0` or `Alt+Click`).
+    /// Reset any `ParamRef` back to its authoritative default value (`0` or `Alt+Click`).
     /// An address holding a live value is released back to its written/driven value instead.
     /// Optional inherited slots (`Lane { Feel }`, `Section { Tempo | Feel }`) clear back to `None`.
-    pub(crate) fn reset_param_default(&mut self, address: ParamAddress) -> Result<Outcome> {
+    pub(crate) fn reset_param_default(&mut self, address: ParamRef) -> Result<Outcome> {
         if self.live.live_value(address).is_some() {
             let name = self.param_label(address);
             if let Some(released) = self.release_live_value(address, &name)? {
@@ -1463,7 +651,7 @@ impl App {
             }
         }
         match address {
-            ParamAddress::Lane {
+            ParamRef::Lane {
                 lane,
                 slot: VoiceSlotParam::Feel,
             } => {
@@ -1475,7 +663,7 @@ impl App {
                 }
                 return Ok(Outcome::default());
             }
-            ParamAddress::Placement { placement, slot } => {
+            ParamRef::Placement { placement, slot } => {
                 let (lane, mut pl) = self.placement(placement).context("Placement missing")?;
                 let lane_id = lane.id;
                 if pl.voice.get_slot(slot).is_some() {
@@ -1485,7 +673,7 @@ impl App {
                 }
                 return Ok(Outcome::default());
             }
-            ParamAddress::Section { section, slot } => {
+            ParamRef::Section { section, slot } => {
                 let mut updated = self
                     .doc
                     .project()
@@ -1580,22 +768,22 @@ mod tests {
         let out_id = zone0.out_module().unwrap().id;
 
         for addr in [
-            ParamAddress::Rack {
+            ParamRef::Rack {
                 rack: rack_id,
                 param: RackParam::Pan,
             },
-            ParamAddress::Zone {
+            ParamRef::Zone {
                 rack: rack_id,
                 zone: zone0.id,
                 param: ZoneParam::Pan,
             },
-            ParamAddress::Module {
+            ParamRef::Module {
                 rack: rack_id,
                 zone: zone0.id,
                 module: out_id,
                 param: ModuleParam::Pan,
             },
-            ParamAddress::Out {
+            ParamRef::Out {
                 rack: RackRef::Rack(rack_id),
                 param: OutParam::Pan,
             },
@@ -1606,7 +794,7 @@ mod tests {
             assert!((app.parse_param_native(addr, "-0.5").unwrap() + 0.5).abs() < 1e-6);
         }
 
-        let rack_pan = ParamAddress::Rack {
+        let rack_pan = ParamRef::Rack {
             rack: rack_id,
             param: RackParam::Pan,
         };
@@ -1624,7 +812,7 @@ mod tests {
         })
         .unwrap();
         let delay_id = app.doc.project().master.chain.last().unwrap().id;
-        let delay_time = ParamAddress::Effect {
+        let delay_time = ParamRef::Effect {
             device: delay_id,
             param: EffectParam::Time,
         };
@@ -1661,21 +849,21 @@ mod tests {
             .id;
         let voice_id = app.doc.project().voice_racks().next().unwrap().id;
         assert_eq!(
-            app.read_param_normalized(ParamAddress::Send {
+            app.read_param_normalized(ParamRef::Send {
                 rack: RackRef::Rack(voice_id),
                 target: ret_id,
             }),
             Some(0.0)
         );
         assert_eq!(
-            app.read_param_normalized(ParamAddress::Send {
+            app.read_param_normalized(ParamRef::Send {
                 rack: RackRef::Rack(ret_id),
                 target: ret_id,
             }),
             None
         );
         assert_eq!(
-            app.read_param_normalized(ParamAddress::Send {
+            app.read_param_normalized(ParamRef::Send {
                 rack: RackRef::Master,
                 target: ret_id,
             }),
@@ -1686,7 +874,7 @@ mod tests {
     #[test]
     fn out_gain_exact_entry_parses_bare_numbers_as_db_and_reports_accurate_hint() {
         let app = App::new_in_memory(Project::demo(), "gain-ops.json".into()).unwrap();
-        let addr = ParamAddress::Out {
+        let addr = ParamRef::Out {
             rack: RackRef::Master,
             param: OutParam::Gain,
         };
@@ -1719,7 +907,7 @@ mod tests {
             .iter()
             .find(|r| r.role == RackRole::Return)
             .map_or(voice_id, |r| r.id);
-        let addr = ParamAddress::Send {
+        let addr = ParamRef::Send {
             rack: RackRef::Rack(voice_id),
             target: ret_id,
         };
@@ -1738,7 +926,7 @@ mod tests {
         let sec_id = app.doc.project().sections[1].id;
         let node_id = app.doc.project().nodes[4].id; // Bass notes (`NotesFromValues`)
 
-        let lane_tr = ParamAddress::Lane {
+        let lane_tr = ParamRef::Lane {
             lane: lane_id,
             slot: VoiceSlotParam::Transpose,
         };
@@ -1750,7 +938,7 @@ mod tests {
         let n12 = app.param_native_nudge_normalized(lane_tr, n0, 1, true);
         assert_eq!(VoiceSlotParam::Transpose.denormalize(n12), 12.0);
 
-        let song_tempo = ParamAddress::Song {
+        let song_tempo = ParamRef::Song {
             slot: ConductorSlotParam::Tempo,
         };
         let bpm0 = app.read_param_native(song_tempo).unwrap();
@@ -1760,7 +948,7 @@ mod tests {
         let tn10 = app.param_native_nudge_normalized(song_tempo, tn0, 1, true);
         assert!((ConductorSlotParam::Tempo.denormalize(tn10) - (bpm0 + 10.0)).abs() < 1e-4);
 
-        let sec_feel = ParamAddress::Section {
+        let sec_feel = ParamRef::Section {
             section: sec_id,
             slot: ConductorSlotParam::Feel,
         };
@@ -1771,7 +959,7 @@ mod tests {
         app.reset_param_default(sec_feel).unwrap();
         assert_eq!(app.read_param_native(sec_feel), None);
 
-        let deg_addr = ParamAddress::Node {
+        let deg_addr = ParamRef::Node {
             node: node_id,
             param: NodeParam::DegreeOffset,
         };
@@ -1786,11 +974,11 @@ mod tests {
     fn nudging_macro_bound_param_appends_driver_and_live_value_to_status() {
         let mut app = App::new_in_memory(Project::demo(), "macro-nudge.json".into()).unwrap();
         let rack_id = app.doc.project().voice_racks().next().unwrap().id;
-        let cutoff_addr = ParamAddress::Rack {
+        let cutoff_addr = ParamRef::Rack {
             rack: rack_id,
             param: RackParam::Cutoff,
         };
-        let gain_addr = ParamAddress::Rack {
+        let gain_addr = ParamRef::Rack {
             rack: rack_id,
             param: RackParam::Gain,
         };
@@ -1845,7 +1033,7 @@ mod tests {
         let mut app = App::new_in_memory(Project::demo(), "norm-write-spot.json".into()).unwrap();
         let rack_id = app.doc.project().voice_racks().next().unwrap().id;
         let rack_ref = RackRef::Rack(rack_id);
-        let gain_addr = ParamAddress::Out {
+        let gain_addr = ParamRef::Out {
             rack: rack_ref,
             param: OutParam::Gain,
         };
@@ -1881,7 +1069,7 @@ mod tests {
         assert!((app.read_param_normalized(gain_addr).unwrap() - initial).abs() < 1e-3);
 
         // Macro-bound parameter write appends macro override context to status.
-        let cutoff_addr = ParamAddress::Rack {
+        let cutoff_addr = ParamRef::Rack {
             rack: rack_id,
             param: RackParam::Cutoff,
         };
@@ -1906,7 +1094,7 @@ mod tests {
         );
 
         // Directly modulated parameter rides its live value without mutating base project.
-        let pan_addr = ParamAddress::Out {
+        let pan_addr = ParamRef::Out {
             rack: rack_ref,
             param: OutParam::Pan,
         };
@@ -2007,7 +1195,7 @@ mod tests {
         );
 
         // 1. LoopMode write clears `one_shot = false` and initializes `loop_end = total_frames`.
-        let loop_addr = ParamAddress::Module {
+        let loop_addr = ParamRef::Module {
             rack: 1,
             zone: 1,
             module: 1,
@@ -2023,7 +1211,7 @@ mod tests {
         assert_eq!(smp.loop_end, 2_400);
 
         // 2. EnvPattern scrub unlinks forked `env_node_id = None` and coalesces into 1 Undo step.
-        let pat_addr = ParamAddress::Effect {
+        let pat_addr = ParamRef::Effect {
             device: 50,
             param: EffectParam::EnvPattern,
         };
@@ -2045,7 +1233,7 @@ mod tests {
         let _ = rev_before;
 
         // 3. Song Feel -> 0% clears `project.feel = None`.
-        let feel_addr = ParamAddress::Song {
+        let feel_addr = ParamRef::Song {
             slot: ConductorSlotParam::Feel,
         };
         app.set_param_normalized_with_key(feel_addr, 0.0, None)

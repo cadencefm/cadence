@@ -4,7 +4,7 @@ use super::{BarMap, LiveTiming, MacroControl};
 use crate::mixer::{Duck, EffectDevice, EffectKind, OutStrip, Rack, RackRef, RackRole, RackSend};
 use crate::music::{EndRule, NoteEvent, StepChange, TimeSignature};
 use crate::params::{
-    AddressClass, ConductorSlotParam, NodeParam, ParamAddress, ValueMode, VoiceSlotParam,
+    AddressClass, ConductorSlotParam, NodeParam, ParamRef, ValueMode, VoiceSlotParam,
 };
 use crate::rack::{PanelPin, PatchCable, RackModule, RackPatch, RackZone};
 use anyhow::{bail, Result};
@@ -14,6 +14,8 @@ use std::ops::RangeInclusive;
 pub(super) const MAX_DERIVED_OFFSET: u32 = 1_048_576;
 
 pub const VERSION: u32 = 2;
+/// Default tempo (BPM) for a new empty [`Project`] and [`ConductorSlotParam::Tempo`] reset.
+pub const DEFAULT_PROJECT_BPM: f64 = 128.0;
 pub const MAX_BARS: usize = 2048;
 pub const MAX_NODES: usize = 4096;
 pub const MAX_LITERAL_STEPS: usize = 1024;
@@ -30,7 +32,7 @@ pub const MAX_SECTION_INSTANCES: usize = 1024;
 pub const MAX_TRANSACTION_EDITS: usize = 16_384;
 
 /// Bounds of scalar transform, voice, and conductor parameters shared by validation,
-/// `ParamAddress` normalization, and direct nudging.
+/// `ParamRef` normalization, and direct nudging.
 pub const TIME_SCALE_FACTOR: RangeInclusive<u16> = 1..=16;
 pub const SWING_AMOUNT: RangeInclusive<f32> = 0.0..=0.45;
 pub const RATCHET_COUNT: RangeInclusive<u8> = 1..=8;
@@ -40,8 +42,6 @@ pub const ARP_RATE: RangeInclusive<u8> = 1..=4;
 pub const TRANSPOSE_SEMITONES: RangeInclusive<i16> = -96..=96;
 pub const DEGREE_OFFSET: RangeInclusive<i16> = -63..=63;
 pub const VELOCITY_SCALE: RangeInclusive<f32> = 0.0..=2.0;
-pub const TEMPO_BPM: RangeInclusive<f64> =
-    crate::dsp::math::MIN_TEMPO_BPM..=crate::dsp::math::MAX_TEMPO_BPM;
 pub const SHIFT_STEPS: RangeInclusive<i32> = -64..=64;
 
 pub type Id = u64;
@@ -520,7 +520,7 @@ pub struct Section {
     #[serde(default, skip_serializing_if = "ConductorSlots::is_empty")]
     pub conductor: ConductorSlots,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub values: Vec<(ParamAddress, f32)>,
+    pub values: Vec<(ParamRef, f32)>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub node_overrides: Vec<(Id, Id)>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -703,7 +703,7 @@ pub struct SectionInstance {
     #[serde(default, skip_serializing_if = "ConductorSlots::is_empty")]
     pub conductor: ConductorSlots,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub values: Vec<(ParamAddress, f32)>,
+    pub values: Vec<(ParamRef, f32)>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub node_overrides: Vec<(Id, Id)>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -725,13 +725,13 @@ impl SectionInstance {
     }
 }
 
-/// Global value-curve modulation driving any automatable [`ParamAddress`].
+/// Global value-curve modulation driving any automatable [`ParamRef`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Modulation {
     pub id: Id,
     pub name: String,
-    pub target: ParamAddress,
+    pub target: ParamRef,
     pub node: Id,
 }
 
@@ -965,13 +965,13 @@ pub enum Edit {
     },
     SetSectionValue {
         section: Id,
-        address: ParamAddress,
+        address: ParamRef,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         value: Option<f32>,
     },
     SetInstanceValue {
         instance: Id,
-        address: ParamAddress,
+        address: ParamRef,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         value: Option<f32>,
     },
@@ -1040,7 +1040,7 @@ pub enum Edit {
         link: u16,
     },
     SetParam {
-        address: ParamAddress,
+        address: ParamRef,
         value: f32,
     },
     PutModulation {
@@ -1963,10 +1963,10 @@ impl Project {
     }
 
     /// Effective dispatch class of `address` in this project.
-    /// A `ParamAddress::Macro` classifies as `Score` if any of its bindings targets a
+    /// A `ParamRef::Macro` classifies as `Score` if any of its bindings targets a
     /// `Score` address, and `Sound` otherwise.
-    pub fn address_class(&self, address: ParamAddress) -> AddressClass {
-        if let ParamAddress::Macro { index } = address {
+    pub fn address_class(&self, address: ParamRef) -> AddressClass {
+        if let ParamRef::Macro { index } = address {
             if let Some(mac) = self.macro_control(index) {
                 if mac
                     .bindings
@@ -2173,7 +2173,7 @@ mod tests {
         sec.conductor.tempo = Some(128.0);
         sec.conductor.feel = Some(0.0);
         sec.values.push((
-            ParamAddress::Node {
+            ParamRef::Node {
                 node: 7,
                 param: NodeParam::ArpRate,
             },
@@ -2184,7 +2184,7 @@ mod tests {
 
         let edit = Edit::SetSectionValue {
             section: 30,
-            address: ParamAddress::Lane {
+            address: ParamRef::Lane {
                 lane: 3,
                 slot: VoiceSlotParam::Dynamics,
             },

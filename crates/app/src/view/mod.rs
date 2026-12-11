@@ -49,7 +49,7 @@ pub use cadence_core::music::{
     midi_note_str, midi_note_str_in_key, NeoRiemannianOp, MIDI_NOTE_NAMES, MIDI_NOTE_NAMES_FLAT,
     MIDI_NOTE_NAMES_SHARP,
 };
-pub use cadence_core::params::{NodeParam, ParamAddress};
+pub use cadence_core::params::{NodeParam, ParamRef};
 pub use cadence_core::playback::PlaybackUse;
 pub use cadence_core::rack::{ModuleKindTag, ModuleParam, SampleLoopMode};
 pub use cadence_core::runtime::{
@@ -98,6 +98,23 @@ pub use pattern::{
 };
 pub use sample::{SampleDeckView, SampleRecordMonitorView, SampleSliceView};
 pub use take::{TakeBarSummary, TakeDeckView, TakeEventMarker};
+
+/// Shared safe sample rate for visual frequency/time response curves (`>= 8 kHz`, fallback 48 kHz).
+#[inline]
+pub(crate) fn effective_visual_sr(sample_rate: u32) -> f64 {
+    if sample_rate < 8_000 {
+        48_000.0
+    } else {
+        cadence_core::dsp::sanitize_sample_rate(f64::from(sample_rate))
+    }
+}
+
+/// Shared Nyquist-safe high frequency bound (`2 kHz..=20 kHz`) for Bode/EQ/filter visual curves.
+#[inline]
+pub(crate) fn visual_freq_high_hz(sr: f64) -> f32 {
+    let sr = cadence_core::dsp::sanitize_sample_rate(sr);
+    (sr * cadence_core::dsp::NYQUIST_SAFE_RATIO).clamp(2_000.0, 20_000.0) as f32
+}
 
 /// Semantic UI modality driving deck border / halo shader styling.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -849,7 +866,7 @@ impl App {
                 .iter()
                 .filter(|mc| {
                     self.project()
-                        .is_driven(cadence_core::params::ParamAddress::Macro { index: mc.index })
+                        .is_driven(cadence_core::params::ParamRef::Macro { index: mc.index })
                 })
                 .count(),
             live_values: self.live.live_values().len(),

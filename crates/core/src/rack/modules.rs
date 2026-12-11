@@ -1648,10 +1648,32 @@ pub fn denormalize_cable_amount(target_kind: ModuleKindTag, to_port: InPort, nor
     (lo + n * (hi - lo)).clamp(lo, hi)
 }
 
+pub const fn cable_units_hint(to_port: InPort) -> &'static str {
+    match to_port {
+        InPort::PitchCv => "semitones (e.g. +12st, -24st, 0)",
+        InPort::In => "0..2 or 0%..200% (e.g. 1.0, 100%)",
+        InPort::Cv => "attenuverter (-200%..+200% or octaves)",
+        InPort::FmIn | InPort::PwCv | InPort::TrigIn => "depth (-100%..+100% or 0..1)",
+    }
+}
+
 pub fn format_cable_amount(target_kind: ModuleKindTag, to_port: InPort, amount: f32) -> String {
     match cable_amount_unit(target_kind, to_port) {
         Unit::Semitones => format!("{amount:+.1} st"),
         Unit::Octaves => format!("{amount:+.2} oct"),
+        Unit::Percent => format!("{:+.0}%", amount * 100.0),
+        _ => format!("{amount:+.2}"),
+    }
+}
+
+pub fn format_compact_cable_amount(
+    target_kind: ModuleKindTag,
+    to_port: InPort,
+    amount: f32,
+) -> String {
+    match cable_amount_unit(target_kind, to_port) {
+        Unit::Semitones => crate::params::format_compact_semitones(amount),
+        Unit::Octaves => crate::params::format_compact_octaves(amount),
         Unit::Percent => format!("{:+.0}%", amount * 100.0),
         _ => format!("{amount:+.2}"),
     }

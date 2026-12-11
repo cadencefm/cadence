@@ -14,7 +14,7 @@ use cadence_app::{
 use cadence_core::material::{Edit, NodeBody, Project};
 use cadence_core::mixer::{EffectKind, EffectParam, OutParam, RackRef};
 use cadence_core::music::{NoteEvent, StepChange};
-use cadence_core::params::ParamAddress;
+use cadence_core::params::ParamRef;
 use cadence_core::presets::PresetCatalog;
 use cadence_core::runtime::AudioSnapshot;
 use std::path::PathBuf;
@@ -166,15 +166,15 @@ fn unified_edge_and_page_navigation_across_graph_take_macros_song_props_and_over
     // 3. Macros deck: pointer macro/binding selection & wheel scrolling pan `macro_binding_scroll` without clearing selection!
     let saw_id = app.project().voice_racks().next().unwrap().id;
     let saw_ref = RackRef::Rack(saw_id);
-    let addr0 = ParamAddress::Out {
+    let addr0 = ParamRef::Out {
         rack: saw_ref,
         param: OutParam::Gain,
     };
-    let addr1 = ParamAddress::Out {
+    let addr1 = ParamRef::Out {
         rack: saw_ref,
         param: OutParam::Pan,
     };
-    let addr2 = ParamAddress::Rack {
+    let addr2 = ParamRef::Rack {
         rack: saw_id,
         param: cadence_core::rack::RackParam::Gain,
     };
@@ -382,7 +382,7 @@ fn palette_discard_take_and_bounce_and_x_confirm_guards_on_section_and_effect() 
         .id;
     app.apply(Action::BindMacro {
         index: 0,
-        target: ParamAddress::Effect {
+        target: ParamRef::Effect {
             device: delay_id,
             param: EffectParam::Mix,
         },
@@ -918,7 +918,7 @@ fn controller_lifecycle_guards_song_props_live_ride_and_modal_modifier_isolation
         })
         .unwrap()
         .id;
-    let tempo_addr = ParamAddress::Song {
+    let tempo_addr = ParamRef::Song {
         slot: ConductorSlotParam::Tempo,
     };
     app.apply(Action::AddModulation {
@@ -1023,7 +1023,7 @@ fn midi_learn_escape_cancels_with_oled_feedback_in_studio() {
     let rack0 = RackRef::Rack(app.project().racks[0].id);
     app.apply_pointer_op(PointerOp::OpenRadial {
         target: cadence_app::RadialTarget::FocusedParam {
-            address: ParamAddress::Out {
+            address: ParamRef::Out {
                 rack: rack0,
                 param: OutParam::Gain,
             },

@@ -15,7 +15,7 @@ use cadence_core::material::{
     ValueUnit, VoiceSlots,
 };
 use cadence_core::music::{cycle_scale, ChordTone, NoteEvent, Pitch, StepChange};
-use cadence_core::params::{ParamAddress, ValueMode};
+use cadence_core::params::{ParamRef, ValueMode};
 use cadence_core::presets::{InstrumentPreset, PresetCatalog};
 use cadence_core::rack::{ModuleKind, ModuleParam, RackPatch, RackTemplate};
 use cadence_core::runtime::AudioSnapshot;
@@ -413,7 +413,7 @@ fn gpu_renders_patterns_edit_mode_jam_and_overlays() {
             .position(|c| {
                 matches!(
                     c.target,
-                    ControlTarget::Param(ParamAddress::Module {
+                    ControlTarget::Param(ParamRef::Module {
                         param: ModuleParam::Cutoff,
                         ..
                     })
@@ -1094,7 +1094,7 @@ fn gpu_renders_capsule_radial_tether_sculpt_petals_bind_subring_and_leaders() {
 
         let rack_id = app.project().racks[0].id;
         let rack = cadence_core::mixer::RackRef::Rack(rack_id);
-        let gain_addr = ParamAddress::Out {
+        let gain_addr = ParamRef::Out {
             rack,
             param: cadence_core::mixer::OutParam::Gain,
         };
@@ -1120,7 +1120,7 @@ fn gpu_renders_capsule_radial_tether_sculpt_petals_bind_subring_and_leaders() {
             .map(|r| r.id)
         {
             app.apply(Action::SetParam {
-                address: ParamAddress::Send {
+                address: ParamRef::Send {
                     rack,
                     target: ret_id,
                 },

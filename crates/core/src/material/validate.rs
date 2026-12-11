@@ -8,9 +8,9 @@ use super::{
     MAX_SECTION_INSTANCES, MAX_STEPS_PER_BAR, RATCHET_COUNT, SHIFT_STEPS, SWING_AMOUNT,
     TIME_SCALE_FACTOR, TRANSPOSE_SEMITONES, VELOCITY_SCALE, VERSION,
 };
-use crate::mixer::{validate_rack_graph, EffectKind, OutParam, Rack, RackRef, RackRole, MAX_RACKS};
+use crate::mixer::{validate_rack_graph, EffectKind, Rack, RackRef, RackRole, MAX_RACKS};
 use crate::music::{self, StepChange, StepCondition};
-use crate::params::{ParamAddress, ValueMode};
+use crate::params::{ParamRef, ValueMode};
 use anyhow::{ensure, Context, Result};
 use std::collections::{HashMap, HashSet};
 
@@ -21,7 +21,7 @@ impl Project {
     /// Validate that `address` names an existing entity and an automatable parameter
     /// across all Sound (`Rack`, `Zone`, `Module`, `Cable`, `Out`, `Send`, `Effect`),
     /// Score (`Node`, `Lane`, `Song`, `Section`), and `Macro` addresses.
-    pub fn validate_address(&self, address: ParamAddress) -> Result<()> {
+    pub fn validate_address(&self, address: ParamRef) -> Result<()> {
         if let Some((rack_id, param)) = address.as_voice() {
             let rack = self
                 .voice_rack(rack_id)
@@ -29,10 +29,10 @@ impl Project {
             return rack.validate_voice_param(param);
         }
         match address {
-            ParamAddress::Out { rack, .. } => {
+            ParamRef::Out { rack, .. } => {
                 ensure!(self.rack_ref(rack).is_some(), "Target rack is missing");
             }
-            ParamAddress::Send { rack, target } => {
+            ParamRef::Send { rack, target } => {
                 ensure!(
                     matches!(
                         rack,
@@ -47,14 +47,14 @@ impl Project {
                     "Send target must be an existing Return Rack"
                 );
             }
-            ParamAddress::Effect { device, param } => {
+            ParamRef::Effect { device, param } => {
                 ensure!(
                     self.device(device)
                         .is_some_and(|(_, d)| d.read_normalized(param).is_some()),
                     "Target effect device or parameter is missing"
                 );
             }
-            ParamAddress::RackMod {
+            ParamRef::RackMod {
                 rack,
                 modulator,
                 param,
@@ -70,20 +70,20 @@ impl Project {
                     param.label()
                 );
             }
-            ParamAddress::RackModLink { rack, link } => {
+            ParamRef::RackModLink { rack, link } => {
                 ensure!(
                     self.rack_ref(rack).and_then(|r| r.mod_link(link)).is_some(),
                     "Target rack mod link is missing"
                 );
             }
-            ParamAddress::Macro { index } => {
+            ParamRef::Macro { index } => {
                 ensure!(
                     usize::from(index) < MAX_PROJECT_MACROS && self.macro_control(index).is_some(),
                     "Target Macro {} does not exist",
                     usize::from(index) + 1
                 );
             }
-            ParamAddress::Node { node, param } => {
+            ParamRef::Node { node, param } => {
                 let target = self
                     .node(node)
                     .with_context(|| format!("Target node {node} is missing"))?;
@@ -94,118 +94,35 @@ impl Project {
                     param.label()
                 );
             }
-            ParamAddress::Lane { lane, .. } => {
+            ParamRef::Lane { lane, .. } => {
                 ensure!(self.lane(lane).is_some(), "Target lane {lane} is missing");
             }
-            ParamAddress::Placement { placement, .. } => {
+            ParamRef::Placement { placement, .. } => {
                 ensure!(
                     self.any_placement(placement).is_some(),
                     "Target placement {placement} is missing"
                 );
             }
-            ParamAddress::Song { .. } => {}
-            ParamAddress::Section { section, .. } => {
+            ParamRef::Song { .. } => {}
+            ParamRef::Section { section, .. } => {
                 ensure!(
                     self.section(section).is_some(),
                     "Target section {section} is missing"
                 );
             }
-            ParamAddress::Rack { .. }
-            | ParamAddress::Zone { .. }
-            | ParamAddress::Module { .. }
-            | ParamAddress::Cable { .. } => unreachable!(),
+            ParamRef::Rack { .. }
+            | ParamRef::Zone { .. }
+            | ParamRef::Module { .. }
+            | ParamRef::Cable { .. } => unreachable!(),
         }
         Ok(())
     }
 
     /// Validate that `value` is finite and within the native domain of `address`.
-    pub(super) fn validate_param_native_value(
-        &self,
-        address: ParamAddress,
-        value: f32,
-    ) -> Result<()> {
-        match address {
-            ParamAddress::Rack { param, .. } => {
-                let (lo, hi) = param.range();
-                ensure!(
-                    value.is_finite() && (lo..=hi).contains(&value),
-                    "Rack {} must be finite and within {lo}..={hi}",
-                    param.label()
-                );
-            }
-            ParamAddress::Zone { param, .. } => {
-                let (lo, hi) = param.range();
-                ensure!(
-                    value.is_finite() && (lo..=hi).contains(&value),
-                    "Zone {} must be finite and within {lo}..={hi}",
-                    param.label()
-                );
-            }
-            ParamAddress::Module { param, .. } => param.validate_native(value)?,
-            ParamAddress::Cable { rack, zone, cable } => {
-                let r = self
-                    .voice_rack(rack)
-                    .context("Cable voice rack is missing")?;
-                let z = r
-                    .voice
-                    .as_ref()
-                    .and_then(|v| v.zone(zone))
-                    .with_context(|| format!("Zone z{zone} does not exist"))?;
-                let c = z
-                    .cable(cable)
-                    .with_context(|| format!("Cable c{cable} does not exist"))?;
-                let to_kind = z
-                    .module(c.to_module)
-                    .context("Cable target module is missing")?
-                    .kind
-                    .tag();
-                let (lo, hi) = crate::rack::modules::cable_amount_range(to_kind, c.to_port);
-                ensure!(
-                    value.is_finite() && (lo..=hi).contains(&value),
-                    "Cable c{cable} amount must be finite and within {lo}..={hi}"
-                );
-            }
-            ParamAddress::Out { param, .. } => match param {
-                OutParam::Gain => ensure!(
-                    value.is_finite() && (0.0..=crate::dsp::MAX_CHANNEL_GAIN).contains(&value),
-                    "Out gain must be finite and within 0..={}",
-                    crate::dsp::MAX_CHANNEL_GAIN
-                ),
-                OutParam::Pan => ensure!(
-                    value.is_finite() && (-1.0..=1.0).contains(&value),
-                    "Out pan must be finite and within -1..=1"
-                ),
-            },
-            ParamAddress::Send { .. } => ensure!(
-                value.is_finite() && (0.0..=1.0).contains(&value),
-                "Send amount must be finite and within 0..=1"
-            ),
-            ParamAddress::Effect { param, .. } => {
-                let (lo, hi) = param.range();
-                ensure!(
-                    value.is_finite() && (lo..=hi).contains(&value),
-                    "Effect {} must be finite and within {lo}..={hi}",
-                    param.label()
-                );
-            }
-            ParamAddress::RackMod { param, .. } => param.validate_native(value)?,
-            ParamAddress::RackModLink { .. } => ensure!(
-                value.is_finite() && (-1.0..=1.0).contains(&value),
-                "Rack mod link depth must be finite and within -1..=1"
-            ),
-            ParamAddress::Macro { .. } => ensure!(
-                value.is_finite() && (0.0..=1.0).contains(&value),
-                "Macro value must be finite and within 0..=1"
-            ),
-            ParamAddress::Node { param, .. } => param.validate_native(value)?,
-            ParamAddress::Lane { slot, .. } | ParamAddress::Placement { slot, .. } => {
-                slot.validate_native(value)?
-            }
-            ParamAddress::Song { slot } | ParamAddress::Section { slot, .. } => {
-                slot.validate_native(value)?
-            }
-        }
-        Ok(())
+    pub(super) fn validate_param_native_value(&self, address: ParamRef, value: f32) -> Result<()> {
+        self.param_spec(address)
+            .context("Parameter address does not exist")?
+            .validate_native(value)
     }
 
     pub fn dependencies(&self, id: Id) -> Result<Vec<Id>> {
@@ -993,7 +910,7 @@ impl Project {
                 );
                 for binding in &mac.bindings {
                     ensure!(
-                        !matches!(binding.target, ParamAddress::Macro { .. }),
+                        !matches!(binding.target, ParamRef::Macro { .. }),
                         "Macro {} cannot bind to another Macro",
                         mac.index + 1
                     );
@@ -1128,7 +1045,7 @@ impl Project {
         Ok(())
     }
 
-    fn validate_pinned_values(&self, values: &[(ParamAddress, f32)], owner: &str) -> Result<()> {
+    fn validate_pinned_values(&self, values: &[(ParamRef, f32)], owner: &str) -> Result<()> {
         let mut seen = HashSet::with_capacity(values.len());
         for &(address, value) in values {
             ensure!(

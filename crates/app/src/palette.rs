@@ -345,7 +345,7 @@ impl App {
         }));
     }
 
-    fn focused_live_value_target(&self) -> Option<ParamAddress> {
+    fn focused_live_value_target(&self) -> Option<ParamRef> {
         if let Some(ControlTarget::Param(addr)) = self.selected_control().map(|c| c.target) {
             if self.live.live_value(addr).is_some() {
                 return Some(addr);
@@ -1473,7 +1473,7 @@ impl App {
                 let RackRef::Rack(id) = target else {
                     bail!("Master rack cannot be renamed");
                 };
-                self.begin_rename_entity(value_editor::RenameEntity::Rack(id))
+                self.begin_rename_entity(EntityRef::Rack(RackRef::Rack(id)))
             }
             PaletteAction::DeleteRack => {
                 let target = match self.detail {
@@ -1497,11 +1497,11 @@ impl App {
                     }),
                 }
                 .context("Select or open an effect to rename")?;
-                self.begin_rename_entity(value_editor::RenameEntity::Effect(id))
+                self.begin_rename_entity(EntityRef::Effect(id))
             }
             PaletteAction::RenameNode => {
                 let id = self.selected_node.context("Select a node to rename")?;
-                self.begin_rename_entity(value_editor::RenameEntity::Node(id))
+                self.begin_rename_entity(EntityRef::Node(id))
             }
             PaletteAction::RenameLane => {
                 let id = match self.detail {
@@ -1509,7 +1509,7 @@ impl App {
                     _ => self.selected_lane,
                 }
                 .context("Select a lane to rename")?;
-                self.begin_rename_entity(value_editor::RenameEntity::Lane(id))
+                self.begin_rename_entity(EntityRef::Lane(id))
             }
             PaletteAction::ReloadSamples => self.apply(Action::ReloadSamples),
             PaletteAction::ReloadPresets => {
@@ -1716,10 +1716,9 @@ impl App {
                 self.begin_wrap_velocity(site)
             }
             PaletteAction::SetSectionConductor(section, slot) => match section {
-                Some(section) => self.begin_param_value_input(
-                    ParamAddress::Section { section, slot },
-                    String::new(),
-                ),
+                Some(section) => {
+                    self.begin_param_value_input(ParamRef::Section { section, slot }, String::new())
+                }
                 None => self.open_section_conductor_slot_picker(slot),
             },
             PaletteAction::SetSongTimeSignature => {

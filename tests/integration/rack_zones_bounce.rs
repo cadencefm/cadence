@@ -12,7 +12,7 @@ use cadence_core::material::{
 };
 use cadence_core::mixer::{Rack, RackRef, RackRole};
 use cadence_core::music::{NoteEvent, Pitch};
-use cadence_core::params::{InstrumentParam, ParamAddress, ZoneParam};
+use cadence_core::params::{InstrumentParam, ParamRef, ZoneParam};
 use cadence_core::rack::{drum_midi, module_sample_key, ModuleKind, ModuleParam, RackTemplate};
 use cadence_core::sampler::SampleLoopMode;
 use cadence_engine::audio::{render_measure_report, render_schedule_pcm};
@@ -134,7 +134,7 @@ fn rack_zone_navigation_controls_direct_edit_and_undo_redo() {
     // Adjust Zone Gain (+2.0 dB), Zone Pan (+0.10), Choke Group (None -> Group 1).
     let zone0_id = app.voice_patch(kit_id).unwrap().zones[0].id;
     app.apply(Action::SetParam {
-        address: ParamAddress::Zone {
+        address: ParamRef::Zone {
             rack: kit_id,
             zone: zone0_id,
             param: ZoneParam::Gain,
@@ -143,7 +143,7 @@ fn rack_zone_navigation_controls_direct_edit_and_undo_redo() {
     })
     .unwrap();
     app.apply(Action::SetParam {
-        address: ParamAddress::Zone {
+        address: ParamRef::Zone {
             rack: kit_id,
             zone: zone0_id,
             param: ZoneParam::Pan,
@@ -165,7 +165,7 @@ fn rack_zone_navigation_controls_direct_edit_and_undo_redo() {
         .iter()
         .find_map(|c| match c.target {
             ControlTarget::Param(
-                addr @ ParamAddress::Module {
+                addr @ ParamRef::Module {
                     param: ModuleParam::Tune,
                     ..
                 },
@@ -295,7 +295,7 @@ fn rack_zone_sample_loading_params_and_audio_effect() {
         .unwrap();
     audio_app
         .apply(Action::SetParam {
-            address: ParamAddress::Zone {
+            address: ParamRef::Zone {
                 rack: 2,
                 zone: bd_zone_id,
                 param: ZoneParam::Pan,
@@ -305,7 +305,7 @@ fn rack_zone_sample_loading_params_and_audio_effect() {
         .unwrap();
     audio_app
         .apply(Action::SetParam {
-            address: ParamAddress::Module {
+            address: ParamRef::Module {
                 rack: 2,
                 zone: bd_zone_id,
                 module: bd_mod_id,
@@ -359,21 +359,21 @@ fn rack_zone_sample_loading_params_and_audio_effect() {
     let smp_controls = audio_app.control_descriptors();
     assert!(smp_controls.iter().any(|c| matches!(
         c.target,
-        ControlTarget::Param(ParamAddress::Module {
+        ControlTarget::Param(ParamRef::Module {
             param: ModuleParam::CoarseTune,
             ..
         })
     )));
     assert!(smp_controls.iter().any(|c| matches!(
         c.target,
-        ControlTarget::Param(ParamAddress::Module {
+        ControlTarget::Param(ParamRef::Module {
             param: ModuleParam::LoopMode,
             ..
         })
     )));
     audio_app
         .apply(Action::SetParam {
-            address: ParamAddress::Module {
+            address: ParamRef::Module {
                 rack: 2,
                 zone: bd_zone_id,
                 module: bd_mod_id,
@@ -389,7 +389,7 @@ fn rack_zone_sample_loading_params_and_audio_effect() {
     };
     audio_app
         .apply(Action::SetParam {
-            address: ParamAddress::from_voice(2, loop_param),
+            address: ParamRef::from_voice(2, loop_param),
             value: SampleLoopMode::Forward.to_index() as f32,
         })
         .unwrap();
@@ -405,7 +405,7 @@ fn rack_zone_sample_loading_params_and_audio_effect() {
     // Reset loop mode to Off and render sampled zone audio; verify non-silent & distinct!
     audio_app
         .apply(Action::SetParam {
-            address: ParamAddress::from_voice(2, loop_param),
+            address: ParamRef::from_voice(2, loop_param),
             value: SampleLoopMode::Off.to_index() as f32,
         })
         .unwrap();
@@ -698,7 +698,7 @@ fn sampler_source_row_and_rack_zone_sample_open_sample_browser() {
     })
     .unwrap();
     app.apply(Action::SetParam {
-        address: ParamAddress::Zone {
+        address: ParamRef::Zone {
             rack: kit_id,
             zone: bd_zone_id,
             param: ZoneParam::Gain,
@@ -707,7 +707,7 @@ fn sampler_source_row_and_rack_zone_sample_open_sample_browser() {
     })
     .unwrap();
     app.apply(Action::SetParam {
-        address: ParamAddress::Zone {
+        address: ParamRef::Zone {
             rack: kit_id,
             zone: bd_zone_id,
             param: ZoneParam::Pan,
@@ -817,7 +817,7 @@ fn rack_zone_repeat_nudges_coalesce_without_sample_resync() {
         .position(|c| c.group == "ZONE" && c.label.eq_ignore_ascii_case("Zone Gain"))
         .expect("zone gain control");
     let zone_id = app.voice_patch(kit_id).unwrap().zones[0].id;
-    let gain_addr = cadence_core::params::ParamAddress::Zone {
+    let gain_addr = cadence_core::params::ParamRef::Zone {
         rack: kit_id,
         zone: zone_id,
         param: cadence_core::rack::ZoneParam::Gain,

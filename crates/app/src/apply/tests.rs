@@ -33,11 +33,11 @@ fn typed_actions_round_trip_through_json_without_loss() {
         Action::KeepOverride { lane: None },
         Action::KeepOverride { lane: Some(3) },
         Action::KeepLiveValue {
-            target: ParamAddress::Macro { index: 0 },
+            target: ParamRef::Macro { index: 0 },
             flatten: false,
         },
         Action::KeepLiveValue {
-            target: ParamAddress::Song {
+            target: ParamRef::Song {
                 slot: ConductorSlotParam::Tempo,
             },
             flatten: true,
@@ -138,7 +138,7 @@ fn typed_actions_round_trip_through_json_without_loss() {
         },
         Action::SetSectionValue {
             section: 11,
-            address: ParamAddress::Macro { index: 1 },
+            address: ParamRef::Macro { index: 1 },
             value: Some(0.75),
         },
         Action::SetInstanceConductor {
@@ -153,7 +153,7 @@ fn typed_actions_round_trip_through_json_without_loss() {
         },
         Action::SetInstanceValue {
             instance: 20,
-            address: ParamAddress::Macro { index: 2 },
+            address: ParamRef::Macro { index: 2 },
             value: None,
         },
         Action::SetSectionNodeOverride {

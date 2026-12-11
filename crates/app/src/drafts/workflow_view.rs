@@ -13,7 +13,7 @@ use cadence_core::macros::{MacroControl, MAX_PROJECT_MACROS};
 use cadence_core::material::{NodeType, PhaseMode, Project, ValueUnit};
 use cadence_core::mixer::{OutParam, RackRef, RackRole, MAX_CHAIN_EFFECTS};
 use cadence_core::music::{note_name, scale_label};
-use cadence_core::params::{ConductorSlotParam, ParamAddress, VoiceSlotParam};
+use cadence_core::params::{ConductorSlotParam, ParamRef, VoiceSlotParam};
 use cadence_core::rack::{RackParam, RackTemplate, ZoneParam};
 
 fn candidate_query_rank(candidate: &Candidate, query: &str) -> u8 {
@@ -726,7 +726,7 @@ impl WorkflowDraft {
                                                 label: format!("Rack · {}", p.label()),
                                                 detail: format!("{} · {}", p.module(), p.name()),
                                             },
-                                            choice: Choice::ModTarget(ParamAddress::Rack {
+                                            choice: Choice::ModTarget(ParamRef::Rack {
                                                 rack: rack_id,
                                                 param: p,
                                             }),
@@ -755,7 +755,7 @@ impl WorkflowDraft {
                                                     label,
                                                     detail: format!("z{} · {}", zone.id, zp.name()),
                                                 },
-                                                choice: Choice::ModTarget(ParamAddress::Zone {
+                                                choice: Choice::ModTarget(ParamRef::Zone {
                                                     rack: rack_id,
                                                     zone: zone.id,
                                                     param: zp,
@@ -788,14 +788,12 @@ impl WorkflowDraft {
                                                             mp.name()
                                                         ),
                                                     },
-                                                    choice: Choice::ModTarget(
-                                                        ParamAddress::Module {
-                                                            rack: rack_id,
-                                                            zone: zone.id,
-                                                            module: m.id,
-                                                            param: mp,
-                                                        },
-                                                    ),
+                                                    choice: Choice::ModTarget(ParamRef::Module {
+                                                        rack: rack_id,
+                                                        zone: zone.id,
+                                                        module: m.id,
+                                                        param: mp,
+                                                    }),
                                                 });
                                             }
                                         }
@@ -819,7 +817,7 @@ impl WorkflowDraft {
                                                     ),
                                                     detail: format!("z{} attenuverter", zone.id),
                                                 },
-                                                choice: Choice::ModTarget(ParamAddress::Cable {
+                                                choice: Choice::ModTarget(ParamRef::Cable {
                                                     rack: rack_id,
                                                     zone: zone.id,
                                                     cable: c.id,
@@ -838,7 +836,7 @@ impl WorkflowDraft {
                                             rack_obj.name
                                         ),
                                     },
-                                    choice: Choice::ModTarget(ParamAddress::Out {
+                                    choice: Choice::ModTarget(ParamRef::Out {
                                         rack: rack_ref,
                                         param: OutParam::Gain,
                                     }),
@@ -850,7 +848,7 @@ impl WorkflowDraft {
                                         label: "Out · Pan".into(),
                                         detail: format!("{} stereo balance", rack_obj.name),
                                     },
-                                    choice: Choice::ModTarget(ParamAddress::Out {
+                                    choice: Choice::ModTarget(ParamRef::Out {
                                         rack: rack_ref,
                                         param: OutParam::Pan,
                                     }),
@@ -869,7 +867,7 @@ impl WorkflowDraft {
                                                     ret.id
                                                 ),
                                             },
-                                            choice: Choice::ModTarget(ParamAddress::Send {
+                                            choice: Choice::ModTarget(ParamRef::Send {
                                                 rack: rack_ref,
                                                 target: ret.id,
                                             }),
@@ -888,7 +886,7 @@ impl WorkflowDraft {
                                             label: ep.label().into(),
                                             detail: format!("{} · {}", dev.name, ep.name()),
                                         },
-                                        choice: Choice::ModTarget(ParamAddress::Effect {
+                                        choice: Choice::ModTarget(ParamRef::Effect {
                                             device: dev_id,
                                             param: ep,
                                         }),
@@ -904,7 +902,7 @@ impl WorkflowDraft {
                                     label: format!("M{} Value", usize::from(index) + 1),
                                     detail: "Project Macro position (0..100%)".into(),
                                 },
-                                choice: Choice::ModTarget(ParamAddress::Macro { index }),
+                                choice: Choice::ModTarget(ParamRef::Macro { index }),
                             });
                         }
                         ModTargetNode::Node(node_id) => {
@@ -921,7 +919,7 @@ impl WorkflowDraft {
                                                 np.slug()
                                             ),
                                         },
-                                        choice: Choice::ModTarget(ParamAddress::Node {
+                                        choice: Choice::ModTarget(ParamRef::Node {
                                             node: node_id,
                                             param: np,
                                         }),
@@ -942,7 +940,7 @@ impl WorkflowDraft {
                                             slot.slug()
                                         ),
                                     },
-                                    choice: Choice::ModTarget(ParamAddress::Lane {
+                                    choice: Choice::ModTarget(ParamRef::Lane {
                                         lane: lane_id,
                                         slot,
                                     }),
@@ -963,7 +961,7 @@ impl WorkflowDraft {
                                             slot.slug()
                                         ),
                                     },
-                                    choice: Choice::ModTarget(ParamAddress::Placement {
+                                    choice: Choice::ModTarget(ParamRef::Placement {
                                         placement: placement_id,
                                         slot,
                                     }),
@@ -979,7 +977,7 @@ impl WorkflowDraft {
                                         label: slot.label().into(),
                                         detail: format!("Song conductor ({})", slot.slug()),
                                     },
-                                    choice: Choice::ModTarget(ParamAddress::Song { slot }),
+                                    choice: Choice::ModTarget(ParamRef::Song { slot }),
                                 });
                             }
                         }
@@ -998,7 +996,7 @@ impl WorkflowDraft {
                                             slot.slug()
                                         ),
                                     },
-                                    choice: Choice::ModTarget(ParamAddress::Section {
+                                    choice: Choice::ModTarget(ParamRef::Section {
                                         section: sec_id,
                                         slot,
                                     }),
@@ -2262,18 +2260,18 @@ fn format_mod_node(project: &Project, node: ModTargetNode) -> String {
     }
 }
 
-fn format_mod_param(project: &Project, target: ParamAddress) -> String {
+fn format_mod_param(project: &Project, target: ParamRef) -> String {
     if let Some((rack, vp)) = target.as_voice() {
         return crate::links_ui::format_voice_param_short(project, rack, vp);
     }
     match target {
-        ParamAddress::Effect { param, .. } => param.label().into(),
-        ParamAddress::Out { param, .. } => param.label().into(),
-        ParamAddress::Send { target, .. } => format!(
+        ParamRef::Effect { param, .. } => param.label().into(),
+        ParamRef::Out { param, .. } => param.label().into(),
+        ParamRef::Send { target, .. } => format!(
             "Send → {}",
             rack_display_name(project, RackRef::Rack(target))
         ),
-        ParamAddress::RackMod {
+        ParamRef::RackMod {
             rack,
             modulator,
             param,
@@ -2284,7 +2282,7 @@ fn format_mod_param(project: &Project, target: ParamAddress) -> String {
                 .map_or_else(|| format!("Mod #{modulator}"), |m| m.name.clone());
             format!("{mname} {}", param.label())
         }
-        ParamAddress::RackModLink { rack, link } => {
+        ParamRef::RackModLink { rack, link } => {
             if let Some(r) = project.rack_ref(rack) {
                 if let Some(l) = r.mod_link(link) {
                     let mname = r
@@ -2298,16 +2296,14 @@ fn format_mod_param(project: &Project, target: ParamAddress) -> String {
             }
             format!("Link #{link}")
         }
-        ParamAddress::Macro { index } => format!("M{} Value", usize::from(index) + 1),
-        ParamAddress::Node { param, .. } => param.label().into(),
-        ParamAddress::Lane { slot, .. } | ParamAddress::Placement { slot, .. } => {
-            slot.label().into()
-        }
-        ParamAddress::Song { slot } | ParamAddress::Section { slot, .. } => slot.label().into(),
-        ParamAddress::Rack { .. }
-        | ParamAddress::Zone { .. }
-        | ParamAddress::Module { .. }
-        | ParamAddress::Cable { .. } => unreachable!(),
+        ParamRef::Macro { index } => format!("M{} Value", usize::from(index) + 1),
+        ParamRef::Node { param, .. } => param.label().into(),
+        ParamRef::Lane { slot, .. } | ParamRef::Placement { slot, .. } => slot.label().into(),
+        ParamRef::Song { slot } | ParamRef::Section { slot, .. } => slot.label().into(),
+        ParamRef::Rack { .. }
+        | ParamRef::Zone { .. }
+        | ParamRef::Module { .. }
+        | ParamRef::Cable { .. } => unreachable!(),
     }
 }
 

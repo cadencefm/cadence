@@ -1,7 +1,7 @@
 //! Data-driven MIDI controller mapping, MIDI Learn targets, device profiles,
 //! and semantic bi-directional hardware feedback (RGB pad LEDs, OLED display,
 //! transport LEDs, and CC echo). Zero hardware/IO dependencies.
-use crate::params::ParamAddress;
+use crate::params::ParamRef;
 use crate::store::{read_bounded, write_atomic};
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -187,7 +187,7 @@ impl MidiTransportAction {
 pub enum MidiTarget {
     /// Fixed explicit parameter address (Rack, Zone, Module, Cable, Channel, Send, Effect,
     /// Macro, Node, Lane, Song, or Section).
-    Param { address: ParamAddress },
+    Param { address: ParamRef },
     /// Smart auto-mapped macro slot (`0..=7`) tracking the currently focused instrument/effect/channel
     /// (or Project Macro 1–8 when configured and not focused in an object deck).
     FocusedMacro { slot: usize },
@@ -214,11 +214,11 @@ impl MidiTarget {
     pub fn default_label(self) -> String {
         match self {
             Self::Param { address } => match address {
-                ParamAddress::Rack { param, .. } => format!("Rack · {}", param.label()),
-                ParamAddress::Zone { zone, param, .. } => {
+                ParamRef::Rack { param, .. } => format!("Rack · {}", param.label()),
+                ParamRef::Zone { zone, param, .. } => {
                     format!("Zone z{zone} · {}", param.label())
                 }
-                ParamAddress::Module {
+                ParamRef::Module {
                     zone,
                     module,
                     param,
@@ -226,30 +226,30 @@ impl MidiTarget {
                 } => {
                     format!("z{zone}.m{module} · {}", param.label())
                 }
-                ParamAddress::Cable { zone, cable, .. } => {
+                ParamRef::Cable { zone, cable, .. } => {
                     format!("z{zone}.c{cable} · Cable Amt")
                 }
-                ParamAddress::Out { rack, param } => {
+                ParamRef::Out { rack, param } => {
                     format!("{rack} · {}", param.label())
                 }
-                ParamAddress::Send { rack, target } => format!("{rack} → rack:{target}"),
-                ParamAddress::Effect { param, .. } => format!("FX · {}", param.label()),
-                ParamAddress::RackMod {
+                ParamRef::Send { rack, target } => format!("{rack} → rack:{target}"),
+                ParamRef::Effect { param, .. } => format!("FX · {}", param.label()),
+                ParamRef::RackMod {
                     rack,
                     modulator,
                     param,
                 } => format!("{rack}.mod{modulator} · {}", param.label()),
-                ParamAddress::RackModLink { rack, link } => {
+                ParamRef::RackModLink { rack, link } => {
                     format!("{rack}.link{link} · Depth")
                 }
-                ParamAddress::Macro { index } => format!("Macro {}", usize::from(index) + 1),
-                ParamAddress::Node { node, param } => format!("Node #{node} · {}", param.label()),
-                ParamAddress::Lane { lane, slot } => format!("Lane #{lane} · {}", slot.label()),
-                ParamAddress::Placement { placement, slot } => {
+                ParamRef::Macro { index } => format!("Macro {}", usize::from(index) + 1),
+                ParamRef::Node { node, param } => format!("Node #{node} · {}", param.label()),
+                ParamRef::Lane { lane, slot } => format!("Lane #{lane} · {}", slot.label()),
+                ParamRef::Placement { placement, slot } => {
                     format!("Placement #{placement} · {}", slot.label())
                 }
-                ParamAddress::Song { slot } => format!("Song · {}", slot.label()),
-                ParamAddress::Section { section, slot } => {
+                ParamRef::Song { slot } => format!("Song · {}", slot.label()),
+                ParamRef::Section { section, slot } => {
                     format!("Section #{section} · {}", slot.label())
                 }
             },
@@ -514,7 +514,7 @@ impl MidiProfile {
             },
             MidiValueMode::Absolute,
             MidiTarget::Param {
-                address: ParamAddress::Out {
+                address: ParamRef::Out {
                     rack: crate::mixer::RackRef::Master,
                     param: crate::mixer::OutParam::Gain,
                 },
@@ -588,7 +588,7 @@ impl MidiProfile {
             },
             MidiValueMode::Absolute,
             MidiTarget::Param {
-                address: ParamAddress::Out {
+                address: ParamRef::Out {
                     rack: crate::mixer::RackRef::Master,
                     param: crate::mixer::OutParam::Gain,
                 },

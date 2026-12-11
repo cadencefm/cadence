@@ -234,7 +234,7 @@ fn midi_cc_rack_out_gain_uses_headroom_taper_live_and_level_scale_when_recording
         },
         mode: MidiValueMode::Absolute,
         target: MidiTarget::Param {
-            address: ParamAddress::Out {
+            address: ParamRef::Out {
                 rack: rack_ref,
                 param: OutParam::Gain,
             },
@@ -311,7 +311,7 @@ fn a_knob_on_a_driven_macro_rides_it_and_recording_writes_the_curve_instead() {
         .id;
     app.apply(Action::BindMacro {
         index: 0,
-        target: ParamAddress::Module {
+        target: ParamRef::Module {
             rack: saw_id,
             zone: zone_id,
             module: filter_mod_id,
@@ -336,7 +336,7 @@ fn a_knob_on_a_driven_macro_rides_it_and_recording_writes_the_curve_instead() {
         })
         .expect("demo normalized values node")
         .id;
-    let target = ParamAddress::Macro { index: 0 };
+    let target = ParamRef::Macro { index: 0 };
     app.apply(Action::AddModulation {
         name: "Sweep".into(),
         target,
@@ -476,7 +476,7 @@ fn midi_feedback_learn_and_add_mapping_cover_all_param_families_and_missing_rack
     assert!(
         !targets
             .iter()
-            .any(|(_, addr)| matches!(addr, ParamAddress::Effect { .. })),
+            .any(|(_, addr)| matches!(addr, ParamRef::Effect { .. })),
         "missing rack must never inherit Master chain FX: {targets:?}"
     );
 
@@ -498,7 +498,7 @@ fn midi_feedback_learn_and_add_mapping_cover_all_param_families_and_missing_rack
     assert!(
         !macro_targets.iter().any(|(_, a)| matches!(
             a,
-            ParamAddress::Zone {
+            ParamRef::Zone {
                 param: ZoneParam::RootMidi,
                 ..
             }
@@ -514,7 +514,7 @@ fn midi_feedback_learn_and_add_mapping_cover_all_param_families_and_missing_rack
     assert_eq!(
         app.learn_target_from_focus().map(|(t, _)| t),
         Some(MidiTarget::Param {
-            address: ParamAddress::Cable {
+            address: ParamRef::Cable {
                 rack: rack_id,
                 zone: zone_id,
                 cable: cable_id,
@@ -540,7 +540,7 @@ fn midi_feedback_learn_and_add_mapping_cover_all_param_families_and_missing_rack
     assert_eq!(
         app.learn_target_from_focus().map(|(t, _)| t),
         Some(MidiTarget::Param {
-            address: ParamAddress::Node {
+            address: ParamRef::Node {
                 node: derived_id,
                 param: expected_node_param,
             }
@@ -551,14 +551,14 @@ fn midi_feedback_learn_and_add_mapping_cover_all_param_families_and_missing_rack
     assert_eq!(
         app.learn_target_from_focus().map(|(t, _)| t),
         Some(MidiTarget::Param {
-            address: ParamAddress::Song {
+            address: ParamRef::Song {
                 slot: ConductorSlotParam::Tempo,
             }
         })
     );
     app.close_modal();
 
-    // 4. ADD MIDI MAPPING picker includes all ParamAddress families (Rack, Zone, Module, Cable,
+    // 4. ADD MIDI MAPPING picker includes all ParamRef families (Rack, Zone, Module, Cable,
     //    Channel, Send, Effect, Node, Lane, Song, Section, plus ProjectMacro).
     app.open_midi_add_mapping_picker().unwrap();
     let Some(picker) = app.overlays.picker() else {
@@ -571,61 +571,61 @@ fn midi_feedback_learn_and_add_mapping_cover_all_param_families_and_missing_rack
     assert!(has(|t| matches!(
         t,
         MidiTarget::Param {
-            address: ParamAddress::Rack { .. }
+            address: ParamRef::Rack { .. }
         }
     )));
     assert!(has(|t| matches!(
         t,
         MidiTarget::Param {
-            address: ParamAddress::Zone { .. }
+            address: ParamRef::Zone { .. }
         }
     )));
     assert!(has(|t| matches!(
         t,
         MidiTarget::Param {
-            address: ParamAddress::Module { .. }
+            address: ParamRef::Module { .. }
         }
     )));
     assert!(has(|t| matches!(
         t,
         MidiTarget::Param {
-            address: ParamAddress::Cable { .. }
+            address: ParamRef::Cable { .. }
         }
     )));
     assert!(has(|t| matches!(
         t,
         MidiTarget::Param {
-            address: ParamAddress::Out { .. }
+            address: ParamRef::Out { .. }
         }
     )));
     assert!(has(|t| matches!(
         t,
         MidiTarget::Param {
-            address: ParamAddress::Effect { .. }
+            address: ParamRef::Effect { .. }
         }
     )));
     assert!(has(|t| matches!(
         t,
         MidiTarget::Param {
-            address: ParamAddress::Node { .. }
+            address: ParamRef::Node { .. }
         }
     )));
     assert!(has(|t| matches!(
         t,
         MidiTarget::Param {
-            address: ParamAddress::Lane { .. }
+            address: ParamRef::Lane { .. }
         }
     )));
     assert!(has(|t| matches!(
         t,
         MidiTarget::Param {
-            address: ParamAddress::Song { .. }
+            address: ParamRef::Song { .. }
         }
     )));
     assert!(has(|t| matches!(
         t,
         MidiTarget::Param {
-            address: ParamAddress::Section { .. }
+            address: ParamRef::Section { .. }
         }
     )));
     assert!(has(|t| matches!(t, MidiTarget::ProjectMacro { .. })));
@@ -640,11 +640,11 @@ fn focused_macro_targets_covers_detail_section_and_mixer_sends() {
     let inst = app.project().instances[0].clone();
     let sec_id = inst.section;
     let r0 = RackRef::Rack(app.project().racks[0].id);
-    let r0_gain = ParamAddress::Out {
+    let r0_gain = ParamRef::Out {
         rack: r0,
         param: OutParam::Gain,
     };
-    let r0_pan = ParamAddress::Out {
+    let r0_pan = ParamRef::Out {
         rack: r0,
         param: OutParam::Pan,
     };
@@ -665,7 +665,7 @@ fn focused_macro_targets_covers_detail_section_and_mixer_sends() {
     assert!(
         sec_targets.iter().any(|(_, a)| matches!(
             a,
-            ParamAddress::Section {
+            ParamRef::Section {
                 section,
                 ..
             } if *section == sec_id
@@ -681,7 +681,7 @@ fn focused_macro_targets_covers_detail_section_and_mixer_sends() {
         "Detail::Section must expose instance value pin targets: {sec_targets:?}"
     );
 
-    // 2. Mixer focus exposes ParamAddress::Send alongside Gain and Pan for racks with sends.
+    // 2. Mixer focus exposes ParamRef::Send alongside Gain and Pan for racks with sends.
     let ret_id = app
         .project()
         .racks
@@ -701,7 +701,7 @@ fn focused_macro_targets_covers_detail_section_and_mixer_sends() {
     let mix_targets = app.focused_macro_targets();
     assert!(
         mix_targets.iter().any(|(_, a)| *a
-            == ParamAddress::Send {
+            == ParamRef::Send {
                 rack: RackRef::Rack(src_id),
                 target: ret_id,
             }),

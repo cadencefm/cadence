@@ -7,7 +7,7 @@ use super::{
 };
 use crate::mixer::{EffectDevice, OutParam, Rack, RackRef, RackSend};
 use crate::music::{StepChange, StepCondition};
-use crate::params::{ConductorSlotParam, ParamAddress};
+use crate::params::{ConductorSlotParam, ParamRef};
 use crate::rack::{
     ModuleKind, MAX_CABLES_PER_ZONE, MAX_MODULES_PER_ZONE, MAX_PANEL_PINS, MAX_ZONES,
 };
@@ -16,7 +16,7 @@ use anyhow::{bail, ensure, Context, Result};
 use std::collections::HashSet;
 
 impl Project {
-    fn prune_address_refs(&mut self, mut remove_addr: impl FnMut(ParamAddress) -> bool) {
+    fn prune_address_refs(&mut self, mut remove_addr: impl FnMut(ParamRef) -> bool) {
         self.modulations.retain(|m| !remove_addr(m.target));
         for sec in &mut self.sections {
             sec.values.retain(|(addr, _)| !remove_addr(*addr));
@@ -49,14 +49,14 @@ impl Project {
         if self.macros.is_empty() {
             return;
         }
-        let valid_targets: Vec<Vec<ParamAddress>> = self
+        let valid_targets: Vec<Vec<ParamRef>> = self
             .macros
             .iter()
             .map(|m| {
                 m.bindings
                     .iter()
                     .filter(|b| {
-                        !matches!(b.target, ParamAddress::Macro { .. })
+                        !matches!(b.target, ParamRef::Macro { .. })
                             && self.validate_address(b.target).is_ok()
                     })
                     .map(|b| b.target)
@@ -101,7 +101,7 @@ impl Project {
         if !collected.is_empty() {
             let dead: HashSet<Id> = collected.into_iter().collect();
             self.prune_address_refs(
-                |addr| matches!(addr, ParamAddress::Node { node, .. } if dead.contains(&node)),
+                |addr| matches!(addr, ParamRef::Node { node, .. } if dead.contains(&node)),
             );
         }
     }
@@ -253,7 +253,7 @@ impl Project {
         if !collected.is_empty() {
             let dead: HashSet<Id> = collected.into_iter().collect();
             candidate.prune_address_refs(
-                |addr| matches!(addr, ParamAddress::Node { node, .. } if dead.contains(&node)),
+                |addr| matches!(addr, ParamRef::Node { node, .. } if dead.contains(&node)),
             );
             needs_macro_prune = true;
         }
@@ -315,14 +315,14 @@ impl Project {
                 let next_body = node.body.clone();
                 upsert(&mut self.nodes, node.clone(), |n| n.id);
                 self.prune_address_refs(|addr| {
-                    matches!(addr, ParamAddress::Node { node: n, param } if n == node_id && next_body.read_param(param).is_none())
+                    matches!(addr, ParamRef::Node { node: n, param } if n == node_id && next_body.read_param(param).is_none())
                 });
             }
             Edit::RemoveNode { id } => {
                 remove(&mut self.nodes, *id, |n| n.id, "Node")?;
                 self.prune_node_override_targets(|target| target == *id);
                 self.prune_address_refs(
-                    |addr| matches!(addr, ParamAddress::Node { node, .. } if node == *id),
+                    |addr| matches!(addr, ParamRef::Node { node, .. } if node == *id),
                 );
             }
             Edit::RenameNode { id, name } => {
@@ -602,10 +602,10 @@ impl Project {
                     let remaining: Vec<Id> = next_sends.iter().map(|s| s.target).collect();
                     let rack_ref = RackRef::Rack(*id);
                     self.prune_address_refs(|addr| match addr {
-                        ParamAddress::Send { rack, target } => {
+                        ParamRef::Send { rack, target } => {
                             rack == rack_ref && !remaining.contains(&target)
                         }
-                        ParamAddress::RackModLink { rack, link } => {
+                        ParamRef::RackModLink { rack, link } => {
                             rack == rack_ref && pruned_links.contains(&link)
                         }
                         _ => false,
@@ -855,19 +855,17 @@ impl Project {
                 }
                 self.prune_address_refs(|addr| match addr {
                     _ if addr.as_voice().is_some_and(|(rack_id, _)| rack_id == *id) => true,
-                    ParamAddress::Out { rack, .. } | ParamAddress::RackMod { rack, .. } => {
+                    ParamRef::Out { rack, .. } | ParamRef::RackMod { rack, .. } => {
                         rack == RackRef::Rack(*id)
                     }
-                    ParamAddress::RackModLink { rack, link } => {
+                    ParamRef::RackModLink { rack, link } => {
                         rack == RackRef::Rack(*id)
                             || pruned_other_links
                                 .iter()
                                 .any(|(r, ids)| *r == rack && ids.contains(&link))
                     }
-                    ParamAddress::Send { rack, target } => {
-                        rack == RackRef::Rack(*id) || target == *id
-                    }
-                    ParamAddress::Effect { device, .. } => removed_effects.contains(&device),
+                    ParamRef::Send { rack, target } => rack == RackRef::Rack(*id) || target == *id,
+                    ParamRef::Effect { device, .. } => removed_effects.contains(&device),
                     _ => false,
                 });
             }
@@ -896,7 +894,7 @@ impl Project {
                     instance.overrides.retain(|item| item.lane() != *id);
                 }
                 self.prune_address_refs(
-                    |addr| matches!(addr, ParamAddress::Lane { lane, .. } if lane == *id),
+                    |addr| matches!(addr, ParamRef::Lane { lane, .. } if lane == *id),
                 );
                 self.prune_missing_placement_refs();
             }
@@ -956,7 +954,7 @@ impl Project {
                     instance.overrides.retain(|item| item.id() != *id);
                 }
                 self.prune_address_refs(
-                    |addr| matches!(addr, ParamAddress::Placement { placement, .. } if placement == *id),
+                    |addr| matches!(addr, ParamRef::Placement { placement, .. } if placement == *id),
                 );
             }
             Edit::SetException {
@@ -1002,7 +1000,7 @@ impl Project {
                     self.reset_instance_context_refs(inst_id);
                 }
                 self.prune_address_refs(
-                    |addr| matches!(addr, ParamAddress::Section { section, .. } if section == *id),
+                    |addr| matches!(addr, ParamRef::Section { section, .. } if section == *id),
                 );
                 self.prune_missing_placement_refs();
             }
@@ -1101,8 +1099,8 @@ impl Project {
                     .map(crate::mixer::Rack::prune_mod_links)
                     .unwrap_or_default();
                 self.prune_address_refs(|addr| match addr {
-                    ParamAddress::Effect { device: d, .. } => d == *device,
-                    ParamAddress::RackModLink { rack, link } => {
+                    ParamRef::Effect { device: d, .. } => d == *device,
+                    ParamRef::RackModLink { rack, link } => {
                         owner_rack == Some(rack) && pruned_links.contains(&link)
                     }
                     _ => false,
@@ -1138,7 +1136,7 @@ impl Project {
                         self.prune_address_refs(|addr| {
                             matches!(
                                 addr,
-                                ParamAddress::RackModLink { rack, link }
+                                ParamRef::RackModLink { rack, link }
                                     if rack == src && pruned_links.contains(&link)
                             )
                         });
@@ -1208,12 +1206,12 @@ impl Project {
                 target_rack.modulators.remove(pos);
                 let pruned_links = target_rack.prune_mod_links();
                 self.prune_address_refs(|addr| match addr {
-                    ParamAddress::RackMod {
+                    ParamRef::RackMod {
                         rack: r,
                         modulator: m,
                         ..
                     } => r == *rack && m == *modulator,
-                    ParamAddress::RackModLink { rack: r, link } => {
+                    ParamRef::RackModLink { rack: r, link } => {
                         r == *rack && pruned_links.contains(&link)
                     }
                     _ => false,
@@ -1276,7 +1274,7 @@ impl Project {
                     })?;
                 target_rack.mod_links.remove(pos);
                 self.prune_address_refs(|addr| {
-                    matches!(addr, ParamAddress::RackModLink { rack: r, link: l } if r == *rack && l == *link)
+                    matches!(addr, ParamRef::RackModLink { rack: r, link: l } if r == *rack && l == *link)
                 });
             }
             Edit::SetParam { address, value } => self.set_param(*address, *value)?,
@@ -1316,7 +1314,7 @@ impl Project {
                     !self
                         .modulations
                         .iter()
-                        .any(|m| m.target == ParamAddress::Macro { index: *index }),
+                        .any(|m| m.target == ParamRef::Macro { index: *index }),
                     "Macro {} is driven by a modulation; remove the modulation first",
                     usize::from(*index) + 1
                 );
@@ -1328,7 +1326,7 @@ impl Project {
                     usize::from(*index) + 1
                 );
                 self.prune_address_refs(
-                    |addr| matches!(addr, ParamAddress::Macro { index: i } if i == *index),
+                    |addr| matches!(addr, ParamRef::Macro { index: i } if i == *index),
                 );
             }
         }
@@ -1356,13 +1354,13 @@ impl Project {
         Ok(())
     }
 
-    fn set_param(&mut self, address: ParamAddress, value: f32) -> Result<()> {
+    fn set_param(&mut self, address: ParamRef, value: f32) -> Result<()> {
         if let Some((rack_id, param)) = address.as_voice() {
             let (_, patch) = self.require_voice_patch_mut(rack_id)?;
             return patch.write_param_native(param, value);
         }
         match address {
-            ParamAddress::Out { rack, param } => {
+            ParamRef::Out { rack, param } => {
                 let out = self.rack_out_mut(rack).context("Rack is missing")?;
                 match param {
                     OutParam::Gain => {
@@ -1383,7 +1381,7 @@ impl Project {
                     }
                 }
             }
-            ParamAddress::Send { rack, target } => {
+            ParamRef::Send { rack, target } => {
                 ensure!(
                     value.is_finite() && (0.0..=1.0).contains(&value),
                     "Send amount must be within 0..=1"
@@ -1401,13 +1399,13 @@ impl Project {
                     });
                 }
             }
-            ParamAddress::Effect { device, param } => {
+            ParamRef::Effect { device, param } => {
                 let target = self
                     .device_mut(device)
                     .context("Effect device is missing")?;
                 target.write_native(param, value)?;
             }
-            ParamAddress::RackMod {
+            ParamRef::RackMod {
                 rack,
                 modulator,
                 param,
@@ -1418,7 +1416,7 @@ impl Project {
                     .context("Rack modulator is missing")?;
                 target.kind.write_native(param, value)?;
             }
-            ParamAddress::RackModLink { rack, link } => {
+            ParamRef::RackModLink { rack, link } => {
                 ensure!(
                     value.is_finite() && (-1.0..=1.0).contains(&value),
                     "Rack mod link depth must be within -1..=1"
@@ -1429,36 +1427,36 @@ impl Project {
                     .context("Rack mod link is missing")?;
                 target.amount = value;
             }
-            ParamAddress::Macro { index } => self.set_macro_value(index, value)?,
-            ParamAddress::Node { node, param } => {
+            ParamRef::Macro { index } => self.set_macro_value(index, value)?,
+            ParamRef::Node { node, param } => {
                 let target = self.node_mut(node).context("Node is missing")?;
                 target.body.write_param(param, value)?;
             }
-            ParamAddress::Lane { lane, slot } => {
+            ParamRef::Lane { lane, slot } => {
                 let target = self.lane_mut(lane).context("Lane is missing")?;
                 target.voice.set_slot(slot, Some(value))?;
             }
-            ParamAddress::Placement { placement, slot } => {
+            ParamRef::Placement { placement, slot } => {
                 let target = self
                     .any_placement_mut(placement)
                     .context("Placement is missing")?;
                 target.voice.set_slot(slot, Some(value))?;
             }
-            ParamAddress::Song { slot } => {
+            ParamRef::Song { slot } => {
                 slot.validate_native(value)?;
                 match slot {
                     ConductorSlotParam::Tempo => self.bpm = f64::from(value),
                     ConductorSlotParam::Feel => self.feel = Some(value),
                 }
             }
-            ParamAddress::Section { section, slot } => {
+            ParamRef::Section { section, slot } => {
                 let target = self.section_mut(section).context("Section is missing")?;
                 target.conductor.set_slot(slot, Some(value))?;
             }
-            ParamAddress::Rack { .. }
-            | ParamAddress::Zone { .. }
-            | ParamAddress::Module { .. }
-            | ParamAddress::Cable { .. } => unreachable!(),
+            ParamRef::Rack { .. }
+            | ParamRef::Zone { .. }
+            | ParamRef::Module { .. }
+            | ParamRef::Cable { .. } => unreachable!(),
         }
         Ok(())
     }
@@ -1471,7 +1469,7 @@ impl Project {
             .chain(self.sheet_items().filter_map(|i| i.as_play().map(|p| p.id)))
             .collect();
         self.prune_address_refs(|addr| {
-            matches!(addr, ParamAddress::Placement { placement, .. } if !valid.contains(&placement))
+            matches!(addr, ParamRef::Placement { placement, .. } if !valid.contains(&placement))
         });
     }
 }

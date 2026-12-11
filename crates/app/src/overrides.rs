@@ -1523,7 +1523,7 @@ mod tests {
         project.instances.clear();
         project
             .modulations
-            .retain(|m| !matches!(m.target, ParamAddress::Section { .. }));
+            .retain(|m| !matches!(m.target, ParamRef::Section { .. }));
         for lane in &mut project.lanes {
             lane.placements.retain(|p| p.start_step < 64);
             for p in &mut lane.placements {

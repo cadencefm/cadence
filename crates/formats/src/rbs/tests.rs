@@ -439,7 +439,7 @@ fn v1x_808_tom_tune_cc_matches_official_rebirth_1x_loader() {
 fn rbs_title_sanitization_out_gain_section_fade_comp_makeup_and_32_step_delay() {
     use cadence_core::material::{Modulation, Node, NodeBody, ValuePoint, ValueUnit};
     use cadence_core::mixer::{OutParam, Rack, RackRef};
-    use cadence_core::params::{ParamAddress, ValueMode};
+    use cadence_core::params::{ParamRef, ValueMode};
     use cadence_core::rack::RackPatch;
 
     // 1. Title sanitization strips control bytes / escapes cleanly.
@@ -496,7 +496,7 @@ fn rbs_title_sanitization_out_gain_section_fade_comp_makeup_and_32_step_delay() 
     let modulations = vec![Modulation {
         id: 50,
         name: "Lead Gain".into(),
-        target: ParamAddress::Out {
+        target: ParamRef::Out {
             rack: RackRef::Rack(1),
             param: OutParam::Gain,
         },
@@ -535,7 +535,7 @@ fn rbs_title_sanitization_out_gain_section_fade_comp_makeup_and_32_step_delay() 
 
 #[test]
 fn per_zone_drum_ccs_automate_both_sample_and_synth_kits_with_calibrated_values() {
-    use cadence_core::params::{InstrumentParam, ParamAddress, RackParam, ZoneParam};
+    use cadence_core::params::{InstrumentParam, ParamRef, RackParam, ZoneParam};
     use cadence_core::presets::{InstrumentPreset, PresetCatalog};
     use cadence_core::rack::{
         drum_midi, InPort, ModuleKind, ModuleParam, NoiseModule, PatchCable, RackModule, RackPatch,
@@ -939,7 +939,7 @@ fn per_zone_drum_ccs_automate_both_sample_and_synth_kits_with_calibrated_values(
                 assert!(
                     !proj.modulations.iter().any(|m| {
                         m.target
-                            == ParamAddress::Rack {
+                            == ParamRef::Rack {
                                 rack: rack.id,
                                 param: rp,
                             }
@@ -962,7 +962,7 @@ fn per_zone_drum_ccs_automate_both_sample_and_synth_kits_with_calibrated_values(
                 .iter()
                 .find(|m| {
                     m.target
-                        == ParamAddress::Zone {
+                        == ParamRef::Zone {
                             rack: rack_id,
                             zone,
                             param,
@@ -981,7 +981,7 @@ fn per_zone_drum_ccs_automate_both_sample_and_synth_kits_with_calibrated_values(
                 .find(|m| {
                     matches!(
                         m.target,
-                        ParamAddress::Module {
+                        ParamRef::Module {
                             rack,
                             zone: z,
                             param: p,
@@ -1355,7 +1355,7 @@ fn mixer_track_0_preserves_master_level_and_v42_channel_enables_and_1x_master_cc
 #[test]
 fn tb303_velocity_threshold_vintage_drive_and_decay_ramp_mode() {
     use cadence_core::dsp::{acid_accent_amount, ACID_ACCENT_THRESHOLD};
-    use cadence_core::params::{InstrumentParam, ParamAddress, ValueMode};
+    use cadence_core::params::{InstrumentParam, ParamRef, ValueMode};
     use cadence_core::rack::ModuleParam;
 
     // TB-303 normal velocity sits cleanly below AcidLowPass accent threshold; accent hits 1.0.
@@ -1442,7 +1442,7 @@ fn tb303_velocity_threshold_vintage_drive_and_decay_ramp_mode() {
         .iter()
         .find(|m| {
             m.target
-                == ParamAddress::Module {
+                == ParamRef::Module {
                     rack: modern.racks[0].id,
                     zone: mod_targets.zone_id,
                     module: mod_targets.filter_env_id,
@@ -1455,7 +1455,7 @@ fn tb303_velocity_threshold_vintage_drive_and_decay_ramp_mode() {
         .iter()
         .find(|m| {
             m.target
-                == ParamAddress::Module {
+                == ParamRef::Module {
                     rack: vintage.racks[0].id,
                     zone: vin_targets.zone_id,
                     module: vin_targets.filter_env_id,
@@ -2549,7 +2549,7 @@ fn multi_vco_synth_drum_tune_automation_preserves_intervals_and_base_pitch() {
 
     let mut vco_mods = Vec::new();
     for vco_id in [1u16, 2u16] {
-        let target = cadence_core::params::ParamAddress::Module {
+        let target = cadence_core::params::ParamRef::Module {
             rack: rack.id,
             zone: lt_zone.id,
             module: vco_id,

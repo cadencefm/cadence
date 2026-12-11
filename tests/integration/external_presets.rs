@@ -14,7 +14,7 @@ use cadence_core::{
     material::{Edit, Lane, Node, NodeBody, Placement, Project},
     mixer::{Rack, RackRef, RackRole},
     music::NoteEvent,
-    params::{ParamAddress, ZoneParam},
+    params::{ParamRef, ZoneParam},
     presets::{InstrumentPreset, PresetCatalog},
     rack::{drum_midi, ModuleKind, RackPatch, RackTemplate},
     sampler::{load_sample_file, SampleLibrary},
@@ -640,7 +640,7 @@ fn factory_sources_presets_samples_metadata_and_24khz_kit_audition_are_valid() {
         let mut panned = p;
         panned
             .apply(Edit::SetParam {
-                address: ParamAddress::Zone {
+                address: ParamRef::Zone {
                     rack: 1,
                     zone: cp_zone_id,
                     param: ZoneParam::Pan,
@@ -846,7 +846,7 @@ fn filter_groove_bank_stepping_browser_fork_and_save_end_to_end() {
     app.apply(Action::SelectEffect { device: filter_id })
         .unwrap();
     app.apply(Action::SetParam {
-        address: ParamAddress::Effect {
+        address: ParamRef::Effect {
             device: filter_id,
             param: EffectParam::EnvPattern,
         },
@@ -867,7 +867,7 @@ fn filter_groove_bank_stepping_browser_fork_and_save_end_to_end() {
         .position(|c| {
             matches!(
                 c.target,
-                cadence_app::ControlTarget::Param(cadence_core::params::ParamAddress::Effect {
+                cadence_app::ControlTarget::Param(cadence_core::params::ParamRef::Effect {
                     param: EffectParam::EnvPattern,
                     ..
                 })
@@ -1080,7 +1080,7 @@ fn filter_groove_bank_stepping_browser_fork_and_save_end_to_end() {
         .position(|c| {
             matches!(
                 c.target,
-                cadence_app::ControlTarget::Param(cadence_core::params::ParamAddress::Effect {
+                cadence_app::ControlTarget::Param(cadence_core::params::ParamRef::Effect {
                     param: EffectParam::EnvPattern,
                     ..
                 })
@@ -1231,7 +1231,7 @@ fn filter_groove_browser_preserves_clean_dirty_flag_and_cancels_on_alt_jam_and_k
     app.press_keys(["Esc"]).unwrap();
     assert!(!app.is_jam());
     app.apply(Action::SetParam {
-        address: ParamAddress::Effect {
+        address: ParamRef::Effect {
             device: filter_id,
             param: cadence_core::mixer::EffectParam::EnvPattern,
         },

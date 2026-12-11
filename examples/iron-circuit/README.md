@@ -46,7 +46,7 @@ Once open:
 - **Nested `Group → Group` DAG Routing (12 channels + Master):**
   - `808 Kit` + `909 Kit` → **`Percussion` Group** (`Compressor` + `Drive(Tape)`) → **`Rhythm` Group** (joined by `Fold Bass`, `Eq` + `Compressor`) → `Master`.
   - `Acid 303` + `Electro Stab` + `Gate Pad` → **`Synths` Group** (`Eq`, sidechain `Duck` off the `808 Kick` lane) → `Master`.
-  - **3 Parallel Returns:** `Dub Tape` (`Delay(Stereo)` 3/16 + `Eq`), `PingPong` (`Delay(PingPong)` 6/16), and `Room` (`Reverb`), driven by automated `ParamAddress::Send` turnaround throws.
+  - **3 Parallel Returns:** `Dub Tape` (`Delay(Stereo)` 3/16 + `Eq`), `PingPong` (`Delay(PingPong)` 6/16), and `Room` (`Reverb`), driven by automated `ParamRef::Send` turnaround throws.
 - **All 8 Native Effects & Modes (22 devices total):** `Drive(HardClip)` (`303 Diode`), `Drive(Fold)` (`West Fold`), `Drive(Tape)` (`Perc Tape` & `Master Tape`), rhythmic `Filter` (`Pad Gate` triggered by custom `env_node_id` `"Pad Gate Groove"`), `Chorus`, `Delay(Stereo)` + `Delay(PingPong)`, `Reverb`, `Compressor`, `Eq`, and unity-gain `Master` `Limiter` (`-0.8 dBFS` ceiling).
 - **All 8 Assignable Project Macros (`M1..M8`):**
   - `M1 Acid Squelch` *(automated)* — 303 cutoff, resonance, filter env & `HardClip` drive

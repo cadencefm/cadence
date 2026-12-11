@@ -303,7 +303,7 @@ mod tests {
         LimiterPatch, OutParam, RackRef, RackRole,
     };
     use cadence_core::music::NoteEvent;
-    use cadence_core::params::{ParamAddress, ValueMode};
+    use cadence_core::params::{ParamRef, ValueMode};
     use cadence_core::rack::{
         EnvModule, FilterMode, FilterModule, InPort, ModuleKind, OutModule, PatchCable, RackModule,
         RackPatch, RackZone, SampleLoopMode, VcoModule, VoiceSettings, Waveform,
@@ -1128,7 +1128,7 @@ mod tests {
         let ch0 = RackRef::Rack(app.project().racks[0].id);
         app.apply(Action::BindMacro {
             index: 0,
-            target: ParamAddress::Out {
+            target: ParamRef::Out {
                 rack: ch0,
                 param: OutParam::Gain,
             },

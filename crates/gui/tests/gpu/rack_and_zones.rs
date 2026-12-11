@@ -13,7 +13,7 @@ use cadence_core::mixer::{
     RackRef, RackRole,
 };
 use cadence_core::music::parse_root_midi;
-use cadence_core::params::{InstrumentParam, ParamAddress, ValueMode};
+use cadence_core::params::{InstrumentParam, ParamRef, ValueMode};
 use cadence_core::presets::PresetCatalog;
 use cadence_core::rack::{
     DriveModule, EnvModule, FilterMode, FilterModule, InPort, LfoModule, LfoShape, LoFiModule,
@@ -319,7 +319,7 @@ fn gpu_renders_rack_panel_all_modules_patchbay_and_midi_learn_badges() {
             id: mod_id,
             name: "LeadSweep".into(),
             node: curve_id,
-            target: ParamAddress::from_voice(
+            target: ParamRef::from_voice(
                 rack0_id,
                 InstrumentParam::Module {
                     zone: 1,

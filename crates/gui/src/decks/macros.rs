@@ -1,6 +1,6 @@
 //! GPU Assignable Project Macros Deck:
 //! 8-slot studio Macro console (`M1..M8`) with tactile 270° rotary arc gauges,
-//! glowing live modulated ghost arcs when automated via `ParamAddress::Macro`,
+//! glowing live modulated ghost arcs when automated via `ParamRef::Macro`,
 //! MIDI CC badges, and a bottom multi-target bindings matrix highlighting inverted `↓` ranges.
 use crate::chrome::{draw_deck_frame, DeckFrameSpec};
 use crate::display::{centered_window_start, trim_label, DisplayList, QuadStyle, Rect, TextAlign};

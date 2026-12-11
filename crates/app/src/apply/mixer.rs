@@ -112,7 +112,7 @@ impl App {
             .filter(|m| {
                 matches!(
                     m.target,
-                    ParamAddress::Effect { device: d, .. } if d == device
+                    ParamRef::Effect { device: d, .. } if d == device
                 )
             })
             .count();
@@ -122,9 +122,9 @@ impl App {
             .map(|mac| {
                 mac.bindings
                     .iter()
-                    .filter(|b| {
-                        matches!(b.target, ParamAddress::Effect { device: d, .. } if d == device)
-                    })
+                    .filter(
+                        |b| matches!(b.target, ParamRef::Effect { device: d, .. } if d == device),
+                    )
                     .count()
             })
             .sum();
@@ -176,9 +176,9 @@ impl App {
                     .collect()
             })
             .unwrap_or_default();
-        let matches_dev = |addr: ParamAddress| {
-            matches!(addr, ParamAddress::Effect { device: target_dev, .. } if target_dev == device)
-                || matches!(addr, ParamAddress::RackModLink { rack: r, link } if r == owner && pruned_link_ids.contains(&link))
+        let matches_dev = |addr: ParamRef| {
+            matches!(addr, ParamRef::Effect { device: target_dev, .. } if target_dev == device)
+                || matches!(addr, ParamRef::RackModLink { rack: r, link } if r == owner && pruned_link_ids.contains(&link))
         };
         let mut edits: Vec<Edit> = project
             .modulations
@@ -287,10 +287,10 @@ impl App {
             }
         } else {
             sends.retain(|s| s.target != target);
-            let matches_send = |addr: ParamAddress| {
+            let matches_send = |addr: ParamRef| {
                 matches!(
                     addr,
-                    ParamAddress::Send {
+                    ParamRef::Send {
                         rack: RackRef::Rack(r),
                         target: send_target,
                     } if r == rack && send_target == target
@@ -366,13 +366,13 @@ impl App {
             .filter(|l| l.from_mod == modulator)
             .map(|l| l.id)
             .collect();
-        let matches_mod = |addr: ParamAddress| match addr {
-            ParamAddress::RackMod {
+        let matches_mod = |addr: ParamRef| match addr {
+            ParamRef::RackMod {
                 rack: r,
                 modulator: m,
                 ..
             } => r == rack && m == modulator,
-            ParamAddress::RackModLink { rack: r, link } => r == rack && link_ids.contains(&link),
+            ParamRef::RackModLink { rack: r, link } => r == rack && link_ids.contains(&link),
             _ => false,
         };
         let mut edits: Vec<Edit> = project
@@ -497,7 +497,7 @@ impl App {
         let project = self.doc.project();
         let rack_obj = project.rack_ref(rack).context("Rack missing")?;
         ensure!(rack_obj.mod_link(link).is_some(), "Modulation link missing");
-        let matches_link = |addr: ParamAddress| matches!(addr, ParamAddress::RackModLink { rack: r, link: l } if r == rack && l == link);
+        let matches_link = |addr: ParamRef| matches!(addr, ParamRef::RackModLink { rack: r, link: l } if r == rack && l == link);
         let mut edits: Vec<Edit> = project
             .modulations
             .iter()
@@ -509,24 +509,24 @@ impl App {
         self.commit(edits, "Removed rack modulation link".into())
     }
 
-    fn param_targets_rack(addr: ParamAddress, id: Id, chain_ids: &[Id], lane_ids: &[Id]) -> bool {
+    fn param_targets_rack(addr: ParamRef, id: Id, chain_ids: &[Id], lane_ids: &[Id]) -> bool {
         match addr {
             _ if addr.as_voice().is_some_and(|(rid, _)| rid == id) => true,
-            ParamAddress::Out { rack, .. }
-            | ParamAddress::RackMod { rack, .. }
-            | ParamAddress::RackModLink { rack, .. } => rack == RackRef::Rack(id),
-            ParamAddress::Send { rack, target } => rack == RackRef::Rack(id) || target == id,
-            ParamAddress::Effect { device, .. } => chain_ids.contains(&device),
-            ParamAddress::Lane { lane, .. } => lane_ids.contains(&lane),
-            ParamAddress::Rack { .. }
-            | ParamAddress::Zone { .. }
-            | ParamAddress::Module { .. }
-            | ParamAddress::Cable { .. }
-            | ParamAddress::Macro { .. }
-            | ParamAddress::Node { .. }
-            | ParamAddress::Placement { .. }
-            | ParamAddress::Song { .. }
-            | ParamAddress::Section { .. } => false,
+            ParamRef::Out { rack, .. }
+            | ParamRef::RackMod { rack, .. }
+            | ParamRef::RackModLink { rack, .. } => rack == RackRef::Rack(id),
+            ParamRef::Send { rack, target } => rack == RackRef::Rack(id) || target == id,
+            ParamRef::Effect { device, .. } => chain_ids.contains(&device),
+            ParamRef::Lane { lane, .. } => lane_ids.contains(&lane),
+            ParamRef::Rack { .. }
+            | ParamRef::Zone { .. }
+            | ParamRef::Module { .. }
+            | ParamRef::Cable { .. }
+            | ParamRef::Macro { .. }
+            | ParamRef::Node { .. }
+            | ParamRef::Placement { .. }
+            | ParamRef::Song { .. }
+            | ParamRef::Section { .. } => false,
         }
     }
 
@@ -797,7 +797,7 @@ impl App {
 /// Emit `SetSectionValue` / `SetInstanceValue` clears for any pinned parameter matching `pred`.
 pub(super) fn push_clear_pinned_values(
     project: &Project,
-    pred: impl Fn(ParamAddress) -> bool,
+    pred: impl Fn(ParamRef) -> bool,
     edits: &mut Vec<Edit>,
 ) {
     for section in &project.sections {

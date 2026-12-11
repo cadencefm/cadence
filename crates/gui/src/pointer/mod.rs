@@ -25,8 +25,8 @@ use cadence_app::view::{
     PatternDeckView, RackLensView, RackLensVisualView, RadialPetalKindView, SampleDeckView,
 };
 use cadence_app::view::{
-    AudioSnapshot, EffectParam, ModuleKindTag, ModuleParam, OutParam, ParamAddress, RackRef,
-    ValueUnit, CHANNEL_GAIN_UNITY_NORM,
+    AudioSnapshot, EffectParam, ModuleKindTag, ModuleParam, OutParam, ParamRef, RackRef, ValueUnit,
+    CHANNEL_GAIN_UNITY_NORM,
 };
 use cadence_app::{App, Outcome, RadialTarget};
 use std::time::{Duration, Instant};
@@ -467,8 +467,8 @@ enum ActiveDrag {
     },
     /// Continuous 2D parameter pair drag (`SetParamPairNormalized`).
     Param2D {
-        addr_x: ParamAddress,
-        addr_y: ParamAddress,
+        addr_x: ParamRef,
+        addr_y: ParamRef,
         span_x_px: f32,
         span_y_px: f32,
         last_pos: [f32; 2],
@@ -616,7 +616,7 @@ enum ActiveDrag {
         macro_index: u8,
         origin: [f32; 2],
         current: [f32; 2],
-        drop_target: Option<(ParamAddress, Rect, String)>,
+        drop_target: Option<(ParamRef, Rect, String)>,
     },
     /// Multi-selected Arrange placements group 2D move or `Alt + Left-Drag` duplicate.
     ArrangeMultiPlacement {
@@ -638,7 +638,7 @@ enum Param1DKind {
     Fader(RackRef),
     Pan(RackRef),
     Macro(u8),
-    Param(ParamAddress),
+    Param(ParamRef),
     RadialPetal(usize),
 }
 

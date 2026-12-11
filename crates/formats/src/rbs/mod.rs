@@ -12,12 +12,12 @@
 //!   full non-empty bank `lane.launch` slots, fixed `Pitch::Midi` drum notes with BPM-calibrated
 //!   sub-step TR-909 flams inside flat `NodeBody::Notes`, and Global Shuffle via `TransformOp::Swing`
 //! - `Synths` and `Drums` Group busses, `Echo` Return bus driven via standard post-insert
-//!   `ChannelSend` + `ParamAddress::Send`, `Drive`, Pattern Controlled Filter (`Filter`),
+//!   `ChannelSend` + `ParamRef::Send`, `Drive`, Pattern Controlled Filter (`Filter`),
 //!   and Master/channel `Compressor`
 //! - Musical form detection with loop-region preservation, reusable deduplicated `Section`
 //!   definitions placed as `SectionInstance`s (using relative `Item::Play` / `Item::Silence`),
 //!   event-driven sub-bar Song Mode placements with cross-bar TB-303 slide lookahead, and live
-//!   Master/channel mute & gain, knob/`ChannelParam::Pan`/`ParamAddress::Send`/FX `Values`
+//!   Master/channel mute & gain, knob/`ChannelParam::Pan`/`ParamRef::Send`/FX `Values`
 //!   automation curves (leaving `macros` empty so direct Instrument/Effect knob edits take effect
 //!   immediately)
 
@@ -56,8 +56,10 @@ pub(super) const MAX_RBS_POS: u32 = 32_000; // 1000 bars × 32
 
 #[inline]
 pub(super) fn clamp_bpm(bpm: f64) -> f64 {
-    let bounds = cadence_core::material::TEMPO_BPM;
-    bpm.clamp(*bounds.start(), *bounds.end())
+    bpm.clamp(
+        cadence_core::dsp::MIN_TEMPO_BPM,
+        cadence_core::dsp::MAX_TEMPO_BPM,
+    )
 }
 
 /// Maximum `.rbs` payload size accepted when reading from disk or memory (16 MiB).

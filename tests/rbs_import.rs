@@ -3,7 +3,7 @@ mod common;
 use cadence_core::assets::load_project_samples;
 use cadence_core::material::{Edit, LiveFlags, NodeBody, Project, TransformOp, MAX_BARS};
 use cadence_core::mixer::{EffectParam, OutParam, RackRef, RackRole};
-use cadence_core::params::{ParamAddress, RackParam, ZoneParam};
+use cadence_core::params::{ParamRef, RackParam, ZoneParam};
 use cadence_core::presets::PresetCatalog;
 use cadence_core::rack::{drum_midi, FilterMode, ModuleKind, ModuleParam};
 use cadence_core::runtime::SampleBank;
@@ -400,7 +400,7 @@ fn delay_track_5_and_compressor_track_8_automate_mid_song() {
         proj.modulations.iter().any(|m| {
             m.name == "Echo Pan"
                 && m.target
-                    == ParamAddress::Out {
+                    == ParamRef::Out {
                         rack: RackRef::Rack(echo.id),
                         param: OutParam::Pan,
                     }
@@ -463,7 +463,7 @@ fn delay_track_5_echo_pan_automates_stereo_return_bus_across_bars() {
     assert!(proj.modulations.iter().any(|m| {
         m.name == "Echo Pan"
             && m.target
-                == ParamAddress::Out {
+                == ParamRef::Out {
                     rack: RackRef::Rack(echo.id),
                     param: OutParam::Pan,
                 }
@@ -549,7 +549,7 @@ fn pcf_track_7_honors_native_pattern_decay_and_dynamic_bp_lp_mode_switch() {
         .find(|m| {
             matches!(
                 m.target,
-                ParamAddress::Effect {
+                ParamRef::Effect {
                     param: EffectParam::FilterMode,
                     ..
                 }
@@ -567,7 +567,7 @@ fn pcf_track_7_honors_native_pattern_decay_and_dynamic_bp_lp_mode_switch() {
     assert!(
         short_dec.modulations.iter().any(|m| matches!(
             m.target,
-            ParamAddress::Effect {
+            ParamRef::Effect {
                 param: EffectParam::EnvPattern,
                 ..
             }
@@ -689,7 +689,7 @@ fn tr808_and_tr909_tracks_emit_per_zone_drum_automations_without_kit_wide_mismap
         let has_zone_param = |zone: u16, param: ZoneParam| {
             proj.modulations.iter().any(|m| {
                 m.target
-                    == ParamAddress::Zone {
+                    == ParamRef::Zone {
                         rack: rack_id,
                         zone,
                         param,
@@ -700,7 +700,7 @@ fn tr808_and_tr909_tracks_emit_per_zone_drum_automations_without_kit_wide_mismap
             proj.modulations.iter().any(|m| {
                 matches!(
                     m.target,
-                    ParamAddress::Module {
+                    ParamRef::Module {
                         rack,
                         zone: z,
                         param: p,
@@ -748,7 +748,7 @@ fn tr808_and_tr909_tracks_emit_per_zone_drum_automations_without_kit_wide_mismap
             assert!(
                 !proj.modulations.iter().any(|m| {
                     m.target
-                        == ParamAddress::Rack {
+                        == ParamRef::Rack {
                             rack: rack_id,
                             param: forbidden,
                         }
@@ -922,7 +922,7 @@ fn build_synthetic_1x_smf(title: &str, bars: u32, loop_on: bool) -> Vec<u8> {
 #[test]
 fn synthetic_full_song_mode_fade_in_transpose_echo_send_and_zero_clips() {
     // 32-bar self-contained Song Mode fixture exercising:
-    // - Synths/Drums Group busses + Echo Return via standard Channel.sends + ParamAddress::Send
+    // - Synths/Drums Group busses + Echo Return via standard Channel.sends + ParamRef::Send
     // - 303A & 303B GainScale fade-in from silent bar 0 to audible bars 4..32
     // - Transposed 303 nodes (TransformOp::Transpose) and >16 launch slots on 303A
     // - Musical form sections (Intro -> Build/Drop -> Breakdown -> Outro, never mechanical "Part N")
@@ -1031,7 +1031,7 @@ fn synthetic_full_song_mode_fade_in_transpose_echo_send_and_zero_clips() {
         "Both 303A & 303B must use unity out.gain = 1.0 for GainScale fade-in"
     );
 
-    // Echo Send must use standard Rack.out.sends + ParamAddress::Send!
+    // Echo Send must use standard Rack.out.sends + ParamRef::Send!
     let echo_rack = proj
         .racks
         .iter()
@@ -1048,12 +1048,12 @@ fn synthetic_full_song_mode_fade_in_transpose_echo_send_and_zero_clips() {
     assert!(
         proj.modulations.iter().any(|m| {
             m.target
-                == ParamAddress::Send {
+                == ParamRef::Send {
                     rack: RackRef::Rack(proj.racks[0].id),
                     target: echo_rack.id,
                 }
         }),
-        "303A Echo Send automation must target ParamAddress::Send"
+        "303A Echo Send automation must target ParamRef::Send"
     );
     assert!(proj.modulations.iter().any(|m| m.name == "Echo Time"));
     assert!(proj.modulations.iter().any(|m| m.name == "808 Comp On"));
@@ -1216,7 +1216,7 @@ fn echo_send_via_channel_sends_and_param_address_send_renders_wet_tail() {
         .id;
     assert!(wet_proj.modulations.iter().any(|m| {
         m.target
-            == ParamAddress::Send {
+            == ParamRef::Send {
                 rack: RackRef::Rack(wet_proj.racks[0].id),
                 target: echo_id,
             }
@@ -1592,13 +1592,13 @@ fn mixer_channel_pans_target_channel_pan_with_zero_double_panning() {
 
     let (proj, _) = import_rbs_bytes(&rbs.build("ChannelPans"), "ChannelPans").unwrap();
 
-    // Automated pan racks target ParamAddress::Out(Pan) and center out.pan = 0.0.
+    // Automated pan racks target ParamRef::Out(Pan) and center out.pan = 0.0.
     for c in [0usize, 2] {
         let rack = &proj.racks[c];
         assert!(rack.out.pan.abs() < 1e-6);
         assert!(proj.modulations.iter().any(|m| {
             m.target
-                == ParamAddress::Out {
+                == ParamRef::Out {
                     rack: RackRef::Rack(rack.id),
                     param: OutParam::Pan,
                 }
@@ -1611,7 +1611,7 @@ fn mixer_channel_pans_target_channel_pan_with_zero_double_panning() {
         let rack_id = proj.racks[c].id;
         assert!(!proj.modulations.iter().any(|m| {
             m.target
-                == ParamAddress::Out {
+                == ParamRef::Out {
                     rack: RackRef::Rack(rack_id),
                     param: OutParam::Pan,
                 }
@@ -1620,7 +1620,7 @@ fn mixer_channel_pans_target_channel_pan_with_zero_double_panning() {
     // Zero voice-level pan modulations, and all 4 Voice Racks keep patch pan = 0.0!
     assert!(!proj.modulations.iter().any(|m| matches!(
         m.target,
-        ParamAddress::Rack {
+        ParamRef::Rack {
             param: RackParam::Pan,
             ..
         }
@@ -1831,10 +1831,10 @@ fn rbs_import_leaves_macros_unbound_so_direct_knob_edits_take_effect() {
         .id;
     let tb1_zone_id = tb1_voice.zones[0].id;
 
-    let direct_edits: [(&str, ParamAddress, f32); 2] = [
+    let direct_edits: [(&str, ParamRef, f32); 2] = [
         (
             "303A Cutoff",
-            ParamAddress::Module {
+            ParamRef::Module {
                 rack: tb1_id,
                 zone: tb1_zone_id,
                 module: tb1_filter_id,
@@ -1844,7 +1844,7 @@ fn rbs_import_leaves_macros_unbound_so_direct_knob_edits_take_effect() {
         ),
         (
             "PCF Freq",
-            ParamAddress::Effect {
+            ParamRef::Effect {
                 device: pcf_id,
                 param: EffectParam::Cutoff,
             },
@@ -2064,7 +2064,7 @@ fn master_level_automation_and_v42_channel_mute_unmute_render_accurately() {
     assert!(
         proj.modulations.iter().any(|m| {
             m.target
-                == ParamAddress::Out {
+                == ParamRef::Out {
                     rack: RackRef::Master,
                     param: OutParam::Gain,
                 }
@@ -2077,7 +2077,7 @@ fn master_level_automation_and_v42_channel_mute_unmute_render_accurately() {
     assert!((proj.racks[1].out.gain - 1.0).abs() < 1e-6);
     assert!(proj.modulations.iter().any(|m| {
         m.target
-            == ParamAddress::Out {
+            == ParamRef::Out {
                 rack: RackRef::Rack(proj.racks[1].id),
                 param: OutParam::Gain,
             }
@@ -2085,7 +2085,7 @@ fn master_level_automation_and_v42_channel_mute_unmute_render_accurately() {
     assert_eq!(proj.racks[2].out.gain, 0.0);
     assert!(!proj.modulations.iter().any(|m| {
         m.target
-            == ParamAddress::Out {
+            == ParamRef::Out {
                 rack: RackRef::Rack(proj.racks[2].id),
                 param: OutParam::Gain,
             }
@@ -2676,7 +2676,7 @@ fn shipped_multi_vco_drum_kits_automate_all_zone_vcos_and_zero_static_echo_pan()
             "{tag}: expected >= {min_vcos} VCOs in shipped synth kit, got {vco_ids:?}"
         );
         for vco_id in vco_ids {
-            let target = ParamAddress::Module {
+            let target = ParamRef::Module {
                 rack: rack.id,
                 zone: zone.id,
                 module: vco_id,

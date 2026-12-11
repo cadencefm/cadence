@@ -949,7 +949,7 @@ impl App {
         self.sync_hovered_selection_for_action();
 
         if let Some(address) = hovered_param {
-            if let ParamAddress::Effect {
+            if let ParamRef::Effect {
                 device,
                 param: EffectParam::EnvPattern,
             } = address
@@ -1043,17 +1043,17 @@ impl App {
             NormalScope::Mixer => {
                 self.clamp_mixer_slot();
                 match self.view_state.mixer_slot {
-                    MixerSlot::Fader => Some(self.reset_param_default(ParamAddress::Out {
+                    MixerSlot::Fader => Some(self.reset_param_default(ParamRef::Out {
                         rack: self.selected_rack,
                         param: OutParam::Gain,
                     })),
-                    MixerSlot::Pan => Some(self.reset_param_default(ParamAddress::Out {
+                    MixerSlot::Pan => Some(self.reset_param_default(ParamRef::Out {
                         rack: self.selected_rack,
                         param: OutParam::Pan,
                     })),
                     MixerSlot::Send(idx) => {
                         let (rack_id, target) = self.mixer_focused_send(idx)?;
-                        Some(self.reset_param_default(ParamAddress::Send {
+                        Some(self.reset_param_default(ParamRef::Send {
                             rack: RackRef::Rack(rack_id),
                             target,
                         }))
@@ -1126,7 +1126,7 @@ impl App {
                 let Detail::Effect(id) = self.detail else {
                     return None;
                 };
-                Some(self.begin_rename_entity(value_editor::RenameEntity::Effect(id)))
+                Some(self.begin_rename_entity(EntityRef::Effect(id)))
             }
             NormalScope::DetailRackBus => Some(self.rename_bus_rack_target()),
             NormalScope::Mixer => Some(self.rename_mixer_target()),
@@ -1151,7 +1151,7 @@ impl App {
             }
             NormalScope::Macros => {
                 let slot = self.view_state.macro_cursor as u8;
-                Some(self.begin_rename_entity(value_editor::RenameEntity::Macro(slot)))
+                Some(self.begin_rename_entity(EntityRef::Macro(slot)))
             }
             NormalScope::Sample => {
                 let (inst, zone, module) = self.focused_sample_target()?;
@@ -1592,7 +1592,7 @@ impl App {
             return self.begin_workflow(WorkflowKind::EditSection(sec.section));
         }
         if let Some(lane_id) = self.selected_lane {
-            return self.begin_rename_entity(value_editor::RenameEntity::Lane(lane_id));
+            return self.begin_rename_entity(EntityRef::Lane(lane_id));
         }
         bail!("No section or lane selected to edit");
     }
@@ -1612,7 +1612,7 @@ impl App {
         match self.view_state.mixer_slot {
             MixerSlot::Insert(idx) => {
                 if let Some(device) = self.mixer_focused_insert(idx) {
-                    return self.begin_rename_entity(value_editor::RenameEntity::Effect(device));
+                    return self.begin_rename_entity(EntityRef::Effect(device));
                 }
             }
             MixerSlot::Duck(idx) => {
@@ -1625,14 +1625,14 @@ impl App {
         let RackRef::Rack(id) = self.selected_rack else {
             bail!("Master Rack cannot be renamed");
         };
-        self.begin_rename_entity(value_editor::RenameEntity::Rack(id))
+        self.begin_rename_entity(EntityRef::Rack(RackRef::Rack(id)))
     }
 
     fn rename_bus_rack_target(&mut self) -> Result<Outcome> {
         if let Some(ctrl) = self.control_descriptors().get(self.control_cursor) {
             match ctrl.target {
                 ControlTarget::Effect(device) => {
-                    return self.begin_rename_entity(value_editor::RenameEntity::Effect(device));
+                    return self.begin_rename_entity(EntityRef::Effect(device));
                 }
                 ControlTarget::Duck(id)
                 | ControlTarget::DuckDepth(id)
@@ -1645,7 +1645,7 @@ impl App {
         let Detail::Rack(RackRef::Rack(id)) = self.detail else {
             bail!("Master Rack cannot be renamed");
         };
-        self.begin_rename_entity(value_editor::RenameEntity::Rack(id))
+        self.begin_rename_entity(EntityRef::Rack(RackRef::Rack(id)))
     }
 
     fn delete_focused_rack(&mut self) -> Result<Outcome> {
@@ -1762,7 +1762,7 @@ impl App {
                         ControlTarget::Effect(device) => {
                             return Some(self.apply(Action::DeleteEffect { device }));
                         }
-                        ControlTarget::Param(ParamAddress::Send {
+                        ControlTarget::Param(ParamRef::Send {
                             rack: RackRef::Rack(rack_id),
                             target,
                         }) => {

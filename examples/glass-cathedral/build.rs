@@ -26,7 +26,7 @@ use cadence_core::mixer::{
     RackSend, ReverbPatch,
 };
 use cadence_core::music::{ChordTone, EndRule, NoteEvent, Pitch};
-use cadence_core::params::{ParamAddress, ValueMode};
+use cadence_core::params::{ParamRef, ValueMode};
 use cadence_core::rack::{
     EnvMode, EnvModule, FilterMode, FilterModule, InPort, LfoModule, LfoShape, ModuleKind,
     ModuleParam, NoiseColor, NoiseModule, OutModule, PanelPin, PatchCable, PitchTracking,
@@ -1537,7 +1537,7 @@ fn build_glass_cathedral() -> Result<Project> {
             value: 0.45,
             bindings: vec![
                 MacroBinding::new(
-                    ParamAddress::Module {
+                    ParamRef::Module {
                         rack: rack_pad,
                         zone: 1,
                         module: PAD_FILTER_MOD,
@@ -1549,7 +1549,7 @@ fn build_glass_cathedral() -> Result<Project> {
                         .unwrap(),
                 ),
                 MacroBinding::new(
-                    ParamAddress::Send {
+                    ParamRef::Send {
                         rack: RackRef::Rack(rack_chime),
                         target: ret_reverb,
                     },
@@ -1557,7 +1557,7 @@ fn build_glass_cathedral() -> Result<Project> {
                     0.78,
                 ),
                 MacroBinding::new(
-                    ParamAddress::Send {
+                    ParamRef::Send {
                         rack: RackRef::Rack(rack_glass),
                         target: ret_reverb,
                     },
@@ -1565,7 +1565,7 @@ fn build_glass_cathedral() -> Result<Project> {
                     0.68,
                 ),
                 MacroBinding::new(
-                    ParamAddress::Effect {
+                    ParamRef::Effect {
                         device: dev_reverb,
                         param: EffectParam::Damping,
                     },
@@ -1580,7 +1580,7 @@ fn build_glass_cathedral() -> Result<Project> {
             value: 0.50,
             bindings: vec![
                 MacroBinding::new(
-                    ParamAddress::Module {
+                    ParamRef::Module {
                         rack: rack_glass,
                         zone: 1,
                         module: MARIMBA_FILTER_MOD,
@@ -1594,7 +1594,7 @@ fn build_glass_cathedral() -> Result<Project> {
                         .unwrap(),
                 ),
                 MacroBinding::new(
-                    ParamAddress::Module {
+                    ParamRef::Module {
                         rack: rack_chime,
                         zone: 1,
                         module: CHIME_FILTER_MOD,
@@ -1608,7 +1608,7 @@ fn build_glass_cathedral() -> Result<Project> {
                         .unwrap(),
                 ),
                 MacroBinding::new(
-                    ParamAddress::Effect {
+                    ParamRef::Effect {
                         device: dev_glass_eq,
                         param: EffectParam::High,
                     },
@@ -1616,7 +1616,7 @@ fn build_glass_cathedral() -> Result<Project> {
                     EffectParam::High.normalize(1.5),
                 ),
                 MacroBinding::new(
-                    ParamAddress::Effect {
+                    ParamRef::Effect {
                         device: dev_chime_eq,
                         param: EffectParam::High,
                     },
@@ -1631,7 +1631,7 @@ fn build_glass_cathedral() -> Result<Project> {
             value: 0.50,
             bindings: vec![
                 MacroBinding::new(
-                    ParamAddress::Effect {
+                    ParamRef::Effect {
                         device: dev_delay,
                         param: EffectParam::Feedback,
                     },
@@ -1639,7 +1639,7 @@ fn build_glass_cathedral() -> Result<Project> {
                     EffectParam::Feedback.normalize(0.72),
                 ),
                 MacroBinding::new(
-                    ParamAddress::Out {
+                    ParamRef::Out {
                         rack: RackRef::Rack(ret_delay),
                         param: OutParam::Gain,
                     },
@@ -1647,7 +1647,7 @@ fn build_glass_cathedral() -> Result<Project> {
                     (tap_gain_center + 0.18).clamp(0.0, 1.0),
                 ),
                 MacroBinding::new(
-                    ParamAddress::Effect {
+                    ParamRef::Effect {
                         device: dev_delay_eq,
                         param: EffectParam::High,
                     },
@@ -1662,7 +1662,7 @@ fn build_glass_cathedral() -> Result<Project> {
             value: 0.50,
             bindings: vec![
                 MacroBinding::new(
-                    ParamAddress::Module {
+                    ParamRef::Module {
                         rack: rack_bass,
                         zone: 1,
                         module: CELLO_FILTER_MOD,
@@ -1674,7 +1674,7 @@ fn build_glass_cathedral() -> Result<Project> {
                         .unwrap(),
                 ),
                 MacroBinding::new(
-                    ParamAddress::Module {
+                    ParamRef::Module {
                         rack: rack_bass,
                         zone: 1,
                         module: CELLO_SUB_MOD,
@@ -1684,7 +1684,7 @@ fn build_glass_cathedral() -> Result<Project> {
                     ModuleParam::Level.normalize_with_frames(0.66, 0).unwrap(),
                 ),
                 MacroBinding::new(
-                    ParamAddress::Effect {
+                    ParamRef::Effect {
                         device: dev_cello_eq,
                         param: EffectParam::Low,
                     },
@@ -1699,13 +1699,13 @@ fn build_glass_cathedral() -> Result<Project> {
         Modulation {
             id: ids.next(),
             name: "Vault Bloom".into(),
-            target: ParamAddress::Macro { index: 0 },
+            target: ParamRef::Macro { index: 0 },
             node: node_vault_bloom,
         },
         Modulation {
             id: ids.next(),
             name: "Glass Tap Swell".into(),
-            target: ParamAddress::Send {
+            target: ParamRef::Send {
                 rack: RackRef::Rack(rack_glass),
                 target: ret_delay,
             },
@@ -1714,7 +1714,7 @@ fn build_glass_cathedral() -> Result<Project> {
         Modulation {
             id: ids.next(),
             name: "Pad Vault Swell".into(),
-            target: ParamAddress::Send {
+            target: ParamRef::Send {
                 rack: RackRef::Rack(rack_pad),
                 target: ret_reverb,
             },

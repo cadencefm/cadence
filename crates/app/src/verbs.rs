@@ -21,7 +21,9 @@ impl App {
                 self.open_song_properties(crate::song_props::SongPropRow::Harmony, false);
                 Ok(Outcome::default())
             }
-            Some(ControlTarget::SongFeel) => {
+            Some(ControlTarget::Param(ParamRef::Song {
+                slot: ConductorSlotParam::Feel,
+            })) => {
                 self.open_song_properties(crate::song_props::SongPropRow::Feel, false);
                 Ok(Outcome::default())
             }
@@ -52,11 +54,13 @@ impl App {
                 self.open_song_properties(crate::song_props::SongPropRow::Harmony, false);
                 Ok(Outcome::default())
             }
-            Some(ControlTarget::SongFeel) => {
+            Some(ControlTarget::Param(ParamRef::Song {
+                slot: ConductorSlotParam::Feel,
+            })) => {
                 self.open_song_properties(crate::song_props::SongPropRow::Feel, false);
                 Ok(Outcome::default())
             }
-            _ => self.begin_rename_entity(value_editor::RenameEntity::Lane(id)),
+            _ => self.begin_rename_entity(EntityRef::Lane(id)),
         }
     }
 

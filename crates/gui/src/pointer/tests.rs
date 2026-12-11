@@ -151,7 +151,7 @@ fn drag_slop_promotion_shift_fine_precision_and_single_undo() {
     app.apply_pointer_op(PointerOp::OpenDeck(DeckKind::Mixer))
         .unwrap();
     let ch = RackRef::Rack(app.project().racks[0].id);
-    let gain_addr = ParamAddress::Out {
+    let gain_addr = ParamRef::Out {
         rack: ch,
         param: OutParam::Gain,
     };
@@ -584,11 +584,11 @@ fn effect_2d_eq_handle_drag_updates_freq_and_gain_atomically() {
     app.open_effect(eq_id).unwrap();
     let frame = snapshot_frame(&app);
 
-    let addr_freq = ParamAddress::Effect {
+    let addr_freq = ParamRef::Effect {
         device: eq_id,
         param: EffectParam::MidFreq,
     };
-    let addr_gain = ParamAddress::Effect {
+    let addr_gain = ParamRef::Effect {
         device: eq_id,
         param: EffectParam::Mid,
     };
@@ -807,7 +807,7 @@ fn control_row_and_macro_dial_scrub_and_hover_overlay_balance() {
         full,
         HitTarget::Macros(MacroHit::Dial(0)),
     );
-    let macro_addr = ParamAddress::Macro { index: 0 };
+    let macro_addr = ParamRef::Macro { index: 0 };
     let macro_before = app.read_param_normalized(macro_addr).unwrap_or(0.0);
 
     let mut ctrl = PointerController::new();
@@ -976,7 +976,7 @@ fn dispatch_pointer_gesture_on_frame_exercises_live_display_list_hits() {
 fn non_destructive_radial_petal_click_piano_roll_zoom_hit_shift_wheel_and_hover_layer_sync() {
     let mut app = demo_app();
     let ch = app.selected_rack();
-    let gain_addr = ParamAddress::Out {
+    let gain_addr = ParamRef::Out {
         rack: ch,
         param: OutParam::Gain,
     };
@@ -1115,7 +1115,7 @@ fn marking_menu_ray_flick_sculpt_park_subring_chain_and_sibling_reanchor() {
         .unwrap();
     let ch0 = RackRef::Rack(app.project().racks[0].id);
     let ch_sibling = RackRef::Master;
-    let gain0_addr = ParamAddress::Out {
+    let gain0_addr = ParamRef::Out {
         rack: ch0,
         param: OutParam::Gain,
     };
@@ -1546,7 +1546,7 @@ fn key_hold_cursor_pie_flick_tap_park_alt_reset_alt_duplicate_and_conductor_orbi
     // 2. Hover-first `HoveredContext` + `Alt+Left-Click` reset on Mixer Fader.
     app.open_deck(DeckKind::Mixer).unwrap();
     let ch0 = RackRef::Rack(app.project().racks[0].id);
-    let gain_addr = ParamAddress::Out {
+    let gain_addr = ParamRef::Out {
         rack: ch0,
         param: OutParam::Gain,
     };
@@ -3428,7 +3428,7 @@ fn song_graph_follow_sync_mode_pills_and_cross_tile_macro_assign() {
         &app,
         &f_mac,
     )
-    .expect("target ParamAddress");
+    .expect("target ParamRef");
     let before_bindings = app
         .project()
         .macro_control(0)

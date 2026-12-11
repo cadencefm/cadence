@@ -96,7 +96,7 @@ Switch to **`Patchbay`** (`H`/`L`) to wire your voice directly across four color
 
 ### Typed Modular Rack Actions (`--script` / `--ctl` / MCP)
 
-Every Panel, Patchbay, and Quick-Pin edit is backed by typed JSON `Action`s: `rack_add_module`, `rack_rename_module`, `rack_remove_module`, `rack_connect_cable`, `rack_disconnect_cable`, `rack_pin_control`, `rack_unpin_control`, and `set_param` (for `ParamAddress::{rack, zone, module, cable}`).
+Every Panel, Patchbay, and Quick-Pin edit is backed by typed JSON `Action`s: `rack_add_module`, `rack_rename_module`, `rack_remove_module`, `rack_connect_cable`, `rack_disconnect_cable`, `rack_pin_control`, `rack_unpin_control`, and `set_param` (for `ParamRef::{rack, zone, module, cable}`).
 
 ---
 
@@ -114,7 +114,7 @@ Switch to **`Zones`** (`H`/`L`) to build drum machines (`TR-808`, `TR-909`, `EDM
 - **`B` / `A` / `&` (`gl`)**: assign a sample via Sample Browser / audition the active zone at its root MIDI note / open Links to bind Macro or Modulation curves
 
 ### Unified Parameter Addressing (`Rack`, `Zone`, `Module`, `Cable`)
-Every continuous Rack bus control (`gain`, `pan`, `tune`, `cutoff`, `resonance`), Zone control (`gain`, `pan`, `glide`, `root_midi`, etc.), Module parameter (all 62 `ModuleParam`s), and Patchbay Cable attenuverter (`cable`) is addressed through one orthogonal `ParamAddress` system across `Action::SetParam`, global Modulations, per-note `TransformOp::Control` chains, section values, Project Macros, and MIDI Learn. Zone management also exposes typed actions: `zone_add`, `zone_duplicate`, `zone_remove`, `zone_select`, `zone_step`, `zone_set_sample`, `zone_load_preset`, `zone_import_folder`, `zone_rename`, `zone_set_range`, `zone_set_velocity`, and `zone_set_choke`.
+Every continuous Rack bus control (`gain`, `pan`, `tune`, `cutoff`, `resonance`), Zone control (`gain`, `pan`, `glide`, `root_midi`, etc.), Module parameter (all 62 `ModuleParam`s), and Patchbay Cable attenuverter (`cable`) is addressed through one orthogonal `ParamRef` system across `Action::SetParam`, global Modulations, per-note `TransformOp::Control` chains, section values, Project Macros, and MIDI Learn. Zone management also exposes typed actions: `zone_add`, `zone_duplicate`, `zone_remove`, `zone_select`, `zone_step`, `zone_set_sample`, `zone_load_preset`, `zone_import_folder`, `zone_rename`, `zone_set_range`, `zone_set_velocity`, and `zone_set_choke`.
 
 ### Dedicated Sample / Waveform & Slicer Deck (`gw`, or `W` from Rack)
 Open any `Sampler` module on its own zoomable waveform deck (`gw` globally, or **`W`** from the Instrument Rack deck):

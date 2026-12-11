@@ -258,7 +258,7 @@ fn synthetic_parity_project(sample_rel_path: Option<&str>) -> cadence_core::mate
         OutParam, Rack, RackRef, RackSend, ReverbPatch,
     };
     use cadence_core::music::NoteEvent;
-    use cadence_core::params::{ParamAddress, ValueMode};
+    use cadence_core::params::{ParamRef, ValueMode};
     use cadence_core::rack::RackPatch;
 
     let mut p = Project::empty();
@@ -409,7 +409,7 @@ fn synthetic_parity_project(sample_rel_path: Option<&str>) -> cadence_core::mate
     p.modulations.push(Modulation {
         id: 1,
         name: "ChorusRate".into(),
-        target: ParamAddress::Effect {
+        target: ParamRef::Effect {
             device: 10,
             param: EffectParam::Rate,
         },
@@ -418,7 +418,7 @@ fn synthetic_parity_project(sample_rel_path: Option<&str>) -> cadence_core::mate
     p.modulations.push(Modulation {
         id: 2,
         name: "SynthGain".into(),
-        target: ParamAddress::Out {
+        target: ParamRef::Out {
             rack: RackRef::Rack(1),
             param: OutParam::Gain,
         },

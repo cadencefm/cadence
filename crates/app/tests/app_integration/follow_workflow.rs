@@ -342,7 +342,7 @@ fn sound_deck_mixer_and_performance_toggles_keep_follow_active() {
         InstrumentParam::parse_for_rack("cutoff", a.project().voice_patch(1).unwrap(), false)
             .unwrap();
     a.apply(Action::SetParam {
-        address: cadence_core::params::ParamAddress::from_voice(1, cutoff_param),
+        address: cadence_core::params::ParamRef::from_voice(1, cutoff_param),
         value: 800.0,
     })
     .unwrap();

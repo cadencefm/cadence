@@ -10,7 +10,7 @@ use super::{
     Project, VoiceSlots, MAX_BARS, MAX_STEPS_PER_BAR,
 };
 use crate::mixer::{Rack, MAX_VOICE_RACKS};
-use crate::params::{AddressClass, ConductorSlotParam, ParamAddress};
+use crate::params::{AddressClass, ConductorSlotParam, ParamRef};
 use crate::rack::RackPatch;
 use crate::score::{LiveWindow, ScoreWindow};
 use crate::timeline::Segment;
@@ -58,7 +58,7 @@ pub struct LiveSegment<'a> {
     /// Transient node audition active during this segment, if any.
     pub audition: Option<Audition>,
     /// Live values overriding any valid address during this segment.
-    pub live_values: &'a [(ParamAddress, f32)],
+    pub live_values: &'a [(ParamRef, f32)],
 }
 
 impl Override {
@@ -161,7 +161,7 @@ struct ArrangementStepCtx<'a, 'b> {
     step: u64,
     at: usize,
     skip_rack: Option<Id>,
-    live_values: &'a [(ParamAddress, f32)],
+    live_values: &'a [(ParamRef, f32)],
 }
 
 fn macro_has_sound_binding(mac: &MacroControl) -> bool {
@@ -176,12 +176,12 @@ fn macro_has_score_binding(mac: &MacroControl) -> bool {
         .any(|b| b.target.static_class() == AddressClass::Score)
 }
 
-fn is_tempo_address(addr: ParamAddress) -> bool {
+fn is_tempo_address(addr: ParamRef) -> bool {
     matches!(
         addr,
-        ParamAddress::Song {
+        ParamRef::Song {
             slot: ConductorSlotParam::Tempo,
-        } | ParamAddress::Section {
+        } | ParamRef::Section {
             slot: ConductorSlotParam::Tempo,
             ..
         }
@@ -190,7 +190,7 @@ fn is_tempo_address(addr: ParamAddress) -> bool {
 
 fn is_sound_modulation(project: &Project, modulation: &Modulation) -> bool {
     match modulation.target {
-        ParamAddress::Macro { index } => project
+        ParamRef::Macro { index } => project
             .macro_control(index)
             .is_some_and(macro_has_sound_binding),
         other => other.static_class() != AddressClass::Score,
@@ -436,7 +436,7 @@ impl Project {
         } else {
             flags
         };
-        let mut all_seg_live: Vec<(ParamAddress, f32)> = Vec::new();
+        let mut all_seg_live: Vec<(ParamRef, f32)> = Vec::new();
         for seg in segments {
             for &(addr, val) in seg.live_values {
                 if !all_seg_live.iter().any(|(a, _)| *a == addr) {
@@ -635,8 +635,8 @@ impl Project {
             }
         }
         if !solo_audition_any {
-            let mut live_addresses: Vec<ParamAddress> = Vec::new();
-            let mut push_unique = |addr: ParamAddress| {
+            let mut live_addresses: Vec<ParamRef> = Vec::new();
+            let mut push_unique = |addr: ParamRef| {
                 if !live_addresses.contains(&addr) {
                     live_addresses.push(addr);
                 }
@@ -678,13 +678,13 @@ impl Project {
             .iter()
             .filter(|m| macro_has_sound_binding(m))
             .eq(next.macros.iter().filter(|m| macro_has_sound_binding(m)));
-        let sound_mods_self: Vec<(Id, ParamAddress, Id, Option<crate::params::ValueMode>)> = self
+        let sound_mods_self: Vec<(Id, ParamRef, Id, Option<crate::params::ValueMode>)> = self
             .modulations
             .iter()
             .filter(|m| is_sound_modulation(self, m))
             .map(|m| (m.id, m.target, m.node, self.value_mode(m.node).ok()))
             .collect();
-        let sound_mods_next: Vec<(Id, ParamAddress, Id, Option<crate::params::ValueMode>)> = next
+        let sound_mods_next: Vec<(Id, ParamRef, Id, Option<crate::params::ValueMode>)> = next
             .modulations
             .iter()
             .filter(|m| is_sound_modulation(next, m))
@@ -862,7 +862,7 @@ mod tests {
         let mut with_sound_macro = base.clone();
         let mut m0 = MacroControl::new(0, "Tone");
         m0.bindings.push(MacroBinding::new(
-            ParamAddress::Rack {
+            ParamRef::Rack {
                 rack: 1,
                 param: RackParam::Cutoff,
             },
@@ -889,7 +889,7 @@ mod tests {
         ));
         let mut m1 = MacroControl::new(1, "Groove");
         m1.bindings.push(MacroBinding::new(
-            ParamAddress::Node {
+            ParamRef::Node {
                 node: swing_id,
                 param: NodeParam::SwingAmount,
             },
@@ -907,7 +907,7 @@ mod tests {
         with_score_mod.modulations.push(Modulation {
             id: with_score_mod.max_id() + 1,
             name: "Dyn Mod".into(),
-            target: ParamAddress::Lane {
+            target: ParamRef::Lane {
                 lane: 1,
                 slot: VoiceSlotParam::Dynamics,
             },
@@ -973,10 +973,10 @@ mod tests {
         // Live value on Song Tempo overrides step_bpm for inheriting sections (Section 1),
         // while Section 2's explicit written tempo (148 BPM) beats Song overrides until
         // Section 2's own address receives a live override.
-        let song_tempo_addr = ParamAddress::Song {
+        let song_tempo_addr = ParamRef::Song {
             slot: ConductorSlotParam::Tempo,
         };
-        let sec2_tempo_addr = ParamAddress::Section {
+        let sec2_tempo_addr = ParamRef::Section {
             section: project.sections[1].id,
             slot: ConductorSlotParam::Tempo,
         };

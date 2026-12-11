@@ -12,7 +12,7 @@ use cadence_core::mixer::{
     OutParam, Rack, RackRef, RackSend, ReverbPatch,
 };
 use cadence_core::music::{ChordTone, EndRule, NoteEvent};
-use cadence_core::params::{ParamAddress, RackParam, ValueMode};
+use cadence_core::params::{ParamRef, RackParam, ValueMode};
 use cadence_core::rack::{
     drum_midi, module_sample_key, EnvModule, FilterMode, FilterModule, InPort, LfoModule, LfoShape,
     ModuleKind, NoiseColor, NoiseModule, OutModule, PatchCable, PitchTracking, RackModule,
@@ -902,7 +902,7 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
         Modulation {
             id: 1,
             name: "ChorusRate".into(),
-            target: ParamAddress::Effect {
+            target: ParamRef::Effect {
                 device: 105,
                 param: EffectParam::Rate,
             },
@@ -911,7 +911,7 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
         Modulation {
             id: 2,
             name: "AirFilterCutoff".into(),
-            target: ParamAddress::Effect {
+            target: ParamRef::Effect {
                 device: 106,
                 param: EffectParam::Cutoff,
             },
@@ -920,7 +920,7 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
         Modulation {
             id: 3,
             name: "DelayFeedback".into(),
-            target: ParamAddress::Effect {
+            target: ParamRef::Effect {
                 device: 111,
                 param: EffectParam::Feedback,
             },
@@ -929,7 +929,7 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
         Modulation {
             id: 4,
             name: "VerbDamping".into(),
-            target: ParamAddress::Effect {
+            target: ParamRef::Effect {
                 device: 112,
                 param: EffectParam::Damping,
             },
@@ -938,7 +938,7 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
         Modulation {
             id: 5,
             name: "BassGain".into(),
-            target: ParamAddress::Out {
+            target: ParamRef::Out {
                 rack: RackRef::Rack(2),
                 param: OutParam::Gain,
             },
@@ -947,7 +947,7 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
         Modulation {
             id: 6,
             name: "KickDelaySend".into(),
-            target: ParamAddress::Send {
+            target: ParamRef::Send {
                 rack: RackRef::Rack(1),
                 target: 40,
             },
@@ -956,7 +956,7 @@ pub(crate) fn kitchen_sink_fixture(sample_rate: u32) -> KitchenSinkFixture {
         Modulation {
             id: 7,
             name: "AirRackCutoff".into(),
-            target: ParamAddress::Rack {
+            target: ParamRef::Rack {
                 rack: 3,
                 param: RackParam::Cutoff,
             },

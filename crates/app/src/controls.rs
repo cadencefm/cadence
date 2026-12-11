@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 #[derive(Clone, Debug)]
 pub enum ControlTarget {
-    Param(ParamAddress),
+    Param(ParamRef),
     Mute(RackRef),
     Solo(RackRef),
     Effect(Id),
@@ -48,16 +48,14 @@ pub enum ControlTarget {
     PlacementOffset(Id),
     SectionValue {
         section: Id,
-        address: ParamAddress,
+        address: ParamRef,
     },
     InstanceValue {
         instance: Id,
-        address: ParamAddress,
+        address: ParamRef,
     },
     /// The song harmony a lane or placement follows.
     SongHarmony(Id),
-    /// The song feel a lane or placement plays with.
-    SongFeel,
     /// One node in a placement or lane's chain, and its immediate wrap site.
     Chain {
         node: Id,
@@ -130,7 +128,7 @@ impl App {
             .collect();
         for mac in &project.macros {
             for binding in &mac.bindings {
-                if let ParamAddress::Send { rack, target } = binding.target {
+                if let ParamRef::Send { rack, target } = binding.target {
                     if rack == rack_ref
                         && !out.iter().any(|&(t, _)| t == target)
                         && self
@@ -143,7 +141,7 @@ impl App {
             }
         }
         for m in &project.modulations {
-            if let ParamAddress::Send { rack, target } = m.target {
+            if let ParamRef::Send { rack, target } = m.target {
                 if rack == rack_ref
                     && !out.iter().any(|&(t, _)| t == target)
                     && self
@@ -606,13 +604,13 @@ impl App {
                 .get(index + 1)
                 .map_or(outer_site, |&reader| ChainSite::Node(reader));
             let controlled = link.body.primary_node_param().is_some_and(|param| {
-                self.param_is_controlled(ParamAddress::Node {
+                self.param_is_controlled(ParamRef::Node {
                     node: stage_id,
                     param,
                 })
             });
             let normalized = link.body.primary_node_param().and_then(|param| {
-                self.read_param_normalized(ParamAddress::Node {
+                self.read_param_normalized(ParamRef::Node {
                     node: stage_id,
                     param,
                 })
@@ -684,7 +682,7 @@ impl App {
             } else {
                 formatted
             };
-            let addr = ParamAddress::Effect {
+            let addr = ParamRef::Effect {
                 device: id,
                 param: p.param,
             };
@@ -713,10 +711,10 @@ impl App {
             .project()
             .modulations
             .iter()
-            .filter(|m| matches!(m.target, ParamAddress::Effect { device, .. } if device == id))
+            .filter(|m| matches!(m.target, ParamRef::Effect { device, .. } if device == id))
         {
             let param_label = match modulation.target {
-                ParamAddress::Effect { param, .. } => param.label(),
+                ParamRef::Effect { param, .. } => param.label(),
                 _ => modulation.name.as_str(),
             };
             result.push(text(
@@ -735,7 +733,7 @@ impl App {
         fx_macros.sort_by_key(|m| m.index);
         for mac in fx_macros {
             for (b_idx, binding) in mac.bindings.iter().enumerate() {
-                if let ParamAddress::Effect { device, param } = binding.target {
+                if let ParamRef::Effect { device, param } = binding.target {
                     if device == id {
                         result.push(self.macro_binding_link_control(
                             mac,
@@ -782,7 +780,7 @@ impl App {
             let Some(norm) = m.kind.read_normalized(param) else {
                 continue;
             };
-            let addr = ParamAddress::RackMod {
+            let addr = ParamRef::RackMod {
                 rack: rack_ref,
                 modulator: mod_id,
                 param,
@@ -797,7 +795,7 @@ impl App {
             });
         }
         for link in rack_obj.mod_links.iter().filter(|l| l.from_mod == mod_id) {
-            let addr = ParamAddress::RackModLink {
+            let addr = ParamRef::RackModLink {
                 rack: rack_ref,
                 link: link.id,
             };
@@ -855,7 +853,7 @@ impl App {
                              group: &'static str,
                              label: String,
                              target: InstrumentParam| {
-                                let addr = ParamAddress::from_voice(id, target);
+                                let addr = ParamRef::from_voice(id, target);
                                 let frames = match target {
                                     InstrumentParam::Module { zone, module, .. } => {
                                         self.module_sample_frames(id, zone, module)
@@ -1109,7 +1107,7 @@ impl App {
                             OutParam::Pan.normalize(out_strip.pan),
                         ),
                     ] {
-                        let addr = ParamAddress::Out {
+                        let addr = ParamRef::Out {
                             rack: rack_ref,
                             param,
                         };
@@ -1159,7 +1157,7 @@ impl App {
                             output_target,
                         ));
                         for (target, explicit) in self.rack_send_targets(id) {
-                            let addr = ParamAddress::Send {
+                            let addr = ParamRef::Send {
                                 rack: rack_ref,
                                 target,
                             };
@@ -1197,10 +1195,10 @@ impl App {
                                     let (rid, ip) = addr.as_voice().unwrap();
                                     Some(self.format_voice_param_short(rid, ip))
                                 }
-                                ParamAddress::Out { rack: r, param } if r == rack_ref => {
+                                ParamRef::Out { rack: r, param } if r == rack_ref => {
                                     Some(format!("Out {}", param.label()))
                                 }
-                                ParamAddress::Send { rack: r, target } if r == rack_ref => Some(
+                                ParamRef::Send { rack: r, target } if r == rack_ref => Some(
                                     format!("Send → {}", self.rack_name(RackRef::Rack(target))),
                                 ),
                                 _ => None,
@@ -1228,15 +1226,15 @@ impl App {
                                     self.format_voice_param_short(rid, ip)
                                 ))
                             }
-                            ParamAddress::Out {
+                            ParamRef::Out {
                                 rack: r,
                                 param: OutParam::Pan,
                             } if r == rack_ref => Some("Pan shape".to_string()),
-                            ParamAddress::Out {
+                            ParamRef::Out {
                                 rack: r,
                                 param: OutParam::Gain,
                             } if r == rack_ref => Some("Level shape".to_string()),
-                            ParamAddress::Send { rack: r, target } if r == rack_ref => {
+                            ParamRef::Send { rack: r, target } if r == rack_ref => {
                                 Some(format!("Send → {}", self.rack_name(RackRef::Rack(target))))
                             }
                             _ => None,
@@ -1305,7 +1303,7 @@ impl App {
                         ControlTarget::Rack(RackRef::Rack(lane.rack)),
                     ));
                     for &slot in VoiceSlotParam::ALL {
-                        let addr = ParamAddress::Lane { lane: id, slot };
+                        let addr = ParamRef::Lane { lane: id, slot };
                         let display = match lane.voice.get_slot(slot) {
                             Some(v) => slot.format_native(v),
                             None => match slot {
@@ -1327,7 +1325,7 @@ impl App {
                     let rack_ref = RackRef::Rack(lane.rack);
                     if self.rack(lane.rack).is_some() {
                         for (label, param) in [("Gain", OutParam::Gain), ("Pan", OutParam::Pan)] {
-                            let addr = ParamAddress::Out {
+                            let addr = ParamRef::Out {
                                 rack: rack_ref,
                                 param,
                             };
@@ -1397,17 +1395,21 @@ impl App {
                                     "FROM THE SONG",
                                     "Feel",
                                     format!("swing {:.0}%", feel * 100.0),
-                                    ControlTarget::SongFeel,
+                                    ControlTarget::Param(ParamRef::Song {
+                                        slot: ConductorSlotParam::Feel,
+                                    }),
                                 ));
                             }
                         }
                         self.push_chain_controls(&mut result, root_node, outer_site, lane.rack);
                     }
-                    for m in project.modulations.iter().filter(
-                        |m| matches!(m.target, ParamAddress::Lane { lane: l, .. } if l == id),
-                    ) {
+                    for m in project
+                        .modulations
+                        .iter()
+                        .filter(|m| matches!(m.target, ParamRef::Lane { lane: l, .. } if l == id))
+                    {
                         let slot_lbl = match m.target {
-                            ParamAddress::Lane { slot, .. } => slot.label(),
+                            ParamRef::Lane { slot, .. } => slot.label(),
                             _ => m.name.as_str(),
                         };
                         result.push(text(
@@ -1426,7 +1428,7 @@ impl App {
                     lane_macros.sort_by_key(|m| m.index);
                     for mac in lane_macros {
                         for (b_idx, binding) in mac.bindings.iter().enumerate() {
-                            if let ParamAddress::Lane { lane: l, slot } = binding.target {
+                            if let ParamRef::Lane { lane: l, slot } = binding.target {
                                 if l == id {
                                     result.push(self.macro_binding_link_control(
                                         mac,
@@ -1481,7 +1483,7 @@ impl App {
                             ControlTarget::PlacementScope(id),
                         ));
                         for &slot in ConductorSlotParam::ALL {
-                            let addr = ParamAddress::Section {
+                            let addr = ParamRef::Section {
                                 section: placed.section,
                                 slot,
                             };
@@ -1564,7 +1566,9 @@ impl App {
                                     "CONTEXT",
                                     "Song feel",
                                     format!("swing {:.0}%", feel * 100.0),
-                                    ControlTarget::SongFeel,
+                                    ControlTarget::Param(ParamRef::Song {
+                                        slot: ConductorSlotParam::Feel,
+                                    }),
                                 ));
                             }
                         }
@@ -1577,7 +1581,7 @@ impl App {
                                     VoiceSlotParam::Feel => "Inherited".into(),
                                 },
                             };
-                            let addr = ParamAddress::Placement {
+                            let addr = ParamRef::Placement {
                                 placement: id,
                                 slot,
                             };
@@ -1687,7 +1691,7 @@ impl App {
                             },
                         ));
                         for &slot in ConductorSlotParam::ALL {
-                            let addr = ParamAddress::Section {
+                            let addr = ParamRef::Section {
                                 section: sec.id,
                                 slot,
                             };
@@ -1904,16 +1908,16 @@ impl App {
                     .unwrap_or(0) as isize;
                 let step = if direction >= 0 { 1 } else { -1 };
                 let next = candidates[(pos + step).rem_euclid(candidates.len() as isize) as usize];
-                self.apply(Action::UpdatePlacement {
-                    placement: id,
-                    node: None,
-                    start_step: None,
-                    length_steps: None,
-                    phase: None,
-                    offset_steps: None,
-                    context: Some(next),
-                    voice: None,
-                })
+                let mut updated = pl.clone();
+                updated.context = next;
+                let label = format!("Updated {}", self.block_name(block.home, pl.node));
+                let edit = self.put_placement(block.lane, updated)?;
+                self.commit_coalesced(
+                    vec![edit],
+                    label,
+                    document::CoalesceKey::PlacementContext(id),
+                    coalesce,
+                )
             }
             ControlTarget::SectionValue { section, address } => {
                 let cur = self
@@ -2116,10 +2120,7 @@ impl App {
                 let idx = choices.iter().position(|&c| c == cur).unwrap_or(0) as isize;
                 let step = if coarse { 3 } else { 1 } * isize::from(direction.signum());
                 let next = (idx + step).rem_euclid(choices.len() as isize) as usize;
-                self.apply(Action::SetSectionTimeSignature {
-                    section: section_id,
-                    time_signature: choices[next],
-                })
+                self.apply_set_section_time_signature_coalesced(section_id, choices[next], coalesce)
             }
             ControlTarget::PlacementStart(id) => {
                 let shift = i64::from(direction) * self.placement_nudge_stride(id, coarse);
@@ -2138,9 +2139,11 @@ impl App {
                 let next = phases[at.map_or(0, |at| {
                     (at as i64 + i64::from(direction)).rem_euclid(phases.len() as i64) as usize
                 })];
-                self.commit(
+                self.commit_coalesced(
                     vec![self.put_placement_clock(id, next, cur_offset)?],
                     format!("Placement phase → {}", next.label()),
+                    document::CoalesceKey::PlacementPhase(id),
+                    coalesce,
                 )
             }
             ControlTarget::PlacementOffset(id) => {
@@ -2306,7 +2309,7 @@ impl App {
             ControlTarget::Param(address) => self.reset_param_default(address),
             ControlTarget::Chain { node, .. } => {
                 if let Some(param) = self.node(node).and_then(|n| n.body.primary_node_param()) {
-                    return self.reset_param_default(ParamAddress::Node { node, param });
+                    return self.reset_param_default(ParamRef::Node { node, param });
                 }
                 Ok(Outcome::default())
             }
@@ -2502,11 +2505,11 @@ mod tests {
             .clone();
         let sec_id = inst.section;
         let rack0 = RackRef::Rack(app.project().racks[0].id);
-        let gain_addr = ParamAddress::Out {
+        let gain_addr = ParamRef::Out {
             rack: rack0,
             param: OutParam::Gain,
         };
-        let pan_addr = ParamAddress::Out {
+        let pan_addr = ParamRef::Out {
             rack: rack0,
             param: OutParam::Pan,
         };
@@ -2620,6 +2623,102 @@ mod tests {
             read_inst_val(&app),
             orig_inst_val,
             "one Undo must revert all coalesced InstanceValue nudges"
+        );
+    }
+
+    #[test]
+    fn discrete_cycler_controls_coalesce_held_key_nudges_into_single_undo() {
+        let mut app =
+            App::new_in_memory(Project::demo(), PathBuf::from("cycler-coalesce.json")).unwrap();
+        let inst = app
+            .project()
+            .instances
+            .iter()
+            .max_by_key(|i| i.start_step)
+            .expect("demo section instance")
+            .clone();
+        let sec_id = inst.section;
+        let pl_id = app
+            .project()
+            .section(sec_id)
+            .and_then(|s| s.items.iter().find_map(|item| item.as_play().map(|p| p.id)))
+            .unwrap_or_else(|| app.project().lanes[0].placements[0].id);
+
+        let focus_target = |app: &mut App, pred: &dyn Fn(&ControlTarget) -> bool| {
+            let idx = app
+                .control_descriptors()
+                .iter()
+                .position(|c| pred(&c.target))
+                .expect("expected control target");
+            app.control_cursor = idx;
+        };
+
+        // 1. SectionTimeSignature: held-key repeats coalesce into 1 Undo step.
+        app.open_section_detail(inst.id, true);
+        let orig_ts = app
+            .project()
+            .section(sec_id)
+            .unwrap()
+            .conductor
+            .time_signature;
+        focus_target(
+            &mut app,
+            &|t| matches!(t, ControlTarget::SectionTimeSignature(id) if *id == sec_id),
+        );
+        app.nudge_control(1, false, false).unwrap();
+        app.nudge_control(1, false, true).unwrap();
+        app.nudge_control(1, false, true).unwrap();
+        assert_ne!(
+            app.project()
+                .section(sec_id)
+                .unwrap()
+                .conductor
+                .time_signature,
+            orig_ts
+        );
+        app.apply(Action::Undo).unwrap();
+        assert_eq!(
+            app.project()
+                .section(sec_id)
+                .unwrap()
+                .conductor
+                .time_signature,
+            orig_ts,
+            "one Undo must revert all coalesced SectionTimeSignature nudges"
+        );
+
+        // 2. PlacementContext & PlacementPhase: held-key repeats coalesce into 1 Undo step.
+        app.open_placement(pl_id).unwrap();
+        let orig_ctx = app.block(pl_id).unwrap().as_play().unwrap().context;
+        focus_target(
+            &mut app,
+            &|t| matches!(t, ControlTarget::PlacementContext(id) if *id == pl_id),
+        );
+        app.nudge_control(1, false, false).unwrap();
+        app.nudge_control(1, false, true).unwrap();
+        let after_ctx = app.block(pl_id).unwrap().as_play().unwrap().context;
+        assert_ne!(after_ctx, orig_ctx);
+        app.apply(Action::Undo).unwrap();
+        assert_eq!(
+            app.block(pl_id).unwrap().as_play().unwrap().context,
+            orig_ctx,
+            "one Undo must revert coalesced PlacementContext nudges"
+        );
+
+        let orig_phase = app.block(pl_id).unwrap().phase().unwrap();
+        focus_target(
+            &mut app,
+            &|t| matches!(t, ControlTarget::PlacementPhase(id) if *id == pl_id),
+        );
+        app.nudge_control(1, false, false).unwrap();
+        app.nudge_control(1, false, true).unwrap();
+        app.nudge_control(1, false, true).unwrap();
+        assert_ne!(app.block(pl_id).unwrap().phase().unwrap(), orig_phase);
+        app.apply(Action::Undo).unwrap();
+        assert_eq!(
+            app.block(pl_id).unwrap().phase().unwrap(),
+            orig_phase,
+            "one Undo must revert coalesced PlacementPhase nudges"
         );
     }
 }

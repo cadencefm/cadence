@@ -50,7 +50,7 @@ fn snap_view(app: &App) -> cadence_app::view::FrameView {
 fn full_scope_app() -> (tempfile::TempDir, App) {
     use cadence_app::workflow::SoundChoice;
     use cadence_core::material::{NodeBody, ValuePoint, ValueUnit};
-    use cadence_core::params::{InstrumentParam, ParamAddress, ValueMode};
+    use cadence_core::params::{InstrumentParam, ParamRef, ValueMode};
     use cadence_core::rack::RackTemplate;
 
     let (dir, mut app) = hermetic_app(Project::demo(), "keymap_scopes.json");
@@ -119,7 +119,7 @@ fn full_scope_app() -> (tempfile::TempDir, App) {
     .expect("cutoff param on first demo voice rack");
     app.apply(Action::BindMacro {
         index: 0,
-        target: ParamAddress::from_voice(rack_id, cutoff),
+        target: ParamRef::from_voice(rack_id, cutoff),
         min: 0.1,
         max: 0.9,
     })

@@ -14,7 +14,7 @@ use crate::mixer::{
 };
 use crate::music::{self, EndRule, NoteEvent, StepCondition, TimeSignature};
 use crate::params::{
-    resolve_control_for_rack, AddressClass, ControlResolveError, InstrumentParam, ParamAddress,
+    resolve_control_for_rack, AddressClass, ControlResolveError, InstrumentParam, ParamRef,
     ValueMode,
 };
 use crate::score::{ModLane, ParamLock, ScoreEvent, ScoreRack, ScoreWindow};
@@ -222,11 +222,107 @@ impl Project {
         }
     }
 
+    fn active_override_scopes(&self) -> Vec<Option<super::NodeOverrideScope>> {
+        let mut scopes: Vec<Option<super::NodeOverrideScope>> = vec![None];
+        for sec in &self.sections {
+            if !sec.node_overrides.is_empty() {
+                scopes.push(Some(super::NodeOverrideScope::Section(sec.id)));
+            }
+        }
+        for inst in &self.instances {
+            if !inst.node_overrides.is_empty() {
+                scopes.push(Some(super::NodeOverrideScope::Instance(inst.id)));
+            }
+        }
+        scopes
+    }
+
+    fn lane_root_nodes(&self, lane: &Lane) -> Vec<Id> {
+        let mut roots: Vec<Id> = lane
+            .placements
+            .iter()
+            .map(|p| p.node)
+            .chain(lane.launch.iter().map(|l| l.node))
+            .chain(
+                self.sheet_items()
+                    .filter(|item| item.lane() == lane.id)
+                    .filter_map(|item| item.as_play().map(|p| p.node)),
+            )
+            .collect();
+        roots.sort_unstable();
+        roots.dedup();
+        roots
+    }
+
+    /// True if any reachable non-bypassed `TransformOp::Control` transform on a lane targeting
+    /// `address`'s Voice Rack resolves to `address` (across base definitions and active scoped
+    /// `node_overrides`).
+    pub fn param_has_note_control(&self, address: ParamRef) -> bool {
+        let Some((rack_id, voice_param)) = address.as_voice() else {
+            return false;
+        };
+        let Some(patch) = self.voice_rack(rack_id).and_then(Rack::voice_patch) else {
+            return false;
+        };
+        let scopes = self.active_override_scopes();
+        for lane in &self.lanes {
+            if lane.rack != rack_id {
+                continue;
+            }
+            let roots = self.lane_root_nodes(lane);
+            for &scope in &scopes {
+                let mut seen = HashSet::new();
+                let mut pending = roots.clone();
+                while let Some(raw_id) = pending.pop() {
+                    let (node_id, _) = self.resolve_node_override(scope, raw_id);
+                    if !seen.insert(node_id) {
+                        continue;
+                    }
+                    let Some(node) = self.node(node_id) else {
+                        continue;
+                    };
+                    match &node.body {
+                        NodeBody::Apply {
+                            op,
+                            bypassed,
+                            main,
+                            side,
+                        } => {
+                            if *bypassed && op.can_bypass() {
+                                pending.push(*main);
+                                continue;
+                            }
+                            if let TransformOp::Control { target } = op {
+                                if resolve_control_for_rack(target, patch).ok() == Some(voice_param)
+                                {
+                                    return true;
+                                }
+                            }
+                            pending.push(*main);
+                            if matches!(
+                                op,
+                                TransformOp::Every { .. }
+                                    | TransformOp::Concat
+                                    | TransformOp::Stack
+                            ) {
+                                pending.extend_from_slice(side);
+                            }
+                        }
+                        NodeBody::Variation { base, .. } => pending.push(*base),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        false
+    }
+
     /// Check all reachable non-bypassed `TransformOp::Control` transforms against their lane
     /// Voice Racks, reporting structured unresolved, ambiguous, duplicate-target, or over-limit
     /// diagnostics.
     pub fn check_control_warnings(&self) -> Vec<ControlWarning> {
         let mut warnings = Vec::new();
+        let scopes = self.active_override_scopes();
         for lane in &self.lanes {
             let Some(rack) = self.voice_rack(lane.rack) else {
                 continue;
@@ -234,33 +330,9 @@ impl Project {
             let Some(voice) = rack.voice.as_ref() else {
                 continue;
             };
-            let mut roots: Vec<Id> = lane
-                .placements
-                .iter()
-                .map(|p| p.node)
-                .chain(lane.launch.iter().map(|l| l.node))
-                .chain(
-                    self.sheet_items()
-                        .filter(|item| item.lane() == lane.id)
-                        .filter_map(|item| item.as_play().map(|p| p.node)),
-                )
-                .collect();
-            roots.sort_unstable();
-            roots.dedup();
+            let roots = self.lane_root_nodes(lane);
 
-            let mut scopes: Vec<Option<super::NodeOverrideScope>> = vec![None];
-            for sec in &self.sections {
-                if !sec.node_overrides.is_empty() {
-                    scopes.push(Some(super::NodeOverrideScope::Section(sec.id)));
-                }
-            }
-            for inst in &self.instances {
-                if !inst.node_overrides.is_empty() {
-                    scopes.push(Some(super::NodeOverrideScope::Instance(inst.id)));
-                }
-            }
-
-            for scope in scopes {
+            for &scope in &scopes {
                 for &root in &roots {
                     let mut seen_nodes = HashSet::new();
                     let mut pending = vec![root];
@@ -419,7 +491,7 @@ impl Project {
     pub fn compile_with_live(
         &self,
         flags: &LiveFlags,
-        live_values: &[(ParamAddress, f32)],
+        live_values: &[(ParamRef, f32)],
     ) -> Result<ScoreWindow> {
         self.compile_with_grooves(
             flags,
@@ -433,7 +505,7 @@ impl Project {
     pub fn compile_with_grooves(
         &self,
         flags: &LiveFlags,
-        live_values: &[(ParamAddress, f32)],
+        live_values: &[(ParamRef, f32)],
         filter_grooves: Arc<[CompiledFilterPattern]>,
     ) -> Result<ScoreWindow> {
         self.validate()?;
@@ -443,7 +515,7 @@ impl Project {
     pub(super) fn compile_validated_with_grooves(
         &self,
         flags: &LiveFlags,
-        live_values: &[(ParamAddress, f32)],
+        live_values: &[(ParamRef, f32)],
         filter_grooves: Arc<[CompiledFilterPattern]>,
     ) -> Result<ScoreWindow> {
         let length = self.arrangement_steps().max(1);
@@ -509,7 +581,7 @@ impl Project {
                 }
             }
         }
-        let live_addrs: Vec<ParamAddress> = live_values.iter().map(|(a, _)| *a).collect();
+        let live_addrs: Vec<ParamRef> = live_values.iter().map(|(a, _)| *a).collect();
         out.write_sound_automation(self, &live_addrs, |at| (self, Some(at as u64), live_values))?;
         out.finish()
     }
@@ -521,7 +593,7 @@ impl Project {
         bars: usize,
         length: usize,
         flags: &LiveFlags,
-        live_values: &[(ParamAddress, f32)],
+        live_values: &[(ParamRef, f32)],
         filter_grooves: Arc<[CompiledFilterPattern]>,
     ) -> Result<ScoreBuilder> {
         let mixer = self.performance_mixer_with_grooves(flags, filter_grooves);
@@ -600,7 +672,7 @@ impl Project {
         odd: bool,
         now: StepSource<'_>,
         before: Option<StepSource<'_>>,
-        live_values: &'a [(ParamAddress, f32)],
+        live_values: &'a [(ParamRef, f32)],
         out: &mut Vec<Sounding<'a>>,
     ) -> Result<()> {
         let inherits_at = |src: StepSource<'_>| -> Inheritance {
@@ -726,7 +798,7 @@ impl Project {
         song_step: u64,
         time: i64,
         time_before: Option<i64>,
-        live_values: &[(ParamAddress, f32)],
+        live_values: &[(ParamRef, f32)],
     ) -> Result<Vec<SoundingNote>> {
         let source = |at_step: u64, pt: i64| StepSource {
             time: pt,
@@ -767,7 +839,7 @@ impl Project {
         owner: Option<InstanceAt>,
         audible_from: u32,
         song_step: u32,
-        live_values: &[(ParamAddress, f32)],
+        live_values: &[(ParamRef, f32)],
         out: &mut Vec<SoundingNote>,
     ) -> Result<()> {
         let mut sounding = Vec::with_capacity(4);
@@ -800,7 +872,7 @@ impl Project {
         placement_voice: &VoiceSlots,
         inherits: Inheritance,
         source: StepSource<'_>,
-        live_values: &'a [(ParamAddress, f32)],
+        live_values: &'a [(ParamRef, f32)],
         out: &mut Vec<Sounding<'a>>,
     ) -> Result<()> {
         let ctx = match source.song_step {
@@ -982,7 +1054,7 @@ pub(super) struct ScoreBuilder {
     length: usize,
 }
 
-pub(super) type SoundSlotCtx<'a> = (&'a Project, Option<u64>, &'a [(ParamAddress, f32)]);
+pub(super) type SoundSlotCtx<'a> = (&'a Project, Option<u64>, &'a [(ParamRef, f32)]);
 
 pub(super) struct EventWrite<'a> {
     pub(super) at: usize,
@@ -1085,14 +1157,14 @@ impl ScoreBuilder {
         Ok(())
     }
 
-    /// Compile every time-varying Sound `ParamAddress` (modulations, section/instance values,
+    /// Compile every time-varying Sound `ParamRef` (modulations, section/instance values,
     /// dynamic macro fan-outs, and live values) across all slots `0..self.length` using the
     /// unified precedence: `live value -> direct modulation -> section value -> macro -> constant`.
     /// Direct modulations targeting Out gain compile to multiplicative `OutGainScale`.
     pub(super) fn write_sound_automation<'a>(
         &mut self,
         statics: &'a Project,
-        live_addresses: &[ParamAddress],
+        live_addresses: &[ParamRef],
         slot_ctx: impl FnMut(usize) -> SoundSlotCtx<'a>,
     ) -> Result<()> {
         write_sound_automation_into(
@@ -1161,7 +1233,7 @@ fn write_sound_automation_into<'a>(
     mixer: &mut MixerState,
     mod_lanes: &mut Vec<ModLane>,
     length: usize,
-    live_addresses: &[ParamAddress],
+    live_addresses: &[ParamRef],
     mut slot_ctx: impl FnMut(usize) -> SoundSlotCtx<'a>,
 ) -> Result<()> {
     let slots: Vec<SoundSlotCtx<'a>> = (0..length).map(&mut slot_ctx).collect();
@@ -1169,7 +1241,7 @@ fn write_sound_automation_into<'a>(
     // Gather unique Project references across `statics` and all slots (typically 1-2),
     // plus every live address appearing in either `live_addresses` or any slot's slice.
     let mut unique_projects: Vec<&'a Project> = vec![statics];
-    let mut all_live_addrs: Vec<ParamAddress> = live_addresses.to_vec();
+    let mut all_live_addrs: Vec<ParamRef> = live_addresses.to_vec();
     for &(song, _, live) in &slots {
         if !unique_projects.iter().any(|&p| std::ptr::eq(p, song)) {
             unique_projects.push(song);
@@ -1185,7 +1257,7 @@ fn write_sound_automation_into<'a>(
     let mut direct_gain_racks: Vec<RackRef> = Vec::new();
     for &proj in &unique_projects {
         for m in &proj.modulations {
-            if let ParamAddress::Out {
+            if let ParamRef::Out {
                 rack,
                 param: OutParam::Gain,
             } = m.target
@@ -1200,26 +1272,26 @@ fn write_sound_automation_into<'a>(
     // 2. Identify macros that vary over time or carry live values.
     let mut dynamic_macros: HashSet<u8> = HashSet::new();
     for &addr in &all_live_addrs {
-        if let ParamAddress::Macro { index } = addr {
+        if let ParamRef::Macro { index } = addr {
             dynamic_macros.insert(index);
         }
     }
     for &proj in &unique_projects {
         for m in &proj.modulations {
-            if let ParamAddress::Macro { index } = m.target {
+            if let ParamRef::Macro { index } = m.target {
                 dynamic_macros.insert(index);
             }
         }
         for sec in &proj.sections {
             for &(addr, _) in &sec.values {
-                if let ParamAddress::Macro { index } = addr {
+                if let ParamRef::Macro { index } = addr {
                     dynamic_macros.insert(index);
                 }
             }
         }
         for inst in &proj.instances {
             for &(addr, _) in &inst.values {
-                if let ParamAddress::Macro { index } = addr {
+                if let ParamRef::Macro { index } = addr {
                     dynamic_macros.insert(index);
                 }
             }
@@ -1227,10 +1299,10 @@ fn write_sound_automation_into<'a>(
     }
 
     // 3. Collect all non-Macro Sound addresses needing compiled automation lanes.
-    let mut sound_targets: Vec<ParamAddress> = Vec::new();
-    let mut push_sound = |addr: ParamAddress| {
+    let mut sound_targets: Vec<ParamRef> = Vec::new();
+    let mut push_sound = |addr: ParamRef| {
         if addr.static_class() == AddressClass::Sound
-            && !matches!(addr, ParamAddress::Macro { .. })
+            && !matches!(addr, ParamRef::Macro { .. })
             && !sound_targets.contains(&addr)
         {
             sound_targets.push(addr);
@@ -1265,7 +1337,7 @@ fn write_sound_automation_into<'a>(
         }
     }
     for &addr in &all_live_addrs {
-        if let ParamAddress::Out {
+        if let ParamRef::Out {
             rack,
             param: OutParam::Gain,
         } = addr
@@ -1280,7 +1352,7 @@ fn write_sound_automation_into<'a>(
 
     // 4. Emit multiplicative `OutGainScale` automations.
     for rack in &direct_gain_racks {
-        let addr = ParamAddress::Out {
+        let addr = ParamRef::Out {
             rack: *rack,
             param: OutParam::Gain,
         };
@@ -1328,7 +1400,7 @@ fn write_sound_automation_into<'a>(
         let mode = resolve_sound_lane_mode(statics, addr);
         let is_direct_gain = matches!(
             addr,
-            ParamAddress::Out {
+            ParamRef::Out {
                 rack,
                 param: OutParam::Gain,
             } if direct_gain_racks.contains(&rack)
@@ -1377,7 +1449,7 @@ fn write_sound_automation_into<'a>(
                 .collect()
         };
         match addr {
-            ParamAddress::Effect { device, param } => {
+            ParamRef::Effect { device, param } => {
                 upsert_mixer_automation(
                     &mut mixer.automations,
                     MixerAutomation {
@@ -1391,7 +1463,7 @@ fn write_sound_automation_into<'a>(
                     },
                 );
             }
-            ParamAddress::RackMod {
+            ParamRef::RackMod {
                 rack,
                 modulator,
                 param,
@@ -1410,7 +1482,7 @@ fn write_sound_automation_into<'a>(
                     },
                 );
             }
-            ParamAddress::RackModLink { rack, link } => {
+            ParamRef::RackModLink { rack, link } => {
                 upsert_mixer_automation(
                     &mut mixer.automations,
                     MixerAutomation {
@@ -1420,7 +1492,7 @@ fn write_sound_automation_into<'a>(
                     },
                 );
             }
-            ParamAddress::Out { rack, param } => {
+            ParamRef::Out { rack, param } => {
                 upsert_mixer_automation(
                     &mut mixer.automations,
                     MixerAutomation {
@@ -1430,7 +1502,7 @@ fn write_sound_automation_into<'a>(
                     },
                 );
             }
-            ParamAddress::Send { rack, target } => {
+            ParamRef::Send { rack, target } => {
                 if matches!(rack, RackRef::Rack(_)) {
                     upsert_rack_send(
                         racks,
@@ -1449,22 +1521,22 @@ fn write_sound_automation_into<'a>(
                     );
                 }
             }
-            ParamAddress::Rack { .. }
-            | ParamAddress::Zone { .. }
-            | ParamAddress::Module { .. }
-            | ParamAddress::Cable { .. }
-            | ParamAddress::Macro { .. }
-            | ParamAddress::Node { .. }
-            | ParamAddress::Lane { .. }
-            | ParamAddress::Placement { .. }
-            | ParamAddress::Song { .. }
-            | ParamAddress::Section { .. } => {}
+            ParamRef::Rack { .. }
+            | ParamRef::Zone { .. }
+            | ParamRef::Module { .. }
+            | ParamRef::Cable { .. }
+            | ParamRef::Macro { .. }
+            | ParamRef::Node { .. }
+            | ParamRef::Lane { .. }
+            | ParamRef::Placement { .. }
+            | ParamRef::Song { .. }
+            | ParamRef::Section { .. } => {}
         }
     }
     Ok(())
 }
 
-fn resolve_sound_lane_mode(project: &Project, target: ParamAddress) -> ValueMode {
+fn resolve_sound_lane_mode(project: &Project, target: ParamRef) -> ValueMode {
     if let Some(m) = project.driver(target) {
         return project.value_mode(m.node).unwrap_or(ValueMode::Hold);
     }
@@ -1479,7 +1551,7 @@ fn resolve_sound_lane_mode(project: &Project, target: ParamAddress) -> ValueMode
         })
         .max_by_key(|(mac, _)| mac.index)
     {
-        if let Some(m) = project.driver(ParamAddress::Macro { index: mac.index }) {
+        if let Some(m) = project.driver(ParamRef::Macro { index: mac.index }) {
             return project.value_mode(m.node).unwrap_or(ValueMode::Hold);
         }
     }
@@ -1489,9 +1561,9 @@ fn resolve_sound_lane_mode(project: &Project, target: ParamAddress) -> ValueMode
 fn resolve_out_fader_only(
     song: &Project,
     statics: &Project,
-    addr: ParamAddress,
+    addr: ParamRef,
     song_step: Option<u64>,
-    live_values: &[(ParamAddress, f32)],
+    live_values: &[(ParamRef, f32)],
 ) -> f32 {
     if let Some(step) = song_step {
         if let Some(native) = song
@@ -1514,11 +1586,8 @@ fn resolve_out_fader_only(
                     .map(|b| (mac, b))
             })
             .max_by_key(|(mac, _)| mac.index)?;
-        let x = proj.resolve_param_at(
-            ParamAddress::Macro { index: mac.index },
-            song_step,
-            live_values,
-        )?;
+        let x =
+            proj.resolve_param_at(ParamRef::Macro { index: mac.index }, song_step, live_values)?;
         Some(binding.evaluate(x))
     };
     if let Some(v) = macro_val(song).or_else(|| macro_val(statics)) {
@@ -1538,7 +1607,7 @@ fn build_score_racks(
     project: &Project,
     mod_lanes: &mut Vec<ModLane>,
     timeline_steps: usize,
-    live_values: &[(ParamAddress, f32)],
+    live_values: &[(ParamRef, f32)],
 ) -> Result<(Vec<ScoreRack>, Rack)> {
     let mut racks: Vec<ScoreRack> = project.racks.iter().cloned().map(ScoreRack::new).collect();
     let mut master = project.master.clone();
@@ -1560,8 +1629,8 @@ fn build_score_racks(
     Ok((racks, master))
 }
 
-fn macro_is_dynamic(project: &Project, index: u8, live_values: &[(ParamAddress, f32)]) -> bool {
-    let addr = ParamAddress::Macro { index };
+fn macro_is_dynamic(project: &Project, index: u8, live_values: &[(ParamRef, f32)]) -> bool {
+    let addr = ParamRef::Macro { index };
     project.driver(addr).is_some()
         || live_values.iter().any(|(a, _)| *a == addr)
         || project
@@ -1576,8 +1645,8 @@ fn macro_is_dynamic(project: &Project, index: u8, live_values: &[(ParamAddress, 
 
 fn target_has_automation(
     project: &Project,
-    live_values: &[(ParamAddress, f32)],
-    target: ParamAddress,
+    live_values: &[(ParamRef, f32)],
+    target: ParamRef,
 ) -> bool {
     if project.modulations.iter().any(|m| m.target == target)
         || live_values.iter().any(|(a, _)| *a == target)
@@ -1600,7 +1669,7 @@ fn target_has_automation(
 
 fn apply_static_macros(
     project: &Project,
-    live_values: &[(ParamAddress, f32)],
+    live_values: &[(ParamRef, f32)],
     racks: &mut [ScoreRack],
     master: &mut Rack,
     mod_lanes: &mut Vec<ModLane>,
@@ -1644,7 +1713,7 @@ fn apply_static_macros(
                 continue;
             }
             match binding.target {
-                ParamAddress::Out { rack, param } => {
+                ParamRef::Out { rack, param } => {
                     let out = match rack {
                         RackRef::Master => Some(&mut master.out),
                         RackRef::Rack(id) => racks
@@ -1659,10 +1728,10 @@ fn apply_static_macros(
                         }
                     }
                 }
-                ParamAddress::Send { rack, target } => {
+                ParamRef::Send { rack, target } => {
                     upsert_rack_send(racks, rack, target, norm, true);
                 }
-                ParamAddress::Effect { device, param } => {
+                ParamRef::Effect { device, param } => {
                     if let Some(dev) = racks
                         .iter_mut()
                         .flat_map(|r| r.rack.chain.iter_mut())
@@ -1672,7 +1741,7 @@ fn apply_static_macros(
                         let _ = dev.write_normalized(param, norm);
                     }
                 }
-                ParamAddress::RackMod {
+                ParamRef::RackMod {
                     rack,
                     modulator,
                     param,
@@ -1688,7 +1757,7 @@ fn apply_static_macros(
                         let _ = m.kind.write_normalized(param, norm);
                     }
                 }
-                ParamAddress::RackModLink { rack, link } => {
+                ParamRef::RackModLink { rack, link } => {
                     let target_rack = match rack {
                         RackRef::Master => Some(&mut *master),
                         RackRef::Rack(id) => racks
@@ -1700,16 +1769,16 @@ fn apply_static_macros(
                         l.amount = crate::mixer::RackModLink::denormalize_amount(norm);
                     }
                 }
-                ParamAddress::Rack { .. }
-                | ParamAddress::Zone { .. }
-                | ParamAddress::Module { .. }
-                | ParamAddress::Cable { .. }
-                | ParamAddress::Macro { .. }
-                | ParamAddress::Node { .. }
-                | ParamAddress::Lane { .. }
-                | ParamAddress::Placement { .. }
-                | ParamAddress::Song { .. }
-                | ParamAddress::Section { .. } => {}
+                ParamRef::Rack { .. }
+                | ParamRef::Zone { .. }
+                | ParamRef::Module { .. }
+                | ParamRef::Cable { .. }
+                | ParamRef::Macro { .. }
+                | ParamRef::Node { .. }
+                | ParamRef::Lane { .. }
+                | ParamRef::Placement { .. }
+                | ParamRef::Song { .. }
+                | ParamRef::Section { .. } => {}
             }
         }
     }

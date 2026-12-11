@@ -464,7 +464,7 @@ fn sampler_envelope_range_is_unified_and_held_nudges_coalesce_to_one_undo() {
     let initial_patch = app.project().voice_patch(rack_id).unwrap().clone();
     app.set_rack_tab(RackTab::Panel);
     let cutoff_param = InstrumentParam::parse_for_rack("cutoff", &initial_patch, false).unwrap();
-    let cutoff_addr = cadence_core::params::ParamAddress::from_voice(rack_id, cutoff_param);
+    let cutoff_addr = cadence_core::params::ParamRef::from_voice(rack_id, cutoff_param);
     let base_norm = app.read_param_normalized(cutoff_addr).unwrap();
     app.begin_pointer_drag();
     for step in 1..=6 {
@@ -545,7 +545,7 @@ fn keys_in_graph_take_midi_and_macros_never_leak_into_arrange_pattern_or_mixer()
 #[test]
 fn ctrl_r_redo_is_blocked_in_modal_overlays_and_repeat_nudges_coalesce() {
     use cadence_app::ControlTarget;
-    use cadence_core::{params::ParamAddress, rack::ModuleParam, sampler::SampleLoopMode};
+    use cadence_core::{params::ParamRef, rack::ModuleParam, sampler::SampleLoopMode};
 
     let dir = tempfile::tempdir().unwrap();
     let mut app = hermetic_app(Project::demo(), dir.path().join("demo.json"));
@@ -585,7 +585,7 @@ fn ctrl_r_redo_is_blocked_in_modal_overlays_and_repeat_nudges_coalesce() {
         .position(|c| {
             matches!(
                 c.target,
-                ControlTarget::Param(ParamAddress::Lane {
+                ControlTarget::Param(ParamRef::Lane {
                     lane,
                     slot: VoiceSlotParam::Transpose,
                 }) if lane == lane_id
@@ -619,7 +619,7 @@ fn ctrl_r_redo_is_blocked_in_modal_overlays_and_repeat_nudges_coalesce() {
         .position(|c| {
             matches!(
                 c.target,
-                ControlTarget::Param(ParamAddress::Lane {
+                ControlTarget::Param(ParamRef::Lane {
                     lane,
                     slot: VoiceSlotParam::Dynamics,
                 }) if lane == lane_id
@@ -653,7 +653,7 @@ fn ctrl_r_redo_is_blocked_in_modal_overlays_and_repeat_nudges_coalesce() {
         .position(|c| {
             matches!(
                 c.target,
-                ControlTarget::Param(ParamAddress::Module {
+                ControlTarget::Param(ParamRef::Module {
                     param: ModuleParam::LoopMode,
                     ..
                 })

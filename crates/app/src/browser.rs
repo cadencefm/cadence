@@ -575,19 +575,10 @@ impl App {
             state.error = Some("Sample selection changed; reload or choose again".into());
             return Ok(Outcome::default());
         }
-        let canon_base = self
-            .io
-            .canonicalize(self.doc.asset_base())
-            .unwrap_or_else(|_| self.doc.asset_base().clone());
-        let path = if let Ok(rel) = exact
-            .strip_prefix(self.doc.asset_base())
-            .or_else(|_| exact.strip_prefix(&canon_base))
-        {
-            format!("./{}", rel.to_string_lossy().replace('\\', "/"))
-        } else {
-            entry.label.clone()
-        };
         let target = state.target;
+        let path = self
+            .portable_sample_locator(&exact)
+            .unwrap_or_else(|_| entry.label.clone());
         if let BrowserTarget::AssignModule {
             rack: id,
             zone_id,

@@ -90,18 +90,20 @@ pub(super) enum HistoryStep {
 /// Key identifying consecutive held nudges or continuous gestures that coalesce into a single undo entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum CoalesceKey {
-    Param(ParamAddress),
+    Param(ParamRef),
     Zone {
         rack: Id,
         zone_idx: usize,
         field: ZoneControl,
     },
+    PlacementContext(Id),
+    PlacementPhase(Id),
     PlacementOffset(Id),
     DuckDepth(Id),
     DuckRecovery(Id),
     Macro(u8),
     MidiCcRecord {
-        target: ParamAddress,
+        target: ParamRef,
         node: Id,
     },
     SongTimeSignature,
@@ -111,13 +113,14 @@ pub(super) enum CoalesceKey {
     SongTiming,
     SectionValue {
         section: Id,
-        address: ParamAddress,
+        address: ParamRef,
     },
     InstanceValue {
         instance: Id,
-        address: ParamAddress,
+        address: ParamRef,
     },
     SectionLength(Id),
+    SectionTimeSignature(Id),
     SectionKey(Id),
     NodeStep {
         node: Id,
@@ -152,16 +155,16 @@ pub(super) enum CoalesceKey {
         zone: u16,
         module: u16,
     },
-    ParamPair(ParamAddress, ParamAddress),
+    ParamPair(ParamRef, ParamRef),
     PointerDrag(u64),
     PointerParamDrag {
         gesture_id: u64,
-        address: ParamAddress,
+        address: ParamRef,
     },
     PointerParamPairDrag {
         gesture_id: u64,
-        a: ParamAddress,
-        b: ParamAddress,
+        a: ParamRef,
+        b: ParamRef,
     },
 }
 
@@ -770,7 +773,7 @@ impl App {
             | Edit::SetNodeBypass { node, .. } => *node,
             Edit::PutNode { node } if self.node(node.id).is_some() => node.id,
             Edit::SetParam {
-                address: ParamAddress::Node { node, .. },
+                address: ParamRef::Node { node, .. },
                 ..
             } => *node,
             _ => return Ok(None),
@@ -851,10 +854,10 @@ impl App {
                 Edit::PutNode { node: updated }
             }
             Edit::SetParam {
-                address: ParamAddress::Node { param, .. },
+                address: ParamRef::Node { param, .. },
                 value,
             } => Edit::SetParam {
-                address: ParamAddress::Node {
+                address: ParamRef::Node {
                     node: forked_root,
                     param: *param,
                 },
@@ -1141,7 +1144,7 @@ impl App {
     }
     pub(super) fn commit_param(
         &mut self,
-        address: ParamAddress,
+        address: ParamRef,
         value: f32,
         label: String,
         coalesce: bool,
@@ -1151,11 +1154,11 @@ impl App {
 
     pub(crate) fn build_param_edits(
         &self,
-        address: ParamAddress,
+        address: ParamRef,
         value: f32,
         default_label: String,
     ) -> Result<(Vec<Edit>, String)> {
-        if let ParamAddress::Module {
+        if let ParamRef::Module {
             rack: rack_id,
             zone,
             module,
@@ -1196,7 +1199,7 @@ impl App {
             return Ok((vec![Edit::UpdateRackVoice { id: rack_id, voice }], label));
         }
 
-        if let ParamAddress::Effect {
+        if let ParamRef::Effect {
             device,
             param: cadence_core::mixer::EffectParam::EnvPattern,
         } = address
@@ -1221,7 +1224,7 @@ impl App {
             }
         }
 
-        if let ParamAddress::Song {
+        if let ParamRef::Song {
             slot: cadence_core::params::ConductorSlotParam::Feel,
         } = address
         {
@@ -1240,13 +1243,13 @@ impl App {
 
     pub(super) fn commit_param_with_key(
         &mut self,
-        address: ParamAddress,
+        address: ParamRef,
         value: f32,
         label: String,
         key: CoalesceKey,
         coalesce: bool,
     ) -> Result<Outcome> {
-        let focused_mixer_send = if let ParamAddress::Send {
+        let focused_mixer_send = if let ParamRef::Send {
             rack: RackRef::Rack(rack_id),
             target,
         } = address
@@ -1264,7 +1267,7 @@ impl App {
         } else {
             None
         };
-        let focused_detail_send = matches!(address, ParamAddress::Send { .. })
+        let focused_detail_send = matches!(address, ParamRef::Send { .. })
             && matches!(self.detail, Detail::Rack(_))
             && self
                 .control_descriptors()
@@ -1272,7 +1275,7 @@ impl App {
                 .is_some_and(|c| matches!(c.target, ControlTarget::Param(a) if a == address));
 
         let (edits, label) = self.build_param_edits(address, value, label)?;
-        let out = if self.from_here && matches!(address, ParamAddress::Node { .. }) {
+        let out = if self.from_here && matches!(address, ParamRef::Node { .. }) {
             self.commit(edits, label)?
         } else {
             self.commit_inner(edits, label, Some((key, coalesce)), None)?

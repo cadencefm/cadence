@@ -12,7 +12,7 @@ use cadence_core::{
     },
     mixer::{EffectDevice, RackRef, RackRole},
     music::NoteEvent,
-    params::{InstrumentParam, ParamAddress, ValueMode},
+    params::{InstrumentParam, ParamRef, ValueMode},
     rack::RackTemplate,
     runtime::TransportIntent,
 };
@@ -281,10 +281,10 @@ fn pinned_sound_controls_and_jam_keep_their_identity_when_canvas_changes() {
         .iter()
         .filter_map(|c| match c.target {
             ControlTarget::Param(
-                cadence_core::params::ParamAddress::Module { rack: id, .. }
-                | cadence_core::params::ParamAddress::Rack { rack: id, .. }
-                | cadence_core::params::ParamAddress::Zone { rack: id, .. }
-                | cadence_core::params::ParamAddress::Cable { rack: id, .. },
+                cadence_core::params::ParamRef::Module { rack: id, .. }
+                | cadence_core::params::ParamRef::Rack { rack: id, .. }
+                | cadence_core::params::ParamRef::Zone { rack: id, .. }
+                | cadence_core::params::ParamRef::Cable { rack: id, .. },
             ) => Some(id),
             _ => None,
         })
@@ -793,7 +793,7 @@ fn instrument_controls_use_hl_wb_edit_and_even_fine_steps() {
         .position(|c| {
             matches!(
                 c.target,
-                ControlTarget::Param(cadence_core::params::ParamAddress::Module {
+                ControlTarget::Param(cadence_core::params::ParamRef::Module {
                     module: 3,
                     param: ModuleParam::Level,
                     ..
@@ -810,7 +810,7 @@ fn instrument_controls_use_hl_wb_edit_and_even_fine_steps() {
         param: ModuleParam::Level,
     };
     a.apply(Action::SetParam {
-        address: ParamAddress::from_voice(rack_id, sub_param),
+        address: ParamRef::from_voice(rack_id, sub_param),
         value: 0.0,
     })
     .unwrap();
@@ -861,7 +861,7 @@ fn instrument_controls_use_hl_wb_edit_and_even_fine_steps() {
         .position(|c| {
             matches!(
                 c.target,
-                ControlTarget::Param(cadence_core::params::ParamAddress::Module {
+                ControlTarget::Param(cadence_core::params::ParamRef::Module {
                     module: 1,
                     param: ModuleParam::Fine,
                     ..
@@ -876,7 +876,7 @@ fn instrument_controls_use_hl_wb_edit_and_even_fine_steps() {
         param: ModuleParam::Fine,
     };
     a.apply(Action::SetParam {
-        address: ParamAddress::from_voice(rack_id, fine_param),
+        address: ParamRef::from_voice(rack_id, fine_param),
         value: -1.5,
     })
     .unwrap();

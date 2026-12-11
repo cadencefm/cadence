@@ -459,7 +459,7 @@ impl App {
 
     pub(crate) fn rename_focused_rack_item(&mut self, rack_id: Id) -> Result<Outcome> {
         if self.voice_patch(rack_id).is_none() {
-            return self.begin_rename_entity(value_editor::RenameEntity::Rack(rack_id));
+            return self.begin_rename_entity(EntityRef::Rack(RackRef::Rack(rack_id)));
         }
         match self.rack_ui.tab {
             RackTab::Patchbay => {
@@ -468,14 +468,13 @@ impl App {
                         return self.begin_rack_rename_module(rack_id, zone.id, mod_id);
                     }
                 }
-                self.begin_rename_entity(value_editor::RenameEntity::Rack(rack_id))
+                self.begin_rename_entity(EntityRef::Rack(RackRef::Rack(rack_id)))
             }
             RackTab::Panel => {
                 if let Some(ctrl) = self.selected_control() {
                     match ctrl.target {
                         ControlTarget::Effect(device) => {
-                            return self
-                                .begin_rename_entity(value_editor::RenameEntity::Effect(device));
+                            return self.begin_rename_entity(EntityRef::Effect(device));
                         }
                         ControlTarget::Duck(id)
                         | ControlTarget::DuckDepth(id)
@@ -488,7 +487,7 @@ impl App {
                         ) =>
                         {
                             return self
-                                .begin_rename_entity(value_editor::RenameEntity::Rack(rack_id));
+                                .begin_rename_entity(EntityRef::Rack(RackRef::Rack(rack_id)));
                         }
                         _ => {}
                     }
@@ -513,7 +512,7 @@ impl App {
                         }
                     }
                 }
-                self.begin_rename_entity(value_editor::RenameEntity::Rack(rack_id))
+                self.begin_rename_entity(EntityRef::Rack(RackRef::Rack(rack_id)))
             }
             RackTab::Zones => {
                 if let Some(ctrl) = self.selected_control() {
@@ -525,7 +524,7 @@ impl App {
                         );
                     }
                 }
-                self.begin_rename_entity(value_editor::RenameEntity::Rack(rack_id))
+                self.begin_rename_entity(EntityRef::Rack(RackRef::Rack(rack_id)))
             }
         }
     }
@@ -560,7 +559,7 @@ impl App {
         let zone = self.active_rack_zone(rack_id)?.clone();
         let focused_mod = self.clamp_patchbay_state(&zone);
         if let Some(cid) = self.rack_ui.patchbay_cable_id {
-            let addr = ParamAddress::Cable {
+            let addr = ParamRef::Cable {
                 rack: rack_id,
                 zone: zone.id,
                 cable: cid,
@@ -578,7 +577,7 @@ impl App {
         if attached.len() == 1 {
             let cid = attached[0];
             self.rack_ui.patchbay_cable_id = Some(cid);
-            let addr = ParamAddress::Cable {
+            let addr = ParamRef::Cable {
                 rack: rack_id,
                 zone: zone.id,
                 cable: cid,
@@ -613,7 +612,7 @@ impl App {
         let zone = self.active_rack_zone(rack_id)?.clone();
         let focused_mod = self.clamp_patchbay_state(&zone);
         if let Some(cid) = self.rack_ui.patchbay_cable_id {
-            let addr = ParamAddress::Cable {
+            let addr = ParamRef::Cable {
                 rack: rack_id,
                 zone: zone.id,
                 cable: cid,
@@ -672,7 +671,7 @@ impl App {
         let Some(zone_id) = self.active_rack_zone(rack_id).map(|z| z.id) else {
             return Ok(Outcome::default());
         };
-        self.reset_param_default(ParamAddress::Cable {
+        self.reset_param_default(ParamRef::Cable {
             rack: rack_id,
             zone: zone_id,
             cable: cable_id,
@@ -770,8 +769,8 @@ impl App {
         })
     }
 
-    /// Pin or unpin any Rack/Zone/Module/Cable `ParamAddress` on its owning Rack Quick Panel.
-    pub(crate) fn rack_toggle_pin_address(&mut self, addr: ParamAddress) -> Result<Outcome> {
+    /// Pin or unpin any Rack/Zone/Module/Cable `ParamRef` on its owning Rack Quick Panel.
+    pub(crate) fn rack_toggle_pin_address(&mut self, addr: ParamRef) -> Result<Outcome> {
         let Some((rack_id, target)) = addr.as_voice() else {
             bail!("Only Rack, Zone, Module, or Cable parameters can be pinned to Quick Panel");
         };
@@ -1512,7 +1511,7 @@ mod tests {
         .unwrap();
         let z1_id = app.voice_patch(lead_id).unwrap().zones[1].id;
         app.apply(Action::SetParam {
-            address: ParamAddress::Zone {
+            address: ParamRef::Zone {
                 rack: lead_id,
                 zone: z1_id,
                 param: ZoneParam::Gain,
@@ -1521,7 +1520,7 @@ mod tests {
         })
         .unwrap();
         app.apply(Action::SetParam {
-            address: ParamAddress::Zone {
+            address: ParamRef::Zone {
                 rack: lead_id,
                 zone: z1_id,
                 param: ZoneParam::Pan,
@@ -2183,7 +2182,7 @@ mod tests {
             assert!(
                 ctrls.iter().any(|c| matches!(
                     c.target,
-                    ControlTarget::Param(ParamAddress::Zone { param, .. }) if param == expected_param
+                    ControlTarget::Param(ParamRef::Zone { param, .. }) if param == expected_param
                 )),
                 "Zones tab must expose ZoneParam::{expected_param:?} as ControlTarget::Param"
             );
@@ -2194,7 +2193,7 @@ mod tests {
             .position(|c| {
                 matches!(
                     c.target,
-                    ControlTarget::Param(ParamAddress::Zone {
+                    ControlTarget::Param(ParamRef::Zone {
                         param: ZoneParam::RootMidi,
                         ..
                     })
@@ -2321,7 +2320,7 @@ mod tests {
             assert!(
                 ctrls.iter().any(|c| matches!(
                     c.target,
-                    ControlTarget::Param(ParamAddress::Rack { param, .. }) if param == p
+                    ControlTarget::Param(ParamRef::Rack { param, .. }) if param == p
                 )),
                 "Empty panel_pins must still expose RackParam::{p:?} on pill 0"
             );

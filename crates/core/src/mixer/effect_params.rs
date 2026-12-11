@@ -6,8 +6,10 @@ use crate::dsp::saturate::{
 };
 use crate::filter_patterns::{FilterEnvPreset, FilterGrooveCatalog, FILTER_ENV_PATTERN_COUNT};
 use crate::params::{
-    format_choice_index, format_db, format_hz, log_to_norm, norm_to_log, normalize_choice_token,
-    parse_choice_index, parse_db, parse_hz, parse_ms, parse_percent_or_unit,
+    format_choice_index, format_compact_db, format_compact_hz, format_compact_ms,
+    format_compact_octaves, format_compact_ratio, format_compact_seconds, format_compact_steps,
+    format_db, format_hz, log_to_norm, norm_to_log, normalize_choice_token, nudge_log,
+    nudge_quantized, parse_choice_index, parse_db, parse_hz, parse_ms, parse_percent_or_unit,
 };
 use crate::rack::FilterMode;
 use anyhow::{bail, ensure, Context, Result};
@@ -245,6 +247,146 @@ impl EffectParam {
 
     pub fn unit(self) -> ParameterUnit {
         self.spec().unit
+    }
+
+    /// Human-readable accepted units hint for exact text entry.
+    pub fn units_hint(self) -> &'static str {
+        match self.unit() {
+            ParameterUnit::SixteenthSteps => {
+                "16th-note steps or fractions (e.g. 3, 1.5, 3/16, 1/8)"
+            }
+            ParameterUnit::Ratio => "0..1 or 0%..100% (e.g. 0.5, 50%)",
+            ParameterUnit::BipolarRatio => "-1..+1 or -100%..+100% (e.g. +25%, -0.5, sym)",
+            ParameterUnit::Seconds => "s or ms (e.g. 2.5s, 400ms)",
+            ParameterUnit::Milliseconds => "ms or s (e.g. 25ms, 0.2s)",
+            ParameterUnit::Hertz => "Hz or kHz (e.g. 1200hz, 1.8khz)",
+            ParameterUnit::Decibels => "dB (e.g. -6db, +3db, 0db)",
+            ParameterUnit::FilterMode => "lp / bp / hp / acid / lp6 (or index)",
+            ParameterUnit::DelayMode => "ping_pong / stereo (or index)",
+            ParameterUnit::DriveMode => "tape / hard_clip / fold (or index)",
+            ParameterUnit::CompressionRatio => "ratio (e.g. 4, 8:1)",
+            ParameterUnit::Octaves => "octaves (e.g. +2.5, -1.5, off)",
+            ParameterUnit::FilterPattern => "groove ID 0–127 or groove name",
+            ParameterUnit::QFactor => "Q factor (e.g. 0.7, 2.5, 6.0)",
+        }
+    }
+
+    pub fn nudge_native(self, current: f32, direction: i8, coarse: bool) -> f32 {
+        self.nudge_native_inner(
+            current,
+            direction,
+            coarse,
+            FilterGrooveCatalog::step_slot_id,
+        )
+    }
+
+    pub fn nudge_native_with(
+        self,
+        current: f32,
+        direction: i8,
+        coarse: bool,
+        grooves: &FilterGrooveCatalog,
+    ) -> f32 {
+        self.nudge_native_inner(current, direction, coarse, |cur, step| {
+            grooves.step_id(cur, step)
+        })
+    }
+
+    fn nudge_native_inner(
+        self,
+        current: f32,
+        direction: i8,
+        coarse: bool,
+        step_groove: impl FnOnce(u8, isize) -> u8,
+    ) -> f32 {
+        let (min, max) = self.range();
+        let next = match self.unit() {
+            ParameterUnit::Ratio | ParameterUnit::BipolarRatio => {
+                nudge_quantized(current, direction, 100.0, 1.0, 5.0, coarse)
+            }
+            ParameterUnit::SixteenthSteps => {
+                nudge_quantized(current, direction, 4.0, 1.0, 4.0, coarse)
+            }
+            ParameterUnit::Seconds | ParameterUnit::Octaves => {
+                nudge_quantized(current, direction, 10.0, 1.0, 5.0, coarse)
+            }
+            ParameterUnit::Milliseconds => {
+                if self == Self::EnvDecay {
+                    nudge_log(current, direction, 1.12, 1.4, coarse).round()
+                } else if self.is_logarithmic() {
+                    let raw = nudge_log(current, direction, 1.12, 1.4, coarse);
+                    if raw < 10.0 {
+                        (raw * 10.0).round() / 10.0
+                    } else {
+                        raw.round()
+                    }
+                } else {
+                    nudge_quantized(current, direction, 1.0, 1.0, 10.0, coarse)
+                }
+            }
+            ParameterUnit::Hertz => nudge_log(current, direction, 1.08, 1.35, coarse),
+            ParameterUnit::Decibels => {
+                if self == Self::Ceiling {
+                    nudge_quantized(current, direction, 10.0, 1.0, 10.0, coarse)
+                } else {
+                    nudge_quantized(current, direction, 2.0, 1.0, 4.0, coarse)
+                }
+            }
+            ParameterUnit::FilterMode | ParameterUnit::DelayMode | ParameterUnit::DriveMode => {
+                current.round() + f32::from(direction)
+            }
+            ParameterUnit::CompressionRatio => {
+                nudge_quantized(current, direction, 2.0, 1.0, 4.0, coarse)
+            }
+            ParameterUnit::FilterPattern => {
+                let step = isize::from(direction) * if coarse { 5 } else { 1 };
+                let cur = current
+                    .round()
+                    .clamp(0.0, (FILTER_ENV_PATTERN_COUNT - 1) as f32)
+                    as u8;
+                f32::from(step_groove(cur, step))
+            }
+            ParameterUnit::QFactor => nudge_log(current, direction, 1.10, 1.45, coarse),
+        };
+        next.clamp(min, max)
+    }
+
+    pub fn format_compact_dial_with(self, v: f32, grooves: &FilterGrooveCatalog) -> String {
+        match self.unit() {
+            ParameterUnit::SixteenthSteps => format_compact_steps(v),
+            ParameterUnit::Ratio => format!("{:.0}%", v * 100.0),
+            ParameterUnit::BipolarRatio => {
+                if v.abs() < 0.005 {
+                    "0%".into()
+                } else {
+                    format!("{:+.0}%", v * 100.0)
+                }
+            }
+            ParameterUnit::Seconds => format_compact_seconds(v),
+            ParameterUnit::Milliseconds => format_compact_ms(v),
+            ParameterUnit::Hertz => format_compact_hz(v),
+            ParameterUnit::Decibels => format_compact_db(v),
+            ParameterUnit::FilterMode => format_choice_index::<FilterMode>(v).into(),
+            ParameterUnit::DelayMode => format_choice_index::<DelayMode>(v).into(),
+            ParameterUnit::DriveMode => format_choice_index::<DriveMode>(v).into(),
+            ParameterUnit::CompressionRatio => format_compact_ratio(v),
+            ParameterUnit::Octaves => {
+                if v.abs() < 0.02 {
+                    "Off".into()
+                } else {
+                    format_compact_octaves(v)
+                }
+            }
+            ParameterUnit::FilterPattern => {
+                let idx = if v.is_finite() {
+                    v.round().clamp(0.0, (FILTER_ENV_PATTERN_COUNT - 1) as f32) as u8
+                } else {
+                    0
+                };
+                grooves.preset(idx).name
+            }
+            ParameterUnit::QFactor => format!("{v:.2}"),
+        }
     }
 
     pub fn normalize(self, value: f32) -> f32 {

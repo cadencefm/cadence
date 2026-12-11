@@ -15,19 +15,19 @@ pub(crate) enum LinkMenuAction {
         binding: Option<usize>,
     },
     JumpToNode(Id),
-    JumpToParam(ParamAddress),
+    JumpToParam(ParamRef),
     JumpToEffect(Id),
     BindParamToMacroSlot {
-        target: ParamAddress,
+        target: ParamRef,
         slot: u8,
     },
-    PickMacroSlotForParam(ParamAddress),
+    PickMacroSlotForParam(ParamRef),
     UnbindMacro {
         index: u8,
         binding: usize,
     },
     AttachModulation {
-        target: ParamAddress,
+        target: ParamRef,
         node: Option<Id>,
     },
     EditModulation(Id),
@@ -52,19 +52,19 @@ pub(crate) enum LinkMenuAction {
     },
     PinSectionValue {
         section: Id,
-        address: ParamAddress,
+        address: ParamRef,
     },
     PinInstanceValue {
         instance: Id,
-        address: ParamAddress,
+        address: ParamRef,
     },
     ClearSectionValue {
         section: Id,
-        address: ParamAddress,
+        address: ParamRef,
     },
     ClearInstanceValue {
         instance: Id,
-        address: ParamAddress,
+        address: ParamRef,
     },
     UnlinkFilterEnv {
         device: Id,
@@ -88,51 +88,7 @@ pub(crate) fn format_voice_param_short(
     rack: Id,
     param: InstrumentParam,
 ) -> String {
-    let patch = project.voice_rack(rack).and_then(|r| r.voice_patch());
-    let multi_zone = patch.is_some_and(|p| p.zones.len() > 1);
-    match param {
-        InstrumentParam::Rack { param } => format!("Rack {}", param.label()),
-        InstrumentParam::Zone { zone, param } => {
-            if multi_zone {
-                let zname = patch
-                    .and_then(|p| p.zone(zone))
-                    .map_or_else(|| format!("z{zone}"), |z| z.name.clone());
-                format!("{zname} {}", param.label())
-            } else {
-                format!("Zone {}", param.label())
-            }
-        }
-        InstrumentParam::Module {
-            zone,
-            module,
-            param,
-        } => {
-            let z = patch.and_then(|p| p.zone(zone));
-            let mname = z
-                .and_then(|z| z.module(module))
-                .map_or_else(|| format!("m{module}"), |m| m.name.clone());
-            if multi_zone {
-                let zname = z.map_or_else(|| format!("z{zone}"), |z| z.name.clone());
-                format!("{zname}.{mname} {}", param.label())
-            } else {
-                format!("{mname} {}", param.label())
-            }
-        }
-        InstrumentParam::Cable { zone, cable } => {
-            if let Some(z) = patch.and_then(|p| p.zone(zone)) {
-                if let Some(c) = z.cable(cable) {
-                    let from = z
-                        .module(c.from_module)
-                        .map_or_else(|| format!("m{}", c.from_module), |m| m.name.clone());
-                    let to = z
-                        .module(c.to_module)
-                        .map_or_else(|| format!("m{}", c.to_module), |m| m.name.clone());
-                    return format!("{from}→{to}.{}", c.to_port.slug());
-                }
-            }
-            format!("Cable c{cable}")
-        }
-    }
+    project.format_voice_param_short(rack, param)
 }
 
 /// Pick the shortest unambiguous `TransformOp::Control { target }` string for `param` on `rack`
@@ -184,137 +140,19 @@ pub(crate) fn canonical_control_target_name(rack: &RackPatch, param: InstrumentP
     }
 }
 
-fn rack_label(project: &Project, rack: RackRef) -> String {
-    match rack {
-        RackRef::Master => "Master".into(),
-        RackRef::Rack(id) => project
-            .rack(id)
-            .map_or_else(|| format!("Rack #{id}"), |r| r.name.clone()),
-    }
-}
-
 /// Human-readable short label for a [`cadence_core::mixer::RackModTarget`] on `rack`.
 pub(crate) fn format_rack_mod_target(
     project: &Project,
     rack: RackRef,
     target: cadence_core::mixer::RackModTarget,
 ) -> String {
-    use cadence_core::mixer::RackModTarget;
-    match target {
-        RackModTarget::Out { param } => format!("Out · {}", param.label()),
-        RackModTarget::Send { target: dst } => {
-            format!("Send → {}", rack_label(project, RackRef::Rack(dst)))
-        }
-        RackModTarget::Effect { device, param } => {
-            let dev_name = project
-                .rack_ref(rack)
-                .and_then(|r| r.chain.iter().find(|d| d.id == device))
-                .map_or_else(|| format!("FX #{device}"), |d| d.name.clone());
-            format!("{dev_name} · {}", param.label())
-        }
-    }
+    project.format_rack_mod_target(rack, target)
 }
 
-/// Single source of truth for human-readable `ParamAddress` target labels across
+/// Single source of truth for human-readable `ParamRef` target labels across
 /// links menus, node consumer chips, action palette, and modulation workflows.
-pub(crate) fn format_modulation_target(project: &Project, target: ParamAddress) -> String {
-    if let Some((rack, vp)) = target.as_voice() {
-        let rname = rack_label(project, RackRef::Rack(rack));
-        return format!("{rname} · {}", format_voice_param_short(project, rack, vp));
-    }
-    match target {
-        ParamAddress::Macro { index } => {
-            let mname = project
-                .macro_control(index)
-                .map_or_else(|| MacroControl::default_name(index), |m| m.name.clone());
-            format!("M{} {mname}", usize::from(index) + 1)
-        }
-        ParamAddress::Effect { device, param } => {
-            let dev_lbl = project.device(device).map_or_else(
-                || format!("FX #{device}"),
-                |(owner, d)| format!("{} · {}", rack_label(project, owner), d.name),
-            );
-            format!("{dev_lbl} · {}", param.label())
-        }
-        ParamAddress::Out { rack, param } => {
-            format!("{} · {}", rack_label(project, rack), param.label())
-        }
-        ParamAddress::Send { rack, target } => format!(
-            "{} · Send → {}",
-            rack_label(project, rack),
-            rack_label(project, RackRef::Rack(target))
-        ),
-        ParamAddress::RackMod {
-            rack,
-            modulator,
-            param,
-        } => {
-            let mname = project
-                .rack_ref(rack)
-                .and_then(|r| r.modulator(modulator))
-                .map_or_else(|| format!("Mod #{modulator}"), |m| m.name.clone());
-            format!(
-                "{} · {mname} · {}",
-                rack_label(project, rack),
-                param.label()
-            )
-        }
-        ParamAddress::RackModLink { rack, link } => {
-            let rname = rack_label(project, rack);
-            let detail = project
-                .rack_ref(rack)
-                .and_then(|r| {
-                    let l = r.mod_link(link)?;
-                    let mname = r
-                        .modulator(l.from_mod)
-                        .map_or_else(|| format!("Mod #{}", l.from_mod), |m| m.name.clone());
-                    Some(format!(
-                        "{mname} → {}",
-                        format_rack_mod_target(project, rack, l.target)
-                    ))
-                })
-                .unwrap_or_else(|| format!("Link #{link}"));
-            format!("{rname} · {detail}")
-        }
-        ParamAddress::Node { node, param } => {
-            let name = project
-                .node(node)
-                .map_or_else(|| format!("Node #{node}"), Node::display_name);
-            format!("{name} · {}", param.label())
-        }
-        ParamAddress::Lane { lane, slot } => {
-            let name = project
-                .lane(lane)
-                .map_or_else(|| format!("Lane #{lane}"), |l| l.name.clone());
-            format!("{name} · {}", slot.label())
-        }
-        ParamAddress::Placement { placement, slot } => {
-            let label = project.any_placement(placement).map_or_else(
-                || format!("Placement #{placement}"),
-                |(lane_id, pl)| {
-                    let lname = project
-                        .lane(lane_id)
-                        .map_or_else(|| format!("Lane #{lane_id}"), |l| l.name.clone());
-                    let nname = project
-                        .node(pl.node)
-                        .map_or_else(|| format!("Node #{}", pl.node), Node::display_name);
-                    format!("{lname} · {nname} #{placement}")
-                },
-            );
-            format!("{label} · {}", slot.label())
-        }
-        ParamAddress::Song { slot } => format!("Song · {}", slot.label()),
-        ParamAddress::Section { section, slot } => {
-            let name = project
-                .section(section)
-                .map_or_else(|| format!("Section #{section}"), |s| s.name.clone());
-            format!("{name} · {}", slot.label())
-        }
-        ParamAddress::Rack { .. }
-        | ParamAddress::Zone { .. }
-        | ParamAddress::Module { .. }
-        | ParamAddress::Cable { .. } => unreachable!(),
-    }
+pub(crate) fn format_modulation_target(project: &Project, target: ParamRef) -> String {
+    project.param_target_label(target)
 }
 
 impl App {
@@ -324,27 +162,27 @@ impl App {
         format_voice_param_short(self.doc.project(), rack, param)
     }
 
-    /// Enumerate every automatable `ParamAddress` across Sound and Score addresses
+    /// Enumerate every automatable `ParamRef` across Sound and Score addresses
     /// (`Rack`, `Zone`, `Module`, `Cable`, `Out`, `Send`, `Effect`, `Node`, `Lane`, `Song`,
     /// `Section`) for fuzzy Macro/Section-Value binding pickers.
-    pub(crate) fn all_bindable_macro_targets(&self) -> Vec<(ParamAddress, String, String)> {
+    pub(crate) fn all_bindable_macro_targets(&self) -> Vec<(ParamRef, String, String)> {
         let project = self.project();
         let mut out = Vec::new();
-        let mut push_addr = |addr: ParamAddress| {
+        let mut push_addr = |addr: ParamRef| {
             let (kind, label) = self.format_macro_target(addr);
             let cur = self
                 .read_param_normalized(addr)
                 .map(|n| self.format_param_normalized_value(addr, n))
                 .unwrap_or_else(|| match addr {
-                    ParamAddress::Lane {
+                    ParamRef::Lane {
                         slot: VoiceSlotParam::Feel,
                         ..
                     }
-                    | ParamAddress::Placement {
+                    | ParamRef::Placement {
                         slot: VoiceSlotParam::Feel,
                         ..
                     }
-                    | ParamAddress::Section { .. } => "Inherited".into(),
+                    | ParamRef::Section { .. } => "Inherited".into(),
                     _ => "0%".into(),
                 });
             out.push((addr, format!("[{}] {label}", kind.badge()), cur));
@@ -357,7 +195,7 @@ impl App {
             };
             for p in RackParam::ALL {
                 if p.is_automatable() {
-                    push_addr(ParamAddress::Rack {
+                    push_addr(ParamRef::Rack {
                         rack: r.id,
                         param: p,
                     });
@@ -369,7 +207,7 @@ impl App {
                     .copied()
                     .filter(|p| p.is_automatable())
                 {
-                    push_addr(ParamAddress::Zone {
+                    push_addr(ParamRef::Zone {
                         rack: r.id,
                         zone: zone.id,
                         param: zp,
@@ -378,7 +216,7 @@ impl App {
                 for m in &zone.modules {
                     for &mp in m.kind.tag().params() {
                         if mp.is_automatable() {
-                            push_addr(ParamAddress::Module {
+                            push_addr(ParamRef::Module {
                                 rack: r.id,
                                 zone: zone.id,
                                 module: m.id,
@@ -388,7 +226,7 @@ impl App {
                     }
                 }
                 for c in &zone.cables {
-                    push_addr(ParamAddress::Cable {
+                    push_addr(ParamRef::Cable {
                         rack: r.id,
                         zone: zone.id,
                         cable: c.id,
@@ -399,11 +237,11 @@ impl App {
 
         // 5. Out Gain & Pan across all Racks + Master.
         for rack_ref in self.all_racks() {
-            push_addr(ParamAddress::Out {
+            push_addr(ParamRef::Out {
                 rack: rack_ref,
                 param: OutParam::Gain,
             });
-            push_addr(ParamAddress::Out {
+            push_addr(ParamRef::Out {
                 rack: rack_ref,
                 param: OutParam::Pan,
             });
@@ -419,7 +257,7 @@ impl App {
         for r in &project.racks {
             if r.role.can_send() {
                 for &ret_id in &returns {
-                    push_addr(ParamAddress::Send {
+                    push_addr(ParamRef::Send {
                         rack: r.rack_ref(),
                         target: ret_id,
                     });
@@ -431,7 +269,7 @@ impl App {
         for dev in project.all_effects() {
             for &ep in dev.params() {
                 if dev.read_normalized(ep).is_some() {
-                    push_addr(ParamAddress::Effect {
+                    push_addr(ParamRef::Effect {
                         device: dev.id,
                         param: ep,
                     });
@@ -445,7 +283,7 @@ impl App {
             for m in &r.modulators {
                 for &param in m.kind.params() {
                     if m.kind.read_normalized(param).is_some() {
-                        push_addr(ParamAddress::RackMod {
+                        push_addr(ParamRef::RackMod {
                             rack: rref,
                             modulator: m.id,
                             param,
@@ -454,7 +292,7 @@ impl App {
                 }
             }
             for link in &r.mod_links {
-                push_addr(ParamAddress::RackModLink {
+                push_addr(ParamRef::RackModLink {
                     rack: rref,
                     link: link.id,
                 });
@@ -464,7 +302,7 @@ impl App {
         // 8. Score-level Node parameters across transform nodes.
         for node in &project.nodes {
             for &param in node.body.supported_params() {
-                push_addr(ParamAddress::Node {
+                push_addr(ParamRef::Node {
                     node: node.id,
                     param,
                 });
@@ -474,14 +312,14 @@ impl App {
         // 9. Lane & Placement voice slots (Transpose, Dynamics, Feel).
         for lane in &project.lanes {
             for &slot in VoiceSlotParam::ALL {
-                push_addr(ParamAddress::Lane {
+                push_addr(ParamRef::Lane {
                     lane: lane.id,
                     slot,
                 });
             }
             for pl in &lane.placements {
                 for &slot in VoiceSlotParam::ALL {
-                    push_addr(ParamAddress::Placement {
+                    push_addr(ParamRef::Placement {
                         placement: pl.id,
                         slot,
                     });
@@ -491,7 +329,7 @@ impl App {
         for item in project.sheet_items() {
             if let Some(pl) = item.as_play() {
                 for &slot in VoiceSlotParam::ALL {
-                    push_addr(ParamAddress::Placement {
+                    push_addr(ParamRef::Placement {
                         placement: pl.id,
                         slot,
                     });
@@ -501,11 +339,11 @@ impl App {
 
         // 10. Song & Section conductor slots (Tempo, Feel).
         for &slot in ConductorSlotParam::ALL {
-            push_addr(ParamAddress::Song { slot });
+            push_addr(ParamRef::Song { slot });
         }
         for sec in &project.sections {
             for &slot in ConductorSlotParam::ALL {
-                push_addr(ParamAddress::Section {
+                push_addr(ParamRef::Section {
                     section: sec.id,
                     slot,
                 });
@@ -516,16 +354,16 @@ impl App {
     }
 
     /// Jump directly to the deck, tab, zone, module/cable, and exact `control_cursor` of `target`.
-    pub(crate) fn jump_to_param_address(&mut self, target: ParamAddress) -> Result<()> {
+    pub(crate) fn jump_to_param_address(&mut self, target: ParamRef) -> Result<()> {
         match target {
-            ParamAddress::Rack { rack, .. } => {
+            ParamRef::Rack { rack, .. } => {
                 self.open_rack(RackRef::Rack(rack))?;
                 self.rack_ui.tab = RackTab::Panel;
                 self.rack_ui.panel_slot = 0;
                 self.rack_ui.patchbay_cable_id = None;
                 self.focus_control_for_param(target);
             }
-            ParamAddress::Zone { rack, zone, .. } => {
+            ParamRef::Zone { rack, zone, .. } => {
                 self.open_rack(RackRef::Rack(rack))?;
                 if let Some(z_idx) = self
                     .voice_patch(rack)
@@ -551,7 +389,7 @@ impl App {
                     }
                 }
             }
-            ParamAddress::Module {
+            ParamRef::Module {
                 rack, zone, module, ..
             } => {
                 self.open_rack(RackRef::Rack(rack))?;
@@ -564,7 +402,7 @@ impl App {
                 self.focus_rack_module_panel(rack, module);
                 self.focus_control_for_param(target);
             }
-            ParamAddress::Cable { rack, zone, cable } => {
+            ParamRef::Cable { rack, zone, cable } => {
                 self.open_rack(RackRef::Rack(rack))?;
                 let focus_mod = self.voice_patch(rack).and_then(|p| {
                     let z_idx = p.zones.iter().position(|z| z.id == zone)?;
@@ -581,22 +419,22 @@ impl App {
                     self.status = self.describe_patchbay_cable(&z_clone, cable);
                 }
             }
-            ParamAddress::Effect { device, .. } => {
+            ParamRef::Effect { device, .. } => {
                 self.open_effect(device)?;
                 self.focus_control_for_param(target);
             }
-            ParamAddress::Out { rack, .. } | ParamAddress::Send { rack, .. } => {
+            ParamRef::Out { rack, .. } | ParamRef::Send { rack, .. } => {
                 self.open_rack(rack)?;
                 self.focus_control_for_param(target);
             }
-            ParamAddress::RackMod {
+            ParamRef::RackMod {
                 rack, modulator, ..
             } => {
                 self.open_rack(rack)?;
                 self.set_rack_chain_focus(rack, crate::RackChainFocus::Modulator(modulator));
                 self.focus_control_for_param(target);
             }
-            ParamAddress::RackModLink { rack, link } => {
+            ParamRef::RackModLink { rack, link } => {
                 let from_mod = self
                     .rack_ref(rack)
                     .and_then(|r| r.mod_link(link))
@@ -607,31 +445,31 @@ impl App {
                 }
                 self.focus_control_for_param(target);
             }
-            ParamAddress::Macro { index } => {
+            ParamRef::Macro { index } => {
                 self.push_back();
                 self.view_state.macro_cursor = usize::from(index).min(MAX_PROJECT_MACROS - 1);
                 self.view_state.macro_binding_cursor = None;
                 self.go_to_deck(layout::Deck::song(layout::DeckKind::Macros));
             }
-            ParamAddress::Node { node, .. } => {
+            ParamRef::Node { node, .. } => {
                 self.select_node(node)?;
             }
-            ParamAddress::Lane { lane, .. } => {
+            ParamRef::Lane { lane, .. } => {
                 self.open_lane(lane)?;
                 self.focus_control_for_param(target);
             }
-            ParamAddress::Placement { placement, .. } => {
+            ParamRef::Placement { placement, .. } => {
                 self.select_placement(placement)?;
                 self.focus_control_for_param(target);
             }
-            ParamAddress::Song { slot } => {
+            ParamRef::Song { slot } => {
                 let row = match slot {
                     ConductorSlotParam::Tempo => crate::song_props::SongPropRow::Tempo,
                     ConductorSlotParam::Feel => crate::song_props::SongPropRow::Feel,
                 };
                 self.open_song_properties(row, false);
             }
-            ParamAddress::Section { section, .. } => {
+            ParamRef::Section { section, .. } => {
                 if self.resolve_placed_section_for_id(section).is_some() {
                     self.open_section_detail(section, true);
                     self.focus_control_for_param(target);
@@ -643,7 +481,7 @@ impl App {
         Ok(())
     }
 
-    fn focus_control_for_param(&mut self, target: ParamAddress) -> bool {
+    fn focus_control_for_param(&mut self, target: ParamRef) -> bool {
         if let Some(pos) = self
             .control_descriptors()
             .iter()
@@ -684,7 +522,7 @@ impl App {
             if matches!(dev.kind, EffectKind::Filter(fp) if fp.env_node_id == Some(node_id)) {
                 chips.push(PatternConsumerChip {
                     label: format!("Filter Env · {}", dev.name),
-                    detail: rack_label(project, owner),
+                    detail: project.entity_name(EntityRef::Rack(owner)),
                 });
             }
         }
@@ -753,9 +591,9 @@ impl App {
         out
     }
 
-    /// Resolve the focused `ParamAddress` across Macros, Mixer, Patchbay, Pattern, and detail
+    /// Resolve the focused `ParamRef` across Macros, Mixer, Patchbay, Pattern, and detail
     /// decks when the current focus points at an addressable parameter.
-    pub(crate) fn focused_param_address(&self) -> Option<ParamAddress> {
+    pub(crate) fn focused_param_address(&self) -> Option<ParamRef> {
         if self.macros_focused() {
             let slot = self.view_state.macro_cursor as u8;
             if let Some(b_idx) = self.view_state.macro_binding_cursor {
@@ -768,21 +606,21 @@ impl App {
                     return Some(target);
                 }
             }
-            return Some(ParamAddress::Macro { index: slot });
+            return Some(ParamRef::Macro { index: slot });
         }
         if self.mixer_canvas_focused() {
             return match self.view_state.mixer_slot {
-                MixerSlot::Fader => Some(ParamAddress::Out {
+                MixerSlot::Fader => Some(ParamRef::Out {
                     rack: self.selected_rack,
                     param: OutParam::Gain,
                 }),
-                MixerSlot::Pan => Some(ParamAddress::Out {
+                MixerSlot::Pan => Some(ParamRef::Out {
                     rack: self.selected_rack,
                     param: OutParam::Pan,
                 }),
                 MixerSlot::Send(idx) => {
                     self.mixer_focused_send(idx)
-                        .map(|(r, target)| ParamAddress::Send {
+                        .map(|(r, target)| ParamRef::Send {
                             rack: RackRef::Rack(r),
                             target,
                         })
@@ -797,7 +635,7 @@ impl App {
                         self.active_rack_zone(rack_id),
                         self.rack_ui.patchbay_cable_id,
                     ) {
-                        return Some(ParamAddress::Cable {
+                        return Some(ParamRef::Cable {
                             rack: rack_id,
                             zone: zone.id,
                             cable,
@@ -814,7 +652,7 @@ impl App {
                         if let Some(param) =
                             self.node(node).and_then(|n| n.body.primary_node_param())
                         {
-                            return Some(ParamAddress::Node { node, param });
+                            return Some(ParamRef::Node { node, param });
                         }
                     }
                     _ => {}
@@ -824,7 +662,7 @@ impl App {
         if self.pattern_canvas_focused() {
             if let Some(node) = self.selected_node_object() {
                 if let Some(param) = node.body.primary_node_param() {
-                    return Some(ParamAddress::Node {
+                    return Some(ParamRef::Node {
                         node: node.id,
                         param,
                     });
@@ -862,7 +700,7 @@ impl App {
                         {
                             if let Some(cid) = self.rack_ui.patchbay_cable_id {
                                 if let Some(z) = self.active_rack_zone(rack_id) {
-                                    return self.open_param_links_menu(ParamAddress::Cable {
+                                    return self.open_param_links_menu(ParamRef::Cable {
                                         rack: rack_id,
                                         zone: z.id,
                                         cable: cid,
@@ -890,17 +728,17 @@ impl App {
         if self.mixer_canvas_focused() {
             self.clamp_mixer_slot();
             return match self.view_state.mixer_slot {
-                MixerSlot::Fader => self.open_param_links_menu(ParamAddress::Out {
+                MixerSlot::Fader => self.open_param_links_menu(ParamRef::Out {
                     rack: self.selected_rack,
                     param: OutParam::Gain,
                 }),
-                MixerSlot::Pan => self.open_param_links_menu(ParamAddress::Out {
+                MixerSlot::Pan => self.open_param_links_menu(ParamRef::Out {
                     rack: self.selected_rack,
                     param: OutParam::Pan,
                 }),
                 MixerSlot::Send(idx) => {
                     if let Some((r, target)) = self.mixer_focused_send(idx) {
-                        self.open_param_links_menu(ParamAddress::Send {
+                        self.open_param_links_menu(ParamRef::Send {
                             rack: RackRef::Rack(r),
                             target,
                         })
@@ -938,7 +776,7 @@ impl App {
                     return self.open_node_consumers_menu(node_id);
                 }
                 if let Some(param) = self.node(node_id).and_then(|n| n.body.primary_node_param()) {
-                    return self.open_param_links_menu(ParamAddress::Node {
+                    return self.open_param_links_menu(ParamRef::Node {
                         node: node_id,
                         param,
                     });
@@ -975,7 +813,7 @@ impl App {
                     }
                 }
                 if let Some(param) = self.node(node).and_then(|n| n.body.primary_node_param()) {
-                    return self.open_param_links_menu(ParamAddress::Node { node, param });
+                    return self.open_param_links_menu(ParamRef::Node { node, param });
                 }
                 if let Some(site) = self.outer_chain_site_for_detail() {
                     return self.begin_wrap_control(site, None);
@@ -1088,7 +926,7 @@ impl App {
         let mname = project
             .macro_control(slot)
             .map_or_else(|| MacroControl::default_name(slot), |m| m.name.clone());
-        let addr = ParamAddress::Macro { index: slot };
+        let addr = ParamRef::Macro { index: slot };
         let mut entries: Vec<(LinkMenuAction, String, String)> = Vec::new();
         let drivers: Vec<(Id, String, Id, String)> = project
             .modulations
@@ -1132,9 +970,9 @@ impl App {
         self.open_link_menu_picker(format!("LINKS · M{slot1} {mname}"), entries)
     }
 
-    /// `&` on any continuous `ParamAddress`: inspect/jump/edit/unlink active Macros, Modulations,
+    /// `&` on any continuous `ParamRef`: inspect/jump/edit/unlink active Macros, Modulations,
     /// Section pins, and per-note Control transforms, or add new links.
-    pub(crate) fn open_param_links_menu(&mut self, address: ParamAddress) -> Result<Outcome> {
+    pub(crate) fn open_param_links_menu(&mut self, address: ParamRef) -> Result<Outcome> {
         let (_, label) = self.format_macro_target(address);
         if !address.is_automatable() {
             self.status = format!(
@@ -1242,7 +1080,7 @@ impl App {
         }
 
         // 4. Add / Bind / Pin actions.
-        if !matches!(address, ParamAddress::Macro { .. }) {
+        if !matches!(address, ParamRef::Macro { .. }) {
             entries.push((
                 LinkMenuAction::PickMacroSlotForParam(address),
                 "+ Bind to Macro M1–M8…".into(),
@@ -1389,7 +1227,7 @@ impl App {
         let mut entries = Vec::new();
         for mac in &project.macros {
             for (b_idx, b) in mac.bindings.iter().enumerate() {
-                if matches!(b.target, ParamAddress::Effect { device: d, .. } if d == device) {
+                if matches!(b.target, ParamRef::Effect { device: d, .. } if d == device) {
                     let (_, tname) = self.format_macro_target(b.target);
                     entries.push((
                         LinkMenuAction::JumpToMacro {
@@ -1417,7 +1255,7 @@ impl App {
         for m in project
             .modulations
             .iter()
-            .filter(|m| matches!(m.target, ParamAddress::Effect { device: d, .. } if d == device))
+            .filter(|m| matches!(m.target, ParamRef::Effect { device: d, .. } if d == device))
         {
             let nname = self.node_name(m.node);
             entries.push((
@@ -1454,7 +1292,7 @@ impl App {
         if let Some(&first_param) = dev.params().first() {
             entries.push((
                 LinkMenuAction::AttachModulation {
-                    target: ParamAddress::Effect {
+                    target: ParamRef::Effect {
                         device,
                         param: first_param,
                     },
@@ -1538,7 +1376,7 @@ impl App {
                     format!(
                         "Jump to Filter FX: {} ({})",
                         dev.name,
-                        rack_label(project, owner)
+                        project.entity_name(EntityRef::Rack(owner))
                     ),
                     "Filter Env consumer".into(),
                 ));
@@ -1651,7 +1489,7 @@ impl App {
                 if let Some(nid) = node {
                     ctx.node = Some(nid);
                 }
-                if let ParamAddress::Macro { index } = target {
+                if let ParamRef::Macro { index } = target {
                     ctx.macro_slot = Some(index);
                 }
                 self.begin_workflow_with_context(WorkflowKind::Modulation, ctx)
@@ -2112,7 +1950,7 @@ impl App {
                     for m in &self.project().modulations {
                         if matches!(
                             m.target,
-                            ParamAddress::Send {
+                            ParamRef::Send {
                                 rack: RackRef::Rack(r),
                                 target: ret,
                             } if r == source && ret == target

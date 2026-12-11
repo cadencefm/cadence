@@ -1,9 +1,8 @@
 //! Effect mode enums, insert patch structs, `EffectKind`, `EffectDevice`, and `dispatch_effect_kind!`.
 
 use super::validate::validate_name;
-use super::{EffectParam, EffectParamDescriptor, ParameterUnit};
+use super::{EffectParam, EffectParamDescriptor};
 use crate::filter_patterns::{FilterGrooveCatalog, FILTER_ENV_PATTERN_COUNT};
-use crate::params::{nudge_log, nudge_quantized};
 use crate::rack::FilterMode;
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -617,7 +616,10 @@ impl EffectDevice {
     }
 
     pub fn nudge_native(&self, param: EffectParam, direction: i8, coarse: bool) -> Result<f32> {
-        self.nudge_native_inner(param, direction, coarse, FilterGrooveCatalog::step_slot_id)
+        let current = self
+            .native_value(param)
+            .context("Parameter is unsupported")?;
+        Ok(param.nudge_native(current, direction, coarse))
     }
 
     pub fn nudge_native_with(
@@ -627,71 +629,10 @@ impl EffectDevice {
         coarse: bool,
         grooves: &FilterGrooveCatalog,
     ) -> Result<f32> {
-        self.nudge_native_inner(param, direction, coarse, |cur, step| {
-            grooves.step_id(cur, step)
-        })
-    }
-
-    fn nudge_native_inner(
-        &self,
-        param: EffectParam,
-        direction: i8,
-        coarse: bool,
-        step_groove: impl FnOnce(u8, isize) -> u8,
-    ) -> Result<f32> {
         let current = self
             .native_value(param)
             .context("Parameter is unsupported")?;
-        let (min, max) = param.range();
-        let next = match param.unit() {
-            ParameterUnit::Ratio | ParameterUnit::BipolarRatio => {
-                nudge_quantized(current, direction, 100.0, 1.0, 5.0, coarse)
-            }
-            ParameterUnit::SixteenthSteps => {
-                nudge_quantized(current, direction, 4.0, 1.0, 4.0, coarse)
-            }
-            ParameterUnit::Seconds | ParameterUnit::Octaves => {
-                nudge_quantized(current, direction, 10.0, 1.0, 5.0, coarse)
-            }
-            ParameterUnit::Milliseconds => {
-                if param == EffectParam::EnvDecay {
-                    nudge_log(current, direction, 1.12, 1.4, coarse).round()
-                } else if param.is_logarithmic() {
-                    let raw = nudge_log(current, direction, 1.12, 1.4, coarse);
-                    if raw < 10.0 {
-                        (raw * 10.0).round() / 10.0
-                    } else {
-                        raw.round()
-                    }
-                } else {
-                    nudge_quantized(current, direction, 1.0, 1.0, 10.0, coarse)
-                }
-            }
-            ParameterUnit::Hertz => nudge_log(current, direction, 1.08, 1.35, coarse),
-            ParameterUnit::Decibels => {
-                if param == EffectParam::Ceiling {
-                    nudge_quantized(current, direction, 10.0, 1.0, 10.0, coarse)
-                } else {
-                    nudge_quantized(current, direction, 2.0, 1.0, 4.0, coarse)
-                }
-            }
-            ParameterUnit::FilterMode | ParameterUnit::DelayMode | ParameterUnit::DriveMode => {
-                current.round() + f32::from(direction)
-            }
-            ParameterUnit::CompressionRatio => {
-                nudge_quantized(current, direction, 2.0, 1.0, 4.0, coarse)
-            }
-            ParameterUnit::FilterPattern => {
-                let step = isize::from(direction) * if coarse { 5 } else { 1 };
-                let cur = current
-                    .round()
-                    .clamp(0.0, (FILTER_ENV_PATTERN_COUNT - 1) as f32)
-                    as u8;
-                f32::from(step_groove(cur, step))
-            }
-            ParameterUnit::QFactor => nudge_log(current, direction, 1.10, 1.45, coarse),
-        };
-        Ok(next.clamp(min, max))
+        Ok(param.nudge_native_with(current, direction, coarse, grooves))
     }
 
     pub fn parameter_descriptors(&self) -> Vec<EffectParamDescriptor> {

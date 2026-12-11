@@ -2,7 +2,7 @@
 use super::format_db;
 use crate::App;
 use cadence_core::mixer::{EffectDevice, EffectKind, OutParam, RackRef, RackRole};
-use cadence_core::params::{format_pan, ParamAddress};
+use cadence_core::params::{format_pan, ParamRef};
 use cadence_core::runtime::{AudioSnapshot, RackMeter};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -251,7 +251,7 @@ pub struct MixerRackView {
     /// 1:1 with `sends`: destination Return Rack reference and live send level (`0.0..=1.0`).
     pub send_targets: Vec<(RackRef, f32)>,
     /// 1:1 with `sends`: parameter address for each send slot.
-    pub send_addresses: Vec<ParamAddress>,
+    pub send_addresses: Vec<ParamRef>,
     /// 1:1 with `sends`: true when modulated or bound to a Project Macro.
     pub send_controlled: Vec<bool>,
     pub chain: Vec<(String, bool)>,
@@ -261,7 +261,7 @@ pub struct MixerRackView {
     /// Unique Voice Racks driving sidechain ducks onto this Rack.
     pub duck_sources: Vec<RackRef>,
     pub level_modulators: Vec<String>,
-    /// Live automated gain scale (`0.0..=1.0`) when a direct `ParamAddress::Out { Gain }`
+    /// Live automated gain scale (`0.0..=1.0`) when a direct `ParamRef::Out { Gain }`
     /// modulation is active.
     pub automated_gain_scale: Option<f32>,
     /// Live effective automated gain (`out.gain * gain_scale`) when modulated.
@@ -269,7 +269,7 @@ pub struct MixerRackView {
     /// Formatted dB string for `effective_gain` when modulated.
     pub effective_gain_db: Option<String>,
     pub pan_modulators: Vec<String>,
-    /// Live automated pan (`-1.0..=1.0`) when `ParamAddress::Out { Pan }` is driven.
+    /// Live automated pan (`-1.0..=1.0`) when `ParamRef::Out { Pan }` is driven.
     pub effective_pan: Option<f32>,
     /// Formatted pan string for `effective_pan` when modulated.
     pub effective_pan_label: Option<String>,
@@ -361,7 +361,7 @@ impl App {
                             let mut send_addresses = Vec::with_capacity(send_targets.len());
                             let mut send_controlled = Vec::with_capacity(send_targets.len());
                             for (target, explicit) in send_targets {
-                                let addr = ParamAddress::Send { rack, target };
+                                let addr = ParamRef::Send { rack, target };
                                 let amount = self
                                     .evaluate_live_param_at(addr, query_time)
                                     .unwrap_or_else(|| explicit.unwrap_or(0.0));
@@ -395,7 +395,7 @@ impl App {
                     ),
                 };
 
-                let gain_addr = ParamAddress::Out {
+                let gain_addr = ParamRef::Out {
                     rack,
                     param: OutParam::Gain,
                 };
@@ -405,7 +405,7 @@ impl App {
                 let effective_gain = gain_dynamic.then_some(eff_gain_val);
                 let effective_gain_db = effective_gain.map(format_db);
 
-                let pan_addr = ParamAddress::Out {
+                let pan_addr = ParamRef::Out {
                     rack,
                     param: OutParam::Pan,
                 };
@@ -689,7 +689,7 @@ mod tests {
     use crate::App;
     use cadence_core::material::{Modulation, Node, NodeBody, Project, ValuePoint, ValueUnit};
     use cadence_core::mixer::{OutParam, Rack, RackRef};
-    use cadence_core::params::{ParamAddress, ValueMode};
+    use cadence_core::params::{ParamRef, ValueMode};
     use cadence_core::runtime::AudioSnapshot;
 
     #[test]
@@ -722,7 +722,7 @@ mod tests {
             id: mod_id,
             name: "Rack0 Fade".into(),
             node: pat_id,
-            target: ParamAddress::Out {
+            target: ParamRef::Out {
                 rack: RackRef::Rack(target_rack),
                 param: OutParam::Gain,
             },
@@ -772,7 +772,7 @@ mod tests {
         use cadence_core::dsp::{db_to_lin, MAX_CHANNEL_GAIN};
         use cadence_core::macros::{MacroBinding, MacroControl};
         use cadence_core::mixer::OutParam;
-        use cadence_core::params::ParamAddress;
+        use cadence_core::params::ParamRef;
 
         let mut project = Project::demo();
         let r0_id = project.racks[0].id;
@@ -802,7 +802,7 @@ mod tests {
             id: mod_id,
             name: "Rack0 Scale".into(),
             node: pat_id,
-            target: ParamAddress::Out {
+            target: ParamRef::Out {
                 rack: r0_ref,
                 param: OutParam::Gain,
             },
@@ -814,7 +814,7 @@ mod tests {
             name: "HotBoost".into(),
             value: 1.0,
             bindings: vec![MacroBinding::new(
-                ParamAddress::Out {
+                ParamRef::Out {
                     rack: r1_ref,
                     param: OutParam::Gain,
                 },

@@ -37,8 +37,8 @@ pub use cadence_core::mixer::{
 };
 pub use cadence_core::music::{ChordTone, EndRule, NoteEvent, Pitch, StepChange, StepCondition};
 pub use cadence_core::params::{
-    AddressClass, ConductorSlotParam, InstrumentParam, NodeParam, ParamAddress, ValueMode,
-    VoiceSlotParam,
+    AddressClass, ConductorSlotParam, EntityRef, InstrumentParam, NodeParam, ParamRef, ParamSpec,
+    ValueMode, VoiceSlotParam,
 };
 
 mod action;
@@ -2159,9 +2159,8 @@ impl App {
 
     /// Adjust the focused core row in the Settings modal live.
     pub(crate) fn adjust_setting(&mut self, dir: isize, coarse: bool) -> Result<Outcome> {
-        use cadence_core::config::{
-            MAX_DEFAULT_BPM, MAX_DEFAULT_ROOT_MIDI, MIN_DEFAULT_BPM, MIN_DEFAULT_ROOT_MIDI,
-        };
+        use cadence_core::config::{MAX_DEFAULT_ROOT_MIDI, MIN_DEFAULT_ROOT_MIDI};
+        use cadence_core::dsp::{MAX_TEMPO_BPM, MIN_TEMPO_BPM};
         use cadence_core::follow::FollowMode;
         use cadence_core::music::{cycle_scale, named_scale, note_name, scale_label};
         let step_sign = if dir >= 0 { 1isize } else { -1isize };
@@ -2283,7 +2282,7 @@ impl App {
             SettingsCoreRow::DefaultBpm => {
                 let delta = step_sign as f64 * if coarse { 10.0 } else { 1.0 };
                 self.config.default_bpm =
-                    (self.config.default_bpm + delta).clamp(MIN_DEFAULT_BPM, MAX_DEFAULT_BPM);
+                    (self.config.default_bpm + delta).clamp(MIN_TEMPO_BPM, MAX_TEMPO_BPM);
                 self.status = format!("Default new-song BPM: {:.0}", self.config.default_bpm);
             }
             SettingsCoreRow::DefaultRoot => {

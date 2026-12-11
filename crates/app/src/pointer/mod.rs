@@ -152,7 +152,7 @@ pub struct HoveredContext {
     pub tile: Option<TileId>,
     pub deck: Option<DeckKind>,
     pub entity: Option<HoveredEntity>,
-    pub param: Option<ParamAddress>,
+    pub param: Option<ParamRef>,
     pub radial_target: Option<crate::radial::RadialTarget>,
 }
 
@@ -452,18 +452,18 @@ pub enum PointerOp {
     OpenFocusedControl,
     ResetFocusedControl,
     ResetParam {
-        address: ParamAddress,
+        address: ParamRef,
     },
     OpenParamValueInput {
-        address: ParamAddress,
+        address: ParamRef,
     },
     SetParamNormalized {
-        address: ParamAddress,
+        address: ParamRef,
         norm: f32,
     },
     SetParamPairNormalized {
-        a: (ParamAddress, f32),
-        b: (ParamAddress, f32),
+        a: (ParamRef, f32),
+        b: (ParamRef, f32),
     },
     ToggleFocusedEffectBypass,
 
@@ -550,7 +550,7 @@ pub enum PointerOp {
     },
     BindMacroToParam {
         index: u8,
-        address: ParamAddress,
+        address: ParamRef,
     },
     ActivateMacroFocused,
     SetMacroStripScroll(usize),
@@ -731,7 +731,7 @@ impl App {
         }
     }
 
-    fn pointer_param_coalesce_key(&self, address: ParamAddress) -> CoalesceKey {
+    fn pointer_param_coalesce_key(&self, address: ParamRef) -> CoalesceKey {
         if self.pointer_drag.active {
             CoalesceKey::PointerParamDrag {
                 gesture_id: self.pointer_drag.gesture_id,
@@ -742,7 +742,7 @@ impl App {
         }
     }
 
-    fn pointer_param_pair_coalesce_key(&self, a: ParamAddress, b: ParamAddress) -> CoalesceKey {
+    fn pointer_param_pair_coalesce_key(&self, a: ParamRef, b: ParamRef) -> CoalesceKey {
         if self.pointer_drag.active {
             CoalesceKey::PointerParamPairDrag {
                 gesture_id: self.pointer_drag.gesture_id,

@@ -38,7 +38,7 @@ use cadence_core::mixer::{
     ReverbPatch,
 };
 use cadence_core::music::{ChordTone, EndRule, NoteEvent, Pitch};
-use cadence_core::params::{NodeParam, ParamAddress, ValueMode, VoiceSlotParam};
+use cadence_core::params::{NodeParam, ParamRef, ValueMode, VoiceSlotParam};
 use cadence_core::rack::{
     drum_midi, normalize_cable_amount, EnvMode, EnvModule, FilterMode, FilterModule, InPort,
     LfoModule, LfoShape, ModuleKind, ModuleKindTag, ModuleParam, NoiseColor, NoiseModule,
@@ -3322,7 +3322,7 @@ fn build_afterglow() -> Result<Project> {
                 .iter()
                 .map(|&lane| {
                     (
-                        ParamAddress::Lane {
+                        ParamRef::Lane {
                             lane,
                             slot: VoiceSlotParam::Dynamics,
                         },
@@ -3451,7 +3451,7 @@ fn build_afterglow() -> Result<Project> {
     ];
 
     let mut climax_values = vec![(
-        ParamAddress::Node {
+        ParamRef::Node {
             node: node_sparkle_arp,
             param: NodeParam::ArpRate,
         },
@@ -3459,7 +3459,7 @@ fn build_afterglow() -> Result<Project> {
     )];
     climax_values.extend(drop_kit_lanes.iter().map(|&lane| {
         (
-            ParamAddress::Lane {
+            ParamRef::Lane {
                 lane,
                 slot: VoiceSlotParam::Dynamics,
             },
@@ -3480,7 +3480,7 @@ fn build_afterglow() -> Result<Project> {
             start_step: 640,
             conductor: ConductorSlots::default(),
             values: vec![(
-                ParamAddress::Node {
+                ParamRef::Node {
                     node: node_sparkle_arp,
                     param: NodeParam::ArpRate,
                 },
@@ -3531,7 +3531,7 @@ fn build_afterglow() -> Result<Project> {
             value: 0.60,
             bindings: vec![
                 MacroBinding::new(
-                    ParamAddress::Module {
+                    ParamRef::Module {
                         rack: rack_chords,
                         zone: 1,
                         module: SUPERSAW_FILTER_MOD,
@@ -3541,7 +3541,7 @@ fn build_afterglow() -> Result<Project> {
                     0.90, // ~10.0 kHz wide-open Supersaw bloom
                 ),
                 MacroBinding::new(
-                    ParamAddress::Module {
+                    ParamRef::Module {
                         rack: rack_lead,
                         zone: 1,
                         module: LEAD_FILTER_MOD,
@@ -3551,7 +3551,7 @@ fn build_afterglow() -> Result<Project> {
                     0.89, // ~9.35 kHz soaring octave Lead bloom
                 ),
                 MacroBinding::new(
-                    ParamAddress::Module {
+                    ParamRef::Module {
                         rack: rack_arp,
                         zone: 1,
                         module: ARP_FILTER_MOD,
@@ -3563,7 +3563,7 @@ fn build_afterglow() -> Result<Project> {
                         .unwrap(),
                 ),
                 MacroBinding::new(
-                    ParamAddress::Module {
+                    ParamRef::Module {
                         rack: rack_chords,
                         zone: 1,
                         module: SUPERSAW_FILTER_MOD,
@@ -3585,7 +3585,7 @@ fn build_afterglow() -> Result<Project> {
             value: 0.25,
             bindings: vec![
                 MacroBinding::new(
-                    ParamAddress::Send {
+                    ParamRef::Send {
                         rack: RackRef::Rack(rack_chords),
                         target: ret_hall,
                     },
@@ -3593,7 +3593,7 @@ fn build_afterglow() -> Result<Project> {
                     0.72,
                 ),
                 MacroBinding::new(
-                    ParamAddress::Send {
+                    ParamRef::Send {
                         rack: RackRef::Rack(rack_lead),
                         target: ret_hall,
                     },
@@ -3601,7 +3601,7 @@ fn build_afterglow() -> Result<Project> {
                     0.68,
                 ),
                 MacroBinding::new(
-                    ParamAddress::Send {
+                    ParamRef::Send {
                         rack: RackRef::Rack(rack_lead),
                         target: ret_echo,
                     },
@@ -3609,7 +3609,7 @@ fn build_afterglow() -> Result<Project> {
                     0.64,
                 ),
                 MacroBinding::new(
-                    ParamAddress::Send {
+                    ParamRef::Send {
                         rack: RackRef::Rack(rack_kit),
                         target: ret_hall,
                     },
@@ -3617,7 +3617,7 @@ fn build_afterglow() -> Result<Project> {
                     0.44,
                 ),
                 MacroBinding::new(
-                    ParamAddress::Effect {
+                    ParamRef::Effect {
                         device: fx_echo_delay,
                         param: EffectParam::Feedback,
                     },
@@ -3633,7 +3633,7 @@ fn build_afterglow() -> Result<Project> {
             value: 0.72,
             bindings: vec![
                 MacroBinding::new(
-                    ParamAddress::Rack {
+                    ParamRef::Rack {
                         rack: rack_kit,
                         param: RackParam::Cutoff,
                     },
@@ -3641,7 +3641,7 @@ fn build_afterglow() -> Result<Project> {
                     RackParam::Cutoff.normalize(20_000.0),
                 ),
                 MacroBinding::new(
-                    ParamAddress::Module {
+                    ParamRef::Module {
                         rack: rack_kit,
                         zone: ZONE_CH,
                         module: KIT_FILTER_MOD,
@@ -3655,7 +3655,7 @@ fn build_afterglow() -> Result<Project> {
                         .unwrap(),
                 ),
                 MacroBinding::new(
-                    ParamAddress::Module {
+                    ParamRef::Module {
                         rack: rack_kit,
                         zone: ZONE_OH,
                         module: KIT_FILTER_MOD,
@@ -3669,7 +3669,7 @@ fn build_afterglow() -> Result<Project> {
                         .unwrap(),
                 ),
                 MacroBinding::new(
-                    ParamAddress::Effect {
+                    ParamRef::Effect {
                         device: fx_drum_punch,
                         param: EffectParam::High,
                     },
@@ -3685,7 +3685,7 @@ fn build_afterglow() -> Result<Project> {
             value: 0.45,
             bindings: vec![
                 MacroBinding::new(
-                    ParamAddress::Module {
+                    ParamRef::Module {
                         rack: rack_bass,
                         zone: 1,
                         module: BASS_FILTER_MOD,
@@ -3697,7 +3697,7 @@ fn build_afterglow() -> Result<Project> {
                         .unwrap(),
                 ),
                 MacroBinding::new(
-                    ParamAddress::Module {
+                    ParamRef::Module {
                         rack: rack_bass,
                         zone: 1,
                         module: BASS_FILTER_MOD,
@@ -3707,7 +3707,7 @@ fn build_afterglow() -> Result<Project> {
                     ModuleParam::Drive.normalize_with_frames(0.65, 0).unwrap(),
                 ),
                 MacroBinding::new(
-                    ParamAddress::Effect {
+                    ParamRef::Effect {
                         device: fx_bass_drive,
                         param: EffectParam::Drive,
                     },
@@ -3715,7 +3715,7 @@ fn build_afterglow() -> Result<Project> {
                     EffectParam::Drive.normalize(0.78),
                 ),
                 MacroBinding::new(
-                    ParamAddress::Effect {
+                    ParamRef::Effect {
                         device: fx_bass_drive,
                         param: EffectParam::Mix,
                     },
@@ -3731,7 +3731,7 @@ fn build_afterglow() -> Result<Project> {
             value: 0.44,
             bindings: vec![
                 MacroBinding::new(
-                    ParamAddress::Effect {
+                    ParamRef::Effect {
                         device: fx_sky_hall,
                         param: EffectParam::Decay,
                     },
@@ -3739,7 +3739,7 @@ fn build_afterglow() -> Result<Project> {
                     EffectParam::Decay.normalize(5.6),
                 ),
                 MacroBinding::new(
-                    ParamAddress::Effect {
+                    ParamRef::Effect {
                         device: fx_sky_hall,
                         param: EffectParam::Damping,
                     },
@@ -3747,7 +3747,7 @@ fn build_afterglow() -> Result<Project> {
                     EffectParam::Damping.normalize(11_000.0),
                 ),
                 MacroBinding::new(
-                    ParamAddress::Effect {
+                    ParamRef::Effect {
                         device: fx_sky_hall,
                         param: EffectParam::Size,
                     },
@@ -3755,7 +3755,7 @@ fn build_afterglow() -> Result<Project> {
                     EffectParam::Size.normalize(0.96),
                 ),
                 MacroBinding::new(
-                    ParamAddress::Cable {
+                    ParamRef::Cable {
                         rack: rack_bell,
                         zone: 1,
                         cable: BELL_FM_CABLE,
@@ -3773,7 +3773,7 @@ fn build_afterglow() -> Result<Project> {
             bindings: vec![
                 // Inverted cutoff sweep: 18 kHz transparent at 0% → 1.8 kHz pulsing floor at 100%!
                 MacroBinding::new(
-                    ParamAddress::Effect {
+                    ParamRef::Effect {
                         device: fx_music_filter,
                         param: EffectParam::Cutoff,
                     },
@@ -3781,7 +3781,7 @@ fn build_afterglow() -> Result<Project> {
                     EffectParam::Cutoff.normalize(1_800.0),
                 ),
                 MacroBinding::new(
-                    ParamAddress::Effect {
+                    ParamRef::Effect {
                         device: fx_music_filter,
                         param: EffectParam::EnvAmount,
                     },
@@ -3789,7 +3789,7 @@ fn build_afterglow() -> Result<Project> {
                     EffectParam::EnvAmount.normalize(3.0),
                 ),
                 MacroBinding::new(
-                    ParamAddress::Effect {
+                    ParamRef::Effect {
                         device: fx_music_filter,
                         param: EffectParam::Resonance,
                     },
@@ -3804,25 +3804,25 @@ fn build_afterglow() -> Result<Project> {
         Modulation {
             id: ids.next(),
             name: "M1 Filter Lift".into(),
-            target: ParamAddress::Macro { index: 0 },
+            target: ParamRef::Macro { index: 0 },
             node: node_macro_filter_lift,
         },
         Modulation {
             id: ids.next(),
             name: "M2 Drop Wash".into(),
-            target: ParamAddress::Macro { index: 1 },
+            target: ParamRef::Macro { index: 1 },
             node: node_macro_drop_wash,
         },
         Modulation {
             id: ids.next(),
             name: "M6 Gate Pump".into(),
-            target: ParamAddress::Macro { index: 5 },
+            target: ParamRef::Macro { index: 5 },
             node: node_macro_gate_pump,
         },
         Modulation {
             id: ids.next(),
             name: "FX Sweep Cutoff".into(),
-            target: ParamAddress::Module {
+            target: ParamRef::Module {
                 rack: rack_fx_sweep,
                 zone: 1,
                 module: FX_SWEEP_FILTER_MOD,
@@ -3833,7 +3833,7 @@ fn build_afterglow() -> Result<Project> {
         Modulation {
             id: ids.next(),
             name: "FX Sweep Pitch".into(),
-            target: ParamAddress::Rack {
+            target: ParamRef::Rack {
                 rack: rack_fx_sweep,
                 param: RackParam::Tune,
             },
@@ -3842,7 +3842,7 @@ fn build_afterglow() -> Result<Project> {
         Modulation {
             id: ids.next(),
             name: "FX Sweep Gain".into(),
-            target: ParamAddress::Out {
+            target: ParamRef::Out {
                 rack: RackRef::Rack(rack_fx_sweep),
                 param: OutParam::Gain,
             },

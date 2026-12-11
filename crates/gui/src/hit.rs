@@ -144,7 +144,7 @@ pub enum RackHit {
     AddModulator,
     AddModLink(u16),
     RemoveModLink(u16),
-    ParamDial(cadence_app::view::ParamAddress),
+    ParamDial(cadence_app::view::ParamRef),
     OpenSampleDeck {
         module_id: u16,
     },

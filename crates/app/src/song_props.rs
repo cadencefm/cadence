@@ -312,7 +312,7 @@ impl App {
         match row {
             SongPropRow::Title => Ok(Outcome::default()),
             SongPropRow::Tempo => self.nudge_param(
-                ParamAddress::Song {
+                ParamRef::Song {
                     slot: ConductorSlotParam::Tempo,
                 },
                 direction,
@@ -385,7 +385,7 @@ impl App {
                 self.set_song_harmony(choices[next as usize])
             }
             SongPropRow::Feel => self.nudge_param(
-                ParamAddress::Song {
+                ParamRef::Song {
                     slot: ConductorSlotParam::Feel,
                 },
                 direction,
@@ -457,7 +457,7 @@ impl App {
         let p = self.doc.project();
         match row {
             SongPropRow::Title => Ok(Outcome::default()),
-            SongPropRow::Tempo => self.reset_param_default(ParamAddress::Song {
+            SongPropRow::Tempo => self.reset_param_default(ParamRef::Song {
                 slot: ConductorSlotParam::Tempo,
             }),
             SongPropRow::TimeSignature => {
@@ -502,7 +502,7 @@ impl App {
             }
             SongPropRow::Harmony => self.set_song_harmony(None),
             SongPropRow::Feel => {
-                let addr = ParamAddress::Song {
+                let addr = ParamRef::Song {
                     slot: ConductorSlotParam::Feel,
                 };
                 if self.live.live_value(addr).is_some() {

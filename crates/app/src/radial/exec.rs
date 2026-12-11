@@ -8,14 +8,14 @@ use crate::document::CoalesceKey;
 use crate::drafts::{Draft, WorkflowKind};
 use crate::state::ActiveOverlay;
 use crate::{
-    value_editor, Action, App, BounceScope, ChainSite, FileHubTab, GraphMode, KeyCode, KeyEvent,
-    KeyEventKind, KeyModifiers, Outcome, StageChoice, Workspace,
+    Action, App, BounceScope, ChainSite, FileHubTab, GraphMode, KeyCode, KeyEvent, KeyEventKind,
+    KeyModifiers, Outcome, StageChoice, Workspace,
 };
 use anyhow::{ensure, Context, Result};
 use cadence_core::material::{Id, Launchable, Node, NodeBody, TransformOp, MAX_BARS};
 use cadence_core::midi_map::MidiTarget;
 use cadence_core::mixer::RackRef;
-use cadence_core::params::{InstrumentParam, ParamAddress};
+use cadence_core::params::{EntityRef, InstrumentParam, ParamRef};
 use cadence_core::rack::PanelPin;
 
 impl App {
@@ -660,7 +660,7 @@ impl App {
                 Ok(Outcome::default())
             }
             RadialCommand::RenameLane { lane_id } => {
-                self.begin_rename_entity(value_editor::RenameEntity::Lane(lane_id))
+                self.begin_rename_entity(EntityRef::Lane(lane_id))
             }
             RadialCommand::ToggleFoldSharedLanes => self.toggle_fold_shared_lanes(),
             RadialCommand::DeleteLane { lane_id } => self.request_delete_lane(lane_id),
@@ -685,7 +685,7 @@ impl App {
                 mode,
             } => self.quantize_pattern_notes(node_id, step, mode),
             RadialCommand::RenameNode { node_id } => {
-                self.begin_rename_entity(value_editor::RenameEntity::Node(node_id))
+                self.begin_rename_entity(EntityRef::Node(node_id))
             }
             RadialCommand::OpenMaterialInPattern { node_id } => {
                 self.select_node(node_id)?;
@@ -1180,14 +1180,14 @@ impl App {
             // ── Macros & Per-Parameter Bindings ──
             RadialCommand::RenameMacro { index } => {
                 self.view_state.macro_cursor = usize::from(index);
-                self.begin_rename_entity(value_editor::RenameEntity::Macro(index))
+                self.begin_rename_entity(EntityRef::Macro(index))
             }
             RadialCommand::MacroAddBinding { index } => {
                 self.view_state.macro_cursor = usize::from(index);
                 self.open_macro_bind_picker(index)
             }
             RadialCommand::MidiLearnMacro { index } => {
-                let label = self.param_label(ParamAddress::Macro { index });
+                let label = self.param_label(ParamRef::Macro { index });
                 Ok(self.arm_midi_learn_target(
                     MidiTarget::ProjectMacro {
                         slot: usize::from(index),
@@ -1212,7 +1212,7 @@ impl App {
                 if let Some(nid) = node {
                     ctx.node = Some(nid);
                 }
-                if let ParamAddress::Macro { index } = address {
+                if let ParamRef::Macro { index } = address {
                     ctx.macro_slot = Some(index);
                 }
                 self.begin_workflow_with_context(WorkflowKind::Modulation, ctx)
@@ -1670,7 +1670,7 @@ mod tests {
         app.open_radial(RadialTarget::MixerRack { rack }, RadialOrigin::Keyboard);
         assert_eq!(app.active_responder(), ResponderId::Radial);
 
-        let gain_addr = ParamAddress::Out {
+        let gain_addr = ParamRef::Out {
             rack,
             param: OutParam::Gain,
         };
@@ -1794,7 +1794,7 @@ mod tests {
         // 3. Hovering a Mixer strip fader and pressing `q` opens `FocusedParam` (Bind Pie) for Gain.
         app.press_keys(["Esc", "4"]).unwrap();
         let rack = app.selected_rack();
-        let gain_addr = ParamAddress::Out {
+        let gain_addr = ParamRef::Out {
             rack,
             param: OutParam::Gain,
         };
@@ -1813,7 +1813,7 @@ mod tests {
         assert!(matches!(
             app.radial().map(|r| r.target),
             Some(RadialTarget::FocusedParam {
-                address: ParamAddress::Out {
+                address: ParamRef::Out {
                     param: OutParam::Gain,
                     ..
                 }

@@ -14,7 +14,7 @@ use super::{
     Project, Sheet, Sheets, TransformOp, MAX_DEPTH,
 };
 use crate::evaluate::EvaluatedEvent;
-use crate::params::{NodeParam, ParamAddress};
+use crate::params::{NodeParam, ParamRef};
 use anyhow::{ensure, Context, Result};
 
 /// One evaluated side input sampled by a transform stage during [`Project::trace_node_chain`].
@@ -126,7 +126,7 @@ impl Project {
         &self,
         lane_id: Id,
         song_step: u32,
-        live_values: &[(ParamAddress, f32)],
+        live_values: &[(ParamRef, f32)],
     ) -> Result<StepTrace> {
         let sheets = self.sheets();
         self.trace_step_with_sheets(&sheets, lane_id, song_step, live_values)
@@ -139,7 +139,7 @@ impl Project {
         sheets: &Sheets<'_>,
         lane_id: Id,
         song_step: u32,
-        live_values: &[(ParamAddress, f32)],
+        live_values: &[(ParamRef, f32)],
     ) -> Result<StepTrace> {
         let lane = self
             .lane(lane_id)
@@ -1111,7 +1111,7 @@ mod tests {
                 }],
             },
         );
-        let cutoff_addr = ParamAddress::Rack {
+        let cutoff_addr = ParamRef::Rack {
             rack: 10,
             param: RackParam::Cutoff,
         };

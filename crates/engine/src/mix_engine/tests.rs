@@ -884,7 +884,7 @@ fn fader_headroom_boost_out_gain_scale_and_automated_macro_sweep() {
     use cadence_core::dsp::{db_to_lin, norm_to_channel_gain, MAX_CHANNEL_GAIN};
     use cadence_core::macros::{MacroBinding, MacroControl};
     use cadence_core::material::{Modulation, Node, NodeBody, Project, ValuePoint, ValueUnit};
-    use cadence_core::params::{ParamAddress, ValueMode};
+    use cadence_core::params::{ParamRef, ValueMode};
 
     // 1. +6 dB boost doubles internal 32-bit float bus cleanly: Voice & Bus are `hot` (never `clipped`),
     //    Master only sets `clipped` when Master post-fader output exceeds 1.0!
@@ -994,7 +994,7 @@ fn fader_headroom_boost_out_gain_scale_and_automated_macro_sweep() {
         name: "Boost".into(),
         value: 0.0,
         bindings: vec![MacroBinding::new(
-            ParamAddress::Out {
+            ParamRef::Out {
                 rack: rack_ref,
                 param: OutParam::Gain,
             },
@@ -1006,7 +1006,7 @@ fn fader_headroom_boost_out_gain_scale_and_automated_macro_sweep() {
     proj.modulations.push(Modulation {
         id: mod_id,
         name: "M1 Boost".into(),
-        target: ParamAddress::Macro { index: 0 },
+        target: ParamRef::Macro { index: 0 },
         node: ramp_id,
     });
     let macro_score = proj.compile().unwrap();

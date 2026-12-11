@@ -5,7 +5,7 @@
 //!   + delayed reverb `Env` (`delay_ms: 34.0`) + `Filter(LowPass6)` from a single note trigger.
 //! - Native `LoFi` bit/rate quantizer, `Vca` 4-quadrant audio-rate Ring Mod, `z-1` feedback cable,
 //!   and `Sampler` pitched by `Env` via `PitchCv`.
-//! - `ParamAddress::Cable` modulation / `MacroControl` binding + `Project` / `InstrumentPreset` JSON
+//! - `ParamRef::Cable` modulation / `MacroControl` binding + `Project` / `InstrumentPreset` JSON
 //!   round-trip.
 //! - `--render-kit` round-trip generating a `Rack` kit preset (`[Sampler -> Out]` per voice,
 //!   RIFF `inst`/`smpl` root MIDI, choke group 1 on `CH`/`OH`) and loading/rendering it back.
@@ -20,7 +20,7 @@ use cadence_core::material::{
 };
 use cadence_core::mixer::Rack;
 use cadence_core::music::NoteEvent;
-use cadence_core::params::{InstrumentParam, ParamAddress, ValueMode};
+use cadence_core::params::{InstrumentParam, ParamRef, ValueMode};
 use cadence_core::presets::{InstrumentPreset, PresetCatalog, INSTRUMENT_PRESET_VERSION};
 use cadence_core::rack::{
     compile_zone_graph, drum_midi, module_sample_key, normalize_cable_amount, DriveMode,
@@ -939,7 +939,7 @@ fn cable_modulation_macro_binding_and_json_round_trip() {
         rack.panel_pins.iter().any(|pin| pin.target == cable_param),
         "acid_303 must pin Filter Env -> Filter.Cv cable"
     );
-    let cable_addr = ParamAddress::Cable {
+    let cable_addr = ParamRef::Cable {
         rack: 1,
         zone: 1,
         cable: 5,
@@ -988,7 +988,7 @@ fn cable_modulation_macro_binding_and_json_round_trip() {
     lane.placements.push(Placement::new(1, 1, 0, 32));
     p.lanes.push(lane);
 
-    // 1. Static MacroControl bound to ParamAddress::Cable changes rendered sound audibly!
+    // 1. Static MacroControl bound to ParamRef::Cable changes rendered sound audibly!
     let mut mac = MacroControl::new(0, "Env Sweep");
     mac.value = 0.0;
     mac.bindings
@@ -1002,7 +1002,7 @@ fn cable_modulation_macro_binding_and_json_round_trip() {
     let (_, pcm_hi) = render_schedule_pcm(&[(0, &score_hi)], 0, 16, Vec::new(), sr).unwrap();
     assert_ne!(
         pcm_lo, pcm_hi,
-        "MacroControl bound to ParamAddress::Cable must audibly change rendered output"
+        "MacroControl bound to ParamRef::Cable must audibly change rendered output"
     );
 
     // 2. Add a ModLane modulation targeting the exact same Cable parameter and verify JSON round-trip.

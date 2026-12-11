@@ -979,7 +979,7 @@ pub(super) fn dispatch_left_click(
                 apply_op(
                     app,
                     PointerOp::OpenParamValueInput {
-                        address: ParamAddress::Node {
+                        address: ParamRef::Node {
                             node: node_id,
                             param,
                         },
@@ -1051,7 +1051,7 @@ pub(super) fn dispatch_left_click(
                         apply_op(
                             app,
                             PointerOp::OpenParamValueInput {
-                                address: ParamAddress::Cable {
+                                address: ParamRef::Cable {
                                     rack: rack_id,
                                     zone: r.active_zone_id,
                                     cable: cable_id,
@@ -1088,7 +1088,7 @@ pub(super) fn dispatch_left_click(
                             apply_op(
                                 app,
                                 PointerOp::OpenParamValueInput {
-                                    address: ParamAddress::Module {
+                                    address: ParamRef::Module {
                                         rack: rack_id,
                                         zone,
                                         module,
@@ -1120,7 +1120,7 @@ pub(super) fn dispatch_left_click(
                             apply_op(
                                 app,
                                 PointerOp::OpenParamValueInput {
-                                    address: ParamAddress::Module {
+                                    address: ParamRef::Module {
                                         rack: rack_id,
                                         zone,
                                         module,
@@ -1158,7 +1158,7 @@ pub(super) fn dispatch_left_click(
                     apply_op(
                         app,
                         PointerOp::OpenParamValueInput {
-                            address: ParamAddress::Effect {
+                            address: ParamRef::Effect {
                                 device: fx.id,
                                 param,
                             },
@@ -1178,7 +1178,7 @@ pub(super) fn dispatch_left_click(
                 apply_op(
                     app,
                     PointerOp::OpenParamValueInput {
-                        address: ParamAddress::Out {
+                        address: ParamRef::Out {
                             rack,
                             param: OutParam::Gain,
                         },
@@ -1193,7 +1193,7 @@ pub(super) fn dispatch_left_click(
                 apply_op(
                     app,
                     PointerOp::OpenParamValueInput {
-                        address: ParamAddress::Out {
+                        address: ParamRef::Out {
                             rack,
                             param: OutParam::Pan,
                         },
@@ -2746,7 +2746,7 @@ pub(super) fn radial_target_for_hit_with_param(
     bounds: Rect,
     pos: [f32; 2],
     tile: Option<TileId>,
-    explicit_param: Option<ParamAddress>,
+    explicit_param: Option<ParamRef>,
     app: &App,
     frame: &FrameView,
 ) -> Option<RadialTarget> {
@@ -2812,7 +2812,7 @@ pub(super) fn radial_target_for_hit_with_param(
                     node_id,
                 }),
                 PatternHit::TransformDial { node_id, param } => Some(RadialTarget::FocusedParam {
-                    address: ParamAddress::Node {
+                    address: ParamRef::Node {
                         node: node_id,
                         param,
                     },
@@ -2975,13 +2975,13 @@ pub(super) fn radial_target_for_hit_with_param(
                 }
             }
             MixerHit::Fader(rack) => Some(RadialTarget::FocusedParam {
-                address: ParamAddress::Out {
+                address: ParamRef::Out {
                     rack,
                     param: OutParam::Gain,
                 },
             }),
             MixerHit::Pan(rack) => Some(RadialTarget::FocusedParam {
-                address: ParamAddress::Out {
+                address: ParamRef::Out {
                     rack,
                     param: OutParam::Pan,
                 },
@@ -3278,7 +3278,7 @@ fn dispatch_alt_reset_click(
             apply_op(
                 app,
                 PointerOp::ResetParam {
-                    address: ParamAddress::Macro { index },
+                    address: ParamRef::Macro { index },
                 },
                 outcome,
                 redraw,
@@ -3304,7 +3304,7 @@ fn dispatch_alt_reset_click(
                         apply_op(
                             app,
                             PointerOp::ResetParam {
-                                address: ParamAddress::Module {
+                                address: ParamRef::Module {
                                     rack: rack_id,
                                     zone,
                                     module,
@@ -3317,7 +3317,7 @@ fn dispatch_alt_reset_click(
                         apply_op(
                             app,
                             PointerOp::ResetParam {
-                                address: ParamAddress::Module {
+                                address: ParamRef::Module {
                                     rack: rack_id,
                                     zone,
                                     module,
@@ -3346,7 +3346,7 @@ fn dispatch_alt_reset_click(
                     apply_op(
                         app,
                         PointerOp::ResetParam {
-                            address: ParamAddress::Effect {
+                            address: ParamRef::Effect {
                                 device: fx.id,
                                 param,
                             },
@@ -3365,7 +3365,7 @@ fn dispatch_alt_reset_click(
                     apply_op(
                         app,
                         PointerOp::ResetParam {
-                            address: ParamAddress::Effect {
+                            address: ParamRef::Effect {
                                 device: fx.id,
                                 param,
                             },
@@ -3418,7 +3418,7 @@ fn dispatch_alt_reset_click(
             apply_op(
                 app,
                 PointerOp::ResetParam {
-                    address: ParamAddress::Node {
+                    address: ParamRef::Node {
                         node: node_id,
                         param,
                     },

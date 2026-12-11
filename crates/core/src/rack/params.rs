@@ -10,9 +10,11 @@ use crate::dsp::saturate::{
 };
 use crate::mixer::DriveMode;
 use crate::params::{
-    format_choice_index, format_db, format_hz, format_ms, format_pan, normalize_choice_token,
-    nudge_log, nudge_quantized, parse_choice_index, parse_db, parse_hz, parse_midi_or_note,
-    parse_ms, parse_pan, parse_percent_or_unit,
+    format_choice_index, format_compact_bits, format_compact_cents, format_compact_db,
+    format_compact_frames, format_compact_hz, format_compact_ms, format_compact_octaves,
+    format_compact_pan, format_compact_semitones, format_db, format_hz, format_ms, format_pan,
+    normalize_choice_token, nudge_log, nudge_quantized, parse_choice_index, parse_db, parse_hz,
+    parse_midi_or_note, parse_ms, parse_pan, parse_percent_or_unit,
 };
 use crate::rack::modules::{ModuleKindTag, OUT_MAX_GAIN_DB, OUT_MIN_GAIN_DB};
 use crate::rack::types::{
@@ -92,13 +94,18 @@ macro_rules! define_rack_params {
                 }
             }
 
-            pub fn write_native(self, rack: &mut RackPatch, value: f32) -> Result<()> {
+            pub fn validate_native(self, value: f32) -> Result<()> {
                 let (lo, hi) = self.range();
                 ensure!(
                     value.is_finite() && (lo..=hi).contains(&value),
                     "Rack {} must be finite and within {lo}..={hi}",
                     self.label()
                 );
+                Ok(())
+            }
+
+            pub fn write_native(self, rack: &mut RackPatch, value: f32) -> Result<()> {
+                self.validate_native(value)?;
                 match self {
                     $( Self::$variant => rack.$field = value, )+
                 }
@@ -140,6 +147,26 @@ impl RackParam {
             Self::Tune => 0.0,
             Self::Cutoff => 20_000.0,
             Self::Resonance => 0.0,
+        }
+    }
+
+    pub const fn units_hint(self) -> &'static str {
+        match self {
+            Self::Gain => "dB (-24dB..+12dB)",
+            Self::Pan => "L50 / C / R50, -1..+1, or -100%..+100%",
+            Self::Tune => "semitones (-24..+24)",
+            Self::Cutoff => "Hz or kHz (e.g. 1200hz, 1.8khz)",
+            Self::Resonance => "0..0.92 or 0%..92%",
+        }
+    }
+
+    pub fn format_compact_dial(self, v: f32) -> String {
+        match self {
+            Self::Gain => format_compact_db(v),
+            Self::Pan => format_compact_pan(v),
+            Self::Tune => format_compact_semitones(v),
+            Self::Cutoff => format_compact_hz(v),
+            Self::Resonance => format!("{:.0}%", v * 100.0),
         }
     }
 
@@ -332,7 +359,31 @@ impl ZoneParam {
         }
     }
 
-    pub fn write_native(self, zone: &mut RackZone, value: f32) -> Result<()> {
+    pub const fn units_hint(self) -> &'static str {
+        match self {
+            Self::Gain => "dB (-36dB..+12dB)",
+            Self::Pan => "L50 / C / R50, -1..+1, or -100%..+100%",
+            Self::Glide => "ms or s (e.g. 40ms, 0.2s)",
+            Self::RootMidi => "MIDI 0–127 or note name (e.g. C3, F#4)",
+            Self::VoiceMode | Self::Legato | Self::PitchTracking | Self::PhaseReset => {
+                "named mode or on/off"
+            }
+        }
+    }
+
+    pub fn format_compact_dial(self, v: f32) -> String {
+        match self {
+            Self::Gain => format_compact_db(v),
+            Self::Pan => format_compact_pan(v),
+            Self::VoiceMode => format_choice_index::<VoiceMode>(v).into(),
+            Self::Legato | Self::PhaseReset => if v >= 0.5 { "On" } else { "Off" }.into(),
+            Self::Glide => format_compact_ms(v),
+            Self::PitchTracking => format_choice_index::<PitchTracking>(v).into(),
+            Self::RootMidi => crate::music::note_name(v.round().clamp(0.0, 127.0) as u8),
+        }
+    }
+
+    pub fn validate_native(self, value: f32) -> Result<()> {
         let (lo, hi) = self.range();
         ensure!(
             value.is_finite() && (lo..=hi).contains(&value),
@@ -346,6 +397,11 @@ impl ZoneParam {
                 self.label()
             );
         }
+        Ok(())
+    }
+
+    pub fn write_native(self, zone: &mut RackZone, value: f32) -> Result<()> {
+        self.validate_native(value)?;
         match self {
             Self::Gain => zone.gain_db = value,
             Self::Pan => zone.pan = value,
@@ -741,6 +797,93 @@ impl ModuleParam {
 
     pub fn is_frame_based(self) -> bool {
         matches!(self.spec().domain, ParamDomain::Frame)
+    }
+
+    pub fn is_logarithmic(self) -> bool {
+        matches!(self.spec().domain, ParamDomain::Log(..))
+    }
+
+    pub fn is_division(self) -> bool {
+        matches!(self.spec().domain, ParamDomain::Division)
+    }
+
+    pub fn units_hint(self) -> &'static str {
+        match self.unit() {
+            Unit::Hz => "Hz or kHz (e.g. 1200hz, 1.8khz)",
+            Unit::Ms => "ms or s (e.g. 25ms, 0.4s)",
+            Unit::Db => "dB (e.g. -6db, +3db, 0db)",
+            Unit::Pan => "L50 / C / R50, -1..+1, or -100%..+100%",
+            Unit::Semitones => "semitones (e.g. -12, +7)",
+            Unit::Cents => "cents (e.g. -12, +7.5)",
+            Unit::Degrees => "degrees (0..360)",
+            Unit::Octaves => "octaves (e.g. +2.0)",
+            Unit::Note => "MIDI 0–127 or note name (e.g. C3, F#4)",
+            Unit::Bits => "bits (2..24)",
+            Unit::Percent => "0..1 or 0%..100%",
+            Unit::BipolarPercent => "-1..+1 or -100%..+100%",
+            Unit::Plain => {
+                if self.is_discrete() {
+                    "named mode or index"
+                } else {
+                    "numeric value or % (e.g. 0.5, 50%)"
+                }
+            }
+        }
+    }
+
+    pub fn format_compact_dial(self, v: f32, total_frames: usize) -> String {
+        match self.spec().domain {
+            ParamDomain::Boolean => return if v >= 0.5 { "On" } else { "Off" }.into(),
+            ParamDomain::Choice(c) => return c.format(v.round().max(0.0) as usize).into(),
+            ParamDomain::Division => {
+                let i = LFO_DIVISIONS
+                    .iter()
+                    .position(|&d| (d - v).abs() < LFO_DIVISION_EPS)
+                    .unwrap_or(0);
+                return LFO_DIVISION_LABELS[i].into();
+            }
+            ParamDomain::Frame => {
+                let frame = v.round().max(0.0) as usize;
+                let eff = if matches!(self, Self::SampleEnd | Self::LoopEnd) && frame == 0 {
+                    if total_frames > 0 {
+                        total_frames
+                    } else {
+                        return "End".into();
+                    }
+                } else {
+                    frame
+                };
+                return format_compact_frames(eff);
+            }
+            _ => {}
+        }
+        match self.unit() {
+            Unit::Percent => format!("{:.0}%", v * 100.0),
+            Unit::BipolarPercent => {
+                if v.abs() < 0.005 {
+                    "0%".into()
+                } else {
+                    format!("{:+.0}%", v * 100.0)
+                }
+            }
+            Unit::Hz => format_compact_hz(v),
+            Unit::Ms => format_compact_ms(v),
+            Unit::Semitones => format_compact_semitones(v),
+            Unit::Cents => format_compact_cents(v),
+            Unit::Degrees => format!("{v:.0}°"),
+            Unit::Octaves => format_compact_octaves(v),
+            Unit::Note => crate::music::note_name(v.round().clamp(0.0, 127.0) as u8),
+            Unit::Db => format_compact_db(v),
+            Unit::Pan => format_compact_pan(v),
+            Unit::Bits => {
+                if v >= crate::dsp::lofi::LOFI_BYPASS_BITS {
+                    "Off".into()
+                } else {
+                    format_compact_bits(v)
+                }
+            }
+            Unit::Plain => format!("{v:.0}"),
+        }
     }
 
     pub fn is_discrete(self) -> bool {

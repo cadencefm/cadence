@@ -29,7 +29,7 @@ use cadence_core::material::{
 };
 use cadence_core::midi_map::{MidiMapping, MidiPadMode, MidiSource, MidiTarget, MidiValueMode};
 use cadence_core::mixer::{DriveMode, OutParam, Rack, RackRef};
-use cadence_core::params::{ParamAddress, ValueMode};
+use cadence_core::params::{ParamRef, ValueMode};
 use cadence_core::presets::PresetCatalog;
 use cadence_core::rack::{
     DriveModule, InPort, LfoModule, LfoShape, LoFiModule, ModuleKind, PatchCable, RackModule,
@@ -524,7 +524,7 @@ fn main() {
             id: gain_mod,
             name: "Chords Ride".into(),
             node: gain_node,
-            target: ParamAddress::Out {
+            target: ParamRef::Out {
                 rack: RackRef::Rack(chords_rack),
                 param: OutParam::Gain,
             },
@@ -562,7 +562,7 @@ fn main() {
                 id: mod_id,
                 name: name.into(),
                 node: node_id,
-                target: ParamAddress::Out {
+                target: ParamRef::Out {
                     rack: RackRef::Rack(rack_id),
                     param: OutParam::Pan,
                 },
@@ -1296,7 +1296,7 @@ fn main() {
             },
             MidiValueMode::Absolute,
             MidiTarget::Param {
-                address: ParamAddress::Out {
+                address: ParamRef::Out {
                     rack: RackRef::Master,
                     param: OutParam::Gain,
                 },

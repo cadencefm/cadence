@@ -332,7 +332,7 @@ fn take_journal_records_and_seals_purely_in_memory_host_io() {
 #[test]
 fn confirm_load_take_save_and_continue_saves_current_take_without_touching_project() {
     use cadence_core::mixer::{OutParam, RackRef};
-    use cadence_core::params::ParamAddress;
+    use cadence_core::params::ParamRef;
 
     let io = Arc::new(MemoryHostIo::new("/virtual"));
     let project_path = PathBuf::from("/virtual/project.json");
@@ -345,7 +345,7 @@ fn confirm_load_take_save_and_continue_saves_current_take_without_touching_proje
 
     // Create a saved target take on disk (with 1 live event at Pan = 0.25).
     let rack0 = RackRef::Rack(app.project().racks[0].id);
-    let pan_addr = ParamAddress::Out {
+    let pan_addr = ParamRef::Out {
         rack: rack0,
         param: OutParam::Pan,
     };
@@ -439,7 +439,7 @@ fn confirm_load_take_save_and_continue_saves_current_take_without_touching_proje
     .unwrap();
     app.apply(Action::SetTempo { bpm: 135.0 }).unwrap();
     assert!(app.dirty());
-    let master_pan = ParamAddress::Out {
+    let master_pan = ParamRef::Out {
         rack: RackRef::Master,
         param: OutParam::Pan,
     };

@@ -10,7 +10,7 @@ use crate::material::{
     Edit, Id, Launchable, LiveFlags, LiveSegment, Override, Project, LIVE_RING_STEPS,
 };
 use crate::mixer::{OutParam, RackRef};
-use crate::params::ParamAddress;
+use crate::params::ParamRef;
 use crate::score::ScoreWindow;
 use crate::store;
 use crate::timeline::Segment;
@@ -63,7 +63,7 @@ pub enum TakeChange {
     },
     /// A live value for any valid parameter address, or its release back to written/driven state.
     LiveValue {
-        target: ParamAddress,
+        target: ParamRef,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         value: Option<f32>,
     },
@@ -761,7 +761,7 @@ pub fn diff_project_edits(before: &Project, after: &Project) -> Vec<Edit> {
                 }
                 if prev.out.gain != rack.out.gain {
                     edits.push(Edit::SetParam {
-                        address: ParamAddress::Out {
+                        address: ParamRef::Out {
                             rack: RackRef::Rack(rack.id),
                             param: OutParam::Gain,
                         },
@@ -770,7 +770,7 @@ pub fn diff_project_edits(before: &Project, after: &Project) -> Vec<Edit> {
                 }
                 if prev.out.pan != rack.out.pan {
                     edits.push(Edit::SetParam {
-                        address: ParamAddress::Out {
+                        address: ParamRef::Out {
                             rack: RackRef::Rack(rack.id),
                             param: OutParam::Pan,
                         },
@@ -782,7 +782,7 @@ pub fn diff_project_edits(before: &Project, after: &Project) -> Vec<Edit> {
     }
     if before.master.out.gain != after.master.out.gain {
         edits.push(Edit::SetParam {
-            address: ParamAddress::Out {
+            address: ParamRef::Out {
                 rack: RackRef::Master,
                 param: OutParam::Gain,
             },
@@ -791,7 +791,7 @@ pub fn diff_project_edits(before: &Project, after: &Project) -> Vec<Edit> {
     }
     if before.master.out.pan != after.master.out.pan {
         edits.push(Edit::SetParam {
-            address: ParamAddress::Out {
+            address: ParamRef::Out {
                 rack: RackRef::Master,
                 param: OutParam::Pan,
             },
@@ -940,7 +940,7 @@ pub fn diff_project_edits(before: &Project, after: &Project) -> Vec<Edit> {
                             if let Some(val) = m.kind.read_native(param) {
                                 if pm.kind.read_native(param) != Some(val) {
                                     edits.push(Edit::SetParam {
-                                        address: ParamAddress::RackMod {
+                                        address: ParamRef::RackMod {
                                             rack: rack_ref,
                                             modulator: m.id,
                                             param,
@@ -965,7 +965,7 @@ pub fn diff_project_edits(before: &Project, after: &Project) -> Vec<Edit> {
                 }),
                 Some(pl) if pl.amount != link.amount => {
                     edits.push(Edit::SetParam {
-                        address: ParamAddress::RackModLink {
+                        address: ParamRef::RackModLink {
                             rack: rack_ref,
                             link: link.id,
                         },
@@ -1618,9 +1618,9 @@ mod tests {
         assert_eq!(journal.events()[0].at, 20);
         assert_eq!(journal.events()[1].at, 20);
 
-        // Record a live Launchable override and a Score ParamAddress LiveValue to verify
+        // Record a live Launchable override and a Score ParamRef LiveValue to verify
         // JSONL roundtrip and PerformanceState replay.
-        let score_addr = ParamAddress::Lane {
+        let score_addr = ParamRef::Lane {
             lane: base.lanes[0].id,
             slot: VoiceSlotParam::Dynamics,
         };
@@ -1669,7 +1669,7 @@ mod tests {
         with_macro.modulations.push(Modulation {
             id: with_macro.max_id() + 1,
             name: "Auto M1".into(),
-            target: ParamAddress::Macro { index: 0 },
+            target: ParamRef::Macro { index: 0 },
             node: node_id,
         });
         let remove_edits = diff_project_edits(&with_macro, &base);

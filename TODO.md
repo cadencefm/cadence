@@ -8,9 +8,6 @@
 ## Dependency Overview
 
 ```text
-Stage 2 (Core Domain & Unified Racks — ARCHITECTURE.md Systems 1, 2, 6)
-  └── 2D. Universal EntityRef & ParamRef / ParamSpec Metadata SPOT
-
 Stage 3 (Edge serde Quarantine, Controller Decomposition & Pure Rust Ops — ARCHITECTURE.md Systems 3, 4, 6)
   ├── 3A. Final Edge serde Quarantine (cadence-formats disk DTOs + Host wire RPC; zero serde in core/app)
   ├── 3B. App Sub-Controller Decomposition, Unified Score / Material Rack / Sound Rack Lenses & Draft Prune
@@ -28,14 +25,6 @@ Stage 5 (Cross-Tile Capabilities & User Documentation)
 
 ---
 
-## Stage 2 — Core Domain & Unified Racks (`ARCHITECTURE.md` Systems 1, 2, 6)
-
-### 2D. Universal `EntityRef` & `ParamRef` / `ParamSpec` Metadata SPOT
-- [ ] **Consolidate addressing and parameter metadata:** Unify `ParamAddress` (including its 12 parallel match ladders in `crates/app/src/param_ops.rs` and `crates/app/src/links_ui.rs:220`), `ControlTarget`, `ValueInputTarget`, and `param_ops.rs:83` `TransformOp::Control` DFS onto one closed `EntityRef` + `ParamRef`/`ParamSpec` descriptor table (bounds, taper, unit, parse, format, compact dial format, normalize, nudge, reset, capabilities); remove thin BPM constant aliases (`material/types.rs:46` `TEMPO_BPM`, `config.rs:23-24` `MIN/MAX_DEFAULT_BPM`), and review held-key undo coalescing on discrete cyclers (`PlacementContext`, `SectionTimeSignature`, `PlacementPhase` in `controls.rs:1904-1924,2112-2156`).
-- [ ] **Eliminate scattered duplicate parsers:** Collapse all 5 MIDI note parsers (`drafts/form.rs:731`, `zones/edit.rs:17`, `bounce.rs:121`, `value_editor.rs:1713,1770`) and duplicate BPM/percent/voice-slot parsers (`value_editor.rs:1657,1745`, `drafts/form.rs:624,698`, `drafts/plan.rs:78`) onto `ParamSpec::parse`, and consolidate sample-rate / portable-sample-locator helpers (`view/effect.rs:238` vs `visuals.rs:177`, `browser.rs:580` vs `apply/rack.rs:303`, `midi/record.rs:198`).
-
----
-
 ## Stage 3 — Edge `serde` Quarantine, Controller Decomposition & Pure Rust Ops (`ARCHITECTURE.md` Systems 3, 4, 6)
 
 ### 3A. Final Edge `serde` Quarantine (Zero `serde` in `cadence-core` & `cadence-app`)
@@ -49,12 +38,12 @@ Stage 5 (Cross-Tile Capabilities & User Documentation)
   - Move per-Lens cursor, scroll, zoom, tab, edit scope, and selection state onto each Lens instance exposing a uniform `FocusContext` / `HoverContext` (`visit`, `lane`, `entity`, `param`, `step`, `musical_scope`) driving `Follow`/`Pin` and `Uses N` cross-highlighting.
   - Replace the multi-panel `Pattern` deck (competing `MATERIAL` tree rail + upstream strip + transform bar), the standalone `Object`/`Placement`/`Lane` Inspector, and `Conductor Orbit` with **Score** (+ inline `Placement` bar + `Compare`) and **Material Rack** (`Panel | Patchbay`, clickable stage strip + full-width stage editor + `Side Inputs` + `Trace step` + `Edit scope` + `Placement Out`); retire or re-base `arrangement_view.rs:620-806` (`SourceTracer` duplicating temporal step mapping in `definition_context()`) onto `Project::trace_step` / `trace_node_chain` and update `controls.rs:1380,1546`, `view/composition.rs:433,502,889`, and `editing.rs:510` to pass active `NodeOverrideScope` to `Project::inheritance_in`.
   - Keep Sound Rack's `[PINS Quick]` curated Macro Circuit tab + clickable module chips opening full-width module editors below (with Material Rack sharing the clickable stage-chip strip + full-width stage editor grammar without needing a `PINS Quick` tab).
-- [ ] **Audit & prune obsolete modal wizards in `drafts/` & `picker.rs` (~10k LOC):** Delete dead/inflated multi-pane creation wizards superseded by zero-modal creation and migrate remaining justified multi-field sheets (`Bounce`, `Record`, `SavePreset`, `FreezeNode`, advanced `Authoring`) onto `PropertySheet`.
+- [ ] **Audit & prune obsolete modal wizards in `drafts/` & `picker.rs` (~10k LOC):** Delete dead/inflated multi-pane creation wizards superseded by zero-modal creation, migrate remaining justified multi-field sheets (`Bounce`, `Record`, `SavePreset`, `FreezeNode`, advanced `Authoring`) onto `PropertySheet`, and collapse residual duplicate validation (`crates/app/src/drafts/plan.rs:1101` inline `SWING_AMOUNT` check, `crates/core/src/mixer/rack.rs:733-770` `MixerParamTarget::format_normalized_inner` duplicating `ParamSpec::format_normalized`, and `crates/app/src/view/macros.rs:8` `MacroTargetKind` mirroring `EntityRef`).
 
 ### 3C. Composable 3-Primitive `OverlayStack`, Palette Ranking & Settings Hygiene
 - [ ] **Unify overlays on `OverlayStack` (`FilterPicker<T>`, `PropertySheet`/`InlineEntry`, `OverlayCard`/`Confirm`):**
   - Add revision-guarded `PreviewSession` (`original_revision` check before rollback) shared across Sample, Preset, and Groove browsers.
-  - Wire pointer action buttons (`Load` / `Audition` / `Save` / `Fork`), `FileHub` `1`–`5` tab hotkeys (when filter inactive) + status updates, and `InlineRename` title (`RENAME · <Entity>`) + select-all highlight.
+  - Wire pointer action buttons (`Load` / `Audition` / `Save` / `Fork`), `FileHub` `1`–`5` tab hotkeys (when filter inactive) + status updates, and `InlineRename` title (`RENAME · <Entity>`) + select-all highlight (extending `ValueInputTarget::RenameEntity(EntityRef)` in `crates/app/src/value_editor.rs:1165-1230` to cover `Section`, `Zone`, and `RackMod` renames alongside `Rack`/`Lane`/`Effect`/`Macro`/`Node`/`Module`).
 - [ ] **Title-priority banded fuzzy ranking in `Action Palette`:** Implement `EXACT → PREFIX → WORD_BOUNDARY → SUBSTRING → ALL_TOKENS → SUBSEQUENCE → BADGE → SUBTITLE`, register missing Lens/Form commands (`Toggle § Form Rail`, etc.), and derive all shortcut badges dynamically from live keymap bindings (fixing stale `"Assets: r"`, `"5 · G → 5"`).
 - [ ] **Clean dead `Settings` rows, `ChromeView` fields & status hygiene:** Remove dead `KeyHints` / `ChromeView::hints`, `TopBarCpu` / `ChromeView::show_dsp_cpu`, write-only `SongPropRowView::adjustable` / `SettingsRowView::adjustable`, and `PatternView::edit_mode` (rename to `phrase_bloom_active`); update `Startup Layout` labels to `Compose`/`Sound Design`/`Mix`/`Song Map`, sync live `Output Monitor` toggle state, replace raw JSON config keys and `[a] Add` labels with pointer-friendly copy, eliminate truncated `Devices`/`Settings` descriptions, stop truncating top-bar `AUDITION` badge, and clear/refresh stale status messages on Lens switches, `Esc` pops, and overlay opens.
 
@@ -76,7 +65,7 @@ Stage 5 (Cross-Tile Capabilities & User Documentation)
   - Verify visually via headless Metal GPU PNGs across **`85%`, `100%`, and `150%` `ui_scale`** and dark/light themes.
 - [ ] **Converge duplicate widgets & move formatting out of GUI:**
   - Route `pattern.rs:1255` Transform dials and `sample.rs:1072` dials through the shared rotary dial widget (removing inline normalization & bar-duration math from `sample.rs:408,1072`).
-  - Move compact dial value formatting from `param_pill_strip.rs:228-395` into `cadence-app`/`cadence-core` `ParamSpec` (zero formatted-string re-parsing in GUI).
+  - Move compact dial value formatting from `param_pill_strip.rs:228-395` onto `ParamSpec::format_compact_dial` / `App::format_param_compact_dial` (`crates/app/src/param_ops.rs:189`, dropping `#[allow(dead_code)]`, zero formatted-string re-parsing in GUI).
   - Deduplicate `RackZoneSourceKind` accents (3 copies), `arrange`/`graph` header title math, `output.rs`/`studio.rs` correlation bar height, remove unused GUI params (`visuals/mod.rs:232` `_live_waveform`, `instrument/mod.rs:219` `focused`/`mode`), add a clickable `BYP` header pill to the focused single-module view, and remove redundant occluded overlay quads in `hud.rs:325,624`.
 - [ ] **Purge all remaining inline keyboard hints (`design-system.md §2.2`):**
   - Strip static shortcut walls and inline key hints from `bank.rs`, `pattern.rs` (`Rhythm`/`Values` sub-headers & `DRIVES:` strip), `arrange` (`LANES (q..p JAM)`, live badge), `macros.rs`, `take.rs` (armed banner & shortcut footer), `midi.rs` (header, Audio/MIDI yellow footers, stale `T → R → W/R/E` copy), `sample.rs` (empty/monitor banners), `object.rs`, `zones.rs`, `instrument/visuals`, and overlay/HUD footers (`palette`, `browsers`, `file_hub`, `authoring`, `settings`, `song_props`, `hud`).

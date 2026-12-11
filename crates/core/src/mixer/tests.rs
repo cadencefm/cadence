@@ -356,7 +356,7 @@ fn mixer_choice_enums_and_effect_kind_tag_dispatch_roundtrip() {
 #[test]
 fn rack_modulators_and_links_validate_edit_prune_and_diff_cleanly() {
     use crate::material::{Edit, Project};
-    use crate::params::ParamAddress;
+    use crate::params::ParamRef;
     use crate::rack::ModuleParam;
 
     let mut project = Project::demo();
@@ -387,7 +387,7 @@ fn rack_modulators_and_links_validate_edit_prune_and_diff_cleanly() {
         .unwrap();
     project
         .apply(Edit::SetParam {
-            address: ParamAddress::Send {
+            address: ParamRef::Send {
                 rack: bus_ref,
                 target: ret_id,
             },
@@ -442,13 +442,13 @@ fn rack_modulators_and_links_validate_edit_prune_and_diff_cleanly() {
         })
         .unwrap();
 
-    // ParamAddress read/write/normalize/denormalize on RackMod and RackModLink.
-    let rate_addr = ParamAddress::RackMod {
+    // ParamRef read/write/normalize/denormalize on RackMod and RackModLink.
+    let rate_addr = ParamRef::RackMod {
         rack: bus_ref,
         modulator: 1,
         param: ModuleParam::LfoRate,
     };
-    let link_addr = ParamAddress::RackModLink {
+    let link_addr = ParamRef::RackModLink {
         rack: bus_ref,
         link: 1,
     };

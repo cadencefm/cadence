@@ -4,7 +4,7 @@ use crate::mixer::{EffectDevice, EffectKind};
 use crate::music::{self, ChordTone, EndRule, NoteEvent, Pitch, StepChange};
 use crate::params::{
     resolve_control_for_rack, AddressClass, ConductorSlotParam, ControlResolveError,
-    InstrumentParam, NodeParam, ParamAddress, RackParam, ValueMode, VoiceSlotParam,
+    InstrumentParam, NodeParam, ParamRef, RackParam, ValueMode, VoiceSlotParam,
 };
 use crate::rack::{
     InPort, LoFiModule, ModuleKind, ModuleParam, PanelPin, PatchCable, RackModule, RackPatch,
@@ -988,7 +988,7 @@ fn rack_voice_and_patchbay_edits_enforce_invariants() {
                 cable: PatchCable::new(cable_in_id, 3, lofi_id, InPort::In, 0.75),
             },
             Edit::SetParam {
-                address: ParamAddress::Cable {
+                address: ParamRef::Cable {
                     rack: rack_id,
                     zone: 1,
                     cable: cable_in_id,
@@ -1096,18 +1096,18 @@ fn rack_structural_edits_prune_stale_pins_macros_modulations_and_section_values(
         .panel_pins
         .push(PanelPin::zone(2, ZoneParam::Gain, "SnareLvl"));
 
-    let z1_filter_addr = ParamAddress::Module {
+    let z1_filter_addr = ParamRef::Module {
         rack: kit_id,
         zone: 1,
         module: 2,
         param: ModuleParam::Cutoff,
     };
-    let z1_cable_addr = ParamAddress::Cable {
+    let z1_cable_addr = ParamRef::Cable {
         rack: kit_id,
         zone: 1,
         cable: 5,
     };
-    let z2_gain_addr = ParamAddress::Zone {
+    let z2_gain_addr = ParamRef::Zone {
         rack: kit_id,
         zone: 2,
         param: ZoneParam::Gain,
@@ -1118,7 +1118,7 @@ fn rack_structural_edits_prune_stale_pins_macros_modulations_and_section_values(
     mac.bindings = vec![
         // Survives all structural edits below (Rack bus gain).
         MacroBinding::new(
-            ParamAddress::Rack {
+            ParamRef::Rack {
                 rack: kit_id,
                 param: RackParam::Gain,
             },
@@ -1265,7 +1265,7 @@ fn rack_structural_edits_prune_stale_pins_macros_modulations_and_section_values(
     assert_eq!(remaining.len(), 1);
     assert_eq!(
         remaining[0].target,
-        ParamAddress::Rack {
+        ParamRef::Rack {
             rack: kit_id,
             param: RackParam::Gain,
         }
@@ -1286,7 +1286,7 @@ fn typed_rack_and_effect_edits_enforce_structural_invariants_and_round_trip() {
     use crate::mixer::{
         EffectKind, EffectParam, EqPatch, OutParam, Rack, RackRef, RackRole, RackSend,
     };
-    use crate::params::ParamAddress;
+    use crate::params::ParamRef;
     use crate::take::diff_project_edits;
 
     let mut p = Project::demo();
@@ -1468,7 +1468,7 @@ fn typed_rack_and_effect_edits_enforce_structural_invariants_and_round_trip() {
     //    id, name, bypassed, kind, AND Macro bindings!
     let mut mac = MacroControl::new(0, "Tone");
     mac.bindings.push(MacroBinding::new(
-        ParamAddress::Effect {
+        ParamRef::Effect {
             device: eq_id,
             param: EffectParam::Low,
         },
@@ -1575,7 +1575,7 @@ fn typed_rack_and_effect_edits_enforce_structural_invariants_and_round_trip() {
     assert!(edits.iter().any(|e| matches!(
         e,
         Edit::SetParam {
-            address: ParamAddress::Out {
+            address: ParamRef::Out {
                 rack: RackRef::Rack(id),
                 param: OutParam::Gain,
             },
@@ -1585,7 +1585,7 @@ fn typed_rack_and_effect_edits_enforce_structural_invariants_and_round_trip() {
     assert!(edits.iter().any(|e| matches!(
         e,
         Edit::SetParam {
-            address: ParamAddress::Out {
+            address: ParamRef::Out {
                 rack: RackRef::Master,
                 param: OutParam::Pan,
             },
@@ -2251,11 +2251,11 @@ fn a_fixed_note_is_never_re_pitched_by_key_harmony_transposition_or_folding() {
 #[test]
 fn placement_param_address_evaluates_live_macro_and_prunes_on_remove() {
     use crate::macros::{MacroBinding, MacroControl};
-    use crate::params::{ParamAddress, VoiceSlotParam};
+    use crate::params::{ParamRef, VoiceSlotParam};
 
     let mut p = Project::demo();
     let pl_id = p.lanes[0].placements[0].id;
-    let addr = ParamAddress::Placement {
+    let addr = ParamRef::Placement {
         placement: pl_id,
         slot: VoiceSlotParam::Dynamics,
     };
@@ -4567,14 +4567,14 @@ fn unnamed_zero_pointer_gc_fixed_point_and_inline_detection() {
     p.modulations.push(Modulation {
         id: 300,
         name: "Cutoff".into(),
-        target: ParamAddress::Rack {
+        target: ParamRef::Rack {
             rack: 1,
             param: RackParam::Cutoff,
         },
         node: 15,
     });
 
-    let swing_addr = ParamAddress::Node {
+    let swing_addr = ParamRef::Node {
         node: 5,
         param: NodeParam::SwingAmount,
     };
@@ -4599,7 +4599,7 @@ fn unnamed_zero_pointer_gc_fixed_point_and_inline_detection() {
     let mut mac = MacroControl::new(0, "Groove");
     mac.bindings.push(MacroBinding::new(swing_addr, 0.0, 1.0));
     mac.bindings.push(MacroBinding::new(
-        ParamAddress::Rack {
+        ParamRef::Rack {
             rack: 1,
             param: RackParam::Resonance,
         },
@@ -4646,7 +4646,7 @@ fn unnamed_zero_pointer_gc_fixed_point_and_inline_detection() {
     assert_eq!(p.macros[0].bindings.len(), 1);
     assert_eq!(
         p.macros[0].bindings[0].target,
-        ParamAddress::Rack {
+        ParamRef::Rack {
             rack: 1,
             param: RackParam::Resonance
         }
@@ -4974,7 +4974,7 @@ fn transform_velocity_and_bypass_enforce_can_bypass_and_inheritance() {
     p.harmony = Some(6);
 
     // 1. TransformOp::Velocity scales primary + chord velocities, clamps to 1.0, responds to
-    //    ParamAddress::Node { Velocity }, and bypasses cleanly.
+    //    ParamRef::Node { Velocity }, and bypasses cleanly.
     p.nodes.push(Node::named(
         10,
         "VelScale",
@@ -4997,7 +4997,7 @@ fn transform_velocity_and_bypass_enforce_can_bypass_and_inheritance() {
     assert!((ev_half.chord[0].velocity - 0.3).abs() < 1e-4);
 
     // Driven via live value (scale 1.5 -> 0.8 * 1.5 = 1.2 clamped to 1.0, 0.6 * 1.5 = 0.9).
-    let vel_addr = ParamAddress::Node {
+    let vel_addr = ParamRef::Node {
         node: 10,
         param: NodeParam::Velocity,
     };
@@ -5917,11 +5917,11 @@ fn unified_param_precedence_section_values_score_live_values_and_step_bpm() {
     p.instances.push(SectionInstance::new(100, 50, 0));
     p.instances.push(SectionInstance::new(101, 50, 16));
 
-    let sound_addr = ParamAddress::Rack {
+    let sound_addr = ParamRef::Rack {
         rack: 1,
         param: RackParam::Cutoff,
     };
-    let score_addr = ParamAddress::Node {
+    let score_addr = ParamRef::Node {
         node: 2,
         param: NodeParam::SwingAmount,
     };
@@ -6130,18 +6130,18 @@ fn unified_param_precedence_section_values_score_live_values_and_step_bpm() {
     assert!((s_tempo.bpm_at(0) - 120.0).abs() < 1e-6);
     assert!((s_tempo.bpm_at(16) - 130.0).abs() < 1e-6);
 
-    let node_trans = ParamAddress::Node {
+    let node_trans = ParamRef::Node {
         node: 2,
         param: NodeParam::Transpose,
     };
-    let lane_dyn = ParamAddress::Lane {
+    let lane_dyn = ParamRef::Lane {
         lane: 1,
         slot: VoiceSlotParam::Dynamics,
     };
-    let song_feel = ParamAddress::Song {
+    let song_feel = ParamRef::Song {
         slot: ConductorSlotParam::Feel,
     };
-    let sec_tempo = ParamAddress::Section {
+    let sec_tempo = ParamRef::Section {
         section: 50,
         slot: ConductorSlotParam::Tempo,
     };
@@ -6225,18 +6225,18 @@ fn compatibility_classification_mixed_macros_section_values_and_tempo_overrides(
     let lane_id = base.lanes[0].id;
     let sec_id = base.sections[0].id;
 
-    let sound_addr = ParamAddress::Rack {
+    let sound_addr = ParamRef::Rack {
         rack: rack_id,
         param: RackParam::Cutoff,
     };
-    let score_addr = ParamAddress::Lane {
+    let score_addr = ParamRef::Lane {
         lane: lane_id,
         slot: VoiceSlotParam::Dynamics,
     };
-    let song_tempo_addr = ParamAddress::Song {
+    let song_tempo_addr = ParamRef::Song {
         slot: ConductorSlotParam::Tempo,
     };
-    let sec_feel_addr = ParamAddress::Section {
+    let sec_feel_addr = ParamRef::Section {
         section: sec_id,
         slot: ConductorSlotParam::Feel,
     };
@@ -6265,15 +6265,15 @@ fn compatibility_classification_mixed_macros_section_values_and_tempo_overrides(
     base.macros = vec![m_sound, m_score, m_mixed];
 
     assert_eq!(
-        base.address_class(ParamAddress::Macro { index: 0 }),
+        base.address_class(ParamRef::Macro { index: 0 }),
         AddressClass::Sound
     );
     assert_eq!(
-        base.address_class(ParamAddress::Macro { index: 1 }),
+        base.address_class(ParamRef::Macro { index: 1 }),
         AddressClass::Score
     );
     assert_eq!(
-        base.address_class(ParamAddress::Macro { index: 2 }),
+        base.address_class(ParamRef::Macro { index: 2 }),
         AddressClass::Score
     );
 
@@ -6417,17 +6417,17 @@ fn conductor_slot_precedence_resolves_section_before_song_overrides() {
     chorus_inst2.conductor.feel = Some(0.08);
     project.instances.push(chorus_inst2);
 
-    let song_tempo = ParamAddress::Song {
+    let song_tempo = ParamRef::Song {
         slot: ConductorSlotParam::Tempo,
     };
-    let song_feel = ParamAddress::Song {
+    let song_feel = ParamRef::Song {
         slot: ConductorSlotParam::Feel,
     };
-    let chorus_tempo = ParamAddress::Section {
+    let chorus_tempo = ParamRef::Section {
         section: chorus_id,
         slot: ConductorSlotParam::Tempo,
     };
-    let chorus_feel = ParamAddress::Section {
+    let chorus_feel = ParamRef::Section {
         section: chorus_id,
         slot: ConductorSlotParam::Feel,
     };
@@ -6623,7 +6623,7 @@ fn patch_score_sound_updates_section_pinned_params_and_tracks_structural_compati
     base.sections.clear();
     base.instances.clear();
     let rack_id = base.voice_racks().next().unwrap().id;
-    let cutoff = ParamAddress::Rack {
+    let cutoff = ParamRef::Rack {
         rack: rack_id,
         param: RackParam::Cutoff,
     };
@@ -6808,11 +6808,11 @@ fn mutate_prunes_references_across_removals_resizes_values_and_rejects_zero_ids(
         depth: 0.5,
         recovery_ms: 120.0,
     });
-    let send_addr = ParamAddress::Send {
+    let send_addr = ParamRef::Send {
         rack: crate::mixer::RackRef::Rack(rack_id),
         target: ret_id,
     };
-    let eff_addr = ParamAddress::Effect {
+    let eff_addr = ParamRef::Effect {
         device: eff_id,
         param: crate::mixer::EffectParam::Mix,
     };
@@ -6980,7 +6980,7 @@ fn is_inline_node_sample_placement_step_and_adjacent_event_substep_invariants() 
 #[test]
 fn resolve_param_at_composes_fader_trim_and_multiplicative_out_gain_scale() {
     use crate::mixer::{OutParam, Rack, RackRef};
-    use crate::params::{ModuleParam, ParamAddress, ValueMode};
+    use crate::params::{ModuleParam, ParamRef, ValueMode};
 
     assert_eq!(
         ModuleParam::SampleStart.normalize_with_frames(100.0, 0),
@@ -7014,7 +7014,7 @@ fn resolve_param_at_composes_fader_trim_and_multiplicative_out_gain_scale() {
             ],
         },
     ));
-    let gain_addr = ParamAddress::Out {
+    let gain_addr = ParamRef::Out {
         rack: RackRef::Rack(1),
         param: OutParam::Gain,
     };
@@ -7050,7 +7050,7 @@ fn values_shift_honors_dynamic_shift_steps_and_swing_carryover_respects_context_
     };
     use crate::mixer::{LiveFlags, OutParam, Rack, RackRef};
     use crate::music::NoteEvent;
-    use crate::params::{NodeParam, ParamAddress, ValueMode};
+    use crate::params::{NodeParam, ParamRef, ValueMode};
     use crate::rack::RackPatch;
 
     // 1. Dynamic `NodeParam::ShiftSteps` override shifts `Values` nodes.
@@ -7088,7 +7088,7 @@ fn values_shift_honors_dynamic_shift_steps_and_swing_carryover_respects_context_
             side: Vec::new(),
         },
     ));
-    let pan_addr = ParamAddress::Out {
+    let pan_addr = ParamRef::Out {
         rack: RackRef::Rack(1),
         param: OutParam::Pan,
     };
@@ -7098,7 +7098,7 @@ fn values_shift_honors_dynamic_shift_steps_and_swing_carryover_respects_context_
         target: pan_addr,
         node: 11,
     });
-    let shift_addr = ParamAddress::Node {
+    let shift_addr = ParamRef::Node {
         node: 11,
         param: NodeParam::ShiftSteps,
     };
@@ -7188,7 +7188,7 @@ fn put_lane_dropping_placement_prunes_dangling_placement_refs() {
     let pl_id = lane.placements[0].id;
     let val_node_id = 9001;
     let mod_id = 9002;
-    let target = ParamAddress::Placement {
+    let target = ParamRef::Placement {
         placement: pl_id,
         slot: VoiceSlotParam::Dynamics,
     };
@@ -7228,6 +7228,6 @@ fn put_lane_dropping_placement_prunes_dangling_placement_refs() {
     .unwrap();
     assert!(
         !p.modulations.iter().any(|m| m.target == target),
-        "PutLane dropping a placement must prune dangling ParamAddress::Placement references"
+        "PutLane dropping a placement must prune dangling ParamRef::Placement references"
     );
 }

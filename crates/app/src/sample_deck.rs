@@ -917,7 +917,7 @@ impl App {
                 }
             }
             SampleToolbarField::LoopXfade => {
-                let addr = ParamAddress::Module {
+                let addr = ParamRef::Module {
                     rack: inst,
                     zone,
                     module,

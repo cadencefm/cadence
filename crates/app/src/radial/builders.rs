@@ -13,7 +13,7 @@ use cadence_core::macros::{MacroControl, MAX_MACRO_BINDINGS, MAX_PROJECT_MACROS}
 use cadence_core::material::{Id, Node, NodeBody, NodeType, ValueUnit};
 use cadence_core::mixer::{EffectKind, EffectKindTag, OutParam, RackRef, RackRole};
 use cadence_core::params::{
-    ConductorSlotParam, InstrumentParam, ParamAddress, ValueMode, VoiceSlotParam,
+    ConductorSlotParam, InstrumentParam, ParamRef, ValueMode, VoiceSlotParam,
 };
 use cadence_core::rack::{ModuleKindTag, ModuleParam, RackParam, ZoneParam};
 
@@ -130,7 +130,7 @@ impl App {
             };
             if let Some(address) = hov.param {
                 let target = match address {
-                    ParamAddress::Macro { index } => RadialTarget::MacroSlot { index },
+                    ParamRef::Macro { index } => RadialTarget::MacroSlot { index },
                     _ => RadialTarget::FocusedParam { address },
                 };
                 return (target, origin);
@@ -179,11 +179,6 @@ impl App {
             {
                 Some(RadialTarget::FocusedParam { address })
             }
-            ControlTarget::SongFeel => Some(RadialTarget::FocusedParam {
-                address: ParamAddress::Song {
-                    slot: ConductorSlotParam::Feel,
-                },
-            }),
             ControlTarget::Lane(lane_id)
             | ControlTarget::LaneMute(lane_id)
             | ControlTarget::LaneSolo(lane_id) => Some(RadialTarget::ArrangeLane { lane_id }),
@@ -559,7 +554,7 @@ impl App {
         }
     }
 
-    pub fn focused_automatable_control_param(&self) -> Option<ParamAddress> {
+    pub fn focused_automatable_control_param(&self) -> Option<ParamRef> {
         if self.deck_focused() {
             if let Some(rack_id) = self.detail_voice_rack_id() {
                 if self.rack_ui.tab == RackTab::Patchbay {
@@ -567,7 +562,7 @@ impl App {
                         .active_rack_zone(rack_id)
                         .zip(self.rack_ui.patchbay_cable_id)
                         .filter(|(zone, cid)| zone.cable(*cid).is_some())
-                        .map(|(zone, cable)| ParamAddress::Cable {
+                        .map(|(zone, cable)| ParamRef::Cable {
                             rack: rack_id,
                             zone: zone.id,
                             cable,
@@ -585,26 +580,23 @@ impl App {
                     {
                         Some(addr)
                     }
-                    ControlTarget::SongFeel => Some(ParamAddress::Song {
-                        slot: ConductorSlotParam::Feel,
-                    }),
                     _ => None,
                 });
         }
         if self.mixer_canvas_focused() {
             let rack = self.selected_rack;
             return match self.view_state.mixer_slot {
-                MixerSlot::Fader => Some(ParamAddress::Out {
+                MixerSlot::Fader => Some(ParamRef::Out {
                     rack,
                     param: OutParam::Gain,
                 }),
-                MixerSlot::Pan => Some(ParamAddress::Out {
+                MixerSlot::Pan => Some(ParamRef::Out {
                     rack,
                     param: OutParam::Pan,
                 }),
                 MixerSlot::Send(idx) => {
                     self.mixer_focused_send(idx)
-                        .map(|(rack_id, target)| ParamAddress::Send {
+                        .map(|(rack_id, target)| ParamRef::Send {
                             rack: RackRef::Rack(rack_id),
                             target,
                         })
@@ -618,7 +610,7 @@ impl App {
                     .focused_sample_target()
                     .or_else(|| self.resolve_sample_deck_target())
                 {
-                    return Some(ParamAddress::Module {
+                    return Some(ParamRef::Module {
                         rack,
                         zone,
                         module,
@@ -635,7 +627,7 @@ impl App {
         {
             if let Some(node) = self.selected_node_object() {
                 if let Some(param) = node.body.primary_node_param() {
-                    return Some(ParamAddress::Node {
+                    return Some(ParamRef::Node {
                         node: node.id,
                         param,
                     });
@@ -647,7 +639,7 @@ impl App {
                 self.selected_composition_target()
             {
                 if let Some(param) = self.node(node_id).and_then(|n| n.body.primary_node_param()) {
-                    return Some(ParamAddress::Node {
+                    return Some(ParamRef::Node {
                         node: node_id,
                         param,
                     });
@@ -657,9 +649,9 @@ impl App {
         None
     }
 
-    pub(crate) fn param_is_disabled_in_ui(&self, address: ParamAddress) -> bool {
+    pub(crate) fn param_is_disabled_in_ui(&self, address: ParamRef) -> bool {
         match address {
-            ParamAddress::Module {
+            ParamRef::Module {
                 rack,
                 zone,
                 module,
@@ -671,7 +663,7 @@ impl App {
 
     /// Build the per-parameter `;` bind & actions sub-ring (`Assign Macro ▸`, `MIDI Learn`,
     /// `Modulation Curve ▸`, `Unlink Modulations`, `Reset Default`, `Exact Value…`).
-    pub fn build_param_bind_ring(&self, address: ParamAddress, param_label: &str) -> RadialRing {
+    pub fn build_param_bind_ring(&self, address: ParamRef, param_label: &str) -> RadialRing {
         let disabled = self.param_is_disabled_in_ui(address);
         let mut petals = vec![RadialPetal::sculpt(
             Some('1'),
@@ -721,7 +713,7 @@ impl App {
 
             // 2. MIDI Learn (`MidiTarget::Param` or `ProjectMacro`).
             let learn_cmd = match address {
-                ParamAddress::Macro { index } => RadialCommand::MidiLearnMacro { index },
+                ParamRef::Macro { index } => RadialCommand::MidiLearnMacro { index },
                 _ => RadialCommand::MidiLearnParam { address },
             };
             petals.push(RadialPetal::action(
@@ -927,13 +919,13 @@ impl App {
                 petals.push(RadialPetal::sculpt(
                     dynamic_petal_tag(i),
                     param.label(),
-                    ParamAddress::Node { node: pn.id, param },
+                    ParamRef::Node { node: pn.id, param },
                     Some(param.label().into()),
                     false,
                 ));
             }
             if let Some(primary) = pn.body.primary_node_param() {
-                let bind_addr = ParamAddress::Node {
+                let bind_addr = ParamRef::Node {
                     node: pn.id,
                     param: primary,
                 };
@@ -1044,7 +1036,7 @@ impl App {
                     .take(max_inline_sculpt)
                     .enumerate()
                 {
-                    let addr = ParamAddress::Node {
+                    let addr = ParamRef::Node {
                         node: node.id,
                         param,
                     };
@@ -1063,7 +1055,7 @@ impl App {
         let mut p_idx = 0usize;
         if play_item.is_some() {
             for &slot in VoiceSlotParam::ALL {
-                let addr = ParamAddress::Placement {
+                let addr = ParamRef::Placement {
                     placement: placement_id,
                     slot,
                 };
@@ -1079,7 +1071,7 @@ impl App {
         }
         if let Some(l) = lane {
             for &slot in VoiceSlotParam::ALL {
-                let addr = ParamAddress::Lane { lane: l.id, slot };
+                let addr = ParamRef::Lane { lane: l.id, slot };
                 sculpt_sub.push(RadialPetal::sculpt(
                     dynamic_petal_tag(p_idx),
                     format!("Lane {}", slot.label()),
@@ -1096,7 +1088,7 @@ impl App {
                     RackParam::Gain,
                     RackParam::Pan,
                 ] {
-                    let addr = ParamAddress::Rack {
+                    let addr = ParamRef::Rack {
                         rack: l.rack,
                         param,
                     };
@@ -1114,7 +1106,7 @@ impl App {
         if let Some(play) = play_item {
             if let Some(node) = self.node(play.node) {
                 for &param in node.body.supported_params() {
-                    let addr = ParamAddress::Node {
+                    let addr = ParamRef::Node {
                         node: node.id,
                         param,
                     };
@@ -1359,7 +1351,7 @@ impl App {
             petals.push(RadialPetal::sculpt(
                 Some('1'),
                 "Fader",
-                ParamAddress::Out {
+                ParamRef::Out {
                     rack: rack_ref,
                     param: OutParam::Gain,
                 },
@@ -1369,7 +1361,7 @@ impl App {
             voice_sends.push(RadialPetal::sculpt(
                 dynamic_petal_tag(p_idx),
                 "Pan",
-                ParamAddress::Out {
+                ParamRef::Out {
                     rack: rack_ref,
                     param: OutParam::Pan,
                 },
@@ -1383,7 +1375,7 @@ impl App {
                     voice_sends.push(RadialPetal::sculpt(
                         dynamic_petal_tag(p_idx),
                         format!("Send → {dst}"),
-                        ParamAddress::Send {
+                        ParamRef::Send {
                             rack: rack_ref,
                             target: send.target,
                         },
@@ -1399,7 +1391,7 @@ impl App {
                 voice_sends.push(RadialPetal::sculpt(
                     dynamic_petal_tag(p_idx),
                     format!("Lane {}", slot.label()),
-                    ParamAddress::Lane {
+                    ParamRef::Lane {
                         lane: lane_id,
                         slot,
                     },
@@ -1533,7 +1525,7 @@ impl App {
             petals.push(RadialPetal::sculpt(
                 Some('1'),
                 "Section Tempo",
-                ParamAddress::Section {
+                ParamRef::Section {
                     section: section_id,
                     slot: ConductorSlotParam::Tempo,
                 },
@@ -1543,7 +1535,7 @@ impl App {
             petals.push(RadialPetal::sculpt(
                 Some('2'),
                 "Section Feel",
-                ParamAddress::Section {
+                ParamRef::Section {
                     section: section_id,
                     slot: ConductorSlotParam::Feel,
                 },
@@ -1556,7 +1548,7 @@ impl App {
             RadialPetal::sculpt(
                 Some('1'),
                 "Song Tempo",
-                ParamAddress::Song {
+                ParamRef::Song {
                     slot: ConductorSlotParam::Tempo,
                 },
                 Some("Song Tempo".into()),
@@ -1565,7 +1557,7 @@ impl App {
             RadialPetal::sculpt(
                 Some('2'),
                 "Song Feel",
-                ParamAddress::Song {
+                ParamRef::Song {
                     slot: ConductorSlotParam::Feel,
                 },
                 Some("Song Feel".into()),
@@ -1632,7 +1624,7 @@ impl App {
                 petals.push(RadialPetal::sculpt(
                     dynamic_petal_tag(i),
                     param.label(),
-                    ParamAddress::Node { node: n.id, param },
+                    ParamRef::Node { node: n.id, param },
                     Some(param.label().into()),
                     false,
                 ));
@@ -1645,7 +1637,7 @@ impl App {
                         RadialPetal::sculpt(
                             dynamic_petal_tag(i),
                             param.label(),
-                            ParamAddress::Node { node: n.id, param },
+                            ParamRef::Node { node: n.id, param },
                             Some(param.label().into()),
                             false,
                         )
@@ -2344,7 +2336,7 @@ impl App {
                 petals.push(RadialPetal::sculpt(
                     Some('1'),
                     param.label(),
-                    ParamAddress::Node { node: n.id, param },
+                    ParamRef::Node { node: n.id, param },
                     Some(param.label().into()),
                     false,
                 ));
@@ -2432,7 +2424,7 @@ impl App {
                 .filter(|p| p.is_automatable())
                 .enumerate()
             {
-                let addr = ParamAddress::Module {
+                let addr = ParamRef::Module {
                     rack: rack_id,
                     zone: zone_id,
                     module: module_id,
@@ -2608,7 +2600,7 @@ impl App {
     }
 
     fn build_rack_cable_ring(&self, rack_id: Id, zone_id: u16, cable_id: u16) -> RadialRing {
-        let addr = ParamAddress::Cable {
+        let addr = ParamRef::Cable {
             rack: rack_id,
             zone: zone_id,
             cable: cable_id,
@@ -2664,7 +2656,7 @@ impl App {
             RadialPetal::sculpt(
                 Some('1'),
                 "Rack Cutoff",
-                ParamAddress::Rack {
+                ParamRef::Rack {
                     rack: rack_id,
                     param: RackParam::Cutoff,
                 },
@@ -2674,7 +2666,7 @@ impl App {
             RadialPetal::sculpt(
                 Some('2'),
                 "Rack Resonance",
-                ParamAddress::Rack {
+                ParamRef::Rack {
                     rack: rack_id,
                     param: RackParam::Resonance,
                 },
@@ -2684,7 +2676,7 @@ impl App {
             RadialPetal::sculpt(
                 Some('3'),
                 "Glide",
-                ParamAddress::Zone {
+                ParamRef::Zone {
                     rack: rack_id,
                     zone: zone_id,
                     param: ZoneParam::Glide,
@@ -2737,7 +2729,7 @@ impl App {
             RadialPetal::sculpt(
                 Some('1'),
                 "Zone Gain",
-                ParamAddress::Zone {
+                ParamRef::Zone {
                     rack: rack_id,
                     zone: zone_id,
                     param: ZoneParam::Gain,
@@ -2748,7 +2740,7 @@ impl App {
             RadialPetal::sculpt(
                 Some('2'),
                 "Zone Pan",
-                ParamAddress::Zone {
+                ParamRef::Zone {
                     rack: rack_id,
                     zone: zone_id,
                     param: ZoneParam::Pan,
@@ -2816,7 +2808,7 @@ impl App {
         let mut all_sculpt = Vec::new();
         if let Some(d) = dev {
             for (i, &param) in d.kind.tag().params().iter().enumerate() {
-                let addr = ParamAddress::Effect {
+                let addr = ParamRef::Effect {
                     device: device_id,
                     param,
                 };
@@ -3039,7 +3031,7 @@ impl App {
             petals.push(RadialPetal::sculpt(
                 dynamic_petal_tag(i),
                 param.label(),
-                ParamAddress::RackMod {
+                ParamRef::RackMod {
                     rack,
                     modulator,
                     param,
@@ -3104,7 +3096,7 @@ impl App {
             RadialPetal::sculpt(
                 Some('1'),
                 "Fader",
-                ParamAddress::Out {
+                ParamRef::Out {
                     rack,
                     param: OutParam::Gain,
                 },
@@ -3114,7 +3106,7 @@ impl App {
             RadialPetal::sculpt(
                 Some('2'),
                 "Pan",
-                ParamAddress::Out {
+                ParamRef::Out {
                     rack,
                     param: OutParam::Pan,
                 },
@@ -3131,7 +3123,7 @@ impl App {
                     send_petals.push(RadialPetal::sculpt(
                         dynamic_petal_tag(i),
                         format!("Send → {dst_name}"),
-                        ParamAddress::Send {
+                        ParamRef::Send {
                             rack,
                             target: send.target,
                         },
@@ -3286,7 +3278,7 @@ impl App {
             RadialPetal::sculpt(
                 Some('1'),
                 "Start Frame",
-                ParamAddress::Module {
+                ParamRef::Module {
                     rack: rack_id,
                     zone: zone_id,
                     module: module_id,
@@ -3298,7 +3290,7 @@ impl App {
             RadialPetal::sculpt(
                 Some('2'),
                 "End Frame",
-                ParamAddress::Module {
+                ParamRef::Module {
                     rack: rack_id,
                     zone: zone_id,
                     module: module_id,
@@ -3629,7 +3621,7 @@ impl App {
             || format!("M{slot_num}"),
             |m| format!("M{slot_num} {}", m.name),
         );
-        let addr = ParamAddress::Macro { index };
+        let addr = ParamRef::Macro { index };
 
         let mut petals = vec![
             RadialPetal::sculpt(Some('1'), "Value", addr, Some("Value".into()), false),

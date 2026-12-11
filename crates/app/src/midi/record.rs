@@ -86,7 +86,7 @@ impl App {
     /// Project Macro CC recording (single point of truth).
     fn build_lazy_cc_record_edits(
         &mut self,
-        mod_target: ParamAddress,
+        mod_target: ParamRef,
         base_label: &str,
         norm: f32,
         direct_edit: impl FnOnce(bool) -> Option<Edit>,
@@ -186,7 +186,7 @@ impl App {
     /// atomic undo, and immediately refreshes live audio.
     pub(super) fn record_midi_cc_automation(
         &mut self,
-        address: ParamAddress,
+        address: ParamRef,
         norm: f32,
     ) -> Result<Option<(Outcome, String, String)>> {
         if !address.is_automatable() || self.doc.project().validate_address(address).is_err() {
@@ -195,13 +195,7 @@ impl App {
         let norm = norm.clamp(0.0, 1.0);
         let (native, short_name, mut val_str) =
             self.resolve_param_normalized_display(address, norm)?;
-        let is_out_gain = matches!(
-            address,
-            ParamAddress::Out {
-                param: OutParam::Gain,
-                ..
-            }
-        );
+        let is_out_gain = address.is_out_gain();
         if is_out_gain {
             val_str = format!("{:.0}%", norm * 100.0);
         }
@@ -254,14 +248,14 @@ impl App {
     }
 
     /// Record a live incoming MIDI CC (or PitchBend) move on Project Macro `index` (`0..8`)
-    /// directly into a `Values` lane targeting `ParamAddress::Macro { index }` with coalesced undo.
+    /// directly into a `Values` lane targeting `ParamRef::Macro { index }` with coalesced undo.
     pub(super) fn record_midi_macro_automation(
         &mut self,
         index: u8,
         norm: f32,
     ) -> Result<(Outcome, String, String)> {
         let norm = norm.clamp(0.0, 1.0);
-        let mod_target = ParamAddress::Macro { index };
+        let mod_target = ParamRef::Macro { index };
         let short_name = self.doc.project().macro_control(index).map_or_else(
             || cadence_core::macros::MacroControl::default_name(index),
             |m| m.name.clone(),

@@ -1,6 +1,6 @@
 //! Integration tests for `ContextMode` (`Follow`/`Own`/`Instance`), section conductor
 //! overrides (`tempo`, `feel`, `values`, instance overrides), `from-here` across Song + Section +
-//! Instance sheets, and live values riding on Sound & Score `ParamAddress`es with `KeepLiveValue`
+//! Instance sheets, and live values riding on Sound & Score `ParamRef`es with `KeepLiveValue`
 //! (`flatten: false` vs `flatten: true`) and `KeepAllLiveValues`.
 use super::common::{demo_app, empty_app, snap_view};
 use cadence_app::workflow::SoundChoice;
@@ -12,7 +12,7 @@ use cadence_core::material::{
 use cadence_core::mixer::{OutParam, RackRef, RackRole};
 use cadence_core::music::{pitch_midi, NoteEvent};
 use cadence_core::params::{
-    ConductorSlotParam, InstrumentParam, NodeParam, ParamAddress, ValueMode, VoiceSlotParam,
+    ConductorSlotParam, InstrumentParam, NodeParam, ParamRef, ValueMode, VoiceSlotParam,
 };
 use cadence_core::rack::RackTemplate;
 
@@ -164,7 +164,7 @@ fn context_modes_follow_own_and_instance_plus_section_tempo_feel_and_values() {
 
     // 4. `SetSectionValue` pins rack output gain across all instances of SecA,
     //    while `SetInstanceValue` overrides ONLY inst_a2.
-    let gain_addr = ParamAddress::Out {
+    let gain_addr = ParamRef::Out {
         rack: RackRef::Rack(rack_id),
         param: OutParam::Gain,
     };
@@ -485,9 +485,9 @@ fn live_values_on_sound_and_score_addresses_keep_breakpoint_flatten_and_keep_all
         true,
     )
     .unwrap();
-    let cutoff_addr = ParamAddress::from_voice(rack_id, cutoff_param);
+    let cutoff_addr = ParamRef::from_voice(rack_id, cutoff_param);
 
-    // Add a Transpose stage onto lane 0's first placement so we have a `ParamAddress::Node`.
+    // Add a Transpose stage onto lane 0's first placement so we have a `ParamRef::Node`.
     let pl0_id = app.project().lanes[0].placements[0].id;
     let lane0_id = app.project().lanes[0].id;
     app.apply(Action::Wrap {
@@ -498,15 +498,15 @@ fn live_values_on_sound_and_score_addresses_keep_breakpoint_flatten_and_keep_all
     })
     .unwrap();
     let transpose_node = app.placement(pl0_id).unwrap().1.node;
-    let node_tr_addr = ParamAddress::Node {
+    let node_tr_addr = ParamRef::Node {
         node: transpose_node,
         param: NodeParam::Transpose,
     };
-    let lane_dyn_addr = ParamAddress::Lane {
+    let lane_dyn_addr = ParamRef::Lane {
         lane: lane0_id,
         slot: VoiceSlotParam::Dynamics,
     };
-    let tempo_addr = ParamAddress::Song {
+    let tempo_addr = ParamRef::Song {
         slot: ConductorSlotParam::Tempo,
     };
 

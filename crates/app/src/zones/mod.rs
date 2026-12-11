@@ -7,7 +7,7 @@ pub(crate) use ops::{next_free_midi, AddZoneTemplate};
 
 use crate::*;
 use cadence_core::music::note_name;
-use cadence_core::params::{ParamAddress, ZoneParam};
+use cadence_core::params::{ParamRef, ZoneParam};
 use cadence_core::rack::{ModuleKind, RackPatch};
 
 /// Interactive structural zone-level control targets for Voice Sound Racks on the Zones tab.
@@ -124,7 +124,7 @@ impl App {
             controlled: false,
         };
         let make_zone_param = |group: &'static str, label: &str, param: ZoneParam| {
-            let addr = ParamAddress::Zone {
+            let addr = ParamRef::Zone {
                 rack: id,
                 zone: zone_id,
                 param,

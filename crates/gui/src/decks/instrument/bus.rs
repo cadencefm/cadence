@@ -21,7 +21,7 @@ use crate::widgets::primitives::draw_glass_top_sheen;
 use crate::widgets::studio::{GrMeter, MeterOrientation, Oscilloscope, StereoMeter};
 use crate::widgets::{draw_pod_control_grid, param_pill_strip_height, CardShell, HStack, VStack};
 use cadence_app::view::{
-    BusRackView, ControlPodView, ControlView, OutParam, ParamAddress, RackChainFocus,
+    BusRackView, ControlPodView, ControlView, OutParam, ParamRef, RackChainFocus,
     RackInsertCardView, RackLensView, RackModCardView, RackRole, UiModeKind,
 };
 
@@ -979,7 +979,7 @@ fn draw_compact_out_strip_card(
         let pan_gain: Vec<ControlView> = [OutParam::Pan, OutParam::Gain]
             .into_iter()
             .filter_map(|param| {
-                let target_addr = ParamAddress::Out {
+                let target_addr = ParamRef::Out {
                     rack: view.rack_ref,
                     param,
                 };

@@ -10,7 +10,7 @@ use cadence_app::{
 use cadence_core::material::{NodeBody, PhaseMode, TransformOp, ValuePoint, ValueUnit, VoiceSlots};
 use cadence_core::mixer::{EffectKind, FilterPatch, OutParam, RackRef, RackRole, RackSend};
 use cadence_core::music::NoteEvent;
-use cadence_core::params::{ParamAddress, ValueMode};
+use cadence_core::params::{ParamRef, ValueMode};
 use cadence_core::rack::{ModuleKind, ModuleParam, RackTemplate};
 use cadence_core::runtime::AudioSnapshot;
 
@@ -204,7 +204,7 @@ fn signal_graph_effect_and_rack_selection_and_direct_cable_workflows() {
     let new_mod = app.project().modulations.last().unwrap();
     assert!(matches!(
         new_mod.target,
-        ParamAddress::Effect { device, .. } if device == fx_id
+        ParamRef::Effect { device, .. } if device == fx_id
     ));
     let mod_id = new_mod.id;
 
@@ -446,7 +446,7 @@ fn signal_graph_macro_cables_control_edges_bus_route_and_zeroed_sends() {
     .unwrap();
     app.apply(Action::BindMacro {
         index: 0,
-        target: ParamAddress::Module {
+        target: ParamRef::Module {
             rack: saw_id,
             zone: saw_zone,
             module: saw_filter,
@@ -458,7 +458,7 @@ fn signal_graph_macro_cables_control_edges_bus_route_and_zeroed_sends() {
     .unwrap();
     app.apply(Action::BindMacro {
         index: 0,
-        target: ParamAddress::Out {
+        target: ParamRef::Out {
             rack: RackRef::Rack(saw_id),
             param: OutParam::Pan,
         },

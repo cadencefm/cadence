@@ -247,7 +247,7 @@ fn crop_loop_transient_grid_split_nudge_and_lossless_riff_writeback() {
     assert_eq!(find_sample_view(&app).loop_mode, SampleLoopMode::Forward);
     let rack_id = app.selected_voice_rack_id().unwrap();
     app.apply_pointer_op(PointerOp::SetParamNormalized {
-        address: cadence_core::params::ParamAddress::Module {
+        address: cadence_core::params::ParamRef::Module {
             rack: rack_id,
             zone: 1,
             module: 1,

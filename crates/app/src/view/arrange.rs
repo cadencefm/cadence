@@ -7,7 +7,7 @@ use cadence_core::material::{
 };
 use cadence_core::mixer::RackRef;
 use cadence_core::music::{key_prefers_flats, note_name_in_key};
-use cadence_core::params::ParamAddress;
+use cadence_core::params::ParamRef;
 use cadence_core::runtime::AudioSnapshot;
 use std::collections::HashSet;
 
@@ -1144,7 +1144,7 @@ fn instance_context_and_badges(
             .time_signature
             .or(section.conductor.time_signature),
     };
-    let unique: HashSet<ParamAddress> = section
+    let unique: HashSet<ParamRef> = section
         .values
         .iter()
         .chain(instance.values.iter())
@@ -1169,7 +1169,7 @@ mod tests {
         ValuePoint, ValueUnit, VoiceSlots,
     };
     use cadence_core::music::{NoteEvent, Pitch};
-    use cadence_core::params::{ConductorSlotParam, ParamAddress, ValueMode};
+    use cadence_core::params::{ConductorSlotParam, ParamRef, ValueMode};
     use cadence_core::runtime::AudioSnapshot;
 
     #[test]
@@ -1327,7 +1327,7 @@ mod tests {
         sec.conductor.tempo = Some(128.0);
         sec.conductor.feel = Some(0.0);
         sec.values.push((
-            ParamAddress::Song {
+            ParamRef::Song {
                 slot: ConductorSlotParam::Feel,
             },
             0.0,

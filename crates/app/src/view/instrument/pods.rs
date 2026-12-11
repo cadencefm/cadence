@@ -5,7 +5,7 @@ use super::{ControlView, ModuleVisualView, RackModulePillView};
 use crate::App;
 use cadence_core::material::Id;
 use cadence_core::mixer::{EffectKind, EffectParam};
-use cadence_core::params::{format_pan, InstrumentParam, ParamAddress, RackParam};
+use cadence_core::params::{format_pan, InstrumentParam, ParamRef, RackParam};
 use cadence_core::rack::{
     ModuleKind, ModuleKindTag, ModuleParam, PitchTracking, RackModule, RackPatch, RackZone,
     ZoneParam,
@@ -416,7 +416,7 @@ pub(super) fn build_quick_cards_and_out(
     live_cache: &mut LiveParamCache,
 ) -> (Vec<RackQuickCardView>, Vec<ControlView>) {
     let find_ctrl = |target: InstrumentParam| -> Option<ControlView> {
-        let addr = ParamAddress::from_voice(rack_id, target);
+        let addr = ParamRef::from_voice(rack_id, target);
         controls.iter().find(|c| c.address == Some(addr)).cloned()
     };
 
@@ -789,7 +789,7 @@ pub(super) fn build_focused_module_pods(
         if ctrl.is_chain_item
             || matches!(
                 ctrl.address,
-                Some(ParamAddress::Out { .. } | ParamAddress::Send { .. })
+                Some(ParamRef::Out { .. } | ParamRef::Send { .. })
             )
             || matches!(ctrl.module, "SENDS" | "DUCK")
             || (ctrl.module == "OUT" && ctrl.address.is_none())
@@ -803,14 +803,14 @@ pub(super) fn build_focused_module_pods(
             continue;
         }
         match ctrl.address {
-            Some(ParamAddress::Cable { cable, .. }) => {
+            Some(ParamRef::Cable { cable, .. }) => {
                 let mut cable_cv = ctrl.clone();
                 if let Some(short) = compact_cable_pod_label(zone, active_module.id, cable) {
                     cable_cv.label = short;
                 }
                 cables.push(cable_cv);
             }
-            Some(ParamAddress::Module { param, .. }) => {
+            Some(ParamRef::Module { param, .. }) => {
                 let (title, slot) = module_param_pod_slot(kind, param);
                 if slot == 0 {
                     pod0_title = title;
@@ -820,7 +820,7 @@ pub(super) fn build_focused_module_pods(
                     pod1.push(ctrl.clone());
                 }
             }
-            Some(ParamAddress::Zone { .. }) => {
+            Some(ParamRef::Zone { .. }) => {
                 pod1_title = "VOICE & GLIDE";
                 pod1.push(ctrl.clone());
             }
@@ -868,7 +868,7 @@ pub(super) fn build_zone_pods(controls: &[ControlView]) -> Vec<ControlPodView> {
         if ctrl.is_chain_item
             || matches!(
                 ctrl.address,
-                Some(ParamAddress::Out { .. } | ParamAddress::Send { .. })
+                Some(ParamRef::Out { .. } | ParamRef::Send { .. })
             )
             || matches!(ctrl.module, "SENDS" | "DUCK")
             || (ctrl.module == "OUT" && ctrl.address.is_none())
@@ -882,13 +882,13 @@ pub(super) fn build_zone_pods(controls: &[ControlView]) -> Vec<ControlPodView> {
             continue;
         }
         match ctrl.address {
-            Some(ParamAddress::Zone {
+            Some(ParamRef::Zone {
                 param: ZoneParam::Gain | ZoneParam::Pan,
                 ..
             }) => {
                 output_pod.push(ctrl.clone());
             }
-            Some(ParamAddress::Rack {
+            Some(ParamRef::Rack {
                 param: RackParam::Gain,
                 ..
             }) => {
@@ -896,7 +896,7 @@ pub(super) fn build_zone_pods(controls: &[ControlView]) -> Vec<ControlPodView> {
                 cv.label = "Rack Gain".into();
                 output_pod.push(cv);
             }
-            Some(ParamAddress::Rack {
+            Some(ParamRef::Rack {
                 param: RackParam::Pan,
                 ..
             }) => {
@@ -904,7 +904,7 @@ pub(super) fn build_zone_pods(controls: &[ControlView]) -> Vec<ControlPodView> {
                 cv.label = "Rack Pan".into();
                 output_pod.push(cv);
             }
-            Some(ParamAddress::Rack {
+            Some(ParamRef::Rack {
                 param: RackParam::Tune | RackParam::Cutoff | RackParam::Resonance,
                 ..
             }) => {
@@ -999,7 +999,7 @@ pub(in crate::view) fn build_effect_pods(
             routing.push(ctrl.clone());
             continue;
         }
-        if let Some(ParamAddress::Effect { param, .. }) = ctrl.address {
+        if let Some(ParamRef::Effect { param, .. }) = ctrl.address {
             let (title, slot) = effect_param_pod_slot(kind, param);
             let s = slot.min(2);
             titles[s] = title;

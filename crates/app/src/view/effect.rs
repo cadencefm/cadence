@@ -20,7 +20,7 @@ use cadence_core::mixer::{
     ChorusPatch, CompressorPatch, DelayMode, DelayPatch, DriveMode, DrivePatch, EffectKind,
     EffectParam, EqPatch, FilterPatch, LimiterPatch, ReverbPatch,
 };
-use cadence_core::params::{format_hz, ParamAddress};
+use cadence_core::params::{format_hz, ParamRef};
 use cadence_core::runtime::AudioSnapshot;
 
 const FREQ_MIN_HZ: f32 = 20.0;
@@ -236,16 +236,11 @@ pub enum EffectVisualView {
 }
 
 fn effective_sr(sample_rate: u32) -> f64 {
-    if sample_rate < 8_000 {
-        48_000.0
-    } else {
-        sanitize_sample_rate(f64::from(sample_rate))
-    }
+    super::effective_visual_sr(sample_rate)
 }
 
 fn freq_high_hz(sr: f64) -> f32 {
-    let sr = sanitize_sample_rate(sr);
-    (sr * NYQUIST_SAFE_RATIO).clamp(2_000.0, 20_000.0) as f32
+    super::visual_freq_high_hz(sr)
 }
 
 fn sample_eq_curve(patch: &EqPatch, sr: f64) -> Vec<f32> {
@@ -928,7 +923,7 @@ impl App {
         let mut mod_cutoff_hz = None;
         for &param in device.params() {
             if let Some(norm) = self.evaluate_live_param_cached(
-                ParamAddress::Effect { device: id, param },
+                ParamRef::Effect { device: id, param },
                 query_time,
                 live_cache,
             ) {
@@ -1079,7 +1074,7 @@ mod tests {
     use cadence_core::filter_patterns::CompiledFilterPattern;
     use cadence_core::material::{Modulation, Node, NodeBody, Project, ValuePoint, ValueUnit};
     use cadence_core::mixer::{EffectDevice, RackRef};
-    use cadence_core::params::{ParamAddress, ValueMode};
+    use cadence_core::params::{ParamRef, ValueMode};
     use cadence_core::rack::FilterMode;
 
     #[test]
@@ -1124,7 +1119,7 @@ mod tests {
             id: mod_id,
             name: "PCF Cut".into(),
             node: pat_id,
-            target: ParamAddress::Effect {
+            target: ParamRef::Effect {
                 device: filt_id,
                 param: EffectParam::Cutoff,
             },
@@ -1616,7 +1611,7 @@ mod tests {
         use cadence_core::macros::{MacroBinding, MacroControl};
         use cadence_core::material::{Modulation, Node, NodeBody, Project, ValuePoint, ValueUnit};
         use cadence_core::mixer::{EffectDevice, EffectKind, FilterPatch};
-        use cadence_core::params::{ParamAddress, ValueMode};
+        use cadence_core::params::{ParamRef, ValueMode};
 
         let mut project = Project::demo();
         let fx_id = project.max_id() + 1;
@@ -1649,7 +1644,7 @@ mod tests {
             id: mod_id,
             name: "SweepMod".into(),
             node: pat_id,
-            target: ParamAddress::Effect {
+            target: ParamRef::Effect {
                 device: fx_id,
                 param: EffectParam::Cutoff,
             },
@@ -1659,7 +1654,7 @@ mod tests {
             name: "Resonator".into(),
             value: 0.85,
             bindings: vec![MacroBinding::new(
-                ParamAddress::Effect {
+                ParamRef::Effect {
                     device: fx_id,
                     param: EffectParam::Resonance,
                 },

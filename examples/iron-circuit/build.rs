@@ -16,7 +16,7 @@
 //!   `Gate Pad`, `Delay(Stereo)` 3/16 (`Dub Tape`) + `Delay(PingPong)` 6/16 (`PingPong`) + `Reverb`
 //!   (`Room`), `Chorus`, `Compressor`, `Eq`, and `Master` `Limiter` (`-0.8 dBFS`).
 //! - All 8 assignable Project Macros (`M1..M8`) populated (with inverted bindings on `M6` & `M8`)
-//!   plus automated `ParamAddress::Send` dub throws on phrasing turnarounds.
+//!   plus automated `ParamRef::Send` dub throws on phrasing turnarounds.
 //! - Retained node algebra: `Follow`, `Mask`, `Euclidean`, `Ratchet`, `Swing`, `Velocity`,
 //!   `Control`, `SeededValues`, `RangeFold`, `Every`, `Stack`, `Shape`, and `Ramp` modulation curves.
 //!
@@ -40,7 +40,7 @@ use cadence_core::mixer::{
     ReverbPatch,
 };
 use cadence_core::music::{ChordTone, EndRule, NoteEvent, Pitch};
-use cadence_core::params::{ParamAddress, ValueMode};
+use cadence_core::params::{ParamRef, ValueMode};
 use cadence_core::rack::{
     drum_midi, normalize_cable_amount, EnvMode, EnvModule, FilterMode, FilterModule, InPort,
     LfoModule, LfoShape, ModuleKind, ModuleKindTag, ModuleParam, OutModule, PanelPin, PatchCable,
@@ -2751,7 +2751,7 @@ fn build_iron_circuit() -> Result<Project> {
             value: 0.50,
             bindings: vec![
                 MacroBinding::new(
-                    ParamAddress::Module {
+                    ParamRef::Module {
                         rack: rack_303,
                         zone: 1,
                         module: ACID_FILTER_MOD,
@@ -2763,7 +2763,7 @@ fn build_iron_circuit() -> Result<Project> {
                         .unwrap(),
                 ),
                 MacroBinding::new(
-                    ParamAddress::Module {
+                    ParamRef::Module {
                         rack: rack_303,
                         zone: 1,
                         module: ACID_FILTER_MOD,
@@ -2777,7 +2777,7 @@ fn build_iron_circuit() -> Result<Project> {
                         .unwrap(),
                 ),
                 MacroBinding::new(
-                    ParamAddress::Effect {
+                    ParamRef::Effect {
                         device: fx_303_drive,
                         param: EffectParam::Drive,
                     },
@@ -2785,7 +2785,7 @@ fn build_iron_circuit() -> Result<Project> {
                     EffectParam::Drive.normalize(0.54),
                 ),
                 MacroBinding::new(
-                    ParamAddress::Cable {
+                    ParamRef::Cable {
                         rack: rack_303,
                         zone: 1,
                         cable: ACID_ENV_MOD_CABLE,
@@ -2801,7 +2801,7 @@ fn build_iron_circuit() -> Result<Project> {
             value: 0.45,
             bindings: vec![
                 MacroBinding::new(
-                    ParamAddress::Effect {
+                    ParamRef::Effect {
                         device: fx_fold_drive,
                         param: EffectParam::Drive,
                     },
@@ -2809,7 +2809,7 @@ fn build_iron_circuit() -> Result<Project> {
                     EffectParam::Drive.normalize(0.58),
                 ),
                 MacroBinding::new(
-                    ParamAddress::Effect {
+                    ParamRef::Effect {
                         device: fx_fold_drive,
                         param: EffectParam::Tone,
                     },
@@ -2817,7 +2817,7 @@ fn build_iron_circuit() -> Result<Project> {
                     EffectParam::Tone.normalize(4400.0),
                 ),
                 MacroBinding::new(
-                    ParamAddress::Module {
+                    ParamRef::Module {
                         rack: rack_fold,
                         zone: 1,
                         module: FOLD_FILTER_MOD,
@@ -2836,7 +2836,7 @@ fn build_iron_circuit() -> Result<Project> {
             value: 0.14,
             bindings: vec![
                 MacroBinding::new(
-                    ParamAddress::Send {
+                    ParamRef::Send {
                         rack: RackRef::Rack(rack_stab),
                         target: ret_pp,
                     },
@@ -2844,7 +2844,7 @@ fn build_iron_circuit() -> Result<Project> {
                     0.78,
                 ),
                 MacroBinding::new(
-                    ParamAddress::Send {
+                    ParamRef::Send {
                         rack: RackRef::Rack(bus_808),
                         target: ret_dub,
                     },
@@ -2852,7 +2852,7 @@ fn build_iron_circuit() -> Result<Project> {
                     0.56,
                 ),
                 MacroBinding::new(
-                    ParamAddress::Send {
+                    ParamRef::Send {
                         rack: RackRef::Rack(rack_909),
                         target: ret_dub,
                     },
@@ -2860,7 +2860,7 @@ fn build_iron_circuit() -> Result<Project> {
                     0.42,
                 ),
                 MacroBinding::new(
-                    ParamAddress::Effect {
+                    ParamRef::Effect {
                         device: fx_dub_delay,
                         param: EffectParam::Feedback,
                     },
@@ -2875,7 +2875,7 @@ fn build_iron_circuit() -> Result<Project> {
             value: 0.50,
             bindings: vec![
                 MacroBinding::new(
-                    ParamAddress::Module {
+                    ParamRef::Module {
                         rack: rack_808,
                         zone: ZONE_808_CB, // CB Cowbell
                         module: KIT_SAMPLER_MOD,
@@ -2889,7 +2889,7 @@ fn build_iron_circuit() -> Result<Project> {
                         .unwrap(),
                 ),
                 MacroBinding::new(
-                    ParamAddress::Module {
+                    ParamRef::Module {
                         rack: rack_808,
                         zone: ZONE_808_CB, // CB Cowbell
                         module: KIT_FILTER_MOD,
@@ -2903,7 +2903,7 @@ fn build_iron_circuit() -> Result<Project> {
                         .unwrap(),
                 ),
                 MacroBinding::new(
-                    ParamAddress::Module {
+                    ParamRef::Module {
                         rack: rack_808,
                         zone: ZONE_808_MC, // MC Mid Conga
                         module: KIT_FILTER_MOD,
@@ -2917,7 +2917,7 @@ fn build_iron_circuit() -> Result<Project> {
                         .unwrap(),
                 ),
                 MacroBinding::new(
-                    ParamAddress::Module {
+                    ParamRef::Module {
                         rack: rack_808,
                         zone: ZONE_808_LC, // LC Low Conga
                         module: KIT_SAMPLER_MOD,
@@ -2934,7 +2934,7 @@ fn build_iron_circuit() -> Result<Project> {
             value: 0.86, // Live-playable sweet spot (~14 kHz crisp 909 sheen)
             bindings: vec![
                 MacroBinding::new(
-                    ParamAddress::Rack {
+                    ParamRef::Rack {
                         rack: rack_909,
                         param: RackParam::Cutoff,
                     },
@@ -2942,7 +2942,7 @@ fn build_iron_circuit() -> Result<Project> {
                     RackParam::Cutoff.normalize(20_000.0),
                 ),
                 MacroBinding::new(
-                    ParamAddress::Rack {
+                    ParamRef::Rack {
                         rack: rack_909,
                         param: RackParam::Resonance,
                     },
@@ -2950,7 +2950,7 @@ fn build_iron_circuit() -> Result<Project> {
                     RackParam::Resonance.normalize(0.28),
                 ),
                 MacroBinding::new(
-                    ParamAddress::Effect {
+                    ParamRef::Effect {
                         device: fx_909_eq,
                         param: EffectParam::High,
                     },
@@ -2958,7 +2958,7 @@ fn build_iron_circuit() -> Result<Project> {
                     EffectParam::High.normalize(3.2),
                 ),
                 MacroBinding::new(
-                    ParamAddress::Module {
+                    ParamRef::Module {
                         rack: rack_909,
                         zone: ZONE_909_CH, // CH Closed Hat
                         module: KIT_FILTER_MOD,
@@ -2979,7 +2979,7 @@ fn build_iron_circuit() -> Result<Project> {
             value: 0.50,
             bindings: vec![
                 MacroBinding::new(
-                    ParamAddress::Effect {
+                    ParamRef::Effect {
                         device: fx_pad_filter,
                         param: EffectParam::Cutoff,
                     },
@@ -2987,7 +2987,7 @@ fn build_iron_circuit() -> Result<Project> {
                     EffectParam::Cutoff.normalize(2400.0),
                 ),
                 MacroBinding::new(
-                    ParamAddress::Effect {
+                    ParamRef::Effect {
                         device: fx_pad_filter,
                         param: EffectParam::EnvAmount,
                     },
@@ -2996,7 +2996,7 @@ fn build_iron_circuit() -> Result<Project> {
                 ),
                 // Inverted resonance binding (min > max): tightens smoothly as gate blooms open!
                 MacroBinding::new(
-                    ParamAddress::Effect {
+                    ParamRef::Effect {
                         device: fx_pad_filter,
                         param: EffectParam::Resonance,
                     },
@@ -3004,7 +3004,7 @@ fn build_iron_circuit() -> Result<Project> {
                     EffectParam::Resonance.normalize(0.20),
                 ),
                 MacroBinding::new(
-                    ParamAddress::Effect {
+                    ParamRef::Effect {
                         device: fx_pad_filter,
                         param: EffectParam::EnvDecay,
                     },
@@ -3019,7 +3019,7 @@ fn build_iron_circuit() -> Result<Project> {
             value: 0.68, // Live-playable stereo field sweet spot
             bindings: vec![
                 MacroBinding::new(
-                    ParamAddress::Effect {
+                    ParamRef::Effect {
                         device: fx_stab_chorus,
                         param: EffectParam::Width,
                     },
@@ -3027,7 +3027,7 @@ fn build_iron_circuit() -> Result<Project> {
                     EffectParam::Width.normalize(1.0),
                 ),
                 MacroBinding::new(
-                    ParamAddress::Effect {
+                    ParamRef::Effect {
                         device: fx_pad_chorus,
                         param: EffectParam::Mix,
                     },
@@ -3035,7 +3035,7 @@ fn build_iron_circuit() -> Result<Project> {
                     EffectParam::Mix.normalize(0.66),
                 ),
                 MacroBinding::new(
-                    ParamAddress::Out {
+                    ParamRef::Out {
                         rack: RackRef::Rack(rack_stab),
                         param: OutParam::Pan,
                     },
@@ -3043,7 +3043,7 @@ fn build_iron_circuit() -> Result<Project> {
                     0.66, // R32 equal-power pan
                 ),
                 MacroBinding::new(
-                    ParamAddress::Out {
+                    ParamRef::Out {
                         rack: RackRef::Rack(rack_pad),
                         param: OutParam::Pan,
                     },
@@ -3051,7 +3051,7 @@ fn build_iron_circuit() -> Result<Project> {
                     0.38, // L24 counter-balanced equal-power pan
                 ),
                 MacroBinding::new(
-                    ParamAddress::Effect {
+                    ParamRef::Effect {
                         device: fx_room_verb,
                         param: EffectParam::Width,
                     },
@@ -3066,7 +3066,7 @@ fn build_iron_circuit() -> Result<Project> {
             value: 0.56, // Live-playable rhythm bus glue sweet spot
             bindings: vec![
                 MacroBinding::new(
-                    ParamAddress::Effect {
+                    ParamRef::Effect {
                         device: fx_perc_comp,
                         param: EffectParam::Mix,
                     },
@@ -3074,7 +3074,7 @@ fn build_iron_circuit() -> Result<Project> {
                     EffectParam::Mix.normalize(1.0),
                 ),
                 MacroBinding::new(
-                    ParamAddress::Effect {
+                    ParamRef::Effect {
                         device: fx_perc_tape,
                         param: EffectParam::Drive,
                     },
@@ -3083,7 +3083,7 @@ fn build_iron_circuit() -> Result<Project> {
                 ),
                 // Inverted threshold (more glue as knob increases) paired with makeup gain!
                 MacroBinding::new(
-                    ParamAddress::Effect {
+                    ParamRef::Effect {
                         device: fx_rhythm_comp,
                         param: EffectParam::Threshold,
                     },
@@ -3091,7 +3091,7 @@ fn build_iron_circuit() -> Result<Project> {
                     EffectParam::Threshold.normalize(-15.0),
                 ),
                 MacroBinding::new(
-                    ParamAddress::Effect {
+                    ParamRef::Effect {
                         device: fx_rhythm_comp,
                         param: EffectParam::Makeup,
                     },
@@ -3102,42 +3102,42 @@ fn build_iron_circuit() -> Result<Project> {
         },
     ];
 
-    // ─── 10. Song Modulations (Unified ParamAddress: Macros + Direct Send & Per-Zone Curves) ───
+    // ─── 10. Song Modulations (Unified ParamRef: Macros + Direct Send & Per-Zone Curves) ───
     let modulations = vec![
         Modulation {
             id: ids.next(),
             name: "M1 Acid Squelch".into(),
-            target: ParamAddress::Macro { index: 0 },
+            target: ParamRef::Macro { index: 0 },
             node: node_m1_curve,
         },
         Modulation {
             id: ids.next(),
             name: "M2 Fold Grit".into(),
-            target: ParamAddress::Macro { index: 1 },
+            target: ParamRef::Macro { index: 1 },
             node: node_m2_curve,
         },
         Modulation {
             id: ids.next(),
             name: "M3 Dub Throw".into(),
-            target: ParamAddress::Macro { index: 2 },
+            target: ParamRef::Macro { index: 2 },
             node: node_m3_curve,
         },
         Modulation {
             id: ids.next(),
             name: "M4 808 Pitch".into(),
-            target: ParamAddress::Macro { index: 3 },
+            target: ParamRef::Macro { index: 3 },
             node: node_m4_curve,
         },
         Modulation {
             id: ids.next(),
             name: "M6 Pad Gate".into(),
-            target: ParamAddress::Macro { index: 5 },
+            target: ParamRef::Macro { index: 5 },
             node: node_m6_curve,
         },
         Modulation {
             id: ids.next(),
             name: "303 PingPong Dub".into(),
-            target: ParamAddress::Send {
+            target: ParamRef::Send {
                 rack: RackRef::Rack(rack_303),
                 target: ret_pp,
             },
@@ -3146,7 +3146,7 @@ fn build_iron_circuit() -> Result<Project> {
         Modulation {
             id: ids.next(),
             name: "909 OH Filter".into(),
-            target: ParamAddress::Module {
+            target: ParamRef::Module {
                 rack: rack_909,
                 zone: ZONE_909_OH,
                 module: KIT_FILTER_MOD,

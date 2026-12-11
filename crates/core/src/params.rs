@@ -1,19 +1,28 @@
-//! Unified parameter addressing (`InstrumentParam`, `ParamAddress`), score parameter domains
+//! Unified parameter addressing (`InstrumentParam`, `ParamRef`), score parameter domains
 //! (`NodeParam`, `VoiceSlotParam`, `ConductorSlotParam`), normalization (`0.0..=1.0`),
 //! Rack path & Control resolution, and value interpolation modes.
 
-use crate::dsp::{MAX_CHANNEL_GAIN, MAX_CHANNEL_GAIN_CEILING_DB};
+use crate::dsp::math::LIN_FLOOR_F32;
+use crate::dsp::{MAX_CHANNEL_GAIN, MAX_CHANNEL_GAIN_CEILING_DB, MAX_TEMPO_BPM, MIN_TEMPO_BPM};
+use crate::filter_patterns::FilterGrooveCatalog;
 use crate::material::{
-    ARP_RATE, CHANCE_PROBABILITY, DEGREE_OFFSET, RATCHET_COUNT, SHIFT_STEPS, SWING_AMOUNT,
-    TEMPO_BPM, TRANSPOSE_SEMITONES, VELOCITY_SCALE,
+    ARP_RATE, CHANCE_PROBABILITY, DEFAULT_PROJECT_BPM, DEGREE_OFFSET, RATCHET_COUNT, SHIFT_STEPS,
+    SWING_AMOUNT, TRANSPOSE_SEMITONES, VELOCITY_SCALE,
 };
-use crate::mixer::{EffectParam, OutParam, RackRef};
-use crate::music::{note_name, parse_root_midi, MAX_GATE_STEPS, MIN_GATE_STEPS};
+use crate::mixer::{EffectParam, OutParam, OutStrip, RackModLink, RackRef};
+use crate::music::{
+    note_name, parse_root_midi, DEFAULT_GATE, DEFAULT_VELOCITY, MAX_GATE_STEPS, MIN_GATE_STEPS,
+};
+use crate::rack::{
+    cable_amount_range, cable_default_amount, cable_units_hint, denormalize_cable_amount,
+    format_cable_amount, format_compact_cable_amount, normalize_cable_amount, nudge_cable_amount,
+    parse_cable_amount, InPort, ModuleKindTag, RackModule, RackZone,
+};
 pub use crate::rack::{ModuleParam, RackParam, RackPatch, ZoneParam};
-use crate::rack::{RackModule, RackZone};
-use anyhow::{anyhow, ensure, Context, Result};
+use anyhow::{anyhow, bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::fmt;
+use std::ops::RangeInclusive;
 
 /// Unified parameter metadata shared by instrument Rack and Sample views.
 #[derive(Clone, Debug)]
@@ -749,7 +758,7 @@ fn parse_prefixed_cable_token(tok: &str, zone: &crate::rack::RackZone) -> Option
     zone.cable(id).map(|c| c.id)
 }
 
-/// Dispatch and persistence class of a [`ParamAddress`].
+/// Dispatch and persistence class of a [`ParamRef`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AddressClass {
@@ -818,6 +827,50 @@ impl NodeParam {
                 | Self::RangeHigh
                 | Self::DegreeOffset
         )
+    }
+
+    pub const fn default_native(self) -> f32 {
+        match self {
+            Self::Transpose | Self::ShiftSteps | Self::DegreeOffset | Self::SwingAmount => 0.0,
+            Self::Velocity | Self::ChanceProb | Self::RatchetCount | Self::ArpRate => 1.0,
+            Self::RangeLow => 36.0,
+            Self::RangeHigh => 84.0,
+            Self::NotesVel => DEFAULT_VELOCITY,
+            Self::NotesGate => DEFAULT_GATE,
+        }
+    }
+
+    pub const fn units_hint(self) -> &'static str {
+        match self {
+            Self::Transpose => "semitones (-96..+96, e.g. +12, -5st)",
+            Self::Velocity => "0..2 or 0%..200% (e.g. 80%, 1.2)",
+            Self::SwingAmount => "0..0.45 or 0%..45% (e.g. 18%)",
+            Self::RatchetCount => "1..8 (e.g. 2, ×4)",
+            Self::ShiftSteps => "steps (-64..+64, e.g. +1, -4)",
+            Self::ChanceProb => "0..1 or 0%..100% (e.g. 50%)",
+            Self::ArpRate => "1..4 (e.g. 1, ×2)",
+            Self::RangeLow | Self::RangeHigh => "MIDI 0–127 or note name (e.g. C3, F#4)",
+            Self::DegreeOffset => "scale degrees (-63..+63, e.g. -7, +2)",
+            Self::NotesVel => "0..1 or 0%..100% (e.g. 80%)",
+            Self::NotesGate => "16th-note steps (0.05..64, e.g. 0.75, 2)",
+        }
+    }
+
+    pub fn format_compact_dial(self, native: f32) -> String {
+        match self {
+            Self::Transpose => format_compact_semitones(native.round()),
+            Self::Velocity | Self::SwingAmount | Self::ChanceProb | Self::NotesVel => {
+                format!("{:.0}%", native * 100.0)
+            }
+            Self::RatchetCount | Self::ArpRate => {
+                let (lo, hi) = self.bounds();
+                format!("×{}", native.round().clamp(lo, hi) as u8)
+            }
+            Self::ShiftSteps => format!("{:+}", native.round() as i32),
+            Self::RangeLow | Self::RangeHigh => note_name(native.round().clamp(0.0, 127.0) as u8),
+            Self::DegreeOffset => format!("{:+}d", native.round() as i32),
+            Self::NotesGate => format_compact_steps(native),
+        }
     }
 
     pub fn normalize(self, native: f32) -> f32 {
@@ -984,6 +1037,32 @@ impl VoiceSlotParam {
         matches!(self, Self::Transpose)
     }
 
+    pub const fn default_native(self) -> f32 {
+        match self {
+            Self::Transpose => 0.0,
+            Self::Dynamics => 1.0,
+            Self::Feel => 0.0,
+        }
+    }
+
+    pub const fn units_hint(self, clearable: bool) -> &'static str {
+        match (self, clearable) {
+            (Self::Transpose, false) => "semitones (-96..+96, e.g. +12, -5st)",
+            (Self::Transpose, true) => "semitones (-96..+96, e.g. +12, -5st) · or 'clear'",
+            (Self::Dynamics, false) => "0..2 or 0%..200% (e.g. 80%, 1.2)",
+            (Self::Dynamics, true) => "0..2 or 0%..200% (e.g. 80%, 1.2) · or 'clear'",
+            (Self::Feel, false) => "0..0.45 or 0%..45% (e.g. 18%)",
+            (Self::Feel, true) => "0..0.45 or 0%..45% (e.g. 18%) · or 'clear'",
+        }
+    }
+
+    pub fn format_compact_dial(self, native: f32) -> String {
+        match self {
+            Self::Transpose => format_compact_semitones(native.round()),
+            Self::Dynamics | Self::Feel => format!("{:.0}%", native * 100.0),
+        }
+    }
+
     pub fn normalize(self, native: f32) -> f32 {
         if !native.is_finite() {
             return 0.0;
@@ -1047,7 +1126,14 @@ impl VoiceSlotParam {
             Self::Transpose => strip_any_suffix(&lower, &["semitones", "semi", "st"])
                 .parse::<f32>()
                 .with_context(|| format!("Invalid Voice {} value '{raw}'", self.label()))?,
-            Self::Dynamics | Self::Feel => parse_percent_or_unit(trimmed)?,
+            Self::Dynamics => parse_percent_or_unit(trimmed)?,
+            Self::Feel => {
+                if lower == "straight" {
+                    0.0
+                } else {
+                    parse_percent_or_unit(trimmed)?
+                }
+            }
         };
         self.validate_native(value)?;
         Ok(if self.is_integer() {
@@ -1079,8 +1165,35 @@ crate::define_choice_enum! {
 impl ConductorSlotParam {
     pub fn bounds(self) -> (f32, f32) {
         match self {
-            Self::Tempo => (*TEMPO_BPM.start() as f32, *TEMPO_BPM.end() as f32),
+            Self::Tempo => (MIN_TEMPO_BPM as f32, MAX_TEMPO_BPM as f32),
             Self::Feel => (*SWING_AMOUNT.start(), *SWING_AMOUNT.end()),
+        }
+    }
+
+    pub const fn default_native(self) -> f32 {
+        match self {
+            Self::Tempo => DEFAULT_PROJECT_BPM as f32,
+            Self::Feel => 0.0,
+        }
+    }
+
+    pub const fn units_hint(self) -> &'static str {
+        match self {
+            Self::Tempo => "BPM (20..300, e.g. 128, 128bpm)",
+            Self::Feel => "0..0.45 or 0%..45% (e.g. 18%)",
+        }
+    }
+
+    pub fn format_compact_dial(self, native: f32) -> String {
+        match self {
+            Self::Tempo => {
+                if (native - native.round()).abs() < 0.05 {
+                    format!("{:.0}", native.round())
+                } else {
+                    format!("{native:.1}")
+                }
+            }
+            Self::Feel => format!("{:.0}%", native * 100.0),
         }
     }
 
@@ -1138,7 +1251,13 @@ impl ConductorSlotParam {
         );
         let value = match self {
             Self::Tempo => crate::domain::Bpm::parse(trimmed)?.as_f32(),
-            Self::Feel => parse_percent_or_unit(trimmed)?,
+            Self::Feel => {
+                if trimmed.eq_ignore_ascii_case("straight") {
+                    0.0
+                } else {
+                    parse_percent_or_unit(trimmed)?
+                }
+            }
         };
         self.validate_native(value)?;
         Ok(value)
@@ -1163,15 +1282,691 @@ fn strip_any_suffix<'a>(lower: &'a str, suffixes: &[&str]) -> &'a str {
     lower
 }
 
-pub(crate) fn parse_midi_or_note(raw: &str) -> Result<f32> {
+/// Parse a MIDI note number (`0..=127`) or note name (`C4`, `F#3`, `Bb2`).
+pub fn parse_midi_note(raw: &str) -> Result<u8> {
     let trimmed = raw.trim();
+    ensure!(
+        !trimmed.is_empty(),
+        "Expected a note name such as C4 or MIDI 0..127"
+    );
     if let Ok(midi) = trimmed.parse::<u8>() {
         ensure!(midi <= 127, "MIDI note must be within 0..=127");
-        Ok(f32::from(midi))
+        Ok(midi)
     } else {
-        let midi =
-            parse_root_midi(trimmed).context("Expected a note name such as C4 or MIDI 0..127")?;
-        Ok(f32::from(midi))
+        parse_root_midi(trimmed).context("Expected a note name such as C4 or MIDI 0..127")
+    }
+}
+
+/// Parse a percentage or unit-decimal ratio (`40`, `40%`, `0.4`, `150%`, `1.5`) and enforce
+/// that it falls within `bounds`.
+pub fn parse_percent_in(raw: &str, bounds: &RangeInclusive<f32>, label: &str) -> Result<f32> {
+    let value = parse_percent_or_unit(raw).with_context(|| {
+        format!(
+            "{label} expects a ratio or percentage within {:.0}%..={:.0}%",
+            bounds.start() * 100.0,
+            bounds.end() * 100.0
+        )
+    })?;
+    ensure!(
+        value.is_finite() && bounds.contains(&value),
+        "{label} must be within {:.0}%..={:.0}%",
+        bounds.start() * 100.0,
+        bounds.end() * 100.0
+    );
+    Ok(if value == 0.0 { 0.0 } else { value })
+}
+
+pub(crate) fn parse_midi_or_note(raw: &str) -> Result<f32> {
+    Ok(f32::from(parse_midi_note(raw)?))
+}
+
+/// Closed universal identifier for every addressable domain entity in a Cadence [`crate::material::Project`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "entity", rename_all = "snake_case", deny_unknown_fields)]
+pub enum EntityRef {
+    Song,
+    Section(u64),
+    Instance(u64),
+    Node(u64),
+    Lane(u64),
+    Placement(u64),
+    Rack(RackRef),
+    Zone { rack: u64, zone: u16 },
+    Module { rack: u64, zone: u16, module: u16 },
+    Cable { rack: u64, zone: u16, cable: u16 },
+    Effect(u64),
+    RackMod { rack: RackRef, modulator: u16 },
+    RackModLink { rack: RackRef, link: u16 },
+    Send { rack: RackRef, target: u64 },
+    Duck(u64),
+    Modulation(u64),
+    Macro(u8),
+}
+
+impl EntityRef {
+    /// Short uppercase category badge for this entity.
+    pub const fn badge(self) -> &'static str {
+        match self {
+            Self::Song => "SONG",
+            Self::Section(_) => "SEC",
+            Self::Instance(_) => "INST",
+            Self::Node(_) => "NODE",
+            Self::Lane(_) => "LANE",
+            Self::Placement(_) => "PL",
+            Self::Rack(_) => "RACK",
+            Self::Zone { .. } => "ZONE",
+            Self::Module { .. } | Self::RackMod { .. } => "MOD",
+            Self::Cable { .. } => "CABLE",
+            Self::Effect(_) => "FX",
+            Self::RackModLink { .. } => "LINK",
+            Self::Send { .. } => "SEND",
+            Self::Duck(_) => "DUCK",
+            Self::Modulation(_) => "LNK",
+            Self::Macro(_) => "MACRO",
+        }
+    }
+}
+
+/// Parameter taper / mapping law between native and normalized (`0.0..=1.0`) space.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ParamTaper {
+    Linear,
+    Logarithmic,
+    Fader,
+    Discrete,
+    Division,
+    Frame,
+}
+
+/// Orthogonal capability flags for any [`ParamSpec`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ParamCaps {
+    pub automatable: bool,
+    pub discrete: bool,
+    pub bipolar: bool,
+    pub frame_based: bool,
+    pub clearable: bool,
+    pub multiplicative_mod: bool,
+}
+
+/// Domain-specific discriminant carried inside [`ParamSpec`] for zero-allocation dispatch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ParamSpecKind {
+    Rack(RackParam),
+    Zone(ZoneParam),
+    Module(ModuleParam),
+    Cable {
+        to_kind: Option<ModuleKindTag>,
+        to_port: Option<InPort>,
+    },
+    Out(OutParam),
+    Send,
+    Effect(EffectParam),
+    RackMod(ModuleParam),
+    RackModLink,
+    Macro,
+    Node(NodeParam),
+    Lane(VoiceSlotParam),
+    Placement(VoiceSlotParam),
+    Song(ConductorSlotParam),
+    Section(ConductorSlotParam),
+}
+
+/// Authoritative single-point-of-truth parameter descriptor covering bounds, taper,
+/// default value, capabilities, accepted text hints, normalization, formatting, compact
+/// dial readouts, parsing, and native nudging across every [`ParamRef`] variant.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ParamSpec {
+    pub address: ParamRef,
+    pub kind: ParamSpecKind,
+    pub label: &'static str,
+    pub badge: &'static str,
+    pub min: f32,
+    pub max: f32,
+    pub default_native: f32,
+    pub taper: ParamTaper,
+    pub caps: ParamCaps,
+    pub units_hint: &'static str,
+}
+
+impl ParamSpec {
+    /// Construct a [`ParamSpec`] from an address and optional resolved context
+    /// (`cable_target`, `default_override`). Prefer [`crate::material::Project::param_spec`]
+    /// when a [`crate::material::Project`] is available.
+    pub fn from_address(
+        address: ParamRef,
+        cable_target: Option<(ModuleKindTag, InPort)>,
+        default_override: Option<f32>,
+    ) -> Self {
+        let label = address.short_label();
+        let badge = address.badge();
+        let mut caps = ParamCaps {
+            automatable: address.is_automatable(),
+            discrete: address.is_discrete(),
+            bipolar: address.is_bipolar(),
+            frame_based: address.is_frame_based(),
+            clearable: matches!(
+                address,
+                ParamRef::Lane {
+                    slot: VoiceSlotParam::Feel,
+                    ..
+                } | ParamRef::Placement { .. }
+                    | ParamRef::Section { .. }
+            ),
+            multiplicative_mod: address.is_out_gain(),
+        };
+
+        let (kind, (min, max), base_default, taper, units_hint) = match address {
+            ParamRef::Rack { param, .. } => (
+                ParamSpecKind::Rack(param),
+                param.range(),
+                param.default_native(),
+                if param == RackParam::Cutoff {
+                    ParamTaper::Logarithmic
+                } else {
+                    ParamTaper::Linear
+                },
+                param.units_hint(),
+            ),
+            ParamRef::Zone { param, .. } => (
+                ParamSpecKind::Zone(param),
+                param.range(),
+                param.default_native(),
+                if param.is_discrete() {
+                    ParamTaper::Discrete
+                } else {
+                    ParamTaper::Linear
+                },
+                param.units_hint(),
+            ),
+            ParamRef::Module { param, .. } => (
+                ParamSpecKind::Module(param),
+                param.range(),
+                0.0,
+                module_param_taper(param),
+                param.units_hint(),
+            ),
+            ParamRef::Cable { .. } => {
+                if let Some((to_kind, to_port)) = cable_target {
+                    let (lo, hi) = cable_amount_range(to_kind, to_port);
+                    caps.bipolar = lo < 0.0 && (lo + hi).abs() < 1e-4;
+                    (
+                        ParamSpecKind::Cable {
+                            to_kind: Some(to_kind),
+                            to_port: Some(to_port),
+                        },
+                        (lo, hi),
+                        cable_default_amount(to_kind, to_port),
+                        ParamTaper::Linear,
+                        cable_units_hint(to_port),
+                    )
+                } else {
+                    (
+                        ParamSpecKind::Cable {
+                            to_kind: None,
+                            to_port: None,
+                        },
+                        (-2.0, 2.0),
+                        0.0,
+                        ParamTaper::Linear,
+                        "cable attenuverter amount (e.g. 100%, +50%, -0.5)",
+                    )
+                }
+            }
+            ParamRef::Out { param, .. } => {
+                let def = OutStrip::default();
+                match param {
+                    OutParam::Gain => (
+                        ParamSpecKind::Out(OutParam::Gain),
+                        (0.0, MAX_CHANNEL_GAIN),
+                        def.gain,
+                        ParamTaper::Fader,
+                        "dB (-inf..+6.0 dB, e.g. 0, -3, -inf) or % (0%..200%)",
+                    ),
+                    OutParam::Pan => (
+                        ParamSpecKind::Out(OutParam::Pan),
+                        (-1.0, 1.0),
+                        def.pan,
+                        ParamTaper::Linear,
+                        "L50 / C / R50, -1..+1, or -100%..+100%",
+                    ),
+                }
+            }
+            ParamRef::Send { .. } => (
+                ParamSpecKind::Send,
+                (0.0, 1.0),
+                0.0,
+                ParamTaper::Linear,
+                "0–100%",
+            ),
+            ParamRef::Effect { param, .. } => (
+                ParamSpecKind::Effect(param),
+                param.range(),
+                param.range().0,
+                if param.is_logarithmic() {
+                    ParamTaper::Logarithmic
+                } else if param.is_discrete() {
+                    ParamTaper::Discrete
+                } else {
+                    ParamTaper::Linear
+                },
+                param.units_hint(),
+            ),
+            ParamRef::RackMod { param, .. } => (
+                ParamSpecKind::RackMod(param),
+                param.range(),
+                0.0,
+                module_param_taper(param),
+                param.units_hint(),
+            ),
+            ParamRef::RackModLink { .. } => (
+                ParamSpecKind::RackModLink,
+                (-1.0, 1.0),
+                0.0,
+                ParamTaper::Linear,
+                "-100%..+100% or -1..+1 (e.g. +50%, -0.25)",
+            ),
+            ParamRef::Macro { .. } => (
+                ParamSpecKind::Macro,
+                (0.0, 1.0),
+                0.0,
+                ParamTaper::Linear,
+                "0–100%",
+            ),
+            ParamRef::Node { param, .. } => (
+                ParamSpecKind::Node(param),
+                param.bounds(),
+                param.default_native(),
+                if param == NodeParam::NotesGate {
+                    ParamTaper::Logarithmic
+                } else if param.is_integer() {
+                    ParamTaper::Discrete
+                } else {
+                    ParamTaper::Linear
+                },
+                param.units_hint(),
+            ),
+            ParamRef::Lane { slot, .. } => (
+                ParamSpecKind::Lane(slot),
+                slot.bounds(),
+                slot.default_native(),
+                if slot.is_integer() {
+                    ParamTaper::Discrete
+                } else {
+                    ParamTaper::Linear
+                },
+                slot.units_hint(slot == VoiceSlotParam::Feel),
+            ),
+            ParamRef::Placement { slot, .. } => (
+                ParamSpecKind::Placement(slot),
+                slot.bounds(),
+                slot.default_native(),
+                if slot.is_integer() {
+                    ParamTaper::Discrete
+                } else {
+                    ParamTaper::Linear
+                },
+                slot.units_hint(true),
+            ),
+            ParamRef::Song { slot } => (
+                ParamSpecKind::Song(slot),
+                slot.bounds(),
+                slot.default_native(),
+                ParamTaper::Linear,
+                slot.units_hint(),
+            ),
+            ParamRef::Section { slot, .. } => (
+                ParamSpecKind::Section(slot),
+                slot.bounds(),
+                slot.default_native(),
+                ParamTaper::Linear,
+                slot.units_hint(),
+            ),
+        };
+
+        Self {
+            address,
+            kind,
+            label,
+            badge,
+            min,
+            max,
+            default_native: default_override.unwrap_or(base_default),
+            taper,
+            caps,
+            units_hint,
+        }
+    }
+
+    /// Normalize a native-unit value into `0.0..=1.0`, returning `None` for frame-based
+    /// `Sampler` parameters when `total_frames == 0` or `native` is non-finite.
+    pub fn normalize(self, native: f32, total_frames: usize) -> Option<f32> {
+        match self.kind {
+            ParamSpecKind::Rack(p) => Some(p.normalize(native)),
+            ParamSpecKind::Zone(p) => Some(p.normalize(native)),
+            ParamSpecKind::Module(p) => p.normalize_with_frames(native, total_frames),
+            ParamSpecKind::RackMod(p) => p.normalize_with_frames(native, 0),
+            ParamSpecKind::Cable {
+                to_kind: Some(k),
+                to_port: Some(p),
+            } => Some(normalize_cable_amount(k, p, native)),
+            ParamSpecKind::Cable { .. } => Some(if native.is_finite() {
+                ((native + 2.0) / 4.0).clamp(0.0, 1.0)
+            } else {
+                0.5
+            }),
+            ParamSpecKind::Out(p) => Some(p.normalize(native)),
+            ParamSpecKind::Send | ParamSpecKind::Macro => Some(if native.is_finite() {
+                native.clamp(0.0, 1.0)
+            } else {
+                0.0
+            }),
+            ParamSpecKind::Effect(p) => Some(p.normalize(native)),
+            ParamSpecKind::RackModLink => Some(RackModLink::normalize_amount(native)),
+            ParamSpecKind::Node(p) => Some(p.normalize(native)),
+            ParamSpecKind::Lane(s) | ParamSpecKind::Placement(s) => Some(s.normalize(native)),
+            ParamSpecKind::Song(s) | ParamSpecKind::Section(s) => Some(s.normalize(native)),
+        }
+    }
+
+    /// Denormalize a `0.0..=1.0` value into native units, returning `None` for frame-based
+    /// `Sampler` parameters when `total_frames == 0`.
+    pub fn denormalize(self, norm: f32, total_frames: usize) -> Option<f32> {
+        match self.kind {
+            ParamSpecKind::Rack(p) => Some(p.denormalize(norm)),
+            ParamSpecKind::Zone(p) => Some(p.denormalize(norm)),
+            ParamSpecKind::Module(p) => p.denormalize_with_frames(norm, total_frames),
+            ParamSpecKind::RackMod(p) => p.denormalize_with_frames(norm, 0),
+            ParamSpecKind::Cable {
+                to_kind: Some(k),
+                to_port: Some(p),
+            } => Some(denormalize_cable_amount(k, p, norm)),
+            ParamSpecKind::Cable { .. } => {
+                let n = if norm.is_finite() {
+                    norm.clamp(0.0, 1.0)
+                } else {
+                    0.5
+                };
+                Some((-2.0 + n * 4.0).clamp(-2.0, 2.0))
+            }
+            ParamSpecKind::Out(p) => Some(p.denormalize(norm)),
+            ParamSpecKind::Send | ParamSpecKind::Macro => Some(if norm.is_finite() {
+                norm.clamp(0.0, 1.0)
+            } else {
+                0.0
+            }),
+            ParamSpecKind::Effect(p) => Some(p.denormalize(norm)),
+            ParamSpecKind::RackModLink => Some(RackModLink::denormalize_amount(norm)),
+            ParamSpecKind::Node(p) => Some(p.denormalize(norm)),
+            ParamSpecKind::Lane(s) | ParamSpecKind::Placement(s) => Some(s.denormalize(norm)),
+            ParamSpecKind::Song(s) | ParamSpecKind::Section(s) => Some(s.denormalize(norm)),
+        }
+    }
+
+    /// Validate that `native` is finite and legal in this parameter's domain.
+    pub fn validate_native(self, native: f32) -> Result<()> {
+        match self.kind {
+            ParamSpecKind::Rack(p) => p.validate_native(native),
+            ParamSpecKind::Zone(p) => p.validate_native(native),
+            ParamSpecKind::Module(p) | ParamSpecKind::RackMod(p) => p.validate_native(native),
+            ParamSpecKind::Cable {
+                to_kind: Some(k),
+                to_port: Some(p),
+            } => {
+                let (lo, hi) = cable_amount_range(k, p);
+                ensure!(
+                    native.is_finite() && (lo..=hi).contains(&native),
+                    "Cable amount must be finite and within {lo}..={hi}"
+                );
+                Ok(())
+            }
+            ParamSpecKind::Cable { .. } => {
+                ensure!(
+                    native.is_finite() && (-2.0..=2.0).contains(&native),
+                    "Cable amount must be finite and within -2..=2"
+                );
+                Ok(())
+            }
+            ParamSpecKind::Out(OutParam::Gain) => {
+                ensure!(
+                    native.is_finite() && (0.0..=MAX_CHANNEL_GAIN).contains(&native),
+                    "Out gain must be finite and within 0..={MAX_CHANNEL_GAIN}"
+                );
+                Ok(())
+            }
+            ParamSpecKind::Out(OutParam::Pan) => {
+                ensure!(
+                    native.is_finite() && (-1.0..=1.0).contains(&native),
+                    "Out pan must be finite and within -1..=1"
+                );
+                Ok(())
+            }
+            ParamSpecKind::Send => {
+                ensure!(
+                    native.is_finite() && (0.0..=1.0).contains(&native),
+                    "Send amount must be finite and within 0..=1"
+                );
+                Ok(())
+            }
+            ParamSpecKind::Effect(p) => p.validate_native(native),
+            ParamSpecKind::RackModLink => {
+                ensure!(
+                    native.is_finite() && (-1.0..=1.0).contains(&native),
+                    "Rack mod link depth must be finite and within -1..=1"
+                );
+                Ok(())
+            }
+            ParamSpecKind::Macro => {
+                ensure!(
+                    native.is_finite() && (0.0..=1.0).contains(&native),
+                    "Macro value must be finite and within 0..=1"
+                );
+                Ok(())
+            }
+            ParamSpecKind::Node(p) => p.validate_native(native),
+            ParamSpecKind::Lane(s) | ParamSpecKind::Placement(s) => s.validate_native(native),
+            ParamSpecKind::Song(s) | ParamSpecKind::Section(s) => s.validate_native(native),
+        }
+    }
+
+    /// Parse human-entered text into a validated native-unit value.
+    pub fn parse(self, raw: &str, grooves: &FilterGrooveCatalog) -> Result<f32> {
+        match self.kind {
+            ParamSpecKind::Rack(p) => p.parse_value_native(raw),
+            ParamSpecKind::Zone(p) => p.parse_value_native(raw),
+            ParamSpecKind::Module(p) | ParamSpecKind::RackMod(p) => p.parse_value_native(raw),
+            ParamSpecKind::Cable {
+                to_kind: Some(k),
+                to_port: Some(p),
+            } => parse_cable_amount(k, p, raw),
+            ParamSpecKind::Cable { .. } => bail!("Cable target not found"),
+            ParamSpecKind::Out(OutParam::Gain) => parse_channel_gain(raw),
+            ParamSpecKind::Out(OutParam::Pan) => parse_pan(raw),
+            ParamSpecKind::Send | ParamSpecKind::Macro => parse_percent(raw),
+            ParamSpecKind::Effect(p) => p.parse_value_native_with(raw, grooves),
+            ParamSpecKind::RackModLink => RackModLink::parse_amount(raw),
+            ParamSpecKind::Node(p) => p.parse_native(raw),
+            ParamSpecKind::Lane(s) | ParamSpecKind::Placement(s) => s.parse_native(raw),
+            ParamSpecKind::Song(s) | ParamSpecKind::Section(s) => s.parse_native(raw),
+        }
+    }
+
+    /// Format a native-unit value for human display (inspectors, status bar, exact-entry headers).
+    pub fn format(self, native: f32, total_frames: usize, grooves: &FilterGrooveCatalog) -> String {
+        match self.kind {
+            ParamSpecKind::Rack(p) => p.format_native(native),
+            ParamSpecKind::Zone(p) => p.format_native(native),
+            ParamSpecKind::Module(p) => p.format_native(native, total_frames),
+            ParamSpecKind::RackMod(p) => p.format_native(native, 0),
+            ParamSpecKind::Cable {
+                to_kind: Some(k),
+                to_port: Some(p),
+            } => format_cable_amount(k, p, native),
+            ParamSpecKind::Cable { .. } => format!("{:+.0}%", native * 100.0),
+            ParamSpecKind::Out(OutParam::Gain) => crate::dsp::format_gain_db(native),
+            ParamSpecKind::Out(OutParam::Pan) => format_pan(native),
+            ParamSpecKind::Send | ParamSpecKind::Macro => {
+                format!("{:.0}%", native.clamp(0.0, 1.0) * 100.0)
+            }
+            ParamSpecKind::Effect(p) => p.format_native_with(native, grooves),
+            ParamSpecKind::RackModLink => format!("{:+.0}%", native.clamp(-1.0, 1.0) * 100.0),
+            ParamSpecKind::Node(p) => p.format_native(native),
+            ParamSpecKind::Lane(s) | ParamSpecKind::Placement(s) => s.format_native(native),
+            ParamSpecKind::Song(s) | ParamSpecKind::Section(s) => s.format_native(native),
+        }
+    }
+
+    /// Format a normalized `0.0..=1.0` value in native display units.
+    pub fn format_normalized(
+        self,
+        norm: f32,
+        total_frames: usize,
+        grooves: &FilterGrooveCatalog,
+    ) -> String {
+        let n = if norm.is_finite() {
+            norm.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        if let ParamSpecKind::Module(p) = self.kind {
+            if p.is_frame_based() && total_frames == 0 {
+                return p.format_normalized(n, 0);
+            }
+        }
+        match self.denormalize(n, total_frames) {
+            Some(native) => self.format(native, total_frames, grooves),
+            None => format!("{:.0}%", n * 100.0),
+        }
+    }
+
+    /// Format a compact centered readout directly from native units for 270° rotary dials
+    /// without re-parsing formatted strings.
+    pub fn format_compact_dial(
+        self,
+        native: f32,
+        total_frames: usize,
+        grooves: &FilterGrooveCatalog,
+    ) -> String {
+        match self.kind {
+            ParamSpecKind::Rack(p) => p.format_compact_dial(native),
+            ParamSpecKind::Zone(p) => p.format_compact_dial(native),
+            ParamSpecKind::Module(p) => p.format_compact_dial(native, total_frames),
+            ParamSpecKind::RackMod(p) => p.format_compact_dial(native, 0),
+            ParamSpecKind::Cable {
+                to_kind: Some(k),
+                to_port: Some(p),
+            } => format_compact_cable_amount(k, p, native),
+            ParamSpecKind::Cable { .. } => format!("{:+.0}%", native * 100.0),
+            ParamSpecKind::Out(OutParam::Gain) => {
+                if !native.is_finite() || native <= LIN_FLOOR_F32 {
+                    "-inf".into()
+                } else {
+                    format_compact_db(lin_to_db(native))
+                }
+            }
+            ParamSpecKind::Out(OutParam::Pan) => format_compact_pan(native),
+            ParamSpecKind::Send | ParamSpecKind::Macro => {
+                format!("{:.0}%", native.clamp(0.0, 1.0) * 100.0)
+            }
+            ParamSpecKind::Effect(p) => p.format_compact_dial_with(native, grooves),
+            ParamSpecKind::RackModLink => format!("{:+.0}%", native.clamp(-1.0, 1.0) * 100.0),
+            ParamSpecKind::Node(p) => p.format_compact_dial(native),
+            ParamSpecKind::Lane(s) | ParamSpecKind::Placement(s) => s.format_compact_dial(native),
+            ParamSpecKind::Song(s) | ParamSpecKind::Section(s) => s.format_compact_dial(native),
+        }
+    }
+
+    /// Step a native value by one fine/coarse parameter-native increment.
+    pub fn nudge_native(
+        self,
+        current: f32,
+        dir: i8,
+        coarse: bool,
+        grooves: &FilterGrooveCatalog,
+    ) -> f32 {
+        match self.kind {
+            ParamSpecKind::Rack(p) => p.nudge_native(current, dir, coarse),
+            ParamSpecKind::Zone(p) => p.nudge_native(current, dir, coarse),
+            ParamSpecKind::Module(p) | ParamSpecKind::RackMod(p) => {
+                p.nudge_native(current, dir, coarse)
+            }
+            ParamSpecKind::Cable {
+                to_kind: Some(k),
+                to_port: Some(p),
+            } => nudge_cable_amount(k, p, current, dir, coarse),
+            ParamSpecKind::Cable { .. } => {
+                let step = if coarse { 0.1 } else { 0.02 };
+                (current + f32::from(dir) * step).clamp(-2.0, 2.0)
+            }
+            ParamSpecKind::Out(OutParam::Gain) => {
+                let delta_db = f32::from(dir) * if coarse { 3.0 } else { 1.0 };
+                crate::dsp::nudge_channel_gain_db(current, delta_db)
+            }
+            ParamSpecKind::Out(OutParam::Pan) => {
+                nudge_quantized(current, dir, 100.0, 1.0, 10.0, coarse).clamp(-1.0, 1.0)
+            }
+            ParamSpecKind::Send | ParamSpecKind::Macro => {
+                nudge_quantized(current, dir, 100.0, 1.0, 5.0, coarse).clamp(0.0, 1.0)
+            }
+            ParamSpecKind::Effect(p) => p.nudge_native_with(current, dir, coarse, grooves),
+            ParamSpecKind::RackModLink => {
+                nudge_quantized(current, dir, 100.0, 1.0, 5.0, coarse).clamp(-1.0, 1.0)
+            }
+            ParamSpecKind::Node(p) => p.nudge_native(current, dir, coarse),
+            ParamSpecKind::Lane(s) | ParamSpecKind::Placement(s) => {
+                s.nudge_native(current, dir, coarse)
+            }
+            ParamSpecKind::Song(s) | ParamSpecKind::Section(s) => {
+                s.nudge_native(current, dir, coarse)
+            }
+        }
+    }
+
+    /// Step a normalized `0.0..=1.0` value by `dir` fine/coarse parameter-native increments.
+    pub fn nudge_normalized(
+        self,
+        current_norm: f32,
+        dir: i32,
+        coarse: bool,
+        total_frames: usize,
+        grooves: &FilterGrooveCatalog,
+    ) -> f32 {
+        let mut norm = if current_norm.is_finite() {
+            current_norm.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        if dir == 0 {
+            return norm;
+        }
+        let step_dir: i8 = if dir > 0 { 1 } else { -1 };
+        let steps = dir.unsigned_abs().min(64);
+        for _ in 0..steps {
+            let Some(cur_native) = self.denormalize(norm, total_frames) else {
+                let delta = if coarse { 0.10 } else { 0.02 };
+                return (norm + dir as f32 * delta).clamp(0.0, 1.0);
+            };
+            let next_native = self.nudge_native(cur_native, step_dir, coarse, grooves);
+            let Some(next_norm) = self.normalize(next_native, total_frames) else {
+                break;
+            };
+            norm = next_norm.clamp(0.0, 1.0);
+        }
+        norm
+    }
+}
+
+fn module_param_taper(param: ModuleParam) -> ParamTaper {
+    if param.is_frame_based() {
+        ParamTaper::Frame
+    } else if param.is_division() {
+        ParamTaper::Division
+    } else if param.is_logarithmic() {
+        ParamTaper::Logarithmic
+    } else if param.is_discrete() {
+        ParamTaper::Discrete
+    } else {
+        ParamTaper::Linear
     }
 }
 
@@ -1179,7 +1974,7 @@ pub(crate) fn parse_midi_or_note(raw: &str) -> Result<f32> {
 /// Macros, section values, MIDI Learn, live values, and UI controls.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum ParamAddress {
+pub enum ParamRef {
     Rack {
         rack: u64,
         param: RackParam,
@@ -1245,7 +2040,7 @@ pub enum ParamAddress {
     },
 }
 
-impl ParamAddress {
+impl ParamRef {
     #[inline]
     pub fn from_voice(rack: u64, param: InstrumentParam) -> Self {
         match param {
@@ -1301,7 +2096,7 @@ impl ParamAddress {
     }
 
     /// Static dispatch class of this address without inspecting macro bindings.
-    /// For `ParamAddress::Macro`, call `Project::address_class` so macros bound to
+    /// For `ParamRef::Macro`, call `Project::address_class` so macros bound to
     /// score addresses classify as `AddressClass::Score`.
     #[inline]
     pub fn static_class(self) -> AddressClass {
@@ -1327,7 +2122,7 @@ impl ParamAddress {
         }
     }
 
-    /// True for `ParamAddress::Out { param: OutParam::Gain, .. }`.
+    /// True for `ParamRef::Out { param: OutParam::Gain, .. }`.
     /// Direct modulations targeting Out gain multiply with the fader and duck
     /// (`CompiledMixerTarget::OutGainScale`) rather than replacing the fader trim.
     #[inline]
@@ -1391,6 +2186,41 @@ impl ParamAddress {
     /// True when this parameter's domain is sample-frame-indexed (`SampleStart`, `SampleEnd`, `LoopStart`, `LoopEnd`).
     pub fn is_frame_based(self) -> bool {
         matches!(self, Self::Module { param, .. } if param.is_frame_based())
+    }
+
+    /// Owning [`EntityRef`] targeted by this parameter address.
+    #[inline]
+    pub const fn entity(self) -> EntityRef {
+        match self {
+            Self::Rack { rack, .. } => EntityRef::Rack(RackRef::Rack(rack)),
+            Self::Zone { rack, zone, .. } => EntityRef::Zone { rack, zone },
+            Self::Module {
+                rack, zone, module, ..
+            } => EntityRef::Module { rack, zone, module },
+            Self::Cable { rack, zone, cable } => EntityRef::Cable { rack, zone, cable },
+            Self::Out { rack, .. } => EntityRef::Rack(rack),
+            Self::Send { rack, target } => EntityRef::Send { rack, target },
+            Self::Effect { device, .. } => EntityRef::Effect(device),
+            Self::RackMod {
+                rack, modulator, ..
+            } => EntityRef::RackMod { rack, modulator },
+            Self::RackModLink { rack, link } => EntityRef::RackModLink { rack, link },
+            Self::Macro { index } => EntityRef::Macro(index),
+            Self::Node { node, .. } => EntityRef::Node(node),
+            Self::Lane { lane, .. } => EntityRef::Lane(lane),
+            Self::Placement { placement, .. } => EntityRef::Placement(placement),
+            Self::Song { .. } => EntityRef::Song,
+            Self::Section { section, .. } => EntityRef::Section(section),
+        }
+    }
+
+    /// Short uppercase category badge for this parameter address.
+    #[inline]
+    pub const fn badge(self) -> &'static str {
+        match self {
+            Self::Out { .. } => "OUT",
+            other => other.entity().badge(),
+        }
     }
 
     /// True when this parameter's domain is symmetric around `0.0` (`norm == 0.5`),
@@ -1527,6 +2357,124 @@ pub fn format_ms(v: f32) -> String {
         format!("{:.2} s", v / 1_000.0)
     } else {
         format!("{v:.1} ms")
+    }
+}
+
+pub fn format_compact_pan(pan: f32) -> String {
+    if pan.abs() < 0.02 {
+        "C".into()
+    } else if pan < 0.0 {
+        format!("L{:.0}", -pan * 100.0)
+    } else {
+        format!("R{:.0}", pan * 100.0)
+    }
+}
+
+pub fn format_compact_hz(hz: f32) -> String {
+    let abs = hz.abs();
+    if abs >= 999.5 {
+        let khz = hz / 1_000.0;
+        if khz.abs() >= 10.0 {
+            format!("{khz:.0}k")
+        } else {
+            format!("{khz:.1}k")
+        }
+    } else if abs >= 10.0 {
+        format!("{hz:.0}")
+    } else if abs >= 1.0 {
+        format!("{hz:.1}")
+    } else if abs >= 0.005 {
+        format!("{hz:.2}")
+    } else {
+        "0".into()
+    }
+}
+
+pub fn format_compact_ms(ms: f32) -> String {
+    if ms >= 1_000.0 {
+        format_compact_seconds(ms / 1_000.0)
+    } else if ms >= 10.0 {
+        format!("{ms:.0}ms")
+    } else {
+        format!("{ms:.1}ms")
+    }
+}
+
+pub fn format_compact_seconds(s: f32) -> String {
+    if s >= 10.0 {
+        format!("{s:.0}s")
+    } else {
+        format!("{s:.1}s")
+    }
+}
+
+pub fn format_compact_db(v: f32) -> String {
+    if v.abs() < 0.05 {
+        "0.0".into()
+    } else if (v - v.round()).abs() < 0.05 {
+        format!("{v:+.0}")
+    } else {
+        format!("{v:+.1}")
+    }
+}
+
+pub fn format_compact_semitones(st: f32) -> String {
+    if st.abs() < 0.05 {
+        "0st".into()
+    } else if (st - st.round()).abs() < 0.05 {
+        format!("{st:+.0}st")
+    } else {
+        format!("{st:+.1}")
+    }
+}
+
+pub fn format_compact_cents(ct: f32) -> String {
+    format!("{ct:+.0}c")
+}
+
+pub fn format_compact_octaves(oct: f32) -> String {
+    if oct.abs() < 0.05 {
+        "0.0".into()
+    } else {
+        format!("{oct:+.1}")
+    }
+}
+
+pub fn format_compact_bits(bits: f32) -> String {
+    if (bits - bits.round()).abs() < 0.05 {
+        format!("{bits:.0}b")
+    } else {
+        format!("{bits:.1}b")
+    }
+}
+
+pub fn format_compact_steps(steps: f32) -> String {
+    if steps.abs() >= 10.0 {
+        if (steps - steps.round()).abs() < 0.05 {
+            format!("{steps:.0}st")
+        } else {
+            format!("{steps:.1}")
+        }
+    } else {
+        format!("{steps:.1}st")
+    }
+}
+
+pub fn format_compact_ratio(ratio: f32) -> String {
+    if (ratio - ratio.round()).abs() < 0.05 {
+        format!("{ratio:.0}:1")
+    } else {
+        format!("{ratio:.1}:1")
+    }
+}
+
+pub fn format_compact_frames(frames: usize) -> String {
+    if frames >= 100_000 {
+        format!("{:.0}k", frames as f64 / 1_000.0)
+    } else if frames >= 10_000 {
+        format!("{:.1}k", frames as f64 / 1_000.0)
+    } else {
+        format!("{frames}")
     }
 }
 
@@ -1783,14 +2731,14 @@ mod tests {
             })
         );
 
-        // 3. ParamAddress roundtrip & automatability parity.
-        let addr = ParamAddress::from_voice(7, InstrumentParam::Cable { zone: 1, cable: 5 });
+        // 3. ParamRef roundtrip & automatability parity.
+        let addr = ParamRef::from_voice(7, InstrumentParam::Cable { zone: 1, cable: 5 });
         assert_eq!(
             addr.as_voice(),
             Some((7, InstrumentParam::Cable { zone: 1, cable: 5 }))
         );
         assert!(addr.is_automatable());
-        assert!(!ParamAddress::Zone {
+        assert!(!ParamRef::Zone {
             rack: 7,
             zone: 1,
             param: ZoneParam::VoiceMode,
@@ -1981,9 +2929,9 @@ mod tests {
         assert_eq!(ConductorSlotParam::Feel.parse_native("0%").unwrap(), 0.0);
         assert!(ConductorSlotParam::Tempo.parse_native("350").is_err());
 
-        // ParamAddress classification & multiplicative channel gain helper.
+        // ParamRef classification & multiplicative channel gain helper.
         assert_eq!(
-            ParamAddress::Node {
+            ParamRef::Node {
                 node: 1,
                 param: NodeParam::ArpRate,
             }
@@ -1991,7 +2939,7 @@ mod tests {
             AddressClass::Score
         );
         assert_eq!(
-            ParamAddress::Lane {
+            ParamRef::Lane {
                 lane: 2,
                 slot: VoiceSlotParam::Dynamics,
             }
@@ -1999,14 +2947,14 @@ mod tests {
             AddressClass::Score
         );
         assert_eq!(
-            ParamAddress::Song {
+            ParamRef::Song {
                 slot: ConductorSlotParam::Tempo,
             }
             .static_class(),
             AddressClass::Score
         );
         assert_eq!(
-            ParamAddress::Section {
+            ParamRef::Section {
                 section: 3,
                 slot: ConductorSlotParam::Feel,
             }
@@ -2014,11 +2962,11 @@ mod tests {
             AddressClass::Score
         );
         assert_eq!(
-            ParamAddress::Macro { index: 0 }.static_class(),
+            ParamRef::Macro { index: 0 }.static_class(),
             AddressClass::Sound
         );
         assert_eq!(
-            ParamAddress::Zone {
+            ParamRef::Zone {
                 rack: 1,
                 zone: 1,
                 param: ZoneParam::VoiceMode,
@@ -2026,12 +2974,12 @@ mod tests {
             .static_class(),
             AddressClass::Structural
         );
-        let out_gain = ParamAddress::Out {
+        let out_gain = ParamRef::Out {
             rack: RackRef::Master,
             param: OutParam::Gain,
         };
         assert!(out_gain.is_out_gain());
-        assert!(!ParamAddress::Out {
+        assert!(!ParamRef::Out {
             rack: RackRef::Master,
             param: OutParam::Pan,
         }
@@ -2305,5 +3253,437 @@ mod tests {
         assert_eq!(format_hz(1_430.0), "1.43 kHz");
         assert_eq!(EffectParam::Rate.format_native(0.35), "0.35 Hz");
         assert_eq!(ModuleParam::LfoRate.format_native(0.35, 0), "0.35 Hz");
+    }
+
+    #[test]
+    fn entity_ref_and_param_spec_cover_all_param_variants_with_roundtrip_and_compact_dial() {
+        use crate::material::{Node, NodeBody, Project, TransformOp};
+        use crate::mixer::{
+            EffectDevice, Rack, RackModLink, RackModTarget, RackModulator, RackSend,
+        };
+
+        let mut project = Project::demo();
+        let voice_rack_id = project
+            .voice_racks()
+            .find(|r| {
+                r.voice_patch().is_some_and(|p| {
+                    p.zones[0]
+                        .modules
+                        .iter()
+                        .any(|m| m.kind.supports_param(ModuleParam::Cutoff))
+                })
+            })
+            .unwrap()
+            .id;
+        let ret_id = project.max_id() + 1;
+        project.racks.push(Rack::return_rack(ret_id, "Verb"));
+        let fx_id = project.max_id() + 1;
+        let mut comp = EffectDevice::compressor(fx_id);
+        comp.name = "Glue".into();
+        let mod_id;
+        let link_id;
+        let zone_id;
+        let module_id;
+        let cable_id;
+        {
+            let rack = project.rack_mut(voice_rack_id).unwrap();
+            rack.out.sends.push(RackSend {
+                target: ret_id,
+                amount: 0.35,
+            });
+            rack.chain.push(comp);
+            mod_id = rack.next_modulator_id();
+            rack.modulators.push(RackModulator::lfo(mod_id, "RackLfo"));
+            link_id = rack.next_mod_link_id();
+            rack.mod_links.push(RackModLink::new(
+                link_id,
+                mod_id,
+                RackModTarget::Effect {
+                    device: fx_id,
+                    param: EffectParam::Threshold,
+                },
+                0.25,
+            ));
+            let patch = rack.voice_patch().unwrap();
+            zone_id = patch.zones[0].id;
+            module_id = patch.zones[0]
+                .modules
+                .iter()
+                .find(|m| m.kind.supports_param(ModuleParam::Cutoff))
+                .unwrap()
+                .id;
+            cable_id = patch.zones[0].cables[0].id;
+        }
+        let lane_id = project.lanes[0].id;
+        let sec_id = project.sections[0].id;
+        let pl_id = project.lanes[0].placements[0].id;
+        let tr_node_id = project.max_id() + 1;
+        let src_node = project.lanes[0].placements[0].node;
+        project.nodes.push(Node::named(
+            tr_node_id,
+            "Lift",
+            NodeBody::Apply {
+                op: TransformOp::Transpose { semitones: 5 },
+                bypassed: false,
+                main: src_node,
+                side: Vec::new(),
+            },
+        ));
+        project
+            .macros
+            .push(crate::macros::MacroControl::new(0, "Sweep"));
+        let grooves = FilterGrooveCatalog::default();
+
+        let all_variants: [(ParamRef, EntityRef, &str); 15] = [
+            (
+                ParamRef::Rack {
+                    rack: voice_rack_id,
+                    param: RackParam::Cutoff,
+                },
+                EntityRef::Rack(RackRef::Rack(voice_rack_id)),
+                "RACK",
+            ),
+            (
+                ParamRef::Zone {
+                    rack: voice_rack_id,
+                    zone: zone_id,
+                    param: ZoneParam::RootMidi,
+                },
+                EntityRef::Zone {
+                    rack: voice_rack_id,
+                    zone: zone_id,
+                },
+                "ZONE",
+            ),
+            (
+                ParamRef::Module {
+                    rack: voice_rack_id,
+                    zone: zone_id,
+                    module: module_id,
+                    param: ModuleParam::Cutoff,
+                },
+                EntityRef::Module {
+                    rack: voice_rack_id,
+                    zone: zone_id,
+                    module: module_id,
+                },
+                "MOD",
+            ),
+            (
+                ParamRef::Cable {
+                    rack: voice_rack_id,
+                    zone: zone_id,
+                    cable: cable_id,
+                },
+                EntityRef::Cable {
+                    rack: voice_rack_id,
+                    zone: zone_id,
+                    cable: cable_id,
+                },
+                "CABLE",
+            ),
+            (
+                ParamRef::Out {
+                    rack: RackRef::Rack(voice_rack_id),
+                    param: OutParam::Gain,
+                },
+                EntityRef::Rack(RackRef::Rack(voice_rack_id)),
+                "OUT",
+            ),
+            (
+                ParamRef::Send {
+                    rack: RackRef::Rack(voice_rack_id),
+                    target: ret_id,
+                },
+                EntityRef::Send {
+                    rack: RackRef::Rack(voice_rack_id),
+                    target: ret_id,
+                },
+                "SEND",
+            ),
+            (
+                ParamRef::Effect {
+                    device: fx_id,
+                    param: EffectParam::Ratio,
+                },
+                EntityRef::Effect(fx_id),
+                "FX",
+            ),
+            (
+                ParamRef::RackMod {
+                    rack: RackRef::Rack(voice_rack_id),
+                    modulator: mod_id,
+                    param: ModuleParam::LfoRate,
+                },
+                EntityRef::RackMod {
+                    rack: RackRef::Rack(voice_rack_id),
+                    modulator: mod_id,
+                },
+                "MOD",
+            ),
+            (
+                ParamRef::RackModLink {
+                    rack: RackRef::Rack(voice_rack_id),
+                    link: link_id,
+                },
+                EntityRef::RackModLink {
+                    rack: RackRef::Rack(voice_rack_id),
+                    link: link_id,
+                },
+                "LINK",
+            ),
+            (ParamRef::Macro { index: 0 }, EntityRef::Macro(0), "MACRO"),
+            (
+                ParamRef::Node {
+                    node: tr_node_id,
+                    param: NodeParam::Transpose,
+                },
+                EntityRef::Node(tr_node_id),
+                "NODE",
+            ),
+            (
+                ParamRef::Lane {
+                    lane: lane_id,
+                    slot: VoiceSlotParam::Dynamics,
+                },
+                EntityRef::Lane(lane_id),
+                "LANE",
+            ),
+            (
+                ParamRef::Placement {
+                    placement: pl_id,
+                    slot: VoiceSlotParam::Feel,
+                },
+                EntityRef::Placement(pl_id),
+                "PL",
+            ),
+            (
+                ParamRef::Song {
+                    slot: ConductorSlotParam::Tempo,
+                },
+                EntityRef::Song,
+                "SONG",
+            ),
+            (
+                ParamRef::Section {
+                    section: sec_id,
+                    slot: ConductorSlotParam::Feel,
+                },
+                EntityRef::Section(sec_id),
+                "SEC",
+            ),
+        ];
+
+        for (addr, expected_entity, expected_badge) in all_variants {
+            assert_eq!(addr.entity(), expected_entity);
+            assert_eq!(addr.badge(), expected_badge);
+            let spec = project
+                .param_spec(addr)
+                .unwrap_or_else(|| panic!("expected ParamSpec for {addr:?}"));
+            assert_eq!(spec.address, addr);
+            assert_eq!(spec.badge, expected_badge);
+            assert!(spec.min <= spec.max && spec.default_native.is_finite());
+            assert!(
+                (spec.min..=spec.max).contains(&spec.default_native),
+                "default {} outside {}..={} for {addr:?}",
+                spec.default_native,
+                spec.min,
+                spec.max
+            );
+            spec.validate_native(spec.default_native).unwrap();
+            let norm = spec.normalize(spec.default_native, 0).unwrap();
+            assert!((0.0..=1.0).contains(&norm));
+            let round = spec.denormalize(norm, 0).unwrap();
+            assert!(
+                (round - spec.default_native).abs() < 1e-2,
+                "normalize/denormalize drift for {addr:?}: {} vs {}",
+                round,
+                spec.default_native
+            );
+            let nudged = spec.nudge_native(spec.default_native, 1, false, &grooves);
+            assert!((spec.min..=spec.max).contains(&nudged));
+            assert!(!spec.units_hint.is_empty());
+            assert!(!project.entity_name(expected_entity).is_empty());
+            assert!(!project.param_label(addr).is_empty());
+            assert!(!project.param_target_label(addr).is_empty());
+            assert!(!spec.format(spec.default_native, 0, &grooves).is_empty());
+            assert!(!spec
+                .format_compact_dial(spec.default_native, 0, &grooves)
+                .is_empty());
+        }
+
+        // Native-direct compact dial readouts match rotary ring rules without string re-parsing.
+        assert_eq!(
+            ParamSpec::from_address(
+                ParamRef::Out {
+                    rack: RackRef::Master,
+                    param: OutParam::Pan
+                },
+                None,
+                None
+            )
+            .format_compact_dial(0.0, 0, &grooves),
+            "C"
+        );
+        assert_eq!(
+            ParamSpec::from_address(
+                ParamRef::Out {
+                    rack: RackRef::Master,
+                    param: OutParam::Gain
+                },
+                None,
+                None
+            )
+            .format_compact_dial(0.0, 0, &grooves),
+            "-inf"
+        );
+        assert_eq!(
+            ParamSpec::from_address(
+                ParamRef::Effect {
+                    device: fx_id,
+                    param: EffectParam::Cutoff
+                },
+                None,
+                None
+            )
+            .format_compact_dial(1_800.0, 0, &grooves),
+            "1.8k"
+        );
+        assert_eq!(
+            ParamSpec::from_address(
+                ParamRef::Effect {
+                    device: fx_id,
+                    param: EffectParam::Ratio
+                },
+                None,
+                None
+            )
+            .format_compact_dial(4.0, 0, &grooves),
+            "4:1"
+        );
+        assert_eq!(
+            ParamSpec::from_address(
+                ParamRef::Zone {
+                    rack: voice_rack_id,
+                    zone: zone_id,
+                    param: ZoneParam::RootMidi
+                },
+                None,
+                None
+            )
+            .format_compact_dial(60.0, 0, &grooves),
+            "C4"
+        );
+        assert_eq!(
+            ParamSpec::from_address(
+                ParamRef::Module {
+                    rack: voice_rack_id,
+                    zone: zone_id,
+                    module: module_id,
+                    param: ModuleParam::Bits
+                },
+                None,
+                None
+            )
+            .format_compact_dial(24.0, 0, &grooves),
+            "Off"
+        );
+    }
+
+    #[test]
+    fn canonical_midi_percent_feel_parsers_and_scoped_note_control_detection() {
+        use crate::material::{Node, NodeBody, Project, TransformOp};
+
+        assert_eq!(parse_midi_note("60").unwrap(), 60);
+        assert_eq!(parse_midi_note("C4").unwrap(), 60);
+        assert_eq!(parse_midi_note("F#3").unwrap(), 54);
+        assert_eq!(parse_midi_note("Bb2").unwrap(), 46);
+        assert!(parse_midi_note("128").is_err());
+        assert!(parse_midi_note("").is_err());
+        assert!(parse_midi_note("H4").is_err());
+
+        assert!((parse_percent_in("80", &(0.0..=2.0), "Dyn").unwrap() - 0.80).abs() < 1e-6);
+        assert!((parse_percent_in("150%", &(0.0..=2.0), "Dyn").unwrap() - 1.50).abs() < 1e-6);
+        assert!((parse_percent_in("1.5", &(0.0..=2.0), "Dyn").unwrap() - 1.50).abs() < 1e-6);
+        assert!(parse_percent_in("250%", &(0.0..=2.0), "Dyn").is_err());
+        assert_eq!(
+            ConductorSlotParam::Feel.parse_native("straight").unwrap(),
+            0.0
+        );
+        assert_eq!(VoiceSlotParam::Feel.parse_native("straight").unwrap(), 0.0);
+
+        // `Project::param_has_note_control` discovers per-note `TransformOp::Control`
+        // introduced strictly through a scoped section `node_overrides` entry.
+        let mut project = Project::demo();
+        let (lane, base_node) = project
+            .lanes
+            .iter()
+            .find_map(|lane| {
+                let base = lane.placements.first().map(|p| p.node)?;
+                let has_res = project
+                    .voice_rack(lane.rack)
+                    .and_then(crate::mixer::Rack::voice_patch)
+                    .is_some_and(|p| {
+                        p.zones[0]
+                            .modules
+                            .iter()
+                            .any(|m| m.kind.supports_param(ModuleParam::Resonance))
+                    });
+                has_res.then(|| (lane.clone(), base))
+            })
+            .unwrap();
+        let sec_idx = 0;
+        let voice_rack_id = lane.rack;
+        let patch = project
+            .voice_rack(voice_rack_id)
+            .unwrap()
+            .voice_patch()
+            .unwrap();
+        let zone_id = patch.zones[0].id;
+        let filter_mod_id = patch.zones[0]
+            .modules
+            .iter()
+            .find(|m| m.kind.supports_param(ModuleParam::Resonance))
+            .unwrap()
+            .id;
+        let res_addr = ParamRef::Module {
+            rack: voice_rack_id,
+            zone: zone_id,
+            module: filter_mod_id,
+            param: ModuleParam::Resonance,
+        };
+        assert!(!project.param_has_note_control(res_addr));
+
+        let curve_id = project.max_id() + 1;
+        let ctrl_id = curve_id + 1;
+        project.nodes.push(Node::named(
+            curve_id,
+            "ResCurve",
+            NodeBody::Values {
+                unit: crate::material::ValueUnit::Normalized,
+                period: 16,
+                mode: ValueMode::Hold,
+                points: vec![crate::material::ValuePoint {
+                    step: 0,
+                    value: 0.7,
+                }],
+            },
+        ));
+        project.nodes.push(Node::named(
+            ctrl_id,
+            "ResCtrl",
+            NodeBody::Apply {
+                op: TransformOp::Control {
+                    target: "res".into(),
+                },
+                bypassed: false,
+                main: base_node,
+                side: vec![curve_id],
+            },
+        ));
+        project.sections[sec_idx]
+            .node_overrides
+            .push((base_node, ctrl_id));
+        assert!(project.param_has_note_control(res_addr));
     }
 }

@@ -7,7 +7,7 @@ use cadence_core::material::{
     Boundary, Edit, EditTiming, Id, Launchable, Modulation, NodeBody, Project, MAX_LITERAL_STEPS,
 };
 use cadence_core::mixer::{LiveFlags, RackRef};
-use cadence_core::params::ParamAddress;
+use cadence_core::params::ParamRef;
 use cadence_core::runtime::MidiMessage;
 use std::sync::Arc;
 
@@ -402,7 +402,7 @@ impl App {
     /// and an armed take records it.
     pub(crate) fn set_live_value(
         &mut self,
-        target: ParamAddress,
+        target: ParamRef,
         value: Option<f32>,
         label: String,
     ) -> Result<Outcome> {
@@ -433,7 +433,7 @@ impl App {
     /// Ride or release any valid parameter address (Sound or Score, written or driven).
     pub(crate) fn apply_live_value(
         &mut self,
-        target: ParamAddress,
+        target: ParamRef,
         value: Option<f32>,
     ) -> Result<Outcome> {
         self.doc.project().validate_address(target)?;
@@ -461,7 +461,7 @@ impl App {
 
     /// Release every live value, returning each parameter to its written or driven value.
     pub(crate) fn release_live_values(&mut self) -> Result<Outcome> {
-        let targets: Vec<ParamAddress> = self
+        let targets: Vec<ParamRef> = self
             .live
             .live_values()
             .iter()
@@ -498,11 +498,7 @@ impl App {
     /// - If a `Modulation` curve drives `target` and `flatten`: removes the `Modulation`
     ///   and writes the live value as the target's constant.
     /// - Otherwise: writes the live value as the target's constant.
-    pub(crate) fn keep_live_value(
-        &mut self,
-        target: ParamAddress,
-        flatten: bool,
-    ) -> Result<Outcome> {
+    pub(crate) fn keep_live_value(&mut self, target: ParamRef, flatten: bool) -> Result<Outcome> {
         let value = self
             .live
             .live_value(target)
@@ -512,7 +508,7 @@ impl App {
 
     /// Keep all active live values into the document as one undoable edit, then release them.
     pub(crate) fn keep_all_live_values(&mut self, flatten: bool) -> Result<Outcome> {
-        let entries: Vec<(ParamAddress, f32)> = self.live.live_values().to_vec();
+        let entries: Vec<(ParamRef, f32)> = self.live.live_values().to_vec();
         if entries.is_empty() {
             self.status = "No live values to keep".into();
             return Ok(Outcome::default());
@@ -522,7 +518,7 @@ impl App {
 
     fn keep_live_value_entries(
         &mut self,
-        entries: Vec<(ParamAddress, f32)>,
+        entries: Vec<(ParamRef, f32)>,
         flatten: bool,
     ) -> Result<Outcome> {
         let song_step = if self.live.playing {
@@ -637,7 +633,7 @@ impl App {
                     }
                 }
                 match target {
-                    ParamAddress::Macro { index } => {
+                    ParamRef::Macro { index } => {
                         edits.push(Edit::SetMacroValue { index, value: norm });
                     }
                     other => {
@@ -681,7 +677,7 @@ impl App {
     }
 
     /// What drives `target` at the position being heard, or at the cursor when stopped.
-    pub(crate) fn driven_now(&self, target: ParamAddress) -> Option<crate::view::Driven> {
+    pub(crate) fn driven_now(&self, target: ParamRef) -> Option<crate::view::Driven> {
         let query_time = if self.live.playing {
             self.song_step_heard()
         } else {
@@ -691,7 +687,7 @@ impl App {
     }
 
     /// Set any valid parameter address live by hand: `name` is how the status line calls it.
-    pub(crate) fn ride(&mut self, target: ParamAddress, name: &str, value: f32) -> Result<Outcome> {
+    pub(crate) fn ride(&mut self, target: ParamRef, name: &str, value: f32) -> Result<Outcome> {
         self.doc.project().validate_address(target)?;
         let formatted = self.format_param_normalized_value(target, value);
         let label = match self.driven_now(target) {
@@ -708,7 +704,7 @@ impl App {
     /// value, or written value), using parameter-native fine/coarse increments.
     pub(crate) fn nudge_live_value(
         &mut self,
-        target: ParamAddress,
+        target: ParamRef,
         name: &str,
         direction: i8,
         coarse: bool,
@@ -729,7 +725,7 @@ impl App {
     /// caller's reset means what it meant before.
     pub(crate) fn release_live_value(
         &mut self,
-        target: ParamAddress,
+        target: ParamRef,
         name: &str,
     ) -> Result<Option<Outcome>> {
         if self.live.live_value(target).is_none() {
@@ -1781,7 +1777,7 @@ mod tests {
     use crate::view::DeckView;
     use crate::DeckKind;
     use cadence_core::material::{NodeType, ValueUnit};
-    use cadence_core::params::{ConductorSlotParam, ParamAddress, VoiceSlotParam};
+    use cadence_core::params::{ConductorSlotParam, ParamRef, VoiceSlotParam};
     use cadence_core::runtime::AudioSnapshot;
 
     fn demo_norm_values_node(project: &Project) -> Id {
@@ -1794,7 +1790,7 @@ mod tests {
     }
 
     /// The demo with M1 bound to the Saw's cutoff and driven by the demo's contour curve.
-    fn app_with_a_driven_macro() -> (App, ParamAddress) {
+    fn app_with_a_driven_macro() -> (App, ParamRef) {
         use cadence_core::rack::{ModuleKind, ModuleParam};
 
         let mut app = App::new_in_memory(Project::demo(), "live-values.json".into()).unwrap();
@@ -1816,7 +1812,7 @@ mod tests {
         let curve_id = demo_norm_values_node(app.project());
         app.apply(Action::BindMacro {
             index: 0,
-            target: ParamAddress::Module {
+            target: ParamRef::Module {
                 rack: saw_id,
                 zone: zone_id,
                 module: filter_mod_id,
@@ -1826,7 +1822,7 @@ mod tests {
             max: 1.0,
         })
         .unwrap();
-        let target = ParamAddress::Macro { index: 0 };
+        let target = ParamRef::Macro { index: 0 };
         app.apply(Action::AddModulation {
             name: "Sweep".into(),
             target,
@@ -1963,11 +1959,11 @@ mod tests {
 
         // Score addresses (Song feel, Lane transpose) can also be ridden live and kept.
         let lane0 = app.project().lanes[0].id;
-        let lane_tr = ParamAddress::Lane {
+        let lane_tr = ParamRef::Lane {
             lane: lane0,
             slot: VoiceSlotParam::Transpose,
         };
-        let song_feel = ParamAddress::Song {
+        let song_feel = ParamRef::Song {
             slot: ConductorSlotParam::Feel,
         };
         let rev = app.revision();
@@ -1995,7 +1991,7 @@ mod tests {
         // Missing entities are rejected cleanly.
         assert!(app
             .apply(Action::LiveValue {
-                target: ParamAddress::Macro { index: 5 },
+                target: ParamRef::Macro { index: 5 },
                 value: Some(0.5),
             })
             .is_err());
@@ -2007,7 +2003,7 @@ mod tests {
         let mut app = App::new_in_memory(Project::demo(), "live-values.json".into()).unwrap();
         let rack = app.project().racks[0].clone();
         let curve_id = demo_norm_values_node(app.project());
-        let address = ParamAddress::Out {
+        let address = ParamRef::Out {
             rack: RackRef::Rack(rack.id),
             param: OutParam::Pan,
         };
@@ -2046,7 +2042,7 @@ mod tests {
             .contains(&"LIVE".to_string()));
 
         // A rack's out gain curve scales its fader, so the fader stays an ordinary edit.
-        let gain = ParamAddress::Out {
+        let gain = ParamRef::Out {
             rack: RackRef::Rack(app.project().racks[0].id),
             param: OutParam::Gain,
         };

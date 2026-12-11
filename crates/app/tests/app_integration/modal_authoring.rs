@@ -8,7 +8,7 @@ use cadence_core::{
     material::{Edit, NodeBody, PhaseMode, TransformOp, ValuePoint, ValueUnit, VoiceSlots},
     mixer::{OutParam, RackRef},
     music::NoteEvent,
-    params::{ParamAddress, ValueMode},
+    params::{ParamRef, ValueMode},
     rack::RackTemplate,
 };
 
@@ -463,7 +463,7 @@ fn mixer_fader_and_detail_channel_nudge_headroom_and_param_db_parsing() {
         .position(|c| {
             matches!(
                 c.target,
-                cadence_app::ControlTarget::Param(ParamAddress::Out {
+                cadence_app::ControlTarget::Param(ParamRef::Out {
                     rack: r,
                     param: OutParam::Gain,
                 }) if r == rack
@@ -616,7 +616,7 @@ fn stop_clears_pending_counts_and_consumed_motion_status_is_current() {
     let rack = RackRef::Rack(a.project().racks[0].id);
     for home in [true, false] {
         a.apply(Action::SetParam {
-            address: ParamAddress::Out {
+            address: ParamRef::Out {
                 rack,
                 param: OutParam::Gain,
             },

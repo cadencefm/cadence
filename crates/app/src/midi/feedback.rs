@@ -19,7 +19,7 @@ const NOTE_PAD_COLORS: [(u8, u8, u8); 8] = [
 
 impl App {
     /// Short inline badge text (`CC 74`, `M1·CC86`, etc.) for a parameter control row.
-    pub fn midi_badge_for_param(&self, address: ParamAddress) -> Option<String> {
+    pub fn midi_badge_for_param(&self, address: ParamRef) -> Option<String> {
         let effective = self.effective_midi_mappings();
         // Direct explicit mapping wins.
         if let Some((m, _)) = effective
@@ -93,13 +93,13 @@ impl App {
     }
 
     /// Resolve up to 8 smart macro parameter targets for the user's current musical focus.
-    pub fn focused_macro_targets(&self) -> Vec<(String, ParamAddress)> {
+    pub fn focused_macro_targets(&self) -> Vec<(String, ParamRef)> {
         // 0. If Song Properties is open, expose Song Conductor Tempo & Feel.
         if self.overlays.song_props().is_some() {
             return ConductorSlotParam::ALL
                 .iter()
                 .map(|&slot| {
-                    let addr = ParamAddress::Song { slot };
+                    let addr = ParamRef::Song { slot };
                     (self.param_label(addr), addr)
                 })
                 .collect();
@@ -119,12 +119,12 @@ impl App {
             if let Detail::Rack(RackRef::Rack(rack_id)) = self.detail {
                 if self.rack_ui_for(rack_id).tab == RackTab::Patchbay {
                     if let Some(zone) = self.active_rack_zone(rack_id) {
-                        let out: Vec<(String, ParamAddress)> = zone
+                        let out: Vec<(String, ParamRef)> = zone
                             .cables
                             .iter()
                             .take(8)
                             .map(|c| {
-                                let addr = ParamAddress::Cable {
+                                let addr = ParamRef::Cable {
                                     rack: rack_id,
                                     zone: zone.id,
                                     cable: c.id,
@@ -144,17 +144,11 @@ impl App {
                     ControlTarget::Param(addr)
                     | ControlTarget::SectionValue { address: addr, .. }
                     | ControlTarget::InstanceValue { address: addr, .. } => Some((c.label, addr)),
-                    ControlTarget::SongFeel => {
-                        let addr = ParamAddress::Song {
-                            slot: ConductorSlotParam::Feel,
-                        };
-                        Some((self.param_label(addr), addr))
-                    }
                     ControlTarget::Chain { node, .. } => self
                         .node(node)
                         .and_then(|n| n.body.primary_node_param())
                         .map(|param| {
-                            let addr = ParamAddress::Node { node, param };
+                            let addr = ParamRef::Node { node, param };
                             (self.param_label(addr), addr)
                         }),
                     _ => None,
@@ -186,13 +180,13 @@ impl App {
         };
         if let Some(node_id) = focused_node_id {
             if let Some(node) = self.node(node_id) {
-                let out: Vec<(String, ParamAddress)> = node
+                let out: Vec<(String, ParamRef)> = node
                     .body
                     .supported_params()
                     .iter()
                     .take(8)
                     .map(|&param| {
-                        let addr = ParamAddress::Node {
+                        let addr = ParamRef::Node {
                             node: node_id,
                             param,
                         };
@@ -212,21 +206,21 @@ impl App {
             let rack_name = self.rack_name(rack).to_string();
             out.push((
                 format!("{rack_name} Gain"),
-                ParamAddress::Out {
+                ParamRef::Out {
                     rack,
                     param: OutParam::Gain,
                 },
             ));
             out.push((
                 format!("{rack_name} Pan"),
-                ParamAddress::Out {
+                ParamRef::Out {
                     rack,
                     param: OutParam::Pan,
                 },
             ));
             if let RackRef::Rack(id) = rack {
                 for (target, _) in self.rack_send_targets(id) {
-                    let addr = ParamAddress::Send { rack, target };
+                    let addr = ParamRef::Send { rack, target };
                     if addr.is_automatable() {
                         out.push((
                             format!(
@@ -243,7 +237,7 @@ impl App {
             }
             for dev in self.rack_chain(rack) {
                 for &param in dev.params() {
-                    let addr = ParamAddress::Effect {
+                    let addr = ParamRef::Effect {
                         device: dev.id,
                         param,
                     };
@@ -284,12 +278,12 @@ impl App {
             InstrumentParam::Zone { param, .. } => !param.is_discrete(),
             InstrumentParam::Rack { .. } | InstrumentParam::Cable { .. } => true,
         };
-        let mut out: Vec<(String, ParamAddress)> = Vec::new();
+        let mut out: Vec<(String, ParamRef)> = Vec::new();
         // Prefer continuous performance pins first so hardware rotary knobs sweep smoothly
         // (e.g. Cutoff, Resonance, Env Mod, Drive, ADSR) instead of snapping enum selectors.
         for pin in &voice.panel_pins {
             if voice.supports_automatable_param(pin.target) && is_continuous(pin.target) {
-                let addr = ParamAddress::from_voice(id, pin.target);
+                let addr = ParamRef::from_voice(id, pin.target);
                 out.push((format!("{} · {}", rack_obj.name, pin.display_label()), addr));
                 if out.len() >= 8 {
                     return out;
@@ -305,7 +299,7 @@ impl App {
                         param,
                     };
                     if voice.supports_automatable_param(ip) && !param.is_discrete() {
-                        let addr = ParamAddress::from_voice(id, ip);
+                        let addr = ParamRef::from_voice(id, ip);
                         if !out.iter().any(|(_, a)| *a == addr) {
                             out.push((
                                 format!("{} · {} {}", rack_obj.name, m.name, param.label()),
@@ -320,7 +314,7 @@ impl App {
             }
         }
         for param in RackParam::ALL {
-            let addr = ParamAddress::Rack { rack: id, param };
+            let addr = ParamRef::Rack { rack: id, param };
             if !out.iter().any(|(_, a)| *a == addr) {
                 out.push((format!("{} · {}", rack_obj.name, param.label()), addr));
                 if out.len() >= 8 {
@@ -330,7 +324,7 @@ impl App {
         }
         for pin in &voice.panel_pins {
             if voice.supports_automatable_param(pin.target) {
-                let addr = ParamAddress::from_voice(id, pin.target);
+                let addr = ParamRef::from_voice(id, pin.target);
                 if !out.iter().any(|(_, a)| *a == addr) {
                     out.push((format!("{} · {}", rack_obj.name, pin.display_label()), addr));
                     if out.len() >= 8 {
@@ -342,19 +336,18 @@ impl App {
         out
     }
 
-    /// Resolve the `ParamAddress` for a `MidiTarget` (direct Param, FocusedMacro, or LaneGain).
-    pub(crate) fn resolve_target_param(&self, target: MidiTarget) -> Option<ParamAddress> {
+    /// Resolve the `ParamRef` for a `MidiTarget` (direct Param, FocusedMacro, or LaneGain).
+    pub(crate) fn resolve_target_param(&self, target: MidiTarget) -> Option<ParamRef> {
         match target {
             MidiTarget::Param { address } => Some(address),
             MidiTarget::FocusedMacro { slot } => {
                 self.focused_macro_targets().get(slot).map(|(_, a)| *a)
             }
             MidiTarget::LaneGain { lane_index } => {
-                self.lane_rack_ref(lane_index)
-                    .map(|rack| ParamAddress::Out {
-                        rack,
-                        param: OutParam::Gain,
-                    })
+                self.lane_rack_ref(lane_index).map(|rack| ParamRef::Out {
+                    rack,
+                    param: OutParam::Gain,
+                })
             }
             _ => None,
         }

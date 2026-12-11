@@ -18,7 +18,7 @@ use cadence_core::mixer::{
     EffectDevice, EffectKind, EffectParam, EqPatch, FilterPatch, OutParam, RackRef, RackRole,
 };
 use cadence_core::music::NoteEvent;
-use cadence_core::params::{ParamAddress, ValueMode};
+use cadence_core::params::{ParamRef, ValueMode};
 use cadence_core::rack::{
     EnvModule, FilterMode, FilterModule, InPort, LfoModule, ModuleKind, ModuleParam, OutModule,
     PatchCable, RackModule, RackPatch, RackZone, SampleLoopMode, VcoModule, VoiceSettings,
@@ -865,13 +865,13 @@ fn rack_tabs_module_pills_patchbay_double_click_magnetic_cable_and_filter_drag()
     let (frame, dl) = render_frame(&app);
     assert_eq!(active_rack(&frame), (RackTab::Panel, Some(2)));
 
-    let cutoff_addr = ParamAddress::Module {
+    let cutoff_addr = ParamRef::Module {
         rack: rack_id,
         zone: 1,
         module: 2,
         param: ModuleParam::Cutoff,
     };
-    let reso_addr = ParamAddress::Module {
+    let reso_addr = ParamRef::Module {
         rack: rack_id,
         zone: 1,
         module: 2,
@@ -1006,11 +1006,11 @@ fn effect_eq_mid_2d_handle_filter_handle_and_bypass_dispatch() {
     // 1. Studio EQ Mid 2D handle atomic drag + single Undo + Bypass toggle.
     app.open_effect(eq_id).unwrap();
     let (frame, dl) = render_frame(&app);
-    let mid_freq = ParamAddress::Effect {
+    let mid_freq = ParamRef::Effect {
         device: eq_id,
         param: EffectParam::MidFreq,
     };
-    let mid_gain = ParamAddress::Effect {
+    let mid_gain = ParamRef::Effect {
         device: eq_id,
         param: EffectParam::Mid,
     };
@@ -1049,11 +1049,11 @@ fn effect_eq_mid_2d_handle_filter_handle_and_bypass_dispatch() {
     // 2. Filter cutoff 2D handle drag + single Undo.
     app.open_effect(filter_id).unwrap();
     let (frame, dl) = render_frame(&app);
-    let f_cut = ParamAddress::Effect {
+    let f_cut = ParamRef::Effect {
         device: filter_id,
         param: EffectParam::Cutoff,
     };
-    let f_res = ParamAddress::Effect {
+    let f_res = ParamRef::Effect {
         device: filter_id,
         param: EffectParam::Resonance,
     };
@@ -1144,7 +1144,7 @@ fn mixer_strip_fader_shift_precision_pan_mute_solo_and_detail_row_dispatch() {
     );
 
     // 2. Vertical fader drag (coarse vs Shift fine precision) with single-Undo coalescing.
-    let gain_addr = ParamAddress::Out {
+    let gain_addr = ParamRef::Out {
         rack: ch0,
         param: OutParam::Gain,
     };
@@ -1191,7 +1191,7 @@ fn mixer_strip_fader_shift_precision_pan_mute_solo_and_detail_row_dispatch() {
     app.apply(Action::Undo).unwrap();
 
     // 3. Pan drag right updates pan and coalesces into single Undo.
-    let pan_addr = ParamAddress::Out {
+    let pan_addr = ParamRef::Out {
         rack: ch0,
         param: OutParam::Pan,
     };
@@ -1277,7 +1277,7 @@ fn mixer_strip_fader_shift_precision_pan_mute_solo_and_detail_row_dispatch() {
                 .filter(|_| c.normalized.is_some())
                 .map(|a| (idx, a))
         })
-        .expect("draggable Effect ControlView with ParamAddress");
+        .expect("draggable Effect ControlView with ParamRef");
     let ctrl_before = app.read_param_normalized(ctrl_addr).unwrap();
     let ctrl_res = drag_target(
         &mut ctrl,
@@ -1465,10 +1465,10 @@ fn bank_launch_macros_dial_and_signal_graph_cable_and_zoom_dispatch() {
     );
 
     // 2. Macros dial drag with single-Undo coalescing.
-    let macro_addr = ParamAddress::Macro { index: 0 };
+    let macro_addr = ParamRef::Macro { index: 0 };
     app.apply(Action::BindMacro {
         index: 0,
-        target: ParamAddress::Out {
+        target: ParamRef::Out {
             rack: RackRef::Master,
             param: OutParam::Gain,
         },
@@ -1722,7 +1722,7 @@ fn right_click_mixer_radial_petal_drag_scrubs_fader_with_single_undo_and_crown_p
 
     let ch_id = app.project().racks[0].id;
     let ch = RackRef::Rack(ch_id);
-    let gain_addr = ParamAddress::Out {
+    let gain_addr = ParamRef::Out {
         rack: ch,
         param: OutParam::Gain,
     };
@@ -2094,7 +2094,7 @@ fn rack_quick_module_cards_header_focus_direct_2d_handle_drag_and_effect_semanti
     );
 
     let zone_id = app.voice_patch(rack_id).unwrap().zones[0].id;
-    let cutoff_addr = ParamAddress::from_voice(
+    let cutoff_addr = ParamRef::from_voice(
         rack_id,
         cadence_core::params::InstrumentParam::Module {
             zone: zone_id,
@@ -2447,7 +2447,7 @@ fn dwell_free_radial_center_cancel_subring_center_back_right_click_pop_and_sculp
     let mut app = demo_app("dwell_free_radial_mechanics");
     app.open_deck(DeckKind::Mixer).unwrap();
     let ch0 = RackRef::Rack(app.project().racks[0].id);
-    let gain_addr = ParamAddress::Out {
+    let gain_addr = ParamRef::Out {
         rack: ch0,
         param: OutParam::Gain,
     };
@@ -2743,7 +2743,7 @@ fn shift_drag_marquee_overlay_multi_note_and_multi_placement_drag_and_alt_duplic
     };
     let dial_addr = iv_controls[ctrl_idx]
         .address
-        .expect("ParamAddress on continuous Rack dial");
+        .expect("ParamRef on continuous Rack dial");
     app.apply_pointer_op(PointerOp::SetParamNormalized {
         address: dial_addr,
         norm: 0.5,
@@ -2960,7 +2960,7 @@ fn discrete_switch_single_click_folded_lane_group_drag_rigid_note_clamp_ghosts_a
         ..PointerMods::default()
     };
 
-    // 1. Single-clicking a discrete `ParamAddress` switch (`Waveform` on VCO) steps cleanly on EVERY click
+    // 1. Single-clicking a discrete `ParamRef` switch (`Waveform` on VCO) steps cleanly on EVERY click
     //    (even rapid consecutive clicks within double-click window without hijacking into ValueInput!).
     let rack_id = app.project().voice_racks().next().unwrap().id;
     app.open_rack(RackRef::Rack(rack_id)).unwrap();
@@ -2979,7 +2979,7 @@ fn discrete_switch_single_click_folded_lane_group_drag_rigid_note_clamp_ghosts_a
         .controls
         .iter()
         .find(|c| c.discrete && c.steppable && c.address.is_some())
-        .expect("discrete steppable ParamAddress switch on focused Rack module");
+        .expect("discrete steppable ParamRef switch on focused Rack module");
     let wave_addr = wave_ctrl.address.unwrap();
     let wave_idx = wave_ctrl.control_index;
     let wave_norm0 = app.read_param_normalized(wave_addr).unwrap();
@@ -3013,7 +3013,7 @@ fn discrete_switch_single_click_folded_lane_group_drag_rigid_note_clamp_ghosts_a
     let wave_norm1 = app.read_param_normalized(wave_addr).unwrap();
     assert!(
         (wave_norm1 - wave_norm0).abs() > 1e-4,
-        "single Left-Click on discrete ParamAddress switch must step immediately"
+        "single Left-Click on discrete ParamRef switch must step immediately"
     );
     // Rapid second click 60ms later must keep stepping rather than opening ValueInput!
     let (f_vco2, dl_vco2) = render_frame(&app);

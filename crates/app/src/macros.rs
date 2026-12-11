@@ -44,7 +44,7 @@ impl App {
             .map_or_else(|| MacroControl::default_name(index), |m| m.name.clone());
         // The written value of a macro that a curve drives is not what is heard: say so.
         let slot = usize::from(index) + 1;
-        let label = match self.driven_now(ParamAddress::Macro { index }) {
+        let label = match self.driven_now(ParamRef::Macro { index }) {
             Some(driven) => format!(
                 "M{slot} {name} written as {:.0}% · {} plays over it (e rides it live)",
                 value * 100.0,
@@ -69,7 +69,7 @@ impl App {
         value: f32,
         coalesce: bool,
     ) -> Result<Outcome> {
-        let target = ParamAddress::Macro { index };
+        let target = ParamRef::Macro { index };
         if !self.doc.project().is_driven(target) && self.live.live_value(target).is_none() {
             return self.commit_macro_value(index, value, coalesce);
         }
@@ -88,7 +88,7 @@ impl App {
     /// Where Project Macro `index` is now: where it is live or driven to if active/driven,
     /// otherwise its written value.
     pub(crate) fn macro_position(&self, index: u8) -> f32 {
-        let target = ParamAddress::Macro { index };
+        let target = ParamRef::Macro { index };
         self.live
             .live_value(target)
             .or_else(|| self.driven_now(target).map(|driven| driven.value))
@@ -117,7 +117,7 @@ impl App {
     pub(super) fn apply_bind_macro(
         &mut self,
         index: u8,
-        target: ParamAddress,
+        target: ParamRef,
         min: f32,
         max: f32,
     ) -> Result<Outcome> {
@@ -128,7 +128,7 @@ impl App {
         let binding = MacroBinding::new(target, min, max);
         binding.validate()?;
         ensure!(
-            !matches!(target, ParamAddress::Macro { .. }),
+            !matches!(target, ParamRef::Macro { .. }),
             "Macro {} cannot bind to another Macro",
             usize::from(index) + 1
         );
@@ -220,7 +220,7 @@ impl App {
             return Ok(Outcome::default());
         }
         let project = self.doc.project();
-        let target = ParamAddress::Macro { index };
+        let target = ParamRef::Macro { index };
         let mut edits: Vec<Edit> = project
             .modulations
             .iter()
@@ -260,7 +260,7 @@ impl App {
     }
 
     /// Whether any Project Macro currently binds `address`.
-    pub fn param_is_macro_bound(&self, address: ParamAddress) -> bool {
+    pub fn param_is_macro_bound(&self, address: ParamRef) -> bool {
         self.doc
             .project()
             .macros
@@ -382,7 +382,7 @@ impl App {
             None => {
                 let name = format!("M{}", usize::from(slot) + 1);
                 if let Some(released) =
-                    self.release_live_value(ParamAddress::Macro { index: slot }, &name)?
+                    self.release_live_value(ParamRef::Macro { index: slot }, &name)?
                 {
                     return Ok(released);
                 }
@@ -433,7 +433,7 @@ impl App {
                 }
             }
             // What is heard: a live value, the curve's value now, or the written value.
-            let target = ParamAddress::Macro { index };
+            let target = ParamRef::Macro { index };
             let position = match self.driven_now(target) {
                 Some(driven) if driven.live => format!(
                     "live {:.0}% over {} · 0 releases",

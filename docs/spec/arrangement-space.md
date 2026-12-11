@@ -193,7 +193,7 @@ struct Section {
     name: String,
     length_steps: u32,
     conductor: ConductorSlots,
-    values: Vec<(ParamAddress, f32)>,
+    values: Vec<(ParamRef, f32)>,
     items: Vec<Item>,
 }
 
@@ -202,7 +202,7 @@ struct SectionInstance {
     section: Id,
     start_step: u32,
     conductor: ConductorSlots,
-    values: Vec<(ParamAddress, f32)>,
+    values: Vec<(ParamRef, f32)>,
     overrides: Vec<Item>,
 }
 
@@ -406,7 +406,7 @@ Every authoring and performance move reduces to this core vocabulary, exposed un
 | Silence | Place `Item::Silence` on a section or instance sheet to cover lower sheets on that lane |
 | Wrap, unwrap | Insert or remove a `TransformOp` stage in a placement's chain |
 | Bypass, reorder | Toggle `Apply.bypassed` without removing a stage, or move stages within a chain |
-| Set | Write a parameter or context slot via `ParamAddress` |
+| Set | Write a parameter or context slot via `ParamRef` |
 | Point | Redirect what a placement, transform input, harmony slot, modulation, or filter envelope points at |
 | Name | Assign or clear a node's optional `name` |
 | Vary, detach | Create a `Variation` following a base node, or materialize an independent copy |
@@ -526,4 +526,4 @@ In sections
 - The pad and arp live on the Song sheet so sections do not restate them; Build silences Chords on its last bar via `Item::Silence`.
 - The kit is seven lanes sharing one Rack instrument, folding cleanly into one row in Arrange.
 - The bass is degree `1` on a rhythm node, following the active harmony automatically by context.
-- "Arp rate `2`" in the second Build is a pinned `SectionInstance.values` entry targeting `ParamAddress::Node { node, param: NodeParam::ArpRate }`.
+- "Arp rate `2`" in the second Build is a pinned `SectionInstance.values` entry targeting `ParamRef::Node { node, param: NodeParam::ArpRate }`.

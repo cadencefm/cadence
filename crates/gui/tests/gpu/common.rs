@@ -7,7 +7,7 @@ use cadence_core::material::{
 };
 use cadence_core::mixer::{EffectDevice, OutParam, Rack, RackRef, RackRole, RackSend};
 use cadence_core::music::{named_scale, parse_root_midi, NoteEvent};
-use cadence_core::params::{InstrumentParam, ParamAddress, ValueMode};
+use cadence_core::params::{InstrumentParam, ParamRef, ValueMode};
 use cadence_core::rack::RackPatch;
 use cadence_core::runtime::{AudioSnapshot, RackMeter};
 use cadence_core::sampler::{write_wav_with_metadata, SampleMetadata};
@@ -253,7 +253,7 @@ pub fn build_showcase_project() -> (Project, PathBuf) {
     let lead_rack_id = project.racks[0].id;
     let lead_patch = project.voice_patch(lead_rack_id).expect("lead voice patch");
     let lead_cutoff = InstrumentParam::parse_for_rack("cutoff", lead_patch, true)
-        .map(|p| ParamAddress::from_voice(lead_rack_id, p));
+        .map(|p| ParamRef::from_voice(lead_rack_id, p));
 
     let intro_id = alloc();
     let verse_id = alloc();
@@ -308,7 +308,7 @@ pub fn build_showcase_project() -> (Project, PathBuf) {
             name: "Lead Bite".into(),
             value: 0.42,
             bindings: vec![MacroBinding {
-                target: ParamAddress::from_voice(lead_rack_id, res),
+                target: ParamRef::from_voice(lead_rack_id, res),
                 min: 0.10,
                 max: 0.78,
             }],
@@ -422,8 +422,8 @@ pub fn reset_chains_and_out_gain_automation(project: &mut Project) {
     project.modulations.retain(|m| {
         !matches!(
             m.target,
-            ParamAddress::Effect { .. }
-                | ParamAddress::Out {
+            ParamRef::Effect { .. }
+                | ParamRef::Out {
                     param: OutParam::Gain,
                     ..
                 }
@@ -433,8 +433,8 @@ pub fn reset_chains_and_out_gain_automation(project: &mut Project) {
         mac.bindings.retain(|b| {
             !matches!(
                 b.target,
-                ParamAddress::Effect { .. }
-                    | ParamAddress::Out {
+                ParamRef::Effect { .. }
+                    | ParamRef::Out {
                         param: OutParam::Gain,
                         ..
                     }
@@ -546,7 +546,7 @@ pub fn section_id_named(app: &App, name: &str) -> Id {
 }
 
 /// Resolve an automatable Voice Rack parameter address by rack and parameter name.
-pub fn voice_param_addr(app: &App, rack_name: &str, param_name: &str) -> ParamAddress {
+pub fn voice_param_addr(app: &App, rack_name: &str, param_name: &str) -> ParamRef {
     let rack = app
         .project()
         .voice_racks()
@@ -555,7 +555,7 @@ pub fn voice_param_addr(app: &App, rack_name: &str, param_name: &str) -> ParamAd
     let patch = rack.voice.as_ref().expect("voice patch present");
     let param = InstrumentParam::parse_for_rack(param_name, patch, true)
         .unwrap_or_else(|| panic!("automatable parameter '{param_name}' missing on '{rack_name}'"));
-    ParamAddress::from_voice(rack.id, param)
+    ParamRef::from_voice(rack.id, param)
 }
 
 #[test]
@@ -614,7 +614,7 @@ fn fixture_normalization_survives_max_fx_budget_and_conflicting_gain_automation(
         id: next_id,
         name: "Packed Dev Mod".into(),
         node: node_id,
-        target: ParamAddress::Effect {
+        target: ParamRef::Effect {
             device: packed_dev_id,
             param: EffectParam::Low,
         },
@@ -624,7 +624,7 @@ fn fixture_normalization_survives_max_fx_budget_and_conflicting_gain_automation(
         id: next_id,
         name: "Conflicting R0 Gain".into(),
         node: node_id,
-        target: ParamAddress::Out {
+        target: ParamRef::Out {
             rack: RackRef::Rack(r0_id),
             param: OutParam::Gain,
         },
@@ -636,7 +636,7 @@ fn fixture_normalization_survives_max_fx_budget_and_conflicting_gain_automation(
         value: 0.5,
         bindings: vec![
             MacroBinding {
-                target: ParamAddress::Effect {
+                target: ParamRef::Effect {
                     device: packed_dev_id,
                     param: EffectParam::Low,
                 },
@@ -644,7 +644,7 @@ fn fixture_normalization_survives_max_fx_budget_and_conflicting_gain_automation(
                 max: 0.8,
             },
             MacroBinding {
-                target: ParamAddress::Out {
+                target: ParamRef::Out {
                     rack: RackRef::Rack(r0_id),
                     param: OutParam::Gain,
                 },
@@ -694,7 +694,7 @@ fn fixture_normalization_survives_max_fx_budget_and_conflicting_gain_automation(
         .expect("normalized fixture must validate after pushing dedicated test FX");
     assert!(project.modulations.iter().all(|m| !matches!(
         m.target,
-        ParamAddress::Out {
+        ParamRef::Out {
             param: OutParam::Gain,
             ..
         }

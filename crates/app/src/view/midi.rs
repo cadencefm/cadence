@@ -7,7 +7,7 @@ use crate::midi::MidiDeckRow;
 use crate::{App, MidiLogEntry};
 use cadence_core::midi_map::{MidiSource, MidiTarget};
 use cadence_core::mixer::OutParam;
-use cadence_core::params::ParamAddress;
+use cadence_core::params::ParamRef;
 use cadence_core::runtime::{
     default_auto_buffer_frames, AudioInputStatus, AudioSnapshot, AudioStreamStatus, CapturePhase,
     InputMonitorMode,
@@ -233,11 +233,11 @@ impl AudioDeckView {
 impl App {
     fn resolve_midi_live_param_norm(
         &self,
-        address: ParamAddress,
+        address: ParamRef,
         query_time: f64,
         cache: &mut LiveParamCache,
     ) -> (Option<f32>, bool) {
-        if let ParamAddress::Out {
+        if let ParamRef::Out {
             rack,
             param: OutParam::Gain,
         } = address

@@ -9,7 +9,7 @@ use crate::material::{
     Audition, Boundary, Edit, Id, Launchable, LiveFlags, LiveSegment, Override, Project,
     LIVE_RING_STEPS,
 };
-use crate::params::ParamAddress;
+use crate::params::ParamRef;
 use crate::rack::RackPatch;
 use crate::score::ScoreWindow;
 use crate::timeline::{Segment, Timeline};
@@ -42,7 +42,7 @@ pub enum Change {
     /// A live value for any valid parameter address, heard in place of its written or
     /// driven value, or its release back to written/driven state when `value` is `None`.
     LiveValue {
-        target: ParamAddress,
+        target: ParamRef,
         value: Option<f32>,
     },
 }
@@ -112,7 +112,7 @@ pub struct PerformanceState {
     pub active: Vec<Override>,
     pub timeline: Option<Segment>,
     /// Live values overriding any valid address (sound or score, written or driven).
-    pub live_values: Vec<(ParamAddress, f32)>,
+    pub live_values: Vec<(ParamRef, f32)>,
 }
 
 impl PerformanceState {
@@ -479,7 +479,7 @@ impl Performance {
     }
 
     /// The live value of `target`, if it has one.
-    pub fn live_value(&self, target: ParamAddress) -> Option<f32> {
+    pub fn live_value(&self, target: ParamRef) -> Option<f32> {
         self.state
             .live_values
             .iter()
@@ -488,7 +488,7 @@ impl Performance {
     }
 
     /// Every live value now heard.
-    pub fn live_values(&self) -> &[(ParamAddress, f32)] {
+    pub fn live_values(&self) -> &[(ParamRef, f32)] {
         &self.state.live_values
     }
 
@@ -496,7 +496,7 @@ impl Performance {
     /// once rather than on a boundary: it is a hand on a control, not a musical event.
     pub fn set_live_value(
         &mut self,
-        target: ParamAddress,
+        target: ParamRef,
         value: Option<f32>,
         label: String,
     ) -> Landed {
@@ -689,18 +689,18 @@ mod tests {
         let project = Project::demo();
         let mut perf = Performance::new(&project);
 
-        let sound_addr = ParamAddress::Rack {
+        let sound_addr = ParamRef::Rack {
             rack: project.racks[0].id,
             param: RackParam::Cutoff,
         };
-        let score_lane_addr = ParamAddress::Lane {
+        let score_lane_addr = ParamRef::Lane {
             lane: project.lanes[0].id,
             slot: VoiceSlotParam::Dynamics,
         };
-        let score_song_addr = ParamAddress::Song {
+        let score_song_addr = ParamRef::Song {
             slot: ConductorSlotParam::Feel,
         };
-        let removed_lane_addr = ParamAddress::Lane {
+        let removed_lane_addr = ParamRef::Lane {
             lane: project.lanes[2].id,
             slot: VoiceSlotParam::Transpose,
         };

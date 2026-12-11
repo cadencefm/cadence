@@ -1909,7 +1909,7 @@ mod tests {
                 .map(|i| (RackRef::Rack((i + 10) as u64), 0.25))
                 .collect(),
             send_addresses: (0..sends)
-                .map(|i| cadence_core::params::ParamAddress::Send {
+                .map(|i| cadence_core::params::ParamRef::Send {
                     rack: RackRef::Rack(1),
                     target: (i + 10) as u64,
                 })

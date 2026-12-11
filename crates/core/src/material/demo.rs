@@ -2,11 +2,11 @@
 
 use super::{
     Lane, Launchable, LiveTiming, Modulation, Node, NodeBody, Placement, Project, Section,
-    SectionInstance, TransformOp, ValuePoint, ValueUnit, VERSION,
+    SectionInstance, TransformOp, ValuePoint, ValueUnit, DEFAULT_PROJECT_BPM, VERSION,
 };
 use crate::mixer::{Duck, EffectDevice, OutParam, Rack, RackRef, RackSend};
 use crate::music::{EndRule, NoteEvent, TimeSignature};
-use crate::params::{ParamAddress, ValueMode};
+use crate::params::{ParamRef, ValueMode};
 use crate::rack::RackPatch;
 
 impl Project {
@@ -14,7 +14,7 @@ impl Project {
         Self {
             version: VERSION,
             title: "Untitled".into(),
-            bpm: 128.0,
+            bpm: DEFAULT_PROJECT_BPM,
             time_signature: TimeSignature::COMMON,
             root_midi: 62,
             scale: vec![0, 2, 3, 5, 7, 8, 10],
@@ -38,12 +38,12 @@ impl Project {
 
     /// Empty project pre-populated with user preferences (`default_bpm`, `default_root_midi`, `default_scale`).
     pub fn empty_with_config(config: &crate::config::UserConfig) -> Self {
-        use crate::config::{
-            MAX_DEFAULT_BPM, MAX_DEFAULT_ROOT_MIDI, MIN_DEFAULT_BPM, MIN_DEFAULT_ROOT_MIDI,
-        };
+        use crate::config::{MAX_DEFAULT_ROOT_MIDI, MIN_DEFAULT_ROOT_MIDI};
         let mut project = Self::empty();
         project.bpm = if config.default_bpm.is_finite() {
-            config.default_bpm.clamp(MIN_DEFAULT_BPM, MAX_DEFAULT_BPM)
+            config
+                .default_bpm
+                .clamp(crate::dsp::MIN_TEMPO_BPM, crate::dsp::MAX_TEMPO_BPM)
         } else {
             project.bpm
         };
@@ -244,7 +244,7 @@ impl Project {
         project.modulations.push(Modulation {
             id: 1,
             name: "Music contour".into(),
-            target: ParamAddress::Out {
+            target: ParamRef::Out {
                 rack: RackRef::Rack(4),
                 param: OutParam::Gain,
             },

@@ -1397,7 +1397,7 @@ fn bus_return_and_master_sound_racks_render_fx_chain_meter_and_controls_across_t
     use crate::hit::{HitTarget, RackHit};
     use cadence_app::view::{ControlView, StereoMeterNorms};
     use cadence_core::mixer::OutParam;
-    use cadence_core::params::ParamAddress;
+    use cadence_core::params::ParamRef;
     use cadence_core::runtime::RackMeter;
 
     let make_out_ctrl =
@@ -1414,7 +1414,7 @@ fn bus_return_and_master_sound_racks_render_fx_chain_meter_and_controls_across_t
             steppable: true,
             is_chain_item: false,
             disabled: false,
-            address: Some(ParamAddress::Out { rack, param }),
+            address: Some(ParamRef::Out { rack, param }),
             controlled: false,
             driver_pills: Vec::new(),
             driver_pill_kinds: Vec::new(),

@@ -10,7 +10,7 @@ use super::composition::{
 use crate::{kind_label, App};
 use cadence_core::material::{Id, Node, NodeBody, Project};
 use cadence_core::mixer::{EffectKind, RackRef, RackRole};
-use cadence_core::params::ParamAddress;
+use cadence_core::params::ParamRef;
 use cadence_core::runtime::AudioSnapshot;
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -164,60 +164,60 @@ fn effect_tag(kind: &EffectKind) -> &'static str {
     kind.short_tag()
 }
 
-/// Resolve the Signal Graph destination node for a unified `ParamAddress`.
-fn param_graph_target(project: &Project, address: ParamAddress) -> Option<GraphTarget> {
+/// Resolve the Signal Graph destination node for a unified `ParamRef`.
+fn param_graph_target(project: &Project, address: ParamRef) -> Option<GraphTarget> {
     match address {
-        ParamAddress::Rack { rack, .. }
-        | ParamAddress::Zone { rack, .. }
-        | ParamAddress::Module { rack, .. }
-        | ParamAddress::Cable { rack, .. } => Some(GraphTarget::Rack(RackRef::Rack(rack))),
-        ParamAddress::Out { rack, .. }
-        | ParamAddress::Send { rack, .. }
-        | ParamAddress::RackMod { rack, .. }
-        | ParamAddress::RackModLink { rack, .. } => Some(GraphTarget::Rack(rack)),
-        ParamAddress::Effect { device, .. } => {
+        ParamRef::Rack { rack, .. }
+        | ParamRef::Zone { rack, .. }
+        | ParamRef::Module { rack, .. }
+        | ParamRef::Cable { rack, .. } => Some(GraphTarget::Rack(RackRef::Rack(rack))),
+        ParamRef::Out { rack, .. }
+        | ParamRef::Send { rack, .. }
+        | ParamRef::RackMod { rack, .. }
+        | ParamRef::RackModLink { rack, .. } => Some(GraphTarget::Rack(rack)),
+        ParamRef::Effect { device, .. } => {
             project.device(device).map(|_| GraphTarget::Effect(device))
         }
-        ParamAddress::Macro { index } => project
+        ParamRef::Macro { index } => project
             .macro_control(index)
             .map(|_| GraphTarget::Macro(index)),
-        ParamAddress::Node { node, .. } => project.node(node).map(|_| GraphTarget::Node(node)),
-        ParamAddress::Lane { lane, .. } => project.lane(lane).map(|_| GraphTarget::Lane(lane)),
-        ParamAddress::Placement { placement, .. } => project
+        ParamRef::Node { node, .. } => project.node(node).map(|_| GraphTarget::Node(node)),
+        ParamRef::Lane { lane, .. } => project.lane(lane).map(|_| GraphTarget::Lane(lane)),
+        ParamRef::Placement { placement, .. } => project
             .any_placement(placement)
             .and_then(|(lane, _)| project.lane(lane).map(|_| GraphTarget::Lane(lane))),
-        ParamAddress::Song { .. } | ParamAddress::Section { .. } => None,
+        ParamRef::Song { .. } | ParamRef::Section { .. } => None,
     }
 }
 
 /// Check whether `target` touches the destination of `address` (including Return Racks on Send).
-fn target_matches_param_dst(project: &Project, target: GraphTarget, address: ParamAddress) -> bool {
+fn target_matches_param_dst(project: &Project, target: GraphTarget, address: ParamRef) -> bool {
     match (target, address) {
         (
             GraphTarget::Rack(RackRef::Rack(id)),
-            ParamAddress::Rack { rack, .. }
-            | ParamAddress::Zone { rack, .. }
-            | ParamAddress::Module { rack, .. }
-            | ParamAddress::Cable { rack, .. },
+            ParamRef::Rack { rack, .. }
+            | ParamRef::Zone { rack, .. }
+            | ParamRef::Module { rack, .. }
+            | ParamRef::Cable { rack, .. },
         ) => id == rack,
-        (GraphTarget::Effect(id), ParamAddress::Effect { device, .. }) => id == device,
+        (GraphTarget::Effect(id), ParamRef::Effect { device, .. }) => id == device,
         (
             GraphTarget::Rack(r),
-            ParamAddress::Out { rack, .. }
-            | ParamAddress::RackMod { rack, .. }
-            | ParamAddress::RackModLink { rack, .. },
+            ParamRef::Out { rack, .. }
+            | ParamRef::RackMod { rack, .. }
+            | ParamRef::RackModLink { rack, .. },
         ) => r == rack,
         (
             GraphTarget::Rack(r),
-            ParamAddress::Send {
+            ParamRef::Send {
                 rack,
                 target: ret_id,
             },
         ) => r == rack || r == RackRef::Rack(ret_id),
-        (GraphTarget::Macro(idx), ParamAddress::Macro { index }) => idx == index,
-        (GraphTarget::Node(id), ParamAddress::Node { node, .. }) => id == node,
-        (GraphTarget::Lane(id), ParamAddress::Lane { lane, .. }) => id == lane,
-        (GraphTarget::Lane(id), ParamAddress::Placement { placement, .. }) => project
+        (GraphTarget::Macro(idx), ParamRef::Macro { index }) => idx == index,
+        (GraphTarget::Node(id), ParamRef::Node { node, .. }) => id == node,
+        (GraphTarget::Lane(id), ParamRef::Lane { lane, .. }) => id == lane,
+        (GraphTarget::Lane(id), ParamRef::Placement { placement, .. }) => project
             .any_placement(placement)
             .is_some_and(|(lane, _)| lane == id),
         _ => false,
@@ -427,9 +427,9 @@ impl App {
             master_tail = dev_node;
         }
 
-        // 4. Modulations (`Values Node -> ParamAddress target`).
+        // 4. Modulations (`Values Node -> ParamRef target`).
         for m in &project.modulations {
-            if let ParamAddress::Send { rack, target } = m.target {
+            if let ParamRef::Send { rack, target } = m.target {
                 if routed_sends.insert((rack, target)) {
                     let send_origin = match rack {
                         RackRef::Rack(rid) => project
@@ -457,7 +457,7 @@ impl App {
             }
         }
 
-        // 5. Macros (`Macro -> ParamAddress target`).
+        // 5. Macros (`Macro -> ParamRef target`).
         for mac in &project.macros {
             let src = GraphTarget::Macro(mac.index);
             for binding in &mac.bindings {

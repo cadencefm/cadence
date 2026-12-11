@@ -5,10 +5,9 @@ use crate::App;
 use cadence_core::dsp::{
     drive_transfer_sample, eval_modular_env_curve, filter_magnitude_db, filter_mix_magnitude_db,
     fm_depth_from_amount, ideal_waveform, lofi_transfer_sample, log_to_norm, midi_to_hz,
-    norm_to_log, phase_wrap, pink_tilt_db, resonator_mode_descriptors, sanitize_sample_rate,
-    semitones_to_ratio_f64, unison_detune_ratio, NOISE_HPF_BYPASS_HZ, NOISE_LPF_BYPASS_HZ,
-    NYQUIST_SAFE_RATIO, RESONATOR_MAX_HZ, RESONATOR_MIN_HZ, SVF_BYPASS_CUTOFF_HZ,
-    SVF_BYPASS_RESONANCE_EPS,
+    norm_to_log, phase_wrap, pink_tilt_db, resonator_mode_descriptors, semitones_to_ratio_f64,
+    unison_detune_ratio, NOISE_HPF_BYPASS_HZ, NOISE_LPF_BYPASS_HZ, RESONATOR_MAX_HZ,
+    RESONATOR_MIN_HZ, SVF_BYPASS_CUTOFF_HZ, SVF_BYPASS_RESONANCE_EPS,
 };
 use cadence_core::material::Id;
 use cadence_core::params::{format_hz, format_pan, InstrumentParam, RackParam};
@@ -174,12 +173,8 @@ impl App {
         live_waveform: Vec<f32>,
         live_cache: &mut LiveParamCache,
     ) -> ModuleVisualView {
-        let sr = if snapshot.sample_rate < 8_000 {
-            48_000.0
-        } else {
-            sanitize_sample_rate(f64::from(snapshot.sample_rate))
-        };
-        let high_hz = (sr * NYQUIST_SAFE_RATIO).clamp(2_000.0, 20_000.0) as f32;
+        let sr = crate::view::effective_visual_sr(snapshot.sample_rate);
+        let high_hz = crate::view::visual_freq_high_hz(sr);
         let ctx = VisualCtx {
             inst_id,
             rack,
@@ -622,7 +617,7 @@ impl App {
     ) -> ModuleVisualView {
         let mut eff_kind = modulator.kind;
         for &param in modulator.kind.params() {
-            let addr = cadence_core::params::ParamAddress::RackMod {
+            let addr = cadence_core::params::ParamRef::RackMod {
                 rack: rack_ref,
                 modulator: modulator.id,
                 param,

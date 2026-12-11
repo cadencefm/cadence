@@ -10,7 +10,7 @@ use cadence_core::material::{
     TransformOp, VoiceSlots,
 };
 use cadence_core::mixer::{RackRef, RackRole};
-use cadence_core::params::{format_hz, format_pan, InstrumentParam, ParamAddress};
+use cadence_core::params::{format_hz, format_pan, ConductorSlotParam, InstrumentParam, ParamRef};
 use cadence_core::playback::{self, PlaybackUse};
 use cadence_core::rack::{InPort, ModuleKind, ModuleKindTag, PitchTracking, RackModule};
 use cadence_core::runtime::AudioSnapshot;
@@ -70,7 +70,7 @@ pub struct ControlView {
     pub steppable: bool,
     pub is_chain_item: bool,
     pub disabled: bool,
-    pub address: Option<ParamAddress>,
+    pub address: Option<ParamRef>,
     pub controlled: bool,
     pub driver_pills: Vec<String>,
     pub driver_pill_kinds: Vec<ControlDriverPillKind>,
@@ -676,7 +676,7 @@ pub(in crate::view) fn map_controls_with_cache(
                     }
                 }
                 crate::ControlTarget::Macro(index) => {
-                    let addr = ParamAddress::Macro { index };
+                    let addr = ParamRef::Macro { index };
                     let badge = app.midi_badge_for_param(addr);
                     let learning = app.is_param_learning(addr);
                     let drivers = app.param_driver_pills_cached(addr, live_cache);
@@ -712,7 +712,7 @@ pub(in crate::view) fn map_controls_with_cache(
                             disp = disp.replace(&format!(" · {ptrs} pointers"), "");
                         }
                         if let Some(param) = node.body.primary_node_param() {
-                            let addr = ParamAddress::Node {
+                            let addr = ParamRef::Node {
                                 node: node_id,
                                 param,
                             };
@@ -784,8 +784,8 @@ pub(in crate::view) fn map_controls_with_cache(
                 app.default_param_native(addr)
                     .and_then(|v| app.normalized_for_native(addr, v))
             });
-            let bipolar = address.is_some_and(ParamAddress::is_bipolar);
-            let discrete = address.is_some_and(ParamAddress::is_discrete);
+            let bipolar = address.is_some_and(ParamRef::is_bipolar);
+            let discrete = address.is_some_and(ParamRef::is_discrete);
             let steppable = address.is_some()
                 || matches!(
                     c.target,
@@ -832,7 +832,9 @@ pub(in crate::view) fn map_controls_with_cache(
                     | crate::ControlTarget::Node(_)
                     | crate::ControlTarget::Lane(_)
                     | crate::ControlTarget::SongHarmony(_)
-                    | crate::ControlTarget::SongFeel
+                    | crate::ControlTarget::Param(ParamRef::Song {
+                        slot: ConductorSlotParam::Feel,
+                    })
                     | crate::ControlTarget::Placement(_)
             );
             let disabled = address.is_some_and(|addr| app.param_is_disabled_in_ui(addr));
@@ -969,7 +971,7 @@ fn evaluate_placement_window(
     lane: &Lane,
     placement: &Placement,
     window: PlacementPreviewWindow,
-    live_values: &[(ParamAddress, f32)],
+    live_values: &[(ParamRef, f32)],
     out: &mut Vec<ObjectPreviewNote>,
 ) {
     let mut sounding = Vec::with_capacity(8);
@@ -1057,7 +1059,7 @@ impl App {
         query_time: f64,
         live_cache: &mut LiveParamCache,
     ) -> Option<f32> {
-        let addr = ParamAddress::from_voice(rack_id, target);
+        let addr = ParamRef::from_voice(rack_id, target);
         self.evaluate_live_param_cached(addr, query_time, live_cache)
     }
 
@@ -1156,7 +1158,7 @@ impl App {
                     .filter_map(|&param| {
                         let norm = d.read_normalized(param)?;
                         let native = param.denormalize(norm);
-                        let addr = ParamAddress::Effect {
+                        let addr = ParamRef::Effect {
                             device: d.id,
                             param,
                         };
@@ -1210,7 +1212,7 @@ impl App {
                 let hero_controls: Vec<ControlView> = hero_params
                     .iter()
                     .filter_map(|&hp| {
-                        let target_addr = ParamAddress::RackMod {
+                        let target_addr = ParamRef::RackMod {
                             rack: rack_ref,
                             modulator: m.id,
                             param: hp,
@@ -1227,7 +1229,7 @@ impl App {
                     .iter()
                     .filter(|l| l.from_mod == m.id)
                     .filter_map(|l| {
-                        let link_addr = ParamAddress::RackModLink {
+                        let link_addr = ParamRef::RackModLink {
                             rack: rack_ref,
                             link: l.id,
                         };
@@ -1800,7 +1802,10 @@ impl App {
                     cv.label.clone(),
                     cv.display.clone(),
                 ),
-                crate::ControlTarget::SongHarmony(_) | crate::ControlTarget::SongFeel => (
+                crate::ControlTarget::SongHarmony(_)
+                | crate::ControlTarget::Param(ParamRef::Song {
+                    slot: ConductorSlotParam::Feel,
+                }) => (
                     ObjectChainPillKind::Link,
                     "SONG".into(),
                     cv.label.clone(),

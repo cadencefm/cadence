@@ -1,8 +1,8 @@
 //! Semantic workflow specs, plans, and validation rules for staged object creation & editing.
 use super::form::{
-    bounded_integer, is_name, is_picker, parse_bar_duration_steps, parse_percent_in,
-    parse_position_in, parse_section_feel, parse_section_key, parse_section_tempo,
-    parse_section_time_signature, validate_new_name, validate_printable_name, DraftField,
+    is_name, is_picker, parse_bar_duration_steps, parse_position_in, parse_section_feel,
+    parse_section_key, parse_section_tempo, parse_section_time_signature, validate_new_name,
+    validate_printable_name, DraftField,
 };
 use super::workflow::{
     BounceScopeKind, BounceTargetKind, KitSourceChoice, RefChoice, SamplerSourceChoice,
@@ -16,13 +16,13 @@ use cadence_core::macros::MAX_PROJECT_MACROS;
 use cadence_core::material::{
     ConductorSlots, Id, Launchable, NodeType, PhaseMode, Project, SectionInstance, ValueUnit,
     VoiceSlots, MAX_GLOBAL_MODULATIONS, MAX_LANES, MAX_LITERAL_STEPS, MAX_NODES, MAX_PLACEMENTS,
-    MAX_SECTIONS, SWING_AMOUNT, TRANSPOSE_SEMITONES, VELOCITY_SCALE,
+    MAX_SECTIONS, SWING_AMOUNT,
 };
 use cadence_core::mixer::{
     RackRef, RackRole, MAX_BUS_RACKS, MAX_CHAIN_EFFECTS, MAX_DUCKS, MAX_EFFECT_DEVICES,
     MAX_RETURN_RACKS, MAX_SENDS, MAX_VOICE_RACKS,
 };
-use cadence_core::params::ParamAddress;
+use cadence_core::params::{ParamRef, VoiceSlotParam};
 use cadence_core::rack::RackTemplate;
 use serde::{Deserialize, Serialize};
 
@@ -76,16 +76,13 @@ impl WorkflowKind {
 }
 
 fn parse_voice_transpose(text: &str) -> Result<i16> {
-    bounded_integer(
-        text,
-        *TRANSPOSE_SEMITONES.start(),
-        *TRANSPOSE_SEMITONES.end(),
-        "Voice transpose",
-    )
+    VoiceSlotParam::Transpose
+        .parse_native(text)
+        .map(|v| v.round() as i16)
 }
 
 fn parse_voice_dynamics(text: &str) -> Result<f32> {
-    parse_percent_in(text, &VELOCITY_SCALE, "Voice dynamics")
+    VoiceSlotParam::Dynamics.parse_native(text)
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -95,7 +92,7 @@ pub struct WorkflowContext {
     pub lane: Option<Id>,
     pub effect: Option<Id>,
     pub macro_slot: Option<u8>,
-    pub mod_target: Option<ParamAddress>,
+    pub mod_target: Option<ParamRef>,
     pub send_target: Option<Id>,
     pub arrange_step: u32,
 }
@@ -248,7 +245,7 @@ pub enum WorkflowPlan {
         id: Option<Id>,
         name: String,
         node: ModNodeChoice,
-        target: ParamAddress,
+        target: ParamRef,
     },
     ZoneImportFolder {
         rack: Id,
@@ -1304,7 +1301,7 @@ impl WorkflowPlan {
                         counts[0] += 1;
                     }
                 }
-                if let ParamAddress::Macro { index } = *target {
+                if let ParamRef::Macro { index } = *target {
                     ensure!(
                         usize::from(index) < MAX_PROJECT_MACROS,
                         "Macro slot must be 1..={MAX_PROJECT_MACROS}"
@@ -1478,23 +1475,10 @@ fn validate_lane(project: &Project, lane: &LaneSpec, counts: &mut [usize; 3]) ->
         }
         RackChoice::New(rack) => validate_rack(project, rack, counts)?,
     }
-    if let Some(t) = lane.voice.transpose {
-        ensure!(
-            TRANSPOSE_SEMITONES.contains(&t),
-            "Lane transpose out of range"
-        );
-    }
-    if let Some(d) = lane.voice.dynamics {
-        ensure!(
-            d.is_finite() && VELOCITY_SCALE.contains(&d),
-            "Lane dynamics out of range"
-        );
-    }
-    if let Some(f) = lane.voice.feel {
-        ensure!(
-            f.is_finite() && SWING_AMOUNT.contains(&f),
-            "Lane feel out of range"
-        );
+    for &slot in VoiceSlotParam::ALL {
+        if let Some(v) = lane.voice.get_slot(slot) {
+            slot.validate_native(v)?;
+        }
     }
     Ok(())
 }

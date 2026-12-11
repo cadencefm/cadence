@@ -15,7 +15,7 @@ enum ContinuousMidiStep {
 
 impl App {
     /// Shared continuous MIDI value decoder + soft-pickup takeover gate for both
-    /// `ParamAddress` targets and Project Macro targets (single point of truth).
+    /// `ParamRef` targets and Project Macro targets (single point of truth).
     fn resolve_midi_continuous_value(
         &mut self,
         mapping: &MidiMapping,
@@ -88,11 +88,11 @@ impl App {
         }
     }
 
-    /// Write a normalized `0.0..=1.0` value to any `ParamAddress` via the validated coalescing path.
+    /// Write a normalized `0.0..=1.0` value to any `ParamRef` via the validated coalescing path.
     /// Returns `(Outcome, short_name, formatted_value)`.
     fn apply_param_normalized(
         &mut self,
-        address: ParamAddress,
+        address: ParamRef,
         norm: f32,
     ) -> Result<(Outcome, String, String)> {
         let out = self.set_param_normalized_with_key(

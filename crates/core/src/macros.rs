@@ -1,7 +1,7 @@
 //! Assignable Project Macros (`MacroControl`, `MacroBinding`) mapping up to 8
 //! song-level performance controls to multi-target normalized parameter ranges
-//! (including inverted `min > max` mappings) via unified `ParamAddress`.
-use crate::params::ParamAddress;
+//! (including inverted `min > max` mappings) via unified `ParamRef`.
+use crate::params::ParamRef;
 use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -23,13 +23,13 @@ pub const MAX_MACRO_NAME_LEN: usize = 32;
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MacroBinding {
-    pub target: ParamAddress,
+    pub target: ParamRef,
     pub min: f32,
     pub max: f32,
 }
 
 impl MacroBinding {
-    pub fn new(target: ParamAddress, min: f32, max: f32) -> Self {
+    pub fn new(target: ParamRef, min: f32, max: f32) -> Self {
         Self { target, min, max }
     }
 
@@ -127,7 +127,7 @@ mod tests {
 
     #[test]
     fn macro_binding_evaluates_forward_and_inverted_ranges() {
-        let target = ParamAddress::Module {
+        let target = ParamRef::Module {
             rack: 1,
             zone: 1,
             module: 2,

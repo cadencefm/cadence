@@ -1475,7 +1475,7 @@ mod tests {
         };
         use crate::{Action, DevicesTab, GraphMode};
         use cadence_core::mixer::{OutParam, RackRef, RackRole};
-        use cadence_core::params::ParamAddress;
+        use cadence_core::params::ParamRef;
         use cadence_core::rack::RackTemplate;
 
         fn assert_ring_invariants(title: &str, petals: &[crate::radial::RadialPetal], path: &str) {
@@ -1656,7 +1656,7 @@ mod tests {
             },
             RadialTarget::MacroSlot { index: 0 },
             RadialTarget::FocusedParam {
-                address: ParamAddress::Out {
+                address: ParamRef::Out {
                     rack: rack0,
                     param: OutParam::Gain,
                 },

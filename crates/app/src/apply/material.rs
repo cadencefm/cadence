@@ -4,7 +4,7 @@ use cadence_core::material::{
     ConductorSlots, ContextMode, Node, NodeBody, TransformOp, VoiceSlots,
 };
 use cadence_core::music::{NoteEvent, StepChange};
-use cadence_core::params::{ConductorSlotParam, ParamAddress, VoiceSlotParam};
+use cadence_core::params::{ConductorSlotParam, ParamRef, VoiceSlotParam};
 use std::collections::HashSet;
 
 pub(super) struct PlacedLaneSpec {
@@ -1365,6 +1365,15 @@ impl App {
         section_id: Id,
         time_signature: Option<cadence_core::music::TimeSignature>,
     ) -> Result<Outcome> {
+        self.apply_set_section_time_signature_coalesced(section_id, time_signature, false)
+    }
+
+    pub(crate) fn apply_set_section_time_signature_coalesced(
+        &mut self,
+        section_id: Id,
+        time_signature: Option<cadence_core::music::TimeSignature>,
+        coalesce: bool,
+    ) -> Result<Outcome> {
         if let Some(ts) = time_signature {
             ts.validate()?;
         }
@@ -1392,7 +1401,12 @@ impl App {
         if needed_bars > project.bars {
             edits.push(Edit::SetBars { bars: needed_bars });
         }
-        self.commit(edits, label)
+        self.commit_coalesced(
+            edits,
+            label,
+            document::CoalesceKey::SectionTimeSignature(section_id),
+            coalesce,
+        )
     }
 
     pub(super) fn apply_set_section_feel(
@@ -1422,7 +1436,7 @@ impl App {
     pub(super) fn apply_set_section_value(
         &mut self,
         section_id: Id,
-        address: ParamAddress,
+        address: ParamRef,
         value: Option<f32>,
     ) -> Result<Outcome> {
         self.apply_set_section_value_with_coalesce(section_id, address, value, None)
@@ -1431,7 +1445,7 @@ impl App {
     pub(crate) fn apply_set_section_value_with_coalesce(
         &mut self,
         section_id: Id,
-        address: ParamAddress,
+        address: ParamRef,
         value: Option<f32>,
         coalesce: Option<bool>,
     ) -> Result<Outcome> {
@@ -1493,7 +1507,7 @@ impl App {
     pub(super) fn apply_set_instance_value(
         &mut self,
         instance_id: Id,
-        address: ParamAddress,
+        address: ParamRef,
         value: Option<f32>,
     ) -> Result<Outcome> {
         self.apply_set_instance_value_with_coalesce(instance_id, address, value, None)
@@ -1502,7 +1516,7 @@ impl App {
     pub(crate) fn apply_set_instance_value_with_coalesce(
         &mut self,
         instance_id: Id,
-        address: ParamAddress,
+        address: ParamRef,
         value: Option<f32>,
         coalesce: Option<bool>,
     ) -> Result<Outcome> {
@@ -1961,7 +1975,7 @@ impl App {
     pub(super) fn apply_add_modulation(
         &mut self,
         name: String,
-        target: ParamAddress,
+        target: ParamRef,
         node: Id,
     ) -> Result<Outcome> {
         let id = self.doc.fresh_ids(1)?[0];
@@ -2159,14 +2173,14 @@ impl App {
         }
         for m in &project.modulations {
             let targets_dead =
-                matches!(m.target, ParamAddress::Node { node, .. } if del_nodes.contains(&node));
+                matches!(m.target, ParamRef::Node { node, .. } if del_nodes.contains(&node));
             if del_nodes.contains(&m.node) || targets_dead {
                 edits.push(Edit::RemoveModulation { id: m.id });
             }
         }
         super::mixer::push_clear_pinned_values(
             project,
-            |addr| matches!(addr, ParamAddress::Node { node, .. } if del_nodes.contains(&node)),
+            |addr| matches!(addr, ParamRef::Node { node, .. } if del_nodes.contains(&node)),
             &mut edits,
         );
         if project.harmony.is_some_and(|h| del_nodes.contains(&h)) {
@@ -2529,7 +2543,7 @@ fn collect_node_delete_impact(project: &Project, root_id: Id) -> NodeDeleteImpac
         .iter()
         .filter(|m| {
             visited.contains(&m.node)
-                || matches!(m.target, ParamAddress::Node { node, .. } if visited.contains(&node))
+                || matches!(m.target, ParamRef::Node { node, .. } if visited.contains(&node))
         })
         .count();
     let harmonies = usize::from(project.harmony.is_some_and(|h| visited.contains(&h)))

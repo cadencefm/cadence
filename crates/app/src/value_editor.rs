@@ -1,13 +1,14 @@
 //! Session-only unified scalar entry (`ValueInput` overlay) and authored-point navigation.
 //!
 //! Handles exact value entry across Node Values, Rack / Effect / Out / Send / Zone /
-//! Score `ParamAddress` controls, Placement voice slots, Section/Instance pinned values, Rack
+//! Score `ParamRef` controls, Placement voice slots, Section/Instance pinned values, Rack
 //! structural zone fields, Macro dials, Placement spans, and Song Properties (BPM, Key Root,
 //! Length) with live keystroke parse validation.
 use super::*;
 use crate::param_ops::{parse_normalized, parse_percent};
 use cadence_core::material::{DEGREE_OFFSET, MAX_BARS};
-use cadence_core::music::{note_name, parse_root_midi, TimeSignature, MAX_STEPS_PER_BAR};
+use cadence_core::music::{note_name, TimeSignature, MAX_STEPS_PER_BAR};
+use cadence_core::params::parse_midi_note;
 
 fn parse_sample_sensitivity(trimmed: &str) -> Result<f32> {
     let norm = parse_percent(trimmed).context("Enter 5%..100% (e.g. 60, 60%, or 0.6)")?;
@@ -108,14 +109,11 @@ pub(super) enum ValueInputTarget {
         field: crate::radial::NoteSculptField,
     },
     Param {
-        address: ParamAddress,
+        address: ParamRef,
     },
     ZoneField {
         rack: Id,
         field: ZoneControl,
-    },
-    Macro {
-        index: u8,
     },
     DuckDepth {
         duck: Id,
@@ -134,17 +132,16 @@ pub(super) enum ValueInputTarget {
     },
     SectionValue {
         section: Id,
-        address: ParamAddress,
+        address: ParamRef,
     },
     InstanceValue {
         instance: Id,
-        address: ParamAddress,
+        address: ParamRef,
     },
     CueBar {
         max_bars: usize,
     },
     AudioLatencyTrim,
-    SongBpm,
     SongTimeSignature,
     SectionTimeSignature {
         section: Id,
@@ -167,11 +164,6 @@ pub(super) enum ValueInputTarget {
         to_kind: ModuleKindTag,
         default_amount: f32,
     },
-    RackRenameModule {
-        rack: Id,
-        zone: u16,
-        module: u16,
-    },
     RackRenamePin {
         rack: Id,
         pin_index: usize,
@@ -186,17 +178,7 @@ pub(super) enum ValueInputTarget {
     SampleToolbar {
         field: SampleToolbarField,
     },
-    RenameEntity(RenameEntity),
-}
-
-/// Entity target for the unified lightweight single-line rename popover (`ValueInput`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum RenameEntity {
-    Rack(Id),
-    Lane(Id),
-    Effect(Id),
-    Macro(u8),
-    Node(Id),
+    RenameEntity(EntityRef),
 }
 
 enum ParsedValueOp {
@@ -214,17 +196,13 @@ enum ParsedValueOp {
         native: f32,
     },
     Param {
-        address: ParamAddress,
+        address: ParamRef,
         native: f32,
     },
-    ResetParam(ParamAddress),
+    ResetParam(ParamRef),
     ZoneField {
         rack: Id,
         parsed: crate::zones::ParsedZoneField,
-    },
-    Macro {
-        index: u8,
-        value: f32,
     },
     DuckDepth {
         duck: Id,
@@ -248,17 +226,16 @@ enum ParsedValueOp {
     },
     SectionValue {
         section: Id,
-        address: ParamAddress,
+        address: ParamRef,
         value: Option<f32>,
     },
     InstanceValue {
         instance: Id,
-        address: ParamAddress,
+        address: ParamRef,
         value: Option<f32>,
     },
     CueBar(usize),
     AudioLatencyTrim(f32),
-    SongBpm(f64),
     SongTimeSignature(TimeSignature),
     SectionTimeSignature {
         section: Id,
@@ -282,12 +259,6 @@ enum ParsedValueOp {
         to_port: InPort,
         amount: f32,
     },
-    RackRenameModule {
-        rack: Id,
-        zone: u16,
-        module: u16,
-        name: String,
-    },
     RackRenamePin {
         rack: Id,
         pin_index: usize,
@@ -305,7 +276,7 @@ enum ParsedValueOp {
     SampleToolbarMinGap(f32),
     SampleToolbarGridDivisions(usize),
     RenameEntity {
-        entity: RenameEntity,
+        entity: EntityRef,
         name: String,
     },
 }
@@ -338,10 +309,11 @@ impl App {
                 | ValueInputTarget::InstanceValue { address: a, .. },
                 crate::ControlTarget::Param(b),
             ) => a == b,
-            (ValueInputTarget::Macro { index: a }, crate::ControlTarget::Macro(b)) => a == b,
             (
-                ValueInputTarget::Macro { index: a },
-                crate::ControlTarget::Param(ParamAddress::Macro { index: b }),
+                ValueInputTarget::Param {
+                    address: ParamRef::Macro { index: a },
+                },
+                crate::ControlTarget::Macro(b),
             ) => a == b,
             (
                 ValueInputTarget::ZoneField {
@@ -503,7 +475,7 @@ impl App {
 
     pub(crate) fn begin_param_value_input(
         &mut self,
-        address: ParamAddress,
+        address: ParamRef,
         initial: String,
     ) -> Result<Outcome> {
         let (title, subtitle, current_display) = self.param_value_input_meta(address);
@@ -574,25 +546,7 @@ impl App {
         index: u8,
         initial: String,
     ) -> Result<Outcome> {
-        let (name, cur) = self
-            .doc
-            .project()
-            .macro_control(index)
-            .map(|m| (m.name.clone(), format!("{:.0}%", m.value * 100.0)))
-            .unwrap_or_else(|| (format!("Macro {}", usize::from(index) + 1), "0%".into()));
-        let title = format!("M{} · {name}", usize::from(index) + 1);
-        let status = format!("Exact {title} (0–100%) · Enter applies · Esc cancels");
-        self.open_value_input_state(
-            ValueInputTarget::Macro { index },
-            ValueInputPrompt {
-                title,
-                subtitle: "MACRO DIAL".into(),
-                units_hint: "0–100% (e.g. 60, 60%, or 0.6)".into(),
-                current_display: cur,
-            },
-            initial,
-            status,
-        )
+        self.begin_param_value_input(ParamRef::Macro { index }, initial)
     }
 
     pub(crate) fn begin_duck_depth_value_input(
@@ -745,7 +699,7 @@ impl App {
     pub(crate) fn begin_section_value_input(
         &mut self,
         section: Id,
-        address: ParamAddress,
+        address: ParamRef,
         initial: String,
     ) -> Result<Outcome> {
         let sec = self
@@ -788,7 +742,7 @@ impl App {
     pub(crate) fn begin_instance_value_input(
         &mut self,
         instance: Id,
-        address: ParamAddress,
+        address: ParamRef,
         initial: String,
     ) -> Result<Outcome> {
         let project = self.doc.project();
@@ -934,17 +888,11 @@ impl App {
     }
 
     pub(crate) fn begin_song_bpm_value_input(&mut self, initial: String) -> Result<Outcome> {
-        let current_bpm = self.doc.project().bpm;
-        self.open_value_input_state(
-            ValueInputTarget::SongBpm,
-            ValueInputPrompt {
-                title: "Tempo (BPM)".into(),
-                subtitle: "SONG PROPERTIES".into(),
-                units_hint: "20..300 BPM (e.g. 128, 136.5)".into(),
-                current_display: format!("{current_bpm:.1} BPM"),
+        self.begin_param_value_input(
+            ParamRef::Song {
+                slot: ConductorSlotParam::Tempo,
             },
             initial,
-            "Exact tempo (20–300 BPM) · Enter applies · Esc cancels".into(),
         )
     }
 
@@ -1174,24 +1122,7 @@ impl App {
         zone: u16,
         module: u16,
     ) -> Result<Outcome> {
-        let rack_obj = self.rack(rack).context("Rack missing")?;
-        let voice = rack_obj.voice.as_ref().context("Rack has no voice stage")?;
-        let z = voice.zone(zone).context("Rack zone missing")?;
-        let m = z.module(module).context("Rack module missing")?;
-        let current_name = m.name.clone();
-        let title = format!("Rename Module · {}", m.name);
-        let subtitle = format!("{} · {} ({})", rack_obj.name, z.name, m.kind.tag().label());
-        self.open_value_input_state(
-            ValueInputTarget::RackRenameModule { rack, zone, module },
-            ValueInputPrompt {
-                title,
-                subtitle,
-                units_hint: "1–32 printable characters".into(),
-                current_display: current_name.clone(),
-            },
-            String::new(),
-            format!("Rename module '{current_name}' · Enter applies · Esc cancels"),
-        )
+        self.begin_rename_entity(EntityRef::Module { rack, zone, module })
     }
 
     pub(crate) fn begin_rack_rename_pin(&mut self, rack: Id, pin_index: usize) -> Result<Outcome> {
@@ -1222,10 +1153,10 @@ impl App {
         )
     }
 
-    pub(crate) fn begin_rename_entity(&mut self, entity: RenameEntity) -> Result<Outcome> {
+    pub(crate) fn begin_rename_entity(&mut self, entity: EntityRef) -> Result<Outcome> {
         let project = self.doc.project();
         let (kind_label, subtitle, current_name, units_hint) = match entity {
-            RenameEntity::Rack(id) => {
+            EntityRef::Rack(RackRef::Rack(id)) => {
                 let rack = project.rack(id).context("Rack missing")?;
                 (
                     "Rack",
@@ -1238,7 +1169,8 @@ impl App {
                     "1–80 printable characters (unique rack name)",
                 )
             }
-            RenameEntity::Lane(id) => {
+            EntityRef::Rack(RackRef::Master) => bail!("Master rack cannot be renamed"),
+            EntityRef::Lane(id) => {
                 let lane = project.lane(id).context("Lane missing")?;
                 (
                     "Lane",
@@ -1247,7 +1179,7 @@ impl App {
                     "1–120 printable characters (unique lane name)",
                 )
             }
-            RenameEntity::Effect(id) => {
+            EntityRef::Effect(id) => {
                 let (owner, dev) = project.device(id).context("Effect device missing")?;
                 (
                     "Effect",
@@ -1256,7 +1188,7 @@ impl App {
                     "1–80 printable characters",
                 )
             }
-            RenameEntity::Macro(index) => {
+            EntityRef::Macro(index) => {
                 let cur = project
                     .macro_control(index)
                     .map(|m| m.name.clone())
@@ -1268,7 +1200,7 @@ impl App {
                     "1–32 printable characters",
                 )
             }
-            RenameEntity::Node(id) => {
+            EntityRef::Node(id) => {
                 let node = project.node(id).context("Material node missing")?;
                 (
                     "Material",
@@ -1277,6 +1209,19 @@ impl App {
                     "1–120 printable characters",
                 )
             }
+            EntityRef::Module { rack, zone, module } => {
+                let rack_obj = project.rack(rack).context("Rack missing")?;
+                let voice = rack_obj.voice.as_ref().context("Rack has no voice stage")?;
+                let z = voice.zone(zone).context("Rack zone missing")?;
+                let m = z.module(module).context("Rack module missing")?;
+                (
+                    "Module",
+                    format!("{} · {} ({})", rack_obj.name, z.name, m.kind.tag().label()),
+                    m.name.clone(),
+                    "1–32 printable characters",
+                )
+            }
+            other => bail!("{} entities cannot be renamed here", other.badge()),
         };
         self.open_value_input_state(
             ValueInputTarget::RenameEntity(entity),
@@ -1419,13 +1364,13 @@ impl App {
                 if is_clear_keyword(trimmed)
                     && matches!(
                         address,
-                        ParamAddress::Placement { .. }
-                            | ParamAddress::Lane {
+                        ParamRef::Placement { .. }
+                            | ParamRef::Lane {
                                 slot: VoiceSlotParam::Feel,
                                 ..
                             }
-                            | ParamAddress::Section { .. }
-                            | ParamAddress::Song {
+                            | ParamRef::Section { .. }
+                            | ParamRef::Song {
                                 slot: ConductorSlotParam::Feel,
                             }
                     )
@@ -1454,19 +1399,6 @@ impl App {
                     op: ParsedValueOp::ZoneField {
                         rack: *rack,
                         parsed,
-                    },
-                })
-            }
-            ValueInputTarget::Macro { index } => {
-                if trimmed.is_empty() {
-                    return keep(Some("Kept current macro value".into()));
-                }
-                let value = parse_percent(trimmed)?;
-                Ok(ParsedValueInput {
-                    preview: Some(format!("{:.0}%", value * 100.0)),
-                    op: ParsedValueOp::Macro {
-                        index: *index,
-                        value,
                     },
                 })
             }
@@ -1642,16 +1574,6 @@ impl App {
                     op: ParsedValueOp::AudioLatencyTrim(ms),
                 })
             }
-            ValueInputTarget::SongBpm => {
-                if trimmed.is_empty() {
-                    return keep(None);
-                }
-                let bpm = cadence_core::domain::Bpm::parse(trimmed)?.as_f64();
-                Ok(ParsedValueInput {
-                    preview: Some(format!("{bpm:.1} BPM")),
-                    op: ParsedValueOp::SongBpm(bpm),
-                })
-            }
             ValueInputTarget::SongTimeSignature => {
                 if trimmed.is_empty() {
                     return keep(None);
@@ -1689,13 +1611,8 @@ impl App {
                 if trimmed.is_empty() {
                     return keep(None);
                 }
-                let midi = if let Ok(n) = trimmed.parse::<u8>() {
-                    ensure!(n <= 127, "MIDI note must be 0..127");
-                    n
-                } else {
-                    parse_root_midi(trimmed)
-                        .context("Enter note name (e.g. D4, F#3) or MIDI 0–127")?
-                };
+                let midi = parse_midi_note(trimmed)
+                    .context("Enter note name (e.g. D4, F#3) or MIDI 0–127")?;
                 Ok(ParsedValueInput {
                     preview: Some(format!("{} (MIDI {midi})", note_name(midi))),
                     op: ParsedValueOp::SongKeyRoot(midi),
@@ -1736,12 +1653,8 @@ impl App {
                 if trimmed.is_empty() {
                     return keep(None);
                 }
-                let midi = if let Ok(n) = trimmed.parse::<u8>() {
-                    n
-                } else {
-                    parse_root_midi(trimmed)
-                        .context("Enter note name (e.g. D4, F3) or MIDI 24–84")?
-                };
+                let midi = parse_midi_note(trimmed)
+                    .context("Enter note name (e.g. D4, F3) or MIDI 24–84")?;
                 ensure!(
                     (MIN_DEFAULT_ROOT_MIDI..=MAX_DEFAULT_ROOT_MIDI).contains(&midi),
                     "Default root must be MIDI {MIN_DEFAULT_ROOT_MIDI}..{MAX_DEFAULT_ROOT_MIDI} (C1–C6)"
@@ -1809,21 +1722,6 @@ impl App {
                         to_module: *to_module,
                         to_port: *to_port,
                         amount,
-                    },
-                })
-            }
-            ValueInputTarget::RackRenameModule { rack, zone, module } => {
-                if trimmed.is_empty() {
-                    return keep(Some("Kept current module name".into()));
-                }
-                let clean = drafts::form::validate_printable_name("Module", trimmed, 32)?;
-                Ok(ParsedValueInput {
-                    preview: Some(clean.clone()),
-                    op: ParsedValueOp::RackRenameModule {
-                        rack: *rack,
-                        zone: *zone,
-                        module: *module,
-                        name: clean,
                     },
                 })
             }
@@ -1910,7 +1808,7 @@ impl App {
                 }
                 let project = self.doc.project();
                 let clean = match entity {
-                    RenameEntity::Rack(id) => {
+                    EntityRef::Rack(RackRef::Rack(id)) => {
                         drafts::form::validate_new_name(
                             trimmed,
                             project
@@ -1922,7 +1820,7 @@ impl App {
                         )?;
                         trimmed.to_string()
                     }
-                    RenameEntity::Lane(id) => {
+                    EntityRef::Lane(id) => {
                         drafts::form::validate_new_name(
                             trimmed,
                             project
@@ -1934,15 +1832,15 @@ impl App {
                         )?;
                         trimmed.to_string()
                     }
-                    RenameEntity::Effect(_) => {
+                    EntityRef::Effect(_) => {
                         drafts::form::validate_printable_name("Effect", trimmed, 80)?
                     }
-                    RenameEntity::Macro(_) => drafts::form::validate_printable_name(
+                    EntityRef::Macro(_) => drafts::form::validate_printable_name(
                         "Macro",
                         trimmed,
                         cadence_core::macros::MAX_MACRO_NAME_LEN,
                     )?,
-                    RenameEntity::Node(id) => {
+                    EntityRef::Node(id) => {
                         drafts::form::validate_new_name(
                             trimmed,
                             project
@@ -1954,6 +1852,10 @@ impl App {
                         )?;
                         trimmed.to_string()
                     }
+                    EntityRef::Module { .. } => {
+                        drafts::form::validate_printable_name("Module", trimmed, 32)?
+                    }
+                    other => bail!("{} entities cannot be renamed here", other.badge()),
                 };
                 Ok(ParsedValueInput {
                     preview: Some(clean.clone()),
@@ -2106,6 +2008,9 @@ impl App {
                 native,
             } => self.set_note_sculpt_field_native_with_key(step, field, native, None),
             ParsedValueOp::Param { address, native } => {
+                if let ParamRef::Macro { index } = address {
+                    return self.set_macro_by_hand(index, native, false);
+                }
                 if let Some(target) = self.driven_target(address) {
                     let norm = self
                         .normalized_for_native(address, native)
@@ -2124,7 +2029,6 @@ impl App {
             ParsedValueOp::ZoneField { rack, parsed } => {
                 self.commit_parsed_zone_field(rack, parsed)
             }
-            ParsedValueOp::Macro { index, value } => self.set_macro_by_hand(index, value, false),
             ParsedValueOp::DuckDepth { duck, depth } => {
                 let mut updated = self
                     .doc
@@ -2201,10 +2105,6 @@ impl App {
             }),
             ParsedValueOp::CueBar(bar) => self.apply(Action::CueBar { bar: bar - 1 }),
             ParsedValueOp::AudioLatencyTrim(ms) => Ok(self.set_audio_latency_trim_ms(ms)),
-            ParsedValueOp::SongBpm(bpm) => self.commit(
-                vec![Edit::SetTempo { bpm }],
-                format!("Tempo → {bpm:.1} BPM"),
-            ),
             ParsedValueOp::SongTimeSignature(time_signature) => {
                 self.apply(Action::SetTimeSignature { time_signature })
             }
@@ -2271,17 +2171,6 @@ impl App {
                 to_port,
                 amount,
             }),
-            ParsedValueOp::RackRenameModule {
-                rack,
-                zone,
-                module,
-                name,
-            } => self.apply(Action::RackRenameModule {
-                rack,
-                zone,
-                module,
-                name,
-            }),
             ParsedValueOp::RackRenamePin {
                 rack,
                 pin_index,
@@ -2341,14 +2230,23 @@ impl App {
                 Ok(Outcome::default())
             }
             ParsedValueOp::RenameEntity { entity, name } => match entity {
-                RenameEntity::Rack(rack) => self.apply(Action::RenameRack { rack, name }),
-                RenameEntity::Lane(lane) => self.apply(Action::RenameLane { lane, name }),
-                RenameEntity::Effect(device) => self.apply(Action::RenameEffect { device, name }),
-                RenameEntity::Macro(index) => self.apply(Action::RenameMacro { index, name }),
-                RenameEntity::Node(node) => self.apply(Action::RenameNode {
+                EntityRef::Rack(RackRef::Rack(rack)) => {
+                    self.apply(Action::RenameRack { rack, name })
+                }
+                EntityRef::Lane(lane) => self.apply(Action::RenameLane { lane, name }),
+                EntityRef::Effect(device) => self.apply(Action::RenameEffect { device, name }),
+                EntityRef::Macro(index) => self.apply(Action::RenameMacro { index, name }),
+                EntityRef::Node(node) => self.apply(Action::RenameNode {
                     node,
                     name: Some(name),
                 }),
+                EntityRef::Module { rack, zone, module } => self.apply(Action::RackRenameModule {
+                    rack,
+                    zone,
+                    module,
+                    name,
+                }),
+                other => bail!("{} entities cannot be renamed here", other.badge()),
             },
         }
     }
@@ -2523,8 +2421,8 @@ mod tests {
         let mac_val = app.doc.project().macro_control(0).unwrap().value;
         assert!((mac_val - 0.60).abs() < 1e-6);
 
-        // 2. Send (`ParamAddress::Send`): bare "60" -> 0.60.
-        let send_addr = ParamAddress::Send {
+        // 2. Send (`ParamRef::Send`): bare "60" -> 0.60.
+        let send_addr = ParamRef::Send {
             rack: RackRef::Rack(rack_id),
             target: ret_id,
         };
@@ -2551,9 +2449,9 @@ mod tests {
             .depth;
         assert!((depth - 0.60).abs() < 1e-6);
 
-        // 4. Placement Dynamics via ParamAddress::Placement: "60%" -> 0.60, "clear" -> None.
+        // 4. Placement Dynamics via ParamRef::Placement: "60%" -> 0.60, "clear" -> None.
         let pl_id = app.doc.project().lanes[0].placements[0].id;
-        let pl_dyn = ParamAddress::Placement {
+        let pl_dyn = ParamRef::Placement {
             placement: pl_id,
             slot: VoiceSlotParam::Dynamics,
         };
@@ -2832,6 +2730,36 @@ mod tests {
                 Edit::SetValue { node, .. } if *node == forked_id
             )),
             "last_edit must retain the forked node edit instead of clobbering to pre-fork node: {recorded_edits:?}"
+        );
+    }
+
+    #[test]
+    fn unified_entity_rename_value_input_renames_module_and_rejects_master() {
+        let mut app = App::new_in_memory(Project::demo(), "entity-rename.json".into()).unwrap();
+        let rack_id = app.doc.project().voice_racks().next().unwrap().id;
+        let zone_id = app.voice_patch(rack_id).unwrap().zones[0].id;
+        let mod_id = app.voice_patch(rack_id).unwrap().zones[0].modules[0].id;
+
+        // Master rack rename is rejected cleanly via EntityRef::Rack(RackRef::Master).
+        assert!(app
+            .begin_rename_entity(EntityRef::Rack(RackRef::Master))
+            .is_err());
+
+        // Module rename routes through ValueInputTarget::RenameEntity(EntityRef::Module { .. }).
+        app.begin_rack_rename_module(rack_id, zone_id, mod_id)
+            .unwrap();
+        assert_eq!(app.mode_name(), "VALUE ENTRY");
+        app.press_keys([KeyStep::text("LeadOsc"), KeyStep::stroke("Enter")])
+            .unwrap();
+        assert_eq!(
+            app.voice_patch(rack_id)
+                .unwrap()
+                .zone(zone_id)
+                .unwrap()
+                .module(mod_id)
+                .unwrap()
+                .name,
+            "LeadOsc"
         );
     }
 }

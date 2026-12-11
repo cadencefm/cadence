@@ -11,7 +11,7 @@ use cadence_core::material::{
 };
 use cadence_core::midi_map::{MidiMapping, MidiPadMode, MidiSource, MidiTarget, MidiValueMode};
 use cadence_core::mixer::{EffectParam, MixerParamTarget, OutParam, RackRef, RackRole};
-use cadence_core::params::{InstrumentParam, ModuleParam, ParamAddress, ValueMode};
+use cadence_core::params::{InstrumentParam, ModuleParam, ParamRef, ValueMode};
 use cadence_core::rack::RackTemplate;
 use cadence_core::runtime::{AudioSnapshot, MidiMessage};
 use cadence_engine::audio::render_schedule_pcm;
@@ -345,7 +345,7 @@ fn live_midi_cc_recording_creates_overdubs_and_undoes_synth_effect_gain_pan_and_
             },
             MidiValueMode::Absolute,
             MidiTarget::Param {
-                address: ParamAddress::Effect {
+                address: ParamRef::Effect {
                     device: delay_dev_id,
                     param: EffectParam::Feedback,
                 },
@@ -368,7 +368,7 @@ fn live_midi_cc_recording_creates_overdubs_and_undoes_synth_effect_gain_pan_and_
             },
             MidiValueMode::Absolute,
             MidiTarget::Param {
-                address: ParamAddress::Out {
+                address: ParamRef::Out {
                     rack: saw_rack,
                     param: OutParam::Pan,
                 },
@@ -382,7 +382,7 @@ fn live_midi_cc_recording_creates_overdubs_and_undoes_synth_effect_gain_pan_and_
             },
             MidiValueMode::Absolute,
             MidiTarget::Param {
-                address: ParamAddress::Out {
+                address: ParamRef::Out {
                     rack: RackRef::Master,
                     param: OutParam::Gain,
                 },
@@ -393,7 +393,7 @@ fn live_midi_cc_recording_creates_overdubs_and_undoes_synth_effect_gain_pan_and_
             MidiSource::PitchBend { channel: Some(0) },
             MidiValueMode::Absolute,
             MidiTarget::Param {
-                address: ParamAddress::from_voice(saw_id, saw_res_param),
+                address: ParamRef::from_voice(saw_id, saw_res_param),
             },
         ),
     ];
@@ -439,7 +439,7 @@ fn live_midi_cc_recording_creates_overdubs_and_undoes_synth_effect_gain_pan_and_
     })
     .unwrap();
 
-    let cutoff_target = ParamAddress::from_voice(saw_id, saw_cutoff_param);
+    let cutoff_target = ParamRef::from_voice(saw_id, saw_cutoff_param);
     let cutoff_mod = app
         .project()
         .modulations
@@ -489,7 +489,7 @@ fn live_midi_cc_recording_creates_overdubs_and_undoes_synth_effect_gain_pan_and_
     .unwrap();
     assert!(app.project().modulations.iter().any(|m| {
         m.target
-            == ParamAddress::Effect {
+            == ParamRef::Effect {
                 device: delay_dev_id,
                 param: EffectParam::Feedback,
             }
@@ -505,7 +505,7 @@ fn live_midi_cc_recording_creates_overdubs_and_undoes_synth_effect_gain_pan_and_
     assert!((app.project().rack(bass_rack_id).unwrap().out.gain - orig_bass_gain).abs() < 1e-6);
     assert!(app.project().modulations.iter().any(|m| {
         m.target
-            == ParamAddress::Out {
+            == ParamRef::Out {
                 rack: bass_rack,
                 param: OutParam::Gain,
             }
@@ -517,7 +517,7 @@ fn live_midi_cc_recording_creates_overdubs_and_undoes_synth_effect_gain_pan_and_
     );
     assert!(!app.project().modulations.iter().any(|m| {
         m.target
-            == ParamAddress::Out {
+            == ParamRef::Out {
                 rack: bass_rack,
                 param: OutParam::Gain,
             }
@@ -532,7 +532,7 @@ fn live_midi_cc_recording_creates_overdubs_and_undoes_synth_effect_gain_pan_and_
     .unwrap();
     assert!(app.project().modulations.iter().any(|m| {
         m.target
-            == ParamAddress::Out {
+            == ParamRef::Out {
                 rack: RackRef::Master,
                 param: OutParam::Gain,
             }
@@ -548,7 +548,7 @@ fn live_midi_cc_recording_creates_overdubs_and_undoes_synth_effect_gain_pan_and_
         .project()
         .modulations
         .iter()
-        .any(|m| m.target == ParamAddress::from_voice(saw_id, saw_res_param)));
+        .any(|m| m.target == ParamRef::from_voice(saw_id, saw_res_param)));
 
     // 6. OutPan CC recording + Chrome & MIDI Deck view indicators!
     app.handle_midi(MidiMessage::Control {
@@ -570,7 +570,7 @@ fn live_midi_cc_recording_creates_overdubs_and_undoes_synth_effect_gain_pan_and_
         .iter()
         .find(|m| {
             m.target
-                == ParamAddress::Out {
+                == ParamRef::Out {
                     rack: saw_rack,
                     param: OutParam::Pan,
                 }
@@ -583,11 +583,14 @@ fn live_midi_cc_recording_creates_overdubs_and_undoes_synth_effect_gain_pan_and_
     assert!(points[0].value < 0.01);
     assert!(points[1].value > 0.99);
 
-    // Chrome and MIDI Deck expose REC + last recorded CC target ("Saw Pan")!
+    // Chrome and MIDI Deck expose REC + last recorded CC target ("Saw · Pan")!
     app.open_devices_tab(DevicesTab::Midi);
     let fv = frame(&app);
     assert!(fv.chrome.midi_recording);
-    assert_eq!(fv.chrome.midi_cc_last_recorded.as_deref(), Some("Saw Pan"));
+    assert_eq!(
+        fv.chrome.midi_cc_last_recorded.as_deref(),
+        Some("Saw · Pan")
+    );
     let midi_view = fv
         .decks
         .iter()
@@ -597,7 +600,7 @@ fn live_midi_cc_recording_creates_overdubs_and_undoes_synth_effect_gain_pan_and_
         })
         .expect("MidiDeckView");
     assert!(midi_view.recording);
-    assert_eq!(midi_view.cc_last_recorded.as_deref(), Some("Saw Pan"));
+    assert_eq!(midi_view.cc_last_recorded.as_deref(), Some("Saw · Pan"));
 }
 
 #[test]
@@ -640,7 +643,7 @@ fn channel_pan_modulation_audibly_shifts_stereo_left_to_right_and_projects_to_mi
     project.modulations.push(Modulation {
         id: mod_id,
         name: "Lead Auto Pan".into(),
-        target: ParamAddress::Out {
+        target: ParamRef::Out {
             rack: saw_rack,
             param: OutParam::Pan,
         },
@@ -649,7 +652,7 @@ fn channel_pan_modulation_audibly_shifts_stereo_left_to_right_and_projects_to_mi
 
     // 1. Validate rejects missing rack IDs on OutPan.
     let mut bad = project.clone();
-    bad.modulations.last_mut().unwrap().target = ParamAddress::Out {
+    bad.modulations.last_mut().unwrap().target = ParamRef::Out {
         rack: RackRef::Rack(9999),
         param: OutParam::Pan,
     };
@@ -804,7 +807,7 @@ fn midi_learn_automatable_parity_and_sampler_smart_macros() {
     for ((_, addr), (exp_mod, exp_param)) in targets.iter().zip(expected) {
         assert_eq!(
             *addr,
-            ParamAddress::Module {
+            ParamRef::Module {
                 rack: samp_only_id,
                 zone: 1,
                 module: exp_mod,
@@ -823,7 +826,7 @@ fn midi_learn_automatable_parity_and_sampler_smart_macros() {
         .position(|c| {
             matches!(
                 c.target,
-                ControlTarget::Param(ParamAddress::Module {
+                ControlTarget::Param(ParamRef::Module {
                     param: ModuleParam::LoopMode,
                     ..
                 })
@@ -844,7 +847,7 @@ fn midi_learn_automatable_parity_and_sampler_smart_macros() {
         .position(|c| {
             matches!(
                 c.target,
-                ControlTarget::Param(ParamAddress::Module {
+                ControlTarget::Param(ParamRef::Module {
                     param: ModuleParam::Cutoff,
                     ..
                 })
@@ -924,7 +927,7 @@ fn midi_cc_overdub_preserves_channel_strip_gain_trim() {
         id: mod_id,
         name: "Rack0 Gain".into(),
         node: node_id,
-        target: ParamAddress::Out {
+        target: ParamRef::Out {
             rack: rack_ref,
             param: OutParam::Gain,
         },
@@ -939,7 +942,7 @@ fn midi_cc_overdub_preserves_channel_strip_gain_trim() {
         },
         mode: MidiValueMode::Absolute,
         target: MidiTarget::Param {
-            address: ParamAddress::Out {
+            address: ParamRef::Out {
                 rack: rack_ref,
                 param: OutParam::Gain,
             },
@@ -1258,7 +1261,7 @@ fn midi_deck_device_profile_navigation_crud_confirm_and_persistence() {
         },
         MidiValueMode::Absolute,
         MidiTarget::Param {
-            address: ParamAddress::Out {
+            address: ParamRef::Out {
                 rack: RackRef::Master,
                 param: OutParam::Gain,
             },
@@ -1271,7 +1274,7 @@ fn midi_deck_device_profile_navigation_crud_confirm_and_persistence() {
         "`x` must delete the focused user mapping"
     );
 
-    // 8. Built-in `standard_cc` routes Master Gain strictly through `ParamAddress::Out { Master, Gain }`.
+    // 8. Built-in `standard_cc` routes Master Gain strictly through `ParamRef::Out { Master, Gain }`.
     let std_profile = cadence_core::midi_map::MidiProfile::standard_cc();
     let master_cc = std_profile
         .mappings
@@ -1280,14 +1283,14 @@ fn midi_deck_device_profile_navigation_crud_confirm_and_persistence() {
             matches!(
                 m.target,
                 MidiTarget::Param {
-                    address: ParamAddress::Out {
+                    address: ParamRef::Out {
                         rack: RackRef::Master,
                         param: OutParam::Gain,
                     }
                 }
             )
         })
-        .expect("standard_cc must bind Master Gain via ParamAddress::Out { Master, Gain }");
+        .expect("standard_cc must bind Master Gain via ParamRef::Out { Master, Gain }");
     let MidiSource::Cc { cc, .. } = master_cc.source else {
         panic!("expected CC source for Master Gain");
     };

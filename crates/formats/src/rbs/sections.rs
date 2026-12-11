@@ -9,7 +9,7 @@ use cadence_core::material::{
 };
 use cadence_core::mixer::{OutParam, Rack, RackRef};
 use cadence_core::music::StepChange;
-use cadence_core::params::ParamAddress;
+use cadence_core::params::ParamRef;
 use std::collections::HashMap;
 
 /// Whether `rack` is audible during bar `bar_idx` after accounting for both static
@@ -27,7 +27,7 @@ fn bar_rack_audible(
     let rref = RackRef::Rack(rack.id);
     let Some(gain_mod) = modulations.iter().rev().find(|m| {
         m.target
-            == ParamAddress::Out {
+            == ParamRef::Out {
                 rack: rref,
                 param: OutParam::Gain,
             }

@@ -45,17 +45,17 @@ impl App {
         if self.mixer_canvas_focused() {
             self.clamp_mixer_slot();
             return match self.view_state.mixer_slot {
-                MixerSlot::Fader => self.reset_param_default(ParamAddress::Out {
+                MixerSlot::Fader => self.reset_param_default(ParamRef::Out {
                     rack: self.selected_rack,
                     param: OutParam::Gain,
                 }),
-                MixerSlot::Pan => self.reset_param_default(ParamAddress::Out {
+                MixerSlot::Pan => self.reset_param_default(ParamRef::Out {
                     rack: self.selected_rack,
                     param: OutParam::Pan,
                 }),
                 MixerSlot::Send(idx) => {
                     if let Some((rack_id, target)) = self.mixer_focused_send(idx) {
-                        self.reset_param_default(ParamAddress::Send {
+                        self.reset_param_default(ParamRef::Send {
                             rack: RackRef::Rack(rack_id),
                             target,
                         })

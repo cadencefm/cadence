@@ -1,6 +1,6 @@
-//! Integration tests for zone-scoped parameter addressing (`ParamAddress::Zone`,
+//! Integration tests for zone-scoped parameter addressing (`ParamRef::Zone`,
 //! `InstrumentParam::Zone`), Rack zone inspector pages, cycle-checked `Bus → Bus`
-//! bus routing, `ParamAddress::Send` modulation, and unified parameter operations.
+//! bus routing, `ParamRef::Send` modulation, and unified parameter operations.
 use cadence_app::view::{DeckView, GraphEdgeKind, GraphTarget};
 use cadence_app::{Action, App, ChainSite, ControlTarget, DeckKind, Detail, MemoryHostIo, RackTab};
 use cadence_core::dsp::EnvMode;
@@ -11,7 +11,7 @@ use cadence_core::material::{
 use cadence_core::midi_map::{MidiMapping, MidiSource, MidiTarget, MidiValueMode};
 use cadence_core::mixer::{MixerParamTarget, Rack, RackRef, RackRole};
 use cadence_core::music::NoteEvent;
-use cadence_core::params::{InstrumentParam, ParamAddress, ValueMode};
+use cadence_core::params::{InstrumentParam, ParamRef, ValueMode};
 use cadence_core::rack::{
     module_sample_key, EnvModule, FilterMode, FilterModule, InPort, ModuleKind, ModuleParam,
     OutModule, PatchCable, RackModule, RackPatch, RackZone, SamplerModule, TriggerMode, VcaModule,
@@ -336,7 +336,7 @@ fn zone_params_commands_macros_mods_plocks_midi_pruning_and_audio_diffs() {
 
     // 1. Typed `Action::SetParam` addresses zone & module parameters directly.
     app.apply(Action::SetParam {
-        address: ParamAddress::Module {
+        address: ParamRef::Module {
             rack: 10,
             zone: 1,
             module: 2,
@@ -346,7 +346,7 @@ fn zone_params_commands_macros_mods_plocks_midi_pruning_and_audio_diffs() {
     })
     .unwrap();
     app.apply(Action::SetParam {
-        address: ParamAddress::Zone {
+        address: ParamRef::Zone {
             rack: 10,
             zone: 1,
             param: ZoneParam::Gain,
@@ -355,7 +355,7 @@ fn zone_params_commands_macros_mods_plocks_midi_pruning_and_audio_diffs() {
     })
     .unwrap();
     app.apply(Action::SetParam {
-        address: ParamAddress::Zone {
+        address: ParamRef::Zone {
             rack: 10,
             zone: 2,
             param: ZoneParam::Pan,
@@ -396,7 +396,7 @@ fn zone_params_commands_macros_mods_plocks_midi_pruning_and_audio_diffs() {
     let mut gain_proj = base_proj.clone();
     gain_proj
         .apply(Edit::SetParam {
-            address: ParamAddress::Zone {
+            address: ParamRef::Zone {
                 rack: 10,
                 zone: 1,
                 param: ZoneParam::Gain,
@@ -418,7 +418,7 @@ fn zone_params_commands_macros_mods_plocks_midi_pruning_and_audio_diffs() {
     let mut pan_proj = base_proj.clone();
     pan_proj
         .apply(Edit::SetParam {
-            address: ParamAddress::Zone {
+            address: ParamRef::Zone {
                 rack: 10,
                 zone: 1,
                 param: ZoneParam::Pan,
@@ -442,7 +442,7 @@ fn zone_params_commands_macros_mods_plocks_midi_pruning_and_audio_diffs() {
             modulation: Modulation {
                 id: 90,
                 name: "BD Dark".into(),
-                target: ParamAddress::Module {
+                target: ParamRef::Module {
                     rack: 10,
                     zone: 1,
                     module: 2,
@@ -469,7 +469,7 @@ fn zone_params_commands_macros_mods_plocks_midi_pruning_and_audio_diffs() {
     let mut mac = cadence_core::macros::MacroControl::new(0, "StartMacro");
     mac.value = 1.0;
     mac.bindings.push(cadence_core::macros::MacroBinding {
-        target: ParamAddress::Module {
+        target: ParamRef::Module {
             rack: 10,
             zone: 2,
             module: 1,
@@ -509,7 +509,7 @@ fn zone_params_commands_macros_mods_plocks_midi_pruning_and_audio_diffs() {
             modulation: Modulation {
                 id: 91,
                 name: "BD Pan Sweep".into(),
-                target: ParamAddress::Zone {
+                target: ParamRef::Zone {
                     rack: 10,
                     zone: 1,
                     param: ZoneParam::Pan,
@@ -535,7 +535,7 @@ fn zone_params_commands_macros_mods_plocks_midi_pruning_and_audio_diffs() {
     // 3. Typed Actions: BindMacro, SetMacro, AddModulation, Wrap(TransformOp::Control) on zone/module targets!
     app.apply(Action::BindMacro {
         index: 0,
-        target: ParamAddress::Module {
+        target: ParamRef::Module {
             rack: 10,
             zone: 1,
             module: 2,
@@ -552,7 +552,7 @@ fn zone_params_commands_macros_mods_plocks_midi_pruning_and_audio_diffs() {
     .unwrap();
     app.apply(Action::BindMacro {
         index: 1,
-        target: ParamAddress::Module {
+        target: ParamRef::Module {
             rack: 10,
             zone: 2,
             module: 1,
@@ -564,7 +564,7 @@ fn zone_params_commands_macros_mods_plocks_midi_pruning_and_audio_diffs() {
     .unwrap();
     app.apply(Action::BindMacro {
         index: 2,
-        target: ParamAddress::Module {
+        target: ParamRef::Module {
             rack: 10,
             zone: 1,
             module: 1,
@@ -576,7 +576,7 @@ fn zone_params_commands_macros_mods_plocks_midi_pruning_and_audio_diffs() {
     .unwrap();
     app.apply(Action::AddModulation {
         name: "BDMod".into(),
-        target: ParamAddress::Module {
+        target: ParamRef::Module {
             rack: 10,
             zone: 1,
             module: 2,
@@ -587,7 +587,7 @@ fn zone_params_commands_macros_mods_plocks_midi_pruning_and_audio_diffs() {
     .unwrap();
     app.apply(Action::AddModulation {
         name: "BDVcoMod".into(),
-        target: ParamAddress::Module {
+        target: ParamRef::Module {
             rack: 10,
             zone: 1,
             module: 1,
@@ -598,7 +598,7 @@ fn zone_params_commands_macros_mods_plocks_midi_pruning_and_audio_diffs() {
     .unwrap();
     app.apply(Action::AddModulation {
         name: "SMPMod".into(),
-        target: ParamAddress::Module {
+        target: ParamRef::Module {
             rack: 10,
             zone: 2,
             module: 2,
@@ -666,7 +666,7 @@ fn zone_params_commands_macros_mods_plocks_midi_pruning_and_audio_diffs() {
             .edges
             .iter()
             .any(|e| e.kind == GraphEdgeKind::Macro && (e.to_col, e.to_row) == rack_pos),
-        "Signal Graph must emit Macro edge from M1 to parent Rack for ParamAddress::Module"
+        "Signal Graph must emit Macro edge from M1 to parent Rack for ParamRef::Module"
     );
     assert!(
         graph_view
@@ -676,7 +676,7 @@ fn zone_params_commands_macros_mods_plocks_midi_pruning_and_audio_diffs() {
         "Signal Graph must emit Modulation edge to parent Rack for InstrumentParam::Module"
     );
 
-    // 4. MIDI Learn + Live MIDI CC Recording on a ParamAddress::Module control in the Rack Panel!
+    // 4. MIDI Learn + Live MIDI CC Recording on a ParamRef::Module control in the Rack Panel!
     app.open_rack(RackRef::Rack(10)).unwrap();
     app.apply(Action::ZoneSelect {
         rack: Some(10),
@@ -686,7 +686,7 @@ fn zone_params_commands_macros_mods_plocks_midi_pruning_and_audio_diffs() {
     app.set_rack_tab(RackTab::Panel);
     // Pill 0 is always Rack overview, so pill 1 = VCO (#1), pill 2 = Filter (#2).
     app.set_rack_panel_slot(2);
-    let bd_cutoff_addr = ParamAddress::Module {
+    let bd_cutoff_addr = ParamRef::Module {
         rack: 10,
         zone: 1,
         module: 2,
@@ -728,7 +728,7 @@ fn zone_params_commands_macros_mods_plocks_midi_pruning_and_audio_diffs() {
     .unwrap();
     assert!(
         app.midi_badge_for_param(bd_cutoff_addr).is_some(),
-        "MIDI Learn must bind CC 74 to ParamAddress::Module"
+        "MIDI Learn must bind CC 74 to ParamRef::Module"
     );
     // Toggle MIDI CC Recording, start transport, sweep CC 74 across current value (soft-takeover
     // pickup) then move to 40 -> records direct Rack module modulation!
@@ -751,14 +751,14 @@ fn zone_params_commands_macros_mods_plocks_midi_pruning_and_audio_diffs() {
     assert!(
         app.project().modulations.iter().any(|m| {
             m.target
-                == ParamAddress::Module {
+                == ParamRef::Module {
                     rack: 10,
                     zone: 1,
                     module: 2,
                     param: ModuleParam::Cutoff,
                 }
         }),
-        "Live MIDI CC Rec must record a Modulation targeting ParamAddress::Module"
+        "Live MIDI CC Rec must record a Modulation targeting ParamRef::Module"
     );
 
     // 5. Pruning: deleting zone 2 (SMP) via `Action::ZoneRemove` must cleanly prune SMP's MacroBinding
@@ -778,11 +778,11 @@ fn zone_params_commands_macros_mods_plocks_midi_pruning_and_audio_diffs() {
     assert!(
         !app.project().modulations.iter().any(|m| matches!(
             m.target,
-            ParamAddress::Module {
+            ParamRef::Module {
                 rack: 10,
                 zone: 2,
                 ..
-            } | ParamAddress::Zone {
+            } | ParamRef::Zone {
                 rack: 10,
                 zone: 2,
                 ..
@@ -818,7 +818,7 @@ fn zone_params_commands_macros_mods_plocks_midi_pruning_and_audio_diffs() {
     assert!(
         !app.project().modulations.iter().any(|m| matches!(
             m.target,
-            ParamAddress::Module {
+            ParamRef::Module {
                 rack: 10,
                 zone: 1,
                 module: 2,
@@ -850,7 +850,7 @@ fn zone_params_commands_macros_mods_plocks_midi_pruning_and_audio_diffs() {
     assert!(
         !app.project().modulations.iter().any(|m| matches!(
             m.target,
-            ParamAddress::Module {
+            ParamRef::Module {
                 rack: 10,
                 zone: 1,
                 param: ModuleParam::Tune,
@@ -891,7 +891,7 @@ fn rack_zone_inspector_panel_pages_and_undo_coalescing() {
 
     // Step from Rack overview (pill 0) -> VCO (pill 1) -> Filter (pill 2) on BD zone (`z1`) and verify Drive control!
     app.set_rack_panel_slot(2);
-    let drive_addr = ParamAddress::Module {
+    let drive_addr = ParamRef::Module {
         rack: 10,
         zone: 1,
         module: 2,
@@ -949,7 +949,7 @@ fn rack_zone_inspector_panel_pages_and_undo_coalescing() {
     for slot in 1..=5 {
         app.set_rack_panel_slot(slot);
         for c in app.control_descriptors() {
-            if let ControlTarget::Param(ParamAddress::Module {
+            if let ControlTarget::Param(ParamRef::Module {
                 rack: 10,
                 zone: 2,
                 param,
@@ -1183,7 +1183,7 @@ fn param_address_send_modulation_compilation_views_and_midi_cc() {
     bad.modulations.push(Modulation {
         id: 9001,
         name: "BadSrc".into(),
-        target: ParamAddress::Send {
+        target: ParamRef::Send {
             rack: RackRef::Rack(ret_rack),
             target: ret_rack,
         },
@@ -1195,7 +1195,7 @@ fn param_address_send_modulation_compilation_views_and_midi_cc() {
     bad2.modulations.push(Modulation {
         id: 9002,
         name: "BadDst".into(),
-        target: ParamAddress::Send {
+        target: ParamRef::Send {
             rack: RackRef::Rack(src_rack),
             target: src_rack,
         },
@@ -1203,11 +1203,11 @@ fn param_address_send_modulation_compilation_views_and_midi_cc() {
     });
     assert!(bad2.validate().is_err());
 
-    // 2. Typed `Action::AddModulation` on `ParamAddress::Send` compiles & synthesizes MixerParamTarget::Send.
+    // 2. Typed `Action::AddModulation` on `ParamRef::Send` compiles & synthesizes MixerParamTarget::Send.
     let ret_name = app.rack(ret_rack).unwrap().name.clone();
     app.apply(Action::AddModulation {
         name: "SendAuto".into(),
-        target: ParamAddress::Send {
+        target: ParamRef::Send {
             rack: RackRef::Rack(src_rack),
             target: ret_rack,
         },
@@ -1291,7 +1291,7 @@ fn param_address_send_modulation_compilation_views_and_midi_cc() {
     app.press_keys(["Esc"]).unwrap();
     assert_eq!(app.mode_name(), "STUDIO");
     app.apply(Action::SetParam {
-        address: ParamAddress::Send {
+        address: ParamRef::Send {
             rack: RackRef::Rack(src_rack),
             target: ret_rack,
         },
@@ -1309,9 +1309,9 @@ fn param_address_send_modulation_compilation_views_and_midi_cc() {
         .amount;
     assert!((send_val - 0.45).abs() < 1e-4);
 
-    // 5. Live MIDI CC recording (`R`) on ParamAddress::Send records a Modulation targeting ParamAddress::Send.
+    // 5. Live MIDI CC recording (`R`) on ParamRef::Send records a Modulation targeting ParamRef::Send.
     let rack2 = app.project().racks[1].id;
-    let send_addr = ParamAddress::Send {
+    let send_addr = ParamRef::Send {
         rack: RackRef::Rack(rack2),
         target: ret_rack,
     };
@@ -1339,12 +1339,12 @@ fn param_address_send_modulation_compilation_views_and_midi_cc() {
     assert!(
         app.project().modulations.iter().any(|m| {
             m.target
-                == ParamAddress::Send {
+                == ParamRef::Send {
                     rack: RackRef::Rack(rack2),
                     target: ret_rack,
                 }
         }),
-        "Live MIDI CC recording must create a Modulation targeting ParamAddress::Send"
+        "Live MIDI CC recording must create a Modulation targeting ParamRef::Send"
     );
 }
 

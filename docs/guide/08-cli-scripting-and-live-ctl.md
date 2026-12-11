@@ -79,7 +79,7 @@ cargo run --release -- --import-rbs classic-acid.rbs --render classic-acid.wav
 cargo run --release -- --project classic-acid.rbs
 ```
 
-Inside the GUI, open **File Hub (`gf`)** → **Import** tab (or send `{"op": "import_rbs", "path": "..."}` via `--script`/`--ctl`). The importer translates 303 patterns (6-module `AcidLowPass` Racks with `filter_vel_amount` accent, slide, deduplicated transposed nodes), `TR-808`/`TR-909` multi-zone Rack kits (encoding TR-909 flams cleanly as native sub-step `NoteEvent`s), `Synths`/`Drums` Groups, `Echo` Return + automated `ParamAddress::Send`, `Drive`, Pattern Controlled `Filter` (PCF), `Compressor`, Global Shuffle (`TransformOp::Swing`), Song Mode sections, and knob/mixer automation into an editable native Cadence project with calibrated mix headroom.
+Inside the GUI, open **File Hub (`gf`)** → **Import** tab (or send `{"op": "import_rbs", "path": "..."}` via `--script`/`--ctl`). The importer translates 303 patterns (6-module `AcidLowPass` Racks with `filter_vel_amount` accent, slide, deduplicated transposed nodes), `TR-808`/`TR-909` multi-zone Rack kits (encoding TR-909 flams cleanly as native sub-step `NoteEvent`s), `Synths`/`Drums` Groups, `Echo` Return + automated `ParamRef::Send`, `Drive`, Pattern Controlled `Filter` (PCF), `Compressor`, Global Shuffle (`TransformOp::Swing`), Song Mode sections, and knob/mixer automation into an editable native Cadence project with calibrated mix headroom.
 
 ---
 

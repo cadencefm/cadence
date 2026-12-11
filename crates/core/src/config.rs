@@ -20,8 +20,6 @@ pub const MIN_WINDOW_WIDTH: u32 = 800;
 pub const MIN_WINDOW_HEIGHT: u32 = 520;
 pub const MAX_WINDOW_WIDTH: u32 = 7680;
 pub const MAX_WINDOW_HEIGHT: u32 = 4320;
-pub const MIN_DEFAULT_BPM: f64 = crate::dsp::math::MIN_TEMPO_BPM;
-pub const MAX_DEFAULT_BPM: f64 = crate::dsp::math::MAX_TEMPO_BPM;
 pub const MIN_DEFAULT_ROOT_MIDI: u8 = 24;
 pub const MAX_DEFAULT_ROOT_MIDI: u8 = 84;
 pub const UI_SCALE_MIN: f32 = 0.85;
@@ -287,8 +285,11 @@ impl UserConfig {
         );
         ensure!(
             self.default_bpm.is_finite()
-                && (MIN_DEFAULT_BPM..=MAX_DEFAULT_BPM).contains(&self.default_bpm),
-            "default_bpm must be {MIN_DEFAULT_BPM}..={MAX_DEFAULT_BPM}"
+                && (crate::dsp::MIN_TEMPO_BPM..=crate::dsp::MAX_TEMPO_BPM)
+                    .contains(&self.default_bpm),
+            "default_bpm must be {}..={}",
+            crate::dsp::MIN_TEMPO_BPM,
+            crate::dsp::MAX_TEMPO_BPM
         );
         ensure!(
             (MIN_DEFAULT_ROOT_MIDI..=MAX_DEFAULT_ROOT_MIDI).contains(&self.default_root_midi),
@@ -449,7 +450,7 @@ mod tests {
     use super::*;
     use crate::midi_map::{MidiSource, MidiTarget, MidiValueMode};
     use crate::mixer::{OutParam, RackRef};
-    use crate::params::ParamAddress;
+    use crate::params::ParamRef;
 
     #[test]
     fn user_config_roundtrips_atomically() {
@@ -491,7 +492,7 @@ mod tests {
                 },
                 MidiValueMode::Absolute,
                 MidiTarget::Param {
-                    address: ParamAddress::Out {
+                    address: ParamRef::Out {
                         rack: RackRef::Master,
                         param: OutParam::Gain,
                     },

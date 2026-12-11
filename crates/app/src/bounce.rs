@@ -7,8 +7,8 @@
 use super::*;
 use cadence_core::assets::ensure_sample_bank_ready;
 use cadence_core::material::{ContextMode, Launchable, Node, NodeBody, NodeType, VoiceSlots};
-use cadence_core::music::{note_name, parse_root_midi, EndRule, NoteEvent};
-use cadence_core::params::ParamAddress;
+use cadence_core::music::{note_name, EndRule, NoteEvent};
+use cadence_core::params::{parse_midi_note, ParamRef};
 use cadence_core::rack::{module_sample_key, ModuleKind, RackPatch, RackZone, MAX_ZONES};
 use cadence_core::sampler::SampleLoopMode;
 
@@ -120,13 +120,7 @@ fn project_references_sample_path(project: &Project, rel: &str) -> bool {
 }
 
 pub(crate) fn parse_zone_midi_token(token: &str) -> Option<u8> {
-    let trimmed = token.trim();
-    if let Ok(n) = trimmed.parse::<u8>() {
-        if n <= 127 {
-            return Some(n);
-        }
-    }
-    parse_root_midi(trimmed)
+    parse_midi_note(token).ok()
 }
 
 impl App {
@@ -387,18 +381,18 @@ impl App {
                 let mut isolated = project.clone();
                 isolated.ducks.retain(|d| d.source_lane == lane_id);
                 isolated.modulations.retain(
-                    |m| !matches!(m.target, ParamAddress::Lane { lane: l, .. } if l != lane_id),
+                    |m| !matches!(m.target, ParamRef::Lane { lane: l, .. } if l != lane_id),
                 );
                 for sec in &mut isolated.sections {
                     sec.items.retain(|item| item.lane() == lane_id);
                     sec.values.retain(|(addr, _)| {
-                        !matches!(addr, ParamAddress::Lane { lane: l, .. } if *l != lane_id)
+                        !matches!(addr, ParamRef::Lane { lane: l, .. } if *l != lane_id)
                     });
                 }
                 for inst in &mut isolated.instances {
                     inst.overrides.retain(|item| item.lane() == lane_id);
                     inst.values.retain(|(addr, _)| {
-                        !matches!(addr, ParamAddress::Lane { lane: l, .. } if *l != lane_id)
+                        !matches!(addr, ParamRef::Lane { lane: l, .. } if *l != lane_id)
                     });
                 }
                 if !plays.is_empty() {
@@ -436,7 +430,7 @@ impl App {
                     isolated.instances.clear();
                     isolated
                         .modulations
-                        .retain(|m| !matches!(m.target, ParamAddress::Section { .. }));
+                        .retain(|m| !matches!(m.target, ParamRef::Section { .. }));
                     isolated.lanes = vec![Lane {
                         id: lane.id,
                         name: lane.name.clone(),
@@ -520,10 +514,7 @@ impl App {
                 isolated.instances.clear();
                 isolated.ducks.clear();
                 isolated.modulations.retain(|m| {
-                    !matches!(
-                        m.target,
-                        ParamAddress::Lane { .. } | ParamAddress::Section { .. }
-                    )
+                    !matches!(m.target, ParamRef::Lane { .. } | ParamRef::Section { .. })
                 });
                 isolated.lanes = vec![Lane {
                     id: lane_id,

@@ -5,7 +5,7 @@ use cadence_core::midi_map::{
 };
 
 impl App {
-    pub fn is_param_learning(&self, address: ParamAddress) -> bool {
+    pub fn is_param_learning(&self, address: ParamRef) -> bool {
         self.midi.learn == Some(MidiTarget::Param { address })
     }
 
@@ -23,7 +23,7 @@ impl App {
                 _ => None,
             };
             if let Some(slot) = slot {
-                let address = ParamAddress::Song { slot };
+                let address = ParamRef::Song { slot };
                 return Some((MidiTarget::Param { address }, self.param_label(address)));
             }
         }
@@ -59,7 +59,7 @@ impl App {
                     if let (Some(zone), Some(cable)) =
                         (self.active_rack_zone(rack_id), ui.patchbay_cable_id)
                     {
-                        let address = ParamAddress::Cable {
+                        let address = ParamRef::Cable {
                             rack: rack_id,
                             zone: zone.id,
                             cable,
@@ -80,17 +80,11 @@ impl App {
                             )
                         });
                     }
-                    ControlTarget::SongFeel => {
-                        let address = ParamAddress::Song {
-                            slot: ConductorSlotParam::Feel,
-                        };
-                        return Some((MidiTarget::Param { address }, self.param_label(address)));
-                    }
                     ControlTarget::Chain { node, .. } => {
                         if let Some(param) =
                             self.node(node).and_then(|n| n.body.primary_node_param())
                         {
-                            let address = ParamAddress::Node { node, param };
+                            let address = ParamRef::Node { node, param };
                             return Some((
                                 MidiTarget::Param { address },
                                 self.param_label(address),
@@ -104,7 +98,7 @@ impl App {
         if self.pattern_canvas_focused() {
             if let Some(node) = self.selected_node_object() {
                 if let Some(param) = node.body.primary_node_param() {
-                    let address = ParamAddress::Node {
+                    let address = ParamRef::Node {
                         node: node.id,
                         param,
                     };
@@ -117,7 +111,7 @@ impl App {
                 self.selected_composition_target()
             {
                 if let Some(param) = self.node(node_id).and_then(|n| n.body.primary_node_param()) {
-                    let address = ParamAddress::Node {
+                    let address = ParamRef::Node {
                         node: node_id,
                         param,
                     };
@@ -131,7 +125,7 @@ impl App {
                 MixerSlot::Pan => {
                     return Some((
                         MidiTarget::Param {
-                            address: ParamAddress::Out {
+                            address: ParamRef::Out {
                                 rack,
                                 param: OutParam::Pan,
                             },
@@ -143,7 +137,7 @@ impl App {
                     if let Some((rack_id, target)) = self.mixer_focused_send(idx) {
                         return Some((
                             MidiTarget::Param {
-                                address: ParamAddress::Send {
+                                address: ParamRef::Send {
                                     rack: RackRef::Rack(rack_id),
                                     target,
                                 },
@@ -160,7 +154,7 @@ impl App {
             }
             return Some((
                 MidiTarget::Param {
-                    address: ParamAddress::Out {
+                    address: ParamRef::Out {
                         rack,
                         param: OutParam::Gain,
                     },
@@ -180,7 +174,7 @@ impl App {
                 } else {
                     cadence_core::rack::ModuleParam::SampleStart
                 };
-                let address = ParamAddress::Module {
+                let address = ParamRef::Module {
                     rack,
                     zone,
                     module,
@@ -221,14 +215,14 @@ impl App {
                     {
                         return Some((
                             MidiTarget::Param {
-                                address: ParamAddress::from_voice(id, pin.target),
+                                address: ParamRef::from_voice(id, pin.target),
                             },
                             format!("{} · {}", rack_obj.name, pin.display_label()),
                         ));
                     }
                     return Some((
                         MidiTarget::Param {
-                            address: ParamAddress::Rack {
+                            address: ParamRef::Rack {
                                 rack: id,
                                 param: RackParam::Cutoff,
                             },

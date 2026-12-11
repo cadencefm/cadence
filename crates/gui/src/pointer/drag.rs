@@ -219,7 +219,7 @@ pub(super) fn promote_drag(
         }
         HitTarget::Mixer(MixerHit::Fader(rack)) => {
             let norm = app
-                .read_param_normalized(ParamAddress::Out {
+                .read_param_normalized(ParamRef::Out {
                     rack,
                     param: OutParam::Gain,
                 })
@@ -234,7 +234,7 @@ pub(super) fn promote_drag(
         }
         HitTarget::Mixer(MixerHit::Pan(rack)) => {
             let norm = app
-                .read_param_normalized(ParamAddress::Out {
+                .read_param_normalized(ParamRef::Out {
                     rack,
                     param: OutParam::Pan,
                 })
@@ -278,7 +278,7 @@ pub(super) fn promote_drag(
                 });
             }
             let norm = app
-                .read_param_normalized(ParamAddress::Macro { index })
+                .read_param_normalized(ParamRef::Macro { index })
                 .or_else(|| {
                     find_macros_view_for_tile(frame, tile)
                         .and_then(|m| m.slots.iter().find(|s| s.index == index))
@@ -356,11 +356,11 @@ pub(super) fn promote_drag(
         }
         HitTarget::Effect(EffectHit::FilterCutoffHandle) => {
             let fx = find_effect_view_for_tile(frame, tile)?;
-            let addr_x = ParamAddress::Effect {
+            let addr_x = ParamRef::Effect {
                 device: fx.id,
                 param: EffectParam::Cutoff,
             };
-            let addr_y = ParamAddress::Effect {
+            let addr_y = ParamRef::Effect {
                 device: fx.id,
                 param: EffectParam::Resonance,
             };
@@ -378,7 +378,7 @@ pub(super) fn promote_drag(
             let fx = find_effect_view_for_tile(frame, tile)?;
             match band {
                 EqBandKind::Hpf => {
-                    let addr = ParamAddress::Effect {
+                    let addr = ParamRef::Effect {
                         device: fx.id,
                         param: EffectParam::Hpf,
                     };
@@ -394,7 +394,7 @@ pub(super) fn promote_drag(
                     })
                 }
                 EqBandKind::Low => {
-                    let addr = ParamAddress::Effect {
+                    let addr = ParamRef::Effect {
                         device: fx.id,
                         param: EffectParam::Low,
                     };
@@ -407,7 +407,7 @@ pub(super) fn promote_drag(
                     })
                 }
                 EqBandKind::High => {
-                    let addr = ParamAddress::Effect {
+                    let addr = ParamRef::Effect {
                         device: fx.id,
                         param: EffectParam::High,
                     };
@@ -420,11 +420,11 @@ pub(super) fn promote_drag(
                     })
                 }
                 EqBandKind::Mid => {
-                    let addr_x = ParamAddress::Effect {
+                    let addr_x = ParamRef::Effect {
                         device: fx.id,
                         param: EffectParam::MidFreq,
                     };
-                    let addr_y = ParamAddress::Effect {
+                    let addr_y = ParamRef::Effect {
                         device: fx.id,
                         param: EffectParam::Mid,
                     };
@@ -447,11 +447,11 @@ pub(super) fn promote_drag(
             let fx = find_effect_view_for_tile(frame, tile)?;
             match &fx.visual {
                 EffectVisualView::Limiter { .. } => {
-                    let addr_x = ParamAddress::Effect {
+                    let addr_x = ParamRef::Effect {
                         device: fx.id,
                         param: EffectParam::InputDrive,
                     };
-                    let addr_y = ParamAddress::Effect {
+                    let addr_y = ParamRef::Effect {
                         device: fx.id,
                         param: EffectParam::Ceiling,
                     };
@@ -466,11 +466,11 @@ pub(super) fn promote_drag(
                     })
                 }
                 _ => {
-                    let addr_x = ParamAddress::Effect {
+                    let addr_x = ParamRef::Effect {
                         device: fx.id,
                         param: EffectParam::Threshold,
                     };
-                    let addr_y = ParamAddress::Effect {
+                    let addr_y = ParamRef::Effect {
                         device: fx.id,
                         param: EffectParam::Ratio,
                     };
@@ -488,11 +488,11 @@ pub(super) fn promote_drag(
         }
         HitTarget::Effect(EffectHit::DriveHandle) => {
             let fx = find_effect_view_for_tile(frame, tile)?;
-            let addr_x = ParamAddress::Effect {
+            let addr_x = ParamRef::Effect {
                 device: fx.id,
                 param: EffectParam::Drive,
             };
-            let addr_y = ParamAddress::Effect {
+            let addr_y = ParamRef::Effect {
                 device: fx.id,
                 param: EffectParam::Tone,
             };
@@ -515,13 +515,13 @@ pub(super) fn promote_drag(
                 ModuleKindTag::Filter,
                 ModuleParam::Cutoff,
             )?;
-            let addr_x = ParamAddress::Module {
+            let addr_x = ParamRef::Module {
                 rack: rack_id,
                 zone,
                 module,
                 param: ModuleParam::Cutoff,
             };
-            let addr_y = ParamAddress::Module {
+            let addr_y = ParamRef::Module {
                 rack: rack_id,
                 zone,
                 module,
@@ -544,7 +544,7 @@ pub(super) fn promote_drag(
                 resolve_rack_module_id(inst, module_id, ModuleKindTag::Env, ModuleParam::Attack)?;
             match stage {
                 0 | 1 => {
-                    let addr = ParamAddress::Module {
+                    let addr = ParamRef::Module {
                         rack: rack_id,
                         zone,
                         module,
@@ -559,13 +559,13 @@ pub(super) fn promote_drag(
                     })
                 }
                 2 => {
-                    let addr_x = ParamAddress::Module {
+                    let addr_x = ParamRef::Module {
                         rack: rack_id,
                         zone,
                         module,
                         param: ModuleParam::Decay,
                     };
-                    let addr_y = ParamAddress::Module {
+                    let addr_y = ParamRef::Module {
                         rack: rack_id,
                         zone,
                         module,
@@ -582,13 +582,13 @@ pub(super) fn promote_drag(
                     })
                 }
                 3 => {
-                    let addr_x = ParamAddress::Module {
+                    let addr_x = ParamRef::Module {
                         rack: rack_id,
                         zone,
                         module,
                         param: ModuleParam::Release,
                     };
-                    let addr_y = ParamAddress::Module {
+                    let addr_y = ParamRef::Module {
                         rack: rack_id,
                         zone,
                         module,
@@ -605,7 +605,7 @@ pub(super) fn promote_drag(
                     })
                 }
                 _ => {
-                    let addr = ParamAddress::Module {
+                    let addr = ParamRef::Module {
                         rack: rack_id,
                         zone,
                         module,
@@ -740,7 +740,7 @@ pub(super) fn promote_drag(
             })
         }
         HitTarget::Pattern(PatternHit::TransformDial { node_id, param }) => {
-            let address = ParamAddress::Node {
+            let address = ParamRef::Node {
                 node: node_id,
                 param,
             };
@@ -1983,7 +1983,7 @@ pub(super) fn resolve_macro_assign_drop_target(
     app: &App,
     frame: &FrameView,
     hits: &HitMap,
-) -> Option<(ParamAddress, Rect, String)> {
+) -> Option<(ParamRef, Rect, String)> {
     for entry in hits.hit_test_all(x, y) {
         if matches!(
             entry.target,
@@ -1996,7 +1996,7 @@ pub(super) fn resolve_macro_assign_drop_target(
         }
         let tile = resolve_tile_at(x, y, entry.target, frame, hits);
         if let Some(addr) = primary_param_for_hit_for_tile(entry.target, tile, app, frame) {
-            if addr.is_automatable() && !matches!(addr, ParamAddress::Macro { .. }) {
+            if addr.is_automatable() && !matches!(addr, ParamRef::Macro { .. }) {
                 return Some((addr, entry.bounds, app.param_label(addr)));
             }
         }

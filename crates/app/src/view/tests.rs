@@ -1097,7 +1097,7 @@ fn macro_bindings_project_live_curves_across_rack_effect_mixer_and_loop_wrap() {
     use cadence_core::macros::{MacroBinding, MacroControl};
     use cadence_core::material::{Modulation, Node, NodeBody, ValuePoint, ValueUnit};
     use cadence_core::mixer::{EffectDevice, EffectKind, EffectParam, FilterPatch, OutParam};
-    use cadence_core::params::{ParamAddress, ValueMode};
+    use cadence_core::params::{ParamRef, ValueMode};
     use cadence_core::rack::{FilterMode, ModuleKind, ModuleParam};
 
     let mut project = Project::demo();
@@ -1177,7 +1177,7 @@ fn macro_bindings_project_live_curves_across_rack_effect_mixer_and_loop_wrap() {
         value: 1.0,
         bindings: vec![
             MacroBinding {
-                target: ParamAddress::Module {
+                target: ParamRef::Module {
                     rack: synth_id,
                     zone: zone_id,
                     module: filter_mod_id,
@@ -1187,7 +1187,7 @@ fn macro_bindings_project_live_curves_across_rack_effect_mixer_and_loop_wrap() {
                 max: 0.9,
             },
             MacroBinding {
-                target: ParamAddress::Module {
+                target: ParamRef::Module {
                     rack: synth_id,
                     zone: zone_id,
                     module: filter_mod_id,
@@ -1197,7 +1197,7 @@ fn macro_bindings_project_live_curves_across_rack_effect_mixer_and_loop_wrap() {
                 max: 0.85,
             },
             MacroBinding {
-                target: ParamAddress::Module {
+                target: ParamRef::Module {
                     rack: synth_id,
                     zone: zone_id,
                     module: filter_mod_id,
@@ -1207,7 +1207,7 @@ fn macro_bindings_project_live_curves_across_rack_effect_mixer_and_loop_wrap() {
                 max: hp_norm,
             },
             MacroBinding {
-                target: ParamAddress::Out {
+                target: ParamRef::Out {
                     rack: r0_ref,
                     param: OutParam::Gain,
                 },
@@ -1215,7 +1215,7 @@ fn macro_bindings_project_live_curves_across_rack_effect_mixer_and_loop_wrap() {
                 max: 0.5,
             },
             MacroBinding {
-                target: ParamAddress::Out {
+                target: ParamRef::Out {
                     rack: r0_ref,
                     param: OutParam::Pan,
                 },
@@ -1223,7 +1223,7 @@ fn macro_bindings_project_live_curves_across_rack_effect_mixer_and_loop_wrap() {
                 max: 1.0,
             },
             MacroBinding {
-                target: ParamAddress::Effect {
+                target: ParamRef::Effect {
                     device: filt_id,
                     param: EffectParam::Cutoff,
                 },
@@ -1351,7 +1351,7 @@ fn macro_bindings_project_live_curves_across_rack_effect_mixer_and_loop_wrap() {
         id: m_id,
         name: "M1 Ramp".into(),
         node: ramp_pat,
-        target: ParamAddress::Macro { index: 0 },
+        target: ParamRef::Macro { index: 0 },
     });
 
     let mut loop_app = App::new_in_memory(project, "demo.json".into()).unwrap();
@@ -1410,7 +1410,7 @@ fn direct_modulation_overrides_macro_and_last_write_wins_matching_compiler() {
     use cadence_core::macros::{MacroBinding, MacroControl};
     use cadence_core::material::{Modulation, Node, NodeBody, ValuePoint, ValueUnit};
     use cadence_core::mixer::{EffectDevice, EffectKind, EffectParam, FilterPatch, OutParam};
-    use cadence_core::params::{ParamAddress, ValueMode};
+    use cadence_core::params::{ParamRef, ValueMode};
     use cadence_core::rack::{ModuleKind, ModuleParam};
 
     let mut project = Project::demo();
@@ -1462,7 +1462,7 @@ fn direct_modulation_overrides_macro_and_last_write_wins_matching_compiler() {
     let pat_hi = add_const_pat("Hi 0.9", 0.9);
     let pat_scale = add_const_pat("Scale 0.5", 0.5);
 
-    let mut push_mod = |name: &str, node: cadence_core::material::Id, target: ParamAddress| {
+    let mut push_mod = |name: &str, node: cadence_core::material::Id, target: ParamRef| {
         let id = next_id;
         next_id += 1;
         project.modulations.push(Modulation {
@@ -1477,7 +1477,7 @@ fn direct_modulation_overrides_macro_and_last_write_wins_matching_compiler() {
     push_mod(
         "Direct Cutoff",
         pat_mid,
-        ParamAddress::Module {
+        ParamRef::Module {
             rack: synth_id,
             zone: zone_id,
             module: filter_mod_id,
@@ -1488,7 +1488,7 @@ fn direct_modulation_overrides_macro_and_last_write_wins_matching_compiler() {
     push_mod(
         "Direct Pan",
         pat_lo,
-        ParamAddress::Out {
+        ParamRef::Out {
             rack: r0_ref,
             param: OutParam::Pan,
         },
@@ -1497,7 +1497,7 @@ fn direct_modulation_overrides_macro_and_last_write_wins_matching_compiler() {
     push_mod(
         "Direct Gain Scale",
         pat_scale,
-        ParamAddress::Out {
+        ParamRef::Out {
             rack: r0_ref,
             param: OutParam::Gain,
         },
@@ -1506,7 +1506,7 @@ fn direct_modulation_overrides_macro_and_last_write_wins_matching_compiler() {
     push_mod(
         "Direct Fx",
         pat_mid,
-        ParamAddress::Effect {
+        ParamRef::Effect {
             device: filt_id,
             param: EffectParam::Cutoff,
         },
@@ -1518,7 +1518,7 @@ fn direct_modulation_overrides_macro_and_last_write_wins_matching_compiler() {
         name: "Low Macro".into(),
         value: 0.2,
         bindings: vec![MacroBinding {
-            target: ParamAddress::Effect {
+            target: ParamRef::Effect {
                 device: filt_id,
                 param: EffectParam::Resonance,
             },
@@ -1532,7 +1532,7 @@ fn direct_modulation_overrides_macro_and_last_write_wins_matching_compiler() {
         value: 0.7,
         bindings: vec![
             MacroBinding {
-                target: ParamAddress::Effect {
+                target: ParamRef::Effect {
                     device: filt_id,
                     param: EffectParam::Resonance,
                 },
@@ -1540,7 +1540,7 @@ fn direct_modulation_overrides_macro_and_last_write_wins_matching_compiler() {
                 max: 1.0,
             },
             MacroBinding {
-                target: ParamAddress::Module {
+                target: ParamRef::Module {
                     rack: synth_id,
                     zone: zone_id,
                     module: filter_mod_id,
@@ -1559,7 +1559,7 @@ fn direct_modulation_overrides_macro_and_last_write_wins_matching_compiler() {
         value: 0.0,
         bindings: vec![
             MacroBinding {
-                target: ParamAddress::Module {
+                target: ParamRef::Module {
                     rack: synth_id,
                     zone: zone_id,
                     module: filter_mod_id,
@@ -1569,7 +1569,7 @@ fn direct_modulation_overrides_macro_and_last_write_wins_matching_compiler() {
                 max: 1.0,
             },
             MacroBinding {
-                target: ParamAddress::Module {
+                target: ParamRef::Module {
                     rack: synth_id,
                     zone: zone_id,
                     module: filter_mod_id,
@@ -1579,7 +1579,7 @@ fn direct_modulation_overrides_macro_and_last_write_wins_matching_compiler() {
                 max: 1.0,
             },
             MacroBinding {
-                target: ParamAddress::Out {
+                target: ParamRef::Out {
                     rack: r0_ref,
                     param: OutParam::Pan,
                 },
@@ -1587,7 +1587,7 @@ fn direct_modulation_overrides_macro_and_last_write_wins_matching_compiler() {
                 max: 1.0,
             },
             MacroBinding {
-                target: ParamAddress::Out {
+                target: ParamRef::Out {
                     rack: r0_ref,
                     param: OutParam::Gain,
                 },
@@ -1595,7 +1595,7 @@ fn direct_modulation_overrides_macro_and_last_write_wins_matching_compiler() {
                 max: 0.8,
             },
             MacroBinding {
-                target: ParamAddress::Effect {
+                target: ParamRef::Effect {
                     device: filt_id,
                     param: EffectParam::Cutoff,
                 },
@@ -1604,7 +1604,7 @@ fn direct_modulation_overrides_macro_and_last_write_wins_matching_compiler() {
             },
         ],
     });
-    push_mod("M3 Auto", pat_hi, ParamAddress::Macro { index: 2 });
+    push_mod("M3 Auto", pat_hi, ParamRef::Macro { index: 2 });
 
     let mut app = App::new_in_memory(project, "demo.json".into()).unwrap();
     let snap = AudioSnapshot {
@@ -1634,7 +1634,7 @@ fn direct_modulation_overrides_macro_and_last_write_wins_matching_compiler() {
     let qt = app.live_query_time(&snap);
     let synth_cutoff = app
         .evaluate_live_param_at(
-            ParamAddress::Module {
+            ParamRef::Module {
                 rack: synth_id,
                 zone: zone_id,
                 module: filter_mod_id,
@@ -1646,7 +1646,7 @@ fn direct_modulation_overrides_macro_and_last_write_wins_matching_compiler() {
     assert!((synth_cutoff - 0.5).abs() < 1e-4);
     let synth_res = app
         .evaluate_live_param_at(
-            ParamAddress::Module {
+            ParamRef::Module {
                 rack: synth_id,
                 zone: zone_id,
                 module: filter_mod_id,
@@ -1658,7 +1658,7 @@ fn direct_modulation_overrides_macro_and_last_write_wins_matching_compiler() {
     assert!((synth_res - 0.9).abs() < 1e-4);
     let fx_res = app
         .evaluate_live_param_at(
-            ParamAddress::Effect {
+            ParamRef::Effect {
                 device: filt_id,
                 param: EffectParam::Resonance,
             },
@@ -1691,7 +1691,7 @@ fn direct_modulation_overrides_macro_and_last_write_wins_matching_compiler() {
     // 4. Effect view: Direct Filter Cutoff (0.5) beats automated M3 Cutoff (0.9)!
     let fx_cutoff = app
         .evaluate_live_param_at(
-            ParamAddress::Effect {
+            ParamRef::Effect {
                 device: filt_id,
                 param: EffectParam::Cutoff,
             },
@@ -1706,7 +1706,7 @@ fn delay_and_drive_modes_have_full_app_symmetry_across_controls_actions_macros_m
     use cadence_core::material::{Node, NodeBody, ValuePoint, ValueUnit};
     use cadence_core::midi_map::MidiTarget;
     use cadence_core::mixer::{DelayMode, DriveMode, EffectDevice, EffectKind, EffectParam};
-    use cadence_core::params::{ParamAddress, ValueMode};
+    use cadence_core::params::{ParamRef, ValueMode};
 
     let mut project = Project::demo();
     let delay_id = project.max_id() + 1;
@@ -1737,8 +1737,8 @@ fn delay_and_drive_modes_have_full_app_symmetry_across_controls_actions_macros_m
     let mut app = App::new_in_memory(project, "modes-sym.json".into()).unwrap();
     let snap = AudioSnapshot::default();
 
-    // 1. Delay Effect deck: interactive Mode row, ParamAddress parsing/setting, MIDI Learn.
-    let delay_mode_addr = ParamAddress::Effect {
+    // 1. Delay Effect deck: interactive Mode row, ParamRef parsing/setting, MIDI Learn.
+    let delay_mode_addr = ParamRef::Effect {
         device: delay_id,
         param: EffectParam::DelayMode,
     };
@@ -1776,8 +1776,8 @@ fn delay_and_drive_modes_have_full_app_symmetry_across_controls_actions_macros_m
         EffectKind::Delay(p) if p.mode == DelayMode::PingPong
     ));
 
-    // 2. Drive Effect deck: interactive Mode row, ParamAddress parsing/setting, MIDI Learn.
-    let drive_mode_addr = ParamAddress::Effect {
+    // 2. Drive Effect deck: interactive Mode row, ParamRef parsing/setting, MIDI Learn.
+    let drive_mode_addr = ParamRef::Effect {
         device: drive_id,
         param: EffectParam::DriveMode,
     };
@@ -1851,7 +1851,7 @@ fn delay_and_drive_modes_have_full_app_symmetry_across_controls_actions_macros_m
     // 4. Modulation targeting DelayMode drives live DelayVisual mode!
     app.apply(crate::Action::AddModulation {
         name: "DelayModeMod".into(),
-        target: ParamAddress::Effect {
+        target: ParamRef::Effect {
             device: delay_id,
             param: EffectParam::DelayMode,
         },
@@ -2418,7 +2418,7 @@ fn pattern_view_projects_paused_next_step_and_distinguishes_song_usage_states() 
     use cadence_core::material::{Edit, MacroControl, Modulation, Node, NodeBody, Placement};
     use cadence_core::mixer::{EffectDevice, EffectKind};
     use cadence_core::music::EndRule;
-    use cadence_core::params::ParamAddress;
+    use cadence_core::params::ParamRef;
     use cadence_core::playback::PlaybackUse;
 
     let pattern_view_of = |app: &App, snap: &AudioSnapshot| -> PatternDeckView {
@@ -2555,7 +2555,7 @@ fn pattern_view_projects_paused_next_step_and_distinguishes_song_usage_states() 
     fx_proj.modulations.push(Modulation {
         id: macro_pat_id + 1,
         name: "DriveM1".into(),
-        target: ParamAddress::Macro { index: 0 },
+        target: ParamRef::Macro { index: 0 },
         node: macro_pat_id,
     });
     let mut fx_app = App::new_in_memory(fx_proj, "fx-status.json".into()).unwrap();
@@ -2591,7 +2591,7 @@ fn live_params_transform_control_respects_placement_bounds_and_syncs_visuals() {
         ContextMode, Lane, Node, NodeBody, PhaseMode, Placement, TransformOp, ValuePoint,
         ValueUnit, VoiceSlots,
     };
-    use cadence_core::params::{ModuleParam, ParamAddress, ValueMode};
+    use cadence_core::params::{ModuleParam, ParamRef, ValueMode};
     use cadence_core::rack::ModuleKind;
 
     let mut project = Project::demo();
@@ -2716,7 +2716,7 @@ fn live_params_transform_control_respects_placement_bounds_and_syncs_visuals() {
     app.rack_ui.tab = RackTab::Panel;
     app.focus_rack_module_panel(rack_id, filter_id);
 
-    let cutoff_addr = ParamAddress::Module {
+    let cutoff_addr = ParamRef::Module {
         rack: rack_id,
         zone: zone_id,
         module: filter_id,
@@ -2893,7 +2893,7 @@ fn graph_and_mixer_reflect_live_rack_out_gain_and_driver_pills() {
         Modulation, Node, NodeBody, Section, SectionInstance, ValuePoint, ValueUnit,
     };
     use cadence_core::mixer::OutParam;
-    use cadence_core::params::{ParamAddress, ValueMode};
+    use cadence_core::params::{ParamRef, ValueMode};
 
     let mut project = Project::demo();
     let r0 = project.racks[0].id;
@@ -2919,7 +2919,7 @@ fn graph_and_mixer_reflect_live_rack_out_gain_and_driver_pills() {
         id: duck_id + 1,
         name: "Duck".into(),
         node: duck_id,
-        target: ParamAddress::Out {
+        target: ParamRef::Out {
             rack: RackRef::Rack(r0),
             param: OutParam::Gain,
         },
@@ -2932,7 +2932,7 @@ fn graph_and_mixer_reflect_live_rack_out_gain_and_driver_pills() {
     project.instances.clear();
     let mut section = Section::new(sec_id, "Chorus", 32);
     section.values.push((
-        ParamAddress::Out {
+        ParamRef::Out {
             rack: RackRef::Rack(r0),
             param: OutParam::Pan,
         },
@@ -2941,7 +2941,7 @@ fn graph_and_mixer_reflect_live_rack_out_gain_and_driver_pills() {
     project.sections.push(section);
     let mut instance = SectionInstance::new(inst_id, sec_id, 0);
     instance.values.push((
-        ParamAddress::Out {
+        ParamRef::Out {
             rack: RackRef::Rack(r1),
             param: OutParam::Pan,
         },
@@ -2952,7 +2952,7 @@ fn graph_and_mixer_reflect_live_rack_out_gain_and_driver_pills() {
     let mut app = App::new_in_memory(project, "graph-mixer-live.json".into()).unwrap();
     // Set a LIVE override on Master Gain.
     app.live.set_live_value(
-        ParamAddress::Out {
+        ParamRef::Out {
             rack: RackRef::Master,
             param: OutParam::Gain,
         },

@@ -12,7 +12,7 @@ use crate::layout::{DeckKind, TileId};
 use crate::{ArrangeView, ChainSite, SampleEditOp, StageChoice};
 use cadence_core::material::Id;
 use cadence_core::mixer::{EffectKindTag, RackRef};
-use cadence_core::params::{ParamAddress, ValueMode};
+use cadence_core::params::{ParamRef, ValueMode};
 use cadence_core::rack::ModuleKindTag;
 
 /// Hard maximum capsule petals rendered on any single radial ring.
@@ -206,7 +206,7 @@ pub enum RadialTarget {
         curve_id: Option<Id>,
     },
     FocusedParam {
-        address: ParamAddress,
+        address: ParamRef,
     },
     TileLens {
         tile: TileId,
@@ -726,27 +726,27 @@ pub enum RadialCommand {
         binding: usize,
     },
     ToggleRackPin {
-        address: ParamAddress,
+        address: ParamRef,
     },
     MidiLearnParam {
-        address: ParamAddress,
+        address: ParamRef,
     },
     BindParamToMacro {
-        address: ParamAddress,
+        address: ParamRef,
         slot: u8,
     },
     AttachModulation {
-        address: ParamAddress,
+        address: ParamRef,
         node: Option<Id>,
     },
     UnlinkAllModulations {
-        address: ParamAddress,
+        address: ParamRef,
     },
     ResetParamDefault {
-        address: ParamAddress,
+        address: ParamRef,
     },
     ExactParamInput {
-        address: ParamAddress,
+        address: ParamRef,
     },
 
     // ── Global Leader Commands (`g`, `t`, `z`, `v`, Stage, Interpolation) ──
@@ -848,7 +848,7 @@ pub enum RadialPetalKind {
         petals: Vec<RadialPetal>,
     },
     Sculpt {
-        address: ParamAddress,
+        address: ParamRef,
         label_override: Option<String>,
         disabled: bool,
     },
@@ -907,7 +907,7 @@ impl RadialPetal {
     pub fn sculpt(
         tag: Option<char>,
         label: impl Into<String>,
-        address: ParamAddress,
+        address: ParamRef,
         label_override: Option<String>,
         disabled: bool,
     ) -> Self {

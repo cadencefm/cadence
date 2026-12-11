@@ -7,7 +7,7 @@ use cadence_core::mixer::EffectKind;
 use cadence_core::music::{
     analyze_chord, key_prefers_flats, note_name_in_key, scale_label, scale_short_label, NoteEvent,
 };
-use cadence_core::params::{NodeParam, ParamAddress, ValueMode};
+use cadence_core::params::{NodeParam, ParamRef, ValueMode};
 use cadence_core::playback::{self, PlaybackClock, PlaybackMarker, PlaybackUse};
 use cadence_core::runtime::AudioSnapshot;
 use std::collections::{HashMap, HashSet};
@@ -98,7 +98,7 @@ pub struct MaterialTreeView {
 #[derive(Clone, Debug, PartialEq)]
 pub struct TransformControlView {
     pub param: NodeParam,
-    pub address: ParamAddress,
+    pub address: ParamRef,
     pub label: &'static str,
     pub value_label: String,
     pub base_norm: f32,
@@ -1482,7 +1482,7 @@ impl App {
             .iter()
             .copied()
             .map(|param| {
-                let address = ParamAddress::Node {
+                let address = ParamRef::Node {
                     node: node_id,
                     param,
                 };
@@ -1625,7 +1625,7 @@ impl App {
                         .any(|i| i.conductor.harmony.is_some_and(|id| roots.contains(&id)));
 
                 let macro_index = modulations.iter().find_map(|m| match m.target {
-                    ParamAddress::Macro { index } => Some(index),
+                    ParamRef::Macro { index } => Some(index),
                     _ => None,
                 });
 

@@ -9,7 +9,7 @@ use cadence_core::mixer::{
     ChorusPatch, CompressorPatch, DelayMode, DelayPatch, DriveMode, DrivePatch, EffectDevice,
     EffectKind, EffectParam, EqPatch, FilterPatch, LimiterPatch, RackRef, ReverbPatch,
 };
-use cadence_core::params::{ParamAddress, ValueMode};
+use cadence_core::params::{ParamRef, ValueMode};
 use cadence_core::rack::FilterMode;
 use cadence_core::runtime::{AudioSnapshot, RackMeter};
 use cadence_gui::theme::Theme;
@@ -163,7 +163,7 @@ fn gpu_renders_all_eight_fx_decks_bypass_and_compact_limiter() {
             id: next_mod_id,
             name: "PCF Cutoff".into(),
             node: next_node_id,
-            target: ParamAddress::Effect {
+            target: ParamRef::Effect {
                 device: filter_id,
                 param: EffectParam::Cutoff,
             },

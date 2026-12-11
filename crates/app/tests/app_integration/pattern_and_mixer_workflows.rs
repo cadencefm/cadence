@@ -15,7 +15,7 @@ use cadence_core::material::{
 };
 use cadence_core::mixer::{EffectParam, Rack, RackRef, RackRole};
 use cadence_core::music::{ChordTone, NoteEvent, Pitch};
-use cadence_core::params::{ParamAddress, ValueMode};
+use cadence_core::params::{ParamRef, ValueMode};
 use cadence_core::rack::RackTemplate;
 use cadence_core::runtime::AudioSnapshot;
 use std::collections::HashSet;
@@ -1422,7 +1422,7 @@ fn mixer_workflows_rack_effect_send_duck_and_case_insensitive_delete() {
         .id;
     app.apply(Action::AddModulation {
         name: "FxDriveMod".into(),
-        target: ParamAddress::Effect {
+        target: ParamRef::Effect {
             device: fx0,
             param: EffectParam::Drive,
         },
@@ -1470,7 +1470,7 @@ fn mixer_workflows_rack_effect_send_duck_and_case_insensitive_delete() {
         .any(|s| s.target == ret_id && (s.amount - 0.45).abs() < 1e-3));
     app.apply(Action::AddModulation {
         name: "SendMod".into(),
-        target: ParamAddress::Send {
+        target: ParamRef::Send {
             rack: RackRef::Rack(extra_rack_id),
             target: ret_id,
         },
@@ -1483,7 +1483,7 @@ fn mixer_workflows_rack_effect_send_duck_and_case_insensitive_delete() {
         .position(|c| {
             matches!(
                 c.target,
-                ControlTarget::Param(ParamAddress::Send {
+                ControlTarget::Param(ParamRef::Send {
                     rack: RackRef::Rack(r),
                     target,
                 }) if r == extra_rack_id && target == ret_id
@@ -2336,7 +2336,7 @@ fn synthetic_macro_and_mod_sends_are_focusable_learnable_and_materialize() {
         name: "VerbSend".into(),
         value: 0.4,
         bindings: vec![MacroBinding::new(
-            ParamAddress::Send {
+            ParamRef::Send {
                 rack: r0_ref,
                 target: ret_macro_id,
             },
@@ -2365,7 +2365,7 @@ fn synthetic_macro_and_mod_sends_are_focusable_learnable_and_materialize() {
         id: mod_id,
         name: "ThrowMod".into(),
         node: node_id,
-        target: ParamAddress::Send {
+        target: ParamRef::Send {
             rack: r0_ref,
             target: ret_mod_id,
         },
@@ -2389,7 +2389,7 @@ fn synthetic_macro_and_mod_sends_are_focusable_learnable_and_materialize() {
     assert_eq!(
         learn.0,
         MidiTarget::Param {
-            address: ParamAddress::Send {
+            address: ParamRef::Send {
                 rack: r0_ref,
                 target: ret_mod_id,
             },
@@ -2398,7 +2398,7 @@ fn synthetic_macro_and_mod_sends_are_focusable_learnable_and_materialize() {
 
     // 3. A curve drives the Mod-only send, so dragging it rides it with a live value:
     //    no RackSend is written and the focus stays where it is. `0` resets/releases it.
-    let throw = ParamAddress::Send {
+    let throw = ParamRef::Send {
         rack: r0_ref,
         target: ret_mod_id,
     };
@@ -2435,7 +2435,7 @@ fn synthetic_macro_and_mod_sends_are_focusable_learnable_and_materialize() {
 
     // 4. Open Detail::Rack: synthetic Macro-only send is visible, MIDI-learnable, and materializes via Enter!
     app.open_rack(r0_ref).unwrap();
-    let macro_send_addr = ParamAddress::Send {
+    let macro_send_addr = ParamRef::Send {
         rack: r0_ref,
         target: ret_macro_id,
     };
@@ -2737,7 +2737,7 @@ fn derivation_parameters_show_on_headers_and_chips_and_nudge_in_place() {
         .iter()
         .any(|(keys, what)| keys == "Q" && what == "pie"));
 
-    let prob_addr = ParamAddress::Node {
+    let prob_addr = ParamRef::Node {
         node: loose,
         param: cadence_core::params::NodeParam::ChanceProb,
     };

@@ -930,7 +930,7 @@ impl App {
                     self.clamp_mixer_slot();
                 }
                 self.pointer_set_param_normalized(
-                    ParamAddress::Out {
+                    ParamRef::Out {
                         rack,
                         param: OutParam::Gain,
                     },
@@ -943,7 +943,7 @@ impl App {
                     self.clamp_mixer_slot();
                 }
                 self.pointer_set_param_normalized(
-                    ParamAddress::Out {
+                    ParamRef::Out {
                         rack,
                         param: OutParam::Pan,
                     },
@@ -1202,7 +1202,7 @@ impl App {
             }
             PointerOp::SetMacroValue { index, value } => {
                 self.view_state.macro_cursor = usize::from(index).min(MAX_PROJECT_MACROS - 1);
-                let target = ParamAddress::Macro { index };
+                let target = ParamRef::Macro { index };
                 let key = self.pointer_param_coalesce_key(target);
                 let out = self.set_macro_normalized_with_key(index, value, Some(key))?;
                 self.record_pointer_drag_edit(&out);
@@ -1221,7 +1221,7 @@ impl App {
             }
             PointerOp::BindMacroToParam { index, address } => {
                 ensure!(
-                    address.is_automatable() && !matches!(address, ParamAddress::Macro { .. }),
+                    address.is_automatable() && !matches!(address, ParamRef::Macro { .. }),
                     "Target parameter cannot be assigned to a Macro"
                 );
                 self.view_state.macro_cursor = usize::from(index).min(MAX_PROJECT_MACROS - 1);
@@ -1860,11 +1860,7 @@ impl App {
         })
     }
 
-    fn pointer_set_param_normalized(
-        &mut self,
-        address: ParamAddress,
-        norm: f32,
-    ) -> Result<Outcome> {
+    fn pointer_set_param_normalized(&mut self, address: ParamRef, norm: f32) -> Result<Outcome> {
         let key = self.pointer_param_coalesce_key(address);
         let out = self.set_param_normalized_with_key(address, norm, Some(key))?;
         self.record_pointer_drag_edit(&out);
@@ -1873,8 +1869,8 @@ impl App {
 
     fn pointer_set_param_pair_normalized(
         &mut self,
-        a: (ParamAddress, f32),
-        b: (ParamAddress, f32),
+        a: (ParamRef, f32),
+        b: (ParamRef, f32),
     ) -> Result<Outcome> {
         let key = self.pointer_param_pair_coalesce_key(a.0, b.0);
         let out = self.set_param_pair_normalized_with_key(a, b, key)?;

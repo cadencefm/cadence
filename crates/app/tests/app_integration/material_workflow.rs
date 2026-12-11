@@ -12,7 +12,7 @@ use cadence_core::{
     },
     mixer::{EffectParam, RackRef, RackRole},
     music::{NoteEvent, Pitch, StepCondition},
-    params::{resolve_control_for_rack, InstrumentParam, ParamAddress, ValueMode},
+    params::{resolve_control_for_rack, InstrumentParam, ParamRef, ValueMode},
     rack::{ModuleKind, ModuleParam, RackTemplate},
     runtime::TransportIntent,
 };
@@ -564,14 +564,14 @@ fn synth_unison_controls_are_registry_backed_and_parameters_keep_native_units() 
     app.set_rack_panel_slot(1); // focus VCO 1 module panel
     assert!(app.control_descriptors().iter().any(|c| matches!(
         c.target,
-        ControlTarget::Param(ParamAddress::Module {
+        ControlTarget::Param(ParamRef::Module {
             param: ModuleParam::UnisonVoices,
             ..
         })
     )));
     let zone_id = app.voice_patch(rack_id).unwrap().zones[0].id;
     app.apply(Action::SetParam {
-        address: ParamAddress::Module {
+        address: ParamRef::Module {
             rack: rack_id,
             zone: zone_id,
             module: 1,
@@ -581,7 +581,7 @@ fn synth_unison_controls_are_registry_backed_and_parameters_keep_native_units() 
     })
     .unwrap();
     app.apply(Action::SetParam {
-        address: ParamAddress::Module {
+        address: ParamRef::Module {
             rack: rack_id,
             zone: zone_id,
             module: 2,
@@ -651,7 +651,7 @@ fn instrument_links_resolve_pan_to_the_instrument_and_retained_shapes_stay_visib
     ));
     app.apply(Action::AddModulation {
         name: "Drift".into(),
-        target: ParamAddress::Module {
+        target: ParamRef::Module {
             rack: rack_id,
             zone: zone_id,
             module: out_id,
@@ -725,7 +725,7 @@ fn mixer_routing_reverb_controls_and_bypass_are_independent_of_node_ownership() 
         before.read_normalized(EffectParam::Size)
     );
     app.apply(Action::SetParam {
-        address: ParamAddress::Effect {
+        address: ParamRef::Effect {
             device: id,
             param: EffectParam::Size,
         },

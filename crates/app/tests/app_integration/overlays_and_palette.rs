@@ -24,7 +24,7 @@ use cadence_core::material::{
 };
 use cadence_core::mixer::{EffectKind, OutParam, Rack, RackRef, RackRole};
 use cadence_core::music::{EndRule, NAMED_SCALES};
-use cadence_core::params::{InstrumentParam, ModuleParam, ParamAddress, ValueMode};
+use cadence_core::params::{InstrumentParam, ModuleParam, ParamRef, ValueMode};
 use cadence_core::presets::{InstrumentPreset, PresetCatalog};
 use cadence_core::rack::{ModuleKind, RackPatch, RackTemplate, RackZone};
 use cadence_core::runtime::AudioSnapshot;
@@ -345,8 +345,8 @@ fn preset_browser_multizone_rack_preview_preserves_zone_modulations_section_valu
     std::fs::create_dir_all(&presets_dir).unwrap();
 
     // Build a clean Project containing a 2-zone Modular Rack instrument ("PercKit") with:
-    //   1. A zone-2 Modulation targeting `ParamAddress::Module { zone: 2, module: 2, param: Cutoff }`,
-    //   2. A Section pinned parameter value targeting that same zone-2 `ParamAddress`, and
+    //   1. A zone-2 Modulation targeting `ParamRef::Module { zone: 2, module: 2, param: Cutoff }`,
+    //   2. A Section pinned parameter value targeting that same zone-2 `ParamRef`, and
     //   3. A Project Macro (`M1`) with a zone-2 `MacroBinding`.
     let mut project = Project::demo();
     let kit_id = project.max_id() + 1;
@@ -391,7 +391,7 @@ fn preset_browser_multizone_rack_preview_preserves_zone_modulations_section_valu
         module: 2,
         param: ModuleParam::Cutoff,
     };
-    let zone2_addr = ParamAddress::from_voice(kit_id, zone2_param);
+    let zone2_addr = ParamRef::from_voice(kit_id, zone2_param);
 
     let mod_id = project.max_id() + 1;
     project.modulations.push(Modulation {
@@ -764,7 +764,7 @@ fn unified_value_input_across_rack_effect_zone_mixer_and_macros() {
         .position(|c| {
             matches!(
                 c.target,
-                ControlTarget::Param(ParamAddress::Module {
+                ControlTarget::Param(ParamRef::Module {
                     param: ModuleParam::Cutoff,
                     ..
                 })
@@ -1058,7 +1058,7 @@ fn palette_static_and_dynamic_entries_cover_all_actions() {
     p.modulations.push(Modulation {
         id: mod_id,
         name: "LeadGainMod".into(),
-        target: ParamAddress::Out {
+        target: ParamRef::Out {
             rack: first_rack,
             param: OutParam::Gain,
         },

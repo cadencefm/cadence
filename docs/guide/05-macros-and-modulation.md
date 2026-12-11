@@ -2,13 +2,13 @@
 
 > Previous: [Mixing, FX & Signal Graph](04-mixing-fx-and-routing.md) · **Chapter 5** · Next: [Audio Devices, Recording & Hardware MIDI](06-devices-audio-and-midi.md)
 
-In Cadence, **whatever can be set can be driven**. Sound parameters and musical score parameters share **one unified `ParamAddress` space** across Project Macros (`M1–M8`), Global Modulations, pinned `Section.values` / `SectionInstance.values`, MIDI Learn, and ephemeral **Live Values**—complemented by per-note **`TransformOp::Control`** locks inside node chains.
+In Cadence, **whatever can be set can be driven**. Sound parameters and musical score parameters share **one unified `ParamRef` space** across Project Macros (`M1–M8`), Global Modulations, pinned `Section.values` / `SectionInstance.values`, MIDI Learn, and ephemeral **Live Values**—complemented by per-note **`TransformOp::Control`** locks inside node chains.
 
 ---
 
-## 1. One Address Space (`ParamAddress`)
+## 1. One Address Space (`ParamRef`)
 
-Every continuous or automatable parameter in Cadence has one canonical `ParamAddress`:
+Every continuous or automatable parameter in Cadence has one canonical `ParamRef`:
 
 | Address (`kind`) | Class | Reaches |
 |---|---|---|
@@ -23,7 +23,7 @@ Every continuous or automatable parameter in Cadence has one canonical `ParamAdd
 
 ### Exact Evaluation Precedence
 
-Both the real-time compiler and every GPU visualizer evaluate any `ParamAddress` in this exact deterministic order (highest wins):
+Both the real-time compiler and every GPU visualizer evaluate any `ParamRef` in this exact deterministic order (highest wins):
 
 1. **Live Value** — ephemeral performance ride heard immediately without editing the song.
 2. **Direct `Modulation`** — a normalized `Values` or `SeededValues` node running on the song clock.
@@ -37,7 +37,7 @@ Both the real-time compiler and every GPU visualizer evaluate any `ParamAddress`
 
 ## 2. Project Macros (`gk` / `Ctrl+k`, `M1–M8`)
 
-Press **`gk`** (or **`Ctrl+k`**) to open the **Project Macros Deck**. Each project provides **8 assignable macros (`M1` through `M8`)** in a single horizontal strip above a scrollable Bindings table, and each macro fans out to up to **16 simultaneous targets** across any Sound or Score `ParamAddress` (Rack, Zone, Module, Cable, Channel, Send, Effect, Node, Lane, Song, or Section).
+Press **`gk`** (or **`Ctrl+k`**) to open the **Project Macros Deck**. Each project provides **8 assignable macros (`M1` through `M8`)** in a single horizontal strip above a scrollable Bindings table, and each macro fans out to up to **16 simultaneous targets** across any Sound or Score `ParamRef` (Rack, Zone, Module, Cable, Channel, Send, Effect, Node, Lane, Song, or Section).
 
 Each target mapping defines its own **`min`** and **`max`** normalized range (`0.0..=1.0` or `0%..=100%`)—displayed inside `gk` in each target's **native units** (Hz, dB, ms, %, pan, st, BPM). Setting **`min > max`** (or pressing **`v`** on a binding row) creates an **inverted sweep** (for instance, opening a synth cutoff while pulling a reverb send dry on the same macro turn!).
 
@@ -74,9 +74,9 @@ Every Macros deck and pinned section-value operation is exposed as a typed JSON 
 
 ## 3. Live Values & Keeping What You Ride
 
-Any `ParamAddress` can hold an ephemeral **live value** that rides over its written value, section value, or driving curve—heard immediately without altering your song's revision or undo stack:
+Any `ParamRef` can hold an ephemeral **live value** that rides over its written value, section value, or driving curve—heard immediately without altering your song's revision or undo stack:
 
-- **A hand on a driven control rides it:** Entering **`e`** Edit mode on a driven control or Macro dial (`h`/`l`), opening its value field (`Enter`), or turning a mapped MIDI knob sets a **live value** starting from where the curve sits at that moment. Over JSONL / `--ctl`, send `{"op": "live_value", "target": <ParamAddress>, "value": 0.60}`.
+- **A hand on a driven control rides it:** Entering **`e`** Edit mode on a driven control or Macro dial (`h`/`l`), opening its value field (`Enter`), or turning a mapped MIDI knob sets a **live value** starting from where the curve sits at that moment. Over JSONL / `--ctl`, send `{"op": "live_value", "target": <ParamRef>, "value": 0.60}`.
 - **Typed value actions still write the song:** `set_macro` and `set_param` edit the written constant in the document (as in a build script), and the status line notes when a driving curve is playing over it.
 - **Visibility & armed takes:** Driven control rows display a **`LIVE`** pill ahead of the curve name, Macro dials read `LIVE VALUE 60% · OVER Lift Curve`, the Signal Graph badges `M1·LIVE`, and the top chrome bar counts `◆ N LIVE VALUES`. An armed take (`tr`) records every live value change so replayed takes match what was heard.
 - **Release gives control back:** Press **`Backspace`** in `e` Edit mode on the control, omit `"value"` in `{"op": "live_value", "target": ...}`, or run **Release All Live Values** in the Action Palette (`:` — or `{"op": "release_live_values"}`).
@@ -98,7 +98,7 @@ Any `ParamAddress` can hold an ephemeral **live value** that rides over its writ
 ## 4. Global Modulations (`&` / `gl`) & Per-Note `Control` Transforms
 
 ### Global Modulations (`&` / `gl`, `n → y`, or `gG → m`)
-Drive any automatable `ParamAddress` (Sound, Score, or `Macro`) on the song clock using a normalized `Values` (`Hold` or `Ramp`) or `SeededValues` node. Press **`&`** (or **`gl`**) on any control row across Instrument, Effect, Channel, Mixer, Placement/Lane, or Macros to open **Links** and attach/edit/jump to its driving curve, press **`n → y`** to create a modulation from a form, or press **`m`** on a node in the Signal Graph (`gG`). Over JSONL / `--ctl`, use `Action::AddModulation` and `Action::DeleteModulation`:
+Drive any automatable `ParamRef` (Sound, Score, or `Macro`) on the song clock using a normalized `Values` (`Hold` or `Ramp`) or `SeededValues` node. Press **`&`** (or **`gl`**) on any control row across Instrument, Effect, Channel, Mixer, Placement/Lane, or Macros to open **Links** and attach/edit/jump to its driving curve, press **`n → y`** to create a modulation from a form, or press **`m`** on a node in the Signal Graph (`gG`). Over JSONL / `--ctl`, use `Action::AddModulation` and `Action::DeleteModulation`:
 
 ```json
 {"op": "add_modulation", "name": "Lead Sweep", "target": {"kind": "module", "instrument": 1, "zone": 1, "module": 4, "param": "cutoff"}, "node": 8}

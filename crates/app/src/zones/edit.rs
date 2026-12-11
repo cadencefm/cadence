@@ -1,7 +1,7 @@
 //! Interactive Rack zone nudging and inline editing.
 use super::{format_midi_note, ZoneControl};
 use crate::*;
-use cadence_core::music::parse_root_midi;
+use cadence_core::params::parse_midi_note;
 use cadence_core::rack::{module_sample_key, ModuleKind, MAX_CHOKE_GROUPS};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -15,15 +15,7 @@ pub(crate) enum ParsedZoneField {
 }
 
 fn parse_midi_token(raw: &str) -> Result<u8> {
-    let trimmed = raw.trim();
-    if let Ok(midi) = trimmed.parse::<u8>() {
-        ensure!(midi <= 127, "MIDI note must be within 0..=127");
-        return Ok(midi);
-    }
-    let midi =
-        parse_root_midi(trimmed).context("Expected MIDI note 0..127 or note name such as C2")?;
-    ensure!(midi <= 127, "MIDI note must be within 0..=127");
-    Ok(midi)
+    parse_midi_note(raw)
 }
 
 fn parse_velocity_token(raw: &str) -> Result<f32> {

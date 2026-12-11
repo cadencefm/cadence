@@ -5,7 +5,7 @@
 //! mirrors exact compiler precedence:
 //! `live value → direct modulation → section value → macro fan-out → written constant`.
 //!
-//! Direct modulation targeting `ParamAddress::Out { param: OutParam::Gain }`
+//! Direct modulation targeting `ParamRef::Out { param: OutParam::Gain }`
 //! compiles to multiplicative `OutGainScale` (scaling the fader trim and ducks
 //! rather than replacing them), evaluated via [`App::evaluate_rack_gain_scale_at`].
 //!
@@ -17,7 +17,7 @@ use cadence_core::dsp::MAX_CHANNEL_GAIN;
 use cadence_core::macros::MacroControl;
 use cadence_core::material::{Id, PhaseMode};
 use cadence_core::mixer::{OutParam, RackRef};
-use cadence_core::params::{resolve_control_for_rack, InstrumentParam, ParamAddress};
+use cadence_core::params::{resolve_control_for_rack, InstrumentParam, ParamRef};
 use cadence_core::runtime::AudioSnapshot;
 use std::collections::{HashMap, HashSet};
 
@@ -75,11 +75,7 @@ impl App {
 
     /// Label (`‡Section` for instance override, `§Section` for section default) if a
     /// section or instance value covers `target` at `step`.
-    pub(crate) fn active_section_value_label(
-        &self,
-        target: ParamAddress,
-        step: u64,
-    ) -> Option<String> {
+    pub(crate) fn active_section_value_label(&self, target: ParamRef, step: u64) -> Option<String> {
         let (inst, sec) = self.project().instance_at(step)?;
         if inst.values.iter().any(|(a, _)| *a == target) {
             Some(format!("‡{}", sec.name))
@@ -93,7 +89,7 @@ impl App {
     /// What drives `target` at `query_time`: its live value if it has one, otherwise its
     /// direct modulation curve or covering section/instance value. `None` when none of those
     /// drive `target` at `query_time`.
-    pub(crate) fn driven_value_at(&self, target: ParamAddress, query_time: f64) -> Option<Driven> {
+    pub(crate) fn driven_value_at(&self, target: ParamRef, query_time: f64) -> Option<Driven> {
         let project = self.project();
         let step = query_time.max(0.0).floor() as u64;
         let mod_driver = project.driver(target);
@@ -148,7 +144,7 @@ impl App {
 
     /// What drives Project Macro `index` at `query_time`, if anything dynamic does.
     pub(crate) fn live_macro_modulation_at(&self, index: u8, query_time: f64) -> Option<Driven> {
-        self.driven_value_at(ParamAddress::Macro { index }, query_time)
+        self.driven_value_at(ParamRef::Macro { index }, query_time)
     }
 
     /// Collect active `TransformOp::Control` curve values targeting Voice Rack `rack_id` at
@@ -302,11 +298,7 @@ impl App {
     /// value, Macro binding, or active `TransformOp::Control` curve.
     ///
     /// Returns `None` when `address` is purely static at `query_time`.
-    pub(crate) fn evaluate_live_param_at(
-        &self,
-        address: ParamAddress,
-        query_time: f64,
-    ) -> Option<f32> {
+    pub(crate) fn evaluate_live_param_at(&self, address: ParamRef, query_time: f64) -> Option<f32> {
         self.evaluate_live_param_inner(address, query_time, None)
     }
 
@@ -314,7 +306,7 @@ impl App {
     /// active `TransformOp::Control` graphs are walked at most once per frame.
     pub(crate) fn evaluate_live_param_cached(
         &self,
-        address: ParamAddress,
+        address: ParamRef,
         query_time: f64,
         cache: &mut LiveParamCache,
     ) -> Option<f32> {
@@ -323,7 +315,7 @@ impl App {
 
     fn evaluate_live_param_inner(
         &self,
-        address: ParamAddress,
+        address: ParamRef,
         query_time: f64,
         cache: Option<&mut LiveParamCache>,
     ) -> Option<f32> {
@@ -344,7 +336,7 @@ impl App {
 
     fn evaluate_base_live_param_inner(
         &self,
-        address: ParamAddress,
+        address: ParamRef,
         query_time: f64,
         cache: Option<&mut LiveParamCache>,
     ) -> Option<f32> {
@@ -382,7 +374,7 @@ impl App {
             return project.resolve_param_at(address, Some(step), live_values);
         }
 
-        if !matches!(address, ParamAddress::Macro { .. }) {
+        if !matches!(address, ParamRef::Macro { .. }) {
             if let Some((mac, binding)) = project
                 .macros
                 .iter()
@@ -399,7 +391,7 @@ impl App {
                 }
                 if direct_gain_scale {
                     let x = project.resolve_param_at(
-                        ParamAddress::Macro { index: mac.index },
+                        ParamRef::Macro { index: mac.index },
                         Some(step),
                         live_values,
                     )?;
@@ -425,17 +417,17 @@ impl App {
         None
     }
 
-    /// Map a `ParamAddress` (`Out`, `Send`, or `Effect`) onto its owning Sound Rack and
+    /// Map a `ParamRef` (`Out`, `Send`, or `Effect`) onto its owning Sound Rack and
     /// same-Rack [`cadence_core::mixer::RackModTarget`].
     fn param_to_rack_mod_target(
         &self,
-        address: ParamAddress,
+        address: ParamRef,
     ) -> Option<(RackRef, cadence_core::mixer::RackModTarget)> {
         use cadence_core::mixer::RackModTarget;
         match address {
-            ParamAddress::Out { rack, param } => Some((rack, RackModTarget::Out { param })),
-            ParamAddress::Send { rack, target } => Some((rack, RackModTarget::Send { target })),
-            ParamAddress::Effect { device, param } => {
+            ParamRef::Out { rack, param } => Some((rack, RackModTarget::Out { param })),
+            ParamRef::Send { rack, target } => Some((rack, RackModTarget::Send { target })),
+            ParamRef::Effect { device, param } => {
                 let (owner, _) = self.effect(device)?;
                 Some((owner, RackModTarget::Effect { device, param }))
             }
@@ -445,7 +437,7 @@ impl App {
 
     /// Evaluate the additive normalized modulation delta from any non-bypassed rack-level `Lfo`
     /// linked to `address` at `query_time`, matching `MixerEngine::update_controls`.
-    fn rack_mod_lfo_delta_at(&self, address: ParamAddress, query_time: f64) -> Option<f32> {
+    fn rack_mod_lfo_delta_at(&self, address: ParamRef, query_time: f64) -> Option<f32> {
         let (rack_ref, target) = self.param_to_rack_mod_target(address)?;
         let project = self.project();
         let rack = project.rack_ref(rack_ref)?;
@@ -469,7 +461,7 @@ impl App {
             }
             if let cadence_core::mixer::RackModKind::Lfo(mut lfo) = m.kind {
                 for &param in m.kind.params() {
-                    let mod_addr = ParamAddress::RackMod {
+                    let mod_addr = ParamRef::RackMod {
                         rack: rack_ref,
                         modulator: m.id,
                         param,
@@ -484,7 +476,7 @@ impl App {
                         }
                     }
                 }
-                let link_addr = ParamAddress::RackModLink {
+                let link_addr = ParamRef::RackModLink {
                     rack: rack_ref,
                     link: link.id,
                 };
@@ -501,7 +493,7 @@ impl App {
     }
 
     /// Collect names of non-bypassed rack-level modulators (`Lfo` or `Env`) linked to `address`.
-    fn rack_mod_source_labels(&self, address: ParamAddress) -> Vec<String> {
+    fn rack_mod_source_labels(&self, address: ParamRef) -> Vec<String> {
         let Some((rack_ref, target)) = self.param_to_rack_mod_target(address) else {
             return Vec::new();
         };
@@ -522,14 +514,14 @@ impl App {
     }
 
     /// Evaluate the live multiplicative gain scale (`0.0..=1.0`) when a direct `Modulation`
-    /// targets `ParamAddress::Out { rack, param: OutParam::Gain }` (compiled
+    /// targets `ParamRef::Out { rack, param: OutParam::Gain }` (compiled
     /// internally as `MixerParamTarget::OutGainScale`), honoring any active live value.
     pub(crate) fn evaluate_rack_gain_scale_at(
         &self,
         rack: RackRef,
         query_time: f64,
     ) -> Option<f32> {
-        let addr = ParamAddress::Out {
+        let addr = ParamRef::Out {
             rack,
             param: OutParam::Gain,
         };
@@ -549,7 +541,7 @@ impl App {
         base_gain: f32,
         query_time: f64,
     ) -> (f32, Option<f32>, bool) {
-        let gain_addr = ParamAddress::Out {
+        let gain_addr = ParamRef::Out {
             rack,
             param: OutParam::Gain,
         };
@@ -572,11 +564,7 @@ impl App {
     /// Unified live modulator / driver label list for a Mixer Rack parameter (`Gain` or `Pan`),
     /// surfacing `LIVE`, direct modulation curves, covering `§Section` / `‡Instance` values via
     /// [`App::driven_value_at`], and bound Project Macro labels (`M1 <name>`).
-    pub(crate) fn rack_modulator_labels(
-        &self,
-        address: ParamAddress,
-        query_time: f64,
-    ) -> Vec<String> {
+    pub(crate) fn rack_modulator_labels(&self, address: ParamRef, query_time: f64) -> Vec<String> {
         let project = self.project();
         let step = query_time.max(0.0).floor() as u64;
         let driven = self.driven_value_at(address, query_time);
@@ -614,7 +602,7 @@ impl App {
     }
 
     /// Return formatted Macro labels (`"M1 <name>"`) bound to `address`, in ascending macro index order.
-    pub(crate) fn macro_modulator_labels(&self, address: ParamAddress) -> Vec<String> {
+    pub(crate) fn macro_modulator_labels(&self, address: ParamRef) -> Vec<String> {
         let mut ordered: Vec<&MacroControl> = self
             .project()
             .macros
@@ -633,7 +621,7 @@ impl App {
     /// caching per-instrument node graph walks across rows in `cache`.
     pub(crate) fn param_driver_pills_cached(
         &self,
-        address: ParamAddress,
+        address: ParamRef,
         cache: &mut LiveParamCache,
     ) -> Vec<String> {
         let project = self.project();

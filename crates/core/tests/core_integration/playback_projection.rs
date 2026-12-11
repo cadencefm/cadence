@@ -5,7 +5,7 @@ use cadence_core::{
     },
     mixer::{OutParam, RackRef},
     music::{EndRule, StepChange, StepCondition},
-    params::{ParamAddress, RackParam},
+    params::{ParamRef, RackParam},
     playback::{
         pattern_playback, pattern_playback_live, LiveProjection, PlaybackClock, PlaybackRequest,
         PlaybackScope, PlaybackUse,
@@ -266,7 +266,7 @@ fn per_note_controls_follow_placement_time_while_global_sources_follow_song_time
     project.modulations.push(Modulation {
         id: 2,
         name: "Global pan".into(),
-        target: ParamAddress::Rack {
+        target: ParamRef::Rack {
             rack: 1,
             param: RackParam::Pan,
         },
@@ -303,7 +303,7 @@ fn per_note_controls_follow_placement_time_while_global_sources_follow_song_time
     assert_eq!(energy.markers[0].position, 66.25);
     assert_eq!(
         project.modulations[0].target,
-        ParamAddress::Out {
+        ParamRef::Out {
             rack: RackRef::Rack(4),
             param: OutParam::Gain,
         }

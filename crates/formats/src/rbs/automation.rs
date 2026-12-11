@@ -20,7 +20,7 @@ use cadence_core::material::{
     Modulation, Node, NodeBody, ValuePoint, ValueUnit, MAX_GLOBAL_MODULATIONS, MAX_NODES,
 };
 use cadence_core::mixer::{EffectParam, OutParam, Rack, RackRef, MAX_MIXER_AUTOMATIONS};
-use cadence_core::params::{InstrumentParam, ParamAddress, ValueMode};
+use cadence_core::params::{InstrumentParam, ParamRef, ValueMode};
 use cadence_core::rack::{drum_midi, ModuleKind, ModuleParam, RackPatch};
 use std::collections::{BTreeMap, HashSet};
 
@@ -167,7 +167,7 @@ pub(super) fn compress_points(
     simplify_ramp_points(&anchored, 1.5e-3)
 }
 
-type PushModFn<'a> = dyn FnMut(String, ParamAddress, ValueMode, Vec<ValuePoint>, bool) -> bool + 'a;
+type PushModFn<'a> = dyn FnMut(String, ParamRef, ValueMode, Vec<ValuePoint>, bool) -> bool + 'a;
 
 /// Pre-extracted Song-Mode initial device state and FX/mixer control timelines shared between
 /// channel insert instantiation (`convert.rs`) and Song-Mode modulation emission (`automation.rs`).
@@ -299,7 +299,7 @@ impl RbsSong {
                                 .collect();
                             push_mod(
                                 format!("{prefix} SD Cutoff"),
-                                ParamAddress::Module {
+                                ParamRef::Module {
                                     rack: rack_id,
                                     zone: sd_zone_id,
                                     module: flt_id,
@@ -326,7 +326,7 @@ impl RbsSong {
                                 .collect();
                             push_mod(
                                 format!("{prefix} SD Snappy"),
-                                ParamAddress::Module {
+                                ParamRef::Module {
                                     rack: rack_id,
                                     zone: sd_zone_id,
                                     module: noise_id,
@@ -357,7 +357,7 @@ impl RbsSong {
                     }
                     push_mod(
                         format!("{prefix} SD Cutoff"),
-                        ParamAddress::Module {
+                        ParamRef::Module {
                             rack: rack_id,
                             zone: sd_zone_id,
                             module: flt_id,
@@ -415,7 +415,7 @@ impl RbsSong {
                 };
                 if push_mod(
                     label,
-                    ParamAddress::from_voice(rack_id, param),
+                    ParamRef::from_voice(rack_id, param),
                     ValueMode::Ramp,
                     pts,
                     false,
@@ -518,7 +518,7 @@ impl RbsSong {
         let mut mixer_mod_count = 0usize;
 
         let mut push_mod = |name: String,
-                            target: ParamAddress,
+                            target: ParamRef,
                             mode: ValueMode,
                             points: Vec<ValuePoint>,
                             is_mixer: bool|
@@ -602,7 +602,7 @@ impl RbsSong {
                 .collect();
             if push_mod(
                 "Master Gain".into(),
-                ParamAddress::Out {
+                ParamRef::Out {
                     rack: RackRef::Master,
                     param: OutParam::Gain,
                 },
@@ -670,7 +670,7 @@ impl RbsSong {
             };
             if push_mod(
                 format!("{} Gain", prefixes[c]),
-                ParamAddress::Out {
+                ParamRef::Out {
                     rack: RackRef::Rack(rack_ids[c]),
                     param: OutParam::Gain,
                 },
@@ -692,7 +692,7 @@ impl RbsSong {
             .collect();
         if push_mod(
             "Echo On".into(),
-            ParamAddress::Out {
+            ParamRef::Out {
                 rack: RackRef::Rack(echo_id),
                 param: OutParam::Gain,
             },
@@ -719,7 +719,7 @@ impl RbsSong {
         }
         push_mod(
             "Echo Time".into(),
-            ParamAddress::Effect {
+            ParamRef::Effect {
                 device: delay_dev_id,
                 param: EffectParam::Time,
             },
@@ -735,7 +735,7 @@ impl RbsSong {
             .collect();
         push_mod(
             "Echo Feedback".into(),
-            ParamAddress::Effect {
+            ParamRef::Effect {
                 device: delay_dev_id,
                 param: EffectParam::Feedback,
             },
@@ -750,7 +750,7 @@ impl RbsSong {
             .collect();
         if push_mod(
             "Echo Pan".into(),
-            ParamAddress::Out {
+            ParamRef::Out {
                 rack: RackRef::Rack(echo_id),
                 param: OutParam::Pan,
             },
@@ -782,7 +782,7 @@ impl RbsSong {
                 let pts = compress_points(&mapped, spec.mode, total_steps, None);
                 push_mod(
                     format!("{tag} {}", spec.label),
-                    ParamAddress::from_voice(rack_ids[idx], spec.resolve_param(targets)),
+                    ParamRef::from_voice(rack_ids[idx], spec.resolve_param(targets)),
                     spec.mode,
                     pts,
                     false,
@@ -790,7 +790,7 @@ impl RbsSong {
             }
         }
 
-        // 4. Rack Output Pan (`OutParam::Pan`) & post-chain Delay Send (`ParamAddress::Send`).
+        // 4. Rack Output Pan (`OutParam::Pan`) & post-chain Delay Send (`ParamRef::Send`).
         for c in 0..dev_count {
             let pan_raw = self.ctrl_series(
                 TRACK_MIXER,
@@ -804,7 +804,7 @@ impl RbsSong {
                 .collect();
             if push_mod(
                 format!("{} Pan", prefixes[c]),
-                ParamAddress::Out {
+                ParamRef::Out {
                     rack: RackRef::Rack(rack_ids[c]),
                     param: OutParam::Pan,
                 },
@@ -821,7 +821,7 @@ impl RbsSong {
                 .collect();
             push_mod(
                 format!("{} Echo", prefixes[c]),
-                ParamAddress::Send {
+                ParamRef::Send {
                     rack: RackRef::Rack(rack_ids[c]),
                     target: echo_id,
                 },
@@ -847,7 +847,7 @@ impl RbsSong {
                 }
                 push_mod(
                     format!("{label} Comp On"),
-                    ParamAddress::Effect {
+                    ParamRef::Effect {
                         device: cid,
                         param: EffectParam::Mix,
                     },
@@ -872,7 +872,7 @@ impl RbsSong {
                     );
                     push_mod(
                         format!("{label} {}", spec.label),
-                        ParamAddress::Effect {
+                        ParamRef::Effect {
                             device: cid,
                             param: spec.param,
                         },
@@ -908,7 +908,7 @@ impl RbsSong {
             }
             push_mod(
                 format!("{} Dist On", prefixes[c]),
-                ParamAddress::Effect {
+                ParamRef::Effect {
                     device: did,
                     param: EffectParam::Mix,
                 },
@@ -953,7 +953,7 @@ impl RbsSong {
             let drv_pts = compress_points(&drv_map, ValueMode::Ramp, total_steps, None);
             push_mod(
                 format!("{} Dist", prefixes[c]),
-                ParamAddress::Effect {
+                ParamRef::Effect {
                     device: did,
                     param: EffectParam::Drive,
                 },
@@ -964,7 +964,7 @@ impl RbsSong {
             let out_pts = compress_points(&out_map, ValueMode::Ramp, total_steps, None);
             push_mod(
                 format!("{} Dist Out", prefixes[c]),
-                ParamAddress::Effect {
+                ParamRef::Effect {
                     device: did,
                     param: EffectParam::Output,
                 },
@@ -1041,7 +1041,7 @@ impl RbsSong {
             }
             push_mod(
                 format!("{} PCF Mix", prefixes[c]),
-                ParamAddress::Effect {
+                ParamRef::Effect {
                     device: pid,
                     param: EffectParam::Mix,
                 },
@@ -1066,7 +1066,7 @@ impl RbsSong {
                 );
                 push_mod(
                     format!("{} {}", prefixes[c], spec.label),
-                    ParamAddress::Effect {
+                    ParamRef::Effect {
                         device: pid,
                         param: spec.param,
                     },
@@ -1097,7 +1097,7 @@ impl RbsSong {
             );
             push_mod(
                 format!("{} Dist Shape", prefixes[c]),
-                ParamAddress::Effect {
+                ParamRef::Effect {
                     device: did,
                     param: EffectParam::Tone,
                 },

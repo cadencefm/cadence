@@ -12,7 +12,7 @@ use cadence_core::material::{
 };
 use cadence_core::mixer::{OutParam, Rack, RackRef, RackRole};
 use cadence_core::music::{named_scale, parse_root_midi, NoteEvent};
-use cadence_core::params::{ParamAddress, ValueMode};
+use cadence_core::params::{ParamRef, ValueMode};
 use cadence_core::rack::{RackPatch, RackTemplate};
 use cadence_core::runtime::AudioSnapshot;
 use cadence_gui::theme::Theme;
@@ -398,7 +398,7 @@ fn gpu_renders_arrange_overview_roll_scrolloff_and_signal_graph_cables() {
                 max: 0.90,
             })
             .unwrap();
-        let lead_pan = ParamAddress::Out {
+        let lead_pan = ParamRef::Out {
             rack: RackRef::Rack(rack_id_named(&fx_app, "Saw")),
             param: OutParam::Pan,
         };

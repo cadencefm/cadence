@@ -7,7 +7,7 @@ use cadence_core::material::{
 };
 use cadence_core::mixer::{EffectDevice, OutParam, Rack, RackRef, RackSend};
 use cadence_core::music::{ChordTone, EndRule, NoteEvent};
-use cadence_core::params::{ParamAddress, RackParam, ValueMode, ZoneParam};
+use cadence_core::params::{ParamRef, RackParam, ValueMode, ZoneParam};
 use cadence_core::rack::{
     drum_midi, module_sample_key, EnvModule, FilterMode, FilterModule, InPort, ModuleKind,
     ModuleParam, NoiseColor, NoiseModule, OutModule, PanelPin, PatchCable, PitchTracking,
@@ -268,7 +268,7 @@ fn polyphonic_chords_and_channel_send_delay_render_cleanly() {
         target: 2,
         amount: 0.0,
     });
-    // Automate Rack 1 -> Echo return send via first-class ParamAddress::Send!
+    // Automate Rack 1 -> Echo return send via first-class ParamRef::Send!
     p.nodes.push(Node::named(
         2,
         "Echo Send",
@@ -291,7 +291,7 @@ fn polyphonic_chords_and_channel_send_delay_render_cleanly() {
     p.modulations.push(Modulation {
         id: 1,
         name: "Lead Echo Send".into(),
-        target: ParamAddress::Send {
+        target: ParamRef::Send {
             rack: RackRef::Rack(1),
             target: 2,
         },
@@ -1658,7 +1658,7 @@ fn plock_vs_modlane_precedence_across_module_cable_zone_and_rack_params() {
     p.modulations.push(Modulation {
         id: 1,
         name: "CutMod".into(),
-        target: ParamAddress::Module {
+        target: ParamRef::Module {
             rack: 1,
             zone: 1,
             module: 2,
@@ -1669,7 +1669,7 @@ fn plock_vs_modlane_precedence_across_module_cable_zone_and_rack_params() {
     p.modulations.push(Modulation {
         id: 2,
         name: "ResMod".into(),
-        target: ParamAddress::Module {
+        target: ParamRef::Module {
             rack: 1,
             zone: 1,
             module: 2,
@@ -1680,7 +1680,7 @@ fn plock_vs_modlane_precedence_across_module_cable_zone_and_rack_params() {
     p.modulations.push(Modulation {
         id: 3,
         name: "ZonePanMod".into(),
-        target: ParamAddress::Zone {
+        target: ParamRef::Zone {
             rack: 1,
             zone: 1,
             param: ZoneParam::Pan,
@@ -1690,7 +1690,7 @@ fn plock_vs_modlane_precedence_across_module_cable_zone_and_rack_params() {
     p.modulations.push(Modulation {
         id: 4,
         name: "RackGainMod".into(),
-        target: ParamAddress::Rack {
+        target: ParamRef::Rack {
             rack: 1,
             param: RackParam::Gain,
         },

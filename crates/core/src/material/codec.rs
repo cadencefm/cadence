@@ -108,7 +108,7 @@ mod tests {
     };
     use crate::mixer::Rack;
     use crate::music::NoteEvent;
-    use crate::params::{NodeParam, ParamAddress, VoiceSlotParam};
+    use crate::params::{NodeParam, ParamRef, VoiceSlotParam};
     use crate::rack::RackPatch;
 
     #[test]
@@ -151,14 +151,14 @@ mod tests {
         sec.conductor.tempo = Some(128.0);
         sec.conductor.feel = Some(0.0);
         sec.values.push((
-            ParamAddress::Node {
+            ParamRef::Node {
                 node: 101,
                 param: NodeParam::Velocity,
             },
             1.25,
         ));
         sec.values.push((
-            ParamAddress::Lane {
+            ParamRef::Lane {
                 lane: 20,
                 slot: VoiceSlotParam::Dynamics,
             },

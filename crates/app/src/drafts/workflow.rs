@@ -17,7 +17,7 @@ use cadence_core::macros::MAX_PROJECT_MACROS;
 use cadence_core::material::{Id, NodeType, PhaseMode, Project, ValueUnit};
 use cadence_core::mixer::{RackRef, RackRole};
 use cadence_core::music::{note_name, scale_label, scale_spec};
-use cadence_core::params::ParamAddress;
+use cadence_core::params::ParamRef;
 use cadence_core::presets::PresetCatalog;
 use cadence_core::rack::RackTemplate;
 
@@ -34,23 +34,23 @@ pub(super) enum ModTargetNode {
 }
 
 impl ModTargetNode {
-    pub(super) fn from_address(target: ParamAddress) -> Self {
+    pub(super) fn from_address(target: ParamRef) -> Self {
         match target {
-            ParamAddress::Rack { rack, .. }
-            | ParamAddress::Zone { rack, .. }
-            | ParamAddress::Module { rack, .. }
-            | ParamAddress::Cable { rack, .. } => Self::Rack(RackRef::Rack(rack)),
-            ParamAddress::Effect { device, .. } => Self::Effect(device),
-            ParamAddress::Out { rack, .. }
-            | ParamAddress::Send { rack, .. }
-            | ParamAddress::RackMod { rack, .. }
-            | ParamAddress::RackModLink { rack, .. } => Self::Rack(rack),
-            ParamAddress::Macro { index } => Self::Macro(index),
-            ParamAddress::Node { node, .. } => Self::Node(node),
-            ParamAddress::Lane { lane, .. } => Self::Lane(lane),
-            ParamAddress::Placement { placement, .. } => Self::Placement(placement),
-            ParamAddress::Song { .. } => Self::Song,
-            ParamAddress::Section { section, .. } => Self::Section(section),
+            ParamRef::Rack { rack, .. }
+            | ParamRef::Zone { rack, .. }
+            | ParamRef::Module { rack, .. }
+            | ParamRef::Cable { rack, .. } => Self::Rack(RackRef::Rack(rack)),
+            ParamRef::Effect { device, .. } => Self::Effect(device),
+            ParamRef::Out { rack, .. }
+            | ParamRef::Send { rack, .. }
+            | ParamRef::RackMod { rack, .. }
+            | ParamRef::RackModLink { rack, .. } => Self::Rack(rack),
+            ParamRef::Macro { index } => Self::Macro(index),
+            ParamRef::Node { node, .. } => Self::Node(node),
+            ParamRef::Lane { lane, .. } => Self::Lane(lane),
+            ParamRef::Placement { placement, .. } => Self::Placement(placement),
+            ParamRef::Song { .. } => Self::Song,
+            ParamRef::Section { section, .. } => Self::Section(section),
         }
     }
 }
@@ -125,7 +125,7 @@ pub(super) enum Choice {
     ExistingId(Id),
     OptionalId(Option<Id>),
     ModTargetNode(ModTargetNode),
-    ModTarget(ParamAddress),
+    ModTarget(ParamRef),
     PresetCategory(&'static str),
     BounceAction(BounceActionChoice),
     BounceScopeKind(BounceScopeKind),
@@ -211,7 +211,7 @@ pub(super) struct MixerForm {
 pub(super) struct ModulationForm {
     pub(super) node: Option<RefChoice>,
     pub(super) target_node: Option<ModTargetNode>,
-    pub(super) target: Option<ParamAddress>,
+    pub(super) target: Option<ParamRef>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -562,7 +562,7 @@ impl WorkflowDraft {
                         })
                         .or(Some(ModTargetNode::Rack(RackRef::Master)));
                     let target = match node {
-                        Some(ModTargetNode::Macro(index)) => Some(ParamAddress::Macro { index }),
+                        Some(ModTargetNode::Macro(index)) => Some(ParamRef::Macro { index }),
                         _ => None,
                     };
                     (node, target)
@@ -1847,7 +1847,7 @@ impl WorkflowDraft {
                 if let Some(m) = self.modulation_mut() {
                     m.target_node = Some(node);
                     if let ModTargetNode::Macro(index) = node {
-                        m.target = Some(ParamAddress::Macro { index });
+                        m.target = Some(ParamRef::Macro { index });
                     } else if m
                         .target
                         .is_some_and(|t| ModTargetNode::from_address(t) != node)
@@ -2432,7 +2432,7 @@ mod tests {
         let project = Project::demo();
         let presets = PresetCatalog::empty();
         let lane_id = project.lanes[0].id;
-        let lane_target = ParamAddress::Lane {
+        let lane_target = ParamRef::Lane {
             lane: lane_id,
             slot: VoiceSlotParam::Dynamics,
         };
@@ -2453,7 +2453,7 @@ mod tests {
             WorkflowPlan::Modulation { target, .. } if target == lane_target
         ));
 
-        let song_target = ParamAddress::Song {
+        let song_target = ParamRef::Song {
             slot: ConductorSlotParam::Tempo,
         };
         let mut song_mod = WorkflowDraft::new(

@@ -8,7 +8,7 @@ use cadence_core::material::{
 };
 use cadence_core::mixer::{EffectKindTag, RackRef};
 use cadence_core::music::{NoteEvent, Pitch, StepChange};
-use cadence_core::params::{InstrumentParam, ParamAddress, ValueMode};
+use cadence_core::params::{InstrumentParam, ParamRef, ValueMode};
 use cadence_core::rack::{
     DriveModule, EnvModule, FilterModule, InPort, LfoModule, LoFiModule, ModuleKind, ModuleKindTag,
     ModuleParam, NoiseModule, OutModule, PanelPin, PatchCable, RackModule, RackPatch, RackZone,
@@ -1010,7 +1010,7 @@ fn zones_semantic_pods_scale_degree_box_paste_sub_bar_placement_paste_and_alt_ov
             !c.is_chain_item
                 && !matches!(
                     c.address,
-                    Some(ParamAddress::Out { .. } | ParamAddress::Send { .. })
+                    Some(ParamRef::Out { .. } | ParamRef::Send { .. })
                 )
                 && !matches!(c.module, "SENDS" | "DUCK")
                 && !(c.module == "OUT" && c.address.is_none())

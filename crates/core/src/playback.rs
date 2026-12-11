@@ -621,7 +621,7 @@ fn marker(time: f64, period: usize, kind: PlaybackUse) -> PlaybackMarker {
 mod tests {
     use super::*;
     use crate::material::{Launchable, Modulation, Node, NodeBody, TransformOp};
-    use crate::params::{InstrumentParam, ParamAddress};
+    use crate::params::{InstrumentParam, ParamRef};
 
     #[test]
     fn playback_accepts_over_32_modulations_projects_temporal_ops_and_substep_overrides() {
@@ -675,7 +675,7 @@ mod tests {
             if project.modulations.len() >= 40 {
                 break;
             }
-            let target = ParamAddress::from_voice(rack_id, parameter);
+            let target = ParamRef::from_voice(rack_id, parameter);
             if project.modulations.iter().any(|m| m.target == target) {
                 continue;
             }

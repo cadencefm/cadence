@@ -83,7 +83,7 @@ pub struct MacroSlotView {
     pub name: String,
     pub value: f32,
     /// Live evaluated macro position (`0.0..=1.0`) when driven by a live value, modulation,
-    /// or section value on `ParamAddress::Macro`.
+    /// or section value on `ParamRef::Macro`.
     pub effective_value: Option<f32>,
     pub mod_pattern_name: Option<String>,
     /// True when a live value is heard in place of the curve.
@@ -209,7 +209,7 @@ mod tests {
     use crate::Action;
     use cadence_core::material::Project;
     use cadence_core::mixer::{OutParam, RackRef};
-    use cadence_core::params::ParamAddress;
+    use cadence_core::params::ParamRef;
     use cadence_core::rack::{ModuleKind, ModuleParam};
 
     #[test]
@@ -234,7 +234,7 @@ mod tests {
 
         app.apply(Action::BindMacro {
             index: 0,
-            target: ParamAddress::Module {
+            target: ParamRef::Module {
                 rack: saw_id,
                 zone: zone_id,
                 module: filter_mod_id,
@@ -246,7 +246,7 @@ mod tests {
         .unwrap();
         app.apply(Action::BindMacro {
             index: 0,
-            target: ParamAddress::Out {
+            target: ParamRef::Out {
                 rack: rack_ref,
                 param: OutParam::Gain,
             },
@@ -256,7 +256,7 @@ mod tests {
         .unwrap();
         app.apply(Action::BindMacro {
             index: 0,
-            target: ParamAddress::Out {
+            target: ParamRef::Out {
                 rack: rack_ref,
                 param: OutParam::Pan,
             },

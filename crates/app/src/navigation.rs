@@ -864,7 +864,7 @@ impl App {
                         module_id: Some(module),
                     });
                 }
-                ControlTarget::Param(ParamAddress::Effect {
+                ControlTarget::Param(ParamRef::Effect {
                     device,
                     param: EffectParam::EnvPattern,
                 }) => {
@@ -969,14 +969,14 @@ impl App {
                         }
                     }
                     MixerSlot::Fader => self.begin_param_value_input(
-                        ParamAddress::Out {
+                        ParamRef::Out {
                             rack: self.selected_rack,
                             param: OutParam::Gain,
                         },
                         String::new(),
                     ),
                     MixerSlot::Pan => self.begin_param_value_input(
-                        ParamAddress::Out {
+                        ParamRef::Out {
                             rack: self.selected_rack,
                             param: OutParam::Pan,
                         },
@@ -985,7 +985,7 @@ impl App {
                     MixerSlot::Send(idx) => {
                         if let Some((rack_id, target)) = self.mixer_focused_send(idx) {
                             self.begin_param_value_input(
-                                ParamAddress::Send {
+                                ParamRef::Send {
                                     rack: RackRef::Rack(rack_id),
                                     target,
                                 },

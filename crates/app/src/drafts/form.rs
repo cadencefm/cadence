@@ -1,7 +1,7 @@
 //! Shared form field descriptors, input views, unit parsers, and validation helpers.
 use crate::ChainSite;
 use anyhow::{ensure, Context, Result};
-use cadence_core::material::{BarMap, Id, Key, NodeBody, SWING_AMOUNT};
+use cadence_core::material::{BarMap, Id, Key, NodeBody};
 use cadence_core::music::TimeSignature;
 use cadence_core::params::ConductorSlotParam;
 
@@ -612,33 +612,8 @@ pub(super) fn bounded_integer(text: &str, low: i16, high: i16, label: &str) -> R
     Ok(value)
 }
 
-/// Parse a percentage or unit-decimal scalar held within `bounds` (e.g. `0.0..=2.0` accepts
-/// `80`, `80%`, `0.8`, `150`, `150%`, `1.5`, `200%`).
-pub(super) fn parse_percent_in(
-    raw: &str,
-    bounds: &std::ops::RangeInclusive<f32>,
-    label: &str,
-) -> Result<f32> {
-    let lo_pct = (*bounds.start() * 100.0).round();
-    let hi_pct = (*bounds.end() * 100.0).round();
-    let msg = format!("{label} must be {lo_pct:.0}%..{hi_pct:.0}% (e.g. 80, 80%, or 0.8)");
-    let trimmed = raw.trim();
-    let value = if let Some(percent) = trimmed.strip_suffix('%') {
-        let pct = percent.trim().parse::<f32>().with_context(|| msg.clone())?;
-        ensure!(pct.is_finite(), "{msg}");
-        pct / 100.0
-    } else {
-        let num = trimmed.parse::<f32>().with_context(|| msg.clone())?;
-        ensure!(num.is_finite(), "{msg}");
-        if trimmed.contains('.') && bounds.contains(&num) {
-            num
-        } else {
-            num / 100.0
-        }
-    };
-    ensure!(value.is_finite() && bounds.contains(&value), "{msg}");
-    Ok(if value == 0.0 { 0.0 } else { value })
-}
+/// Parse a percentage or unit-decimal scalar held within `bounds` (delegating to `cadence-core`).
+pub(super) use cadence_core::params::parse_percent_in;
 
 /// Parse a section key override (`""`/`"song"`/`"none"`/`"inherit"` -> `None`, or `"F major"` / `"D3 dorian"`).
 pub(super) fn parse_section_key(
@@ -673,7 +648,7 @@ pub(super) fn parse_section_key(
     Ok(Some(Key { root_midi, scale }))
 }
 
-/// Parse a section tempo override (`""`/`"song"`/`"none"`/`"inherit"` -> `None`, or BPM in `TEMPO_BPM`).
+/// Parse a section tempo override (`""`/`"song"`/`"none"`/`"inherit"` -> `None`, or BPM in `MIN_TEMPO_BPM..=MAX_TEMPO_BPM`).
 pub(super) fn parse_section_tempo(raw: &str) -> Result<Option<f64>> {
     let trimmed = raw.trim();
     if trimmed.is_empty()
@@ -697,14 +672,9 @@ pub(super) fn parse_section_feel(raw: &str) -> Result<Option<f32>> {
     {
         return Ok(None);
     }
-    if trimmed.eq_ignore_ascii_case("straight") {
-        return Ok(Some(0.0));
-    }
-    let amount = crate::param_ops::parse_percent(trimmed)?;
-    ensure!(
-        SWING_AMOUNT.contains(&amount),
-        "Section feel must be 0%..45% (or 'straight', or blank for Song)"
-    );
+    let amount = ConductorSlotParam::Feel
+        .parse_native(trimmed)
+        .context("Section feel must be 0%..45% (or 'straight', or blank for Song)")?;
     Ok(Some(amount))
 }
 
@@ -721,15 +691,7 @@ pub(super) fn parse_section_time_signature(raw: &str) -> Result<Option<TimeSigna
     Ok(Some(TimeSignature::parse(trimmed)?))
 }
 
-pub(super) fn parse_midi_note(text: &str) -> Result<u8> {
-    let trimmed = text.trim();
-    if let Ok(n) = trimmed.parse::<u8>() {
-        ensure!(n <= 127, "MIDI note must be 0..=127");
-        return Ok(n);
-    }
-    cadence_core::music::parse_root_midi(trimmed)
-        .context("Enter a MIDI note 0..=127 or note name (e.g. C3, F#4)")
-}
+pub(super) use cadence_core::params::parse_midi_note;
 
 fn parse_units(text: &str) -> Result<(u32, bool)> {
     let text = text.trim();

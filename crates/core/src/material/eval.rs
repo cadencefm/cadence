@@ -5,11 +5,15 @@ use super::{
     Boundary, Consumer, ContextMode, Id, InstanceAt, Lane, LiveFlags, Modulation, Node, NodeBody,
     NodeOverrideScope, NodeType, NodeValue, Placement, PlacementSample, PreviewStep, Project,
     Section, SectionInstance, TransformOp, ValuePoint, ValueUnit, VoiceSlots, MAX_DEPTH,
-    MAX_LITERAL_STEPS, SWING_AMOUNT, TEMPO_BPM,
+    MAX_LITERAL_STEPS, SWING_AMOUNT,
 };
-use crate::mixer::{EffectKind, OutParam, RackRef, RackRole};
+use crate::dsp::{sanitize_bpm, MAX_TEMPO_BPM, MIN_TEMPO_BPM};
+use crate::mixer::{EffectKind, OutParam, Rack, RackModTarget, RackRef, RackRole};
 use crate::music::{self, NoteEvent};
-use crate::params::{ConductorSlotParam, NodeParam, ParamAddress, ValueMode, VoiceSlotParam};
+use crate::params::{
+    ConductorSlotParam, EntityRef, InstrumentParam, NodeParam, ParamRef, ParamSpec, ValueMode,
+    VoiceSlotParam,
+};
 use anyhow::{bail, ensure, Context, Result};
 use std::collections::{HashMap, HashSet};
 
@@ -25,7 +29,7 @@ pub struct EvalContext<'a> {
     pub context_mode: ContextMode,
     pub sheet_owner: Option<InstanceAt>,
     pub override_scope: Option<NodeOverrideScope>,
-    pub live_values: &'a [(ParamAddress, f32)],
+    pub live_values: &'a [(ParamRef, f32)],
 }
 
 impl EvalContext<'_> {
@@ -415,11 +419,11 @@ impl Project {
     /// Inside a covering section, resolves section-level overrides (`live value -> direct
     /// modulation -> section value -> macro`) before `Instance.conductor.tempo` ->
     /// `Section.conductor.tempo`. Only when the section inherits (no section override or
-    /// written tempo) does it fall back to `ParamAddress::Song { Tempo }` overrides and `self.bpm`,
-    /// clamped to [`TEMPO_BPM`].
-    pub fn tempo_at(&self, song_step: u64, live_values: &[(ParamAddress, f32)]) -> f64 {
+    /// written tempo) does it fall back to `ParamRef::Song { Tempo }` overrides and `self.bpm`,
+    /// clamped to `[MIN_TEMPO_BPM, MAX_TEMPO_BPM]`.
+    pub fn tempo_at(&self, song_step: u64, live_values: &[(ParamRef, f32)]) -> f64 {
         if let Some((inst, sec)) = self.instance_at(song_step) {
-            let sec_addr = ParamAddress::Section {
+            let sec_addr = ParamRef::Section {
                 section: sec.id,
                 slot: ConductorSlotParam::Tempo,
             };
@@ -427,7 +431,7 @@ impl Project {
                 .resolve_dynamic_native_at(sec_addr, Some(song_step), live_values)
                 .filter(|v| v.is_finite())
             {
-                return f64::from(v).clamp(*TEMPO_BPM.start(), *TEMPO_BPM.end());
+                return f64::from(v).clamp(MIN_TEMPO_BPM, MAX_TEMPO_BPM);
             }
             if let Some(written) = inst
                 .conductor
@@ -435,10 +439,10 @@ impl Project {
                 .or(sec.conductor.tempo)
                 .filter(|v| v.is_finite())
             {
-                return written.clamp(*TEMPO_BPM.start(), *TEMPO_BPM.end());
+                return written.clamp(MIN_TEMPO_BPM, MAX_TEMPO_BPM);
             }
         }
-        let song_addr = ParamAddress::Song {
+        let song_addr = ParamRef::Song {
             slot: ConductorSlotParam::Tempo,
         };
         let bpm = self
@@ -446,16 +450,12 @@ impl Project {
             .filter(|v| v.is_finite())
             .map(f64::from)
             .unwrap_or(self.bpm);
-        if bpm.is_finite() {
-            bpm.clamp(*TEMPO_BPM.start(), *TEMPO_BPM.end())
-        } else {
-            120.0
-        }
+        sanitize_bpm(bpm)
     }
 
     /// Effective swing feel (`0.0..=0.45`) for an event at `song_step`.
     /// Returns `0.0` when `!inherits.feel`; otherwise checks `placement_voice.feel` ->
-    /// `lane.voice.feel` (with `ParamAddress::Lane { Feel }` dynamic overrides) -> conductor
+    /// `lane.voice.feel` (with `ParamRef::Lane { Feel }` dynamic overrides) -> conductor
     /// feel (Section dynamic overrides -> `Instance.conductor.feel` -> `Section.conductor.feel`;
     /// only if inheriting, falls back to Song dynamic overrides -> `self.feel`).
     pub fn feel_for(
@@ -465,7 +465,7 @@ impl Project {
         lane: &Lane,
         placement_voice: &VoiceSlots,
         inherits: Inheritance,
-        live_values: &[(ParamAddress, f32)],
+        live_values: &[(ParamRef, f32)],
     ) -> f32 {
         self.feel_for_placement(
             song_step,
@@ -487,13 +487,13 @@ impl Project {
         placement_id: Option<Id>,
         placement_voice: &VoiceSlots,
         inherits: Inheritance,
-        live_values: &[(ParamAddress, f32)],
+        live_values: &[(ParamRef, f32)],
     ) -> f32 {
         if !inherits.feel {
             return 0.0;
         }
         if let Some(pid) = placement_id {
-            let pl_addr = ParamAddress::Placement {
+            let pl_addr = ParamRef::Placement {
                 placement: pid,
                 slot: VoiceSlotParam::Feel,
             };
@@ -507,7 +507,7 @@ impl Project {
         if let Some(feel) = placement_voice.feel.filter(|v| v.is_finite()) {
             return feel.clamp(*SWING_AMOUNT.start(), *SWING_AMOUNT.end());
         }
-        let lane_addr = ParamAddress::Lane {
+        let lane_addr = ParamRef::Lane {
             lane: lane.id,
             slot: VoiceSlotParam::Feel,
         };
@@ -526,10 +526,10 @@ impl Project {
         &self,
         song_step: u64,
         anchor: ConductorAnchor,
-        live_values: &[(ParamAddress, f32)],
+        live_values: &[(ParamRef, f32)],
     ) -> f32 {
         if let Some((inst, sec, _)) = self.resolve_conductor(anchor) {
-            let sec_addr = ParamAddress::Section {
+            let sec_addr = ParamRef::Section {
                 section: sec.id,
                 slot: ConductorSlotParam::Feel,
             };
@@ -547,7 +547,7 @@ impl Project {
                 return written.clamp(*SWING_AMOUNT.start(), *SWING_AMOUNT.end());
             }
         }
-        let song_addr = ParamAddress::Song {
+        let song_addr = ParamRef::Song {
             slot: ConductorSlotParam::Feel,
         };
         let feel = self
@@ -564,9 +564,9 @@ impl Project {
     /// direct `OutGainScale` modulation and live rides on that scale.
     pub(super) fn resolve_out_fader_trim_native_at(
         &self,
-        address: ParamAddress,
+        address: ParamRef,
         song_step: Option<u64>,
-        live_values: &[(ParamAddress, f32)],
+        live_values: &[(ParamRef, f32)],
     ) -> Option<f32> {
         if let Some(step) = song_step {
             if let Some(native) = self.section_value_at(address, step) {
@@ -582,9 +582,9 @@ impl Project {
 
     fn resolve_dynamic_native_at(
         &self,
-        address: ParamAddress,
+        address: ParamRef,
         song_step: Option<u64>,
-        live_values: &[(ParamAddress, f32)],
+        live_values: &[(ParamRef, f32)],
     ) -> Option<f32> {
         if address.is_out_gain() && self.driver(address).is_some() {
             let scale = lookup_live_value(live_values, address).or_else(|| {
@@ -634,7 +634,7 @@ impl Project {
         song_step: u64,
         anchor: ConductorAnchor,
         inherits: Inheritance,
-        live_values: &'a [(ParamAddress, f32)],
+        live_values: &'a [(ParamRef, f32)],
     ) -> EvalContext<'a> {
         self.context_for_placement(
             song_step,
@@ -655,7 +655,7 @@ impl Project {
         sheet_owner: Option<InstanceAt>,
         anchor: ConductorAnchor,
         inherits: Inheritance,
-        live_values: &'a [(ParamAddress, f32)],
+        live_values: &'a [(ParamRef, f32)],
     ) -> EvalContext<'a> {
         let override_scope = self.override_scope_for(anchor);
         let (root_midi, scale) = self.key_for(song_step, anchor);
@@ -724,13 +724,13 @@ impl Project {
     }
 
     /// The modulation driving `target` (the last one written if multiple exist).
-    pub fn driver(&self, target: ParamAddress) -> Option<&Modulation> {
+    pub fn driver(&self, target: ParamRef) -> Option<&Modulation> {
         self.modulations.iter().rev().find(|m| m.target == target)
     }
 
     /// True when `target` is driven by a modulation, a section/instance pinned value,
     /// or a macro binding.
-    pub fn is_driven(&self, target: ParamAddress) -> bool {
+    pub fn is_driven(&self, target: ParamRef) -> bool {
         self.driver(target).is_some()
             || self
                 .sections
@@ -748,7 +748,7 @@ impl Project {
 
     /// Native value pinned for `address` at `song_step` by the covering section instance
     /// (`Instance.values` wins over `Section.values`).
-    pub fn section_value_at(&self, address: ParamAddress, song_step: u64) -> Option<f32> {
+    pub fn section_value_at(&self, address: ParamRef, song_step: u64) -> Option<f32> {
         let (instance, section) = self.instance_at(song_step)?;
         instance
             .values
@@ -767,7 +767,7 @@ impl Project {
 
     /// Read the written constant native value at `address`. Optional slots (`Lane.voice.feel`,
     /// `Section.conductor.{tempo,feel}`) return `None` when unset so inheritance falls through.
-    pub fn read_param_native(&self, address: ParamAddress) -> Option<f32> {
+    pub fn read_param_native(&self, address: ParamRef) -> Option<f32> {
         if let Some((rack_id, param)) = address.as_voice() {
             return self
                 .voice_rack(rack_id)?
@@ -776,14 +776,14 @@ impl Project {
                 .read_param_native(param);
         }
         match address {
-            ParamAddress::Out { rack, param } => {
+            ParamRef::Out { rack, param } => {
                 let out = self.rack_out(rack)?;
                 Some(match param {
                     OutParam::Gain => out.gain,
                     OutParam::Pan => out.pan,
                 })
             }
-            ParamAddress::Send { rack, target } => {
+            ParamRef::Send { rack, target } => {
                 let RackRef::Rack(id) = rack else {
                     return None;
                 };
@@ -805,8 +805,8 @@ impl Project {
                         .map_or(0.0, |s| s.amount),
                 )
             }
-            ParamAddress::Effect { device, param } => self.device(device)?.1.native_value(param),
-            ParamAddress::RackMod {
+            ParamRef::Effect { device, param } => self.device(device)?.1.native_value(param),
+            ParamRef::RackMod {
                 rack,
                 modulator,
                 param,
@@ -815,12 +815,12 @@ impl Project {
                 .modulator(modulator)?
                 .kind
                 .read_native(param),
-            ParamAddress::RackModLink { rack, link } => {
+            ParamRef::RackModLink { rack, link } => {
                 Some(self.rack_ref(rack)?.mod_link(link)?.amount)
             }
-            ParamAddress::Macro { index } => self.macro_control(index).map(|m| m.value),
-            ParamAddress::Node { node, param } => self.node(node)?.body.read_param(param),
-            ParamAddress::Lane { lane, slot } => {
+            ParamRef::Macro { index } => self.macro_control(index).map(|m| m.value),
+            ParamRef::Node { node, param } => self.node(node)?.body.read_param(param),
+            ParamRef::Lane { lane, slot } => {
                 let l = self.lane(lane)?;
                 match slot {
                     VoiceSlotParam::Transpose => Some(f32::from(l.voice.transpose.unwrap_or(0))),
@@ -828,7 +828,7 @@ impl Project {
                     VoiceSlotParam::Feel => l.voice.feel,
                 }
             }
-            ParamAddress::Placement { placement, slot } => {
+            ParamRef::Placement { placement, slot } => {
                 let (_, pl) = self.any_placement(placement)?;
                 match slot {
                     VoiceSlotParam::Transpose => Some(f32::from(pl.voice.transpose.unwrap_or(0))),
@@ -836,29 +836,27 @@ impl Project {
                     VoiceSlotParam::Feel => pl.voice.feel,
                 }
             }
-            ParamAddress::Song { slot } => Some(match slot {
+            ParamRef::Song { slot } => Some(match slot {
                 ConductorSlotParam::Tempo => self.bpm as f32,
                 ConductorSlotParam::Feel => self.feel.unwrap_or(0.0),
             }),
-            ParamAddress::Section { section, slot } => {
-                self.section(section)?.conductor.get_slot(slot)
-            }
-            ParamAddress::Rack { .. }
-            | ParamAddress::Zone { .. }
-            | ParamAddress::Module { .. }
-            | ParamAddress::Cable { .. } => unreachable!(),
+            ParamRef::Section { section, slot } => self.section(section)?.conductor.get_slot(slot),
+            ParamRef::Rack { .. }
+            | ParamRef::Zone { .. }
+            | ParamRef::Module { .. }
+            | ParamRef::Cable { .. } => unreachable!(),
         }
     }
 
     /// True when `address` refers to an existing entity and supported parameter in this project.
-    pub fn param_address_exists(&self, address: ParamAddress) -> bool {
+    pub fn param_address_exists(&self, address: ParamRef) -> bool {
         match address {
-            ParamAddress::Rack { rack, .. } => self.voice_rack(rack).is_some(),
-            ParamAddress::Zone { rack, zone, .. } => self
+            ParamRef::Rack { rack, .. } => self.voice_rack(rack).is_some(),
+            ParamRef::Zone { rack, zone, .. } => self
                 .voice_rack(rack)
                 .and_then(|r| r.voice.as_ref()?.zone(zone))
                 .is_some(),
-            ParamAddress::Module {
+            ParamRef::Module {
                 rack,
                 zone,
                 module,
@@ -868,7 +866,7 @@ impl Project {
                 .and_then(|r| r.voice.as_ref()?.zone(zone))
                 .and_then(|z| z.module(module))
                 .is_some_and(|m| m.kind.supports_param(param)),
-            ParamAddress::Cable { rack, zone, cable } => self
+            ParamRef::Cable { rack, zone, cable } => self
                 .voice_rack(rack)
                 .and_then(|r| r.voice.as_ref()?.zone(zone))
                 .and_then(|z| {
@@ -876,8 +874,8 @@ impl Project {
                     z.module(c.to_module)
                 })
                 .is_some(),
-            ParamAddress::Out { rack, .. } => self.rack_ref(rack).is_some(),
-            ParamAddress::Send { rack, target } => {
+            ParamRef::Out { rack, .. } => self.rack_ref(rack).is_some(),
+            ParamRef::Send { rack, target } => {
                 let RackRef::Rack(id) = rack else {
                     return false;
                 };
@@ -886,10 +884,10 @@ impl Project {
                         .rack(target)
                         .is_some_and(|dst| dst.role == RackRole::Return)
             }
-            ParamAddress::Effect { device, param } => self
+            ParamRef::Effect { device, param } => self
                 .device(device)
                 .is_some_and(|(_, dev)| dev.supports_param(param)),
-            ParamAddress::RackMod {
+            ParamRef::RackMod {
                 rack,
                 modulator,
                 param,
@@ -897,78 +895,432 @@ impl Project {
                 .rack_ref(rack)
                 .and_then(|r| r.modulator(modulator))
                 .is_some_and(|m| m.kind.supports_param(param)),
-            ParamAddress::RackModLink { rack, link } => {
+            ParamRef::RackModLink { rack, link } => {
                 self.rack_ref(rack).and_then(|r| r.mod_link(link)).is_some()
             }
-            ParamAddress::Macro { index } => self.macro_control(index).is_some(),
-            ParamAddress::Node { node, param } => self
+            ParamRef::Macro { index } => self.macro_control(index).is_some(),
+            ParamRef::Node { node, param } => self
                 .node(node)
                 .and_then(|n| n.body.read_param(param))
                 .is_some(),
-            ParamAddress::Lane { lane, .. } => self.lane(lane).is_some(),
-            ParamAddress::Placement { placement, .. } => self.any_placement(placement).is_some(),
-            ParamAddress::Song { .. } => true,
-            ParamAddress::Section { section, .. } => self.section(section).is_some(),
+            ParamRef::Lane { lane, .. } => self.lane(lane).is_some(),
+            ParamRef::Placement { placement, .. } => self.any_placement(placement).is_some(),
+            ParamRef::Song { .. } => true,
+            ParamRef::Section { section, .. } => self.section(section).is_some(),
+        }
+    }
+
+    fn resolve_param_spec_context(
+        &self,
+        address: ParamRef,
+    ) -> (
+        Option<(crate::rack::ModuleKindTag, crate::rack::InPort)>,
+        Option<f32>,
+    ) {
+        let cable_target = if let ParamRef::Cable { rack, zone, cable } = address {
+            self.voice_rack(rack)
+                .and_then(Rack::voice_patch)
+                .and_then(|p| p.zone(zone))
+                .and_then(|z| {
+                    let c = z.cable(cable)?;
+                    let to_kind = z.module(c.to_module)?.kind.tag();
+                    Some((to_kind, c.to_port))
+                })
+        } else {
+            None
+        };
+        let default_override = match address {
+            ParamRef::Module {
+                rack,
+                zone,
+                module,
+                param,
+            } => self
+                .voice_rack(rack)
+                .and_then(Rack::voice_patch)
+                .and_then(|p| p.zone(zone))
+                .and_then(|z| z.module(module))
+                .and_then(|m| m.kind.tag().default_kind().read_native(param)),
+            ParamRef::Effect { device, param } => self
+                .device(device)
+                .and_then(|(_, d)| d.kind.tag().default_device(0).read_normalized(param))
+                .map(|n| param.denormalize(n)),
+            ParamRef::RackMod {
+                rack,
+                modulator,
+                param,
+            } => self
+                .rack_ref(rack)
+                .and_then(|r| r.modulator(modulator))
+                .and_then(|m| m.kind.kind_tag().default_kind().read_native(param)),
+            ParamRef::Section { slot, .. } => Some(match slot {
+                ConductorSlotParam::Tempo => self.bpm as f32,
+                ConductorSlotParam::Feel => self.feel.unwrap_or(0.0),
+            }),
+            _ => None,
+        };
+        (cable_target, default_override)
+    }
+
+    /// Resolve the authoritative [`ParamSpec`] for an existing `address` in this project.
+    /// Returns `None` if the addressed entity or parameter does not exist.
+    pub fn param_spec(&self, address: ParamRef) -> Option<ParamSpec> {
+        if !self.param_address_exists(address) {
+            return None;
+        }
+        let (cable_target, default_override) = self.resolve_param_spec_context(address);
+        Some(ParamSpec::from_address(
+            address,
+            cable_target,
+            default_override,
+        ))
+    }
+
+    /// Resolve a [`ParamSpec`] for `address`, falling back to static domain defaults if the
+    /// referenced entity is absent (e.g. formatting a stale/detached address or hint).
+    pub fn param_spec_or_fallback(&self, address: ParamRef) -> ParamSpec {
+        let (cable_target, default_override) = self.resolve_param_spec_context(address);
+        ParamSpec::from_address(address, cable_target, default_override)
+    }
+
+    /// Human-readable display name for any [`EntityRef`] in this project.
+    pub fn entity_name(&self, entity: EntityRef) -> String {
+        match entity {
+            EntityRef::Song => "Song".into(),
+            EntityRef::Section(id) => self
+                .section(id)
+                .map_or_else(|| format!("Section #{id}"), |s| s.name.clone()),
+            EntityRef::Instance(id) => self
+                .instance(id)
+                .and_then(|inst| self.section(inst.section).map(|s| s.name.clone()))
+                .unwrap_or_else(|| format!("Instance #{id}")),
+            EntityRef::Node(id) => self
+                .node(id)
+                .map_or_else(|| format!("Node #{id}"), Node::display_name),
+            EntityRef::Lane(id) => self
+                .lane(id)
+                .map_or_else(|| format!("Lane #{id}"), |l| l.name.clone()),
+            EntityRef::Placement(id) => self.any_placement(id).map_or_else(
+                || format!("Placement #{id}"),
+                |(_, pl)| {
+                    let nname = self
+                        .node(pl.node)
+                        .map_or_else(|| format!("Node #{}", pl.node), Node::display_name);
+                    format!("{nname} #{id}")
+                },
+            ),
+            EntityRef::Rack(r) => match r {
+                RackRef::Master => "Master".into(),
+                RackRef::Rack(id) => self
+                    .rack(id)
+                    .map_or_else(|| format!("Rack #{id}"), |rack| rack.name.clone()),
+            },
+            EntityRef::Zone { rack, zone } => self
+                .voice_rack(rack)
+                .and_then(Rack::voice_patch)
+                .and_then(|p| p.zone(zone))
+                .map_or_else(|| format!("z{zone}"), |z| z.name.clone()),
+            EntityRef::Module { rack, zone, module } => self
+                .voice_rack(rack)
+                .and_then(Rack::voice_patch)
+                .and_then(|p| p.zone(zone))
+                .and_then(|z| z.module(module))
+                .map_or_else(|| format!("m{module}"), |m| m.name.clone()),
+            EntityRef::Cable { rack, zone, cable } => self
+                .voice_rack(rack)
+                .and_then(Rack::voice_patch)
+                .and_then(|p| p.zone(zone))
+                .and_then(|z| {
+                    let c = z.cable(cable)?;
+                    let from = z
+                        .module(c.from_module)
+                        .map_or_else(|| format!("m{}", c.from_module), |m| m.name.clone());
+                    let to = z
+                        .module(c.to_module)
+                        .map_or_else(|| format!("m{}", c.to_module), |m| m.name.clone());
+                    Some(format!("{from}→{to}.{}", c.to_port.slug()))
+                })
+                .unwrap_or_else(|| format!("c{cable}")),
+            EntityRef::Effect(id) => self
+                .device(id)
+                .map_or_else(|| format!("FX #{id}"), |(_, d)| d.name.clone()),
+            EntityRef::RackMod { rack, modulator } => self
+                .rack_ref(rack)
+                .and_then(|r| r.modulator(modulator))
+                .map_or_else(|| format!("Mod #{modulator}"), |m| m.name.clone()),
+            EntityRef::RackModLink { rack, link } => self
+                .rack_ref(rack)
+                .and_then(|r| {
+                    let l = r.mod_link(link)?;
+                    let mname = r
+                        .modulator(l.from_mod)
+                        .map_or_else(|| format!("Mod #{}", l.from_mod), |m| m.name.clone());
+                    Some(format!(
+                        "{mname} → {}",
+                        self.format_rack_mod_target(rack, l.target)
+                    ))
+                })
+                .unwrap_or_else(|| format!("Link #{link}")),
+            EntityRef::Send { rack, target } => format!(
+                "{} → {}",
+                self.entity_name(EntityRef::Rack(rack)),
+                self.entity_name(EntityRef::Rack(RackRef::Rack(target)))
+            ),
+            EntityRef::Duck(id) => self
+                .ducks
+                .iter()
+                .find(|d| d.id == id)
+                .map_or_else(|| format!("Duck #{id}"), |d| d.name.clone()),
+            EntityRef::Modulation(id) => self
+                .modulations
+                .iter()
+                .find(|m| m.id == id)
+                .map_or_else(|| format!("Modulation #{id}"), |m| m.name.clone()),
+            EntityRef::Macro(index) => {
+                let num = usize::from(index) + 1;
+                match self.macro_control(index) {
+                    Some(mac) => format!("M{num} {}", mac.name),
+                    None => format!("M{num}"),
+                }
+            }
+        }
+    }
+
+    /// Human-readable short label for a [`RackModTarget`] on `rack`.
+    pub fn format_rack_mod_target(&self, rack: RackRef, target: RackModTarget) -> String {
+        match target {
+            RackModTarget::Out { param } => format!("Out · {}", param.label()),
+            RackModTarget::Send { target: dst } => format!(
+                "Send → {}",
+                self.entity_name(EntityRef::Rack(RackRef::Rack(dst)))
+            ),
+            RackModTarget::Effect { device, param } => {
+                let dev_name = self
+                    .rack_ref(rack)
+                    .and_then(|r| r.chain.iter().find(|d| d.id == device))
+                    .map_or_else(|| format!("FX #{device}"), |d| d.name.clone());
+                format!("{dev_name} · {}", param.label())
+            }
+        }
+    }
+
+    /// Human-readable short Voice Rack parameter label using zone/module/cable names.
+    pub fn format_voice_param_short(&self, rack: Id, param: InstrumentParam) -> String {
+        let patch = self.voice_rack(rack).and_then(Rack::voice_patch);
+        let multi_zone = patch.is_some_and(|p| p.zones.len() > 1);
+        match param {
+            InstrumentParam::Rack { param } => format!("Rack {}", param.label()),
+            InstrumentParam::Zone { zone, param } => {
+                if multi_zone {
+                    let zname = self.entity_name(EntityRef::Zone { rack, zone });
+                    format!("{zname} {}", param.label())
+                } else {
+                    format!("Zone {}", param.label())
+                }
+            }
+            InstrumentParam::Module {
+                zone,
+                module,
+                param,
+            } => {
+                let mname = self.entity_name(EntityRef::Module { rack, zone, module });
+                if multi_zone {
+                    let zname = self.entity_name(EntityRef::Zone { rack, zone });
+                    format!("{zname}.{mname} {}", param.label())
+                } else {
+                    format!("{mname} {}", param.label())
+                }
+            }
+            InstrumentParam::Cable { zone, cable } => {
+                if patch
+                    .and_then(|p| p.zone(zone))
+                    .and_then(|z| z.cable(cable))
+                    .is_some()
+                {
+                    self.entity_name(EntityRef::Cable { rack, zone, cable })
+                } else {
+                    format!("Cable c{cable}")
+                }
+            }
+        }
+    }
+
+    /// Canonical human-readable label for any [`ParamRef`] (controls, status messages,
+    /// ValueInput headers, and Macro bindings).
+    pub fn param_label(&self, address: ParamRef) -> String {
+        match address {
+            ParamRef::Rack { rack, param } => {
+                format!(
+                    "{} · {}",
+                    self.entity_name(EntityRef::Rack(RackRef::Rack(rack))),
+                    param.label()
+                )
+            }
+            ParamRef::Zone { rack, zone, param } => format!(
+                "{}.{} · {}",
+                self.entity_name(EntityRef::Rack(RackRef::Rack(rack))),
+                self.entity_name(EntityRef::Zone { rack, zone }),
+                param.label()
+            ),
+            ParamRef::Module {
+                rack,
+                zone,
+                module,
+                param,
+            } => {
+                let rname = self.entity_name(EntityRef::Rack(RackRef::Rack(rack)));
+                let mname = self.entity_name(EntityRef::Module { rack, zone, module });
+                let multi_zone = self
+                    .voice_rack(rack)
+                    .and_then(Rack::voice_patch)
+                    .is_some_and(|p| p.zones.len() > 1);
+                if multi_zone {
+                    let zname = self.entity_name(EntityRef::Zone { rack, zone });
+                    format!("{rname}.{zname}.{mname} · {}", param.label())
+                } else {
+                    format!("{rname} · {mname} {}", param.label())
+                }
+            }
+            ParamRef::Cable { rack, zone, cable } => format!(
+                "{} · {}",
+                self.entity_name(EntityRef::Rack(RackRef::Rack(rack))),
+                self.entity_name(EntityRef::Cable { rack, zone, cable })
+            ),
+            ParamRef::Effect { device, param } => {
+                format!(
+                    "{} · {}",
+                    self.entity_name(EntityRef::Effect(device)),
+                    param.label()
+                )
+            }
+            ParamRef::Out { rack, param } => {
+                format!(
+                    "{} · {}",
+                    self.entity_name(EntityRef::Rack(rack)),
+                    param.label()
+                )
+            }
+            ParamRef::Send { rack, target } => self.entity_name(EntityRef::Send { rack, target }),
+            ParamRef::RackMod {
+                rack,
+                modulator,
+                param,
+            } => format!(
+                "{} · {} {}",
+                self.entity_name(EntityRef::Rack(rack)),
+                self.entity_name(EntityRef::RackMod { rack, modulator }),
+                param.label()
+            ),
+            ParamRef::RackModLink { rack, link } => format!(
+                "{} · {}",
+                self.entity_name(EntityRef::Rack(rack)),
+                self.entity_name(EntityRef::RackModLink { rack, link })
+            ),
+            ParamRef::Macro { index } => self.entity_name(EntityRef::Macro(index)),
+            ParamRef::Node { node, param } => {
+                format!(
+                    "{} · {}",
+                    self.entity_name(EntityRef::Node(node)),
+                    param.label()
+                )
+            }
+            ParamRef::Lane { lane, slot } => {
+                format!(
+                    "{} · {}",
+                    self.entity_name(EntityRef::Lane(lane)),
+                    slot.label()
+                )
+            }
+            ParamRef::Placement { placement, slot } => format!(
+                "{} · {}",
+                self.entity_name(EntityRef::Placement(placement)),
+                slot.label()
+            ),
+            ParamRef::Song { slot } => format!("Song · {}", slot.label()),
+            ParamRef::Section { section, slot } => {
+                format!(
+                    "{} · {}",
+                    self.entity_name(EntityRef::Section(section)),
+                    slot.label()
+                )
+            }
+        }
+    }
+
+    /// Context-qualified target label for modulation/links rows and consumer chips (includes
+    /// owning Rack prefix for inserts and owning Lane prefix for placements).
+    pub fn param_target_label(&self, target: ParamRef) -> String {
+        if let Some((rack, vp)) = target.as_voice() {
+            let rname = self.entity_name(EntityRef::Rack(RackRef::Rack(rack)));
+            return format!("{rname} · {}", self.format_voice_param_short(rack, vp));
+        }
+        match target {
+            ParamRef::Macro { index } => {
+                let mname = self.macro_control(index).map_or_else(
+                    || super::MacroControl::default_name(index),
+                    |m| m.name.clone(),
+                );
+                format!("M{} {mname}", usize::from(index) + 1)
+            }
+            ParamRef::Effect { device, param } => {
+                let dev_lbl = self.device(device).map_or_else(
+                    || format!("FX #{device}"),
+                    |(owner, d)| {
+                        format!("{} · {}", self.entity_name(EntityRef::Rack(owner)), d.name)
+                    },
+                );
+                format!("{dev_lbl} · {}", param.label())
+            }
+            ParamRef::Send { rack, target } => format!(
+                "{} · Send → {}",
+                self.entity_name(EntityRef::Rack(rack)),
+                self.entity_name(EntityRef::Rack(RackRef::Rack(target)))
+            ),
+            ParamRef::RackMod {
+                rack,
+                modulator,
+                param,
+            } => format!(
+                "{} · {} · {}",
+                self.entity_name(EntityRef::Rack(rack)),
+                self.entity_name(EntityRef::RackMod { rack, modulator }),
+                param.label()
+            ),
+            ParamRef::Placement { placement, slot } => {
+                let label = self.any_placement(placement).map_or_else(
+                    || format!("Placement #{placement}"),
+                    |(lane_id, pl)| {
+                        format!(
+                            "{} · {} #{placement}",
+                            self.entity_name(EntityRef::Lane(lane_id)),
+                            self.entity_name(EntityRef::Node(pl.node))
+                        )
+                    },
+                );
+                format!("{label} · {}", slot.label())
+            }
+            other => self.param_label(other),
         }
     }
 
     /// Normalize a native-unit `value` for `address` into `0.0..=1.0`.
-    pub fn normalize_param_native(&self, address: ParamAddress, native: f32) -> Option<f32> {
-        if !self.param_address_exists(address) {
-            return None;
-        }
-        match address {
-            ParamAddress::Rack { param, .. } => Some(param.normalize(native)),
-            ParamAddress::Zone { param, .. } => Some(param.normalize(native)),
-            ParamAddress::Module { param, .. } => param.normalize_with_frames(native, 0),
-            ParamAddress::Cable { rack, zone, cable } => {
-                let z = self.voice_rack(rack)?.voice.as_ref()?.zone(zone)?;
-                let c = z.cable(cable)?;
-                let to_kind = z.module(c.to_module)?.kind.tag();
-                Some(crate::rack::modules::normalize_cable_amount(
-                    to_kind, c.to_port, native,
-                ))
-            }
-            ParamAddress::Out { param, .. } => Some(param.normalize(native)),
-            ParamAddress::Send { .. } | ParamAddress::Macro { .. } => Some(if native.is_finite() {
-                native.clamp(0.0, 1.0)
-            } else {
-                0.0
-            }),
-            ParamAddress::Effect { param, .. } => Some(param.normalize(native)),
-            ParamAddress::RackMod { param, .. } => param.normalize_with_frames(native, 0),
-            ParamAddress::RackModLink { .. } => {
-                Some(crate::mixer::RackModLink::normalize_amount(native))
-            }
-            ParamAddress::Node { param, .. } => Some(param.normalize(native)),
-            ParamAddress::Lane { slot, .. } | ParamAddress::Placement { slot, .. } => {
-                Some(slot.normalize(native))
-            }
-            ParamAddress::Song { slot } | ParamAddress::Section { slot, .. } => {
-                Some(slot.normalize(native))
-            }
-        }
+    pub fn normalize_param_native(&self, address: ParamRef, native: f32) -> Option<f32> {
+        self.normalize_param_native_with_frames(address, native, 0)
     }
 
     /// Normalize a native-unit value into `0.0..=1.0` for `address`, supplying `total_frames`
     /// for frame-based `Sampler` parameters.
     pub fn normalize_param_native_with_frames(
         &self,
-        address: ParamAddress,
+        address: ParamRef,
         native: f32,
         total_frames: usize,
     ) -> Option<f32> {
-        if !self.param_address_exists(address) {
-            return None;
-        }
-        if let ParamAddress::Module { param, .. } = address {
-            return param.normalize_with_frames(native, total_frames);
-        }
-        self.normalize_param_native(address, native)
+        self.param_spec(address)?.normalize(native, total_frames)
     }
 
     /// Denormalize a normalized `0.0..=1.0` value into native units for `address`.
-    pub fn denormalize_param(&self, address: ParamAddress, norm: f32) -> Option<f32> {
+    pub fn denormalize_param(&self, address: ParamRef, norm: f32) -> Option<f32> {
         self.denormalize_param_with_frames(address, norm, 0)
     }
 
@@ -976,60 +1328,27 @@ impl Project {
     /// `total_frames` for frame-based `Sampler` parameters.
     pub fn denormalize_param_with_frames(
         &self,
-        address: ParamAddress,
+        address: ParamRef,
         norm: f32,
         total_frames: usize,
     ) -> Option<f32> {
-        if !self.param_address_exists(address) {
-            return None;
-        }
-        match address {
-            ParamAddress::Rack { param, .. } => Some(param.denormalize(norm)),
-            ParamAddress::Zone { param, .. } => Some(param.denormalize(norm)),
-            ParamAddress::Module { param, .. } => param.denormalize_with_frames(norm, total_frames),
-            ParamAddress::Cable { rack, zone, cable } => {
-                let z = self.voice_rack(rack)?.voice.as_ref()?.zone(zone)?;
-                let c = z.cable(cable)?;
-                let to_kind = z.module(c.to_module)?.kind.tag();
-                Some(crate::rack::modules::denormalize_cable_amount(
-                    to_kind, c.to_port, norm,
-                ))
-            }
-            ParamAddress::Out { param, .. } => Some(param.denormalize(norm)),
-            ParamAddress::Send { .. } | ParamAddress::Macro { .. } => Some(if norm.is_finite() {
-                norm.clamp(0.0, 1.0)
-            } else {
-                0.0
-            }),
-            ParamAddress::Effect { param, .. } => Some(param.denormalize(norm)),
-            ParamAddress::RackMod { param, .. } => param.denormalize_with_frames(norm, 0),
-            ParamAddress::RackModLink { .. } => {
-                Some(crate::mixer::RackModLink::denormalize_amount(norm))
-            }
-            ParamAddress::Node { param, .. } => Some(param.denormalize(norm)),
-            ParamAddress::Lane { slot, .. } | ParamAddress::Placement { slot, .. } => {
-                Some(slot.denormalize(norm))
-            }
-            ParamAddress::Song { slot } | ParamAddress::Section { slot, .. } => {
-                Some(slot.denormalize(norm))
-            }
-        }
+        self.param_spec(address)?.denormalize(norm, total_frames)
     }
 
     fn direct_mod_at(
         &self,
-        address: ParamAddress,
+        address: ParamRef,
         song_step: u64,
-        live_values: &[(ParamAddress, f32)],
+        live_values: &[(ParamRef, f32)],
     ) -> Option<f32> {
         self.direct_mod_at_depth(address, song_step, live_values, 0)
     }
 
     fn direct_mod_at_depth(
         &self,
-        address: ParamAddress,
+        address: ParamRef,
         song_step: u64,
-        live_values: &[(ParamAddress, f32)],
+        live_values: &[(ParamRef, f32)],
         depth: usize,
     ) -> Option<f32> {
         if depth >= MAX_DEPTH {
@@ -1052,11 +1371,11 @@ impl Project {
 
     fn macro_fanout_at(
         &self,
-        address: ParamAddress,
+        address: ParamRef,
         song_step: Option<u64>,
-        live_values: &[(ParamAddress, f32)],
+        live_values: &[(ParamRef, f32)],
     ) -> Option<f32> {
-        if self.macros.is_empty() || matches!(address, ParamAddress::Macro { .. }) {
+        if self.macros.is_empty() || matches!(address, ParamRef::Macro { .. }) {
             return None;
         }
         // Highest macro index wins when multiple macros bind the same target (matching
@@ -1071,11 +1390,8 @@ impl Project {
                     .map(|b| (mac, b))
             })
             .max_by_key(|(mac, _)| mac.index)?;
-        let x = self.resolve_param_at(
-            ParamAddress::Macro { index: mac.index },
-            song_step,
-            live_values,
-        )?;
+        let x =
+            self.resolve_param_at(ParamRef::Macro { index: mac.index }, song_step, live_values)?;
         Some(binding.evaluate(x))
     }
 
@@ -1085,9 +1401,9 @@ impl Project {
     /// direct modulation drives `OutParam::Gain`, matching compiled router audio).
     pub fn resolve_param_at(
         &self,
-        address: ParamAddress,
+        address: ParamRef,
         song_step: Option<u64>,
-        live_values: &[(ParamAddress, f32)],
+        live_values: &[(ParamRef, f32)],
     ) -> Option<f32> {
         if address.is_out_gain() && self.driver(address).is_some() {
             let trim = self.resolve_out_fader_trim_native_at(address, song_step, live_values)?;
@@ -1120,7 +1436,7 @@ impl Project {
                 .as_ref()?
                 .read_param_normalized(param, 0);
         }
-        if let ParamAddress::Effect { device, param } = address {
+        if let ParamRef::Effect { device, param } = address {
             return self.device(device)?.1.read_normalized(param);
         }
         let native = self.read_param_native(address)?;
@@ -1131,9 +1447,9 @@ impl Project {
     /// `live value -> direct modulation -> section value -> macro fan-out -> written constant`.
     pub fn resolve_param_native_at(
         &self,
-        address: ParamAddress,
+        address: ParamRef,
         song_step: Option<u64>,
-        live_values: &[(ParamAddress, f32)],
+        live_values: &[(ParamRef, f32)],
     ) -> Option<f32> {
         self.resolve_dynamic_native_at(address, song_step, live_values)
             .or_else(|| self.read_param_native(address))
@@ -1153,13 +1469,13 @@ impl Project {
     pub(crate) fn effective_node_param_at(
         &self,
         song_step: Option<u64>,
-        live_values: &[(ParamAddress, f32)],
+        live_values: &[(ParamRef, f32)],
         node: Id,
         param: NodeParam,
         written: f32,
         depth: usize,
     ) -> f32 {
-        let addr = ParamAddress::Node { node, param };
+        let addr = ParamRef::Node { node, param };
         if !live_values.is_empty() {
             if let Some(norm) = lookup_live_value(live_values, addr) {
                 return param.denormalize(norm);
@@ -1429,7 +1745,7 @@ impl Project {
         id: Id,
         time: f64,
         song_step: Option<u64>,
-        live_values: &[(ParamAddress, f32)],
+        live_values: &[(ParamRef, f32)],
     ) -> Result<f32> {
         let scope = song_step.and_then(|s| self.override_scope_at(s));
         self.value_inner_depth(id, time, song_step, scope, live_values, 0)
@@ -1441,7 +1757,7 @@ impl Project {
         time: f64,
         song_step: Option<u64>,
         scope: Option<NodeOverrideScope>,
-        live_values: &[(ParamAddress, f32)],
+        live_values: &[(ParamRef, f32)],
     ) -> Result<f32> {
         self.value_inner_depth(id, time, song_step, scope, live_values, 0)
     }
@@ -1452,7 +1768,7 @@ impl Project {
         time: f64,
         song_step: Option<u64>,
         scope: Option<NodeOverrideScope>,
-        live_values: &[(ParamAddress, f32)],
+        live_values: &[(ParamRef, f32)],
         depth: usize,
     ) -> Result<f32> {
         ensure!(depth < MAX_DEPTH, "Node depth exceeds {MAX_DEPTH}");
@@ -2331,7 +2647,7 @@ impl Project {
     ) {
         let lane_transpose = self
             .resolve_param_native_at(
-                ParamAddress::Lane {
+                ParamRef::Lane {
                     lane: lane.id,
                     slot: VoiceSlotParam::Transpose,
                 },
@@ -2342,7 +2658,7 @@ impl Project {
         let pl_transpose = placement_id
             .and_then(|pid| {
                 self.resolve_param_native_at(
-                    ParamAddress::Placement {
+                    ParamRef::Placement {
                         placement: pid,
                         slot: VoiceSlotParam::Transpose,
                     },
@@ -2357,7 +2673,7 @@ impl Project {
 
         let lane_dynamics = self
             .resolve_param_native_at(
-                ParamAddress::Lane {
+                ParamRef::Lane {
                     lane: lane.id,
                     slot: VoiceSlotParam::Dynamics,
                 },
@@ -2368,7 +2684,7 @@ impl Project {
         let pl_dynamics = placement_id
             .and_then(|pid| {
                 self.resolve_param_native_at(
-                    ParamAddress::Placement {
+                    ParamRef::Placement {
                         placement: pid,
                         slot: VoiceSlotParam::Dynamics,
                     },
@@ -2388,10 +2704,7 @@ impl Project {
 }
 
 #[inline]
-pub(super) fn lookup_live_value(
-    live_values: &[(ParamAddress, f32)],
-    address: ParamAddress,
-) -> Option<f32> {
+pub(super) fn lookup_live_value(live_values: &[(ParamRef, f32)], address: ParamRef) -> Option<f32> {
     live_values
         .iter()
         .rev()

@@ -11,7 +11,7 @@ use cadence_core::mixer::{
     EffectDevice, EffectKind, EffectParam, EqPatch, LimiterPatch, Rack, RackRef,
 };
 use cadence_core::music::{EndRule, NoteEvent};
-use cadence_core::params::{InstrumentParam, ParamAddress, ValueMode};
+use cadence_core::params::{InstrumentParam, ParamRef, ValueMode};
 use cadence_core::rack::{
     cable_amount_range, compile_zone_graph, format_cable_amount, normalize_cable_amount, EnvModule,
     InPort, ModuleKind, ModuleKindTag, OutModule, PanelPin, PatchCable, RackModule, RackPatch,
@@ -493,7 +493,7 @@ fn rack_linear_fm_silent_modulator_sidebands_automation_and_serde_roundtrip() {
         "FM must create strong 2200 Hz higher sideband: {fm_sideband_2}"
     );
 
-    // 4. ParamAddress::Cable { rack: 1, zone: 1, cable: 4 } modulation changes rendered audio!
+    // 4. ParamRef::Cable { rack: 1, zone: 1, cable: 4 } modulation changes rendered audio!
     let make_project = |with_fm_mod: bool| {
         let mut p = Project::empty();
         p.bpm = 120.0;
@@ -545,7 +545,7 @@ fn rack_linear_fm_silent_modulator_sidebands_automation_and_serde_roundtrip() {
                 id: 1,
                 name: "FM Depth".into(),
                 node: 2,
-                target: ParamAddress::from_voice(1, fm_cable_param),
+                target: ParamRef::from_voice(1, fm_cable_param),
             });
         }
         p

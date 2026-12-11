@@ -47,7 +47,7 @@ Every Mixer strip presents its vertical detail slots below the fader strip in ca
 Cadence supports up to **16 Audio**, **4 Group**, and **4 Return** channels plus **Master** (with up to 4 inserts and 4 sends per channel, 24 total FX devices, and 16 sidechain ducks).
 
 - **Nested Group DAGs:** Any `Audio` or `Group` channel can route into another `Group` or `Master` (validated acyclic at edit time). For example, *Iron Circuit* routes `808 Kit` + `909 Kit` → **`Percussion` Group** → **`Rhythm` Group** (alongside `Fold Bass`) → **`Master`**.
-- **Sends & Automated Send Throws:** Post-fader sends feed `Return` buses (`Echo`, `Hall`, `Dub Tape`). Automate any send amount with `ParamAddress::Send` for dub throws and build swells.
+- **Sends & Automated Send Throws:** Post-fader sends feed `Return` buses (`Echo`, `Hall`, `Dub Tape`). Automate any send amount with `ParamRef::Send` for dub throws and build swells.
 - **Lane-Triggered Sidechain Ducking:** Any **Lane**'s note triggers (`source_lane`) can duck any target channel (`Audio`, `Group`, `Return`, or `Master`) with configurable depth (`0%..100%`) and exponential recovery time (`ms`). Because a drum kit can split `Kick`, `Hats`, and `Clap` onto separate lanes sharing one kit instrument, ducking off `source_lane: Kick` pumps your bass and pads strictly on kick hits—never on hats or claps!
 
 ### Routing & Mixer Operations
@@ -135,4 +135,4 @@ Rows follow lane order, and a card takes its lane's color so each lane's chain r
 
 ---
 
-> **Next:** Explore the unified `ParamAddress` space, Project Macros (`M1–M8`), pinned `Section.values`, Live Values + Keep, Global Modulations, and per-note `Control` transforms in [Chapter 5 · Project Macros, Unified Addressing & Live Values](05-macros-and-modulation.md).
+> **Next:** Explore the unified `ParamRef` space, Project Macros (`M1–M8`), pinned `Section.values`, Live Values + Keep, Global Modulations, and per-note `Control` transforms in [Chapter 5 · Project Macros, Unified Addressing & Live Values](05-macros-and-modulation.md).

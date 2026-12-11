@@ -183,7 +183,7 @@ fn materialize_inline_sides(
 }
 
 impl App {
-    fn automatable_mod_target(&self, addr: ParamAddress) -> Option<ParamAddress> {
+    fn automatable_mod_target(&self, addr: ParamRef) -> Option<ParamRef> {
         (addr.is_automatable() && self.doc.project().validate_address(addr).is_ok()).then_some(addr)
     }
 
@@ -414,13 +414,13 @@ impl App {
             rack = Some(self.selected_rack);
             match self.view_state.mixer_slot {
                 MixerSlot::Fader => {
-                    mod_target = self.automatable_mod_target(ParamAddress::Out {
+                    mod_target = self.automatable_mod_target(ParamRef::Out {
                         rack: self.selected_rack,
                         param: OutParam::Gain,
                     });
                 }
                 MixerSlot::Pan => {
-                    mod_target = self.automatable_mod_target(ParamAddress::Out {
+                    mod_target = self.automatable_mod_target(ParamRef::Out {
                         rack: self.selected_rack,
                         param: OutParam::Pan,
                     });
@@ -428,7 +428,7 @@ impl App {
                 MixerSlot::Send(idx) => {
                     if let Some((src, ret)) = self.mixer_focused_send(idx) {
                         send_target = Some(ret);
-                        mod_target = self.automatable_mod_target(ParamAddress::Send {
+                        mod_target = self.automatable_mod_target(ParamRef::Send {
                             rack: RackRef::Rack(src),
                             target: ret,
                         });
@@ -451,7 +451,7 @@ impl App {
                                 self.rack_ui.patchbay_cable_id,
                                 self.active_rack_zone(rack_id),
                             ) {
-                                mod_target = self.automatable_mod_target(ParamAddress::Cable {
+                                mod_target = self.automatable_mod_target(ParamRef::Cable {
                                     rack: rack_id,
                                     zone: z.id,
                                     cable: cid,
@@ -464,7 +464,7 @@ impl App {
                             match ctrl.target {
                                 ControlTarget::Param(addr) => {
                                     mod_target = self.automatable_mod_target(addr);
-                                    if let ParamAddress::Send { target, .. } = addr {
+                                    if let ParamRef::Send { target, .. } = addr {
                                         send_target = Some(target);
                                     }
                                 }
@@ -1086,7 +1086,7 @@ impl App {
                 node,
                 target,
             } => {
-                if let ParamAddress::Macro { index } = *target {
+                if let ParamRef::Macro { index } = *target {
                     if self.doc.project().macro_control(index).is_none() {
                         builder.edits.push(Edit::PutMacro {
                             macro_control: cadence_core::macros::MacroControl::new(
@@ -1338,7 +1338,7 @@ mod tests {
 
     #[test]
     fn commit_workflows_create_placed_lane_conductor_section_duck_and_score_modulation() {
-        use crate::{KeyCode, KeyEvent, KeyModifiers, ParamAddress, VoiceSlotParam};
+        use crate::{KeyCode, KeyEvent, KeyModifiers, ParamRef, VoiceSlotParam};
 
         let mut project = Project::demo();
         let next_free_step = project
@@ -1417,9 +1417,9 @@ mod tests {
         let duck = app.doc.project().ducks.last().unwrap();
         assert!(app.lane(duck.source_lane).is_some());
 
-        // 4. Modulation commits a Score `ParamAddress::Lane` target atomically.
+        // 4. Modulation commits a Score `ParamRef::Lane` target atomically.
         let mods_before = app.doc.project().modulations.len();
-        let lane_target = ParamAddress::Lane {
+        let lane_target = ParamRef::Lane {
             lane: app.doc.project().lanes[0].id,
             slot: VoiceSlotParam::Dynamics,
         };

@@ -10,7 +10,7 @@ use cadence_core::material::{
 };
 use cadence_core::midi_map::{MidiMapping, MidiPadMode, MidiSource, MidiTarget, MidiValueMode};
 use cadence_core::mixer::{EffectKind, EffectParam, OutParam, RackRef};
-use cadence_core::params::{ConductorSlotParam, ParamAddress, ValueMode, VoiceSlotParam};
+use cadence_core::params::{ConductorSlotParam, ParamRef, ValueMode, VoiceSlotParam};
 use cadence_core::runtime::{
     AudioDeviceInfo, AudioErrorCode, AudioHealth, AudioInputMode, AudioInputStatus,
     AudioInputTelemetry, AudioInventory, AudioStreamStatus, CapturePhase, InputMonitorMode,
@@ -72,7 +72,7 @@ fn setup_macro_showcase_app() -> App {
     let lead_lane_id = lane_id_named(&app, "Lead");
     let section1_id = app.project().sections[1].id;
 
-    let bind = |app: &mut App, index: u8, target: ParamAddress, min: f32, max: f32| {
+    let bind = |app: &mut App, index: u8, target: ParamRef, min: f32, max: f32| {
         app.apply(Action::BindMacro {
             index,
             target,
@@ -96,7 +96,7 @@ fn setup_macro_showcase_app() -> App {
     bind(
         &mut app,
         0,
-        ParamAddress::Out {
+        ParamRef::Out {
             rack: lead_rack,
             param: OutParam::Pan,
         },
@@ -106,7 +106,7 @@ fn setup_macro_showcase_app() -> App {
     bind(
         &mut app,
         0,
-        ParamAddress::Effect {
+        ParamRef::Effect {
             device: delay_id,
             param: EffectParam::Mix,
         },
@@ -120,7 +120,7 @@ fn setup_macro_showcase_app() -> App {
     .unwrap();
     app.apply(Action::AddModulation {
         name: "WashAuto".into(),
-        target: ParamAddress::Macro { index: 0 },
+        target: ParamRef::Macro { index: 0 },
         node: curve_id,
     })
     .unwrap();
@@ -135,7 +135,7 @@ fn setup_macro_showcase_app() -> App {
     bind(
         &mut app,
         1,
-        ParamAddress::Out {
+        ParamRef::Out {
             rack: music_rack,
             param: OutParam::Gain,
         },
@@ -156,7 +156,7 @@ fn setup_macro_showcase_app() -> App {
     bind(
         &mut app,
         2,
-        ParamAddress::Effect {
+        ParamRef::Effect {
             device: delay_id,
             param: EffectParam::Feedback,
         },
@@ -166,7 +166,7 @@ fn setup_macro_showcase_app() -> App {
     bind(
         &mut app,
         2,
-        ParamAddress::Out {
+        ParamRef::Out {
             rack: echo_rack,
             param: OutParam::Gain,
         },
@@ -180,7 +180,7 @@ fn setup_macro_showcase_app() -> App {
     .unwrap();
     app.apply(Action::AddModulation {
         name: "EchoAuto".into(),
-        target: ParamAddress::Macro { index: 2 },
+        target: ParamRef::Macro { index: 2 },
         node: energy_id,
     })
     .unwrap();
@@ -194,7 +194,7 @@ fn setup_macro_showcase_app() -> App {
     bind(
         &mut app,
         3,
-        ParamAddress::Lane {
+        ParamRef::Lane {
             lane: lead_lane_id,
             slot: VoiceSlotParam::Dynamics,
         },
@@ -204,7 +204,7 @@ fn setup_macro_showcase_app() -> App {
     bind(
         &mut app,
         3,
-        ParamAddress::Song {
+        ParamRef::Song {
             slot: ConductorSlotParam::Feel,
         },
         0.0,
@@ -213,7 +213,7 @@ fn setup_macro_showcase_app() -> App {
     bind(
         &mut app,
         3,
-        ParamAddress::Section {
+        ParamRef::Section {
             section: section1_id,
             slot: ConductorSlotParam::Tempo,
         },
@@ -234,7 +234,7 @@ fn setup_macro_showcase_app() -> App {
     bind(
         &mut app,
         4,
-        ParamAddress::Out {
+        ParamRef::Out {
             rack: lead_rack,
             param: OutParam::Pan,
         },
@@ -244,7 +244,7 @@ fn setup_macro_showcase_app() -> App {
     bind(
         &mut app,
         4,
-        ParamAddress::Out {
+        ParamRef::Out {
             rack: bass_rack,
             param: OutParam::Pan,
         },
@@ -265,7 +265,7 @@ fn setup_macro_showcase_app() -> App {
     bind(
         &mut app,
         5,
-        ParamAddress::Out {
+        ParamRef::Out {
             rack: RackRef::Master,
             param: OutParam::Gain,
         },
@@ -503,7 +503,7 @@ fn gpu_renders_macros_deck_console_split_and_deep_scroll() {
             (voice_param_addr(&app, "Low voice", "cutoff"), 0.15, 0.92),
             (voice_param_addr(&app, "Low voice", "resonance"), 0.10, 0.65),
             (
-                ParamAddress::Out {
+                ParamRef::Out {
                     rack: lead_rack,
                     param: OutParam::Gain,
                 },
@@ -511,7 +511,7 @@ fn gpu_renders_macros_deck_console_split_and_deep_scroll() {
                 0.45,
             ),
             (
-                ParamAddress::Out {
+                ParamRef::Out {
                     rack: lead_rack,
                     param: OutParam::Pan,
                 },
@@ -519,7 +519,7 @@ fn gpu_renders_macros_deck_console_split_and_deep_scroll() {
                 0.80,
             ),
             (
-                ParamAddress::Out {
+                ParamRef::Out {
                     rack: bass_rack,
                     param: OutParam::Pan,
                 },
@@ -527,7 +527,7 @@ fn gpu_renders_macros_deck_console_split_and_deep_scroll() {
                 0.20,
             ),
             (
-                ParamAddress::Out {
+                ParamRef::Out {
                     rack: RackRef::Master,
                     param: OutParam::Gain,
                 },
@@ -563,7 +563,7 @@ fn gpu_renders_macros_deck_console_split_and_deep_scroll() {
 
         // 4. A driven macro ridden by hand: the dial, its header and the top bar say so.
         app.apply(Action::LiveValue {
-            target: ParamAddress::Macro { index: 0 },
+            target: ParamRef::Macro { index: 0 },
             value: Some(0.35),
         })
         .unwrap();
@@ -617,7 +617,7 @@ fn gpu_renders_devices_midi_and_audio_health_states() {
             },
             MidiValueMode::Absolute,
             MidiTarget::Param {
-                address: ParamAddress::Out {
+                address: ParamRef::Out {
                     rack: RackRef::Master,
                     param: OutParam::Gain,
                 },

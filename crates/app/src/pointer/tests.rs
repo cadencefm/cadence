@@ -123,11 +123,11 @@ fn coalesced_fader_and_param_pair_drags_collapse_into_single_undo_steps() {
     })
     .unwrap();
     let eq_id = app.rack_chain(r).last().unwrap().id;
-    let addr_freq = ParamAddress::Effect {
+    let addr_freq = ParamRef::Effect {
         device: eq_id,
         param: EffectParam::MidFreq,
     };
-    let addr_gain = ParamAddress::Effect {
+    let addr_gain = ParamRef::Effect {
         device: eq_id,
         param: EffectParam::Mid,
     };
@@ -700,7 +700,7 @@ fn bank_macros_graphs_devices_overlays_and_scroll_deck() {
     assert_eq!(app.focused_deck_kind(), Some(DeckKind::Pattern));
 
     // Macros select, coalesced dial drag, binding select
-    let out_gain = ParamAddress::Out {
+    let out_gain = ParamRef::Out {
         rack: RackRef::Master,
         param: OutParam::Gain,
     };
@@ -984,7 +984,7 @@ fn sample_end_clamping_bank_two_lanes_modal_barriers_coalescing_and_zoom_reset()
     app.press_keys(["w"]).unwrap();
     assert!(app.effective_lane_muted(lane_10_id));
 
-    // 3. Per-`(gesture_id, ParamAddress)` coalescing & ValueInput return_mode preservation.
+    // 3. Per-`(gesture_id, ParamRef)` coalescing & ValueInput return_mode preservation.
     let rack_ref = app.selected_rack;
     app.apply_pointer_op(PointerOp::OpenRadial {
         target: RadialTarget::MixerRack { rack: rack_ref },
@@ -1007,7 +1007,7 @@ fn sample_end_clamping_bank_two_lanes_modal_barriers_coalescing_and_zoom_reset()
     // Undo once must revert ONLY Pan (index 1), preserving Fader (index 0).
     app.press_keys(["Esc", "u"]).unwrap();
     let fader_norm = app
-        .read_param_normalized(ParamAddress::Out {
+        .read_param_normalized(ParamRef::Out {
             rack: rack_ref,
             param: OutParam::Gain,
         })

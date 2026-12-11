@@ -5,7 +5,7 @@ use cadence_core::{
     material::{PhaseMode, Project, VoiceSlots},
     mixer::{OutParam, RackRef, RackRole},
     music::{NoteEvent, Pitch},
-    params::{ParamAddress, RackParam},
+    params::{ParamRef, RackParam},
     rack::{module_sample_key, RackTemplate},
     sampler::SampleLibrary,
 };
@@ -232,7 +232,7 @@ fn hot_path_parameter_edits_skip_sample_resync_and_save_as_relativizes_rack_zone
         .id;
     let out_synth = app
         .apply(Action::SetParam {
-            address: ParamAddress::Rack {
+            address: ParamRef::Rack {
                 rack: synth_id,
                 param: RackParam::Cutoff,
             },
@@ -244,7 +244,7 @@ fn hot_path_parameter_edits_skip_sample_resync_and_save_as_relativizes_rack_zone
 
     let out_fader = app
         .apply(Action::SetParam {
-            address: ParamAddress::Out {
+            address: ParamRef::Out {
                 rack: RackRef::Master,
                 param: OutParam::Gain,
             },

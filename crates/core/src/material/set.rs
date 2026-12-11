@@ -282,7 +282,7 @@ impl Project {
 mod tests {
     use super::*;
     use crate::material::{Launchable, Node, NodeBody};
-    use crate::params::{NodeParam, ParamAddress};
+    use crate::params::{NodeParam, ParamRef};
 
     #[test]
     fn boundary_cycle_parses_labels_and_computes_node_period() {
@@ -338,7 +338,7 @@ mod tests {
         assert_eq!(
             edit_label(&Edit::SetSectionValue {
                 section: 1,
-                address: ParamAddress::Node {
+                address: ParamRef::Node {
                     node: 4,
                     param: NodeParam::SwingAmount,
                 },
@@ -349,7 +349,7 @@ mod tests {
         assert_eq!(
             edit_label(&Edit::SetInstanceValue {
                 instance: 1,
-                address: ParamAddress::Node {
+                address: ParamRef::Node {
                     node: 4,
                     param: NodeParam::SwingAmount,
                 },
