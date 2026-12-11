@@ -394,6 +394,7 @@ pub fn build_snapshot(project: &Project, step: u64) -> AudioSnapshot {
         })
         .collect();
     let mut meters = vec![RackMeter {
+        modulators: Default::default(),
         rack: RackRef::Master,
         input_peak: [0.76, 0.72],
         input_peak_hold: [0.84, 0.80],
@@ -407,6 +408,7 @@ pub fn build_snapshot(project: &Project, step: u64) -> AudioSnapshot {
     for (idx, r) in project.racks.iter().enumerate() {
         let lvl = (0.36 + ((idx * 13) % 7) as f32 * 0.06).min(0.84);
         meters.push(RackMeter {
+            modulators: Default::default(),
             rack: RackRef::Rack(r.id),
             input_peak: [lvl, (lvl * 0.93).min(0.82)],
             input_peak_hold: [(lvl + 0.05).min(0.88), (lvl + 0.04).min(0.86)],

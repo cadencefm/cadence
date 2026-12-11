@@ -1277,7 +1277,13 @@ fn sound_rack_inline_fx_and_rack_modulators_drive_views_radials_and_live_ghost_p
         focus: RackChainFocus::Overview,
     })
     .unwrap();
+    let mut meter = cadence_core::runtime::RackMeter {
+        rack: bus_ref,
+        ..Default::default()
+    };
+    meter.modulators[0] = cadence_core::runtime::RackModOutput::new(lfo_id, 1.0);
     let snap = AudioSnapshot {
+        rack_meters: vec![meter],
         playing: true,
         absolute_step: 1,
         step_fraction: 0.0,

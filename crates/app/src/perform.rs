@@ -2098,8 +2098,11 @@ mod tests {
         assert!((ridden - expected).abs() < 1e-5, "{ridden} vs {expected}");
         assert_eq!(app.rack(rack.id).unwrap().out.pan, written);
         assert_eq!(app.revision(), revision);
-        assert_eq!(app.evaluate_live_param_at(address, 0.0), Some(ridden));
         let mut live_cache = crate::view::live_params::LiveParamCache::default();
+        assert_eq!(
+            app.evaluate_live_param_cached(address, 0.0, &mut live_cache),
+            Some(ridden)
+        );
         assert!(app
             .param_driver_pills_cached(address, &mut live_cache)
             .contains(&"LIVE".to_string()));

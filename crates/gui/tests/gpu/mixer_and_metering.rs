@@ -88,6 +88,7 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
         let build_meters = |master_clipped: bool| -> Vec<RackMeter> {
             let mut meters = vec![if master_clipped {
                 RackMeter {
+                    modulators: Default::default(),
                     rack: RackRef::Master,
                     input_peak: [db_to_lin(3.5), db_to_lin(3.1)],
                     input_peak_hold: [db_to_lin(4.2), db_to_lin(3.8)],
@@ -100,6 +101,7 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
                 }
             } else {
                 RackMeter {
+                    modulators: Default::default(),
                     rack: RackRef::Master,
                     input_peak: [db_to_lin(2.6), db_to_lin(2.2)],
                     input_peak_hold: [db_to_lin(3.2), db_to_lin(2.9)],
@@ -114,6 +116,7 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
             for (idx, r) in project.racks.iter().enumerate() {
                 let meter = if r.id == ch0_id {
                     RackMeter {
+                        modulators: Default::default(),
                         rack: RackRef::Rack(r.id),
                         input_peak: [db_to_lin(3.6), db_to_lin(3.2)],
                         input_peak_hold: [db_to_lin(4.2), db_to_lin(3.9)],
@@ -126,6 +129,7 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
                     }
                 } else if r.id == grp_id {
                     RackMeter {
+                        modulators: Default::default(),
                         rack: RackRef::Rack(r.id),
                         input_peak: [db_to_lin(1.8), db_to_lin(1.5)],
                         input_peak_hold: [db_to_lin(2.6), db_to_lin(2.2)],
@@ -138,6 +142,7 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
                     }
                 } else if r.id == ch1_id {
                     RackMeter {
+                        modulators: Default::default(),
                         rack: RackRef::Rack(r.id),
                         input_peak: [db_to_lin(-3.0), db_to_lin(-3.6)],
                         input_peak_hold: [db_to_lin(-1.4), db_to_lin(-2.0)],
@@ -153,6 +158,7 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
                     let lin = db_to_lin(db);
                     let hold = db_to_lin(db + 2.2);
                     RackMeter {
+                        modulators: Default::default(),
                         rack: RackRef::Rack(r.id),
                         input_peak: [lin * 1.15, lin * 1.05],
                         input_peak_hold: [hold * 1.15, hold * 1.05],

@@ -266,6 +266,7 @@ fn snapshot_from_telemetry(
         let out_h = ch.output_peak_hold;
         let meter = RackMeter {
             rack: ch.rack,
+            modulators: Default::default(),
             input_peak: [in_h[0] * 0.88, in_h[1] * 0.88],
             input_peak_hold: in_h,
             output_peak: [out_h[0] * 0.90, out_h[1] * 0.90],

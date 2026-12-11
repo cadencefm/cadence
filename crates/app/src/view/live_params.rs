@@ -16,7 +16,7 @@ use crate::App;
 use cadence_core::dsp::MAX_CHANNEL_GAIN;
 use cadence_core::macros::MacroControl;
 use cadence_core::material::{Id, PhaseMode};
-use cadence_core::mixer::{OutParam, RackRef};
+use cadence_core::mixer::{OutParam, RackModKind, RackModLink, RackModulator, RackRef};
 use cadence_core::params::{resolve_control_for_rack, InstrumentParam, ParamRef};
 use cadence_core::runtime::AudioSnapshot;
 use std::collections::{HashMap, HashSet};
@@ -24,13 +24,21 @@ use std::collections::{HashMap, HashSet};
 /// Per-frame precomputed lookup cache eliminating repeated `sheets()` builds and
 /// node-graph walks across multiple controls, module visuals, and patchbay cables.
 #[derive(Default)]
-pub(crate) struct LiveParamCache {
+pub(crate) struct LiveParamCache<'frame> {
+    active_snapshot: Option<&'frame AudioSnapshot>,
     rack_ctrl_pills: HashMap<Id, HashMap<InstrumentParam, Vec<String>>>,
     rack_active_controls: HashMap<Id, HashMap<InstrumentParam, f32>>,
     active_query_bits: Option<u64>,
 }
 
-impl LiveParamCache {
+impl<'frame> LiveParamCache<'frame> {
+    pub(crate) fn for_snapshot(snapshot: &'frame AudioSnapshot) -> Self {
+        Self {
+            active_snapshot: (snapshot.playing || snapshot.audition_active).then_some(snapshot),
+            ..Self::default()
+        }
+    }
+
     fn ensure_query_time(&mut self, query_time: f64) {
         let bits = query_time.to_bits();
         if self.active_query_bits != Some(bits) {
@@ -296,36 +304,15 @@ impl App {
     /// value, Macro binding, or active `TransformOp::Control` curve.
     ///
     /// Returns `None` when `address` is purely static at `query_time`.
-    pub(crate) fn evaluate_live_param_at(&self, address: ParamRef, query_time: f64) -> Option<f32> {
-        self.evaluate_live_param_inner(address, query_time, None)
-    }
-
-    /// Cached sibling of [`App::evaluate_live_param_at`] for multi-control views so per-instrument
-    /// active `TransformOp::Control` graphs are walked at most once per frame.
     pub(crate) fn evaluate_live_param_cached(
         &self,
         address: ParamRef,
         query_time: f64,
         cache: &mut LiveParamCache,
     ) -> Option<f32> {
-        self.evaluate_live_param_inner(address, query_time, Some(cache))
-    }
-
-    fn evaluate_live_param_inner(
-        &self,
-        address: ParamRef,
-        query_time: f64,
-        cache: Option<&mut LiveParamCache>,
-    ) -> Option<f32> {
-        // Resolve base live override (direct modulation, live ride, section, macro, voice control).
         let base_live = self.evaluate_base_live_param_inner(address, query_time, cache);
-
-        // Apply active rack-level LFO modulation deltas so ghost arcs and live DSP curves
-        // reflect real-time auto-pan, filter sweep, and send/gain modulation in sync with engine.
-        if let Some(delta) = self.rack_mod_lfo_delta_at(address, query_time) {
-            let base = base_live
-                .or_else(|| self.read_param_normalized(address))
-                .unwrap_or(0.5);
+        if let Some(delta) = self.rack_mod_delta_at(address, query_time, cache) {
+            let base = base_live.or_else(|| self.read_param_normalized(address))?;
             return Some((base + delta).clamp(0.0, 1.0));
         }
 
@@ -336,7 +323,7 @@ impl App {
         &self,
         address: ParamRef,
         query_time: f64,
-        cache: Option<&mut LiveParamCache>,
+        cache: &mut LiveParamCache,
     ) -> Option<f32> {
         let project = self.project();
         let step = query_time.max(0.0).floor() as u64;
@@ -396,19 +383,37 @@ impl App {
         }
 
         if let Some((rack_id, inst_param)) = address.as_voice() {
-            if let Some(cache) = cache {
-                cache.ensure_query_time(query_time);
-                let map = cache
-                    .rack_active_controls
-                    .entry(rack_id)
-                    .or_insert_with(|| self.collect_active_rack_controls(rack_id, query_time));
-                return map.get(&inst_param).copied();
-            }
-            let map = self.collect_active_rack_controls(rack_id, query_time);
+            cache.ensure_query_time(query_time);
+            let map = cache
+                .rack_active_controls
+                .entry(rack_id)
+                .or_insert_with(|| self.collect_active_rack_controls(rack_id, query_time));
             return map.get(&inst_param).copied();
         }
 
         None
+    }
+
+    /// Effective module controls shared by the signal preview and the Rack card's curve.
+    pub(super) fn effective_rack_mod_kind(
+        &self,
+        rack: RackRef,
+        source: &RackModulator,
+        query_time: f64,
+        cache: &mut LiveParamCache,
+    ) -> RackModKind {
+        let mut kind = source.kind;
+        for &param in source.kind.params() {
+            let address = ParamRef::RackMod {
+                rack,
+                modulator: source.id,
+                param,
+            };
+            if let Some(norm) = self.evaluate_base_live_param_inner(address, query_time, cache) {
+                kind.write_normalized(param, norm);
+            }
+        }
+        kind
     }
 
     /// Map a `ParamRef` (`Out`, `Send`, or `Effect`) onto its owning Sound Rack and
@@ -429,61 +434,59 @@ impl App {
         }
     }
 
-    /// Evaluate the additive normalized modulation delta from any non-bypassed rack-level `Lfo`
-    /// linked to `address` at `query_time`, matching `MixerEngine::update_controls`.
-    fn rack_mod_lfo_delta_at(&self, address: ParamRef, query_time: f64) -> Option<f32> {
-        let (rack_ref, target) = self.param_to_rack_mod_target(address)?;
-        let project = self.project();
-        let rack = project.rack_ref(rack_ref)?;
-        if rack.mod_links.is_empty() {
+    /// Read the actual signed rack output during playback or audition. Stateful envelopes,
+    /// retriggered LFOs and sample-and-hold values cannot be reconstructed from song time.
+    /// With transport stopped, only the analytical LFO curve has a cursor preview.
+    fn rack_mod_signal(
+        &self,
+        rack: RackRef,
+        source: &RackModulator,
+        query_time: f64,
+        cache: &mut LiveParamCache,
+    ) -> Option<f32> {
+        if source.bypassed {
             return None;
         }
-        let step = query_time.max(0.0).floor() as u64;
-        let bpm = project.tempo_at(step, self.session.perf.live_values());
-        let live_values = self.session.perf.live_values();
-        let mut sum = 0.0f32;
-        let mut any = false;
-        for link in &rack.mod_links {
-            if link.target != target {
-                continue;
-            }
-            let Some(m) = rack.modulator(link.from_mod) else {
-                continue;
-            };
-            if m.bypassed {
-                continue;
-            }
-            if let cadence_core::mixer::RackModKind::Lfo(mut lfo) = m.kind {
-                for &param in m.kind.params() {
-                    let mod_addr = ParamRef::RackMod {
-                        rack: rack_ref,
-                        modulator: m.id,
-                        param,
-                    };
-                    if let Some(norm) = project.resolve_param_at(mod_addr, Some(step), live_values)
-                    {
-                        let mut k = cadence_core::mixer::RackModKind::Lfo(lfo);
-                        if k.write_normalized(param, norm) {
-                            if let cadence_core::mixer::RackModKind::Lfo(updated) = k {
-                                lfo = updated;
-                            }
-                        }
-                    }
-                }
-                let link_addr = ParamRef::RackModLink {
+        if let Some(snapshot) = cache.active_snapshot {
+            return snapshot.rack_mod_output(rack, source.id);
+        }
+        let kind = self.effective_rack_mod_kind(rack, source, query_time, cache);
+        let RackModKind::Lfo(lfo) = kind else {
+            return None;
+        };
+        let bpm = self.project().tempo_at(
+            query_time.max(0.0).floor() as u64,
+            self.session.perf.live_values(),
+        );
+        Some(lfo.eval_at_steps(query_time, bpm) as f32)
+    }
+
+    fn rack_mod_delta_at(
+        &self,
+        address: ParamRef,
+        query_time: f64,
+        cache: &mut LiveParamCache,
+    ) -> Option<f32> {
+        let (rack_ref, target) = self.param_to_rack_mod_target(address)?;
+        let rack = self.project().rack_ref(rack_ref)?;
+        rack.mod_links
+            .iter()
+            .filter(|link| link.target == target)
+            .filter_map(|link| {
+                let source = rack.modulator(link.from_mod)?;
+                let signal = self.rack_mod_signal(rack_ref, source, query_time, cache)?;
+                let amount_addr = ParamRef::RackModLink {
                     rack: rack_ref,
                     link: link.id,
                 };
-                let eff_amount = project
-                    .resolve_param_at(link_addr, Some(step), live_values)
-                    .map(cadence_core::mixer::RackModLink::denormalize_amount)
+                let amount = self
+                    .evaluate_base_live_param_inner(amount_addr, query_time, cache)
+                    .map(RackModLink::denormalize_amount)
                     .unwrap_or(link.amount);
-                let lfo_val = lfo.eval_at_steps(query_time, bpm) as f32;
-                sum += lfo_val * eff_amount;
-                any = true;
-            }
-        }
-        any.then_some(sum)
+                let delta = signal * amount;
+                delta.is_finite().then_some(delta)
+            })
+            .reduce(|sum, delta| sum + delta)
     }
 
     /// Collect names of non-bypassed rack-level modulators (`Lfo` or `Env`) linked to `address`.
@@ -525,7 +528,7 @@ impl App {
     }
 
     /// Single point of truth for effective live linear Rack Out gain (`0.0..=MAX_CHANNEL_GAIN`),
-    /// composing static `base_gain`, any live/section/macro fader trim (`evaluate_live_param_at`),
+    /// composing static `base_gain`, any live/section/macro fader trim (`evaluate_live_param_cached`),
     /// and any multiplicative `OutGainScale` modulation (`evaluate_rack_gain_scale_at`).
     ///
     /// Returns `(effective_gain, automated_gain_scale, is_dynamic)`.
@@ -534,13 +537,14 @@ impl App {
         rack: RackRef,
         base_gain: f32,
         query_time: f64,
+        cache: &mut LiveParamCache,
     ) -> (f32, Option<f32>, bool) {
         let gain_addr = ParamRef::Out {
             rack,
             param: OutParam::Gain,
         };
         let trim_gain = self
-            .evaluate_live_param_at(gain_addr, query_time)
+            .evaluate_live_param_cached(gain_addr, query_time, cache)
             .map(|v| OutParam::Gain.denormalize(v));
         let scale = self.evaluate_rack_gain_scale_at(rack, query_time);
         match (trim_gain, scale) {
@@ -682,5 +686,73 @@ impl App {
         }
 
         pills
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cadence_core::material::Project;
+    use cadence_core::mixer::{Rack, RackModTarget};
+    use cadence_core::rack::{LfoModule, LfoShape};
+    use cadence_core::runtime::{RackMeter, RackModOutput};
+
+    #[test]
+    fn playing_and_audition_use_signed_modulator_outputs_while_stopped_previews_only_the_lfo() {
+        let mut project = Project::empty();
+        let mut rack = Rack::bus(9, "Bus");
+        let owner = RackRef::Rack(rack.id);
+        let mut lfo = RackModulator::lfo(15, "Shimmer");
+        lfo.kind = RackModKind::Lfo(LfoModule {
+            shape: LfoShape::Sine,
+            sync: true,
+            division_steps: 4.,
+            bipolar: true,
+            retrigger: true,
+            ..LfoModule::default()
+        });
+        rack.modulators = vec![lfo, RackModulator::env(3, "Accent")];
+        let target = RackModTarget::Out {
+            param: OutParam::Pan,
+        };
+        rack.mod_links = vec![
+            RackModLink::new(1, 15, target, 0.2),
+            RackModLink::new(2, 3, target, 0.1),
+        ];
+        project.racks.push(rack);
+        let app = App::new_in_memory(project, "modulation.json".into()).unwrap();
+        let mut meter = RackMeter {
+            rack: owner,
+            ..Default::default()
+        };
+        meter.modulators[2] = RackModOutput::new(15, -1.);
+        meter.modulators[5] = RackModOutput::new(3, 1.);
+        let mut snapshot = AudioSnapshot {
+            playing: true,
+            rack_meters: vec![meter],
+            ..Default::default()
+        };
+        let projected = |snapshot: &AudioSnapshot| {
+            let mut cache = LiveParamCache::for_snapshot(snapshot);
+            app.evaluate_live_param_cached(
+                ParamRef::Out {
+                    rack: owner,
+                    param: OutParam::Pan,
+                },
+                1.,
+                &mut cache,
+            )
+        };
+        assert!((projected(&snapshot).unwrap() - 0.4).abs() < 1e-5);
+        snapshot.rack_meters[0].modulators[5] = RackModOutput::new(3, 0.);
+        assert!((projected(&snapshot).unwrap() - 0.3).abs() < 1e-5);
+        snapshot.playing = false;
+        snapshot.audition_active = true;
+        assert!((projected(&snapshot).unwrap() - 0.3).abs() < 1e-5);
+        snapshot.audition_active = false;
+        assert!((projected(&snapshot).unwrap() - 0.7).abs() < 1e-5);
+        snapshot.playing = true;
+        snapshot.rack_meters.clear();
+        assert_eq!(projected(&snapshot), None);
     }
 }

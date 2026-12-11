@@ -2392,3 +2392,57 @@ fn square_lfo_pan_is_independent_of_callback_partition() {
         assert_eq!(render(size), expected);
     }
 }
+
+#[test]
+fn rack_meter_reports_retriggered_phase_and_lane_gated_envelope_without_allocating() {
+    use cadence_core::mixer::RackModulator;
+    use cadence_core::rack::{EnvMode, EnvModule, LfoShape, TriggerMode};
+
+    let mut score = stereo_score();
+    let rack = RackRef::Rack(1);
+    let lane = Some(99);
+    let mut lfo = RackModulator::lfo(42, "Pan");
+    lfo.trigger_lane = lane;
+    lfo.kind = RackModKind::Lfo(LfoModule {
+        shape: LfoShape::Sine,
+        sync: false,
+        rate_hz: 1.,
+        retrigger: true,
+        bipolar: true,
+        ..LfoModule::default()
+    });
+    let mut env = RackModulator::env(7, "Pulse");
+    env.trigger_lane = lane;
+    env.kind = RackModKind::Env(EnvModule {
+        mode: EnvMode::HoldDecay,
+        hold_ms: 40.,
+        decay_ms: 80.,
+        trigger_mode: TriggerMode::OneShot,
+        ..EnvModule::default()
+    });
+    let mut bypassed = RackModulator::lfo(4, "Muted");
+    bypassed.bypassed = true;
+    score.rack_mut(1).unwrap().modulators = vec![env, bypassed, lfo];
+    let mut mix = MixerEngine::new(&score, RATE);
+
+    assert_no_heap_operations(|| {
+        let start = meter(&mix, rack);
+        close(start.modulator_output(42).unwrap(), 0.);
+        close(start.modulator_output(7).unwrap(), 0.);
+        assert_eq!(start.modulator_output(4), None);
+        assert_eq!(meter(&mix, RackRef::Rack(2)).modulator_output(42), None);
+        mix.advance_rack_modulators(RATE as usize / 4);
+        mix.trigger_rack_modulators(Some(0), Some(21), 1024);
+        let before = meter(&mix, rack);
+        close(before.modulator_output(42).unwrap(), 1.);
+        close(before.modulator_output(7).unwrap(), 0.);
+        mix.trigger_rack_modulators(Some(0), lane, 1024);
+        let hit = meter(&mix, rack);
+        close(hit.modulator_output(42).unwrap(), 0.);
+        close(hit.modulator_output(7).unwrap(), 1.);
+        mix.advance_rack_modulators(RATE as usize * 3 / 4);
+        let tail = meter(&mix, rack);
+        close(tail.modulator_output(42).unwrap(), -1.);
+        close(tail.modulator_output(7).unwrap(), 0.);
+    });
+}

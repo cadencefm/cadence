@@ -247,7 +247,7 @@ impl App {
             };
             let base_gain = OutParam::Gain.denormalize(base_norm);
             let (eff_gain, _, is_dynamic) =
-                self.evaluate_effective_rack_gain_at(rack, base_gain, query_time);
+                self.evaluate_effective_rack_gain_at(rack, base_gain, query_time, cache);
             return (Some(OutParam::Gain.normalize(eff_gain)), is_dynamic);
         }
         if let Some(live) = self.evaluate_live_param_cached(address, query_time, cache) {
@@ -302,7 +302,7 @@ impl App {
         }
 
         let query_time = self.live_query_time(snapshot);
-        let mut live_cache = LiveParamCache::default();
+        let mut live_cache = LiveParamCache::for_snapshot(snapshot);
         let profile = self.active_midi_profile();
         let effective = self.effective_midi_mappings();
         let pad_states = self.compute_pad_states();

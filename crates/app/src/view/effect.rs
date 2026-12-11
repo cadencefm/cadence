@@ -851,7 +851,7 @@ impl App {
         snapshot: &AudioSnapshot,
     ) -> EffectDeckView {
         let query_time = self.live_query_time(snapshot);
-        let mut live_cache = LiveParamCache::default();
+        let mut live_cache = LiveParamCache::for_snapshot(snapshot);
         self.build_effect_view_with_cache(id, cursor, query_time, snapshot, &mut live_cache)
     }
 

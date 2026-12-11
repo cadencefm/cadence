@@ -6074,3 +6074,32 @@ fn rack_zone_mute_and_solo_isolate_kit_voices_and_release_ringing_notes() {
         "soloing an untriggered zone must silence non-soloed sibling zones"
     );
 }
+
+#[test]
+fn shared_rack_meter_clears_removed_modulators_and_preserves_signed_outputs() {
+    use super::shared::SharedRackMeter;
+    use cadence_core::runtime::RackModOutput;
+    let shared = SharedRackMeter::new();
+    let meter = RackMeter {
+        rack: RackRef::Rack(91),
+        modulators: std::array::from_fn(|index| RackModOutput::new(100 + index as u16, -0.75)),
+        ..Default::default()
+    };
+    crate::mix_engine::tests::assert_no_heap_operations(|| {
+        shared.write(meter);
+        assert_eq!(shared.read(), Some(meter));
+        let mut next = RackMeter::default();
+        next.modulators[0] = RackModOutput::new(100, 0.);
+        shared.write(next);
+        assert_eq!(shared.read(), Some(next));
+    });
+    let snapshot = AudioSnapshot {
+        rack_meters: vec![shared.read().unwrap()],
+        ..Default::default()
+    };
+    assert_eq!(snapshot.rack_mod_output(RackRef::Master, 100), Some(0.));
+    assert_eq!(snapshot.rack_mod_output(RackRef::Master, 101), None);
+    assert_eq!(snapshot.rack_mod_output(RackRef::Rack(91), 100), None);
+    assert!(RackModOutput::new(0, 0.5).is_none());
+    assert!(RackModOutput::new(3, f32::NAN).is_none());
+}

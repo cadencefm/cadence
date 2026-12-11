@@ -617,17 +617,7 @@ impl App {
         live_waveform: Vec<f32>,
         live_cache: &mut LiveParamCache,
     ) -> ModuleVisualView {
-        let mut eff_kind = modulator.kind;
-        for &param in modulator.kind.params() {
-            let addr = cadence_core::params::ParamRef::RackMod {
-                rack: rack_ref,
-                modulator: modulator.id,
-                param,
-            };
-            if let Some(norm) = self.evaluate_live_param_cached(addr, query_time, live_cache) {
-                eff_kind.write_normalized(param, norm);
-            }
-        }
+        let eff_kind = self.effective_rack_mod_kind(rack_ref, modulator, query_time, live_cache);
         match eff_kind {
             cadence_core::mixer::RackModKind::Lfo(l) => {
                 let step = query_time.max(0.0).floor() as u64;

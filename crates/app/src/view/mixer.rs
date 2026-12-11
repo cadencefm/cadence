@@ -299,6 +299,7 @@ impl App {
             .position(|r| *r == self.selected_rack)
             .unwrap_or(0);
         let query_time = self.live_query_time(snapshot);
+        let mut live_cache = super::live_params::LiveParamCache::for_snapshot(snapshot);
 
         let racks: Vec<MixerRackView> = all
             .iter()
@@ -363,7 +364,7 @@ impl App {
                             for (target, explicit) in send_targets {
                                 let addr = ParamRef::Send { rack, target };
                                 let amount = self
-                                    .evaluate_live_param_at(addr, query_time)
+                                    .evaluate_live_param_cached(addr, query_time, &mut live_cache)
                                     .unwrap_or_else(|| explicit.unwrap_or(0.0));
                                 sends.push((
                                     self.rack_name(RackRef::Rack(target)).to_string(),
@@ -401,7 +402,7 @@ impl App {
                 };
                 let level_modulators = self.rack_modulator_labels(gain_addr, query_time);
                 let (eff_gain_val, automated_gain_scale, gain_dynamic) =
-                    self.evaluate_effective_rack_gain_at(rack, gain, query_time);
+                    self.evaluate_effective_rack_gain_at(rack, gain, query_time, &mut live_cache);
                 let effective_gain = gain_dynamic.then_some(eff_gain_val);
                 let effective_gain_db = effective_gain.map(format_db);
 
@@ -411,7 +412,7 @@ impl App {
                 };
                 let pan_modulators = self.rack_modulator_labels(pan_addr, query_time);
                 let effective_pan = self
-                    .evaluate_live_param_at(pan_addr, query_time)
+                    .evaluate_live_param_cached(pan_addr, query_time, &mut live_cache)
                     .map(|v| OutParam::Pan.denormalize(v));
                 let effective_pan_label = effective_pan.map(format_pan);
 

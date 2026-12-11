@@ -886,7 +886,7 @@ impl App {
         let (state, inline_val) = self.overlays.radial_with_inline_value_input()?;
         let ring = state.active_ring()?;
         let query_time = self.live_query_time(snapshot);
-        let mut cache = crate::view::live_params::LiveParamCache::default();
+        let mut cache = crate::view::live_params::LiveParamCache::for_snapshot(snapshot);
         let selected =
             (!ring.petals.is_empty() && ring.hover_active).then(|| ring.clamped_cursor());
 
@@ -928,8 +928,9 @@ impl App {
                             let base_n = cadence_core::mixer::OutParam::Gain
                                 .normalize(base_gain)
                                 .clamp(0.0, 1.0);
-                            let (eff_gain, _scale, dynamic) =
-                                self.evaluate_effective_rack_gain_at(rack, base_gain, query_time);
+                            let (eff_gain, _scale, dynamic) = self.evaluate_effective_rack_gain_at(
+                                rack, base_gain, query_time, &mut cache,
+                            );
                             (
                                 base_n,
                                 cadence_core::mixer::OutParam::Gain

@@ -176,6 +176,7 @@ fn gpu_renders_all_eight_fx_decks_bypass_and_compact_limiter() {
             })
             .collect();
         let mut meters = vec![RackMeter {
+            modulators: Default::default(),
             rack: RackRef::Master,
             input_peak: [0.84, 0.78],
             input_peak_hold: [0.92, 0.88],
@@ -189,6 +190,7 @@ fn gpu_renders_all_eight_fx_decks_bypass_and_compact_limiter() {
         for (idx, r) in project.racks.iter().enumerate() {
             let lvl = (0.36 + ((idx * 13) % 9) as f32 * 0.055).min(0.86);
             meters.push(RackMeter {
+                modulators: Default::default(),
                 rack: RackRef::Rack(r.id),
                 input_peak: [lvl, (lvl * 0.92).min(0.86)],
                 input_peak_hold: [(lvl + 0.06).min(0.92), (lvl + 0.04).min(0.90)],

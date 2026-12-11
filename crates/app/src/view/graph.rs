@@ -643,6 +643,7 @@ impl App {
 
         // Build columns with rich live metadata & meters.
         let query_time = self.live_query_time(snapshot);
+        let mut live_cache = super::live_params::LiveParamCache::for_snapshot(snapshot);
         let mut columns = Vec::with_capacity(raw_cols.len());
         for (c, targets) in raw_cols.iter().enumerate() {
             let mut nodes = Vec::with_capacity(targets.len());
@@ -775,6 +776,7 @@ impl App {
                             RackRef::Rack(id),
                             base_gain,
                             query_time,
+                            &mut live_cache,
                         );
                         let gain_str = cadence_core::dsp::format_gain_db(eff_gain);
                         let detail = match rack.and_then(|r| r.voice_patch()) {
@@ -835,6 +837,7 @@ impl App {
                             RackRef::Master,
                             project.master.out.gain,
                             query_time,
+                            &mut live_cache,
                         );
                         let detail = cadence_core::dsp::format_gain_db(eff_gain);
                         let meter = snapshot.rack_meter(RackRef::Master);

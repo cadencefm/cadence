@@ -1633,8 +1633,9 @@ fn direct_modulation_overrides_macro_and_last_write_wins_matching_compiler() {
     //    Automated M3 Filter Resonance (0.9) beats static M2 (0.7);
     //    Higher-index static M2 Effect Resonance (0.7) beats lower-index static M1 (0.2)!
     let qt = app.live_query_time(&snap);
+    let mut cache = super::live_params::LiveParamCache::for_snapshot(&snap);
     let synth_cutoff = app
-        .evaluate_live_param_at(
+        .evaluate_live_param_cached(
             ParamRef::Module {
                 rack: synth_id,
                 zone: zone_id,
@@ -1642,11 +1643,12 @@ fn direct_modulation_overrides_macro_and_last_write_wins_matching_compiler() {
                 param: ModuleParam::Cutoff,
             },
             qt,
+            &mut cache,
         )
         .unwrap();
     assert!((synth_cutoff - 0.5).abs() < 1e-4);
     let synth_res = app
-        .evaluate_live_param_at(
+        .evaluate_live_param_cached(
             ParamRef::Module {
                 rack: synth_id,
                 zone: zone_id,
@@ -1654,16 +1656,18 @@ fn direct_modulation_overrides_macro_and_last_write_wins_matching_compiler() {
                 param: ModuleParam::Resonance,
             },
             qt,
+            &mut cache,
         )
         .unwrap();
     assert!((synth_res - 0.9).abs() < 1e-4);
     let fx_res = app
-        .evaluate_live_param_at(
+        .evaluate_live_param_cached(
             ParamRef::Effect {
                 device: filt_id,
                 param: EffectParam::Resonance,
             },
             qt,
+            &mut cache,
         )
         .unwrap();
     assert!((fx_res - 0.7).abs() < 1e-4);
@@ -1691,12 +1695,13 @@ fn direct_modulation_overrides_macro_and_last_write_wins_matching_compiler() {
 
     // 4. Effect view: Direct Filter Cutoff (0.5) beats automated M3 Cutoff (0.9)!
     let fx_cutoff = app
-        .evaluate_live_param_at(
+        .evaluate_live_param_cached(
             ParamRef::Effect {
                 device: filt_id,
                 param: EffectParam::Cutoff,
             },
             qt,
+            &mut cache,
         )
         .unwrap();
     assert!((fx_cutoff - 0.5).abs() < 1e-4);
@@ -2723,10 +2728,14 @@ fn live_params_transform_control_respects_placement_bounds_and_syncs_visuals() {
         param: ModuleParam::Cutoff,
     };
     // Outside placement span [0..16): must remain static (None).
-    assert_eq!(app.evaluate_live_param_at(cutoff_addr, 4.0), None);
+    let mut cache = super::live_params::LiveParamCache::default();
+    assert_eq!(
+        app.evaluate_live_param_cached(cutoff_addr, 4.0, &mut cache),
+        None
+    );
     // Inside placement span [16..32): outermost TransformOp::Control (0.85) wins over inner (0.20).
     let live_inside = app
-        .evaluate_live_param_at(cutoff_addr, 20.0)
+        .evaluate_live_param_cached(cutoff_addr, 20.0, &mut cache)
         .expect("Control curve inside placement must evaluate live");
     assert!((live_inside - 0.85).abs() < 1e-4);
 

@@ -3,7 +3,7 @@
 //! Pure data structures shared across `core`, `engine`, `app`, `gui`,
 //! and the host binary without pulling audio/MIDI/windowing crates into the
 //! domain or controller layers.
-use crate::mixer::{RackRef, MAX_EFFECT_DEVICES, MAX_VOICE_RACKS};
+use crate::mixer::{RackRef, MAX_EFFECT_DEVICES, MAX_RACK_MODULATORS, MAX_VOICE_RACKS};
 use crate::rack::{ModuleSampleKey, MAX_CABLES_PER_ZONE, MAX_MODULES_PER_ZONE};
 use crate::sampler::SampleData;
 use std::sync::Arc;
@@ -479,9 +479,33 @@ pub enum TransportIntent {
     },
 }
 
+/// A rack-local control signal. Silence is a valid sample, distinct from a missing or bypassed source.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RackModOutput {
+    id: std::num::NonZeroU16,
+    signal: f32,
+}
+
+impl RackModOutput {
+    pub fn new(id: u16, signal: f32) -> Option<Self> {
+        let id = std::num::NonZeroU16::new(id)?;
+        signal.is_finite().then_some(Self { id, signal })
+    }
+
+    pub const fn id(self) -> u16 {
+        self.id.get()
+    }
+
+    pub const fn signal(self) -> f32 {
+        self.signal
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RackMeter {
     pub rack: RackRef,
+    /// Current LFO and envelope outputs, addressed by stable rack-local ID, before link depth.
+    pub modulators: [Option<RackModOutput>; MAX_RACK_MODULATORS],
     pub input_peak: [f32; 2],
     pub input_peak_hold: [f32; 2],
     pub output_peak: [f32; 2],
@@ -498,10 +522,21 @@ pub struct RackMeter {
     pub clipped: bool,
 }
 
+impl RackMeter {
+    pub fn modulator_output(&self, id: u16) -> Option<f32> {
+        self.modulators
+            .iter()
+            .flatten()
+            .find(|sample| sample.id() == id)
+            .map(|sample| sample.signal())
+    }
+}
+
 impl Default for RackMeter {
     fn default() -> Self {
         Self {
             rack: RackRef::Master,
+            modulators: [None; MAX_RACK_MODULATORS],
             input_peak: [0.0; 2],
             input_peak_hold: [0.0; 2],
             output_peak: [0.0; 2],
@@ -895,6 +930,10 @@ impl AudioSnapshot {
     }
     pub fn rack_meter(&self, rack: RackRef) -> Option<&RackMeter> {
         self.rack_meters.iter().find(|meter| meter.rack == rack)
+    }
+
+    pub fn rack_mod_output(&self, rack: RackRef, id: u16) -> Option<f32> {
+        self.rack_meter(rack)?.modulator_output(id)
     }
 
     pub fn effect_meter(&self, device_id: u64) -> Option<&EffectMeter> {

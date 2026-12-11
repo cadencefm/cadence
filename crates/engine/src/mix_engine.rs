@@ -15,7 +15,7 @@ use cadence_core::mixer::{
     MAX_SENDS,
 };
 use cadence_core::rack::LfoModule;
-use cadence_core::runtime::{EffectMeter, RackMeter};
+use cadence_core::runtime::{EffectMeter, RackMeter, RackModOutput};
 use cadence_core::score::ScoreWindow;
 
 const MASTER: usize = MAX_RACKS;
@@ -841,6 +841,19 @@ impl RackModBank {
             base_pan: 0.0,
             base_sends: [0.0; MAX_SENDS],
         }
+    }
+
+    fn outputs(&self) -> [Option<RackModOutput>; MAX_RACK_MODULATORS] {
+        let mut outputs = [None; MAX_RACK_MODULATORS];
+        for (output, slot) in outputs
+            .iter_mut()
+            .zip(self.mods.iter().take(self.mod_count))
+        {
+            if !slot.bypassed {
+                *output = RackModOutput::new(slot.id, slot.output);
+            }
+        }
+        outputs
     }
 
     #[inline]
@@ -1930,42 +1943,50 @@ impl MixerEngine {
     }
 
     pub(crate) fn meters(&self) -> impl Iterator<Item = RackMeter> + '_ {
-        self.racks.iter().filter_map(|plan| {
-            plan.rack.map(|rack| RackMeter {
-                rack,
-                input_peak: plan.meter.input,
-                input_peak_hold: [
-                    plan.meter.input_hold[0].value(),
-                    plan.meter.input_hold[1].value(),
-                ],
-                output_peak: plan.meter.output,
-                output_peak_hold: [
-                    plan.meter.output_hold[0].value(),
-                    plan.meter.output_hold[1].value(),
-                ],
-                output_rms: plan.meter.output_rms(),
-                stereo_correlation: plan.meter.stereo_correlation(),
-                hot: plan.meter.hot,
-                clipped: plan.meter.clipped,
+        self.racks
+            .iter()
+            .zip(self.rack_mods.iter())
+            .filter_map(|(plan, bank)| {
+                plan.rack.map(|rack| RackMeter {
+                    rack,
+                    modulators: bank.outputs(),
+                    input_peak: plan.meter.input,
+                    input_peak_hold: [
+                        plan.meter.input_hold[0].value(),
+                        plan.meter.input_hold[1].value(),
+                    ],
+                    output_peak: plan.meter.output,
+                    output_peak_hold: [
+                        plan.meter.output_hold[0].value(),
+                        plan.meter.output_hold[1].value(),
+                    ],
+                    output_rms: plan.meter.output_rms(),
+                    stereo_correlation: plan.meter.stereo_correlation(),
+                    hot: plan.meter.hot,
+                    clipped: plan.meter.clipped,
+                })
             })
-        })
     }
 
     /// Session-wide exact maxima for offline `RenderReport` (never loses peaks to 1.5s hold decay).
     pub(crate) fn render_rack_meters(&self) -> impl Iterator<Item = RackMeter> + '_ {
-        self.racks.iter().filter_map(|plan| {
-            plan.rack.map(|rack| RackMeter {
-                rack,
-                input_peak: plan.meter.input,
-                input_peak_hold: plan.meter.input_max,
-                output_peak: plan.meter.output,
-                output_peak_hold: plan.meter.output_max,
-                output_rms: plan.meter.render_output_rms(),
-                stereo_correlation: plan.meter.render_stereo_correlation(),
-                hot: plan.meter.hot,
-                clipped: plan.meter.clipped,
+        self.racks
+            .iter()
+            .zip(self.rack_mods.iter())
+            .filter_map(|(plan, bank)| {
+                plan.rack.map(|rack| RackMeter {
+                    rack,
+                    modulators: bank.outputs(),
+                    input_peak: plan.meter.input,
+                    input_peak_hold: plan.meter.input_max,
+                    output_peak: plan.meter.output,
+                    output_peak_hold: plan.meter.output_max,
+                    output_rms: plan.meter.render_output_rms(),
+                    stereo_correlation: plan.meter.render_stereo_correlation(),
+                    hot: plan.meter.hot,
+                    clipped: plan.meter.clipped,
+                })
             })
-        })
     }
 
     pub(crate) fn effect_meters(&self) -> impl Iterator<Item = EffectMeter> + '_ {

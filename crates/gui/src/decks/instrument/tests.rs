@@ -1462,6 +1462,7 @@ fn bus_return_and_master_sound_racks_render_fx_chain_meter_and_controls_across_t
             Vec::new()
         };
         let meter = RackMeter {
+            modulators: Default::default(),
             rack: rack_ref,
             input_peak: [0.72, 0.68],
             input_peak_hold: [0.72, 0.68],

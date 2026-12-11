@@ -837,7 +837,7 @@ impl App {
         snapshot: &AudioSnapshot,
     ) -> RackLensView {
         let query_time = self.live_query_time(snapshot);
-        let mut live_cache = LiveParamCache::default();
+        let mut live_cache = LiveParamCache::for_snapshot(snapshot);
         let raw_controls = self.control_descriptors_for(Detail::Rack(rack_ref));
         let (mut controls, control_cursor) = map_controls_with_cache(
             self,

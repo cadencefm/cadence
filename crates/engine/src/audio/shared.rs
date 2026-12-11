@@ -1,14 +1,14 @@
 //! Lock-free shared audio state, command mailboxes, and atomic score publication.
 use super::*;
 use crate::mix_engine::{score_effect_specs, ActiveEffect, PreparedEffect};
-use cadence_core::mixer::{EffectKindTag, MAX_EFFECT_DEVICES};
+use cadence_core::mixer::{EffectKindTag, MAX_EFFECT_DEVICES, MAX_RACK_MODULATORS};
 use cadence_core::rack::{
     CompiledZoneGraph, RackPatch, RackZone, MAX_CABLES_PER_ZONE, MAX_MODULES_PER_ZONE,
 };
 use cadence_core::runtime::{
     AudioErrorCode, AudioHealth, AudioInputMode, AudioInputStatus, AudioInputTelemetry,
     AudioStreamStatus, CapturePhase, EffectMeter, InputMonitorMode, RackActivityTelemetry,
-    MAX_AUDIO_SAMPLE_RATE, MIN_AUDIO_SAMPLE_RATE,
+    RackModOutput, MAX_AUDIO_SAMPLE_RATE, MIN_AUDIO_SAMPLE_RATE,
 };
 use std::ptr;
 use std::sync::atomic::{
@@ -247,7 +247,26 @@ impl ProjectPublication {
     }
 }
 
+/// Keep the source identity and its signed f32 signal in one atomic word. A zero ID clears the slot.
+#[derive(Default)]
+struct SharedRackModOutput(AtomicU64);
+
+impl SharedRackModOutput {
+    fn write(&self, sample: Option<RackModOutput>) {
+        let bits = sample.map_or(0, |s| {
+            (u64::from(s.id()) << 32) | u64::from(s.signal().to_bits())
+        });
+        self.0.store(bits, Ordering::Relaxed);
+    }
+
+    fn read(&self) -> Option<RackModOutput> {
+        let bits = self.0.load(Ordering::Relaxed);
+        RackModOutput::new((bits >> 32) as u16, f32::from_bits(bits as u32))
+    }
+}
+
 pub(super) struct SharedRackMeter {
+    modulators: [SharedRackModOutput; MAX_RACK_MODULATORS],
     pub(super) kind: AtomicU32,
     pub(super) id: AtomicU64,
     pub(super) input: [AtomicU32; 2],
@@ -264,6 +283,7 @@ impl SharedRackMeter {
         Self {
             kind: AtomicU32::new(0),
             id: AtomicU64::new(0),
+            modulators: std::array::from_fn(|_| SharedRackModOutput::default()),
             input: std::array::from_fn(|_| AtomicU32::new(0)),
             input_hold: std::array::from_fn(|_| AtomicU32::new(0)),
             output: std::array::from_fn(|_| AtomicU32::new(0)),
@@ -280,6 +300,9 @@ impl SharedRackMeter {
             RackRef::Master => (3, 0),
         };
         self.id.store(id, Ordering::Relaxed);
+        for (slot, sample) in self.modulators.iter().zip(meter.modulators) {
+            slot.write(sample);
+        }
         for channel in 0..2 {
             self.input[channel].store(meter.input_peak[channel].to_bits(), Ordering::Relaxed);
             self.input_hold[channel]
@@ -304,6 +327,7 @@ impl SharedRackMeter {
         };
         Some(RackMeter {
             rack,
+            modulators: std::array::from_fn(|index| self.modulators[index].read()),
             input_peak: std::array::from_fn(|i| {
                 f32::from_bits(self.input[i].load(Ordering::Relaxed))
             }),
