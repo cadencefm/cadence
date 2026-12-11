@@ -1140,8 +1140,8 @@ fn build_glass_cathedral() -> Result<Project> {
         apply(
             TransformOp::NotesFromValues {
                 degree_offset: 7,
-                velocity: 0.74,
-                gate: 2.2,
+                velocity: Velocity::new(0.74).unwrap(),
+                gate: NoteGate::new(2.2).unwrap(),
             },
             node_seed_mel,
             vec![node_euc_11],
@@ -1243,8 +1243,8 @@ fn build_glass_cathedral() -> Result<Project> {
         apply(
             TransformOp::NotesFromValues {
                 degree_offset: 0,
-                velocity: 0.78,
-                gate: 15.5,
+                velocity: Velocity::new(0.78).unwrap(),
+                gate: NoteGate::new(15.5).unwrap(),
             },
             node_harmony,
             vec![node_bass_rhy],
@@ -1290,8 +1290,8 @@ fn build_glass_cathedral() -> Result<Project> {
         apply(
             TransformOp::NotesFromValues {
                 degree_offset: 0,
-                velocity: 0.72,
-                gate: 0.8,
+                velocity: Velocity::new(0.72).unwrap(),
+                gate: NoteGate::new(0.8).unwrap(),
             },
             node_zero,
             vec![node_thump_euc],

@@ -2156,8 +2156,8 @@ fn build_afterglow() -> Result<Project> {
         apply(
             TransformOp::NotesFromValues {
                 degree_offset: 0,
-                velocity: 0.90,
-                gate: 0.80,
+                velocity: Velocity::new(0.90).unwrap(),
+                gate: NoteGate::new(0.80).unwrap(),
             },
             node_harmony,
             vec![node_bass_rhythm],
@@ -2202,8 +2202,8 @@ fn build_afterglow() -> Result<Project> {
         apply(
             TransformOp::NotesFromValues {
                 degree_offset: 0,
-                velocity: 0.56,
-                gate: 11.0,
+                velocity: Velocity::new(0.56).unwrap(),
+                gate: NoteGate::new(11.0).unwrap(),
             },
             node_harmony,
             vec![node_sub_rhythm],
@@ -2709,8 +2709,8 @@ fn build_afterglow() -> Result<Project> {
         apply(
             TransformOp::NotesFromValues {
                 degree_offset: 7,
-                velocity: 0.78,
-                gate: 0.65,
+                velocity: Velocity::new(0.78).unwrap(),
+                gate: NoteGate::new(0.65).unwrap(),
             },
             node_perc_pitch,
             vec![node_perc_euclid],

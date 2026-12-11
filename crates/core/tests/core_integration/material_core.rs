@@ -665,8 +665,8 @@ fn eval_memo_keys_by_song_step_across_swing_carryover_and_shared_stack_dags() {
         NodeBody::Apply {
             op: TransformOp::NotesFromValues {
                 degree_offset: 0,
-                velocity: 0.8,
-                gate: 0.5,
+                velocity: Velocity::DEFAULT,
+                gate: NoteGate::new(0.5).unwrap(),
             },
             bypassed: false,
             main: 31,

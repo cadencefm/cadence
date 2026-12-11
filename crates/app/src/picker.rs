@@ -5,6 +5,7 @@ use super::verbs::Replace;
 use super::*;
 use crate::layout::TileId;
 use crate::view::GraphCable;
+use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::macros::{MacroControl, MAX_MACRO_BINDINGS};
 use cadence_core::rack::{
     cable_default_amount, compile_zone_graph, format_cable_amount, InPort, ModuleKindTag,
@@ -990,8 +991,8 @@ impl App {
                             NodeBody::Apply {
                                 op: TransformOp::NotesFromValues {
                                     degree_offset: 0,
-                                    velocity: 0.85,
-                                    gate: 0.8,
+                                    velocity: Velocity::new(0.85)?,
+                                    gate: NoteGate::new(0.8)?,
                                 },
                                 bypassed: false,
                                 main: anchor_node,

@@ -824,6 +824,36 @@ fn factory_filter_grooves_validate_roundtrip_nodes_and_fallback_on_corrupt_roots
 }
 
 #[test]
+fn generated_note_transforms_reject_bad_velocity_and_gate_at_decode() {
+    use cadence_formats::dto::project::TransformOpDto;
+    let decode = |velocity, gate| {
+        TransformOp::try_from(TransformOpDto::NotesFromValues {
+            degree_offset: 0,
+            velocity,
+            gate,
+        })
+    };
+    for (velocity, gate) in [
+        (f32::INFINITY, 0.75),
+        (1.01, 0.75),
+        (-0.1, 0.75),
+        (0.8, f32::NAN),
+        (0.8, 0.01),
+        (0.8, 65.0),
+    ] {
+        assert!(decode(velocity, gate).is_err());
+    }
+    assert_eq!(
+        decode(0.0, NoteGate::MAX.as_f32()).unwrap(),
+        TransformOp::NotesFromValues {
+            degree_offset: 0,
+            velocity: Velocity::MIN,
+            gate: NoteGate::MAX,
+        }
+    );
+}
+
+#[test]
 fn dto_schemas_enforce_strict_bounds_choice_slugs_and_compact_defaults() {
     use cadence_core::material::{Edit, Item};
     use cadence_core::mixer::{DelayMode, DriveMode, EffectDevice};

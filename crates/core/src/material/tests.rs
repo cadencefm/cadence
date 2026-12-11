@@ -187,8 +187,8 @@ fn timescale_on_rhythm_uses_onset_interval_for_double_and_half_time() {
         NodeBody::Apply {
             op: TransformOp::NotesFromValues {
                 degree_offset: 0,
-                velocity: 0.8,
-                gate: 0.5,
+                velocity: Velocity::DEFAULT,
+                gate: NoteGate::new(0.5).unwrap(),
             },
             bypassed: false,
             main: 7,
@@ -487,8 +487,8 @@ fn validated_extreme_degree_compositions_compile_cleanly() {
         NodeBody::Apply {
             op: TransformOp::NotesFromValues {
                 degree_offset: 63,
-                velocity: 0.8,
-                gate: 0.5,
+                velocity: Velocity::DEFAULT,
+                gate: NoteGate::new(0.5).unwrap(),
             },
             bypassed: false,
             main: deg_plus,
@@ -4154,8 +4154,8 @@ fn negative_section_offsets_wrap_via_euclidean_modulo() {
         NodeBody::Apply {
             op: TransformOp::NotesFromValues {
                 degree_offset: 0,
-                velocity: 0.8,
-                gate: 0.4,
+                velocity: Velocity::DEFAULT,
+                gate: NoteGate::new(0.4).unwrap(),
             },
             bypassed: false,
             main: 3,
@@ -4327,8 +4327,8 @@ fn extract_rhythm_and_contour_work_for_literal_derived_and_empty_notes() {
         NodeBody::Apply {
             op: TransformOp::NotesFromValues {
                 degree_offset: 0,
-                velocity: 0.8,
-                gate: 0.75,
+                velocity: Velocity::DEFAULT,
+                gate: NoteGate::DEFAULT,
             },
             bypassed: false,
             main: 11,
@@ -5105,8 +5105,8 @@ fn transform_velocity_and_bypass_enforce_can_bypass_and_inheritance() {
         (
             TransformOp::NotesFromValues {
                 degree_offset: 0,
-                velocity: 0.8,
-                gate: 1.0,
+                velocity: Velocity::DEFAULT,
+                gate: NoteGate::new(1.0).unwrap(),
             },
             3,
             vec![5],

@@ -2377,7 +2377,7 @@ impl TryFrom<ActionDto> for Action {
                 name,
             } => Self::Wrap {
                 site: site.into(),
-                transform: transform.into(),
+                transform: transform.try_into()?,
                 side,
                 name,
             },

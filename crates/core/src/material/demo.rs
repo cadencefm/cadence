@@ -135,8 +135,8 @@ impl Project {
                 NodeBody::Apply {
                     op: TransformOp::NotesFromValues {
                         degree_offset: -14,
-                        velocity: 0.84,
-                        gate: 1.1,
+                        velocity: Velocity::clamped(0.84),
+                        gate: NoteGate::clamped(1.1),
                     },
                     bypassed: false,
                     main: 2,

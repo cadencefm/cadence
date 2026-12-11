@@ -3311,8 +3311,8 @@ fn reorder_chain_swaps_adjacent_transforms_and_refuses_shared_or_incompatible() 
         body: NodeBody::Apply {
             op: TransformOp::NotesFromValues {
                 degree_offset: 0,
-                velocity: 0.8,
-                gate: 0.75,
+                velocity: Velocity::DEFAULT,
+                gate: NoteGate::DEFAULT,
             },
             bypassed: false,
             main: vals_id,

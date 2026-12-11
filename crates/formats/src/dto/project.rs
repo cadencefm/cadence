@@ -150,8 +150,8 @@ impl From<&TransformOp> for TransformOpDto {
                 gate,
             } => Self::NotesFromValues {
                 degree_offset: *degree_offset,
-                velocity: *velocity,
-                gate: *gate,
+                velocity: velocity.as_f32(),
+                gate: gate.as_f32(),
             },
             TransformOp::TimeScale { num, den } => Self::TimeScale {
                 num: *num,
@@ -185,9 +185,10 @@ impl From<&TransformOp> for TransformOpDto {
     }
 }
 
-impl From<TransformOpDto> for TransformOp {
-    fn from(dto: TransformOpDto) -> Self {
-        match dto {
+impl TryFrom<TransformOpDto> for TransformOp {
+    type Error = anyhow::Error;
+    fn try_from(dto: TransformOpDto) -> Result<Self> {
+        Ok(match dto {
             TransformOpDto::Follow => Self::Follow,
             TransformOpDto::Mask => Self::Mask,
             TransformOpDto::Transpose { semitones } => Self::Transpose { semitones },
@@ -200,8 +201,8 @@ impl From<TransformOpDto> for TransformOp {
                 gate,
             } => Self::NotesFromValues {
                 degree_offset,
-                velocity,
-                gate,
+                velocity: velocity.try_into()?,
+                gate: gate.try_into()?,
             },
             TransformOpDto::TimeScale { num, den } => Self::TimeScale { num, den },
             TransformOpDto::Swing { amount } => Self::Swing { amount },
@@ -223,7 +224,7 @@ impl From<TransformOpDto> for TransformOp {
             },
             TransformOpDto::Concat => Self::Concat,
             TransformOpDto::Stack => Self::Stack,
-        }
+        })
     }
 }
 
@@ -391,7 +392,7 @@ impl TryFrom<NodeBodyDto> for NodeBody {
                 main,
                 side,
             } => Self::Apply {
-                op: op.into(),
+                op: op.try_into()?,
                 bypassed,
                 main,
                 side,

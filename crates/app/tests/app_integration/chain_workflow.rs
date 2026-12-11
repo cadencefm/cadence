@@ -4,6 +4,7 @@
 use crate::common::empty_app;
 use cadence_app::authoring::DraftField;
 use cadence_app::{workflow::SoundChoice, Action, App, ChainSite, PlacedSound};
+use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::material::{
     Id, NodeBody, PhaseMode, TransformOp, ValuePoint, ValueUnit, VoiceSlots,
 };
@@ -288,8 +289,8 @@ fn unwrap_refuses_a_transform_that_changes_the_type_of_its_input() {
         body: NodeBody::Apply {
             op: TransformOp::NotesFromValues {
                 degree_offset: 0,
-                velocity: 0.8,
-                gate: 0.75,
+                velocity: Velocity::DEFAULT,
+                gate: NoteGate::DEFAULT,
             },
             bypassed: false,
             main: line,

@@ -623,13 +623,13 @@ impl Project {
                             ctx,
                             id,
                             NodeParam::NotesVel,
-                            *velocity,
+                            velocity.as_f32(),
                         ));
                         let gate = NoteGate::clamped(self.effective_node_param(
                             ctx,
                             id,
                             NodeParam::NotesGate,
-                            *gate,
+                            gate.as_f32(),
                         ));
                         let mut offsets = Vec::with_capacity(4);
                         self.evaluate_rhythm_offsets_memoized(

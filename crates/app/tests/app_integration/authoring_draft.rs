@@ -536,8 +536,8 @@ fn alternate_kinds_operations_and_numeric_units_build_core_valid_definitions() {
         NodeBody::Apply {
             op: TransformOp::NotesFromValues {
                 degree_offset: -14,
-                velocity: 0.85,
-                gate: 1.25,
+                velocity: Velocity::new(0.85).unwrap(),
+                gate: NoteGate::new(1.25).unwrap(),
             },
             bypassed: false,
             main: 2,

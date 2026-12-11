@@ -1137,20 +1137,13 @@ fn validate_transform_op(op: &TransformOp, side_len: usize) -> Result<()> {
         TransformOp::Control { target } => {
             crate::params::validate_entity_name(target, MAX_NAME_LEN, "Control target")?;
         }
-        TransformOp::NotesFromValues {
-            degree_offset,
-            velocity,
-            gate,
-        } => {
+        TransformOp::NotesFromValues { degree_offset, .. } => {
             ensure!(
                 DEGREE_OFFSET.contains(degree_offset),
                 "Degree offset must be within {}..={}",
                 *DEGREE_OFFSET.start(),
                 *DEGREE_OFFSET.end()
             );
-            crate::domain::Velocity::new(*velocity)
-                .context("Notes from values velocity invalid")?;
-            crate::domain::NoteGate::new(*gate).context("Notes from values gate invalid")?;
         }
         TransformOp::TimeScale { num, den } => ensure!(
             TIME_SCALE_FACTOR.contains(num) && TIME_SCALE_FACTOR.contains(den),

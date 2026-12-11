@@ -16,6 +16,7 @@ use crate::keys::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crate::param_ops::{parse_normalized, parse_percent};
 use crate::ChainSite;
 use anyhow::{ensure, Context, Result};
+use cadence_core::domain::{NoteGate, Velocity};
 use cadence_core::material::{
     ArpMode, Id, NodeBody, NodeType, Project, TransformOp, ValuePoint, ValueUnit, ARP_RATE,
     DEGREE_OFFSET, EVERY_INTERVAL, MAX_BARS, MAX_LITERAL_STEPS, MAX_NODES, RATCHET_COUNT,
@@ -417,8 +418,8 @@ impl Draft {
                         draft.links.degrees = Some(*main);
                         draft.links.rhythm = side.first().copied();
                         draft.transform.degree_offset = degree_offset.to_string();
-                        draft.transform.velocity = format!("{:.0}%", velocity * 100.0);
-                        draft.transform.gate = gate.to_string();
+                        draft.transform.velocity = velocity.to_string();
+                        draft.transform.gate = gate.as_f32().to_string();
                     }
                     TransformOp::TimeScale { num, den } => {
                         draft.transform.operation = Operation::TimeScale;
@@ -1824,8 +1825,8 @@ impl Draft {
                             &DEGREE_OFFSET,
                             "Degree offset",
                         )?,
-                        velocity: parse_percent(&self.transform.velocity)?,
-                        gate: self.transform.gate.trim().parse()?,
+                        velocity: Velocity::new(parse_percent(&self.transform.velocity)?)?,
+                        gate: NoteGate::new(self.transform.gate.trim().parse()?)?,
                     },
                     self.links.degrees.context("Choose degree curve")?,
                     vec![self.links.rhythm.context("Choose a trigger source")?],
@@ -2285,8 +2286,8 @@ mod tests {
             NodeBody::Apply {
                 op: TransformOp::NotesFromValues {
                     degree_offset: 0,
-                    velocity: 1.0,
-                    gate: 0.5,
+                    velocity: Velocity::MAX,
+                    gate: NoteGate::new(0.5).unwrap(),
                 },
                 bypassed: false,
                 main: deg_id,
@@ -2309,7 +2310,7 @@ mod tests {
             NodeBody::Apply {
                 op: TransformOp::NotesFromValues { velocity, .. },
                 ..
-            } if (velocity - 0.60).abs() < 1e-6
+            } if (velocity.as_f32() - 0.60).abs() < 1e-6
         ));
 
         // Editing an existing NotesFromValues with velocity = 1.0 prefills "100%" and preserves 1.0.
@@ -2323,7 +2324,7 @@ mod tests {
             NodeBody::Apply {
                 op: TransformOp::NotesFromValues { velocity, .. },
                 ..
-            } if (velocity - 1.0).abs() < 1e-6
+            } if (velocity.as_f32() - 1.0).abs() < 1e-6
         ));
 
         // 2. Swing amount accepts bare "20" as 0.20 and rejects bare "60" (> 45%).

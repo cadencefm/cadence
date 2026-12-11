@@ -1,6 +1,7 @@
 //! Core retained-material domain types, constants, and entity lookups.
 
 use super::{BarMap, LiveTiming, MacroControl};
+use crate::domain::{NoteGate, Velocity};
 use crate::mixer::{Duck, EffectDevice, EffectKind, OutStrip, Rack, RackRef, RackRole, RackSend};
 use crate::music::{EndRule, NoteEvent, StepChange, TimeSignature};
 use crate::params::{
@@ -162,8 +163,8 @@ pub enum TransformOp {
     /// Generates notes from `main: Values(Degrees)` gated by `side[0]: Rhythm | Notes`.
     NotesFromValues {
         degree_offset: i16,
-        velocity: f32,
-        gate: f32,
+        velocity: Velocity,
+        gate: NoteGate,
     },
     /// Scales timing by rational ratio `num / den` (`1..=16`).
     TimeScale { num: u16, den: u16 },
@@ -1156,8 +1157,10 @@ impl TransformOp {
             (Self::NotesFromValues { degree_offset, .. }, NodeParam::DegreeOffset) => {
                 Some(f32::from(*degree_offset))
             }
-            (Self::NotesFromValues { velocity, .. }, NodeParam::NotesVel) => Some(*velocity),
-            (Self::NotesFromValues { gate, .. }, NodeParam::NotesGate) => Some(*gate),
+            (Self::NotesFromValues { velocity, .. }, NodeParam::NotesVel) => {
+                Some(velocity.as_f32())
+            }
+            (Self::NotesFromValues { gate, .. }, NodeParam::NotesGate) => Some(gate.as_f32()),
             _ => None,
         }
     }
@@ -1221,10 +1224,10 @@ impl TransformOp {
                 *degree_offset = value.round() as i16;
             }
             (Self::NotesFromValues { velocity, .. }, NodeParam::NotesVel) => {
-                *velocity = value;
+                *velocity = value.try_into()?;
             }
             (Self::NotesFromValues { gate, .. }, NodeParam::NotesGate) => {
-                *gate = value;
+                *gate = value.try_into()?;
             }
             (op, _) => {
                 bail!(
@@ -1942,8 +1945,8 @@ mod tests {
     fn transform_op_bypass_rules_and_param_read_write_match_spec() {
         assert!(!TransformOp::NotesFromValues {
             degree_offset: 0,
-            velocity: 0.8,
-            gate: 0.75,
+            velocity: Velocity::DEFAULT,
+            gate: NoteGate::DEFAULT,
         }
         .can_bypass());
         assert!(!TransformOp::TimeScale { num: 3, den: 2 }.can_bypass());
@@ -2007,8 +2010,8 @@ mod tests {
 
         let mut nfv = TransformOp::NotesFromValues {
             degree_offset: 0,
-            velocity: 0.8,
-            gate: 0.75,
+            velocity: Velocity::DEFAULT,
+            gate: NoteGate::DEFAULT,
         };
         nfv.write_param(NodeParam::DegreeOffset, -7.0).unwrap();
         nfv.write_param(NodeParam::NotesVel, 0.9).unwrap();
