@@ -142,7 +142,8 @@ impl Project {
         out: &mut Vec<f32>,
     ) -> Result<()> {
         ensure!(depth < MAX_DEPTH, "Node depth exceeds {MAX_DEPTH}");
-        let key = (id, time, ctx.song_step);
+        let (id, _) = self.resolve_node_override(ctx.override_scope, id);
+        let key = (id, time, ctx.song_step, ctx.override_scope);
         if let Some(cached) = memo.rhythm_offsets.get(&key) {
             out.extend_from_slice(cached);
             return Ok(());
@@ -167,7 +168,7 @@ impl Project {
         let node = self
             .node(id)
             .with_context(|| format!("Missing node {id}"))?;
-        if self.cached_node_type(id, memo)? == NodeType::Notes {
+        if self.cached_node_type(ctx.override_scope, id, memo)? == NodeType::Notes {
             let mut tmp = Vec::with_capacity(4);
             self.evaluate_notes_events_memoized(ctx, id, time, depth, memo, &mut tmp)?;
             for ev in tmp {
@@ -236,7 +237,7 @@ impl Project {
                         )?;
                     }
                     TransformOp::Reverse => {
-                        let period = self.cached_node_period(*main, memo)?;
+                        let period = self.cached_node_period(ctx.override_scope, *main, memo)?;
                         let (rev_zero, rev_frac) = reverse_step_pair_i64(time, period);
                         let mut tmp = Vec::with_capacity(4);
                         if rev_zero == rev_frac {
@@ -308,8 +309,14 @@ impl Project {
                         let alt = *side
                             .first()
                             .context("Every transform requires an alternative side node")?;
-                        let target =
-                            self.resolve_every_target_memoized(*interval, *main, alt, time, memo)?;
+                        let target = self.resolve_every_target_memoized(
+                            ctx.override_scope,
+                            *interval,
+                            *main,
+                            alt,
+                            time,
+                            memo,
+                        )?;
                         self.evaluate_rhythm_offsets_memoized(
                             ctx,
                             target,
@@ -320,8 +327,13 @@ impl Project {
                         )?;
                     }
                     TransformOp::Concat => {
-                        let (chosen, rem) =
-                            self.resolve_concat_step_memoized(*main, side, time, memo)?;
+                        let (chosen, rem) = self.resolve_concat_step_memoized(
+                            ctx.override_scope,
+                            *main,
+                            side,
+                            time,
+                            memo,
+                        )?;
                         self.evaluate_rhythm_offsets_memoized(
                             ctx,
                             chosen,
@@ -361,7 +373,8 @@ impl Project {
         out: &mut Vec<EvaluatedEvent>,
     ) -> Result<()> {
         ensure!(depth < MAX_DEPTH, "Node depth exceeds {MAX_DEPTH}");
-        let key = (id, time, ctx.song_step);
+        let (id, _) = self.resolve_node_override(ctx.override_scope, id);
+        let key = (id, time, ctx.song_step, ctx.override_scope);
         if let Some(cached) = memo.notes.get(&key) {
             out.extend(cached.iter().cloned());
             return Ok(());
@@ -397,7 +410,7 @@ impl Project {
                 self.expand_slot_events(ctx, id, time, period, events, Some(step), true, out);
             }
             NodeBody::Variation { base, changes } => {
-                let base_period = self.cached_node_period(*base, memo)? as i64;
+                let base_period = self.cached_node_period(ctx.override_scope, *base, memo)? as i64;
                 let step = time.rem_euclid(base_period) as u32;
                 if let Some(change) = changes.iter().find(|c| c.step == step) {
                     self.expand_slot_events(
@@ -446,10 +459,11 @@ impl Project {
                         )?;
                         for ev in &mut out[start..] {
                             let offset = self
-                                .value_inner_at(
+                                .value_inner_in(
                                     values,
                                     time as f64 + f64::from(ev.offset),
                                     ctx.song_step,
+                                    ctx.override_scope,
                                     ctx.live_values,
                                 )?
                                 .round() as i16;
@@ -533,7 +547,13 @@ impl Project {
                         for ev in &mut out[start..] {
                             let t = time as f64 + f64::from(ev.offset);
                             let v = self
-                                .value_inner_at(velocity, t, ctx.song_step, ctx.live_values)?
+                                .value_inner_in(
+                                    velocity,
+                                    t,
+                                    ctx.song_step,
+                                    ctx.override_scope,
+                                    ctx.live_values,
+                                )?
                                 .clamp(0.0, 1.0);
                             ev.event.velocity = (ev.event.velocity * v).clamp(0.01, 1.0);
                             for tone in &mut ev.event.chord {
@@ -541,7 +561,13 @@ impl Project {
                             }
                             if let Some(g_id) = gate {
                                 let g = self
-                                    .value_inner_at(g_id, t, ctx.song_step, ctx.live_values)?
+                                    .value_inner_in(
+                                        g_id,
+                                        t,
+                                        ctx.song_step,
+                                        ctx.override_scope,
+                                        ctx.live_values,
+                                    )?
                                     .clamp(0.05, 1.0);
                                 ev.event.gate = (ev.event.gate * g * 2.0)
                                     .clamp(music::MIN_GATE_STEPS, music::MAX_GATE_STEPS);
@@ -567,10 +593,11 @@ impl Project {
                         )?;
                         for ev in &mut out[start..] {
                             let val = self
-                                .value_inner_at(
+                                .value_inner_in(
                                     curve,
                                     time as f64 + f64::from(ev.offset),
                                     ctx.song_step,
+                                    ctx.override_scope,
                                     ctx.live_values,
                                 )?
                                 .clamp(0.0, 1.0);
@@ -610,10 +637,11 @@ impl Project {
                         )?;
                         for offset in offsets {
                             let degree = (self
-                                .value_inner_at(
+                                .value_inner_in(
                                     *main,
                                     time as f64 + f64::from(offset),
                                     ctx.song_step,
+                                    ctx.override_scope,
                                     ctx.live_values,
                                 )?
                                 .round() as i32
@@ -842,7 +870,7 @@ impl Project {
                         )?;
                     }
                     TransformOp::Reverse => {
-                        let period = self.cached_node_period(*main, memo)?;
+                        let period = self.cached_node_period(ctx.override_scope, *main, memo)?;
                         let (rev_zero, rev_frac) = reverse_step_pair_i64(time, period);
                         let mut tmp = Vec::with_capacity(4);
                         if rev_zero == rev_frac {
@@ -922,8 +950,14 @@ impl Project {
                         let alt = *side
                             .first()
                             .context("Every transform requires an alternative side node")?;
-                        let target =
-                            self.resolve_every_target_memoized(*interval, *main, alt, time, memo)?;
+                        let target = self.resolve_every_target_memoized(
+                            ctx.override_scope,
+                            *interval,
+                            *main,
+                            alt,
+                            time,
+                            memo,
+                        )?;
                         self.evaluate_notes_events_memoized(
                             ctx,
                             target,
@@ -934,7 +968,8 @@ impl Project {
                         )?;
                     }
                     TransformOp::Arp { mode, rate } => {
-                        let period = self.cached_node_period(*main, memo)? as i64;
+                        let period =
+                            self.cached_node_period(ctx.override_scope, *main, memo)? as i64;
                         let mut pitches: Vec<ArpTone> = Vec::new();
                         let mut probe = Vec::with_capacity(4);
                         for back in 0..period.min(65) {
@@ -1076,8 +1111,13 @@ impl Project {
                         }
                     }
                     TransformOp::Concat => {
-                        let (chosen, rem) =
-                            self.resolve_concat_step_memoized(*main, side, time, memo)?;
+                        let (chosen, rem) = self.resolve_concat_step_memoized(
+                            ctx.override_scope,
+                            *main,
+                            side,
+                            time,
+                            memo,
+                        )?;
                         self.evaluate_notes_events_memoized(
                             ctx,
                             chosen,

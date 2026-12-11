@@ -1,0 +1,1474 @@
+//! Pure, stateless stage-level evaluation trace and sheet-resolution provenance.
+//!
+//! Queries any `(lane, song_step)` or `(node, pattern_time)` through the exact same
+//! stateless evaluator used by song and live compilation, distinguishing sounded steps,
+//! material rests (such as masked-out steps, chance gates, or empty source slots),
+//! explicit `Item::Silence` occlusions, and uncovered empty steps — along with per-stage
+//! `input -> output` previews, side-input readings, exact mapped clocks, and active
+//! scoped `node_overrides`.
+
+use super::compile::{placement_step_source, push_sounding_notes, SoundingNote};
+use super::eval::{reverse_step_i64, timescale_step_i64, EvalMemo};
+use super::{
+    EvalContext, Id, InstanceAt, NodeBody, NodeOverrideScope, NodeType, NodeValue, PlayedKind,
+    Project, Sheet, Sheets, TransformOp, MAX_DEPTH,
+};
+use crate::evaluate::EvaluatedEvent;
+use crate::params::{NodeParam, ParamAddress};
+use anyhow::{ensure, Context, Result};
+
+/// One evaluated side input sampled by a transform stage during [`Project::trace_node_chain`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct SideInputTrace {
+    /// Zero-based index inside `NodeBody::Apply::side`.
+    pub input_index: usize,
+    /// Human-readable input role label from [`NodeBody::source_roles`].
+    pub role: &'static str,
+    /// Node ID authored on the transform's side input.
+    pub authored_node: Id,
+    /// Effective node ID evaluated after resolving scoped `node_overrides`.
+    pub effective_node: Id,
+    /// Scope that substituted `authored_node -> effective_node`, if overridden.
+    pub override_scope: Option<NodeOverrideScope>,
+    /// Display name of `effective_node`.
+    pub node_name: String,
+    /// Clock time sampled on this side input.
+    pub stage_time: i64,
+    /// Evaluated value at `stage_time` in the step's active [`EvalContext`].
+    pub value: NodeValue,
+}
+
+/// One stage in a material chain trace, capturing exact before/after values and clock mapping.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StageTrace {
+    /// Node ID authored in the material chain.
+    pub authored_node: Id,
+    /// Effective node ID evaluated after resolving scoped `node_overrides`.
+    pub effective_node: Id,
+    /// Scope that substituted `authored_node -> effective_node`, if overridden.
+    pub override_scope: Option<NodeOverrideScope>,
+    /// Display name of `effective_node`.
+    pub node_name: String,
+    /// Concise summary of `effective_node`'s body (`Notes`, `Follow`, `Arp Up ×2`, `Mask`, …).
+    pub summary: String,
+    /// Output type of `effective_node`.
+    pub node_type: NodeType,
+    /// True when this stage is a bypassed `Apply` transform passing its main input through.
+    pub bypassed: bool,
+    /// Clock time sampled at this stage.
+    pub stage_time: i64,
+    /// Evaluated value entering this stage from its active upstream input (`None` for sources).
+    pub input: Option<NodeValue>,
+    /// Evaluated value leaving this stage at `stage_time`.
+    pub output: NodeValue,
+    /// Evaluated side inputs read by this stage at `stage_time`.
+    pub side_inputs: Vec<SideInputTrace>,
+}
+
+/// Why a lane did or did not sound at a queried song step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StepResolution {
+    /// A placement covers this step and produces one or more sounding notes.
+    Sounded,
+    /// A placement covers this step and its material chain evaluated, but zero notes sounded
+    /// (for example: an empty source step, `Mask` / `Chance` suppression, a rest exception,
+    /// or odd-step swing carrying all hits into the next step).
+    MaterialRest,
+    /// An explicit `Item::Silence` block occludes this lane at `song_step`, hiding any
+    /// `occluded_placement` on lower sheets.
+    ExplicitSilence {
+        silence_id: Id,
+        occluded_placement: Option<Id>,
+    },
+    /// No placement or explicit silence covers this lane at `song_step`.
+    Empty,
+}
+
+/// Complete read-only provenance trace for one `(lane, song_step)` query.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StepTrace {
+    pub lane: Id,
+    pub song_step: u32,
+    pub resolution: StepResolution,
+    /// Sheet that determined this step (`Song`, `Section`, or `Instance`), or `None` when `Empty`.
+    pub sheet: Option<Sheet>,
+    /// Owning section instance of the winning sheet item, if on a Section or Instance sheet.
+    pub sheet_instance: Option<InstanceAt>,
+    /// Active override scope (`Instance` or `Section`) applied to node evaluation at this step.
+    pub override_scope: Option<NodeOverrideScope>,
+    /// Winning placement ID when `Sounded` or `MaterialRest`.
+    pub placement: Option<Id>,
+    /// Authored root node ID of the winning placement, if any.
+    pub root_node: Option<Id>,
+    /// Pattern clock time sampled on the winning placement, if any.
+    pub pattern_time: Option<i64>,
+    /// True when a placement-local step exception replaced the chain's output at `song_step`.
+    pub local_exception: bool,
+    /// Resolved conductor key root MIDI note at this step.
+    pub key_root_midi: u8,
+    /// Resolved inherited conductor harmony degree offset applied where notes enter the chain.
+    pub harmony_offset: i16,
+    /// Active chain stages ordered from root source to output, honoring scoped `node_overrides`
+    /// and temporal step transforms (`Shift`, `Reverse`, `TimeScale`, `Every`, `Concat`).
+    pub stages: Vec<StageTrace>,
+    /// Post-chain evaluated events (including per-note `Control` locks, Voice transpose/dynamics,
+    /// local exceptions, and feel/swing carry-over) matching compiled playback.
+    pub output_events: Vec<EvaluatedEvent>,
+    /// Final MIDI sounding notes matching [`Project::compile`] and [`Project::placement_notes_at`].
+    pub sounding_notes: Vec<SoundingNote>,
+}
+
+impl Project {
+    /// Trace exact sheet-resolution provenance and per-stage chain evaluation on `lane_id`
+    /// at `song_step`, honoring scoped `node_overrides`, Conductor/Voice context, placement
+    /// exceptions, swing carry-over, and `live_values`.
+    pub fn trace_step(
+        &self,
+        lane_id: Id,
+        song_step: u32,
+        live_values: &[(ParamAddress, f32)],
+    ) -> Result<StepTrace> {
+        let sheets = self.sheets();
+        self.trace_step_with_sheets(&sheets, lane_id, song_step, live_values)
+    }
+
+    /// Same as [`Project::trace_step`], reusing a precomputed [`Sheets`] projection across
+    /// multi-step queries (such as Score `Compare` overlays).
+    pub fn trace_step_with_sheets(
+        &self,
+        sheets: &Sheets<'_>,
+        lane_id: Id,
+        song_step: u32,
+        live_values: &[(ParamAddress, f32)],
+    ) -> Result<StepTrace> {
+        let lane = self
+            .lane(lane_id)
+            .with_context(|| format!("Lane {lane_id} does not exist"))?;
+        let step_u64 = u64::from(song_step);
+        let Some(played) = sheets.at(lane_id, step_u64) else {
+            let anchor = self.conductor_at(step_u64);
+            let override_scope = self.override_scope_for(anchor);
+            let (key_root_midi, _) = self.key_for(step_u64, anchor);
+            let harmony_offset = self
+                .harmony_for(step_u64, anchor)
+                .and_then(|(curve, t)| {
+                    self.value_inner_in(
+                        curve,
+                        t as f64,
+                        Some(step_u64),
+                        override_scope,
+                        live_values,
+                    )
+                    .ok()
+                })
+                .map_or(0, |d| d.round() as i16);
+            return Ok(StepTrace {
+                lane: lane_id,
+                song_step,
+                resolution: StepResolution::Empty,
+                sheet: None,
+                sheet_instance: None,
+                override_scope,
+                placement: None,
+                root_node: None,
+                pattern_time: None,
+                local_exception: false,
+                key_root_midi,
+                harmony_offset,
+                stages: Vec::new(),
+                output_events: Vec::new(),
+                sounding_notes: Vec::new(),
+            });
+        };
+
+        match &played.kind {
+            PlayedKind::Silence { id: silence_id, .. } => {
+                let anchor = self.conductor_at(step_u64);
+                let override_scope = self.override_scope_for(anchor);
+                let (key_root_midi, _) = self.key_for(step_u64, anchor);
+                let harmony_offset = self
+                    .harmony_for(step_u64, anchor)
+                    .and_then(|(curve, t)| {
+                        self.value_inner_in(
+                            curve,
+                            t as f64,
+                            Some(step_u64),
+                            override_scope,
+                            live_values,
+                        )
+                        .ok()
+                    })
+                    .map_or(0, |d| d.round() as i16);
+                let occluded_placement =
+                    self.occluded_placement_under_silence(lane, *silence_id, song_step);
+                Ok(StepTrace {
+                    lane: lane_id,
+                    song_step,
+                    resolution: StepResolution::ExplicitSilence {
+                        silence_id: *silence_id,
+                        occluded_placement,
+                    },
+                    sheet: Some(played.sheet),
+                    sheet_instance: played.instance,
+                    override_scope,
+                    placement: None,
+                    root_node: None,
+                    pattern_time: None,
+                    local_exception: false,
+                    key_root_midi,
+                    harmony_offset,
+                    stages: Vec::new(),
+                    output_events: Vec::new(),
+                    sounding_notes: Vec::new(),
+                })
+            }
+            PlayedKind::Play(place) => {
+                let owner = played.instance;
+                let anchor = self.conductor_owner(step_u64, place.context, owner);
+                let override_scope = self.override_scope_for(anchor);
+                let inherits = self.inheritance_in(place.node, override_scope);
+                let ctx = self.context_for_placement(
+                    step_u64,
+                    place.context,
+                    owner,
+                    anchor,
+                    inherits,
+                    live_values,
+                );
+                let pattern_time = place.pattern_time(i64::from(song_step));
+                let local_step =
+                    u32::try_from(i64::from(song_step) - i64::from(place.start_step)).ok();
+                let local_exception =
+                    local_step.is_some_and(|ls| place.exceptions.iter().any(|o| o.step == ls));
+
+                let stages = self.trace_node_chain(&ctx, place.node, pattern_time)?;
+
+                let mut sounding = Vec::with_capacity(4);
+                self.sounding_events(
+                    lane,
+                    place.node,
+                    place.context,
+                    Some(place.id),
+                    &place.voice,
+                    song_step % 2 == 1,
+                    placement_step_source(place, owner, song_step),
+                    (song_step > played.from)
+                        .then(|| placement_step_source(place, owner, song_step - 1)),
+                    live_values,
+                    &mut sounding,
+                )?;
+                let output_events: Vec<EvaluatedEvent> = sounding
+                    .iter()
+                    .map(|s| {
+                        let mut ev = s.event.clone();
+                        ev.offset = s.offset;
+                        EvaluatedEvent {
+                            offset: s.offset,
+                            event: ev,
+                            controls: s.controls.clone(),
+                        }
+                    })
+                    .collect();
+                let mut sounding_notes = Vec::with_capacity(sounding.len());
+                push_sounding_notes(sounding, &mut sounding_notes);
+
+                let resolution = if sounding_notes.is_empty() {
+                    StepResolution::MaterialRest
+                } else {
+                    StepResolution::Sounded
+                };
+
+                Ok(StepTrace {
+                    lane: lane_id,
+                    song_step,
+                    resolution,
+                    sheet: Some(played.sheet),
+                    sheet_instance: owner,
+                    override_scope,
+                    placement: Some(place.id),
+                    root_node: Some(place.node),
+                    pattern_time: Some(pattern_time),
+                    local_exception,
+                    key_root_midi: ctx.root_midi,
+                    harmony_offset: ctx.harmony,
+                    stages,
+                    output_events,
+                    sounding_notes,
+                })
+            }
+        }
+    }
+
+    /// Trace every active stage along the primary chain ending at `root_node` at `time` in `ctx`,
+    /// returning stages ordered from root source to `root_node`.
+    pub fn trace_node_chain(
+        &self,
+        ctx: &EvalContext<'_>,
+        root_node: Id,
+        time: i64,
+    ) -> Result<Vec<StageTrace>> {
+        let mut memo = EvalMemo::default();
+        let mut stages = Vec::new();
+        let mut current = Some((root_node, time));
+        let mut depth = 0usize;
+
+        while let Some((authored_node, stage_time)) = current {
+            ensure!(
+                depth < MAX_DEPTH,
+                "Stage trace exceeds dependency depth {MAX_DEPTH}"
+            );
+            depth += 1;
+
+            let (effective_node, override_scope) =
+                self.resolve_node_override(ctx.override_scope, authored_node);
+            let node = self
+                .node(effective_node)
+                .with_context(|| format!("Missing node {effective_node}"))?;
+            let node_type = self.cached_node_type(ctx.override_scope, effective_node, &mut memo)?;
+            let output = self.evaluate_memoized(ctx, effective_node, stage_time, 0, &mut memo)?;
+
+            let trace_side = |input_index: usize,
+                              role: &'static str,
+                              authored_side: Id,
+                              side_time: i64,
+                              memo: &mut EvalMemo|
+             -> Result<SideInputTrace> {
+                let (effective_side, side_scope) =
+                    self.resolve_node_override(ctx.override_scope, authored_side);
+                let side_name = self
+                    .node(effective_side)
+                    .map_or_else(|| format!("Node {effective_side}"), |n| n.display_name());
+                let value = self.evaluate_memoized(ctx, effective_side, side_time, 1, memo)?;
+                Ok(SideInputTrace {
+                    input_index,
+                    role,
+                    authored_node: authored_side,
+                    effective_node: effective_side,
+                    override_scope: side_scope,
+                    node_name: side_name,
+                    stage_time: side_time,
+                    value,
+                })
+            };
+
+            let (bypassed, input, side_inputs, next) = match &node.body {
+                NodeBody::Notes { .. }
+                | NodeBody::Rhythm { .. }
+                | NodeBody::Values { .. }
+                | NodeBody::SeededValues { .. }
+                | NodeBody::Euclidean { .. } => (false, None, Vec::new(), None),
+                NodeBody::Variation { base, .. } => {
+                    let inp = self.evaluate_memoized(ctx, *base, stage_time, 1, &mut memo)?;
+                    (false, Some(inp), Vec::new(), Some((*base, stage_time)))
+                }
+                NodeBody::Apply {
+                    op,
+                    bypassed,
+                    main,
+                    side,
+                } => {
+                    let roles = node.body.source_roles();
+                    let role_for_side =
+                        |idx: usize| roles.get(1 + idx).map_or("Side", |(_, role)| *role);
+                    if *bypassed && op.can_bypass() {
+                        let inp = self.evaluate_memoized(ctx, *main, stage_time, 1, &mut memo)?;
+                        let mut traced_sides = Vec::with_capacity(side.len());
+                        for (idx, &s) in side.iter().enumerate() {
+                            traced_sides.push(trace_side(
+                                idx,
+                                role_for_side(idx),
+                                s,
+                                stage_time,
+                                &mut memo,
+                            )?);
+                        }
+                        (true, Some(inp), traced_sides, Some((*main, stage_time)))
+                    } else {
+                        match op {
+                            TransformOp::Shift { steps } => {
+                                let shift = self
+                                    .effective_node_param(
+                                        ctx,
+                                        effective_node,
+                                        NodeParam::ShiftSteps,
+                                        *steps as f32,
+                                    )
+                                    .round() as i32;
+                                let up_time = stage_time - i64::from(shift);
+                                let inp =
+                                    self.evaluate_memoized(ctx, *main, up_time, 1, &mut memo)?;
+                                (false, Some(inp), Vec::new(), Some((*main, up_time)))
+                            }
+                            TransformOp::Reverse => {
+                                let period =
+                                    self.cached_node_period(ctx.override_scope, *main, &mut memo)?;
+                                let up_time = reverse_step_i64(stage_time, period);
+                                let inp =
+                                    self.evaluate_memoized(ctx, *main, up_time, 1, &mut memo)?;
+                                (false, Some(inp), Vec::new(), Some((*main, up_time)))
+                            }
+                            TransformOp::TimeScale { num, den } => {
+                                let up_time = timescale_step_i64(stage_time, *num, *den);
+                                let inp =
+                                    self.evaluate_memoized(ctx, *main, up_time, 1, &mut memo)?;
+                                (false, Some(inp), Vec::new(), Some((*main, up_time)))
+                            }
+                            TransformOp::Every { interval } => {
+                                let alt = *side
+                                    .first()
+                                    .context("Every transform requires an alternative side node")?;
+                                let chosen = self.resolve_every_target_memoized(
+                                    ctx.override_scope,
+                                    *interval,
+                                    *main,
+                                    alt,
+                                    stage_time,
+                                    &mut memo,
+                                )?;
+                                let inp =
+                                    self.evaluate_memoized(ctx, chosen, stage_time, 1, &mut memo)?;
+                                let traced_sides = vec![trace_side(
+                                    0,
+                                    role_for_side(0),
+                                    alt,
+                                    stage_time,
+                                    &mut memo,
+                                )?];
+                                (false, Some(inp), traced_sides, Some((chosen, stage_time)))
+                            }
+                            TransformOp::Concat => {
+                                let (chosen, rem) = self.resolve_concat_step_memoized(
+                                    ctx.override_scope,
+                                    *main,
+                                    side,
+                                    stage_time,
+                                    &mut memo,
+                                )?;
+                                let child_times = self.concat_child_times_in(
+                                    ctx.override_scope,
+                                    *main,
+                                    side,
+                                    stage_time,
+                                )?;
+                                let inp = self.evaluate_memoized(ctx, chosen, rem, 1, &mut memo)?;
+                                let mut traced_sides = Vec::with_capacity(side.len());
+                                for (idx, &s) in side.iter().enumerate() {
+                                    let s_time =
+                                        child_times.get(1 + idx).map_or(stage_time, |(_, t)| *t);
+                                    traced_sides.push(trace_side(
+                                        idx,
+                                        role_for_side(idx),
+                                        s,
+                                        s_time,
+                                        &mut memo,
+                                    )?);
+                                }
+                                (false, Some(inp), traced_sides, Some((chosen, rem)))
+                            }
+                            TransformOp::Follow
+                            | TransformOp::Mask
+                            | TransformOp::Transpose { .. }
+                            | TransformOp::Velocity { .. }
+                            | TransformOp::Shape
+                            | TransformOp::Control { .. }
+                            | TransformOp::NotesFromValues { .. }
+                            | TransformOp::Swing { .. }
+                            | TransformOp::Ratchet { .. }
+                            | TransformOp::Chance { .. }
+                            | TransformOp::Arp { .. }
+                            | TransformOp::RangeFold { .. }
+                            | TransformOp::Stack => {
+                                let inp =
+                                    self.evaluate_memoized(ctx, *main, stage_time, 1, &mut memo)?;
+                                let mut traced_sides = Vec::with_capacity(side.len());
+                                for (idx, &s) in side.iter().enumerate() {
+                                    traced_sides.push(trace_side(
+                                        idx,
+                                        role_for_side(idx),
+                                        s,
+                                        stage_time,
+                                        &mut memo,
+                                    )?);
+                                }
+                                (false, Some(inp), traced_sides, Some((*main, stage_time)))
+                            }
+                        }
+                    }
+                }
+            };
+
+            stages.push(StageTrace {
+                authored_node,
+                effective_node,
+                override_scope,
+                node_name: node.display_name(),
+                summary: node.body.summary(),
+                node_type,
+                bypassed,
+                stage_time,
+                input,
+                output,
+                side_inputs,
+            });
+            current = next;
+        }
+
+        stages.reverse();
+        Ok(stages)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::material::{
+        ArpMode, Edit, Item, Lane, LiveFlags, Modulation, Node, NodeBody, Placement, Section,
+        SectionInstance, ValuePoint, ValueUnit,
+    };
+    use crate::mixer::Rack;
+    use crate::music::{ChordTone, NoteEvent, Pitch, StepChange};
+    use crate::params::{RackParam, ValueMode};
+    use crate::playback::{pattern_playback, PlaybackClock, PlaybackRequest, PlaybackScope};
+    use crate::rack::RackPatch;
+    use crate::take::diff_project_edits;
+
+    /// Build a reusable two-visit (`Build I` + `Build II`) song matching the shared
+    /// upstream `Chord Cell` + `Harmony` -> `Pad Chords (Follow)` + `Arp Shimmer (Mask(Arp))`
+    /// topology, plus an explicit `Item::Silence` occlusion in `Build II`.
+    fn shared_chord_two_visit_project() -> Project {
+        let mut p = Project::empty();
+        p.bars = 4; // 64 steps: Build I at 0..32, Build II at 32..64
+        p.root_midi = 60; // C4
+        p.scale = vec![0, 2, 4, 5, 7, 9, 11]; // C major
+
+        p.racks
+            .push(Rack::voice(10, "Lush Pad", RackPatch::default_synth()));
+        p.racks
+            .push(Rack::voice(11, "Arp Shimmer", RackPatch::default_synth()));
+
+        // Node 1: Chord Cell (held C-E-G triad for 4 steps, repeating every 4 steps).
+        p.nodes.push(Node::named(
+            1,
+            "Chord Cell",
+            NodeBody::Notes {
+                length_steps: 4,
+                events: vec![NoteEvent::degree(0, 1)
+                    .with_velocity(0.8)
+                    .with_gate(4.0)
+                    .with_chord(vec![
+                        ChordTone {
+                            pitch: Pitch::degree(3),
+                            velocity: 0.75,
+                            gate: 4.0,
+                        },
+                        ChordTone {
+                            pitch: Pitch::degree(5),
+                            velocity: 0.70,
+                            gate: 4.0,
+                        },
+                    ])],
+            },
+        ));
+        // Node 2: Harmony (0 degrees on steps 0..4, +2 degrees on steps 4..8).
+        p.nodes.push(Node::named(
+            2,
+            "Harmony",
+            NodeBody::Values {
+                unit: ValueUnit::Degrees,
+                period: 8,
+                mode: ValueMode::Hold,
+                points: vec![
+                    ValuePoint {
+                        step: 0,
+                        value: 0.0,
+                    },
+                    ValuePoint {
+                        step: 4,
+                        value: 2.0,
+                    },
+                ],
+            },
+        ));
+        // Node 3: Pad Chords = Follow(Chord Cell, Harmony).
+        p.nodes.push(Node::named(
+            3,
+            "Pad Chords",
+            NodeBody::Apply {
+                op: TransformOp::Follow,
+                bypassed: false,
+                main: 1,
+                side: vec![2],
+            },
+        ));
+        // Node 4: Sparkle Arp = Arp(Up, rate=1) over Pad Chords.
+        p.nodes.push(Node::named(
+            4,
+            "Sparkle Arp",
+            NodeBody::Apply {
+                op: TransformOp::Arp {
+                    mode: ArpMode::Up,
+                    rate: 1,
+                },
+                bypassed: false,
+                main: 3,
+                side: Vec::new(),
+            },
+        ));
+        // Node 5: Rhythm Gate ([T, T, T, F] -> step 3 is a MaterialRest).
+        p.nodes.push(Node::named(
+            5,
+            "Rhythm Gate",
+            NodeBody::Rhythm {
+                steps: vec![true, true, true, false],
+            },
+        ));
+        // Node 6: Arp Shimmer = Mask(Sparkle Arp, Rhythm Gate).
+        p.nodes.push(Node::named(
+            6,
+            "Arp Shimmer",
+            NodeBody::Apply {
+                op: TransformOp::Mask,
+                bypassed: false,
+                main: 4,
+                side: vec![5],
+            },
+        ));
+
+        p.lanes.push(Lane::new(20, "Lush Pad", 10));
+        p.lanes.push(Lane::new(21, "Arp Shimmer", 11));
+
+        // Shared `Build` section (32 steps = 2 bars) placed twice: Build I (0..32) and Build II (32..64).
+        let mut build = Section::new(30, "Build", 32);
+        build.items.push(Item::Play {
+            lane: 20,
+            placement: Placement::in_section(100, 3, 0, 32),
+        });
+        build.items.push(Item::Play {
+            lane: 21,
+            placement: Placement::in_section(101, 6, 0, 24),
+        });
+        p.sections.push(build);
+
+        let build_1 = SectionInstance::new(40, 30, 0);
+        let mut build_2 = SectionInstance::new(41, 30, 32);
+        // Explicit Silence on Arp Shimmer at Build II local steps 16..20 (song steps 48..52),
+        // occluding section placement 101.
+        build_2.overrides.push(Item::Silence {
+            id: 102,
+            lane: 21,
+            start_step: 16,
+            length_steps: 4,
+        });
+        p.instances.push(build_1);
+        p.instances.push(build_2);
+        p.validate().unwrap();
+        p
+    }
+
+    #[test]
+    fn instance_and_section_node_overrides_propagate_across_branches_with_gc_and_precedence() {
+        let mut p = shared_chord_two_visit_project();
+
+        // Unnamed visit-local replacement for Chord Cell (degree 4 triad: F-A-C in C major).
+        let chord_alt_id = 50;
+        let chord_alt = Node::new(
+            chord_alt_id,
+            NodeBody::Notes {
+                length_steps: 4,
+                events: vec![NoteEvent::degree(0, 4)
+                    .with_velocity(0.85)
+                    .with_gate(4.0)
+                    .with_chord(vec![
+                        ChordTone {
+                            pitch: Pitch::degree(6),
+                            velocity: 0.8,
+                            gate: 4.0,
+                        },
+                        ChordTone {
+                            pitch: Pitch::degree(8),
+                            velocity: 0.75,
+                            gate: 4.0,
+                        },
+                    ])],
+            },
+        );
+        // Apply unnamed replacement + Build II instance override atomically.
+        let compiled = p
+            .apply_transaction(&[
+                Edit::PutNode { node: chord_alt },
+                Edit::SetInstanceNodeOverride {
+                    instance: 41,
+                    target: 1,
+                    replacement: Some(chord_alt_id),
+                },
+            ])
+            .unwrap();
+
+        // Unnamed replacement must survive GC and appear in pointer counts & consumers.
+        assert!(p.node(chord_alt_id).is_some());
+        assert!(p.node_in_use(chord_alt_id));
+        assert!(p
+            .consumers(chord_alt_id)
+            .iter()
+            .any(|c| c.kind == "instance" && c.id == 41));
+
+        // Build I (step 0) still plays original C4-E4-G4 (60, 64, 67) on Pad and C4 (60) on Arp.
+        let pad_b1 = p.trace_step(20, 0, &[]).unwrap();
+        let pad_b1_midis: Vec<u8> = pad_b1.sounding_notes.iter().map(|n| n.midi).collect();
+        assert_eq!(pad_b1_midis, vec![60, 64, 67]);
+        let arp_b1 = p.trace_step(21, 0, &[]).unwrap();
+        assert_eq!(
+            arp_b1
+                .sounding_notes
+                .iter()
+                .map(|n| n.midi)
+                .collect::<Vec<_>>(),
+            vec![60]
+        );
+        assert_eq!(pad_b1.stages[0].authored_node, 1);
+        assert_eq!(pad_b1.stages[0].effective_node, 1);
+        assert_eq!(pad_b1.stages[0].override_scope, None);
+
+        // Build II (step 32) propagates the single Chord Cell override to BOTH Lush Pad AND Arp Shimmer!
+        let pad_b2 = p.trace_step(20, 32, &[]).unwrap();
+        let pad_b2_midis: Vec<u8> = pad_b2.sounding_notes.iter().map(|n| n.midi).collect();
+        assert_eq!(pad_b2_midis, vec![65, 69, 72]); // F4, A4, C5
+        assert_eq!(pad_b2.stages[0].authored_node, 1);
+        assert_eq!(pad_b2.stages[0].effective_node, chord_alt_id);
+        assert_eq!(
+            pad_b2.stages[0].override_scope,
+            Some(NodeOverrideScope::Instance(41))
+        );
+
+        let arp_b2 = p.trace_step(21, 32, &[]).unwrap();
+        assert_eq!(
+            arp_b2
+                .sounding_notes
+                .iter()
+                .map(|n| n.midi)
+                .collect::<Vec<_>>(),
+            vec![65] // F4
+        );
+        assert_eq!(arp_b2.stages[0].authored_node, 1);
+        assert_eq!(arp_b2.stages[0].effective_node, chord_alt_id);
+        assert_eq!(
+            arp_b2.stages[0].override_scope,
+            Some(NodeOverrideScope::Instance(41))
+        );
+
+        // Compiled score matches `trace_step` bit-for-bit at every step on both lanes.
+        let sheets = p.sheets();
+        for lane_id in [20u64, 21u64] {
+            for step in 0..64u32 {
+                let trace = p
+                    .trace_step_with_sheets(&sheets, lane_id, step, &[])
+                    .unwrap();
+                let mut compiled_midis: Vec<u8> = Vec::new();
+                for ev in compiled.step_events(u64::from(step)) {
+                    if ev.lane_id == Some(lane_id) {
+                        compiled_midis.push(ev.midi);
+                        for tone in ev.chord_tones() {
+                            compiled_midis.push(tone.midi);
+                        }
+                    }
+                }
+                let trace_midis: Vec<u8> = trace.sounding_notes.iter().map(|n| n.midi).collect();
+                assert_eq!(
+                    trace_midis, compiled_midis,
+                    "trace_step vs compile mismatch on lane {lane_id} step {step}"
+                );
+            }
+        }
+
+        // Playback cursor projection hits `chord_alt_id` during Build II and `1` during Build I.
+        let pb_b2_alt = pattern_playback(
+            &p,
+            &LiveFlags::default(),
+            PlaybackRequest {
+                node: chord_alt_id,
+                scope: PlaybackScope::Definition,
+                preferred_placement: None,
+                clock: PlaybackClock::Song { step: 32.0 },
+            },
+        )
+        .unwrap();
+        assert!(
+            !pb_b2_alt.markers.is_empty(),
+            "overridden replacement node must receive live playhead markers in Build II"
+        );
+        let pb_b2_orig = pattern_playback(
+            &p,
+            &LiveFlags::default(),
+            PlaybackRequest {
+                node: 1,
+                scope: PlaybackScope::Definition,
+                preferred_placement: None,
+                clock: PlaybackClock::Song { step: 32.0 },
+            },
+        )
+        .unwrap();
+        assert!(
+            pb_b2_orig.markers.is_empty(),
+            "shadowed original node must not emit spurious playhead markers in Build II"
+        );
+
+        // Section vs Instance precedence on Harmony side input:
+        // Section overrides Harmony (2) -> +1 deg (51); Build II overrides Harmony (2) -> +3 deg (52).
+        let harm_sec = Node::named(
+            51,
+            "Build Harmony",
+            NodeBody::Values {
+                unit: ValueUnit::Degrees,
+                period: 4,
+                mode: ValueMode::Hold,
+                points: vec![ValuePoint {
+                    step: 0,
+                    value: 1.0,
+                }],
+            },
+        );
+        let harm_inst = Node::named(
+            52,
+            "Build II Harmony",
+            NodeBody::Values {
+                unit: ValueUnit::Degrees,
+                period: 4,
+                mode: ValueMode::Hold,
+                points: vec![ValuePoint {
+                    step: 0,
+                    value: 3.0,
+                }],
+            },
+        );
+        p.apply_transaction(&[
+            Edit::PutNode { node: harm_sec },
+            Edit::PutNode { node: harm_inst },
+            Edit::SetSectionNodeOverride {
+                section: 30,
+                target: 2,
+                replacement: Some(51),
+            },
+            Edit::SetInstanceNodeOverride {
+                instance: 41,
+                target: 2,
+                replacement: Some(52),
+            },
+        ])
+        .unwrap();
+
+        // Build I uses Section override (+1 deg: C4 -> D4 = 62) and records Section scope on Follow side input.
+        let b1 = p.trace_step(20, 0, &[]).unwrap();
+        assert_eq!(b1.sounding_notes[0].midi, 62);
+        let follow_b1 = &b1.stages[1];
+        assert_eq!(follow_b1.side_inputs.len(), 1);
+        assert_eq!(follow_b1.side_inputs[0].authored_node, 2);
+        assert_eq!(follow_b1.side_inputs[0].effective_node, 51);
+        assert_eq!(
+            follow_b1.side_inputs[0].override_scope,
+            Some(NodeOverrideScope::Section(30))
+        );
+        assert_eq!(follow_b1.side_inputs[0].value, NodeValue::Value(1.0));
+
+        // Build II uses Instance override (+3 deg on F4-A4-C5 -> B4-D5-F5: 71, 74, 77).
+        let b2 = p.trace_step(20, 32, &[]).unwrap();
+        assert_eq!(
+            b2.sounding_notes.iter().map(|n| n.midi).collect::<Vec<_>>(),
+            vec![71, 74, 77]
+        );
+        let follow_b2 = &b2.stages[1];
+        assert_eq!(follow_b2.side_inputs[0].authored_node, 2);
+        assert_eq!(follow_b2.side_inputs[0].effective_node, 52);
+        assert_eq!(
+            follow_b2.side_inputs[0].override_scope,
+            Some(NodeOverrideScope::Instance(41))
+        );
+        assert_eq!(follow_b2.side_inputs[0].value, NodeValue::Value(3.0));
+
+        // Take diff round-trips Section and Instance node_overrides cleanly.
+        let before = shared_chord_two_visit_project();
+        let diff_edits = diff_project_edits(&before, &p);
+        let mut replayed = before.clone();
+        replayed.apply_transaction(&diff_edits).unwrap();
+        assert_eq!(replayed.sections, p.sections);
+        assert_eq!(replayed.instances, p.instances);
+
+        // Removing an in-use replacement node is rejected.
+        assert!(p
+            .clone()
+            .apply(Edit::RemoveNode { id: chord_alt_id })
+            .is_err());
+
+        // Clearing Build II's override automatically GCs the unnamed replacement node!
+        p.apply(Edit::SetInstanceNodeOverride {
+            instance: 41,
+            target: 1,
+            replacement: None,
+        })
+        .unwrap();
+        assert!(
+            p.node(chord_alt_id).is_none(),
+            "clearing override must garbage-collect orphaned unnamed replacement"
+        );
+    }
+
+    #[test]
+    fn node_override_validation_rejects_cycles_mismatches_and_prunes_removed_targets() {
+        let mut p = shared_chord_two_visit_project();
+
+        // Self-override rejected.
+        assert!(p
+            .clone()
+            .apply(Edit::SetSectionNodeOverride {
+                section: 30,
+                target: 1,
+                replacement: Some(1),
+            })
+            .is_err());
+
+        // Missing replacement rejected.
+        assert!(p
+            .clone()
+            .apply(Edit::SetSectionNodeOverride {
+                section: 30,
+                target: 1,
+                replacement: Some(999),
+            })
+            .is_err());
+
+        // Type mismatch (Notes vs Rhythm, and Degrees vs Normalized) rejected.
+        assert!(p
+            .clone()
+            .apply(Edit::SetSectionNodeOverride {
+                section: 30,
+                target: 1,
+                replacement: Some(5),
+            })
+            .is_err());
+        let norm_curve = Node::named(
+            60,
+            "Norm",
+            NodeBody::Values {
+                unit: ValueUnit::Normalized,
+                period: 4,
+                mode: ValueMode::Hold,
+                points: vec![ValuePoint {
+                    step: 0,
+                    value: 0.5,
+                }],
+            },
+        );
+        p.apply(Edit::PutNode { node: norm_curve }).unwrap();
+        assert!(p
+            .clone()
+            .apply(Edit::SetSectionNodeOverride {
+                section: 30,
+                target: 2,
+                replacement: Some(60),
+            })
+            .is_err());
+
+        // Duplicate targets on one Section rejected.
+        let mut dup = p.clone();
+        dup.sections[0].node_overrides = vec![(1, 3), (1, 4)];
+        assert!(dup.validate().is_err());
+
+        // Graph-induced cycle: Pad Chords (3) depends on Chord Cell (1); overriding 1 -> 3 cycles!
+        assert!(p
+            .clone()
+            .apply(Edit::SetInstanceNodeOverride {
+                instance: 41,
+                target: 1,
+                replacement: Some(3),
+            })
+            .is_err());
+
+        // Direct mutual override cycle: A -> B and B -> A rejected.
+        let extra_a = Node::named(
+            61,
+            "ExtraA",
+            NodeBody::Rhythm {
+                steps: vec![true, false],
+            },
+        );
+        let extra_b = Node::named(
+            62,
+            "ExtraB",
+            NodeBody::Rhythm {
+                steps: vec![false, true],
+            },
+        );
+        p.apply_transaction(&[
+            Edit::PutNode { node: extra_a },
+            Edit::PutNode { node: extra_b },
+        ])
+        .unwrap();
+        assert!(p
+            .clone()
+            .apply_transaction(&[
+                Edit::SetSectionNodeOverride {
+                    section: 30,
+                    target: 61,
+                    replacement: Some(62),
+                },
+                Edit::SetSectionNodeOverride {
+                    section: 30,
+                    target: 62,
+                    replacement: Some(61),
+                },
+            ])
+            .is_err());
+
+        // Cross-scope cycle: Section maps 61 -> 62, Instance maps 62 -> Shift(61) (node 63).
+        let wrap_61 = Node::named(
+            63,
+            "ShiftExtraA",
+            NodeBody::Apply {
+                op: TransformOp::Shift { steps: 1 },
+                bypassed: false,
+                main: 61,
+                side: Vec::new(),
+            },
+        );
+        p.apply(Edit::PutNode { node: wrap_61 }).unwrap();
+        assert!(p
+            .clone()
+            .apply_transaction(&[
+                Edit::SetSectionNodeOverride {
+                    section: 30,
+                    target: 61,
+                    replacement: Some(62),
+                },
+                Edit::SetInstanceNodeOverride {
+                    instance: 41,
+                    target: 62,
+                    replacement: Some(63),
+                },
+            ])
+            .is_err());
+
+        // Removing an unused target prunes its override and GCs an unnamed replacement.
+        let unused_target = Node::named(
+            70,
+            "UnusedTarget",
+            NodeBody::Rhythm {
+                steps: vec![true, true],
+            },
+        );
+        let unnamed_rep = Node::new(
+            71,
+            NodeBody::Rhythm {
+                steps: vec![false, true],
+            },
+        );
+        p.apply_transaction(&[
+            Edit::PutNode {
+                node: unused_target,
+            },
+            Edit::PutNode { node: unnamed_rep },
+            Edit::SetSectionNodeOverride {
+                section: 30,
+                target: 70,
+                replacement: Some(71),
+            },
+        ])
+        .unwrap();
+        assert!(p.node(71).is_some());
+        p.apply(Edit::RemoveNode { id: 70 }).unwrap();
+        assert!(p.sections[0].node_overrides.is_empty());
+        assert!(
+            p.node(71).is_none(),
+            "pruned target override must allow GC of orphaned unnamed replacement"
+        );
+    }
+
+    #[test]
+    fn node_overrides_affect_global_modulations_and_inheritance_opt_out() {
+        let mut p = shared_chord_two_visit_project();
+        // Global cutoff modulation reading curve 80 (0.2), overridden in Build II to curve 81 (0.9).
+        let cutoff_a = Node::named(
+            80,
+            "SweepLow",
+            NodeBody::Values {
+                unit: ValueUnit::Normalized,
+                period: 4,
+                mode: ValueMode::Hold,
+                points: vec![ValuePoint {
+                    step: 0,
+                    value: 0.2,
+                }],
+            },
+        );
+        let cutoff_b = Node::named(
+            81,
+            "SweepHigh",
+            NodeBody::Values {
+                unit: ValueUnit::Normalized,
+                period: 4,
+                mode: ValueMode::Hold,
+                points: vec![ValuePoint {
+                    step: 0,
+                    value: 0.9,
+                }],
+            },
+        );
+        let cutoff_addr = ParamAddress::Rack {
+            rack: 10,
+            param: RackParam::Cutoff,
+        };
+        let compiled = p
+            .apply_transaction(&[
+                Edit::PutNode { node: cutoff_a },
+                Edit::PutNode { node: cutoff_b },
+                Edit::PutModulation {
+                    modulation: Modulation {
+                        id: 1,
+                        name: "Cutoff Sweep".into(),
+                        target: cutoff_addr,
+                        node: 80,
+                    },
+                },
+                Edit::SetInstanceNodeOverride {
+                    instance: 41,
+                    target: 80,
+                    replacement: Some(81),
+                },
+            ])
+            .unwrap();
+        let lane = compiled
+            .mod_lanes
+            .iter()
+            .find(|l| l.rack_idx == 0)
+            .expect("cutoff mod lane");
+        assert!((lane.values[0] - 0.2).abs() < 1e-4);
+        assert!((lane.values[32] - 0.9).abs() < 1e-4);
+
+        // Inheritance opt-out under override: Song harmony (+2 deg) applies to raw Chord Cell (1),
+        // unless Build II overrides it with Pad Chords (3, which contains active Follow with +0 deg at step 0).
+        let mut p2 = Project::empty();
+        p2.bars = 2;
+        p2.root_midi = 60;
+        p2.scale = vec![0, 2, 4, 5, 7, 9, 11];
+        p2.racks
+            .push(Rack::voice(10, "Lead", RackPatch::default_synth()));
+        p2.nodes.push(Node::named(
+            1,
+            "Motif",
+            NodeBody::Notes {
+                length_steps: 4,
+                events: vec![NoteEvent::degree(0, 1).with_velocity(0.8).with_gate(1.0)],
+            },
+        ));
+        p2.nodes.push(Node::named(
+            2,
+            "SongHarm",
+            NodeBody::Values {
+                unit: ValueUnit::Degrees,
+                period: 4,
+                mode: ValueMode::Hold,
+                points: vec![ValuePoint {
+                    step: 0,
+                    value: 2.0,
+                }],
+            },
+        ));
+        p2.nodes.push(Node::named(
+            3,
+            "FlatHarm",
+            NodeBody::Values {
+                unit: ValueUnit::Degrees,
+                period: 4,
+                mode: ValueMode::Hold,
+                points: vec![ValuePoint {
+                    step: 0,
+                    value: 0.0,
+                }],
+            },
+        ));
+        p2.nodes.push(Node::named(
+            4,
+            "FixedMotif",
+            NodeBody::Apply {
+                op: TransformOp::Follow,
+                bypassed: false,
+                main: 1,
+                side: vec![3],
+            },
+        ));
+        // Node 5 is an independent root motif that Build II overrides with FixedMotif (4).
+        p2.nodes.push(Node::named(
+            5,
+            "LeadBase",
+            NodeBody::Notes {
+                length_steps: 4,
+                events: vec![NoteEvent::degree(0, 1).with_velocity(0.8).with_gate(1.0)],
+            },
+        ));
+        p2.harmony = Some(2);
+        let mut lane = Lane::new(20, "Lead", 10);
+        lane.placements.push(Placement::new(100, 5, 0, 32));
+        p2.lanes.push(lane);
+        p2.sections.push(Section::new(30, "Part", 16));
+        p2.instances.push(SectionInstance::new(40, 30, 0));
+        p2.instances.push(SectionInstance::new(41, 30, 16));
+        let score2 = p2
+            .apply(Edit::SetInstanceNodeOverride {
+                instance: 41,
+                target: 5,
+                replacement: Some(4),
+            })
+            .unwrap();
+        // Part I inherits SongHarm (+2 deg -> E4 = 64).
+        assert_eq!(score2.step_events(0)[0].midi, 64);
+        assert_eq!(p2.trace_step(20, 0, &[]).unwrap().harmony_offset, 2);
+        // Part II overrides 5 -> FixedMotif (active Follow opts out of SongHarm -> C4 = 60).
+        assert_eq!(score2.step_events(16)[0].midi, 60);
+        let tr16 = p2.trace_step(20, 16, &[]).unwrap();
+        assert_eq!(tr16.harmony_offset, 0);
+        assert_eq!(tr16.sounding_notes[0].midi, 60);
+    }
+
+    #[test]
+    fn trace_step_distinguishes_sounded_material_rest_explicit_silence_empty_and_exceptions() {
+        let mut p = shared_chord_two_visit_project();
+
+        // 1. Sounded step: Build I Arp Shimmer step 0 (Rhythm Gate = true).
+        let sounded = p.trace_step(21, 0, &[]).unwrap();
+        assert_eq!(sounded.resolution, StepResolution::Sounded);
+        assert_eq!(sounded.sheet, Some(Sheet::Section));
+        assert_eq!(sounded.placement, Some(101));
+        assert_eq!(sounded.stages.len(), 4);
+        assert_eq!(sounded.stages[0].node_name, "Chord Cell");
+        assert_eq!(sounded.stages[1].node_name, "Pad Chords");
+        assert_eq!(sounded.stages[2].node_name, "Sparkle Arp");
+        assert_eq!(sounded.stages[3].node_name, "Arp Shimmer");
+        assert_eq!(
+            sounded.stages[3].side_inputs[0].value,
+            NodeValue::Rhythm(true)
+        );
+        assert!(!sounded.sounding_notes.is_empty());
+
+        // 2. MaterialRest step: Build I Arp Shimmer step 3 (Rhythm Gate = false masks out Sparkle Arp!).
+        let rest = p.trace_step(21, 3, &[]).unwrap();
+        assert_eq!(rest.resolution, StepResolution::MaterialRest);
+        assert_eq!(rest.placement, Some(101));
+        assert!(rest.sounding_notes.is_empty());
+        let mask_stage = rest.stages.last().unwrap();
+        assert_eq!(mask_stage.node_name, "Arp Shimmer");
+        assert!(
+            mask_stage
+                .input
+                .as_ref()
+                .and_then(NodeValue::notes)
+                .is_some_and(|evs| !evs.is_empty()),
+            "Mask input must expose the arpeggiated notes that were masked out"
+        );
+        assert!(mask_stage.output.notes().is_some_and(|evs| evs.is_empty()));
+        assert_eq!(mask_stage.side_inputs[0].role, "Mask");
+        assert_eq!(mask_stage.side_inputs[0].value, NodeValue::Rhythm(false));
+
+        // 3. ExplicitSilence step: Build II Arp Shimmer step 48 (Silence 102 occludes placement 101).
+        let silenced = p.trace_step(21, 48, &[]).unwrap();
+        assert_eq!(
+            silenced.resolution,
+            StepResolution::ExplicitSilence {
+                silence_id: 102,
+                occluded_placement: Some(101),
+            }
+        );
+        assert_eq!(silenced.sheet, Some(Sheet::Instance));
+        assert!(silenced.stages.is_empty());
+        assert!(silenced.sounding_notes.is_empty());
+
+        // 4. Empty step: Build I Arp Shimmer step 28 (placement 101 ends at step 24).
+        let empty = p.trace_step(21, 28, &[]).unwrap();
+        assert_eq!(empty.resolution, StepResolution::Empty);
+        assert_eq!(empty.sheet, None);
+        assert!(empty.stages.is_empty());
+        assert!(empty.sounding_notes.is_empty());
+
+        // 5. Placement-local exceptions: explicit rest at step 1, override note at step 3.
+        p.apply_transaction(&[
+            Edit::SetException {
+                placement: 101,
+                step: 1,
+                events: Some(Vec::new()),
+            },
+            Edit::SetException {
+                placement: 101,
+                step: 3,
+                events: Some(vec![NoteEvent::midi(3, 76).with_velocity(0.9)]),
+            },
+        ])
+        .unwrap();
+        let rest_exc = p.trace_step(21, 1, &[]).unwrap();
+        assert_eq!(rest_exc.resolution, StepResolution::MaterialRest);
+        assert!(rest_exc.local_exception);
+        assert!(rest_exc.sounding_notes.is_empty());
+        assert_eq!(rest_exc.stages.len(), 4); // underlying chain still traced
+
+        let note_exc = p.trace_step(21, 3, &[]).unwrap();
+        assert_eq!(note_exc.resolution, StepResolution::Sounded);
+        assert!(note_exc.local_exception);
+        assert_eq!(note_exc.sounding_notes.len(), 1);
+        assert_eq!(note_exc.sounding_notes[0].midi, 76);
+        assert!(note_exc.sounding_notes[0].local_exception);
+    }
+
+    #[test]
+    fn trace_node_chain_maps_clocks_through_temporal_variation_bypass_and_control_stages() {
+        let mut p = Project::empty();
+        p.bars = 2;
+        p.root_midi = 60;
+        p.scale = vec![0, 2, 4, 5, 7, 9, 11];
+        p.racks
+            .push(Rack::voice(10, "Lead", RackPatch::default_synth()));
+
+        // Base 4-step notes: degrees [1, 2, 3, 4] on steps 0..4.
+        p.nodes.push(Node::named(
+            1,
+            "ScaleRun",
+            NodeBody::Notes {
+                length_steps: 4,
+                events: (0..4u32)
+                    .map(|s| NoteEvent::degree(s, (s + 1) as i16).with_velocity(0.8))
+                    .collect(),
+            },
+        ));
+        // Variation overriding step 1 to degree 7.
+        p.nodes.push(Node::named(
+            2,
+            "VarRun",
+            NodeBody::Variation {
+                base: 1,
+                changes: vec![StepChange::events(
+                    1,
+                    vec![NoteEvent::degree(1, 7).with_velocity(0.9)],
+                )],
+            },
+        ));
+        // Reverse (period 4): output step 2 reads input step 1.
+        p.nodes.push(Node::named(
+            3,
+            "RevRun",
+            NodeBody::Apply {
+                op: TransformOp::Reverse,
+                bypassed: false,
+                main: 2,
+                side: Vec::new(),
+            },
+        ));
+        // Shift +1: output step 3 reads RevRun at step 2 -> VarRun at step 1 (degree 7!).
+        p.nodes.push(Node::named(
+            4,
+            "ShiftRun",
+            NodeBody::Apply {
+                op: TransformOp::Shift { steps: 1 },
+                bypassed: false,
+                main: 3,
+                side: Vec::new(),
+            },
+        ));
+        // Bypassed Transpose +12.
+        p.nodes.push(Node::named(
+            5,
+            "BypTrans",
+            NodeBody::Apply {
+                op: TransformOp::Transpose { semitones: 12 },
+                bypassed: true,
+                main: 4,
+                side: Vec::new(),
+            },
+        ));
+        // Control curve (0.65) attached to "cutoff".
+        p.nodes.push(Node::named(
+            6,
+            "CutCurve",
+            NodeBody::Values {
+                unit: ValueUnit::Normalized,
+                period: 4,
+                mode: ValueMode::Hold,
+                points: vec![ValuePoint {
+                    step: 0,
+                    value: 0.65,
+                }],
+            },
+        ));
+        p.nodes.push(Node::named(
+            7,
+            "Controlled",
+            NodeBody::Apply {
+                op: TransformOp::Control {
+                    target: "cutoff".into(),
+                },
+                bypassed: false,
+                main: 5,
+                side: vec![6],
+            },
+        ));
+        // Concat [Controlled (4), ScaleRun (4)] -> period 8.
+        p.nodes.push(Node::named(
+            8,
+            "ConcatNode",
+            NodeBody::Apply {
+                op: TransformOp::Concat,
+                bypassed: false,
+                main: 7,
+                side: vec![1],
+            },
+        ));
+
+        let mut lane = Lane::new(20, "Lead", 10);
+        lane.placements.push(Placement::new(100, 8, 0, 16));
+        p.lanes.push(lane);
+        p.validate().unwrap();
+
+        // Step 3 -> Concat chooses Controlled (7) at rem=3 -> BypTrans (3) -> Shift (3) -> Rev (2) -> Var (1) -> Base (1).
+        let trace = p.trace_step(20, 3, &[]).unwrap();
+        assert_eq!(trace.resolution, StepResolution::Sounded);
+        let stage_times: Vec<(&str, i64)> = trace
+            .stages
+            .iter()
+            .map(|s| (s.node_name.as_str(), s.stage_time))
+            .collect();
+        assert_eq!(
+            stage_times,
+            vec![
+                ("ScaleRun", 1),
+                ("VarRun", 1),
+                ("RevRun", 2),
+                ("ShiftRun", 3),
+                ("BypTrans", 3),
+                ("Controlled", 3),
+                ("ConcatNode", 3),
+            ]
+        );
+        // VarRun shows diff: input degree 2 (D4) -> output degree 7 (B4 = 71).
+        assert_eq!(
+            trace.stages[1].input.as_ref().unwrap().notes().unwrap()[0].pitch,
+            Pitch::degree(2)
+        );
+        assert_eq!(
+            trace.stages[1].output.notes().unwrap()[0].pitch,
+            Pitch::degree(7)
+        );
+        // BypTrans is marked bypassed and passes output unchanged.
+        assert!(trace.stages[4].bypassed);
+        assert_eq!(trace.stages[4].input, Some(trace.stages[4].output.clone()));
+        // Controlled attaches cutoff=0.65 in both side_inputs and output_events.
+        assert_eq!(trace.stages[5].side_inputs[0].role, "Control");
+        assert_eq!(trace.stages[5].side_inputs[0].value, NodeValue::Value(0.65));
+        assert_eq!(
+            trace.output_events[0].controls,
+            vec![("cutoff".to_string(), 0.65)]
+        );
+        assert_eq!(trace.sounding_notes[0].midi, 71); // B4
+
+        // Step 5 -> Concat chooses side[0] = ScaleRun (1) at rem=1 -> degree 2 (D4 = 62).
+        let trace5 = p.trace_step(20, 5, &[]).unwrap();
+        assert_eq!(trace5.stages.len(), 2);
+        assert_eq!(trace5.stages[0].node_name, "ScaleRun");
+        assert_eq!(trace5.stages[0].stage_time, 1);
+        assert_eq!(trace5.stages[1].node_name, "ConcatNode");
+        assert_eq!(trace5.sounding_notes[0].midi, 62);
+    }
+}

@@ -730,6 +730,7 @@ mod tests {
             overrides: Vec::new(),
             conductor: Default::default(),
             values: Vec::new(),
+            node_overrides: Vec::new(),
         });
 
         let mut app = App::new_in_memory(project, "mixed-meter-countin.json".into()).unwrap();

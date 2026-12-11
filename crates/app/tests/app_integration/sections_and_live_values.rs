@@ -919,3 +919,157 @@ fn section_jump_preserves_focused_pattern_deck_node_and_chain_rows_show_side_inp
         app.status()
     );
 }
+
+#[test]
+fn section_and_instance_node_overrides_apply_trace_and_undo_atomically() {
+    use cadence_core::material::{NodeOverrideScope, StepResolution};
+
+    let mut app = empty_app();
+    app.apply(Action::SetKey {
+        root_midi: 60,
+        scale: vec![0, 2, 4, 5, 7, 9, 11],
+    })
+    .unwrap();
+    app.apply(Action::SetBars { bars: 4 }).unwrap();
+    app.apply(Action::CreateRack {
+        name: "Pad".into(),
+        role: RackRole::Voice,
+        sound: Some(SoundChoice::Template(RackTemplate::Synth)),
+    })
+    .unwrap();
+    let rack_id = app.project().racks[0].id;
+    app.apply(Action::CreateLane {
+        name: "Pad".into(),
+        rack: rack_id,
+    })
+    .unwrap();
+    let lane_pad = app.project().lanes[0].id;
+    app.apply(Action::CreateLane {
+        name: "Arp".into(),
+        rack: rack_id,
+    })
+    .unwrap();
+    let lane_arp = app.project().lanes[1].id;
+
+    // Shared Chord Cell (degree 1) and alternative (degree 5), plus Transpose(+0) wrapper for Arp.
+    app.apply(Action::CreateNode {
+        name: Some("ChordCell".into()),
+        body: NodeBody::Notes {
+            length_steps: 4,
+            events: vec![NoteEvent::degree(0, 1).with_velocity(0.8).with_gate(1.0)],
+        },
+    })
+    .unwrap();
+    let chord_id = app.project().nodes.last().unwrap().id;
+
+    app.apply(Action::CreateNode {
+        name: Some("ChordAlt".into()),
+        body: NodeBody::Notes {
+            length_steps: 4,
+            events: vec![NoteEvent::degree(0, 5).with_velocity(0.8).with_gate(1.0)],
+        },
+    })
+    .unwrap();
+    let chord_alt_id = app.project().nodes.last().unwrap().id;
+
+    app.apply(Action::CreateNode {
+        name: Some("ChordOct".into()),
+        body: NodeBody::Apply {
+            op: TransformOp::Transpose { semitones: 12 },
+            bypassed: false,
+            main: chord_id,
+            side: Vec::new(),
+        },
+    })
+    .unwrap();
+    let arp_id = app.project().nodes.last().unwrap().id;
+
+    app.apply(Action::CreateSection {
+        name: "Build".into(),
+        start_step: 0,
+        length_steps: 32,
+    })
+    .unwrap();
+    let sec_id = app.project().sections[0].id;
+    app.apply(Action::PlaceSection {
+        section: sec_id,
+        start_step: 32,
+    })
+    .unwrap();
+    let inst_2 = app.project().instances[1].id;
+
+    app.apply(Action::PlaceNode {
+        lane: lane_pad,
+        node: chord_id,
+        start_step: 0,
+        length_steps: 64,
+        phase: PhaseMode::Song,
+        offset_steps: 0,
+        context: ContextMode::Follow,
+        voice: VoiceSlots::default(),
+    })
+    .unwrap();
+    app.apply(Action::PlaceNode {
+        lane: lane_arp,
+        node: arp_id,
+        start_step: 0,
+        length_steps: 64,
+        phase: PhaseMode::Song,
+        offset_steps: 0,
+        context: ContextMode::Follow,
+        voice: VoiceSlots::default(),
+    })
+    .unwrap();
+
+    // Override ChordCell -> ChordAlt only in Build II (`inst_2`).
+    app.apply(Action::SetInstanceNodeOverride {
+        instance: inst_2,
+        target: chord_id,
+        replacement: Some(chord_alt_id),
+    })
+    .unwrap();
+
+    let pad_b1 = app.project().trace_step(lane_pad, 0, &[]).unwrap();
+    let pad_b2 = app.project().trace_step(lane_pad, 32, &[]).unwrap();
+    let arp_b2 = app.project().trace_step(lane_arp, 32, &[]).unwrap();
+    assert_eq!(pad_b1.resolution, StepResolution::Sounded);
+    assert_eq!(pad_b2.resolution, StepResolution::Sounded);
+    assert_eq!(arp_b2.resolution, StepResolution::Sounded);
+    assert_eq!(pad_b1.sounding_notes[0].midi, 60); // C4
+    assert_eq!(pad_b2.sounding_notes[0].midi, 67); // G4
+    assert_eq!(arp_b2.sounding_notes[0].midi, 79); // G5 (+12st on overridden ChordCell)
+    assert_eq!(
+        arp_b2.stages[0].override_scope,
+        Some(NodeOverrideScope::Instance(inst_2))
+    );
+
+    // Undo restores Build II back to shared ChordCell cleanly.
+    app.apply(Action::Undo).unwrap();
+    let pad_b2_undone = app.project().trace_step(lane_pad, 32, &[]).unwrap();
+    assert_eq!(pad_b2_undone.sounding_notes[0].midi, 60);
+    assert_eq!(pad_b2_undone.stages[0].override_scope, None);
+
+    // Section-wide override applies to BOTH Build I and Build II.
+    app.apply(Action::SetSectionNodeOverride {
+        section: sec_id,
+        target: chord_id,
+        replacement: Some(chord_alt_id),
+    })
+    .unwrap();
+    assert_eq!(
+        app.project()
+            .trace_step(lane_pad, 0, &[])
+            .unwrap()
+            .sounding_notes[0]
+            .midi,
+        67
+    );
+    assert_eq!(
+        app.project()
+            .trace_step(lane_arp, 32, &[])
+            .unwrap()
+            .sounding_notes[0]
+            .midi,
+        79
+    );
+}

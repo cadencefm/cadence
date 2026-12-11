@@ -1541,6 +1541,82 @@ impl App {
         }
     }
 
+    pub(super) fn apply_set_section_node_override(
+        &mut self,
+        section_id: Id,
+        target: Id,
+        replacement: Option<Id>,
+    ) -> Result<Outcome> {
+        let project = self.doc.project();
+        let sec_name = project
+            .section(section_id)
+            .context("Section missing")?
+            .name
+            .clone();
+        let target_name = project
+            .node(target)
+            .context("Target node missing")?
+            .display_name();
+        let label = match replacement {
+            Some(rep) => {
+                let rep_name = project
+                    .node(rep)
+                    .context("Replacement node missing")?
+                    .display_name();
+                format!("{sec_name} · {target_name} → {rep_name}")
+            }
+            None => format!("Cleared {sec_name} · {target_name} override"),
+        };
+        self.commit(
+            vec![Edit::SetSectionNodeOverride {
+                section: section_id,
+                target,
+                replacement,
+            }],
+            label,
+        )
+    }
+
+    pub(super) fn apply_set_instance_node_override(
+        &mut self,
+        instance_id: Id,
+        target: Id,
+        replacement: Option<Id>,
+    ) -> Result<Outcome> {
+        let project = self.doc.project();
+        let instance = project
+            .instances
+            .iter()
+            .find(|i| i.id == instance_id)
+            .context("Section instance missing")?;
+        let sec_name = project
+            .section(instance.section)
+            .map_or("Section", |s| s.name.as_str())
+            .to_string();
+        let target_name = project
+            .node(target)
+            .context("Target node missing")?
+            .display_name();
+        let label = match replacement {
+            Some(rep) => {
+                let rep_name = project
+                    .node(rep)
+                    .context("Replacement node missing")?
+                    .display_name();
+                format!("This {sec_name} · {target_name} → {rep_name}")
+            }
+            None => format!("Cleared this {sec_name} · {target_name} override"),
+        };
+        self.commit(
+            vec![Edit::SetInstanceNodeOverride {
+                instance: instance_id,
+                target,
+                replacement,
+            }],
+            label,
+        )
+    }
+
     pub(super) fn apply_loop_section(&mut self, section_id: Id) -> Result<Outcome> {
         let name = self
             .doc

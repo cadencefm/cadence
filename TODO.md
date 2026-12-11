@@ -9,7 +9,6 @@
 
 ```text
 Stage 2 (Core Domain & Unified Racks — ARCHITECTURE.md Systems 1, 2, 6)
-  ├── 2C. Scoped Material node_overrides & Pure Stage Provenance (trace_step / Compare)
   └── 2D. Universal EntityRef & ParamRef / ParamSpec Metadata SPOT
 
 Stage 3 (Edge serde Quarantine, Controller Decomposition & Pure Rust Ops — ARCHITECTURE.md Systems 3, 4, 6)
@@ -31,10 +30,6 @@ Stage 5 (Cross-Tile Capabilities & User Documentation)
 
 ## Stage 2 — Core Domain & Unified Racks (`ARCHITECTURE.md` Systems 1, 2, 6)
 
-### 2C. Scoped Material `node_overrides` & Pure Stage Provenance (`trace_step`)
-- [ ] **Add visit/section-scoped `node_overrides` (`Section` & `SectionInstance`):** Thread `node_overrides: Vec<(NodeId, NodeId)>` through `EvalContext` (with cycle validation and reference pruning on commit) so editing a shared upstream node under **`This visit`** or **`Shared section`** reaches every consuming branch inside that visit (`Lush Pad` + `Arp Shimmer`) without cloning downstream transform chains.
-- [ ] **Add pure stage-level evaluation trace (`trace_step`):** Expose a stateless read-only evaluator query returning per-stage input/output previews and sheet-resolution provenance (`Sounded`, `MaterialRest`, `ExplicitSilence`) at any `(visit, lane, step)` to drive Material Rack's `Trace step`, `INPUT → OUTPUT` stage diff, and Score `Compare`.
-
 ### 2D. Universal `EntityRef` & `ParamRef` / `ParamSpec` Metadata SPOT
 - [ ] **Consolidate addressing and parameter metadata:** Unify `ParamAddress` (including its 12 parallel match ladders in `crates/app/src/param_ops.rs` and `crates/app/src/links_ui.rs:220`), `ControlTarget`, `ValueInputTarget`, and `param_ops.rs:83` `TransformOp::Control` DFS onto one closed `EntityRef` + `ParamRef`/`ParamSpec` descriptor table (bounds, taper, unit, parse, format, compact dial format, normalize, nudge, reset, capabilities); remove thin BPM constant aliases (`material/types.rs:46` `TEMPO_BPM`, `config.rs:23-24` `MIN/MAX_DEFAULT_BPM`), and review held-key undo coalescing on discrete cyclers (`PlacementContext`, `SectionTimeSignature`, `PlacementPhase` in `controls.rs:1904-1924,2112-2156`).
 - [ ] **Eliminate scattered duplicate parsers:** Collapse all 5 MIDI note parsers (`drafts/form.rs:731`, `zones/edit.rs:17`, `bounce.rs:121`, `value_editor.rs:1713,1770`) and duplicate BPM/percent/voice-slot parsers (`value_editor.rs:1657,1745`, `drafts/form.rs:624,698`, `drafts/plan.rs:78`) onto `ParamSpec::parse`, and consolidate sample-rate / portable-sample-locator helpers (`view/effect.rs:238` vs `visuals.rs:177`, `browser.rs:580` vs `apply/rack.rs:303`, `midi/record.rs:198`).
@@ -52,7 +47,7 @@ Stage 5 (Cross-Tile Capabilities & User Documentation)
 - [ ] **Decompose `App` into privately encapsulated sub-controllers:** Move fields and impl blocks out of the monolithic `App` struct into cohesive owners (`Document`, `LiveSession` with unified `Audition` state machine, `CaptureSession`, `Workspace`, `OverlayStack`, `AssetCatalog`).
 - [ ] **Consolidate onto the 5 primary self-contained Lenses (`Score`, `Material Rack`, `Sound Rack`, `Mixer`, `Map`):**
   - Move per-Lens cursor, scroll, zoom, tab, edit scope, and selection state onto each Lens instance exposing a uniform `FocusContext` / `HoverContext` (`visit`, `lane`, `entity`, `param`, `step`, `musical_scope`) driving `Follow`/`Pin` and `Uses N` cross-highlighting.
-  - Replace the multi-panel `Pattern` deck (competing `MATERIAL` tree rail + upstream strip + transform bar), the standalone `Object`/`Placement`/`Lane` Inspector, and `Conductor Orbit` with **Score** (+ inline `Placement` bar + `Compare`) and **Material Rack** (`Panel | Patchbay`, clickable stage strip + full-width stage editor + `Side Inputs` + `Trace step` + `Edit scope` + `Placement Out`).
+  - Replace the multi-panel `Pattern` deck (competing `MATERIAL` tree rail + upstream strip + transform bar), the standalone `Object`/`Placement`/`Lane` Inspector, and `Conductor Orbit` with **Score** (+ inline `Placement` bar + `Compare`) and **Material Rack** (`Panel | Patchbay`, clickable stage strip + full-width stage editor + `Side Inputs` + `Trace step` + `Edit scope` + `Placement Out`); retire or re-base `arrangement_view.rs:620-806` (`SourceTracer` duplicating temporal step mapping in `definition_context()`) onto `Project::trace_step` / `trace_node_chain` and update `controls.rs:1380,1546`, `view/composition.rs:433,502,889`, and `editing.rs:510` to pass active `NodeOverrideScope` to `Project::inheritance_in`.
   - Keep Sound Rack's `[PINS Quick]` curated Macro Circuit tab + clickable module chips opening full-width module editors below (with Material Rack sharing the clickable stage-chip strip + full-width stage editor grammar without needing a `PINS Quick` tab).
 - [ ] **Audit & prune obsolete modal wizards in `drafts/` & `picker.rs` (~10k LOC):** Delete dead/inflated multi-pane creation wizards superseded by zero-modal creation and migrate remaining justified multi-field sheets (`Bounce`, `Record`, `SavePreset`, `FreezeNode`, advanced `Authoring`) onto `PropertySheet`.
 

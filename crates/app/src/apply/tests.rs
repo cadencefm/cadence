@@ -156,6 +156,16 @@ fn typed_actions_round_trip_through_json_without_loss() {
             address: ParamAddress::Macro { index: 2 },
             value: None,
         },
+        Action::SetSectionNodeOverride {
+            section: 11,
+            target: 1,
+            replacement: Some(2),
+        },
+        Action::SetInstanceNodeOverride {
+            instance: 20,
+            target: 1,
+            replacement: None,
+        },
         Action::SetMidiProfile {
             profile: "minilab3_daw".into(),
         },

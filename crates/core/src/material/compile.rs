@@ -248,63 +248,77 @@ impl Project {
             roots.sort_unstable();
             roots.dedup();
 
-            for root in roots {
-                let mut seen_nodes = HashSet::new();
-                let mut pending = vec![root];
-                let mut resolved_targets: Vec<InstrumentParam> = Vec::new();
-                while let Some(node_id) = pending.pop() {
-                    if !seen_nodes.insert(node_id) {
-                        continue;
-                    }
-                    let Some(node) = self.node(node_id) else {
-                        continue;
-                    };
-                    match &node.body {
-                        NodeBody::Apply {
-                            op,
-                            bypassed,
-                            main,
-                            side,
-                        } => {
-                            if *bypassed && op.can_bypass() {
-                                pending.push(*main);
-                                continue;
-                            }
-                            if let TransformOp::Control { target } = op {
-                                match resolve_control_for_rack(target, voice) {
-                                    Ok(param) => {
-                                        if resolved_targets.contains(&param) {
-                                            let resolved = param.short_label();
-                                            let message = format!(
+            let mut scopes: Vec<Option<super::NodeOverrideScope>> = vec![None];
+            for sec in &self.sections {
+                if !sec.node_overrides.is_empty() {
+                    scopes.push(Some(super::NodeOverrideScope::Section(sec.id)));
+                }
+            }
+            for inst in &self.instances {
+                if !inst.node_overrides.is_empty() {
+                    scopes.push(Some(super::NodeOverrideScope::Instance(inst.id)));
+                }
+            }
+
+            for scope in scopes {
+                for &root in &roots {
+                    let mut seen_nodes = HashSet::new();
+                    let mut pending = vec![root];
+                    let mut resolved_targets: Vec<InstrumentParam> = Vec::new();
+                    while let Some(raw_id) = pending.pop() {
+                        let (node_id, _) = self.resolve_node_override(scope, raw_id);
+                        if !seen_nodes.insert(node_id) {
+                            continue;
+                        }
+                        let Some(node) = self.node(node_id) else {
+                            continue;
+                        };
+                        match &node.body {
+                            NodeBody::Apply {
+                                op,
+                                bypassed,
+                                main,
+                                side,
+                            } => {
+                                if *bypassed && op.can_bypass() {
+                                    pending.push(*main);
+                                    continue;
+                                }
+                                if let TransformOp::Control { target } = op {
+                                    match resolve_control_for_rack(target, voice) {
+                                        Ok(param) => {
+                                            if resolved_targets.contains(&param) {
+                                                let resolved = param.short_label();
+                                                let message = format!(
                                                 "Lane '{}' node '{}' control '{}' resolves to the same target ({resolved}) as another control in the chain",
                                                 lane.name,
                                                 node.display_name(),
                                                 target,
                                             );
-                                            push_unique_warning(
-                                                &mut warnings,
-                                                ControlWarning {
-                                                    lane_id: lane.id,
-                                                    lane_name: lane.name.clone(),
-                                                    node_id: Some(node.id),
-                                                    node_name: Some(node.display_name()),
-                                                    rack_id: rack.id,
-                                                    rack_name: rack.name.clone(),
-                                                    target: Some(target.clone()),
-                                                    kind: ControlWarningKind::DuplicateTarget {
-                                                        resolved: resolved.to_string(),
+                                                push_unique_warning(
+                                                    &mut warnings,
+                                                    ControlWarning {
+                                                        lane_id: lane.id,
+                                                        lane_name: lane.name.clone(),
+                                                        node_id: Some(node.id),
+                                                        node_name: Some(node.display_name()),
+                                                        rack_id: rack.id,
+                                                        rack_name: rack.name.clone(),
+                                                        target: Some(target.clone()),
+                                                        kind: ControlWarningKind::DuplicateTarget {
+                                                            resolved: resolved.to_string(),
+                                                        },
+                                                        message,
                                                     },
-                                                    message,
-                                                },
-                                            );
-                                        } else {
-                                            resolved_targets.push(param);
-                                            if resolved_targets.len() > MAX_LINKS {
-                                                let message = format!(
+                                                );
+                                            } else {
+                                                resolved_targets.push(param);
+                                                if resolved_targets.len() > MAX_LINKS {
+                                                    let message = format!(
                                                     "Lane '{}' chain exceeds maximum of {MAX_LINKS} per-note controls",
                                                     lane.name
                                                 );
-                                                push_unique_warning(
+                                                    push_unique_warning(
                                                     &mut warnings,
                                                     ControlWarning {
                                                         lane_id: lane.id,
@@ -320,34 +334,34 @@ impl Project {
                                                         message,
                                                     },
                                                 );
+                                                }
                                             }
                                         }
-                                    }
-                                    Err(ControlResolveError::NotFound) => {
-                                        let message = format!(
+                                        Err(ControlResolveError::NotFound) => {
+                                            let message = format!(
                                             "Lane '{}' node '{}' control '{}' does not match any automatable parameter on '{}'",
                                             lane.name,
                                             node.display_name(),
                                             target,
                                             rack.name
                                         );
-                                        push_unique_warning(
-                                            &mut warnings,
-                                            ControlWarning {
-                                                lane_id: lane.id,
-                                                lane_name: lane.name.clone(),
-                                                node_id: Some(node.id),
-                                                node_name: Some(node.display_name()),
-                                                rack_id: rack.id,
-                                                rack_name: rack.name.clone(),
-                                                target: Some(target.clone()),
-                                                kind: ControlWarningKind::Unresolved,
-                                                message,
-                                            },
-                                        );
-                                    }
-                                    Err(ControlResolveError::Ambiguous(matches)) => {
-                                        let message = format!(
+                                            push_unique_warning(
+                                                &mut warnings,
+                                                ControlWarning {
+                                                    lane_id: lane.id,
+                                                    lane_name: lane.name.clone(),
+                                                    node_id: Some(node.id),
+                                                    node_name: Some(node.display_name()),
+                                                    rack_id: rack.id,
+                                                    rack_name: rack.name.clone(),
+                                                    target: Some(target.clone()),
+                                                    kind: ControlWarningKind::Unresolved,
+                                                    message,
+                                                },
+                                            );
+                                        }
+                                        Err(ControlResolveError::Ambiguous(matches)) => {
+                                            let message = format!(
                                             "Lane '{}' node '{}' control '{}' is ambiguous on '{}' (matches: {})",
                                             lane.name,
                                             node.display_name(),
@@ -355,37 +369,38 @@ impl Project {
                                             rack.name,
                                             matches.join(", ")
                                         );
-                                        push_unique_warning(
-                                            &mut warnings,
-                                            ControlWarning {
-                                                lane_id: lane.id,
-                                                lane_name: lane.name.clone(),
-                                                node_id: Some(node.id),
-                                                node_name: Some(node.display_name()),
-                                                rack_id: rack.id,
-                                                rack_name: rack.name.clone(),
-                                                target: Some(target.clone()),
-                                                kind: ControlWarningKind::Ambiguous { matches },
-                                                message,
-                                            },
-                                        );
+                                            push_unique_warning(
+                                                &mut warnings,
+                                                ControlWarning {
+                                                    lane_id: lane.id,
+                                                    lane_name: lane.name.clone(),
+                                                    node_id: Some(node.id),
+                                                    node_name: Some(node.display_name()),
+                                                    rack_id: rack.id,
+                                                    rack_name: rack.name.clone(),
+                                                    target: Some(target.clone()),
+                                                    kind: ControlWarningKind::Ambiguous { matches },
+                                                    message,
+                                                },
+                                            );
+                                        }
                                     }
                                 }
+                                pending.push(*main);
+                                if matches!(
+                                    op,
+                                    TransformOp::Every { .. }
+                                        | TransformOp::Concat
+                                        | TransformOp::Stack
+                                ) {
+                                    pending.extend_from_slice(side);
+                                }
                             }
-                            pending.push(*main);
-                            if matches!(
-                                op,
-                                TransformOp::Every { .. }
-                                    | TransformOp::Concat
-                                    | TransformOp::Stack
-                            ) {
-                                pending.extend_from_slice(side);
+                            NodeBody::Variation { base, .. } => {
+                                pending.push(*base);
                             }
+                            _ => {}
                         }
-                        NodeBody::Variation { base, .. } => {
-                            pending.push(*base);
-                        }
-                        _ => {}
                     }
                 }
             }
@@ -452,7 +467,6 @@ impl Project {
                 let Some(place) = played.as_play() else {
                     continue;
                 };
-                let inherits = self.inheritance(place.node);
                 let owner = played.instance;
                 for song_step in played.from..played.until {
                     sounding.clear();
@@ -462,7 +476,6 @@ impl Project {
                         place.context,
                         Some(place.id),
                         &place.voice,
-                        inherits,
                         song_step % 2 == 1,
                         placement_step_source(place, owner, song_step),
                         // The step before carries late events over only when it is heard.
@@ -584,14 +597,20 @@ impl Project {
         context: ContextMode,
         placement_id: Option<Id>,
         placement_voice: &VoiceSlots,
-        inherits: Inheritance,
         odd: bool,
         now: StepSource<'_>,
         before: Option<StepSource<'_>>,
         live_values: &'a [(ParamAddress, f32)],
         out: &mut Vec<Sounding<'a>>,
     ) -> Result<()> {
-        let feel_at = |src: StepSource<'_>| -> f64 {
+        let inherits_at = |src: StepSource<'_>| -> Inheritance {
+            let scope = src.song_step.and_then(|song_step| {
+                let anchor = self.conductor_owner(song_step, context, src.owner);
+                self.override_scope_for(anchor)
+            });
+            self.inheritance_in(node, scope)
+        };
+        let feel_at = |src: StepSource<'_>, inherits: Inheritance| -> f64 {
             let Some(song_step) = src.song_step else {
                 return 0.0;
             };
@@ -607,7 +626,8 @@ impl Project {
             ))
         };
         if odd {
-            let feel = feel_at(now);
+            let now_inherits = inherits_at(now);
+            let feel = feel_at(now, now_inherits);
             if feel <= 0.0 {
                 return self.chain_events(
                     lane,
@@ -615,7 +635,7 @@ impl Project {
                     context,
                     placement_id,
                     placement_voice,
-                    inherits,
+                    now_inherits,
                     now,
                     live_values,
                     out,
@@ -628,7 +648,7 @@ impl Project {
                 context,
                 placement_id,
                 placement_voice,
-                inherits,
+                now_inherits,
                 now,
                 live_values,
                 out,
@@ -647,7 +667,8 @@ impl Project {
             out.truncate(kept);
         } else {
             if let Some(before) = before {
-                let prev_feel = feel_at(before);
+                let prev_inherits = inherits_at(before);
+                let prev_feel = feel_at(before, prev_inherits);
                 if prev_feel > 0.0 {
                     let start = out.len();
                     self.chain_events(
@@ -656,7 +677,7 @@ impl Project {
                         context,
                         placement_id,
                         placement_voice,
-                        inherits,
+                        prev_inherits,
                         before,
                         live_values,
                         out,
@@ -675,13 +696,14 @@ impl Project {
                     out.truncate(kept);
                 }
             }
+            let now_inherits = inherits_at(now);
             self.chain_events(
                 lane,
                 node,
                 context,
                 placement_id,
                 placement_voice,
-                inherits,
+                now_inherits,
                 now,
                 live_values,
                 out,
@@ -719,7 +741,6 @@ impl Project {
             context,
             None,
             placement_voice,
-            self.inheritance(node),
             song_step % 2 == 1,
             source(song_step, time),
             song_step
@@ -749,7 +770,6 @@ impl Project {
         live_values: &[(ParamAddress, f32)],
         out: &mut Vec<SoundingNote>,
     ) -> Result<()> {
-        let inherits = self.inheritance(placement.node);
         let mut sounding = Vec::with_capacity(4);
         self.sounding_events(
             lane,
@@ -757,7 +777,6 @@ impl Project {
             placement.context,
             Some(placement.id),
             &placement.voice,
-            inherits,
             song_step % 2 == 1,
             placement_step_source(placement, owner, song_step),
             (song_step > audible_from)
@@ -857,7 +876,7 @@ impl Project {
     }
 }
 
-fn placement_step_source<'a>(
+pub(super) fn placement_step_source<'a>(
     place: &'a Placement,
     owner: Option<InstanceAt>,
     at_step: u32,
@@ -877,7 +896,7 @@ fn placement_step_source<'a>(
     }
 }
 
-fn push_sounding_notes(sounding: Vec<Sounding<'_>>, out: &mut Vec<SoundingNote>) {
+pub(super) fn push_sounding_notes(sounding: Vec<Sounding<'_>>, out: &mut Vec<SoundingNote>) {
     out.reserve(sounding.len());
     for event in sounding {
         let local_exception = event.local_exception;

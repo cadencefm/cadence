@@ -106,21 +106,36 @@ impl Project {
         }
     }
 
+    fn prune_node_override_targets(&mut self, mut remove_target: impl FnMut(Id) -> bool) {
+        for sec in &mut self.sections {
+            sec.node_overrides
+                .retain(|(target, _)| !remove_target(*target));
+        }
+        for inst in &mut self.instances {
+            inst.node_overrides
+                .retain(|(target, _)| !remove_target(*target));
+        }
+    }
+
     fn gc_unnamed_nodes_collecting(&mut self) -> Vec<Id> {
         let mut removed = Vec::new();
         loop {
             let counts = self.pointer_counts();
             let before = self.nodes.len();
+            let mut batch = Vec::new();
             self.nodes.retain(|node| {
                 let keep = node.is_named() || counts.get(&node.id).copied().unwrap_or(0) > 0;
                 if !keep {
-                    removed.push(node.id);
+                    batch.push(node.id);
                 }
                 keep
             });
             if self.nodes.len() == before {
                 break;
             }
+            let dead: HashSet<Id> = batch.iter().copied().collect();
+            self.prune_node_override_targets(|target| dead.contains(&target));
+            removed.extend(batch);
         }
         removed
     }
@@ -305,6 +320,7 @@ impl Project {
             }
             Edit::RemoveNode { id } => {
                 remove(&mut self.nodes, *id, |n| n.id, "Node")?;
+                self.prune_node_override_targets(|target| target == *id);
                 self.prune_address_refs(
                     |addr| matches!(addr, ParamAddress::Node { node, .. } if node == *id),
                 );
@@ -1023,6 +1039,32 @@ impl Project {
                 inst.values.retain(|(addr, _)| addr != address);
                 if let Some(v) = value {
                     inst.values.push((*address, *v));
+                }
+            }
+            Edit::SetSectionNodeOverride {
+                section,
+                target,
+                replacement,
+            } => {
+                let sec = self
+                    .section_mut(*section)
+                    .with_context(|| format!("Section #{section} does not exist"))?;
+                sec.node_overrides.retain(|(t, _)| t != target);
+                if let Some(rep) = replacement {
+                    sec.node_overrides.push((*target, *rep));
+                }
+            }
+            Edit::SetInstanceNodeOverride {
+                instance,
+                target,
+                replacement,
+            } => {
+                let inst = self
+                    .instance_mut(*instance)
+                    .with_context(|| format!("Section instance #{instance} does not exist"))?;
+                inst.node_overrides.retain(|(t, _)| t != target);
+                if let Some(rep) = replacement {
+                    inst.node_overrides.push((*target, *rep));
                 }
             }
             Edit::AddEffect {

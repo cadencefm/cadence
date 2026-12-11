@@ -403,6 +403,8 @@ fn project_clock_to_target(
     out: &mut Vec<f64>,
 ) -> Result<()> {
     ensure!(depth < MAX_DEPTH, "Playback projection exceeds node depth");
+    let scope = song_step.and_then(|s| project.override_scope_at(s));
+    let (from, _) = project.resolve_node_override(scope, from);
     if from == target {
         if !out.iter().any(|&existing| (existing - time).abs() < 1e-9) {
             out.push(time);
@@ -462,11 +464,12 @@ fn project_clock_to_target(
             main,
             ..
         } => {
-            let p = project.node_period(*main)?;
+            let p = project.node_period_in(*main, scope)?;
             let is_ramp = matches!(
-                project.node_type(*main)?,
+                project.node_type_in(*main, scope)?,
                 crate::material::NodeType::Values(_)
-            ) && project.value_mode(*main)? == crate::params::ValueMode::Ramp;
+            ) && project.value_mode_in(*main, scope)?
+                == crate::params::ValueMode::Ramp;
             let rev_time = crate::material::eval::reverse_time_f64(time, p, is_ramp);
             project_clock_to_target(
                 project,
@@ -503,9 +506,13 @@ fn project_clock_to_target(
             ..
         } => {
             let chosen = match side.first().copied() {
-                Some(alt) => {
-                    project.resolve_every_target(*interval, *main, alt, time.floor() as i64)?
-                }
+                Some(alt) => project.resolve_every_target_in(
+                    scope,
+                    *interval,
+                    *main,
+                    alt,
+                    time.floor() as i64,
+                )?,
                 None => *main,
             };
             project_clock_to_target(
@@ -525,7 +532,7 @@ fn project_clock_to_target(
             side,
             ..
         } => {
-            let (chosen, rem) = project.resolve_concat_time(*main, side, time)?;
+            let (chosen, rem) = project.resolve_concat_time_in(scope, *main, side, time)?;
             project_clock_to_target(
                 project,
                 chosen,
@@ -564,6 +571,16 @@ pub fn consuming_nodes(project: &Project, selected: Id) -> HashSet<Id> {
     for node in &project.nodes {
         for source in node.body.sources() {
             consumers.entry(source).or_default().push(node.id);
+        }
+    }
+    for section in &project.sections {
+        for &(target, replacement) in &section.node_overrides {
+            consumers.entry(replacement).or_default().push(target);
+        }
+    }
+    for instance in &project.instances {
+        for &(target, replacement) in &instance.node_overrides {
+            consumers.entry(replacement).or_default().push(target);
         }
     }
     let mut roots = HashSet::from([selected]);

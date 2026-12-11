@@ -1,10 +1,10 @@
 //! Project structural validation, node type/period signature checks, and dependency queries.
 
 use super::{
-    ArpMode, ConductorSlots, ContextMode, Id, Item, Lane, LiveFlags, NodeBody, NodeType, PhaseMode,
-    Project, TransformOp, ValueUnit, VoiceSlots, ARP_RATE, CHANCE_PROBABILITY, DEGREE_OFFSET,
-    EVERY_INTERVAL, MAX_BARS, MAX_DEPTH, MAX_DERIVED_OFFSET, MAX_GLOBAL_MODULATIONS, MAX_LANES,
-    MAX_LITERAL_STEPS, MAX_NODES, MAX_PLACEMENTS, MAX_PROJECT_MACROS, MAX_SECTIONS,
+    ArpMode, ConductorSlots, ContextMode, Id, Item, Lane, LiveFlags, NodeBody, NodeOverrideScope,
+    NodeType, PhaseMode, Project, TransformOp, ValueUnit, VoiceSlots, ARP_RATE, CHANCE_PROBABILITY,
+    DEGREE_OFFSET, EVERY_INTERVAL, MAX_BARS, MAX_DEPTH, MAX_DERIVED_OFFSET, MAX_GLOBAL_MODULATIONS,
+    MAX_LANES, MAX_LITERAL_STEPS, MAX_NODES, MAX_PLACEMENTS, MAX_PROJECT_MACROS, MAX_SECTIONS,
     MAX_SECTION_INSTANCES, MAX_STEPS_PER_BAR, RATCHET_COUNT, SHIFT_STEPS, SWING_AMOUNT,
     TIME_SCALE_FACTOR, TRANSPOSE_SEMITONES, VELOCITY_SCALE, VERSION,
 };
@@ -357,9 +357,10 @@ impl Project {
         flags.solo_racks.retain(|id| self.rack(*id).is_some());
     }
 
-    pub(super) fn signature(
+    pub(super) fn signature_in(
         &self,
         id: Id,
+        scope: Option<NodeOverrideScope>,
         depth: usize,
         visiting: &mut HashSet<Id>,
         memo: &mut HashMap<(Id, usize), (NodeType, u64)>,
@@ -374,6 +375,17 @@ impl Project {
             return Ok(*result);
         }
         ensure!(visiting.insert(id), "Node dependency cycle at {id}");
+        if let Some((replacement, _)) = self.direct_node_override(scope, id) {
+            ensure!(
+                visiting.len() <= MAX_DEPTH,
+                "Node override chain exceeds {MAX_DEPTH}"
+            );
+            let result = self.signature_in(replacement, scope, depth, visiting, memo);
+            visiting.remove(&id);
+            let result = result?;
+            memo.insert((id, depth), result);
+            return Ok(result);
+        }
         let node = self
             .node(id)
             .with_context(|| format!("Missing node {id}"))?;
@@ -396,7 +408,8 @@ impl Project {
             }
             NodeBody::Euclidean { steps, .. } => (NodeType::Rhythm, u64::from(*steps)),
             NodeBody::Variation { base, changes } => {
-                let (kind, base_period) = self.signature(*base, depth + 1, visiting, memo)?;
+                let (kind, base_period) =
+                    self.signature_in(*base, scope, depth + 1, visiting, memo)?;
                 ensure!(
                     kind == NodeType::Notes,
                     "Variation base must be a Notes node"
@@ -423,7 +436,8 @@ impl Project {
                     "Transform '{}' cannot be bypassed",
                     op.label()
                 );
-                let (main_type, main_period) = self.signature(*main, depth + 1, visiting, memo)?;
+                let (main_type, main_period) =
+                    self.signature_in(*main, scope, depth + 1, visiting, memo)?;
                 match op {
                     TransformOp::Follow => {
                         ensure!(
@@ -431,7 +445,7 @@ impl Project {
                             "Follow requires exactly one degree curve side input"
                         );
                         let (side_type, side_period) =
-                            self.signature(side[0], depth + 1, visiting, memo)?;
+                            self.signature_in(side[0], scope, depth + 1, visiting, memo)?;
                         ensure!(
                             main_type == NodeType::Notes
                                 && side_type == NodeType::Values(ValueUnit::Degrees),
@@ -450,7 +464,7 @@ impl Project {
                             "Mask requires exactly one Rhythm or Notes side input"
                         );
                         let (side_type, side_period) =
-                            self.signature(side[0], depth + 1, visiting, memo)?;
+                            self.signature_in(side[0], scope, depth + 1, visiting, memo)?;
                         ensure!(
                             main_type == NodeType::Notes
                                 && matches!(side_type, NodeType::Rhythm | NodeType::Notes),
@@ -482,14 +496,16 @@ impl Project {
                             "Shape requires 1 or 2 normalized Values side inputs"
                         );
                         ensure!(main_type == NodeType::Notes, "Shape requires Notes");
-                        let (kv, pv) = self.signature(side[0], depth + 1, visiting, memo)?;
+                        let (kv, pv) =
+                            self.signature_in(side[0], scope, depth + 1, visiting, memo)?;
                         ensure!(
                             kv == NodeType::Values(ValueUnit::Normalized),
                             "Shape velocity input must be normalized Values"
                         );
                         let mut period = lcm(main_period, pv)?;
                         if let Some(&gate_id) = side.get(1) {
-                            let (kg, pg) = self.signature(gate_id, depth + 1, visiting, memo)?;
+                            let (kg, pg) =
+                                self.signature_in(gate_id, scope, depth + 1, visiting, memo)?;
                             ensure!(
                                 kg == NodeType::Values(ValueUnit::Normalized),
                                 "Shape gate input must be normalized Values"
@@ -505,7 +521,8 @@ impl Project {
                             "Control requires exactly one normalized Values side input"
                         );
                         ensure!(main_type == NodeType::Notes, "Control requires Notes");
-                        let (kc, pc) = self.signature(side[0], depth + 1, visiting, memo)?;
+                        let (kc, pc) =
+                            self.signature_in(side[0], scope, depth + 1, visiting, memo)?;
                         ensure!(
                             kc == NodeType::Values(ValueUnit::Normalized),
                             "Control side input must be normalized Values"
@@ -523,7 +540,7 @@ impl Project {
                             "Notes from values requires one Rhythm or Notes side input"
                         );
                         let (side_type, side_period) =
-                            self.signature(side[0], depth + 1, visiting, memo)?;
+                            self.signature_in(side[0], scope, depth + 1, visiting, memo)?;
                         ensure!(
                             main_type == NodeType::Values(ValueUnit::Degrees)
                                 && matches!(side_type, NodeType::Rhythm | NodeType::Notes),
@@ -565,7 +582,8 @@ impl Project {
                             side.len() == 1,
                             "Every requires exactly one alternative side input"
                         );
-                        let (kb, pb) = self.signature(side[0], depth + 1, visiting, memo)?;
+                        let (kb, pb) =
+                            self.signature_in(side[0], scope, depth + 1, visiting, memo)?;
                         ensure!(
                             main_type == kb,
                             "Every requires main and alternative inputs of the same type"
@@ -582,7 +600,7 @@ impl Project {
                         );
                         let mut total = main_period;
                         for &s in side {
-                            let (k, p) = self.signature(s, depth + 1, visiting, memo)?;
+                            let (k, p) = self.signature_in(s, scope, depth + 1, visiting, memo)?;
                             ensure!(k == main_type, "Concat inputs must share the same type");
                             total = total.checked_add(p).context("Concat period overflow")?;
                         }
@@ -599,7 +617,7 @@ impl Project {
                         );
                         let mut period = main_period;
                         for &s in side {
-                            let (k, p) = self.signature(s, depth + 1, visiting, memo)?;
+                            let (k, p) = self.signature_in(s, scope, depth + 1, visiting, memo)?;
                             ensure!(k == main_type, "Stack inputs must share the same type");
                             period = lcm(period, p)?;
                         }
@@ -891,28 +909,28 @@ impl Project {
             )?;
         }
 
-        // Validate sections: length, conductor slots, pinned values, and sheet items.
+        // Validate sections: length, conductor slots, pinned values, node overrides, and sheet items.
         for section in &self.sections {
+            let owner = format!("section '{}'", section.name);
             ensure!(
                 section.length_steps > 0 && section.length_steps <= self.arrangement_steps() as u32,
                 "Section '{}' length must be 1..={} steps",
                 section.name,
                 self.arrangement_steps()
             );
-            self.validate_conductor_slots(
-                &section.conductor,
-                &format!("section '{}'", section.name),
-            )?;
-            self.validate_pinned_values(&section.values, &format!("section '{}'", section.name))?;
-            self.valid_sheet_items(
-                &section.items,
-                &format!("section '{}'", section.name),
-                &instance_ids,
-                &mut placement_ids,
-            )?;
+            self.validate_conductor_slots(&section.conductor, &owner)?;
+            self.validate_pinned_values(&section.values, &owner)?;
+            if !section.node_overrides.is_empty() {
+                self.validate_node_overrides(
+                    &section.node_overrides,
+                    NodeOverrideScope::Section(section.id),
+                    &owner,
+                )?;
+            }
+            self.valid_sheet_items(&section.items, &owner, &instance_ids, &mut placement_ids)?;
         }
 
-        // Validate section instances: conductor slots, pinned values, and item overrides.
+        // Validate section instances: conductor slots, pinned values, node overrides, and item overrides.
         let bar_map = self.bar_map();
         for instance in &self.instances {
             let Some(section) = self.section(instance.section) else {
@@ -925,6 +943,13 @@ impl Project {
             );
             self.validate_conductor_slots(&instance.conductor, &owner)?;
             self.validate_pinned_values(&instance.values, &owner)?;
+            if !instance.node_overrides.is_empty() {
+                self.validate_node_overrides(
+                    &instance.node_overrides,
+                    NodeOverrideScope::Instance(instance.id),
+                    &owner,
+                )?;
+            }
             self.valid_sheet_items(
                 &instance.overrides,
                 &owner,
@@ -1051,6 +1076,54 @@ impl Project {
         if let Some(ts) = conductor.time_signature {
             ts.validate()
                 .with_context(|| format!("Time signature of {owner}"))?;
+        }
+        Ok(())
+    }
+
+    fn validate_node_overrides(
+        &self,
+        overrides: &[(Id, Id)],
+        scope: NodeOverrideScope,
+        owner: &str,
+    ) -> Result<()> {
+        let mut seen_targets = HashSet::with_capacity(overrides.len());
+        for &(target, replacement) in overrides {
+            ensure!(
+                seen_targets.insert(target),
+                "Duplicate node override for node {target} on {owner}"
+            );
+            ensure!(
+                target != replacement,
+                "Node override on {owner} cannot replace node {target} with itself"
+            );
+            ensure!(
+                self.node(target).is_some(),
+                "Node override target {target} on {owner} does not exist"
+            );
+            ensure!(
+                self.node(replacement).is_some(),
+                "Node override replacement {replacement} on {owner} does not exist"
+            );
+            let target_type = self.node_type(target)?;
+            let rep_type = self.node_type(replacement)?;
+            ensure!(
+                target_type == rep_type,
+                "Node override on {owner} must match node types (target {target} is {target_type:?}, replacement {replacement} is {rep_type:?})"
+            );
+        }
+        // Verify the entire substituted graph in `scope` remains strictly acyclic, well-typed,
+        // within `MAX_DEPTH`, and free of period overflows.
+        let mut sig_memo = HashMap::with_capacity(self.nodes.len());
+        let mut visiting = HashSet::new();
+        for node in &self.nodes {
+            visiting.clear();
+            self.signature_in(node.id, Some(scope), 0, &mut visiting, &mut sig_memo)
+                .with_context(|| {
+                    format!(
+                        "Node override on {owner} makes node '{}' invalid",
+                        node.display_name()
+                    )
+                })?;
         }
         Ok(())
     }

@@ -1668,6 +1668,35 @@ impl App {
                 Some(_) => format!("Pinned {} on section instance", self.param_label(*address)),
                 None => format!("Cleared {} on section instance", self.param_label(*address)),
             },
+            Edit::SetSectionNodeOverride {
+                section,
+                target,
+                replacement,
+            } => {
+                let sec = self
+                    .doc
+                    .project()
+                    .section(*section)
+                    .map_or_else(|| format!("section {section}"), |s| s.name.clone());
+                match replacement {
+                    Some(rep) => format!("Overrode {} → {} in {sec}", node(*target), node(*rep)),
+                    None => format!("Cleared {} override in {sec}", node(*target)),
+                }
+            }
+            Edit::SetInstanceNodeOverride {
+                target,
+                replacement,
+                ..
+            } => match replacement {
+                Some(rep) => {
+                    format!(
+                        "Overrode {} → {} on section instance",
+                        node(*target),
+                        node(*rep)
+                    )
+                }
+                None => format!("Cleared {} override on section instance", node(*target)),
+            },
             Edit::SetTempo { bpm } => format!("Tempo {bpm:.1} BPM"),
             Edit::SetTimeSignature { time_signature } => {
                 format!("Time signature {}", time_signature.label())

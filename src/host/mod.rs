@@ -889,6 +889,7 @@ mod tests {
                 ..ConductorSlots::default()
             },
             values: Vec::new(),
+            node_overrides: Vec::new(),
             items: Vec::new(),
         });
         proj.instances.push(SectionInstance::new(11, 10, 16));
@@ -962,6 +963,7 @@ mod tests {
                 ..ConductorSlots::default()
             },
             values: Vec::new(),
+            node_overrides: Vec::new(),
             items: Vec::new(),
         });
         proj.instances.push(SectionInstance::new(91, 90, 16));

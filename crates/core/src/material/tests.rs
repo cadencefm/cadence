@@ -6634,6 +6634,7 @@ fn patch_score_sound_updates_section_pinned_params_and_tracks_structural_compati
         conductor: ConductorSlots::default(),
         items: Vec::new(),
         values: vec![(cutoff, 800.0)],
+        node_overrides: Vec::new(),
     });
     base.instances.push(SectionInstance {
         id: 201,
@@ -6642,6 +6643,7 @@ fn patch_score_sound_updates_section_pinned_params_and_tracks_structural_compati
         conductor: ConductorSlots::default(),
         overrides: Vec::new(),
         values: Vec::new(),
+        node_overrides: Vec::new(),
     });
     let compiled = base.compile().unwrap();
     // Base edit on a section-pinned param must update step 0..16 in the recomputed ModLane.

@@ -3176,6 +3176,7 @@ fn build_afterglow() -> Result<Project> {
             length_steps: 128,
             conductor: ConductorSlots::default(),
             values: Vec::new(),
+            node_overrides: Vec::new(),
             items: vec![play_item(
                 lane_bass,
                 node_warm_sub,
@@ -3192,6 +3193,7 @@ fn build_afterglow() -> Result<Project> {
             length_steps: 128,
             conductor: ConductorSlots::default(),
             values: Vec::new(),
+            node_overrides: Vec::new(),
             items: vec![
                 play_item(lane_lead, node_hook_tease, 0, 128, PhaseMode::Song, None),
                 play_item(
@@ -3261,6 +3263,7 @@ fn build_afterglow() -> Result<Project> {
             length_steps: 128,
             conductor: ConductorSlots::default(),
             values: Vec::new(),
+            node_overrides: Vec::new(),
             items: vec![
                 play_item(lane_lead, node_hook_tease, 0, 120, PhaseMode::Song, None),
                 silence_item(lane_chords, 120, 8),
@@ -3327,6 +3330,7 @@ fn build_afterglow() -> Result<Project> {
                     )
                 })
                 .collect(),
+            node_overrides: Vec::new(),
             items: vec![
                 play_item(
                     lane_lead,
@@ -3383,6 +3387,7 @@ fn build_afterglow() -> Result<Project> {
             length_steps: 128,
             conductor: ConductorSlots::default(),
             values: Vec::new(),
+            node_overrides: Vec::new(),
             items: vec![
                 play_item(lane_bell, node_bell_shimmer, 0, 128, PhaseMode::Song, None),
                 play_item(lane_bass, node_warm_sub, 64, 64, PhaseMode::Song, None),
@@ -3411,6 +3416,7 @@ fn build_afterglow() -> Result<Project> {
             length_steps: 128,
             conductor: ConductorSlots::default(),
             values: Vec::new(),
+            node_overrides: Vec::new(),
             items: vec![
                 play_item(lane_lead, node_hook_tease, 0, 64, PhaseMode::Song, None),
                 play_item(lane_bell, node_bell_shimmer, 0, 64, PhaseMode::Song, None),
@@ -3480,6 +3486,7 @@ fn build_afterglow() -> Result<Project> {
                 },
                 2.0,
             )],
+            node_overrides: Vec::new(),
             overrides: vec![play_item(
                 lane_arp,
                 node_arp_lift,
@@ -3496,6 +3503,7 @@ fn build_afterglow() -> Result<Project> {
             start_step: 768,
             conductor: ConductorSlots::default(),
             values: climax_values,
+            node_overrides: Vec::new(),
             overrides: vec![
                 play_item(lane_lead, node_hook_climax, 0, 128, PhaseMode::Song, None),
                 play_item(lane_arp, node_arp_lift, 0, 128, PhaseMode::Song, None),

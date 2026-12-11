@@ -4674,6 +4674,7 @@ fn section_tempo_map_shifts_onsets_and_updates_synced_delay_and_lfo_zero_alloc()
             ..ConductorSlots::default()
         },
         values: Vec::new(),
+        node_overrides: Vec::new(),
         items: Vec::new(),
     };
 

@@ -357,6 +357,16 @@ impl App {
                 address,
                 value,
             } => self.apply_set_instance_value(instance, address, value),
+            Action::SetSectionNodeOverride {
+                section,
+                target,
+                replacement,
+            } => self.apply_set_section_node_override(section, target, replacement),
+            Action::SetInstanceNodeOverride {
+                instance,
+                target,
+                replacement,
+            } => self.apply_set_instance_node_override(instance, target, replacement),
             Action::CaptureSection { section, at_step } => self.capture_section(section, at_step),
             Action::DetachSection { section, at_step } => self.detach_section(section, at_step),
             Action::OwnSectionBlock { placement } => self.own_section_block(placement),

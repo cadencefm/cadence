@@ -499,8 +499,18 @@ pub struct Lane {
     pub placements: Vec<Placement>,
 }
 
+/// Scope that supplied a material node override during evaluation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum NodeOverrideScope {
+    /// Shared across every visit of this section (`Section::node_overrides`).
+    Section(Id),
+    /// Local to a single visit (`SectionInstance::node_overrides`).
+    Instance(Id),
+}
+
 /// A named stretch of music, defined once and placed on the song as instances.
-/// Carries conductor context, pinned section parameter values, and lane items.
+/// Carries conductor context, pinned section parameter values, scoped material
+/// node overrides, and lane items.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Section {
@@ -512,11 +522,14 @@ pub struct Section {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub values: Vec<(ParamAddress, f32)>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub node_overrides: Vec<(Id, Id)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub items: Vec<Item>,
 }
 
 impl Section {
-    /// A section that sets no conductor overrides, no section values, and plays no items.
+    /// A section that sets no conductor overrides, no section values, no node overrides,
+    /// and plays no items.
     pub fn new(id: Id, name: impl Into<String>, length_steps: u32) -> Self {
         Self {
             id,
@@ -524,6 +537,7 @@ impl Section {
             length_steps,
             conductor: ConductorSlots::default(),
             values: Vec::new(),
+            node_overrides: Vec::new(),
             items: Vec::new(),
         }
     }
@@ -679,7 +693,7 @@ impl Item {
 }
 
 /// One placing of a section on the song, with optional instance-local conductor,
-/// section-value, and item overrides.
+/// section-value, material node, and item overrides.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SectionInstance {
@@ -690,6 +704,8 @@ pub struct SectionInstance {
     pub conductor: ConductorSlots,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub values: Vec<(ParamAddress, f32)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub node_overrides: Vec<(Id, Id)>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub overrides: Vec<Item>,
 }
@@ -703,6 +719,7 @@ impl SectionInstance {
             start_step,
             conductor: ConductorSlots::default(),
             values: Vec::new(),
+            node_overrides: Vec::new(),
             overrides: Vec::new(),
         }
     }
@@ -957,6 +974,20 @@ pub enum Edit {
         address: ParamAddress,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         value: Option<f32>,
+    },
+    /// Substitute `target` with `replacement` across every visit of `section` (`None` clears).
+    SetSectionNodeOverride {
+        section: Id,
+        target: Id,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        replacement: Option<Id>,
+    },
+    /// Substitute `target` with `replacement` inside one visit `instance` (`None` clears).
+    SetInstanceNodeOverride {
+        instance: Id,
+        target: Id,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        replacement: Option<Id>,
     },
     AddEffect {
         rack: RackRef,

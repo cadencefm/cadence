@@ -14,6 +14,7 @@ mod meter;
 mod mutate;
 mod set;
 mod sheets;
+mod trace;
 mod types;
 mod validate;
 
@@ -34,11 +35,12 @@ pub use live::{
 pub use meter::{BarMap, BarSpan};
 pub use set::{edit_label, Boundary, EditTiming, LiveTiming, MAX_LATE_TOLERANCE};
 pub use sheets::{Block, BlockKind, Home, InstanceAt, Played, PlayedKind, Sheet, Sheets};
+pub use trace::{SideInputTrace, StageTrace, StepResolution, StepTrace};
 pub use types::{
     ArpMode, ConductorSlots, Consumer, ContextMode, Edit, EventOrigin, Id, Item, Key, Lane,
-    Launchable, Modulation, Node, NodeBody, NodeType, NodeValue, PhaseMode, Placement,
-    PlacementSample, PreviewStep, Project, Section, SectionInstance, TransformOp, ValuePoint,
-    ValueUnit, VoiceSlots, MAX_BARS, MAX_DEPTH, MAX_GLOBAL_MODULATIONS, MAX_LANES,
+    Launchable, Modulation, Node, NodeBody, NodeOverrideScope, NodeType, NodeValue, PhaseMode,
+    Placement, PlacementSample, PreviewStep, Project, Section, SectionInstance, TransformOp,
+    ValuePoint, ValueUnit, VoiceSlots, MAX_BARS, MAX_DEPTH, MAX_GLOBAL_MODULATIONS, MAX_LANES,
     MAX_LANE_LAUNCHABLES, MAX_LAUNCHABLES, MAX_LINKS, MAX_LITERAL_STEPS, MAX_NODES, MAX_PLACEMENTS,
     MAX_SECTIONS, MAX_SECTION_INSTANCES, MAX_TRANSACTION_EDITS, VERSION,
 };

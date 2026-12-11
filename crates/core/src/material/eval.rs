@@ -3,9 +3,9 @@
 
 use super::{
     Boundary, Consumer, ContextMode, Id, InstanceAt, Lane, LiveFlags, Modulation, Node, NodeBody,
-    NodeType, NodeValue, Placement, PlacementSample, PreviewStep, Project, Section,
-    SectionInstance, TransformOp, ValuePoint, ValueUnit, VoiceSlots, MAX_DEPTH, MAX_LITERAL_STEPS,
-    SWING_AMOUNT, TEMPO_BPM,
+    NodeOverrideScope, NodeType, NodeValue, Placement, PlacementSample, PreviewStep, Project,
+    Section, SectionInstance, TransformOp, ValuePoint, ValueUnit, VoiceSlots, MAX_DEPTH,
+    MAX_LITERAL_STEPS, SWING_AMOUNT, TEMPO_BPM,
 };
 use crate::mixer::{EffectKind, OutParam, RackRef, RackRole};
 use crate::music::{self, NoteEvent};
@@ -24,6 +24,7 @@ pub struct EvalContext<'a> {
     pub song_step: Option<u64>,
     pub context_mode: ContextMode,
     pub sheet_owner: Option<InstanceAt>,
+    pub override_scope: Option<NodeOverrideScope>,
     pub live_values: &'a [(ParamAddress, f32)],
 }
 
@@ -52,16 +53,19 @@ pub enum ConductorAnchor {
     Instance(InstanceAt),
 }
 
+type EvalMemoKey = (Id, i64, Option<u64>, Option<NodeOverrideScope>);
+
 /// Shared per-query memoization table across `evaluate_memoized`, `evaluate_notes_events_memoized`,
-/// and `evaluate_rhythm_offsets_memoized`. Keying by `(node_id, time, song_step)` preserves exact
-/// evaluation for subgraphs with driven score parameters (including `Swing`/`Ratchet` carry-over)
-/// while preventing exponential re-evaluation across shared diamond DAGs.
+/// and `evaluate_rhythm_offsets_memoized`. Keying by `(node_id, time, song_step, override_scope)`
+/// preserves exact evaluation for subgraphs with driven score parameters and visit-scoped
+/// `node_overrides` (including cross-boundary `Swing`/`Ratchet` carry-over) while preventing
+/// exponential re-evaluation across shared diamond DAGs.
 #[derive(Default)]
 pub(super) struct EvalMemo {
-    pub(super) signatures: HashMap<Id, (NodeType, u64)>,
-    pub(super) node_values: HashMap<(Id, i64, Option<u64>), NodeValue>,
-    pub(super) notes: HashMap<(Id, i64, Option<u64>), Vec<crate::evaluate::EvaluatedEvent>>,
-    pub(super) rhythm_offsets: HashMap<(Id, i64, Option<u64>), Vec<f32>>,
+    pub(super) signatures: HashMap<(Id, Option<NodeOverrideScope>), (NodeType, u64)>,
+    pub(super) node_values: HashMap<EvalMemoKey, NodeValue>,
+    pub(super) notes: HashMap<EvalMemoKey, Vec<crate::evaluate::EvaluatedEvent>>,
+    pub(super) rhythm_offsets: HashMap<EvalMemoKey, Vec<f32>>,
 }
 
 /// Evaluate a sorted `Values` breakpoint sequence (`Hold` or wrapped `Ramp`) at arbitrary step time.
@@ -101,13 +105,103 @@ pub fn eval_value_points(
 
 impl Project {
     pub fn node_type(&self, id: Id) -> Result<NodeType> {
-        self.signature(id, 0, &mut HashSet::new(), &mut HashMap::new())
+        self.node_type_in(id, None)
+    }
+
+    pub fn node_type_in(&self, id: Id, scope: Option<NodeOverrideScope>) -> Result<NodeType> {
+        self.signature_in(id, scope, 0, &mut HashSet::new(), &mut HashMap::new())
             .map(|x| x.0)
     }
 
     pub fn node_period(&self, id: Id) -> Result<u64> {
-        self.signature(id, 0, &mut HashSet::new(), &mut HashMap::new())
+        self.node_period_in(id, None)
+    }
+
+    pub fn node_period_in(&self, id: Id, scope: Option<NodeOverrideScope>) -> Result<u64> {
+        self.signature_in(id, scope, 0, &mut HashSet::new(), &mut HashMap::new())
             .map(|x| x.1)
+    }
+
+    /// Resolve the active `NodeOverrideScope` for a conductor anchor.
+    pub fn override_scope_for(&self, anchor: ConductorAnchor) -> Option<NodeOverrideScope> {
+        match anchor {
+            ConductorAnchor::Song => None,
+            ConductorAnchor::Instance(at) => {
+                if self.instance(at.id).is_some() {
+                    Some(NodeOverrideScope::Instance(at.id))
+                } else if self.section(at.section).is_some() {
+                    Some(NodeOverrideScope::Section(at.section))
+                } else {
+                    None
+                }
+            }
+        }
+    }
+
+    /// Resolve the active `NodeOverrideScope` covering `song_step`, if any.
+    pub fn override_scope_at(&self, song_step: u64) -> Option<NodeOverrideScope> {
+        self.instance_at(song_step)
+            .map(|(inst, _)| NodeOverrideScope::Instance(inst.id))
+    }
+
+    /// Single-hop lookup in `scope` (`SectionInstance.node_overrides` beats `Section.node_overrides`).
+    pub(super) fn direct_node_override(
+        &self,
+        scope: Option<NodeOverrideScope>,
+        id: Id,
+    ) -> Option<(Id, NodeOverrideScope)> {
+        match scope? {
+            NodeOverrideScope::Section(sec_id) => {
+                let sec = self.section(sec_id)?;
+                sec.node_overrides
+                    .iter()
+                    .rev()
+                    .find(|(target, _)| *target == id)
+                    .map(|(_, rep)| (*rep, NodeOverrideScope::Section(sec.id)))
+            }
+            NodeOverrideScope::Instance(inst_id) => {
+                let inst = self.instance(inst_id)?;
+                if let Some((_, rep)) = inst
+                    .node_overrides
+                    .iter()
+                    .rev()
+                    .find(|(target, _)| *target == id)
+                {
+                    return Some((*rep, NodeOverrideScope::Instance(inst.id)));
+                }
+                let sec = self.section(inst.section)?;
+                sec.node_overrides
+                    .iter()
+                    .rev()
+                    .find(|(target, _)| *target == id)
+                    .map(|(_, rep)| (*rep, NodeOverrideScope::Section(sec.id)))
+            }
+        }
+    }
+
+    /// Resolve `id` transitively through active `node_overrides` in `scope`, returning
+    /// `(effective_id, winning_scope)`.
+    pub fn resolve_node_override(
+        &self,
+        scope: Option<NodeOverrideScope>,
+        id: Id,
+    ) -> (Id, Option<NodeOverrideScope>) {
+        if scope.is_none() {
+            return (id, None);
+        }
+        let mut current = id;
+        let mut winning = None;
+        for _ in 0..MAX_DEPTH {
+            let Some((next, hit_scope)) = self.direct_node_override(scope, current) else {
+                break;
+            };
+            if next == current {
+                break;
+            }
+            current = next;
+            winning = Some(hit_scope);
+        }
+        (current, winning)
     }
 
     /// Editor coordinate period: literal `Notes`/`Rhythm` use their stored length while
@@ -127,11 +221,21 @@ impl Project {
     /// Effective interpolation mode for a `Values` node, preserving `ValueMode::Ramp`
     /// through `Shift`, `Reverse`, `TimeScale`, `Every`, and `Concat` wrappers.
     pub fn value_mode(&self, id: Id) -> Result<ValueMode> {
-        self.value_mode_depth(id, 0)
+        self.value_mode_in(id, None)
     }
 
-    fn value_mode_depth(&self, id: Id, depth: usize) -> Result<ValueMode> {
+    pub fn value_mode_in(&self, id: Id, scope: Option<NodeOverrideScope>) -> Result<ValueMode> {
+        self.value_mode_depth(id, scope, 0)
+    }
+
+    fn value_mode_depth(
+        &self,
+        id: Id,
+        scope: Option<NodeOverrideScope>,
+        depth: usize,
+    ) -> Result<ValueMode> {
         ensure!(depth < MAX_DEPTH, "Node depth exceeds {MAX_DEPTH}");
+        let (id, _) = self.resolve_node_override(scope, id);
         let node = self
             .node(id)
             .with_context(|| format!("Missing node {id}"))?;
@@ -145,18 +249,20 @@ impl Project {
                 side,
             } => {
                 if *bypassed && op.can_bypass() {
-                    return self.value_mode_depth(*main, depth + 1);
+                    return self.value_mode_depth(*main, scope, depth + 1);
                 }
                 match op {
                     TransformOp::Shift { .. }
                     | TransformOp::Reverse
-                    | TransformOp::TimeScale { .. } => self.value_mode_depth(*main, depth + 1),
+                    | TransformOp::TimeScale { .. } => {
+                        self.value_mode_depth(*main, scope, depth + 1)
+                    }
                     TransformOp::Every { .. } | TransformOp::Concat => {
-                        if self.value_mode_depth(*main, depth + 1)? == ValueMode::Ramp {
+                        if self.value_mode_depth(*main, scope, depth + 1)? == ValueMode::Ramp {
                             return Ok(ValueMode::Ramp);
                         }
                         for &s in side {
-                            if self.value_mode_depth(s, depth + 1)? == ValueMode::Ramp {
+                            if self.value_mode_depth(s, scope, depth + 1)? == ValueMode::Ramp {
                                 return Ok(ValueMode::Ramp);
                             }
                         }
@@ -551,10 +657,17 @@ impl Project {
         inherits: Inheritance,
         live_values: &'a [(ParamAddress, f32)],
     ) -> EvalContext<'a> {
+        let override_scope = self.override_scope_for(anchor);
         let (root_midi, scale) = self.key_for(song_step, anchor);
         let harmony = match self.harmony_for(song_step, anchor) {
             Some((curve, time)) if inherits.harmony => self
-                .value_inner_at(curve, time as f64, Some(song_step), live_values)
+                .value_inner_in(
+                    curve,
+                    time as f64,
+                    Some(song_step),
+                    override_scope,
+                    live_values,
+                )
                 .map_or(0, |degrees| degrees.round() as i16),
             _ => 0,
         };
@@ -565,6 +678,7 @@ impl Project {
             song_step: Some(song_step),
             context_mode,
             sheet_owner,
+            override_scope,
             live_values,
         }
     }
@@ -581,12 +695,13 @@ impl Project {
         match ctx.song_step {
             Some(s) => s.checked_sub(1).map(|prev_step| {
                 let anchor = self.conductor_owner(prev_step, ctx.context_mode, ctx.sheet_owner);
+                let scope = self.override_scope_for(anchor);
                 self.context_for_placement(
                     prev_step,
                     ctx.context_mode,
                     ctx.sheet_owner,
                     anchor,
-                    self.inheritance(child),
+                    self.inheritance_in(child, scope),
                     ctx.live_values,
                 )
             }),
@@ -603,6 +718,7 @@ impl Project {
             song_step: None,
             context_mode: ContextMode::Follow,
             sheet_owner: None,
+            override_scope: None,
             live_values: &[],
         }
     }
@@ -920,10 +1036,12 @@ impl Project {
             return None;
         }
         let m = self.driver(address)?;
+        let scope = self.override_scope_at(song_step);
         self.value_inner_depth(
             m.node,
             song_step as f64,
             Some(song_step),
+            scope,
             live_values,
             depth + 1,
         )
@@ -1067,25 +1185,40 @@ impl Project {
         written
     }
 
-    pub(super) fn cached_signature(&self, id: Id, memo: &mut EvalMemo) -> Result<(NodeType, u64)> {
-        if let Some(&sig) = memo.signatures.get(&id) {
+    pub(super) fn cached_signature(
+        &self,
+        scope: Option<NodeOverrideScope>,
+        id: Id,
+        memo: &mut EvalMemo,
+    ) -> Result<(NodeType, u64)> {
+        if let Some(&sig) = memo.signatures.get(&(id, scope)) {
             return Ok(sig);
         }
         let mut sig_memo = HashMap::new();
-        let sig = self.signature(id, 0, &mut HashSet::new(), &mut sig_memo)?;
+        let sig = self.signature_in(id, scope, 0, &mut HashSet::new(), &mut sig_memo)?;
         for ((nid, _), s) in sig_memo {
-            memo.signatures.entry(nid).or_insert(s);
+            memo.signatures.entry((nid, scope)).or_insert(s);
         }
-        memo.signatures.insert(id, sig);
+        memo.signatures.insert((id, scope), sig);
         Ok(sig)
     }
 
-    pub(super) fn cached_node_type(&self, id: Id, memo: &mut EvalMemo) -> Result<NodeType> {
-        Ok(self.cached_signature(id, memo)?.0)
+    pub(super) fn cached_node_type(
+        &self,
+        scope: Option<NodeOverrideScope>,
+        id: Id,
+        memo: &mut EvalMemo,
+    ) -> Result<NodeType> {
+        Ok(self.cached_signature(scope, id, memo)?.0)
     }
 
-    pub(super) fn cached_node_period(&self, id: Id, memo: &mut EvalMemo) -> Result<u64> {
-        Ok(self.cached_signature(id, memo)?.1)
+    pub(super) fn cached_node_period(
+        &self,
+        scope: Option<NodeOverrideScope>,
+        id: Id,
+        memo: &mut EvalMemo,
+    ) -> Result<u64> {
+        Ok(self.cached_signature(scope, id, memo)?.1)
     }
 
     /// Evaluate any node at integer `time` in the project's definition context.
@@ -1116,11 +1249,12 @@ impl Project {
             depth < MAX_DEPTH,
             "Node evaluation exceeds dependency bound"
         );
-        let key = (id, time, ctx.song_step);
+        let (id, _) = self.resolve_node_override(ctx.override_scope, id);
+        let key = (id, time, ctx.song_step, ctx.override_scope);
         if let Some(value) = memo.node_values.get(&key) {
             return Ok(value.clone());
         }
-        let ntype = self.cached_node_type(id, memo)?;
+        let ntype = self.cached_node_type(ctx.override_scope, id, memo)?;
         if ntype == NodeType::Notes {
             let mut buf = Vec::with_capacity(4);
             self.evaluate_notes_events_memoized(ctx, id, time, depth, memo, &mut buf)?;
@@ -1142,10 +1276,11 @@ impl Project {
             return Ok(value);
         }
         if matches!(ntype, NodeType::Values(_)) {
-            let value = NodeValue::Value(self.value_inner_at(
+            let value = NodeValue::Value(self.value_inner_in(
                 id,
                 time as f64,
                 ctx.song_step,
+                ctx.override_scope,
                 ctx.live_values,
             )?);
             if depth > 0 {
@@ -1208,7 +1343,8 @@ impl Project {
                             )?
                         }
                         TransformOp::Reverse => {
-                            let period = self.cached_node_period(*main, memo)?;
+                            let period =
+                                self.cached_node_period(ctx.override_scope, *main, memo)?;
                             let rev = reverse_step_i64(time, period);
                             self.evaluate_memoized(ctx, *main, rev, depth + 1, memo)?
                         }
@@ -1226,13 +1362,24 @@ impl Project {
                             let alt = *side
                                 .first()
                                 .context("Every transform requires an alternative side node")?;
-                            let target = self
-                                .resolve_every_target_memoized(*interval, *main, alt, time, memo)?;
+                            let target = self.resolve_every_target_memoized(
+                                ctx.override_scope,
+                                *interval,
+                                *main,
+                                alt,
+                                time,
+                                memo,
+                            )?;
                             self.evaluate_memoized(ctx, target, time, depth + 1, memo)?
                         }
                         TransformOp::Concat => {
-                            let (chosen, rem) =
-                                self.resolve_concat_step_memoized(*main, side, time, memo)?;
+                            let (chosen, rem) = self.resolve_concat_step_memoized(
+                                ctx.override_scope,
+                                *main,
+                                side,
+                                time,
+                                memo,
+                            )?;
                             self.evaluate_memoized(ctx, chosen, rem, depth + 1, memo)?
                         }
                         TransformOp::Stack => {
@@ -1274,7 +1421,7 @@ impl Project {
     }
 
     pub(crate) fn value_inner(&self, id: Id, time: f64) -> Result<f32> {
-        self.value_inner_depth(id, time, None, &[], 0)
+        self.value_inner_depth(id, time, None, None, &[], 0)
     }
 
     pub(crate) fn value_inner_at(
@@ -1284,7 +1431,19 @@ impl Project {
         song_step: Option<u64>,
         live_values: &[(ParamAddress, f32)],
     ) -> Result<f32> {
-        self.value_inner_depth(id, time, song_step, live_values, 0)
+        let scope = song_step.and_then(|s| self.override_scope_at(s));
+        self.value_inner_depth(id, time, song_step, scope, live_values, 0)
+    }
+
+    pub(crate) fn value_inner_in(
+        &self,
+        id: Id,
+        time: f64,
+        song_step: Option<u64>,
+        scope: Option<NodeOverrideScope>,
+        live_values: &[(ParamAddress, f32)],
+    ) -> Result<f32> {
+        self.value_inner_depth(id, time, song_step, scope, live_values, 0)
     }
 
     fn value_inner_depth(
@@ -1292,10 +1451,12 @@ impl Project {
         id: Id,
         time: f64,
         song_step: Option<u64>,
+        scope: Option<NodeOverrideScope>,
         live_values: &[(ParamAddress, f32)],
         depth: usize,
     ) -> Result<f32> {
         ensure!(depth < MAX_DEPTH, "Node depth exceeds {MAX_DEPTH}");
+        let (id, _) = self.resolve_node_override(scope, id);
         let node = self.node(id).context("Value source is missing")?;
         match &node.body {
             NodeBody::Values {
@@ -1330,7 +1491,14 @@ impl Project {
                 side,
             } => {
                 if *bypassed && op.can_bypass() {
-                    return self.value_inner_depth(*main, time, song_step, live_values, depth + 1);
+                    return self.value_inner_depth(
+                        *main,
+                        time,
+                        song_step,
+                        scope,
+                        live_values,
+                        depth + 1,
+                    );
                 }
                 match op {
                     TransformOp::Shift { steps } => {
@@ -1348,6 +1516,7 @@ impl Project {
                             *main,
                             time - f64::from(effective_steps),
                             song_step,
+                            scope,
                             live_values,
                             depth + 1,
                         )
@@ -1356,16 +1525,18 @@ impl Project {
                         *main,
                         timescale_time_f64(time, *num, *den),
                         song_step,
+                        scope,
                         live_values,
                         depth + 1,
                     ),
                     TransformOp::Reverse => {
-                        let period = self.node_period(*main)?;
-                        let is_ramp = self.value_mode(*main)? == ValueMode::Ramp;
+                        let period = self.node_period_in(*main, scope)?;
+                        let is_ramp = self.value_mode_in(*main, scope)? == ValueMode::Ramp;
                         self.value_inner_depth(
                             *main,
                             reverse_time_f64(time, period, is_ramp),
                             song_step,
+                            scope,
                             live_values,
                             depth + 1,
                         )
@@ -1374,13 +1545,33 @@ impl Project {
                         let alt = *side
                             .first()
                             .context("Every transform requires an alternative side node")?;
-                        let target =
-                            self.resolve_every_target(*interval, *main, alt, time.floor() as i64)?;
-                        self.value_inner_depth(target, time, song_step, live_values, depth + 1)
+                        let target = self.resolve_every_target_in(
+                            scope,
+                            *interval,
+                            *main,
+                            alt,
+                            time.floor() as i64,
+                        )?;
+                        self.value_inner_depth(
+                            target,
+                            time,
+                            song_step,
+                            scope,
+                            live_values,
+                            depth + 1,
+                        )
                     }
                     TransformOp::Concat => {
-                        let (chosen, rem) = self.resolve_concat_time(*main, side, time)?;
-                        self.value_inner_depth(chosen, rem, song_step, live_values, depth + 1)
+                        let (chosen, rem) =
+                            self.resolve_concat_time_in(scope, *main, side, time)?;
+                        self.value_inner_depth(
+                            chosen,
+                            rem,
+                            song_step,
+                            scope,
+                            live_values,
+                            depth + 1,
+                        )
                     }
                     _ => bail!("Expected a value node"),
                 }
@@ -1492,7 +1683,6 @@ impl Project {
             .ok()
             .context("Placement step falls outside song clock")?;
         let pattern_time = place.pattern_time(song_step_i64);
-        let inherits = self.inheritance(place.node);
         let source = |ls: u32| {
             let at_step = i64::from(place.start_step) + i64::from(ls);
             super::compile::StepSource {
@@ -1513,7 +1703,6 @@ impl Project {
             place.context,
             Some(place.id),
             &place.voice,
-            inherits,
             song_step % 2 == 1,
             source(local_step),
             (local_step > 0 && song_step > 0).then(|| source(local_step - 1)),
@@ -1543,14 +1732,15 @@ impl Project {
         })
     }
 
-    pub(crate) fn resolve_every_target(
+    pub(crate) fn resolve_every_target_in(
         &self,
+        scope: Option<NodeOverrideScope>,
         interval: u16,
         base: Id,
         alt: Id,
         step_time: i64,
     ) -> Result<Id> {
-        let period = self.node_period(base)? as i64;
+        let period = self.node_period_in(base, scope)? as i64;
         Ok(every_target_for_period(
             interval, base, alt, period, step_time,
         ))
@@ -1558,13 +1748,14 @@ impl Project {
 
     pub(super) fn resolve_every_target_memoized(
         &self,
+        scope: Option<NodeOverrideScope>,
         interval: u16,
         base: Id,
         alt: Id,
         step_time: i64,
         memo: &mut EvalMemo,
     ) -> Result<Id> {
-        let period = self.cached_node_period(base, memo)? as i64;
+        let period = self.cached_node_period(scope, base, memo)? as i64;
         Ok(every_target_for_period(
             interval, base, alt, period, step_time,
         ))
@@ -1572,6 +1763,7 @@ impl Project {
 
     pub(super) fn resolve_concat_step_memoized(
         &self,
+        scope: Option<NodeOverrideScope>,
         main: Id,
         side: &[Id],
         time: i64,
@@ -1580,7 +1772,7 @@ impl Project {
         let mut periods = Vec::with_capacity(1 + side.len());
         let mut total = 0i64;
         for id in std::iter::once(main).chain(side.iter().copied()) {
-            let p = self.cached_node_period(id, memo)? as i64;
+            let p = self.cached_node_period(scope, id, memo)? as i64;
             periods.push((id, p));
             total += p;
         }
@@ -1594,8 +1786,9 @@ impl Project {
         Ok((main, rem))
     }
 
-    pub(crate) fn resolve_concat_time(
+    pub(crate) fn resolve_concat_time_in(
         &self,
+        scope: Option<NodeOverrideScope>,
         main: Id,
         side: &[Id],
         time: f64,
@@ -1603,7 +1796,7 @@ impl Project {
         let mut periods = Vec::with_capacity(1 + side.len());
         let mut total = 0.0_f64;
         for id in std::iter::once(main).chain(side.iter().copied()) {
-            let p = self.node_period(id)? as f64;
+            let p = self.node_period_in(id, scope)? as f64;
             periods.push((id, p));
             total += p;
         }
@@ -1624,11 +1817,21 @@ impl Project {
         side: &[Id],
         time: i64,
     ) -> Result<Vec<(Id, i64)>> {
+        self.concat_child_times_in(None, main, side, time)
+    }
+
+    pub(super) fn concat_child_times_in(
+        &self,
+        scope: Option<NodeOverrideScope>,
+        main: Id,
+        side: &[Id],
+        time: i64,
+    ) -> Result<Vec<(Id, i64)>> {
         let count = 1 + side.len();
         let mut periods = Vec::with_capacity(count);
         let mut total = 0i64;
         for child in std::iter::once(main).chain(side.iter().copied()) {
-            let p = self.node_period(child)? as i64;
+            let p = self.node_period_in(child, scope)? as i64;
             periods.push((child, p));
             total += p;
         }
@@ -1676,6 +1879,13 @@ impl Project {
                     return;
                 }
             }
+            for &(_, replacement) in &section.node_overrides {
+                if let ControlFlow::Break(()) =
+                    visit(replacement, "section", section.id, &section.name)
+                {
+                    return;
+                }
+            }
             for item in &section.items {
                 if let Some(placement) = item.as_play() {
                     if let ControlFlow::Break(()) =
@@ -1692,6 +1902,13 @@ impl Project {
                 .map_or("Instance", |s| s.name.as_str());
             if let Some(harmony) = instance.conductor.harmony {
                 if let ControlFlow::Break(()) = visit(harmony, "instance", instance.id, sec_name) {
+                    return;
+                }
+            }
+            for &(_, replacement) in &instance.node_overrides {
+                if let ControlFlow::Break(()) =
+                    visit(replacement, "instance", instance.id, sec_name)
+                {
                     return;
                 }
             }
@@ -1833,13 +2050,19 @@ impl Project {
     /// Active (non-bypassed) `Follow` opts out of inherited harmony; active `Swing` opts out
     /// of inherited feel. Bypassed `Follow`/`Swing` does NOT opt out.
     pub fn inheritance(&self, id: Id) -> Inheritance {
+        self.inheritance_in(id, None)
+    }
+
+    /// What the chain under `id` inherits in `scope` (honoring scoped `node_overrides`).
+    pub fn inheritance_in(&self, id: Id, scope: Option<NodeOverrideScope>) -> Inheritance {
         let mut inherits = Inheritance {
             harmony: true,
             feel: true,
         };
         let mut pending = vec![id];
         let mut seen = HashSet::new();
-        while let Some(node_id) = pending.pop() {
+        while let Some(raw_id) = pending.pop() {
+            let (node_id, _) = self.resolve_node_override(scope, raw_id);
             if !seen.insert(node_id) {
                 continue;
             }

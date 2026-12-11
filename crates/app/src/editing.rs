@@ -2626,6 +2626,7 @@ mod tests {
                 ..ConductorSlots::default()
             },
             values: Vec::new(),
+            node_overrides: Vec::new(),
             items: Vec::new(),
         });
         project.sections.push(Section {
@@ -2637,6 +2638,7 @@ mod tests {
                 ..ConductorSlots::default()
             },
             values: Vec::new(),
+            node_overrides: Vec::new(),
             items: Vec::new(),
         });
         project

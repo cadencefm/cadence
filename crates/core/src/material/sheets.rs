@@ -577,6 +577,52 @@ impl Project {
         played.sort_by_key(|p| p.from);
         played
     }
+
+    /// Return the placement ID directly occluded beneath explicit silence `silence_id` on `lane`
+    /// at `song_step`, following exact sheet precedence (`descending-start Instance > Section > Song`).
+    /// Returns `None` if no lower sheet covers `song_step` or if another silence lies immediately below.
+    pub(super) fn occluded_placement_under_silence(
+        &self,
+        lane: &Lane,
+        silence_id: Id,
+        song_step: u32,
+    ) -> Option<Id> {
+        let step_i64 = i64::from(song_step);
+        let covers = |abs_start: i32, length: u32| -> bool {
+            let from = i64::from(abs_start);
+            let until = from + i64::from(length);
+            (from..until).contains(&step_i64)
+        };
+        let mut instances_desc: Vec<(&SectionInstance, &Section)> =
+            self.placed_sections().collect();
+        instances_desc.sort_by_key(|(inst, _)| std::cmp::Reverse(inst.start_step));
+
+        let mut passed_silence = false;
+        for (instance, section) in instances_desc {
+            for items in [&instance.overrides, &section.items] {
+                for item in items.iter().filter(|item| item.lane() == lane.id) {
+                    let abs_start = instance.start_step as i32 + item.start_step();
+                    if !covers(abs_start, item.length_steps()) {
+                        continue;
+                    }
+                    if !passed_silence {
+                        if item.id() == silence_id {
+                            passed_silence = true;
+                        }
+                        continue;
+                    }
+                    return item.as_play().map(|p| p.id);
+                }
+            }
+        }
+        if !passed_silence {
+            return None;
+        }
+        lane.placements
+            .iter()
+            .find(|p| covers(p.start_step, p.length_steps))
+            .map(|p| p.id)
+    }
 }
 
 #[cfg(test)]

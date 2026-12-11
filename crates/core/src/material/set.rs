@@ -172,7 +172,9 @@ pub fn edit_label(edit: &Edit) -> &'static str {
         | Edit::PutInstance { .. }
         | Edit::RemoveInstance { .. }
         | Edit::SetSectionValue { .. }
-        | Edit::SetInstanceValue { .. } => "section",
+        | Edit::SetInstanceValue { .. }
+        | Edit::SetSectionNodeOverride { .. }
+        | Edit::SetInstanceNodeOverride { .. } => "section",
         Edit::CreateRack { .. }
         | Edit::UpdateRackMeta { .. }
         | Edit::UpdateRackVoice { .. }
@@ -352,6 +354,22 @@ mod tests {
                     param: NodeParam::SwingAmount,
                 },
                 value: None,
+            }),
+            "section"
+        );
+        assert_eq!(
+            edit_label(&Edit::SetSectionNodeOverride {
+                section: 1,
+                target: 1,
+                replacement: Some(2),
+            }),
+            "section"
+        );
+        assert_eq!(
+            edit_label(&Edit::SetInstanceNodeOverride {
+                instance: 1,
+                target: 1,
+                replacement: None,
             }),
             "section"
         );

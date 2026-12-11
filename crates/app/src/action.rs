@@ -553,6 +553,20 @@ pub enum Action {
         #[serde(default)]
         value: Option<f32>,
     },
+    /// Substitute `target` with `replacement` across every visit of `section` (`None` clears).
+    SetSectionNodeOverride {
+        section: Id,
+        target: Id,
+        #[serde(default)]
+        replacement: Option<Id>,
+    },
+    /// Substitute `target` with `replacement` inside one visit `instance` (`None` clears).
+    SetInstanceNodeOverride {
+        instance: Id,
+        target: Id,
+        #[serde(default)]
+        replacement: Option<Id>,
+    },
     /// Capture what the song plays at `at_step` (or under the Arrange cursor) into `section`.
     CaptureSection {
         section: Id,
