@@ -174,9 +174,14 @@ pub fn render_schedule_measure(
     samples: SampleBank,
     sample_rate: u32,
 ) -> Result<RenderReport> {
-    render_schedule_inner(schedule, start_step, steps, samples, sample_rate, |_, _| {
-        Ok(())
-    })
+    RenderPlan::prepare(
+        schedule,
+        start_step,
+        steps,
+        RenderBanks::Shared(samples),
+        sample_rate,
+    )?
+    .render(|_, _| Ok(()))
 }
 
 /// Renders `steps` steps from `start_step` into memory, returning both the
@@ -188,19 +193,14 @@ pub fn render_schedule_pcm(
     samples: SampleBank,
     sample_rate: u32,
 ) -> Result<(RenderReport, Vec<[i16; 2]>)> {
-    let mut frames = Vec::new();
-    let report = render_schedule_inner(
+    RenderPlan::prepare(
         schedule,
         start_step,
         steps,
-        samples,
+        RenderBanks::Shared(samples),
         sample_rate,
-        |_, pcm| {
-            frames.push(pcm);
-            Ok(())
-        },
-    )?;
-    Ok((report, frames))
+    )?
+    .collect_frames(|_, pcm| pcm)
 }
 
 /// Renders `steps` steps from `start_step` into memory, returning both the
@@ -213,19 +213,14 @@ pub fn render_schedule_f32(
     samples: SampleBank,
     sample_rate: u32,
 ) -> Result<(RenderReport, Vec<[f32; 2]>)> {
-    let mut frames = Vec::new();
-    let report = render_schedule_inner(
+    RenderPlan::prepare(
         schedule,
         start_step,
         steps,
-        samples,
+        RenderBanks::Shared(samples),
         sample_rate,
-        |stereo, _| {
-            frames.push(stereo);
-            Ok(())
-        },
-    )?;
-    Ok((report, frames))
+    )?
+    .collect_frames(|stereo, _| stereo)
 }
 
 /// Render `steps` steps from `start_step` through the production engine while watching
@@ -233,25 +228,26 @@ pub fn render_schedule_f32(
 /// captured at the end of the rendered window.
 pub fn render_rack_activity_snapshot(
     project: &ScoreWindow,
-    mut samples: SampleBank,
+    samples: SampleBank,
     sample_rate: u32,
     start_step: u64,
     steps: u64,
     instrument_id: u64,
     zone_id: u16,
 ) -> Result<RackActivityTelemetry> {
-    sort_sample_bank(&mut samples);
     let schedule = [(0u64, project)];
-    let frames = validate_render_schedule(&schedule, start_step, steps, &samples, sample_rate)?;
+    let plan = RenderPlan::prepare(
+        &schedule,
+        start_step,
+        steps,
+        RenderBanks::Shared(samples),
+        sample_rate,
+    )?;
     let shared = Shared::new_arc();
-    shared.playing.store(true, Ordering::Release);
     shared.rack_watch_zone_id.store(zone_id, Ordering::Release);
     shared.rack_watch_id.store(instrument_id, Ordering::Release);
-    let mut engine = Engine::new(project.clone(), samples, sample_rate, Arc::clone(&shared));
-    if start_step > 0 {
-        engine.seek_to_step(start_step);
-        engine.snap_controls_to_current_step();
-    }
+    let frames = plan.frames;
+    let mut engine = plan.start(shared);
     let mut block = [[0.0_f32; 2]; AUDIO_SUB_BLOCK_FRAMES];
     let mut index = 0u64;
     while index < frames {
@@ -271,14 +267,14 @@ pub fn render_schedule_segments_measure(
     steps: u64,
     sample_rate: u32,
 ) -> Result<RenderReport> {
-    render_schedule_segments_inner(
+    RenderPlan::prepare(
         schedule,
-        segment_samples,
         start_step,
         steps,
+        RenderBanks::Segments(segment_samples),
         sample_rate,
-        |_, _| Ok(()),
-    )
+    )?
+    .render(|_, _| Ok(()))
 }
 
 /// Renders `steps` steps from `start_step` into memory with per-segment sample banks,
@@ -290,19 +286,14 @@ pub fn render_schedule_segments_pcm(
     steps: u64,
     sample_rate: u32,
 ) -> Result<(RenderReport, Vec<[i16; 2]>)> {
-    let mut frames = Vec::new();
-    let report = render_schedule_segments_inner(
+    RenderPlan::prepare(
         schedule,
-        segment_samples,
         start_step,
         steps,
+        RenderBanks::Segments(segment_samples),
         sample_rate,
-        |_, pcm| {
-            frames.push(pcm);
-            Ok(())
-        },
-    )?;
-    Ok((report, frames))
+    )?
+    .collect_frames(|_, pcm| pcm)
 }
 
 /// Renders `steps` steps from `start_step` into memory with per-segment sample banks,
@@ -314,62 +305,34 @@ pub fn render_schedule_segments_f32(
     steps: u64,
     sample_rate: u32,
 ) -> Result<(RenderReport, Vec<[f32; 2]>)> {
-    let mut frames = Vec::new();
-    let report = render_schedule_segments_inner(
+    RenderPlan::prepare(
         schedule,
-        segment_samples,
         start_step,
         steps,
+        RenderBanks::Segments(segment_samples),
         sample_rate,
-        |stereo, _| {
-            frames.push(stereo);
-            Ok(())
-        },
-    )?;
-    Ok((report, frames))
+    )?
+    .collect_frames(|stereo, _| stereo)
 }
 
 /// Renders `steps` steps from `start_step`, adopting each scheduled score
 /// and its corresponding per-segment [`SampleBank`] at its scheduled step.
 pub fn render_schedule_segments_report(
     schedule: &[(u64, &ScoreWindow)],
-    mut segment_samples: Vec<SampleBank>,
+    segment_samples: Vec<SampleBank>,
     start_step: u64,
     steps: u64,
     path: impl AsRef<Path>,
     sample_rate: u32,
 ) -> Result<RenderReport> {
-    for bank in &mut segment_samples {
-        sort_sample_bank(bank);
-    }
-    let frames = validate_render_schedule_banks(
+    RenderPlan::prepare(
         schedule,
-        Some(&segment_samples),
-        None,
         start_step,
         steps,
+        RenderBanks::Segments(segment_samples),
         sample_rate,
-    )?;
-    let mut iter = segment_samples.into_iter();
-    let initial = iter.next().unwrap_or_default();
-    let rest: Vec<Option<SampleBank>> = iter.map(Some).collect();
-    write_stereo_wav_atomic(path.as_ref(), sample_rate, 16, frames, |writer| {
-        render_schedule_validated(
-            schedule,
-            start_step,
-            steps,
-            frames,
-            initial,
-            rest,
-            sample_rate,
-            |_, pcm| {
-                for sample in pcm {
-                    writer.write_sample(sample)?;
-                }
-                Ok(())
-            },
-        )
-    })
+    )?
+    .write_wav(path.as_ref())
 }
 
 /// Renders `steps` steps from `start_step`, adopting each scheduled score
@@ -379,30 +342,18 @@ pub fn render_schedule_report(
     schedule: &[(u64, &ScoreWindow)],
     start_step: u64,
     steps: u64,
-    mut samples: SampleBank,
+    samples: SampleBank,
     path: impl AsRef<Path>,
     sample_rate: u32,
 ) -> Result<RenderReport> {
-    sort_sample_bank(&mut samples);
-    let frames = validate_render_schedule(schedule, start_step, steps, &samples, sample_rate)?;
-    let rest = vec![None; schedule.len().saturating_sub(1)];
-    write_stereo_wav_atomic(path.as_ref(), sample_rate, 16, frames, |writer| {
-        render_schedule_validated(
-            schedule,
-            start_step,
-            steps,
-            frames,
-            samples,
-            rest,
-            sample_rate,
-            |_, pcm| {
-                for sample in pcm {
-                    writer.write_sample(sample)?;
-                }
-                Ok(())
-            },
-        )
-    })
+    RenderPlan::prepare(
+        schedule,
+        start_step,
+        steps,
+        RenderBanks::Shared(samples),
+        sample_rate,
+    )?
+    .write_wav(path.as_ref())
 }
 
 static RENDER_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -597,140 +548,221 @@ fn step_range_seconds(score: &ScoreWindow, from: u64, until: u64) -> f64 {
     secs
 }
 
-fn validate_render_schedule(
-    schedule: &[(u64, &ScoreWindow)],
-    start_step: u64,
-    steps: u64,
-    samples: &SampleBank,
-    sample_rate: u32,
-) -> Result<u64> {
-    validate_render_schedule_banks(
-        schedule,
-        None,
-        Some(samples),
-        start_step,
-        steps,
-        sample_rate,
-    )
+/// A replay can share one bank or switch banks atomically with each published score.
+enum RenderBanks {
+    Shared(SampleBank),
+    Segments(Vec<SampleBank>),
 }
 
-fn validate_render_schedule_banks(
-    schedule: &[(u64, &ScoreWindow)],
-    segment_banks: Option<&[SampleBank]>,
-    fallback_samples: Option<&SampleBank>,
+/// Prepared off the audio thread. The initial controls, sample bank and reported duration
+/// all refer to the same half-open slice of the schedule.
+struct RenderPlan<'a> {
+    initial: &'a ScoreWindow,
+    samples: SampleBank,
+    changes: Vec<(u64, &'a ScoreWindow, Option<SampleBank>)>,
+    sample_rate: u32,
     start_step: u64,
     steps: u64,
-    sample_rate: u32,
-) -> Result<u64> {
-    let _ = schedule.first().context("Render needs a score")?;
-    ensure!(
-        schedule.windows(2).all(|w| w[0].0 <= w[1].0),
-        "Render schedule must be ordered"
-    );
-    if let Some(banks) = segment_banks {
+    frames: u64,
+}
+
+impl<'a> RenderPlan<'a> {
+    fn prepare(
+        schedule: &[(u64, &'a ScoreWindow)],
+        start_step: u64,
+        steps: u64,
+        mut banks: RenderBanks,
+        sample_rate: u32,
+    ) -> Result<Self> {
+        ensure!(!schedule.is_empty(), "Render needs a score");
         ensure!(
-            banks.len() == schedule.len(),
-            "Per-segment sample banks ({}) must match schedule segments ({})",
-            banks.len(),
-            schedule.len()
+            schedule.windows(2).all(|w| w[0].0 <= w[1].0),
+            "Render schedule must be ordered"
         );
-        for ((_, score), bank) in schedule.iter().zip(banks) {
-            score.validate()?;
-            ensure_sample_bank_ready(score, bank)?;
-        }
-    } else {
-        let empty = Vec::new();
-        let bank = fallback_samples.unwrap_or(&empty);
-        for (_, score) in schedule {
-            score.validate()?;
-            ensure_sample_bank_ready(score, bank)?;
-        }
-    }
-    if !(MIN_AUDIO_SAMPLE_RATE..=MAX_AUDIO_SAMPLE_RATE).contains(&sample_rate) {
-        bail!(
+        ensure!(
+            (MIN_AUDIO_SAMPLE_RATE..=MAX_AUDIO_SAMPLE_RATE).contains(&sample_rate),
             "WAV sample rate must be between {MIN_AUDIO_SAMPLE_RATE} and {MAX_AUDIO_SAMPLE_RATE} Hz"
         );
-    }
-    ensure!(steps > 0, "Render needs at least one step");
-    let end = start_step
-        .checked_add(steps)
-        .context("Render step range overflowed u64")?;
-    let mut seconds_frames = 0.0;
-    for (index, (from, score)) in schedule.iter().enumerate() {
-        // The first scheduled score always plays starting at `start_step` even when
-        // `schedule[0].0 > start_step`.
-        let from = if index == 0 {
-            start_step
-        } else {
-            (*from).max(start_step)
-        };
-        let until = schedule
-            .get(index + 1)
-            .map_or(end, |(next, _)| (*next).clamp(from, end));
-        if until > from {
-            seconds_frames += step_range_seconds(score, from, until) * sample_rate as f64;
+        ensure!(steps > 0, "Render needs at least one step");
+        let end = start_step
+            .checked_add(steps)
+            .context("Render step range overflowed u64")?;
+        // Reject impossible spans before traversing a variable-tempo ring.
+        let min_frames = steps as f64
+            * step_seconds_for_bpm(cadence_core::dsp::MAX_TEMPO_BPM)
+            * f64::from(sample_rate);
+        ensure_riff_wav_stereo_size(min_frames.floor() as u64, 16)?;
+        match &mut banks {
+            RenderBanks::Shared(bank) => sort_sample_bank(bank),
+            RenderBanks::Segments(segments) => {
+                ensure!(
+                    segments.len() == schedule.len(),
+                    "Per-segment sample banks ({}) must match schedule segments ({})",
+                    segments.len(),
+                    schedule.len()
+                );
+                for bank in segments {
+                    sort_sample_bank(bank);
+                }
+            }
         }
-    }
-    let frames = seconds_frames.round() as u64;
-    ensure_riff_wav_stereo_size(frames, 16)?;
-    Ok(frames)
-}
+        for (index, (_, score)) in schedule.iter().enumerate() {
+            let bank = match &banks {
+                RenderBanks::Shared(bank) => bank,
+                RenderBanks::Segments(segments) => &segments[index],
+            };
+            score.validate()?;
+            ensure_sample_bank_ready(score, bank)?;
+        }
 
-fn render_schedule_inner(
-    schedule: &[(u64, &ScoreWindow)],
-    start_step: u64,
-    steps: u64,
-    mut samples: SampleBank,
-    sample_rate: u32,
-    sink: impl FnMut([f32; 2], [i16; 2]) -> Result<()>,
-) -> Result<RenderReport> {
-    sort_sample_bank(&mut samples);
-    let frames = validate_render_schedule(schedule, start_step, steps, &samples, sample_rate)?;
-    let rest = vec![None; schedule.len().saturating_sub(1)];
-    render_schedule_validated(
-        schedule,
-        start_step,
-        steps,
-        frames,
-        samples,
-        rest,
-        sample_rate,
-        sink,
-    )
-}
-
-fn render_schedule_segments_inner(
-    schedule: &[(u64, &ScoreWindow)],
-    mut segment_samples: Vec<SampleBank>,
-    start_step: u64,
-    steps: u64,
-    sample_rate: u32,
-    sink: impl FnMut([f32; 2], [i16; 2]) -> Result<()>,
-) -> Result<RenderReport> {
-    for bank in &mut segment_samples {
-        sort_sample_bank(bank);
+        // Before the first scheduled change, the first score is already in force.
+        // At a shared boundary the last publication wins, including at the render start.
+        let first = schedule
+            .partition_point(|(at, _)| *at <= start_step)
+            .saturating_sub(1);
+        let past_last = schedule.partition_point(|(at, _)| *at < end).max(first + 1);
+        let active = &schedule[first..past_last];
+        let initial = active[0].1;
+        let samples = match &mut banks {
+            RenderBanks::Shared(bank) => std::mem::take(bank),
+            RenderBanks::Segments(segments) => std::mem::take(&mut segments[first]),
+        };
+        let mut changes = Vec::with_capacity(active.len() - 1);
+        let mut duration = 0.0;
+        let mut from = start_step;
+        for (index, &(_, score)) in active.iter().enumerate() {
+            let until = active.get(index + 1).map_or(end, |(next, _)| *next);
+            if until > from {
+                duration += step_range_seconds(score, from, until) * f64::from(sample_rate);
+                if index > 0 {
+                    let update = match &mut banks {
+                        RenderBanks::Shared(_) => None,
+                        RenderBanks::Segments(segments) => {
+                            Some(std::mem::take(&mut segments[first + index]))
+                        }
+                    };
+                    changes.push((from, score, update));
+                }
+            }
+            from = until;
+        }
+        let frames = duration.round() as u64;
+        ensure_riff_wav_stereo_size(frames, 16)?;
+        Ok(Self {
+            initial,
+            samples,
+            changes,
+            sample_rate,
+            start_step,
+            steps,
+            frames,
+        })
     }
-    let frames = validate_render_schedule_banks(
-        schedule,
-        Some(&segment_samples),
-        None,
-        start_step,
-        steps,
-        sample_rate,
-    )?;
-    let mut iter = segment_samples.into_iter();
-    let initial = iter.next().unwrap_or_default();
-    let rest: Vec<Option<SampleBank>> = iter.map(Some).collect();
-    render_schedule_validated(
-        schedule,
-        start_step,
-        steps,
-        frames,
-        initial,
-        rest,
-        sample_rate,
-        sink,
-    )
+
+    fn start(self, shared: Arc<Shared>) -> Engine {
+        shared.playing.store(true, Ordering::Release);
+        Engine::new_at_step(
+            self.initial.clone(),
+            self.samples,
+            self.sample_rate,
+            self.start_step,
+            shared,
+        )
+    }
+
+    fn collect_frames<T>(
+        self,
+        select: impl Fn([f32; 2], [i16; 2]) -> T,
+    ) -> Result<(RenderReport, Vec<T>)> {
+        let mut frames = Vec::new();
+        frames
+            .try_reserve_exact(usize::try_from(self.frames)?)
+            .context("Allocating render frames")?;
+        let report = self.render(|stereo, pcm| {
+            frames.push(select(stereo, pcm));
+            Ok(())
+        })?;
+        Ok((report, frames))
+    }
+
+    fn write_wav(self, path: &Path) -> Result<RenderReport> {
+        write_stereo_wav_atomic(path, self.sample_rate, 16, self.frames, |writer| {
+            self.render(|_, pcm| {
+                for sample in pcm {
+                    writer.write_sample(sample)?;
+                }
+                Ok(())
+            })
+        })
+    }
+
+    fn render(
+        mut self,
+        mut sink: impl FnMut([f32; 2], [i16; 2]) -> Result<()>,
+    ) -> Result<RenderReport> {
+        let Self {
+            initial: first,
+            start_step,
+            steps,
+            frames,
+            sample_rate,
+            ..
+        } = self;
+        let mut upcoming = std::mem::take(&mut self.changes).into_iter().peekable();
+        let mut engine = self.start(Shared::new_arc());
+        let fade_frames = end_fade_frames(sample_rate);
+        let tail_start_frame = frames.saturating_sub(u64::from(sample_rate) / 2);
+        let tail_end_frame = frames.saturating_sub(u64::from(sample_rate) / 100);
+        let mut output = RenderSignalAccumulator::default();
+        let mut tail = RenderSignalAccumulator::default();
+        let mut block = [[0.0_f32; 2]; AUDIO_SUB_BLOCK_FRAMES];
+        let mut index = 0u64;
+        while index < frames {
+            // Publish after the previous step played and before this one does;
+            // the engine adopts pending scores at the start of each step.
+            while let Some((_, score, seg_samples)) =
+                upcoming.next_if(|(at, _, _)| engine.play_step() >= *at)
+            {
+                engine.publish_score_update(score.clone(), seg_samples);
+            }
+            let chunk = (frames - index).min(AUDIO_SUB_BLOCK_FRAMES as u64) as usize;
+            let rendered = if upcoming.peek().is_some() {
+                engine.render_sub_block(&mut block[..chunk])
+            } else {
+                engine.render_block(&mut block[..chunk]);
+                chunk
+            };
+            for &raw in &block[..rendered] {
+                let stereo = raw.map(sanitize_sample);
+                let fade = end_fade_gain(index, frames, fade_frames);
+                // NaN-safe clamp strictly at the final i16 WAV conversion boundary.
+                let pcm = stereo.map(|sample| quantize_pcm_i16(sample.clamp(-1.0, 1.0) * fade));
+                sink(stereo, pcm)?;
+                output.observe(pcm);
+                if (tail_start_frame..tail_end_frame).contains(&index) {
+                    tail.observe(pcm);
+                }
+                index += 1;
+            }
+        }
+        let (racks, effects) = engine.collect_render_telemetry();
+        let report_bars = if start_step == 0 && steps == first.arrangement_steps() as u64 {
+            first.bars() as u32
+        } else {
+            steps.div_ceil(first.time_signature.steps_per_bar() as u64) as u32
+        };
+        Ok(RenderReport {
+            bars: report_bars,
+            sample_rate,
+            frames,
+            racks,
+            effects,
+            output: output.finish(),
+            tail: tail.finish(),
+            tail_start_frame,
+            tail_end_frame,
+        })
+    }
 }
 
 #[inline]
@@ -745,82 +777,6 @@ fn end_fade_gain(index: u64, total_frames: u64, fade_frames: usize) -> f32 {
     }
     let rem_after = total_frames.saturating_sub(index).saturating_sub(1) as usize;
     linear_fade_out_gain(fade_frames.saturating_sub(rem_after), fade_frames)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn render_schedule_validated(
-    schedule: &[(u64, &ScoreWindow)],
-    start_step: u64,
-    steps: u64,
-    frames: u64,
-    samples: SampleBank,
-    subsequent_samples: Vec<Option<SampleBank>>,
-    sample_rate: u32,
-    mut sink: impl FnMut([f32; 2], [i16; 2]) -> Result<()>,
-) -> Result<RenderReport> {
-    let (_, project) = *schedule.first().context("Render needs a score")?;
-    let shared = Shared::new_arc();
-    shared.playing.store(true, Ordering::Release);
-    let mut engine = Engine::new(project.clone(), samples, sample_rate, Arc::clone(&shared));
-    if start_step > 0 {
-        engine.seek_to_step(start_step);
-        engine.snap_controls_to_current_step();
-    }
-    let mut upcoming = schedule.iter().skip(1).zip(subsequent_samples).peekable();
-    let fade_frames = end_fade_frames(sample_rate);
-    let tail_start_frame = frames.saturating_sub(u64::from(sample_rate) / 2);
-    let tail_end_frame = frames.saturating_sub(u64::from(sample_rate) / 100);
-    let mut output = RenderSignalAccumulator::default();
-    let mut tail = RenderSignalAccumulator::default();
-    let mut block = [[0.0_f32; 2]; AUDIO_SUB_BLOCK_FRAMES];
-    let mut index = 0u64;
-    while index < frames {
-        // Publish after the previous step played and before this one does;
-        // the engine adopts pending scores at the start of each step.
-        while let Some(((at, score), seg_samples)) =
-            upcoming.next_if(|((at, _), _)| engine.play_step() >= *at)
-        {
-            let _ = at;
-            engine.publish_score_update((*score).clone(), seg_samples);
-        }
-        let chunk = (frames - index).min(AUDIO_SUB_BLOCK_FRAMES as u64) as usize;
-        let rendered = if upcoming.peek().is_some() {
-            engine.render_sub_block(&mut block[..chunk])
-        } else {
-            engine.render_block(&mut block[..chunk]);
-            chunk
-        };
-        for &raw in &block[..rendered] {
-            let stereo = raw.map(sanitize_sample);
-            let fade = end_fade_gain(index, frames, fade_frames);
-            // NaN-safe clamp strictly at the final i16 WAV conversion boundary.
-            let pcm = stereo.map(|sample| quantize_pcm_i16(sample.clamp(-1.0, 1.0) * fade));
-            sink(stereo, pcm)?;
-            output.observe(pcm);
-            if (tail_start_frame..tail_end_frame).contains(&index) {
-                tail.observe(pcm);
-            }
-            index += 1;
-        }
-    }
-    let (racks, effects) = engine.collect_render_telemetry();
-    let first = schedule[0].1;
-    let report_bars = if start_step == 0 && steps == first.arrangement_steps() as u64 {
-        first.bars() as u32
-    } else {
-        steps.div_ceil(first.time_signature.steps_per_bar() as u64) as u32
-    };
-    Ok(RenderReport {
-        bars: report_bars,
-        sample_rate,
-        frames,
-        racks,
-        effects,
-        output: output.finish(),
-        tail: tail.finish(),
-        tail_start_frame,
-        tail_end_frame,
-    })
 }
 
 /// Render an exact step span `[start_step, start_step + steps)` from `score` to a stereo
@@ -1189,7 +1145,13 @@ mod tests {
         assert!(report.frames > 0);
 
         // Overflowing `start_step + steps` returns a clean error instead of wrapping or panicking.
-        let err = validate_render_schedule(&[(0, &fx.score)], u64::MAX - 4, 16, &fx.samples, 8_000);
+        let err = RenderPlan::prepare(
+            &[(0, &fx.score)],
+            u64::MAX - 4,
+            16,
+            RenderBanks::Shared(fx.samples),
+            8_000,
+        );
         assert!(err.is_err());
     }
 }

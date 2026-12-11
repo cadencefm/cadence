@@ -5737,6 +5737,18 @@ fn schedule_segment_rendering_adopts_mid_take_sample_swaps() {
     let loaded = load_schedule_segment_samples([&score_a, &score_b], &mut lib);
     loaded.ensure_ready().unwrap();
 
+    let (_, selected) = render_schedule_segments_f32(
+        &[(0, &score_a), (4, &score_b)],
+        loaded.segments.clone(),
+        4,
+        4,
+        24_000,
+    )
+    .unwrap();
+    let (_, expected) =
+        render_schedule_f32(&[(4, &score_b)], 4, 4, loaded.segments[1].clone(), 24_000).unwrap();
+    assert_eq!(selected, expected);
+
     let (_, frames) = render_schedule_segments_f32(
         &[(0, &score_a), (4, &score_b)],
         loaded.segments,
@@ -6102,4 +6114,137 @@ fn shared_rack_meter_clears_removed_modulators_and_preserves_signed_outputs() {
     assert_eq!(snapshot.rack_mod_output(RackRef::Rack(91), 100), None);
     assert!(RackModOutput::new(0, 0.5).is_none());
     assert!(RackModOutput::new(3, f32::NAN).is_none());
+}
+
+#[test]
+fn queued_sub_step_follows_rack_identity_across_a_live_score_reorder_or_removal() {
+    let mut initial = rack_project(
+        16,
+        vec![note(0, 1).with_offset(0.5)],
+        RackPatch::default_synth(),
+    );
+    initial
+        .racks
+        .push(Rack::voice(2, "Other", RackPatch::default_synth()));
+    for remove in [false, true] {
+        let shared = Shared::new_arc();
+        shared.playing.store(true, Ordering::Release);
+        let mut engine = Engine::new(initial.compile().unwrap(), Vec::new(), 16000, shared);
+        engine.render_block(&mut [[0.; 2]; 64]);
+        let mut next = initial.clone();
+        if remove {
+            next.racks.remove(0);
+            next.lanes.clear();
+        } else {
+            next.racks.swap(0, 1);
+        }
+        engine.publish_score_update(next.compile().unwrap(), None);
+        let mut out = vec![[0.; 2]; 1200];
+        crate::mix_engine::tests::assert_no_heap_operations(|| {
+            engine.poll_controls();
+            engine.render_block(&mut out);
+        });
+        assert!(!engine.voices().iter().any(|v| v.active && v.track_id == 2));
+        assert_eq!(
+            engine.voices().iter().any(|v| v.active && v.track_id == 1),
+            !remove
+        );
+    }
+}
+
+#[test]
+fn replay_starts_with_the_active_segments_controls() {
+    let project = rack_project(16, all_notes(16, 1), RackPatch::default_synth());
+    let current = project.compile().unwrap();
+    let mut old = project.clone();
+    old.master.out.gain = 0.;
+    let old = old.compile().unwrap();
+    let (_, expected) = render_schedule_f32(&[(4, &current)], 4, 4, Vec::new(), 16000).unwrap();
+    for schedule in [
+        vec![(0, &old), (4, &current)],
+        vec![(0, &old), (2, &old), (2, &current)],
+    ] {
+        let (_, actual) = render_schedule_f32(&schedule, 4, 4, Vec::new(), 16000).unwrap();
+        let first_difference = actual.iter().zip(&expected).position(|(a, b)| a != b);
+        assert_eq!(first_difference, None);
+    }
+}
+
+#[test]
+fn replay_short_span_excludes_future_segments_from_duration_and_publication() {
+    let project = rack_project(16, all_notes(16, 1), RackPatch::default_synth());
+    let first = project.compile().unwrap();
+    let mut changed = project;
+    changed.bpm = cadence_core::domain::Bpm::new(180.).unwrap();
+    let future = changed.compile().unwrap();
+    let expected = render_schedule_measure(&[(0, &first)], 0, 4, Vec::new(), 16000).unwrap();
+    let actual = render_schedule_measure(
+        &[(0, &first), (8, &future), (12, &first)],
+        0,
+        4,
+        Vec::new(),
+        16000,
+    )
+    .unwrap();
+    assert_eq!(expected, actual);
+}
+
+#[test]
+fn replay_matches_live_playback_with_sub_steps_metered_modulation_and_a_tempo_change() {
+    use cadence_core::mixer::{RackModLink, RackModTarget, RackModulator};
+    let mut project = rack_project(
+        4,
+        vec![
+            note(0, 1),
+            note(1, 4).with_offset(0.6),
+            note(2, 6),
+            note(3, 2).with_offset(0.21),
+        ],
+        RackPatch::default_synth(),
+    );
+    let voice = &mut project.racks[0];
+    voice.modulators.push(RackModulator::env(1, "Accent"));
+    voice.mod_links.push(RackModLink::new(
+        1,
+        1,
+        RackModTarget::Out {
+            param: OutParam::Pan,
+        },
+        0.3,
+    ));
+    let intro = project.compile().unwrap();
+    project.bpm = cadence_core::domain::Bpm::new(160.).unwrap();
+    project.racks[0].out.gain = 0.7;
+    let next = project.compile().unwrap();
+    let rate = 16_000;
+    let (_, expected) = render_schedule_segments_f32(
+        &[(0, &intro), (2, &next)],
+        vec![Vec::new(), Vec::new()],
+        0,
+        4,
+        rate,
+    )
+    .unwrap();
+    let transition = 4000;
+    assert_eq!(expected.len(), 7000);
+    assert!(expected.iter().any(|frame| frame[0].abs() > 0.01));
+    for block in [1, 7, 31, 64, 127, 256, 511] {
+        let shared = Shared::new_arc();
+        shared.playing.store(true, Ordering::Release);
+        let mut engine = Engine::new(intro.clone(), Vec::new(), rate, shared);
+        let mut actual = vec![[0.; 2]; expected.len()];
+        let render = |engine: &mut Engine, frames: &mut [[f32; 2]]| {
+            crate::mix_engine::tests::assert_no_heap_operations(|| {
+                for chunk in frames.chunks_mut(block) {
+                    engine.poll_controls();
+                    engine.render_block(chunk);
+                }
+            });
+        };
+        render(&mut engine, &mut actual[..transition]);
+        engine.publish_score_update(next.clone(), Some(Vec::new()));
+        render(&mut engine, &mut actual[transition..]);
+        let difference = actual.iter().zip(&expected).position(|(a, b)| a != b);
+        assert_eq!(difference, None, "frame mismatch at callback size {block}");
+    }
 }

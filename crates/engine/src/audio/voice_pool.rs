@@ -8,7 +8,7 @@ use crate::modular_voice::{VoiceStart, ZoneTriggerSpec};
 use cadence_core::dsp::{
     db_to_lin, mix_seed, sanitize_sample, stereo_mid_f32, AUDIO_SUB_BLOCK_FRAMES,
 };
-use cadence_core::mixer::{RackRole, MAX_RACKS, MAX_VOICE_RACKS};
+use cadence_core::mixer::{MAX_RACKS, MAX_VOICE_RACKS};
 use cadence_core::params::{InstrumentParam, RackParam, ZoneParam};
 use cadence_core::rack::{
     module_sample_key, CompiledZoneGraph, ModuleKind, ModuleParam, ModuleSampleKey, PitchTracking,
@@ -363,32 +363,22 @@ impl VoicePool {
             if !voice.active || voice.track == PREVIEW_TRACK {
                 continue;
             }
-            if let Some(index) = project
-                .racks
-                .iter()
-                .position(|sr| sr.rack.id == voice.track_id && sr.rack.role() == RackRole::Voice)
-            {
+            if let Some(index) = voice_rack_index(project, voice.track_id) {
                 voice.track = index as u8;
             } else {
                 voice.deactivate();
             }
         }
         for held in self.held_notes.iter_mut() {
-            if !project
-                .racks
-                .iter()
-                .any(|sr| Some(sr.rack.id) == held.track_id && sr.rack.role() == RackRole::Voice)
+            if held
+                .track_id
+                .is_some_and(|id| voice_rack_index(project, id).is_none())
             {
                 *held = HeldNotes::default();
             }
         }
         for slot in self.mono_last_pitch.iter_mut() {
-            if slot.occupied
-                && !project
-                    .racks
-                    .iter()
-                    .any(|sr| sr.rack.id == slot.track_id && sr.rack.role() == RackRole::Voice)
-            {
+            if slot.occupied && voice_rack_index(project, slot.track_id).is_none() {
                 *slot = MonoPitchSlot::default();
             }
         }
@@ -396,11 +386,7 @@ impl VoicePool {
             if fade.remaining == 0 || fade.track == PREVIEW_TRACK {
                 continue;
             }
-            if let Some(index) = project
-                .racks
-                .iter()
-                .position(|sr| sr.rack.id == fade.track_id && sr.rack.role() == RackRole::Voice)
-            {
+            if let Some(index) = voice_rack_index(project, fade.track_id) {
                 fade.track = index as u8;
             } else {
                 *fade = StealFade::default();

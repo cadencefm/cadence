@@ -16,7 +16,7 @@ use cadence_core::mixer::{RackRef, RackRole, MAX_EFFECT_DEVICES, MAX_RACKS, MAX_
 use cadence_core::runtime::{
     sort_sample_bank, AudioInputStatus, CapturePhase, RackActivityTelemetry,
 };
-use cadence_core::score::ScoreWindow;
+use cadence_core::score::{ParamLock, ScoreEvent, ScoreWindow};
 use std::sync::atomic::{fence, Ordering};
 use std::sync::Arc;
 
@@ -325,6 +325,7 @@ impl Engine {
                     .audition_active
                     .store(false, Ordering::Release);
             }
+            self.scheduler.remap_tracks(&self.project);
             self.voice_pool.remap_tracks(&self.project);
             self.set_active_bpm(bpm_for_step(&self.project, self.current_tempo_step()));
             self.publish_scope_tracks(boundary);
@@ -530,14 +531,6 @@ impl Engine {
         self.shared.output.next_step.store(step, Ordering::Release);
     }
 
-    /// Evaluate and snap mixer & effect smoothers to the active step immediately
-    /// to eliminate startup slew when rendering from `start_step > 0`.
-    pub(super) fn snap_controls_to_current_step(&mut self) {
-        self.update_control_block(true);
-        self.mixer.snap_smoothers();
-        self.control_counter = 0;
-    }
-
     fn apply_transport(&mut self, intent: TransportIntent, sequence: u64) {
         match intent {
             TransportIntent::Play { playing } => {
@@ -712,12 +705,7 @@ impl Engine {
         }
         let midi = ((event.packed >> 11) & 0x7f) as u8;
         let velocity = ((event.packed >> 18) & 0xffff) as f32 / 65_535.0;
-        let Some(track_idx) = self
-            .project
-            .racks
-            .iter()
-            .position(|sr| sr.rack.id == event.track_id && sr.rack.role() == RackRole::Voice)
-        else {
+        let Some(track_idx) = voice_rack_index(&self.project, event.track_id) else {
             self.shared
                 .clear_audition_pending_for(event.audition_generation);
             return;
@@ -896,43 +884,14 @@ impl Engine {
             step_seconds,
             self.sample_rate,
             &self.shared.output.event_overflows,
-            |event, locks, seed, mod_pos| {
-                if let Some(binding) = event.lane_id {
-                    self.mixer.trigger_lane(binding);
-                }
-                let gate_frames =
-                    (f64::from(event.gate.max(0.05)) * step_seconds * self.sample_rate)
-                        .round()
-                        .clamp(1.0, u32::MAX as f64) as u32;
-                self.mixer.trigger_rack_modulators(
-                    Some(usize::from(event.rack_idx)),
-                    event.lane_id,
-                    gate_frames,
-                );
-                self.voice_pool
-                    .trigger_score_event(&ctx, event, locks, seed, mod_pos);
-            },
+            score_trigger(ctx, &mut self.mixer, &mut self.voice_pool),
         );
     }
 
     fn fire_due_sub_events(&mut self) {
-        let step_seconds = step_seconds_for_bpm(self.active_bpm);
         let ctx = trigger_ctx!(self);
-        self.scheduler.fire_due(|event, locks, seed, mod_pos| {
-            if let Some(binding) = event.lane_id {
-                self.mixer.trigger_lane(binding);
-            }
-            let gate_frames = (f64::from(event.gate.max(0.05)) * step_seconds * self.sample_rate)
-                .round()
-                .clamp(1.0, u32::MAX as f64) as u32;
-            self.mixer.trigger_rack_modulators(
-                Some(usize::from(event.rack_idx)),
-                event.lane_id,
-                gate_frames,
-            );
-            self.voice_pool
-                .trigger_score_event(&ctx, event, locks, seed, mod_pos);
-        });
+        self.scheduler
+            .fire_due(score_trigger(ctx, &mut self.mixer, &mut self.voice_pool));
     }
 
     /// Render one event-free sub-block (`1..=out.len().min(AUDIO_SUB_BLOCK_FRAMES)`)
@@ -1156,5 +1115,29 @@ impl Engine {
         let mut frame = [[0.0; 2]; 1];
         self.render_block(&mut frame);
         frame[0]
+    }
+}
+
+/// Downbeats and delayed hits share the same lane trigger, envelope gate and voice dispatch.
+fn score_trigger<'a>(
+    ctx: ZoneTriggerCtx<'a>,
+    mixer: &'a mut MixerEngine,
+    voices: &'a mut VoicePool,
+) -> impl FnMut(&ScoreEvent, &[ParamLock], u32, f64) + 'a {
+    move |event, locks, seed, mod_pos| {
+        if let Some(binding) = event.lane_id {
+            mixer.trigger_lane(binding);
+        }
+        let gate_frames = (f64::from(event.gate.max(cadence_core::music::MIN_GATE_STEPS))
+            * step_seconds_for_bpm(ctx.bpm)
+            * ctx.sample_rate)
+            .round()
+            .clamp(1.0, u32::MAX as f64) as u32;
+        mixer.trigger_rack_modulators(
+            Some(usize::from(event.rack_idx)),
+            event.lane_id,
+            gate_frames,
+        );
+        voices.trigger_score_event(&ctx, event, locks, seed, mod_pos);
     }
 }

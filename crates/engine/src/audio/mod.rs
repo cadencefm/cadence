@@ -36,6 +36,12 @@ use cadence_core::runtime::{AudioSnapshot, RackMeter, SampleBank, TransportInten
 use cadence_core::sampler::{SampleData, SampleLibrary};
 use cadence_core::score::ScoreWindow;
 
+/// Resolve an authored identity into the current dense voice rack table.
+fn voice_rack_index(score: &ScoreWindow, id: u64) -> Option<usize> {
+    let index = score.rack_index(id)?;
+    score.racks.get(index)?.voice().map(|_| index)
+}
+
 /// Resolve the effective tempo in BPM at absolute transport step `abs_step`,
 /// using `ScoreWindow::bpm_at` for mapped slots and falling back to `score.bpm`.
 #[inline]
