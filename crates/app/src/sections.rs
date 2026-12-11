@@ -593,9 +593,7 @@ impl App {
 
     pub(crate) fn delete_section_confirmed(&mut self, id: Id) -> Result<Outcome> {
         let name = self.section(id).context("Section missing")?.name.clone();
-        let out = self.apply(Action::Edit {
-            edit: Edit::RemoveSection { id },
-        })?;
+        let out = self.commit_edit(Edit::RemoveSection { id })?;
         self.status = format!("Deleted section '{name}' · Cmd/Ctrl+Z undoes");
         Ok(out)
     }
@@ -906,7 +904,7 @@ impl App {
                 instance: SectionInstance::new(next_id, section, start),
             });
         }
-        let out = self.apply(Action::Transaction { edits })?;
+        let out = self.commit_transaction(edits)?;
         self.select_at_cursor();
         self.status = format!(
             "{name} now plays what was at bar {captured_bar} on {lanes_taken} lane{} · placed {instances} time{}",
@@ -979,7 +977,7 @@ impl App {
         });
         let bar_map = project.bar_map();
         let left = project.instances_of(section).len() - 1;
-        let out = self.apply(Action::Transaction { edits })?;
+        let out = self.commit_transaction(edits)?;
         self.select_at_cursor();
         self.status = format!(
             "{} are the song's own again · {} is placed {left} time{}",

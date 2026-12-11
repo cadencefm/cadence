@@ -118,19 +118,10 @@ macro_rules! define_param_slug_dto {
     };
 }
 
-/// Wire slug for [`EffectParam`] (matches `serde(rename_all = "snake_case")` variant names).
-#[inline]
-pub fn effect_param_wire_slug(param: EffectParam) -> &'static str {
-    match param {
-        EffectParam::MidFreq => "mid_freq",
-        other => other.name(),
-    }
-}
-
 define_param_slug_dto!(RackParamDto, RackParam, RackParam::name);
 define_param_slug_dto!(ZoneParamDto, ZoneParam, ZoneParam::name);
 define_param_slug_dto!(ModuleParamDto, ModuleParam, ModuleParam::name);
-define_param_slug_dto!(EffectParamDto, EffectParam, effect_param_wire_slug);
+define_param_slug_dto!(EffectParamDto, EffectParam, EffectParam::name);
 
 // ─── Shared Musical Primitives ──────────────────────────────────────────────
 

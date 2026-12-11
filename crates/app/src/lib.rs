@@ -2176,9 +2176,7 @@ impl App {
             }
             SettingsCoreRow::Monitor => {
                 self.config.show_output_monitor = !self.config.show_output_monitor;
-                out.merge(self.apply(Action::SetMonitor {
-                    visible: self.config.show_output_monitor,
-                })?);
+                out.merge(self.set_monitor_visible(self.config.show_output_monitor));
                 self.status = format!(
                     "Output monitor: {}",
                     if self.monitor_visible() {
@@ -2332,9 +2330,7 @@ impl App {
             }
             SettingsCoreRow::Monitor => {
                 self.config.show_output_monitor = def.show_output_monitor;
-                out.merge(self.apply(Action::SetMonitor {
-                    visible: self.config.show_output_monitor,
-                })?);
+                out.merge(self.set_monitor_visible(self.config.show_output_monitor));
                 self.status = "Reset Output monitor → default".into();
             }
             SettingsCoreRow::TopBarCpu => {

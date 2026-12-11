@@ -162,9 +162,7 @@ impl App {
         if !self.live.playing && self.has_preview_audition() {
             return Ok(self.stop_preview_audition());
         }
-        self.apply(Action::Play {
-            playing: !self.live.playing,
-        })
+        self.apply_play(!self.live.playing)
     }
 
     fn install_preview_state(

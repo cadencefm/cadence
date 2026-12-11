@@ -164,6 +164,12 @@ impl App {
 
     /// Dispatch an incoming MIDI message through Learn, live recording, profile bindings, or note playback.
     pub fn handle_midi_event(&mut self, message: MidiMessage) -> Result<Outcome> {
+        let res = self.handle_midi_event_inner(message);
+        self.sync_viewports();
+        res
+    }
+
+    fn handle_midi_event_inner(&mut self, message: MidiMessage) -> Result<Outcome> {
         // 1. Update live status string & CC meter array.
         let (src_text, val_text) = match message {
             MidiMessage::NoteOn {
@@ -239,12 +245,10 @@ impl App {
         // 3. Universal MMC transport SysEx (works with every hardware controller out of the box!).
         if let MidiMessage::Mmc { command } = message {
             let mut out = match command {
-                0x01 => self.apply(Action::Stop)?,
-                0x02 | 0x03 => self.apply(Action::Play { playing: true })?,
+                0x01 => self.apply_stop()?,
+                0x02 | 0x03 => self.apply_play(true)?,
                 0x06 => self.toggle_midi_record(),
-                0x09 => self.apply(Action::Play {
-                    playing: !self.live.playing,
-                })?,
+                0x09 => self.apply_play(!self.live.playing)?,
                 _ => Outcome::default(),
             };
             self.push_midi_log(src_text, val_text, self.status.clone());
@@ -323,10 +327,7 @@ impl App {
                                 let lane_id = lane.id;
                                 let lane_name = lane.name.clone();
                                 let muted = !self.effective_lane_muted(lane_id);
-                                let mut out = self.apply(Action::SetLaneMuted {
-                                    lane: lane_id,
-                                    muted,
-                                })?;
+                                let mut out = self.set_lane_muted(lane_id, muted)?;
                                 let state = if muted { "MUTED" } else { "ACTIVE" };
                                 self.push_midi_log(
                                     src_text,

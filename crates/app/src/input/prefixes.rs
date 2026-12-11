@@ -8,9 +8,7 @@ impl App {
     pub(crate) fn focus_docked_deck(&mut self, deck: layout::DeckKind) -> Result<Outcome> {
         match deck {
             layout::DeckKind::Output => {
-                return self.apply(Action::SetMonitor {
-                    visible: !self.monitor_visible(),
-                });
+                return Ok(self.set_monitor_visible(!self.monitor_visible()));
             }
             layout::DeckKind::Arrange => {
                 self.go_to_deck(self.workspace_deck(Workspace::Arrange));

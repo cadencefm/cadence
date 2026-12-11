@@ -1247,12 +1247,12 @@ impl AudioRuntime {
         true
     }
 
-    /// Configure which Eurorack Modular Rack `(instrument_id, zone_id)` publishes live
+    /// Configure which Eurorack Modular Rack `(rack_id, zone_id)` publishes live
     /// per-module and per-cable Patchbay activity telemetry (`None` disables telemetry
     /// collection with zero audio-thread overhead).
     pub fn set_rack_activity_watch(&self, target: Option<(u64, u16)>) {
-        let (inst_id, zone_id) = target.unwrap_or((0, 0));
-        if self.shared.rack_watch_id.load(Ordering::Relaxed) == inst_id
+        let (rack_id, zone_id) = target.unwrap_or((0, 0));
+        if self.shared.rack_watch_id.load(Ordering::Relaxed) == rack_id
             && self.shared.rack_watch_zone_id.load(Ordering::Relaxed) == zone_id
         {
             return;
@@ -1260,7 +1260,7 @@ impl AudioRuntime {
         self.shared
             .rack_watch_zone_id
             .store(zone_id, Ordering::Release);
-        self.shared.rack_watch_id.store(inst_id, Ordering::Release);
+        self.shared.rack_watch_id.store(rack_id, Ordering::Release);
     }
 
     pub fn snapshot(&self) -> AudioSnapshot {

@@ -8,8 +8,7 @@
 ## Dependency Overview
 
 ```text
-Stage 3 (Edge serde Quarantine, Controller Decomposition & Pure Rust Ops — ARCHITECTURE.md Systems 3, 4, 6)
-  ├── 3A. Final Edge serde Quarantine (cadence-formats disk DTOs + Host wire RPC; zero serde in core/app)
+Stage 3 (Controller Decomposition, Unified Lenses & Pure Rust Ops — ARCHITECTURE.md Systems 3, 4, 6)
   ├── 3B. App Sub-Controller Decomposition, Unified Score / Material Rack / Sound Rack Lenses & Draft Prune
   └── 3C. Composable 3-Primitive OverlayStack, Banded Palette Ranking & Settings Hygiene
 
@@ -25,15 +24,10 @@ Stage 5 (Cross-Tile Capabilities & User Documentation)
 
 ---
 
-## Stage 3 — Edge `serde` Quarantine, Controller Decomposition & Pure Rust Ops (`ARCHITECTURE.md` Systems 3, 4, 6)
-
-### 3A. Final Edge `serde` Quarantine (Zero `serde` in `cadence-core` & `cadence-app`)
-- [ ] **Split wire RPC DTOs from internal controller operations:** Move the serialized JSON wire RPC schema (`--script`, `--stdio`, `--ctl`, `cadence mcp`, plus `App::{execute_request, live_state_json, inspect, inspect_assets}`, `Outcome::inspection`, `Request::id`, and `crates/app/src/view/overlays.rs:877` `serde_json::to_string_pretty` in the Inspect modal) strictly to `src/host/protocol`, translating wire DTOs onto pure Rust `cadence-app` commands and `Document` `EditTx` commits, and strip all remaining `#[derive(Serialize, Deserialize)]` from `cadence-core` and `cadence-app` (moving `serde` + `serde_json` out of `crates/core/Cargo.toml` and `crates/app/Cargo.toml`).
-- [ ] **Eliminate `self.apply(Action::...)` internal ceremony (352 sites) & overlapping command enums:** Unify internal verbs, pointer ops, radial actions, and palette commands onto pure Rust `Command` / `PointerOp` parameterized by `EntityRef` / `ParamRef` / `FocusContext`.
-- [ ] **Route residual `SampleLibrary` / `BrowserLoader` disk reads through `HostIo`:** `SampleLibrary::list_folder_samples` (`crates/app/src/apply/rack.rs:143`) and `SampleLibrary` root discovery (`crates/core/src/sampler.rs`) still walk directories via `std::fs` directly; routing sample directory scanning through `HostIo` will also let `crates/gui/tests/gpu/common.rs` drop its test-only `DiskSampleHostIo` wrapper. Also align `EffectParam::MidFreq.name()` (`"mid_hz"` in `crates/core/src/params.rs`) vs wire JSON `"mid_freq"`, and rename residual private `inst_id` / `resolve_instrument_preset` locals (`crates/app/src/apply/rack.rs:179`, `crates/app/src/view/instrument/{visuals,patchbay}.rs`, `crates/engine/src/audio/runtime.rs:1254`).
+## Stage 3 — Controller Decomposition, Unified Lenses & Pure Rust Ops (`ARCHITECTURE.md` Systems 3, 4, 6)
 
 ### 3B. `App` Sub-Controller Decomposition, Unified `Score` / `Material Rack` / `Sound Rack` Lenses & Draft Prune
-- [ ] **Decompose `App` into privately encapsulated sub-controllers:** Move fields and impl blocks out of the monolithic `App` struct into cohesive owners (`Document`, `LiveSession` with unified `Audition` state machine, `CaptureSession`, `Workspace`, `OverlayStack`, `AssetCatalog`).
+- [ ] **Decompose `App` into privately encapsulated sub-controllers:** Move fields and impl blocks out of the monolithic `App` struct into cohesive owners (`Document`, `LiveSession` with unified `Audition` state machine, `CaptureSession`, `Workspace`, `OverlayStack`, `AssetCatalog`), converge overlapping `RadialCommand` (`crates/app/src/radial/mod.rs:308`) and `StaticPaletteOp` / `PaletteAction` (`crates/app/src/palette.rs:57`) rename/delete/bypass/transport arms onto `EntityRef`-parameterized helpers, and have `MemoryHostIo::discover_samples` (`crates/app/src/host_io.rs:782`) scan virtual directories via `SampleLibrary::rescan_with` (while moving `SampleLibrary::discover_with_config`'s OS `current_exe()` / `is_dir()` probes at `crates/core/src/sampler.rs:1166` to the host edge).
 - [ ] **Consolidate onto the 5 primary self-contained Lenses (`Score`, `Material Rack`, `Sound Rack`, `Mixer`, `Map`):**
   - Move per-Lens cursor, scroll, zoom, tab, edit scope, and selection state onto each Lens instance exposing a uniform `FocusContext` / `HoverContext` (`visit`, `lane`, `entity`, `param`, `step`, `musical_scope`) driving `Follow`/`Pin` and `Uses N` cross-highlighting.
   - Replace the multi-panel `Pattern` deck (competing `MATERIAL` tree rail + upstream strip + transform bar), the standalone `Object`/`Placement`/`Lane` Inspector, and `Conductor Orbit` with **Score** (+ inline `Placement` bar + `Compare`) and **Material Rack** (`Panel | Patchbay`, clickable stage strip + full-width stage editor + `Side Inputs` + `Trace step` + `Edit scope` + `Placement Out`); retire or re-base `arrangement_view.rs:620-806` (`SourceTracer` duplicating temporal step mapping in `definition_context()`) onto `Project::trace_step` / `trace_node_chain` and update `controls.rs:1380,1546`, `view/composition.rs:433,502,889`, and `editing.rs:510` to pass active `NodeOverrideScope` to `Project::inheritance_in`.

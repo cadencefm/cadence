@@ -28,7 +28,7 @@ impl App {
         let result = match c {
             'm' if every => self.clear_every_lane_flag(false, "Unmuted every lane"),
             's' if every => self.clear_every_lane_flag(true, "Cleared every solo"),
-            'x' if every => self.apply(Action::ReleaseAll { at: None }),
+            'x' if every => self.release_all(None),
             'c' if every => self.keep_all_overrides(),
             'c' if self.take_focused() => self.keep_take_selection(),
             'c' => self
@@ -40,7 +40,7 @@ impl App {
             'x' => self
                 .focused_lane()
                 .context("Name a lane to release")
-                .and_then(|lane| self.apply(Action::Release { lane, at: None })),
+                .and_then(|lane| self.release_lane(lane, None)),
             c if SECTION_KEYS.contains(&c) => self.number_key(c),
             c => self.open_lane_layer(c),
         };
@@ -58,15 +58,15 @@ impl App {
                 self.out_strip(self.selected_rack).is_some(),
                 "Select a Rack"
             );
-            return self.apply(Action::SetRackMuted {
-                rack: self.selected_rack,
-                muted: !self.doc.flags().rack_muted(self.selected_rack),
-            });
+            return self.set_rack_muted(
+                self.selected_rack,
+                !self.doc.flags().rack_muted(self.selected_rack),
+            );
         }
         let lane = self.focused_lane().context("Name a lane to mute")?;
         ensure!(self.lane(lane).is_some(), "Lane missing");
         let muted = !self.effective_lane_muted(lane);
-        self.apply(Action::SetLaneMuted { lane, muted })
+        self.set_lane_muted(lane, muted)
     }
 
     fn toggle_focused_solo(&mut self) -> Result<Outcome> {
@@ -75,15 +75,15 @@ impl App {
                 self.out_strip(self.selected_rack).is_some(),
                 "Select a Rack"
             );
-            return self.apply(Action::SetRackSolo {
-                rack: self.selected_rack,
-                solo: !self.doc.flags().rack_solo(self.selected_rack),
-            });
+            return self.set_rack_solo(
+                self.selected_rack,
+                !self.doc.flags().rack_solo(self.selected_rack),
+            );
         }
         let lane = self.focused_lane().context("Name a lane to solo")?;
         ensure!(self.lane(lane).is_some(), "Lane missing");
         let solo = !self.effective_lane_solo(lane);
-        self.apply(Action::SetLaneSolo { lane, solo })
+        self.set_lane_solo(lane, solo)
     }
 
     /// Alt+Enter starts staging; when staging is empty it exits cleanly (matching `S`);
@@ -93,22 +93,18 @@ impl App {
             .radial()
             .is_some_and(|r| r.leader() == Some(crate::RadialLeader::Stage));
         match self.staging.as_deref() {
-            None => self.apply(Action::Stage),
+            None => self.start_staging(),
             Some([]) => {
                 if in_stage_radial {
                     self.close_radial();
                 }
-                let out = self.apply(Action::FinishStaging {
-                    choice: StageChoice::Discard,
-                })?;
+                let out = self.finish_staging(StageChoice::Discard)?;
                 self.status = "Exited staging".into();
                 Ok(out)
             }
             Some(_) if in_stage_radial => {
                 self.close_radial();
-                self.apply(Action::FinishStaging {
-                    choice: StageChoice::Fire,
-                })
+                self.finish_staging(StageChoice::Fire)
             }
             Some(_) => {
                 self.open_leader_radial(crate::RadialLeader::Stage);

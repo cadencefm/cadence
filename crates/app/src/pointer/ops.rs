@@ -39,8 +39,8 @@ impl App {
         match op {
             // ── Chrome, Focus & BSP Tiling ──
             PointerOp::TogglePlay => self.toggle_play_or_stop_preview(),
-            PointerOp::ClearClips => self.apply(Action::ClearMeters { rack: None }),
-            PointerOp::CycleFollow => self.apply(Action::ToggleFollow),
+            PointerOp::ClearClips => Ok(self.clear_meters(None)),
+            PointerOp::CycleFollow => Ok(self.toggle_follow()),
             PointerOp::FocusTile(tile_id) => {
                 self.focus_tile_if_focusable(tile_id);
                 Ok(Outcome::default())
@@ -103,10 +103,7 @@ impl App {
                 let clamped = step.min(max_step);
                 self.set_arrange_click_target(None, clamped);
                 self.set_arrange_cursor(None, clamped);
-                self.apply(Action::CueSong {
-                    step: clamped as usize,
-                    play: self.live.playing,
-                })
+                self.cue_song(clamped as usize, self.live.playing)
             }
             PointerOp::SelectArrangeSection { instance_id } => {
                 if let Some((start_step, name)) = self
@@ -209,11 +206,7 @@ impl App {
                     }
                     n += 1;
                 };
-                let out = self.apply(Action::CreateSection {
-                    name,
-                    start_step,
-                    length_steps: default_len,
-                })?;
+                let out = self.apply_create_section(name, start_step, default_len)?;
                 self.set_arrange_cursor(None, start_step);
                 if let Some(arrange_tile) = self.layout.find_kind(DeckKind::Arrange) {
                     if let Some(tile) = self.layout.tile_mut(arrange_tile) {
@@ -231,18 +224,16 @@ impl App {
                 }
                 Ok(Outcome::default())
             }
-            PointerOp::ToggleLaneMute { lane_id } => self.apply(Action::SetLaneMuted {
-                lane: lane_id,
-                muted: !self.effective_lane_muted(lane_id),
-            }),
+            PointerOp::ToggleLaneMute { lane_id } => {
+                self.set_lane_muted(lane_id, !self.effective_lane_muted(lane_id))
+            }
             PointerOp::OpenArrangeLane { lane_id } => {
                 self.open_lane(lane_id)?;
                 Ok(Outcome::default())
             }
-            PointerOp::ToggleLaneSolo { lane_id } => self.apply(Action::SetLaneSolo {
-                lane: lane_id,
-                solo: !self.effective_lane_solo(lane_id),
-            }),
+            PointerOp::ToggleLaneSolo { lane_id } => {
+                self.set_lane_solo(lane_id, !self.effective_lane_solo(lane_id))
+            }
             PointerOp::CreateAndPlacePatternAt { lane_id, step } => {
                 self.create_and_place_pattern_on_lane(lane_id, step)
             }
@@ -534,12 +525,10 @@ impl App {
                     }
                     let idx = step % steps.len();
                     self.cursor = idx;
-                    return self.apply(Action::Edit {
-                        edit: Edit::SetRhythm {
-                            node: id,
-                            step: idx,
-                            active: !steps[idx],
-                        },
+                    return self.commit_edit(Edit::SetRhythm {
+                        node: id,
+                        step: idx,
+                        active: !steps[idx],
                     });
                 }
                 let max_step = self.current_length().saturating_sub(1);
@@ -644,17 +633,9 @@ impl App {
                 };
                 if !bypassable {
                     let rack = RackRef::Rack(rack_id);
-                    return self.apply(Action::SetRackMuted {
-                        rack,
-                        muted: !self.doc.flags().rack_muted(rack),
-                    });
+                    return self.set_rack_muted(rack, !self.doc.flags().rack_muted(rack));
                 }
-                self.apply(Action::RackSetModuleBypass {
-                    rack: rack_id,
-                    zone: zone_id,
-                    module: module_id,
-                    bypassed: !bypassed,
-                })
+                self.apply_rack_set_module_bypass(rack_id, zone_id, module_id, !bypassed)
             }
             PointerOp::ToggleRackZoneMuted { zone_index } => {
                 let Some(rack_id) = self.active_voice_rack_id() else {
@@ -667,11 +648,7 @@ impl App {
                 let Some((zone_id, muted)) = target else {
                     return Ok(Outcome::default());
                 };
-                self.apply(Action::RackSetZoneMuted {
-                    rack: rack_id,
-                    zone: zone_id,
-                    muted: !muted,
-                })
+                self.apply_rack_set_zone_muted(rack_id, zone_id, !muted)
             }
             PointerOp::ToggleRackZoneSolo { zone_index } => {
                 let Some(rack_id) = self.active_voice_rack_id() else {
@@ -684,11 +661,7 @@ impl App {
                 let Some((zone_id, solo)) = target else {
                     return Ok(Outcome::default());
                 };
-                self.apply(Action::RackSetZoneSolo {
-                    rack: rack_id,
-                    zone: zone_id,
-                    solo: !solo,
-                })
+                self.apply_rack_set_zone_solo(rack_id, zone_id, !solo)
             }
             PointerOp::ToggleRackKitGrid => {
                 self.rack_ui.kit_grid = !self.rack_ui.kit_grid;
@@ -747,11 +720,7 @@ impl App {
                 else {
                     return Ok(Outcome::default());
                 };
-                self.apply(Action::RackSetModulatorBypass {
-                    rack,
-                    modulator,
-                    bypassed: !bypassed,
-                })
+                self.apply_rack_set_modulator_bypass(rack, modulator, !bypassed)
             }
             PointerOp::CycleRackModulatorTriggerLane { rack, modulator } => {
                 let Some(cur_lane) = self
@@ -769,17 +738,13 @@ impl App {
                         .position(|&x| x == lid)
                         .and_then(|idx| lane_ids.get(idx + 1).copied()),
                 };
-                self.apply(Action::RackSetModulatorTriggerLane {
-                    rack,
-                    modulator,
-                    lane: next_lane,
-                })
+                self.apply_rack_set_modulator_trigger_lane(rack, modulator, next_lane)
             }
             PointerOp::RemoveRackModulator { rack, modulator } => {
-                self.apply(Action::RackRemoveModulator { rack, modulator })
+                self.apply_rack_remove_modulator(rack, modulator)
             }
             PointerOp::RemoveRackModLink { rack, link } => {
-                self.apply(Action::RackRemoveModLink { rack, link })
+                self.apply_rack_remove_mod_link(rack, link)
             }
             PointerOp::ToggleEffectBypass { device_id } => self.toggle_effect_bypass(device_id),
             PointerOp::OpenEffectDevice(device_id) => {
@@ -854,11 +819,7 @@ impl App {
                 if self.rack_ui.patchbay_cable_id == Some(cable_id) {
                     self.rack_ui.patchbay_cable_id = None;
                 }
-                self.apply(Action::RackDisconnectCable {
-                    rack: rack_id,
-                    zone: zone_id,
-                    cable: cable_id,
-                })
+                self.apply_rack_disconnect_cable(rack_id, zone_id, cable_id)
             }
             PointerOp::SelectControlRow(row) => {
                 self.select_control(row);
@@ -950,19 +911,15 @@ impl App {
                     norm,
                 )
             }
-            PointerOp::ToggleRackMute(rack) => self.apply(Action::SetRackMuted {
-                rack,
-                muted: !self.doc.flags().rack_muted(rack),
-            }),
+            PointerOp::ToggleRackMute(rack) => {
+                self.set_rack_muted(rack, !self.doc.flags().rack_muted(rack))
+            }
             PointerOp::ToggleRackSolo(rack) => {
                 if rack == RackRef::Master {
                     self.status = "Master cannot be soloed".into();
                     return Ok(Outcome::default());
                 }
-                self.apply(Action::SetRackSolo {
-                    rack,
-                    solo: !self.doc.flags().rack_solo(rack),
-                })
+                self.set_rack_solo(rack, !self.doc.flags().rack_solo(rack))
             }
             PointerOp::OpenRackEffect { rack, slot } => {
                 if let Some(device) = self.rack_chain(rack).get(slot).map(|d| d.id) {
@@ -1088,17 +1045,17 @@ impl App {
                     SampleLoopMode::Forward => SampleLoopMode::PingPong,
                     SampleLoopMode::PingPong => SampleLoopMode::Off,
                 };
-                self.apply(Action::SetSamplerRegion {
+                self.apply_set_sampler_region(
                     rack,
                     zone,
                     module,
-                    sample_start: None,
-                    sample_end: None,
-                    loop_mode: Some(next),
-                    loop_start: None,
-                    loop_end: None,
-                    loop_xfade_ms: None,
-                })
+                    None,
+                    None,
+                    Some(next),
+                    None,
+                    None,
+                    None,
+                )
             }
             PointerOp::ToggleSampleSnapZero => {
                 self.sample_ui.snap_zero = !self.sample_ui.snap_zero;
@@ -1119,7 +1076,7 @@ impl App {
                 else {
                     return Ok(Outcome::default());
                 };
-                self.apply(Action::WriteSampleRiffMetadata { rack, zone, module })
+                self.apply_write_sample_riff_metadata(rack, zone, module)
             }
             PointerOp::SampleSliceOrKitAction => {
                 let Some((rack, zone, module)) = self
@@ -1175,11 +1132,7 @@ impl App {
                 self.view_state.bank_launch_idx = slot_idx;
                 self.sync_bank_part_selection();
                 if let Some(entry) = entry {
-                    return self.apply(Action::Launch {
-                        lane: lane_id,
-                        entry,
-                        at: None,
-                    });
+                    return self.launch(lane_id, entry, None);
                 }
                 Ok(Outcome::default())
             }
@@ -1225,12 +1178,7 @@ impl App {
                     "Target parameter cannot be assigned to a Macro"
                 );
                 self.view_state.macro_cursor = usize::from(index).min(MAX_PROJECT_MACROS - 1);
-                self.apply(Action::BindMacro {
-                    index,
-                    target: address,
-                    min: 0.0,
-                    max: 1.0,
-                })
+                self.apply_bind_macro(index, address, 0.0, 1.0)
             }
             PointerOp::ActivateMacroFocused => self.activate_macro_focused(),
             PointerOp::SetMacroStripScroll(first) => {
@@ -1285,7 +1233,7 @@ impl App {
                 Ok(Outcome::default())
             }
             PointerOp::KeepTakeSelection => self.keep_take_selection(),
-            PointerOp::ToggleTakeArmed => self.apply(Action::ToggleTakeArmed),
+            PointerOp::ToggleTakeArmed => self.toggle_take_armed(),
             PointerOp::SelectGraphNode { col, row, open } => {
                 self.view_state.graph_mode = GraphMode::Signal;
                 let cols = self.graph_target_columns();
@@ -1850,14 +1798,7 @@ impl App {
                 format!("Module '{}' has no patchable input ports", to_kind.label())
             })?;
         let amount = cable_default_amount(to_kind, to_port);
-        self.apply(Action::RackConnectCable {
-            rack: rack_id,
-            zone: zone.id,
-            from_module,
-            to_module,
-            to_port,
-            amount,
-        })
+        self.apply_rack_connect_cable(rack_id, zone.id, from_module, to_module, to_port, amount)
     }
 
     fn pointer_set_param_normalized(&mut self, address: ParamRef, norm: f32) -> Result<Outcome> {

@@ -605,9 +605,7 @@ impl App {
                     .module(sampler_id)
                     .map_or("Sampler", |m| m.name.as_str());
                 assigned_label = format!("{rack_name} · {} · {mod_name}", zone.name);
-                self.apply(Action::Edit {
-                    edit: Edit::UpdateRackVoice { id, voice },
-                })
+                self.commit_edit(Edit::UpdateRackVoice { id, voice })
             })();
             match result {
                 Ok(mut out) => {
@@ -891,7 +889,17 @@ impl App {
                     .library
                     .selected_entry()
                     .map(|entry| entry.path.clone());
-                self.assets.library.rescan();
+                let io = Arc::clone(&self.io);
+                self.assets.library.rescan_with(
+                    |p| io.canonicalize(p).unwrap_or_else(|_| p.to_path_buf()),
+                    |dir| {
+                        Ok(io
+                            .read_dir(dir)?
+                            .into_iter()
+                            .map(|e| (e.path, e.is_dir))
+                            .collect())
+                    },
+                );
                 let position = selected.and_then(|path| {
                     self.assets
                         .library

@@ -90,7 +90,7 @@ impl App {
         let target = self.selected_composition_target()?;
         Some(match target {
             CompositionTarget::Node(id) => match self.sole_reader_site(id) {
-                Ok(site) => self.apply(Action::Unwrap { site, stage: id }),
+                Ok(site) => self.apply_unwrap(site, id),
                 Err(why) => {
                     self.status = why;
                     Ok(Outcome::default())
@@ -263,11 +263,7 @@ impl App {
             .cloned()
         {
             let at = immediate.then_some(cadence_core::material::Boundary::Now);
-            self.apply(Action::Launch {
-                lane: lane_id,
-                entry,
-                at,
-            })
+            self.launch(lane_id, entry, at)
         } else {
             self.status = "No launch slots on this lane · press C to add".into();
             Ok(Outcome::default())
@@ -312,10 +308,7 @@ impl App {
                 .bank_launch_idx
                 .min(slots.len().saturating_sub(1)),
         ) {
-            let res = self.apply(Action::DropLaunchable {
-                lane: lane_id,
-                node: entry.node,
-            });
+            let res = self.drop_launchable(lane_id, entry.node);
             if res.is_ok() {
                 self.sync_bank_part_selection();
             }
@@ -327,7 +320,7 @@ impl App {
     }
 
     pub(crate) fn bank_parts_audition_part(&mut self) -> Result<Outcome> {
-        let Some((_, inst_id, slots)) = self.bank_parts_active_lane() else {
+        let Some((_, rack_id, slots)) = self.bank_parts_active_lane() else {
             return Ok(Outcome::default());
         };
         if let Some(entry) = slots.get(
@@ -339,7 +332,7 @@ impl App {
             if self.audition_node() == Some(node) {
                 return self.stop_audition();
             }
-            return self.start_audition_on(node, inst_id, None);
+            return self.start_audition_on(node, rack_id, None);
         }
         Ok(Outcome::default())
     }
@@ -348,29 +341,20 @@ impl App {
         let Some((lane_id, _, _)) = self.bank_parts_active_lane() else {
             return Ok(Outcome::default());
         };
-        self.apply(Action::Release {
-            lane: lane_id,
-            at: None,
-        })
+        self.release_lane(lane_id, None)
     }
 
     pub(super) fn bank_parts_toggle_mute(&mut self) -> Result<Outcome> {
         let Some((lane_id, _, _)) = self.bank_parts_active_lane() else {
             return Ok(Outcome::default());
         };
-        self.apply(Action::SetLaneMuted {
-            lane: lane_id,
-            muted: !self.effective_lane_muted(lane_id),
-        })
+        self.set_lane_muted(lane_id, !self.effective_lane_muted(lane_id))
     }
 
     pub(super) fn bank_parts_toggle_solo(&mut self) -> Result<Outcome> {
         let Some((lane_id, _, _)) = self.bank_parts_active_lane() else {
             return Ok(Outcome::default());
         };
-        self.apply(Action::SetLaneSolo {
-            lane: lane_id,
-            solo: !self.effective_lane_solo(lane_id),
-        })
+        self.set_lane_solo(lane_id, !self.effective_lane_solo(lane_id))
     }
 }

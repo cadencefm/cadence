@@ -2093,9 +2093,9 @@ mod tests {
     #[test]
     fn definition_scope_badge_distinguishes_single_vs_shared_consumers() {
         let mut project = Project::empty();
-        let inst_id = 10;
+        let rack_id = 10;
         project.racks.push(cadence_core::mixer::Rack::voice(
-            inst_id,
+            rack_id,
             "Lead",
             RackPatch::default_synth(),
         ));
@@ -2123,10 +2123,10 @@ mod tests {
                 events: Vec::new(),
             },
         ));
-        let mut lane_a = Lane::new(30, "Lane A", inst_id);
+        let mut lane_a = Lane::new(30, "Lane A", rack_id);
         lane_a.placements.push(Placement::new(40, 21, 0, 16));
         lane_a.placements.push(Placement::new(41, 22, 16, 16));
-        let mut lane_b = Lane::new(31, "Lane B", inst_id);
+        let mut lane_b = Lane::new(31, "Lane B", rack_id);
         lane_b.placements.push(Placement::new(42, 22, 0, 16));
         project.lanes.push(lane_a);
         project.lanes.push(lane_b);

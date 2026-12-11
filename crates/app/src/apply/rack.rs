@@ -140,7 +140,19 @@ impl App {
     /// Scan an audio folder, read RIFF `inst`+`smpl` metadata (and filename pitches),
     /// and construct a validated key-split multi-zone `RackPatch`.
     pub(crate) fn import_multisample_folder(&mut self, folder: &str) -> Result<RackPatch> {
-        let files = self.assets.library.list_folder_samples(folder)?;
+        let io = Arc::clone(&self.io);
+        let files = self.assets.library.list_folder_samples_with(
+            folder,
+            |p| io.is_dir(p),
+            |p| io.canonicalize(p).unwrap_or_else(|_| p.to_path_buf()),
+            |dir| {
+                Ok(io
+                    .read_dir(dir)?
+                    .into_iter()
+                    .map(|e| (e.path, !e.is_dir))
+                    .collect())
+            },
+        )?;
         let mut entries = Vec::with_capacity(files.len());
         for (stem, path) in files {
             let locator = self.portable_sample_locator(&path)?;
@@ -176,7 +188,7 @@ impl App {
 
     /// Resolve a preset specification (bare template token, file path, or `PresetCatalog` entry)
     /// into a validated unified [`RackPreset`].
-    pub(crate) fn resolve_instrument_preset(&self, spec: &str) -> Result<RackPreset> {
+    pub(crate) fn resolve_rack_preset(&self, spec: &str) -> Result<RackPreset> {
         let trimmed = spec.trim();
         ensure!(!trimmed.is_empty(), "Preset name or path cannot be empty");
 
@@ -251,7 +263,7 @@ impl App {
     /// Load an external `RackPreset` (by catalog name, bare template, or file path) onto `rack_id`.
     pub(crate) fn load_rack_preset(&mut self, rack_id: Id, spec: &str) -> Result<Outcome> {
         ensure!(self.voice_rack(rack_id).is_some(), "Voice Rack missing");
-        let preset = self.resolve_instrument_preset(spec)?;
+        let preset = self.resolve_rack_preset(spec)?;
         self.apply_loaded_rack_preset(rack_id, preset)
     }
 
@@ -319,7 +331,7 @@ impl App {
         Ok(())
     }
 
-    pub(super) fn apply_save_preset(&mut self, rack: Id, path: PathBuf) -> Result<Outcome> {
+    pub(crate) fn apply_save_preset(&mut self, rack: Id, path: PathBuf) -> Result<Outcome> {
         let name = self
             .voice_rack(rack)
             .context("Voice Rack missing")?
@@ -337,7 +349,7 @@ impl App {
     ) -> Result<RackPatch> {
         let rack = match sound {
             workflow::SoundChoice::Template(tmpl) => RackPatch::from_template(*tmpl),
-            workflow::SoundChoice::Preset(spec) => self.resolve_instrument_preset(spec)?.patch,
+            workflow::SoundChoice::Preset(spec) => self.resolve_rack_preset(spec)?.patch,
             workflow::SoundChoice::Sampler { path, .. } => {
                 let mut rack = RackPatch::default_sampler();
                 if let Some(path) = path.as_deref() {

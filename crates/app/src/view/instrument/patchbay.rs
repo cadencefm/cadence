@@ -58,7 +58,7 @@ impl App {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn build_patchbay_view(
         &self,
-        inst_id: Id,
+        rack_id: Id,
         zone: &RackZone,
         rack_ui: &crate::state::RackUiState,
         live_waveform: Vec<f32>,
@@ -117,7 +117,7 @@ impl App {
                     continue;
                 };
                 let tag = module.kind.tag();
-                let activity = snapshot.rack_module_peak(inst_id, zone.id, mid);
+                let activity = snapshot.rack_module_peak(rack_id, zone.id, mid);
                 let is_audio_module = !matches!(tag, ModuleKindTag::Env | ModuleKindTag::Lfo);
                 let activity_norm = if is_audio_module {
                     cadence_core::dsp::lin_to_meter_norm(activity)
@@ -125,7 +125,7 @@ impl App {
                     sanitize_sample(activity).clamp(0.0, 1.0)
                 };
                 let (eff_module, _) =
-                    self.live_effective_module(inst_id, zone.id, module, query_time, live_cache);
+                    self.live_effective_module(rack_id, zone.id, module, query_time, live_cache);
                 let node = PatchbayNodeView {
                     module_id: mid,
                     col: c,
@@ -174,7 +174,7 @@ impl App {
                 .is_some_and(|cc| cc.feedback);
             let live_amount = self
                 .resolve_live_rack_param(
-                    inst_id,
+                    rack_id,
                     InstrumentParam::Cable {
                         zone: zone.id,
                         cable: cable.id,
@@ -195,7 +195,7 @@ impl App {
                 || (selected_cable.is_none()
                     && selected_module
                         .is_some_and(|mid| cable.from_module == mid || cable.to_module == mid));
-            let cable_activity = snapshot.rack_cable_peak(inst_id, zone.id, cable.id);
+            let cable_activity = snapshot.rack_cable_peak(rack_id, zone.id, cable.id);
             let cable_kind = PatchbayCableKind::from_port(cable.to_port);
             let cable_activity_norm = match cable_kind {
                 PatchbayCableKind::Audio => cadence_core::dsp::lin_to_meter_norm(cable_activity),

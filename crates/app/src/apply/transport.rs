@@ -2,7 +2,7 @@
 use crate::*;
 
 impl App {
-    pub(super) fn apply_play(&mut self, playing: bool) -> Result<Outcome> {
+    pub(crate) fn apply_play(&mut self, playing: bool) -> Result<Outcome> {
         let mut out = Outcome::default();
         if playing && !self.is_solo_auditioning() {
             let song_len = self.doc.project().arrangement_steps() as u64;
@@ -32,7 +32,7 @@ impl App {
         Ok(out)
     }
 
-    pub(super) fn apply_stop(&mut self) -> Result<Outcome> {
+    pub(crate) fn apply_stop(&mut self) -> Result<Outcome> {
         self.input.count = None;
         self.stop_pending_browser_audition();
         if self.radial().and_then(|r| r.leader()).is_some_and(|l| {
@@ -122,7 +122,7 @@ impl App {
         Ok(out)
     }
 
-    pub(super) fn apply_restart_loop(&mut self) -> Result<Outcome> {
+    pub(crate) fn apply_restart_loop(&mut self) -> Result<Outcome> {
         let mut out = self.release_held();
         if self.is_solo_auditioning() {
             self.transport.step = 0;
@@ -152,7 +152,7 @@ impl App {
         Ok(out)
     }
 
-    pub(super) fn apply_cue_bar(&mut self, bar: usize) -> Result<Outcome> {
+    pub(crate) fn apply_cue_bar(&mut self, bar: usize) -> Result<Outcome> {
         ensure!(bar < self.doc.project().bars, "Bar out of range");
         let bar_map = self.doc.project().bar_map();
         let target_step = bar_map.bar_start(bar);
@@ -178,7 +178,7 @@ impl App {
         })
     }
 
-    pub(super) fn apply_jump_section(
+    pub(crate) fn apply_jump_section(
         &mut self,
         section: Id,
         at: Option<cadence_core::material::Boundary>,

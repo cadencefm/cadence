@@ -199,12 +199,7 @@ impl App {
                     ..
                 } = submission.body
                 {
-                    return self.apply(Action::Wrap {
-                        site,
-                        transform: op,
-                        side,
-                        name: submission.name,
-                    });
+                    return self.apply_wrap(site, op, side, submission.name);
                 }
             }
             let (input, reader) = self.chain_site_reads(site)?;
@@ -266,13 +261,11 @@ impl App {
         if let Some(id) = submission.target {
             ensure!(self.node(id).is_some(), "The edited node no longer exists");
             if submission.inline_sides.is_empty() {
-                return self.apply(Action::Edit {
-                    edit: Edit::PutNode {
-                        node: Node {
-                            id,
-                            name: submission.name,
-                            body: submission.body,
-                        },
+                return self.commit_edit(Edit::PutNode {
+                    node: Node {
+                        id,
+                        name: submission.name,
+                        body: submission.body,
                     },
                 });
             }
@@ -302,10 +295,7 @@ impl App {
         }
 
         if submission.inline_sides.is_empty() {
-            return self.apply(Action::CreateNode {
-                name: submission.name,
-                body: submission.body,
-            });
+            return self.apply_create_node(submission.name, submission.body);
         }
 
         let project = self.doc.project();
@@ -805,10 +795,7 @@ impl App {
                 if let Some(origin) = self.overlays.take_top_origin() {
                     self.restore_navigation(origin);
                 }
-                let out = self.apply(Action::AddLaunchable {
-                    lane: *lane,
-                    entry: *entry,
-                })?;
+                let out = self.add_launchable(*lane, *entry)?;
                 let node_name = self
                     .node(entry.node)
                     .map_or_else(|| format!("Node #{}", entry.node), Node::display_name);
@@ -831,22 +818,14 @@ impl App {
                 if let Some(origin) = self.overlays.take_top_origin() {
                     self.restore_navigation(origin);
                 }
-                let out = self.apply(Action::FreezeNode {
-                    source: *node,
-                    name: Some(name.clone()),
-                    start: *start,
-                    length: *length,
-                })?;
+                let out = self.apply_freeze_node(*node, Some(name.clone()), *start, *length)?;
                 return self.finish_workflow_action(out);
             }
             WorkflowPlan::Effect { rack, kind } => {
                 if let Some(origin) = self.overlays.take_top_origin() {
                     self.restore_navigation(origin);
                 }
-                let out = self.apply(Action::AddEffect {
-                    rack: *rack,
-                    kind: kind.clone(),
-                })?;
+                let out = self.apply_add_effect(*rack, kind.clone())?;
                 return self.finish_workflow_action(out);
             }
             WorkflowPlan::Send {
@@ -857,11 +836,7 @@ impl App {
                 if let Some(origin) = self.overlays.take_top_origin() {
                     self.restore_navigation(origin);
                 }
-                let out = self.apply(Action::SetRackSend {
-                    rack: *source,
-                    target: *ret_id,
-                    amount: None,
-                })?;
+                let out = self.apply_set_rack_send(*source, *ret_id, None)?;
                 return self.finish_workflow_action(out);
             }
             WorkflowPlan::ZoneImportFolder { rack, folder } => {
@@ -897,12 +872,12 @@ impl App {
                 if let Some(origin) = self.overlays.take_top_origin() {
                     self.restore_navigation(origin);
                 }
-                let out = self.apply(Action::Bounce {
-                    scope: Some(*scope),
-                    name: name.clone(),
-                    create_lane: *create_lane,
-                    target: Some(target.clone()),
-                })?;
+                let out = self.prepare_bounce(
+                    Some(*scope),
+                    name.clone(),
+                    *create_lane,
+                    Some(target.clone()),
+                )?;
                 return self.finish_workflow_action(out);
             }
             WorkflowPlan::Record {
@@ -915,7 +890,7 @@ impl App {
                 if let Some(origin) = self.overlays.take_top_origin() {
                     self.restore_navigation(origin);
                 }
-                let out = self.apply(Action::StartAudioRecord {
+                let out = self.start_audio_recording(crate::recording::StartRecordingOpts {
                     mode: Some(*mode),
                     target: Some(target.clone()),
                     place_in_arrange: Some(*place_in_arrange),

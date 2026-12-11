@@ -185,9 +185,7 @@ impl App {
     }
 
     pub(super) fn set_end_rule(&mut self, end: EndRule) -> Result<Outcome> {
-        self.apply(Action::Edit {
-            edit: Edit::SetEndRule { end },
-        })?;
+        self.commit_edit(Edit::SetEndRule { end })?;
         self.status = format!(
             "At the end the song will {}",
             match end {

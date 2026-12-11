@@ -107,9 +107,9 @@ impl App {
             return Ok(Outcome::default());
         }
         let out = if is_external_import {
-            self.apply(Action::ImportExternal { path })?
+            self.apply_import_external(path)?
         } else {
-            self.apply(Action::Load { path })?
+            self.apply_load(path)?
         };
         self.overlays.take_file_hub();
         Ok(out)
@@ -202,6 +202,16 @@ impl App {
         req: FileDialogRequest,
         path: PathBuf,
     ) -> Result<Outcome> {
+        let res = self.apply_file_dialog_result_inner(req, path);
+        self.sync_viewports();
+        res
+    }
+
+    fn apply_file_dialog_result_inner(
+        &mut self,
+        req: FileDialogRequest,
+        path: PathBuf,
+    ) -> Result<Outcome> {
         match req {
             FileDialogRequest::OpenProject => {
                 if path
@@ -223,7 +233,7 @@ impl App {
                 if let Some(hub) = self.overlays.file_hub_mut() {
                     hub.save_as_path = path.display().to_string();
                 }
-                let out = self.apply(Action::Save { path })?;
+                let out = self.apply_save(path)?;
                 self.overlays.take_file_hub();
                 Ok(out)
             }
@@ -252,7 +262,7 @@ impl App {
                 if let Some(hub) = self.overlays.file_hub_mut() {
                     hub.take_path = path.display().to_string();
                 }
-                self.apply(Action::SaveTake { path: Some(path) })
+                self.save_take_action(Some(path))
             }
             FileDialogRequest::ImportAsset => self.import_file_hub_asset(&path, false),
             FileDialogRequest::ExportWav { .. } => {
@@ -443,13 +453,13 @@ impl App {
                     } else {
                         self.doc.save_path().clone()
                     };
-                    let out = self.apply(Action::Save { path })?;
+                    let out = self.apply_save(path)?;
                     self.overlays.take_file_hub();
                     return Ok(out);
                 }
                 1 => {
                     let path = PathBuf::from(&hub.save_as_path);
-                    let out = self.apply(Action::Save { path })?;
+                    let out = self.apply_save(path)?;
                     self.overlays.take_file_hub();
                     return Ok(out);
                 }
@@ -468,7 +478,7 @@ impl App {
                 }
                 5 => {
                     let path = PathBuf::from(&hub.take_path);
-                    return self.apply(Action::SaveTake { path: Some(path) });
+                    return self.save_take_action(Some(path));
                 }
                 _ => {}
             },

@@ -453,8 +453,8 @@ fn gpu_renders_rack_panel_all_modules_patchbay_and_midi_learn_badges() {
         app.rack_ui_mut().tab = RackTab::Patchbay;
         app.rack_ui_mut().patchbay_cable_id = Some(13);
         let mut pb_snap = snap.clone();
-        if let Some((inst_id, zone_id)) = app.active_patchbay_target() {
-            let mut tel = cadence_core::runtime::RackActivityTelemetry::for_zone(inst_id, zone_id);
+        if let Some((rack_id, zone_id)) = app.active_patchbay_target() {
+            let mut tel = cadence_core::runtime::RackActivityTelemetry::for_zone(rack_id, zone_id);
             for (i, peak) in [
                 0.88_f32, 0.72, 0.45, 0.92, 0.64, 0.78, 1.12, 0.56, 0.68, 0.74, 0.82,
             ]

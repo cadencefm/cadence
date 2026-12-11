@@ -143,11 +143,11 @@ impl App {
                 if self.staging.as_ref().is_some_and(|s| !s.is_empty()) {
                     return self.pop_staged();
                 }
-                self.apply(Action::Undo)
+                self.undo()
             }
             ChordVerb::Redo => {
                 self.input.count = None;
-                self.apply(Action::Redo)
+                self.redo()
             }
             ChordVerb::Cut => self.cut_selection(),
             ChordVerb::Copy => self.copy_selection(),
@@ -193,15 +193,13 @@ impl App {
                     return Ok(Outcome::default());
                 }
                 if self.take_focused() {
-                    return self.apply(Action::SaveTake { path: None });
+                    return self.save_take_action(None);
                 }
                 if self.doc.is_untitled() {
                     self.open_file_hub(FileHubTab::Save);
                     return Ok(Outcome::default());
                 }
-                self.apply(Action::Save {
-                    path: self.doc.save_path().clone(),
-                })
+                self.apply_save(self.doc.save_path().clone())
             }
         }
     }
@@ -212,7 +210,7 @@ impl App {
             self.status = "Unsaved changes · s save · y discard & new · Esc cancel".into();
             return Ok(Outcome::default());
         }
-        self.apply(Action::New { title: None })
+        self.apply_new(None)
     }
 
     pub(crate) fn handle_escape(&mut self) -> Result<Outcome> {
@@ -272,9 +270,7 @@ impl App {
             return Ok(Outcome::default());
         }
         if self.input.workspace_mode == WorkspaceMode::Normal && self.staging.is_some() {
-            return self.apply(Action::FinishStaging {
-                choice: StageChoice::Discard,
-            });
+            return self.finish_staging(StageChoice::Discard);
         }
         if self.input.workspace_mode == WorkspaceMode::Normal
             && self.take_focused()

@@ -1,6 +1,6 @@
 //! Performing: launching nodes over the arrangement, live mute and solo,
 //! live parameter values, staging, and live edits on the single performance clock.
-use super::{Action, App, Outcome};
+use super::{App, Outcome};
 use anyhow::{ensure, Context, Result};
 use cadence_core::live::{beats_until_in, position_label_in, Change, Landed, StagedChange};
 use cadence_core::material::{
@@ -147,9 +147,7 @@ impl App {
         let mut timing = self.doc.project().timing;
         timing.launch = boundary;
         let label = boundary.label(self.doc.project());
-        let out = self.apply(Action::Edit {
-            edit: Edit::SetLiveTiming { timing },
-        })?;
+        let out = self.commit_edit(Edit::SetLiveTiming { timing })?;
         self.status = format!("Launch quantize → {label}");
         Ok(out)
     }
@@ -172,9 +170,7 @@ impl App {
             EditTiming::Now => "Now (next step)",
             EditTiming::Launch => "Follow Launch Quantize",
         };
-        let out = self.apply(Action::Edit {
-            edit: Edit::SetLiveTiming { timing },
-        })?;
+        let out = self.commit_edit(Edit::SetLiveTiming { timing })?;
         self.status = format!("Live edit timing → {label}");
         Ok(out)
     }
@@ -184,9 +180,7 @@ impl App {
         let max = cadence_core::material::MAX_LATE_TOLERANCE as isize;
         let next = (timing.late_tolerance_steps as isize + delta).clamp(0, max) as u32;
         timing.late_tolerance_steps = next;
-        let out = self.apply(Action::Edit {
-            edit: Edit::SetLiveTiming { timing },
-        })?;
+        let out = self.commit_edit(Edit::SetLiveTiming { timing })?;
         self.status = format!(
             "Late boundary tolerance → {next} step{}",
             if next == 1 { "" } else { "s" }
@@ -1142,17 +1136,13 @@ impl App {
     ///   or exits staging cleanly with status `"Exited staging"` if empty.
     pub(super) fn toggle_stage_key(&mut self) -> Result<Outcome> {
         match self.staging.as_deref() {
-            None => self.apply(Action::Stage),
+            None => self.start_staging(),
             Some([]) => {
-                let out = self.apply(Action::FinishStaging {
-                    choice: StageChoice::Discard,
-                })?;
+                let out = self.finish_staging(StageChoice::Discard)?;
                 self.status = "Exited staging".into();
                 Ok(out)
             }
-            Some(_) => self.apply(Action::FinishStaging {
-                choice: StageChoice::Fire,
-            }),
+            Some(_) => self.finish_staging(StageChoice::Fire),
         }
     }
 
@@ -1326,7 +1316,7 @@ impl App {
             );
             return Ok(Outcome::default());
         }
-        self.apply(Action::DiscardTake)
+        self.discard_take_action()
     }
 
     /// Clear any active/loaded take, sealed path, visual anchor, and range marks,
@@ -1448,7 +1438,7 @@ impl App {
                 "Unsaved take · s save take & load · y / Enter discard & load · Esc cancel".into();
             return Ok(Outcome::default());
         }
-        let out = self.apply(Action::LoadTake { path })?;
+        let out = self.load_take_action(path)?;
         self.overlays.take_file_hub();
         Ok(out)
     }
@@ -1812,7 +1802,7 @@ pub enum StageChoice {
 mod tests {
     use super::*;
     use crate::view::DeckView;
-    use crate::DeckKind;
+    use crate::{Action, DeckKind};
     use cadence_core::material::{NodeType, ValueUnit};
     use cadence_core::params::{ConductorSlotParam, ParamRef, VoiceSlotParam};
     use cadence_core::runtime::AudioSnapshot;

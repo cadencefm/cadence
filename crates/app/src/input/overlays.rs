@@ -124,9 +124,7 @@ impl App {
                 self.help_ui.overlay_scroll = 0;
             }
             HelpVerb::TogglePlay => {
-                return self.apply(Action::Play {
-                    playing: !self.live.playing,
-                });
+                return self.apply_play(!self.live.playing);
             }
             HelpVerb::ScrollDown => {
                 self.help_ui.overlay_scroll = (self.help_ui.overlay_scroll + 1).min(max_scroll);
@@ -337,7 +335,7 @@ impl App {
         match binding.verb {
             InspectVerb::ReloadSamples => {
                 if self.show_assets() {
-                    return self.apply(Action::ReloadSamples);
+                    return Ok(self.apply_reload_samples());
                 }
             }
             InspectVerb::ScrollDown => {
@@ -377,7 +375,7 @@ impl App {
                     }
                     self.overlays.take_confirm();
                     self.finish_active_take()?;
-                    let mut out = self.apply(Action::SaveTake { path: None })?;
+                    let mut out = self.save_take_action(None)?;
                     let next = self.execute_confirmed_action(action)?;
                     out.merge(next);
                     return Ok(out);
@@ -399,9 +397,7 @@ impl App {
                     self.status = "Choose a save path before continuing".into();
                     return Ok(Outcome::default());
                 }
-                let mut out = self.apply(Action::Save {
-                    path: self.doc.save_path().clone(),
-                })?;
+                let mut out = self.apply_save(self.doc.save_path().clone())?;
                 let next = self.execute_confirmed_action(action)?;
                 out.merge(next);
                 Ok(out)
@@ -420,20 +416,20 @@ impl App {
                 discard_recovery: true,
                 ..Outcome::default()
             }),
-            ConfirmAction::New(title) => self.apply(Action::New { title }),
-            ConfirmAction::Open(path) => self.apply(Action::Load { path }),
-            ConfirmAction::ImportExternal(path) => self.apply(Action::ImportExternal { path }),
+            ConfirmAction::New(title) => self.apply_new(title),
+            ConfirmAction::Open(path) => self.apply_load(path),
+            ConfirmAction::ImportExternal(path) => self.apply_import_external(path),
             ConfirmAction::LoadTake(path) => {
-                let out = self.apply(Action::LoadTake { path })?;
+                let out = self.load_take_action(path)?;
                 self.overlays.take_file_hub();
                 Ok(out)
             }
-            ConfirmAction::DeleteRack(rack) => self.apply(Action::DeleteRack { rack }),
-            ConfirmAction::DeleteEffect(device) => self.apply(Action::DeleteEffect { device }),
+            ConfirmAction::DeleteRack(rack) => self.delete_rack_safe(rack),
+            ConfirmAction::DeleteEffect(device) => self.apply_delete_effect(device),
             ConfirmAction::DeleteNode(node) => self.delete_node_safe(node),
             ConfirmAction::DeleteLane(lane) => self.delete_lane_safe(lane),
             ConfirmAction::DeleteSection(section) => self.delete_section_confirmed(section),
-            ConfirmAction::DiscardTake => self.apply(Action::DiscardTake),
+            ConfirmAction::DiscardTake => self.discard_take_action(),
             ConfirmAction::ClearMidiMappings => Ok(self.clear_user_midi_mappings()),
             ConfirmAction::SwitchMidiProfile(target_id) => {
                 Ok(self.apply_builtin_midi_profile(&target_id, true))

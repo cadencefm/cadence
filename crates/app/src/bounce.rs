@@ -179,12 +179,9 @@ impl App {
     /// When a multi-zone Rack or the Rack Zones tab has focus, targets its active zone directly.
     pub fn bounce_selection(&mut self) -> Result<Outcome> {
         let target = self.default_bounce_target();
-        self.apply(Action::Bounce {
-            scope: None,
-            name: None,
-            create_lane: false,
-            target,
-        })
+        let res = self.prepare_bounce(None, None, false, target);
+        self.sync_viewports();
+        res
     }
 
     fn focused_lane_id(&self) -> Option<Id> {

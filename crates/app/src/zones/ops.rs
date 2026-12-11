@@ -347,7 +347,7 @@ impl App {
         rack_id: Id,
         preset_spec: &str,
     ) -> Result<Outcome> {
-        let preset = self.resolve_instrument_preset(preset_spec)?;
+        let preset = self.resolve_rack_preset(preset_spec)?;
         let preset_name = preset.name.clone();
         ensure!(
             preset.patch.zones.len() == 1,
@@ -519,7 +519,7 @@ impl App {
         let id = self.resolve_voice_rack_id(rack_opt)?;
         let preset = match preset_spec.trim().to_ascii_lowercase().as_str() {
             "blank" | "empty" => RackPreset::bare_default(RackTemplate::Sampler),
-            _ => self.resolve_instrument_preset(preset_spec)?,
+            _ => self.resolve_rack_preset(preset_spec)?,
         };
         let preset_name = preset.name.clone();
         ensure!(

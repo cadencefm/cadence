@@ -197,13 +197,7 @@ impl App {
             let span = self.doc.project().bar_map().bar_at_step(u64::from(step));
             (span.start_step as u32, span.length_steps)
         };
-        self.apply(Action::SilenceLane {
-            lane,
-            start_step,
-            length_steps,
-            section: None,
-            instance: None,
-        })
+        self.apply_silence_lane(lane, start_step, length_steps, None, None)
     }
 
     /// Resolve the active [`ChainSite`] (if any) from the currently focused deck/selection.
@@ -719,11 +713,7 @@ impl App {
             KeyCode::Enter | KeyCode::Char('s') => return self.follow_arrangement_source(),
             KeyCode::Char('o') => return self.follow_arrangement_local(),
             KeyCode::Char('i') => return self.follow_arrangement_rack(),
-            KeyCode::Char(' ') => {
-                return self.apply(Action::Play {
-                    playing: !self.live.playing,
-                })
-            }
+            KeyCode::Char(' ') => return self.apply_play(!self.live.playing),
             _ => {}
         }
         Ok(Outcome::default())
@@ -875,10 +865,7 @@ impl App {
         self.cursor = 0;
         // Align the transport playhead to the snapped start of the newly created clip
         // instead of leaving it stranded at the first click's sub-bar step.
-        if let Ok(cue_out) = self.apply(Action::CueSong {
-            step: start_step as usize,
-            play: self.live.playing,
-        }) {
+        if let Ok(cue_out) = self.cue_song(start_step as usize, self.live.playing) {
             out.transport.extend(cue_out.transport);
         }
         self.sync_kit_octave_for_node(node_id, EditScope::Definition, true);

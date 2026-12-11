@@ -656,12 +656,7 @@ impl App {
         );
         slices.push(SampleSlice::new(snapped, None));
         self.sample_ui.cursor_frame = snapped;
-        self.apply(Action::SetSamplerSlices {
-            rack: inst,
-            zone,
-            module,
-            slices,
-        })
+        self.apply_set_sampler_slices(inst, zone, module, slices)
     }
 
     pub(crate) fn delete_sample_slice_at_cursor(
@@ -689,12 +684,7 @@ impl App {
             .unwrap_or(0);
         let mut slices = smp.slices.clone();
         let removed = slices.remove(idx);
-        let out = self.apply(Action::SetSamplerSlices {
-            rack: inst,
-            zone,
-            module,
-            slices,
-        })?;
+        let out = self.apply_set_sampler_slices(inst, zone, module, slices)?;
         self.status = format!(
             "Deleted slice {} (frame {}) · {} remaining",
             idx + 1,
@@ -718,12 +708,7 @@ impl App {
             self.status = "No slice markers to clear".into();
             return Ok(Outcome::default());
         }
-        self.apply(Action::SetSamplerSlices {
-            rack: inst,
-            zone,
-            module,
-            slices: Vec::new(),
-        })
+        self.apply_set_sampler_slices(inst, zone, module, Vec::new())
     }
 
     pub(crate) fn auto_slice_transients(
@@ -755,12 +740,7 @@ impl App {
             .map(|f| SampleSlice::new(f, None))
             .collect();
         let count = slices.len();
-        let out = self.apply(Action::SetSamplerSlices {
-            rack: inst,
-            zone,
-            module,
-            slices,
-        })?;
+        let out = self.apply_set_sampler_slices(inst, zone, module, slices)?;
         self.status = format!(
             "Auto-sliced {count} transient{} (sens {:.0}%, gap {:.0}ms) · Q → Kit converts to Rack Kit",
             if count == 1 { "" } else { "s" },
@@ -794,12 +774,7 @@ impl App {
             .map(|f| SampleSlice::new(f, None))
             .collect();
         let count = slices.len();
-        let out = self.apply(Action::SetSamplerSlices {
-            rack: inst,
-            zone,
-            module,
-            slices,
-        })?;
+        let out = self.apply_set_sampler_slices(inst, zone, module, slices)?;
         self.status = format!(
             "Grid-sliced into {count} equal region{} · Q → Kit converts to Rack Kit",
             if count == 1 { "" } else { "s" }
@@ -1194,28 +1169,28 @@ impl App {
                 self.status = "Zero-crossing snap reset → ON".into();
                 Ok(Outcome::default())
             }
-            SampleToolbarField::LoopXfade => self.apply(Action::SetSamplerRegion {
-                rack: inst,
+            SampleToolbarField::LoopXfade => self.apply_set_sampler_region(
+                inst,
                 zone,
                 module,
-                sample_start: None,
-                sample_end: None,
-                loop_mode: None,
-                loop_start: None,
-                loop_end: None,
-                loop_xfade_ms: Some(4.0),
-            }),
-            SampleToolbarField::Cursor => self.apply(Action::SetSamplerRegion {
-                rack: inst,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(4.0),
+            ),
+            SampleToolbarField::Cursor => self.apply_set_sampler_region(
+                inst,
                 zone,
                 module,
-                sample_start: Some(0),
-                sample_end: Some(0),
-                loop_mode: Some(SampleLoopMode::Off),
-                loop_start: Some(0),
-                loop_end: Some(0),
-                loop_xfade_ms: None,
-            }),
+                Some(0),
+                Some(0),
+                Some(SampleLoopMode::Off),
+                Some(0),
+                Some(0),
+                None,
+            ),
         }
     }
 

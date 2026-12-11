@@ -71,20 +71,16 @@ impl App {
         match key.code {
             KeyCode::Esc => Ok(self.leave_jam()),
             KeyCode::Char(' ') => self.toggle_play_or_stop_preview(),
-            KeyCode::Backspace => self.apply(Action::CancelPending { all: false }),
+            KeyCode::Backspace => self.cancel_pending(false),
             KeyCode::Char('\\') => self.toggle_song_loop(),
             KeyCode::Enter => match self.staging.as_deref() {
                 None => Ok(Outcome::default()),
                 Some([]) => {
-                    let out = self.apply(Action::FinishStaging {
-                        choice: StageChoice::Discard,
-                    })?;
+                    let out = self.finish_staging(StageChoice::Discard)?;
                     self.status = "Exited staging".into();
                     Ok(out)
                 }
-                Some(_) => self.apply(Action::FinishStaging {
-                    choice: StageChoice::Fire,
-                }),
+                Some(_) => self.finish_staging(StageChoice::Fire),
             },
             KeyCode::BackTab => {
                 self.input.bank = self.clamped_bank().saturating_sub(1);
@@ -175,17 +171,14 @@ impl App {
                 Some(Ok(Outcome::default()))
             }
             KeyCode::Char(c) if Some(c.to_ascii_lowercase()) == self.lane_key(lane) => {
-                Some(self.apply(Action::ToggleLane { lane, at: None }))
+                Some(self.toggle_lane(lane, None))
             }
             KeyCode::Char(c @ '1'..='9') => {
                 let index = c as usize - '1' as usize;
-                Some(self.lane_launch_at(lane, index).and_then(|entry| {
-                    self.apply(Action::Launch {
-                        lane,
-                        entry,
-                        at: None,
-                    })
-                }))
+                Some(
+                    self.lane_launch_at(lane, index)
+                        .and_then(|entry| self.launch(lane, entry, None)),
+                )
             }
             _ => None,
         }

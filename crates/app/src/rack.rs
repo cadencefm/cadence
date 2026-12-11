@@ -591,20 +591,12 @@ impl App {
         let focused_mod = self.clamp_patchbay_state(&zone);
         if let Some(cid) = self.rack_ui.patchbay_cable_id {
             self.rack_ui.patchbay_cable_id = None;
-            return Some(self.apply(Action::RackDisconnectCable {
-                rack: rack_id,
-                zone: zone.id,
-                cable: cid,
-            }));
+            return Some(self.apply_rack_disconnect_cable(rack_id, zone.id, cid));
         }
         let Some(mod_id) = focused_mod else {
             return Some(Ok(Outcome::default()));
         };
-        Some(self.apply(Action::RackRemoveModule {
-            rack: rack_id,
-            zone: zone.id,
-            module: mod_id,
-        }))
+        Some(self.apply_rack_remove_module(rack_id, zone.id, mod_id))
     }
 
     pub(crate) fn rack_patchbay_enter(&mut self, rack_id: Id) -> Option<Result<Outcome>> {
@@ -761,11 +753,7 @@ impl App {
             .active_rack_zone(rack_id)
             .context("Active zone missing")?
             .id;
-        self.apply(Action::RackRemoveModule {
-            rack: rack_id,
-            zone: zone_id,
-            module: module_id,
-        })
+        self.apply_rack_remove_module(rack_id, zone_id, module_id)
     }
 
     /// Pin or unpin any Rack/Zone/Module/Cable `ParamRef` on its owning Rack Quick Panel.
@@ -775,20 +763,14 @@ impl App {
         };
         let patch = self.voice_patch(rack_id).context("Sound Rack missing")?;
         if let Some(pin_idx) = patch.panel_pins.iter().position(|pin| pin.target == target) {
-            return self.apply(Action::RackUnpinControl {
-                rack: rack_id,
-                index: pin_idx,
-            });
+            return self.apply_rack_unpin_control(rack_id, pin_idx);
         }
         ensure!(
             patch.panel_pins.len() < MAX_PANEL_PINS,
             "Quick Panel already has the maximum {MAX_PANEL_PINS} pins"
         );
         let label = self.default_pin_label(patch, target);
-        self.apply(Action::RackPinControl {
-            rack: rack_id,
-            pin: PanelPin { target, label },
-        })
+        self.apply_rack_pin_control(rack_id, PanelPin { target, label })
     }
 
     pub(crate) fn default_pin_label(&self, rack: &RackPatch, target: InstrumentParam) -> String {

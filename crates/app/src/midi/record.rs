@@ -402,7 +402,7 @@ impl App {
                 events: step_events,
             }
         };
-        let mut out = self.apply(Action::Edit { edit })?;
+        let mut out = self.commit_edit(edit)?;
         self.status = label.clone();
         out.midi_feedback.push(MidiFeedback::Display {
             line1: "MIDI Record".into(),

@@ -2285,7 +2285,7 @@ impl App {
                 let mode = *choices
                     .get(chosen as usize)
                     .context("Context mode choice missing")?;
-                self.apply(Action::UpdatePlacement {
+                self.apply_update_placement(crate::apply::UpdatePlacementSpec {
                     placement,
                     node: None,
                     start_step: None,
@@ -2359,10 +2359,7 @@ impl App {
                     self.sync_bank_part_selection();
                     res
                 } else {
-                    let res = self.apply(Action::AddLaunchable {
-                        lane,
-                        entry: Launchable::new(chosen),
-                    })?;
+                    let res = self.add_launchable(lane, Launchable::new(chosen))?;
                     if let Some(lane_idx) =
                         self.doc.project().lanes.iter().position(|l| l.id == lane)
                     {
@@ -2392,7 +2389,7 @@ impl App {
                 } else {
                     RackRef::Rack(chosen)
                 };
-                self.apply(Action::SetRackOutput { rack, output })?
+                self.apply_set_rack_output(rack, output)?
             }
             Purpose::GraphEditCable { cables } => {
                 let cable = *cables
@@ -2414,12 +2411,7 @@ impl App {
                 let kind = *kinds
                     .get(chosen as usize)
                     .context("Module choice missing")?;
-                self.apply(Action::RackAddModule {
-                    rack,
-                    zone: zone_id,
-                    kind,
-                    name: None,
-                })?
+                self.apply_rack_add_module(rack, zone_id, kind, None)?
             }
             Purpose::RackAddZone { rack } => match chosen {
                 0 => {
@@ -2498,12 +2490,7 @@ impl App {
                 let target = *targets
                     .get(chosen as usize)
                     .context("Binding target missing")?;
-                let res = self.apply(Action::BindMacro {
-                    index: slot,
-                    target,
-                    min: 0.0,
-                    max: 1.0,
-                })?;
+                let res = self.apply_bind_macro(slot, target, 0.0, 1.0)?;
                 self.view_state.macro_cursor = usize::from(slot);
                 self.view_state.macro_binding_cursor = self
                     .project()
@@ -2606,33 +2593,15 @@ impl App {
                 self.set_audio_buffer_size_choice(size)
             }
             Purpose::SliceToKit { rack, zone, module } => match chosen {
-                0 => self.apply(Action::SliceToRackKit {
-                    rack,
-                    zone,
-                    module,
-                    replace_existing: false,
-                    create_node: true,
-                    choke_group: Some(1),
-                    kit_name: None,
-                })?,
-                1 => self.apply(Action::SliceToRackKit {
-                    rack,
-                    zone,
-                    module,
-                    replace_existing: false,
-                    create_node: false,
-                    choke_group: Some(1),
-                    kit_name: None,
-                })?,
-                2 => self.apply(Action::SliceToRackKit {
-                    rack,
-                    zone,
-                    module,
-                    replace_existing: true,
-                    create_node: false,
-                    choke_group: Some(1),
-                    kit_name: None,
-                })?,
+                0 => {
+                    self.apply_slice_to_rack_kit(rack, zone, module, false, true, Some(1), None)?
+                }
+                1 => {
+                    self.apply_slice_to_rack_kit(rack, zone, module, false, false, Some(1), None)?
+                }
+                2 => {
+                    self.apply_slice_to_rack_kit(rack, zone, module, true, false, Some(1), None)?
+                }
                 _ => Outcome::default(),
             },
             Purpose::SampleEdit { rack, zone, module } => {
@@ -2647,12 +2616,7 @@ impl App {
                     _ => None,
                 };
                 match edit {
-                    Some(edit) => self.apply(Action::ProcessSample {
-                        rack,
-                        zone,
-                        module,
-                        edit,
-                    })?,
+                    Some(edit) => self.apply_process_sample(rack, zone, module, edit)?,
                     None => Outcome::default(),
                 }
             }
@@ -2672,11 +2636,7 @@ impl App {
                     self.status = "Effect already on that rack".into();
                     Outcome::default()
                 } else {
-                    let res = self.apply(Action::MoveEffect {
-                        device: device_id,
-                        rack: target,
-                        position,
-                    })?;
+                    let res = self.apply_move_effect(device_id, target, position)?;
                     self.set_selected_rack(target);
                     if matches!(self.detail, Detail::Effect(id) if id == device_id) {
                         self.show_detail(Detail::Effect(device_id));

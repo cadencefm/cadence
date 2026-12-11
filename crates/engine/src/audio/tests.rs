@@ -4395,7 +4395,7 @@ fn rack_activity_telemetry_captures_modules_cables_zero_alloc_and_decays() {
         .iter()
         .find(|r| r.voice().is_some())
         .expect("demo voice rack");
-    let inst_id = sr_rack.id();
+    let rack_id = sr_rack.id();
     let zone = &sr_rack.voice().unwrap().zones[0];
     let zone_id = zone.id;
     assert!(!zone.modules.is_empty());
@@ -4405,7 +4405,7 @@ fn rack_activity_telemetry_captures_modules_cables_zero_alloc_and_decays() {
     let shared = Shared::new_arc();
     shared.playing.store(true, Ordering::Release);
     shared.rack_watch_zone_id.store(zone_id, Ordering::Release);
-    shared.rack_watch_id.store(inst_id, Ordering::Release);
+    shared.rack_watch_id.store(rack_id, Ordering::Release);
     let mut engine = Engine::new(score.clone(), Vec::new(), sr, Arc::clone(&shared));
 
     // Render 24 blocks (~32 ms) strictly with zero heap operations while telemetry is active.
@@ -4417,7 +4417,7 @@ fn rack_activity_telemetry_captures_modules_cables_zero_alloc_and_decays() {
     }
 
     let snap = engine.rack_activity_snapshot();
-    assert!(snap.is_for(inst_id, zone_id));
+    assert!(snap.is_for(rack_id, zone_id));
     assert!(
         snap.module_count > 0 && snap.cable_count > 0,
         "watched active zone must report module and cable telemetry: {snap:?}"
@@ -4435,7 +4435,7 @@ fn rack_activity_telemetry_captures_modules_cables_zero_alloc_and_decays() {
 
     // Also verify Shared seqlock publication & reading matches.
     let published = shared.rack_activity.read();
-    assert!(published.is_for(inst_id, zone_id));
+    assert!(published.is_for(rack_id, zone_id));
     assert!(published.module_count > 0);
 
     // Pause and release voices: peaks must decay smoothly toward zero without allocations.
@@ -4464,9 +4464,9 @@ fn rack_activity_telemetry_captures_modules_cables_zero_alloc_and_decays() {
     assert!(!shared.rack_activity.read().is_active());
 
     // Offline render helper produces authentic live telemetry for the same zone.
-    let offline = render_rack_activity_snapshot(&score, Vec::new(), sr, 0, 2, inst_id, zone_id)
+    let offline = render_rack_activity_snapshot(&score, Vec::new(), sr, 0, 2, rack_id, zone_id)
         .expect("offline rack activity snapshot");
-    assert!(offline.is_for(inst_id, zone_id));
+    assert!(offline.is_for(rack_id, zone_id));
     let offline_max = (0..usize::from(offline.module_count))
         .map(|i| offline.module_peaks[i])
         .fold(0.0_f32, f32::max);

@@ -450,9 +450,9 @@ impl App {
             AudioDeckRow::LatencyTrim => self.begin_audio_latency_trim_value_input(),
             AudioDeckRow::SampleRate => self.open_audio_sample_rate_picker(),
             AudioDeckRow::BufferSize => self.open_audio_buffer_size_picker(),
-            AudioDeckRow::AudioPanic => self.apply(Action::AudioPanic),
-            AudioDeckRow::RestartAudio => self.apply(Action::RestartAudio),
-            AudioDeckRow::RescanDevices => self.apply(Action::RescanAudio),
+            AudioDeckRow::AudioPanic => self.apply_audio_panic(),
+            AudioDeckRow::RestartAudio => self.apply_restart_audio(),
+            AudioDeckRow::RescanDevices => self.apply_rescan_audio(),
         }
     }
 }

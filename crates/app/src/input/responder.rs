@@ -126,7 +126,7 @@ impl App {
                 return ResponderDecision::Consumed(if key.kind == KeyEventKind::Repeat {
                     Ok(Outcome::default())
                 } else {
-                    self.apply(Action::Stop)
+                    self.apply_stop()
                 });
             }
             if key.modifiers.contains(KeyModifiers::CONTROL) {

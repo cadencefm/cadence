@@ -8,7 +8,7 @@ use crate::document::CoalesceKey;
 use crate::drafts::{Draft, WorkflowKind};
 use crate::state::ActiveOverlay;
 use crate::{
-    Action, App, BounceScope, ChainSite, FileHubTab, GraphMode, KeyCode, KeyEvent, KeyEventKind,
+    App, BounceScope, ChainSite, FileHubTab, GraphMode, KeyCode, KeyEvent, KeyEventKind,
     KeyModifiers, Outcome, StageChoice, Workspace,
 };
 use anyhow::{ensure, Context, Result};
@@ -264,9 +264,7 @@ impl App {
                 && key.code == KeyCode::Enter
             {
                 self.close_radial();
-                return self.apply(Action::FinishStaging {
-                    choice: StageChoice::Fire,
-                });
+                return self.finish_staging(StageChoice::Fire);
             }
             return Ok(Outcome::default());
         }
@@ -584,12 +582,7 @@ impl App {
                     },
                     PlacementQuickWrap::RatchetDouble => TransformOp::Ratchet { count: 2 },
                 };
-                self.apply(Action::Wrap {
-                    site: ChainSite::Placement(placement_id),
-                    transform: op,
-                    side: Vec::new(),
-                    name: None,
-                })
+                self.apply_wrap(ChainSite::Placement(placement_id), op, Vec::new(), None)
             }
             RadialCommand::OpenWrapPlacementForm { placement_id } => {
                 self.begin_wrap(ChainSite::Placement(placement_id))
@@ -619,16 +612,11 @@ impl App {
                 self.arrange_ui.step = start_step;
                 self.duplicate_selected_placement()
             }
-            RadialCommand::BounceLane { lane_id } => self.apply(Action::Bounce {
-                scope: Some(BounceScope::Lane(lane_id)),
-                name: None,
-                create_lane: true,
-                target: None,
-            }),
+            RadialCommand::BounceLane { lane_id } => {
+                self.prepare_bounce(Some(BounceScope::Lane(lane_id)), None, true, None)
+            }
             RadialCommand::DeletePlacement { placement_id } => {
-                self.apply(Action::DeletePlacement {
-                    placement: placement_id,
-                })
+                self.apply_delete_placement(placement_id)
             }
 
             // ── Arrange Lane ──
@@ -638,14 +626,12 @@ impl App {
             RadialCommand::PlaceExistingOnLane { lane_id } => {
                 self.open_place_existing_on_lane_picker(lane_id, self.arrange_ui.step)
             }
-            RadialCommand::ToggleLaneMute { lane_id } => self.apply(Action::SetLaneMuted {
-                lane: lane_id,
-                muted: !self.effective_lane_muted(lane_id),
-            }),
-            RadialCommand::ToggleLaneSolo { lane_id } => self.apply(Action::SetLaneSolo {
-                lane: lane_id,
-                solo: !self.effective_lane_solo(lane_id),
-            }),
+            RadialCommand::ToggleLaneMute { lane_id } => {
+                self.set_lane_muted(lane_id, !self.effective_lane_muted(lane_id))
+            }
+            RadialCommand::ToggleLaneSolo { lane_id } => {
+                self.set_lane_solo(lane_id, !self.effective_lane_solo(lane_id))
+            }
             RadialCommand::AuditionLane { lane_id } => {
                 if let Ok(out) = self.lane_audition(lane_id) {
                     Ok(out)
@@ -709,10 +695,7 @@ impl App {
                     .or_else(|| self.doc.project().lanes.first())
                     .map(|l| l.id)
                     .context("No lane available for launch slot")?;
-                self.apply(Action::AddLaunchable {
-                    lane,
-                    entry: Launchable::new(node_id),
-                })
+                self.add_launchable(lane, Launchable::new(node_id))
             }
             RadialCommand::EditNodeDefinition { node_id } => {
                 Draft::edit(self.doc.project(), node_id).and_then(|d| self.begin_authoring(d))
@@ -731,10 +714,7 @@ impl App {
                         self.doc.project().nodes.iter().filter_map(Node::name_str),
                     )
                 });
-                self.apply(Action::ForkNode {
-                    source: node_id,
-                    name,
-                })
+                self.apply_fork_node(node_id, name)
             }
             RadialCommand::AuditionNode { node_id } => {
                 if self.audition_node() == Some(node_id) {
@@ -791,12 +771,10 @@ impl App {
                     if !steps.is_empty() {
                         let idx = step % steps.len();
                         self.cursor = idx;
-                        return self.apply(Action::Edit {
-                            edit: cadence_core::material::Edit::SetRhythm {
-                                node: node_id,
-                                step: idx,
-                                active: !steps[idx],
-                            },
+                        return self.commit_edit(cadence_core::material::Edit::SetRhythm {
+                            node: node_id,
+                            step: idx,
+                            active: !steps[idx],
                         });
                     }
                 }
@@ -810,12 +788,10 @@ impl App {
                     if !steps.is_empty() {
                         let idx = step % steps.len();
                         self.cursor = idx;
-                        return self.apply(Action::Edit {
-                            edit: cadence_core::material::Edit::SetRhythm {
-                                node: node_id,
-                                step: idx,
-                                active: false,
-                            },
+                        return self.commit_edit(cadence_core::material::Edit::SetRhythm {
+                            node: node_id,
+                            step: idx,
+                            active: false,
                         });
                     }
                 }
@@ -860,12 +836,7 @@ impl App {
                 rack_id,
                 zone_id,
                 kind,
-            } => self.apply(Action::RackAddModule {
-                rack: rack_id,
-                zone: zone_id,
-                kind,
-                name: None,
-            }),
+            } => self.apply_rack_add_module(rack_id, zone_id, kind, None),
             RadialCommand::RackTogglePinModule {
                 rack_id,
                 zone_id,
@@ -885,34 +856,21 @@ impl App {
                     .voice_patch(rack_id)
                     .and_then(|p| p.zone(zone_id)?.module(module_id))
                     .is_some_and(|m| m.bypassed);
-                self.apply(Action::RackSetModuleBypass {
-                    rack: rack_id,
-                    zone: zone_id,
-                    module: module_id,
-                    bypassed: !bypassed,
-                })
+                self.apply_rack_set_module_bypass(rack_id, zone_id, module_id, !bypassed)
             }
             RadialCommand::RackToggleZoneMuted { rack_id, zone_id } => {
                 let muted = self
                     .voice_patch(rack_id)
                     .and_then(|p| p.zone(zone_id))
                     .is_some_and(|z| z.muted);
-                self.apply(Action::RackSetZoneMuted {
-                    rack: rack_id,
-                    zone: zone_id,
-                    muted: !muted,
-                })
+                self.apply_rack_set_zone_muted(rack_id, zone_id, !muted)
             }
             RadialCommand::RackToggleZoneSolo { rack_id, zone_id } => {
                 let solo = self
                     .voice_patch(rack_id)
                     .and_then(|p| p.zone(zone_id))
                     .is_some_and(|z| z.solo);
-                self.apply(Action::RackSetZoneSolo {
-                    rack: rack_id,
-                    zone: zone_id,
-                    solo: !solo,
-                })
+                self.apply_rack_set_zone_solo(rack_id, zone_id, !solo)
             }
             RadialCommand::OpenPresetBrowser { rack_id } => {
                 self.set_selected_rack(RackRef::Rack(rack_id));
@@ -923,11 +881,7 @@ impl App {
                 rack_id,
                 zone_id,
                 module_id,
-            } => self.apply(Action::RackRemoveModule {
-                rack: rack_id,
-                zone: zone_id,
-                module: module_id,
-            }),
+            } => self.apply_rack_remove_module(rack_id, zone_id, module_id),
             RadialCommand::RackDisconnectCable {
                 rack_id,
                 zone_id,
@@ -936,11 +890,7 @@ impl App {
                 if self.rack_ui.patchbay_cable_id == Some(cable_id) {
                     self.rack_ui.patchbay_cable_id = None;
                 }
-                self.apply(Action::RackDisconnectCable {
-                    rack: rack_id,
-                    zone: zone_id,
-                    cable: cable_id,
-                })
+                self.apply_rack_disconnect_cable(rack_id, zone_id, cable_id)
             }
             RadialCommand::RackAddZone { rack_id } => self.open_rack_add_zone_picker(rack_id),
             RadialCommand::BrowseSamples => self.browse_samples(),
@@ -973,17 +923,12 @@ impl App {
                 self.open_move_effect_rack_picker(device_id)
             }
             RadialCommand::ShowModLinks => self.open_focused_links_menu(),
-            RadialCommand::AddEffect { rack, kind } => self.apply(Action::AddEffect {
-                rack,
-                kind: kind.slug().into(),
-            }),
+            RadialCommand::AddEffect { rack, kind } => {
+                self.apply_add_effect(rack, kind.slug().into())
+            }
             RadialCommand::DeleteEffect { device_id } => self.request_delete_effect(device_id),
             RadialCommand::AddRackModulator { rack, kind } => {
-                self.apply(Action::RackAddModulator {
-                    rack,
-                    kind,
-                    name: None,
-                })
+                self.apply_rack_add_modulator(rack, kind, None)
             }
             RadialCommand::ToggleRackModulatorBypass { rack, modulator } => self
                 .apply_pointer_op(crate::PointerOp::ToggleRackModulatorBypass { rack, modulator }),
@@ -993,38 +938,29 @@ impl App {
                     modulator,
                 }),
             RadialCommand::RemoveRackModulator { rack, modulator } => {
-                self.apply(Action::RackRemoveModulator { rack, modulator })
+                self.apply_rack_remove_modulator(rack, modulator)
             }
             RadialCommand::AddRackModLink {
                 rack,
                 from_mod,
                 target,
-            } => self.apply(Action::RackAddModLink {
-                rack,
-                from_mod,
-                target,
-                amount: 0.5,
-            }),
+            } => self.apply_rack_add_mod_link(rack, from_mod, target, 0.5),
             RadialCommand::RemoveRackModLink { rack, link } => {
-                self.apply(Action::RackRemoveModLink { rack, link })
+                self.apply_rack_remove_mod_link(rack, link)
             }
             RadialCommand::FocusRackChain { rack, focus } => {
                 self.apply_pointer_op(crate::PointerOp::FocusRackChain { rack, focus })
             }
 
             // ── Mixer Rack ──
-            RadialCommand::ToggleRackMute { rack } => self.apply(Action::SetRackMuted {
-                rack,
-                muted: !self.doc.flags().rack_muted(rack),
-            }),
+            RadialCommand::ToggleRackMute { rack } => {
+                self.set_rack_muted(rack, !self.doc.flags().rack_muted(rack))
+            }
             RadialCommand::ToggleRackSolo { rack } => {
                 if rack == RackRef::Master {
                     return Ok(Outcome::default());
                 }
-                self.apply(Action::SetRackSolo {
-                    rack,
-                    solo: !self.doc.flags().rack_solo(rack),
-                })
+                self.set_rack_solo(rack, !self.doc.flags().rack_solo(rack))
             }
             RadialCommand::OpenChainStage { node_id } => {
                 self.select_node(node_id)?;
@@ -1032,16 +968,10 @@ impl App {
             }
             RadialCommand::ToggleChainStageBypass { node_id } => {
                 let bypassed = self.node(node_id).is_some_and(|n| n.body.is_bypassed());
-                self.apply(Action::SetNodeBypass {
-                    node: node_id,
-                    bypassed: !bypassed,
-                })
+                self.apply_set_node_bypass(node_id, !bypassed)
             }
             RadialCommand::WrapChainStage { site } => self.begin_wrap(site),
-            RadialCommand::UnwrapChainStage { site, node_id } => self.apply(Action::Unwrap {
-                site,
-                stage: node_id,
-            }),
+            RadialCommand::UnwrapChainStage { site, node_id } => self.apply_unwrap(site, node_id),
             RadialCommand::AddBusRack => self.begin_workflow(WorkflowKind::BusRack),
             RadialCommand::AddDuck { target } => {
                 self.set_selected_rack(target);
@@ -1051,9 +981,7 @@ impl App {
                 self.set_selected_rack(rack);
                 self.begin_workflow(WorkflowKind::Send)
             }
-            RadialCommand::ClearRackMeters { rack } => {
-                self.apply(Action::ClearMeters { rack: Some(rack) })
-            }
+            RadialCommand::ClearRackMeters { rack } => Ok(self.clear_meters(Some(rack))),
 
             // ── Sample Deck ──
             RadialCommand::SampleAudition {
@@ -1087,12 +1015,7 @@ impl App {
                 zone_id,
                 module_id,
                 op,
-            } => self.apply(Action::ProcessSample {
-                rack: rack_id,
-                zone: zone_id,
-                module: module_id,
-                edit: op,
-            }),
+            } => self.apply_process_sample(rack_id, zone_id, module_id, op),
             RadialCommand::SampleBuildPadKit {
                 rack_id,
                 zone_id,
@@ -1102,11 +1025,7 @@ impl App {
                 rack_id,
                 zone_id,
                 module_id,
-            } => self.apply(Action::WriteSampleRiffMetadata {
-                rack: rack_id,
-                zone: zone_id,
-                module: module_id,
-            }),
+            } => self.apply_write_sample_riff_metadata(rack_id, zone_id, module_id),
             RadialCommand::SampleBrowseAssign => self.sample_deck_browse_assign(),
 
             // ── Bank ──
@@ -1128,19 +1047,13 @@ impl App {
                 let Some(lane_id) = self.doc.project().lanes.get(lane_idx).map(|l| l.id) else {
                     return Ok(Outcome::default());
                 };
-                self.apply(Action::SetLaneMuted {
-                    lane: lane_id,
-                    muted: !self.effective_lane_muted(lane_id),
-                })
+                self.set_lane_muted(lane_id, !self.effective_lane_muted(lane_id))
             }
             RadialCommand::BankToggleLaneSolo { lane_idx } => {
                 let Some(lane_id) = self.doc.project().lanes.get(lane_idx).map(|l| l.id) else {
                     return Ok(Outcome::default());
                 };
-                self.apply(Action::SetLaneSolo {
-                    lane: lane_id,
-                    solo: !self.effective_lane_solo(lane_id),
-                })
+                self.set_lane_solo(lane_id, !self.effective_lane_solo(lane_id))
             }
             RadialCommand::BankAudition { lane_idx, slot_idx } => {
                 self.view_state.bank_material_active = false;
@@ -1195,17 +1108,14 @@ impl App {
                     label,
                 ))
             }
-            RadialCommand::ClearMacro { index } => self.apply(Action::ClearMacro { index }),
+            RadialCommand::ClearMacro { index } => self.apply_clear_macro(index),
             RadialCommand::MidiLearnParam { address } => {
                 let label = self.param_label(address);
                 Ok(self.arm_midi_learn_target(MidiTarget::Param { address }, label))
             }
-            RadialCommand::BindParamToMacro { address, slot } => self.apply(Action::BindMacro {
-                index: slot,
-                target: address,
-                min: 0.0,
-                max: 1.0,
-            }),
+            RadialCommand::BindParamToMacro { address, slot } => {
+                self.apply_bind_macro(slot, address, 0.0, 1.0)
+            }
             RadialCommand::AttachModulation { address, node } => {
                 let mut ctx = self.workflow_context();
                 ctx.mod_target = Some(address);
@@ -1228,7 +1138,7 @@ impl App {
                     .collect();
                 let mut out = Outcome::default();
                 for id in ids {
-                    out.merge(self.apply(Action::DeleteModulation { modulation: id })?);
+                    out.merge(self.apply_delete_modulation(id)?);
                 }
                 Ok(out)
             }
@@ -1259,27 +1169,23 @@ impl App {
                 self.normalize_focus();
                 Ok(Outcome::default())
             }
-            RadialCommand::TransportToggleFollow => self.apply(Action::ToggleFollow),
+            RadialCommand::TransportToggleFollow => Ok(self.toggle_follow()),
             RadialCommand::TransportCueBar => self.begin_cue_bar_value_input(),
             RadialCommand::TransportLoopSection => self.loop_section_at_cursor(),
-            RadialCommand::TransportClearLoop => self.apply(Action::ClearLoop),
-            RadialCommand::TransportCancelAllPending => {
-                self.apply(Action::CancelPending { all: true })
-            }
+            RadialCommand::TransportClearLoop => self.clear_loop_region(),
+            RadialCommand::TransportCancelAllPending => self.cancel_pending(true),
             RadialCommand::TransportCycleLaunchBoundary => self.cycle_launch_boundary(1),
             RadialCommand::TransportOpenCyclePicker => self.open_cycle_boundary_picker(),
             RadialCommand::TransportToggleEditTiming => self.toggle_edit_timing(),
-            RadialCommand::TransportCycleEndRule => self.apply(Action::SetEndRule {
-                rule: self.end_rule().next(),
-            }),
-            RadialCommand::TransportStop => self.apply(Action::Stop),
-            RadialCommand::TransportToggleTakeArmed => self.apply(Action::ToggleTakeArmed),
-            RadialCommand::TransportRestartLoop => self.apply(Action::RestartLoop),
-            RadialCommand::TransportToggleAudioRecord => self.apply(Action::ToggleAudioRecord),
+            RadialCommand::TransportCycleEndRule => self.set_end_rule(self.end_rule().next()),
+            RadialCommand::TransportStop => self.apply_stop(),
+            RadialCommand::TransportToggleTakeArmed => self.toggle_take_armed(),
+            RadialCommand::TransportRestartLoop => self.apply_restart_loop(),
+            RadialCommand::TransportToggleAudioRecord => self.toggle_audio_recording(),
             RadialCommand::TransportOpenRecordDialog => self.open_record_dialog(),
-            RadialCommand::TransportCycleInputMonitor => self.apply(Action::CycleInputMonitor),
-            RadialCommand::TransportCueCursor { play } => self.apply(Action::CueSelection { play }),
-            RadialCommand::TransportClearMeters => self.apply(Action::ClearMeters { rack: None }),
+            RadialCommand::TransportCycleInputMonitor => self.cycle_input_monitor(),
+            RadialCommand::TransportCueCursor { play } => self.cue_selection(play),
+            RadialCommand::TransportClearMeters => Ok(self.clear_meters(None)),
             RadialCommand::TransportOpenBounceDialog => self.open_bounce_dialog(),
             RadialCommand::WindowCycleFocus => {
                 self.cycle_focus();
@@ -1317,7 +1223,7 @@ impl App {
                 self.apply_layout_preset(preset);
                 Ok(Outcome::default())
             }
-            RadialCommand::SetArrangeView(view) => self.apply(Action::SetArrangeView { view }),
+            RadialCommand::SetArrangeView(view) => self.set_arrange_view(view),
             RadialCommand::SetRackTab(tab) => {
                 self.rack_ui.tab = tab;
                 self.control_cursor = 0;
@@ -1353,15 +1259,15 @@ impl App {
                     self.status = "Scope · Node Definition".into();
                     Ok(Outcome::default())
                 }
-                crate::EditScope::Definition => self.apply(Action::OpenLocalScope {
-                    placement: self.selected_placement,
-                }),
+                crate::EditScope::Definition => {
+                    self.apply_open_local_scope(self.selected_placement)
+                }
             },
             RadialCommand::OpenSectionDetail { instance_id } => {
                 self.open_section_detail(instance_id, true);
                 Ok(Outcome::default())
             }
-            RadialCommand::FinishStaging(choice) => self.apply(Action::FinishStaging { choice }),
+            RadialCommand::FinishStaging(choice) => self.finish_staging(choice),
             RadialCommand::SetValueInterpolation(mode) => {
                 let id = self.selected_node.context("Select a value source")?;
                 self.set_value_mode(id, mode)
@@ -1440,10 +1346,7 @@ impl App {
             end_bar <= MAX_BARS,
             "Duplicated section exceeds the {MAX_BARS}-bar arrangement limit"
         );
-        self.apply(Action::PlaceSection {
-            section: inst.section,
-            start_step: next_start,
-        })
+        self.apply_place_section(inst.section, next_start)
     }
 
     fn radial_toggle_pin_module(
@@ -1463,10 +1366,7 @@ impl App {
                 } if z == zone_id && m == module_id
             )
         }) {
-            return self.apply(Action::RackUnpinControl {
-                rack: rack_id,
-                index: pin_idx,
-            });
+            return self.apply_rack_unpin_control(rack_id, pin_idx);
         }
         let zone = patch.zone(zone_id).context("Zone missing")?;
         let module = zone.module(module_id).context("Module missing")?;
@@ -1484,10 +1384,7 @@ impl App {
             param,
         };
         let label = self.default_pin_label(patch, target);
-        self.apply(Action::RackPinControl {
-            rack: rack_id,
-            pin: PanelPin { label, target },
-        })
+        self.apply_rack_pin_control(rack_id, PanelPin { label, target })
     }
 
     fn radial_graph_toggle_bypass(
@@ -1506,10 +1403,7 @@ impl App {
                 if let Some(node) = self.node(node_id) {
                     if let NodeBody::Apply { op, bypassed, .. } = &node.body {
                         if op.can_bypass() {
-                            return self.apply(Action::SetNodeBypass {
-                                node: node_id,
-                                bypassed: !bypassed,
-                            });
+                            return self.apply_set_node_bypass(node_id, !bypassed);
                         }
                         self.status = format!("{} cannot be bypassed", op.label());
                         return Ok(Outcome::default());
@@ -1527,14 +1421,12 @@ impl App {
             Some(crate::view::GraphTarget::Effect(device_id)) => {
                 self.toggle_effect_bypass(device_id)
             }
-            Some(crate::view::GraphTarget::Rack(rack)) => self.apply(Action::SetRackMuted {
-                rack,
-                muted: !self.doc.flags().rack_muted(rack),
-            }),
-            Some(crate::view::GraphTarget::Lane(lane)) => self.apply(Action::SetLaneMuted {
-                lane,
-                muted: !self.effective_lane_muted(lane),
-            }),
+            Some(crate::view::GraphTarget::Rack(rack)) => {
+                self.set_rack_muted(rack, !self.doc.flags().rack_muted(rack))
+            }
+            Some(crate::view::GraphTarget::Lane(lane)) => {
+                self.set_lane_muted(lane, !self.effective_lane_muted(lane))
+            }
             _ => {
                 self.status = "Select an Effect, Rack, or Lane node to toggle bypass/mute".into();
                 Ok(Outcome::default())
@@ -1550,7 +1442,7 @@ mod tests {
     use crate::layout::DeckKind;
     use crate::radial::{MAX_RADIAL_PETALS, RESERVED_RADIAL_TAGS};
     use crate::view::OverlayView;
-    use crate::KeyStep;
+    use crate::{Action, KeyStep};
     use cadence_core::material::Project;
     use cadence_core::mixer::OutParam;
     use cadence_core::runtime::AudioSnapshot;

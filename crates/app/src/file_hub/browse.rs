@@ -703,7 +703,7 @@ impl App {
                                         .into();
                                 return Ok(Outcome::default());
                             }
-                            return self.apply(Action::New { title: None });
+                            return self.apply_new(None);
                         }
                         FileEntryKind::ParentDir => {
                             self.navigate_file_hub_parent(hub);

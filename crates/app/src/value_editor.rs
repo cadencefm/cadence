@@ -1994,7 +1994,7 @@ impl App {
                     step: step as u32,
                     value: Some(value),
                 };
-                let outcome = self.apply(Action::Edit { edit: edit.clone() })?;
+                let outcome = self.commit_edit(edit.clone())?;
                 if !outcome.changed {
                     self.last_edit = Some(vec![edit]);
                 }
@@ -2018,10 +2018,7 @@ impl App {
                     let (_, name) = self.format_macro_target(address);
                     return self.ride(target, &name, norm);
                 }
-                let out = self.apply(Action::SetParam {
-                    address,
-                    value: native,
-                })?;
+                let out = self.set_param(address, native)?;
                 self.append_macro_override_status(address);
                 Ok(out)
             }
@@ -2089,32 +2086,21 @@ impl App {
                 section,
                 address,
                 value,
-            } => self.apply(Action::SetSectionValue {
-                section,
-                address,
-                value,
-            }),
+            } => self.apply_set_section_value(section, address, value),
             ParsedValueOp::InstanceValue {
                 instance,
                 address,
                 value,
-            } => self.apply(Action::SetInstanceValue {
-                instance,
-                address,
-                value,
-            }),
-            ParsedValueOp::CueBar(bar) => self.apply(Action::CueBar { bar: bar - 1 }),
+            } => self.apply_set_instance_value(instance, address, value),
+            ParsedValueOp::CueBar(bar) => self.apply_cue_bar(bar - 1),
             ParsedValueOp::AudioLatencyTrim(ms) => Ok(self.set_audio_latency_trim_ms(ms)),
             ParsedValueOp::SongTimeSignature(time_signature) => {
-                self.apply(Action::SetTimeSignature { time_signature })
+                self.apply_set_time_signature(time_signature)
             }
             ParsedValueOp::SectionTimeSignature {
                 section,
                 time_signature,
-            } => self.apply(Action::SetSectionTimeSignature {
-                section,
-                time_signature,
-            }),
+            } => self.apply_set_section_time_signature(section, time_signature),
             ParsedValueOp::SongKeyRoot(root_midi) => {
                 let scale = self.doc.project().scale.clone();
                 let label = format!(
@@ -2163,14 +2149,7 @@ impl App {
                 to_module,
                 to_port,
                 amount,
-            } => self.apply(Action::RackConnectCable {
-                rack,
-                zone,
-                from_module,
-                to_module,
-                to_port,
-                amount,
-            }),
+            } => self.apply_rack_connect_cable(rack, zone, from_module, to_module, to_port, amount),
             ParsedValueOp::RackRenamePin {
                 rack,
                 pin_index,
@@ -2204,12 +2183,7 @@ impl App {
                 let mut slices = smp.slices;
                 ensure!(slice_index < slices.len(), "Slice marker missing");
                 slices[slice_index].label = label;
-                self.apply(Action::SetSamplerSlices {
-                    rack,
-                    zone,
-                    module,
-                    slices,
-                })
+                self.apply_set_sampler_slices(rack, zone, module, slices)
             }
             ParsedValueOp::SampleToolbarSensitivity(norm) => {
                 self.sample_ui.sensitivity = norm;
@@ -2230,22 +2204,14 @@ impl App {
                 Ok(Outcome::default())
             }
             ParsedValueOp::RenameEntity { entity, name } => match entity {
-                EntityRef::Rack(RackRef::Rack(rack)) => {
-                    self.apply(Action::RenameRack { rack, name })
+                EntityRef::Rack(RackRef::Rack(rack)) => self.apply_rename_rack(rack, name),
+                EntityRef::Lane(lane) => self.apply_rename_lane(lane, name),
+                EntityRef::Effect(device) => self.apply_rename_effect(device, name),
+                EntityRef::Macro(index) => self.apply_rename_macro(index, name),
+                EntityRef::Node(node) => self.apply_rename_node(node, Some(name)),
+                EntityRef::Module { rack, zone, module } => {
+                    self.apply_rack_rename_module(rack, zone, module, name)
                 }
-                EntityRef::Lane(lane) => self.apply(Action::RenameLane { lane, name }),
-                EntityRef::Effect(device) => self.apply(Action::RenameEffect { device, name }),
-                EntityRef::Macro(index) => self.apply(Action::RenameMacro { index, name }),
-                EntityRef::Node(node) => self.apply(Action::RenameNode {
-                    node,
-                    name: Some(name),
-                }),
-                EntityRef::Module { rack, zone, module } => self.apply(Action::RackRenameModule {
-                    rack,
-                    zone,
-                    module,
-                    name,
-                }),
                 other => bail!("{} entities cannot be renamed here", other.badge()),
             },
         }
@@ -2327,12 +2293,10 @@ impl App {
             point.point_count > 1,
             "A value curve needs one point; edit its value instead of deleting the last point"
         );
-        self.apply(Action::Edit {
-            edit: Edit::SetValue {
-                node: point.node,
-                step: point.offset as u32,
-                value: None,
-            },
+        self.commit_edit(Edit::SetValue {
+            node: point.node,
+            step: point.offset as u32,
+            value: None,
         })
     }
 
@@ -2364,9 +2328,7 @@ impl App {
             ValueMode::Ramp => ValueMode::Hold,
         });
         *interpolation = next;
-        let out = self.apply(Action::Edit {
-            edit: Edit::PutNode { node },
-        })?;
+        let out = self.commit_edit(Edit::PutNode { node })?;
         self.status = format!(
             "Value mode for '{name}' → {}",
             match next {

@@ -2,14 +2,14 @@
 use crate::*;
 
 impl App {
-    pub(super) fn apply_inspect_assets(&self) -> Outcome {
+    pub(crate) fn apply_inspect_assets(&self) -> Outcome {
         Outcome {
             inspection: Some(InspectionReport::Assets(self.inspect_assets())),
             ..Outcome::default()
         }
     }
 
-    pub(super) fn apply_reload_samples(&mut self) -> Outcome {
+    pub(crate) fn apply_reload_samples(&mut self) -> Outcome {
         self.assets.library.invalidate_decoded_cache();
         self.sync_loaded_samples();
         self.status = format!(
@@ -22,7 +22,7 @@ impl App {
         }
     }
 
-    pub(super) fn apply_reload_presets(&mut self) -> Outcome {
+    pub(crate) fn apply_reload_presets(&mut self) -> Outcome {
         self.reload_presets_with_status();
         Outcome {
             changed: true,
@@ -30,12 +30,12 @@ impl App {
         }
     }
 
-    pub(super) fn apply_save_bundle(&mut self, dir: PathBuf) -> Result<Outcome> {
+    pub(crate) fn apply_save_bundle(&mut self, dir: PathBuf) -> Result<Outcome> {
         self.save_portable_bundle_to(&dir)?;
         Ok(Outcome::default())
     }
 
-    pub(super) fn apply_set_midi_profile(&mut self, profile: String) -> Result<Outcome> {
+    pub(crate) fn apply_set_midi_profile(&mut self, profile: String) -> Result<Outcome> {
         let normalized = profile.trim().to_ascii_lowercase();
         ensure!(
             matches!(
@@ -53,7 +53,7 @@ impl App {
         Ok(self.apply_builtin_midi_profile(&normalized, false))
     }
 
-    pub(super) fn apply_configure_audio_input(
+    pub(crate) fn apply_configure_audio_input(
         &mut self,
         device: Option<Option<String>>,
         mode: Option<cadence_core::runtime::AudioInputMode>,
@@ -77,7 +77,7 @@ impl App {
         Ok(out)
     }
 
-    pub(super) fn apply_save(&mut self, path: PathBuf) -> Result<Outcome> {
+    pub(crate) fn apply_save(&mut self, path: PathBuf) -> Result<Outcome> {
         let parent = absolute_parent_with_io(self.io.as_ref(), &path)?;
         let saved = self.build_saved_project(&parent);
         document::atomic_save_with_io(self.io.as_ref(), &saved, self.doc.flags(), &path)?;
@@ -116,7 +116,7 @@ impl App {
         Ok(out)
     }
 
-    pub(super) fn apply_load(&mut self, path: PathBuf) -> Result<Outcome> {
+    pub(crate) fn apply_load(&mut self, path: PathBuf) -> Result<Outcome> {
         if crate::find_import_format_for_path(self.io.as_ref(), &path).is_some()
             || self.io.is_known_import_path(&path)
         {
@@ -129,7 +129,7 @@ impl App {
         self.replace_document(project, flags, base, path, false)
     }
 
-    pub(super) fn apply_import_external(&mut self, path: PathBuf) -> Result<Outcome> {
+    pub(crate) fn apply_import_external(&mut self, path: PathBuf) -> Result<Outcome> {
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
         let Some(spec) = crate::find_import_format_for_path(self.io.as_ref(), &path) else {
             // Surface the host's format-specific disabled-feature or unsupported-format error.
@@ -164,7 +164,7 @@ impl App {
         Ok(out)
     }
 
-    pub(super) fn apply_new(&mut self, title: Option<String>) -> Result<Outcome> {
+    pub(crate) fn apply_new(&mut self, title: Option<String>) -> Result<Outcome> {
         let mut project = Project::empty_with_config(&self.config);
         if let Some(title) = title {
             project.title = title;
@@ -179,7 +179,7 @@ impl App {
         )
     }
 
-    pub(super) fn apply_export(&mut self, path: PathBuf, bars: Option<u32>) -> Result<Outcome> {
+    pub(crate) fn apply_export(&mut self, path: PathBuf, bars: Option<u32>) -> Result<Outcome> {
         self.ensure_samples_ready()?;
         let project = self.doc.project();
         let bars = bars.unwrap_or(project.bars as u32);

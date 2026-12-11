@@ -699,7 +699,7 @@ impl App {
         };
         remove_voice_slot(&mut events, slot);
         let edit = self.edits_for_current_notes(events.clone())?;
-        let out = self.apply(Action::Edit { edit })?;
+        let out = self.commit_edit(edit)?;
         let (root_midi, scale) = self.editing_key();
         let prefers_flats = cadence_core::music::key_prefers_flats(root_midi, scale);
         let voices = step_voices_sorted_in_key(root_midi, scale, &events);
@@ -761,7 +761,7 @@ impl App {
             (slot, midi, tone.velocity)
         };
         let edit = self.edits_for_current_notes(events.clone())?;
-        let mut out = self.apply(Action::Edit { edit })?;
+        let mut out = self.commit_edit(edit)?;
         self.attach_note_audition(&mut out, new_midi, new_vel);
         self.retrack_slot(&events, target_slot);
         Ok(out)
@@ -813,7 +813,7 @@ impl App {
             events[idx].condition.label()
         };
         let edit = self.edits_for_current_notes(events)?;
-        let out = self.apply(Action::Edit { edit })?;
+        let out = self.commit_edit(edit)?;
         self.status = format!("Step {} condition → {cond_label}", self.cursor + 1);
         Ok(out)
     }
@@ -855,7 +855,7 @@ impl App {
             .clamp(1, i16::from(MAX_RETRIGGER)) as u8;
         events[idx].retrigger = next;
         let edit = self.edits_for_current_notes(events.clone())?;
-        let out = self.apply(Action::Edit { edit })?;
+        let out = self.commit_edit(edit)?;
         self.retrack_slot(&events, slot);
         Ok(out)
     }
@@ -873,12 +873,10 @@ impl App {
                 );
                 return Ok(Outcome::default());
             }
-            let out = self.apply(Action::Edit {
-                edit: Edit::SetException {
-                    placement: placement_id,
-                    step,
-                    events: None,
-                },
+            let out = self.commit_edit(Edit::SetException {
+                placement: placement_id,
+                step,
+                events: None,
             })?;
             self.status = format!(
                 "Re-inherited step {} from node definition · Cmd/Ctrl+Z undoes",
@@ -897,12 +895,10 @@ impl App {
                     self.status = format!("Step {} already follows base node", self.cursor + 1);
                     return Ok(Outcome::default());
                 }
-                let out = self.apply(Action::Edit {
-                    edit: Edit::SetVariationStep {
-                        node: node_id,
-                        step,
-                        events: None,
-                    },
+                let out = self.commit_edit(Edit::SetVariationStep {
+                    node: node_id,
+                    step,
+                    events: None,
                 })?;
                 self.status = format!(
                     "Reverted variation step {} to base node · Cmd/Ctrl+Z undoes",
@@ -1066,7 +1062,7 @@ impl App {
             self.commit_step_coalesced_with_key(events.clone(), key, true)?
         } else {
             let edit = self.edits_for_current_notes(events.clone())?;
-            self.apply(Action::Edit { edit })?
+            self.commit_edit(edit)?
         };
         self.retrack_slot(&events, slot);
         self.status = format!("Step {} · {} → {display}", self.cursor + 1, field.label());
@@ -1211,7 +1207,7 @@ impl App {
             }
         };
         let edit = self.edits_for_current_notes(events.clone())?;
-        let mut out = self.apply(Action::Edit { edit })?;
+        let mut out = self.commit_edit(edit)?;
         self.attach_note_audition(&mut out, midi, DEFAULT_VELOCITY);
         self.retrack_slot(&events, target_slot);
         Ok(out)
@@ -1351,10 +1347,7 @@ impl App {
             self.doc.project().nodes.iter().filter_map(Node::name_str),
         );
         let prev_max = self.doc.project().max_id();
-        let out = self.apply(Action::CreateNode {
-            name: Some(name.clone()),
-            body,
-        })?;
+        let out = self.apply_create_node(Some(name.clone()), body)?;
         let created_id = self
             .doc
             .project()
@@ -1565,10 +1558,7 @@ impl App {
         };
         let name = format!("{parent_name} · {suffix}");
         let prev_max = self.doc.project().max_id();
-        let out = self.apply(Action::CreateNode {
-            name: Some(name.clone()),
-            body,
-        })?;
+        let out = self.apply_create_node(Some(name.clone()), body)?;
         let created_id = self
             .doc
             .project()
@@ -1596,10 +1586,7 @@ impl App {
         let NodeBody::Apply { bypassed, .. } = node.body else {
             return Ok(Outcome::default());
         };
-        self.apply(Action::SetNodeBypass {
-            node: node_id,
-            bypassed: !bypassed,
-        })
+        self.apply_set_node_bypass(node_id, !bypassed)
     }
 
     /// Cycle discrete transform mode (currently `ArpMode` on `TransformOp::Arp`).
@@ -1621,9 +1608,7 @@ impl App {
             }
             _ => return Ok(Outcome::default()),
         };
-        let out = self.apply(Action::Edit {
-            edit: Edit::PutNode { node },
-        })?;
+        let out = self.commit_edit(Edit::PutNode { node })?;
         self.status = format!("Arp mode → {next_label}");
         Ok(out)
     }
@@ -1665,9 +1650,7 @@ impl App {
             self.status = format!("{name} is already empty");
             return Ok(Outcome::default());
         }
-        let out = self.apply(Action::Edit {
-            edit: Edit::PutNode { node },
-        })?;
+        let out = self.commit_edit(Edit::PutNode { node })?;
         self.clear_pattern_multi_selection();
         self.status = format!("Cleared {name} · Cmd/Ctrl+Z undoes");
         Ok(out)
@@ -1713,9 +1696,7 @@ impl App {
             return Ok(Outcome::default());
         }
         *events = next_events;
-        let out = self.apply(Action::Edit {
-            edit: Edit::PutNode { node },
-        })?;
+        let out = self.commit_edit(Edit::PutNode { node })?;
         self.clamp_note_voice();
         self.clear_pattern_multi_selection();
         self.status = format!(
@@ -1817,7 +1798,7 @@ impl App {
                     key,
                     true,
                 )?,
-                None => self.apply(Action::Edit { edit })?,
+                None => self.commit_edit(edit)?,
             };
             self.attach_note_audition(&mut out, to_midi, velocity);
             let dst_voices = step_voices_sorted_in_key(root_midi, scale, &src_events);
@@ -2179,14 +2160,14 @@ impl App {
             (_, PatternQuickTransform::Transpose(semi))
                 if self.doc.project().node_type(node_id).ok() == Some(NodeType::Notes) =>
             {
-                return self.apply(Action::Wrap {
-                    site: ChainSite::Node(node_id),
-                    transform: TransformOp::Transpose {
+                return self.apply_wrap(
+                    ChainSite::Node(node_id),
+                    TransformOp::Transpose {
                         semitones: i16::from(semi),
                     },
-                    side: Vec::new(),
-                    name: None,
-                });
+                    Vec::new(),
+                    None,
+                );
             }
             _ => bail!("Quick transform applies to literal Notes, Rhythm, or Values patterns"),
         };
@@ -2256,7 +2237,7 @@ impl App {
         let idx = slot.event_index().min(events.len() - 1);
         events[idx].offset = (offset.clamp(0.0, 0.99) * 10_000.0).round() / 10_000.0;
         let edit = self.edits_for_current_notes(events.clone())?;
-        let out = self.apply(Action::Edit { edit })?;
+        let out = self.commit_edit(edit)?;
         self.retrack_slot(&events, slot);
         Ok(out)
     }
@@ -2307,20 +2288,16 @@ impl App {
             NodeBody::Rhythm { steps } => {
                 ensure!(!steps.is_empty(), "Rhythm node is empty");
                 let idx = self.cursor % steps.len();
-                self.apply(Action::Edit {
-                    edit: Edit::SetRhythm {
-                        node: id,
-                        step: idx,
-                        active: !steps[idx],
-                    },
+                self.commit_edit(Edit::SetRhythm {
+                    node: id,
+                    step: idx,
+                    active: !steps[idx],
                 })
             }
-            NodeBody::Values { .. } => self.apply(Action::Edit {
-                edit: Edit::SetValue {
-                    node: id,
-                    step: self.cursor as u32,
-                    value: None,
-                },
+            NodeBody::Values { .. } => self.commit_edit(Edit::SetValue {
+                node: id,
+                step: self.cursor as u32,
+                value: None,
             }),
             _ => {
                 let events = self.current_notes()?;
@@ -2330,7 +2307,7 @@ impl App {
                     Vec::new()
                 };
                 let edit = self.edits_for_current_notes(next)?;
-                let out = self.apply(Action::Edit { edit })?;
+                let out = self.commit_edit(edit)?;
                 self.clamp_note_voice();
                 Ok(out)
             }

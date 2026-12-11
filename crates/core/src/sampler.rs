@@ -1544,6 +1544,76 @@ impl SampleLibrary {
         self.rescan_with_limits(MAX_LIBRARY_ENTRIES, MAX_LIBRARY_SCAN_ITEMS);
     }
 
+    /// Rescan configured roots via caller-provided directory enumeration (so `HostIo` callers
+    /// never touch `std::fs` directly).
+    pub fn rescan_with<C, R>(&mut self, canonicalize: C, read_dir: R)
+    where
+        C: Fn(&Path) -> PathBuf,
+        R: Fn(&Path) -> Result<Vec<(PathBuf, bool)>>,
+    {
+        self.entries.clear();
+        self.canonical_index.clear();
+        self.index_truncated = false;
+        let mut seen_dirs: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
+        let mut visited_items: usize = 0;
+        let mut hit_entry_limit = false;
+        let mut hit_item_limit = false;
+        let roots = self.roots.clone();
+        for (prefix, root) in &roots {
+            let mut stack: Vec<PathBuf> = vec![root.clone()];
+            while let Some(dir) = stack.pop() {
+                let canon_dir = canonicalize(&dir);
+                if !seen_dirs.insert(canon_dir) {
+                    continue;
+                }
+                let Ok(mut children) = read_dir(&dir) else {
+                    continue;
+                };
+                children.sort_by(|a, b| a.0.cmp(&b.0));
+                let mut subdirs = Vec::new();
+                for (child, is_dir) in children {
+                    visited_items += 1;
+                    if visited_items > MAX_LIBRARY_SCAN_ITEMS {
+                        hit_item_limit = true;
+                        break;
+                    }
+                    if is_dir {
+                        subdirs.push(child);
+                        continue;
+                    }
+                    if !is_supported_sample_ext(&child) {
+                        continue;
+                    }
+                    if self.entries.len() >= MAX_LIBRARY_ENTRIES {
+                        hit_entry_limit = true;
+                        break;
+                    }
+                    let canonical_child = canonicalize(&child);
+                    self.entries.push(Self::build_entry(
+                        prefix.as_deref(),
+                        root,
+                        child,
+                        canonical_child,
+                    ));
+                }
+                if hit_entry_limit || hit_item_limit {
+                    break;
+                }
+                for sub in subdirs.into_iter().rev() {
+                    stack.push(sub);
+                }
+            }
+            if hit_entry_limit || hit_item_limit {
+                break;
+            }
+        }
+        self.index_truncated = hit_entry_limit || hit_item_limit;
+        self.entries
+            .sort_by(|a, b| a.label.cmp(&b.label).then(a.path.cmp(&b.path)));
+        self.rebuild_canonical_index();
+        self.update_filter();
+    }
+
     fn rescan_with_limits(&mut self, max_entries: usize, max_items: usize) {
         self.entries.clear();
         self.canonical_index.clear();
@@ -1747,17 +1817,25 @@ impl SampleLibrary {
 
     /// Resolve a folder locator relative to the active project directory or configured sample roots.
     pub fn resolve_dir(&self, folder: &str) -> Option<PathBuf> {
+        self.resolve_dir_with(folder, |p| p.is_dir())
+    }
+
+    /// Resolve a folder locator using caller-provided directory checks (for `HostIo` callers).
+    pub fn resolve_dir_with<F>(&self, folder: &str, is_dir: F) -> Option<PathBuf>
+    where
+        F: Fn(&Path) -> bool,
+    {
         let trimmed = folder.trim();
         if trimmed.is_empty() {
             return None;
         }
         let candidate = Path::new(trimmed);
         if candidate.is_absolute() {
-            return candidate.is_dir().then(|| candidate.to_path_buf());
+            return is_dir(candidate).then(|| candidate.to_path_buf());
         }
         if let Some(project_dir) = &self.project_dir {
             let project_relative = project_dir.join(candidate);
-            if project_relative.is_dir() {
+            if is_dir(&project_relative) {
                 return Some(project_relative);
             }
             if matches!(
@@ -1770,18 +1848,18 @@ impl SampleLibrary {
         for (prefix, root) in &self.roots {
             if let Some(p) = prefix {
                 if trimmed == p {
-                    if root.is_dir() {
+                    if is_dir(root) {
                         return Some(root.clone());
                     }
                 } else if let Some(stripped) = trimmed.strip_prefix(&format!("{p}/")) {
                     let joined = root.join(stripped);
-                    if joined.is_dir() {
+                    if is_dir(&joined) {
                         return Some(joined);
                     }
                 }
             }
             let joined = root.join(trimmed);
-            if joined.is_dir() {
+            if is_dir(&joined) {
                 return Some(joined);
             }
         }
@@ -1790,17 +1868,47 @@ impl SampleLibrary {
 
     /// List supported audio files inside a resolved folder, sorted deterministically by filename.
     pub fn list_folder_samples(&self, folder: &str) -> Result<Vec<(String, PathBuf)>> {
+        self.list_folder_samples_with(
+            folder,
+            |p| p.is_dir(),
+            |p| p.canonicalize().unwrap_or_else(|_| p.to_path_buf()),
+            |dir| {
+                let mut out = Vec::new();
+                for entry in fs::read_dir(dir)?.flatten() {
+                    let path = entry.path();
+                    out.push((path.clone(), path.is_file()));
+                }
+                Ok(out)
+            },
+        )
+    }
+
+    /// List supported audio files inside a resolved folder using caller-provided directory I/O
+    /// (`read_dir` returns `(path, is_file)` pairs).
+    pub fn list_folder_samples_with<D, C, R>(
+        &self,
+        folder: &str,
+        is_dir: D,
+        canonicalize: C,
+        read_dir: R,
+    ) -> Result<Vec<(String, PathBuf)>>
+    where
+        D: Fn(&Path) -> bool,
+        C: Fn(&Path) -> PathBuf,
+        R: Fn(&Path) -> Result<Vec<(PathBuf, bool)>>,
+    {
         const MAX_FOLDER_SAMPLE_ENTRIES: usize = 2_048;
         let dir = self
-            .resolve_dir(folder)
+            .resolve_dir_with(folder, is_dir)
             .with_context(|| format!("Sample folder not found: {folder}"))?;
-        let dir = dir.canonicalize().unwrap_or(dir);
-        let mut files: Vec<PathBuf> = fs::read_dir(&dir)
+        let dir = canonicalize(&dir);
+        let mut files: Vec<PathBuf> = read_dir(&dir)
             .with_context(|| format!("Could not read sample folder {}", dir.display()))?
+            .into_iter()
             .take(MAX_FOLDER_SAMPLE_ENTRIES)
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| p.is_file() && is_supported_sample_ext(p))
+            .filter_map(|(path, is_file)| {
+                (is_file && is_supported_sample_ext(&path)).then_some(path)
+            })
             .collect();
         files.sort_by(|a, b| {
             let na = a

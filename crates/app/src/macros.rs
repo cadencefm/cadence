@@ -308,21 +308,15 @@ impl App {
         self.clamp_macro_binding_cursor();
         let slot = self.view_state.macro_cursor as u8;
         if let Some(b_idx) = self.view_state.macro_binding_cursor {
-            let res = self.apply(Action::UnbindMacro {
-                index: slot,
-                binding: Some(b_idx),
-            });
+            let res = self.apply_unbind_macro(slot, Some(b_idx));
             self.clamp_macro_binding_cursor();
             return res;
         }
         if let Some(mac) = self.doc.project().macro_control(slot) {
             if !mac.bindings.is_empty() {
-                self.apply(Action::UnbindMacro {
-                    index: slot,
-                    binding: None,
-                })
+                self.apply_unbind_macro(slot, None)
             } else {
-                self.apply(Action::ClearMacro { index: slot })
+                self.apply_clear_macro(slot)
             }
         } else {
             self.status = format!("M{} is already empty", usize::from(slot) + 1);

@@ -147,11 +147,7 @@ impl App {
                         let lane_id = lane.id;
                         if let Some(&entry) = lane.launch.get(slot_index) {
                             let label = self.lane_launch_label(lane_id, entry.node);
-                            let mut out = self.apply(Action::Launch {
-                                lane: lane_id,
-                                entry,
-                                at: None,
-                            })?;
+                            let mut out = self.launch(lane_id, entry, None)?;
                             out.midi_feedback.push(MidiFeedback::Display {
                                 line1: "Launch Slot".into(),
                                 line2: label.clone(),
@@ -174,10 +170,7 @@ impl App {
                     _ if raw_u8 > 0 => !self.effective_lane_muted(lane_id),
                     _ => return Ok((Outcome::default(), String::new())),
                 };
-                let mut out = self.apply(Action::SetLaneMuted {
-                    lane: lane_id,
-                    muted: next_muted,
-                })?;
+                let mut out = self.set_lane_muted(lane_id, next_muted)?;
                 let label = format!(
                     "{lane_name} {}",
                     if next_muted { "MUTED" } else { "ACTIVE" }
@@ -200,10 +193,7 @@ impl App {
                     _ if raw_u8 > 0 => !self.effective_lane_solo(lane_id),
                     _ => return Ok((Outcome::default(), String::new())),
                 };
-                let mut out = self.apply(Action::SetLaneSolo {
-                    lane: lane_id,
-                    solo: next_solo,
-                })?;
+                let mut out = self.set_lane_solo(lane_id, next_solo)?;
                 let label = format!("{lane_name} {}", if next_solo { "SOLO" } else { "OFF" });
                 out.midi_feedback.push(MidiFeedback::Display {
                     line1: lane_name,
@@ -461,10 +451,8 @@ impl App {
             return Ok((Outcome::default(), String::new()));
         }
         let mut out = match action {
-            MidiTransportAction::PlayPause => self.apply(Action::Play {
-                playing: !self.live.playing,
-            })?,
-            MidiTransportAction::Stop => self.apply(Action::Stop)?,
+            MidiTransportAction::PlayPause => self.apply_play(!self.live.playing)?,
+            MidiTransportAction::Stop => self.apply_stop()?,
             MidiTransportAction::Record => self.toggle_midi_record(),
             MidiTransportAction::LoopToggle => {
                 if self.playing_loop().is_some() {
@@ -501,9 +489,7 @@ impl App {
                 } else if self.deck_focused() {
                     self.open_current()?
                 } else {
-                    self.apply(Action::Play {
-                        playing: !self.live.playing,
-                    })?
+                    self.apply_play(!self.live.playing)?
                 }
             }
             MidiTransportAction::KeepLive => self.keep_all_overrides()?,
@@ -558,9 +544,7 @@ impl App {
         let avg_dt = sum / count as f64;
         let bpm = ((60.0 / avg_dt) * 2.0).round() / 2.0;
         let bpm = bpm.clamp(20.0, 300.0);
-        let mut out = self.apply(Action::Edit {
-            edit: Edit::SetTempo { bpm },
-        })?;
+        let mut out = self.commit_edit(Edit::SetTempo { bpm })?;
         self.status = format!("Tap Tempo → {bpm:.1} BPM");
         out.midi_feedback.push(MidiFeedback::Display {
             line1: "Tap Tempo".into(),

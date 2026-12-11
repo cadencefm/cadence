@@ -25,7 +25,7 @@ const RACK_FILTER_POINTS: usize = 96;
 const RACK_TRANSFER_POINTS: usize = 96;
 
 struct VisualCtx<'a> {
-    inst_id: Id,
+    rack_id: Id,
     rack: &'a RackPatch,
     zone: &'a RackZone,
     sr: f64,
@@ -149,7 +149,7 @@ impl App {
         live_cache: &mut LiveParamCache,
     ) -> f32 {
         self.resolve_live_rack_param(
-            ctx.inst_id,
+            ctx.rack_id,
             InstrumentParam::Cable {
                 zone: ctx.zone.id,
                 cable: cable.id,
@@ -164,7 +164,7 @@ impl App {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn build_module_visual(
         &self,
-        inst_id: Id,
+        rack_id: Id,
         rack: &RackPatch,
         zone: &RackZone,
         active_module_id: Option<u16>,
@@ -176,7 +176,7 @@ impl App {
         let sr = crate::view::effective_visual_sr(snapshot.sample_rate);
         let high_hz = crate::view::visual_freq_high_hz(sr);
         let ctx = VisualCtx {
-            inst_id,
+            rack_id,
             rack,
             zone,
             sr,
@@ -200,7 +200,7 @@ impl App {
             };
         };
         let (eff_mod, modded) =
-            self.live_effective_module(inst_id, zone.id, base_mod, query_time, live_cache);
+            self.live_effective_module(rack_id, zone.id, base_mod, query_time, live_cache);
 
         match (&base_mod.kind, &eff_mod.kind) {
             (ModuleKind::Vco(_), ModuleKind::Vco(v)) => {
@@ -253,7 +253,7 @@ impl App {
             .find(|m| matches!(m.kind, ModuleKind::Vco(_)))
             .map(|m| {
                 let (eff, _) = self.live_effective_module(
-                    ctx.inst_id,
+                    ctx.rack_id,
                     ctx.zone.id,
                     m,
                     ctx.query_time,
@@ -302,7 +302,7 @@ impl App {
                 unreachable!()
             };
             let (eff, modded) = self.live_effective_module(
-                ctx.inst_id,
+                ctx.rack_id,
                 ctx.zone.id,
                 fm,
                 ctx.query_time,
@@ -354,7 +354,7 @@ impl App {
             // Fall back to Rack bus filter response, matching engine SVF bypass thresholds.
             let live_cut = self
                 .resolve_live_rack_param(
-                    ctx.inst_id,
+                    ctx.rack_id,
                     InstrumentParam::Rack {
                         param: RackParam::Cutoff,
                     },
@@ -364,7 +364,7 @@ impl App {
                 .map(|n| RackParam::Cutoff.denormalize(n));
             let live_res = self
                 .resolve_live_rack_param(
-                    ctx.inst_id,
+                    ctx.rack_id,
                     InstrumentParam::Rack {
                         param: RackParam::Resonance,
                     },
@@ -400,7 +400,7 @@ impl App {
             .find(|m| matches!(m.kind, ModuleKind::Env(_)))
             .map(|m| {
                 let (eff, _) = self.live_effective_module(
-                    ctx.inst_id,
+                    ctx.rack_id,
                     ctx.zone.id,
                     m,
                     ctx.query_time,
@@ -492,7 +492,7 @@ impl App {
         s: &SamplerModule,
         live_waveform: Vec<f32>,
     ) -> ModuleVisualView {
-        let key = module_sample_key(ctx.inst_id, ctx.zone.id, base_mod.id);
+        let key = module_sample_key(ctx.rack_id, ctx.zone.id, base_mod.id);
         if let Some(sample) = self.assets.samples.get(&key) {
             let frames = sample.frames.max(1);
             let start = s.sample_start.min(frames.saturating_sub(1));

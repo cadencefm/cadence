@@ -1,6 +1,5 @@
 //! Fuzzy Action Palette (`` ` `` / `Cmd+K` / `:` -> `ActiveOverlay::Palette`).
 use super::*;
-use cadence_core::config::ThemeId;
 use cadence_core::music::{key_prefers_flats, note_name_in_key, scale_label};
 
 /// Semantic accent tone for an Action Palette category pill.
@@ -55,6 +54,7 @@ pub(crate) struct PaletteState {
 
 #[derive(Clone, Debug)]
 enum PaletteAction {
+    Static(crate::commands::StaticPaletteOp),
     SongProperties {
         row: song_props::SongPropRow,
         edit: bool,
@@ -62,33 +62,11 @@ enum PaletteAction {
     BrowsePresets,
     SavePreset,
     BrowseFilterGrooves,
-    ForkFilterGroove,
-    SaveFilterGroove,
-    LoadFilterGrooveBank,
     RenameRack,
     DeleteRack,
-    RenameEffect,
-    RenameNode,
-    RenameLane,
-    ReloadSamples,
-    ReloadPresets,
-    BrowseSamples,
-    SampleAutoSlice,
-    SampleGridSlice,
-    SampleSliceToKit,
-    SampleWriteRiffMeta,
-    SampleProcess(SampleEditOp),
-    GoDeck(layout::DeckKind),
-    GoDevices(DevicesTab),
     GoRack,
-    AudioPanic,
-    RestartAudio,
-    RescanAudio,
-    ToggleOutputMonitor,
     ToggleJam,
     ToggleStage,
-    KeepFocusedOverride,
-    KeepAllOverrides,
     KeepLiveValue {
         flatten: bool,
     },
@@ -96,36 +74,9 @@ enum PaletteAction {
         flatten: bool,
     },
     ReleaseLiveValues,
-    ReleaseFocusedLane,
-    ReleaseAllLanes,
-    LayoutPreset(u8),
-    ToggleZoom,
-    ZoomViewIn,
-    ZoomViewOut,
-    ZoomViewReset,
     PlayPause,
-    Stop,
-    CueBar,
-    CancelAllPending,
-    ToggleLoop,
-    ToggleFollow,
     ToggleTakeArmed,
-    DiscardTake,
     CycleEndRule,
-    BounceSelection,
-    ToggleAudioRecord,
-    OpenRecordDialog,
-    CycleInputMonitor,
-    CreateNode,
-    DeriveNode,
-    VaryNode,
-    DetachNode,
-    ForkNode,
-    FreezeNode,
-    DeleteNode,
-    ToggleTransformBypass,
-    AddControlTransform,
-    AddVelocityTransform,
     SetSectionConductor(Option<Id>, ConductorSlotParam),
     SetSongTimeSignature,
     SetSectionTimeSignature(Id),
@@ -133,26 +84,12 @@ enum PaletteAction {
     PinSectionValue(Id),
     PinInstanceValue(Id),
     SetPlacementContext(Id),
-    OpenInspect,
-    NewProject,
-    Workflow(WorkflowKind),
     QuickAddEffect(&'static str),
-    ClearMeters,
-    OpenFileHub(FileHubTab),
-    SaveMidiProfileHub,
-    LoadMidiProfileHub,
-    OpenSettings,
     OpenSettingsRow(SettingsCoreRow),
     ToggleKeyHints,
     ToggleTopBarCpu,
     CycleTopBarMeter,
     ToggleArrangeLaneMeters,
-    SetTheme(ThemeId),
-    OpenHelp,
-    OpenAssets,
-    Quit,
-    Undo,
-    Redo,
     JumpSection(Id),
     LoopSection(Id),
     /// Place another instance of the section at the Arrange cursor's bar.
@@ -170,7 +107,6 @@ enum PaletteAction {
     RevertSectionBlock(Id),
     SilenceLaneAtCursor,
     ToggleFoldSharedLanes,
-    WrapTransform,
     ExtractRhythm,
     ExtractContour,
     OpenSection(Id),
@@ -181,78 +117,6 @@ enum PaletteAction {
     InspectLane(Id),
     OpenModulation(Id),
     ReplacePlacement(Id, verbs::Replace),
-}
-
-impl PaletteAction {
-    const fn from_static_op(op: crate::commands::StaticPaletteOp) -> Self {
-        use crate::commands::StaticPaletteOp as Op;
-        match op {
-            Op::ReloadPresets => Self::ReloadPresets,
-            Op::ReloadSamples => Self::ReloadSamples,
-            Op::BrowseSamples => Self::BrowseSamples,
-            Op::SampleAutoSlice => Self::SampleAutoSlice,
-            Op::SampleGridSlice => Self::SampleGridSlice,
-            Op::SampleSliceToKit => Self::SampleSliceToKit,
-            Op::SampleWriteRiffMeta => Self::SampleWriteRiffMeta,
-            Op::SampleProcess(edit) => Self::SampleProcess(edit),
-            Op::Workflow(kind) => Self::Workflow(kind),
-            Op::Stop => Self::Stop,
-            Op::DiscardTake => Self::DiscardTake,
-            Op::ToggleLoop => Self::ToggleLoop,
-            Op::ToggleFollow => Self::ToggleFollow,
-            Op::BounceSelection => Self::BounceSelection,
-            Op::ToggleAudioRecord => Self::ToggleAudioRecord,
-            Op::OpenRecordDialog => Self::OpenRecordDialog,
-            Op::CycleInputMonitor => Self::CycleInputMonitor,
-            Op::CreateNode => Self::CreateNode,
-            Op::DeriveNode => Self::DeriveNode,
-            Op::WrapTransform => Self::WrapTransform,
-            Op::AddControlTransform => Self::AddControlTransform,
-            Op::AddVelocityTransform => Self::AddVelocityTransform,
-            Op::ToggleTransformBypass => Self::ToggleTransformBypass,
-            Op::VaryNode => Self::VaryNode,
-            Op::DetachNode => Self::DetachNode,
-            Op::RenameNode => Self::RenameNode,
-            Op::RenameLane => Self::RenameLane,
-            Op::RenameEffect => Self::RenameEffect,
-            Op::ForkFilterGroove => Self::ForkFilterGroove,
-            Op::SaveFilterGroove => Self::SaveFilterGroove,
-            Op::LoadFilterGrooveBank => Self::LoadFilterGrooveBank,
-            Op::ClearMeters => Self::ClearMeters,
-            Op::GoDeck(kind) => Self::GoDeck(kind),
-            Op::GoDevices(tab) => Self::GoDevices(tab),
-            Op::AudioPanic => Self::AudioPanic,
-            Op::RestartAudio => Self::RestartAudio,
-            Op::RescanAudio => Self::RescanAudio,
-            Op::ToggleOutputMonitor => Self::ToggleOutputMonitor,
-            Op::LayoutPreset(p) => Self::LayoutPreset(p),
-            Op::ToggleZoom => Self::ToggleZoom,
-            Op::ZoomViewIn => Self::ZoomViewIn,
-            Op::ZoomViewOut => Self::ZoomViewOut,
-            Op::ZoomViewReset => Self::ZoomViewReset,
-            Op::NewProject => Self::NewProject,
-            Op::OpenFileHub(tab) => Self::OpenFileHub(tab),
-            Op::SaveMidiProfileHub => Self::SaveMidiProfileHub,
-            Op::LoadMidiProfileHub => Self::LoadMidiProfileHub,
-            Op::CueBar => Self::CueBar,
-            Op::KeepFocusedOverride => Self::KeepFocusedOverride,
-            Op::KeepAllOverrides => Self::KeepAllOverrides,
-            Op::ReleaseFocusedLane => Self::ReleaseFocusedLane,
-            Op::ReleaseAllLanes => Self::ReleaseAllLanes,
-            Op::CancelAllPending => Self::CancelAllPending,
-            Op::ForkNode => Self::ForkNode,
-            Op::FreezeNode => Self::FreezeNode,
-            Op::DeleteNode => Self::DeleteNode,
-            Op::OpenInspect => Self::OpenInspect,
-            Op::OpenSettings => Self::OpenSettings,
-            Op::SetTheme(theme) => Self::SetTheme(theme),
-            Op::OpenHelp => Self::OpenHelp,
-            Op::OpenAssets => Self::OpenAssets,
-            Op::Quit => Self::Quit,
-            Op::Undo => Self::Undo,
-            Op::Redo => Self::Redo,
-        }
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -515,7 +379,7 @@ impl App {
                 keywords: format!("{} {}", spec.id, spec.keywords),
                 shortcut: spec.shortcut,
                 priority: spec.priority,
-                action: PaletteAction::from_static_op(spec.op),
+                action: PaletteAction::Static(spec.op),
             });
         }
 
@@ -706,7 +570,9 @@ impl App {
             format!("Add chain FX onto {}", self.rack_name(self.selected_rack())),
             "add effect fx insert chain plugin",
             "4: C",
-            PaletteAction::Workflow(WorkflowKind::Effect),
+            PaletteAction::Static(crate::commands::StaticPaletteOp::Workflow(
+                WorkflowKind::Effect,
+            )),
         );
         for (fx_kind, fx_label, fx_detail) in [
             (
@@ -1447,8 +1313,263 @@ impl App {
         }
     }
 
+    fn execute_static_palette_op(
+        &mut self,
+        op: crate::commands::StaticPaletteOp,
+    ) -> Result<Outcome> {
+        use crate::commands::StaticPaletteOp as Op;
+        match op {
+            Op::ForkFilterGroove => self.fork_active_filter_groove(),
+            Op::SaveFilterGroove => self.begin_save_active_filter_groove(),
+            Op::LoadFilterGrooveBank => {
+                self.open_file_hub_for_groove_bank_load();
+                Ok(Outcome::default())
+            }
+            Op::RenameEffect => {
+                let id = match self.detail {
+                    Detail::Effect(id) => Some(id),
+                    _ => self.focused_effect_for_reorder().or_else(|| {
+                        if let MixerSlot::Insert(idx) = self.view_state.mixer_slot {
+                            self.mixer_focused_insert(idx)
+                        } else {
+                            self.rack_chain(self.selected_rack()).first().map(|d| d.id)
+                        }
+                    }),
+                }
+                .context("Select or open an effect to rename")?;
+                self.begin_rename_entity(EntityRef::Effect(id))
+            }
+            Op::RenameNode => {
+                let id = self.selected_node.context("Select a node to rename")?;
+                self.begin_rename_entity(EntityRef::Node(id))
+            }
+            Op::RenameLane => {
+                let id = match self.detail {
+                    Detail::Lane(id) => Some(id),
+                    _ => self.selected_lane,
+                }
+                .context("Select a lane to rename")?;
+                self.begin_rename_entity(EntityRef::Lane(id))
+            }
+            Op::ReloadSamples => Ok(self.apply_reload_samples()),
+            Op::ReloadPresets => {
+                self.reload_presets_with_status();
+                Ok(Outcome::default())
+            }
+            Op::BrowseSamples => self.browse_samples(),
+            Op::SampleAutoSlice => {
+                let (rack, zone, module) = self
+                    .resolve_sample_deck_target()
+                    .context("No Sampler Rack in project")?;
+                self.open_sample_deck_for(rack, zone, module)?;
+                self.auto_slice_transients(rack, zone, module)
+            }
+            Op::SampleGridSlice => {
+                let (rack, zone, module) = self
+                    .resolve_sample_deck_target()
+                    .context("No Sampler Rack in project")?;
+                self.open_sample_deck_for(rack, zone, module)?;
+                self.auto_slice_grid(rack, zone, module)
+            }
+            Op::SampleSliceToKit => {
+                let (rack, zone, module) = self
+                    .resolve_sample_deck_target()
+                    .context("No Sampler Rack in project")?;
+                self.open_slice_to_kit_picker(rack, zone, module)
+            }
+            Op::SampleWriteRiffMeta => {
+                let (rack, zone, module) = self
+                    .resolve_sample_deck_target()
+                    .context("No Sampler Rack in project")?;
+                self.apply_write_sample_riff_metadata(rack, zone, module)
+            }
+            Op::SampleProcess(edit) => {
+                let (rack, zone, module) = self
+                    .resolve_sample_deck_target()
+                    .context("No Sampler Rack in project")?;
+                self.open_sample_deck_for(rack, zone, module)?;
+                self.apply_process_sample(rack, zone, module, edit)
+            }
+            Op::GoDeck(kind) => self.focus_docked_deck(kind),
+            Op::GoDevices(tab) => {
+                self.open_devices_deck(tab);
+                self.normalize_focus();
+                Ok(Outcome::default())
+            }
+            Op::AudioPanic => self.apply_audio_panic(),
+            Op::RestartAudio => self.apply_restart_audio(),
+            Op::RescanAudio => self.apply_rescan_audio(),
+            Op::ToggleOutputMonitor => Ok(self.set_monitor_visible(!self.monitor_visible())),
+            Op::KeepFocusedOverride => {
+                if self.take_focused() {
+                    self.keep_take_selection()
+                } else {
+                    let lane = self.focused_lane().context("Select a lane to keep")?;
+                    self.keep_override(lane)
+                }
+            }
+            Op::KeepAllOverrides => self.keep_all_overrides(),
+            Op::ReleaseFocusedLane => {
+                let lane = self.focused_lane().context("Select a lane to release")?;
+                self.release_lane(lane, None)
+            }
+            Op::ReleaseAllLanes => self.release_all(None),
+            Op::LayoutPreset(n) => {
+                self.apply_layout_preset(n);
+                Ok(Outcome::default())
+            }
+            Op::ToggleZoom => {
+                self.zoom_active();
+                Ok(Outcome::default())
+            }
+            Op::ZoomViewIn => {
+                self.zoom_view(1);
+                Ok(Outcome::default())
+            }
+            Op::ZoomViewOut => {
+                self.zoom_view(-1);
+                Ok(Outcome::default())
+            }
+            Op::ZoomViewReset => {
+                self.zoom_view_reset();
+                Ok(Outcome::default())
+            }
+            Op::Stop => self.apply_stop(),
+            Op::CueBar => self.begin_cue_bar_value_input(),
+            Op::CancelAllPending => self.cancel_pending(true),
+            Op::ToggleLoop => self.toggle_song_loop(),
+            Op::ToggleFollow => Ok(self.toggle_follow()),
+            Op::DiscardTake => self.request_discard_take(),
+            Op::BounceSelection => self.open_bounce_dialog(),
+            Op::ToggleAudioRecord => self.toggle_audio_recording(),
+            Op::OpenRecordDialog => self.open_record_dialog(),
+            Op::CycleInputMonitor => self.cycle_input_monitor(),
+            Op::CreateNode => self.begin_create(),
+            Op::DeriveNode => self.begin_authoring(Draft::derive(self.selected_node)),
+            Op::VaryNode => {
+                if let Some(pid) = match self.detail {
+                    Detail::Placement(id) => Some(id),
+                    _ if self.arrange_canvas_focused() => self.selected_placement,
+                    _ => None,
+                } {
+                    return self.vary_for_placement(pid);
+                }
+                let base = self.selected_node.context("Select a node to vary")?;
+                self.apply_vary_node(base, None)
+            }
+            Op::DetachNode => {
+                let node = match self.selected_control().map(|c| c.target) {
+                    Some(ControlTarget::Chain { node, .. }) => Some(node),
+                    _ => self.selected_node,
+                }
+                .context("Select a Variation or derived node to detach")?;
+                self.apply_detach_node(node, None)
+            }
+            Op::ForkNode => {
+                let id = self.selected_node.context("Select a node to fork")?;
+                let source = self.node(id).context("Node missing")?;
+                let name = source.name_str().map(|orig| {
+                    crate::unique_name_in(
+                        &format!("{orig} fork"),
+                        self.doc.project().nodes.iter().filter_map(Node::name_str),
+                    )
+                });
+                self.apply_fork_node(id, name)
+            }
+            Op::FreezeNode => {
+                let id = self.selected_node.context("Select a node to freeze")?;
+                let node = self.node(id).context("Node missing")?;
+                ensure!(
+                    !matches!(
+                        node.body,
+                        NodeBody::Notes { .. } | NodeBody::Rhythm { .. } | NodeBody::Values { .. }
+                    ),
+                    "Node '{}' is already literal",
+                    node.display_name()
+                );
+                self.begin_workflow(WorkflowKind::FreezeNode(id))
+            }
+            Op::DeleteNode => {
+                let id = self.selected_node.context("Select a node to delete")?;
+                self.request_delete_node(id)
+            }
+            Op::ToggleTransformBypass => {
+                if let Some(res) = self.detail_toggle_chain_bypass() {
+                    return res;
+                }
+                let id = self
+                    .selected_node
+                    .context("Select a transform stage to bypass")?;
+                let node = self.node(id).context("Node missing")?;
+                let NodeBody::Apply { op, bypassed, .. } = &node.body else {
+                    bail!("'{}' is not a transform stage", node.display_name());
+                };
+                ensure!(op.can_bypass(), "{} cannot be bypassed", op.label());
+                self.apply_set_node_bypass(id, !bypassed)
+            }
+            Op::AddControlTransform => {
+                let site = self.active_chain_site().context(
+                    "Select a placement, launchable, or Notes node to attach a Control transform",
+                )?;
+                self.begin_wrap_control(site, None)
+            }
+            Op::AddVelocityTransform => {
+                let site = self.active_chain_site().context(
+                    "Select a placement, launchable, or Notes node to wrap with Velocity",
+                )?;
+                self.begin_wrap_velocity(site)
+            }
+            Op::WrapTransform => self.wrap_active_target(),
+            Op::OpenInspect => {
+                self.help_ui.overlay_scroll = 0;
+                self.open_sheet_overlay(crate::state::ActiveOverlay::Inspect);
+                self.status = "Inspect · ↑/↓ scroll · Esc close".into();
+                Ok(Outcome::default())
+            }
+            Op::NewProject => self.request_new_project(),
+            Op::Workflow(kind) => self.begin_workflow(kind),
+            Op::ClearMeters => Ok(self.clear_meters(None)),
+            Op::OpenFileHub(tab) => {
+                self.open_file_hub(tab);
+                Ok(Outcome::default())
+            }
+            Op::SaveMidiProfileHub => {
+                self.open_file_hub_for_midi_profile_save();
+                Ok(Outcome::default())
+            }
+            Op::LoadMidiProfileHub => {
+                self.open_file_hub_for_midi_profile_load();
+                Ok(Outcome::default())
+            }
+            Op::OpenSettings => {
+                self.open_settings_overlay();
+                Ok(Outcome::default())
+            }
+            Op::SetTheme(theme) => {
+                self.config.theme = theme;
+                self.settings_ui.config_dirty = true;
+                self.maybe_persist_config();
+                self.status = format!("Theme → {}", theme.label());
+                Ok(Outcome::default())
+            }
+            Op::OpenHelp => {
+                self.open_help_overlay();
+                Ok(Outcome::default())
+            }
+            Op::OpenAssets => {
+                self.help_ui.overlay_scroll = 0;
+                self.open_sheet_overlay(crate::state::ActiveOverlay::Assets);
+                Ok(Outcome::default())
+            }
+            Op::Quit => Ok(self.request_quit()),
+            Op::Undo => self.undo(),
+            Op::Redo => self.redo(),
+        }
+    }
+
     fn execute_palette_action(&mut self, action: PaletteAction) -> Result<Outcome> {
         match action {
+            PaletteAction::Static(op) => self.execute_static_palette_op(op),
             PaletteAction::SongProperties { row, edit } => {
                 self.open_song_properties(row, edit);
                 Ok(Outcome::default())
@@ -1459,12 +1580,6 @@ impl App {
                 Ok(Outcome::default())
             }
             PaletteAction::BrowseFilterGrooves => self.open_groove_browser(),
-            PaletteAction::ForkFilterGroove => self.fork_active_filter_groove(),
-            PaletteAction::SaveFilterGroove => self.begin_save_active_filter_groove(),
-            PaletteAction::LoadFilterGrooveBank => {
-                self.open_file_hub_for_groove_bank_load();
-                Ok(Outcome::default())
-            }
             PaletteAction::RenameRack => {
                 let target = match self.detail {
                     Detail::Rack(r) => r,
@@ -1485,236 +1600,28 @@ impl App {
                 };
                 self.request_delete_rack(id)
             }
-            PaletteAction::RenameEffect => {
-                let id = match self.detail {
-                    Detail::Effect(id) => Some(id),
-                    _ => self.focused_effect_for_reorder().or_else(|| {
-                        if let MixerSlot::Insert(idx) = self.view_state.mixer_slot {
-                            self.mixer_focused_insert(idx)
-                        } else {
-                            self.rack_chain(self.selected_rack()).first().map(|d| d.id)
-                        }
-                    }),
-                }
-                .context("Select or open an effect to rename")?;
-                self.begin_rename_entity(EntityRef::Effect(id))
-            }
-            PaletteAction::RenameNode => {
-                let id = self.selected_node.context("Select a node to rename")?;
-                self.begin_rename_entity(EntityRef::Node(id))
-            }
-            PaletteAction::RenameLane => {
-                let id = match self.detail {
-                    Detail::Lane(id) => Some(id),
-                    _ => self.selected_lane,
-                }
-                .context("Select a lane to rename")?;
-                self.begin_rename_entity(EntityRef::Lane(id))
-            }
-            PaletteAction::ReloadSamples => self.apply(Action::ReloadSamples),
-            PaletteAction::ReloadPresets => {
-                self.reload_presets_with_status();
-                Ok(Outcome::default())
-            }
-            PaletteAction::BrowseSamples => self.browse_samples(),
-            PaletteAction::SampleAutoSlice => {
-                let (rack, zone, module) = self
-                    .resolve_sample_deck_target()
-                    .context("No Sampler Rack in project")?;
-                self.open_sample_deck_for(rack, zone, module)?;
-                self.auto_slice_transients(rack, zone, module)
-            }
-            PaletteAction::SampleGridSlice => {
-                let (rack, zone, module) = self
-                    .resolve_sample_deck_target()
-                    .context("No Sampler Rack in project")?;
-                self.open_sample_deck_for(rack, zone, module)?;
-                self.auto_slice_grid(rack, zone, module)
-            }
-            PaletteAction::SampleSliceToKit => {
-                let (rack, zone, module) = self
-                    .resolve_sample_deck_target()
-                    .context("No Sampler Rack in project")?;
-                self.open_slice_to_kit_picker(rack, zone, module)
-            }
-            PaletteAction::SampleWriteRiffMeta => {
-                let (rack, zone, module) = self
-                    .resolve_sample_deck_target()
-                    .context("No Sampler Rack in project")?;
-                self.apply(Action::WriteSampleRiffMetadata { rack, zone, module })
-            }
-            PaletteAction::SampleProcess(edit) => {
-                let (rack, zone, module) = self
-                    .resolve_sample_deck_target()
-                    .context("No Sampler Rack in project")?;
-                self.open_sample_deck_for(rack, zone, module)?;
-                self.apply(Action::ProcessSample {
-                    rack,
-                    zone,
-                    module,
-                    edit,
-                })
-            }
-            PaletteAction::GoDeck(kind) => self.focus_docked_deck(kind),
-            PaletteAction::GoDevices(tab) => {
-                self.open_devices_deck(tab);
-                self.normalize_focus();
-                Ok(Outcome::default())
-            }
-            PaletteAction::AudioPanic => self.apply(Action::AudioPanic),
-            PaletteAction::RestartAudio => self.apply(Action::RestartAudio),
-            PaletteAction::RescanAudio => self.apply(Action::RescanAudio),
             PaletteAction::GoRack => {
                 let r = self.detail_rack().unwrap_or_else(|| self.selected_rack());
                 self.open_rack(r)?;
                 Ok(Outcome::default())
             }
-            PaletteAction::ToggleOutputMonitor => self.apply(Action::SetMonitor {
-                visible: !self.monitor_visible(),
-            }),
             PaletteAction::ToggleJam => Ok(if self.is_jam() {
                 self.leave_jam()
             } else {
                 self.enter_jam()
             }),
             PaletteAction::ToggleStage => self.toggle_stage_key(),
-            PaletteAction::KeepFocusedOverride => {
-                if self.take_focused() {
-                    self.keep_take_selection()
-                } else {
-                    let lane = self.focused_lane().context("Select a lane to keep")?;
-                    self.keep_override(lane)
-                }
-            }
-            PaletteAction::KeepAllOverrides => self.keep_all_overrides(),
             PaletteAction::KeepLiveValue { flatten } => {
                 let target = self
                     .focused_live_value_target()
                     .context("No active live value to keep")?;
-                self.apply(Action::KeepLiveValue { target, flatten })
+                self.keep_live_value(target, flatten)
             }
-            PaletteAction::KeepAllLiveValues { flatten } => {
-                self.apply(Action::KeepAllLiveValues { flatten })
-            }
-            PaletteAction::ReleaseLiveValues => self.apply(Action::ReleaseLiveValues),
-            PaletteAction::ReleaseFocusedLane => {
-                let lane = self.focused_lane().context("Select a lane to release")?;
-                self.apply(Action::Release { lane, at: None })
-            }
-            PaletteAction::ReleaseAllLanes => self.apply(Action::ReleaseAll { at: None }),
-            PaletteAction::LayoutPreset(n) => {
-                self.apply_layout_preset(n);
-                Ok(Outcome::default())
-            }
-            PaletteAction::ToggleZoom => {
-                self.zoom_active();
-                Ok(Outcome::default())
-            }
-            PaletteAction::ZoomViewIn => {
-                self.zoom_view(1);
-                Ok(Outcome::default())
-            }
-            PaletteAction::ZoomViewOut => {
-                self.zoom_view(-1);
-                Ok(Outcome::default())
-            }
-            PaletteAction::ZoomViewReset => {
-                self.zoom_view_reset();
-                Ok(Outcome::default())
-            }
-            PaletteAction::PlayPause => self.apply(Action::Play {
-                playing: !self.live.playing,
-            }),
-            PaletteAction::Stop => self.apply(Action::Stop),
-            PaletteAction::CueBar => self.begin_cue_bar_value_input(),
-            PaletteAction::CancelAllPending => self.apply(Action::CancelPending { all: true }),
-            PaletteAction::ToggleLoop => self.toggle_song_loop(),
-            PaletteAction::ToggleFollow => self.apply(Action::ToggleFollow),
-            PaletteAction::ToggleTakeArmed => self.apply(Action::ToggleTakeArmed),
-            PaletteAction::DiscardTake => self.request_discard_take(),
+            PaletteAction::KeepAllLiveValues { flatten } => self.keep_all_live_values(flatten),
+            PaletteAction::ReleaseLiveValues => self.release_live_values(),
+            PaletteAction::PlayPause => self.apply_play(!self.live.playing),
+            PaletteAction::ToggleTakeArmed => self.toggle_take_armed(),
             PaletteAction::CycleEndRule => self.set_end_rule(self.end_rule().next()),
-            PaletteAction::BounceSelection => self.open_bounce_dialog(),
-            PaletteAction::ToggleAudioRecord => self.apply(Action::ToggleAudioRecord),
-            PaletteAction::OpenRecordDialog => self.open_record_dialog(),
-            PaletteAction::CycleInputMonitor => self.apply(Action::CycleInputMonitor),
-            PaletteAction::CreateNode => self.begin_create(),
-            PaletteAction::DeriveNode => self.begin_authoring(Draft::derive(self.selected_node)),
-            PaletteAction::VaryNode => {
-                if let Some(pid) = match self.detail {
-                    Detail::Placement(id) => Some(id),
-                    _ if self.arrange_canvas_focused() => self.selected_placement,
-                    _ => None,
-                } {
-                    return self.vary_for_placement(pid);
-                }
-                let base = self.selected_node.context("Select a node to vary")?;
-                self.apply(Action::VaryNode { base, name: None })
-            }
-            PaletteAction::DetachNode => {
-                let node = match self.selected_control().map(|c| c.target) {
-                    Some(ControlTarget::Chain { node, .. }) => Some(node),
-                    _ => self.selected_node,
-                }
-                .context("Select a Variation or derived node to detach")?;
-                self.apply(Action::DetachNode { node, name: None })
-            }
-            PaletteAction::ForkNode => {
-                let id = self.selected_node.context("Select a node to fork")?;
-                let source = self.node(id).context("Node missing")?;
-                let name = source.name_str().map(|orig| {
-                    crate::unique_name_in(
-                        &format!("{orig} fork"),
-                        self.doc.project().nodes.iter().filter_map(Node::name_str),
-                    )
-                });
-                self.apply(Action::ForkNode { source: id, name })
-            }
-            PaletteAction::FreezeNode => {
-                let id = self.selected_node.context("Select a node to freeze")?;
-                let node = self.node(id).context("Node missing")?;
-                ensure!(
-                    !matches!(
-                        node.body,
-                        NodeBody::Notes { .. } | NodeBody::Rhythm { .. } | NodeBody::Values { .. }
-                    ),
-                    "Node '{}' is already literal",
-                    node.display_name()
-                );
-                self.begin_workflow(WorkflowKind::FreezeNode(id))
-            }
-            PaletteAction::DeleteNode => {
-                let id = self.selected_node.context("Select a node to delete")?;
-                self.request_delete_node(id)
-            }
-            PaletteAction::ToggleTransformBypass => {
-                if let Some(res) = self.detail_toggle_chain_bypass() {
-                    return res;
-                }
-                let id = self
-                    .selected_node
-                    .context("Select a transform stage to bypass")?;
-                let node = self.node(id).context("Node missing")?;
-                let NodeBody::Apply { op, bypassed, .. } = &node.body else {
-                    bail!("'{}' is not a transform stage", node.display_name());
-                };
-                ensure!(op.can_bypass(), "{} cannot be bypassed", op.label());
-                self.apply(Action::SetNodeBypass {
-                    node: id,
-                    bypassed: !bypassed,
-                })
-            }
-            PaletteAction::AddControlTransform => {
-                let site = self.active_chain_site().context(
-                    "Select a placement, launchable, or Notes node to attach a Control transform",
-                )?;
-                self.begin_wrap_control(site, None)
-            }
-            PaletteAction::AddVelocityTransform => {
-                let site = self.active_chain_site().context(
-                    "Select a placement, launchable, or Notes node to wrap with Velocity",
-                )?;
-                self.begin_wrap_velocity(site)
-            }
             PaletteAction::SetSectionConductor(section, slot) => match section {
                 Some(section) => {
                     self.begin_param_value_input(ParamRef::Section { section, slot }, String::new())
@@ -1735,34 +1642,8 @@ impl App {
             PaletteAction::SetPlacementContext(placement) => {
                 self.open_placement_context_picker(placement)
             }
-            PaletteAction::OpenInspect => {
-                self.help_ui.overlay_scroll = 0;
-                self.open_sheet_overlay(crate::state::ActiveOverlay::Inspect);
-                self.status = "Inspect · ↑/↓ scroll · Esc close".into();
-                Ok(Outcome::default())
-            }
-            PaletteAction::NewProject => self.request_new_project(),
-            PaletteAction::Workflow(kind) => self.begin_workflow(kind),
-            PaletteAction::QuickAddEffect(kind) => self.apply(Action::AddEffect {
-                rack: self.selected_rack(),
-                kind: kind.into(),
-            }),
-            PaletteAction::ClearMeters => self.apply(Action::ClearMeters { rack: None }),
-            PaletteAction::OpenFileHub(tab) => {
-                self.open_file_hub(tab);
-                Ok(Outcome::default())
-            }
-            PaletteAction::SaveMidiProfileHub => {
-                self.open_file_hub_for_midi_profile_save();
-                Ok(Outcome::default())
-            }
-            PaletteAction::LoadMidiProfileHub => {
-                self.open_file_hub_for_midi_profile_load();
-                Ok(Outcome::default())
-            }
-            PaletteAction::OpenSettings => {
-                self.open_settings_overlay();
-                Ok(Outcome::default())
+            PaletteAction::QuickAddEffect(kind) => {
+                self.apply_add_effect(self.selected_rack(), kind.into())
             }
             PaletteAction::OpenSettingsRow(row) => {
                 let max = self.settings_row_targets().len().saturating_sub(1);
@@ -1787,25 +1668,6 @@ impl App {
                 self.set_arrange_lane_meters_visible(!self.config.show_arrange_lane_meters);
                 Ok(Outcome::default())
             }
-            PaletteAction::SetTheme(theme) => {
-                self.config.theme = theme;
-                self.settings_ui.config_dirty = true;
-                self.maybe_persist_config();
-                self.status = format!("Theme → {}", theme.label());
-                Ok(Outcome::default())
-            }
-            PaletteAction::OpenHelp => {
-                self.open_help_overlay();
-                Ok(Outcome::default())
-            }
-            PaletteAction::OpenAssets => {
-                self.help_ui.overlay_scroll = 0;
-                self.open_sheet_overlay(crate::state::ActiveOverlay::Assets);
-                Ok(Outcome::default())
-            }
-            PaletteAction::Quit => Ok(self.request_quit()),
-            PaletteAction::Undo => self.apply(Action::Undo),
-            PaletteAction::Redo => self.apply(Action::Redo),
             PaletteAction::JumpSection(id) => {
                 if self.doc.project().sections.iter().any(|s| s.id == id) {
                     let key_hint = self.section_key_char(id);
@@ -1821,18 +1683,14 @@ impl App {
                 }
                 Ok(Outcome::default())
             }
-            PaletteAction::PlaceSection(id) => self.apply(Action::PlaceSection {
-                section: id,
-                start_step: self
-                    .doc
+            PaletteAction::PlaceSection(id) => self.apply_place_section(
+                id,
+                self.doc
                     .project()
                     .bar_map()
-                    .snap_bar_down(u64::from(self.arrange_ui.step))
-                    as u32,
-            }),
-            PaletteAction::UnplaceSection(instance) => {
-                self.apply(Action::UnplaceSection { instance })
-            }
+                    .snap_bar_down(u64::from(self.arrange_ui.step)) as u32,
+            ),
+            PaletteAction::UnplaceSection(instance) => self.apply_unplace_section(instance),
             PaletteAction::CaptureSection(id) => {
                 let under_cursor = self
                     .section_at_cursor()
@@ -1843,35 +1701,24 @@ impl App {
                         .bar_map()
                         .snap_bar_down(u64::from(self.arrange_ui.step)) as u32
                 });
-                self.apply(Action::CaptureSection {
-                    section: id,
-                    at_step,
-                })
+                self.capture_section(id, at_step)
             }
-            PaletteAction::DetachSection(id) => self.apply(Action::DetachSection {
-                section: id,
-                at_step: Some(self.arrange_ui.step),
-            }),
-            PaletteAction::OwnSectionBlock => {
-                self.apply(Action::OwnSectionBlock { placement: None })
-            }
-            PaletteAction::RevertSectionBlock(placement) => {
-                self.apply(Action::RevertSectionBlock { placement })
-            }
+            PaletteAction::DetachSection(id) => self.detach_section(id, Some(self.arrange_ui.step)),
+            PaletteAction::OwnSectionBlock => self.own_section_block(None),
+            PaletteAction::RevertSectionBlock(placement) => self.revert_section_block(placement),
             PaletteAction::SilenceLaneAtCursor => self.silence_lane_at_cursor(),
             PaletteAction::ToggleFoldSharedLanes => self.toggle_fold_shared_lanes(),
-            PaletteAction::WrapTransform => self.wrap_active_target(),
             PaletteAction::ExtractRhythm => {
                 let source = self
                     .active_node_for_extract()
                     .context("Select a Notes node to extract rhythm from")?;
-                self.apply(Action::ExtractRhythm { source, name: None })
+                self.apply_extract_rhythm(source, None)
             }
             PaletteAction::ExtractContour => {
                 let source = self
                     .active_node_for_extract()
                     .context("Select a Notes node to extract contour from")?;
-                self.apply(Action::ExtractContour { source, name: None })
+                self.apply_extract_contour(source, None)
             }
             PaletteAction::OpenSection(id) => {
                 self.open_section_detail(id, true);

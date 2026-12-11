@@ -7,6 +7,8 @@ mod rack;
 mod session;
 mod transport;
 
+pub(crate) use material::UpdatePlacementSpec;
+
 #[cfg(test)]
 mod tests;
 
@@ -43,6 +45,82 @@ impl App {
         let res = self.apply_inner(action);
         self.sync_viewports();
         res
+    }
+
+    pub(crate) fn commit_edit(&mut self, edit: Edit) -> Result<Outcome> {
+        let label = self.describe_edit(&edit);
+        self.commit(vec![edit], label)
+    }
+
+    pub(crate) fn commit_transaction(&mut self, edits: Vec<Edit>) -> Result<Outcome> {
+        self.commit(edits, "Committed musical transaction".into())
+    }
+
+    pub(crate) fn set_param(&mut self, address: ParamRef, value: f32) -> Result<Outcome> {
+        let label = self.describe_param(address, value);
+        self.commit_param(address, value, label, false)
+    }
+
+    pub(crate) fn set_lane_muted(&mut self, lane: Id, muted: bool) -> Result<Outcome> {
+        self.set_lane_flags(lane, Some(muted), None)
+    }
+
+    pub(crate) fn set_lane_solo(&mut self, lane: Id, solo: bool) -> Result<Outcome> {
+        self.set_lane_flags(lane, None, Some(solo))
+    }
+
+    pub(crate) fn set_rack_muted(&mut self, rack: RackRef, muted: bool) -> Result<Outcome> {
+        self.set_rack_flags(rack, Some(muted), None)
+    }
+
+    pub(crate) fn set_rack_solo(&mut self, rack: RackRef, solo: bool) -> Result<Outcome> {
+        ensure!(rack != RackRef::Master, "Master cannot be soloed");
+        self.set_rack_flags(rack, None, Some(solo))
+    }
+
+    pub(crate) fn clear_meters(&mut self, rack: Option<RackRef>) -> Outcome {
+        self.status = match rack {
+            Some(r) => format!("Cleared peak/clip hold on {}", self.rack_name(r)),
+            None => "Cleared all peak/clip holds".into(),
+        };
+        Outcome {
+            clear_mixer_meters: Some(rack),
+            ..Outcome::default()
+        }
+    }
+
+    pub(crate) fn set_monitor_visible(&mut self, visible: bool) -> Outcome {
+        self.set_output_visible(visible);
+        self.status = format!("Output scope {}", if visible { "shown" } else { "hidden" });
+        Outcome::default()
+    }
+
+    pub(crate) fn set_follow_enabled(&mut self, enabled: bool) -> Outcome {
+        self.follow.set_enabled(enabled);
+        self.describe_follow();
+        Outcome::default()
+    }
+
+    pub(crate) fn toggle_follow(&mut self) -> Outcome {
+        self.follow.toggle();
+        self.describe_follow();
+        Outcome::default()
+    }
+
+    pub(crate) fn toggle_take_armed(&mut self) -> Result<Outcome> {
+        self.set_take_armed(!self.takes.armed)
+    }
+
+    pub(crate) fn undo(&mut self) -> Result<Outcome> {
+        self.step_history(HistoryStep::Undo)
+    }
+
+    pub(crate) fn redo(&mut self) -> Result<Outcome> {
+        self.step_history(HistoryStep::Redo)
+    }
+
+    pub(crate) fn cue_selection(&mut self, play: bool) -> Result<Outcome> {
+        self.cue_song(self.arrange_ui.step as usize, play)
     }
 
     fn apply_inner(&mut self, action: Action) -> Result<Outcome> {
@@ -84,13 +162,8 @@ impl App {
                 self.open_effect(device)?;
                 Ok(Outcome::default())
             }
-            Action::Edit { edit } => {
-                let label = self.describe_edit(&edit);
-                self.commit(vec![edit], label)
-            }
-            Action::Transaction { edits } => {
-                self.commit(edits, "Committed musical transaction".into())
-            }
+            Action::Edit { edit } => self.commit_edit(edit),
+            Action::Transaction { edits } => self.commit_transaction(edits),
             Action::CreateNode { name, body } => self.apply_create_node(name, body),
             Action::RenameNode { node, name } => self.apply_rename_node(node, name),
             Action::DeleteNode { node } => self.delete_node_safe(node),
@@ -172,10 +245,7 @@ impl App {
                 step,
                 events,
             } => self.apply_set_exception(placement, step, events),
-            Action::SetParam { address, value } => {
-                let label = self.describe_param(address, value);
-                self.commit_param(address, value, label, false)
-            }
+            Action::SetParam { address, value } => self.set_param(address, value),
             Action::SetRackPatch { rack, patch } => self.commit(
                 vec![Edit::UpdateRackVoice {
                     id: rack,
@@ -277,13 +347,10 @@ impl App {
                 self.apply_set_effect_bypass(device, bypassed)
             }
             Action::RenameEffect { device, name } => self.apply_rename_effect(device, name),
-            Action::SetLaneMuted { lane, muted } => self.set_lane_flags(lane, Some(muted), None),
-            Action::SetLaneSolo { lane, solo } => self.set_lane_flags(lane, None, Some(solo)),
-            Action::SetRackMuted { rack, muted } => self.set_rack_flags(rack, Some(muted), None),
-            Action::SetRackSolo { rack, solo } => {
-                ensure!(rack != RackRef::Master, "Master cannot be soloed");
-                self.set_rack_flags(rack, None, Some(solo))
-            }
+            Action::SetLaneMuted { lane, muted } => self.set_lane_muted(lane, muted),
+            Action::SetLaneSolo { lane, solo } => self.set_lane_solo(lane, solo),
+            Action::SetRackMuted { rack, muted } => self.set_rack_muted(rack, muted),
+            Action::SetRackSolo { rack, solo } => self.set_rack_solo(rack, solo),
             Action::AddLaunchable { lane, entry } => self.add_launchable(lane, entry),
             Action::DropLaunchable { lane, node } => self.drop_launchable(lane, node),
             Action::Launch { lane, entry, at } => self.launch(lane, entry, at),
@@ -293,7 +360,7 @@ impl App {
             Action::CancelPending { all } => self.cancel_pending(all),
             Action::Advance { steps } => Ok(self.advance(steps)),
             Action::SetTakeArmed { armed } => self.set_take_armed(armed),
-            Action::ToggleTakeArmed => self.set_take_armed(!self.takes.armed),
+            Action::ToggleTakeArmed => self.toggle_take_armed(),
             Action::DiscardTake => self.discard_take_action(),
             Action::SaveTake { path } => self.save_take_action(path),
             Action::LoadTake { path } => self.load_take_action(path),
@@ -436,23 +503,14 @@ impl App {
                 depth,
                 recovery_ms,
             } => self.apply_add_duck(name, source_lane, target, depth, recovery_ms),
-            Action::ClearMeters { rack } => {
-                self.status = match rack {
-                    Some(r) => format!("Cleared peak/clip hold on {}", self.rack_name(r)),
-                    None => "Cleared all peak/clip holds".into(),
-                };
-                Ok(Outcome {
-                    clear_mixer_meters: Some(rack),
-                    ..Outcome::default()
-                })
-            }
+            Action::ClearMeters { rack } => Ok(self.clear_meters(rack)),
             Action::Play { playing } => self.apply_play(playing),
             Action::Stop => self.apply_stop(),
             Action::AudioPanic => self.apply_audio_panic(),
             Action::RestartAudio => self.apply_restart_audio(),
             Action::RescanAudio => self.apply_rescan_audio(),
             Action::RestartLoop => self.apply_restart_loop(),
-            Action::CueSelection { play } => self.cue_song(self.arrange_ui.step as usize, play),
+            Action::CueSelection { play } => self.cue_selection(play),
             Action::CueSong { step, play } => self.cue_song(step, play),
             Action::SetDeck { visible } => {
                 self.set_deck_visible(visible)?;
@@ -462,26 +520,14 @@ impl App {
                 self.pin_deck(pinned)?;
                 Ok(Outcome::default())
             }
-            Action::SetMonitor { visible } => {
-                self.set_output_visible(visible);
-                self.status = format!("Output scope {}", if visible { "shown" } else { "hidden" });
-                Ok(Outcome::default())
-            }
-            Action::SetFollow { enabled } => {
-                self.follow.set_enabled(enabled);
-                self.describe_follow();
-                Ok(Outcome::default())
-            }
-            Action::ToggleFollow => {
-                self.follow.toggle();
-                self.describe_follow();
-                Ok(Outcome::default())
-            }
+            Action::SetMonitor { visible } => Ok(self.set_monitor_visible(visible)),
+            Action::SetFollow { enabled } => Ok(self.set_follow_enabled(enabled)),
+            Action::ToggleFollow => Ok(self.toggle_follow()),
             Action::CueBar { bar } => self.apply_cue_bar(bar),
             Action::Audition { node, length } => self.start_audition(node, length),
             Action::StopAudition => self.stop_audition(),
-            Action::Undo => self.step_history(HistoryStep::Undo),
-            Action::Redo => self.step_history(HistoryStep::Redo),
+            Action::Undo => self.undo(),
+            Action::Redo => self.redo(),
             Action::Save { path } => self.apply_save(path),
             Action::Load { path } => self.apply_load(path),
             Action::ImportExternal { path } => self.apply_import_external(path),

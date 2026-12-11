@@ -811,7 +811,7 @@ impl App {
             self.doc.project(),
             instances,
         ));
-        let out = self.apply(Action::Transaction { edits })?;
+        let out = self.commit_transaction(edits)?;
         if in_song && self.live.playing {
             self.takes.growing_keeps = new_growing;
             self.takes.growing_keep_revision = Some(self.doc.revision());
@@ -1345,7 +1345,7 @@ impl App {
             .iter()
             .filter(|e| matches!(e, Edit::PutNode { .. }))
             .count();
-        let out = self.apply(Action::Transaction { edits })?;
+        let out = self.commit_transaction(edits)?;
         self.status = if forks > 0 {
             format!(
                 "Kept take bars {start_bar}–{clamped_end} (forked {forks} mid-take definition{})",

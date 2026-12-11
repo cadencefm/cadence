@@ -93,9 +93,7 @@ impl App {
 
     pub(super) fn detail_unwrap_selected(&mut self) -> Option<Result<Outcome>> {
         match self.selected_control().map(|c| c.target) {
-            Some(ControlTarget::Chain { node, site }) => {
-                Some(self.apply(Action::Unwrap { site, stage: node }))
-            }
+            Some(ControlTarget::Chain { node, site }) => Some(self.apply_unwrap(site, node)),
             _ => None,
         }
     }
@@ -111,10 +109,7 @@ impl App {
                 self.status = format!("{} cannot be bypassed", op.label());
                 return Some(Ok(Outcome::default()));
             }
-            return Some(self.apply(Action::SetNodeBypass {
-                node,
-                bypassed: !bypassed,
-            }));
+            return Some(self.apply_set_node_bypass(node, !bypassed));
         }
         None
     }
@@ -201,11 +196,7 @@ impl App {
             self.status = "Lane already uses that rack".into();
             return Ok(Outcome::default());
         }
-        let out = self.apply(Action::UpdateLane {
-            lane: lane_id,
-            rack: Some(rack_id),
-            voice: None,
-        })?;
+        let out = self.apply_update_lane(lane_id, Some(rack_id), None)?;
         self.set_selected_rack(RackRef::Rack(rack_id));
         self.sync_view();
         Ok(out)
@@ -401,9 +392,7 @@ impl App {
             ),
             (_, None) => "Deleted the placement · Cmd/Ctrl+Z undoes".into(),
         };
-        let out = self.apply(Action::Edit {
-            edit: Edit::RemovePlacement { id },
-        })?;
+        let out = self.commit_edit(Edit::RemovePlacement { id })?;
         self.select_at_cursor();
         self.status = status;
         Ok(out)

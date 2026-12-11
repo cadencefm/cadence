@@ -343,7 +343,7 @@ impl App {
         device: Id,
         next: Option<Id>,
     ) -> Result<Outcome> {
-        self.apply(Action::SetFilterEnvSource { device, node: next })
+        self.apply_set_filter_env_source(device, next)
     }
 
     pub fn effect(&self, id: Id) -> Option<(RackRef, &EffectDevice)> {
@@ -1893,10 +1893,7 @@ impl App {
             }
             ControlTarget::ControlStage { stage, .. } => {
                 let bypassed = self.node(stage).is_some_and(|n| n.body.is_bypassed());
-                self.apply(Action::SetNodeBypass {
-                    node: stage,
-                    bypassed: !bypassed,
-                })
+                self.apply_set_node_bypass(stage, !bypassed)
             }
             ControlTarget::PlacementContext(id) => {
                 let block = self.block(id).context("Placement missing")?;
@@ -1975,22 +1972,18 @@ impl App {
                     Some(coalesce),
                 )
             }
-            ControlTarget::Mute(rack) => self.apply(Action::SetRackMuted {
-                rack,
-                muted: !self.doc.flags().rack_muted(rack),
-            }),
-            ControlTarget::Solo(rack) => self.apply(Action::SetRackSolo {
-                rack,
-                solo: !self.doc.flags().rack_solo(rack),
-            }),
-            ControlTarget::LaneMute(lane) => self.apply(Action::SetLaneMuted {
-                lane,
-                muted: !self.effective_lane_muted(lane),
-            }),
-            ControlTarget::LaneSolo(lane) => self.apply(Action::SetLaneSolo {
-                lane,
-                solo: !self.effective_lane_solo(lane),
-            }),
+            ControlTarget::Mute(rack) => {
+                self.set_rack_muted(rack, !self.doc.flags().rack_muted(rack))
+            }
+            ControlTarget::Solo(rack) => {
+                self.set_rack_solo(rack, !self.doc.flags().rack_solo(rack))
+            }
+            ControlTarget::LaneMute(lane) => {
+                self.set_lane_muted(lane, !self.effective_lane_muted(lane))
+            }
+            ControlTarget::LaneSolo(lane) => {
+                self.set_lane_solo(lane, !self.effective_lane_solo(lane))
+            }
             ControlTarget::SectionLength(section_id) => {
                 let project = self.doc.project();
                 let sec = project.section(section_id).context("Section missing")?;
@@ -2018,10 +2011,7 @@ impl App {
                         .map(|i| i.start_step.saturating_add(len))
                         .max()
                         .unwrap_or(0);
-                    self.apply(Action::PlaceSection {
-                        section,
-                        start_step: next_start,
-                    })
+                    self.apply_place_section(section, next_start)
                 } else {
                     let mut instances: Vec<SectionInstance> = self
                         .doc
@@ -2036,7 +2026,7 @@ impl App {
                     }
                     instances.sort_by_key(|i| i.start_step);
                     let last = instances.last().context("Instance missing")?.id;
-                    self.apply(Action::UnplaceSection { instance: last })
+                    self.apply_unplace_section(last)
                 }
             }
             ControlTarget::SectionKey(section_id) => {
@@ -2065,12 +2055,10 @@ impl App {
                 };
                 self.apply_set_section_key_with_coalesce(section_id, next_key, Some(coalesce))
             }
-            ControlTarget::Bypass(id) | ControlTarget::Effect(id) => {
-                self.apply(Action::SetEffectBypass {
-                    device: id,
-                    bypassed: !self.effect(id).context("Effect missing")?.1.bypassed,
-                })
-            }
+            ControlTarget::Bypass(id) | ControlTarget::Effect(id) => self.apply_set_effect_bypass(
+                id,
+                !self.effect(id).context("Effect missing")?.1.bypassed,
+            ),
             ControlTarget::FilterEnvSource(id) => {
                 let current = match self.effect(id).context("Effect missing")?.1.kind {
                     cadence_core::mixer::EffectKind::Filter(p) => p.env_node_id,
@@ -2095,10 +2083,8 @@ impl App {
             ControlTarget::PlacementScope(id) => {
                 let block = self.block(id).context("Placement missing")?;
                 match block.home {
-                    Home::Section(_) => self.apply(Action::OwnSectionBlock {
-                        placement: Some(id),
-                    }),
-                    Home::Instance(_) => self.apply(Action::RevertSectionBlock { placement: id }),
+                    Home::Section(_) => self.own_section_block(Some(id)),
+                    Home::Instance(_) => self.revert_section_block(id),
                     Home::Song => Ok(Outcome::default()),
                 }
             }
@@ -2182,11 +2168,7 @@ impl App {
                 let next_rack =
                     candidates[(pos + step).rem_euclid(candidates.len() as isize) as usize];
                 let position = self.rack_chain(next_rack).len();
-                let out = self.apply(Action::MoveEffect {
-                    device: id,
-                    rack: next_rack,
-                    position,
-                })?;
+                let out = self.apply_move_effect(id, next_rack, position)?;
                 self.selected_rack = next_rack;
                 Ok(out)
             }
@@ -2237,11 +2219,7 @@ impl App {
             };
             return Ok(Outcome::default());
         }
-        let out = self.apply(Action::MoveEffect {
-            device,
-            rack: owner,
-            position: next,
-        })?;
+        let out = self.apply_move_effect(device, owner, next)?;
         if matches!(self.detail, Detail::Rack(_)) {
             if let Some(new_idx) = self
                 .control_descriptors()
@@ -2270,7 +2248,7 @@ impl App {
         let step = if direction >= 0 { 1 } else { -1 };
         let next_idx = (pos + step).rem_euclid(targets.len() as isize) as usize;
         let output = targets[next_idx];
-        self.apply(Action::SetRackOutput { rack: id, output })
+        self.apply_set_rack_output(id, output)
     }
 
     pub(super) fn nudge_duck_depth(
@@ -2313,10 +2291,7 @@ impl App {
                 }
                 Ok(Outcome::default())
             }
-            ControlTarget::ControlStage { stage, .. } => self.apply(Action::SetNodeBypass {
-                node: stage,
-                bypassed: false,
-            }),
+            ControlTarget::ControlStage { stage, .. } => self.apply_set_node_bypass(stage, false),
             ControlTarget::PlacementContext(id) => {
                 let block = self.block(id).context("Placement missing")?;
                 let default_ctx = if block.home == Home::Song {
@@ -2324,7 +2299,7 @@ impl App {
                 } else {
                     ContextMode::Own
                 };
-                self.apply(Action::UpdatePlacement {
+                self.apply_update_placement(crate::apply::UpdatePlacementSpec {
                     placement: id,
                     node: None,
                     start_step: None,
@@ -2336,40 +2311,24 @@ impl App {
                 })
             }
             ControlTarget::SectionValue { section, address } => {
-                self.apply(Action::SetSectionValue {
-                    section,
-                    address,
-                    value: None,
-                })
+                self.apply_set_section_value(section, address, None)
             }
             ControlTarget::InstanceValue { instance, address } => {
-                self.apply(Action::SetInstanceValue {
-                    instance,
-                    address,
-                    value: None,
-                })
+                self.apply_set_instance_value(instance, address, None)
             }
             ControlTarget::PlacementScope(id) => {
                 let block = self.block(id).context("Placement missing")?;
                 match block.home {
-                    Home::Instance(_) => self.apply(Action::RevertSectionBlock { placement: id }),
+                    Home::Instance(_) => self.revert_section_block(id),
                     Home::Section(_) | Home::Song => Ok(Outcome::default()),
                 }
             }
             ControlTarget::SectionTimeSignature(section_id) => {
-                self.apply(Action::SetSectionTimeSignature {
-                    section: section_id,
-                    time_signature: None,
-                })
+                self.apply_set_section_time_signature(section_id, None)
             }
-            ControlTarget::SectionKey(section_id) => self.apply(Action::SetSectionKey {
-                section: section_id,
-                key: None,
-            }),
-            ControlTarget::LaneMute(lane) => {
-                self.apply(Action::SetLaneMuted { lane, muted: false })
-            }
-            ControlTarget::LaneSolo(lane) => self.apply(Action::SetLaneSolo { lane, solo: false }),
+            ControlTarget::SectionKey(section_id) => self.apply_set_section_key(section_id, None),
+            ControlTarget::LaneMute(lane) => self.set_lane_muted(lane, false),
+            ControlTarget::LaneSolo(lane) => self.set_lane_solo(lane, false),
             ControlTarget::PlacementOffset(id) => {
                 let block = self.block(id).context("Placement missing")?;
                 let cur_phase = block.phase().context("Silence block has no offset")?;
@@ -2387,13 +2346,10 @@ impl App {
                     format!("Reset placement phase → {}", phase.label()),
                 )
             }
-            ControlTarget::Mute(rack) => self.apply(Action::SetRackMuted { rack, muted: false }),
-            ControlTarget::Solo(rack) => self.apply(Action::SetRackSolo { rack, solo: false }),
+            ControlTarget::Mute(rack) => self.set_rack_muted(rack, false),
+            ControlTarget::Solo(rack) => self.set_rack_solo(rack, false),
             ControlTarget::Bypass(id) | ControlTarget::Effect(id) => {
-                self.apply(Action::SetEffectBypass {
-                    device: id,
-                    bypassed: false,
-                })
+                self.apply_set_effect_bypass(id, false)
             }
             ControlTarget::DuckDepth(id) => {
                 let mut duck = self
@@ -2458,14 +2414,8 @@ impl App {
                 };
                 self.commit(vec![Edit::UpdateRackVoice { id: rack, voice }], label)
             }
-            ControlTarget::FilterEnvSource(id) => self.apply(Action::SetFilterEnvSource {
-                device: id,
-                node: None,
-            }),
-            ControlTarget::RackOutput(id) => self.apply(Action::SetRackOutput {
-                rack: id,
-                output: RackRef::Master,
-            }),
+            ControlTarget::FilterEnvSource(id) => self.apply_set_filter_env_source(id, None),
+            ControlTarget::RackOutput(id) => self.apply_set_rack_output(id, RackRef::Master),
             _ => Ok(Outcome::default()),
         }
     }
@@ -2481,11 +2431,9 @@ impl App {
         let site = self
             .outer_chain_site_for_detail()
             .context("Open a Placement or Lane detail deck to reorder its chain")?;
-        self.apply(Action::ReorderChain {
-            site,
-            stage: node,
-            direction: direction.clamp(-1, 1),
-        })
+        let res = self.apply_reorder_chain(site, node, direction.clamp(-1, 1));
+        self.sync_viewports();
+        res
     }
 }
 
