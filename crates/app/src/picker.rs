@@ -1798,7 +1798,7 @@ impl App {
             }
         }
 
-        // 5. All automatable ParamRef targets across Rack, Zone, Module, Cable, Channel,
+        // 5. All automatable ParamRef targets across Rack, Zone, Module, Cable, Out,
         //    Send, Effect, Node, Lane, Song, and Section (shared SPOT with Macro Bind picker).
         for (address, label, current) in self.all_bindable_macro_targets() {
             if address == master_gain {

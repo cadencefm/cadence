@@ -724,9 +724,19 @@ fn live_performance_midi_audio_and_asset_actions_execute_hermetically() {
     assert!(out.changed);
 
     let groove_path = PathBuf::from("/virtual/studio/presets/filter_grooves.json");
-    let groove_json = r#"{"version":1,"grooves":[{"id":0,"name":"Pulse4","category":"House","resolution":16,"length":4,"smooth_attack":false,"steps":[127,0,0,0]}]}"#;
-    io.write_atomic(&groove_path, 64 * 1024, groove_json.as_bytes())
-        .unwrap();
+    let groove_cat = cadence_core::filter_patterns::FilterGrooveCatalog::from_grooves(vec![
+        cadence_core::filter_patterns::FilterEnvPreset {
+            id: 0,
+            name: "Pulse4".into(),
+            category: "House".into(),
+            resolution: 16,
+            length: 4,
+            smooth_attack: false,
+            steps: vec![127, 0, 0, 0],
+        },
+    ])
+    .unwrap();
+    io.insert_filter_grooves_file(&groove_path, groove_cat);
     app.apply(Action::LoadGrooveBank {
         path: groove_path.clone(),
     })

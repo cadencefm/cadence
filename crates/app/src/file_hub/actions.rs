@@ -5,8 +5,7 @@ use super::{
     FileHubTab,
 };
 use crate::*;
-use cadence_core::bundle::BundleReport;
-use cadence_core::midi_map::{MidiProfile, MAX_MIDI_PROFILE_BYTES};
+use cadence_core::store::BundleReport;
 use std::collections::HashMap;
 
 impl App {
@@ -124,8 +123,7 @@ impl App {
             .into_iter()
             .map(|(m, _)| m)
             .collect();
-        let bytes = prof.to_json_bytes()?;
-        self.io.write_atomic(path, MAX_MIDI_PROFILE_BYTES, &bytes)?;
+        self.io.save_midi_profile(path, &prof)?;
         self.midi.custom_profile = Some(prof);
         self.config.midi_profile_path = Some(path.to_path_buf());
         self.settings_ui.config_dirty = true;
@@ -137,11 +135,7 @@ impl App {
     /// Load a custom MIDI controller profile JSON file via `self.io` (shared by FileHub and Devices),
     /// persisting `config.midi_profile_path` cleanly for future sessions.
     pub(crate) fn load_midi_profile_from_path(&mut self, path: &Path) -> Result<Outcome> {
-        let bytes = self
-            .io
-            .read_bounded(path, MAX_MIDI_PROFILE_BYTES)
-            .with_context(|| format!("Reading MIDI profile {}", path.display()))?;
-        let prof = MidiProfile::from_json_bytes(&bytes)?;
+        let prof = self.io.load_midi_profile(path)?;
         self.status = format!(
             "Loaded MIDI profile '{}' ({} bindings)",
             prof.name,
@@ -175,7 +169,7 @@ impl App {
     }
 
     /// Route an arbitrary `.json` file opened from the Open tab or Finder dialog:
-    /// detects `InstrumentPreset` and `MidiProfile` JSON cleanly instead of sending them
+    /// detects `RackPreset` and `MidiProfile` JSON cleanly instead of sending them
     /// to the Cadence project loader, and surfaces parse errors directly for explicit
     /// `.preset.json` / `.midi.json` files without triggering `ConfirmAction::Open`.
     pub(super) fn open_file_hub_json(&mut self, path: PathBuf) -> Result<Outcome> {
@@ -240,7 +234,7 @@ impl App {
                 self.save_portable_bundle_to(&path)?;
                 Ok(Outcome::default())
             }
-            FileDialogRequest::SaveInstrumentPreset { .. } => {
+            FileDialogRequest::SaveRackPreset { .. } => {
                 if let Some(hub) = self.overlays.file_hub_mut() {
                     hub.preset_path = path.display().to_string();
                 }
@@ -282,9 +276,9 @@ impl App {
         }
     }
 
-    /// Load a validated [`InstrumentPreset`] through FileHub (Open tab, Import tab, or
+    /// Load a validated [`RackPreset`] through FileHub (Open tab, Import tab, or
     /// native Finder dialog), closing FileHub and leaving focus cleanly on the Voice Rack.
-    pub(super) fn load_file_hub_preset(&mut self, preset: InstrumentPreset) -> Result<Outcome> {
+    pub(super) fn load_file_hub_preset(&mut self, preset: RackPreset) -> Result<Outcome> {
         let rack_id = self
             .active_voice_rack_id()
             .context("Select a Voice Rack to load a Rack Preset")?;
@@ -336,13 +330,13 @@ impl App {
             FileEntryKind::FilterGrooveBank => {
                 return self.load_file_hub_groove_bank(path);
             }
-            FileEntryKind::InstrumentPreset => {
+            FileEntryKind::RackPreset => {
                 let preset = self.load_preset_from_io(path)?;
                 return self.load_file_hub_preset(preset);
             }
             _ => {}
         }
-        // Ambiguously named `.json`: try MIDI Profile, then Filter Groove Bank, then InstrumentPreset.
+        // Ambiguously named `.json`: try MIDI Profile, then Filter Groove Bank, then RackPreset.
         if let Ok(out) = self.load_file_hub_midi_profile(path) {
             return Ok(out);
         }
@@ -362,7 +356,7 @@ impl App {
             FileHubTab::Quick | FileHubTab::Browse => FileDialogRequest::OpenProject,
             FileHubTab::Save => match hub.cursor {
                 2 => FileDialogRequest::SaveBundleDir,
-                3 => FileDialogRequest::SaveInstrumentPreset {
+                3 => FileDialogRequest::SaveRackPreset {
                     default_name: Path::new(&hub.preset_path)
                         .file_name()
                         .and_then(|s| s.to_str())

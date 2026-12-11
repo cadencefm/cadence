@@ -984,7 +984,7 @@ impl Engine {
                 AuditionKind::Sample { sample, .. } => Some(sample),
                 _ => None,
             });
-        let watch_rack = self.shared.rack_watch_inst_id.load(Ordering::Acquire);
+        let watch_rack = self.shared.rack_watch_id.load(Ordering::Acquire);
         let watch_zone = self.shared.rack_watch_zone_id.load(Ordering::Acquire);
         let rack_tel = if watch_rack != 0 {
             if self.rack_activity.rack_id != watch_rack || self.rack_activity.zone_id != watch_zone

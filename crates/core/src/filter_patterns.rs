@@ -13,12 +13,9 @@
 //! loaded bank — lookups degrade gracefully to a neutral 1-step pulse
 //! ([`CompiledFilterPattern::neutral`]) without aliasing onto another groove.
 
-use crate::config::UserConfig;
 use crate::material::{Id, Node, NodeBody, TransformOp, ValuePoint, ValueUnit};
 use crate::params::ValueMode;
-use crate::presets::PresetCatalog;
-use crate::store;
-use anyhow::{ensure, Context, Result};
+use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -328,14 +325,6 @@ impl FilterEnvPreset {
     }
 }
 
-/// On-disk schema for `presets/filter_grooves.json`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct FilterGrooveFile {
-    pub version: u32,
-    pub grooves: Vec<FilterEnvPreset>,
-}
-
 /// Runtime catalog of external rhythmic filter grooves (`presets/filter_grooves.json`).
 ///
 /// Supports up to [`FILTER_ENV_PATTERN_COUNT`] (`128`) grooves indexed by explicit `id` (`0..=127`).
@@ -404,94 +393,18 @@ impl FilterGrooveCatalog {
         })
     }
 
-    /// Parse and validate a `filter_grooves.json` payload directly from memory.
-    pub fn parse_bytes(bytes: &[u8]) -> Result<Self> {
-        ensure!(
-            bytes.len() as u64 <= MAX_FILTER_GROOVES_BYTES,
-            "Filter groove bank exceeds {MAX_FILTER_GROOVES_BYTES} byte limit"
-        );
-        let doc: FilterGrooveFile =
-            serde_json::from_slice(bytes).context("Parsing filter grooves JSON")?;
-        ensure!(
-            doc.version == 1,
-            "Unsupported filter grooves version {}",
-            doc.version
-        );
-        Self::from_grooves(doc.grooves)
-    }
-
-    fn serialize_validated(validated: &[FilterEnvPreset]) -> Result<Vec<u8>> {
-        let doc = FilterGrooveFile {
-            version: 1,
-            grooves: validated.to_vec(),
-        };
-        let mut bytes = serde_json::to_vec_pretty(&doc).context("Serializing filter grooves")?;
-        bytes.push(b'\n');
-        ensure!(
-            bytes.len() as u64 <= MAX_FILTER_GROOVES_BYTES,
-            "Serialized filter groove bank exceeds {MAX_FILTER_GROOVES_BYTES} byte limit"
-        );
-        Ok(bytes)
-    }
-
-    /// Validate, sort, and serialize a multi-groove bank to pretty JSON bytes with trailing newline.
-    pub fn serialize_grooves(grooves: &[FilterEnvPreset]) -> Result<Vec<u8>> {
-        let validated = Self::from_grooves(grooves.to_vec())?;
-        Self::serialize_validated(&validated.grooves)
-    }
-
-    pub fn load_file(path: &Path) -> Result<Self> {
-        let bytes = store::read_bounded(path, MAX_FILTER_GROOVES_BYTES)?;
-        let catalog = Self::parse_bytes(&bytes)
-            .with_context(|| format!("Parsing filter grooves {}", path.display()))?;
-        Ok(catalog.with_source_path(path.to_path_buf()))
-    }
-
-    /// Validate and persist `grooves` atomically to `path` via temp-file + fsync + rename.
-    pub fn save_file(path: &Path, grooves: &[FilterEnvPreset]) -> Result<Self> {
-        let catalog = Self::from_grooves(grooves.to_vec())?;
-        let bytes = Self::serialize_validated(&catalog.grooves)?;
-        store::write_atomic_bytes(path, MAX_FILTER_GROOVES_BYTES, &bytes)?;
-        Ok(catalog.with_source_path(path.to_path_buf()))
-    }
-
-    /// Search `roots` in priority order for `filter_grooves.json`.
-    /// Never fails if the file is missing or unreadable; records corrupt/unreadable
-    /// file diagnostics in [`Self::warnings`] and falls back to the next root or [`Self::empty`].
-    pub fn load_from_roots(roots: &[PathBuf]) -> Self {
-        let mut warnings = Vec::new();
-        for root in roots {
-            let candidate = root.join("filter_grooves.json");
-            if candidate.is_file() {
-                match Self::load_file(&candidate) {
-                    Ok(mut catalog) => {
-                        catalog.warnings = warnings;
-                        return catalog;
-                    }
-                    Err(err) => {
-                        warnings.push(format!("{}: {err:#}", candidate.display()));
-                    }
-                }
-            }
-        }
-        let mut empty = Self::empty();
-        empty.warnings = warnings;
-        empty
-    }
-
     /// Diagnostics recorded for corrupt or unreadable `filter_grooves.json` files skipped during discovery.
     pub fn warnings(&self) -> &[String] {
         &self.warnings
     }
 
-    /// Discover `filter_grooves.json` across default preset roots cleanly.
-    pub fn discover(project_path: Option<&Path>, config: &UserConfig) -> Self {
-        let roots = PresetCatalog::default_roots(&[], project_path, config);
-        Self::load_from_roots(&roots)
-    }
-
     pub fn with_source_path(mut self, path: PathBuf) -> Self {
         self.source_path = Some(path);
+        self
+    }
+
+    pub fn with_warnings(mut self, warnings: Vec<String>) -> Self {
+        self.warnings = warnings;
         self
     }
 
@@ -686,12 +599,10 @@ impl CompiledFilterPattern {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::material::Project;
 
     #[test]
-    fn missing_filter_grooves_file_falls_back_gracefully_to_neutral_pulse() {
-        let dir = tempfile::tempdir().unwrap();
-        let catalog = FilterGrooveCatalog::load_from_roots(&[dir.path().to_path_buf()]);
+    fn empty_catalog_falls_back_gracefully_to_neutral_pulse() {
+        let catalog = FilterGrooveCatalog::empty();
         assert!(catalog.is_empty());
         assert_eq!(catalog.compiled(0), CompiledFilterPattern::neutral());
         assert_eq!(catalog.compiled(42), CompiledFilterPattern::neutral());
@@ -705,76 +616,7 @@ mod tests {
     }
 
     #[test]
-    fn clean_room_factory_filter_grooves_json_validates_and_never_aliases_missing_ids() {
-        let path = Path::new(env!("CADENCE_WORKSPACE_DIR")).join("presets/filter_grooves.json");
-        let catalog =
-            FilterGrooveCatalog::load_file(&path).expect("load presets/filter_grooves.json");
-        assert_eq!(catalog.len(), 24);
-        assert_eq!(catalog.source_path(), Some(path.as_path()));
-
-        let mut seen_res = [false; 3]; // 8, 16, 32
-        let mut has_smooth = false;
-        let mut has_snappy = false;
-        let mut has_odd_len = false;
-
-        for (idx, preset) in catalog.grooves().iter().enumerate() {
-            assert_eq!(usize::from(preset.id), idx);
-            assert!(matches!(preset.resolution, 8 | 16 | 32));
-            match preset.resolution {
-                8 => seen_res[0] = true,
-                16 => seen_res[1] = true,
-                32 => seen_res[2] = true,
-                _ => unreachable!(),
-            }
-            if preset.smooth_attack {
-                has_smooth = true;
-            } else {
-                has_snappy = true;
-            }
-            if preset.length % 2 == 1 {
-                has_odd_len = true;
-            }
-            assert!((1..=MAX_FILTER_ENV_STEPS as u8).contains(&preset.length));
-            assert_eq!(preset.steps.len(), usize::from(preset.length));
-            assert!(preset.steps.iter().any(|&v| v > 0));
-            assert!(preset.steps.iter().all(|&v| v <= 127));
-            let compiled = catalog.compiled(preset.id);
-            assert_eq!(compiled.length, preset.length);
-            assert_eq!(compiled.resolution, preset.resolution);
-            assert_eq!(compiled.smooth_attack, preset.smooth_attack);
-            assert_eq!(compiled.active_steps(), preset.steps.as_slice());
-        }
-        assert!(seen_res.iter().all(|&b| b), "must cover 8th, 16th, 32nd");
-        assert!(has_smooth && has_snappy, "must cover smooth & snappy");
-        assert!(has_odd_len, "must cover odd polymetric lengths");
-
-        // Missing IDs (e.g. 24, 54, 127) must degrade cleanly to neutral (never alias onto slot 23!).
-        assert!(!catalog.contains(24));
-        assert!(!catalog.contains(54));
-        assert_eq!(catalog.compiled(24), CompiledFilterPattern::neutral());
-        assert_eq!(catalog.compiled(54), CompiledFilterPattern::neutral());
-        assert_eq!(catalog.compiled(127), CompiledFilterPattern::neutral());
-        assert_eq!(catalog.preset(54), FilterEnvPreset::neutral(54));
-        assert_eq!(catalog.next_available_id(), Some(24));
-
-        // Bank-aware stepping stays strictly inside loaded groove IDs (0..=23).
-        assert_eq!(catalog.step_id(0, -1), 0);
-        assert_eq!(catalog.step_id(0, 1), 1);
-        assert_eq!(catalog.step_id(23, 1), 23);
-        assert_eq!(catalog.step_id(20, 5), 23);
-        assert_eq!(catalog.step_id(54, -1), 23);
-        assert_eq!(catalog.step_id(54, 1), 23);
-    }
-
-    #[test]
-    fn sparse_and_large_custom_banks_load_persist_and_step_cleanly() {
-        let dir = tempfile::tempdir().unwrap();
-        let user_root = dir.path().join("user");
-        let factory_root = dir.path().join("factory");
-        std::fs::create_dir_all(&user_root).unwrap();
-        std::fs::create_dir_all(&factory_root).unwrap();
-
-        // Build a 60-slot custom bank (0..=54 + sparse slot 120) proving >55 slots work cleanly.
+    fn sparse_and_large_custom_banks_validate_and_step_cleanly() {
         let mut grooves: Vec<FilterEnvPreset> = (0u8..55)
             .map(|id| FilterEnvPreset {
                 id,
@@ -796,8 +638,7 @@ mod tests {
             steps: vec![30, 80, 127, 60],
         });
 
-        let user_path = user_root.join("filter_grooves.json");
-        let saved = FilterGrooveCatalog::save_file(&user_path, &grooves).unwrap();
+        let saved = FilterGrooveCatalog::from_grooves(grooves.clone()).unwrap();
         assert_eq!(saved.len(), 56);
         assert_eq!(saved.next_available_id(), Some(55));
         assert_eq!(saved.compiled(54).length, 8);
@@ -806,20 +647,11 @@ mod tests {
         assert_eq!(saved.compiled(120).resolution, 8);
         assert_eq!(saved.compiled(120).active_steps(), &[30, 80, 127, 60]);
 
-        // Sparse stepping jumps cleanly over empty gap 55..=119!
+        // Sparse stepping jumps cleanly over empty gap 55..=119.
         assert_eq!(saved.step_id(54, 1), 120);
         assert_eq!(saved.step_id(120, -1), 54);
         assert_eq!(saved.step_id(80, 1), 120);
         assert_eq!(saved.step_id(80, -1), 54);
-
-        // User root overrides factory root cleanly via load_from_roots precedence.
-        let factory_src =
-            Path::new(env!("CADENCE_WORKSPACE_DIR")).join("presets/filter_grooves.json");
-        std::fs::copy(&factory_src, factory_root.join("filter_grooves.json")).unwrap();
-        let resolved = FilterGrooveCatalog::load_from_roots(&[user_root, factory_root]);
-        assert_eq!(resolved.len(), 56);
-        assert_eq!(resolved.preset(54).name, "54 Custom Slot");
-        assert_eq!(resolved.preset(120).name, "120 High Slot");
 
         // Duplicate IDs and out-of-range IDs (>= 128) are rejected cleanly.
         let mut dup = vec![FilterEnvPreset::neutral(3), FilterEnvPreset::neutral(3)];
@@ -834,45 +666,6 @@ mod tests {
         upsert_groove(&mut grooves, FilterEnvPreset::neutral(55)).unwrap();
         assert_eq!(grooves.len(), 57);
         assert_eq!(next_available_id(&grooves), Some(56));
-    }
-
-    #[test]
-    fn all_24_factory_grooves_round_trip_through_project_nodes_bit_identically() {
-        let path = Path::new(env!("CADENCE_WORKSPACE_DIR")).join("presets/filter_grooves.json");
-        let catalog = FilterGrooveCatalog::load_file(&path).unwrap();
-        for groove in catalog.grooves() {
-            let mut project = Project::empty();
-            let (nodes, bound_id) =
-                groove.to_project_nodes(10, 11, strip_groove_id_prefix(&groove.name).into(), None);
-            for node in nodes {
-                project.nodes.push(node);
-            }
-            project
-                .validate()
-                .unwrap_or_else(|e| panic!("groove {} failed validate: {e:#}", groove.name));
-            let round_tripped = project
-                .compile_filter_node(bound_id)
-                .unwrap_or_else(|| panic!("groove {} failed compile_filter_node", groove.name));
-            assert_eq!(
-                round_tripped,
-                groove.compile(),
-                "groove '{}' (res={}, len={}, smooth={}) must round-trip identically",
-                groove.name,
-                groove.resolution,
-                groove.length,
-                groove.smooth_attack
-            );
-
-            // And converting CompiledFilterPattern back via from_compiled preserves everything!
-            let rebuilt = FilterEnvPreset::from_compiled(
-                groove.id,
-                &groove.name,
-                &groove.category,
-                round_tripped,
-            )
-            .unwrap();
-            assert_eq!(rebuilt, *groove);
-        }
     }
 
     #[test]
@@ -911,26 +704,5 @@ mod tests {
         };
         assert!((points[0].value - 1.0).abs() < 1e-6);
         assert!((points[1].value - 1.0).abs() < 1e-6);
-    }
-
-    #[test]
-    fn catalog_load_from_roots_records_corrupt_json_warnings_and_falls_back() {
-        let bad_dir = tempfile::tempdir().unwrap();
-        let good_dir = tempfile::tempdir().unwrap();
-        std::fs::write(bad_dir.path().join("filter_grooves.json"), b"{ not json").unwrap();
-        FilterGrooveCatalog::save_file(
-            &good_dir.path().join("filter_grooves.json"),
-            &[FilterEnvPreset::neutral(7)],
-        )
-        .unwrap();
-
-        let catalog = FilterGrooveCatalog::load_from_roots(&[
-            bad_dir.path().to_path_buf(),
-            good_dir.path().to_path_buf(),
-        ]);
-        assert_eq!(catalog.len(), 1);
-        assert!(catalog.contains(7));
-        assert_eq!(catalog.warnings().len(), 1);
-        assert!(catalog.warnings()[0].contains("filter_grooves.json"));
     }
 }

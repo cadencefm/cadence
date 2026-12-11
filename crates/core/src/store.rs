@@ -3,8 +3,6 @@
 //! All project, preset and take persistence goes through one buffered atomic
 //! write (size-checked before touching disk, temp file, fsync of file and
 //! parent directory, rename) and one bounded reader.
-use crate::material::{parse_document_json, write_document_json, Project};
-use crate::mixer::LiveFlags;
 use anyhow::{bail, ensure, Context, Result};
 use std::{
     fs::{self, File, OpenOptions},
@@ -51,6 +49,15 @@ pub struct DirEntryInfo {
     pub file_name: String,
     pub is_dir: bool,
     pub is_file: bool,
+}
+
+/// Summary returned after exporting a portable Cadence project bundle directory.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BundleReport {
+    pub project_path: PathBuf,
+    pub samples_dir: PathBuf,
+    pub samples_copied: usize,
+    pub missing_samples: Vec<String>,
 }
 
 pub fn current_dir() -> Result<PathBuf> {
@@ -143,15 +150,15 @@ pub fn read_dir_entries(path: &Path) -> Result<Vec<DirEntryInfo>> {
 /// inspected across all roots to `max_items`, and yields each regular/symlinked
 /// file along with its resolved canonical path without redundant per-file `canonicalize`
 /// syscalls for regular files.
-pub(crate) struct BoundedFileWalker {
+pub struct BoundedFileWalker {
     visited_dirs: std::collections::HashSet<PathBuf>,
     scanned_items: usize,
     max_items: usize,
-    pub(crate) hit_item_limit: bool,
+    pub hit_item_limit: bool,
 }
 
 impl BoundedFileWalker {
-    pub(crate) fn new(max_items: usize) -> Self {
+    pub fn new(max_items: usize) -> Self {
         Self {
             visited_dirs: std::collections::HashSet::new(),
             scanned_items: 0,
@@ -162,7 +169,7 @@ impl BoundedFileWalker {
 
     /// Walk `root` in deterministic lexicographic order, calling `on_file(path, canonical_path)`.
     /// Returning `std::ops::ControlFlow::Break(())` stops traversal immediately.
-    pub(crate) fn walk_root(
+    pub fn walk_root(
         &mut self,
         root: &Path,
         mut on_file: impl FnMut(PathBuf, PathBuf) -> std::ops::ControlFlow<()>,
@@ -482,27 +489,8 @@ impl SessionDir {
         bail!("Could not acquire session lock at {}", lock_path.display())
     }
 
-    /// Atomically write a crash-recovery snapshot without touching the user's saved project.
-    pub fn write_recovery(&self, project: &Project, flags: &LiveFlags) -> Result<()> {
-        project.validate()?;
-        write_atomic(&self.recovery_path(), MAX_RECOVERY_BYTES, |buf| {
-            write_document_json(&mut *buf, project, flags)
-        })
-    }
-
     pub fn has_recovery(&self) -> bool {
         self.recovery_path().is_file()
-    }
-
-    /// Load and validate a crash-recovery snapshot if one exists.
-    pub fn load_recovery(&self) -> Result<Option<(Project, LiveFlags)>> {
-        let path = self.recovery_path();
-        if !path.is_file() {
-            return Ok(None);
-        }
-        let bytes = read_bounded(&path, MAX_RECOVERY_BYTES)?;
-        let (project, flags) = parse_document_json(&bytes).context("Invalid recovery snapshot")?;
-        Ok(Some((project, flags)))
     }
 
     pub fn clear_recovery(&self) {
@@ -657,24 +645,18 @@ mod tests {
     }
 
     #[test]
-    fn recovery_snapshot_roundtrips_and_prune_keeps_newest_takes() {
+    fn session_dir_recovery_presence_and_prune_keeps_newest_takes() {
         let dir = tempfile::tempdir().unwrap();
         let session = SessionDir::at(dir.path().join("session"));
-        let mut project = Project::demo();
-        project.bpm = 142.0;
-        let flags = LiveFlags::default();
+        fs::create_dir_all(session.root()).unwrap();
 
         assert!(!session.has_recovery());
-        session.write_recovery(&project, &flags).unwrap();
+        write_atomic(&session.recovery_path(), MAX_RECOVERY_BYTES, |buf| {
+            buf.extend_from_slice(b"{}\n");
+            Ok(())
+        })
+        .unwrap();
         assert!(session.has_recovery());
-        let raw = fs::read(session.recovery_path()).unwrap();
-        assert!(
-            raw.ends_with(b"\n") && !raw.ends_with(b"\n\n"),
-            "recovery.json should end with exactly one trailing newline"
-        );
-        let (loaded, loaded_flags) = session.load_recovery().unwrap().unwrap();
-        assert_eq!(loaded.bpm, 142.0);
-        assert_eq!(loaded_flags, flags);
         session.clear_recovery();
         assert!(!session.has_recovery());
 

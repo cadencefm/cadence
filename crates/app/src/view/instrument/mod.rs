@@ -151,7 +151,7 @@ pub struct BusRackView {
     pub observed: bool,
 }
 
-/// One horizontal module pill on the Instrument `Panel` tab strip (including optional `Quick` pins).
+/// One horizontal module pill on the Sound Rack `Panel` tab strip (including optional `Quick` pins).
 #[derive(Clone, Debug)]
 pub struct RackModulePillView {
     pub module_id: Option<u16>,

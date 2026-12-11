@@ -4,7 +4,6 @@ use crate::common::{hermetic_app, snap_view};
 use cadence_app::view::{DeckView, OverlayView};
 use cadence_app::{Action, App, DeckKind, MemoryHostIo};
 use cadence_core::material::Project;
-use cadence_core::take::Take;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -324,8 +323,7 @@ fn take_journal_records_and_seals_purely_in_memory_host_io() {
         1,
         "MemoryHostIo must receive sealed take JSONL in virtual memory: {take_files:?}"
     );
-    let raw = io.read_file(&take_files[0]).unwrap();
-    let parsed_take = Take::from_jsonl_bytes(&raw, false).unwrap();
+    let parsed_take = io.saved_take(&take_files[0]).unwrap();
     assert!(parsed_take.end_step >= 16);
 }
 
@@ -419,8 +417,7 @@ fn confirm_load_take_save_and_continue_saves_current_take_without_touching_proje
         1,
         "unsaved take must be saved into takes/: {auto_saved_takes:?}"
     );
-    let saved_bytes = io.read_file(&auto_saved_takes[0]).unwrap();
-    let saved_take = Take::from_jsonl_bytes(&saved_bytes, false).unwrap();
+    let saved_take = io.saved_take(&auto_saved_takes[0]).unwrap();
     assert!(
         !saved_take.events.is_empty(),
         "saved take must retain the recorded unsaved performance events"

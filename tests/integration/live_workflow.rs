@@ -10,13 +10,14 @@ use cadence_core::{
 };
 use cadence_engine::audio::render_schedule_report;
 
+use cadence_formats::take::load_take;
+
 fn app() -> App {
-    let mut app = App::new_with_library(
+    let mut app = crate::common::app_with_os_io(
         Project::demo(),
         "unused.json".into(),
         cadence_core::sampler::SampleLibrary::from_roots_only(&[], None),
-    )
-    .unwrap();
+    );
     let drums = lane(&app, "Drums");
     let pulse = node(&app, "Pulse");
     app.apply(Action::AddLaunchable {
@@ -399,7 +400,7 @@ fn a_take_replays_its_changes_and_renders_identically() {
         path: Some(path.clone()),
     })
     .unwrap();
-    let take = Take::load(&path).unwrap();
+    let take = load_take(&path).unwrap();
     assert_eq!(take.header.start_step, 0);
     assert_eq!(take.end_step, app.live().next_step);
     assert!(take.events.len() >= 4);
@@ -512,10 +513,10 @@ fn scripted_live_performance_lands_on_planned_bars_and_replays_deterministically
     fixture.validate().unwrap();
 
     let mut bytes = Vec::new();
-    cadence_core::material::write_document_json(&mut bytes, &fixture, &LiveFlags::default())
+    cadence_formats::project::write_document_json(&mut bytes, &fixture, &LiveFlags::default())
         .unwrap();
     std::fs::write(&proj_path, &bytes).unwrap();
-    let loaded = cadence_app::load_project(&proj_path).unwrap();
+    let loaded = cadence_formats::project::load_project(&proj_path).unwrap();
     assert_eq!(loaded, fixture);
 
     let harmony_id = loaded
@@ -563,12 +564,12 @@ fn scripted_live_performance_lands_on_planned_bars_and_replays_deterministically
     };
 
     let run_once = |out_take: &std::path::Path| -> Take {
-        let project = cadence_app::load_project(&proj_path).unwrap();
+        let project = cadence_formats::project::load_project(&proj_path).unwrap();
         let lib = cadence_core::sampler::SampleLibrary::from_roots_only(&[], Some(&proj_path));
-        let mut app = App::new_with_library(project, proj_path.clone(), lib).unwrap();
+        let mut app = crate::common::app_with_os_io(project, proj_path.clone(), lib);
         let script = build_script(out_take);
         cadence::host::replay_key_script_str(&mut app, &script).unwrap();
-        Take::load(out_take).unwrap()
+        load_take(out_take).unwrap()
     };
 
     let take = run_once(&take_path);
@@ -1053,7 +1054,7 @@ fn layered_audition_leaves_other_instruments_untouched_and_never_records_or_keep
         path: Some(take_path.clone()),
     })
     .unwrap();
-    let take = Take::load(&take_path).unwrap();
+    let take = load_take(&take_path).unwrap();
     assert!(
         take.events.is_empty(),
         "audition never records events into a take: {:?}",
@@ -1077,7 +1078,7 @@ fn arbitrary_length_take_past_256_bars_compiles_and_renders() {
         path: Some(take_path.clone()),
     })
     .unwrap();
-    let take = Take::load(&take_path).unwrap();
+    let take = load_take(&take_path).unwrap();
     assert_eq!(take.steps(), 260 * 16);
     let windows = take.compile(2).unwrap();
     assert!(

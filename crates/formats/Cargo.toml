@@ -3,7 +3,7 @@ name = "cadence-formats"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Feature-gated third-party song format importers and exporters for Cadence"
+description = "Edge persistence codecs and feature-gated third-party song format importers for Cadence"
 
 [features]
 default = []
@@ -12,6 +12,8 @@ rbs = []
 [dependencies]
 anyhow.workspace = true
 cadence-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

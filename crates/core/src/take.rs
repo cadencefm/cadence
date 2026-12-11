@@ -12,24 +12,16 @@ use crate::material::{
 use crate::mixer::{OutParam, RackRef};
 use crate::params::ParamRef;
 use crate::score::ScoreWindow;
-use crate::store;
 use crate::timeline::Segment;
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
-use std::fs::{self, OpenOptions};
-use std::io::{BufWriter, Write};
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, SyncSender};
+use std::path::PathBuf;
 use std::sync::Arc;
-use std::thread::{self, JoinHandle};
 
 pub const TAKE_VERSION: u32 = 1;
 pub const MAX_TAKE_BYTES: u64 = 32 * 1024 * 1024;
-/// Reserved tail budget so `{"end":<u64>}\n` always fits within [`MAX_TAKE_BYTES`].
-const TAKE_END_RESERVE_BYTES: u64 = 64;
-/// Bounded command queue depth between host and background disk writer thread.
-const JOURNAL_CHANNEL_CAPACITY: usize = 256;
+/// Upper bound on in-memory events when recording without a byte-bounded persistence sink.
+const MAX_IN_MEMORY_TAKE_EVENTS: usize = 65_536;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -89,18 +81,6 @@ pub struct TakeEvent {
     pub change: TakeChange,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct TakeMark {
-    mark: u64,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct TakeEnd {
-    end: u64,
-}
-
 #[derive(Clone, Debug)]
 pub struct Take {
     pub header: TakeHeader,
@@ -108,202 +88,37 @@ pub struct Take {
     pub end_step: u64,
 }
 
-enum JournalCmd {
-    Header(Box<TakeHeader>),
-    Event(Box<TakeEvent>),
-    Mark(u64),
-    Seal(u64),
-    Discard,
-}
-
-struct JournalWriter {
-    tx: Option<SyncSender<JournalCmd>>,
-    capped: Arc<AtomicBool>,
-    max_bytes: u64,
-    handle: Option<JoinHandle<Result<()>>>,
-}
-
-impl JournalWriter {
-    fn spawn(path: PathBuf) -> Result<Self> {
-        Self::spawn_with_limit(path, MAX_TAKE_BYTES)
-    }
-
-    fn spawn_with_limit(path: PathBuf, max_bytes: u64) -> Result<Self> {
-        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-            fs::create_dir_all(parent)
-                .with_context(|| format!("Creating take directory {}", parent.display()))?;
-        }
-        let file = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&path)
-            .with_context(|| format!("Opening take journal {}", path.display()))?;
-        let (tx, rx) = mpsc::sync_channel::<JournalCmd>(JOURNAL_CHANNEL_CAPACITY);
-        let capped = Arc::new(AtomicBool::new(false));
-        let worker_capped = Arc::clone(&capped);
-        let worker_path = path.clone();
-        let handle = thread::Builder::new()
-            .name("cadence-take-journal".into())
-            .spawn(move || -> Result<()> {
-                let mut writer = BufWriter::new(file);
-                let mut discarded = false;
-                let mut bytes_written = 0u64;
-                let mut is_capped = false;
-                let body_limit = max_bytes.saturating_sub(TAKE_END_RESERVE_BYTES);
-                let mut line_buf = Vec::with_capacity(4096);
-                let mut write_bounded =
-                    |buf: &[u8], limit: u64, bytes_written: &mut u64| -> Result<bool> {
-                        let len = buf.len() as u64;
-                        if bytes_written.saturating_add(len) > limit {
-                            return Ok(false);
-                        }
-                        writer.write_all(buf)?;
-                        writer.flush()?;
-                        *bytes_written = bytes_written.saturating_add(len);
-                        Ok(true)
-                    };
-                while let Ok(cmd) = rx.recv() {
-                    match cmd {
-                        JournalCmd::Header(header) => {
-                            if !is_capped {
-                                line_buf.clear();
-                                serde_json::to_writer(&mut line_buf, &header)?;
-                                line_buf.push(b'\n');
-                                if !write_bounded(&line_buf, body_limit, &mut bytes_written)? {
-                                    is_capped = true;
-                                    worker_capped.store(true, Ordering::Release);
-                                }
-                            }
-                        }
-                        JournalCmd::Event(event) => {
-                            if !is_capped {
-                                line_buf.clear();
-                                serde_json::to_writer(&mut line_buf, &event)?;
-                                line_buf.push(b'\n');
-                                if !write_bounded(&line_buf, body_limit, &mut bytes_written)? {
-                                    is_capped = true;
-                                    worker_capped.store(true, Ordering::Release);
-                                }
-                            }
-                        }
-                        JournalCmd::Mark(mark) => {
-                            if !is_capped {
-                                line_buf.clear();
-                                serde_json::to_writer(&mut line_buf, &TakeMark { mark })?;
-                                line_buf.push(b'\n');
-                                if !write_bounded(&line_buf, body_limit, &mut bytes_written)? {
-                                    is_capped = true;
-                                    worker_capped.store(true, Ordering::Release);
-                                }
-                            }
-                        }
-                        JournalCmd::Seal(end) => {
-                            if bytes_written > 0 {
-                                line_buf.clear();
-                                serde_json::to_writer(&mut line_buf, &TakeEnd { end })?;
-                                line_buf.push(b'\n');
-                                let _ = write_bounded(&line_buf, max_bytes, &mut bytes_written)?;
-                                writer.get_ref().sync_data()?;
-                            }
-                            break;
-                        }
-                        JournalCmd::Discard => {
-                            discarded = true;
-                            break;
-                        }
-                    }
-                }
-                drop(writer);
-                if discarded {
-                    let _ = fs::remove_file(&worker_path);
-                }
-                Ok(())
-            })
-            .context("Spawning take journal writer thread")?;
-        Ok(Self {
-            tx: Some(tx),
-            capped,
-            max_bytes,
-            handle: Some(handle),
-        })
-    }
-
-    fn send(&self, cmd: JournalCmd) {
-        if let Some(tx) = &self.tx {
-            let _ = tx.send(cmd);
-        }
-    }
-
-    fn send_if_uncapped(&self, cmd: JournalCmd) {
-        if self.capped.load(Ordering::Acquire) {
-            return;
-        }
-        self.send(cmd);
-    }
-
-    fn try_send_mark(&self, step: u64) {
-        if self.capped.load(Ordering::Acquire) {
-            return;
-        }
-        if let Some(tx) = &self.tx {
-            let _ = tx.try_send(JournalCmd::Mark(step));
-        }
-    }
-
-    fn finish(mut self, cmd: JournalCmd) -> Result<()> {
-        self.send(cmd);
-        self.tx.take();
-        if let Some(handle) = self.handle.take() {
-            match handle.join() {
-                Ok(res) => res?,
-                Err(_) => anyhow::bail!("Take journal writer thread panicked"),
-            }
-        }
-        Ok(())
-    }
-}
-
-impl Drop for JournalWriter {
-    fn drop(&mut self) {
-        self.tx.take();
-        if let Some(handle) = self.handle.take() {
-            let _ = handle.join();
-        }
-    }
-}
-
 /// Persistence sink for [`TakeJournal`] streaming writes.
 ///
-/// The default disk-backed sink ([`open_disk_journal_sink`]) streams JSONL lines
-/// on a dedicated background thread so UI/audio paths never block on disk I/O.
-/// Pure tests and in-memory hosts can supply [`MemoryJournalSink`] or a custom
-/// sink with zero OS threads and zero disk I/O.
+/// Edge codecs (such as `cadence-formats::take::DiskJournalSink`) stream JSONL
+/// lines on a background thread while enforcing [`MAX_TAKE_BYTES`] synchronously.
+/// Pure tests and in-memory hosts supply [`MemoryJournalSink`] with zero OS
+/// threads, zero JSON, and zero disk I/O.
 pub trait TakeJournalSink: Send {
-    fn write_header(&mut self, header: &TakeHeader);
-    fn write_event(&mut self, event: &TakeEvent);
-    fn write_mark(&mut self, step: u64);
-    /// True once the sink has hit its byte cap and stopped appending further records.
+    /// Record the take header; returns `false` if rejected by a sink budget cap.
+    fn write_header(&mut self, header: &TakeHeader) -> bool;
+    /// Record one take event; returns `false` if rejected by a sink budget cap.
+    fn write_event(&mut self, event: &TakeEvent) -> bool;
+    /// Record a periodic bar mark; returns `false` if rejected by a sink budget cap.
+    fn write_mark(&mut self, step: u64) -> bool;
+    /// True once the sink has hit its budget cap and stopped appending further records.
     fn is_capped(&self) -> bool {
         false
-    }
-    /// Maximum serialized JSONL byte budget enforced by this sink.
-    fn max_bytes(&self) -> u64 {
-        MAX_TAKE_BYTES
     }
     fn seal(self: Box<Self>, end_step: u64) -> Result<()>;
     fn discard(self: Box<Self>) -> Result<()>;
 }
 
-type SealCallback = Box<dyn FnOnce(Vec<u8>) -> Result<()> + Send>;
+type SealTakeCallback = Box<dyn FnOnce(Take) -> Result<()> + Send>;
 
-/// Pure in-memory [`TakeJournalSink`] that encodes the exact JSONL take wire
-/// format without spawning OS threads or touching the filesystem.
+/// Pure in-memory [`TakeJournalSink`] that captures typed domain [`Take`] state
+/// without serialization, OS threads, or filesystem I/O.
 pub struct MemoryJournalSink {
-    buf: Vec<u8>,
-    max_bytes: u64,
+    header: Option<TakeHeader>,
+    events: Vec<TakeEvent>,
+    max_events: usize,
     capped: bool,
-    on_seal: Option<SealCallback>,
+    on_seal: Option<SealTakeCallback>,
 }
 
 impl Default for MemoryJournalSink {
@@ -315,8 +130,9 @@ impl Default for MemoryJournalSink {
 impl MemoryJournalSink {
     pub fn new() -> Self {
         Self {
-            buf: Vec::new(),
-            max_bytes: MAX_TAKE_BYTES,
+            header: None,
+            events: Vec::new(),
+            max_events: MAX_IN_MEMORY_TAKE_EVENTS,
             capped: false,
             on_seal: None,
         }
@@ -324,73 +140,56 @@ impl MemoryJournalSink {
 
     pub fn with_on_seal<F>(on_seal: F) -> Self
     where
-        F: FnOnce(Vec<u8>) -> Result<()> + Send + 'static,
+        F: FnOnce(Take) -> Result<()> + Send + 'static,
     {
         Self {
-            buf: Vec::new(),
-            max_bytes: MAX_TAKE_BYTES,
+            header: None,
+            events: Vec::new(),
+            max_events: MAX_IN_MEMORY_TAKE_EVENTS,
             capped: false,
             on_seal: Some(Box::new(on_seal)),
         }
     }
 
-    pub fn with_max_bytes(mut self, max_bytes: u64) -> Self {
-        self.max_bytes = max_bytes;
+    pub fn with_max_events(mut self, max_events: usize) -> Self {
+        self.max_events = max_events;
         self
-    }
-
-    fn push_bounded_line<T: Serialize>(&mut self, value: &T, limit: u64) -> bool {
-        let mut line = Vec::new();
-        if serde_json::to_writer(&mut line, value).is_err() {
-            return false;
-        }
-        line.push(b'\n');
-        if (self.buf.len() as u64).saturating_add(line.len() as u64) > limit {
-            return false;
-        }
-        self.buf.extend_from_slice(&line);
-        true
-    }
-
-    fn push_body_line<T: Serialize>(&mut self, value: &T) {
-        if self.capped {
-            return;
-        }
-        let body_limit = self.max_bytes.saturating_sub(TAKE_END_RESERVE_BYTES);
-        if !self.push_bounded_line(value, body_limit) {
-            self.capped = true;
-        }
     }
 }
 
 impl TakeJournalSink for MemoryJournalSink {
-    fn write_header(&mut self, header: &TakeHeader) {
-        self.push_body_line(header);
+    fn write_header(&mut self, header: &TakeHeader) -> bool {
+        if self.capped {
+            return false;
+        }
+        self.header = Some(header.clone());
+        true
     }
 
-    fn write_event(&mut self, event: &TakeEvent) {
-        self.push_body_line(event);
+    fn write_event(&mut self, event: &TakeEvent) -> bool {
+        if self.capped || self.events.len() >= self.max_events {
+            self.capped = true;
+            return false;
+        }
+        self.events.push(event.clone());
+        true
     }
 
-    fn write_mark(&mut self, step: u64) {
-        self.push_body_line(&TakeMark { mark: step });
+    fn write_mark(&mut self, _step: u64) -> bool {
+        !self.capped
     }
 
     fn is_capped(&self) -> bool {
         self.capped
     }
 
-    fn max_bytes(&self) -> u64 {
-        self.max_bytes
-    }
-
     fn seal(mut self: Box<Self>, end_step: u64) -> Result<()> {
-        if !self.buf.is_empty() {
-            let max_bytes = self.max_bytes;
-            let _ = self.push_bounded_line(&TakeEnd { end: end_step }, max_bytes);
-        }
-        if let Some(cb) = self.on_seal.take() {
-            cb(self.buf)?;
+        if let (Some(header), Some(cb)) = (self.header.take(), self.on_seal.take()) {
+            cb(Take {
+                header,
+                events: self.events,
+                end_step,
+            })?;
         }
         Ok(())
     }
@@ -400,53 +199,15 @@ impl TakeJournalSink for MemoryJournalSink {
     }
 }
 
-/// Open the default background-thread disk journal writer for `path`.
-pub fn open_disk_journal_sink(path: PathBuf) -> Result<Box<dyn TakeJournalSink>> {
-    Ok(Box::new(JournalWriter::spawn(path)?))
-}
-
-impl TakeJournalSink for JournalWriter {
-    fn write_header(&mut self, header: &TakeHeader) {
-        self.send(JournalCmd::Header(Box::new(header.clone())));
-    }
-
-    fn write_event(&mut self, event: &TakeEvent) {
-        self.send_if_uncapped(JournalCmd::Event(Box::new(event.clone())));
-    }
-
-    fn write_mark(&mut self, step: u64) {
-        self.try_send_mark(step);
-    }
-
-    fn is_capped(&self) -> bool {
-        self.capped.load(Ordering::Acquire)
-    }
-
-    fn max_bytes(&self) -> u64 {
-        self.max_bytes
-    }
-
-    fn seal(self: Box<Self>, end_step: u64) -> Result<()> {
-        (*self).finish(JournalCmd::Seal(end_step))
-    }
-
-    fn discard(self: Box<Self>) -> Result<()> {
-        (*self).finish(JournalCmd::Discard)
-    }
-}
-
-/// Always-running performance journal. Streams minimal typed JSONL deltas and
-/// periodic bar marks through an optional [`TakeJournalSink`] (disk-backed on a
-/// background thread, or pure in-memory), and keeps an instant in-memory view
-/// for the Take deck and Range Keep.
+/// Always-running performance journal. Streams minimal typed deltas and
+/// periodic bar marks through an optional [`TakeJournalSink`], and keeps an
+/// instant in-memory view for the Take deck and Range Keep.
 pub struct TakeJournal {
     pub path: Option<PathBuf>,
     header: TakeHeader,
     events: Vec<TakeEvent>,
     end_step: u64,
     last_mark_bar: u64,
-    bytes_used: u64,
-    max_bytes: u64,
     capped: bool,
     sink: Option<Box<dyn TakeJournalSink>>,
 }
@@ -470,17 +231,11 @@ impl TakeJournal {
             flags: flags.clone(),
             segment,
         };
-        let max_bytes = sink
-            .as_deref()
-            .map_or(MAX_TAKE_BYTES, TakeJournalSink::max_bytes);
-        let body_limit = max_bytes.saturating_sub(TAKE_END_RESERVE_BYTES);
-        let header_bytes = serde_json::to_vec(&header)
-            .map(|b| b.len() as u64 + 1)
-            .unwrap_or(0);
-        let mut capped = header_bytes > body_limit;
+        let mut capped = false;
         if let Some(sink) = sink.as_mut() {
-            sink.write_header(&header);
-            capped = capped || sink.is_capped();
+            if !sink.write_header(&header) || sink.is_capped() {
+                capped = true;
+            }
         }
         Ok(Self {
             path,
@@ -488,26 +243,9 @@ impl TakeJournal {
             events: Vec::new(),
             end_step: start_step,
             last_mark_bar: project.bar_map().bar_at_step(start_step).bar as u64,
-            bytes_used: if capped { body_limit } else { header_bytes },
-            max_bytes,
             capped,
             sink,
         })
-    }
-
-    pub fn open(
-        path: Option<PathBuf>,
-        project: &Project,
-        flags: &LiveFlags,
-        active: &[Override],
-        start_step: u64,
-        segment: Option<Segment>,
-    ) -> Result<Self> {
-        let sink = match &path {
-            Some(p) => Some(open_disk_journal_sink(p.clone())?),
-            None => None,
-        };
-        Self::open_with_sink(path, sink, project, flags, active, start_step, segment)
     }
 
     pub fn start_step(&self) -> u64 {
@@ -526,8 +264,8 @@ impl TakeJournal {
         self.events.is_empty()
     }
 
-    /// True once the underlying journal sink has reached [`MAX_TAKE_BYTES`] and
-    /// stopped appending further records so the sealed take stays readable.
+    /// True once the journal or its underlying persistence sink has hit its budget cap
+    /// and stopped appending further records so the sealed take stays readable.
     pub fn is_capped(&self) -> bool {
         self.capped || self.sink.as_deref().is_some_and(TakeJournalSink::is_capped)
     }
@@ -553,17 +291,8 @@ impl TakeJournal {
         if bar > self.last_mark_bar {
             self.last_mark_bar = bar;
             if let Some(sink) = self.sink.as_mut() {
-                let mark_bytes = serde_json::to_vec(&TakeMark {
-                    mark: self.end_step,
-                })
-                .map(|b| b.len() as u64 + 1)
-                .unwrap_or(0);
-                let body_limit = self.max_bytes.saturating_sub(TAKE_END_RESERVE_BYTES);
-                sink.write_mark(self.end_step);
-                if self.bytes_used.saturating_add(mark_bytes) > body_limit || sink.is_capped() {
+                if !sink.write_mark(self.end_step) || sink.is_capped() {
                     self.capped = true;
-                } else {
-                    self.bytes_used = self.bytes_used.saturating_add(mark_bytes);
                 }
             }
         }
@@ -637,22 +366,15 @@ impl TakeJournal {
             .max(self.header.start_step);
         let at = at.max(min_at);
         let event = TakeEvent { at, label, change };
-        let body_limit = self.max_bytes.saturating_sub(TAKE_END_RESERVE_BYTES);
-        let event_bytes = serde_json::to_vec(&event)
-            .map(|b| b.len() as u64 + 1)
-            .unwrap_or(0);
-        let exceeds_cap = self.bytes_used.saturating_add(event_bytes) > body_limit;
         if let Some(sink) = self.sink.as_mut() {
-            sink.write_event(&event);
-            if exceeds_cap || sink.is_capped() {
+            if !sink.write_event(&event) || sink.is_capped() {
                 self.capped = true;
                 return;
             }
-        } else if exceeds_cap {
+        } else if self.events.len() >= MAX_IN_MEMORY_TAKE_EVENTS {
             self.capped = true;
             return;
         }
-        self.bytes_used = self.bytes_used.saturating_add(event_bytes);
         if at > self.end_step {
             self.end_step = at;
         }
@@ -1098,132 +820,6 @@ pub fn diff_project_edits(before: &Project, after: &Project) -> Vec<Edit> {
 }
 
 impl Take {
-    pub fn to_jsonl_bytes(&self) -> Result<Vec<u8>> {
-        let mut buf = Vec::new();
-        serde_json::to_writer(&mut buf, &self.header)?;
-        buf.push(b'\n');
-        for event in &self.events {
-            serde_json::to_writer(&mut buf, event)?;
-            buf.push(b'\n');
-        }
-        serde_json::to_writer(&mut buf, &TakeEnd { end: self.end_step })?;
-        buf.push(b'\n');
-        Ok(buf)
-    }
-
-    pub fn save(&self, path: &Path) -> Result<()> {
-        let bytes = self.to_jsonl_bytes()?;
-        store::write_atomic_bytes(path, MAX_TAKE_BYTES, &bytes)
-    }
-
-    pub fn load(path: &Path) -> Result<Self> {
-        Self::load_inner(path, false)
-    }
-
-    /// Crash-tolerant loader for unsealed session journals: truncates any partial
-    /// or corrupted trailing line and derives `end_step` from the end record, the
-    /// last periodic bar mark, or the last valid event.
-    pub fn load_recover(path: &Path) -> Result<Self> {
-        Self::load_inner(path, true)
-    }
-
-    fn load_inner(path: &Path, recover: bool) -> Result<Self> {
-        let bytes = store::read_bounded(path, MAX_TAKE_BYTES)?;
-        Self::from_jsonl_bytes(&bytes, recover)
-    }
-
-    pub fn from_jsonl_bytes(bytes: &[u8], recover: bool) -> Result<Self> {
-        let text = std::str::from_utf8(bytes).context("Take is not valid UTF-8")?;
-        let mut lines = text.lines();
-        let header: TakeHeader = serde_json::from_str(lines.next().context("Take is empty")?)
-            .context("Invalid take header")?;
-        ensure!(
-            header.take == TAKE_VERSION,
-            "Unsupported take version {}",
-            header.take
-        );
-        header.project.validate()?;
-        header.project.validate_flags(&header.flags)?;
-        validate_take_header_live_state(&header)?;
-        let mut events = Vec::new();
-        let mut end = None;
-        let mut last_mark = header.start_step;
-        let remaining: Vec<&str> = lines.collect();
-        for (idx, line) in remaining.iter().enumerate() {
-            if line.trim().is_empty() {
-                continue;
-            }
-            if end.is_some() {
-                if recover {
-                    break;
-                }
-                anyhow::bail!("Take line {}: trailing data after end record", idx + 2);
-            }
-            if let Ok(done) = serde_json::from_str::<TakeEnd>(line) {
-                ensure!(
-                    done.end >= header.start_step,
-                    "Take end {} precedes start {}",
-                    done.end,
-                    header.start_step
-                );
-                ensure!(
-                    events.last().is_none_or(|e: &TakeEvent| e.at <= done.end),
-                    "Take end precedes its last event"
-                );
-                end = Some(done.end);
-                continue;
-            }
-            if let Ok(mark) = serde_json::from_str::<TakeMark>(line) {
-                if mark.mark >= last_mark {
-                    last_mark = mark.mark;
-                }
-                continue;
-            }
-            match serde_json::from_str::<TakeEvent>(line) {
-                Ok(event) => {
-                    ensure!(
-                        events.last().is_none_or(|e: &TakeEvent| e.at <= event.at)
-                            && event.at >= header.start_step,
-                        "Take events must be in order and after the take starts"
-                    );
-                    validate_take_event_payload(&event)
-                        .with_context(|| format!("Take line {}", idx + 2))?;
-                    events.push(event);
-                }
-                Err(err) => {
-                    if recover && idx + 1 == remaining.len() {
-                        // Partial trailing line from a mid-write crash: stop cleanly.
-                        break;
-                    }
-                    return Err(err).with_context(|| format!("Take line {}", idx + 2));
-                }
-            }
-        }
-        let end_step = match end {
-            Some(step) => step,
-            None if recover => {
-                let last_event = events.last().map_or(header.start_step, |e| e.at);
-                last_mark.max(last_event).max(header.start_step + 1)
-            }
-            None => anyhow::bail!("Take has no end; it was not stopped cleanly"),
-        };
-        let mut take = Self {
-            header,
-            events,
-            end_step,
-        };
-        if recover {
-            while let Err(err) = take.states() {
-                if take.events.pop().is_none() {
-                    return Err(err);
-                }
-            }
-        } else {
-            take.states()?;
-        }
-        Ok(take)
-    }
-
     pub fn steps(&self) -> u64 {
         self.end_step.saturating_sub(self.header.start_step)
     }
@@ -1429,7 +1025,7 @@ impl Take {
     }
 }
 
-fn validate_take_header_live_state(header: &TakeHeader) -> Result<()> {
+pub fn validate_take_header_live_state(header: &TakeHeader) -> Result<()> {
     if let Some(seg) = header.segment {
         seg.validate().context("Invalid take header segment")?;
     }
@@ -1455,7 +1051,7 @@ fn validate_take_header_live_state(header: &TakeHeader) -> Result<()> {
     Ok(())
 }
 
-fn validate_take_event_payload(event: &TakeEvent) -> Result<()> {
+pub fn validate_take_event_payload(event: &TakeEvent) -> Result<()> {
     match &event.change {
         TakeChange::LiveValue { value: Some(v), .. } => {
             ensure!(
@@ -1559,67 +1155,23 @@ mod tests {
     }
 
     #[test]
-    fn journal_streams_marks_seals_discards_empty_and_recovers_truncated_crash() {
-        let dir = tempfile::tempdir().unwrap();
-        let project = Project::demo();
-        let flags = LiveFlags::default();
-
-        // Empty journal with zero steps elapsed is discarded on seal.
-        let empty_path = dir.path().join("empty.take.jsonl");
-        let empty =
-            TakeJournal::open(Some(empty_path.clone()), &project, &flags, &[], 0, None).unwrap();
-        assert!(empty.seal(0).unwrap().is_none());
-        assert!(!empty_path.exists());
-
-        // Active journal writes header, events, periodic bar marks, and seals cleanly.
-        let path = dir.path().join("live.take.jsonl");
-        let mut journal =
-            TakeJournal::open(Some(path.clone()), &project, &flags, &[], 0, None).unwrap();
-        journal.advance_to(16);
-        journal.record_flags(16, flags.clone(), "flags");
-        journal.advance_to(32);
-        let sealed = journal.seal(32).unwrap().unwrap();
-        assert_eq!(sealed.end_step, 32);
-        let loaded = Take::load(&path).unwrap();
-        assert_eq!(loaded.end_step, 32);
-        assert_eq!(loaded.events.len(), 1);
-
-        // Simulate a mid-write crash: strip the end line and append a partial JSON fragment.
-        let text = fs::read_to_string(&path).unwrap();
-        let mut crashed: Vec<&str> = text.lines().collect();
-        crashed.pop(); // remove TakeEnd
-        let mut payload = crashed.join("\n");
-        payload.push_str("\n{\"at\":40,\"label\":\"half-written");
-        let crash_path = dir.path().join("crashed.take.jsonl");
-        fs::write(&crash_path, payload).unwrap();
-
-        // Strict Take::load refuses unsealed/truncated files; load_recover truncates cleanly.
-        assert!(Take::load(&crash_path).is_err());
-        let recovered = Take::load_recover(&crash_path).unwrap();
-        assert_eq!(recovered.end_step, 32);
-        assert_eq!(recovered.events.len(), 1);
-    }
-
-    #[test]
     fn journal_clamps_monotonic_timestamps_and_take_compile_skips_removed_instruments() {
         use crate::material::Modulation;
         use crate::params::VoiceSlotParam;
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("monotonic.take.jsonl");
         let base = Project::demo();
         let flags = LiveFlags::default();
         let seg = Segment::new(0, 0, None, EndRule::Loop);
 
         // Out-of-order late-snapped timestamp after a later event must be clamped monotonically.
         let mut journal =
-            TakeJournal::open(Some(path.clone()), &base, &flags, &[], 0, Some(seg)).unwrap();
+            TakeJournal::open_with_sink(None, None, &base, &flags, &[], 0, Some(seg)).unwrap();
         journal.record_flags(20, flags.clone(), "immediate");
         journal.record_flags(16, flags.clone(), "late-snapped");
         assert_eq!(journal.events()[0].at, 20);
         assert_eq!(journal.events()[1].at, 20);
 
         // Record a live Launchable override and a Score ParamRef LiveValue to verify
-        // JSONL roundtrip and PerformanceState replay.
+        // PerformanceState replay.
         let score_addr = ParamRef::Lane {
             lane: base.lanes[0].id,
             slot: VoiceSlotParam::Dynamics,
@@ -1644,7 +1196,7 @@ mod tests {
         ]);
 
         // Remove Voice Rack 3 (Kick) mid-take via diff_project_edits and verify Take::compile()
-        // gracefully skips arrangement steps referencing removed racks across segments!
+        // gracefully skips arrangement steps referencing removed racks across segments.
         let mut trimmed = base.clone();
         trimmed.ducks.clear();
         trimmed.lanes.retain(|l| l.id != 3);
@@ -1652,9 +1204,8 @@ mod tests {
         let edits = diff_project_edits(&base, &trimmed);
         journal.record_song(80, Some(edits), &trimmed, "remove kick");
         let take = journal.seal(128).unwrap().unwrap();
-        let reloaded = Take::load(&path).unwrap();
-        assert_eq!(reloaded.events.len(), 5);
-        let replayed = reloaded.states().unwrap();
+        assert_eq!(take.events.len(), 5);
+        let replayed = take.states().unwrap();
         assert!(replayed
             .iter()
             .any(|(at, st)| *at == 48 && st.live_values.contains(&(score_addr, 0.65))));
@@ -1685,10 +1236,10 @@ mod tests {
 
         let project = Project::demo();
         let flags = LiveFlags::default();
-        let captured: Arc<Mutex<Option<Vec<u8>>>> = Arc::new(Mutex::new(None));
+        let captured: Arc<Mutex<Option<Take>>> = Arc::new(Mutex::new(None));
         let sink_slot = Arc::clone(&captured);
-        let sink = Box::new(MemoryJournalSink::with_on_seal(move |bytes| {
-            *sink_slot.lock().unwrap() = Some(bytes);
+        let sink = Box::new(MemoryJournalSink::with_on_seal(move |take| {
+            *sink_slot.lock().unwrap() = Some(take);
             Ok(())
         }));
 
@@ -1707,14 +1258,13 @@ mod tests {
         let sealed = journal.seal(32).unwrap().unwrap();
         assert_eq!(sealed.end_step, 32);
 
-        let bytes = captured
+        let delivered = captured
             .lock()
             .unwrap()
             .clone()
             .expect("seal callback invoked");
-        let parsed = Take::from_jsonl_bytes(&bytes, false).unwrap();
-        assert_eq!(parsed.end_step, 32);
-        assert_eq!(parsed.events.len(), 1);
+        assert_eq!(delivered.end_step, 32);
+        assert_eq!(delivered.events.len(), 1);
 
         // Discarded empty take never fires on_seal.
         let discard_called = Arc::new(Mutex::new(false));
@@ -1737,96 +1287,6 @@ mod tests {
     }
 
     #[test]
-    fn journal_writer_and_memory_sink_enforce_byte_cap_and_seal_readably() {
-        use std::sync::{Arc, Mutex};
-
-        let dir = tempfile::tempdir().unwrap();
-        let project = Project::demo();
-        let flags = LiveFlags::default();
-        let header = TakeHeader {
-            take: TAKE_VERSION,
-            title: project.title.clone(),
-            start_step: 0,
-            active: Vec::new(),
-            project: Box::new(project.clone()),
-            flags: flags.clone(),
-            segment: None,
-        };
-        let header_bytes = serde_json::to_vec(&header).unwrap().len() as u64 + 1;
-        // Budget enough room for header + a few events + end reserve, but well below 200 events.
-        let cap_bytes = header_bytes + 512 + TAKE_END_RESERVE_BYTES;
-
-        // 1. Disk-backed JournalWriter enforces byte cap, marks capped, and seals a loadable file.
-        let disk_path = dir.path().join("capped.take.jsonl");
-        let writer = JournalWriter::spawn_with_limit(disk_path.clone(), cap_bytes).unwrap();
-        let capped_flag = Arc::clone(&writer.capped);
-        let mut journal = TakeJournal::open_with_sink(
-            Some(disk_path.clone()),
-            Some(Box::new(writer)),
-            &project,
-            &flags,
-            &[],
-            0,
-            None,
-        )
-        .unwrap();
-        for i in 0..200u64 {
-            let step = (i + 1) * 4;
-            journal.advance_to(step);
-            journal.record_flags(step, flags.clone(), &format!("event-{i:04}"));
-        }
-        let sealed = journal.seal(900).unwrap().unwrap();
-        assert_eq!(sealed.end_step, 900);
-        assert!(
-            capped_flag.load(Ordering::Acquire),
-            "JournalWriter must mark capped once byte budget is reached"
-        );
-        let disk_len = fs::metadata(&disk_path).unwrap().len();
-        assert!(
-            disk_len <= cap_bytes,
-            "capped take file ({disk_len} bytes) must stay <= cap ({cap_bytes} bytes)"
-        );
-        let reloaded = Take::load(&disk_path).unwrap();
-        assert_eq!(reloaded.end_step, 900);
-        assert!(
-            !reloaded.events.is_empty() && reloaded.events.len() < 200,
-            "capped take must retain events written before cap and skip overflow (got {})",
-            reloaded.events.len()
-        );
-
-        // 2. MemoryJournalSink enforces the exact same cap synchronously.
-        let captured: Arc<Mutex<Option<Vec<u8>>>> = Arc::new(Mutex::new(None));
-        let slot = Arc::clone(&captured);
-        let mem_sink = MemoryJournalSink::with_on_seal(move |bytes| {
-            *slot.lock().unwrap() = Some(bytes);
-            Ok(())
-        })
-        .with_max_bytes(cap_bytes);
-        let mut mem_journal = TakeJournal::open_with_sink(
-            None,
-            Some(Box::new(mem_sink)),
-            &project,
-            &flags,
-            &[],
-            0,
-            None,
-        )
-        .unwrap();
-        for i in 0..200u64 {
-            let step = (i + 1) * 4;
-            mem_journal.advance_to(step);
-            mem_journal.record_flags(step, flags.clone(), &format!("mem-{i:04}"));
-        }
-        assert!(mem_journal.is_capped());
-        mem_journal.seal(900).unwrap().unwrap();
-        let mem_bytes = captured.lock().unwrap().clone().unwrap();
-        assert!(mem_bytes.len() as u64 <= cap_bytes);
-        let mem_loaded = Take::from_jsonl_bytes(&mem_bytes, false).unwrap();
-        assert_eq!(mem_loaded.end_step, 900);
-        assert!(!mem_loaded.events.is_empty() && mem_loaded.events.len() < 200);
-    }
-
-    #[test]
     fn take_steps_uses_saturating_subtraction_without_underflow() {
         let project = Project::demo();
         let take = Take {
@@ -1846,96 +1306,8 @@ mod tests {
     }
 
     #[test]
-    fn take_validates_headers_and_events_and_compile_with_grooves_uses_explicit_bank() {
+    fn take_compile_with_grooves_uses_explicit_bank() {
         let project = Project::demo();
-        let valid_lane = project.lanes[0].id;
-        let values_node = project
-            .nodes
-            .iter()
-            .find(|n| matches!(n.body, crate::material::NodeBody::Values { .. }))
-            .unwrap()
-            .id;
-
-        // 1. Header active referencing a non-Notes node is rejected.
-        let bad_header = TakeHeader {
-            take: TAKE_VERSION,
-            title: "Bad".into(),
-            start_step: 0,
-            active: vec![Override {
-                lane: valid_lane,
-                entry: crate::material::Launchable::new(values_node),
-                anchor: 0,
-            }],
-            project: Box::new(project.clone()),
-            flags: LiveFlags::default(),
-            segment: None,
-        };
-        let mut bytes = serde_json::to_vec(&bad_header).unwrap();
-        bytes.push(b'\n');
-        assert!(Take::from_jsonl_bytes(&bytes, false).is_err());
-
-        // 2. Non-finite LiveValue and non-Notes Launch events are rejected.
-        let good_header = TakeHeader {
-            active: Vec::new(),
-            ..bad_header
-        };
-        let bad_launch = TakeEvent {
-            at: 4,
-            change: TakeChange::Launch {
-                lane: valid_lane,
-                entry: crate::material::Launchable::new(values_node),
-            },
-            label: "bad launch".into(),
-        };
-        let mut launch_bytes = serde_json::to_vec(&good_header).unwrap();
-        launch_bytes.push(b'\n');
-        launch_bytes.extend_from_slice(&serde_json::to_vec(&bad_launch).unwrap());
-        launch_bytes.push(b'\n');
-        launch_bytes.extend_from_slice(&serde_json::to_vec(&TakeEnd { end: 16 }).unwrap());
-        launch_bytes.push(b'\n');
-        let err = Take::from_jsonl_bytes(&launch_bytes, false)
-            .expect_err("non-Notes TakeChange::Launch must fail on load");
-        assert!(
-            format!("{err:#}").contains("non-Notes"),
-            "expected non-Notes launch error, got: {err:#}"
-        );
-
-        let missing_node_launch = TakeEvent {
-            at: 4,
-            change: TakeChange::Launch {
-                lane: valid_lane,
-                entry: crate::material::Launchable::new(9_999),
-            },
-            label: "missing node launch".into(),
-        };
-        let mut missing_bytes = serde_json::to_vec(&good_header).unwrap();
-        missing_bytes.push(b'\n');
-        missing_bytes.extend_from_slice(&serde_json::to_vec(&missing_node_launch).unwrap());
-        missing_bytes.push(b'\n');
-        missing_bytes.extend_from_slice(&serde_json::to_vec(&TakeEnd { end: 16 }).unwrap());
-        missing_bytes.push(b'\n');
-        let missing_err = Take::from_jsonl_bytes(&missing_bytes, false)
-            .expect_err("missing-node TakeChange::Launch must fail on load");
-        assert!(
-            format!("{missing_err:#}").contains("missing node"),
-            "expected missing node error, got: {missing_err:#}"
-        );
-
-        // 3. Invalid segment (zero-length loop) rejected.
-        let bad_seg_header = TakeHeader {
-            segment: Some(Segment::new(
-                0,
-                0,
-                Some((16, 16)),
-                crate::music::EndRule::Loop,
-            )),
-            ..good_header.clone()
-        };
-        let mut seg_bytes = serde_json::to_vec(&bad_seg_header).unwrap();
-        seg_bytes.push(b'\n');
-        assert!(Take::from_jsonl_bytes(&seg_bytes, false).is_err());
-
-        // 4. Take::compile_with_grooves wires explicit filter groove bank into compiled score.
         let groove = crate::filter_patterns::FilterEnvPreset {
             id: 5,
             name: "05 Custom".into(),
@@ -1948,7 +1320,15 @@ mod tests {
         let cat = crate::filter_patterns::FilterGrooveCatalog::from_grooves(vec![groove.clone()])
             .unwrap();
         let take = Take {
-            header: good_header,
+            header: TakeHeader {
+                take: TAKE_VERSION,
+                title: project.title.clone(),
+                start_step: 0,
+                active: Vec::new(),
+                project: Box::new(project),
+                flags: LiveFlags::default(),
+                segment: None,
+            },
             events: Vec::new(),
             end_step: 16,
         };

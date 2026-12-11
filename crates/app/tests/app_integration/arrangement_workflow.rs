@@ -14,7 +14,6 @@ use cadence_core::{
     music::{named_scale, ChordTone, NoteEvent, Pitch, StepChange},
     params::ValueMode,
     rack::{RackPatch, RackTemplate},
-    sampler::SampleLibrary,
 };
 
 fn step(degree: i16, gate: f32) -> Option<NoteEvent> {
@@ -147,12 +146,7 @@ fn project() -> Project {
     p
 }
 fn app(p: Project) -> App {
-    App::new_with_library(
-        p,
-        "unused.json".into(),
-        SampleLibrary::from_roots_only(&[], None),
-    )
-    .unwrap()
+    App::new_in_memory(p, "unused.json".into()).unwrap()
 }
 fn select(a: &mut App, key: EventKey) {
     a.apply(Action::SelectArrangementEvent { event: key })
@@ -4222,23 +4216,22 @@ fn action_new_and_load_reset_arrange_cursor_scroll_and_folded_lanes() {
 #[test]
 fn new_placed_lane_supports_shared_kit_defaults_new_notes_filters_kits_and_leads_create_menu() {
     use cadence_app::drafts::DraftField;
-    use cadence_core::presets::{InstrumentPreset, PresetCatalog};
+    use cadence_core::presets::RackPreset;
     use cadence_core::rack::RackPatch;
 
     let dir = tempfile::tempdir().unwrap();
     let fx_dir = dir.path().join("user-presets");
     std::fs::create_dir_all(&fx_dir).unwrap();
-    let fx_preset = InstrumentPreset::new(
+    let fx_preset = RackPreset::new(
         "FX Riser & Boom",
         Some("FX".into()),
         RackPatch::default_synth(),
     );
-    fx_preset
-        .save(&fx_dir.join("fx-riser-and-boom.json"))
+    cadence_formats::presets::save_preset(&fx_dir.join("fx-riser-and-boom.json"), &fx_preset)
         .unwrap();
 
     let mut app = empty_app();
-    app.set_preset_catalog(PresetCatalog::from_roots(&[
+    app.set_preset_catalog(cadence_formats::presets::discover_from_roots(&[
         crate::common::repo_root().join("presets"),
         fx_dir,
     ]));

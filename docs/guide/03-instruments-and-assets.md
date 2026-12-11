@@ -12,7 +12,7 @@ Instead of separating synths, samplers, and drum machines into incompatible engi
 
 - **1-Zone Synths & Samplers:** A classic dual-oscillator synth, an `Acid 303` ladder lead, a single-file stereo sampler, or an experimental FM/feedback modular voice is simply a 1-zone Rack whose zone spans the full keyboard (`0..127`).
 - **Multi-Zone Kits & Layered Instruments:** A drum machine (`TR-808`, `TR-909`, `EDM Kit` — either baked samples or pure synthesized kits!) or velocity-layered multisample is an N-zone Rack (up to **32 zones** and **8 choke groups**) where *every individual zone* contains its own complete modular graph (sample playback, analog/FM/modal synthesis, or both side-by-side!).
-- **4 Neutral Bare Templates (`RackTemplate`):** Start fresh with zero disk dependencies from **`Init Synth`**, **`Blank Sampler`**, **`Blank Kit`**, or **`Blank Modular`**, or load any external MIT `InstrumentPreset` from `presets/`.
+- **4 Neutral Bare Templates (`RackTemplate`):** Start fresh with zero disk dependencies from **`Init Synth`**, **`Blank Sampler`**, **`Blank Kit`**, or **`Blank Modular`**, or load any external MIT `RackPreset` from `presets/`.
 
 ### Creating Instruments (`n → i` or `Action::CreateInstrument`)
 
@@ -149,7 +149,7 @@ Press **`P`** on any Instrument Rack deck (or run **Browse Instrument Presets** 
 ![Iron Circuit 6-category Instrument Preset Browser with non-destructive audio preview and Rack summary](../screenshots/14-preset-browser.png)
 
 ### External MIT `PresetCatalog` (Zero Compiled-In Patches)
-Cadence compiles **zero hardcoded sound patches** into the binary. All **63** factory presets are editable MIT `InstrumentPreset` JSON files discovered dynamically on disk:
+Cadence compiles **zero hardcoded sound patches** into the binary. All **63** factory presets are editable MIT `RackPreset` JSON files discovered dynamically on disk:
 
 - **`presets/synth/` (11)** — `acid-303`, `brass-pad`, `closed-hat`, `kick`, `open-hat`, `pluck`, `pulse-lead`, `reese`, `snare`, `sub-bass`, `warm-pad`
 - **`presets/drums/` (46)** — standalone analog/FM drum patches (`analog-kick`, `analog-snare`, `analog-clap`, `analog-cowbell`, `analog-rim`, `analog-tom`, `fm-hat`, `fm-cymbal`) plus all **38** individual synthesized `tr-808-*`, `tr-909-*`, and `edm-kit-*` drum voices loadable into any single zone or standalone lane

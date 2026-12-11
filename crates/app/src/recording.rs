@@ -32,8 +32,8 @@ pub struct RecordingRequest {
     pub place_in_arrange: bool,
     /// Optional fixed recording length in bars (when `None`, loop bounds or manual stop applies).
     pub bars: Option<usize>,
-    /// Display name for the created Sampler instrument / channel / lane (or zone label).
-    pub instrument_name: String,
+    /// Display name for the created Sampler Voice Rack / lane (or zone label).
+    pub rack_name: String,
     /// Portable project-relative WAV path stored on the Sampler (`"samples/recordings/<slug>.wav"`).
     pub relative_path: String,
     /// Absolute disk path where the host writes the atomic 24-bit stereo WAV.
@@ -304,7 +304,7 @@ impl App {
             .map(|n| n.trim().to_string())
             .filter(|n| !n.is_empty())
             .unwrap_or_else(|| "Audio Rec".into());
-        let (instrument_name, file_slug_base) = match &target {
+        let (rack_name, file_slug_base) = match &target {
             BounceTarget::NewSampler => {
                 let base = if requested_name.trim().is_empty() {
                     "Audio Rec"
@@ -371,7 +371,7 @@ impl App {
             target,
             place_in_arrange,
             bars: opts.bars,
-            instrument_name: instrument_name.clone(),
+            rack_name: rack_name.clone(),
             relative_path: relative_path.clone(),
             output_path,
             punch_in_abs_step,
@@ -393,10 +393,10 @@ impl App {
 
         self.status = match mode {
             RecordingMode::Free => {
-                format!("● Recording {instrument_name} (free) · T → R → R finishes")
+                format!("● Recording {rack_name} (free) · T → R → R finishes")
             }
             RecordingMode::CountIn => format!(
-                "○ Count-in armed for {instrument_name} · punches in at {} · T → R → R cancels",
+                "○ Count-in armed for {rack_name} · punches in at {} · T → R → R cancels",
                 self.transport_step_position_label(punch_in_abs_step)
             ),
             RecordingMode::Quantized => {
@@ -412,13 +412,13 @@ impl App {
                         ((end_bar.saturating_sub(start_bar)) + 1) as u64
                     };
                     format!(
-                        "○ Armed {instrument_name} ({bars} bar{}) · punches in at {} · T → R → R cancels",
+                        "○ Armed {rack_name} ({bars} bar{}) · punches in at {} · T → R → R cancels",
                         if bars == 1 { "" } else { "s" },
                         self.transport_step_position_label(punch_in_abs_step)
                     )
                 } else {
                     format!(
-                        "○ Armed {instrument_name} · punches in at {} · T → R → R cancels",
+                        "○ Armed {rack_name} · punches in at {} · T → R → R cancels",
                         self.transport_step_position_label(punch_in_abs_step)
                     )
                 }
@@ -536,11 +536,11 @@ impl App {
         let status_summary = match &req.target {
             BounceTarget::RackZone { .. } => format!(
                 "Recorded → {} ({}, {:.2}s · {peak_str}{warn_suffix})",
-                req.instrument_name, req.relative_path, completed.duration_sec
+                req.rack_name, req.relative_path, completed.duration_sec
             ),
             BounceTarget::NewSampler => format!(
                 "Recorded {} → {} ({:.2}s · {peak_str}{warn_suffix})",
-                req.instrument_name, req.relative_path, completed.duration_sec
+                req.rack_name, req.relative_path, completed.duration_sec
             ),
         };
 
@@ -551,7 +551,7 @@ impl App {
             target: req.target.clone(),
             relative_path: req.relative_path.clone(),
             output_path: req.output_path.clone(),
-            instrument_name: req.instrument_name.clone(),
+            rack_name: req.rack_name.clone(),
             steps: recorded_steps,
             create_lane: req.place_in_arrange,
             place_in_arrange_at: place_at,
@@ -591,10 +591,8 @@ impl App {
             if prev == CapturePhase::Armed && inp.capture_phase == CapturePhase::Recording {
                 self.recording.phase = CapturePhase::Recording;
                 if let Some(req) = &self.recording.active_request {
-                    self.status = format!(
-                        "● Recording {}… · T → R → R or Space stops",
-                        req.instrument_name
-                    );
+                    self.status =
+                        format!("● Recording {}… · T → R → R or Space stops", req.rack_name);
                 }
             } else if prev == CapturePhase::Recording
                 && inp.capture_phase == CapturePhase::Finishing

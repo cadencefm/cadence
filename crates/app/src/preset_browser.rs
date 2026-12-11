@@ -5,7 +5,7 @@ use super::*;
 use crate::preview_browser::{FilterListKeyOutcome, FilterListState, PreviewSession};
 use cadence_core::music::note_name;
 use cadence_core::params::format_hz;
-use cadence_core::presets::InstrumentPreset;
+use cadence_core::presets::RackPreset;
 use cadence_core::rack::{module_sample_key, ModuleKind, RackPatch, RackTemplate};
 
 pub const PRESET_CATEGORIES: &[&str] = &["All", "Synth", "Sampler", "Drums", "Kit", "Modular"];
@@ -43,7 +43,7 @@ pub(crate) struct PresetBrowserItem {
     pub name: String,
     pub category: String,
     pub summary: String,
-    pub preset: InstrumentPreset,
+    pub preset: RackPreset,
 }
 
 #[derive(Clone, Debug)]
@@ -325,7 +325,7 @@ fn build_preset_browser_entries(
     });
 
     for &template in RackTemplate::ALL {
-        let bare = InstrumentPreset::bare_default(template);
+        let bare = RackPreset::bare_default(template);
         if !all_entries
             .iter()
             .any(|e| e.name.eq_ignore_ascii_case(&bare.name))

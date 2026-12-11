@@ -78,7 +78,12 @@ impl RecoverySync {
             let rev = app.revision();
             if self.last_revision != Some(rev)
                 && self.last_write.elapsed() >= Duration::from_secs(2)
-                && session.write_recovery(app.project(), app.flags()).is_ok()
+                && cadence_formats::project::write_session_recovery(
+                    session,
+                    app.project(),
+                    app.flags(),
+                )
+                .is_ok()
             {
                 self.last_revision = Some(rev);
                 self.last_write = Instant::now();
@@ -711,7 +716,14 @@ mod tests {
 
         let project_path = dir.path().join("song.json");
         let library = SampleLibrary::from_roots_only(&[], Some(&project_path));
-        let mut app = App::new_with_library(proj, project_path, library).unwrap();
+        let mut app = App::with_host_io(
+            proj,
+            cadence_core::mixer::LiveFlags::default(),
+            project_path,
+            library,
+            FormatsHostIo::default_os(),
+        )
+        .unwrap();
         assert!(!app.sample_bank().is_empty());
 
         // Arm live take recording, play bar 1 with the Sampler active, then remove the
@@ -795,7 +807,7 @@ mod tests {
                 target: cadence_app::BounceTarget::NewSampler,
                 place_in_arrange: false,
                 bars: None,
-                instrument_name: "Rec".into(),
+                rack_name: "Rec".into(),
                 relative_path: "./samples/rec.wav".into(),
                 output_path: PathBuf::from("/tmp/rec.wav"),
                 punch_in_abs_step: 0,
@@ -1011,7 +1023,8 @@ mod tests {
         // 2. Confirming "Discard & Quit" sets `Outcome::discard_recovery` and clears `RecoverySync`.
         let session = SessionDir::at(dir.path().join("session"));
         let _lock = session.acquire_lock().unwrap();
-        session.write_recovery(app.project(), app.flags()).unwrap();
+        cadence_formats::project::write_session_recovery(&session, app.project(), app.flags())
+            .unwrap();
         assert!(session.has_recovery());
 
         struct TestHooks {

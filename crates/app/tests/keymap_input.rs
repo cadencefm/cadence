@@ -13,13 +13,11 @@ use cadence_app::{
 use cadence_core::material::Project;
 use cadence_core::mixer::{EffectKind, RackRef, RackRole};
 use cadence_core::runtime::AudioSnapshot;
-use cadence_core::sampler::SampleLibrary;
 
 fn hermetic_app(project: Project, filename: &str) -> (tempfile::TempDir, App) {
     let dir = tempfile::tempdir().unwrap();
     let save_path = dir.path().join(filename);
-    let lib = SampleLibrary::from_roots(&[], Some(&save_path));
-    let app = App::new_with_library(project, save_path, lib).unwrap();
+    let app = App::new_in_memory(project, save_path).unwrap();
     (dir, app)
 }
 

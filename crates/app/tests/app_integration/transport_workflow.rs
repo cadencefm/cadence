@@ -175,7 +175,7 @@ fn two_press_home_pauses_at_loop_start_first_then_returns_to_song_start() {
     assert_eq!(a.transport_step(), 0);
     assert_eq!(a.song_step_heard(), 0);
     assert!(a.take_recording().is_none(), "take sealed on 2nd Home");
-    assert!(cadence_core::take::Take::load(&take_path).is_ok());
+    assert!(cadence_formats::take::load_take(&take_path).is_ok());
     assert_eq!(
         second.transport,
         vec![

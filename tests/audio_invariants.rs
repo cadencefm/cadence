@@ -1,9 +1,10 @@
-use cadence_app::load_project;
 use cadence_core::{
-    assets::load_project_samples, dsp::lin_to_db_f64, sampler::SampleLibrary, score::ScoreWindow,
-    take::Take,
+    assets::load_project_samples, dsp::lin_to_db_f64, mixer::LiveFlags, sampler::SampleLibrary,
+    score::ScoreWindow,
 };
 use cadence_engine::audio::{render_schedule_measure, render_schedule_pcm, RenderReport};
+use cadence_formats::project::load_project;
+use cadence_formats::take::load_take;
 use std::path::{Path, PathBuf};
 
 fn repo_root() -> PathBuf {
@@ -33,8 +34,8 @@ fn measure_example_window(
 ) -> RenderReport {
     let path = repo_root().join(rel);
     let project = load_project(&path).unwrap_or_else(|e| panic!("load {rel}: {e:#}"));
-    let grooves = cadence_core::filter_patterns::FilterGrooveCatalog::load_from_roots(&[
-        repo_root().join("presets"),
+    let grooves = cadence_formats::filter_grooves::load_filter_grooves_from_roots(&[
+        repo_root().join("presets")
     ])
     .compiled_bank();
     let compiled = project
@@ -60,9 +61,9 @@ fn measure_example_window(
 fn measure_fivefold_take_window(start_step: Option<u64>, sample_rate: u32) -> RenderReport {
     let project_path = repo_root().join("examples/fivefold-live/project.json");
     let take_path = repo_root().join("examples/fivefold-live/takes/set.take.jsonl");
-    let take = Take::load(&take_path).expect("load fivefold take");
-    let grooves = cadence_core::filter_patterns::FilterGrooveCatalog::load_from_roots(&[
-        repo_root().join("presets"),
+    let take = load_take(&take_path).expect("load fivefold take");
+    let grooves = cadence_formats::filter_grooves::load_filter_grooves_from_roots(&[
+        repo_root().join("presets")
     ])
     .compiled_bank();
     let scores = take
@@ -220,7 +221,7 @@ fn no_example_project_or_take_contains_absolute_sample_paths() {
                         "{} contains an absolute path",
                         take_path.display()
                     );
-                    Take::load(&take_path)
+                    load_take(&take_path)
                         .unwrap_or_else(|e| panic!("load {}: {e:#}", take_path.display()));
                     checked += 1;
                 }
@@ -455,7 +456,14 @@ fn absolute_sample_paths_are_rejected_and_save_stays_portable() {
     let p = synthetic_parity_project(Some("../kit/hit.wav"));
     let proj_path = proj_dir.join("project.json");
     let lib = SampleLibrary::from_roots(&[], Some(&proj_path));
-    let app = cadence_app::App::new_with_library(p, proj_path.clone(), lib).unwrap();
+    let app = cadence_app::App::with_host_io(
+        p,
+        LiveFlags::default(),
+        proj_path.clone(),
+        lib,
+        cadence::host::FormatsHostIo::default_os(),
+    )
+    .unwrap();
     app.save_project(&proj_path).unwrap();
     let saved = std::fs::read_to_string(&proj_path).unwrap();
     assert!(saved.contains("../kit/hit.wav"), "saved path: {saved}");
@@ -503,7 +511,14 @@ fn offline_compile_and_live_ring_window_have_exact_parity() {
     offline_samples.ensure_ready().unwrap();
 
     let live_lib = SampleLibrary::from_roots(&[], Some(&proj_path));
-    let app = cadence_app::App::new_with_library(project, proj_path, live_lib).unwrap();
+    let app = cadence_app::App::with_host_io(
+        project,
+        LiveFlags::default(),
+        proj_path,
+        live_lib,
+        cadence::host::FormatsHostIo::default_os(),
+    )
+    .unwrap();
 
     let steps = 2 * 16;
     let (rep_offline, pcm_offline) =
@@ -1387,11 +1402,10 @@ fn factory_synth_drum_kits_satisfy_module_budgets_crash_acoustics_choke_and_mult
     use cadence_core::material::{Lane, Node, NodeBody, Placement, Project};
     use cadence_core::mixer::Rack;
     use cadence_core::music::NoteEvent;
-    use cadence_core::presets::PresetCatalog;
     use cadence_core::rack::drum_midi;
 
     let root = repo_root();
-    let catalog = PresetCatalog::from_roots(&[root.join("presets")]);
+    let catalog = cadence_formats::presets::discover_from_roots(&[root.join("presets")]);
 
     // 1. Verify lean module budgets, zone counts, and 16 panel pins across all 3 overhauled synth kits.
     let mut kits = Vec::new();
@@ -1423,8 +1437,8 @@ fn factory_synth_drum_kits_satisfy_module_budgets_crash_acoustics_choke_and_mult
             .join("factory-sources")
             .join(kit_dir)
             .join("project.json");
-        let (src_proj, _) =
-            cadence_app::load_document(&src_path).expect("load factory-sources project");
+        let (src_proj, _) = cadence_formats::project::load_document(&src_path)
+            .expect("load factory-sources project");
         for rack in src_proj.voice_racks() {
             let patch = rack.voice_patch().expect("voice rack patch");
             assert_eq!(

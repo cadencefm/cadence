@@ -170,23 +170,23 @@ impl App {
         resolve_preset_file_path_with(self.io.as_ref(), self.doc.asset_base(), raw)
     }
 
-    pub(crate) fn load_preset_from_io(&self, path: &Path) -> Result<InstrumentPreset> {
+    pub(crate) fn load_preset_from_io(&self, path: &Path) -> Result<RackPreset> {
         load_preset_via_io(self.io.as_ref(), path)
     }
 
     /// Resolve a preset specification (bare template token, file path, or `PresetCatalog` entry)
-    /// into a validated unified [`InstrumentPreset`].
-    pub(crate) fn resolve_instrument_preset(&self, spec: &str) -> Result<InstrumentPreset> {
+    /// into a validated unified [`RackPreset`].
+    pub(crate) fn resolve_instrument_preset(&self, spec: &str) -> Result<RackPreset> {
         let trimmed = spec.trim();
         ensure!(!trimmed.is_empty(), "Preset name or path cannot be empty");
 
         for &tmpl in RackTemplate::ALL {
             if PresetCatalog::is_bare_default_token(tmpl, trimmed) {
-                return Ok(InstrumentPreset::bare_default(tmpl));
+                return Ok(RackPreset::bare_default(tmpl));
             }
         }
         if let Some(tmpl) = RackTemplate::parse(trimmed) {
-            return Ok(InstrumentPreset::bare_default(tmpl));
+            return Ok(RackPreset::bare_default(tmpl));
         }
 
         if let Some(path) = self.resolve_preset_file_path(trimmed) {
@@ -203,12 +203,12 @@ impl App {
         )
     }
 
-    /// Apply any unified [`InstrumentPreset`] onto Voice Rack `rack_id`, syncing loaded samples
+    /// Apply any unified [`RackPreset`] onto Voice Rack `rack_id`, syncing loaded samples
     /// and surfacing any missing sample references non-fatally.
     pub(crate) fn apply_loaded_rack_preset(
         &mut self,
         rack_id: Id,
-        preset: InstrumentPreset,
+        preset: RackPreset,
     ) -> Result<Outcome> {
         let rack_name = self
             .voice_rack(rack_id)
@@ -248,7 +248,7 @@ impl App {
         Ok(out)
     }
 
-    /// Load an external `InstrumentPreset` (by catalog name, bare template, or file path) onto `rack_id`.
+    /// Load an external `RackPreset` (by catalog name, bare template, or file path) onto `rack_id`.
     pub(crate) fn load_rack_preset(&mut self, rack_id: Id, spec: &str) -> Result<Outcome> {
         ensure!(self.voice_rack(rack_id).is_some(), "Voice Rack missing");
         let preset = self.resolve_instrument_preset(spec)?;
@@ -296,26 +296,25 @@ impl App {
                 }
             }
         }
-        let preset = InstrumentPreset {
-            version: INSTRUMENT_PRESET_VERSION,
+        let preset = RackPreset {
+            version: RACK_PRESET_VERSION,
             name: clean_name.clone(),
             category: resolved_category,
             patch,
         };
-        let bytes = preset.to_json_bytes()?;
         self.io
-            .write_atomic(path, cadence_core::presets::MAX_PRESET_BYTES, &bytes)
+            .save_preset(path, &preset)
             .with_context(|| format!("Saving preset {}", path.display()))?;
         self.reload_presets();
         self.status = format!("Saved Rack preset '{clean_name}' → {}", path.display());
         Ok(())
     }
 
-    /// Save the active/focused Voice Rack as a standalone unified `InstrumentPreset` JSON file.
+    /// Save the active/focused Voice Rack as a standalone unified `RackPreset` JSON file.
     pub(crate) fn save_active_rack_preset(&mut self, path: &Path) -> Result<()> {
         let rack_id = self
             .active_voice_rack_id()
-            .context("Select a Voice Rack to save an InstrumentPreset")?;
+            .context("Select a Voice Rack to save an RackPreset")?;
         let _ = self.apply_save_preset(rack_id, path.to_path_buf())?;
         Ok(())
     }

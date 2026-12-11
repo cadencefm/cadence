@@ -27,9 +27,8 @@ fn gpu_renders_arrange_overview_roll_scrolloff_and_signal_graph_cables() {
         let snap = build_snapshot(&project, 324);
 
         // 1. Zoomed-out Evaluated Overview (25% -> 50% + live override)
-        let lib = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&demo_path));
-        let mut app = App::new_with_library(project.clone(), demo_path.clone(), lib)
-            .expect("init showcase app");
+        let mut app =
+            App::new_in_memory(project.clone(), demo_path.clone()).expect("init showcase app");
         app.apply(Action::SetArrangeView {
             view: ArrangeView::Overview,
         })
@@ -140,8 +139,7 @@ fn gpu_renders_arrange_overview_roll_scrolloff_and_signal_graph_cables() {
             .push(Launchable::new(live_node));
         roll_project.lanes[0].placements = vec![Placement::new(place_id, swung_node, 0, 128)];
 
-        let lib = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&demo_path));
-        let mut roll_app = App::new_with_library(roll_project, demo_path.clone(), lib).unwrap();
+        let mut roll_app = App::new_in_memory(roll_project, demo_path.clone()).unwrap();
         roll_app.set_selected_lane(Some(lane_id));
         roll_app
             .apply(Action::SetArrangeView {
@@ -174,8 +172,7 @@ fn gpu_renders_arrange_overview_roll_scrolloff_and_signal_graph_cables() {
         );
 
         // 3. Arrange user cursor scrolloff + Section Conductor badges + lane voice hints across Dark, Neon, Light
-        let lib = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&demo_path));
-        let mut cur_app = App::new_with_library(project.clone(), demo_path.clone(), lib).unwrap();
+        let mut cur_app = App::new_in_memory(project.clone(), demo_path.clone()).unwrap();
         cur_app.open_deck(DeckKind::Arrange).unwrap();
         cur_app.set_arrange_cursor(None, 14 * 16);
         let snap_split = AudioSnapshot {
@@ -284,8 +281,7 @@ fn gpu_renders_arrange_overview_roll_scrolloff_and_signal_graph_cables() {
             lane.placements.push(Placement::new(pl_id, drv_id, 0, 64));
             graph_project.lanes.push(lane);
         }
-        let lib = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&demo_path));
-        let mut graph_app = App::new_with_library(graph_project, demo_path, lib).unwrap();
+        let mut graph_app = App::new_in_memory(graph_project, demo_path).unwrap();
         graph_app.open_deck(DeckKind::Graph).unwrap();
         graph_app.set_zoomed(true);
         let (inst_col, lanes_col, lanes_count) = {
@@ -844,8 +840,7 @@ fn gpu_renders_the_composition_graph_with_inline_chains_bypassed_stages_and_lit_
 
         // 2. Full synthetic showcase song in Composition Graph.
         let (project, demo_path) = build_showcase_project();
-        let lib = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&demo_path));
-        let mut song = App::new_with_library(project.clone(), demo_path, lib).unwrap();
+        let mut song = App::new_in_memory(project.clone(), demo_path).unwrap();
         song.open_deck(DeckKind::Graph).unwrap();
         song.set_graph_mode(GraphMode::Composition);
         song.set_zoomed(true);

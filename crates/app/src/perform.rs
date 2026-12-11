@@ -1424,12 +1424,7 @@ impl App {
         } else {
             path
         };
-        let bytes = self
-            .io
-            .read_bounded(&resolved, cadence_core::take::MAX_TAKE_BYTES)
-            .with_context(|| format!("Reading take {}", resolved.display()))?;
-        let take = cadence_core::take::Take::from_jsonl_bytes(&bytes, true)
-            .with_context(|| format!("Parsing take {}", resolved.display()))?;
+        let take = self.io.load_take(&resolved, true)?;
         // Seal any active take journal cleanly before replacing the take view.
         self.finish_active_take()?;
         let bars = take.bars();

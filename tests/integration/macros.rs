@@ -8,8 +8,7 @@ use cadence_app::view::{DeckView, GraphEdgeKind, GraphTarget};
 use cadence_app::{workflow::SoundChoice, Action, App};
 use cadence_core::macros::{MacroBinding, MacroControl, MAX_MACRO_BINDINGS, MAX_PROJECT_MACROS};
 use cadence_core::material::{
-    parse_document_json, write_document_json, Edit, LiveFlags, Modulation, Node, NodeBody, Project,
-    ValuePoint, ValueUnit,
+    Edit, LiveFlags, Modulation, Node, NodeBody, Project, ValuePoint, ValueUnit,
 };
 use cadence_core::midi_map::{MidiFeedback, MidiMapping, MidiSource, MidiTarget, MidiValueMode};
 use cadence_core::mixer::{EffectParam, MixerParamTarget, OutParam, Rack, RackRef, RackRole};
@@ -19,6 +18,7 @@ use cadence_core::params::{
 use cadence_core::rack::{ModuleKind, RackPatch};
 use cadence_core::runtime::{AudioSnapshot, MidiMessage};
 use cadence_engine::audio::render_schedule_pcm;
+use cadence_formats::project::{parse_document_json, write_document_json};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
@@ -318,7 +318,8 @@ fn static_macro_and_automated_macro_audibly_sweep_multiple_targets_including_inv
 
     // 2. Automated macro via `ParamRef::Macro { index: 0 }` using a Ramp Values node (0.0 -> 1.0 over 32 steps).
     let mut app =
-        App::new_with_flags(project, flags.clone(), PathBuf::from("auto_macro.json")).unwrap();
+        App::new_in_memory_with_flags(project, flags.clone(), PathBuf::from("auto_macro.json"))
+            .unwrap();
     let ramp_node_id = app.project().max_id() + 1;
     app.apply(Action::Edit {
         edit: Edit::PutNode {
@@ -740,12 +741,11 @@ fn signal_graph_projects_macro_nodes_and_fanout_edges_and_navigates_to_macros_de
 
 #[test]
 fn macro_works_with_sampler_and_multizone_kit_racks_too() {
-    let mut app = App::new_with_library(
+    let mut app = crate::common::app_with_os_io(
         Project::demo(),
         PathBuf::from("macros.json"),
         cadence_core::sampler::SampleLibrary::from_roots(&[], None),
-    )
-    .unwrap();
+    );
     app.apply(Action::CreateRack {
         name: "Drums808".into(),
         role: RackRole::Voice,

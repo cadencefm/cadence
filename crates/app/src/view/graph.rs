@@ -89,7 +89,7 @@ pub struct GraphNode {
     pub badge: String,
     pub detail: String,
     pub color_index: usize,
-    /// Linear unclamped 32-bit float peak for audio nodes (`Instrument`/`Channel`/`Master`),
+    /// Linear unclamped 32-bit float peak for audio nodes (`Voice`/`Bus`/`Return`/`Master` Racks),
     /// or normalized `0.0..=1.0` activity ratio for non-audio nodes (`Lane`/`Macro`/`Effect`).
     pub activity: f32,
     /// Pre-normalized `[0.0, 1.0]` calibrated `-60..+6 dBFS` meter position for audio nodes.

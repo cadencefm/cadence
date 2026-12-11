@@ -194,7 +194,7 @@ impl App {
                     });
                 let punch = (phase == CapturePhase::Armed)
                     .then(|| self.transport_step_position_label(req.punch_in_abs_step));
-                (req.instrument_name.clone(), target_secs, punch)
+                (req.rack_name.clone(), target_secs, punch)
             } else {
                 (default_target_label.to_string(), None, None)
             };

@@ -30,9 +30,8 @@ use cadence_core::assets::load_project_samples;
 use cadence_core::dsp::lin_to_db_f64;
 use cadence_core::macros::{MacroBinding, MacroControl};
 use cadence_core::material::{
-    write_document_json, Id, Lane, Launchable, LiveFlags, LiveTiming, Modulation, Node, NodeBody,
-    Placement, Project, Section, SectionInstance, TransformOp, ValuePoint, ValueUnit, VoiceSlots,
-    VERSION,
+    Id, Lane, Launchable, LiveFlags, LiveTiming, Modulation, Node, NodeBody, Placement, Project,
+    Section, SectionInstance, TransformOp, ValuePoint, ValueUnit, VoiceSlots, VERSION,
 };
 use cadence_core::mixer::{
     ChorusPatch, CompressorPatch, DelayMode, DelayPatch, DriveMode, DrivePatch, Duck, EffectDevice,
@@ -49,6 +48,7 @@ use cadence_core::rack::{
 };
 use cadence_core::sampler::SampleLibrary;
 use cadence_engine::audio::render_schedule_pcm;
+use cadence_formats::project::write_document_json;
 use std::path::PathBuf;
 
 const ROOT_MIDI: u8 = 45; // A2 (110 Hz)
@@ -3199,9 +3199,9 @@ fn main() -> Result<()> {
 
     // Verify compilation and all 100% MIT repo-relative sample assets resolve cleanly.
     let grooves =
-        cadence_core::filter_patterns::FilterGrooveCatalog::load_from_roots(&[PathBuf::from(
-            env!("CARGO_MANIFEST_DIR"),
-        )
+        cadence_formats::filter_grooves::load_filter_grooves_from_roots(&[PathBuf::from(env!(
+            "CARGO_MANIFEST_DIR"
+        ))
         .join("presets")])
         .compiled_bank();
     let compiled = project.compile_with_grooves(&LiveFlags::default(), &[], grooves)?;

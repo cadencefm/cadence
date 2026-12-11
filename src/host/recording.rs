@@ -272,7 +272,14 @@ mod tests {
         let mut project = Project::empty();
         project.bpm = 240.0;
         let lib = SampleLibrary::from_roots(&[], Some(&project_path));
-        let mut app = App::new_with_library(project, project_path, lib).unwrap();
+        let mut app = App::with_host_io(
+            project,
+            cadence_core::mixer::LiveFlags::default(),
+            project_path,
+            lib,
+            crate::host::FormatsHostIo::default_os(),
+        )
+        .unwrap();
         let mut engine =
             AudioRuntime::start_with_samples(app.audio_project().clone(), app.sample_bank(), true)
                 .unwrap();

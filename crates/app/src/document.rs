@@ -2,9 +2,7 @@
 use super::*;
 
 pub fn load_document_with_io(io: &dyn HostIo, path: &Path) -> Result<(Project, LiveFlags)> {
-    let bytes = io.read_bounded(path, MAX_PROJECT_BYTES)?;
-    let (project, flags) = cadence_core::material::parse_document_json(&bytes)
-        .context("Invalid retained-material project")?;
+    let (project, flags) = io.load_document(path)?;
     project.validate()?;
     project.compile_with_grooves(
         &flags,
@@ -18,14 +16,6 @@ pub fn load_project_with_io(io: &dyn HostIo, path: &Path) -> Result<Project> {
     load_document_with_io(io, path).map(|(project, _)| project)
 }
 
-pub fn load_document(path: &Path) -> Result<(Project, LiveFlags)> {
-    load_document_with_io(&CoreHostIo, path)
-}
-
-pub fn load_project(path: &Path) -> Result<Project> {
-    load_document(path).map(|(project, _)| project)
-}
-
 pub(super) fn atomic_save_with_io(
     io: &dyn HostIo,
     project: &Project,
@@ -33,9 +23,7 @@ pub(super) fn atomic_save_with_io(
     path: &Path,
 ) -> Result<()> {
     project.validate()?;
-    let mut payload = Vec::new();
-    cadence_core::material::write_document_json(&mut payload, project, flags)?;
-    io.write_atomic(path, MAX_PROJECT_BYTES, &payload)
+    io.save_document(path, project, flags)
 }
 
 pub(super) fn absolute_parent_with_io(io: &dyn HostIo, path: &Path) -> Result<PathBuf> {

@@ -1,13 +1,19 @@
-//! Feature-gated third-party song format importers and exporters for Cadence.
+//! Edge persistence codecs (strict on-disk JSON/JSONL DTOs) and feature-gated
+//! third-party song format importers and exporters for Cadence.
 //!
-//! Each format lives in its own isolated submodule behind an explicit Cargo
-//! feature (e.g., `rbs` for clean-room ReBirth RB-338 `.rbs` import) and
-//! constructs strictly public [`cadence_core::material::Project`] values with
-//! zero runtime hooks into `cadence-core` or `cadence-engine`.
-//!
-//! Host and UI layers can route through the format-agnostic façade in this
-//! module so adding future formats (such as Standard MIDI `.mid`) does not
-//! require scattering per-format `#[cfg]` ladders across `cadence-app`.
+//! All on-disk `serde` schemas live here and construct strictly validated public
+//! `cadence-core` domain values with zero runtime hooks into `cadence-core`,
+//! `cadence-engine`, `cadence-app`, or `cadence-gui`.
+
+pub mod bundle;
+pub mod config;
+pub mod dto;
+pub mod filter_grooves;
+pub mod midi_profile;
+pub mod presets;
+pub mod preview;
+pub mod project;
+pub mod take;
 
 #[cfg(feature = "rbs")]
 pub mod rbs;

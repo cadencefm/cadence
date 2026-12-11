@@ -1,6 +1,6 @@
 use crate::common;
-use cadence_app::{load_project, App};
 use cadence_core::material::{NodeBody, Project, TransformOp};
+use cadence_formats::project::load_project;
 use serde_json::{json, Value};
 use std::{
     fs,
@@ -15,8 +15,7 @@ fn exported_demo() -> Project {
 }
 fn save(project: &Project, path: &Path) {
     let lib = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(path));
-    App::new_with_library(project.clone(), path.to_path_buf(), lib)
-        .unwrap()
+    common::app_with_os_io(project.clone(), path.to_path_buf(), lib)
         .save_project(path)
         .unwrap();
 }
@@ -902,7 +901,7 @@ fn cli_empty_honors_user_config_default_bpm_and_root_midi() {
         default_root_midi: 65, // F4
         ..UserConfig::default()
     };
-    custom_cfg.save_to(&cfg_path).unwrap();
+    cadence_formats::config::save_user_config_to(&cfg_path, &custom_cfg).unwrap();
     let empty_proj = Project::empty_with_config(&custom_cfg);
     assert_eq!(empty_proj.bpm, 118.0);
     assert_eq!(empty_proj.root_midi, 65);
@@ -969,8 +968,10 @@ fn cli_renders_take_stems_and_atomic_render_report() {
     // 2. `--render --take` + `--render-report` renders a recorded take journal cleanly.
     let take_path = dir.path().join("live.take.jsonl");
     let seg = cadence_core::timeline::Segment::new(0, 0, None, project.end);
-    let mut journal = TakeJournal::open(
+    let sink = cadence_formats::take::open_disk_journal_sink(take_path.clone()).unwrap();
+    let mut journal = TakeJournal::open_with_sink(
         Some(take_path.clone()),
+        Some(sink),
         &project,
         &LiveFlags::default(),
         &[],
@@ -1448,7 +1449,7 @@ fn script_rebuilds_deterministically_and_matches_saved_document() {
     assert_eq!(rebuilt, load_project(&second).unwrap());
 
     let lib = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&first));
-    let app = App::new_with_library(rebuilt.clone(), first, lib).unwrap();
+    let app = common::app_with_os_io(rebuilt.clone(), first, lib);
     let comparison = temp.path().join("resaved.json");
     app.save_project(&comparison).unwrap();
     assert_eq!(rebuilt, load_project(&comparison).unwrap());

@@ -14,7 +14,6 @@ use cadence_core::mixer::{
 };
 use cadence_core::music::parse_root_midi;
 use cadence_core::params::{InstrumentParam, ParamRef, ValueMode};
-use cadence_core::presets::PresetCatalog;
 use cadence_core::rack::{
     DriveModule, EnvModule, FilterMode, FilterModule, InPort, LfoModule, LfoShape, LoFiModule,
     ModuleKind, ModuleParam, NoiseColor, NoiseModule, OutModule, PanelPin, PatchCable,
@@ -332,7 +331,7 @@ fn gpu_renders_rack_panel_all_modules_patchbay_and_midi_learn_badges() {
 
         let snap = build_snapshot(&project, 16);
         let lib = SampleLibrary::from_roots_only(&[tmp.path().join("samples")], Some(&save_path));
-        let mut app = App::new_with_library(project, save_path.clone(), lib).expect("init app");
+        let mut app = crate::common::app_with_sample_library(project, save_path.clone(), lib);
 
         // 1. PinnedOverview (Dark & Light) + clean H/L Rack hints (no redundant `-/=`).
         app.open_rack(RackRef::Rack(rack0_id)).unwrap();
@@ -517,8 +516,7 @@ fn gpu_renders_rack_panel_all_modules_patchbay_and_midi_learn_badges() {
 
         // 4. Rack Deck with live `[M1·CC86]` badges + armed `[LEARN…]` pill (`M`).
         let (midi_proj, midi_path) = build_showcase_project();
-        let midi_lib = SampleLibrary::from_roots(&[], Some(&midi_path));
-        let mut midi_app = App::new_with_library(midi_proj, midi_path, midi_lib).unwrap();
+        let mut midi_app = App::new_in_memory(midi_proj, midi_path).unwrap();
         midi_app
             .apply(Action::SetMidiProfile {
                 profile: "minilab3_daw".into(),
@@ -561,8 +559,10 @@ fn gpu_renders_rack_zones_tr909_full_keyboard_and_preset_browser() {
             Some(&save_path),
             true,
         );
-        let mut app = App::new_with_library(Project::demo(), save_path, lib).unwrap();
-        app.set_preset_catalog(PresetCatalog::from_roots(&[repo_root().join("presets")]));
+        let mut app = crate::common::app_with_sample_library(Project::demo(), save_path, lib);
+        app.set_preset_catalog(cadence_formats::presets::discover_from_roots(&[repo_root(
+        )
+        .join("presets")]));
 
         // 1. Multi-zone TR-909 kit (Split + Zoomed Dark & Light).
         app.apply(Action::CreateRack {

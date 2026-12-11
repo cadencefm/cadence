@@ -2280,7 +2280,7 @@ fn engine_and_mixer_multi_sample_rate_stability_pdc_and_zero_rt_allocs() {
     ];
     let mut voice = crate::modular_voice::ModularVoice::new_boxed(
         &crate::modular_voice::ZoneTriggerSpec {
-            inst_id: 2,
+            rack_id: 2,
             zone: &smp_zone,
             graph: &smp_graph,
             sample_rate: 48_000.0,
@@ -4405,7 +4405,7 @@ fn rack_activity_telemetry_captures_modules_cables_zero_alloc_and_decays() {
     let shared = Shared::new_arc();
     shared.playing.store(true, Ordering::Release);
     shared.rack_watch_zone_id.store(zone_id, Ordering::Release);
-    shared.rack_watch_inst_id.store(inst_id, Ordering::Release);
+    shared.rack_watch_id.store(inst_id, Ordering::Release);
     let mut engine = Engine::new(score.clone(), Vec::new(), sr, Arc::clone(&shared));
 
     // Render 24 blocks (~32 ms) strictly with zero heap operations while telemetry is active.
@@ -4456,7 +4456,7 @@ fn rack_activity_telemetry_captures_modules_cables_zero_alloc_and_decays() {
     );
 
     // Clearing watch target stops telemetry cleanly.
-    shared.rack_watch_inst_id.store(0, Ordering::Release);
+    shared.rack_watch_id.store(0, Ordering::Release);
     for _ in 0..8 {
         engine.render_block(&mut buf);
     }

@@ -326,7 +326,7 @@ fn palette_discard_take_and_bounce_and_x_confirm_guards_on_section_and_effect() 
     );
     app.press_keys(["Esc"]).unwrap();
     assert!(app.current_take().is_some(), "Esc preserves take");
-    assert!(io.read_file(&session_files_before[0]).is_some());
+    assert!(io.saved_take(&session_files_before[0]).is_some());
 
     // Confirming discard clears take AND calls HostIo::remove_file on the unkept session file!
     app.press_keys([
@@ -338,7 +338,7 @@ fn palette_discard_take_and_bounce_and_x_confirm_guards_on_section_and_effect() 
     assert_eq!(app.mode_name(), "STUDIO");
     assert!(app.current_take().is_none());
     assert!(
-        io.read_file(&session_files_before[0]).is_none(),
+        io.saved_take(&session_files_before[0]).is_none(),
         "DiscardTake must remove unkept session take journal via HostIo::remove_file"
     );
 
@@ -486,10 +486,12 @@ fn space_play_pause_placement_value_input_and_groove_browser_save() {
     assert_eq!(app.placement(pl_id).unwrap().1.length_steps, 24);
 
     // 3. GrooveBrowser `s` restores preview and opens Save Filter Groove ValueInput!
-    let mut app = App::new_with_library(
+    let mut app = App::with_host_io(
         Project::demo(),
+        cadence_core::mixer::LiveFlags::default(),
         PathBuf::from("ux-demo.json"),
         cadence_core::sampler::SampleLibrary::from_roots(&[], None),
+        crate::common::test_os_host_io(),
     )
     .unwrap();
     app.apply(Action::AddEffect {
@@ -858,8 +860,7 @@ fn save_as_updates_asset_base_relativizes_preset_and_keeps_memory_samples_hermet
         path: preset_path.clone(),
     })
     .unwrap();
-    let preset_bytes = io.read_file(&preset_path).expect("saved preset bytes");
-    let parsed = cadence_core::presets::InstrumentPreset::from_json_bytes(&preset_bytes).unwrap();
+    let parsed = io.saved_preset(&preset_path).expect("saved preset");
     let preset_smp = parsed
         .patch
         .sampler_modules()
@@ -1100,7 +1101,11 @@ fn zone_load_preset_prunes_dangling_panel_pins_and_pad_kit_add_zone_preserves_bo
     let wav = encode_wav_with_metadata_bytes(&vec![0.1; 128], None, 48_000, &meta).unwrap();
     std::fs::write(&wav_path, wav).unwrap();
 
-    let mut kit_app = App::new(Project::demo(), tmp.path().join("kit.json")).unwrap();
+    let mut kit_app = crate::common::hermetic_app_with_roots(
+        Project::demo(),
+        tmp.path().join("kit.json"),
+        &[tmp.path().to_path_buf()],
+    );
     let kit_rack_id = kit_app.project().voice_racks().next().unwrap().id;
     let kit_voice = RackPatch {
         zones: vec![RackZone::sample_pad(1, "Kick", 36, "WideInst_C4.wav")],

@@ -677,7 +677,7 @@ impl VoicePool {
                     return;
                 };
                 voice.modular.begin_trigger_from_zone(&ZoneTriggerSpec {
-                    inst_id: 0,
+                    rack_id: 0,
                     zone,
                     graph,
                     sample_rate: sr,
@@ -739,7 +739,7 @@ impl VoicePool {
                         continue;
                     };
                     voice.modular.begin_trigger_from_zone(&ZoneTriggerSpec {
-                        inst_id: 0,
+                        rack_id: 0,
                         zone,
                         graph,
                         sample_rate: sr,
@@ -1130,7 +1130,7 @@ impl VoicePool {
             return;
         };
         let same_topology = voice.modular.begin_trigger_from_zone(&ZoneTriggerSpec {
-            inst_id: track_id,
+            rack_id: track_id,
             zone,
             graph,
             sample_rate: sr_hz,

@@ -2074,7 +2074,9 @@ mod tests {
             Arc::new(MemoryHostIo::default()),
         )
         .unwrap();
-        let mut audio = AudioRuntime::start(app.audio_project().clone(), true).unwrap();
+        let mut audio =
+            AudioRuntime::start_with_samples(app.audio_project().clone(), app.sample_bank(), true)
+                .unwrap();
         let busy = Arc::new(AtomicBool::new(false));
         let mut ctx = HostRequestContext {
             audio: Some(&mut audio),
@@ -2141,7 +2143,9 @@ mod tests {
             Arc::new(MemoryHostIo::default()),
         )
         .unwrap();
-        let mut audio = AudioRuntime::start(app.audio_project().clone(), true).unwrap();
+        let mut audio =
+            AudioRuntime::start_with_samples(app.audio_project().clone(), app.sample_bank(), true)
+                .unwrap();
         let mut ctx = HostRequestContext {
             audio: Some(&mut audio),
             default_ear_path: PathBuf::from("/virtual/ear.wav"),
@@ -2351,7 +2355,9 @@ mod tests {
             Arc::new(MemoryHostIo::default()),
         )
         .unwrap();
-        let mut audio = AudioRuntime::start(app.audio_project().clone(), true).unwrap();
+        let mut audio =
+            AudioRuntime::start_with_samples(app.audio_project().clone(), app.sample_bank(), true)
+                .unwrap();
         let mut ctx = HostRequestContext {
             audio: Some(&mut audio),
             default_ear_path: PathBuf::from("/virtual/ear.wav"),
@@ -2467,7 +2473,9 @@ mod tests {
             PathBuf::from("cancel_listen.json"),
         )
         .unwrap();
-        let mut audio = AudioRuntime::start(app.audio_project().clone(), true).unwrap();
+        let mut audio =
+            AudioRuntime::start_with_samples(app.audio_project().clone(), app.sample_bank(), true)
+                .unwrap();
         let mut hooks = HeadlessOutcomeHooks;
         let busy = Arc::new(AtomicBool::new(false));
         let ear =

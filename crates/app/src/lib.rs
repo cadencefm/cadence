@@ -9,7 +9,7 @@ use cadence_core::material::{self, Audition, Block, BlockKind, Home, AUDITION_RA
 use cadence_core::mixer::{
     Duck, EffectDevice, EffectParam, LiveFlags, OutParam, Rack, RackRef, RackRole, RackSend,
 };
-use cadence_core::presets::{InstrumentPreset, PresetCatalog, INSTRUMENT_PRESET_VERSION};
+use cadence_core::presets::{PresetCatalog, RackPreset, RACK_PRESET_VERSION};
 use cadence_core::rack::{
     module_sample_key, InPort, ModuleKind, ModuleKindTag, ModuleParam, PanelPin, PatchCable,
     RackModule, RackParam, RackPatch, RackTemplate, RackZone, ZoneParam,
@@ -98,7 +98,7 @@ pub use controls::{Control, ControlTarget};
 pub use devices::{
     format_buffer_latency, format_sample_rate, AudioDeckRow, AudioDevicesState, DevicesTab,
 };
-pub use document::{load_document, load_document_with_io, load_project, load_project_with_io};
+pub use document::{load_document_with_io, load_project_with_io};
 pub use drafts::pattern as authoring;
 pub use drafts::workflow;
 pub use editing::snap_note_gate;
@@ -107,8 +107,8 @@ pub use file_hub::{
 };
 pub use groove_browser::{GrooveBrowserItemView, GrooveBrowserPreview, GrooveBrowserView};
 pub use host_io::{
-    find_import_format_by_ext, find_import_format_for_path, CoreHostIo, DirEntryInfo, HostIo,
-    ImportFormatSpec, ImportedProject, MemoryHostIo,
+    find_import_format_by_ext, find_import_format_for_path, DirEntryInfo, FileMetadataSummary,
+    HostIo, ImportFormatSpec, ImportedProject, MemoryHostIo,
 };
 pub use input::{format_key_stroke, normalize_shifted_key, parse_key_stroke};
 pub use keys::{DecodedKey, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, KeySequence, KeyStep};
@@ -614,38 +614,26 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(project: Project, save_path: PathBuf) -> Result<Self> {
-        Self::new_with_flags(project, LiveFlags::default(), save_path)
+    /// Construct a pure in-memory session backed by [`MemoryHostIo`] with zero OS filesystem reads.
+    pub fn new_in_memory(project: Project, save_path: PathBuf) -> Result<Self> {
+        Self::new_in_memory_with_flags(project, LiveFlags::default(), save_path)
     }
-    pub fn new_with_flags(project: Project, flags: LiveFlags, save_path: PathBuf) -> Result<Self> {
-        let library = SampleLibrary::discover(&[], Some(&save_path));
-        Self::new_with_library_and_flags(project, flags, save_path, library)
-    }
-    pub fn new_with_library(
-        project: Project,
-        save_path: PathBuf,
-        library: SampleLibrary,
-    ) -> Result<Self> {
-        Self::new_with_library_and_flags(project, LiveFlags::default(), save_path, library)
-    }
-    pub fn new_with_library_and_flags(
+
+    /// Construct a pure in-memory session with explicit [`LiveFlags`] and zero OS filesystem reads.
+    pub fn new_in_memory_with_flags(
         project: Project,
         flags: LiveFlags,
         save_path: PathBuf,
-        library: SampleLibrary,
     ) -> Result<Self> {
-        Self::with_host_io(project, flags, save_path, library, Arc::new(CoreHostIo))
-    }
-
-    /// Construct a pure in-memory session backed by [`MemoryHostIo`] with zero OS filesystem reads.
-    pub fn new_in_memory(project: Project, save_path: PathBuf) -> Result<Self> {
         let root = save_path
             .parent()
             .filter(|p| p.is_absolute() && !p.as_os_str().is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("/virtual"));
         let io = Arc::new(crate::host_io::MemoryHostIo::new(root));
-        Self::new_with_host_io(project, save_path, io)
+        let project_dir = absolute_parent_with_io(io.as_ref(), &save_path)?;
+        let library = SampleLibrary::empty_virtual(project_dir);
+        Self::with_host_io(project, flags, save_path, library, io)
     }
 
     /// Construct a pure session backed by an injected [`HostIo`] and empty sample roots
@@ -1113,9 +1101,7 @@ impl App {
         let take = self
             .current_take()
             .context("No take has been recorded yet")?;
-        let bytes = take.to_jsonl_bytes()?;
-        self.io
-            .write_atomic(path, cadence_core::take::MAX_TAKE_BYTES, &bytes)?;
+        self.io.save_take(path, &take)?;
         Ok(take)
     }
     /// The authored project. Changes go through actions and commands.
@@ -1997,13 +1983,10 @@ impl App {
     pub fn apply_config(&mut self, cfg: cadence_core::config::UserConfig) {
         use cadence_core::follow::FollowMode;
         self.config = cfg.clone();
-        self.midi.custom_profile = cfg.midi_profile_path.as_deref().and_then(|path| {
-            let bytes = self
-                .io
-                .read_bounded(path, cadence_core::midi_map::MAX_MIDI_PROFILE_BYTES)
-                .ok()?;
-            cadence_core::midi_map::MidiProfile::from_json_bytes(&bytes).ok()
-        });
+        self.midi.custom_profile = cfg
+            .midi_profile_path
+            .as_deref()
+            .and_then(|path| self.io.load_midi_profile(path).ok());
         self.settings_ui.config_dirty = false;
         self.settings_ui.persist_on_change = true;
         if !self.assets.custom_presets {

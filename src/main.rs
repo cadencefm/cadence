@@ -7,7 +7,7 @@ use cadence::host::{
         ScreenshotRequest, DEFAULT_LISTEN_SAMPLE_RATE,
     },
 };
-use cadence_app::{load_document, Action, App, KeySequence, KeyStep};
+use cadence_app::{Action, App, KeySequence, KeyStep};
 use cadence_core::{material::Project, mixer::LiveFlags, sampler::SampleLibrary};
 use cadence_engine::audio;
 use clap::{ArgGroup, Parser, Subcommand, ValueEnum};
@@ -42,7 +42,7 @@ struct Args {
     /// Additional sample root directory for Sampler lookup (repeatable).
     #[arg(long = "sample-dir")]
     sample_dir: Vec<PathBuf>,
-    /// Additional external preset root directory for InstrumentPreset & filter_grooves lookup (repeatable).
+    /// Additional external preset root directory for RackPreset & filter_grooves lookup (repeatable).
     #[arg(long = "preset-dir")]
     preset_dir: Vec<PathBuf>,
     /// Browse only explicit --sample-dir roots; project-relative loading still works.
@@ -57,10 +57,10 @@ struct Args {
     /// Output directory for baked kit WAV samples (with --render-kit; pair with --out-preset).
     #[arg(long = "out-samples", requires = "render_kit")]
     out_samples: Option<PathBuf>,
-    /// Output path for generated baked sample-kit InstrumentPreset JSON (with --render-kit; pair with --out-samples).
+    /// Output path for generated baked sample-kit RackPreset JSON (with --render-kit; pair with --out-samples).
     #[arg(long = "out-preset", requires = "render_kit")]
     out_preset: Option<PathBuf>,
-    /// Output path for generated live multi-zone modular synth kit InstrumentPreset JSON (with --render-kit).
+    /// Output path for generated live multi-zone modular synth kit RackPreset JSON (with --render-kit).
     #[arg(long = "out-synth-preset", requires = "render_kit")]
     out_synth_preset: Option<PathBuf>,
     /// Output directory for individual 1-zone modular synth drum voice presets (with --render-kit).
@@ -748,7 +748,7 @@ fn run() -> Result<()> {
         }
         return Ok(());
     }
-    let config_load = cadence_core::config::UserConfig::load_default_diagnostic();
+    let config_load = cadence_formats::config::load_user_config_default_diagnostic();
     if let Some(warning) = &config_load.warning {
         eprintln!("cadence: warning: {warning}");
     }
@@ -756,7 +756,7 @@ fn run() -> Result<()> {
     let config_corrupt_on_disk = config_load.corrupt_on_disk;
     let mut startup_warning = config_load.warning;
     let import_presets = |import_path: &Path| {
-        cadence_core::presets::PresetCatalog::discover(
+        cadence_formats::presets::discover_presets(
             &args.preset_dir,
             Some(import_path),
             &user_config,
@@ -784,7 +784,7 @@ fn run() -> Result<()> {
                 Some(imported.status_line),
             )
         } else {
-            let (project, flags) = load_document(path)?;
+            let (project, flags) = cadence_formats::project::load_document(path)?;
             (project, flags, path.clone(), None)
         }
     } else if args.empty {
@@ -808,21 +808,20 @@ fn run() -> Result<()> {
         SampleLibrary::discover_with_config(&args.sample_dir, Some(&save_path), &user_config)
     };
     let custom_presets = (!args.preset_dir.is_empty()).then(|| {
-        let catalog = cadence_core::presets::PresetCatalog::discover(
+        let catalog = cadence_formats::presets::discover_presets(
             &args.preset_dir,
             Some(&save_path),
             &user_config,
         );
         let grooves =
-            cadence_core::filter_patterns::FilterGrooveCatalog::load_from_roots(catalog.roots());
+            cadence_formats::filter_grooves::load_filter_grooves_from_roots(catalog.roots());
         (catalog, grooves)
     });
     let process_grooves = match &custom_presets {
         Some((_, grooves)) => grooves.clone(),
-        None => cadence_core::filter_patterns::FilterGrooveCatalog::discover(
-            Some(&save_path),
-            &user_config,
-        ),
+        None => {
+            cadence_formats::filter_grooves::discover_filter_grooves(Some(&save_path), &user_config)
+        }
     };
     let mut app = App::with_host_io(
         project,
@@ -865,7 +864,7 @@ fn run() -> Result<()> {
         if let Some(opened) = args.project.as_ref().or(args.import.as_ref()) {
             app.config_mut().record_recent_project(opened);
             if !config_corrupt_on_disk {
-                if let Err(err) = app.config().save_default() {
+                if let Err(err) = cadence_formats::config::save_user_config_default(app.config()) {
                     let msg = format!("Could not save recent project to config: {err:#}");
                     eprintln!("cadence: warning: {msg}");
                     if startup_warning.is_none() {
@@ -885,9 +884,9 @@ fn run() -> Result<()> {
         session_lock = Some(dir.acquire_lock()?);
         app.set_session_takes_dir(dir.takes_dir());
         if args.recover {
-            let (rec_project, rec_flags) = dir
-                .load_recovery()?
-                .context("No crash-recovery snapshot found for this project")?;
+            let (rec_project, rec_flags) =
+                cadence_formats::project::load_session_recovery(&dir)?
+                    .context("No crash-recovery snapshot found for this project")?;
             app.restore_recovered_snapshot(rec_project, rec_flags)?;
         } else if dir.has_recovery() {
             app.set_status("Crash-recovery snapshot found · restart with --recover to restore");
@@ -947,7 +946,7 @@ fn run() -> Result<()> {
         app.save_project(path)?;
     }
     if let (Some(path), Some(take_path)) = (&args.render, &args.take) {
-        let take = cadence_core::take::Take::load(take_path)?;
+        let take = cadence_formats::take::load_take(take_path)?;
         let grooves = app.filter_grooves().compiled_bank();
         let scores = take.compile_with_grooves(args.take_tail_bars, grooves)?;
         let segment_banks = host::load_take_samples(&scores, app.sample_library_mut())?;

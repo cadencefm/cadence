@@ -13,7 +13,7 @@ use cadence_core::material::Project;
 use cadence_core::midi_map::MidiProfile;
 use cadence_core::mixer::{RackRef, RackRole};
 use cadence_core::params::InstrumentParam;
-use cadence_core::presets::{InstrumentPreset, PresetCatalog};
+use cadence_core::presets::RackPreset;
 use cadence_core::rack::{ModuleKind, ModuleParam, RackPatch, RackTemplate};
 use cadence_core::runtime::AudioSnapshot;
 use cadence_core::sampler::SampleLibrary;
@@ -56,11 +56,14 @@ fn filehub_take_bundle_preset_library_open_json_routing_and_reload_presets() {
     let mut bundled_proj = Project::empty();
     bundled_proj.title = "Portable Bundle Song".into();
     bundled_proj.bpm = 134.0;
-    let bundle_bytes = serde_json::to_vec_pretty(&bundled_proj).unwrap();
-    io.insert_file("/virtual/studio/MyBundle/project.json", bundle_bytes);
+    io.insert_document(
+        "/virtual/studio/MyBundle/project.json",
+        bundled_proj,
+        cadence_core::mixer::LiveFlags::default(),
+    );
     io.insert_file("/virtual/studio/MyBundle/samples/kick.wav", b"RIFFfake");
 
-    // Seed a standalone InstrumentPreset `.json` (not named `.preset.json`) to verify Open tab routing.
+    // Seed a standalone RackPreset `.json` (not named `.preset.json`) to verify Open tab routing.
     let mut lead_rack = RackPatch::default_synth();
     lead_rack
         .write_param_native(
@@ -72,33 +75,31 @@ fn filehub_take_bundle_preset_library_open_json_routing_and_reload_presets() {
             1234.0,
         )
         .unwrap();
-    let custom_preset = InstrumentPreset::new("Neon Acid", Some("Lead".into()), lead_rack);
-    io.insert_file(
-        "/virtual/studio/neon-acid.json",
-        custom_preset.to_json_bytes().unwrap(),
-    );
+    let custom_preset = RackPreset::new("Neon Acid", Some("Lead".into()), lead_rack);
+    io.insert_preset("/virtual/studio/neon-acid.json", custom_preset.clone());
 
     // Seed a MIDI profile `.json` to verify Open tab routes it cleanly too.
     let midi_prof = MidiProfile::minilab3_daw();
-    io.insert_file(
-        "/virtual/studio/studio-pad.json",
-        midi_prof.to_json_bytes().unwrap(),
-    );
+    io.insert_midi_profile("/virtual/studio/studio-pad.json", midi_prof);
 
     // Build an external PresetCatalog from a synthetic temp dir (Synth + Kit Rack) and wire into MemoryHostIo.
     let mut kit = RackPatch::default_kit();
     kit.zones[0].name = "ExtKick".into();
     kit.zones[0].set_midi_bounds(36, 36, Some(36));
-    let kit_preset = InstrumentPreset::new("Ext Kit", Some("Kit".into()), kit);
-    custom_preset
-        .save(&tmp_presets.path().join("neon-acid.preset.json"))
-        .unwrap();
-    kit_preset
-        .save(&tmp_presets.path().join("ext-kit.preset.json"))
-        .unwrap();
-    io.set_presets(PresetCatalog::from_roots(&[tmp_presets
-        .path()
-        .to_path_buf()]));
+    let kit_preset = RackPreset::new("Ext Kit", Some("Kit".into()), kit);
+    cadence_formats::presets::save_preset(
+        &tmp_presets.path().join("neon-acid.preset.json"),
+        &custom_preset,
+    )
+    .unwrap();
+    cadence_formats::presets::save_preset(
+        &tmp_presets.path().join("ext-kit.preset.json"),
+        &kit_preset,
+    )
+    .unwrap();
+    io.set_presets(cadence_formats::presets::discover_from_roots(&[
+        tmp_presets.path().to_path_buf(),
+    ]));
 
     let mut app = App::new_with_host_io(
         Project::demo(),
@@ -121,10 +122,7 @@ fn filehub_take_bundle_preset_library_open_json_routing_and_reload_presets() {
     muted_flags.muted_lanes.insert(app.project().lanes[0].id);
     journal.record_flags(4, muted_flags, "Mute Lane 1");
     let sealed_take = journal.seal(32).unwrap().expect("sealed take");
-    io.insert_file(
-        "/virtual/studio/seed.take.jsonl",
-        sealed_take.to_jsonl_bytes().unwrap(),
-    );
+    io.insert_take("/virtual/studio/seed.take.jsonl", sealed_take);
     app.apply(Action::LoadTake {
         path: "/virtual/studio/seed.take.jsonl".into(),
     })
@@ -148,7 +146,7 @@ fn filehub_take_bundle_preset_library_open_json_routing_and_reload_presets() {
     ])
     .unwrap();
     assert!(
-        io.read_file("/virtual/studio/jam-session.take.jsonl")
+        io.saved_take("/virtual/studio/jam-session.take.jsonl")
             .is_some(),
         "FileHub Save Take must persist .take.jsonl through HostIo"
     );
@@ -253,16 +251,18 @@ fn filehub_take_bundle_preset_library_open_json_routing_and_reload_presets() {
         "Import tab must list external PRESET LIBRARY entries"
     );
 
-    InstrumentPreset::new(
-        "Fresh Bass",
-        Some("Bass".into()),
-        RackPatch::default_synth(),
+    cadence_formats::presets::save_preset(
+        &tmp_presets.path().join("fresh-bass.preset.json"),
+        &RackPreset::new(
+            "Fresh Bass",
+            Some("Bass".into()),
+            RackPatch::default_synth(),
+        ),
     )
-    .save(&tmp_presets.path().join("fresh-bass.preset.json"))
     .unwrap();
-    io.set_presets(PresetCatalog::from_roots(&[tmp_presets
-        .path()
-        .to_path_buf()]));
+    io.set_presets(cadence_formats::presets::discover_from_roots(&[
+        tmp_presets.path().to_path_buf(),
+    ]));
     app.press_keys(["R"]).unwrap();
     assert!(
         file_hub_view(&app)
@@ -299,10 +299,8 @@ fn settings_modal_exposes_and_edits_sample_dirs_and_preset_dirs_with_auto_refres
     std::fs::create_dir_all(&sample_dir).unwrap();
     std::fs::create_dir_all(&preset_dir).unwrap();
     write_test_wav(&sample_dir.join("snare_custom.wav"), 2400, 48_000);
-    let ext_preset =
-        InstrumentPreset::new("DirPad", Some("Pad".into()), RackPatch::default_synth());
-    ext_preset
-        .save(&preset_dir.join("dir-pad.preset.json"))
+    let ext_preset = RackPreset::new("DirPad", Some("Pad".into()), RackPatch::default_synth());
+    cadence_formats::presets::save_preset(&preset_dir.join("dir-pad.preset.json"), &ext_preset)
         .unwrap();
 
     let io = Arc::new(MemoryHostIo::new("/virtual"));
@@ -407,7 +405,7 @@ fn settings_modal_exposes_and_edits_sample_dirs_and_preset_dirs_with_auto_refres
         lib.visible_entries().any(|(_, e)| e.name == "snare_custom"),
         "SampleLibrary::discover_with_config must scan configured sample_dirs"
     );
-    let pres = PresetCatalog::discover(&[], None, &cfg);
+    let pres = cadence_formats::presets::discover_presets(&[], None, &cfg);
     assert!(
         pres.entries().iter().any(|e| e.name == "DirPad"),
         "PresetCatalog::discover must scan configured preset_dirs"
@@ -424,19 +422,19 @@ fn file_hub_auto_closes_on_preset_load_across_open_import_and_finder_and_keeps_o
     if let Some(ModuleKind::Filter(f)) = bright_patch.zones[0].module_mut(2).map(|m| &mut m.kind) {
         f.cutoff_hz = 4_200.0;
     }
-    let bright_preset = InstrumentPreset::new("Bright Lead", Some("Leads".into()), bright_patch);
+    let bright_preset = RackPreset::new("Bright Lead", Some("Leads".into()), bright_patch);
     let bright_path = dir.path().join("bright-lead.preset.json");
-    bright_preset.save(&bright_path).unwrap();
+    cadence_formats::presets::save_preset(&bright_path, &bright_preset).unwrap();
     let lib_preset_path = presets_dir.join("bright-lead-lib.preset.json");
-    bright_preset.save(&lib_preset_path).unwrap();
+    cadence_formats::presets::save_preset(&lib_preset_path, &bright_preset).unwrap();
 
-    let sampler_preset = InstrumentPreset::new(
+    let sampler_preset = RackPreset::new(
         "Clean Sampler",
         Some("Sampler".into()),
         RackPatch::default_sampler(),
     );
     let sampler_path = dir.path().join("clean-sampler.preset.json");
-    sampler_preset.save(&sampler_path).unwrap();
+    cadence_formats::presets::save_preset(&sampler_path, &sampler_preset).unwrap();
 
     let corrupt_path = dir.path().join("corrupt.preset.json");
     std::fs::write(&corrupt_path, "{ not valid json").unwrap();
@@ -674,7 +672,7 @@ fn file_hub_finder_routing_for_presets_and_midi_profiles() {
         .unwrap();
     assert!(matches!(
         dlg3.file_dialog,
-        Some(FileDialogRequest::SaveInstrumentPreset { .. })
+        Some(FileDialogRequest::SaveRackPreset { .. })
     ));
     app.press_keys(["Down"]).unwrap(); // row 4: Save Active MIDI Profile
     let dlg4 = app
@@ -696,9 +694,11 @@ fn file_hub_finder_routing_for_presets_and_midi_profiles() {
 
     // On Import tab regardless of selected row, `F` emits unified `FileDialogRequest::ImportAsset`.
     let dummy_preset = dir.path().join("aa_lead.preset.json");
-    InstrumentPreset::new("AA", None, RackPatch::default_synth())
-        .save(&dummy_preset)
-        .unwrap();
+    cadence_formats::presets::save_preset(
+        &dummy_preset,
+        &RackPreset::new("AA", None, RackPatch::default_synth()),
+    )
+    .unwrap();
     app.open_file_hub(FileHubTab::Import);
     let dlg_imp_top = app
         .handle_key(KeyEvent::new(KeyCode::Char('F'), KeyModifiers::SHIFT))
@@ -765,6 +765,30 @@ fn import_external_command_respects_dirty_confirm_guard_and_direct_action() {
         ) -> anyhow::Result<PathBuf> {
             self.0.save_user_config(config)
         }
+        fn load_document(
+            &self,
+            path: &Path,
+        ) -> anyhow::Result<(Project, cadence_core::mixer::LiveFlags)> {
+            self.0.load_document(path)
+        }
+        fn save_document(
+            &self,
+            path: &Path,
+            project: &Project,
+            flags: &cadence_core::mixer::LiveFlags,
+        ) -> anyhow::Result<()> {
+            self.0.save_document(path, project, flags)
+        }
+        fn load_preset(&self, path: &Path) -> anyhow::Result<cadence_core::presets::RackPreset> {
+            self.0.load_preset(path)
+        }
+        fn save_preset(
+            &self,
+            path: &Path,
+            preset: &cadence_core::presets::RackPreset,
+        ) -> anyhow::Result<()> {
+            self.0.save_preset(path, preset)
+        }
         fn discover_presets(
             &self,
             extra_dirs: &[PathBuf],
@@ -787,6 +811,32 @@ fn import_external_command_respects_dirty_confirm_guard_and_direct_action() {
         ) -> cadence_core::filter_patterns::FilterGrooveCatalog {
             self.0.load_filter_grooves(roots)
         }
+        fn load_filter_grooves_file(
+            &self,
+            path: &Path,
+        ) -> anyhow::Result<cadence_core::filter_patterns::FilterGrooveCatalog> {
+            self.0.load_filter_grooves_file(path)
+        }
+        fn save_filter_grooves_file(
+            &self,
+            path: &Path,
+            grooves: &[cadence_core::filter_patterns::FilterEnvPreset],
+        ) -> anyhow::Result<cadence_core::filter_patterns::FilterGrooveCatalog> {
+            self.0.save_filter_grooves_file(path, grooves)
+        }
+        fn load_midi_profile(
+            &self,
+            path: &Path,
+        ) -> anyhow::Result<cadence_core::midi_map::MidiProfile> {
+            self.0.load_midi_profile(path)
+        }
+        fn save_midi_profile(
+            &self,
+            path: &Path,
+            profile: &cadence_core::midi_map::MidiProfile,
+        ) -> anyhow::Result<()> {
+            self.0.save_midi_profile(path, profile)
+        }
         fn save_portable_bundle(
             &self,
             project: &Project,
@@ -795,7 +845,7 @@ fn import_external_command_respects_dirty_confirm_guard_and_direct_action() {
             library: &cadence_core::sampler::SampleLibrary,
             resolved: &std::collections::HashMap<cadence_core::rack::ModuleSampleKey, PathBuf>,
             target_dir: &Path,
-        ) -> anyhow::Result<cadence_core::bundle::BundleReport> {
+        ) -> anyhow::Result<cadence_core::store::BundleReport> {
             self.0
                 .save_portable_bundle(project, flags, asset_base, library, resolved, target_dir)
         }
@@ -808,6 +858,16 @@ fn import_external_command_respects_dirty_confirm_guard_and_direct_action() {
         ) -> anyhow::Result<Box<dyn cadence_core::take::TakeJournalSink>> {
             self.0.open_take_sink(path)
         }
+        fn load_take(
+            &self,
+            path: &Path,
+            recover: bool,
+        ) -> anyhow::Result<cadence_core::take::Take> {
+            self.0.load_take(path, recover)
+        }
+        fn save_take(&self, path: &Path, take: &cadence_core::take::Take) -> anyhow::Result<()> {
+            self.0.save_take(path, take)
+        }
         fn prune_takes_dir(&self, takes_dir: &Path, max_keep: usize) -> anyhow::Result<usize> {
             self.0.prune_takes_dir(takes_dir, max_keep)
         }
@@ -817,6 +877,9 @@ fn import_external_command_respects_dirty_confirm_guard_and_direct_action() {
             label: Option<String>,
         ) -> anyhow::Result<Arc<cadence_core::sampler::SampleData>> {
             self.0.load_sample_file(path, label)
+        }
+        fn peek_file_summary(&self, path: &Path) -> Option<cadence_app::FileMetadataSummary> {
+            self.0.peek_file_summary(path)
         }
         fn supported_import_formats(&self) -> Vec<cadence_app::ImportFormatSpec> {
             vec![cadence_app::ImportFormatSpec {

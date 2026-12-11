@@ -7,10 +7,12 @@ use cadence_core::{
 };
 
 fn app() -> App {
-    let mut a = App::new_with_library(
+    let mut a = App::with_host_io(
         Project::empty(),
+        cadence_core::mixer::LiveFlags::default(),
         "unused.json".into(),
         cadence_core::sampler::SampleLibrary::from_roots_only(&[], None),
+        crate::common::test_os_host_io(),
     )
     .unwrap();
     a.apply(Action::PlacedLane {

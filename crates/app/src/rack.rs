@@ -1246,7 +1246,7 @@ mod tests {
     use super::*;
     use crate::bounce::{BounceScope, BounceTarget};
     use crate::view::{DeckView, ModuleVisualView, RackLensVisualView};
-    use cadence_core::presets::InstrumentPreset;
+    use cadence_core::presets::RackPreset;
     use cadence_core::rack::{
         module_sample_key, DriveModule, EnvModule, FilterModule, InPort, LfoModule, LoFiModule,
         ModuleKind, NoiseModule, OutModule, PanelPin, PatchCable, RackModule, RackPatch,
@@ -1699,14 +1699,18 @@ mod tests {
     #[test]
     fn sample_browser_loads_wav_with_riff_metadata_and_auto_adds_sampler_module() {
         let dir = tempfile::tempdir().unwrap();
-        let samples_dir = dir.path().join("samples");
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let samples_dir = root.join("samples");
         std::fs::create_dir_all(&samples_dir).unwrap();
         let wav_path = samples_dir.join("pad_c3.wav");
         write_synthetic_wav_with_riff_meta(&wav_path, 1024, 48, 44, 52, 100, 400);
 
-        let proj_path = dir.path().join("demo.json");
+        let proj_path = root.join("demo.json");
         let lib = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&proj_path));
-        let mut app = App::new_with_library(Project::demo(), proj_path, lib).unwrap();
+        let io = Arc::new(crate::host_io::MemoryHostIo::new(&root));
+        io.insert_file(&wav_path, std::fs::read(&wav_path).unwrap());
+        let mut app =
+            App::with_host_io(Project::demo(), LiveFlags::default(), proj_path, lib, io).unwrap();
         // Start with a fresh Synth Rack (zero Sampler modules!).
         app.apply(Action::CreateRack {
             name: "SynthToSample".into(),
@@ -1774,24 +1778,22 @@ mod tests {
 
     #[test]
     fn preset_browser_unified_rack_categories_bare_defaults_and_zero_undo_cancel() {
-        let dir = tempfile::tempdir().unwrap();
-        let presets_dir = dir.path().join("presets");
-        std::fs::create_dir_all(&presets_dir).unwrap();
+        let io = Arc::new(crate::host_io::MemoryHostIo::new("/virtual/studio"));
+        io.insert_preset(
+            "/virtual/studio/presets/acid-modular.preset.json",
+            RackPreset::new(
+                "Acid Modular",
+                Some("Modular".into()),
+                RackPatch::acid_303(),
+            ),
+        );
+        io.insert_preset(
+            "/virtual/studio/presets/test-kit.preset.json",
+            RackPreset::new("Test Kit", Some("Kit".into()), RackPatch::default_kit()),
+        );
 
-        InstrumentPreset::new(
-            "Acid Modular",
-            Some("Modular".into()),
-            RackPatch::acid_303(),
-        )
-        .save(&presets_dir.join("acid-modular.preset.json"))
-        .unwrap();
-        InstrumentPreset::new("Test Kit", Some("Kit".into()), RackPatch::default_kit())
-            .save(&presets_dir.join("test-kit.preset.json"))
-            .unwrap();
-
-        let proj_path = dir.path().join("demo.json");
-        let lib = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&proj_path));
-        let mut app = App::new_with_library(Project::demo(), proj_path, lib).unwrap();
+        let proj_path = PathBuf::from("/virtual/studio/demo.json");
+        let mut app = App::new_with_host_io(Project::demo(), proj_path, io).unwrap();
         let rack_id = app.project().voice_racks().next().unwrap().id;
         let orig_rack = app.voice_patch(rack_id).unwrap().clone();
         app.open_rack(RackRef::Rack(rack_id)).unwrap();
@@ -1872,9 +1874,18 @@ mod tests {
     #[test]
     fn bounce_into_rack_zone_and_new_sampler_rack() {
         let dir = tempfile::tempdir().unwrap();
-        let proj_path = dir.path().join("bounce.json");
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let proj_path = root.join("bounce.json");
         let lib = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&proj_path));
-        let mut app = App::new_with_library(Project::demo(), proj_path, lib).unwrap();
+        let io = Arc::new(crate::host_io::MemoryHostIo::new(&root));
+        let mut app = App::with_host_io(
+            Project::demo(),
+            LiveFlags::default(),
+            proj_path,
+            lib,
+            Arc::clone(&io) as Arc<dyn HostIo>,
+        )
+        .unwrap();
         let rack_id = app.project().voice_racks().next().unwrap().id;
 
         // 1. Bounce into existing Rack zone (auto-adds Sampler module!)
@@ -1897,6 +1908,7 @@ mod tests {
         let req = out.bounce.expect("BounceRequest emitted");
         std::fs::create_dir_all(req.output_path.parent().unwrap()).unwrap();
         write_synthetic_wav_with_riff_meta(&req.output_path, 512, 60, 0, 127, 0, 0);
+        io.insert_file(&req.output_path, std::fs::read(&req.output_path).unwrap());
         app.complete_bounce(&req, 0.25).unwrap();
         let z0 = &app.voice_patch(rack_id).unwrap().zones[0];
         let smp_mod = z0
@@ -1924,6 +1936,7 @@ mod tests {
             .unwrap();
         let req2 = out2.bounce.expect("BounceRequest for NewSampler");
         write_synthetic_wav_with_riff_meta(&req2.output_path, 512, 60, 0, 127, 0, 0);
+        io.insert_file(&req2.output_path, std::fs::read(&req2.output_path).unwrap());
         app.complete_bounce(&req2, 0.25).unwrap();
         assert_eq!(app.project().voice_racks().count(), before_count + 1);
         let new_rack = app.project().voice_racks().last().unwrap();
@@ -2151,19 +2164,28 @@ mod tests {
     #[test]
     fn rack_zones_crud_add_picker_voice_params_root_param_and_reorder() {
         let dir = tempfile::tempdir().unwrap();
-        let samples_dir = dir.path().join("samples");
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let samples_dir = root.join("samples");
         std::fs::create_dir_all(&samples_dir).unwrap();
         let kick_wav = samples_dir.join("kick_c2.wav");
         let hat_wav = samples_dir.join("hat_f#2.wav");
         write_synthetic_wav_with_riff_meta(&kick_wav, 512, 36, 36, 36, 0, 0);
         write_synthetic_wav_with_riff_meta(&hat_wav, 512, 42, 42, 42, 0, 0);
 
-        let proj_path = dir.path().join("zones.json");
+        let proj_path = root.join("zones.json");
         let lib = cadence_core::sampler::SampleLibrary::from_roots(
             std::slice::from_ref(&samples_dir),
             Some(&proj_path),
         );
-        let mut app = App::new_with_library(Project::demo(), proj_path, lib).unwrap();
+        let io = Arc::new(crate::host_io::MemoryHostIo::new(&root));
+        io.insert_file(&kick_wav, std::fs::read(&kick_wav).unwrap());
+        io.insert_file(&hat_wav, std::fs::read(&hat_wav).unwrap());
+        io.insert_preset(
+            root.join("presets/acid-lead.preset.json"),
+            RackPreset::new("Acid Lead", Some("Synth".into()), RackPatch::acid_303()),
+        );
+        let mut app =
+            App::with_host_io(Project::demo(), LiveFlags::default(), proj_path, lib, io).unwrap();
         let rack_id = app.doc.project().voice_racks().next().unwrap().id;
         app.open_rack(RackRef::Rack(rack_id)).unwrap();
         app.set_rack_tab(RackTab::Zones);
@@ -2290,15 +2312,22 @@ mod tests {
     #[test]
     fn rack_panel_empty_pins_renames_pin_reorder_cable_repatch_resonator_hotkey_route_and_delete() {
         let dir = tempfile::tempdir().unwrap();
-        let samples_dir = dir.path().join("samples");
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let samples_dir = root.join("samples");
         std::fs::create_dir_all(&samples_dir).unwrap();
         write_synthetic_wav_with_riff_meta(&samples_dir.join("tone_a.wav"), 512, 60, 0, 127, 0, 0);
         write_synthetic_wav_with_riff_meta(&samples_dir.join("tone_b.wav"), 512, 60, 0, 127, 0, 0);
 
-        let proj_path = dir.path().join("rack_lifecycle.json");
+        let proj_path = root.join("rack_lifecycle.json");
+        let tone_a = samples_dir.join("tone_a.wav");
+        let tone_b = samples_dir.join("tone_b.wav");
         let lib =
             cadence_core::sampler::SampleLibrary::from_roots(&[samples_dir], Some(&proj_path));
-        let mut app = App::new_with_library(Project::demo(), proj_path, lib).unwrap();
+        let io = Arc::new(crate::host_io::MemoryHostIo::new(&root));
+        io.insert_file(&tone_a, std::fs::read(&tone_a).unwrap());
+        io.insert_file(&tone_b, std::fs::read(&tone_b).unwrap());
+        let mut app =
+            App::with_host_io(Project::demo(), LiveFlags::default(), proj_path, lib, io).unwrap();
 
         // 1. Blank Modular has empty panel_pins, yet pill 0 ("Rack") keeps all 5 RackParam controls accessible!
         app.apply(Action::CreateRack {

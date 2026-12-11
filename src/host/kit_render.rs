@@ -3,13 +3,11 @@
 //! a live multi-zone modular synth kit preset (`--out-synth-preset`), and/or individual
 //! 1-zone modular drum voice presets (`--out-voices-dir`).
 use anyhow::{bail, ensure, Context, Result};
-use cadence_app::load_document;
 use cadence_core::assets::load_project_samples;
 use cadence_core::dsp::extract_trimmed_voice_buffers;
-use cadence_core::filter_patterns::FilterGrooveCatalog;
 use cadence_core::mixer::{LiveFlags, Rack, RackRef, RackRole};
 use cadence_core::params::InstrumentParam;
-use cadence_core::presets::{InstrumentPreset, INSTRUMENT_PRESET_VERSION};
+use cadence_core::presets::{RackPreset, RACK_PRESET_VERSION};
 use cadence_core::rack::{drum_midi, PanelPin, RackParam, RackPatch, RackZone, MAX_PANEL_PINS};
 use cadence_core::sampler::{write_wav_with_metadata, SampleLibrary, SampleMetadata};
 use cadence_engine::audio;
@@ -287,9 +285,9 @@ fn portable_kit_locator(wav_path: &Path, preset_dir: Option<&Path>) -> Result<St
 }
 
 /// Export each active Audio channel of `opts.source_project` into any combination of:
-/// - baked 16-bit WAV samples (`out_samples`) + `[Sampler -> Out]` `InstrumentPreset` (`out_preset`)
-/// - live multi-zone modular synth kit `InstrumentPreset` (`out_synth_preset`)
-/// - individual 1-zone modular synth drum voice `InstrumentPreset`s (`out_voices_dir`)
+/// - baked 16-bit WAV samples (`out_samples`) + `[Sampler -> Out]` `RackPreset` (`out_preset`)
+/// - live multi-zone modular synth kit `RackPreset` (`out_synth_preset`)
+/// - individual 1-zone modular synth drum voice `RackPreset`s (`out_voices_dir`)
 pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
     ensure!(
         opts.out_samples.is_some() == opts.out_preset.is_some(),
@@ -302,7 +300,7 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
         "--render-kit requires at least one output: --out-samples + --out-preset, --out-synth-preset, or --out-voices-dir"
     );
 
-    let (project, base_flags) = load_document(opts.source_project)?;
+    let (project, base_flags) = cadence_formats::project::load_document(opts.source_project)?;
     project.validate()?;
 
     let voice_racks: Vec<_> = project
@@ -371,7 +369,11 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
         let mut library = if opts.sample_roots_only {
             SampleLibrary::from_roots_only(opts.extra_sample_dirs, Some(opts.source_project))
         } else {
-            SampleLibrary::discover(opts.extra_sample_dirs, Some(opts.source_project))
+            SampleLibrary::discover_with_config(
+                opts.extra_sample_dirs,
+                Some(opts.source_project),
+                &cadence_formats::config::load_user_config_default(),
+            )
         };
         let groove_roots: Vec<PathBuf> = opts
             .source_project
@@ -379,7 +381,9 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
             .filter(|p| !p.as_os_str().is_empty())
             .map(|p| vec![p.to_path_buf(), p.join("presets")])
             .unwrap_or_default();
-        let grooves = FilterGrooveCatalog::load_from_roots(&groove_roots).compiled_bank();
+        let grooves =
+            cadence_formats::filter_grooves::load_filter_grooves_from_roots(&groove_roots)
+                .compiled_bank();
         let full_score = project.compile_with_grooves(&base_flags, &[], grooves.clone())?;
         let loaded_samples = load_project_samples(&full_score, &mut library);
         if !loaded_samples.issues.is_empty() {
@@ -479,13 +483,13 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
             panel_pins: Vec::new(),
         };
         patch.validate()?;
-        let preset = InstrumentPreset {
-            version: INSTRUMENT_PRESET_VERSION,
+        let preset = RackPreset {
+            version: RACK_PRESET_VERSION,
             name: kit_name.clone(),
             category: Some("Kit".into()),
             patch,
         };
-        preset.save(out_preset)?;
+        cadence_formats::presets::save_preset(out_preset, &preset)?;
         preset_path = Some(out_preset.to_path_buf());
     }
 
@@ -501,7 +505,9 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
             .filter(|p| !p.as_os_str().is_empty())
             .map(|p| vec![p.to_path_buf(), p.join("presets")])
             .unwrap_or_default();
-        let grooves = FilterGrooveCatalog::load_from_roots(&groove_roots).compiled_bank();
+        let grooves =
+            cadence_formats::filter_grooves::load_filter_grooves_from_roots(&groove_roots)
+                .compiled_bank();
         let reference_score = project.compile_with_grooves(&LiveFlags::default(), &[], grooves)?;
         let mut resolved_voices = Vec::with_capacity(voice_racks.len());
         for (rack, &(midi, choke_group)) in voice_racks.iter().zip(mappings.iter()) {
@@ -607,13 +613,13 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
             synth_zone_count = patch.zones.len();
             synth_pin_count = patch.panel_pins.len();
 
-            let preset = InstrumentPreset {
-                version: INSTRUMENT_PRESET_VERSION,
+            let preset = RackPreset {
+                version: RACK_PRESET_VERSION,
                 name: synth_kit_name.clone(),
                 category: Some("Kit".into()),
                 patch,
             };
-            preset.save(out_synth_preset)?;
+            cadence_formats::presets::save_preset(out_synth_preset, &preset)?;
             synth_preset_path = Some(out_synth_preset.to_path_buf());
         }
 
@@ -677,13 +683,13 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
                 let cables = voice_rack.zones[0].cables.len();
                 let pins = voice_rack.panel_pins.len();
 
-                let preset = InstrumentPreset {
-                    version: INSTRUMENT_PRESET_VERSION,
+                let preset = RackPreset {
+                    version: RACK_PRESET_VERSION,
                     name: preset_name.clone(),
                     category: Some("Drum".into()),
                     patch: voice_rack,
                 };
-                preset.save(&voice_path)?;
+                cadence_formats::presets::save_preset(&voice_path, &preset)?;
                 voice_presets.push(ExportedVoicePreset {
                     index: idx + 1,
                     name: preset_name,

@@ -98,7 +98,7 @@ cargo run --release -- \
   --sample-rate 48000
 ```
 
-Each Audio channel in the source project is rendered, trimmed cleanly, measured (duration, peak, DC offset), written as a WAV with embedded RIFF `inst` + `smpl` metadata into `--out-samples`, and wired into a ready-to-load `InstrumentPreset` JSON (`category: "Kit"`, 1-based `RackZone` pads with `[Sampler -> Out]`) at `--out-preset`. Passing optional `--out-synth-preset` also writes the matching synthesized multi-zone Rack kit, and `--out-voices-dir` exports each individual drum voice as a standalone 1-zone preset.
+Each Audio channel in the source project is rendered, trimmed cleanly, measured (duration, peak, DC offset), written as a WAV with embedded RIFF `inst` + `smpl` metadata into `--out-samples`, and wired into a ready-to-load `RackPreset` JSON (`category: "Kit"`, 1-based `RackZone` pads with `[Sampler -> Out]`) at `--out-preset`. Passing optional `--out-synth-preset` also writes the matching synthesized multi-zone Rack kit, and `--out-voices-dir` exports each individual drum voice as a standalone 1-zone preset.
 
 ---
 

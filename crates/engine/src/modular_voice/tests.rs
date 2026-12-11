@@ -29,7 +29,7 @@ fn spec<'a>(
     bpm: f64,
 ) -> ZoneTriggerSpec<'a> {
     ZoneTriggerSpec {
-        inst_id: 1,
+        rack_id: 1,
         zone,
         graph,
         sample_rate,
@@ -557,8 +557,8 @@ fn post_filter_noise_bypasses_lowpass_and_outlives_tonal_envelope_and_pink_tilts
 fn sampler_in_rack_supports_pitch_cv_filter_and_trig_in_retrigger() {
     let sr = 24_000.0;
     let sample = synthetic_sample(4800, sr as u32, 220.0);
-    let inst_id = 7u64;
-    let key = module_sample_key(inst_id, 1, 1);
+    let rack_id = 7u64;
+    let key = module_sample_key(rack_id, 1, 1);
     let bank: SampleBank = vec![(key, Arc::clone(&sample))];
 
     // 1. Sampler with +12 st PitchCv from HoldDecay Env -> shifts 220 Hz sample up to 440 Hz!
@@ -606,7 +606,7 @@ fn sampler_in_rack_supports_pitch_cv_filter_and_trig_in_retrigger() {
     let g = compile_zone_graph(&pitched_zone).unwrap();
     let mut voice = ModularVoice::new_boxed(
         &ZoneTriggerSpec {
-            inst_id,
+            rack_id,
             ..spec(&pitched_zone, &g, sr, 120.0)
         },
         start(60, None),
@@ -670,7 +670,7 @@ fn sampler_in_rack_supports_pitch_cv_filter_and_trig_in_retrigger() {
     let gt = compile_zone_graph(&trig_zone).unwrap();
     let mut vt = ModularVoice::new_boxed(
         &ZoneTriggerSpec {
-            inst_id,
+            rack_id,
             ..spec(&trig_zone, &gt, sr, 120.0)
         },
         start(60, None),

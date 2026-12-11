@@ -586,7 +586,7 @@ fn action_new_honors_user_config_defaults_clears_overlays_and_supports_kit_place
 
     // 1. `Action::New` clears open FileHub overlay and applies `config.default_bpm` / `default_root_midi`.
     let mut a = demo_app();
-    a.set_preset_catalog(cadence_core::presets::PresetCatalog::from_roots(&[
+    a.set_preset_catalog(cadence_formats::presets::discover_from_roots(&[
         crate::common::repo_root().join("presets"),
     ]));
     *a.config_mut() = UserConfig {

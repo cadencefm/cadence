@@ -95,7 +95,7 @@ fn quantized_audio_recording_lands_24bit_wav_sampler_placement_audibly_and_undoe
     project.bars = 4;
 
     let lib = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&project_path));
-    let mut app = App::new_with_library(project, project_path, lib).unwrap();
+    let mut app = crate::common::app_with_os_io(project, project_path, lib);
     let mut engine =
         AudioRuntime::start_with_samples(app.audio_project().clone(), app.sample_bank(), true)
             .unwrap();
@@ -310,7 +310,7 @@ fn free_time_count_in_rack_zone_and_record_workflow_dialog_all_work() {
     project.bars = 4;
 
     let lib = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&project_path));
-    let mut app = App::new_with_library(project, project_path, lib).unwrap();
+    let mut app = crate::common::app_with_os_io(project, project_path, lib);
     let mut engine =
         AudioRuntime::start_with_samples(app.audio_project().clone(), app.sample_bank(), true)
             .unwrap();
@@ -499,7 +499,7 @@ fn stopped_transport_recording_preserves_active_loop_region_across_quantized_and
     project.bars = 4;
 
     let lib = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&project_path));
-    let mut app = App::new_with_library(project, project_path, lib).unwrap();
+    let mut app = crate::common::app_with_os_io(project, project_path, lib);
     let mut engine =
         AudioRuntime::start_with_samples(app.audio_project().clone(), app.sample_bank(), true)
             .unwrap();

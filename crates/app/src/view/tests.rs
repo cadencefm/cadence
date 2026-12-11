@@ -264,7 +264,7 @@ fn palette_quit_overlay_resume_and_window_state_persistence() {
     assert!(save_quit_out.quit, "`s` in dirty quit prompt saves & quits");
     assert!(!win_app.dirty());
     assert!(
-        mem_io.read_file("win_test.json").is_some(),
+        mem_io.saved_document("win_test.json").is_some(),
         "saved project must exist on disk/io after save & quit"
     );
 }

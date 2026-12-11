@@ -3098,23 +3098,20 @@ fn a_live_value_is_heard_in_place_of_the_curve_until_it_is_released() {
 #[test]
 fn a_take_replays_live_values_on_the_steps_they_were_set_and_released() {
     use crate::live::Performance;
-    use crate::take::{Take, TakeChange, TakeJournal};
+    use crate::take::{TakeChange, TakeJournal};
     let p = Project::demo();
     let target = p.modulations[0].target;
     let flags = LiveFlags::default();
     let driven = demo_gain_curve(&Performance::new(&p).compile(&p, &flags, None).unwrap());
 
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("ridden.take.jsonl");
-    let mut journal = TakeJournal::open(Some(path.clone()), &p, &flags, &[], 0, None).unwrap();
+    let mut journal = TakeJournal::open_with_sink(None, None, &p, &flags, &[], 0, None).unwrap();
     let mut live = Performance::new(&p);
     live.next_step = 16;
     journal.record(&[live.set_live_value(target, Some(0.4), "ride".into())]);
     live.next_step = 32;
     journal.record(&[live.set_live_value(target, None, "release".into())]);
-    journal.seal(64).unwrap().unwrap();
+    let take = journal.seal(64).unwrap().unwrap();
 
-    let take = Take::load(&path).unwrap();
     assert_eq!(
         take.events[0].change,
         TakeChange::LiveValue {
@@ -3122,8 +3119,6 @@ fn a_take_replays_live_values_on_the_steps_they_were_set_and_released() {
             value: Some(0.4)
         }
     );
-    let text = std::fs::read_to_string(&path).unwrap();
-    assert!(text.contains("\"op\":\"live_value\""), "{text}");
 
     let scores = take.compile(0).unwrap();
     let replayed = demo_gain_curve(&scores[0].1);

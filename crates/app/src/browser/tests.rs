@@ -4,9 +4,10 @@ use std::time::{Duration, Instant};
 
 fn fixture() -> (tempfile::TempDir, App) {
     let folder = tempfile::tempdir().unwrap();
-    let path = folder.path().join("tone.wav");
+    let root = std::fs::canonicalize(folder.path()).unwrap();
+    let path = root.join("tone.wav");
     let mut wave = hound::WavWriter::create(
-        path,
+        &path,
         hound::WavSpec {
             channels: 1,
             sample_rate: 8_000,
@@ -19,9 +20,18 @@ fn fixture() -> (tempfile::TempDir, App) {
         wave.write_sample(1_000_i16).unwrap();
     }
     wave.finalize().unwrap();
-    let project = folder.path().join("project.json");
-    let library = SampleLibrary::from_roots_only(&[folder.path().into()], Some(&project));
-    let app = App::new_with_library(Project::empty(), project, library).unwrap();
+    let project = root.join("project.json");
+    let library = SampleLibrary::from_roots_only(std::slice::from_ref(&root), Some(&project));
+    let io = Arc::new(crate::host_io::MemoryHostIo::new(&root));
+    io.insert_file(&path, std::fs::read(&path).unwrap());
+    let app = App::with_host_io(
+        Project::empty(),
+        cadence_core::mixer::LiveFlags::default(),
+        project,
+        library,
+        io,
+    )
+    .unwrap();
     (folder, app)
 }
 

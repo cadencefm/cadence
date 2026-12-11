@@ -3,7 +3,7 @@ use crate::common::{
 };
 use cadence_app::view::DeckView;
 use cadence_app::workflow::SoundChoice;
-use cadence_app::{Action, App, DeckKind};
+use cadence_app::{Action, DeckKind};
 use cadence_core::dsp::LivePeakRecorder;
 use cadence_core::material::Project;
 use cadence_core::mixer::RackRole;
@@ -83,7 +83,7 @@ fn gpu_renders_sample_waveform_deck_dark_light_zoomed_and_empty() {
         write_visual_break_wav(&wav_path);
 
         let lib = SampleLibrary::from_roots_only(&[tmp.path().join("samples")], Some(&save_path));
-        let mut app = App::new_with_library(Project::demo(), save_path, lib).unwrap();
+        let mut app = crate::common::app_with_sample_library(Project::demo(), save_path, lib);
         app.apply(Action::CreateRack {
             name: "BreakLoop".into(),
             role: RackRole::Voice,
@@ -200,7 +200,7 @@ fn gpu_renders_sample_deck_live_recording_monitor_and_offline_edit_picker() {
         write_visual_break_wav(&wav_path);
 
         let lib = SampleLibrary::from_roots_only(&[tmp.path().join("samples")], Some(&save_path));
-        let mut app = App::new_with_library(Project::demo(), save_path, lib).unwrap();
+        let mut app = crate::common::app_with_sample_library(Project::demo(), save_path, lib);
         app.config_mut().audio_input_device = Some("Focusrite Scarlett 4i4".into());
         app.config_mut().audio_input_monitor = InputMonitorMode::Auto;
         app.apply(Action::CreateRack {

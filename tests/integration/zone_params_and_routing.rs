@@ -331,7 +331,7 @@ fn zone_params_commands_macros_mods_plocks_midi_pruning_and_audio_diffs() {
     let project = build_hybrid_kit_project(sample_rel);
     let save_path = dir.path().join("project.json");
     let lib = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&save_path));
-    let mut app = App::new_with_library(project, save_path, lib).unwrap();
+    let mut app = crate::common::app_with_os_io(project, save_path, lib);
     assert!(app.ready(), "synthetic zone sample must load cleanly");
 
     // 1. Typed `Action::SetParam` addresses zone & module parameters directly.
@@ -989,7 +989,7 @@ fn group_to_group_routing_ui_cycler_cycle_rejection_graph_and_stems() {
     let p = Project::demo();
     let proj_path = dir.path().join("project.json");
     let lib = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&proj_path));
-    let mut app = App::new_with_library(p, proj_path, lib).unwrap();
+    let mut app = crate::common::app_with_os_io(p, proj_path, lib);
 
     // Create two Bus racks: SubBus and MasterBus.
     app.apply(Action::CreateRack {

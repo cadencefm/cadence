@@ -57,7 +57,7 @@ pub struct BounceRequest {
     pub relative_path: String,
     /// Absolute disk path where the host writes the stereo WAV.
     pub output_path: PathBuf,
-    pub instrument_name: String,
+    pub rack_name: String,
     pub create_lane: bool,
 }
 
@@ -69,7 +69,7 @@ pub(crate) struct SampleLandingSpec {
     pub target: BounceTarget,
     pub relative_path: String,
     pub output_path: PathBuf,
-    pub instrument_name: String,
+    pub rack_name: String,
     pub steps: u64,
     pub create_lane: bool,
     /// When `Some(start_step)`, places the created trigger `Node` on the new lane at
@@ -296,10 +296,10 @@ impl App {
     pub(crate) fn unique_sample_paths(
         &self,
         subdir: &str,
-        instrument_name: &str,
+        rack_name: &str,
         fallback_slug: &str,
     ) -> (String, PathBuf) {
-        let slug = crate::slugify(instrument_name, fallback_slug, Some(48));
+        let slug = crate::slugify(rack_name, fallback_slug, Some(48));
         let base = self.doc.asset_base();
         let project = self.doc.project();
         for suffix in 0usize..10_000 {
@@ -574,7 +574,7 @@ impl App {
             .map(|n| n.trim().to_string())
             .filter(|n| !n.is_empty())
             .unwrap_or(default_name);
-        let (instrument_name, file_slug_base) = match &target {
+        let (rack_name, file_slug_base) = match &target {
             BounceTarget::NewSampler => {
                 let base = if requested_name.trim().is_empty() {
                     "Bounce"
@@ -619,10 +619,10 @@ impl App {
             sample_rate: self.effective_audio_sample_rate(0),
             relative_path: relative_path.clone(),
             output_path,
-            instrument_name: instrument_name.clone(),
+            rack_name: rack_name.clone(),
             create_lane,
         };
-        self.status = format!("Bouncing {instrument_name} → {relative_path}…");
+        self.status = format!("Bouncing {rack_name} → {relative_path}…");
         Ok(Outcome {
             bounce: Some(request),
             ..Outcome::default()
@@ -640,18 +640,18 @@ impl App {
         let status_summary = match &request.target {
             BounceTarget::RackZone { .. } => format!(
                 "Bounced → {} ({}, {duration_sec:.2}s)",
-                request.instrument_name, request.relative_path
+                request.rack_name, request.relative_path
             ),
             BounceTarget::NewSampler => format!(
                 "Bounced {} → {} ({duration_sec:.2}s)",
-                request.instrument_name, request.relative_path
+                request.rack_name, request.relative_path
             ),
         };
         self.land_recorded_sample(SampleLandingSpec {
             target: request.target.clone(),
             relative_path: request.relative_path.clone(),
             output_path: request.output_path.clone(),
-            instrument_name: request.instrument_name.clone(),
+            rack_name: request.rack_name.clone(),
             steps: request.steps,
             create_lane: request.create_lane,
             place_in_arrange_at: None,
@@ -840,7 +840,7 @@ impl App {
         }
 
         edits.push(Edit::CreateRack {
-            rack: Rack::voice(rack_id, spec.instrument_name.clone(), voice),
+            rack: Rack::voice(rack_id, spec.rack_name.clone(), voice),
         });
 
         let mut created_node: Option<Id> = None;
@@ -859,7 +859,7 @@ impl App {
             edits.push(Edit::PutNode {
                 node: Node::named(
                     node_id,
-                    format!("{} Trig", spec.instrument_name),
+                    format!("{} Trig", spec.rack_name),
                     NodeBody::Notes {
                         length_steps,
                         events: vec![trig],
@@ -889,7 +889,7 @@ impl App {
             edits.push(Edit::PutLane {
                 lane: Lane {
                     id: lane_id,
-                    name: spec.instrument_name.clone(),
+                    name: spec.rack_name.clone(),
                     rack: rack_id,
                     voice: VoiceSlots::default(),
                     launch: vec![launch_entry],

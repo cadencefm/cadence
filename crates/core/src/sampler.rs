@@ -1166,11 +1166,6 @@ pub fn bundled_demo_project_path() -> PathBuf {
 }
 
 impl SampleLibrary {
-    pub fn discover(extra_dirs: &[PathBuf], project_path: Option<&Path>) -> Self {
-        let user_cfg = crate::config::UserConfig::load_default();
-        Self::discover_with_config(extra_dirs, project_path, &user_cfg)
-    }
-
     pub fn discover_with_config(
         extra_dirs: &[PathBuf],
         project_path: Option<&Path>,

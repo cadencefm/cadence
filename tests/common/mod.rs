@@ -1,7 +1,22 @@
 #![allow(dead_code)]
 
+use cadence_app::App;
+use cadence_core::material::Project;
+use cadence_core::mixer::LiveFlags;
 use cadence_core::sampler::SampleLibrary;
 use std::path::{Path, PathBuf};
+
+/// Construct a disk-backed [`App`] wired to [`cadence::host::FormatsHostIo::default_os`].
+pub fn app_with_os_io(project: Project, save_path: PathBuf, library: SampleLibrary) -> App {
+    App::with_host_io(
+        project,
+        LiveFlags::default(),
+        save_path,
+        library,
+        cadence::host::FormatsHostIo::default_os(),
+    )
+    .expect("init App with FormatsHostIo")
+}
 
 /// Workspace root directory (`CARGO_MANIFEST_DIR`).
 pub fn repo_root() -> PathBuf {

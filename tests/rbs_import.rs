@@ -4,7 +4,6 @@ use cadence_core::assets::load_project_samples;
 use cadence_core::material::{Edit, LiveFlags, NodeBody, Project, TransformOp, MAX_BARS};
 use cadence_core::mixer::{EffectParam, OutParam, RackRef, RackRole};
 use cadence_core::params::{ParamRef, RackParam, ZoneParam};
-use cadence_core::presets::PresetCatalog;
 use cadence_core::rack::{drum_midi, FilterMode, ModuleKind, ModuleParam};
 use cadence_core::runtime::SampleBank;
 use cadence_core::score::ScoreWindow;
@@ -2636,7 +2635,10 @@ fn shipped_multi_vco_drum_kits_automate_all_zone_vcos_and_zero_static_echo_pan()
         kits_dir.join("tr-909.json"),
     )
     .unwrap();
-    let catalog = PresetCatalog::from_roots(&[tmp.path().to_path_buf(), "presets".into()]);
+    let catalog = cadence_formats::presets::discover_from_roots(&[
+        tmp.path().to_path_buf(),
+        "presets".into(),
+    ]);
 
     let (proj, _) =
         import_rbs_bytes_with_presets(&rbs.build("MultiVcoDrums"), "MultiVcoDrums", &catalog)

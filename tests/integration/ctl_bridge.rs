@@ -12,15 +12,14 @@ use cadence::host::protocol::{
 };
 use cadence::host::HeadlessOutcomeHooks;
 use cadence_app::{
-    load_project, load_project_with_io, workflow::SoundChoice, Action, App, ExportMode,
-    ExportRequest, FileDialogRequest, FileHubTab, HostIo, MemoryHostIo, MidiConnectRequest,
-    Outcome,
+    load_project_with_io, workflow::SoundChoice, Action, App, ExportMode, ExportRequest,
+    FileDialogRequest, FileHubTab, HostIo, MemoryHostIo, MidiConnectRequest, Outcome,
 };
 use cadence_core::material::{Lane, Node, NodeBody, Placement, Project};
-use cadence_core::midi_map::{MidiFeedback, MidiProfile};
+use cadence_core::midi_map::MidiFeedback;
 use cadence_core::mixer::{CompressorPatch, EffectDevice, EffectKind, Rack, RackRef, RackRole};
 use cadence_core::music::{EndRule, NoteEvent, Pitch};
-use cadence_core::presets::{InstrumentPreset, INSTRUMENT_PRESET_VERSION};
+use cadence_core::presets::RACK_PRESET_VERSION;
 use cadence_core::rack::{ModuleKind, RackPatch};
 use cadence_engine::audio::AudioRuntime;
 use serde_json::{json, Value};
@@ -137,10 +136,11 @@ fn app_runs_100_percent_in_memory_via_memory_host_io() {
     let rbs_path = Path::new("/virtual/studio/acid.rbs");
     io.insert_file(rbs_path, minimal_rbs_bytes());
 
+    let wrapped = cadence::host::FormatsHostIo::wrap(Arc::clone(&io) as Arc<dyn HostIo>);
     let mut app = App::new_with_host_io(
         Project::demo(),
         "/virtual/studio/session.json".into(),
-        cadence::host::FormatsHostIo::wrap(Arc::clone(&io) as Arc<dyn HostIo>),
+        Arc::clone(&wrapped),
     )
     .unwrap();
 
@@ -153,10 +153,10 @@ fn app_runs_100_percent_in_memory_via_memory_host_io() {
     assert!(io.read_file("/virtual/studio/saved.json").is_some());
 
     let reloaded =
-        load_project_with_io(io.as_ref(), Path::new("/virtual/studio/saved.json")).unwrap();
+        load_project_with_io(wrapped.as_ref(), Path::new("/virtual/studio/saved.json")).unwrap();
     assert_eq!(reloaded.bpm, 140.0);
 
-    // Save & load InstrumentPreset purely in memory.
+    // Save & load RackPreset purely in memory.
     let preset_path = Path::new("/virtual/studio/lead.preset.json");
     let rack_id = app.project().voice_racks().next().unwrap().id;
     app.apply(Action::SavePreset {
@@ -167,8 +167,8 @@ fn app_runs_100_percent_in_memory_via_memory_host_io() {
     let preset_bytes = io
         .read_file(preset_path)
         .expect("preset saved into MemoryHostIo");
-    let parsed_preset = InstrumentPreset::from_json_bytes(&preset_bytes).unwrap();
-    assert_eq!(parsed_preset.version, INSTRUMENT_PRESET_VERSION);
+    let parsed_preset = cadence_formats::presets::parse_preset_json(&preset_bytes).unwrap();
+    assert_eq!(parsed_preset.version, RACK_PRESET_VERSION);
 
     // Save & load MIDI profile purely in memory.
     let midi_path = Path::new("/virtual/studio/controller.midi.json");
@@ -182,7 +182,7 @@ fn app_runs_100_percent_in_memory_via_memory_host_io() {
     let midi_bytes = io
         .read_file(midi_path)
         .expect("midi profile saved into MemoryHostIo");
-    let parsed_midi = MidiProfile::from_json_bytes(&midi_bytes).unwrap();
+    let parsed_midi = cadence_formats::midi_profile::parse_midi_profile_json(&midi_bytes).unwrap();
     assert!(!parsed_midi.name.is_empty());
     app.apply_file_dialog_result(FileDialogRequest::ImportAsset, midi_path.to_path_buf())
         .unwrap();
@@ -452,8 +452,7 @@ fn headless_script_executes_bounce_and_export_wav_without_audio_runtime() {
 
     let (proj, _) = build_loud_synth_project();
     let lib = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&proj_path));
-    App::new_with_library(proj, proj_path.clone(), lib)
-        .unwrap()
+    crate::common::app_with_os_io(proj, proj_path.clone(), lib)
         .save_project(&proj_path)
         .unwrap();
 
@@ -507,7 +506,7 @@ fn headless_script_executes_bounce_and_export_wav_without_audio_runtime() {
         .any(|s| s.unwrap().unsigned_abs() > 500));
 
     // Bounced WAV & new Sampler Voice Rack must be present in saved project!
-    let after = load_project(&out_proj).unwrap();
+    let after = cadence_formats::project::load_project(&out_proj).unwrap();
     assert_eq!(after.bpm, 134.0);
     let bounced_rack = after
         .voice_racks()
@@ -538,7 +537,7 @@ fn headless_script_executes_bounce_and_export_wav_without_audio_runtime() {
     let stems_dir = dir.path().join("headless_stems");
     let stem_lib = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&proj_path));
     let mut stem_app =
-        App::new_with_library(build_loud_synth_project().0, proj_path, stem_lib).unwrap();
+        crate::common::app_with_os_io(build_loud_synth_project().0, proj_path, stem_lib);
     let stem_outcome = Outcome {
         export: Some(ExportRequest {
             path: stems_dir.clone(),
@@ -603,7 +602,7 @@ fn cli_rejects_flag_conflicts_standalone_output_and_handles_project_rbs_batch() 
             "--project foo.rbs --output bar.json must succeed in batch mode: {}",
             String::from_utf8_lossy(&out.stderr)
         );
-        let converted = load_project(&json_path).unwrap();
+        let converted = cadence_formats::project::load_project(&json_path).unwrap();
         assert_eq!(converted.title, "Synthetic RBS Test");
         assert_eq!(converted.voice_rack_count(), 4);
     }
@@ -661,7 +660,7 @@ fn live_unix_ctl_socket_and_cli_client_roundtrip_state_meters_action_undo_and_li
     let host_wake = Arc::clone(&wake_pair);
     let host_thread = std::thread::spawn(move || {
         let lib = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&live_proj_path));
-        let mut app = App::new_with_library(project, live_proj_path, lib).unwrap();
+        let mut app = crate::common::app_with_os_io(project, live_proj_path, lib);
         let mut engine =
             AudioRuntime::start_with_samples(app.audio_project().clone(), app.sample_bank(), true)
                 .unwrap();

@@ -10,8 +10,7 @@ use crate::preview_browser::{FilterListKeyOutcome, FilterListState, PreviewSessi
 use cadence_core::dsp::RhythmicEnv;
 use cadence_core::filter_patterns::{
     format_groove_name_with_id, next_available_id, strip_groove_id_prefix, upsert_groove,
-    CompiledFilterPattern, FilterEnvPreset, FilterGrooveCatalog, FILTER_ENV_PATTERN_COUNT,
-    MAX_FILTER_GROOVES_BYTES,
+    CompiledFilterPattern, FilterEnvPreset, FILTER_ENV_PATTERN_COUNT,
 };
 use cadence_core::mixer::EffectKind;
 
@@ -677,12 +676,7 @@ impl App {
     fn load_grooves_for_save_base(&self) -> Result<Vec<FilterEnvPreset>> {
         let bank_path = self.filter_groove_bank_save_path();
         if self.io.is_file(&bank_path) {
-            let bytes = self
-                .io
-                .read_bounded(&bank_path, MAX_FILTER_GROOVES_BYTES)
-                .with_context(|| format!("Reading {}", bank_path.display()))?;
-            let cat = FilterGrooveCatalog::parse_bytes(&bytes)
-                .with_context(|| format!("Parsing {}", bank_path.display()))?;
+            let cat = self.io.load_filter_grooves_file(&bank_path)?;
             Ok(cat.grooves().to_vec())
         } else {
             Ok(self.assets.filter_grooves.grooves().to_vec())
@@ -733,9 +727,7 @@ impl App {
         let (target_id, preset, grooves, replacing) =
             self.plan_save_filter_groove(compiled, raw_name)?;
         let bank_path = self.filter_groove_bank_save_path();
-        let bytes = FilterGrooveCatalog::serialize_grooves(&grooves)?;
-        self.io
-            .write_atomic(&bank_path, MAX_FILTER_GROOVES_BYTES, &bytes)?;
+        self.io.save_filter_grooves_file(&bank_path, &grooves)?;
 
         // Reload active catalog via HostIo (prioritizing `<asset_base>/presets`) and refresh RT bank!
         let roots = self.filter_groove_search_roots();
@@ -803,13 +795,7 @@ impl App {
     /// Finder Import, and `Action::LoadGrooveBank`) and immediately refresh the live RT bank.
     pub(crate) fn load_filter_groove_bank_from_path(&mut self, path: &Path) -> Result<Outcome> {
         let resolved = self.resolve_groove_bank_path(path);
-        let bytes = self
-            .io
-            .read_bounded(&resolved, MAX_FILTER_GROOVES_BYTES)
-            .with_context(|| format!("Reading Filter Groove Bank {}", resolved.display()))?;
-        let catalog = FilterGrooveCatalog::parse_bytes(&bytes)
-            .with_context(|| format!("Parsing Filter Groove Bank {}", resolved.display()))?
-            .with_source_path(resolved.clone());
+        let catalog = self.io.load_filter_grooves_file(&resolved)?;
         let count = catalog.len();
         let label = resolved
             .file_name()

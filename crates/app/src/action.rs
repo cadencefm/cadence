@@ -235,7 +235,7 @@ pub enum Action {
         #[serde(default)]
         voice: Option<VoiceSlots>,
     },
-    /// Create a `Notes` node, optional instrument/channel, lane, and placement in one transaction.
+    /// Create a `Notes` node, optional Voice Rack, lane, and placement in one transaction.
     PlacedLane {
         name: String,
         sound: PlacedSound,

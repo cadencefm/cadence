@@ -16,9 +16,8 @@ use cadence_core::assets::load_project_samples;
 use cadence_core::dsp::lin_to_db_f64;
 use cadence_core::macros::{MacroBinding, MacroControl};
 use cadence_core::material::{
-    write_document_json, ArpMode, Id, Lane, Launchable, LiveFlags, LiveTiming, Modulation, Node,
-    NodeBody, Placement, Project, Section, SectionInstance, TransformOp, ValuePoint, ValueUnit,
-    VoiceSlots, VERSION,
+    ArpMode, Id, Lane, Launchable, LiveFlags, LiveTiming, Modulation, Node, NodeBody, Placement,
+    Project, Section, SectionInstance, TransformOp, ValuePoint, ValueUnit, VoiceSlots, VERSION,
 };
 use cadence_core::mixer::{
     channel_gain_to_norm, ChorusPatch, CompressorPatch, DelayPatch, DriveMode, DrivePatch,
@@ -35,6 +34,7 @@ use cadence_core::rack::{
 };
 use cadence_core::sampler::SampleLibrary;
 use cadence_engine::audio::render_schedule_pcm;
+use cadence_formats::project::write_document_json;
 use std::path::PathBuf;
 
 // Stable module IDs referenced by Project Macros.

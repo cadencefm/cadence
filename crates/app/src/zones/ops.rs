@@ -2,7 +2,7 @@
 use super::{compact_text, format_midi_note};
 use crate::*;
 use cadence_core::music::note_name;
-use cadence_core::presets::InstrumentPreset;
+use cadence_core::presets::RackPreset;
 use cadence_core::rack::{
     ModuleKind, PitchTracking, RackPatch, RackTemplate, RackZone, TriggerMode, MAX_ZONES,
 };
@@ -518,7 +518,7 @@ impl App {
     ) -> Result<Outcome> {
         let id = self.resolve_voice_rack_id(rack_opt)?;
         let preset = match preset_spec.trim().to_ascii_lowercase().as_str() {
-            "blank" | "empty" => InstrumentPreset::bare_default(RackTemplate::Sampler),
+            "blank" | "empty" => RackPreset::bare_default(RackTemplate::Sampler),
             _ => self.resolve_instrument_preset(preset_spec)?,
         };
         let preset_name = preset.name.clone();

@@ -761,7 +761,7 @@ fn run_native_file_dialog(req: &FileDialogRequest) -> Option<PathBuf> {
         FileDialogRequest::SaveBundleDir => rfd::FileDialog::new()
             .set_title("Choose Folder for Portable Project Bundle")
             .pick_folder(),
-        FileDialogRequest::SaveInstrumentPreset { default_name } => rfd::FileDialog::new()
+        FileDialogRequest::SaveRackPreset { default_name } => rfd::FileDialog::new()
             .set_title("Save Instrument Preset As")
             .set_file_name(default_name)
             .add_filter("Cadence Instrument Preset", &["json"])

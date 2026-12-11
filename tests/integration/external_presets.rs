@@ -1,4 +1,4 @@
-//! Integration tests for external `InstrumentPreset` & `PresetCatalog` discovery,
+//! Integration tests for external `RackPreset` & `PresetCatalog` discovery,
 //! unified Rack preset loading, zone presets, Filter Groove bank browsing/forking/saving,
 //! missing-asset resilience, and factory kit audio integrity.
 use crate::common;
@@ -10,12 +10,12 @@ use cadence_app::{
 };
 use cadence_core::{
     assets::load_project_samples,
-    filter_patterns::{CompiledFilterPattern, FilterGrooveCatalog},
+    filter_patterns::CompiledFilterPattern,
     material::{Edit, Lane, Node, NodeBody, Placement, Project},
     mixer::{Rack, RackRef, RackRole},
     music::NoteEvent,
     params::{ParamRef, ZoneParam},
-    presets::{InstrumentPreset, PresetCatalog},
+    presets::{PresetCatalog, RackPreset},
     rack::{drum_midi, ModuleKind, RackPatch, RackTemplate},
     sampler::{load_sample_file, SampleLibrary},
 };
@@ -146,9 +146,11 @@ fn empty_preset_dirs_and_missing_samples_never_crash_and_surface_clear_notices()
     if let Some((_, _, smp)) = ghost_rack.sampler_modules_mut().next() {
         smp.path = Some("factory-samples/deleted/ghost.wav".into());
     }
-    InstrumentPreset::new("GhostPad", Some("Pad".into()), ghost_rack)
-        .save(&missing_preset)
-        .unwrap();
+    cadence_formats::presets::save_preset(
+        &missing_preset,
+        &RackPreset::new("GhostPad", Some("Pad".into()), ghost_rack),
+    )
+    .unwrap();
     app.apply(Action::LoadPreset {
         rack: bare_sampler_id,
         preset: missing_preset.display().to_string(),
@@ -162,7 +164,9 @@ fn empty_preset_dirs_and_missing_samples_never_crash_and_surface_clear_notices()
     );
 
     // 4. Missing filter_grooves.json falls back cleanly to a valid neutral 1-step pulse!
-    let missing_grooves = FilterGrooveCatalog::load_from_roots(&[dir.path().to_path_buf()]);
+    let missing_grooves = cadence_formats::filter_grooves::load_filter_grooves_from_roots(&[dir
+        .path()
+        .to_path_buf()]);
     assert!(missing_grooves.is_empty());
     assert_eq!(
         missing_grooves.compiled(17),
@@ -241,7 +245,7 @@ fn unified_instrument_preset_save_load_and_zone_preset() {
     .unwrap();
     let kit_id = app.selected_voice_rack_id().unwrap();
 
-    // 1. Save all three as unified InstrumentPreset JSON files.
+    // 1. Save all three as unified RackPreset JSON files.
     let synth_path = dir.path().join("acid.preset.json");
     let sampler_path = dir.path().join("clav.preset.json");
     let kit_path = dir.path().join("kit.preset.json");
@@ -262,13 +266,13 @@ fn unified_instrument_preset_save_load_and_zone_preset() {
     })
     .unwrap();
 
-    let loaded_synth = InstrumentPreset::load(&synth_path).unwrap();
+    let loaded_synth = cadence_formats::presets::load_preset(&synth_path).unwrap();
     assert_eq!(loaded_synth.patch.zones.len(), 1);
     assert!(!loaded_synth.patch.has_samplers());
-    let loaded_sampler = InstrumentPreset::load(&sampler_path).unwrap();
+    let loaded_sampler = cadence_formats::presets::load_preset(&sampler_path).unwrap();
     assert_eq!(loaded_sampler.patch.zones.len(), 1);
     assert!(loaded_sampler.patch.has_samplers());
-    let loaded_kit = InstrumentPreset::load(&kit_path).unwrap();
+    let loaded_kit = cadence_formats::presets::load_preset(&kit_path).unwrap();
     assert_eq!(loaded_kit.patch.zones.len(), 16);
     assert!(loaded_kit.patch.has_samplers());
 
@@ -396,7 +400,7 @@ fn factory_sources_presets_samples_metadata_and_24khz_kit_audition_are_valid() {
             .join("factory-sources")
             .join(kit_dir)
             .join("project.json");
-        let (proj, _flags) = cadence_app::load_document(&path)
+        let (proj, _flags) = cadence_formats::project::load_document(&path)
             .unwrap_or_else(|e| panic!("failed to load {}: {e:#}", path.display()));
         proj.validate()
             .unwrap_or_else(|e| panic!("invalid source project {}: {e:#}", path.display()));
@@ -405,7 +409,7 @@ fn factory_sources_presets_samples_metadata_and_24khz_kit_audition_are_valid() {
     }
 
     // 2. External PresetCatalog scans ./presets cleanly with ZERO warnings and finds all expected entries!
-    let catalog = PresetCatalog::from_roots(&[root.join("presets")]);
+    let catalog = cadence_formats::presets::discover_from_roots(&[root.join("presets")]);
     assert!(
         catalog.warnings().is_empty(),
         "factory presets/ must have zero invalid files: {:?}",
@@ -511,7 +515,8 @@ fn factory_sources_presets_samples_metadata_and_24khz_kit_audition_are_valid() {
     }
 
     // 3. External clean-room presets/filter_grooves.json loads all 24 original grooves cleanly!
-    let grooves = FilterGrooveCatalog::load_from_roots(&[root.join("presets")]);
+    let grooves =
+        cadence_formats::filter_grooves::load_filter_grooves_from_roots(&[root.join("presets")]);
     assert_eq!(grooves.len(), 24);
     assert_eq!(grooves.compiled(54), CompiledFilterPattern::neutral());
 
@@ -804,7 +809,8 @@ fn filter_groove_bank_stepping_browser_fork_and_save_end_to_end() {
 
     let root = repo_root();
     let factory_bytes = std::fs::read(root.join("presets/filter_grooves.json")).unwrap();
-    let factory_cat = FilterGrooveCatalog::parse_bytes(&factory_bytes).unwrap();
+    let factory_cat =
+        cadence_formats::filter_grooves::parse_filter_grooves_json(&factory_bytes).unwrap();
     assert_eq!(factory_cat.len(), 24);
 
     // 1. Disk-free MemoryHostIo workflow: Browser, search, live preview, Esc cancel, Enter commit,
@@ -1001,10 +1007,9 @@ fn filter_groove_bank_stepping_browser_fork_and_save_end_to_end() {
         cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap();
-    let saved_bytes = mem_io
-        .read_file("/virtual/presets/filter_grooves.json")
-        .expect("filter_grooves.json written atomically via HostIo");
-    let parsed_bank = FilterGrooveCatalog::parse_bytes(&saved_bytes).unwrap();
+    let parsed_bank = mem_io
+        .saved_filter_grooves("/virtual/presets/filter_grooves.json")
+        .expect("filter_grooves.json written via HostIo");
     assert_eq!(parsed_bank.len(), 25, "must preserve 24 factory + 1 custom");
     assert_eq!(parsed_bank.preset(24).name, "24 Neon Shutter");
     assert_eq!(parsed_bank.preset(24).category, "Custom");
@@ -1030,7 +1035,7 @@ fn filter_groove_bank_stepping_browser_fork_and_save_end_to_end() {
     };
     assert_eq!(undone_fp.env_node_id, Some(bound_pat_id));
     assert!(mem_io
-        .read_file("/virtual/presets/filter_grooves.json")
+        .saved_filter_grooves("/virtual/presets/filter_grooves.json")
         .is_some());
 
     // 6. Real-disk override precedence test with a 55-slot external user bank!
@@ -1047,8 +1052,11 @@ fn filter_groove_bank_stepping_browser_fork_and_save_end_to_end() {
             steps: vec![127, 0, (id * 2).min(127), 0],
         })
         .collect();
-    FilterGrooveCatalog::save_file(&project_presets.join("filter_grooves.json"), &custom_55)
-        .unwrap();
+    cadence_formats::filter_grooves::save_filter_grooves_file(
+        &project_presets.join("filter_grooves.json"),
+        &custom_55,
+    )
+    .unwrap();
 
     let mut disk_proj = Project::empty();
     let disk_flt = disk_proj.max_id() + 1;
@@ -1065,7 +1073,7 @@ fn filter_groove_bank_stepping_browser_fork_and_save_end_to_end() {
     });
     let song_path = dir.path().join("song.json");
     let disk_lib = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&song_path));
-    let mut disk_app = App::new_with_library(disk_proj, song_path, disk_lib).unwrap();
+    let mut disk_app = common::app_with_os_io(disk_proj, song_path, disk_lib);
     assert_eq!(
         disk_app.filter_grooves().len(),
         55,
@@ -1160,7 +1168,8 @@ fn filter_groove_browser_preserves_clean_dirty_flag_and_cancels_on_alt_jam_and_k
 
     let root = repo_root();
     let factory_bytes = std::fs::read(root.join("presets/filter_grooves.json")).unwrap();
-    let factory_cat = FilterGrooveCatalog::parse_bytes(&factory_bytes).unwrap();
+    let factory_cat =
+        cadence_formats::filter_grooves::parse_filter_grooves_json(&factory_bytes).unwrap();
     let mem_io = Arc::new(MemoryHostIo::new("/virtual"));
     mem_io.set_filter_grooves(factory_cat);
 
@@ -1293,7 +1302,7 @@ fn rack_preset_loading_structural_guards_and_jam_readiness() {
     let dir = tempfile::tempdir().unwrap();
     let save_path = dir.path().join("project.json");
     let lib = SampleLibrary::from_roots_only(&[], Some(&save_path));
-    let mut app = App::new_with_library(Project::demo(), save_path, lib).unwrap();
+    let mut app = common::app_with_os_io(Project::demo(), save_path, lib);
 
     let synth_id = app
         .project()
@@ -1346,9 +1355,11 @@ fn rack_preset_loading_structural_guards_and_jam_readiness() {
             420.0,
         )
         .unwrap();
-    InstrumentPreset::new("TestLead", Some("Synth".into()), acid_patch)
-        .save(&preset_file)
-        .unwrap();
+    cadence_formats::presets::save_preset(
+        &preset_file,
+        &RackPreset::new("TestLead", Some("Synth".into()), acid_patch),
+    )
+    .unwrap();
 
     let corrupt_file = dir.path().join("corrupt.preset.json");
     std::fs::write(&corrupt_file, b"{ broken").unwrap();
@@ -1378,11 +1389,11 @@ fn rack_preset_loading_structural_guards_and_jam_readiness() {
     app.apply(Action::Undo).unwrap();
     assert_eq!(app.voice_patch(samp_id).unwrap(), &before_load);
 
-    // 3. Save via native FileDialogRequest::SaveInstrumentPreset.
+    // 3. Save via native FileDialogRequest::SaveRackPreset.
     app.open_rack(RackRef::Rack(synth_id)).unwrap();
     let saved_out = dir.path().join("saved-synth.preset.json");
     app.apply_file_dialog_result(
-        FileDialogRequest::SaveInstrumentPreset {
+        FileDialogRequest::SaveRackPreset {
             default_name: "saved-synth.preset.json".into(),
         },
         saved_out.clone(),

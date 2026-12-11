@@ -118,7 +118,7 @@ pub enum FileDialogRequest {
     OpenProject,
     SaveProjectAs { default_name: String },
     SaveBundleDir,
-    SaveInstrumentPreset { default_name: String },
+    SaveRackPreset { default_name: String },
     SaveMidiProfile { default_name: String },
     SaveTake { default_name: String },
     ImportAsset,
@@ -152,7 +152,7 @@ pub enum FileEntryKind {
     Example,
     Take,
     ExternalImport(&'static str),
-    InstrumentPreset,
+    RackPreset,
     FilterGrooveBank,
     MidiProfile,
 }
@@ -167,7 +167,7 @@ impl FileEntryKind {
             Self::Example => "DEMO",
             Self::Take => "TAKE",
             Self::ExternalImport(badge) => badge,
-            Self::InstrumentPreset => "PRESET",
+            Self::RackPreset => "PRESET",
             Self::FilterGrooveBank => "GROOVE",
             Self::MidiProfile => "MIDI",
         }
@@ -674,10 +674,14 @@ mod tests {
 
     #[test]
     fn file_hub_tabs_stems_export_and_native_dialog_handoff_work() {
-        let dir = tempfile::tempdir().unwrap();
-        let proj_path = dir.path().join("demo.json");
-        let lib = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&proj_path));
-        let mut app = App::new_with_library(Project::demo(), proj_path.clone(), lib).unwrap();
+        let io = Arc::new(MemoryHostIo::new("/virtual/studio"));
+        let proj_path = PathBuf::from("/virtual/studio/demo.json");
+        let mut app = App::new_with_host_io(
+            Project::demo(),
+            proj_path,
+            Arc::clone(&io) as Arc<dyn HostIo>,
+        )
+        .unwrap();
 
         // 1. `Ctrl+f` opens File Hub on Quick Open tab; `F` emits native OpenProject dialog request!
         app.press_keys(["Ctrl+f"]).unwrap();
@@ -708,16 +712,16 @@ mod tests {
         assert_eq!(req.sample_rate, 96_000);
 
         // 3. Action::SaveBundle creates portable bundle directory + records recent project!
-        let bundle_dir = dir.path().join("export-bundle");
+        let bundle_dir = PathBuf::from("/virtual/studio/export-bundle");
         app.apply(Action::SaveBundle {
             dir: bundle_dir.clone(),
         })
         .unwrap();
-        assert!(bundle_dir.join("project.json").is_file());
+        assert!(io.saved_document(bundle_dir.join("project.json")).is_some());
         assert!(!app.config.recent_projects.is_empty());
 
         // 4. Native Finder SaveProjectAs callback saves project and closes modal!
-        let save_target = dir.path().join("saved-via-finder.json");
+        let save_target = PathBuf::from("/virtual/studio/saved-via-finder.json");
         app.apply_file_dialog_result(
             FileDialogRequest::SaveProjectAs {
                 default_name: "demo.json".into(),
@@ -725,22 +729,26 @@ mod tests {
             save_target.clone(),
         )
         .unwrap();
-        assert!(save_target.is_file());
+        assert!(io.saved_document(&save_target).is_some());
         assert_eq!(app.mode_name(), "STUDIO");
     }
 
     #[test]
     fn file_hub_save_preset_defaults_to_presets_subdir_creates_dir_and_appears_in_preset_browser() {
-        let dir = tempfile::tempdir().unwrap();
-        let proj_path = dir.path().join("demo.json");
-        let presets_dir = dir.path().join("presets");
+        let io = Arc::new(MemoryHostIo::new("/virtual/studio"));
+        let proj_path = PathBuf::from("/virtual/studio/demo.json");
+        let presets_dir = PathBuf::from("/virtual/studio/presets");
         assert!(
-            !presets_dir.exists(),
+            !io.is_dir(&presets_dir),
             "presets/ subdir should not pre-exist before saving"
         );
 
-        let lib = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&proj_path));
-        let mut app = App::new_with_library(Project::demo(), proj_path, lib).unwrap();
+        let mut app = App::new_with_host_io(
+            Project::demo(),
+            proj_path,
+            Arc::clone(&io) as Arc<dyn HostIo>,
+        )
+        .unwrap();
         let rack = app.project().racks.first().expect("demo rack").clone();
         app.open_rack(RackRef::Rack(rack.id)).unwrap();
 
@@ -759,15 +767,15 @@ mod tests {
             assert_eq!(PathBuf::from(&hub.preset_path), expected_path);
         }
 
-        // Pressing Enter creates `<asset_base>/presets/` via write_atomic and triggers reload_presets().
+        // Pressing Enter creates `<asset_base>/presets/` and triggers reload_presets().
         app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
             .unwrap();
         assert!(
-            presets_dir.is_dir(),
+            io.is_dir(&presets_dir),
             "save_active_rack_preset must create missing presets/ parent directory"
         );
         assert!(
-            expected_path.is_file(),
+            io.saved_preset(&expected_path).is_some(),
             "preset must be written to {}",
             expected_path.display()
         );
@@ -789,17 +797,16 @@ mod tests {
 
     #[test]
     fn corrupt_preset_and_midi_while_dirty_keep_file_hub_open_without_confirm() {
-        let dir = tempfile::tempdir().unwrap();
-        let proj_path = dir.path().join("demo.json");
-        let corrupt_preset = dir.path().join("broken.preset.json");
-        let corrupt_midi = dir.path().join("broken.midi.json");
-        let corrupt_generic = dir.path().join("broken.json");
-        std::fs::write(&corrupt_preset, b"{ not valid preset json").unwrap();
-        std::fs::write(&corrupt_midi, b"{ not valid midi json").unwrap();
-        std::fs::write(&corrupt_generic, b"{ not valid json").unwrap();
+        let io = Arc::new(MemoryHostIo::new("/virtual/studio"));
+        let proj_path = PathBuf::from("/virtual/studio/demo.json");
+        let corrupt_preset = PathBuf::from("/virtual/studio/broken.preset.json");
+        let corrupt_midi = PathBuf::from("/virtual/studio/broken.midi.json");
+        let corrupt_generic = PathBuf::from("/virtual/studio/broken.json");
+        io.insert_file(&corrupt_preset, b"{ not valid preset json");
+        io.insert_file(&corrupt_midi, b"{ not valid midi json");
+        io.insert_file(&corrupt_generic, b"{ not valid json");
 
-        let lib = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&proj_path));
-        let mut app = App::new_with_library(Project::demo(), proj_path, lib).unwrap();
+        let mut app = App::new_with_host_io(Project::demo(), proj_path, io).unwrap();
         // Make document dirty so any accidental fallthrough to `load_or_confirm_project`
         // would close FileHub and open `ActiveOverlay::Confirm(ConfirmAction::Open(_))`.
         app.apply(Action::SetTempo { bpm: 133.0 }).unwrap();
@@ -861,21 +868,19 @@ mod tests {
 
     #[test]
     fn file_hub_midi_profile_auto_closes_on_success_and_stays_open_on_error() {
-        let dir = tempfile::tempdir().unwrap();
-        let proj_path = dir.path().join("demo.json");
-        let valid_midi = dir.path().join("studio.midi.json");
-        let ambig_midi = dir.path().join("controller.json");
-        let corrupt_midi = dir.path().join("corrupt.midi.json");
+        let io = Arc::new(MemoryHostIo::new("/virtual/studio"));
+        let proj_path = PathBuf::from("/virtual/studio/demo.json");
+        let valid_midi = PathBuf::from("/virtual/studio/studio.midi.json");
+        let ambig_midi = PathBuf::from("/virtual/studio/controller.json");
+        let corrupt_midi = PathBuf::from("/virtual/studio/corrupt.midi.json");
 
         let mut profile = cadence_core::midi_map::MidiProfile::by_id("minilab3_daw");
         profile.name = "Studio Rig".into();
-        let profile_bytes = profile.to_json_bytes().unwrap();
-        std::fs::write(&valid_midi, &profile_bytes).unwrap();
-        std::fs::write(&ambig_midi, &profile_bytes).unwrap();
-        std::fs::write(&corrupt_midi, b"{ corrupt midi profile").unwrap();
+        io.insert_midi_profile(&valid_midi, profile.clone());
+        io.insert_midi_profile(&ambig_midi, profile);
+        io.insert_file(&corrupt_midi, b"{ corrupt midi profile");
 
-        let lib = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&proj_path));
-        let mut app = App::new_with_library(Project::demo(), proj_path, lib).unwrap();
+        let mut app = App::new_with_host_io(Project::demo(), proj_path, io).unwrap();
 
         // 1. Valid `.midi.json` via FileHub Browse tab closes FileHub and installs custom profile.
         app.open_file_hub(FileHubTab::Browse);
@@ -976,7 +981,7 @@ mod tests {
         let mut app = App::new_with_host_io(
             Project::demo(),
             PathBuf::from("/virtual/studio/session.json"),
-            Arc::clone(&io) as Arc<dyn HostIo>,
+            Arc::clone(&io) as Arc<dyn HostIo> as Arc<dyn HostIo>,
         )
         .unwrap();
         app.config.recent_projects = recent_paths;
@@ -1116,8 +1121,8 @@ mod tests {
     fn filter_groove_bank_picker_file_hub_and_command_loader() {
         use cadence_core::filter_patterns::{FilterEnvPreset, FilterGrooveCatalog};
 
-        let make_bank = |grooves: Vec<FilterEnvPreset>| -> Vec<u8> {
-            FilterGrooveCatalog::serialize_grooves(&grooves).unwrap()
+        let make_bank = |grooves: Vec<FilterEnvPreset>| -> FilterGrooveCatalog {
+            FilterGrooveCatalog::from_grooves(grooves).unwrap()
         };
         let preset = |id: u8, name: &str| -> FilterEnvPreset {
             FilterEnvPreset {
@@ -1132,15 +1137,15 @@ mod tests {
         };
 
         let io = Arc::new(MemoryHostIo::new("/virtual/studio"));
-        io.insert_file(
+        io.insert_filter_grooves_file(
             "/virtual/studio/presets/filter_grooves.json",
             make_bank(vec![preset(0, "00 Default Pulse")]),
         );
-        io.insert_file(
+        io.insert_filter_grooves_file(
             "/virtual/studio/banks/acid_house.grooves.json",
             make_bank(vec![preset(0, "00 Acid Surge"), preset(1, "01 Acid Gate")]),
         );
-        io.insert_file(
+        io.insert_filter_grooves_file(
             "/virtual/studio/custom_grooves.json",
             make_bank(vec![preset(5, "05 Weird Polyrhythm")]),
         );
@@ -1149,7 +1154,7 @@ mod tests {
         let mut app = App::new_with_host_io(
             Project::demo(),
             PathBuf::from("/virtual/studio/session.json"),
-            Arc::clone(&io) as Arc<dyn HostIo>,
+            Arc::clone(&io) as Arc<dyn HostIo> as Arc<dyn HostIo>,
         )
         .unwrap();
 

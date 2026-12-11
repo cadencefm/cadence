@@ -59,7 +59,7 @@ pub struct VoiceStart {
 /// Borrowed zone trigger specification for staging or retargeting a [`ModularVoice`].
 #[derive(Clone, Copy)]
 pub struct ZoneTriggerSpec<'a> {
-    pub inst_id: u64,
+    pub rack_id: u64,
     pub zone: &'a RackZone,
     pub graph: &'a CompiledZoneGraph,
     pub sample_rate: f64,
@@ -536,7 +536,7 @@ impl ModularVoice {
     /// [`set_trigger_zone_overrides`] before calling [`finalize_trigger`].
     pub fn begin_trigger_from_zone(&mut self, spec: &ZoneTriggerSpec<'_>) -> bool {
         let ZoneTriggerSpec {
-            inst_id,
+            rack_id,
             zone,
             graph,
             sample_rate,
@@ -581,7 +581,7 @@ impl ModularVoice {
                 self.bypass_target[s] = 0.0;
             }
             if let ModuleNode::Sampler(smp) = &mut self.nodes[s] {
-                let new_key = module_sample_key(inst_id, zone.id, self.ops[s].module_id);
+                let new_key = module_sample_key(rack_id, zone.id, self.ops[s].module_id);
                 if smp.sample_key != new_key {
                     smp.sample_key = new_key;
                     smp.cached_bank_idx = None;

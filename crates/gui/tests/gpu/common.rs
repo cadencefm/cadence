@@ -111,6 +111,197 @@ pub fn repo_root() -> PathBuf {
         .to_path_buf()
 }
 
+/// Virtual [`cadence_app::HostIo`] that keeps all persistence in memory while reading real
+/// local `.wav` sample fixtures from disk for headless GPU tests.
+struct DiskSampleHostIo(cadence_app::MemoryHostIo);
+
+impl cadence_app::HostIo for DiskSampleHostIo {
+    fn current_dir(&self) -> anyhow::Result<PathBuf> {
+        self.0.current_dir()
+    }
+    fn home_dir(&self) -> Option<PathBuf> {
+        self.0.home_dir()
+    }
+    fn exists(&self, path: &Path) -> bool {
+        self.0.exists(path) || path.exists()
+    }
+    fn is_dir(&self, path: &Path) -> bool {
+        self.0.is_dir(path) || path.is_dir()
+    }
+    fn is_file(&self, path: &Path) -> bool {
+        self.0.is_file(path) || path.is_file()
+    }
+    fn file_len(&self, path: &Path) -> anyhow::Result<u64> {
+        self.0
+            .file_len(path)
+            .or_else(|_| Ok(std::fs::metadata(path)?.len()))
+    }
+    fn canonicalize(&self, path: &Path) -> anyhow::Result<PathBuf> {
+        std::fs::canonicalize(path).or_else(|_| self.0.canonicalize(path))
+    }
+    fn read_dir(&self, path: &Path) -> anyhow::Result<Vec<cadence_app::DirEntryInfo>> {
+        self.0.read_dir(path)
+    }
+    fn read_bounded(&self, path: &Path, max_bytes: u64) -> anyhow::Result<Vec<u8>> {
+        self.0
+            .read_bounded(path, max_bytes)
+            .or_else(|_| cadence_core::store::read_bounded(path, max_bytes))
+    }
+    fn write_atomic(&self, path: &Path, max_bytes: u64, payload: &[u8]) -> anyhow::Result<()> {
+        self.0.write_atomic(path, max_bytes, payload)
+    }
+    fn create_dir_all(&self, path: &Path) -> anyhow::Result<()> {
+        self.0.create_dir_all(path)
+    }
+    fn remove_file(&self, path: &Path) -> anyhow::Result<()> {
+        self.0.remove_file(path)
+    }
+    fn config_path(&self) -> PathBuf {
+        self.0.config_path()
+    }
+    fn save_user_config(
+        &self,
+        config: &cadence_core::config::UserConfig,
+    ) -> anyhow::Result<PathBuf> {
+        self.0.save_user_config(config)
+    }
+    fn load_document(
+        &self,
+        path: &Path,
+    ) -> anyhow::Result<(Project, cadence_core::mixer::LiveFlags)> {
+        self.0.load_document(path)
+    }
+    fn save_document(
+        &self,
+        path: &Path,
+        project: &Project,
+        flags: &cadence_core::mixer::LiveFlags,
+    ) -> anyhow::Result<()> {
+        self.0.save_document(path, project, flags)
+    }
+    fn load_preset(&self, path: &Path) -> anyhow::Result<cadence_core::presets::RackPreset> {
+        self.0.load_preset(path)
+    }
+    fn save_preset(
+        &self,
+        path: &Path,
+        preset: &cadence_core::presets::RackPreset,
+    ) -> anyhow::Result<()> {
+        self.0.save_preset(path, preset)
+    }
+    fn discover_presets(
+        &self,
+        extra_dirs: &[PathBuf],
+        project_path: Option<&Path>,
+        config: &cadence_core::config::UserConfig,
+    ) -> cadence_core::presets::PresetCatalog {
+        self.0.discover_presets(extra_dirs, project_path, config)
+    }
+    fn discover_samples(
+        &self,
+        extra_dirs: &[PathBuf],
+        project_path: Option<&Path>,
+        config: &cadence_core::config::UserConfig,
+    ) -> cadence_core::sampler::SampleLibrary {
+        self.0.discover_samples(extra_dirs, project_path, config)
+    }
+    fn load_filter_grooves(
+        &self,
+        roots: &[PathBuf],
+    ) -> cadence_core::filter_patterns::FilterGrooveCatalog {
+        self.0.load_filter_grooves(roots)
+    }
+    fn load_filter_grooves_file(
+        &self,
+        path: &Path,
+    ) -> anyhow::Result<cadence_core::filter_patterns::FilterGrooveCatalog> {
+        self.0.load_filter_grooves_file(path)
+    }
+    fn save_filter_grooves_file(
+        &self,
+        path: &Path,
+        grooves: &[cadence_core::filter_patterns::FilterEnvPreset],
+    ) -> anyhow::Result<cadence_core::filter_patterns::FilterGrooveCatalog> {
+        self.0.save_filter_grooves_file(path, grooves)
+    }
+    fn load_midi_profile(
+        &self,
+        path: &Path,
+    ) -> anyhow::Result<cadence_core::midi_map::MidiProfile> {
+        self.0.load_midi_profile(path)
+    }
+    fn save_midi_profile(
+        &self,
+        path: &Path,
+        profile: &cadence_core::midi_map::MidiProfile,
+    ) -> anyhow::Result<()> {
+        self.0.save_midi_profile(path, profile)
+    }
+    fn save_portable_bundle(
+        &self,
+        project: &Project,
+        flags: &cadence_core::mixer::LiveFlags,
+        asset_base: &Path,
+        library: &cadence_core::sampler::SampleLibrary,
+        resolved: &std::collections::HashMap<cadence_core::rack::ModuleSampleKey, PathBuf>,
+        target_dir: &Path,
+    ) -> anyhow::Result<cadence_core::store::BundleReport> {
+        self.0
+            .save_portable_bundle(project, flags, asset_base, library, resolved, target_dir)
+    }
+    fn next_session_take_path(&self, takes_dir: &Path) -> anyhow::Result<PathBuf> {
+        self.0.next_session_take_path(takes_dir)
+    }
+    fn open_take_sink(
+        &self,
+        path: &Path,
+    ) -> anyhow::Result<Box<dyn cadence_core::take::TakeJournalSink>> {
+        self.0.open_take_sink(path)
+    }
+    fn load_take(&self, path: &Path, recover: bool) -> anyhow::Result<cadence_core::take::Take> {
+        self.0.load_take(path, recover)
+    }
+    fn save_take(&self, path: &Path, take: &cadence_core::take::Take) -> anyhow::Result<()> {
+        self.0.save_take(path, take)
+    }
+    fn prune_takes_dir(&self, takes_dir: &Path, max_keep: usize) -> anyhow::Result<usize> {
+        self.0.prune_takes_dir(takes_dir, max_keep)
+    }
+    fn load_sample_file(
+        &self,
+        path: &Path,
+        label: Option<String>,
+    ) -> anyhow::Result<std::sync::Arc<cadence_core::sampler::SampleData>> {
+        cadence_core::sampler::load_sample_file(path, label)
+    }
+    fn peek_file_summary(&self, path: &Path) -> Option<cadence_app::FileMetadataSummary> {
+        self.0.peek_file_summary(path)
+    }
+}
+
+/// Construct a GPU test [`App`] backed by a real local [`cadence_core::sampler::SampleLibrary`]
+/// and an isolated in-memory [`cadence_app::HostIo`] for persistence.
+pub fn app_with_sample_library(
+    project: Project,
+    save_path: PathBuf,
+    library: cadence_core::sampler::SampleLibrary,
+) -> App {
+    let base = save_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("/virtual"));
+    let io = std::sync::Arc::new(DiskSampleHostIo(cadence_app::MemoryHostIo::new(base)));
+    App::with_host_io(
+        project,
+        cadence_core::mixer::LiveFlags::default(),
+        save_path,
+        library,
+        io,
+    )
+    .expect("init GPU test App")
+}
+
 /// Build a self-contained multi-section, multi-rack synthetic showcase song
 /// (32 bars, 13 racks, 9 voice racks, Conductor section badges, Macros, and inline transforms).
 pub fn build_showcase_project() -> (Project, PathBuf) {

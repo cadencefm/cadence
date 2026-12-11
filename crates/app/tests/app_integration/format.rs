@@ -2,16 +2,15 @@
 //! `LiveFlags` outside undo, `Launchable` invariants, single-newline save hygiene,
 //! and strict rejection of mismatched versions, missing required fields, and unknown fields.
 use crate::common::{demo_app, hermetic_app};
-use cadence_app::{load_document, Action};
+use cadence_app::Action;
 use cadence_core::{
-    material::{
-        parse_document_json, write_document_json, Edit, Launchable, LiveFlags, NodeBody, PhaseMode,
-        Project, VERSION,
-    },
+    material::{Edit, Launchable, LiveFlags, NodeBody, PhaseMode, Project, VERSION},
     mixer::RackRef,
     music::NoteEvent,
-    take::{Take, TAKE_VERSION},
+    take::TAKE_VERSION,
 };
+use cadence_formats::project::{load_document, parse_document_json, write_document_json};
+use cadence_formats::take::load_take;
 use serde_json::{json, Value};
 
 #[test]
@@ -202,7 +201,7 @@ fn strict_schema_rejects_wrong_versions_missing_end_and_unknown_fields() {
             "project": base,
         });
         std::fs::write(&take_path, format!("{wrong_header}\n{{\"end\":16}}\n")).unwrap();
-        let err = Take::load(&take_path).expect_err("wrong take version must be rejected");
+        let err = load_take(&take_path).expect_err("wrong take version must be rejected");
         assert!(
             format!("{err:#}").contains(&format!("Unsupported take version {bad_ver}")),
             "take version {bad_ver} error must report version mismatch, got: {err:#}"
@@ -223,7 +222,7 @@ fn strict_schema_rejects_wrong_versions_missing_end_and_unknown_fields() {
     )
     .unwrap();
     assert!(
-        Take::load(&take_path).is_err(),
+        load_take(&take_path).is_err(),
         "unknown take event op must be rejected"
     );
 }

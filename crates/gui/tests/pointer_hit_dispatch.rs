@@ -1297,12 +1297,22 @@ fn mixer_strip_fader_shift_precision_pan_mute_solo_and_detail_row_dispatch() {
 #[test]
 fn sample_waveform_cursor_slice_crop_loop_drags_and_zoom_dispatch() {
     let tmp = TempDirGuard::new("sample-dispatch");
-    let save_path = tmp.path().join("project.json");
-    let wav_path = tmp.path().join("samples/loop.wav");
+    let root = std::fs::canonicalize(tmp.path()).unwrap();
+    let save_path = root.join("project.json");
+    let wav_path = root.join("samples/loop.wav");
     write_synthetic_wav(&wav_path);
 
-    let lib = SampleLibrary::from_roots_only(&[tmp.path().join("samples")], Some(&save_path));
-    let mut app = App::new_with_library(Project::demo(), save_path, lib).unwrap();
+    let lib = SampleLibrary::from_roots_only(&[root.join("samples")], Some(&save_path));
+    let io = std::sync::Arc::new(cadence_app::MemoryHostIo::new(&root));
+    io.insert_file(&wav_path, std::fs::read(&wav_path).unwrap());
+    let mut app = App::with_host_io(
+        Project::demo(),
+        cadence_core::mixer::LiveFlags::default(),
+        save_path,
+        lib,
+        io,
+    )
+    .unwrap();
     app.apply(Action::CreateRack {
         name: "Break".into(),
         role: RackRole::Voice,
@@ -4202,7 +4212,7 @@ fn hover_solo_and_mute_target_lanes_on_placements_and_conductor_orbit_and_author
         cadence_core::store::read_bounded(&sg_path, cadence_core::store::MAX_PROJECT_BYTES)
             .expect("read Shared Ground");
     let (project, _) =
-        cadence_core::material::parse_document_json(&sg_bytes).expect("parse Shared Ground");
+        cadence_formats::project::parse_document_json(&sg_bytes).expect("parse Shared Ground");
     let lane_id = |name: &str| {
         project
             .lanes

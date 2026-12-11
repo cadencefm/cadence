@@ -171,7 +171,7 @@ pub(super) fn classify_json(path: &Path) -> FileEntryKind {
                 .is_some_and(|n| n.eq_ignore_ascii_case("presets"))
         })
     {
-        return FileEntryKind::InstrumentPreset;
+        return FileEntryKind::RackPreset;
     }
     FileEntryKind::Project
 }
@@ -195,21 +195,16 @@ pub(super) fn peek_file_preview(io: &dyn HostIo, path: &Path, kind: FileEntryKin
                 if sample_count == 1 { "" } else { "s" }
             )
         }
-        FileEntryKind::Take => {
-            match io
-                .read_bounded(path, cadence_core::take::MAX_TAKE_BYTES)
-                .and_then(|bytes| cadence_core::take::Take::from_jsonl_bytes(&bytes, true))
-            {
-                Ok(take) => format!(
-                    "Live Take · \"{}\" · {} bars · {} change{}",
-                    take.header.project.title,
-                    take.bars(),
-                    take.events.len(),
-                    if take.events.len() == 1 { "" } else { "s" }
-                ),
-                Err(err) => format!("Live Take ({err})"),
-            }
-        }
+        FileEntryKind::Take => match io.load_take(path, true) {
+            Ok(take) => format!(
+                "Live Take · \"{}\" · {} bars · {} change{}",
+                take.header.project.title,
+                take.bars(),
+                take.events.len(),
+                if take.events.len() == 1 { "" } else { "s" }
+            ),
+            Err(err) => format!("Live Take ({err})"),
+        },
         FileEntryKind::ExternalImport(_) => {
             let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
             let Some(spec) = crate::find_import_format_for_path(io, path) else {
@@ -232,82 +227,46 @@ pub(super) fn peek_file_preview(io: &dyn HostIo, path: &Path, kind: FileEntryKin
         }
         FileEntryKind::Project
         | FileEntryKind::Example
-        | FileEntryKind::InstrumentPreset
+        | FileEntryKind::RackPreset
         | FileEntryKind::FilterGrooveBank
-        | FileEntryKind::MidiProfile => {
-            const MAX_PREVIEW_BYTES: u64 = 8 * 1024 * 1024;
-            if let Ok(len) = io.file_len(path) {
-                if len > MAX_PREVIEW_BYTES {
-                    return format!("Large JSON file ({:.1} MB)", len as f64 / 1_048_576.0);
+        | FileEntryKind::MidiProfile => match io.peek_file_summary(path) {
+            Some(FileMetadataSummary::TooLarge { bytes }) => {
+                format!("Large JSON file ({:.1} MB)", bytes as f64 / 1_048_576.0)
+            }
+            Some(FileMetadataSummary::Unparseable) => "Unparseable JSON file".into(),
+            Some(FileMetadataSummary::Project {
+                title,
+                bars,
+                bpm,
+                racks,
+                nodes,
+            }) => format!(
+                "Cadence Project · \"{title}\" · {bars} bars @ {bpm:.1} BPM · {racks} rack{} · {nodes} node{}",
+                if racks == 1 { "" } else { "s" },
+                if nodes == 1 { "" } else { "s" }
+            ),
+            Some(FileMetadataSummary::MidiProfile { name, mappings }) => {
+                format!("MIDI Profile · \"{name}\" · {mappings} mappings")
+            }
+            Some(FileMetadataSummary::FilterGrooveBank { grooves }) => format!(
+                "Filter Groove Bank · {grooves} groove{}",
+                if grooves == 1 { "" } else { "s" }
+            ),
+            Some(FileMetadataSummary::RackPreset {
+                name,
+                category,
+                zones,
+            }) => {
+                let cat = category.as_deref().unwrap_or("Rack");
+                if zones > 0 {
+                    format!("{cat} Preset · \"{name}\" · {zones}z")
+                } else {
+                    format!("{cat} Preset · \"{name}\"")
                 }
             }
-            let Ok(bytes) = io.read_bounded(path, MAX_PREVIEW_BYTES) else {
-                return format!("{}", path.display());
-            };
-            let Ok(val) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
-                return "Unparseable JSON file".into();
-            };
-            if let Some(proj) = val
-                .get("project")
-                .or_else(|| val.get("title").map(|_| &val))
-            {
-                if let (Some(title), Some(bpm), Some(bars)) = (
-                    proj.get("title").and_then(|v| v.as_str()),
-                    proj.get("bpm").and_then(|v| v.as_f64()),
-                    proj.get("bars").and_then(|v| v.as_u64()),
-                ) {
-                    let racks = proj
-                        .get("racks")
-                        .and_then(|v| v.as_array())
-                        .map_or(0, Vec::len);
-                    let nodes = proj
-                        .get("nodes")
-                        .and_then(|v| v.as_array())
-                        .map_or(0, Vec::len);
-                    return format!(
-                        "Cadence Project · \"{title}\" · {bars} bars @ {bpm:.1} BPM · {racks} rack{} · {nodes} node{}",
-                        if racks == 1 { "" } else { "s" },
-                        if nodes == 1 { "" } else { "s" }
-                    );
-                }
-            }
-            if val.get("mappings").is_some() && val.get("feedback").is_some() {
-                let name = val
-                    .get("name")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("Profile");
-                let n = val
-                    .get("mappings")
-                    .and_then(|v| v.as_array())
-                    .map_or(0, Vec::len);
-                return format!("MIDI Profile · \"{name}\" · {n} mappings");
-            }
-            if let Some(grooves) = val.get("grooves").and_then(|v| v.as_array()) {
-                let n = grooves.len();
-                return format!(
-                    "Filter Groove Bank · {n} groove{}",
-                    if n == 1 { "" } else { "s" }
-                );
-            }
-            if let Some(patch) = val.get("patch") {
-                if let Some(name) = val.get("name").and_then(|v| v.as_str()) {
-                    let cat = val
-                        .get("category")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("Rack");
-                    let zones = patch
-                        .get("zones")
-                        .and_then(|v| v.as_array())
-                        .map_or(0, Vec::len);
-                    return if zones > 0 {
-                        format!("{cat} Preset · \"{name}\" · {zones}z")
-                    } else {
-                        format!("{cat} Preset · \"{name}\"")
-                    };
-                }
-            }
-            format!("JSON file · {}", path.display())
-        }
+            Some(FileMetadataSummary::UnknownJson) => format!("JSON file · {}", path.display()),
+            None => format!("{}", path.display()),
+        },
     }
 }
 
@@ -579,7 +538,7 @@ impl App {
                 if matches(&preset.name, &detail) || matches(&preset.id, &detail) {
                     entries.push(FileHubEntry {
                         section: "PRESET LIBRARY",
-                        kind: FileEntryKind::InstrumentPreset,
+                        kind: FileEntryKind::RackPreset,
                         label: preset.name.clone(),
                         detail,
                         path: preset.path.clone(),
@@ -762,7 +721,7 @@ impl App {
                         FileEntryKind::Take => {
                             return self.load_or_confirm_take(entry.path);
                         }
-                        FileEntryKind::InstrumentPreset => {
+                        FileEntryKind::RackPreset => {
                             if let Some(preset_id) = entry.preset_id.as_deref() {
                                 if let Some(catalog_entry) = self.assets.presets.find(preset_id) {
                                     let preset = catalog_entry.to_preset();
@@ -856,11 +815,8 @@ mod tests {
         let demo = Project::demo();
         let expected_nodes = demo.nodes.len();
         assert!(expected_nodes > 0);
-        let mut bytes = Vec::new();
-        cadence_core::material::write_document_json(&mut bytes, &demo, &LiveFlags::default())
-            .unwrap();
         let path = PathBuf::from("/virtual/studio/demo.json");
-        io.insert_file(&path, bytes);
+        io.insert_document(&path, demo, LiveFlags::default());
 
         let preview = peek_file_preview(&io, &path, FileEntryKind::Project);
         assert!(

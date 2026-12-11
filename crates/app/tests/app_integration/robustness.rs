@@ -3,14 +3,13 @@
 use super::common::hermetic_app;
 use cadence_app::keys::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use cadence_app::workflow::SoundChoice;
-use cadence_app::{load_project, Action, App, RackTab};
+use cadence_app::{Action, App, RackTab};
+use cadence_core::material::{Edit, NodeBody, NodeValue, Project};
 use cadence_core::mixer::{RackRef, RackRole};
 use cadence_core::rack::RackTemplate;
 use cadence_core::runtime::MidiMessage;
-use cadence_core::{
-    material::{Edit, NodeBody, NodeValue, Project},
-    take::Take,
-};
+use cadence_formats::project::load_project;
+use cadence_formats::take::load_take;
 use std::fs;
 
 #[test]
@@ -193,7 +192,7 @@ fn document_replacement_resets_performance_tracks_save_path_and_seals_take_on_sh
     assert!(out.project_boundary);
     assert_eq!(app.document().save_path(), &second);
     // Take was sealed cleanly on Open
-    assert!(Take::load(&open_take_path).is_ok());
+    assert!(load_take(&open_take_path).is_ok());
 
     // Undo across Open restores first file's save path so saving writes to `first`
     app.apply(Action::Undo).unwrap();
@@ -219,7 +218,7 @@ fn document_replacement_resets_performance_tracks_save_path_and_seals_take_on_sh
     let out = app.shutdown();
     assert!(!app.playing());
     assert!(out.audition.as_ref().is_some_and(|a| a.is_stop()));
-    assert!(Take::load(&shutdown_take).is_ok());
+    assert!(load_take(&shutdown_take).is_ok());
 }
 
 #[test]
@@ -258,7 +257,7 @@ fn armed_take_writes_minimal_undo_deltas_seals_at_stopping_end_and_recovers() {
         app.take_recording().is_none(),
         "stopping end must auto-seal the take"
     );
-    let take = Take::load(&take_path).unwrap();
+    let take = load_take(&take_path).unwrap();
     assert_eq!(take.end_step, 32);
     assert!(
         take.events
@@ -304,13 +303,13 @@ fn bad_projects_and_takes_are_rejected_without_panicking() {
         path: Some(valid_take.clone()),
     })
     .unwrap();
-    assert!(Take::load(&valid_take).is_ok());
+    assert!(load_take(&valid_take).is_ok());
 
     let mut content = fs::read_to_string(&valid_take).unwrap();
     content.push_str("{\"at\":32,\"label\":\"trailing\",\"change\":{\"op\":\"release_all\"}}\n");
     fs::write(&valid_take, content).unwrap();
     assert!(
-        Take::load(&valid_take).is_err(),
+        load_take(&valid_take).is_err(),
         "trailing line after end record must be rejected"
     );
 

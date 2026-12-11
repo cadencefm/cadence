@@ -536,7 +536,7 @@ fn rbs_title_sanitization_out_gain_section_fade_comp_makeup_and_32_step_delay() 
 #[test]
 fn per_zone_drum_ccs_automate_both_sample_and_synth_kits_with_calibrated_values() {
     use cadence_core::params::{InstrumentParam, ParamRef, RackParam, ZoneParam};
-    use cadence_core::presets::{InstrumentPreset, PresetCatalog};
+    use cadence_core::presets::RackPreset;
     use cadence_core::rack::{
         drum_midi, InPort, ModuleKind, ModuleParam, NoiseModule, PatchCable, RackModule, RackPatch,
         RackZone,
@@ -613,15 +613,21 @@ fn per_zone_drum_ccs_automate_both_sample_and_synth_kits_with_calibrated_values(
         std::fs::create_dir_all(&drums_dir).unwrap();
         std::fs::create_dir_all(&synth_dir).unwrap();
 
-        InstrumentPreset::new("Acid 303", Some("Bass".into()), RackPatch::acid_303())
-            .save(&synth_dir.join("acid-303.json"))
-            .unwrap();
-        InstrumentPreset::new("TR-808", Some("Kit".into()), build_kit("TR-808", use_synth))
-            .save(&kits_dir.join("tr-808.json"))
-            .unwrap();
-        InstrumentPreset::new("TR-909", Some("Kit".into()), build_kit("TR-909", use_synth))
-            .save(&kits_dir.join("tr-909.json"))
-            .unwrap();
+        crate::presets::save_preset(
+            &synth_dir.join("acid-303.json"),
+            &RackPreset::new("Acid 303", Some("Bass".into()), RackPatch::acid_303()),
+        )
+        .unwrap();
+        crate::presets::save_preset(
+            &kits_dir.join("tr-808.json"),
+            &RackPreset::new("TR-808", Some("Kit".into()), build_kit("TR-808", use_synth)),
+        )
+        .unwrap();
+        crate::presets::save_preset(
+            &kits_dir.join("tr-909.json"),
+            &RackPreset::new("TR-909", Some("Kit".into()), build_kit("TR-909", use_synth)),
+        )
+        .unwrap();
         // Dynamic / alt 808 voice presets matching the kit's source kind.
         for (slug, label) in [
             ("tr-808-lc", "LC"),
@@ -650,11 +656,13 @@ fn per_zone_drum_ccs_automate_both_sample_and_synth_kits_with_calibrated_values(
                     ..RackPatch::default_sampler()
                 }
             };
-            InstrumentPreset::new(format!("TR-808 {label}"), Some("Drum".into()), alt_patch)
-                .save(&drums_dir.join(format!("{slug}.json")))
-                .unwrap();
+            crate::presets::save_preset(
+                &drums_dir.join(format!("{slug}.json")),
+                &RackPreset::new(format!("TR-808 {label}"), Some("Drum".into()), alt_patch),
+            )
+            .unwrap();
         }
-        PresetCatalog::from_roots(&[dir.to_path_buf()])
+        crate::presets::discover_from_roots(&[dir.to_path_buf()])
     };
 
     // Build a synthetic Song Mode RbsSong with rich 808 & 909 drum CC sweeps, including:
@@ -1153,7 +1161,7 @@ fn per_zone_drum_ccs_automate_both_sample_and_synth_kits_with_calibrated_values(
 #[test]
 fn rbs_comp_zero_makeup_and_sample_drum_calibration_avoids_double_envelope() {
     use cadence_core::mixer::EffectKind;
-    use cadence_core::presets::{InstrumentPreset, PresetCatalog};
+    use cadence_core::presets::RackPreset;
     use cadence_core::rack::{drum_midi, ModuleKind, RackPatch, RackZone};
 
     // 1. ReBirth Compressor uses zero auto makeup gain even under deep threshold automation.
@@ -1197,9 +1205,11 @@ fn rbs_comp_zero_makeup_and_sample_drum_calibration_avoids_double_envelope() {
     let synth_dir = tmp.path().join("synth");
     std::fs::create_dir_all(&kits_dir).unwrap();
     std::fs::create_dir_all(&synth_dir).unwrap();
-    InstrumentPreset::new("Acid 303", Some("Bass".into()), RackPatch::acid_303())
-        .save(&synth_dir.join("acid-303.json"))
-        .unwrap();
+    crate::presets::save_preset(
+        &synth_dir.join("acid-303.json"),
+        &RackPreset::new("Acid 303", Some("Bass".into()), RackPatch::acid_303()),
+    )
+    .unwrap();
     let kit909 = RackPatch {
         kit_name: "TR-909".into(),
         zones: vec![RackZone::sample_pad(
@@ -1210,9 +1220,11 @@ fn rbs_comp_zero_makeup_and_sample_drum_calibration_avoids_double_envelope() {
         )],
         ..RackPatch::default_kit()
     };
-    InstrumentPreset::new("TR-909", Some("Kit".into()), kit909)
-        .save(&kits_dir.join("tr-909.json"))
-        .unwrap();
+    crate::presets::save_preset(
+        &kits_dir.join("tr-909.json"),
+        &RackPreset::new("TR-909", Some("Kit".into()), kit909),
+    )
+    .unwrap();
     let kit808 = RackPatch {
         kit_name: "TR-808".into(),
         gain_db: -4.84,
@@ -1224,10 +1236,12 @@ fn rbs_comp_zero_makeup_and_sample_drum_calibration_avoids_double_envelope() {
         )],
         ..RackPatch::default_kit()
     };
-    InstrumentPreset::new("TR-808", Some("Kit".into()), kit808)
-        .save(&kits_dir.join("tr-808.json"))
-        .unwrap();
-    let catalog = PresetCatalog::from_roots(&[tmp.path().to_path_buf()]);
+    crate::presets::save_preset(
+        &kits_dir.join("tr-808.json"),
+        &RackPreset::new("TR-808", Some("Kit".into()), kit808),
+    )
+    .unwrap();
+    let catalog = crate::presets::discover_from_roots(&[tmp.path().to_path_buf()]);
 
     // TR-909 BD at center decay (64) & max tune (127).
     song.tr909.params[0] = 1;
@@ -2405,7 +2419,7 @@ fn malformed_rbs_inputs_are_rejected_without_panicking_or_overallocating() {
 
 #[test]
 fn multi_vco_synth_drum_tune_automation_preserves_intervals_and_base_pitch() {
-    use cadence_core::presets::InstrumentPreset;
+    use cadence_core::presets::RackPreset;
     use cadence_core::rack::{
         EnvMode, EnvModule, InPort, ModuleKind, ModuleParam, OutModule, PatchCable, PitchTracking,
         RackModule, RackPatch, RackZone, TriggerMode, VcaModule, VcoModule, VoiceSettings,
@@ -2491,10 +2505,12 @@ fn multi_vco_synth_drum_tune_automation_preserves_intervals_and_base_pitch() {
     let tmp = tempfile::tempdir().unwrap();
     let kits_dir = tmp.path().join("kits");
     std::fs::create_dir_all(&kits_dir).unwrap();
-    InstrumentPreset::new("TR-808", Some("Kit".into()), custom_kit)
-        .save(&kits_dir.join("tr-808.json"))
-        .unwrap();
-    let catalog = PresetCatalog::from_roots(&[tmp.path().to_path_buf()]);
+    crate::presets::save_preset(
+        &kits_dir.join("tr-808.json"),
+        &RackPreset::new("TR-808", Some("Kit".into()), custom_kit),
+    )
+    .unwrap();
+    let catalog = crate::presets::discover_from_roots(&[tmp.path().to_path_buf()]);
     assert!(catalog.entries().iter().any(|e| e.name == "TR-808"));
 
     let mut song = RbsSong {

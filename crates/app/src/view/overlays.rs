@@ -578,7 +578,7 @@ impl App {
                                 }
                                 crate::FileEntryKind::Bundle => FileHubBadgeTone::Focus,
                                 crate::FileEntryKind::Take => FileHubBadgeTone::Audition,
-                                crate::FileEntryKind::InstrumentPreset
+                                crate::FileEntryKind::RackPreset
                                 | crate::FileEntryKind::FilterGrooveBank
                                 | crate::FileEntryKind::MidiProfile => FileHubBadgeTone::Modulation,
                                 crate::FileEntryKind::Dir | crate::FileEntryKind::ParentDir => {

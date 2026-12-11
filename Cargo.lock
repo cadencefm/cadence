@@ -482,6 +482,7 @@ version = "0.2.0"
 dependencies = [
  "anyhow",
  "cadence-core",
+ "cadence-formats",
  "hound",
  "serde",
  "serde_json",
@@ -519,6 +520,8 @@ version = "0.2.0"
 dependencies = [
  "anyhow",
  "cadence-core",
+ "serde",
+ "serde_json",
  "tempfile",
 ]
 
@@ -531,6 +534,7 @@ dependencies = [
  "bytemuck",
  "cadence-app",
  "cadence-core",
+ "cadence-formats",
  "image",
  "objc2 0.5.3",
  "objc2-app-kit 0.2.2",

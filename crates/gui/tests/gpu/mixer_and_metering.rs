@@ -192,8 +192,7 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
         snap_clip.set_effect_meter(master_lim_id, 1.2, 4.8);
 
         project.validate().expect("float metering fixture");
-        let lib = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&demo_path));
-        let mut app = App::new_with_library(project, demo_path, lib).unwrap();
+        let mut app = App::new_in_memory(project, demo_path).unwrap();
 
         // 1. Zoomed Mixer HOT vs Unzoomed Master !CLIP
         app.open_deck(DeckKind::Mixer).unwrap();

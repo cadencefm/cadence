@@ -2,11 +2,9 @@
 //! and semantic bi-directional hardware feedback (RGB pad LEDs, OLED display,
 //! transport LEDs, and CC echo). Zero hardware/IO dependencies.
 use crate::params::ParamRef;
-use crate::store::{read_bounded, write_atomic};
-use anyhow::{ensure, Context, Result};
+use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
-use std::path::Path;
 
 pub const MAX_MIDI_PROFILE_BYTES: u64 = 128 * 1024;
 
@@ -669,33 +667,6 @@ impl MidiProfile {
         }
         Ok(())
     }
-
-    pub fn to_json_bytes(&self) -> Result<Vec<u8>> {
-        self.validate()?;
-        let mut bytes = serde_json::to_vec_pretty(self).context("Serializing MidiProfile")?;
-        bytes.push(b'\n');
-        Ok(bytes)
-    }
-
-    pub fn from_json_bytes(bytes: &[u8]) -> Result<Self> {
-        let profile: Self = serde_json::from_slice(bytes).context("Parsing MIDI profile JSON")?;
-        profile.validate()?;
-        Ok(profile)
-    }
-
-    pub fn save_to(&self, path: &Path) -> Result<()> {
-        let bytes = self.to_json_bytes()?;
-        write_atomic(path, MAX_MIDI_PROFILE_BYTES, |buf| {
-            buf.extend_from_slice(&bytes);
-            Ok(())
-        })
-    }
-
-    pub fn load_from(path: &Path) -> Result<Self> {
-        let bytes = read_bounded(path, MAX_MIDI_PROFILE_BYTES)
-            .with_context(|| format!("Reading MIDI profile {}", path.display()))?;
-        Self::from_json_bytes(&bytes)
-    }
 }
 
 #[cfg(test)]
@@ -703,12 +674,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn builtin_profiles_roundtrip_json_and_decode_relative_modes() {
+    fn builtin_profiles_validate_and_decode_relative_modes() {
         for id in MidiProfile::BUILTIN_IDS {
             let prof = MidiProfile::by_id(id);
-            let json = serde_json::to_string_pretty(&prof).unwrap();
-            let parsed: MidiProfile = serde_json::from_str(&json).unwrap();
-            assert_eq!(prof, parsed);
+            prof.validate().unwrap();
         }
         assert_eq!(
             MidiValueMode::RelativeSigned.decode_relative_delta(1),
@@ -730,11 +699,6 @@ mod tests {
             MidiValueMode::RelativeOffset64.decode_relative_delta(64),
             None
         );
-
-        let dir = tempfile::tempdir().unwrap();
-        let huge = dir.path().join("oversized_profile.json");
-        std::fs::write(&huge, vec![b' '; (MAX_MIDI_PROFILE_BYTES + 1) as usize]).unwrap();
-        assert!(MidiProfile::load_from(&huge).is_err());
     }
 
     #[test]

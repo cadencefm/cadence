@@ -11,7 +11,7 @@ use cadence_core::mixer::{RackRef, RackRole};
 use cadence_core::presets::PresetCatalog;
 
 fn repo_presets() -> PresetCatalog {
-    PresetCatalog::from_roots(&[crate::common::repo_root().join("presets")])
+    cadence_formats::presets::discover_from_roots(&[crate::common::repo_root().join("presets")])
 }
 fn key(d: &mut WorkflowDraft, p: &Project, code: KeyCode) -> WorkflowOutcome {
     d.handle_key(p, KeyEvent::new(code, KeyModifiers::NONE))
@@ -615,7 +615,14 @@ fn unified_sound_choice_and_rack_template_creation() {
     //    folder kits, and JSON serde round-tripping.
     let save_path = dir.path().join("project.json");
     let lib = SampleLibrary::from_roots_only(&[], Some(&save_path));
-    let mut app = App::new_with_library(Project::empty(), save_path, lib).unwrap();
+    let mut app = App::with_host_io(
+        Project::empty(),
+        cadence_core::mixer::LiveFlags::default(),
+        save_path,
+        lib,
+        crate::common::test_os_host_io(),
+    )
+    .unwrap();
 
     for (name, sound) in [
         ("Lead", SoundChoice::Preset("pulse-lead".into())),

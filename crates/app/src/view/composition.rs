@@ -2,7 +2,7 @@
 //!
 //! Where the Signal Graph follows sound from lanes to the master, this view follows music
 //! from where it is written to where it is played. Columns run left to right: `SOURCES`,
-//! one `STAGE` per level of visible transforms, `LANES`, and `INSTRUMENTS`. Named or shared
+//! one `STAGE` per level of visible transforms, `LANES`, and `RACKS`. Named or shared
 //! (`>= 2` pointers) nodes occupy first-class cards, while unnamed single-consumer nodes
 //! collapse compactly inline inside their consumer while preserving both main and side wires.
 use super::graph::connected_path;
@@ -522,7 +522,7 @@ fn lane_harmony_sources(project: &Project, sheets: &Sheets<'_>, lane: &Lane) -> 
 
 impl App {
     /// The Composition Graph's columns: visible sources (`SOURCES`), one column per stage of
-    /// visible transforms (`STAGE 1..N`), `LANES`, and `INSTRUMENTS`. Rows follow lane order;
+    /// visible transforms (`STAGE 1..N`), `LANES`, and `RACKS`. Rows follow lane order;
     /// what no lane reaches comes last.
     pub(crate) fn composition_columns(&self) -> Vec<Vec<CompositionTarget>> {
         let sheets = self.project().sheets();

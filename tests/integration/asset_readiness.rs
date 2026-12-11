@@ -1,6 +1,6 @@
 use crate::common;
 
-use cadence_app::{load_project, workflow::SoundChoice, Action, App, PlacedSound};
+use cadence_app::{workflow::SoundChoice, Action, App, PlacedSound};
 use cadence_core::{
     material::{PhaseMode, Project, VoiceSlots},
     mixer::{OutParam, RackRef, RackRole},
@@ -9,15 +9,11 @@ use cadence_core::{
     rack::{module_sample_key, RackTemplate},
     sampler::SampleLibrary,
 };
+use cadence_formats::project::load_project;
 use std::{fs, path::Path, process::Command};
 
 fn sampled_project(path: &str) -> Project {
-    let mut app = App::new_with_library(
-        Project::empty(),
-        "unused.json".into(),
-        SampleLibrary::from_roots_only(&[], None),
-    )
-    .unwrap();
+    let mut app = App::new_in_memory(Project::empty(), "unused.json".into()).unwrap();
     app.apply(Action::PlacedLane {
         name: "Tone".into(),
         sound: PlacedSound::New(SoundChoice::Template(RackTemplate::Sampler)),
@@ -118,12 +114,11 @@ fn load_undo_redo_and_save_as_keep_the_correct_asset_origin() {
         save(&sampled_project("./tone.wav"), &dir.join("project.json"));
     }
     let library = SampleLibrary::from_roots(&[], Some(&first.join("project.json")));
-    let mut app = App::new_with_library(
+    let mut app = common::app_with_os_io(
         sampled_project("./tone.wav"),
         first.join("project.json"),
         library,
-    )
-    .unwrap();
+    );
     let id = app.project().racks[0].id;
     let sample_key = module_sample_key(id, 1, 1);
     app.ensure_samples_ready().unwrap();
@@ -179,7 +174,7 @@ fn unused_missing_instruments_do_not_block_render_but_scheduling_them_does() {
     let placement = project.lanes[0].placements.remove(0);
     let proj_path = folder.path().join("project.json");
     let lib = SampleLibrary::from_roots_only(&[], Some(&proj_path));
-    let mut app = App::new_with_library(project, proj_path, lib).unwrap();
+    let mut app = common::app_with_os_io(project, proj_path, lib);
     assert_eq!(app.sample_issues().len(), 1);
     assert!(app.ready());
     let lane = app.project().lanes[0].id;
@@ -201,7 +196,7 @@ fn explicit_reopen_reloads_repaired_or_corrupt_sample_data() {
     save(&project, &path);
     tone(&sample);
     let lib = SampleLibrary::from_roots_only(&[], Some(&path));
-    let mut app = App::new_with_library(project, path.clone(), lib).unwrap();
+    let mut app = common::app_with_os_io(project, path.clone(), lib);
     app.ensure_samples_ready().unwrap();
     fs::write(&sample, b"corrupt replacement").unwrap();
     app.apply(Action::Load { path: path.clone() }).unwrap();
@@ -266,7 +261,7 @@ fn hot_path_parameter_edits_skip_sample_resync_and_save_as_relativizes_rack_zone
 
     let orig_path = sub_a.join("orig.json");
     let lib = SampleLibrary::from_roots_only(&[], Some(&orig_path));
-    let mut save_app = App::new_with_library(Project::demo(), orig_path, lib).unwrap();
+    let mut save_app = common::app_with_os_io(Project::demo(), orig_path, lib);
     save_app
         .apply(Action::CreateRack {
             name: "KitRel".into(),

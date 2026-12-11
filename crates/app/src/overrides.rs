@@ -1447,7 +1447,7 @@ struct KeepResolver<'a> {
     base_project: &'a Project,
     next_id: Id,
     created_nodes: Vec<Node>,
-    node_fork_cache: HashMap<(Id, String), Id>,
+    node_fork_cache: Vec<(Id, NodeBody, Id)>,
 }
 
 impl<'a> KeepResolver<'a> {
@@ -1456,7 +1456,7 @@ impl<'a> KeepResolver<'a> {
             base_project,
             next_id,
             created_nodes: Vec::new(),
-            node_fork_cache: HashMap::new(),
+            node_fork_cache: Vec::new(),
         }
     }
 
@@ -1480,9 +1480,12 @@ impl<'a> KeepResolver<'a> {
         {
             return Ok(orig_id);
         }
-        let key = (orig_id, serde_json::to_string(&rewritten_body)?);
-        if let Some(&cached) = self.node_fork_cache.get(&key) {
-            return Ok(cached);
+        if let Some((_, _, cached)) = self
+            .node_fork_cache
+            .iter()
+            .find(|(id, body, _)| *id == orig_id && *body == rewritten_body)
+        {
+            return Ok(*cached);
         }
         let id = self.next_id;
         self.next_id += 1;
@@ -1501,9 +1504,9 @@ impl<'a> KeepResolver<'a> {
         self.created_nodes.push(Node {
             id,
             name,
-            body: rewritten_body,
+            body: rewritten_body.clone(),
         });
-        self.node_fork_cache.insert(key, id);
+        self.node_fork_cache.push((orig_id, rewritten_body, id));
         Ok(id)
     }
 }

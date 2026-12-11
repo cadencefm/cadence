@@ -442,7 +442,7 @@ fn rack_linear_fm_silent_modulator_sidebands_automation_and_serde_roundtrip() {
         let graph = compile_zone_graph(zone).unwrap();
         let mut v = ModularVoice::new_boxed(
             &ZoneTriggerSpec {
-                inst_id: 1,
+                rack_id: 1,
                 zone,
                 graph: &graph,
                 sample_rate: sr,

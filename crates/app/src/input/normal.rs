@@ -1885,15 +1885,11 @@ mod tests {
     use super::*;
     use cadence_core::material::Project;
     use cadence_core::mixer::{EffectKind, RackRef};
-    use cadence_core::sampler::SampleLibrary;
     use std::collections::HashSet;
 
     #[test]
     fn normal_scope_classifies_all_27_scopes_cleanly() {
-        let dir = tempfile::tempdir().unwrap();
-        let save_path = dir.path().join("scopes.json");
-        let lib = SampleLibrary::from_roots(&[], Some(&save_path));
-        let mut app = App::new_with_library(Project::demo(), save_path, lib).unwrap();
+        let mut app = App::new_in_memory(Project::demo(), PathBuf::from("scopes.json")).unwrap();
 
         app.apply(Action::CreateNode {
             name: Some("ScopeVal".into()),

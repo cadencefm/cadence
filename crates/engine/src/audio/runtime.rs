@@ -660,14 +660,6 @@ pub struct AudioRuntime {
 }
 
 impl AudioRuntime {
-    pub fn start(project: ScoreWindow, silent: bool) -> Result<Self> {
-        let mut lib = SampleLibrary::discover(&[], None);
-        // Live sessions may open incomplete projects for repair. Missing sampler
-        // voices stay silent; callers needing diagnostics use load_project_samples.
-        let report = load_project_samples(&project, &mut lib);
-        Self::start_with_samples(project, report.bank, silent)
-    }
-
     pub fn start_with_samples(
         project: ScoreWindow,
         samples: SampleBank,
@@ -1260,7 +1252,7 @@ impl AudioRuntime {
     /// collection with zero audio-thread overhead).
     pub fn set_rack_activity_watch(&self, target: Option<(u64, u16)>) {
         let (inst_id, zone_id) = target.unwrap_or((0, 0));
-        if self.shared.rack_watch_inst_id.load(Ordering::Relaxed) == inst_id
+        if self.shared.rack_watch_id.load(Ordering::Relaxed) == inst_id
             && self.shared.rack_watch_zone_id.load(Ordering::Relaxed) == zone_id
         {
             return;
@@ -1268,9 +1260,7 @@ impl AudioRuntime {
         self.shared
             .rack_watch_zone_id
             .store(zone_id, Ordering::Release);
-        self.shared
-            .rack_watch_inst_id
-            .store(inst_id, Ordering::Release);
+        self.shared.rack_watch_id.store(inst_id, Ordering::Release);
     }
 
     pub fn snapshot(&self) -> AudioSnapshot {

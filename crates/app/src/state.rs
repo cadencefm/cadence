@@ -903,7 +903,7 @@ pub struct SampleDeckUiState {
     pub snap_zero: bool,
     /// Active bottom-toolbar control (`j`/`k` cycles).
     pub toolbar_field: SampleToolbarField,
-    /// Last projected `(instrument, zone, module)` target so switching targets resets zoom/cursor cleanly.
+    /// Last projected `(rack, zone, module)` target so switching targets resets zoom/cursor cleanly.
     pub last_target: Option<(Id, u16, u16)>,
     pub(crate) waveform_cache: RefCell<Option<SampleWaveformCache>>,
 }
@@ -927,7 +927,7 @@ impl Default for SampleDeckUiState {
     }
 }
 
-/// Instrument Rack deck tab, Panel module pill cursor, Zone cursor, and 2D Patchbay selection/zoom.
+/// Sound Rack deck tab, Panel module pill cursor, Zone cursor, and 2D Patchbay selection/zoom.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RackUiState {
     pub tab: RackTab,

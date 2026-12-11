@@ -33,10 +33,9 @@ pub(crate) fn resolve_preset_file_path_with(
     None
 }
 
-/// Single point of truth for bounded loading and parsing of an external [`InstrumentPreset`] via [`HostIo`].
-pub(crate) fn load_preset_via_io(io: &dyn HostIo, path: &Path) -> Result<InstrumentPreset> {
-    let bytes = io.read_bounded(path, cadence_core::presets::MAX_PRESET_BYTES)?;
-    InstrumentPreset::from_json_bytes(&bytes)
+/// Single point of truth for bounded loading and parsing of an external [`RackPreset`] via [`HostIo`].
+pub(crate) fn load_preset_via_io(io: &dyn HostIo, path: &Path) -> Result<RackPreset> {
+    io.load_preset(path)
 }
 
 impl App {

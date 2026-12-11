@@ -16,7 +16,7 @@ use cadence_core::material::{
 };
 use cadence_core::music::{cycle_scale, ChordTone, NoteEvent, Pitch, StepChange};
 use cadence_core::params::{ParamRef, ValueMode};
-use cadence_core::presets::{InstrumentPreset, PresetCatalog};
+use cadence_core::presets::RackPreset;
 use cadence_core::rack::{ModuleKind, ModuleParam, RackPatch, RackTemplate};
 use cadence_core::runtime::AudioSnapshot;
 use cadence_core::sampler::SampleLibrary;
@@ -529,7 +529,7 @@ fn gpu_renders_takes_filehub_settings_help_authoring_and_inspect() {
         write_test_wav(&samples_dir.join("beta-snare.wav"), 2400, 48_000);
         let save_path = dir.path().join("session.json");
         let lib = SampleLibrary::from_roots(&[samples_dir], Some(&save_path));
-        let mut take_app = App::new_with_library(Project::demo(), save_path, lib).unwrap();
+        let mut take_app = crate::common::app_with_sample_library(Project::demo(), save_path, lib);
 
         take_app
             .apply(Action::SetTakeArmed { armed: true })
@@ -613,18 +613,25 @@ fn gpu_renders_takes_filehub_settings_help_authoring_and_inspect() {
                 f.cutoff_hz = 1850.0;
             }
         }
-        InstrumentPreset::new("Acid Lead", Some("Lead".into()), lead_rack)
-            .save(&presets_dir.path().join("acid-lead.preset.json"))
-            .unwrap();
+        cadence_formats::presets::save_preset(
+            &presets_dir.path().join("acid-lead.preset.json"),
+            &RackPreset::new("Acid Lead", Some("Lead".into()), lead_rack),
+        )
+        .unwrap();
 
         let io = Arc::new(MemoryHostIo::new("/virtual/studio"));
-        io.set_presets(PresetCatalog::from_roots(&[presets_dir
-            .path()
-            .to_path_buf()]));
+        io.set_presets(cadence_formats::presets::discover_from_roots(&[
+            presets_dir.path().to_path_buf(),
+        ]));
         io.set_home_dir("/virtual/home");
-        io.insert_file(
+        let mut afterglow = Project::empty();
+        afterglow.title = "Afterglow".into();
+        afterglow.bpm = 128.0;
+        afterglow.bars = 16;
+        io.insert_document(
             "/virtual/studio/session.json",
-            b"{\"version\":2,\"title\":\"Afterglow\",\"bpm\":128.0,\"bars\":16,\"racks\":[],\"nodes\":[]}",
+            afterglow,
+            cadence_core::mixer::LiveFlags::default(),
         );
         io.insert_file("/virtual/studio/LiveJam.take.jsonl", b"{}\n");
         io.create_dir("/virtual/studio/archive");
@@ -1259,7 +1266,7 @@ fn gpu_renders_shared_ground_six_ring_conductor_orbit_and_authoring_footer_pills
             cadence_core::store::read_bounded(&sg_path, cadence_core::store::MAX_PROJECT_BYTES)
                 .expect("read Shared Ground");
         let (project, _) =
-            cadence_core::material::parse_document_json(&sg_bytes).expect("parse Shared Ground");
+            cadence_formats::project::parse_document_json(&sg_bytes).expect("parse Shared Ground");
         let bass_lane_id = project
             .lanes
             .iter()

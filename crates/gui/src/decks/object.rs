@@ -1733,7 +1733,7 @@ mod tests {
             cadence_core::store::read_bounded(&sg_path, cadence_core::store::MAX_PROJECT_BYTES)
                 .expect("read examples/shared-ground/project.json");
         let (project, _) =
-            cadence_core::material::parse_document_json(&sg_bytes).expect("parse Shared Ground");
+            cadence_formats::project::parse_document_json(&sg_bytes).expect("parse Shared Ground");
         let snap = AudioSnapshot::default();
         let theme = Theme::cadence_dark();
 

@@ -25,7 +25,7 @@ use cadence_core::material::{
 use cadence_core::mixer::{EffectKind, OutParam, Rack, RackRef, RackRole};
 use cadence_core::music::{EndRule, NAMED_SCALES};
 use cadence_core::params::{InstrumentParam, ModuleParam, ParamRef, ValueMode};
-use cadence_core::presets::{InstrumentPreset, PresetCatalog};
+use cadence_core::presets::RackPreset;
 use cadence_core::rack::{ModuleKind, RackPatch, RackTemplate, RackZone};
 use cadence_core::runtime::AudioSnapshot;
 use cadence_core::sampler::SampleLibrary;
@@ -72,17 +72,21 @@ fn preset_browser_category_filtering_live_preview_zero_undo_esc_single_undo_ente
         f.cutoff_hz = 6400.0;
         f.resonance = 0.42;
     }
-    InstrumentPreset::new("Bright Saw", Some("Lead".into()), bright_synth.clone())
-        .save(&presets_dir.join("bright-saw.preset.json"))
-        .unwrap();
+    cadence_formats::presets::save_preset(
+        &presets_dir.join("bright-saw.preset.json"),
+        &RackPreset::new("Bright Saw", Some("Lead".into()), bright_synth.clone()),
+    )
+    .unwrap();
 
     let mut sub_synth = RackPatch::default_synth();
     if let Some(ModuleKind::Filter(f)) = sub_synth.zones[0].module_mut(2).map(|m| &mut m.kind) {
         f.cutoff_hz = 320.0;
     }
-    InstrumentPreset::new("Deep Sub", Some("Bass".into()), sub_synth)
-        .save(&presets_dir.join("deep-sub.preset.json"))
-        .unwrap();
+    cadence_formats::presets::save_preset(
+        &presets_dir.join("deep-sub.preset.json"),
+        &RackPreset::new("Deep Sub", Some("Bass".into()), sub_synth),
+    )
+    .unwrap();
 
     let mut sampler_preset = RackPatch::default_sampler();
     if let Some(ModuleKind::Sampler(s)) = sampler_preset.zones[0].module_mut(1).map(|m| &mut m.kind)
@@ -93,21 +97,32 @@ fn preset_browser_category_filtering_live_preview_zero_undo_esc_single_undo_ente
     {
         f.cutoff_hz = 4200.0;
     }
-    InstrumentPreset::new("Clean Tone Sampler", Some("Sampler".into()), sampler_preset)
-        .save(&presets_dir.join("clean-tone.preset.json"))
-        .unwrap();
+    cadence_formats::presets::save_preset(
+        &presets_dir.join("clean-tone.preset.json"),
+        &RackPreset::new("Clean Tone Sampler", Some("Sampler".into()), sampler_preset),
+    )
+    .unwrap();
 
     let kit_preset = RackPatch::default_kit();
-    InstrumentPreset::new("Synthetic Kit", Some("Kit".into()), kit_preset)
-        .save(&presets_dir.join("synthetic-kit.preset.json"))
-        .unwrap();
+    cadence_formats::presets::save_preset(
+        &presets_dir.join("synthetic-kit.preset.json"),
+        &RackPreset::new("Synthetic Kit", Some("Kit".into()), kit_preset),
+    )
+    .unwrap();
 
     let save_path = dir.path().join("project.json");
     let lib = SampleLibrary::from_roots_only(&[samples_dir], Some(&save_path));
-    let mut app = App::new_with_library(Project::demo(), save_path, lib).unwrap();
-    app.set_preset_catalog(PresetCatalog::from_roots(std::slice::from_ref(
-        &presets_dir,
-    )));
+    let mut app = App::with_host_io(
+        Project::demo(),
+        cadence_core::mixer::LiveFlags::default(),
+        save_path,
+        lib,
+        crate::common::test_os_host_io(),
+    )
+    .unwrap();
+    app.set_preset_catalog(cadence_formats::presets::discover_from_roots(
+        std::slice::from_ref(&presets_dir),
+    ));
     assert!(!app.dirty());
     let rev0 = app.revision();
 
@@ -424,9 +439,11 @@ fn preset_browser_multizone_rack_preview_preserves_zone_modulations_section_valu
         resonance: 0.0,
         panel_pins: Vec::new(),
     };
-    InstrumentPreset::new("One Zone Minimal", Some("Kit".into()), one_zone_kit)
-        .save(&presets_dir.join("one-zone-minimal.preset.json"))
-        .unwrap();
+    cadence_formats::presets::save_preset(
+        &presets_dir.join("one-zone-minimal.preset.json"),
+        &RackPreset::new("One Zone Minimal", Some("Kit".into()), one_zone_kit),
+    )
+    .unwrap();
 
     let two_zone_alt = RackPatch {
         kit_name: "Two Zone Alt".into(),
@@ -441,13 +458,17 @@ fn preset_browser_multizone_rack_preview_preserves_zone_modulations_section_valu
         resonance: 0.0,
         panel_pins: Vec::new(),
     };
-    InstrumentPreset::new("Two Zone Alt", Some("Kit".into()), two_zone_alt)
-        .save(&presets_dir.join("two-zone-alt.preset.json"))
-        .unwrap();
+    cadence_formats::presets::save_preset(
+        &presets_dir.join("two-zone-alt.preset.json"),
+        &RackPreset::new("Two Zone Alt", Some("Kit".into()), two_zone_alt),
+    )
+    .unwrap();
 
     let save_path = dir.path().join("kit-project.json");
     let mut app = hermetic_app(project, save_path);
-    app.set_preset_catalog(PresetCatalog::from_roots(&[presets_dir]));
+    app.set_preset_catalog(cadence_formats::presets::discover_from_roots(&[
+        presets_dir,
+    ]));
     app.open_rack(RackRef::Rack(kit_id)).unwrap();
     assert!(!app.dirty());
     let rev0 = app.revision();
@@ -888,17 +909,21 @@ fn fuzzy_action_palette_search_dynamic_items_and_jam_resume() {
     let dir = tempfile::tempdir().unwrap();
     let presets_dir = dir.path().join("presets");
     std::fs::create_dir_all(&presets_dir).unwrap();
-    InstrumentPreset::new(
-        "Palette Saw",
-        Some("Lead".into()),
-        RackPatch::default_synth(),
+    cadence_formats::presets::save_preset(
+        &presets_dir.join("palette-saw.preset.json"),
+        &RackPreset::new(
+            "Palette Saw",
+            Some("Lead".into()),
+            RackPatch::default_synth(),
+        ),
     )
-    .save(&presets_dir.join("palette-saw.preset.json"))
     .unwrap();
 
     let save_path = dir.path().join("demo.json");
     let mut app = hermetic_app(Project::demo(), save_path);
-    app.set_preset_catalog(PresetCatalog::from_roots(&[presets_dir]));
+    app.set_preset_catalog(cadence_formats::presets::discover_from_roots(&[
+        presets_dir,
+    ]));
 
     // 1. Open via `Ctrl+Shift+p`, fuzzy search `"song key"` -> opens Song Properties on Key Root!
     send_key(

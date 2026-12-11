@@ -197,7 +197,14 @@ fn riff_inst_smpl_metadata_defaults_and_folder_import() {
 
     let save_path = dir.path().join("project.json");
     let lib = SampleLibrary::from_roots_only(&[], Some(&save_path));
-    let mut app = App::new_with_library(Project::empty(), save_path, lib).unwrap();
+    let mut app = App::with_host_io(
+        Project::empty(),
+        cadence_core::mixer::LiveFlags::default(),
+        save_path,
+        lib,
+        crate::common::test_os_host_io(),
+    )
+    .unwrap();
 
     // 1. Creating a Sampler with a sample path applies full smpl loop & root defaults.
     app.apply(Action::CreateRack {

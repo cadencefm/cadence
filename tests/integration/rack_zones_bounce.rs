@@ -35,7 +35,7 @@ fn make_temp_demo_app() -> (tempfile::TempDir, App) {
     let save_path = dir.path().join("project.json");
     let project = Project::demo();
     let lib = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&save_path));
-    let app = App::new_with_library(project, save_path, lib).unwrap();
+    let app = common::app_with_os_io(project, save_path, lib);
     (dir, app)
 }
 
@@ -224,7 +224,7 @@ fn rack_zone_sample_loading_params_and_audio_effect() {
 
     // Build an isolated 1-bar drum note node triggering MIDI 36 (BD) on beats 1 and 3.
     let presets_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("presets");
-    let catalog = cadence_core::presets::PresetCatalog::from_roots(&[presets_root]);
+    let catalog = cadence_formats::presets::discover_from_roots(&[presets_root]);
     let tr808_patch = catalog
         .find_by_category("Kit", "tr-808")
         .expect("factory TR-808 kit preset must be present in presets/kits/")
@@ -267,7 +267,7 @@ fn rack_zone_sample_loading_params_and_audio_effect() {
 
     let kit_path = dir.path().join("kit_audio.json");
     let lib = common::factory_sample_library(Some(&kit_path), false);
-    let mut audio_app = App::new_with_library(project, kit_path, lib).unwrap();
+    let mut audio_app = common::app_with_os_io(project, kit_path, lib);
     audio_app.open_rack(RackRef::Rack(2)).unwrap();
     let (base_report, base_pcm) = render_schedule_pcm(
         &[(0, audio_app.compiled_project())],
@@ -624,7 +624,7 @@ fn sampler_source_row_and_rack_zone_sample_open_sample_browser() {
 
     let save_path = dir.path().join("kit.json");
     let lib = SampleLibrary::from_roots(&[samples_dir], Some(&save_path));
-    let mut app = App::new_with_library(Project::empty(), save_path, lib).unwrap();
+    let mut app = common::app_with_os_io(Project::empty(), save_path, lib);
 
     let wait_browser_close = |app: &mut App| {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
@@ -864,7 +864,7 @@ fn bounce_to_rack_zone_and_incremental_register_without_full_rescan() {
     let lib = SampleLibrary::from_roots_only(std::slice::from_ref(&extra_root), Some(&proj_path));
     assert_eq!(lib.total_count(), 1);
 
-    let mut app = App::new_with_library(Project::demo(), proj_path, lib).unwrap();
+    let mut app = common::app_with_os_io(Project::demo(), proj_path, lib);
     app.apply(Action::CreateRack {
         name: "BounceKit".into(),
         role: RackRole::Voice,
@@ -1042,7 +1042,7 @@ fn bounce_dialog_respects_arrange_loop_from_zones_preset_browser_save_reload_and
 
     let save_path = dir.path().join("studio.json");
     let lib = cadence_core::sampler::SampleLibrary::from_roots(&[samples_dir], Some(&save_path));
-    let mut app = App::new_with_library(Project::demo(), save_path, lib).unwrap();
+    let mut app = common::app_with_os_io(Project::demo(), save_path, lib);
 
     // 1. Active Arrange loop is respected when pressing `t r d` from `Rack → Zones`!
     app.apply(Action::SetLoopRegion {
@@ -1116,15 +1116,15 @@ fn bounce_dialog_respects_arrange_loop_from_zones_preset_browser_save_reload_and
     app.press_keys(["q", "f", "e"]).unwrap();
     assert_eq!(app.mode_name(), "PRESETS");
     // Drop a brand-new external preset onto disk while PresetBrowser is open and press `R`!
-    let ext_preset = cadence_core::presets::InstrumentPreset {
-        version: cadence_core::presets::INSTRUMENT_PRESET_VERSION,
+    let ext_preset = cadence_core::presets::RackPreset {
+        version: cadence_core::presets::RACK_PRESET_VERSION,
         name: "LiveReloadedSynth".into(),
         category: Some("Synth".into()),
         patch: cadence_core::rack::RackPatch::default_synth(),
     };
-    std::fs::write(
-        presets_dir.join("live-reloaded.preset.json"),
-        ext_preset.to_json_bytes().unwrap(),
+    cadence_formats::presets::save_preset(
+        &presets_dir.join("live-reloaded.preset.json"),
+        &ext_preset,
     )
     .unwrap();
     app.press_keys(["R"]).unwrap();
@@ -1158,7 +1158,7 @@ fn bounce_dialog_respects_arrange_loop_from_zones_preset_browser_save_reload_and
         saved_file.exists(),
         "Save Preset must write <asset_base>/presets/<slug>.preset.json"
     );
-    let parsed: cadence_core::presets::InstrumentPreset =
+    let parsed: cadence_core::presets::RackPreset =
         serde_json::from_slice(&std::fs::read(&saved_file).unwrap()).unwrap();
     assert_eq!(parsed.name, "MyCustomLead");
     assert_eq!(parsed.category.as_deref(), Some("Modular"));

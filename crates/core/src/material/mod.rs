@@ -3,7 +3,6 @@
 //! Definitions have no track ownership. Compilation creates a private, dense
 //! performance score; persistence and editors retain these source relationships.
 
-mod codec;
 mod compile;
 pub use compile::{ControlWarning, ControlWarningKind, SoundingNote};
 mod demo;
@@ -28,7 +27,6 @@ use types::MAX_DERIVED_OFFSET;
 pub use crate::macros::{MacroBinding, MacroControl, MAX_MACRO_BINDINGS, MAX_PROJECT_MACROS};
 pub use crate::mixer::LiveFlags;
 pub use crate::music::{NoteEvent, StepChange, TimeSignature, MAX_STEPS_PER_BAR};
-pub use codec::{parse_document_json, write_document_json};
 pub use live::{
     Audition, LiveSegment, Override, AUDITION_RACK_ID, LIVE_RING_BARS, LIVE_RING_STEPS,
 };

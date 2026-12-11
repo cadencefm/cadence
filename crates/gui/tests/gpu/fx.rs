@@ -219,8 +219,7 @@ fn gpu_renders_all_eight_fx_decks_bypass_and_compact_limiter() {
         project
             .validate()
             .expect("normalized FX visuals fixture must validate");
-        let lib = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&demo_path));
-        let mut app = App::new_with_library(project, demo_path, lib).unwrap();
+        let mut app = App::new_in_memory(project, demo_path).unwrap();
 
         let cases = [
             (eq_id, "fx-01-eq.png"),

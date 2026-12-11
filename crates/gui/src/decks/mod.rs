@@ -1041,12 +1041,22 @@ mod tests {
     #[test]
     fn sample_deck_emits_canvas_handles_slices_toolbar_and_vertical_zoom() {
         let tmp = TempDirGuard::new("sample-hits");
-        let save_path = tmp.path().join("project.json");
-        let wav_path = tmp.path().join("samples/loop.wav");
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let save_path = root.join("project.json");
+        let wav_path = root.join("samples/loop.wav");
         write_synthetic_wav(&wav_path);
 
-        let lib = SampleLibrary::from_roots_only(&[tmp.path().join("samples")], Some(&save_path));
-        let mut app = App::new_with_library(Project::demo(), save_path, lib).unwrap();
+        let lib = SampleLibrary::from_roots_only(&[root.join("samples")], Some(&save_path));
+        let io = std::sync::Arc::new(cadence_app::MemoryHostIo::new(&root));
+        io.insert_file(&wav_path, std::fs::read(&wav_path).unwrap());
+        let mut app = App::with_host_io(
+            Project::demo(),
+            cadence_core::mixer::LiveFlags::default(),
+            save_path,
+            lib,
+            io,
+        )
+        .unwrap();
         app.apply(Action::CreateRack {
             name: "Break".into(),
             role: RackRole::Voice,

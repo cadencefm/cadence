@@ -1,4 +1,4 @@
-//! Unified external instrument presets (`InstrumentPreset`) and runtime disk
+//! Unified external instrument presets (`RackPreset`) and runtime disk
 //! scanner (`PresetCatalog`) for Cadence's unified `RackPatch` instrument model.
 //!
 //! Zero factory preset patches are compiled into the binary; only the bare
@@ -7,20 +7,17 @@
 use crate::config::UserConfig;
 use crate::rack::{RackPatch, RackTemplate};
 use crate::store;
-use anyhow::{ensure, Context, Result};
+use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 /// Maximum external preset JSON file size (512 KiB — safely bounded for 32-zone Racks).
 pub const MAX_PRESET_BYTES: u64 = 512 * 1024;
-const MAX_PRESET_FILES: usize = 2_048;
-const MAX_PRESET_SCAN_ITEMS: usize = 16_384;
 
 /// Standalone editable instrument preset document for a [`RackPatch`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct InstrumentPreset {
+pub struct RackPreset {
     pub version: u32,
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -28,13 +25,13 @@ pub struct InstrumentPreset {
     pub patch: RackPatch,
 }
 
-/// Current schema version for [`InstrumentPreset`] JSON documents.
-pub const INSTRUMENT_PRESET_VERSION: u32 = 1;
+/// Current schema version for [`RackPreset`] JSON documents.
+pub const RACK_PRESET_VERSION: u32 = 1;
 
-impl InstrumentPreset {
+impl RackPreset {
     pub fn new(name: impl Into<String>, category: Option<String>, patch: RackPatch) -> Self {
         Self {
-            version: INSTRUMENT_PRESET_VERSION,
+            version: RACK_PRESET_VERSION,
             name: name.into(),
             category,
             patch,
@@ -57,8 +54,8 @@ impl InstrumentPreset {
 
     pub fn validate(&self) -> Result<()> {
         ensure!(
-            self.version == INSTRUMENT_PRESET_VERSION,
-            "Unsupported instrument preset version {}; expected {INSTRUMENT_PRESET_VERSION}",
+            self.version == RACK_PRESET_VERSION,
+            "Unsupported instrument preset version {}; expected {RACK_PRESET_VERSION}",
             self.version
         );
         crate::params::validate_entity_name(&self.name, 80, "Preset")?;
@@ -66,31 +63,6 @@ impl InstrumentPreset {
             crate::params::validate_entity_name(cat, 48, "Preset category")?;
         }
         self.patch.validate()
-    }
-
-    pub fn from_json_bytes(bytes: &[u8]) -> Result<Self> {
-        let preset: Self =
-            serde_json::from_slice(bytes).context("Invalid Instrument preset document")?;
-        preset.validate()?;
-        Ok(preset)
-    }
-
-    pub fn to_json_bytes(&self) -> Result<Vec<u8>> {
-        self.validate()?;
-        let mut buf = serde_json::to_vec_pretty(self)?;
-        buf.push(b'\n');
-        Ok(buf)
-    }
-
-    pub fn load(path: &Path) -> Result<Self> {
-        let bytes = store::read_bounded(path, MAX_PRESET_BYTES)?;
-        Self::from_json_bytes(&bytes)
-    }
-
-    pub fn save(&self, path: &Path) -> Result<()> {
-        let bytes = self.to_json_bytes()?;
-        store::write_atomic_bytes(path, MAX_PRESET_BYTES, &bytes)
-            .with_context(|| format!("Saving preset {}", path.display()))
     }
 }
 
@@ -109,9 +81,9 @@ fn is_kit_preset(category: Option<&str>, patch: &RackPatch) -> bool {
 }
 
 impl PresetEntry {
-    /// Materialize this catalog entry as an [`InstrumentPreset`].
-    pub fn to_preset(&self) -> InstrumentPreset {
-        InstrumentPreset::new(self.name.clone(), self.category.clone(), self.patch.clone())
+    /// Materialize this catalog entry as an [`RackPreset`].
+    pub fn to_preset(&self) -> RackPreset {
+        RackPreset::new(self.name.clone(), self.category.clone(), self.patch.clone())
     }
 
     /// True when this preset represents a Rack kit (`patch.is_kit()`) or carries a `Kit` category.
@@ -120,7 +92,7 @@ impl PresetEntry {
     }
 }
 
-/// Runtime catalog of external `.json` [`InstrumentPreset`]s scanned from configured `preset_dirs`.
+/// Runtime catalog of external `.json` [`RackPreset`]s scanned from configured `preset_dirs`.
 #[derive(Clone, Debug, Default)]
 pub struct PresetCatalog {
     roots: Vec<PathBuf>,
@@ -168,7 +140,7 @@ fn compact_alnum(input: &str) -> String {
         .collect()
 }
 
-fn preset_id_from_path(path: &Path) -> String {
+pub fn preset_id_from_path(path: &Path) -> String {
     let file_name = path
         .file_name()
         .and_then(|s| s.to_str())
@@ -189,6 +161,32 @@ impl PresetCatalog {
     /// Empty catalog with zero roots, zero entries, and zero errors.
     pub fn empty() -> Self {
         Self::default()
+    }
+
+    /// Construct a deterministically sorted catalog from pre-validated entries.
+    pub fn from_entries(
+        roots: Vec<PathBuf>,
+        mut entries: Vec<PresetEntry>,
+        warnings: Vec<String>,
+    ) -> Self {
+        entries.sort_by(|a, b| {
+            a.category
+                .as_deref()
+                .unwrap_or("")
+                .to_ascii_lowercase()
+                .cmp(&b.category.as_deref().unwrap_or("").to_ascii_lowercase())
+                .then_with(|| {
+                    a.name
+                        .to_ascii_lowercase()
+                        .cmp(&b.name.to_ascii_lowercase())
+                })
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        Self {
+            roots,
+            entries,
+            warnings,
+        }
     }
 
     /// Resolve local/bundled preset root directories without touching host user config (`$HOME`):
@@ -265,109 +263,6 @@ impl PresetCatalog {
         }
         Self::push_builtin_roots(&mut push_unique);
         roots
-    }
-
-    /// Discover and scan all default preset roots cleanly. Never fails if directories are missing.
-    pub fn discover(
-        extra_dirs: &[PathBuf],
-        project_path: Option<&Path>,
-        config: &UserConfig,
-    ) -> Self {
-        let roots = Self::default_roots(extra_dirs, project_path, config);
-        Self::from_roots(&roots)
-    }
-
-    /// Scan ONLY the explicitly supplied root directories. Missing roots are ignored cleanly.
-    pub fn from_roots(roots: &[PathBuf]) -> Self {
-        let mut unique_roots = Vec::new();
-        for root in roots {
-            let resolved = root.canonicalize().unwrap_or_else(|_| root.clone());
-            if resolved.is_dir() && !unique_roots.iter().any(|r| r == &resolved) {
-                unique_roots.push(resolved);
-            }
-        }
-        let mut catalog = Self {
-            roots: unique_roots,
-            entries: Vec::new(),
-            warnings: Vec::new(),
-        };
-        catalog.rescan();
-        catalog
-    }
-
-    /// Re-scan configured roots with bounded reads and non-fatal skipped-file warnings.
-    pub fn rescan(&mut self) {
-        self.rescan_with_limits(MAX_PRESET_FILES, MAX_PRESET_SCAN_ITEMS);
-    }
-
-    fn rescan_with_limits(&mut self, max_files: usize, max_items: usize) {
-        self.entries.clear();
-        self.warnings.clear();
-        let mut walker = store::BoundedFileWalker::new(max_items);
-        let mut seen_ids: HashSet<String> = HashSet::new();
-        let mut hit_file_limit = false;
-
-        for root in &self.roots {
-            let flow = walker.walk_root(root, |child, _canonical| {
-                let is_json = child
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .is_some_and(|e| e.eq_ignore_ascii_case("json"));
-                if !is_json || crate::filter_patterns::is_filter_groove_bank_path(&child) {
-                    return std::ops::ControlFlow::Continue(());
-                }
-                if self.entries.len() >= max_files {
-                    hit_file_limit = true;
-                    return std::ops::ControlFlow::Break(());
-                }
-                match InstrumentPreset::load(&child) {
-                    Ok(preset) => {
-                        let id = preset_id_from_path(&child);
-                        if seen_ids.insert(id.clone()) {
-                            self.entries.push(PresetEntry {
-                                id,
-                                name: preset.name,
-                                category: preset.category,
-                                path: child,
-                                patch: preset.patch,
-                            });
-                        }
-                    }
-                    Err(err) => {
-                        self.warnings.push(format!(
-                            "Skipped invalid preset {}: {err:#}",
-                            child.display()
-                        ));
-                    }
-                }
-                std::ops::ControlFlow::Continue(())
-            });
-            if flow.is_break() {
-                break;
-            }
-        }
-        if hit_file_limit {
-            self.warnings.push(format!(
-                "Preset catalog reached limit ({max_files} presets)"
-            ));
-        } else if walker.hit_item_limit {
-            self.warnings
-                .push(format!("Preset scan reached item limit ({max_items})"));
-        }
-
-        self.entries.sort_by(|a, b| {
-            a.category
-                .as_deref()
-                .unwrap_or("")
-                .to_ascii_lowercase()
-                .cmp(&b.category.as_deref().unwrap_or("").to_ascii_lowercase())
-                .then_with(|| {
-                    a.name
-                        .to_ascii_lowercase()
-                        .cmp(&b.name.to_ascii_lowercase())
-                })
-                .then_with(|| a.id.cmp(&b.id))
-        });
     }
 
     pub fn roots(&self) -> &[PathBuf] {
@@ -483,182 +378,14 @@ impl PresetCatalog {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rack::{ModuleParam, RackZone};
-    use std::fs;
+    use crate::rack::RackZone;
 
     #[test]
-    fn instrument_preset_roundtrips_rack_templates_and_preserves_file_on_invalid_save() {
-        let folder = tempfile::tempdir().unwrap();
-
-        // 1. Synth Rack preset roundtrip + atomic invalid save guard
-        let synth_path = folder.path().join("lead.preset.json");
-        let mut synth_preset =
-            InstrumentPreset::new("My Synth", Some("Lead".into()), RackPatch::default_synth());
-        synth_preset.save(&synth_path).unwrap();
-        assert_eq!(InstrumentPreset::load(&synth_path).unwrap(), synth_preset);
-        let previous = fs::read(&synth_path).unwrap();
-        synth_preset.patch.cutoff_hz = f32::NAN;
-        assert!(synth_preset.save(&synth_path).is_err());
-        assert_eq!(fs::read(&synth_path).unwrap(), previous);
-
-        // 2. Sampler Rack preset roundtrip
-        let sampler_path = folder.path().join("kick.preset.json");
-        let mut sampler_rack = RackPatch::default_sampler();
-        if let Some((_, _, smp)) = sampler_rack.sampler_modules_mut().next() {
-            smp.path = Some("factory-samples/tr-808/01-bd.wav".into());
-            smp.root_midi = 36;
-        }
-        let sampler_preset =
-            InstrumentPreset::new("Punch Kick", Some("Drums".into()), sampler_rack);
-        sampler_preset.save(&sampler_path).unwrap();
-        assert_eq!(
-            InstrumentPreset::load(&sampler_path).unwrap(),
-            sampler_preset
-        );
-
-        // 3. Multi-zone Kit Rack preset roundtrip
-        let kit_path = folder.path().join("kit.preset.json");
-        let mut kit_rack = RackPatch::default_kit();
-        kit_rack.kit_name = "Mini Kit".into();
-        kit_rack.zones = vec![RackZone::sample_pad(
-            1,
-            "BD",
-            36,
-            "factory-samples/tr-808/01-bd.wav",
-        )];
-        let kit_preset = InstrumentPreset::new("Mini Kit", Some("Drum Kits".into()), kit_rack);
-        kit_preset.save(&kit_path).unwrap();
-        assert_eq!(InstrumentPreset::load(&kit_path).unwrap(), kit_preset);
-
-        // 4. Bare defaults exist for every RackTemplate without disk I/O.
+    fn bare_default_presets_validate_for_every_rack_template() {
         for tmpl in RackTemplate::ALL {
-            let preset = InstrumentPreset::bare_default(*tmpl);
+            let preset = RackPreset::bare_default(*tmpl);
             preset.validate().unwrap();
         }
-    }
-
-    #[test]
-    fn preset_catalog_scans_aliases_handles_priority_invalid_files_and_empty_dirs() {
-        // Missing/nonexistent root yields an empty catalog with zero errors or warnings.
-        let empty = PresetCatalog::from_roots(&[PathBuf::from("/nonexistent/cadence/presets")]);
-        assert!(empty.is_empty());
-        assert!(empty.warnings().is_empty());
-        assert!(empty.find("tr-808").is_none());
-
-        let base = tempfile::tempdir().unwrap();
-        let proj_presets = base.path().join("proj_presets");
-        let global_presets = base.path().join("global_presets");
-        fs::create_dir_all(proj_presets.join("synth")).unwrap();
-        fs::create_dir_all(global_presets.join("synth")).unwrap();
-        fs::create_dir_all(global_presets.join("kits")).unwrap();
-
-        // Project override of acid-303 has filter cutoff 999 Hz; global has 440 Hz.
-        let mut p_override = RackPatch::acid_303();
-        p_override
-            .write_param_native(
-                crate::params::InstrumentParam::Module {
-                    zone: 1,
-                    module: 2,
-                    param: ModuleParam::Cutoff,
-                },
-                999.0,
-            )
-            .unwrap();
-        InstrumentPreset::new("Acid 303", Some("Bass".into()), p_override)
-            .save(&proj_presets.join("synth/acid-303.json"))
-            .unwrap();
-
-        let mut p_global = RackPatch::acid_303();
-        p_global
-            .write_param_native(
-                crate::params::InstrumentParam::Module {
-                    zone: 1,
-                    module: 2,
-                    param: ModuleParam::Cutoff,
-                },
-                440.0,
-            )
-            .unwrap();
-        InstrumentPreset::new("Acid 303", Some("Bass".into()), p_global)
-            .save(&global_presets.join("synth/acid-303.json"))
-            .unwrap();
-
-        InstrumentPreset::new("TR-808", Some("Drum Kits".into()), RackPatch::default_kit())
-            .save(&global_presets.join("kits/tr-808.json"))
-            .unwrap();
-
-        // Malformed JSON and filter groove bank JSONs live alongside valid presets:
-        // filter groove banks must be silently skipped; bad JSON must produce a non-fatal warning.
-        fs::write(
-            global_presets.join("filter_grooves.json"),
-            b"{\"version\":1,\"grooves\":[]}",
-        )
-        .unwrap();
-        fs::write(
-            global_presets.join("acid_custom.grooves.json"),
-            b"{\"version\":1,\"grooves\":[]}",
-        )
-        .unwrap();
-        fs::write(global_presets.join("broken.json"), b"{ not valid json").unwrap();
-
-        let catalog = PresetCatalog::from_roots(&[proj_presets, global_presets]);
-        assert_eq!(catalog.entries().len(), 2);
-        assert_eq!(catalog.warnings().len(), 1);
-        assert!(catalog.warnings()[0].contains("broken.json"));
-
-        // Alias lookups (`303`, `acid`, `808`, `tr808`, `TR-808`) resolve cleanly.
-        let acid = catalog.find("303").expect("alias 303 must resolve");
-        assert_eq!(acid.id, "acid-303");
-        let cutoff = acid
-            .patch
-            .read_param_native(crate::params::InstrumentParam::Module {
-                zone: 1,
-                module: 2,
-                param: ModuleParam::Cutoff,
-            })
-            .unwrap();
-        assert!(
-            (cutoff - 999.0).abs() < 1e-4,
-            "project preset must take precedence over global preset"
-        );
-        assert_eq!(
-            catalog.find_by_category("Drum Kits", "808").unwrap().id,
-            "tr-808"
-        );
-        assert_eq!(
-            catalog.find_by_category("drum kits", "tr808").unwrap().id,
-            "tr-808"
-        );
-        assert!(catalog.find_by_category("Bass", "808").is_none());
-    }
-
-    #[test]
-    fn preset_catalog_caps_directory_scan_items_boundedly() {
-        let dir = tempfile::tempdir().unwrap();
-        for i in 0..12 {
-            let p = InstrumentPreset::new(
-                format!("Patch {i:02}"),
-                Some("Synth".into()),
-                RackPatch::default_synth(),
-            );
-            p.save(&dir.path().join(format!("patch-{i:02}.json")))
-                .unwrap();
-        }
-        let mut catalog = PresetCatalog {
-            roots: vec![dir.path().to_path_buf()],
-            entries: Vec::new(),
-            warnings: Vec::new(),
-        };
-        catalog.rescan_with_limits(100, 5);
-        assert_eq!(catalog.entries().len(), 5);
-        assert!(
-            catalog
-                .warnings()
-                .iter()
-                .any(|w| w.contains("Preset scan reached item limit (5)")),
-            "expected scan item limit warning, got {:?}",
-            catalog.warnings()
-        );
     }
 
     #[test]
@@ -679,7 +406,7 @@ mod tests {
         multisample.kit_name.clear();
         assert!(!multisample.is_kit());
 
-        let ms_preset = InstrumentPreset::new("Grand Piano", Some("Keys".into()), multisample);
+        let ms_preset = RackPreset::new("Grand Piano", Some("Keys".into()), multisample);
         assert!(
             !ms_preset.is_kit(),
             "pitched multi-zone multisample must not be classified as a drum kit"
@@ -693,11 +420,11 @@ mod tests {
             RackZone::sample_pad(2, "SD", 38, "factory-samples/tr-808/02-sd.wav"),
         ];
         assert!(pad_kit.is_kit());
-        let pad_preset = InstrumentPreset::new("Custom Pads", None, pad_kit);
+        let pad_preset = RackPreset::new("Custom Pads", None, pad_kit);
         assert!(pad_preset.is_kit());
 
         // Single-zone kit carrying a kit_name or explicit Kit category: IS a kit.
-        let cat_preset = InstrumentPreset::new(
+        let cat_preset = RackPreset::new(
             "One-Pad Kit",
             Some("Drum Kits".into()),
             RackPatch::default_sampler(),
@@ -705,35 +432,48 @@ mod tests {
         assert!(cat_preset.is_kit());
 
         // Single-zone synth without Kit category: NOT a kit.
-        let synth_preset =
-            InstrumentPreset::new("Acid 303", Some("Bass".into()), RackPatch::acid_303());
+        let synth_preset = RackPreset::new("Acid 303", Some("Bass".into()), RackPatch::acid_303());
         assert!(!synth_preset.is_kit());
     }
 
     #[test]
     fn preset_catalog_keeps_distinct_slug_ids_while_preserving_alias_lookup() {
-        let dir = tempfile::tempdir().unwrap();
-        let bass_path = dir.path().join("bass.json");
-        let sub_bass_path = dir.path().join("sub-bass.json");
-        InstrumentPreset::new("Bass", Some("Bass".into()), RackPatch::default_synth())
-            .save(&bass_path)
-            .unwrap();
-        InstrumentPreset::new("Sub Bass", Some("Bass".into()), RackPatch::acid_303())
-            .save(&sub_bass_path)
-            .unwrap();
-
-        let catalog = PresetCatalog::from_roots(&[dir.path().to_path_buf()]);
-        assert_eq!(catalog.entries.len(), 2);
+        let catalog = PresetCatalog::from_entries(
+            Vec::new(),
+            vec![
+                PresetEntry {
+                    id: "bass".into(),
+                    name: "Bass".into(),
+                    category: Some("Bass".into()),
+                    path: PathBuf::from("bass.json"),
+                    patch: RackPatch::default_synth(),
+                },
+                PresetEntry {
+                    id: "sub-bass".into(),
+                    name: "Sub Bass".into(),
+                    category: Some("Bass".into()),
+                    path: PathBuf::from("sub-bass.json"),
+                    patch: RackPatch::acid_303(),
+                },
+            ],
+            Vec::new(),
+        );
+        assert_eq!(catalog.entries().len(), 2);
         assert_eq!(catalog.find("bass").unwrap().id, "bass");
         assert_eq!(catalog.find("sub-bass").unwrap().id, "sub-bass");
 
-        // When only `sub-bass.json` exists, short alias `"bass"` still resolves to `sub-bass`.
-        let alias_dir = tempfile::tempdir().unwrap();
-        InstrumentPreset::new("Sub Bass", Some("Bass".into()), RackPatch::acid_303())
-            .save(&alias_dir.path().join("sub-bass.json"))
-            .unwrap();
-        let alias_catalog = PresetCatalog::from_roots(&[alias_dir.path().to_path_buf()]);
-        assert_eq!(alias_catalog.entries.len(), 1);
+        let alias_catalog = PresetCatalog::from_entries(
+            Vec::new(),
+            vec![PresetEntry {
+                id: "sub-bass".into(),
+                name: "Sub Bass".into(),
+                category: Some("Bass".into()),
+                path: PathBuf::from("sub-bass.json"),
+                patch: RackPatch::acid_303(),
+            }],
+            Vec::new(),
+        );
+        assert_eq!(alias_catalog.entries().len(), 1);
         assert_eq!(alias_catalog.find("bass").unwrap().id, "sub-bass");
     }
 }
