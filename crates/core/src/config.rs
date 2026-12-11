@@ -448,7 +448,7 @@ impl UserConfig {
 mod tests {
     use super::*;
     use crate::midi_map::{MidiSource, MidiTarget, MidiValueMode};
-    use crate::mixer::{ChannelParam, ChannelRef};
+    use crate::mixer::{OutParam, RackRef};
     use crate::params::ParamAddress;
 
     #[test]
@@ -491,9 +491,9 @@ mod tests {
                 },
                 MidiValueMode::Absolute,
                 MidiTarget::Param {
-                    address: ParamAddress::Channel {
-                        channel: ChannelRef::Master,
-                        param: ChannelParam::Gain,
+                    address: ParamAddress::Out {
+                        rack: RackRef::Master,
+                        param: OutParam::Gain,
                     },
                 },
             )],

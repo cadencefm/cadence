@@ -125,6 +125,7 @@ fn riff_inst_smpl_metadata_defaults_and_folder_import() {
     use cadence_app::{workflow::SoundChoice, Action, App};
     use cadence_core::{
         material::Project,
+        mixer::RackRole,
         rack::{ModuleKind, RackTemplate},
         sampler::SampleLoopMode,
     };
@@ -199,20 +200,19 @@ fn riff_inst_smpl_metadata_defaults_and_folder_import() {
     let mut app = App::new_with_library(Project::empty(), save_path, lib).unwrap();
 
     // 1. Creating a Sampler with a sample path applies full smpl loop & root defaults.
-    app.apply(Action::CreateInstrument {
+    app.apply(Action::CreateRack {
         name: "StrSolo".into(),
-        sound: SoundChoice::Sampler {
+        role: RackRole::Voice,
+        sound: Some(SoundChoice::Sampler {
             path: Some("./orch/OSTR C4.wav".into()),
             label: None,
-        },
-        channel: None,
+        }),
     })
     .unwrap();
-    let solo_id = app.selected_instrument().unwrap();
+    let solo_id = app.selected_voice_rack_id().unwrap();
     let (_, _, _, p) = app
-        .instrument(solo_id)
+        .voice_patch(solo_id)
         .unwrap()
-        .rack
         .sampler_modules()
         .next()
         .expect("Sampler module on StrSolo");
@@ -221,25 +221,24 @@ fn riff_inst_smpl_metadata_defaults_and_folder_import() {
     assert_eq!((p.loop_start, p.loop_end), (100, 901));
 
     // 2. Assigning a sample to a blank Sampler via ZoneSetSample applies identical RIFF defaults.
-    app.apply(Action::CreateInstrument {
+    app.apply(Action::CreateRack {
         name: "StrTwo".into(),
-        sound: SoundChoice::Sampler {
+        role: RackRole::Voice,
+        sound: Some(SoundChoice::Sampler {
             path: None,
             label: None,
-        },
-        channel: None,
+        }),
     })
     .unwrap();
-    let two_id = app.selected_instrument().unwrap();
+    let two_id = app.selected_voice_rack_id().unwrap();
     app.apply(Action::ZoneSetSample {
-        instrument: Some(two_id),
+        rack: Some(two_id),
         path: "./orch/OSTR C4.wav".into(),
     })
     .unwrap();
     let (_, _, _, p2) = app
-        .instrument(two_id)
+        .voice_patch(two_id)
         .unwrap()
-        .rack
         .sampler_modules()
         .next()
         .expect("Sampler module on StrTwo");
@@ -248,20 +247,20 @@ fn riff_inst_smpl_metadata_defaults_and_folder_import() {
     assert_eq!((p2.loop_start, p2.loop_end), (100, 901));
 
     // 3. ZoneSetSample on a Kit Rack applies full 7-byte inst + smpl + one_shot=false.
-    app.apply(Action::CreateInstrument {
+    app.apply(Action::CreateRack {
         name: "StrZones".into(),
-        sound: SoundChoice::Template(RackTemplate::Kit),
-        channel: None,
+        role: RackRole::Voice,
+        sound: Some(SoundChoice::Template(RackTemplate::Kit)),
     })
     .unwrap();
-    let kit_id = app.selected_instrument().unwrap();
+    let kit_id = app.selected_voice_rack_id().unwrap();
     app.apply(Action::ZoneSetSample {
-        instrument: Some(kit_id),
+        rack: Some(kit_id),
         path: "./orch/OSTR C4.wav".into(),
     })
     .unwrap();
     {
-        let k = &app.instrument(kit_id).unwrap().rack;
+        let k = app.voice_patch(kit_id).unwrap();
         let z = &k.zones[0];
         assert_eq!((z.low_midi, z.high_midi, z.root_midi), (55, 67, 60));
         assert!((z.low_vel - (32.0 / 127.0)).abs() < 1e-3);
@@ -282,12 +281,12 @@ fn riff_inst_smpl_metadata_defaults_and_folder_import() {
     // 4. ZoneImportFolder builds sorted contiguous midpoint key splits spanning 0..=127 + undo.
     let before_import = app.project().clone();
     app.apply(Action::ZoneImportFolder {
-        instrument: Some(kit_id),
+        rack: Some(kit_id),
         folder: "./violin".into(),
     })
     .unwrap();
     {
-        let k = &app.instrument(kit_id).unwrap().rack;
+        let k = app.voice_patch(kit_id).unwrap();
         assert_eq!(k.zones.len(), 3);
         assert_eq!(
             (

@@ -12,8 +12,8 @@ pub(super) fn draw_preset_browser(
     theme: &Theme,
 ) {
     let title = format!(
-        "INSTRUMENT PRESETS  ·  {}  [{}]",
-        view.instrument_name, view.engine_label
+        "SOUND RACK PRESETS  ·  {}  [{}]",
+        view.rack_name, view.engine_label
     );
     let scope_lbl = if view.all_categories {
         view.engine_label

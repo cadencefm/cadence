@@ -97,7 +97,8 @@ pub(super) fn cursor_for_target(target: HitTarget, frame: &FrameView) -> Pointer
             | RackHit::ZoneSolo(_)
             | RackHit::ToggleKitGrid
             | RackHit::KitZoneCard(_)
-            | RackHit::ChannelInsert(_)
+            | RackHit::ChainEffect(_)
+            | RackHit::AddChainEffect
             | RackHit::OpenSampleDeck { .. }
             | RackHit::ScrollQuickStrip { .. }
             | RackHit::ZoneBlock { .. }
@@ -234,7 +235,7 @@ pub(super) fn deck_kind_for_target(target: HitTarget) -> Option<DeckKind> {
         HitTarget::Chrome(ChromeHit::DeckBody { kind, .. }) => Some(kind),
         HitTarget::Arrange(_) => Some(DeckKind::Arrange),
         HitTarget::Pattern(_) => Some(DeckKind::Pattern),
-        HitTarget::Rack(_) => Some(DeckKind::Instrument),
+        HitTarget::Rack(_) => Some(DeckKind::Rack),
         HitTarget::Effect(_) => Some(DeckKind::Effect),
         HitTarget::Mixer(_) => Some(DeckKind::Mixer),
         HitTarget::Sample(_) => Some(DeckKind::Sample),
@@ -410,21 +411,21 @@ pub(super) fn find_pattern_view_for_tile(
     })
 }
 
-pub(super) fn find_instrument_view(frame: &FrameView) -> Option<&InstrumentDeckView> {
-    find_instrument_view_for_tile(frame, None)
+pub(super) fn find_rack_view(frame: &FrameView) -> Option<&RackLensView> {
+    find_rack_view_for_tile(frame, None)
 }
 
-pub(super) fn find_instrument_view_for_tile(
+pub(super) fn find_rack_view_for_tile(
     frame: &FrameView,
     tile: Option<TileId>,
-) -> Option<&InstrumentDeckView> {
+) -> Option<&RackLensView> {
     tile.and_then(|id| {
         frame
             .decks
             .iter()
             .find(|d| d.id == id)
             .and_then(|d| match &d.view {
-                DeckView::Instrument(v) => Some(v),
+                DeckView::Rack(v) => Some(v.as_ref()),
                 _ => None,
             })
     })
@@ -434,13 +435,13 @@ pub(super) fn find_instrument_view_for_tile(
             .iter()
             .find(|d| d.focused)
             .and_then(|d| match &d.view {
-                DeckView::Instrument(v) => Some(v),
+                DeckView::Rack(v) => Some(v.as_ref()),
                 _ => None,
             })
     })
     .or_else(|| {
         frame.decks.iter().find_map(|d| match &d.view {
-            DeckView::Instrument(v) => Some(v),
+            DeckView::Rack(v) => Some(v.as_ref()),
             _ => None,
         })
     })
@@ -639,7 +640,7 @@ pub(super) fn find_control_view_for_tile(
 ) -> Option<&ControlView> {
     match target {
         HitTarget::Rack(RackHit::ControlRow(row)) => {
-            find_control_in(&find_instrument_view_for_tile(frame, tile)?.controls, row)
+            find_control_in(&find_rack_view_for_tile(frame, tile)?.controls, row)
         }
         HitTarget::Effect(EffectHit::ControlRow(row)) => {
             find_control_in(&find_effect_view_for_tile(frame, tile)?.controls, row)
@@ -679,16 +680,16 @@ pub(super) fn resolve_control_drag_target_for_tile(
 }
 
 pub(super) fn resolve_mixer_send_param_for_tile(
-    channel: ChannelRef,
+    rack: RackRef,
     send_idx: usize,
     tile: Option<TileId>,
     app: &App,
     frame: &FrameView,
 ) -> Option<(ParamAddress, f32)> {
     let ch = find_mixer_view_for_tile(frame, tile)?
-        .channels
+        .racks
         .iter()
-        .find(|c| c.channel == channel)?;
+        .find(|c| c.rack == rack)?;
     let addr = *ch.send_addresses.get(send_idx)?;
     let norm = app
         .read_param_normalized(addr)
@@ -923,12 +924,12 @@ pub(super) fn sample_frame_at_x(
 }
 
 pub(super) fn resolve_rack_module_id(
-    inst: &InstrumentDeckView,
+    inst: &RackLensView,
     explicit_module_id: Option<u16>,
     target_tag: ModuleKindTag,
     fallback_param: ModuleParam,
 ) -> Option<(u16, u16)> {
-    let InstrumentVisualView::Rack(rack) = &inst.visual else {
+    let RackLensVisualView::Voice(rack) = &inst.visual else {
         return None;
     };
     let zone_id = rack.active_zone_id;
@@ -1016,18 +1017,18 @@ pub(super) fn primary_param_for_hit_for_tile(
         | HitTarget::Object(ObjectHit::ControlRow(_)) => {
             find_control_view_for_tile(target, tile, frame).and_then(|c| c.address)
         }
-        HitTarget::Mixer(MixerHit::Fader(channel)) => Some(ParamAddress::Channel {
-            channel,
-            param: ChannelParam::Gain,
+        HitTarget::Mixer(MixerHit::Fader(rack)) => Some(ParamAddress::Out {
+            rack,
+            param: OutParam::Gain,
         }),
-        HitTarget::Mixer(MixerHit::Pan(channel)) => Some(ParamAddress::Channel {
-            channel,
-            param: ChannelParam::Pan,
+        HitTarget::Mixer(MixerHit::Pan(rack)) => Some(ParamAddress::Out {
+            rack,
+            param: OutParam::Pan,
         }),
         HitTarget::Mixer(MixerHit::DetailRow {
-            channel,
+            rack,
             slot: MixerSlot::Send(send_idx),
-        }) => resolve_mixer_send_param_for_tile(channel, send_idx, tile, app, frame)
+        }) => resolve_mixer_send_param_for_tile(rack, send_idx, tile, app, frame)
             .map(|(addr, _)| addr),
         HitTarget::Macros(MacroHit::Dial(index)) => Some(ParamAddress::Macro { index }),
         HitTarget::Pattern(PatternHit::TransformDial { node_id, param }) => {
@@ -1037,17 +1038,21 @@ pub(super) fn primary_param_for_hit_for_tile(
             })
         }
         HitTarget::Rack(RackHit::PatchbayCable { cable_id }) => {
-            find_instrument_view_for_tile(frame, tile).and_then(|inst| match &inst.visual {
-                InstrumentVisualView::Rack(r) => Some(ParamAddress::Cable {
-                    instrument: inst.id,
-                    zone: r.active_zone_id,
-                    cable: cable_id,
-                }),
-                InstrumentVisualView::Missing => None,
+            find_rack_view_for_tile(frame, tile).and_then(|inst| {
+                let rack_id = inst.rack_ref.id()?;
+                match &inst.visual {
+                    RackLensVisualView::Voice(r) => Some(ParamAddress::Cable {
+                        rack: rack_id,
+                        zone: r.active_zone_id,
+                        cable: cable_id,
+                    }),
+                    RackLensVisualView::Bus(_) | RackLensVisualView::Missing => None,
+                }
             })
         }
         HitTarget::Rack(RackHit::FilterHandle { module_id }) => {
-            let inst = find_instrument_view_for_tile(frame, tile)?;
+            let inst = find_rack_view_for_tile(frame, tile)?;
+            let rack_id = inst.rack_ref.id()?;
             let (zone, module) = resolve_rack_module_id(
                 inst,
                 module_id,
@@ -1055,14 +1060,15 @@ pub(super) fn primary_param_for_hit_for_tile(
                 ModuleParam::Cutoff,
             )?;
             Some(ParamAddress::Module {
-                instrument: inst.id,
+                rack: rack_id,
                 zone,
                 module,
                 param: ModuleParam::Cutoff,
             })
         }
         HitTarget::Rack(RackHit::EnvPoint { module_id, stage }) => {
-            let inst = find_instrument_view_for_tile(frame, tile)?;
+            let inst = find_rack_view_for_tile(frame, tile)?;
+            let rack_id = inst.rack_ref.id()?;
             let (zone, module) =
                 resolve_rack_module_id(inst, module_id, ModuleKindTag::Env, ModuleParam::Attack)?;
             let param = match stage {
@@ -1071,7 +1077,7 @@ pub(super) fn primary_param_for_hit_for_tile(
                 _ => ModuleParam::Release,
             };
             Some(ParamAddress::Module {
-                instrument: inst.id,
+                rack: rack_id,
                 zone,
                 module,
                 param,
@@ -1198,17 +1204,20 @@ pub(super) fn build_hovered_context(
             }
         }
         HitTarget::Rack(rack_hit) => {
-            let rack = find_instrument_view_for_tile(frame, tile).and_then(|i| match &i.visual {
-                InstrumentVisualView::Rack(r) => Some((i.id, r)),
-                InstrumentVisualView::Missing => None,
+            let rack = find_rack_view_for_tile(frame, tile).and_then(|i| {
+                let rack_id = i.rack_ref.id()?;
+                match &i.visual {
+                    RackLensVisualView::Voice(r) => Some((rack_id, r.as_ref())),
+                    RackLensVisualView::Bus(_) | RackLensVisualView::Missing => None,
+                }
             });
             match rack_hit {
-                RackHit::ModulePill(slot) => rack.and_then(|(inst_id, r)| {
+                RackHit::ModulePill(slot) => rack.and_then(|(rack_id, r)| {
                     r.modules
                         .get(slot)
                         .and_then(|m| m.module_id)
                         .map(|module_id| HoveredEntity::RackModule {
-                            instrument_id: inst_id,
+                            rack_id,
                             zone_id: r.active_zone_id,
                             module_id,
                             panel_slot: Some(slot),
@@ -1219,8 +1228,8 @@ pub(super) fn build_hovered_context(
                     col,
                     row,
                     module_id,
-                } => rack.map(|(inst_id, r)| HoveredEntity::RackModule {
-                    instrument_id: inst_id,
+                } => rack.map(|(rack_id, r)| HoveredEntity::RackModule {
+                    rack_id,
                     zone_id: r.active_zone_id,
                     module_id,
                     panel_slot: None,
@@ -1229,8 +1238,8 @@ pub(super) fn build_hovered_context(
                 RackHit::PatchbayPort { module_id, .. }
                 | RackHit::OpenSampleDeck { module_id }
                 | RackHit::ModuleBypass(module_id) => {
-                    rack.map(|(inst_id, r)| HoveredEntity::RackModule {
-                        instrument_id: inst_id,
+                    rack.map(|(rack_id, r)| HoveredEntity::RackModule {
+                        rack_id,
                         zone_id: r.active_zone_id,
                         module_id,
                         panel_slot: None,
@@ -1240,38 +1249,39 @@ pub(super) fn build_hovered_context(
                 RackHit::ZonePill(zone_idx)
                 | RackHit::KitZoneCard(zone_idx)
                 | RackHit::ZoneMute(zone_idx)
-                | RackHit::ZoneSolo(zone_idx) => rack.and_then(|(inst_id, r)| {
+                | RackHit::ZoneSolo(zone_idx) => rack.and_then(|(rack_id, r)| {
                     r.zones.get(zone_idx).map(|z| HoveredEntity::RackZone {
-                        instrument_id: inst_id,
+                        rack_id,
                         zone_id: z.id,
                         zone_idx,
                     })
                 }),
-                RackHit::ZoneBlock { zone_id } => rack.and_then(|(inst_id, r)| {
+                RackHit::ZoneBlock { zone_id } => rack.and_then(|(rack_id, r)| {
                     r.zones
                         .iter()
                         .position(|z| z.id == zone_id)
                         .map(|zone_idx| HoveredEntity::RackZone {
-                            instrument_id: inst_id,
+                            rack_id,
                             zone_id,
                             zone_idx,
                         })
                 }),
                 RackHit::PatchbayCable { cable_id } => {
-                    rack.map(|(inst_id, r)| HoveredEntity::RackCable {
-                        instrument_id: inst_id,
+                    rack.map(|(rack_id, r)| HoveredEntity::RackCable {
+                        rack_id,
                         zone_id: r.active_zone_id,
                         cable_id,
                     })
                 }
                 RackHit::ControlRow(row) => Some(HoveredEntity::ControlRow {
-                    deck: DeckKind::Instrument,
+                    deck: DeckKind::Rack,
                     row,
                 }),
-                RackHit::ChannelInsert(device_id) => app
+                RackHit::ChainEffect(device_id) => app
                     .effect(device_id)
-                    .map(|(channel, _)| HoveredEntity::Effect { channel, device_id }),
-                RackHit::Tab(_)
+                    .map(|(rack, _)| HoveredEntity::Effect { rack, device_id }),
+                RackHit::AddChainEffect
+                | RackHit::Tab(_)
                 | RackHit::ToggleKitGrid
                 | RackHit::ScrollQuickStrip { .. }
                 | RackHit::FilterHandle { .. }
@@ -1283,34 +1293,31 @@ pub(super) fn build_hovered_context(
             row,
         }),
         HitTarget::Effect(_) => find_effect_view_for_tile(frame, tile).and_then(|fx| {
-            app.effect(fx.id).map(|(channel, _)| HoveredEntity::Effect {
-                channel,
+            app.effect(fx.id).map(|(rack, _)| HoveredEntity::Effect {
+                rack,
                 device_id: fx.id,
             })
         }),
         HitTarget::Mixer(mix_hit) => match mix_hit {
-            MixerHit::Strip(channel) | MixerHit::Mute(channel) | MixerHit::Solo(channel) => {
-                Some(HoveredEntity::MixerChannel {
-                    channel,
-                    slot: None,
-                })
+            MixerHit::Strip(rack) | MixerHit::Mute(rack) | MixerHit::Solo(rack) => {
+                Some(HoveredEntity::MixerRack { rack, slot: None })
             }
-            MixerHit::Fader(channel) => Some(HoveredEntity::MixerChannel {
-                channel,
+            MixerHit::Fader(rack) => Some(HoveredEntity::MixerRack {
+                rack,
                 slot: Some(MixerSlot::Fader),
             }),
-            MixerHit::Pan(channel) => Some(HoveredEntity::MixerChannel {
-                channel,
+            MixerHit::Pan(rack) => Some(HoveredEntity::MixerRack {
+                rack,
                 slot: Some(MixerSlot::Pan),
             }),
-            MixerHit::DetailRow { channel, slot } => Some(HoveredEntity::MixerChannel {
-                channel,
+            MixerHit::DetailRow { rack, slot } => Some(HoveredEntity::MixerRack {
+                rack,
                 slot: Some(slot),
             }),
         },
         HitTarget::Sample(SampleHit::SliceFlag(slice_index)) => {
             find_sample_view_for_tile(frame, tile).map(|s| HoveredEntity::SampleSlice {
-                instrument_id: s.instrument_id,
+                rack_id: s.rack_id,
                 zone_id: s.zone_id,
                 module_id: s.module_id,
                 slice_index,
@@ -1318,7 +1325,7 @@ pub(super) fn build_hovered_context(
         }
         HitTarget::Sample(SampleHit::WaveformCanvas | SampleHit::MinimapCanvas) => {
             find_sample_view_for_tile(frame, tile).map(|s| HoveredEntity::SampleWave {
-                instrument_id: s.instrument_id,
+                rack_id: s.rack_id,
                 zone_id: s.zone_id,
                 module_id: s.module_id,
                 frame: sample_frame_at_x(

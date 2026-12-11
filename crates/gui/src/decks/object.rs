@@ -1,16 +1,15 @@
-//! GPU Object Stage Decks (`Placement`, `Section`, `Lane`, `Channel`):
+//! GPU Object Stage Decks (`Placement`, `Section`, `Lane`):
 //! 1. Top 1–2 Row Responsive Wrapping Rotary Knob & Stepped Switch Grid (`draw_param_pill_strip`)
-//! 2. Horizontal Signal / Transform / Insert Chain Pill Ribbon (`[NOTES · Lead] → [Follow ×2] [+ Wrap]`)
+//! 2. Horizontal Signal / Transform Chain Pill Ribbon (`[NOTES · Lead] → [Follow ×2] [+ Wrap]`)
 //! 3. Full-Width ~75% 2D Stage:
 //!    - **`Conductor Orbit`** Polyrhythmic Concentric Phase-Ring Visualizer (`Section` & `Placement`,
 //!      toggling with Linear Evaluated Piano Roll + Bar-Exception Strip via `[Orbit | Roll]`)
 //!    - Full-Width Evaluated Piano Roll (`Lane`)
-//!    - Visual Channel Bus Signal Flow Stage (`Channel`)
 //!
 //! Zero hardcoded RGBA: all colors derive strictly from `&Theme`.
 
 use crate::chrome::{draw_deck_frame, DeckFrameSpec};
-use crate::display::{trim_label, DisplayList, QuadStyle, Rect, TextAlign};
+use crate::display::{trim_label, DisplayList, Rect, TextAlign};
 use crate::hit::{EffectHit, HitTarget, ObjectHit, RackHit};
 use crate::theme::Theme;
 use crate::widgets::primitives::draw_dashed_rect_outline;
@@ -137,7 +136,7 @@ pub fn draw_object(
             stack.spacer(4.0);
         }
 
-        // 3. Primary ~70–75% 2D Visual Stage (`Conductor Orbit`, `Linear Roll`, or `Channel Bus Flow`).
+        // 3. Primary ~70–75% 2D Visual Stage (`Conductor Orbit` or `Linear Roll`).
         let stage_area = stack.take_remaining();
         if stage_area.h < 44.0 || stage_area.w < 120.0 {
             return;
@@ -161,9 +160,7 @@ pub fn draw_object(
             (_, Some(orbit), None) => {
                 draw_conductor_orbit(dl, stage_area, orbit, false, theme);
             }
-            _ => {
-                draw_channel_signal_stage(dl, stage_area, view, theme);
-            }
+            _ => {}
         }
     });
 }
@@ -886,113 +883,6 @@ fn draw_orbit_callouts(
     }
 }
 
-fn draw_channel_signal_stage(
-    dl: &mut DisplayList,
-    area: Rect,
-    view: &ObjectDeckView,
-    theme: &Theme,
-) {
-    let mut shell = CardShell::stage_glass(theme.radii.panel, 10.0, 8.0);
-    shell.shadow_offset_y = 1.5;
-    shell.shadow_expand = 0.5;
-    shell.shadow_alpha = 0.12;
-    let content = shell.draw(dl, area, theme);
-
-    dl.with_clip(area.inset(1.0, 1.0), |dl| {
-        let (fx_count, send_count, duck_count, out_lbl) =
-            match view.channel_flow_summary.as_ref() {
-                Some(sum) => (
-                    sum.fx_count,
-                    sum.send_count,
-                    sum.duck_count,
-                    sum.output_label.as_str(),
-                ),
-                None => (
-                    view.chain_pills
-                        .iter()
-                        .filter(|p| p.kind == ObjectChainPillKind::Effect)
-                        .count(),
-                    0,
-                    view.chain_pills
-                        .iter()
-                        .filter(|p| p.kind == ObjectChainPillKind::Duck)
-                        .count(),
-                    "Master",
-                ),
-            };
-
-        let header_h = 18.0_f32.min(content.h);
-        let (hdr, body) = content.split_top(header_h);
-        dl.text(
-            hdr,
-            format!(
-                "SIGNAL BUS FLOW  ·  {fx_count} FX  ·  {send_count} SEND{}  ·  {duck_count} DUCK{}  →  {out_lbl}",
-                if send_count == 1 { "" } else { "S" },
-                if duck_count == 1 { "" } else { "S" },
-            ),
-            theme.font.small - 0.5,
-            true,
-            theme.accent.routing,
-            TextAlign::Left,
-        );
-        if body.h < 28.0 || body.w < 160.0 {
-            return;
-        }
-        let nodes = [
-            ("INPUT", "Sources", theme.accent.routing),
-            (
-                "INSERTS",
-                if fx_count == 0 { "Clean" } else { "Active FX" },
-                theme.accent.focus,
-            ),
-            ("FADER / PAN", "32-bit Float", theme.accent.playhead),
-            ("OUTPUT", out_lbl, theme.accent.modulation),
-        ];
-        let node_h = 36.0_f32.min(body.h - 4.0);
-        let ny = body.y + (body.h - node_h) * 0.5;
-        let gap = 18.0_f32;
-        let node_w = ((body.w - gap * 3.0) / 4.0).clamp(44.0, 190.0);
-        let total_w = node_w * 4.0 + gap * 3.0;
-        let start_x = body.x + ((body.w - total_w) * 0.5).max(0.0);
-
-        for (i, (tag, sub, col)) in nodes.iter().enumerate() {
-            let nx = start_x + i as f32 * (node_w + gap);
-            let nr = Rect::new(nx, ny, node_w, node_h);
-            dl.quad_full(
-                nr,
-                QuadStyle::gradient(theme.surface.elevated, theme.surface.recessed)
-                    .with_radius(theme.radii.panel.min(6.0))
-                    .with_border(theme.subtle_border(*col), 1.0),
-            );
-            let inner_n = nr.inset(6.0, 3.0);
-            let (top_n, bot_n) = inner_n.split_top(inner_n.h * 0.48);
-            dl.text(top_n, *tag, theme.font.small - 1.5, true, *col, TextAlign::Center);
-            let max_c = (bot_n.w / theme.char_width(theme.font.small - 0.5))
-                .floor()
-                .max(3.0) as usize;
-            dl.text(
-                bot_n,
-                trim_label(sub, max_c),
-                theme.font.small - 0.5,
-                false,
-                theme.text.primary,
-                TextAlign::Center,
-            );
-            if i < 3 {
-                let ax = nr.right();
-                dl.text(
-                    Rect::new(ax, ny, gap, node_h),
-                    "→",
-                    theme.font.small,
-                    true,
-                    theme.text.muted,
-                    TextAlign::Center,
-                );
-            }
-        }
-    });
-}
-
 fn draw_warnings_banner(
     dl: &mut DisplayList,
     area: Rect,
@@ -1491,7 +1381,7 @@ mod tests {
                     color_index: 0,
                     lane_name: "Drums".into(),
                     node_name: "Kick".into(),
-                    instrument_name: "909".into(),
+                    rack_name: "909".into(),
                     cycle_steps: 16,
                     cycle_badge: "1b".into(),
                     phase_label: "Song",
@@ -1516,7 +1406,7 @@ mod tests {
                     color_index: 1,
                     lane_name: "Bass".into(),
                     node_name: "Acid".into(),
-                    instrument_name: "303".into(),
+                    rack_name: "303".into(),
                     cycle_steps: 64,
                     cycle_badge: "4b".into(),
                     phase_label: "Restart",
@@ -1567,7 +1457,6 @@ mod tests {
             control_cursor: 0,
             stage_mode: ObjectStageMode::Orbit,
             chain_pills,
-            channel_flow_summary: None,
             can_wrap_chain: true,
             wrap_button_label: "+ Wrap",
             orbit: Some(orbit),
@@ -1641,7 +1530,6 @@ mod tests {
             control_cursor: 0,
             stage_mode: ObjectStageMode::Roll,
             chain_pills: Vec::new(),
-            channel_flow_summary: None,
             can_wrap_chain: false,
             wrap_button_label: "",
             orbit: None,
@@ -1852,14 +1740,50 @@ mod tests {
         let mut app = App::new_in_memory(project.clone(), PathBuf::from("sg_orbit.json")).unwrap();
         let body = Rect::new(20.0, 120.0, 1380.0, 240.0);
 
-        // 1. Inspect both Verse (instance 35) and Chorus (instance 37): canonical Arrange order
-        //    `[0, 1, 2, 3, 4, 5]` (`Kick, Hats, Clap, Bass, Lead, Pad`) stays identical between
-        //    `Detail::Section`, `Detail::Placement(Bass)`, and `Detail::Placement(Kick)`.
-        for &(inst_id, sec_start, bass_pid, kick_pid) in &[
-            (35_u64, 0_u32, 41_u64, 38_u64),
-            (37_u64, 128_u32, 46_u64, 43_u64),
-            (49_u64, 384_u32, 46_u64, 43_u64),
-        ] {
+        let kick_lane_id = project
+            .lanes
+            .iter()
+            .find(|l| l.name == "Kick")
+            .expect("Kick lane")
+            .id;
+        let bass_lane_id = project
+            .lanes
+            .iter()
+            .find(|l| l.name == "Bass")
+            .expect("Bass lane")
+            .id;
+
+        // 1. Inspect Verse (bar 1), Chorus (bar 9), and second Chorus (bar 25): canonical Arrange
+        //    order `[0, 1, 2, 3, 4, 5]` (`Kick, Hats, Clap, Bass, Lead, Pad`) stays identical
+        //    between `Detail::Section`, `Detail::Placement(Bass)`, and `Detail::Placement(Kick)`.
+        for &sec_start in &[0_u32, 128_u32, 384_u32] {
+            let inst = project
+                .instances
+                .iter()
+                .find(|i| i.start_step == sec_start)
+                .unwrap_or_else(|| panic!("section instance at step {sec_start}"));
+            let sec = project
+                .sections
+                .iter()
+                .find(|s| s.id == inst.section)
+                .expect("section definition");
+            let find_block_id = |lane_id: u64| -> u64 {
+                sec.items
+                    .iter()
+                    .find_map(|item| match item {
+                        cadence_core::material::Item::Play { lane, placement }
+                            if *lane == lane_id =>
+                        {
+                            Some(placement.id)
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("block for lane {lane_id} in section {}", sec.name))
+            };
+            let inst_id = inst.id;
+            let bass_pid = find_block_id(bass_lane_id);
+            let kick_pid = find_block_id(kick_lane_id);
+
             app.apply_pointer_op(PointerOp::OpenArrangeSection {
                 instance_id: inst_id,
             })
@@ -1881,9 +1805,9 @@ mod tests {
             );
             assert_orbit_wires_uncrossed(body, sec_orbit.rings.len());
 
-            // Select `Bass` placement (`lane_id = 22`, `color_index = 3`): rings & callout slots do NOT shift!
+            // Select `Bass` placement (`color_index = 3`): rings & callout slots do NOT shift!
             app.apply_pointer_op(PointerOp::SelectOrbitPlacement {
-                lane_id: 22,
+                lane_id: bass_lane_id,
                 placement_id: bass_pid,
                 start_step: sec_start,
                 open: false,
@@ -1913,9 +1837,9 @@ mod tests {
             );
             assert_orbit_wires_uncrossed(body, bass_orbit.rings.len());
 
-            // Select `Kick` placement (`lane_id = 10`, `color_index = 0`): still exact same ring & color layout!
+            // Select `Kick` placement (`color_index = 0`): still exact same ring & color layout!
             app.apply_pointer_op(PointerOp::SelectOrbitPlacement {
-                lane_id: 10,
+                lane_id: kick_lane_id,
                 placement_id: kick_pid,
                 start_step: sec_start,
                 open: false,
@@ -1977,11 +1901,23 @@ mod tests {
             }
         }
 
-        // 2. Selecting 7th lane `Arp` (`lane_id = 57`, `color_index = 6` > `MAX_ORBIT_RINGS - 1`)
+        // 2. Selecting 7th lane `Arp` (`color_index = 6` > `MAX_ORBIT_RINGS - 1`)
         //    guarantees `Arp` is included and sorted canonically `[0, 1, 2, 3, 4, 6]`.
+        let arp_lane = project
+            .lanes
+            .iter()
+            .find(|l| l.name == "Arp")
+            .expect("Arp lane");
+        let arp_lane_id = arp_lane.id;
+        let arp_pid = arp_lane
+            .placements
+            .iter()
+            .find(|p| p.start_step <= 128 && p.start_step + p.length_steps as i32 > 128)
+            .expect("Arp placement spanning step 128")
+            .id;
         app.apply_pointer_op(PointerOp::SelectOrbitPlacement {
-            lane_id: 57,
-            placement_id: 58,
+            lane_id: arp_lane_id,
+            placement_id: arp_pid,
             start_step: 128,
             open: false,
         })
@@ -1995,10 +1931,30 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![0, 1, 2, 3, 4, 6]
         );
-        assert!(arp_orbit.rings[5].is_hero && arp_orbit.rings[5].lane_id == 57);
+        assert!(arp_orbit.rings[5].is_hero && arp_orbit.rings[5].lane_id == arp_lane_id);
 
         // 3. 5-ring Verse configuration (clearing song-level `Pad`/`Arp` placements) also maintains
         //    canonical `[0, 1, 2, 3, 4]` order across `Section` vs `Placement(Bass)` with uncrossed wires.
+        let verse_inst = project
+            .instances
+            .iter()
+            .find(|i| i.start_step == 0)
+            .expect("Verse instance");
+        let verse_inst_id = verse_inst.id;
+        let verse_bass_pid = project
+            .sections
+            .iter()
+            .find(|s| s.id == verse_inst.section)
+            .expect("Verse section")
+            .items
+            .iter()
+            .find_map(|item| match item {
+                cadence_core::material::Item::Play { lane, placement } if *lane == bass_lane_id => {
+                    Some(placement.id)
+                }
+                _ => None,
+            })
+            .expect("Verse Bass block");
         let mut five_ring_proj = project;
         for lane in &mut five_ring_proj.lanes {
             lane.placements.clear();
@@ -2006,7 +1962,9 @@ mod tests {
         let mut five_app =
             App::new_in_memory(five_ring_proj, PathBuf::from("sg_five_ring.json")).unwrap();
         five_app
-            .apply_pointer_op(PointerOp::OpenArrangeSection { instance_id: 35 })
+            .apply_pointer_op(PointerOp::OpenArrangeSection {
+                instance_id: verse_inst_id,
+            })
             .unwrap();
         let verse5_sec = extract_orbit(&five_app);
         assert_eq!(
@@ -2020,8 +1978,8 @@ mod tests {
         assert_orbit_wires_uncrossed(body, 5);
         five_app
             .apply_pointer_op(PointerOp::SelectOrbitPlacement {
-                lane_id: 22,
-                placement_id: 41,
+                lane_id: bass_lane_id,
+                placement_id: verse_bass_pid,
                 start_step: 0,
                 open: false,
             })

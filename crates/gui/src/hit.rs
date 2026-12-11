@@ -8,7 +8,7 @@
 use crate::display::Rect;
 use crate::widgets::primitives::eval_cubic_bezier;
 use cadence_app::layout::{DeckKind, SplitAxis, SplitId, TileId, WorkspacePreset};
-use cadence_app::view::{ChannelRef, DevicesTab, MixerSlot, NodeParam, RackTab};
+use cadence_app::view::{DevicesTab, MixerSlot, NodeParam, RackRef, RackTab};
 
 /// Coarse chord sample count bracketing all local minima along a quadratic Bézier curve.
 const QUAD_BEZIER_COARSE_SAMPLES: usize = 16;
@@ -122,7 +122,7 @@ pub enum PatternHit {
     TupletBackdrop,
 }
 
-/// Interactive targets inside the modular Instrument / Rack deck (`Panel`, `Patchbay`, `Zones`).
+/// Interactive targets inside the unified Sound Rack Lens (`Panel`, `Patchbay`, `Zones`, stereo FX chain).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RackHit {
     Tab(RackTab),
@@ -133,7 +133,8 @@ pub enum RackHit {
     ZoneSolo(usize),
     ToggleKitGrid,
     KitZoneCard(usize),
-    ChannelInsert(u64),
+    ChainEffect(u64),
+    AddChainEffect,
     OpenSampleDeck {
         module_id: u16,
     },
@@ -186,18 +187,15 @@ pub enum EffectHit {
     BypassToggle,
 }
 
-/// Interactive targets inside the Mixer deck (channel strips, faders, pans, toggles, detail rows).
+/// Interactive targets inside the Mixer deck (Rack Out strips, faders, pans, toggles, detail rows).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MixerHit {
-    Strip(ChannelRef),
-    Fader(ChannelRef),
-    Pan(ChannelRef),
-    Mute(ChannelRef),
-    Solo(ChannelRef),
-    DetailRow {
-        channel: ChannelRef,
-        slot: MixerSlot,
-    },
+    Strip(RackRef),
+    Fader(RackRef),
+    Pan(RackRef),
+    Mute(RackRef),
+    Solo(RackRef),
+    DetailRow { rack: RackRef, slot: MixerSlot },
 }
 
 /// Interactive targets inside the Sample waveform & slice editor deck.
@@ -262,7 +260,7 @@ pub enum DevicesHit {
     Row(usize),
 }
 
-/// Interactive targets inside Object inspector stages (`Placement`, `Section`, `Lane`, `Channel`).
+/// Interactive targets inside Object inspector stages (`Placement`, `Section`, `Lane`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ObjectHit {
     ControlRow(usize),
@@ -1091,7 +1089,7 @@ mod tests {
     fn hit_map_find_target_resolves_topmost_entry_and_skips_empty_clips() {
         let mut map = HitMap::default();
         let full = Rect::new(0.0, 0.0, 400.0, 300.0);
-        let fader = HitTarget::Mixer(MixerHit::Fader(ChannelRef::Channel(3)));
+        let fader = HitTarget::Mixer(MixerHit::Fader(RackRef::Rack(3)));
 
         // Empty clip and degenerate shape are ignored.
         map.push(
@@ -1354,7 +1352,7 @@ mod tests {
             }),
             HitTarget::Rack(RackHit::Tab(RackTab::Patchbay)),
             HitTarget::Effect(EffectHit::EqBandHandle(EqBandKind::Mid)),
-            HitTarget::Mixer(MixerHit::Fader(ChannelRef::Master)),
+            HitTarget::Mixer(MixerHit::Fader(RackRef::Master)),
             HitTarget::Sample(SampleHit::SliceFlag(3)),
             HitTarget::Bank(BankHit::LaunchSlot {
                 lane_idx: 1,

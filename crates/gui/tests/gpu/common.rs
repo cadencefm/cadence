@@ -2,17 +2,14 @@ use cadence_app::view::FrameView;
 use cadence_app::App;
 use cadence_core::macros::{MacroBinding, MacroControl};
 use cadence_core::material::{
-    ConductorSlots, Id, InstrumentInstance, Item, Key, Lane, Launchable, Modulation, Node,
-    NodeBody, Placement, Project, Section, SectionInstance, TransformOp, ValuePoint, ValueUnit,
-    VoiceSlots,
+    ConductorSlots, Id, Item, Key, Lane, Launchable, Modulation, Node, NodeBody, Placement,
+    Project, Section, SectionInstance, TransformOp, ValuePoint, ValueUnit, VoiceSlots,
 };
-use cadence_core::mixer::{
-    Channel, ChannelKind, ChannelParam, ChannelRef, ChannelSend, EffectDevice,
-};
+use cadence_core::mixer::{EffectDevice, OutParam, Rack, RackRef, RackRole, RackSend};
 use cadence_core::music::{named_scale, parse_root_midi, NoteEvent};
 use cadence_core::params::{InstrumentParam, ParamAddress, ValueMode};
 use cadence_core::rack::RackPatch;
-use cadence_core::runtime::{AudioSnapshot, ChannelMeter};
+use cadence_core::runtime::{AudioSnapshot, RackMeter};
 use cadence_core::sampler::{write_wav_with_metadata, SampleMetadata};
 use cadence_gui::headless::{distinct_pixel_ratio, save_rgba8_png, HeadlessGpu};
 use cadence_gui::theme::Theme;
@@ -114,8 +111,8 @@ pub fn repo_root() -> PathBuf {
         .to_path_buf()
 }
 
-/// Build a self-contained multi-section, multi-channel synthetic showcase song
-/// (32 bars, 13 channels, 9 instruments, Conductor section badges, Macros, and inline transforms).
+/// Build a self-contained multi-section, multi-rack synthetic showcase song
+/// (32 bars, 13 racks, 9 voice racks, Conductor section badges, Macros, and inline transforms).
 pub fn build_showcase_project() -> (Project, PathBuf) {
     let mut project = Project::demo();
     project.title = "Afterglow Showcase".into();
@@ -123,22 +120,20 @@ pub fn build_showcase_project() -> (Project, PathBuf) {
     project.bpm = 124.0;
     project.feel = Some(0.16);
 
-    // Rename lead instrument to "Anthem Lead" and add extra channels/instruments so Mixer
+    // Rename lead voice rack to "Anthem Lead" and add extra racks so Mixer
     // console scrolling (`page_size = 10`) exercises `<` and `>` overflow rails cleanly.
-    project.instruments[0].name = "Anthem Lead".into();
-    let music_group_id = project
-        .mixer
-        .channels
+    project.racks[0].name = "Anthem Lead".into();
+    let music_bus_id = project
+        .racks
         .iter()
-        .find(|c| c.kind == ChannelKind::Group)
-        .expect("Music group channel")
+        .find(|r| r.role == RackRole::Bus)
+        .expect("Music bus rack")
         .id;
     let echo_return_id = project
-        .mixer
-        .channels
+        .racks
         .iter()
-        .find(|c| c.kind == ChannelKind::Return)
-        .expect("Echo return channel")
+        .find(|r| r.role == RackRole::Return)
+        .expect("Echo return rack")
         .id;
 
     let mut next_id = project.max_id() + 1;
@@ -149,49 +144,41 @@ pub fn build_showcase_project() -> (Project, PathBuf) {
     };
 
     let verb_ret_id = alloc();
-    let mut verb_ret = Channel::new(verb_ret_id, ChannelKind::Return, "Verb");
-    verb_ret.strip.gain = 0.35;
-    verb_ret.inserts.push(EffectDevice::reverb(alloc()));
-    project.mixer.channels.push(verb_ret);
+    let mut verb_ret = Rack::return_rack(verb_ret_id, "Verb");
+    verb_ret.out.gain = 0.35;
+    verb_ret.chain.push(EffectDevice::reverb(alloc()));
+    project.racks.push(verb_ret);
 
-    let drums_grp_id = alloc();
-    let drums_grp = Channel::new(drums_grp_id, ChannelKind::Group, "DrumBus");
-    project.mixer.channels.push(drums_grp);
+    let drums_bus_id = alloc();
+    let drums_bus = Rack::bus(drums_bus_id, "DrumBus");
+    project.racks.push(drums_bus);
 
     let extra_specs = [
-        ("Pad", RackPatch::default_synth(), music_group_id),
-        ("Arp", RackPatch::default_synth(), music_group_id),
-        ("Pluck", RackPatch::default_synth(), music_group_id),
-        ("Sub", RackPatch::default_synth(), music_group_id),
-        ("Hats", RackPatch::default_synth(), drums_grp_id),
-        ("Snare", RackPatch::default_synth(), drums_grp_id),
+        ("Pad", RackPatch::default_synth(), music_bus_id),
+        ("Arp", RackPatch::default_synth(), music_bus_id),
+        ("Pluck", RackPatch::default_synth(), music_bus_id),
+        ("Sub", RackPatch::default_synth(), music_bus_id),
+        ("Hats", RackPatch::default_synth(), drums_bus_id),
+        ("Snare", RackPatch::default_synth(), drums_bus_id),
     ];
     let motif_id = project.nodes[0].id;
     let harmony_id = project.nodes[1].id;
     project.harmony = Some(harmony_id);
 
-    for (idx, (name, rack, bus)) in extra_specs.into_iter().enumerate() {
-        let ch_id = alloc();
-        let mut ch = Channel::new(ch_id, ChannelKind::Audio, name);
-        ch.output = ChannelRef::Channel(bus);
+    for (idx, (name, patch, bus)) in extra_specs.into_iter().enumerate() {
+        let rack_id = alloc();
+        let mut rack = Rack::voice(rack_id, name, patch);
+        rack.out.output = RackRef::Rack(bus);
         if idx % 2 == 0 {
-            ch.sends.push(ChannelSend {
+            rack.out.sends.push(RackSend {
                 target: echo_return_id,
                 amount: 0.18,
             });
         }
-        project.mixer.channels.push(ch);
-
-        let inst_id = alloc();
-        project.instruments.push(InstrumentInstance {
-            id: inst_id,
-            name: name.into(),
-            rack,
-            channel: ch_id,
-        });
+        project.racks.push(rack);
 
         let lane_id = alloc();
-        let mut lane = Lane::new(lane_id, name, inst_id);
+        let mut lane = Lane::new(lane_id, name, rack_id);
         if idx == 1 {
             lane.voice = VoiceSlots {
                 transpose: Some(12),
@@ -263,9 +250,10 @@ pub fn build_showcase_project() -> (Project, PathBuf) {
         },
     ));
 
-    let lead_inst_id = project.instruments[0].id;
-    let lead_cutoff = InstrumentParam::parse_for_rack("cutoff", &project.instruments[0].rack, true)
-        .map(|p| ParamAddress::from_instrument(lead_inst_id, p));
+    let lead_rack_id = project.racks[0].id;
+    let lead_patch = project.voice_patch(lead_rack_id).expect("lead voice patch");
+    let lead_cutoff = InstrumentParam::parse_for_rack("cutoff", lead_patch, true)
+        .map(|p| ParamAddress::from_voice(lead_rack_id, p));
 
     let intro_id = alloc();
     let verse_id = alloc();
@@ -311,15 +299,16 @@ pub fn build_showcase_project() -> (Project, PathBuf) {
             }],
         });
     }
-    if let Some(res) =
-        InstrumentParam::parse_for_rack("resonance", &project.instruments[0].rack, true)
+    if let Some(res) = project
+        .voice_patch(lead_rack_id)
+        .and_then(|patch| InstrumentParam::parse_for_rack("resonance", patch, true))
     {
         project.macros.push(MacroControl {
             index: 1,
             name: "Lead Bite".into(),
             value: 0.42,
             bindings: vec![MacroBinding {
-                target: ParamAddress::from_instrument(lead_inst_id, res),
+                target: ParamAddress::from_voice(lead_rack_id, res),
                 min: 0.10,
                 max: 0.78,
             }],
@@ -360,8 +349,8 @@ pub fn build_snapshot(project: &Project, step: u64) -> AudioSnapshot {
             (t * 2.0).sin() * 0.48 + (t * 5.0).sin() * 0.22 + (t * 9.0).sin() * 0.10
         })
         .collect();
-    let mut meters = vec![ChannelMeter {
-        channel: ChannelRef::Master,
+    let mut meters = vec![RackMeter {
+        rack: RackRef::Master,
         input_peak: [0.76, 0.72],
         input_peak_hold: [0.84, 0.80],
         output_peak: [0.76, 0.72],
@@ -371,10 +360,10 @@ pub fn build_snapshot(project: &Project, step: u64) -> AudioSnapshot {
         hot: false,
         clipped: false,
     }];
-    for (idx, ch) in project.mixer.channels.iter().enumerate() {
+    for (idx, r) in project.racks.iter().enumerate() {
         let lvl = (0.36 + ((idx * 13) % 7) as f32 * 0.06).min(0.84);
-        meters.push(ChannelMeter {
-            channel: ChannelRef::Channel(ch.id),
+        meters.push(RackMeter {
+            rack: RackRef::Rack(r.id),
             input_peak: [lvl, (lvl * 0.93).min(0.82)],
             input_peak_hold: [(lvl + 0.05).min(0.88), (lvl + 0.04).min(0.86)],
             output_peak: [lvl, (lvl * 0.93).min(0.82)],
@@ -385,9 +374,10 @@ pub fn build_snapshot(project: &Project, step: u64) -> AudioSnapshot {
             clipped: false,
         });
     }
+    let voice_ids: Vec<u64> = project.voice_racks().map(|r| r.id).collect();
     let mut track_ids = [0u64; 16];
-    for (i, inst) in project.instruments.iter().take(16).enumerate() {
-        track_ids[i] = inst.id;
+    for (i, &id) in voice_ids.iter().take(16).enumerate() {
+        track_ids[i] = id;
     }
     AudioSnapshot {
         playing: true,
@@ -398,10 +388,10 @@ pub fn build_snapshot(project: &Project, step: u64) -> AudioSnapshot {
         peak_left: 0.76,
         peak_right: 0.72,
         waveform: wave.clone(),
-        track_count: project.instruments.len(),
+        track_count: voice_ids.len(),
         track_ids,
-        track_waveforms: vec![wave; project.instruments.len()],
-        channel_meters: meters,
+        track_waveforms: vec![wave; voice_ids.len()],
+        rack_meters: meters,
         ..AudioSnapshot::default()
     }
 }
@@ -422,19 +412,19 @@ pub fn frame_diff_ratio(a: &[u8], b: &[u8]) -> f32 {
     changed as f32 / total as f32
 }
 
-/// Clear pre-existing channel/master inserts and conflicting FX/ChannelGain automation so
-/// deterministic FX and metering fixtures stay within `MAX_INSERTS`/`MAX_EFFECT_DEVICES`.
-pub fn reset_inserts_and_channel_gain_automation(project: &mut Project) {
-    project.mixer.master.inserts.clear();
-    for ch in &mut project.mixer.channels {
-        ch.inserts.clear();
+/// Clear pre-existing rack/master FX chains and conflicting FX/Out-Gain automation so
+/// deterministic FX and metering fixtures stay within `MAX_CHAIN_EFFECTS`/`MAX_EFFECT_DEVICES`.
+pub fn reset_chains_and_out_gain_automation(project: &mut Project) {
+    project.master.chain.clear();
+    for r in &mut project.racks {
+        r.chain.clear();
     }
     project.modulations.retain(|m| {
         !matches!(
             m.target,
             ParamAddress::Effect { .. }
-                | ParamAddress::Channel {
-                    param: ChannelParam::Gain,
+                | ParamAddress::Out {
+                    param: OutParam::Gain,
                     ..
                 }
         )
@@ -444,8 +434,8 @@ pub fn reset_inserts_and_channel_gain_automation(project: &mut Project) {
             !matches!(
                 b.target,
                 ParamAddress::Effect { .. }
-                    | ParamAddress::Channel {
-                        param: ChannelParam::Gain,
+                    | ParamAddress::Out {
+                        param: OutParam::Gain,
                         ..
                     }
             )
@@ -515,22 +505,12 @@ pub fn degree_events(degrees: &[Option<i16>]) -> Vec<NoteEvent> {
         .collect()
 }
 
-pub fn instrument_id_named(app: &App, name: &str) -> Id {
+pub fn rack_id_named(app: &App, name: &str) -> Id {
     app.project()
-        .instruments
+        .racks
         .iter()
-        .find(|i| i.name.eq_ignore_ascii_case(name))
-        .unwrap_or_else(|| panic!("instrument '{name}' missing"))
-        .id
-}
-
-pub fn channel_id_named(app: &App, name: &str) -> Id {
-    app.project()
-        .mixer
-        .channels
-        .iter()
-        .find(|c| c.name.eq_ignore_ascii_case(name))
-        .unwrap_or_else(|| panic!("channel '{name}' missing"))
+        .find(|r| r.name.eq_ignore_ascii_case(name))
+        .unwrap_or_else(|| panic!("rack '{name}' missing"))
         .id
 }
 
@@ -565,39 +545,32 @@ pub fn section_id_named(app: &App, name: &str) -> Id {
         .id
 }
 
-/// Resolve an automatable Rack instrument parameter address by instrument and parameter name.
-pub fn instrument_param_addr(app: &App, instrument_name: &str, param_name: &str) -> ParamAddress {
-    let inst = app
+/// Resolve an automatable Voice Rack parameter address by rack and parameter name.
+pub fn voice_param_addr(app: &App, rack_name: &str, param_name: &str) -> ParamAddress {
+    let rack = app
         .project()
-        .instruments
-        .iter()
-        .find(|i| i.name.eq_ignore_ascii_case(instrument_name))
-        .unwrap_or_else(|| panic!("instrument '{instrument_name}' missing"));
-    let param =
-        InstrumentParam::parse_for_rack(param_name, &inst.rack, true).unwrap_or_else(|| {
-            panic!("automatable parameter '{param_name}' missing on '{instrument_name}'")
-        });
-    ParamAddress::from_instrument(inst.id, param)
+        .voice_racks()
+        .find(|r| r.name.eq_ignore_ascii_case(rack_name))
+        .unwrap_or_else(|| panic!("voice rack '{rack_name}' missing"));
+    let patch = rack.voice.as_ref().expect("voice patch present");
+    let param = InstrumentParam::parse_for_rack(param_name, patch, true)
+        .unwrap_or_else(|| panic!("automatable parameter '{param_name}' missing on '{rack_name}'"));
+    ParamAddress::from_voice(rack.id, param)
 }
 
 #[test]
 fn fixture_normalization_survives_max_fx_budget_and_conflicting_gain_automation() {
     use cadence_core::mixer::{
-        CompressorPatch, EffectKind, EffectParam, EqPatch, MAX_EFFECT_DEVICES, MAX_INSERTS,
+        CompressorPatch, EffectKind, EffectParam, EqPatch, MAX_CHAIN_EFFECTS, MAX_EFFECT_DEVICES,
     };
 
     let mut project = Project::demo();
     let mut next_id = project.max_id() + 1;
 
-    let mut total_fx = project.mixer.master.inserts.len()
-        + project
-            .mixer
-            .channels
-            .iter()
-            .map(|c| c.inserts.len())
-            .sum::<usize>();
-    while project.mixer.master.inserts.len() < MAX_INSERTS && total_fx < MAX_EFFECT_DEVICES {
-        project.mixer.master.inserts.push(EffectDevice {
+    let mut total_fx =
+        project.master.chain.len() + project.racks.iter().map(|r| r.chain.len()).sum::<usize>();
+    while project.master.chain.len() < MAX_CHAIN_EFFECTS && total_fx < MAX_EFFECT_DEVICES {
+        project.master.chain.push(EffectDevice {
             id: next_id,
             name: format!("Packed Master EQ {next_id}"),
             bypassed: false,
@@ -606,11 +579,11 @@ fn fixture_normalization_survives_max_fx_budget_and_conflicting_gain_automation(
         next_id += 1;
         total_fx += 1;
     }
-    for ch in &mut project.mixer.channels {
-        while ch.inserts.len() < MAX_INSERTS && total_fx < MAX_EFFECT_DEVICES {
-            ch.inserts.push(EffectDevice {
+    for r in &mut project.racks {
+        while r.chain.len() < MAX_CHAIN_EFFECTS && total_fx < MAX_EFFECT_DEVICES {
+            r.chain.push(EffectDevice {
                 id: next_id,
-                name: format!("Packed Ch EQ {next_id}"),
+                name: format!("Packed Rack EQ {next_id}"),
                 bypassed: false,
                 kind: EffectKind::Eq(EqPatch::default()),
             });
@@ -620,8 +593,8 @@ fn fixture_normalization_survives_max_fx_budget_and_conflicting_gain_automation(
     }
     assert_eq!(total_fx, MAX_EFFECT_DEVICES);
 
-    let packed_dev_id = project.mixer.master.inserts[0].id;
-    let ch0_id = project.mixer.channels[0].id;
+    let packed_dev_id = project.master.chain[0].id;
+    let r0_id = project.racks[0].id;
     let node_id = next_id;
     next_id += 1;
     project.nodes.push(Node::named(
@@ -649,11 +622,11 @@ fn fixture_normalization_survives_max_fx_budget_and_conflicting_gain_automation(
     next_id += 1;
     project.modulations.push(Modulation {
         id: next_id,
-        name: "Conflicting Ch0 Gain".into(),
+        name: "Conflicting R0 Gain".into(),
         node: node_id,
-        target: ParamAddress::Channel {
-            channel: ChannelRef::Channel(ch0_id),
-            param: ChannelParam::Gain,
+        target: ParamAddress::Out {
+            rack: RackRef::Rack(r0_id),
+            param: OutParam::Gain,
         },
     });
     next_id += 1;
@@ -671,9 +644,9 @@ fn fixture_normalization_survives_max_fx_budget_and_conflicting_gain_automation(
                 max: 0.8,
             },
             MacroBinding {
-                target: ParamAddress::Channel {
-                    channel: ChannelRef::Channel(ch0_id),
-                    param: ChannelParam::Gain,
+                target: ParamAddress::Out {
+                    rack: RackRef::Rack(r0_id),
+                    param: OutParam::Gain,
                 },
                 min: 0.1,
                 max: 0.9,
@@ -682,41 +655,36 @@ fn fixture_normalization_survives_max_fx_budget_and_conflicting_gain_automation(
     });
     project.validate().expect("stress fixture validates");
 
-    reset_inserts_and_channel_gain_automation(&mut project);
+    reset_chains_and_out_gain_automation(&mut project);
 
     let mut alloc_id = next_id;
     for i in 0..4 {
-        project.mixer.master.inserts.push(EffectDevice {
+        project.master.chain.push(EffectDevice {
             id: alloc_id,
             name: format!("Test Master {i}"),
             bypassed: false,
             kind: EffectKind::Eq(EqPatch::default()),
         });
         alloc_id += 1;
-        project.mixer.channels[0].inserts.push(EffectDevice {
+        project.racks[0].chain.push(EffectDevice {
             id: alloc_id,
-            name: format!("Test Ch0 {i}"),
+            name: format!("Test R0 {i}"),
             bypassed: false,
             kind: EffectKind::Eq(EqPatch::default()),
         });
         alloc_id += 1;
     }
-    project.mixer.channels[1].inserts.push(EffectDevice {
+    project.racks[1].chain.push(EffectDevice {
         id: alloc_id,
-        name: "Test Ch1 Comp".into(),
+        name: "Test R1 Comp".into(),
         bypassed: false,
         kind: EffectKind::Compressor(CompressorPatch::default()),
     });
     alloc_id += 1;
-    if let Some(grp) = project
-        .mixer
-        .channels
-        .iter_mut()
-        .find(|c| c.kind == ChannelKind::Group)
-    {
-        grp.inserts.push(EffectDevice {
+    if let Some(bus) = project.racks.iter_mut().find(|r| r.role == RackRole::Bus) {
+        bus.chain.push(EffectDevice {
             id: alloc_id,
-            name: "Test Group Comp".into(),
+            name: "Test Bus Comp".into(),
             bypassed: false,
             kind: EffectKind::Compressor(CompressorPatch::default()),
         });
@@ -726,8 +694,8 @@ fn fixture_normalization_survives_max_fx_budget_and_conflicting_gain_automation(
         .expect("normalized fixture must validate after pushing dedicated test FX");
     assert!(project.modulations.iter().all(|m| !matches!(
         m.target,
-        ParamAddress::Channel {
-            param: ChannelParam::Gain,
+        ParamAddress::Out {
+            param: OutParam::Gain,
             ..
         }
     )));

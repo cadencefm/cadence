@@ -1,5 +1,5 @@
 //! Integration tests for the interactive Signal Graph and Composition Graph (`gG` / `v`),
-//! including Effect/Channel/Lane/Node selection, direct cable authoring/unlinking,
+//! including Effect/Rack/Lane/Node selection, direct cable authoring/unlinking,
 //! Filter envelope trigger routing, and live sounding path projection.
 use super::common::{demo_app, empty_app};
 use cadence_app::view::{DeckView, GraphDeckView, GraphEdgeKind, GraphTarget};
@@ -8,7 +8,7 @@ use cadence_app::{
     Action, App, ChainSite, ControlTarget, DeckKind, Detail, GraphMode, PlacedSound,
 };
 use cadence_core::material::{NodeBody, PhaseMode, TransformOp, ValuePoint, ValueUnit, VoiceSlots};
-use cadence_core::mixer::{ChannelKind, ChannelParam, ChannelRef, EffectKind, FilterPatch};
+use cadence_core::mixer::{EffectKind, FilterPatch, OutParam, RackRef, RackRole, RackSend};
 use cadence_core::music::NoteEvent;
 use cadence_core::params::{ParamAddress, ValueMode};
 use cadence_core::rack::{ModuleKind, ModuleParam, RackTemplate};
@@ -48,50 +48,49 @@ fn select_graph_target(app: &mut App, target: GraphTarget) {
 }
 
 #[test]
-fn signal_graph_effect_and_channel_selection_and_direct_cable_workflows() {
+fn signal_graph_effect_and_rack_selection_and_direct_cable_workflows() {
     let mut app = demo_app();
 
-    // Add a Group bus, a Return channel, and an insert Effect on Lead channel so all node kinds exist.
-    let lead_ch = app.project().mixer.channels[0].id;
-    let lead_inst = app.project().instruments[0].id;
-    app.apply(Action::CreateChannel {
+    // Add a Bus rack, a Return rack, and an insert Effect on Saw rack so all node kinds exist.
+    let saw_rack = app.project().racks[0].id;
+    app.apply(Action::CreateRack {
         name: "MusicGrp".into(),
-        kind: ChannelKind::Group,
+        role: RackRole::Bus,
+        sound: None,
     })
     .unwrap();
     let grp_id = app
         .project()
-        .mixer
-        .channels
+        .racks
         .iter()
-        .find(|c| c.name == "MusicGrp")
+        .find(|r| r.name == "MusicGrp")
         .unwrap()
         .id;
-    app.apply(Action::CreateChannel {
+    app.apply(Action::CreateRack {
         name: "VerbRet".into(),
-        kind: ChannelKind::Return,
+        role: RackRole::Return,
+        sound: None,
     })
     .unwrap();
     let ret_id = app
         .project()
-        .mixer
-        .channels
+        .racks
         .iter()
-        .find(|c| c.name == "VerbRet")
+        .find(|r| r.name == "VerbRet")
         .unwrap()
         .id;
     app.apply(Action::AddEffect {
-        channel: ChannelRef::Channel(lead_ch),
+        rack: RackRef::Rack(saw_rack),
         kind: "filter".into(),
     })
     .unwrap();
-    let fx_id = app.channel(lead_ch).unwrap().inserts.last().unwrap().id;
+    let fx_id = app.rack(saw_rack).unwrap().chain.last().unwrap().id;
 
     // Open Signal Graph (`g e 2`).
     app.press_keys(["g", "e", "2"]).unwrap();
     assert!(app.graph_focused());
 
-    // 1. Verify GraphTarget::Effect(fx_id) exists in MIXER / FX column and Enter opens Detail::Effect(fx_id).
+    // 1. Verify GraphTarget::Effect(fx_id) exists and Enter opens Detail::Effect(fx_id).
     let g = graph_view(&app);
     let fx_node = g
         .columns
@@ -104,22 +103,22 @@ fn signal_graph_effect_and_channel_selection_and_direct_cable_workflows() {
     app.press_keys(["Enter"]).unwrap();
     assert_eq!(app.detail(), Detail::Effect(fx_id));
 
-    // Return to Signal Graph and verify GraphTarget::Channel(lead_ch) Enter opens Detail::Channel.
+    // Return to Signal Graph and verify GraphTarget::Rack(saw_rack) Enter opens Detail::Rack.
     app.press_keys(["g", "e", "2"]).unwrap();
-    select_graph_target(&mut app, GraphTarget::Channel(ChannelRef::Channel(lead_ch)));
+    select_graph_target(&mut app, GraphTarget::Rack(RackRef::Rack(saw_rack)));
     app.press_keys(["Enter"]).unwrap();
-    assert_eq!(app.detail(), Detail::Channel(ChannelRef::Channel(lead_ch)));
+    assert_eq!(app.detail(), Detail::Rack(RackRef::Rack(saw_rack)));
 
-    // Also Master channel opens Detail::Channel(Master).
+    // Also Master rack opens Detail::Rack(Master).
     app.press_keys(["g", "e", "2"]).unwrap();
-    select_graph_target(&mut app, GraphTarget::Channel(ChannelRef::Master));
+    select_graph_target(&mut app, GraphTarget::Rack(RackRef::Master));
     app.press_keys(["Enter"]).unwrap();
-    assert_eq!(app.detail(), Detail::Channel(ChannelRef::Master));
+    assert_eq!(app.detail(), Detail::Rack(RackRef::Master));
 
-    // 2. Route Channel output (`r`) from Signal Graph -> MusicGrp, then Undo restores original output.
+    // 2. Route Rack output (`r`) from Signal Graph -> MusicGrp, then Undo restores original output.
     app.press_keys(["g", "e", "2"]).unwrap();
-    select_graph_target(&mut app, GraphTarget::Channel(ChannelRef::Channel(lead_ch)));
-    let orig_lead_output = app.channel(lead_ch).unwrap().output;
+    select_graph_target(&mut app, GraphTarget::Rack(RackRef::Rack(saw_rack)));
+    let orig_saw_output = app.rack(saw_rack).unwrap().out.output;
     app.press_keys(["r"]).unwrap();
     assert_eq!(app.mode_name(), "PICK");
     app.press_keys([
@@ -129,48 +128,42 @@ fn signal_graph_effect_and_channel_selection_and_direct_cable_workflows() {
     ])
     .unwrap();
     assert_eq!(
-        app.channel(lead_ch).unwrap().output,
-        ChannelRef::Channel(grp_id)
+        app.rack(saw_rack).unwrap().out.output,
+        RackRef::Rack(grp_id)
     );
     assert!(
         app.graph_focused(),
         "routing from Signal Graph stays in Graph"
     );
     app.apply(Action::Undo).unwrap();
-    assert_eq!(app.channel(lead_ch).unwrap().output, orig_lead_output);
+    assert_eq!(app.rack(saw_rack).unwrap().out.output, orig_saw_output);
 
-    // 3. Re-route Instrument output (`r`) from Signal Graph to another Audio channel, then Undo.
-    let alt_audio = app
-        .project()
-        .mixer
-        .channels
-        .iter()
-        .find(|c| c.kind == ChannelKind::Audio && c.id != lead_ch)
-        .unwrap()
-        .id;
-    let alt_name = app.channel(alt_audio).unwrap().name.clone();
-    select_graph_target(&mut app, GraphTarget::Instrument(lead_inst));
+    // 3. Re-route owning Rack output (`r`) from an Effect node in Signal Graph to MusicGrp, then Undo.
+    select_graph_target(&mut app, GraphTarget::Effect(fx_id));
     app.press_keys(["r"]).unwrap();
     assert_eq!(app.mode_name(), "PICK");
     app.press_keys([
-        cadence_app::KeyStep::text(format!("/{alt_name}")),
+        cadence_app::KeyStep::text("/MusicGrp"),
         "Enter".into(),
         "Enter".into(),
     ])
     .unwrap();
-    assert_eq!(app.instrument(lead_inst).unwrap().channel, alt_audio);
+    assert_eq!(
+        app.rack(saw_rack).unwrap().out.output,
+        RackRef::Rack(grp_id)
+    );
     assert!(
         app.graph_focused(),
-        "instrument routing from Signal Graph stays in Graph"
+        "routing from an Effect node in Signal Graph stays in Graph"
     );
     app.apply(Action::Undo).unwrap();
-    assert_eq!(app.instrument(lead_inst).unwrap().channel, lead_ch);
+    assert_eq!(app.rack(saw_rack).unwrap().out.output, orig_saw_output);
 
-    // 4. Create a Return Send (`c -> 1`) directly from Signal Graph on Lead channel -> VerbRet.
-    select_graph_target(&mut app, GraphTarget::Channel(ChannelRef::Channel(lead_ch)));
+    // 4. Create a Return Send (`c -> 1`) directly from Signal Graph on Saw rack -> VerbRet.
+    select_graph_target(&mut app, GraphTarget::Rack(RackRef::Rack(saw_rack)));
     app.press_keys(["c", "1"]).unwrap();
     assert_eq!(app.mode_name(), "WORKFLOW");
-    app.press_keys(["Enter"]).unwrap(); // accept prefilled Lead source
+    app.press_keys(["Enter"]).unwrap(); // accept prefilled Saw source
     app.press_keys([
         cadence_app::KeyStep::text("/VerbRet"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -184,8 +177,9 @@ fn signal_graph_effect_and_channel_selection_and_direct_cable_workflows() {
         "Send workflow from Signal Graph stays in Graph"
     );
     let send_amt = app
-        .channel(lead_ch)
+        .rack(saw_rack)
         .unwrap()
+        .out
         .sends
         .iter()
         .find(|s| s.target == ret_id)
@@ -215,7 +209,7 @@ fn signal_graph_effect_and_channel_selection_and_direct_cable_workflows() {
     let mod_id = new_mod.id;
 
     // Verify selected_cables pill shows on FX node, and `x` on FX unlinks only the FX modulation
-    // without touching the parent channel's Return send.
+    // without touching the parent rack's Return send.
     select_graph_target(&mut app, GraphTarget::Effect(fx_id));
     let g_fx = graph_view(&app);
     assert!(
@@ -233,23 +227,24 @@ fn signal_graph_effect_and_channel_selection_and_direct_cable_workflows() {
     assert_eq!(app.mode_name(), "WORKFLOW");
     app.press_keys(["Esc"]).unwrap();
 
-    // Press `x` on FX node -> unlinks the modulation; parent channel's VerbRet send stays untouched.
+    // Press `x` on FX node -> unlinks the modulation; parent rack's VerbRet send stays untouched.
     app.press_keys(["x"]).unwrap();
     assert!(app.project().modulations.iter().all(|m| m.id != mod_id));
     assert!(
-        app.channel(lead_ch)
+        app.rack(saw_rack)
             .unwrap()
+            .out
             .sends
             .iter()
             .any(|s| s.target == ret_id && s.amount > 0.40),
-        "Unlinking a cable on an Effect node must not remove parent channel sends"
+        "Unlinking a cable on an Effect node must not remove parent rack sends"
     );
     app.apply(Action::Undo).unwrap();
     assert!(app.project().modulations.iter().any(|m| m.id == mod_id));
 
-    // 6. Create a Sidechain Duck (`c -> 3`) targeting Lead channel from Signal Graph.
+    // 6. Create a Sidechain Duck (`c -> 3`) targeting Saw rack from Signal Graph.
     let ducks_before = app.project().ducks.len();
-    select_graph_target(&mut app, GraphTarget::Channel(ChannelRef::Channel(lead_ch)));
+    select_graph_target(&mut app, GraphTarget::Rack(RackRef::Rack(saw_rack)));
     app.press_keys(["c", "3"]).unwrap();
     assert_eq!(app.mode_name(), "WORKFLOW");
     app.press_keys(["Enter", "Enter", "Enter", "Enter", "Enter"])
@@ -259,20 +254,21 @@ fn signal_graph_effect_and_channel_selection_and_direct_cable_workflows() {
     assert_eq!(app.project().ducks.len(), ducks_before + 1);
     let duck_id = app.project().ducks.last().unwrap().id;
 
-    // Lead channel has BusRoute, Return send (VerbRet), and Duck cable.
-    // Pressing `X` (unlink all) removes all removable cables on Lead channel in one atomic Undo step.
-    select_graph_target(&mut app, GraphTarget::Channel(ChannelRef::Channel(lead_ch)));
-    let g_ch = graph_view(&app);
+    // Saw rack has BusRoute, Return send (VerbRet), and Duck cable.
+    // Pressing `X` (unlink all) removes all removable cables on Saw rack in one atomic Undo step.
+    select_graph_target(&mut app, GraphTarget::Rack(RackRef::Rack(saw_rack)));
+    let g_rack = graph_view(&app);
     assert!(
-        g_ch.selected_cables.contains("EDIT") && g_ch.selected_cables.contains("UNLINK"),
-        "expected EDIT / UNLINK indicators on channel, got: {}",
-        g_ch.selected_cables
+        g_rack.selected_cables.contains("EDIT") && g_rack.selected_cables.contains("UNLINK"),
+        "expected EDIT / UNLINK indicators on rack, got: {}",
+        g_rack.selected_cables
     );
     app.press_keys(["X"]).unwrap();
     assert!(app.project().ducks.iter().all(|d| d.id != duck_id));
     assert!(app
-        .channel(lead_ch)
+        .rack(saw_rack)
         .unwrap()
+        .out
         .sends
         .iter()
         .all(|s| s.target != ret_id));
@@ -281,8 +277,9 @@ fn signal_graph_effect_and_channel_selection_and_direct_cable_workflows() {
     app.apply(Action::Undo).unwrap();
     assert!(app.project().ducks.iter().any(|d| d.id == duck_id));
     assert!(app
-        .channel(lead_ch)
+        .rack(saw_rack)
         .unwrap()
+        .out
         .sends
         .iter()
         .any(|s| s.target == ret_id && (s.amount - 0.45).abs() < 0.01));
@@ -330,17 +327,17 @@ fn filter_env_source_cycler_skips_degrees_and_renders_graph_cable() {
 
     // Add a Filter insert on Master and open its Effect deck.
     app.apply(Action::AddEffect {
-        channel: ChannelRef::Master,
+        rack: RackRef::Master,
         kind: "filter".into(),
     })
     .unwrap();
-    let fx_id = app.project().mixer.master.inserts[0].id;
-    app.open_channel(ChannelRef::Master).unwrap();
+    let fx_id = app.project().master.chain[0].id;
+    app.open_rack(RackRef::Master).unwrap();
     let fx_row = app
         .control_descriptors()
         .iter()
         .position(|c| matches!(c.target, ControlTarget::Effect(id) if id == fx_id))
-        .expect("Filter insert row on Master channel");
+        .expect("Filter insert row on Master rack");
     app.set_control_cursor(fx_row);
     app.press_keys(["Enter"]).unwrap();
     assert_eq!(app.detail(), Detail::Effect(fx_id));
@@ -407,22 +404,21 @@ fn signal_graph_macro_cables_control_edges_bus_route_and_zeroed_sends() {
     use cadence_core::material::Edit;
 
     let mut app = demo_app();
-    let saw_id = app.project().instruments[0].id;
-    let saw_zone = app.project().instruments[0].rack.zones[0].id;
-    let saw_filter = app.project().instruments[0].rack.zones[0]
+    let saw_id = app.project().racks[0].id;
+    let saw_patch = app.project().voice_patch(saw_id).unwrap();
+    let saw_zone = saw_patch.zones[0].id;
+    let saw_filter = saw_patch.zones[0]
         .modules
         .iter()
         .find(|m| matches!(m.kind, ModuleKind::Filter(_)))
         .expect("Saw filter module")
         .id;
-    let lead_ch = app.project().mixer.channels[0].id;
     let lead_lane = app.project().lanes[0].id;
     let echo_ret = app
         .project()
-        .mixer
-        .channels
+        .racks
         .iter()
-        .find(|c| c.kind == ChannelKind::Return)
+        .find(|r| r.role == RackRole::Return)
         .unwrap()
         .id;
     let control_stage = app
@@ -442,7 +438,7 @@ fn signal_graph_macro_cables_control_edges_bus_route_and_zeroed_sends() {
     let control_stage_id = control_stage.id;
     let control_curve_id = control_stage.body.side_sources()[0];
 
-    // 1. Bind M1 to Saw Filter Cutoff and Lead Pan; verify Macro cables in `e`/`x`/`X`.
+    // 1. Bind M1 to Saw Filter Cutoff and Saw Pan; verify Macro cables in `e`/`x`/`X`.
     app.apply(Action::RenameMacro {
         index: 0,
         name: "GraphMacro".into(),
@@ -451,7 +447,7 @@ fn signal_graph_macro_cables_control_edges_bus_route_and_zeroed_sends() {
     app.apply(Action::BindMacro {
         index: 0,
         target: ParamAddress::Module {
-            instrument: saw_id,
+            rack: saw_id,
             zone: saw_zone,
             module: saw_filter,
             param: ModuleParam::Cutoff,
@@ -462,9 +458,9 @@ fn signal_graph_macro_cables_control_edges_bus_route_and_zeroed_sends() {
     .unwrap();
     app.apply(Action::BindMacro {
         index: 0,
-        target: ParamAddress::Channel {
-            channel: ChannelRef::Channel(lead_ch),
-            param: ChannelParam::Pan,
+        target: ParamAddress::Out {
+            rack: RackRef::Rack(saw_id),
+            param: OutParam::Pan,
         },
         min: 0.2,
         max: 0.8,
@@ -480,9 +476,9 @@ fn signal_graph_macro_cables_control_edges_bus_route_and_zeroed_sends() {
         g_mac.selected_cables
     );
 
-    // Press `e` on M1 -> picker lists both Macro bindings; choosing Lead Pan jumps straight to `gk` binding #1!
+    // Press `e` on M1 -> picker lists both Macro bindings; choosing Saw Pan jumps straight to `gk` binding #1!
     app.press_keys([
-        cadence_app::KeyStep::text("e/Lead"),
+        cadence_app::KeyStep::text("e/Pan"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("Enter"),
     ])
@@ -495,7 +491,7 @@ fn signal_graph_macro_cables_control_edges_bus_route_and_zeroed_sends() {
     app.open_deck(DeckKind::Graph).unwrap();
     select_graph_target(&mut app, GraphTarget::Macro(0));
     app.press_keys([
-        cadence_app::KeyStep::text("x/Lead"),
+        cadence_app::KeyStep::text("x/Pan"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("Enter"),
     ])
@@ -527,10 +523,10 @@ fn signal_graph_macro_cables_control_edges_bus_route_and_zeroed_sends() {
     app.press_keys(["Enter"]).unwrap();
     assert_eq!(app.detail(), Detail::Lane(lead_lane));
 
-    // 3. Non-Master `BusRoute` on Lead (-> Music) is editable via `e` -> opens bus route picker!
+    // 3. Non-Master `BusRoute` on Saw (-> Music) is editable via `e` -> opens bus route picker!
     app.open_deck(DeckKind::Graph).unwrap();
-    select_graph_target(&mut app, GraphTarget::Channel(ChannelRef::Channel(lead_ch)));
-    // Lead has BusRoute (Lead -> Music) and MacroBinding (M1 -> Lead Pan).
+    select_graph_target(&mut app, GraphTarget::Rack(RackRef::Rack(saw_id)));
+    // Saw has BusRoute (Saw -> Music) and MacroBindings (M1 -> Cutoff / Pan).
     app.press_keys([
         cadence_app::KeyStep::text("e/ROUTE"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -541,14 +537,14 @@ fn signal_graph_macro_cables_control_edges_bus_route_and_zeroed_sends() {
     app.press_keys(["Esc"]).unwrap();
 
     // 4. Zeroed explicit Send (`amount == 0.0`) still appears in Graph edges, node detail, and `e`/`x` pickers!
-    let mut sends = app.channel(lead_ch).unwrap().sends.clone();
-    sends.push(cadence_core::mixer::ChannelSend {
+    let mut sends = app.rack(saw_id).unwrap().out.sends.clone();
+    sends.push(RackSend {
         target: echo_ret,
         amount: 0.0,
     });
     app.apply(Action::Edit {
-        edit: Edit::UpdateChannelMeta {
-            id: lead_ch,
+        edit: Edit::UpdateRackMeta {
+            id: saw_id,
             name: None,
             output: None,
             sends: Some(sends),
@@ -556,28 +552,28 @@ fn signal_graph_macro_cables_control_edges_bus_route_and_zeroed_sends() {
     })
     .unwrap();
     let g_zero = graph_view(&app);
-    let lead_node = g_zero
+    let saw_node = g_zero
         .columns
         .iter()
         .flat_map(|c| c.nodes.iter())
-        .find(|n| n.target == GraphTarget::Channel(ChannelRef::Channel(lead_ch)))
-        .expect("Lead node");
+        .find(|n| n.target == GraphTarget::Rack(RackRef::Rack(saw_id)))
+        .expect("Saw node");
     assert!(
-        lead_node.detail.contains("1s"),
-        "zeroed explicit send must still count in channel node detail, got: {}",
-        lead_node.detail
+        saw_node.detail.contains("1s"),
+        "zeroed explicit send must still count in rack node detail, got: {}",
+        saw_node.detail
     );
     assert!(
         g_zero.edges.iter().any(|e| {
             e.kind == GraphEdgeKind::Routing
                 && g_zero.columns[e.from_col].nodes[e.from_row].target
-                    == GraphTarget::Channel(ChannelRef::Channel(lead_ch))
+                    == GraphTarget::Rack(RackRef::Rack(saw_id))
                 && g_zero.columns[e.to_col].nodes[e.to_row].target
-                    == GraphTarget::Channel(ChannelRef::Channel(echo_ret))
+                    == GraphTarget::Rack(RackRef::Rack(echo_ret))
         }),
         "zeroed explicit send must still render a Routing edge in Signal Graph"
     );
-    select_graph_target(&mut app, GraphTarget::Channel(ChannelRef::Channel(lead_ch)));
+    select_graph_target(&mut app, GraphTarget::Rack(RackRef::Rack(saw_id)));
     app.press_keys([
         cadence_app::KeyStep::text("e/SEND"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -735,10 +731,7 @@ fn the_composition_graph_lays_music_out_from_sources_through_stages_to_lanes() {
     );
     let view = composition_view(&mut app);
     let titles: Vec<_> = view.columns.iter().map(|c| c.title.as_str()).collect();
-    assert_eq!(
-        titles,
-        ["SOURCES", "STAGE 1", "STAGE 2", "LANES", "INSTRUMENTS"]
-    );
+    assert_eq!(titles, ["SOURCES", "STAGE 1", "STAGE 2", "LANES", "RACKS"]);
     let names = |col: usize| -> Vec<&str> {
         view.columns[col]
             .nodes
@@ -926,14 +919,7 @@ fn the_composition_graph_marks_what_is_sounding_while_playing() {
     );
     app.apply(Action::Play { playing: true }).unwrap();
     let playing = sounding(&mut app);
-    for name in [
-        "Harmony",
-        "Lead motif",
-        "Lead motif swing",
-        "Lead",
-        "Bass",
-        "Bass sound",
-    ] {
+    for name in ["Harmony", "Lead motif", "Lead motif swing", "Lead", "Bass"] {
         assert!(
             playing.iter().any(|n| n == name),
             "{name} is sounding: {playing:?}"

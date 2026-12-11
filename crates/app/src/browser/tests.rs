@@ -56,7 +56,7 @@ fn assert_failed_without_edit(app: &App, text: &str) {
         .as_ref()
         .is_some_and(|error| error.contains(text)));
     assert_eq!(app.revision(), 0);
-    assert!(app.project().instruments.is_empty());
+    assert!(app.project().racks.is_empty());
 }
 
 #[test]

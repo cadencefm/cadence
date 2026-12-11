@@ -8,13 +8,14 @@ use crate::modular_voice::{VoiceStart, ZoneTriggerSpec};
 use cadence_core::dsp::{
     db_to_lin, mix_seed, sanitize_sample, stereo_mid_f32, AUDIO_SUB_BLOCK_FRAMES,
 };
+use cadence_core::mixer::{RackRole, MAX_RACKS, MAX_VOICE_RACKS};
 use cadence_core::params::{InstrumentParam, RackParam, ZoneParam};
 use cadence_core::rack::{
     module_sample_key, CompiledZoneGraph, ModuleKind, ModuleParam, ModuleSampleKey, PitchTracking,
     RackPatch, RackZone, VoiceMode, VoiceSettings,
 };
 use cadence_core::runtime::{lookup_sample_in_bank, RackActivityTelemetry};
-use cadence_core::score::{ParamLock, ScoreEvent, ScoreWindow, MAX_INSTRUMENTS};
+use cadence_core::score::{ParamLock, ScoreEvent, ScoreWindow};
 use std::sync::Arc;
 
 const MAX_MATCHED_ZONES: usize = 8;
@@ -22,7 +23,7 @@ const STEAL_FADE_SLOTS: usize = 8;
 const STEAL_FADE_SEC: f64 = 0.002;
 const STEAL_FADE_MIN_FRAMES: u16 = 16;
 const STEAL_FADE_MAX_FRAMES: u16 = 2048;
-const MONO_PITCH_SLOTS: usize = MAX_INSTRUMENTS * 4;
+const MONO_PITCH_SLOTS: usize = MAX_VOICE_RACKS * 4;
 
 #[inline]
 pub(super) fn steal_fade_frames(sample_rate: f64) -> u16 {
@@ -84,10 +85,10 @@ impl ZoneTriggerCtx<'_> {
     }
 }
 
-/// Normalized voice trigger request targeting an instrument track.
+/// Normalized voice trigger request targeting a Voice Rack slot.
 #[derive(Clone, Copy)]
 pub(super) struct TriggerRequest<'a> {
-    pub(super) inst_index: usize,
+    pub(super) rack_index: usize,
     pub(super) origin: VoiceOrigin,
     pub(super) live_key: Option<u8>,
     pub(super) midi: u8,
@@ -98,7 +99,7 @@ pub(super) struct TriggerRequest<'a> {
     pub(super) locks: &'a [ParamLock],
 }
 
-/// Live Jam Key note payload targeting a resolved instrument track.
+/// Live Jam Key note payload targeting a resolved Voice Rack slot.
 #[derive(Clone, Copy)]
 pub(super) struct LiveNote {
     pub(super) track_idx: usize,
@@ -110,12 +111,12 @@ pub(super) struct LiveNote {
 /// Stereo voice outputs accumulated across one audio frame.
 #[cfg(test)]
 pub(super) struct VoiceFrameOut {
-    pub(super) sources: [[f32; 2]; MAX_INSTRUMENTS],
-    pub(super) track_scope: [f32; MAX_INSTRUMENTS],
+    pub(super) sources: [[f32; 2]; MAX_RACKS],
+    pub(super) track_scope: [f32; MAX_RACKS],
 }
 
 /// Heap-boxed scratch buffers accumulating up to [`AUDIO_SUB_BLOCK_FRAMES`] stereo frames
-/// per instrument, preview bus, and track oscilloscope with zero RT stack bloat.
+/// per Rack slot, preview bus, and track oscilloscope with zero RT stack bloat.
 pub(super) struct VoiceBlockOut {
     pub(super) sources: Box<[[[f32; 2]; AUDIO_SUB_BLOCK_FRAMES]]>,
     pub(super) preview: [[f32; 2]; AUDIO_SUB_BLOCK_FRAMES],
@@ -128,9 +129,9 @@ pub(super) struct VoiceBlockOut {
 impl VoiceBlockOut {
     pub(super) fn new_boxed() -> Box<Self> {
         Box::new(Self {
-            sources: vec![[[0.0; 2]; AUDIO_SUB_BLOCK_FRAMES]; MAX_INSTRUMENTS].into_boxed_slice(),
+            sources: vec![[[0.0; 2]; AUDIO_SUB_BLOCK_FRAMES]; MAX_RACKS].into_boxed_slice(),
             preview: [[0.0; 2]; AUDIO_SUB_BLOCK_FRAMES],
-            track_scope: vec![[0.0; AUDIO_SUB_BLOCK_FRAMES]; MAX_INSTRUMENTS].into_boxed_slice(),
+            track_scope: vec![[0.0; AUDIO_SUB_BLOCK_FRAMES]; MAX_RACKS].into_boxed_slice(),
             source_active_mask: 0,
             scope_active_mask: 0,
             preview_active: false,
@@ -249,7 +250,7 @@ pub(super) struct VoicePool {
 
 impl VoicePool {
     pub(super) fn new(sample_rate: f64) -> Self {
-        let held_notes = vec![HeldNotes::default(); MAX_INSTRUMENTS].into_boxed_slice();
+        let held_notes = vec![HeldNotes::default(); MAX_VOICE_RACKS].into_boxed_slice();
         let mono_last_pitch = vec![MonoPitchSlot::default(); MONO_PITCH_SLOTS].into_boxed_slice();
         let voices = (0..VOICES)
             .map(|_| Voice::new_inactive(sample_rate))
@@ -363,9 +364,9 @@ impl VoicePool {
                 continue;
             }
             if let Some(index) = project
-                .instruments
+                .racks
                 .iter()
-                .position(|t| t.id == voice.track_id)
+                .position(|sr| sr.rack.id == voice.track_id && sr.rack.role == RackRole::Voice)
             {
                 voice.track = index as u8;
             } else {
@@ -374,15 +375,20 @@ impl VoicePool {
         }
         for held in self.held_notes.iter_mut() {
             if !project
-                .instruments
+                .racks
                 .iter()
-                .any(|t| Some(t.id) == held.track_id)
+                .any(|sr| Some(sr.rack.id) == held.track_id && sr.rack.role == RackRole::Voice)
             {
                 *held = HeldNotes::default();
             }
         }
         for slot in self.mono_last_pitch.iter_mut() {
-            if slot.occupied && !project.instruments.iter().any(|t| t.id == slot.track_id) {
+            if slot.occupied
+                && !project
+                    .racks
+                    .iter()
+                    .any(|sr| sr.rack.id == slot.track_id && sr.rack.role == RackRole::Voice)
+            {
                 *slot = MonoPitchSlot::default();
             }
         }
@@ -391,9 +397,9 @@ impl VoicePool {
                 continue;
             }
             if let Some(index) = project
-                .instruments
+                .racks
                 .iter()
-                .position(|t| t.id == fade.track_id)
+                .position(|sr| sr.rack.id == fade.track_id && sr.rack.role == RackRole::Voice)
             {
                 fade.track = index as u8;
             } else {
@@ -756,29 +762,32 @@ impl VoicePool {
         }
     }
 
-    /// Trigger an off-timeline instrument audition (`VoiceOrigin::Audition`) with an
+    /// Trigger an off-timeline Voice Rack audition (`VoiceOrigin::Audition`) with an
     /// attack-aware per-zone gate duration so slow-attack synths bloom fully before
     /// entering natural release, replacing any previous audition voices cleanly.
-    pub(super) fn trigger_instrument_audition(
+    pub(super) fn trigger_rack_audition(
         &mut self,
         ctx: &ZoneTriggerCtx<'_>,
-        inst_index: usize,
+        rack_index: usize,
         midi: u8,
         velocity: f32,
         seed: u32,
     ) {
         self.stop_audition_voices();
-        let Some(inst) = ctx.project.instruments.get(inst_index) else {
+        let Some(sr) = ctx.project.racks.get(rack_index) else {
             return;
         };
-        let track_id = inst.id;
+        let Some(voice_patch) = sr.voice() else {
+            return;
+        };
+        let track_id = sr.rack.id;
         let raw_vel = sanitize_sample(velocity).clamp(0.0, 1.0);
         let aud_vel = (raw_vel * 0.85).clamp(0.0, 1.0);
 
         let mut matched = [0usize; MAX_MATCHED_ZONES];
         let mut match_count = 0usize;
         let mut choke_mask: u16 = 0;
-        for (z_idx, zone) in inst.rack.zones.iter().enumerate() {
+        for (z_idx, zone) in voice_patch.zones.iter().enumerate() {
             if zone.matches(midi, raw_vel) && match_count < MAX_MATCHED_ZONES {
                 matched[match_count] = z_idx;
                 match_count += 1;
@@ -796,17 +805,16 @@ impl VoicePool {
             self.choke_active(track_id, choke_mask, ctx.sample_rate);
         }
         for (layer_idx, &zone_idx) in matched[..match_count].iter().enumerate() {
-            let gate_seconds = inst
-                .rack
+            let gate_seconds = voice_patch
                 .zones
                 .get(zone_idx)
-                .zip(inst.compiled_zones.get(zone_idx))
+                .zip(sr.compiled_zones.get(zone_idx))
                 .map_or(0.5, |(zone, graph)| audition_gate_seconds(zone, graph));
             self.trigger_single_zone(
                 ctx,
                 zone_idx,
                 &TriggerRequest {
-                    inst_index,
+                    rack_index,
                     origin: VoiceOrigin::Audition,
                     live_key: None,
                     midi,
@@ -825,7 +833,7 @@ impl VoicePool {
     pub(super) fn trigger_live_oneshot(
         &mut self,
         ctx: &ZoneTriggerCtx<'_>,
-        inst_index: usize,
+        rack_index: usize,
         midi: u8,
         velocity: f32,
         seed: u32,
@@ -833,7 +841,7 @@ impl VoicePool {
         self.trigger_on_track(
             ctx,
             &TriggerRequest {
-                inst_index,
+                rack_index,
                 origin: VoiceOrigin::Live,
                 live_key: None,
                 midi,
@@ -864,9 +872,10 @@ impl VoicePool {
             {
                 let is_mono = ctx
                     .project
-                    .instruments
+                    .racks
                     .get(note.track_idx)
-                    .and_then(|inst| inst.rack.zone(voice.zone_id))
+                    .and_then(|sr| sr.voice())
+                    .and_then(|vp| vp.zone(voice.zone_id))
                     .is_some_and(|z| z.voice.voice_mode == VoiceMode::Mono);
                 if !is_mono {
                     voice.begin_release();
@@ -877,7 +886,7 @@ impl VoicePool {
         self.trigger_on_track(
             ctx,
             &TriggerRequest {
-                inst_index: note.track_idx,
+                rack_index: note.track_idx,
                 origin: VoiceOrigin::Live,
                 live_key: Some(note.midi),
                 midi: note.midi,
@@ -916,11 +925,11 @@ impl VoicePool {
             }
             let zone_info = ctx
                 .project
-                .instruments
+                .racks
                 .get(note.track_idx)
-                .and_then(|inst| {
-                    inst.rack
-                        .zones
+                .and_then(|sr| sr.voice())
+                .and_then(|vp| {
+                    vp.zones
                         .iter()
                         .enumerate()
                         .find(|(_, z)| z.id == voice.zone_id)
@@ -947,7 +956,7 @@ impl VoicePool {
                 ctx,
                 z_idx,
                 &TriggerRequest {
-                    inst_index: note.track_idx,
+                    rack_index: note.track_idx,
                     origin: VoiceOrigin::Live,
                     live_key: Some(hk),
                     midi: hk,
@@ -970,12 +979,12 @@ impl VoicePool {
         seed_base: u32,
         mod_pos: f64,
     ) {
-        let inst_index = usize::from(event.inst_idx);
+        let rack_index = usize::from(event.rack_idx);
         let step_sec = step_seconds_for_bpm(ctx.bpm);
         self.trigger_on_track(
             ctx,
             &TriggerRequest {
-                inst_index,
+                rack_index,
                 origin: VoiceOrigin::Sequencer,
                 live_key: None,
                 midi: event.midi,
@@ -993,7 +1002,7 @@ impl VoicePool {
             self.trigger_on_track(
                 ctx,
                 &TriggerRequest {
-                    inst_index,
+                    rack_index,
                     origin: VoiceOrigin::Sequencer,
                     live_key: None,
                     midi: tone.midi,
@@ -1011,17 +1020,20 @@ impl VoicePool {
     /// applying choke groups first so simultaneous layered zones never choke each
     /// other, then spawning or mono-retargeting each layer.
     pub(super) fn trigger_on_track(&mut self, ctx: &ZoneTriggerCtx<'_>, req: &TriggerRequest<'_>) {
-        let Some(inst) = ctx.project.instruments.get(req.inst_index) else {
+        let Some(sr) = ctx.project.racks.get(req.rack_index) else {
             return;
         };
-        let track_id = inst.id;
+        let Some(voice_patch) = sr.voice() else {
+            return;
+        };
+        let track_id = sr.rack.id;
         let raw_vel = sanitize_sample(req.velocity).clamp(0.0, 1.0);
 
         let mut matched = [0usize; MAX_MATCHED_ZONES];
         let mut match_count = 0usize;
         let mut choke_mask: u16 = 0;
-        for (z_idx, zone) in inst.rack.zones.iter().enumerate() {
-            if inst.rack.zone_audible(zone)
+        for (z_idx, zone) in voice_patch.zones.iter().enumerate() {
+            if voice_patch.zone_audible(zone)
                 && zone.matches(req.midi, raw_vel)
                 && match_count < MAX_MATCHED_ZONES
             {
@@ -1059,32 +1071,35 @@ impl VoicePool {
         zone_idx: usize,
         req: &TriggerRequest<'_>,
     ) {
-        let Some(inst) = ctx.project.instruments.get(req.inst_index) else {
+        let Some(sr) = ctx.project.racks.get(req.rack_index) else {
+            return;
+        };
+        let Some(voice_patch) = sr.voice() else {
             return;
         };
         let (Some(zone), Some(graph)) = (
-            inst.rack.zones.get(zone_idx),
-            inst.compiled_zones.get(zone_idx),
+            voice_patch.zones.get(zone_idx),
+            sr.compiled_zones.get(zone_idx),
         ) else {
             return;
         };
-        let track_id = inst.id;
+        let track_id = sr.rack.id;
         let zone_id = zone.id;
         let zone_choke = zone.choke_group.unwrap_or(0);
         let raw_vel = sanitize_sample(req.velocity).clamp(0.0, 1.0);
         let auto_pos = req.mod_pos.map(|p| automation_position(ctx.project, p));
 
         let (rack_bus, rack_locks) =
-            resolve_trigger_rack_bus(ctx.project, req.inst_index, auto_pos, req.locks);
+            resolve_trigger_rack_bus(ctx.project, req.rack_index, auto_pos, req.locks);
         let base_zone_root = zone.root_midi;
         let (zone_state, zone_locks) =
-            resolve_trigger_zone_state(ctx.project, req.inst_index, zone, auto_pos, req.locks);
+            resolve_trigger_zone_state(ctx.project, req.rack_index, zone, auto_pos, req.locks);
 
-        let sr = ctx.sample_rate;
+        let sr_hz = ctx.sample_rate;
         let bpm = ctx.bpm;
-        let clock_seconds = ctx.rendered_frames as f64 / sr;
+        let clock_seconds = ctx.rendered_frames as f64 / sr_hz;
         let gate_frames = req.live_key.is_none().then(|| {
-            (req.gate_seconds.max(0.001) * sr)
+            (req.gate_seconds.max(0.001) * sr_hz)
                 .round()
                 .clamp(1.0, u32::MAX as f64) as u32
         });
@@ -1107,10 +1122,10 @@ impl VoicePool {
 
         let (slot, is_retarget, legato) = match mono {
             Some((slot, leg)) => (slot, true, leg),
-            None => (self.allocate_voice_slot(sr), false, false),
+            None => (self.allocate_voice_slot(sr_hz), false, false),
         };
 
-        let idx_u8 = req.inst_index as u8;
+        let idx_u8 = req.rack_index as u8;
         let Some(voice) = self.voices.get_mut(slot) else {
             return;
         };
@@ -1118,7 +1133,7 @@ impl VoicePool {
             inst_id: track_id,
             zone,
             graph,
-            sample_rate: sr,
+            sample_rate: sr_hz,
             bpm,
             zone_pan: zone_state.pan,
             rack_tune: rack_bus.tune,
@@ -1177,7 +1192,7 @@ impl VoicePool {
 
         if let Some(ap) = auto_pos {
             for lane in &ctx.project.mod_lanes {
-                if lane.inst_idx == idx_u8 {
+                if lane.rack_idx == idx_u8 {
                     apply_target(lane.target, lane.evaluate(ap), false);
                 }
             }
@@ -1220,7 +1235,7 @@ impl VoicePool {
                 rack_bus.pan,
                 rack_bus.cutoff,
                 rack_bus.resonance,
-                sr,
+                sr_hz,
             );
         }
         if let Some(pitch) = mono_target_pitch {
@@ -1263,7 +1278,7 @@ impl VoicePool {
             let Some(voice) = self.voices.get(slot_u16 as usize) else {
                 continue;
             };
-            if voice.active && (voice.track as usize) < MAX_INSTRUMENTS {
+            if voice.active && (voice.track as usize) < MAX_RACKS {
                 active_tracks_mask |= 1u32 << voice.track;
             }
         }
@@ -1273,8 +1288,8 @@ impl VoicePool {
 
         let mut mod_tracks_mask = 0u32;
         for lane in &project.mod_lanes {
-            if (lane.inst_idx as usize) < MAX_INSTRUMENTS {
-                mod_tracks_mask |= 1u32 << lane.inst_idx;
+            if (lane.rack_idx as usize) < MAX_RACKS {
+                mod_tracks_mask |= 1u32 << lane.rack_idx;
             }
         }
         let mut update_mask = if dirty {
@@ -1295,20 +1310,22 @@ impl VoicePool {
         let zone_pan_bit = 1u8 << (ZoneParam::Pan as u8);
 
         while update_mask != 0 {
-            let inst_idx = update_mask.trailing_zeros() as usize;
+            let rack_idx = update_mask.trailing_zeros() as usize;
             update_mask &= update_mask - 1;
-            let Some(inst) = project.instruments.get(inst_idx) else {
+            let Some(sr) = project.racks.get(rack_idx) else {
                 continue;
             };
-            let idx_u8 = inst_idx as u8;
-            let has_mod = mod_tracks_mask & (1u32 << inst_idx) != 0;
-            let rack = &inst.rack;
+            let Some(rack) = sr.voice() else {
+                continue;
+            };
+            let idx_u8 = rack_idx as u8;
+            let has_mod = mod_tracks_mask & (1u32 << rack_idx) != 0;
             let mut rack_bus = RackBusState::from_rack(rack);
             let mut has_rack_or_zone_mod = false;
 
             if has_mod {
                 for lane in &project.mod_lanes {
-                    if lane.inst_idx != idx_u8 {
+                    if lane.rack_idx != idx_u8 {
                         continue;
                     }
                     match lane.target {
@@ -1373,7 +1390,7 @@ impl VoicePool {
 
                     if has_mod {
                         for lane in &project.mod_lanes {
-                            if lane.inst_idx != idx_u8 {
+                            if lane.rack_idx != idx_u8 {
                                 continue;
                             }
                             if let InstrumentParam::Zone { zone, param } = lane.target {
@@ -1402,9 +1419,7 @@ impl VoicePool {
 
                     if dirty {
                         if let Some(zone) = base_zone {
-                            if !inst.rack.zone_audible(zone)
-                                && voice.origin != VoiceOrigin::Audition
-                            {
+                            if !rack.zone_audible(zone) && voice.origin != VoiceOrigin::Audition {
                                 voice.force_release();
                                 continue;
                             }
@@ -1424,7 +1439,7 @@ impl VoicePool {
 
                 if has_mod {
                     for lane in &project.mod_lanes {
-                        if lane.inst_idx != idx_u8 {
+                        if lane.rack_idx != idx_u8 {
                             continue;
                         }
                         match lane.target {
@@ -1462,9 +1477,9 @@ impl VoicePool {
     ) -> VoiceFrameOut {
         let mut block = VoiceBlockOut::new_boxed();
         self.render_block(samples, preview_ref, 1, u32::MAX, &mut block, None);
-        let mut sources = [[0.0_f32; 2]; MAX_INSTRUMENTS];
-        let mut track_scope = [0.0_f32; MAX_INSTRUMENTS];
-        for track in 0..MAX_INSTRUMENTS {
+        let mut sources = [[0.0_f32; 2]; MAX_RACKS];
+        let mut track_scope = [0.0_f32; MAX_RACKS];
+        for track in 0..MAX_RACKS {
             sources[track] = block.sources[track][0];
             track_scope[track] = block.track_scope[track][0];
         }
@@ -1510,7 +1525,7 @@ impl VoicePool {
                 continue;
             }
             let track = voice.track as usize;
-            if track < MAX_INSTRUMENTS {
+            if track < MAX_RACKS {
                 let bit = 1u32 << track;
                 if out.scope_active_mask & bit == 0 {
                     out.track_scope[track][..n].fill(0.0);
@@ -1583,7 +1598,7 @@ impl VoicePool {
             let inv_total = 1.0 / f32::from(fade.total.max(1));
             let steps = n.min(usize::from(fade.remaining));
             let track = fade.track as usize;
-            if track < MAX_INSTRUMENTS {
+            if track < MAX_RACKS {
                 let bit = 1u32 << track;
                 if out.scope_active_mask & bit == 0 {
                     out.track_scope[track][..n].fill(0.0);
@@ -1639,26 +1654,30 @@ impl VoicePool {
 /// Resolve trigger-time Rack-bus values and P-lock bitmask (zero heap allocations).
 fn resolve_trigger_rack_bus(
     project: &ScoreWindow,
-    inst_index: usize,
+    rack_index: usize,
     auto_pos: Option<f64>,
     locks: &[ParamLock],
 ) -> (RackBusState, u8) {
-    let mut state = project.instruments.get(inst_index).map_or(
-        RackBusState {
-            gain_db: 0.0,
-            pan: 0.0,
-            tune: 0.0,
-            cutoff: 20_000.0,
-            resonance: 0.0,
-        },
-        |inst| RackBusState::from_rack(&inst.rack),
-    );
+    let mut state = project
+        .racks
+        .get(rack_index)
+        .and_then(|sr| sr.voice())
+        .map_or(
+            RackBusState {
+                gain_db: 0.0,
+                pan: 0.0,
+                tune: 0.0,
+                cutoff: 20_000.0,
+                resonance: 0.0,
+            },
+            RackBusState::from_rack,
+        );
     let mut rack_locks: u8 = 0;
 
     if let Some(ap) = auto_pos {
-        let idx_u8 = inst_index as u8;
+        let idx_u8 = rack_index as u8;
         for lane in &project.mod_lanes {
-            if lane.inst_idx == idx_u8 {
+            if lane.rack_idx == idx_u8 {
                 if let InstrumentParam::Rack { param } = lane.target {
                     state.apply_norm(param, lane.evaluate(ap));
                 }
@@ -1679,7 +1698,7 @@ fn resolve_trigger_rack_bus(
 /// Resolve trigger-time Zone parameters and P-lock bitmask (zero heap allocations).
 fn resolve_trigger_zone_state(
     project: &ScoreWindow,
-    inst_index: usize,
+    rack_index: usize,
     zone: &RackZone,
     auto_pos: Option<f64>,
     locks: &[ParamLock],
@@ -1688,9 +1707,9 @@ fn resolve_trigger_zone_state(
     let mut zone_locks: u8 = 0;
 
     if let Some(ap) = auto_pos {
-        let idx_u8 = inst_index as u8;
+        let idx_u8 = rack_index as u8;
         for lane in &project.mod_lanes {
-            if lane.inst_idx == idx_u8 {
+            if lane.rack_idx == idx_u8 {
                 if let InstrumentParam::Zone { zone: z, param } = lane.target {
                     if z == zone.id {
                         state.apply_norm(param, lane.evaluate(ap));

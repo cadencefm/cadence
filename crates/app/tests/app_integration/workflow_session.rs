@@ -3,6 +3,7 @@ use cadence_app::workflow::SoundChoice;
 use cadence_app::{authoring::DraftField, pointer::PointerOp, Action, App, PlacedSound};
 use cadence_core::{
     material::{ContextMode, NodeBody, PhaseMode, Project, VoiceSlots},
+    mixer::{RackRef, RackRole},
     music::NoteEvent,
     rack::RackTemplate,
 };
@@ -112,11 +113,11 @@ fn separate_modal_workflows_reuse_material_and_build_an_explicit_placement() {
         cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap();
-    assert_eq!(a.project().instruments.len(), 0);
+    assert_eq!(a.project().racks.len(), 0);
     assert_eq!(a.revision(), revision);
     finish(&mut a);
-    assert_eq!(a.project().instruments.len(), 1);
-    assert_eq!(a.project().mixer.channels.len(), 1);
+    assert_eq!(a.project().voice_racks().count(), 1);
+    assert_eq!(a.project().racks.len(), 1);
     assert_eq!(a.revision(), revision + 1);
     a.press_keys([
         cadence_app::KeyStep::stroke("Ctrl+n"),
@@ -126,10 +127,7 @@ fn separate_modal_workflows_reuse_material_and_build_an_explicit_placement() {
     .unwrap();
     finish(&mut a);
     assert_eq!(a.project().lanes.len(), 1);
-    assert_eq!(
-        a.project().lanes[0].instrument,
-        a.project().instruments[0].id
-    );
+    assert_eq!(a.project().lanes[0].rack, a.project().racks[0].id);
     a.press_keys([
         "Ctrl+n", "o", "Enter", "Enter", "2", "Enter", "2", "Enter", "r", "-", "3", "Enter",
     ])
@@ -163,8 +161,8 @@ fn playable_stages_the_complete_bundle_then_commits_one_undo() {
     assert_eq!(
         (
             a.project().nodes.len(),
-            a.project().instruments.len(),
-            a.project().mixer.channels.len(),
+            a.project().voice_racks().count(),
+            a.project().racks.len(),
             a.project().lanes.len()
         ),
         (1, 1, 1, 1)
@@ -182,7 +180,7 @@ fn playable_stages_the_complete_bundle_then_commits_one_undo() {
     a.press_keys(["Ctrl+z"]).unwrap();
     assert_eq!(a.project(), &original);
     a.press_keys(["Ctrl+Shift+Z"]).unwrap();
-    assert_eq!(a.project().instruments.len(), 1);
+    assert_eq!(a.project().voice_racks().count(), 1);
 }
 
 #[test]
@@ -295,7 +293,7 @@ fn accepted_workflow_stops_audition_but_cancel_does_not() {
     assert!(out.changed);
     assert!(!a.is_auditioning());
     assert!(out.audition.as_ref().is_some_and(|a| a.is_stop()));
-    assert_eq!(a.project().instruments.len(), 1);
+    assert_eq!(a.project().voice_racks().count(), 1);
 }
 
 #[test]
@@ -308,16 +306,16 @@ fn sample_browser_assigns_exact_duplicate_alias_only_on_accept_and_undo_restores
     wav(&first.join("tone.wav"), 800);
     wav(&second.join("tone.wav"), 1600);
     let mut a = library_app(folder.path(), &[first, second.clone()]);
-    a.apply(Action::CreateInstrument {
+    a.apply(Action::CreateRack {
         name: "Voice".into(),
-        sound: SoundChoice::Sampler {
+        role: RackRole::Voice,
+        sound: Some(SoundChoice::Sampler {
             path: Some("./missing.wav".into()),
             label: None,
-        },
-        channel: None,
+        }),
     })
     .unwrap();
-    let id = a.project().instruments[0].id;
+    let id = a.project().voice_racks().next().unwrap().id;
     a.apply(Action::CreateNode {
         name: Some("Trigger".into()),
         body: NodeBody::Notes {
@@ -329,7 +327,7 @@ fn sample_browser_assigns_exact_duplicate_alias_only_on_accept_and_undo_restores
     let trigger = a.selected_node().unwrap();
     a.apply(Action::CreateLane {
         name: "Main".into(),
-        instrument: id,
+        rack: id,
     })
     .unwrap();
     let lane = a.project().lanes[0].id;
@@ -344,7 +342,7 @@ fn sample_browser_assigns_exact_duplicate_alias_only_on_accept_and_undo_restores
         voice: VoiceSlots::default(),
     })
     .unwrap();
-    a.open_instrument(id).unwrap();
+    a.open_rack(RackRef::Rack(id)).unwrap();
     let before = a.project().clone();
     let revision = a.revision();
     assert!(!a.ready());
@@ -372,10 +370,12 @@ fn sample_browser_assigns_exact_duplicate_alias_only_on_accept_and_undo_restores
     a.press_keys(["Ctrl+b", "Enter"]).unwrap();
     wait_browser(&mut a);
     assert!(!a.is_sample_browser());
-    assert_eq!(a.project().instruments[0].id, id);
+    assert_eq!(a.project().racks[0].id, id);
     assert!(a.ready());
-    let (_, _, _, patch) = a.project().instruments[0]
-        .rack
+    let (_, _, _, patch) = a
+        .project()
+        .voice_patch(id)
+        .unwrap()
         .sampler_modules()
         .next()
         .expect("expected Sampler module");
@@ -433,18 +433,26 @@ fn browser_new_sampler_is_staged_after_choice_and_failure_is_recoverable() {
     wav(&folder.path().join("tone.wav"), 800);
     let mut a = library_app(folder.path(), &[folder.path().to_path_buf()]);
     a.press_keys(["Ctrl+b", "Enter"]).unwrap();
-    assert_eq!(a.project().instruments.len(), 0);
+    assert_eq!(a.project().voice_racks().count(), 0);
     wait_browser(&mut a);
     assert!(a.is_authoring());
-    assert!(a.project().instruments.is_empty());
+    assert_eq!(a.project().voice_racks().count(), 0);
     a.press_keys(["Esc"]).unwrap();
     assert_eq!(a.revision(), 0);
     a.press_keys(["Ctrl+b", "Enter"]).unwrap();
     wait_browser(&mut a);
     finish(&mut a);
-    assert_eq!(a.project().instruments.len(), 1);
+    assert_eq!(a.project().voice_racks().count(), 1);
     assert_eq!(a.revision(), 1);
-    assert!(a.project().instruments[0].rack.has_samplers());
+    assert!(a
+        .project()
+        .voice_racks()
+        .next()
+        .unwrap()
+        .voice
+        .as_ref()
+        .unwrap()
+        .has_samplers());
     let before = a.project().clone();
     std::fs::write(folder.path().join("tone.wav"), b"broken sample").unwrap();
     a.press_keys(["Ctrl+b", "r"]).unwrap();
@@ -457,8 +465,14 @@ fn browser_new_sampler_is_staged_after_choice_and_failure_is_recoverable() {
     a.press_keys(["r"]).unwrap();
     wait_browser(&mut a);
     a.press_keys(["Enter"]).unwrap();
-    let (_, _, _, p) = a.project().instruments[0]
-        .rack
+    let (_, _, _, p) = a
+        .project()
+        .voice_racks()
+        .next()
+        .unwrap()
+        .voice
+        .as_ref()
+        .unwrap()
         .sampler_modules()
         .next()
         .expect("expected Sampler module");
@@ -487,13 +501,19 @@ fn browser_handles_symlink_identity_and_rejects_a_retargeted_selection() {
     a.press_keys(["Enter"]).unwrap();
     assert!(a.is_sample_browser());
     assert!(a.browser_view().unwrap().error.is_some());
-    assert!(a.project().instruments.is_empty());
+    assert_eq!(a.project().voice_racks().count(), 0);
     a.press_keys(["r"]).unwrap();
     wait_browser(&mut a);
     a.press_keys(["Enter"]).unwrap();
     finish(&mut a);
-    let (_, _, _, p) = a.project().instruments[0]
-        .rack
+    let (_, _, _, p) = a
+        .project()
+        .voice_racks()
+        .next()
+        .unwrap()
+        .voice
+        .as_ref()
+        .unwrap()
         .sampler_modules()
         .next()
         .expect("expected Sampler module");
@@ -510,9 +530,9 @@ fn accepting_reloaded_equal_metadata_publishes_new_bytes_without_an_undo_entry()
     a.press_keys(["Ctrl+b", "Enter"]).unwrap();
     wait_browser(&mut a);
     finish(&mut a);
-    let id = a.project().instruments[0].id;
+    let id = a.project().voice_racks().next().unwrap().id;
     let sample_key = cadence_core::rack::module_sample_key(id, 1, 1);
-    let old = a.instrument_sample(sample_key).unwrap().clone();
+    let old = a.rack_sample(sample_key).unwrap().clone();
     let before = a.project().clone();
     let revision = a.revision();
     let mut writer = hound::WavWriter::create(
@@ -535,7 +555,7 @@ fn accepting_reloaded_equal_metadata_publishes_new_bytes_without_an_undo_entry()
     assert!(!out.changed && out.samples_changed);
     assert_eq!(a.project(), &before);
     assert_eq!(a.revision(), revision);
-    let new = a.instrument_sample(sample_key).unwrap();
+    let new = a.rack_sample(sample_key).unwrap();
     assert!(!std::sync::Arc::ptr_eq(&old, new));
     assert_ne!(old.frame_stereo(0), new.frame_stereo(0));
 }
@@ -601,15 +621,18 @@ fn action_new_honors_user_config_defaults_clears_overlays_and_supports_kit_place
         voice: VoiceSlots::default(),
     })
     .unwrap();
-    assert!(a.project().instruments.iter().any(|i| {
-        i.name == "EightOhEight sound" && i.rack.zones.len() == 16 && i.rack.has_samplers()
+    assert!(a.project().voice_racks().any(|r| {
+        r.name == "EightOhEight"
+            && r.voice
+                .as_ref()
+                .is_some_and(|p| p.zones.len() == 16 && p.has_samplers())
     }));
 
     // 3. `Action::CreateLane` + `Action::UpdateLane` and `Action::PlacedLane` support voice slots.
-    let inst_id = a.project().instruments[0].id;
+    let rack_id = a.project().voice_racks().next().unwrap().id;
     a.apply(Action::CreateLane {
         name: "TransposedLane".into(),
-        instrument: inst_id,
+        rack: rack_id,
     })
     .unwrap();
     let tl_id = a
@@ -621,7 +644,7 @@ fn action_new_honors_user_config_defaults_clears_overlays_and_supports_kit_place
         .id;
     a.apply(Action::UpdateLane {
         lane: tl_id,
-        instrument: None,
+        rack: None,
         voice: Some(VoiceSlots {
             transpose: Some(-12),
             dynamics: Some(0.65),
@@ -701,24 +724,24 @@ fn action_new_honors_user_config_defaults_clears_overlays_and_supports_kit_place
     assert_eq!(sl.voice.transpose, Some(7));
     assert!((sl.voice.dynamics.unwrap() - 0.85).abs() < 1e-4);
 
-    // 4. Picker `A` auditions candidate sounds on `Replace::Instrument` (via `r` on Instrument row).
+    // 4. Picker `A` auditions candidate sounds on `Replace::Rack` (via `r` on Rack row).
     let mut demo = demo_app();
     demo.press_keys(["1", "Enter"]).unwrap();
-    let inst_row = demo
+    let rack_row = demo
         .control_descriptors()
         .iter()
-        .position(|c| matches!(c.target, cadence_app::ControlTarget::Instrument(_)))
-        .expect("Instrument control row in Detail::Placement");
-    demo.set_control_cursor(inst_row);
+        .position(|c| matches!(c.target, cadence_app::ControlTarget::Rack(_)))
+        .expect("Rack control row in Detail::Placement");
+    demo.set_control_cursor(rack_row);
     demo.press_keys(["r"]).unwrap();
     assert!(
         demo.picker_view().is_some_and(|pv| pv.audition),
-        "Replace::Instrument picker must enable audition"
+        "Replace::Rack picker must enable audition"
     );
     demo.press_keys(["A"]).unwrap();
     assert!(
         demo.is_auditioning(),
-        "Pressing 'A' in Replace::Instrument picker must start auditioning candidate sound"
+        "Pressing 'A' in Replace::Rack picker must start auditioning candidate sound"
     );
     demo.press_keys(["Esc"]).unwrap();
     assert!(!demo.is_auditioning());

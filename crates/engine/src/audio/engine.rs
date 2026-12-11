@@ -12,11 +12,11 @@ use cadence_core::dsp::{
     control_stride_mask, one_pole_decay_ms, stereo_mid_f32, AUDIO_SUB_BLOCK_FRAMES,
     TAIL_SILENCE_FLOOR_F32,
 };
-use cadence_core::mixer::{ChannelRef, MAX_EFFECT_DEVICES};
+use cadence_core::mixer::{RackRef, RackRole, MAX_EFFECT_DEVICES, MAX_RACKS, MAX_VOICE_RACKS};
 use cadence_core::runtime::{
     sort_sample_bank, AudioInputStatus, CapturePhase, RackActivityTelemetry,
 };
-use cadence_core::score::{ScoreWindow, MAX_INSTRUMENTS};
+use cadence_core::score::ScoreWindow;
 use std::sync::atomic::{fence, Ordering};
 use std::sync::Arc;
 
@@ -65,7 +65,9 @@ pub(super) struct Engine {
     wave_counter: u32,
     wave_mask: u32,
     wave_peak: f32,
-    track_wave_peak: [f32; MAX_INSTRUMENTS],
+    track_wave_peak: [f32; MAX_RACKS],
+    voice_scope_racks: [u8; MAX_VOICE_RACKS],
+    voice_scope_count: usize,
     meter_counter: u32,
     meter_mask: u32,
     audition_serial: u32,
@@ -148,7 +150,9 @@ impl Engine {
             wave_counter: 0,
             wave_mask: control_stride_mask(sr, WAVE_DOWNSAMPLE_TARGET_HZ),
             wave_peak: 0.0,
-            track_wave_peak: [0.0; MAX_INSTRUMENTS],
+            track_wave_peak: [0.0; MAX_RACKS],
+            voice_scope_racks: [0; MAX_VOICE_RACKS],
+            voice_scope_count: 0,
             meter_counter: 0,
             meter_mask: control_stride_mask(sr, METER_PUBLISH_TARGET_HZ),
             audition_serial: 0,
@@ -243,43 +247,50 @@ impl Engine {
         );
     }
 
-    /// Collect whole-render channel and effect telemetry against the active score.
+    /// Collect whole-render Rack and chain effect telemetry against the active score.
     pub(super) fn collect_render_telemetry(
         &self,
-    ) -> (Vec<RenderChannelReport>, Vec<RenderEffectReport>) {
-        let channels = self
+    ) -> (Vec<RenderRackReport>, Vec<RenderEffectReport>) {
+        let racks = self
             .mixer
-            .render_channel_meters()
-            .map(|meter| RenderChannelReport {
-                channel: meter.channel,
-                name: self
+            .render_rack_meters()
+            .map(|meter| {
+                let role = self
                     .project
-                    .channel_name(meter.channel)
-                    .unwrap_or("Unknown")
-                    .into(),
-                input_peak_hold: meter.input_peak_hold,
-                output_peak_hold: meter.output_peak_hold,
-                output_rms: meter.output_rms,
-                stereo_correlation: meter.stereo_correlation,
-                hot: meter.hot,
-                clipped: meter.clipped,
+                    .rack_ref(meter.rack)
+                    .map_or(RackRole::Master, |r| r.role);
+                RenderRackReport {
+                    rack: meter.rack,
+                    role,
+                    name: self
+                        .project
+                        .rack_name(meter.rack)
+                        .unwrap_or("Unknown")
+                        .into(),
+                    input_peak_hold: meter.input_peak_hold,
+                    output_peak_hold: meter.output_peak_hold,
+                    output_rms: meter.output_rms,
+                    stereo_correlation: meter.stereo_correlation,
+                    hot: meter.hot,
+                    clipped: meter.clipped,
+                }
             })
             .collect();
         let effects = self
             .mixer
             .render_effect_stats()
             .filter_map(|(device_id, max_gr_db, avg_gr_db)| {
-                let (channel, device) = self.project.find_device(device_id)?;
+                let (rack, device) = self.project.find_device(device_id)?;
                 Some(RenderEffectReport {
                     device_id,
-                    channel,
+                    rack,
                     kind: device.kind,
                     max_gr_db,
                     avg_gr_db,
                 })
             })
             .collect();
-        (channels, effects)
+        (racks, effects)
     }
 
     fn commit_pending(&mut self) {
@@ -370,19 +381,27 @@ impl Engine {
                 .output
                 .track_wave_write
                 .store(0, Ordering::Relaxed);
+            self.track_wave_peak.fill(0.0);
         }
-        for index in 0..MAX_INSTRUMENTS {
-            let id = self
-                .project
-                .instruments
-                .get(index)
-                .map_or(0, |inst| inst.id);
+        let mut voice_count = 0usize;
+        let mut voice_ids = [0u64; MAX_VOICE_RACKS];
+        for (rack_idx, sr) in self.project.racks.iter().take(MAX_RACKS).enumerate() {
+            if sr.rack.role == RackRole::Voice && voice_count < MAX_VOICE_RACKS {
+                self.voice_scope_racks[voice_count] = rack_idx as u8;
+                voice_ids[voice_count] = sr.rack.id;
+                voice_count += 1;
+            }
+        }
+        self.voice_scope_count = voice_count;
+        for (index, &id) in voice_ids.iter().enumerate() {
             if boundary
                 || index >= previous_count
-                || index >= self.project.instruments.len()
+                || index >= voice_count
                 || self.shared.track_ids[index].load(Ordering::Relaxed) != id
             {
-                self.track_wave_peak[index] = 0.0;
+                if index < voice_count {
+                    self.track_wave_peak[self.voice_scope_racks[index] as usize] = 0.0;
+                }
                 for sample in &self.shared.track_waveform[index] {
                     sample.store(0.0_f32.to_bits(), Ordering::Relaxed);
                 }
@@ -392,7 +411,7 @@ impl Engine {
         self.shared
             .output
             .track_count
-            .store(self.project.instruments.len(), Ordering::Release);
+            .store(voice_count, Ordering::Release);
         self.shared
             .output
             .scope_generation
@@ -474,7 +493,7 @@ impl Engine {
     fn clear_rack_activity_peaks(&mut self) {
         if self.rack_activity.is_active() {
             *self.rack_activity = RackActivityTelemetry::for_zone(
-                self.rack_activity.instrument_id,
+                self.rack_activity.rack_id,
                 self.rack_activity.zone_id,
             );
         }
@@ -682,12 +701,12 @@ impl Engine {
             return;
         }
         if tag == 4 {
-            let channel = match (event.packed >> 3) & 0b11 {
-                0 => ChannelRef::Master,
-                2 => ChannelRef::Channel(event.track_id),
+            let rack = match (event.packed >> 3) & 0b11 {
+                0 => RackRef::Master,
+                2 => RackRef::Rack(event.track_id),
                 _ => return,
             };
-            self.mixer.clear_meters(Some(channel));
+            self.mixer.clear_meters(Some(rack));
             self.publish_mixer_meters();
             return;
         }
@@ -695,9 +714,9 @@ impl Engine {
         let velocity = ((event.packed >> 18) & 0xffff) as f32 / 65_535.0;
         let Some(track_idx) = self
             .project
-            .instruments
+            .racks
             .iter()
-            .position(|t| t.id == event.track_id)
+            .position(|sr| sr.rack.id == event.track_id && sr.rack.role == RackRole::Voice)
         else {
             self.shared
                 .clear_audition_pending_for(event.audition_generation);
@@ -721,7 +740,7 @@ impl Engine {
                 let seed = self.audition_serial;
                 let ctx = trigger_ctx!(self);
                 self.voice_pool
-                    .trigger_instrument_audition(&ctx, track_idx, midi, velocity, seed);
+                    .trigger_rack_audition(&ctx, track_idx, midi, velocity, seed);
                 self.shared
                     .output
                     .audition_active
@@ -942,13 +961,12 @@ impl Engine {
                 AuditionKind::Sample { sample, .. } => Some(sample),
                 _ => None,
             });
-        let watch_inst = self.shared.rack_watch_inst_id.load(Ordering::Acquire);
+        let watch_rack = self.shared.rack_watch_inst_id.load(Ordering::Acquire);
         let watch_zone = self.shared.rack_watch_zone_id.load(Ordering::Acquire);
-        let rack_tel = if watch_inst != 0 {
-            if self.rack_activity.instrument_id != watch_inst
-                || self.rack_activity.zone_id != watch_zone
+        let rack_tel = if watch_rack != 0 {
+            if self.rack_activity.rack_id != watch_rack || self.rack_activity.zone_id != watch_zone
             {
-                *self.rack_activity = RackActivityTelemetry::for_zone(watch_inst, watch_zone);
+                *self.rack_activity = RackActivityTelemetry::for_zone(watch_rack, watch_zone);
             } else {
                 let decay = self.rack_activity_decay.powi(n as i32);
                 self.rack_activity.decay_all(decay, TAIL_SILENCE_FLOOR_F32);
@@ -960,11 +978,11 @@ impl Engine {
             }
             None
         };
-        let inst_count = self.project.instruments.len().min(MAX_INSTRUMENTS);
+        let rack_count = self.project.racks.len().min(MAX_RACKS);
         let mut audible_mask = 0u32;
-        for track_idx in 0..inst_count {
-            if self.mixer.is_instrument_audible(track_idx) {
-                audible_mask |= 1u32 << track_idx;
+        for rack_idx in 0..rack_count {
+            if self.mixer.is_rack_audible(rack_idx) {
+                audible_mask |= 1u32 << rack_idx;
             }
         }
         self.voice_pool.render_block(
@@ -1028,7 +1046,7 @@ impl Engine {
         }
 
         // Peak-preserving signed-max waveform downsample at ~1_500 Hz across sample rates
-        // for both Master (`waveform`) and per-instrument dry scopes (`track_waveform`).
+        // for both Master (`waveform`) and per-Voice Rack dry scopes (`track_waveform`).
         let scope_mask = self.voice_block.scope_active_mask;
         let mut wave_write = self.shared.output.wave_write.load(Ordering::Relaxed);
         let mut track_wave_write = self.shared.output.track_wave_write.load(Ordering::Relaxed);
@@ -1040,12 +1058,12 @@ impl Engine {
             }
             let mut mask = scope_mask;
             while mask != 0 {
-                let track = mask.trailing_zeros() as usize;
+                let rack_idx = mask.trailing_zeros() as usize;
                 mask &= mask - 1;
-                if track < inst_count {
-                    let s = self.voice_block.track_scope[track][frame_idx];
-                    if s.abs() >= self.track_wave_peak[track].abs() {
-                        self.track_wave_peak[track] = s;
+                if rack_idx < rack_count {
+                    let s = self.voice_block.track_scope[rack_idx][frame_idx];
+                    if s.abs() >= self.track_wave_peak[rack_idx].abs() {
+                        self.track_wave_peak[rack_idx] = s;
                     }
                 }
             }
@@ -1053,10 +1071,11 @@ impl Engine {
             if self.wave_counter == 0 {
                 self.shared.waveform[wave_write].store(self.wave_peak.to_bits(), Ordering::Relaxed);
                 wave_write = (wave_write + 1) % WAVE_SAMPLES;
-                for track in 0..inst_count {
-                    self.shared.track_waveform[track][track_wave_write]
-                        .store(self.track_wave_peak[track].to_bits(), Ordering::Relaxed);
-                    self.track_wave_peak[track] = 0.0;
+                for scope_i in 0..self.voice_scope_count {
+                    let rack_idx = self.voice_scope_racks[scope_i] as usize;
+                    self.shared.track_waveform[scope_i][track_wave_write]
+                        .store(self.track_wave_peak[rack_idx].to_bits(), Ordering::Relaxed);
+                    self.track_wave_peak[rack_idx] = 0.0;
                 }
                 track_wave_write = (track_wave_write + 1) % WAVE_SAMPLES;
                 wave_dirty = true;

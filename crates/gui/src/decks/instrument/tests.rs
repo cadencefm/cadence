@@ -1,10 +1,11 @@
-use super::draw_instrument;
+use super::draw_rack;
 use crate::display::{DisplayList, Rect};
 use crate::theme::Theme;
 use cadence_app::view::{
-    DriveMode, FreqAxisView, InstrumentDeckView, InstrumentVisualView, ModuleVisualView,
-    PatchbayCableKind, PatchbayCableView, PatchbayColumnView, PatchbayDeckView, PatchbayNodeView,
-    RackDeckView, RackModulePillView, RackTab, RackZoneSourceKind, RackZoneView, UiModeKind,
+    BusRackView, DriveMode, FreqAxisView, ModuleVisualView, PatchbayCableKind, PatchbayCableView,
+    PatchbayColumnView, PatchbayDeckView, PatchbayNodeView, RackInsertCardView, RackLensView,
+    RackLensVisualView, RackModulePillView, RackRef, RackRole, RackTab, RackZoneSourceKind,
+    RackZoneView, UiModeKind, VoiceRackView,
 };
 use cadence_core::rack::{InPort, ModuleKindTag};
 use cadence_core::sampler::SampleLoopMode;
@@ -15,7 +16,7 @@ fn sample_wave() -> Vec<f32> {
         .collect()
 }
 
-fn base_rack_view(tab: RackTab, visual: ModuleVisualView) -> InstrumentDeckView {
+fn base_rack_view(tab: RackTab, visual: ModuleVisualView) -> RackLensView {
     let pb = PatchbayDeckView {
         columns: vec![
             PatchbayColumnView {
@@ -186,13 +187,17 @@ fn base_rack_view(tab: RackTab, visual: ModuleVisualView) -> InstrumentDeckView 
             selected: false,
         },
     ];
-    InstrumentDeckView {
-        id: 1,
+    RackLensView {
+        rack_ref: RackRef::Rack(1),
         name: "Acid Rack".into(),
-        channel_name: "Lead".into(),
+        role: RackRole::Voice,
+        output_label: "Master".into(),
+        muted: false,
+        solo: false,
         controls: vec![],
         control_cursor: 0,
-        visual: InstrumentVisualView::Rack(Box::new(RackDeckView {
+        chain_effects: Vec::new(),
+        visual: RackLensVisualView::Voice(Box::new(VoiceRackView {
             kit_name: "Acid Rack".into(),
             active_tab: tab,
             tabs: vec![
@@ -236,7 +241,6 @@ fn base_rack_view(tab: RackTab, visual: ModuleVisualView) -> InstrumentDeckView 
             quick_cards: Vec::new(),
             quick_cables: Vec::new(),
             quick_out_controls: Vec::new(),
-            channel_inserts: Vec::new(),
             kit_grid: false,
             core_pods: Vec::new(),
             routing_pod: None,
@@ -405,7 +409,7 @@ fn all_twelve_module_visuals_and_three_tabs_emit_balanced_display_lists() {
     for vis in visuals {
         let mut dl = DisplayList::new(1200.0, 640.0, 1.0);
         let view = base_rack_view(RackTab::Panel, vis);
-        draw_instrument(
+        draw_rack(
             &mut dl,
             Rect::new(0.0, 0.0, 1200.0, 640.0),
             &view,
@@ -433,7 +437,7 @@ fn all_twelve_module_visuals_and_three_tabs_emit_balanced_display_lists() {
             live_waveform: sample_wave(),
         },
     );
-    draw_instrument(
+    draw_rack(
         &mut dl_pb,
         Rect::new(0.0, 0.0, 1200.0, 640.0),
         &pb_view,
@@ -517,7 +521,7 @@ fn all_twelve_module_visuals_and_three_tabs_emit_balanced_display_lists() {
             midi_learning: false,
         },
     ];
-    draw_instrument(
+    draw_rack(
         &mut dl_z,
         Rect::new(0.0, 0.0, 1200.0, 640.0),
         &z_view,
@@ -559,7 +563,7 @@ fn all_twelve_module_visuals_and_three_tabs_emit_balanced_display_lists() {
             live_waveform: sample_wave(),
         },
     );
-    if let InstrumentVisualView::Rack(ref mut rack) = many_view.visual {
+    if let RackLensVisualView::Voice(ref mut rack) = many_view.visual {
         rack.zones = (0..12)
             .map(|i| RackZoneView {
                 id: (i + 1) as u16,
@@ -588,7 +592,7 @@ fn all_twelve_module_visuals_and_three_tabs_emit_balanced_display_lists() {
             .collect();
         rack.zone_count = 12;
     }
-    draw_instrument(
+    draw_rack(
         &mut dl_scroll,
         Rect::new(0.0, 0.0, 420.0, 480.0),
         &many_view,
@@ -691,7 +695,7 @@ fn make_zone_view(
     }
 }
 
-fn zones_view_with(zones: Vec<RackZoneView>) -> InstrumentDeckView {
+fn zones_view_with(zones: Vec<RackZoneView>) -> RackLensView {
     let mut view = base_rack_view(
         RackTab::Zones,
         ModuleVisualView::Out {
@@ -705,7 +709,7 @@ fn zones_view_with(zones: Vec<RackZoneView>) -> InstrumentDeckView {
             live_waveform: sample_wave(),
         },
     );
-    if let InstrumentVisualView::Rack(ref mut rack) = view.visual {
+    if let RackLensVisualView::Voice(ref mut rack) = view.visual {
         rack.zone_count = zones.len();
         rack.zones = zones;
     }
@@ -752,7 +756,7 @@ fn overlapping_zones_render_corner_pill_for_spans_and_centered_label_for_single_
     ];
     let view = zones_view_with(zones);
     let mut dl = DisplayList::new(1200.0, 640.0, 1.0);
-    draw_instrument(
+    draw_rack(
         &mut dl,
         Rect::new(0.0, 0.0, 1200.0, 640.0),
         &view,
@@ -806,7 +810,7 @@ fn empty_zones_fallback_and_compact_card_height_balance_clips() {
     // 1. Empty zones list emits clean fallback copy and balances clips.
     let empty_view = zones_view_with(Vec::new());
     let mut dl_empty = DisplayList::new(900.0, 480.0, 1.0);
-    draw_instrument(
+    draw_rack(
         &mut dl_empty,
         Rect::new(0.0, 0.0, 900.0, 480.0),
         &empty_view,
@@ -830,7 +834,7 @@ fn empty_zones_fallback_and_compact_card_height_balance_clips() {
         true,
     )]);
     let mut dl_compact = DisplayList::new(640.0, 175.0, 1.0);
-    draw_instrument(
+    draw_rack(
         &mut dl_compact,
         Rect::new(0.0, 0.0, 640.0, 175.0),
         &compact_view,
@@ -860,7 +864,7 @@ fn zones_map_renders_warm_amber_root_column_and_adapts_piano_octave_stride() {
         true,
     )]);
     let mut dl_wide = DisplayList::new(1200.0, 640.0, 1.0);
-    draw_instrument(
+    draw_rack(
         &mut dl_wide,
         Rect::new(0.0, 0.0, 1200.0, 640.0),
         &wide_view,
@@ -898,7 +902,7 @@ fn zones_map_renders_warm_amber_root_column_and_adapts_piano_octave_stride() {
         true,
     )]);
     let mut dl_narrow = DisplayList::new(340.0, 480.0, 1.0);
-    draw_instrument(
+    draw_rack(
         &mut dl_narrow,
         Rect::new(0.0, 0.0, 340.0, 480.0),
         &narrow_full,
@@ -942,7 +946,7 @@ fn patchbay_live_activity_emits_node_shimmer_and_cable_glow() {
         },
     );
     let mut silent_view = active_view.clone();
-    if let InstrumentVisualView::Rack(ref mut rack) = silent_view.visual {
+    if let RackLensVisualView::Voice(ref mut rack) = silent_view.visual {
         for col in &mut rack.patchbay.columns {
             for node in &mut col.nodes {
                 node.activity = 0.0;
@@ -957,7 +961,7 @@ fn patchbay_live_activity_emits_node_shimmer_and_cable_glow() {
     }
 
     let mut dl_silent = DisplayList::new(area.w, area.h, 1.0);
-    draw_instrument(
+    draw_rack(
         &mut dl_silent,
         area,
         &silent_view,
@@ -968,7 +972,7 @@ fn patchbay_live_activity_emits_node_shimmer_and_cable_glow() {
     assert_eq!(dl_silent.current_clip(), dl_silent.viewport);
 
     let mut dl_active = DisplayList::new(area.w, area.h, 1.0);
-    draw_instrument(
+    draw_rack(
         &mut dl_active,
         area,
         &active_view,
@@ -1025,7 +1029,7 @@ fn pinned_quick_overview_dry_scope_renders_vertical_deflection_for_live_waveform
     let flat_view = make_blank_view(vec![0.0; 64]);
 
     let mut dl_active = DisplayList::new(area.w, area.h, 1.0);
-    draw_instrument(
+    draw_rack(
         &mut dl_active,
         area,
         &active_view,
@@ -1037,7 +1041,7 @@ fn pinned_quick_overview_dry_scope_renders_vertical_deflection_for_live_waveform
     assert!(dl_active.base.texts.iter().any(|t| t.text == "DRY SCOPE"));
 
     let mut dl_flat = DisplayList::new(area.w, area.h, 1.0);
-    draw_instrument(
+    draw_rack(
         &mut dl_flat,
         area,
         &flat_view,
@@ -1095,7 +1099,7 @@ fn pinned_quick_overview_dry_scope_renders_vertical_deflection_for_live_waveform
         },
     );
     let mut dl_pop = DisplayList::new(area.w, area.h, 1.0);
-    draw_instrument(
+    draw_rack(
         &mut dl_pop,
         area,
         &populated,
@@ -1153,7 +1157,7 @@ fn filter_and_noise_consume_freq_high_hz_and_env_renders_dense_curve_breakpoints
     };
 
     let mut dl_22k = DisplayList::new(area.w, area.h, 1.0);
-    draw_instrument(
+    draw_rack(
         &mut dl_22k,
         area,
         &make_filter(9_900.0, None),
@@ -1173,7 +1177,7 @@ fn filter_and_noise_consume_freq_high_hz_and_env_renders_dense_curve_breakpoints
     );
 
     let mut dl_48k_mod = DisplayList::new(area.w, area.h, 1.0);
-    draw_instrument(
+    draw_rack(
         &mut dl_48k_mod,
         area,
         &make_filter(20_000.0, Some(0.75)),
@@ -1218,7 +1222,7 @@ fn filter_and_noise_consume_freq_high_hz_and_env_renders_dense_curve_breakpoints
         },
     );
     let mut dl_noise = DisplayList::new(area.w, area.h, 1.0);
-    draw_instrument(
+    draw_rack(
         &mut dl_noise,
         area,
         &noise_22k,
@@ -1259,7 +1263,7 @@ fn filter_and_noise_consume_freq_high_hz_and_env_renders_dense_curve_breakpoints
         },
     );
     let mut dl_env = DisplayList::new(area.w, area.h, 1.0);
-    draw_instrument(
+    draw_rack(
         &mut dl_env,
         area,
         &env_view,
@@ -1301,7 +1305,7 @@ fn filter_and_noise_consume_freq_high_hz_and_env_renders_dense_curve_breakpoints
         )
     };
     let mut dl_res_22k = DisplayList::new(area.w, area.h, 1.0);
-    draw_instrument(
+    draw_rack(
         &mut dl_res_22k,
         area,
         &make_res(9_900.0),
@@ -1310,7 +1314,7 @@ fn filter_and_noise_consume_freq_high_hz_and_env_renders_dense_curve_breakpoints
         &theme,
     );
     let mut dl_res_48k = DisplayList::new(area.w, area.h, 1.0);
-    draw_instrument(
+    draw_rack(
         &mut dl_res_48k,
         area,
         &make_res(20_000.0),
@@ -1346,7 +1350,7 @@ fn filter_and_noise_consume_freq_high_hz_and_env_renders_dense_curve_breakpoints
         },
     );
     let mut dl_hp = DisplayList::new(area.w, area.h, 1.0);
-    draw_instrument(
+    draw_rack(
         &mut dl_hp,
         area,
         &hp_filter,
@@ -1382,4 +1386,162 @@ fn filter_and_noise_consume_freq_high_hz_and_env_renders_dense_curve_breakpoints
         !hp_texts.contains(&"DRY SCOPE"),
         "Filter Bode plot must not be occluded by a floating DRY SCOPE inset"
     );
+}
+
+#[test]
+fn bus_return_and_master_sound_racks_render_fx_chain_meter_and_controls_across_themes_and_scales() {
+    use crate::hit::{HitTarget, RackHit};
+    use cadence_app::view::{ControlView, StereoMeterNorms};
+    use cadence_core::mixer::OutParam;
+    use cadence_core::params::ParamAddress;
+    use cadence_core::runtime::RackMeter;
+
+    let make_out_ctrl =
+        |index: usize, label: &str, display: &str, rack: RackRef, param: OutParam| ControlView {
+            control_index: index,
+            module: "OUT",
+            label: label.into(),
+            display: display.into(),
+            normalized: Some(0.75),
+            base_normalized: Some(0.75),
+            default_normalized: Some(0.75),
+            bipolar: matches!(param, OutParam::Pan),
+            discrete: false,
+            steppable: true,
+            is_chain_item: false,
+            disabled: false,
+            address: Some(ParamAddress::Out { rack, param }),
+            controlled: false,
+            driver_pills: Vec::new(),
+            driver_pill_kinds: Vec::new(),
+            driver_bypassed: false,
+            pinned: false,
+            selected: index == 0,
+            active_edit: false,
+            midi_badge: None,
+            midi_learning: false,
+        };
+
+    for (role, rack_ref, name, has_fx) in [
+        (RackRole::Bus, RackRef::Rack(10), "Drums Bus", true),
+        (RackRole::Return, RackRef::Rack(11), "Hall Verb", false),
+        (RackRole::Master, RackRef::Master, "Master", true),
+    ] {
+        let out_ctrls = vec![
+            make_out_ctrl(0, "Gain", "+0.0 dB", rack_ref, OutParam::Gain),
+            make_out_ctrl(1, "Pan", "C", rack_ref, OutParam::Pan),
+        ];
+        let chain_effects = if has_fx {
+            vec![
+                RackInsertCardView {
+                    device_id: 501,
+                    name: "Glue Comp".into(),
+                    kind_badge: "CMP",
+                    bypassed: false,
+                    gr_db: 3.4,
+                },
+                RackInsertCardView {
+                    device_id: 502,
+                    name: "Air EQ".into(),
+                    kind_badge: "EQ",
+                    bypassed: true,
+                    gr_db: 0.0,
+                },
+            ]
+        } else {
+            Vec::new()
+        };
+        let meter = RackMeter {
+            rack: rack_ref,
+            input_peak: [0.72, 0.68],
+            input_peak_hold: [0.72, 0.68],
+            output_peak: [0.72, 0.68],
+            output_peak_hold: [0.72, 0.68],
+            output_rms: [0.5, 0.48],
+            stereo_correlation: 0.92,
+            hot: false,
+            clipped: false,
+        };
+        let view = RackLensView {
+            rack_ref,
+            name: name.into(),
+            role,
+            output_label: if role == RackRole::Master {
+                "DAC Out".into()
+            } else {
+                "Master".into()
+            },
+            muted: false,
+            solo: role == RackRole::Bus,
+            controls: out_ctrls.clone(),
+            control_cursor: 0,
+            chain_effects,
+            visual: RackLensVisualView::Bus(Box::new(BusRackView {
+                incoming_sources: vec![
+                    ("Kick".into(), RackRole::Voice),
+                    ("Snare".into(), RackRole::Voice),
+                ],
+                out_controls: out_ctrls,
+                send_controls: Vec::new(),
+                duck_controls: Vec::new(),
+                link_controls: Vec::new(),
+                meter: Some(meter),
+                meter_norms: Some(StereoMeterNorms::from_rack_meter(&meter)),
+                gr_db: if has_fx { 3.4 } else { 0.0 },
+                gr_hold_db: if has_fx { 4.2 } else { 0.0 },
+                gr_tag: has_fx.then_some("CMP"),
+                live_waveform: Vec::new(),
+                peak_db_label: "-2.9 dB".into(),
+                observed: true,
+            })),
+        };
+
+        let area = Rect::new(0.0, 0.0, 1180.0, 560.0);
+        for scale in [0.85_f32, 1.0, 1.5] {
+            let ui = crate::metrics::UiMetrics::for_family(
+                area,
+                scale,
+                cadence_app::view::FontFamily::default(),
+            );
+            for base_theme in [Theme::cadence_dark(), Theme::studio_light()] {
+                let theme = base_theme.with_font_tokens(ui.font);
+                let mut dl = DisplayList::new(area.w, area.h, 1.0);
+                draw_rack(&mut dl, area, &view, true, UiModeKind::Normal, &theme);
+                assert_eq!(dl.current_clip(), dl.viewport);
+
+                let texts: Vec<&str> = dl.base.texts.iter().map(|t| t.text.as_str()).collect();
+                assert!(
+                    texts.iter().any(|t| t.contains("STEREO FX CHAIN")),
+                    "expected STEREO FX CHAIN header for {name} (scale {scale}), got {texts:?}"
+                );
+                assert!(
+                    texts.iter().any(|t| t.contains("-2.9 dB")),
+                    "expected preformatted peak_db_label for {name} (scale {scale})"
+                );
+                assert!(
+                    dl.hits()
+                        .find_target(HitTarget::Rack(RackHit::AddChainEffect))
+                        .is_some(),
+                    "Bus/Return/Master Sound Rack must emit AddChainEffect hit target"
+                );
+                if has_fx {
+                    assert!(
+                        dl.hits()
+                            .find_target(HitTarget::Rack(RackHit::ChainEffect(501)))
+                            .is_some(),
+                        "populated chain must emit clickable ChainEffect hit target"
+                    );
+                    assert!(
+                        texts.iter().any(|t| t.contains("Glue Comp")),
+                        "populated chain must render effect name"
+                    );
+                } else {
+                    assert!(
+                        texts.iter().any(|t| t.contains("+ Add Stereo Effect")),
+                        "empty chain must render empty prompt"
+                    );
+                }
+            }
+        }
+    }
 }

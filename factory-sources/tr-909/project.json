@@ -206,11 +206,251 @@
       }
     }
   ],
-  "instruments": [
+  "lanes": [
+    {
+      "id": 401,
+      "name": "BD",
+      "launch": [
+        {
+          "node": 201,
+          "phase": "song"
+        }
+      ],
+      "placements": [
+        {
+          "id": 601,
+          "node": 201,
+          "start_step": 0,
+          "length_steps": 8,
+          "phase": "restart"
+        }
+      ],
+      "rack": 101
+    },
+    {
+      "id": 402,
+      "name": "SD",
+      "launch": [
+        {
+          "node": 202,
+          "phase": "song"
+        }
+      ],
+      "placements": [
+        {
+          "id": 602,
+          "node": 202,
+          "start_step": 8,
+          "length_steps": 8,
+          "phase": "restart"
+        }
+      ],
+      "rack": 102
+    },
+    {
+      "id": 403,
+      "name": "LT",
+      "launch": [
+        {
+          "node": 203,
+          "phase": "song"
+        }
+      ],
+      "placements": [
+        {
+          "id": 603,
+          "node": 203,
+          "start_step": 16,
+          "length_steps": 8,
+          "phase": "restart"
+        }
+      ],
+      "rack": 103
+    },
+    {
+      "id": 404,
+      "name": "MT",
+      "launch": [
+        {
+          "node": 204,
+          "phase": "song"
+        }
+      ],
+      "placements": [
+        {
+          "id": 604,
+          "node": 204,
+          "start_step": 24,
+          "length_steps": 8,
+          "phase": "restart"
+        }
+      ],
+      "rack": 104
+    },
+    {
+      "id": 405,
+      "name": "HT",
+      "launch": [
+        {
+          "node": 205,
+          "phase": "song"
+        }
+      ],
+      "placements": [
+        {
+          "id": 605,
+          "node": 205,
+          "start_step": 32,
+          "length_steps": 8,
+          "phase": "restart"
+        }
+      ],
+      "rack": 105
+    },
+    {
+      "id": 406,
+      "name": "RS",
+      "launch": [
+        {
+          "node": 206,
+          "phase": "song"
+        }
+      ],
+      "placements": [
+        {
+          "id": 606,
+          "node": 206,
+          "start_step": 40,
+          "length_steps": 8,
+          "phase": "restart"
+        }
+      ],
+      "rack": 106
+    },
+    {
+      "id": 407,
+      "name": "CH",
+      "launch": [
+        {
+          "node": 207,
+          "phase": "song"
+        }
+      ],
+      "placements": [
+        {
+          "id": 607,
+          "node": 207,
+          "start_step": 48,
+          "length_steps": 8,
+          "phase": "restart"
+        }
+      ],
+      "rack": 107
+    },
+    {
+      "id": 408,
+      "name": "CP",
+      "launch": [
+        {
+          "node": 208,
+          "phase": "song"
+        }
+      ],
+      "placements": [
+        {
+          "id": 608,
+          "node": 208,
+          "start_step": 56,
+          "length_steps": 8,
+          "phase": "restart"
+        }
+      ],
+      "rack": 108
+    },
+    {
+      "id": 409,
+      "name": "CR",
+      "launch": [
+        {
+          "node": 209,
+          "phase": "song"
+        }
+      ],
+      "placements": [
+        {
+          "id": 609,
+          "node": 209,
+          "start_step": 64,
+          "length_steps": 8,
+          "phase": "restart"
+        }
+      ],
+      "rack": 109
+    },
+    {
+      "id": 410,
+      "name": "RD",
+      "launch": [
+        {
+          "node": 210,
+          "phase": "song"
+        }
+      ],
+      "placements": [
+        {
+          "id": 610,
+          "node": 210,
+          "start_step": 72,
+          "length_steps": 8,
+          "phase": "restart"
+        }
+      ],
+      "rack": 110
+    },
+    {
+      "id": 411,
+      "name": "OH",
+      "launch": [
+        {
+          "node": 211,
+          "phase": "song"
+        }
+      ],
+      "placements": [
+        {
+          "id": 611,
+          "node": 211,
+          "start_step": 80,
+          "length_steps": 8,
+          "phase": "restart"
+        }
+      ],
+      "rack": 111
+    }
+  ],
+  "sections": [
+    {
+      "id": 900,
+      "name": "TR-909 Kit",
+      "length_steps": 88
+    }
+  ],
+  "instances": [
+    {
+      "id": 1,
+      "section": 900,
+      "start_step": 0
+    }
+  ],
+  "ducks": [],
+  "modulations": [],
+  "end": "stop",
+  "racks": [
     {
       "id": 101,
       "name": "BD",
-      "rack": {
+      "role": "voice",
+      "voice": {
         "zones": [
           {
             "id": 1,
@@ -446,12 +686,16 @@
           }
         ]
       },
-      "channel": 1
+      "out": {
+        "gain": 0.96,
+        "pan": 0.0
+      }
     },
     {
       "id": 102,
       "name": "SD",
-      "rack": {
+      "role": "voice",
+      "voice": {
         "zones": [
           {
             "id": 1,
@@ -721,12 +965,16 @@
           }
         ]
       },
-      "channel": 2
+      "out": {
+        "gain": 0.88,
+        "pan": 0.0
+      }
     },
     {
       "id": 103,
       "name": "LT",
-      "rack": {
+      "role": "voice",
+      "voice": {
         "zones": [
           {
             "id": 1,
@@ -987,12 +1235,16 @@
           }
         ]
       },
-      "channel": 3
+      "out": {
+        "gain": 0.9,
+        "pan": 0.0
+      }
     },
     {
       "id": 104,
       "name": "MT",
-      "rack": {
+      "role": "voice",
+      "voice": {
         "zones": [
           {
             "id": 1,
@@ -1253,12 +1505,16 @@
           }
         ]
       },
-      "channel": 4
+      "out": {
+        "gain": 0.9,
+        "pan": 0.0
+      }
     },
     {
       "id": 105,
       "name": "HT",
-      "rack": {
+      "role": "voice",
+      "voice": {
         "zones": [
           {
             "id": 1,
@@ -1519,12 +1775,16 @@
           }
         ]
       },
-      "channel": 5
+      "out": {
+        "gain": 0.9,
+        "pan": 0.0
+      }
     },
     {
       "id": 106,
       "name": "RS",
-      "rack": {
+      "role": "voice",
+      "voice": {
         "zones": [
           {
             "id": 1,
@@ -1752,12 +2012,16 @@
           }
         ]
       },
-      "channel": 6
+      "out": {
+        "gain": 0.88,
+        "pan": 0.0
+      }
     },
     {
       "id": 107,
       "name": "CH",
-      "rack": {
+      "role": "voice",
+      "voice": {
         "zones": [
           {
             "id": 1,
@@ -2038,12 +2302,16 @@
           }
         ]
       },
-      "channel": 7
+      "out": {
+        "gain": 0.88,
+        "pan": 0.0
+      }
     },
     {
       "id": 108,
       "name": "CP",
-      "rack": {
+      "role": "voice",
+      "voice": {
         "zones": [
           {
             "id": 1,
@@ -2288,12 +2556,16 @@
           }
         ]
       },
-      "channel": 8
+      "out": {
+        "gain": 0.92,
+        "pan": 0.0
+      }
     },
     {
       "id": 109,
       "name": "CR",
-      "rack": {
+      "role": "voice",
+      "voice": {
         "zones": [
           {
             "id": 1,
@@ -2634,12 +2906,16 @@
           }
         ]
       },
-      "channel": 9
+      "out": {
+        "gain": 0.86,
+        "pan": 0.0
+      }
     },
     {
       "id": 110,
       "name": "RD",
-      "rack": {
+      "role": "voice",
+      "voice": {
         "zones": [
           {
             "id": 1,
@@ -2971,12 +3247,16 @@
           }
         ]
       },
-      "channel": 10
+      "out": {
+        "gain": 0.86,
+        "pan": 0.0
+      }
     },
     {
       "id": 111,
       "name": "OH",
-      "rack": {
+      "role": "voice",
+      "voice": {
         "zones": [
           {
             "id": 1,
@@ -3257,411 +3537,19 @@
           }
         ]
       },
-      "channel": 11
-    }
-  ],
-  "lanes": [
-    {
-      "id": 401,
-      "name": "BD",
-      "instrument": 101,
-      "launch": [
-        {
-          "node": 201,
-          "phase": "song"
-        }
-      ],
-      "placements": [
-        {
-          "id": 601,
-          "node": 201,
-          "start_step": 0,
-          "length_steps": 8,
-          "phase": "restart"
-        }
-      ]
-    },
-    {
-      "id": 402,
-      "name": "SD",
-      "instrument": 102,
-      "launch": [
-        {
-          "node": 202,
-          "phase": "song"
-        }
-      ],
-      "placements": [
-        {
-          "id": 602,
-          "node": 202,
-          "start_step": 8,
-          "length_steps": 8,
-          "phase": "restart"
-        }
-      ]
-    },
-    {
-      "id": 403,
-      "name": "LT",
-      "instrument": 103,
-      "launch": [
-        {
-          "node": 203,
-          "phase": "song"
-        }
-      ],
-      "placements": [
-        {
-          "id": 603,
-          "node": 203,
-          "start_step": 16,
-          "length_steps": 8,
-          "phase": "restart"
-        }
-      ]
-    },
-    {
-      "id": 404,
-      "name": "MT",
-      "instrument": 104,
-      "launch": [
-        {
-          "node": 204,
-          "phase": "song"
-        }
-      ],
-      "placements": [
-        {
-          "id": 604,
-          "node": 204,
-          "start_step": 24,
-          "length_steps": 8,
-          "phase": "restart"
-        }
-      ]
-    },
-    {
-      "id": 405,
-      "name": "HT",
-      "instrument": 105,
-      "launch": [
-        {
-          "node": 205,
-          "phase": "song"
-        }
-      ],
-      "placements": [
-        {
-          "id": 605,
-          "node": 205,
-          "start_step": 32,
-          "length_steps": 8,
-          "phase": "restart"
-        }
-      ]
-    },
-    {
-      "id": 406,
-      "name": "RS",
-      "instrument": 106,
-      "launch": [
-        {
-          "node": 206,
-          "phase": "song"
-        }
-      ],
-      "placements": [
-        {
-          "id": 606,
-          "node": 206,
-          "start_step": 40,
-          "length_steps": 8,
-          "phase": "restart"
-        }
-      ]
-    },
-    {
-      "id": 407,
-      "name": "CH",
-      "instrument": 107,
-      "launch": [
-        {
-          "node": 207,
-          "phase": "song"
-        }
-      ],
-      "placements": [
-        {
-          "id": 607,
-          "node": 207,
-          "start_step": 48,
-          "length_steps": 8,
-          "phase": "restart"
-        }
-      ]
-    },
-    {
-      "id": 408,
-      "name": "CP",
-      "instrument": 108,
-      "launch": [
-        {
-          "node": 208,
-          "phase": "song"
-        }
-      ],
-      "placements": [
-        {
-          "id": 608,
-          "node": 208,
-          "start_step": 56,
-          "length_steps": 8,
-          "phase": "restart"
-        }
-      ]
-    },
-    {
-      "id": 409,
-      "name": "CR",
-      "instrument": 109,
-      "launch": [
-        {
-          "node": 209,
-          "phase": "song"
-        }
-      ],
-      "placements": [
-        {
-          "id": 609,
-          "node": 209,
-          "start_step": 64,
-          "length_steps": 8,
-          "phase": "restart"
-        }
-      ]
-    },
-    {
-      "id": 410,
-      "name": "RD",
-      "instrument": 110,
-      "launch": [
-        {
-          "node": 210,
-          "phase": "song"
-        }
-      ],
-      "placements": [
-        {
-          "id": 610,
-          "node": 210,
-          "start_step": 72,
-          "length_steps": 8,
-          "phase": "restart"
-        }
-      ]
-    },
-    {
-      "id": 411,
-      "name": "OH",
-      "instrument": 111,
-      "launch": [
-        {
-          "node": 211,
-          "phase": "song"
-        }
-      ],
-      "placements": [
-        {
-          "id": 611,
-          "node": 211,
-          "start_step": 80,
-          "length_steps": 8,
-          "phase": "restart"
-        }
-      ]
-    }
-  ],
-  "sections": [
-    {
-      "id": 900,
-      "name": "TR-909 Kit",
-      "length_steps": 88
-    }
-  ],
-  "instances": [
-    {
-      "id": 1,
-      "section": 900,
-      "start_step": 0
-    }
-  ],
-  "mixer": {
-    "master": {
-      "strip": {
-        "gain": 0.9,
+      "out": {
+        "gain": 0.88,
         "pan": 0.0
-      },
-      "inserts": []
-    },
-    "channels": [
-      {
-        "id": 1,
-        "name": "BD",
-        "kind": "audio",
-        "output": {
-          "kind": "master"
-        },
-        "strip": {
-          "gain": 0.96,
-          "pan": 0.0
-        },
-        "inserts": [],
-        "sends": []
-      },
-      {
-        "id": 2,
-        "name": "SD",
-        "kind": "audio",
-        "output": {
-          "kind": "master"
-        },
-        "strip": {
-          "gain": 0.88,
-          "pan": 0.0
-        },
-        "inserts": [],
-        "sends": []
-      },
-      {
-        "id": 3,
-        "name": "LT",
-        "kind": "audio",
-        "output": {
-          "kind": "master"
-        },
-        "strip": {
-          "gain": 0.9,
-          "pan": 0.0
-        },
-        "inserts": [],
-        "sends": []
-      },
-      {
-        "id": 4,
-        "name": "MT",
-        "kind": "audio",
-        "output": {
-          "kind": "master"
-        },
-        "strip": {
-          "gain": 0.9,
-          "pan": 0.0
-        },
-        "inserts": [],
-        "sends": []
-      },
-      {
-        "id": 5,
-        "name": "HT",
-        "kind": "audio",
-        "output": {
-          "kind": "master"
-        },
-        "strip": {
-          "gain": 0.9,
-          "pan": 0.0
-        },
-        "inserts": [],
-        "sends": []
-      },
-      {
-        "id": 6,
-        "name": "RS",
-        "kind": "audio",
-        "output": {
-          "kind": "master"
-        },
-        "strip": {
-          "gain": 0.88,
-          "pan": 0.0
-        },
-        "inserts": [],
-        "sends": []
-      },
-      {
-        "id": 7,
-        "name": "CH",
-        "kind": "audio",
-        "output": {
-          "kind": "master"
-        },
-        "strip": {
-          "gain": 0.88,
-          "pan": 0.0
-        },
-        "inserts": [],
-        "sends": []
-      },
-      {
-        "id": 8,
-        "name": "CP",
-        "kind": "audio",
-        "output": {
-          "kind": "master"
-        },
-        "strip": {
-          "gain": 0.92,
-          "pan": 0.0
-        },
-        "inserts": [],
-        "sends": []
-      },
-      {
-        "id": 9,
-        "name": "CR",
-        "kind": "audio",
-        "output": {
-          "kind": "master"
-        },
-        "strip": {
-          "gain": 0.86,
-          "pan": 0.0
-        },
-        "inserts": [],
-        "sends": []
-      },
-      {
-        "id": 10,
-        "name": "RD",
-        "kind": "audio",
-        "output": {
-          "kind": "master"
-        },
-        "strip": {
-          "gain": 0.86,
-          "pan": 0.0
-        },
-        "inserts": [],
-        "sends": []
-      },
-      {
-        "id": 11,
-        "name": "OH",
-        "kind": "audio",
-        "output": {
-          "kind": "master"
-        },
-        "strip": {
-          "gain": 0.88,
-          "pan": 0.0
-        },
-        "inserts": [],
-        "sends": []
       }
-    ]
-  },
-  "ducks": [],
-  "modulations": [],
-  "end": "stop"
+    }
+  ],
+  "master": {
+    "id": 0,
+    "name": "Master",
+    "role": "master",
+    "out": {
+      "gain": 0.9,
+      "pan": 0.0
+    }
+  }
 }

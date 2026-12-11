@@ -415,7 +415,7 @@ fn detail_lane_and_placement_rebind_rename_exact_values_and_lane_reorder() {
     let lane0 = app.project().lanes[0].id;
     let pl0 = app.project().lanes[0].placements[0].id;
     let orig_node = app.project().lanes[0].placements[0].node;
-    let orig_inst = app.lane(lane0).unwrap().instrument;
+    let orig_rack = app.lane(lane0).unwrap().rack;
     app.apply(Action::SelectPlacement { placement: pl0 })
         .unwrap();
     assert_eq!(app.detail(), Detail::Placement(pl0));
@@ -434,11 +434,11 @@ fn detail_lane_and_placement_rebind_rename_exact_values_and_lane_reorder() {
     app.press_keys(["Enter"]).unwrap();
     assert_eq!(app.detail(), Detail::Lane(lane0));
 
-    // Row 0 = Instrument -> `r` opens Replace Instrument picker, `Down<Enter>` rebinds instrument.
+    // Row 0 = Rack -> `r` opens Replace Rack picker, `Down<Enter>` rebinds Voice Rack.
     app.press_keys(["r"]).unwrap();
     assert_eq!(app.mode_name(), "PICK");
     app.press_keys(["Down", "Enter"]).unwrap();
-    assert_ne!(app.lane(lane0).unwrap().instrument, orig_inst);
+    assert_ne!(app.lane(lane0).unwrap().rack, orig_rack);
 
     // Row 1 = Transpose -> `Enter` exact ValueInput (`+12<Enter>`), `r` renames Lane.
     app.apply_pointer_op(PointerOp::SelectControlRow(1))

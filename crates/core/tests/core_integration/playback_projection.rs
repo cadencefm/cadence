@@ -3,7 +3,7 @@ use cadence_core::{
         Launchable, LiveFlags, Modulation, Node, NodeBody, Override, PhaseMode, Project,
         TransformOp,
     },
-    mixer::{ChannelParam, ChannelRef},
+    mixer::{OutParam, RackRef},
     music::{EndRule, StepChange, StepCondition},
     params::{ParamAddress, RackParam},
     playback::{
@@ -101,9 +101,7 @@ fn shared_source_keeps_multiple_use_clocks_and_prioritizes_selected_active_place
     assert_eq!(result.markers[0].position, 9.25);
     assert_eq!(result.markers[1].placement, Some(2));
     assert_eq!(result.markers[1].position, 2.25);
-    flags
-        .set_channel_muted(ChannelRef::Channel(4), true)
-        .unwrap();
+    flags.set_rack_muted(RackRef::Rack(4), true).unwrap();
     assert_eq!(
         pattern_playback(&project, &flags, q).unwrap(),
         result,
@@ -269,7 +267,7 @@ fn per_note_controls_follow_placement_time_while_global_sources_follow_song_time
         id: 2,
         name: "Global pan".into(),
         target: ParamAddress::Rack {
-            instrument: 1,
+            rack: 1,
             param: RackParam::Pan,
         },
         node: 8,
@@ -305,9 +303,9 @@ fn per_note_controls_follow_placement_time_while_global_sources_follow_song_time
     assert_eq!(energy.markers[0].position, 66.25);
     assert_eq!(
         project.modulations[0].target,
-        ParamAddress::Channel {
-            channel: ChannelRef::Channel(4),
-            param: ChannelParam::Gain,
+        ParamAddress::Out {
+            rack: RackRef::Rack(4),
+            param: OutParam::Gain,
         }
     );
 }

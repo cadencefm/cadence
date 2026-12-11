@@ -3,7 +3,7 @@ use cadence_app::{Action, App, ArrangeView, DeckKind, EditScope, PointerOp, Requ
 use cadence_core::{
     follow::{FollowMode, PageOrigin},
     material::Edit,
-    mixer::ChannelRef,
+    mixer::RackRef,
     params::InstrumentParam,
     playback::PlaybackClock,
 };
@@ -327,19 +327,22 @@ fn point_entry_edits_saved_position_and_invalid_transactions_do_not_suspend() {
 fn sound_deck_mixer_and_performance_toggles_keep_follow_active() {
     let mut a = app(4);
     follow(&mut a);
-    a.apply(Action::SelectInstrument { instrument: 1 }).unwrap();
+    a.apply(Action::SelectRack {
+        rack: RackRef::Rack(1),
+    })
+    .unwrap();
     a.apply_pointer_op(PointerOp::ScrollDeck {
-        deck: DeckKind::Instrument,
+        deck: DeckKind::Rack,
         delta_x: 1.0,
         delta_y: 1.0,
     })
     .unwrap();
     assert_eq!(a.follow_mode(), FollowMode::Active);
     let cutoff_param =
-        InstrumentParam::parse_for_rack("cutoff", &a.project().instrument(1).unwrap().rack, false)
+        InstrumentParam::parse_for_rack("cutoff", a.project().voice_patch(1).unwrap(), false)
             .unwrap();
     a.apply(Action::SetParam {
-        address: cadence_core::params::ParamAddress::from_instrument(1, cutoff_param),
+        address: cadence_core::params::ParamAddress::from_voice(1, cutoff_param),
         value: 800.0,
     })
     .unwrap();
@@ -347,7 +350,7 @@ fn sound_deck_mixer_and_performance_toggles_keep_follow_active() {
     a.apply(Action::Undo).unwrap();
     assert_eq!(a.follow_mode(), FollowMode::Active);
     a.open_deck(DeckKind::Mixer).unwrap();
-    a.set_selected_channel(ChannelRef::Channel(1));
+    a.set_selected_rack(RackRef::Rack(1));
     a.apply_pointer_op(PointerOp::ScrollDeck {
         deck: DeckKind::Mixer,
         delta_x: 1.0,
@@ -454,7 +457,10 @@ fn off_mixer_and_hidden_pattern_views_do_not_record_invisible_clocks() {
             a.open_deck(DeckKind::Mixer).unwrap();
         }
         if hidden == "deck" {
-            a.apply(Action::SelectInstrument { instrument: 1 }).unwrap();
+            a.apply(Action::SelectRack {
+                rack: RackRef::Rack(1),
+            })
+            .unwrap();
             a.set_zoomed(true);
         }
         a.observe_transport(83, 83 + 1, true, false);

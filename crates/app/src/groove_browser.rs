@@ -50,7 +50,7 @@ pub struct GrooveBrowserPreview {
 #[derive(Clone, Debug)]
 pub struct GrooveBrowserView {
     pub device_name: String,
-    pub channel_name: String,
+    pub rack_name: String,
     pub bank_source: String,
     pub query: String,
     pub searching: bool,
@@ -73,7 +73,7 @@ pub(crate) struct OriginalGrooveState {
 pub(crate) struct GrooveBrowserState {
     pub device_id: Id,
     pub device_name: String,
-    pub channel_name: String,
+    pub rack_name: String,
     pub session: PreviewSession<OriginalGrooveState>,
     pub all_entries: Vec<FilterEnvPreset>,
     pub list: FilterListState,
@@ -161,7 +161,7 @@ impl App {
     }
 
     /// Resolve the most relevant `Filter` effect device: focused Effect deck →
-    /// first Filter on `selected_channel` → first Filter anywhere in the mixer.
+    /// first Filter on `selected_rack` → first Filter anywhere across all racks.
     pub(crate) fn active_filter_device(&self) -> Option<Id> {
         if let Detail::Effect(id) = self.detail {
             if self
@@ -171,24 +171,16 @@ impl App {
                 return Some(id);
             }
         }
-        let p = self.doc.project();
-        let on_selected = match self.selected_channel {
-            ChannelRef::Master => p.mixer.master.inserts.as_slice(),
-            ChannelRef::Channel(cid) => self
-                .channel(cid)
-                .map_or(&[][..], |ch| ch.inserts.as_slice()),
-        };
+        let on_selected = self.rack_chain(self.selected_rack());
         if let Some(dev) = on_selected
             .iter()
             .find(|d| matches!(d.kind, EffectKind::Filter(_)))
         {
             return Some(dev.id);
         }
-        p.mixer
-            .channels
-            .iter()
-            .flat_map(|c| c.inserts.iter())
-            .chain(p.mixer.master.inserts.iter())
+        self.doc
+            .project()
+            .all_effects()
             .find(|d| matches!(d.kind, EffectKind::Filter(_)))
             .map(|d| d.id)
     }
@@ -213,7 +205,7 @@ impl App {
             return Ok(Outcome::default());
         };
         let device_name = dev.name.clone();
-        let channel_name = self.channel_name(owner).to_string();
+        let rack_name = self.rack_name(owner).to_string();
         let original_env_pattern = patch.env_pattern;
         let original_env_node_id = patch.env_node_id;
         self.show_detail(Detail::Effect(device_id));
@@ -234,7 +226,7 @@ impl App {
         self.open_sheet_overlay(ActiveOverlay::GrooveBrowser(Box::new(GrooveBrowserState {
             device_id,
             device_name: device_name.clone(),
-            channel_name,
+            rack_name,
             session,
             all_entries,
             list: FilterListState::new(initial_cursor),
@@ -484,7 +476,7 @@ impl App {
 
         Some(GrooveBrowserView {
             device_name: gb.device_name.clone(),
-            channel_name: gb.channel_name.clone(),
+            rack_name: gb.rack_name.clone(),
             bank_source,
             query: gb.list.query.clone(),
             searching: gb.list.searching,

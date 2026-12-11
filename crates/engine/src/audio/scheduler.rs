@@ -1,8 +1,9 @@
 //! Sample-accurate step clock and zero-allocation sub-step event scheduler.
 use super::*;
 use cadence_core::dsp::mix_seed;
+use cadence_core::mixer::MAX_RACKS;
 use cadence_core::params::{InstrumentParam, RackParam};
-use cadence_core::score::{ParamLock, ScoreEvent, ScoreWindow, MAX_INSTRUMENTS};
+use cadence_core::score::{ParamLock, ScoreEvent, ScoreWindow};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 pub(super) const SUB_EVENT_QUEUE: usize = 256;
@@ -215,23 +216,23 @@ impl StepScheduler {
         // Clamp sub-step delay strictly inside the current step so offset=0.9999
         // always fires before the next downbeat.
         let max_delay = (step_frames.floor() as u64).saturating_sub(1).max(1);
-        let mut sub_counts = [0_u32; MAX_INSTRUMENTS];
+        let mut sub_counts = [0_u32; MAX_RACKS];
         for idx in start as usize..end as usize {
             let Some(ev) = project.events.get(idx).cloned() else {
                 continue;
             };
-            let inst_idx = usize::from(ev.inst_idx);
-            let Some(inst) = project.instruments.get(inst_idx) else {
+            let rack_idx = usize::from(ev.rack_idx);
+            let Some(sr) = project.racks.get(rack_idx) else {
                 continue;
             };
-            let inst_id = inst.id as u32;
-            let Some(count_slot) = sub_counts.get_mut(inst_idx) else {
+            let rack_id = sr.rack.id as u32;
+            let Some(count_slot) = sub_counts.get_mut(rack_idx) else {
                 continue;
             };
             let sub_ord = *count_slot;
             *count_slot = sub_ord.wrapping_add(1);
             let seed = mix_seed(0, abs_step as u32)
-                ^ inst_id
+                ^ rack_id
                 ^ sub_ord.wrapping_mul(cadence_core::dsp::SECONDARY_WEYL_SALT_32);
             let mut inline_locks = [EMPTY_LOCK; MAX_INLINE_LOCKS];
             let lock_slice = project.event_locks(&ev);
@@ -301,7 +302,7 @@ impl StepScheduler {
                             (
                                 p.fire_frame,
                                 p.event.offset.max(0.0).to_bits(),
-                                p.event.inst_idx,
+                                p.event.rack_idx,
                                 p.sub_ord,
                             )
                         })

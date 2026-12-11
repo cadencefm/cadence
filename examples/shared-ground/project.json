@@ -380,7 +380,7 @@
       }
     },
     {
-      "id": 14,
+      "id": 13,
       "name": "Hat Pulse",
       "body": {
         "type": "notes",
@@ -420,7 +420,7 @@
       }
     },
     {
-      "id": 17,
+      "id": 16,
       "name": "Hat Shimmer",
       "body": {
         "type": "apply",
@@ -429,11 +429,11 @@
           "probability": 0.85,
           "seed": 1
         },
-        "main": 14
+        "main": 13
       }
     },
     {
-      "id": 18,
+      "id": 17,
       "name": "Clap Backbeat",
       "body": {
         "type": "notes",
@@ -455,7 +455,7 @@
       }
     },
     {
-      "id": 21,
+      "id": 20,
       "name": "Bass Line",
       "body": {
         "type": "notes",
@@ -501,7 +501,7 @@
       }
     },
     {
-      "id": 30,
+      "id": 27,
       "body": {
         "type": "apply",
         "op": {
@@ -515,21 +515,21 @@
       }
     },
     {
-      "id": 31,
+      "id": 28,
       "body": {
         "type": "apply",
         "op": {
           "op": "control",
           "target": "Cutoff"
         },
-        "main": 30,
+        "main": 27,
         "side": [
           7
         ]
       }
     },
     {
-      "id": 33,
+      "id": 30,
       "body": {
         "type": "apply",
         "op": {
@@ -543,7 +543,7 @@
       }
     },
     {
-      "id": 54,
+      "id": 50,
       "body": {
         "type": "apply",
         "op": {
@@ -554,7 +554,7 @@
       }
     },
     {
-      "id": 59,
+      "id": 54,
       "body": {
         "type": "apply",
         "op": {
@@ -566,7 +566,7 @@
       }
     },
     {
-      "id": 60,
+      "id": 55,
       "name": "Arp Pan",
       "body": {
         "type": "apply",
@@ -574,18 +574,19 @@
           "op": "control",
           "target": "Pan"
         },
-        "main": 59,
+        "main": 54,
         "side": [
           8
         ]
       }
     }
   ],
-  "instruments": [
+  "racks": [
     {
       "id": 11,
       "name": "TR-909 Kit",
-      "rack": {
+      "role": "voice",
+      "voice": {
         "kit_name": "TR-909 Synth",
         "zones": [
           {
@@ -3466,12 +3467,16 @@
           }
         ]
       },
-      "channel": 12
+      "out": {
+        "gain": 0.85,
+        "pan": 0.0
+      }
     },
     {
-      "id": 23,
+      "id": 22,
       "name": "Sub Bass",
-      "rack": {
+      "role": "voice",
+      "voice": {
         "zones": [
           {
             "id": 1,
@@ -3720,12 +3725,20 @@
           }
         ]
       },
-      "channel": 24
+      "out": {
+        "gain": 0.82,
+        "pan": 0.0,
+        "output": {
+          "kind": "rack",
+          "id": 58
+        }
+      }
     },
     {
-      "id": 26,
+      "id": 24,
       "name": "Pulse Lead",
-      "rack": {
+      "role": "voice",
+      "voice": {
         "zones": [
           {
             "id": 1,
@@ -4078,12 +4091,30 @@
           }
         ]
       },
-      "channel": 27
+      "out": {
+        "gain": 0.9,
+        "pan": 0.0,
+        "output": {
+          "kind": "rack",
+          "id": 58
+        },
+        "sends": [
+          {
+            "target": 59,
+            "amount": 0.24
+          },
+          {
+            "target": 61,
+            "amount": 0.22
+          }
+        ]
+      }
     },
     {
-      "id": 50,
+      "id": 47,
       "name": "Warm Pad",
-      "rack": {
+      "role": "voice",
+      "voice": {
         "zones": [
           {
             "id": 1,
@@ -4396,12 +4427,26 @@
           }
         ]
       },
-      "channel": 51
+      "out": {
+        "gain": 0.64,
+        "pan": 0.0,
+        "output": {
+          "kind": "rack",
+          "id": 58
+        },
+        "sends": [
+          {
+            "target": 61,
+            "amount": 0.28
+          }
+        ]
+      }
     },
     {
-      "id": 55,
+      "id": 51,
       "name": "Glass Arp",
-      "rack": {
+      "role": "voice",
+      "voice": {
         "zones": [
           {
             "id": 1,
@@ -4735,14 +4780,117 @@
           }
         ]
       },
-      "channel": 56
+      "out": {
+        "gain": 0.54,
+        "pan": 0.0,
+        "output": {
+          "kind": "rack",
+          "id": 58
+        },
+        "sends": [
+          {
+            "target": 59,
+            "amount": 0.18
+          },
+          {
+            "target": 61,
+            "amount": 0.24
+          }
+        ]
+      }
+    },
+    {
+      "id": 58,
+      "name": "Music",
+      "role": "bus",
+      "out": {
+        "gain": 0.84,
+        "pan": 0.0
+      }
+    },
+    {
+      "id": 59,
+      "name": "Echo",
+      "role": "return",
+      "chain": [
+        {
+          "id": 60,
+          "name": "Delay",
+          "bypassed": false,
+          "kind": {
+            "type": "delay",
+            "patch": {
+              "mode": "ping_pong",
+              "steps": 3.0,
+              "feedback": 0.34,
+              "mix": 1.0
+            }
+          }
+        }
+      ],
+      "out": {
+        "gain": 0.54,
+        "pan": 0.0
+      }
+    },
+    {
+      "id": 61,
+      "name": "Space",
+      "role": "return",
+      "chain": [
+        {
+          "id": 62,
+          "name": "Reverb",
+          "bypassed": false,
+          "kind": {
+            "type": "reverb",
+            "patch": {
+              "size": 0.62,
+              "decay_seconds": 2.2,
+              "damping_hz": 5500.0,
+              "predelay_ms": 12.0,
+              "mix": 1.0,
+              "width": 0.8
+            }
+          }
+        }
+      ],
+      "out": {
+        "gain": 0.6,
+        "pan": 0.0
+      }
     }
   ],
+  "master": {
+    "id": 0,
+    "name": "Master",
+    "role": "master",
+    "chain": [
+      {
+        "id": 64,
+        "name": "Limiter",
+        "bypassed": false,
+        "kind": {
+          "type": "limiter",
+          "patch": {
+            "ceiling_db": -1.0,
+            "input_drive_db": 0.0,
+            "release_ms": 80.0,
+            "mix": 1.0
+          }
+        }
+      }
+    ],
+    "out": {
+      "gain": 0.85,
+      "pan": 0.0
+    }
+  },
   "lanes": [
     {
       "id": 10,
       "name": "Kick",
-      "instrument": 11,
+      "rack": 11,
       "voice": {
         "feel": 0.16
       },
@@ -4754,50 +4902,50 @@
       ]
     },
     {
-      "id": 15,
+      "id": 14,
       "name": "Hats",
-      "instrument": 11,
+      "rack": 11,
+      "launch": [
+        {
+          "node": 16,
+          "phase": "song"
+        },
+        {
+          "node": 13,
+          "phase": "song"
+        }
+      ]
+    },
+    {
+      "id": 18,
+      "name": "Clap",
+      "rack": 11,
       "launch": [
         {
           "node": 17,
           "phase": "song"
-        },
-        {
-          "node": 14,
-          "phase": "song"
         }
       ]
     },
     {
-      "id": 19,
-      "name": "Clap",
-      "instrument": 11,
-      "launch": [
-        {
-          "node": 18,
-          "phase": "song"
-        }
-      ]
-    },
-    {
-      "id": 22,
+      "id": 21,
       "name": "Bass",
-      "instrument": 23,
+      "rack": 22,
       "voice": {
         "transpose": -24,
         "dynamics": 0.95
       },
       "launch": [
         {
-          "node": 21,
+          "node": 20,
           "phase": "song"
         }
       ]
     },
     {
-      "id": 28,
+      "id": 25,
       "name": "Lead",
-      "instrument": 26,
+      "rack": 24,
       "voice": {
         "transpose": 12,
         "dynamics": 0.72
@@ -4818,9 +4966,9 @@
       ]
     },
     {
-      "id": 52,
+      "id": 48,
       "name": "Pad",
-      "instrument": 50,
+      "rack": 47,
       "launch": [
         {
           "node": 6,
@@ -4829,8 +4977,8 @@
       ],
       "placements": [
         {
-          "id": 53,
-          "node": 54,
+          "id": 49,
+          "node": 50,
           "start_step": 0,
           "length_steps": 512,
           "phase": "song"
@@ -4838,44 +4986,44 @@
       ]
     },
     {
-      "id": 57,
+      "id": 52,
       "name": "Arp",
-      "instrument": 55,
+      "rack": 51,
       "voice": {
         "transpose": 12,
         "dynamics": 0.66
       },
       "launch": [
         {
-          "node": 60,
+          "node": 55,
           "phase": "song"
         }
       ],
       "placements": [
         {
-          "id": 58,
-          "node": 60,
+          "id": 53,
+          "node": 55,
           "start_step": 64,
           "length_steps": 192,
           "phase": "song"
         },
         {
-          "id": 61,
-          "node": 60,
+          "id": 56,
+          "node": 55,
           "start_step": 368,
           "length_steps": 16,
           "phase": "song",
           "context": {
             "mode": "instance",
-            "instance": 49
+            "instance": 46
           },
           "voice": {
             "dynamics": 0.8
           }
         },
         {
-          "id": 62,
-          "node": 60,
+          "id": 57,
+          "node": 55,
           "start_step": 384,
           "length_steps": 128,
           "phase": "song",
@@ -4910,7 +5058,7 @@
   ],
   "sections": [
     {
-      "id": 34,
+      "id": 31,
       "name": "Verse",
       "length_steps": 128,
       "items": [
@@ -4918,7 +5066,7 @@
           "kind": "play",
           "lane": 10,
           "placement": {
-            "id": 38,
+            "id": 35,
             "node": 9,
             "start_step": 0,
             "length_steps": 128,
@@ -4930,10 +5078,10 @@
         },
         {
           "kind": "play",
-          "lane": 15,
+          "lane": 14,
           "placement": {
-            "id": 39,
-            "node": 17,
+            "id": 36,
+            "node": 16,
             "start_step": 0,
             "length_steps": 128,
             "phase": "section",
@@ -4944,10 +5092,10 @@
         },
         {
           "kind": "play",
-          "lane": 19,
+          "lane": 18,
           "placement": {
-            "id": 40,
-            "node": 18,
+            "id": 37,
+            "node": 17,
             "start_step": 64,
             "length_steps": 64,
             "phase": "section",
@@ -4958,10 +5106,10 @@
         },
         {
           "kind": "play",
-          "lane": 22,
+          "lane": 21,
           "placement": {
-            "id": 41,
-            "node": 21,
+            "id": 38,
+            "node": 20,
             "start_step": 0,
             "length_steps": 128,
             "phase": "section",
@@ -4972,10 +5120,10 @@
         },
         {
           "kind": "play",
-          "lane": 28,
+          "lane": 25,
           "placement": {
-            "id": 42,
-            "node": 31,
+            "id": 39,
+            "node": 28,
             "start_step": 0,
             "length_steps": 128,
             "phase": "section",
@@ -4987,7 +5135,7 @@
       ]
     },
     {
-      "id": 36,
+      "id": 33,
       "name": "Chorus",
       "length_steps": 128,
       "conductor": {
@@ -5011,7 +5159,7 @@
         [
           {
             "kind": "node",
-            "node": 59,
+            "node": 54,
             "param": "arp_rate"
           },
           2.0
@@ -5019,7 +5167,7 @@
         [
           {
             "kind": "module",
-            "instrument": 50,
+            "rack": 47,
             "zone": 1,
             "module": 4,
             "param": "cutoff"
@@ -5032,7 +5180,7 @@
           "kind": "play",
           "lane": 10,
           "placement": {
-            "id": 43,
+            "id": 40,
             "node": 9,
             "start_step": 0,
             "length_steps": 128,
@@ -5044,10 +5192,10 @@
         },
         {
           "kind": "play",
-          "lane": 15,
+          "lane": 14,
           "placement": {
-            "id": 44,
-            "node": 17,
+            "id": 41,
+            "node": 16,
             "start_step": 0,
             "length_steps": 128,
             "phase": "section",
@@ -5059,10 +5207,10 @@
         },
         {
           "kind": "play",
-          "lane": 19,
+          "lane": 18,
           "placement": {
-            "id": 45,
-            "node": 18,
+            "id": 42,
+            "node": 17,
             "start_step": 0,
             "length_steps": 128,
             "phase": "section",
@@ -5073,10 +5221,10 @@
         },
         {
           "kind": "play",
-          "lane": 22,
+          "lane": 21,
           "placement": {
-            "id": 46,
-            "node": 21,
+            "id": 43,
+            "node": 20,
             "start_step": 0,
             "length_steps": 128,
             "phase": "section",
@@ -5087,10 +5235,10 @@
         },
         {
           "kind": "play",
-          "lane": 28,
+          "lane": 25,
           "placement": {
-            "id": 47,
-            "node": 33,
+            "id": 44,
+            "node": 30,
             "start_step": -8,
             "length_steps": 136,
             "phase": "section",
@@ -5104,29 +5252,29 @@
   ],
   "instances": [
     {
-      "id": 35,
-      "section": 34,
+      "id": 32,
+      "section": 31,
       "start_step": 0
     },
     {
-      "id": 37,
-      "section": 36,
+      "id": 34,
+      "section": 33,
       "start_step": 128
     },
     {
-      "id": 48,
-      "section": 34,
+      "id": 45,
+      "section": 31,
       "start_step": 256
     },
     {
-      "id": 49,
-      "section": 36,
+      "id": 46,
+      "section": 33,
       "start_step": 384,
       "values": [
         [
           {
             "kind": "lane",
-            "lane": 57,
+            "lane": 52,
             "slot": "dynamics"
           },
           0.78
@@ -5134,211 +5282,14 @@
       ]
     }
   ],
-  "mixer": {
-    "master": {
-      "strip": {
-        "gain": 0.85,
-        "pan": 0.0
-      },
-      "inserts": [
-        {
-          "id": 69,
-          "name": "Limiter",
-          "bypassed": false,
-          "kind": {
-            "type": "limiter",
-            "patch": {
-              "ceiling_db": -1.0,
-              "input_drive_db": 0.0,
-              "release_ms": 80.0,
-              "mix": 1.0
-            }
-          }
-        }
-      ]
-    },
-    "channels": [
-      {
-        "id": 12,
-        "name": "Drums",
-        "kind": "audio",
-        "output": {
-          "kind": "master"
-        },
-        "strip": {
-          "gain": 0.85,
-          "pan": 0.0
-        },
-        "inserts": [],
-        "sends": []
-      },
-      {
-        "id": 24,
-        "name": "Bass",
-        "kind": "audio",
-        "output": {
-          "kind": "channel",
-          "id": 63
-        },
-        "strip": {
-          "gain": 0.82,
-          "pan": 0.0
-        },
-        "inserts": [],
-        "sends": []
-      },
-      {
-        "id": 27,
-        "name": "Pulse Lead",
-        "kind": "audio",
-        "output": {
-          "kind": "channel",
-          "id": 63
-        },
-        "strip": {
-          "gain": 0.9,
-          "pan": 0.0
-        },
-        "inserts": [],
-        "sends": [
-          {
-            "target": 64,
-            "amount": 0.24
-          },
-          {
-            "target": 66,
-            "amount": 0.22
-          }
-        ]
-      },
-      {
-        "id": 51,
-        "name": "Warm Pad",
-        "kind": "audio",
-        "output": {
-          "kind": "channel",
-          "id": 63
-        },
-        "strip": {
-          "gain": 0.64,
-          "pan": 0.0
-        },
-        "inserts": [],
-        "sends": [
-          {
-            "target": 66,
-            "amount": 0.28
-          }
-        ]
-      },
-      {
-        "id": 56,
-        "name": "Glass Arp",
-        "kind": "audio",
-        "output": {
-          "kind": "channel",
-          "id": 63
-        },
-        "strip": {
-          "gain": 0.54,
-          "pan": 0.0
-        },
-        "inserts": [],
-        "sends": [
-          {
-            "target": 64,
-            "amount": 0.18
-          },
-          {
-            "target": 66,
-            "amount": 0.24
-          }
-        ]
-      },
-      {
-        "id": 63,
-        "name": "Music",
-        "kind": "group",
-        "output": {
-          "kind": "master"
-        },
-        "strip": {
-          "gain": 0.84,
-          "pan": 0.0
-        },
-        "inserts": [],
-        "sends": []
-      },
-      {
-        "id": 64,
-        "name": "Echo",
-        "kind": "return",
-        "output": {
-          "kind": "master"
-        },
-        "strip": {
-          "gain": 0.54,
-          "pan": 0.0
-        },
-        "inserts": [
-          {
-            "id": 65,
-            "name": "Delay",
-            "bypassed": false,
-            "kind": {
-              "type": "delay",
-              "patch": {
-                "mode": "ping_pong",
-                "steps": 3.0,
-                "feedback": 0.34,
-                "mix": 1.0
-              }
-            }
-          }
-        ],
-        "sends": []
-      },
-      {
-        "id": 66,
-        "name": "Space",
-        "kind": "return",
-        "output": {
-          "kind": "master"
-        },
-        "strip": {
-          "gain": 0.6,
-          "pan": 0.0
-        },
-        "inserts": [
-          {
-            "id": 67,
-            "name": "Reverb",
-            "bypassed": false,
-            "kind": {
-              "type": "reverb",
-              "patch": {
-                "size": 0.62,
-                "decay_seconds": 2.2,
-                "damping_hz": 5500.0,
-                "predelay_ms": 12.0,
-                "mix": 1.0,
-                "width": 0.8
-              }
-            }
-          }
-        ],
-        "sends": []
-      }
-    ]
-  },
   "ducks": [
     {
-      "id": 68,
+      "id": 63,
       "name": "Kick Pump",
       "source_lane": 10,
       "target": {
-        "kind": "channel",
-        "id": 63
+        "kind": "rack",
+        "id": 58
       },
       "depth": 0.5,
       "recovery_ms": 150.0

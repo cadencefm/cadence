@@ -44,15 +44,14 @@ pub enum DraftField {
     ArpRate,
     LowMidi,
     HighMidi,
-    InstrumentKind,
+    RackTemplate,
     Preset,
     KitSource,
     Sample,
     SampleFolder,
-    Channel,
     Node,
     NodeLength,
-    Instrument,
+    Rack,
     VoiceTranspose,
     VoiceDynamics,
     Lane,
@@ -65,13 +64,13 @@ pub enum DraftField {
     SectionTimeSignature,
     Phase,
     Offset,
-    InstrumentName,
-    ChannelName,
+    RackName,
+    ReturnName,
     LaneName,
-    ChannelKind,
-    ChannelOutput,
+    RackRole,
+    RackOutput,
     EffectKind,
-    EffectChannel,
+    EffectRack,
     EffectSlot,
     SendSource,
     SendTarget,
@@ -90,7 +89,7 @@ pub enum DraftField {
     BounceNode,
     BounceRange,
     BounceTarget,
-    BounceZoneInstrument,
+    BounceZoneRack,
     BounceZone,
     BounceZoneMidi,
     BounceCreateLane,
@@ -100,7 +99,7 @@ pub enum DraftField {
 }
 
 impl DraftField {
-    pub const ALL: [Self; 90] = [
+    pub const ALL: [Self; 89] = [
         Self::Kind,
         Self::Name,
         Self::Period,
@@ -138,15 +137,14 @@ impl DraftField {
         Self::ArpRate,
         Self::LowMidi,
         Self::HighMidi,
-        Self::InstrumentKind,
+        Self::RackTemplate,
         Self::Preset,
         Self::KitSource,
         Self::Sample,
         Self::SampleFolder,
-        Self::Channel,
         Self::Node,
         Self::NodeLength,
-        Self::Instrument,
+        Self::Rack,
         Self::VoiceTranspose,
         Self::VoiceDynamics,
         Self::Lane,
@@ -159,13 +157,13 @@ impl DraftField {
         Self::SectionTimeSignature,
         Self::Phase,
         Self::Offset,
-        Self::InstrumentName,
-        Self::ChannelName,
+        Self::RackName,
+        Self::ReturnName,
         Self::LaneName,
-        Self::ChannelKind,
-        Self::ChannelOutput,
+        Self::RackRole,
+        Self::RackOutput,
         Self::EffectKind,
-        Self::EffectChannel,
+        Self::EffectRack,
         Self::EffectSlot,
         Self::SendSource,
         Self::SendTarget,
@@ -184,7 +182,7 @@ impl DraftField {
         Self::BounceNode,
         Self::BounceRange,
         Self::BounceTarget,
-        Self::BounceZoneInstrument,
+        Self::BounceZoneRack,
         Self::BounceZone,
         Self::BounceZoneMidi,
         Self::BounceCreateLane,
@@ -232,15 +230,14 @@ impl DraftField {
             Self::ArpRate => "Arp rate / step",
             Self::LowMidi => "Low note / MIDI",
             Self::HighMidi => "High note / MIDI",
-            Self::InstrumentKind => "Rack template",
+            Self::RackTemplate => "Rack template",
             Self::Preset => "Preset",
             Self::KitSource => "Kit / Folder source",
             Self::Sample => "Sample",
             Self::SampleFolder => "Sample folder",
-            Self::Channel => "Audio destination",
             Self::Node => "Note material",
             Self::NodeLength => "Note length / steps",
-            Self::Instrument => "Instrument",
+            Self::Rack => "Sound Rack",
             Self::VoiceTranspose => "Transpose / semitones",
             Self::VoiceDynamics => "Dynamics / velocity",
             Self::Lane => "Lane",
@@ -253,19 +250,19 @@ impl DraftField {
             Self::SectionTimeSignature => "Meter (blank=Song)",
             Self::Phase => "Clock phase",
             Self::Offset => "Offset / steps",
-            Self::InstrumentName => "New instrument name",
-            Self::ChannelName => "New Audio channel",
+            Self::RackName => "New Rack name",
+            Self::ReturnName => "New Return Rack",
             Self::LaneName => "New lane name",
-            Self::ChannelKind => "Channel type",
-            Self::ChannelOutput => "Output bus",
+            Self::RackRole => "Rack role",
+            Self::RackOutput => "Output bus",
             Self::EffectKind => "Effect type",
-            Self::EffectChannel => "Target channel",
-            Self::EffectSlot => "Insert slot",
-            Self::SendSource => "Source channel",
-            Self::SendTarget => "Return channel",
+            Self::EffectRack => "Target Rack",
+            Self::EffectSlot => "Chain slot",
+            Self::SendSource => "Source Rack",
+            Self::SendTarget => "Return Rack",
             Self::SendAmount => "Send level",
             Self::DuckSource => "Sidechain lane",
-            Self::DuckTarget => "Target channel",
+            Self::DuckTarget => "Target Rack",
             Self::DuckDepth => "Duck depth",
             Self::DuckRecovery => "Recovery / ms",
             Self::ModNode => "Value curve",
@@ -278,7 +275,7 @@ impl DraftField {
             Self::BounceNode => "Source node",
             Self::BounceRange => "Bar range (A..B)",
             Self::BounceTarget => "Bounce target",
-            Self::BounceZoneInstrument => "Target Rack",
+            Self::BounceZoneRack => "Target Rack",
             Self::BounceZone => "Target zone",
             Self::BounceZoneMidi => "Zone MIDI note",
             Self::BounceCreateLane => "Arrange lane",
@@ -314,11 +311,11 @@ impl DraftField {
         if is_picker(self) {
             if matches!(
                 self,
-                Self::InstrumentKind
+                Self::RackTemplate
                     | Self::Sample
                     | Self::KitSource
                     | Self::Phase
-                    | Self::ChannelKind
+                    | Self::RackRole
                     | Self::EffectKind
                     | Self::PresetCategory
                     | Self::BounceAction
@@ -507,19 +504,18 @@ pub(super) fn is_picker(field: DraftField) -> bool {
     matches!(
         field,
         DraftField::Node
-            | DraftField::Instrument
-            | DraftField::Channel
+            | DraftField::Rack
             | DraftField::Lane
-            | DraftField::InstrumentKind
+            | DraftField::RackTemplate
             | DraftField::Preset
             | DraftField::Sample
             | DraftField::KitSource
             | DraftField::SectionHarmony
             | DraftField::Phase
-            | DraftField::ChannelKind
-            | DraftField::ChannelOutput
+            | DraftField::RackRole
+            | DraftField::RackOutput
             | DraftField::EffectKind
-            | DraftField::EffectChannel
+            | DraftField::EffectRack
             | DraftField::SendSource
             | DraftField::SendTarget
             | DraftField::DuckSource
@@ -533,7 +529,7 @@ pub(super) fn is_picker(field: DraftField) -> bool {
             | DraftField::BounceLane
             | DraftField::BounceNode
             | DraftField::BounceTarget
-            | DraftField::BounceZoneInstrument
+            | DraftField::BounceZoneRack
             | DraftField::BounceZone
             | DraftField::BounceCreateLane
             | DraftField::RecordAction
@@ -544,15 +540,12 @@ pub(super) fn is_picker(field: DraftField) -> bool {
 pub(super) fn is_name(field: DraftField) -> bool {
     matches!(
         field,
-        DraftField::Name
-            | DraftField::InstrumentName
-            | DraftField::ChannelName
-            | DraftField::LaneName
+        DraftField::Name | DraftField::RackName | DraftField::ReturnName | DraftField::LaneName
     )
 }
 
 /// Shared single-point-of-truth validation for 1..=limit printable names across
-/// workflows, `Action::RenameInstrument`, `Action::RenameChannel`, and `Action::RenameEffect`.
+/// workflows, `Action::RenameRack`, and `Action::RenameEffect`.
 pub(crate) fn validate_printable_name(entity: &str, name: &str, limit: usize) -> Result<String> {
     let trimmed = name.trim();
     ensure!(

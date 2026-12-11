@@ -6,7 +6,7 @@ use cadence_core::live::{beats_until_in, position_label_in, Change, Landed, Stag
 use cadence_core::material::{
     Boundary, Edit, EditTiming, Id, Launchable, Modulation, NodeBody, Project, MAX_LITERAL_STEPS,
 };
-use cadence_core::mixer::{ChannelRef, LiveFlags};
+use cadence_core::mixer::{LiveFlags, RackRef};
 use cadence_core::params::ParamAddress;
 use cadence_core::runtime::MidiMessage;
 use std::sync::Arc;
@@ -194,7 +194,7 @@ impl App {
     }
 
     /// Called after the document changed. The new document is heard from the
-    /// change's boundary; changes to instruments, the mixer, tempo or key are
+    /// change's boundary; changes to racks, tempo or key are
     /// heard immediately with everything before them.
     pub(super) fn live_song_changed(
         &mut self,
@@ -239,7 +239,7 @@ impl App {
     }
 
     /// Propagate a live-flag change. Lane mutes/solos land on the boundary when
-    /// playing; channel mutes/solos affect the static mixer and take effect now
+    /// playing; rack mutes/solos affect the static mixer and take effect now
     /// without landing pending launches, lane flags, or timeline remaps.
     /// Returns `Some(pending_id)` when a lane-flag change remains queued for a future boundary.
     fn live_flags_changed(
@@ -250,7 +250,7 @@ impl App {
     ) -> Result<Option<u64>> {
         let mut pending_id = None;
         if !previous.mixer_compatible(self.doc.flags()) {
-            self.live.apply_channel_flags(self.doc.flags());
+            self.live.apply_rack_flags(self.doc.flags());
             if let Some(take) = self.takes.active.as_mut() {
                 take.record_flags(self.live.next_step, self.live.heard_flags().clone(), label);
                 self.takes.saved = false;
@@ -277,7 +277,7 @@ impl App {
         Ok(pending_id)
     }
 
-    /// Lane and channel mute/solo are live state: saved as how you left them,
+    /// Lane and rack mute/solo are live state: saved as how you left them,
     /// never undoable, and never a new song revision.
     fn set_live_flags(&mut self, next: LiveFlags, label: String) -> Result<Outcome> {
         let previous = self.doc.flags().clone();
@@ -369,27 +369,27 @@ impl App {
         self.set_live_flags(next, label.into())
     }
 
-    pub(super) fn set_channel_flags(
+    pub(super) fn set_rack_flags(
         &mut self,
-        channel: ChannelRef,
+        rack: RackRef,
         muted: Option<bool>,
         solo: Option<bool>,
     ) -> Result<Outcome> {
-        if let ChannelRef::Channel(id) = channel {
-            ensure!(self.channel(id).is_some(), "Channel missing");
+        if let RackRef::Rack(id) = rack {
+            ensure!(self.rack(id).is_some(), "Rack missing");
         }
         let mut next = self.doc.flags().clone();
         if let Some(muted) = muted {
-            next.set_channel_muted(channel, muted)?;
+            next.set_rack_muted(rack, muted)?;
         }
         if let Some(solo) = solo {
-            next.set_channel_solo(channel, solo)?;
+            next.set_rack_solo(rack, solo)?;
         }
-        let name = self.channel_name(channel);
+        let name = self.rack_name(rack);
         let label = match (muted, solo) {
-            (Some(m), _) => format!("Channel {name} {}", if m { "muted" } else { "unmuted" }),
-            (_, Some(s)) => format!("Channel {name} {}", if s { "soloed" } else { "unsoloed" }),
-            _ => format!("Channel {name}"),
+            (Some(m), _) => format!("Rack {name} {}", if m { "muted" } else { "unmuted" }),
+            (_, Some(s)) => format!("Rack {name} {}", if s { "soloed" } else { "unsoloed" }),
+            _ => format!("Rack {name}"),
         };
         self.set_live_flags(next, label)
     }
@@ -1473,7 +1473,7 @@ impl App {
             })).collect::<Vec<_>>(),
             "audition": live.audition.map(|a| serde_json::json!({
                 "node": a.node,
-                "instrument": a.instrument,
+                "rack": a.rack,
                 "anchor": a.anchor,
                 "length": a.length,
                 "solo": a.solo,
@@ -1621,17 +1621,10 @@ impl App {
                     });
                 label.unwrap_or_else(|| format!("Removed section instance #{id}"))
             }
-            Edit::RemoveInstrument { id } => format!(
-                "Deleted instrument {}",
-                self.instrument(*id)
-                    .map_or_else(|| format!("#{id}"), |i| i.name.clone())
-            ),
-            Edit::RemoveChannel { id } => format!(
-                "Deleted channel {}",
-                self.doc
-                    .project()
-                    .channel(*id)
-                    .map_or_else(|| format!("#{id}"), |c| c.name.clone())
+            Edit::RemoveRack { id } => format!(
+                "Deleted rack {}",
+                self.rack(*id)
+                    .map_or_else(|| format!("#{id}"), |r| r.name.clone())
             ),
             Edit::RemoveEffect { device } => format!(
                 "Deleted effect {}",
@@ -1738,10 +1731,7 @@ impl App {
                 .input
                 .midi_held
                 .drain(..)
-                .map(|(midi, instrument_id)| super::InstrumentNoteOff {
-                    instrument_id,
-                    midi,
-                })
+                .map(|(midi, rack_id)| super::RackNoteOff { rack_id, midi })
                 .collect(),
             ..Outcome::default()
         }
@@ -1781,13 +1771,14 @@ mod tests {
         let mut app = App::new_in_memory(Project::demo(), "live-values.json".into()).unwrap();
         let saw = app
             .project()
-            .instruments
+            .racks
             .iter()
-            .find(|i| i.name == "Saw")
-            .expect("demo Saw instrument");
+            .find(|r| r.name == "Saw")
+            .expect("demo Saw rack");
         let saw_id = saw.id;
-        let zone_id = saw.rack.zones[0].id;
-        let filter_mod_id = saw.rack.zones[0]
+        let saw_voice = saw.voice.as_ref().expect("Saw voice patch");
+        let zone_id = saw_voice.zones[0].id;
+        let filter_mod_id = saw_voice.zones[0]
             .modules
             .iter()
             .find(|m| matches!(m.kind, ModuleKind::Filter(_)))
@@ -1797,7 +1788,7 @@ mod tests {
         app.apply(Action::BindMacro {
             index: 0,
             target: ParamAddress::Module {
-                instrument: saw_id,
+                rack: saw_id,
                 zone: zone_id,
                 module: filter_mod_id,
                 param: ModuleParam::Cutoff,
@@ -1983,13 +1974,13 @@ mod tests {
 
     #[test]
     fn a_parameter_a_curve_writes_directly_is_ridden_from_its_own_control() {
-        use cadence_core::mixer::{ChannelParam, ChannelRef};
+        use cadence_core::mixer::{OutParam, RackRef};
         let mut app = App::new_in_memory(Project::demo(), "live-values.json".into()).unwrap();
-        let channel = app.project().mixer.channels[0].clone();
+        let rack = app.project().racks[0].clone();
         let curve_id = demo_norm_values_node(app.project());
-        let address = ParamAddress::Channel {
-            channel: ChannelRef::Channel(channel.id),
-            param: ChannelParam::Pan,
+        let address = ParamAddress::Out {
+            rack: RackRef::Rack(rack.id),
+            param: OutParam::Pan,
         };
         app.apply(Action::AddModulation {
             name: "Drift".into(),
@@ -2000,7 +1991,7 @@ mod tests {
         let target = app
             .driven_target(address)
             .expect("the curve writes the pan");
-        let written = app.channel(channel.id).unwrap().strip.pan;
+        let written = app.rack(rack.id).unwrap().out.pan;
         let revision = app.revision();
         let now = app.driven_now(target).unwrap().value;
 
@@ -2009,7 +2000,7 @@ mod tests {
         let expected = app.param_native_nudge_normalized(address, now, 1, true);
         let ridden = app.live.live_value(target).expect("a live value");
         assert!((ridden - expected).abs() < 1e-5, "{ridden} vs {expected}");
-        assert_eq!(app.channel(channel.id).unwrap().strip.pan, written);
+        assert_eq!(app.rack(rack.id).unwrap().out.pan, written);
         assert_eq!(app.revision(), revision);
         assert_eq!(app.evaluate_live_param_at(address, 0.0), Some(ridden));
         let mut live_cache = crate::view::live_params::LiveParamCache::default();
@@ -2025,10 +2016,10 @@ mod tests {
             .param_driver_pills_cached(address, &mut live_cache)
             .contains(&"LIVE".to_string()));
 
-        // A channel's gain curve scales its fader, so the fader stays an ordinary edit.
-        let gain = ParamAddress::Channel {
-            channel: ChannelRef::Channel(app.project().mixer.channels[0].id),
-            param: ChannelParam::Gain,
+        // A rack's out gain curve scales its fader, so the fader stays an ordinary edit.
+        let gain = ParamAddress::Out {
+            rack: RackRef::Rack(app.project().racks[0].id),
+            param: OutParam::Gain,
         };
         assert_eq!(app.driven_target(gain), None);
     }

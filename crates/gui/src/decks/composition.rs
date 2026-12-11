@@ -30,7 +30,7 @@ fn edge_color(kind: CompositionEdgeKind, color_index: usize, theme: &Theme) -> C
 
 fn node_accent(node: &CompositionNode, theme: &Theme) -> Color {
     match node.target {
-        CompositionTarget::Instrument(_) => theme.blend(
+        CompositionTarget::Rack(_) => theme.blend(
             theme.accent.routing,
             theme.track_color(node.color_index),
             0.5,
@@ -294,9 +294,9 @@ mod tests {
                     }],
                 },
                 CompositionColumn {
-                    title: "INSTRUMENTS".into(),
+                    title: "RACKS".into(),
                     nodes: vec![CompositionNode {
-                        target: CompositionTarget::Instrument(5),
+                        target: CompositionTarget::Rack(5),
                         name: "Pulse Lead".into(),
                         badge: "RACK".into(),
                         detail: "1 lane".into(),

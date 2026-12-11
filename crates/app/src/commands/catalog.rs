@@ -224,13 +224,13 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         StaticPaletteOp::SampleProcess(SampleEditOp::FadeOut { duration_ms: None }),
     ),
     cmd(
-        "workflow.instrument",
+        "workflow.rack",
         "SOUND",
-        "New Instrument",
-        "Create unified Rack instrument (Synth, Sampler, Kit, or Modular)",
-        "new create instrument rack synth sampler kit modular",
+        "New Voice Rack",
+        "Create unified Sound Rack (Synth, Sampler, Kit, or Modular)",
+        "new create rack instrument synth sampler kit modular",
         "C → i",
-        StaticPaletteOp::Workflow(WorkflowKind::Instrument),
+        StaticPaletteOp::Workflow(WorkflowKind::Rack),
     ),
     // Transport & Recording
     cmd(
@@ -479,13 +479,13 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         StaticPaletteOp::RenameEffect,
     ),
     cmd(
-        "workflow.channel",
+        "workflow.bus_rack",
         "MIXER",
-        "New Mixer Channel",
-        "Add an Audio, Group, or Return channel",
-        "new channel bus group return",
+        "New Bus / Return Rack",
+        "Add a Bus or Return Sound Rack",
+        "new rack channel bus group return",
         "C → c",
-        StaticPaletteOp::Workflow(WorkflowKind::Channel),
+        StaticPaletteOp::Workflow(WorkflowKind::BusRack),
     ),
     cmd(
         "fx.fork_groove",
@@ -1474,7 +1474,7 @@ mod tests {
             MAX_RADIAL_PETALS,
         };
         use crate::{Action, DevicesTab, GraphMode};
-        use cadence_core::mixer::{ChannelParam, ChannelRef};
+        use cadence_core::mixer::{OutParam, RackRef, RackRole};
         use cadence_core::params::ParamAddress;
         use cadence_core::rack::RackTemplate;
 
@@ -1517,19 +1517,19 @@ mod tests {
         };
 
         let mut app = App::new_in_memory(Project::demo(), "radial-invariants.json".into()).unwrap();
-        app.apply(Action::CreateInstrument {
+        app.apply(Action::CreateRack {
             name: "KitForRadial".into(),
-            sound: crate::workflow::SoundChoice::Template(RackTemplate::Kit),
-            channel: None,
+            role: RackRole::Voice,
+            sound: Some(crate::workflow::SoundChoice::Template(RackTemplate::Kit)),
         })
         .unwrap();
         app.apply(Action::AddEffect {
-            channel: ChannelRef::Master,
+            rack: RackRef::Master,
             kind: "filter".into(),
         })
         .unwrap();
         app.apply(Action::AddEffect {
-            channel: ChannelRef::Master,
+            rack: RackRef::Master,
             kind: "reverb".into(),
         })
         .unwrap();
@@ -1550,7 +1550,7 @@ mod tests {
         for deck in [
             DeckKind::Arrange,
             DeckKind::Pattern,
-            DeckKind::Instrument,
+            DeckKind::Rack,
             DeckKind::Placement,
             DeckKind::Section,
             DeckKind::Bank,
@@ -1577,18 +1577,18 @@ mod tests {
         let lane_id = app.project().lanes[0].id;
         let placement_id = app.project().lanes[0].placements[0].id;
         let instance_id = app.project().instances[0].id;
-        let synth_id = app.project().instruments[0].id;
+        let synth_id = app.project().racks[0].id;
         let kit_id = app
             .project()
-            .instruments
+            .racks
             .iter()
-            .find(|i| i.name == "KitForRadial")
+            .find(|r| r.name == "KitForRadial")
             .unwrap()
             .id;
-        let cable_id = app.project().instruments[0].rack.zones[0].cables[0].id;
-        let filter_fx = app.project().mixer.master.inserts[0].id;
-        let reverb_fx = app.project().mixer.master.inserts[1].id;
-        let ch0 = ChannelRef::Channel(app.project().mixer.channels[0].id);
+        let cable_id = app.project().racks[0].voice.as_ref().unwrap().zones[0].cables[0].id;
+        let filter_fx = app.project().master.chain[0].id;
+        let reverb_fx = app.project().master.chain[1].id;
+        let rack0 = RackRef::Rack(synth_id);
 
         let mut targets = vec![
             RadialTarget::ArrangePlacement {
@@ -1599,39 +1599,39 @@ mod tests {
             RadialTarget::ArrangeLane { lane_id },
             RadialTarget::ArrangeSection { instance_id },
             RadialTarget::RackModule {
-                instrument_id: synth_id,
+                rack_id: synth_id,
                 zone_id: 1,
                 module_id: 1,
             },
             RadialTarget::RackCable {
-                instrument_id: synth_id,
+                rack_id: synth_id,
                 zone_id: 1,
                 cable_id,
             },
             RadialTarget::RackZone {
-                instrument_id: kit_id,
+                rack_id: kit_id,
                 zone_id: 1,
             },
             RadialTarget::Effect {
-                channel: ChannelRef::Master,
+                rack: RackRef::Master,
                 device_id: filter_fx,
             },
             RadialTarget::Effect {
-                channel: ChannelRef::Master,
+                rack: RackRef::Master,
                 device_id: reverb_fx,
             },
-            RadialTarget::MixerChannel { channel: ch0 },
-            RadialTarget::MixerChannel {
-                channel: ChannelRef::Master,
+            RadialTarget::MixerRack { rack: rack0 },
+            RadialTarget::MixerRack {
+                rack: RackRef::Master,
             },
             RadialTarget::Sample {
-                instrument_id: kit_id,
+                rack_id: kit_id,
                 zone_id: 1,
                 module_id: 1,
                 slice_index: None,
             },
             RadialTarget::Sample {
-                instrument_id: kit_id,
+                rack_id: kit_id,
                 zone_id: 1,
                 module_id: 1,
                 slice_index: Some(0),
@@ -1656,9 +1656,9 @@ mod tests {
             },
             RadialTarget::MacroSlot { index: 0 },
             RadialTarget::FocusedParam {
-                address: ParamAddress::Channel {
-                    channel: ch0,
-                    param: ChannelParam::Gain,
+                address: ParamAddress::Out {
+                    rack: rack0,
+                    param: OutParam::Gain,
                 },
             },
         ];
@@ -1675,12 +1675,11 @@ mod tests {
         for deck in [
             DeckKind::Arrange,
             DeckKind::Pattern,
-            DeckKind::Instrument,
+            DeckKind::Rack,
             DeckKind::Effect,
             DeckKind::Placement,
             DeckKind::Section,
             DeckKind::Lane,
-            DeckKind::Channel,
             DeckKind::Mixer,
             DeckKind::Sample,
             DeckKind::Bank,

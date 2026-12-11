@@ -26,13 +26,13 @@ impl App {
                 self.go_to_deck(layout::Deck::song(layout::DeckKind::Bank));
             }
             layout::DeckKind::Mixer => {
-                let target_channel = (self.focused_deck_kind() != Some(layout::DeckKind::Mixer))
-                    .then(|| self.active_track_channel())
+                let target_rack = (self.focused_deck_kind() != Some(layout::DeckKind::Mixer))
+                    .then(|| self.active_track_rack())
                     .flatten()
-                    .filter(|ch| self.channels().contains(ch));
+                    .filter(|r| self.all_racks().contains(r));
                 self.go_to_deck(self.workspace_deck(Workspace::Mixer));
-                if let Some(ch) = target_channel {
-                    self.selected_channel = ch;
+                if let Some(rack) = target_rack {
+                    self.set_selected_rack(rack);
                 }
             }
             layout::DeckKind::Take => {
@@ -51,11 +51,8 @@ impl App {
             layout::DeckKind::Macros => {
                 self.go_to_deck(layout::Deck::song(layout::DeckKind::Macros));
             }
-            layout::DeckKind::Instrument => {
-                let id = self
-                    .selected_instrument
-                    .context("Select a lane or instrument")?;
-                self.open_instrument(id)?;
+            layout::DeckKind::Rack => {
+                self.open_rack(self.selected_rack)?;
             }
             _ => {}
         }

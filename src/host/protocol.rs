@@ -10,7 +10,7 @@ use super::{
 use anyhow::{bail, ensure, Context, Result};
 use cadence_app::{Action, App, KeySequence, Outcome};
 use cadence_core::dsp::{lin_to_db_f64, resample_stereo};
-use cadence_core::mixer::{ChannelRef, LiveFlags};
+use cadence_core::mixer::{LiveFlags, RackRef};
 use cadence_core::runtime::AudioSnapshot;
 use cadence_engine::audio::{
     render_schedule_f32, write_stereo_wav_16bit, AudioRuntime, AudioTapHandle,
@@ -536,23 +536,17 @@ impl LiveListenJob {
     }
 }
 
-fn channel_meters_json(app: &App, snapshot: &AudioSnapshot) -> Vec<serde_json::Value> {
+fn rack_meters_json(app: &App, snapshot: &AudioSnapshot) -> Vec<serde_json::Value> {
     snapshot
-        .channel_meters
+        .rack_meters
         .iter()
         .map(|m| {
-            let name = match m.channel {
-                ChannelRef::Master => "Master",
-                ChannelRef::Channel(id) => app
-                    .project()
-                    .mixer
-                    .channels
-                    .iter()
-                    .find(|c| c.id == id)
-                    .map_or("Channel", |c| c.name.as_str()),
+            let name = match m.rack {
+                RackRef::Master => "Master",
+                RackRef::Rack(id) => app.project().rack(id).map_or("Rack", |r| r.name.as_str()),
             };
             serde_json::json!({
-                "channel": m.channel,
+                "rack": m.rack,
                 "name": name,
                 "input_peak": m.input_peak,
                 "input_peak_hold": m.input_peak_hold,
@@ -656,7 +650,7 @@ fn transport_json(
     audio: Option<&AudioRuntime>,
 ) -> serde_json::Value {
     serde_json::json!({
-        "channel_meters": channel_meters_json(app, snapshot),
+        "rack_meters": rack_meters_json(app, snapshot),
         "effect_meters": effect_meters_json(snapshot),
         "health": audio_health_json(snapshot, audio),
         "audio_input": audio_input_json(snapshot),
@@ -675,23 +669,22 @@ fn apply_temporary_solo_flags(app: &App, solo: &[String]) -> Result<LiveFlags> {
         return Ok(flags);
     }
     let project = app.project();
-    flags.solo_channels.clear();
+    flags.solo_racks.clear();
     flags.solo_lanes.clear();
     for raw in solo {
         let token = raw.trim();
-        ensure!(!token.is_empty(), "Empty --solo channel/lane specifier");
-        let stripped = token.strip_prefix("channel:").unwrap_or(token);
+        ensure!(!token.is_empty(), "Empty --solo rack/lane specifier");
+        let stripped = token.strip_prefix("rack:").unwrap_or(token);
         let parsed_id = stripped.parse::<u64>().ok();
 
-        // 1. Match Mixer channel (ID or case-insensitive name).
-        if let Some(ch) = project
-            .mixer
-            .channels
+        // 1. Match Sound Rack (ID or case-insensitive name).
+        if let Some(rack) = project
+            .racks
             .iter()
-            .find(|c| parsed_id == Some(c.id) || c.name.eq_ignore_ascii_case(token))
+            .find(|r| parsed_id == Some(r.id) || r.name.eq_ignore_ascii_case(token))
         {
-            flags.solo_channels.insert(ch.id);
-            flags.muted_channels.remove(&ch.id);
+            flags.solo_racks.insert(rack.id);
+            flags.muted_racks.remove(&rack.id);
             continue;
         }
         // 2. Match Arrangement lane (ID or case-insensitive name).
@@ -704,26 +697,11 @@ fn apply_temporary_solo_flags(app: &App, solo: &[String]) -> Result<LiveFlags> {
             flags.muted_lanes.remove(&lane.id);
             continue;
         }
-        // 3. Match Instrument name -> solo its routed channel.
-        if let Some(inst) = project
-            .instruments
-            .iter()
-            .find(|i| i.name.eq_ignore_ascii_case(token))
-        {
-            flags.solo_channels.insert(inst.channel);
-            flags.muted_channels.remove(&inst.channel);
-            continue;
-        }
-        let channels: Vec<&str> = project
-            .mixer
-            .channels
-            .iter()
-            .map(|c| c.name.as_str())
-            .collect();
+        let racks: Vec<&str> = project.racks.iter().map(|r| r.name.as_str()).collect();
         let lanes: Vec<&str> = project.lanes.iter().map(|l| l.name.as_str()).collect();
         bail!(
-            "Unknown solo target '{token}' (channels: [{}], lanes: [{}])",
-            channels.join(", "),
+            "Unknown solo target '{token}' (racks: [{}], lanes: [{}])",
+            racks.join(", "),
             lanes.join(", ")
         );
     }
@@ -817,13 +795,10 @@ fn execute_listen_bars(
 
     let overall_peak = report.output.peak[0].max(report.output.peak[1]);
     let overall_rms = ((report.output.rms[0].powi(2) + report.output.rms[1].powi(2)) * 0.5).sqrt();
-    let clipped = any_bar_clipped || report.channels.iter().any(|c| c.clipped);
+    let clipped = any_bar_clipped || report.racks.iter().any(|r| r.clipped);
     let duration_sec = wav_stats.frames as f64 / f64::from(sample_rate);
-    let channel_dtos: Vec<RenderChannelReportDto<'_>> = report
-        .channels
-        .iter()
-        .map(RenderChannelReportDto::from)
-        .collect();
+    let rack_dtos: Vec<RenderRackReportDto<'_>> =
+        report.racks.iter().map(RenderRackReportDto::from).collect();
     let effect_dtos: Vec<RenderEffectReportDto> = report
         .effects
         .iter()
@@ -850,16 +825,16 @@ fn execute_listen_bars(
             "rms": report.output.rms,
             "rms_db": lin_to_db_f64(overall_rms),
             "bars": per_bar,
-            "channels": channel_dtos,
+            "racks": rack_dtos,
             "effects": effect_dtos,
         }
     }))
 }
 
-/// Wire/disk JSON serializer for [`cadence_engine::audio::RenderChannelReport`].
+/// Wire/disk JSON serializer for [`cadence_engine::audio::RenderRackReport`].
 #[derive(Serialize)]
-pub struct RenderChannelReportDto<'a> {
-    pub channel: cadence_core::mixer::ChannelRef,
+pub struct RenderRackReportDto<'a> {
+    pub rack: cadence_core::mixer::RackRef,
     pub name: &'a str,
     pub input_peak_hold: [f32; 2],
     pub output_peak_hold: [f32; 2],
@@ -869,17 +844,17 @@ pub struct RenderChannelReportDto<'a> {
     pub clipped: bool,
 }
 
-impl<'a> From<&'a cadence_engine::audio::RenderChannelReport> for RenderChannelReportDto<'a> {
-    fn from(ch: &'a cadence_engine::audio::RenderChannelReport) -> Self {
+impl<'a> From<&'a cadence_engine::audio::RenderRackReport> for RenderRackReportDto<'a> {
+    fn from(r: &'a cadence_engine::audio::RenderRackReport) -> Self {
         Self {
-            channel: ch.channel,
-            name: &ch.name,
-            input_peak_hold: ch.input_peak_hold,
-            output_peak_hold: ch.output_peak_hold,
-            output_rms: ch.output_rms,
-            stereo_correlation: ch.stereo_correlation,
-            hot: ch.hot,
-            clipped: ch.clipped,
+            rack: r.rack,
+            name: &r.name,
+            input_peak_hold: r.input_peak_hold,
+            output_peak_hold: r.output_peak_hold,
+            output_rms: r.output_rms,
+            stereo_correlation: r.stereo_correlation,
+            hot: r.hot,
+            clipped: r.clipped,
         }
     }
 }
@@ -888,7 +863,7 @@ impl<'a> From<&'a cadence_engine::audio::RenderChannelReport> for RenderChannelR
 #[derive(Serialize)]
 pub struct RenderEffectReportDto {
     pub device_id: u64,
-    pub channel: cadence_core::mixer::ChannelRef,
+    pub rack: cadence_core::mixer::RackRef,
     pub kind: cadence_core::mixer::EffectKind,
     pub max_gr_db: f32,
     pub avg_gr_db: f32,
@@ -898,7 +873,7 @@ impl From<&cadence_engine::audio::RenderEffectReport> for RenderEffectReportDto 
     fn from(fx: &cadence_engine::audio::RenderEffectReport) -> Self {
         Self {
             device_id: fx.device_id,
-            channel: fx.channel,
+            rack: fx.rack,
             kind: fx.kind,
             max_gr_db: fx.max_gr_db,
             avg_gr_db: fx.avg_gr_db,
@@ -934,7 +909,7 @@ pub struct RenderReportDto<'a> {
     pub bars: u32,
     pub sample_rate: u32,
     pub frames: u64,
-    pub channels: Vec<RenderChannelReportDto<'a>>,
+    pub racks: Vec<RenderRackReportDto<'a>>,
     pub effects: Vec<RenderEffectReportDto>,
     pub output: RenderSignalReportDto,
     pub tail: RenderSignalReportDto,
@@ -948,11 +923,7 @@ impl<'a> From<&'a cadence_engine::audio::RenderReport> for RenderReportDto<'a> {
             bars: report.bars,
             sample_rate: report.sample_rate,
             frames: report.frames,
-            channels: report
-                .channels
-                .iter()
-                .map(RenderChannelReportDto::from)
-                .collect(),
+            racks: report.racks.iter().map(RenderRackReportDto::from).collect(),
             effects: report
                 .effects
                 .iter()
@@ -1094,7 +1065,7 @@ fn finish_state_response(
         if opts.compact {
             response["playing"] = serde_json::json!(snap.playing);
             response["step"] = serde_json::json!(snap.absolute_step);
-            response["channel_meters"] = serde_json::json!(channel_meters_json(app, snap));
+            response["rack_meters"] = serde_json::json!(rack_meters_json(app, snap));
             response["effect_meters"] = serde_json::json!(effect_meters_json(snap));
         }
         response["transport"] = transport_json(app, snap, ctx.audio.as_deref());
@@ -1522,14 +1493,14 @@ pub fn execute_host_request(
     }
 
     if request.meters {
-        let (playing, step, active_bpm, channel_meters, effect_meters, health, audio_input) =
+        let (playing, step, active_bpm, rack_meters, effect_meters, health, audio_input) =
             if let Some(audio) = ctx.audio.as_deref() {
                 let snap = audio.snapshot();
                 (
                     snap.playing,
                     snap.absolute_step,
                     effective_bpm(app, Some(&snap), Some(audio), false),
-                    channel_meters_json(app, &snap),
+                    rack_meters_json(app, &snap),
                     effect_meters_json(&snap),
                     audio_health_json(&snap, Some(audio)),
                     audio_input_json(&snap),
@@ -1559,7 +1530,7 @@ pub fn execute_host_request(
                 "active_time_signature": app.project().time_signature_at(app.song_position(step)).label(),
                 "status": app.status(),
                 "dirty": app.dirty(),
-                "channel_meters": channel_meters,
+                "rack_meters": rack_meters,
                 "effect_meters": effect_meters,
                 "health": health,
                 "audio_input": audio_input,

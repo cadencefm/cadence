@@ -600,7 +600,7 @@ impl Theme {
             MacroTargetKind::Cable => self.accent.jam,
             MacroTargetKind::Zone => self.accent.focus,
             MacroTargetKind::Effect => self.accent.modulation,
-            MacroTargetKind::Channel => self.accent.playhead,
+            MacroTargetKind::Out => self.accent.playhead,
             MacroTargetKind::Send => self.accent.warning_key,
             MacroTargetKind::Macro => self.badges.target_macro,
             MacroTargetKind::Node => self.badges.target_node,

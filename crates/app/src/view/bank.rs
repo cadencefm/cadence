@@ -49,8 +49,8 @@ pub const BANK_VISIBLE_LAUNCH_SLOTS: usize = 9;
 pub struct BankLaneGroup {
     pub lane_id: Id,
     pub lane_name: String,
-    pub instrument_id: Id,
-    pub instrument_name: String,
+    pub rack_id: Id,
+    pub rack_name: String,
     pub key_char: Option<char>,
     pub muted: bool,
     pub solo: bool,
@@ -157,9 +157,9 @@ impl App {
                 .iter()
                 .position(|&id| id == lane_id)
                 .and_then(|pos| LANE_KEYS.get(pos).copied());
-            let instrument_name = self
-                .instrument(lane.instrument)
-                .map_or_else(|| "?".into(), |inst| inst.name.clone());
+            let rack_name = self
+                .rack(lane.rack)
+                .map_or_else(|| "?".into(), |r| r.name.clone());
             let overriding = self.live.lane_state(lane_id).map(|s| s.entry);
             let staged_launch_entry = self.staged_launch_on_lane(lane_id);
             let staged_release = self.staged_release_on_lane(lane_id);
@@ -238,8 +238,8 @@ impl App {
             lanes.push(BankLaneGroup {
                 lane_id,
                 lane_name: lane.name.clone(),
-                instrument_id: lane.instrument,
-                instrument_name,
+                rack_id: lane.rack,
+                rack_name,
                 key_char,
                 muted: self.flags().lane_muted(lane_id),
                 solo: self.flags().lane_solo(lane_id),

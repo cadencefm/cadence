@@ -1,24 +1,35 @@
-//! Semantic Mixer deck view: channels, trim/pan, M/S, live stereo meters, routing, sends, FX, ducks.
+//! Semantic Mixer deck view: Sound Rack Out strips, trim/pan, M/S, live stereo meters, routing, sends, FX, ducks.
 use super::format_db;
 use crate::App;
-use cadence_core::mixer::{ChannelKind, ChannelParam, ChannelRef, EffectDevice, EffectKind};
+use cadence_core::mixer::{EffectDevice, EffectKind, OutParam, RackRef, RackRole};
 use cadence_core::params::{format_pan, ParamAddress};
-use cadence_core::runtime::{AudioSnapshot, ChannelMeter};
+use cadence_core::runtime::{AudioSnapshot, RackMeter};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MixerRole {
     Master,
-    Audio,
-    Group,
+    Voice,
+    Bus,
     Return,
+}
+
+impl From<RackRole> for MixerRole {
+    fn from(role: RackRole) -> Self {
+        match role {
+            RackRole::Master => Self::Master,
+            RackRole::Voice => Self::Voice,
+            RackRole::Bus => Self::Bus,
+            RackRole::Return => Self::Return,
+        }
+    }
 }
 
 impl MixerRole {
     pub fn label(self) -> &'static str {
         match self {
             Self::Master => "MASTER",
-            Self::Audio => "AUDIO",
-            Self::Group => "GROUP",
+            Self::Voice => "VOICE",
+            Self::Bus => "BUS",
             Self::Return => "RETURN",
         }
     }
@@ -26,8 +37,8 @@ impl MixerRole {
     pub fn short_label(self) -> &'static str {
         match self {
             Self::Master => "MST",
-            Self::Audio => "CH",
-            Self::Group => "GRP",
+            Self::Voice => "VOX",
+            Self::Bus => "BUS",
             Self::Return => "RET",
         }
     }
@@ -208,21 +219,21 @@ pub fn mixer_bank_capacity_for_width(
 
 #[derive(Clone, Debug)]
 pub struct MixerDeckView {
-    pub channels: Vec<MixerChannelView>,
+    pub racks: Vec<MixerRackView>,
     pub selected_index: usize,
-    pub hovered_channel: Option<ChannelRef>,
+    pub hovered_rack: Option<RackRef>,
     pub focused_slot: crate::MixerSlot,
     /// Leftmost visible non-Master bank strip index (smoothly tracked across frames).
     pub bank_scroll: usize,
-    /// Top visible row index inside the fixed-height bottom channel detail stack.
+    /// Top visible row index inside the fixed-height bottom strip detail stack.
     pub detail_scroll: usize,
     pub pending: bool,
     pub solo_audition: bool,
 }
 
 #[derive(Clone, Debug)]
-pub struct MixerChannelView {
-    pub channel: ChannelRef,
+pub struct MixerRackView {
+    pub rack: RackRef,
     pub index: usize,
     pub name: String,
     pub role: MixerRole,
@@ -234,35 +245,35 @@ pub struct MixerChannelView {
     pub muted: bool,
     pub solo: bool,
     pub route_name: String,
-    /// Output destination bus (`None` for Master).
-    pub output_target: Option<ChannelRef>,
+    /// Output destination Rack (`None` for Master).
+    pub output_target: Option<RackRef>,
     pub sends: Vec<(String, f32)>,
-    /// 1:1 with `sends`: destination return/group bus reference and live send level (`0.0..=1.0`).
-    pub send_targets: Vec<(ChannelRef, f32)>,
+    /// 1:1 with `sends`: destination Return Rack reference and live send level (`0.0..=1.0`).
+    pub send_targets: Vec<(RackRef, f32)>,
     /// 1:1 with `sends`: parameter address for each send slot.
     pub send_addresses: Vec<ParamAddress>,
     /// 1:1 with `sends`: true when modulated or bound to a Project Macro.
     pub send_controlled: Vec<bool>,
-    pub inserts: Vec<(String, bool)>,
+    pub chain: Vec<(String, bool)>,
     pub ducks: Vec<String>,
     /// 1:1 with `ducks`: `(depth, recovery_ms, source_lane_name)` for the vertical detail stack.
     pub duck_details: Vec<(f32, f32, String)>,
-    /// Unique mixer channels driving sidechain ducks onto this channel.
-    pub duck_sources: Vec<ChannelRef>,
+    /// Unique Voice Racks driving sidechain ducks onto this Rack.
+    pub duck_sources: Vec<RackRef>,
     pub level_modulators: Vec<String>,
-    /// Live automated gain scale (`0.0..=1.0`) when a direct `ParamAddress::Channel { Gain }`
+    /// Live automated gain scale (`0.0..=1.0`) when a direct `ParamAddress::Out { Gain }`
     /// modulation is active.
     pub automated_gain_scale: Option<f32>,
-    /// Live effective automated gain (`strip.gain * gain_scale`) when modulated.
+    /// Live effective automated gain (`out.gain * gain_scale`) when modulated.
     pub effective_gain: Option<f32>,
     /// Formatted dB string for `effective_gain` when modulated.
     pub effective_gain_db: Option<String>,
     pub pan_modulators: Vec<String>,
-    /// Live automated pan (`-1.0..=1.0`) when `ParamAddress::Channel { Pan }` is driven.
+    /// Live automated pan (`-1.0..=1.0`) when `ParamAddress::Out { Pan }` is driven.
     pub effective_pan: Option<f32>,
     /// Formatted pan string for `effective_pan` when modulated.
     pub effective_pan_label: Option<String>,
-    pub meter: Option<ChannelMeter>,
+    pub meter: Option<RackMeter>,
     pub meter_norms: Option<super::StereoMeterNorms>,
     pub gain_meter_norm: f32,
     pub effective_gain_meter_norm: Option<f32>,
@@ -274,27 +285,28 @@ pub struct MixerChannelView {
     pub gr_db: f32,
     /// Peak-held dynamics gain reduction in dB (`>= 0.0`).
     pub gr_hold_db: f32,
-    /// Primary active dynamics tag (`Some("CMP")` or `Some("LIM")`), if any non-bypassed dynamics insert exists.
+    /// Primary active dynamics tag (`Some("CMP")` or `Some("LIM")`), if any non-bypassed dynamics FX exists.
     pub gr_tag: Option<&'static str>,
 }
 
 impl App {
     pub(super) fn build_mixer_view(&self, snapshot: &AudioSnapshot) -> MixerDeckView {
         let project = self.project();
-        let all = self.channels();
+        let all = self.all_racks();
         let solo_audition = self.is_solo_auditioning();
         let selected_index = all
             .iter()
-            .position(|c| *c == self.selected_channel)
+            .position(|r| *r == self.selected_rack)
             .unwrap_or(0);
         let query_time = self.live_query_time(snapshot);
 
-        let channels: Vec<MixerChannelView> = all
+        let racks: Vec<MixerRackView> = all
             .iter()
             .enumerate()
-            .map(|(index, &ch)| {
+            .map(|(index, &rack)| {
                 let (
-                    strip,
+                    gain,
+                    pan,
                     role,
                     route_name,
                     output_target,
@@ -302,11 +314,12 @@ impl App {
                     send_targets_view,
                     send_addresses,
                     send_controlled,
-                    inserts,
-                    raw_inserts,
-                ) = match ch {
-                    ChannelRef::Master => (
-                        project.mixer.master.strip,
+                    chain,
+                    raw_chain,
+                ) = match rack {
+                    RackRef::Master => (
+                        project.master.out.gain,
+                        project.master.out.pan,
                         MixerRole::Master,
                         "DAC / WAV output".into(),
                         None,
@@ -315,19 +328,19 @@ impl App {
                         Vec::new(),
                         Vec::new(),
                         project
-                            .mixer
                             .master
-                            .inserts
+                            .chain
                             .iter()
                             .map(|d| (d.name.clone(), d.bypassed))
                             .collect(),
-                        project.mixer.master.inserts.as_slice(),
+                        project.master.chain.as_slice(),
                     ),
-                    ChannelRef::Channel(id) => self.channel(id).map_or_else(
+                    RackRef::Rack(id) => self.rack(id).map_or_else(
                         || {
                             (
-                                Default::default(),
-                                MixerRole::Audio,
+                                1.0,
+                                0.0,
+                                MixerRole::Voice,
                                 String::new(),
                                 None,
                                 Vec::new(),
@@ -338,42 +351,36 @@ impl App {
                                 &[][..],
                             )
                         },
-                        |c| {
-                            let role = match c.kind {
-                                ChannelKind::Audio => MixerRole::Audio,
-                                ChannelKind::Group => MixerRole::Group,
-                                ChannelKind::Return => MixerRole::Return,
-                            };
-                            let route = self.channel_name(c.output).to_string();
-                            let output_target = Some(c.output);
-                            let send_targets = self.channel_send_targets(id);
+                        |r| {
+                            let role = MixerRole::from(r.role);
+                            let route = self.rack_name(r.out.output).to_string();
+                            let output_target = Some(r.out.output);
+                            let send_targets = self.rack_send_targets(id);
                             let mut sends = Vec::with_capacity(send_targets.len());
                             let mut send_targets_view = Vec::with_capacity(send_targets.len());
                             let mut send_addresses = Vec::with_capacity(send_targets.len());
                             let mut send_controlled = Vec::with_capacity(send_targets.len());
                             for (target, explicit) in send_targets {
-                                let addr = ParamAddress::Send {
-                                    channel: ch,
-                                    target,
-                                };
+                                let addr = ParamAddress::Send { rack, target };
                                 let amount = self
                                     .evaluate_live_param_at(addr, query_time)
                                     .unwrap_or_else(|| explicit.unwrap_or(0.0));
                                 sends.push((
-                                    self.channel_name(ChannelRef::Channel(target)).to_string(),
+                                    self.rack_name(RackRef::Rack(target)).to_string(),
                                     amount,
                                 ));
-                                send_targets_view.push((ChannelRef::Channel(target), amount));
+                                send_targets_view.push((RackRef::Rack(target), amount));
                                 send_addresses.push(addr);
                                 send_controlled.push(self.param_is_controlled(addr));
                             }
-                            let inserts = c
-                                .inserts
+                            let chain = r
+                                .chain
                                 .iter()
                                 .map(|d| (d.name.clone(), d.bypassed))
                                 .collect();
                             (
-                                c.strip,
+                                r.out.gain,
+                                r.out.pan,
                                 role,
                                 route,
                                 output_target,
@@ -381,47 +388,44 @@ impl App {
                                 send_targets_view,
                                 send_addresses,
                                 send_controlled,
-                                inserts,
-                                c.inserts.as_slice(),
+                                chain,
+                                r.chain.as_slice(),
                             )
                         },
                     ),
                 };
 
-                let gain_addr = ParamAddress::Channel {
-                    channel: ch,
-                    param: ChannelParam::Gain,
+                let gain_addr = ParamAddress::Out {
+                    rack,
+                    param: OutParam::Gain,
                 };
-                let level_modulators = self.channel_modulator_labels(gain_addr, query_time);
+                let level_modulators = self.rack_modulator_labels(gain_addr, query_time);
                 let (eff_gain_val, automated_gain_scale, gain_dynamic) =
-                    self.evaluate_effective_channel_gain_at(ch, strip.gain, query_time);
+                    self.evaluate_effective_rack_gain_at(rack, gain, query_time);
                 let effective_gain = gain_dynamic.then_some(eff_gain_val);
                 let effective_gain_db = effective_gain.map(format_db);
 
-                let pan_addr = ParamAddress::Channel {
-                    channel: ch,
-                    param: ChannelParam::Pan,
+                let pan_addr = ParamAddress::Out {
+                    rack,
+                    param: OutParam::Pan,
                 };
-                let pan_modulators = self.channel_modulator_labels(pan_addr, query_time);
+                let pan_modulators = self.rack_modulator_labels(pan_addr, query_time);
                 let effective_pan = self
                     .evaluate_live_param_at(pan_addr, query_time)
-                    .map(|v| ChannelParam::Pan.denormalize(v));
+                    .map(|v| OutParam::Pan.denormalize(v));
                 let effective_pan_label = effective_pan.map(format_pan);
 
                 let mut ducks = Vec::new();
                 let mut duck_details = Vec::new();
                 let mut duck_sources = Vec::new();
-                for d in project.ducks.iter().filter(|d| d.target == ch) {
+                for d in project.ducks.iter().filter(|d| d.target == rack) {
                     ducks.push(d.name.clone());
                     let lane = self.lane(d.source_lane);
                     let src_name = lane.map_or("Missing", |l| l.name.as_str()).to_string();
                     duck_details.push((d.depth, d.recovery_ms, src_name));
-                    if let Some(src_ch) = lane
-                        .and_then(|l| self.instrument(l.instrument))
-                        .map(|inst| ChannelRef::Channel(inst.channel))
-                    {
-                        if !duck_sources.contains(&src_ch) {
-                            duck_sources.push(src_ch);
+                    if let Some(src_rack) = lane.map(|l| RackRef::Rack(l.rack)) {
+                        if !duck_sources.contains(&src_rack) {
+                            duck_sources.push(src_rack);
                         }
                     }
                 }
@@ -429,17 +433,15 @@ impl App {
                 let meter = if solo_audition {
                     None
                 } else {
-                    snapshot.channel_meter(ch).copied()
+                    snapshot.rack_meter(rack).copied()
                 };
                 let (gr_db, gr_hold_db, gr_tag) = if solo_audition {
                     (0.0, 0.0, None)
                 } else {
-                    strip_dynamics_gr(raw_inserts, snapshot)
+                    strip_dynamics_gr(raw_chain, snapshot)
                 };
-                let meter_norms = meter
-                    .as_ref()
-                    .map(super::StereoMeterNorms::from_channel_meter);
-                let gain_meter_norm = cadence_core::dsp::lin_to_meter_norm(strip.gain);
+                let meter_norms = meter.as_ref().map(super::StereoMeterNorms::from_rack_meter);
+                let gain_meter_norm = cadence_core::dsp::lin_to_meter_norm(gain);
                 let effective_gain_meter_norm =
                     effective_gain.map(cadence_core::dsp::lin_to_meter_norm);
                 let hot_peak = meter.map_or(0.0, |m| {
@@ -482,25 +484,25 @@ impl App {
                     )
                 });
 
-                MixerChannelView {
-                    channel: ch,
+                MixerRackView {
+                    rack,
                     index,
-                    name: self.channel_name(ch).to_string(),
+                    name: self.rack_name(rack).to_string(),
                     role,
-                    selected: ch == self.selected_channel,
-                    gain: strip.gain,
-                    gain_db: format_db(strip.gain),
-                    pan: strip.pan,
-                    pan_label: format_pan(strip.pan),
-                    muted: self.flags().channel_muted(ch),
-                    solo: self.flags().channel_solo(ch),
+                    selected: rack == self.selected_rack,
+                    gain,
+                    gain_db: format_db(gain),
+                    pan,
+                    pan_label: format_pan(pan),
+                    muted: self.flags().rack_muted(rack),
+                    solo: self.flags().rack_solo(rack),
                     route_name,
                     output_target,
                     sends,
                     send_targets: send_targets_view,
                     send_addresses,
                     send_controlled,
-                    inserts,
+                    chain,
                     ducks,
                     duck_details,
                     duck_sources,
@@ -524,21 +526,19 @@ impl App {
             })
             .collect();
 
-        let valid_slots = self.mixer_slots_for(self.selected_channel);
+        let valid_slots = self.mixer_slots_for(self.selected_rack);
         let focused_slot = if valid_slots.contains(&self.view_state.mixer_slot) {
             self.view_state.mixer_slot
         } else {
             crate::MixerSlot::Fader
         };
 
-        // Smooth horizontal bank scroll (non-Master channels live in `0..bank_len`, Master is last).
-        let has_master = channels
-            .last()
-            .is_some_and(|ch| ch.role == MixerRole::Master);
+        // Smooth horizontal bank scroll (non-Master Racks live in `0..bank_len`, Master is last).
+        let has_master = racks.last().is_some_and(|r| r.role == MixerRole::Master);
         let bank_len = if has_master {
-            channels.len().saturating_sub(1)
+            racks.len().saturating_sub(1)
         } else {
-            channels.len()
+            racks.len()
         };
         let selected_bank_idx = if !self.view_state.mixer_bank_follow_selection
             || (has_master && selected_index >= bank_len)
@@ -554,19 +554,18 @@ impl App {
             self.view_state.mixer_scroll,
         );
 
-        // Smooth vertical detail scroll (reset whenever switching selected channel).
-        let prev_detail_scroll =
-            if self.view_state.mixer_detail_channel == Some(self.selected_channel) {
-                self.view_state.mixer_detail_scroll
-            } else {
-                0
-            };
-        let detail_scroll = if let Some(sel_ch) = channels.get(selected_index) {
-            let has_out = !matches!(sel_ch.role, MixerRole::Master | MixerRole::Return);
-            let ins = sel_ch.inserts.len();
-            let snd = sel_ch.sends.len();
+        // Smooth vertical detail scroll (reset whenever switching selected Rack).
+        let prev_detail_scroll = if self.view_state.mixer_detail_rack == Some(self.selected_rack) {
+            self.view_state.mixer_detail_scroll
+        } else {
+            0
+        };
+        let detail_scroll = if let Some(sel_rack) = racks.get(selected_index) {
+            let has_out = !matches!(sel_rack.role, MixerRole::Master | MixerRole::Return);
+            let ins = sel_rack.chain.len();
+            let snd = sel_rack.sends.len();
             let out = usize::from(has_out);
-            let total_rows = ins + snd + out + sel_ch.ducks.len();
+            let total_rows = ins + snd + out + sel_rack.ducks.len();
             let focused_row = if !self.view_state.mixer_detail_follow_selection {
                 None
             } else {
@@ -576,7 +575,7 @@ impl App {
                     crate::MixerSlot::Send(i) => (i < snd).then_some(ins + i),
                     crate::MixerSlot::Output => has_out.then_some(ins + snd),
                     crate::MixerSlot::Duck(i) => {
-                        (i < sel_ch.ducks.len()).then_some(ins + snd + out + i)
+                        (i < sel_rack.ducks.len()).then_some(ins + snd + out + i)
                     }
                 }
             };
@@ -590,15 +589,15 @@ impl App {
             0
         };
 
-        let hovered_channel = self.hovered_context().and_then(|h| match h.entity {
-            Some(crate::pointer::HoveredEntity::MixerChannel { channel, .. }) => Some(channel),
+        let hovered_rack = self.hovered_context().and_then(|h| match h.entity {
+            Some(crate::pointer::HoveredEntity::MixerRack { rack, .. }) => Some(rack),
             _ => None,
         });
 
         MixerDeckView {
-            channels,
+            racks,
             selected_index,
-            hovered_channel,
+            hovered_rack,
             focused_slot,
             bank_scroll,
             detail_scroll,
@@ -609,18 +608,18 @@ impl App {
 
     /// Commit Mixer horizontal bank scroll and vertical detail scroll anchors in `&mut self`.
     pub(crate) fn sync_mixer_scroll(&mut self) {
-        let all = self.channels();
+        let all = self.all_racks();
         if all.is_empty() {
             self.view_state.mixer_scroll = 0;
             self.view_state.mixer_detail_scroll = 0;
-            self.view_state.mixer_detail_channel = None;
+            self.view_state.mixer_detail_rack = None;
             return;
         }
         let selected_index = all
             .iter()
-            .position(|c| *c == self.selected_channel)
+            .position(|r| *r == self.selected_rack)
             .unwrap_or(0);
-        let has_master = all.last() == Some(&ChannelRef::Master);
+        let has_master = all.last() == Some(&RackRef::Master);
         let bank_len = if has_master {
             all.len().saturating_sub(1)
         } else {
@@ -639,25 +638,25 @@ impl App {
             self.view_state.mixer_page_size.max(1),
             self.view_state.mixer_scroll,
         );
-        if self.view_state.mixer_detail_channel != Some(self.selected_channel) {
-            self.view_state.mixer_detail_channel = Some(self.selected_channel);
+        if self.view_state.mixer_detail_rack != Some(self.selected_rack) {
+            self.view_state.mixer_detail_rack = Some(self.selected_rack);
             self.view_state.mixer_detail_scroll = 0;
             self.view_state.mixer_detail_follow_selection = true;
         }
-        let sel_ch = all[selected_index];
+        let sel_rack = all[selected_index];
         let ducks = self
             .project()
             .ducks
             .iter()
-            .filter(|d| d.target == sel_ch)
+            .filter(|d| d.target == sel_rack)
             .count();
-        let (has_out, ins, snd) = match sel_ch {
-            ChannelRef::Master => (false, self.project().mixer.master.inserts.len(), 0usize),
-            ChannelRef::Channel(id) => match self.channel(id) {
-                Some(c) => (
-                    c.kind != ChannelKind::Return,
-                    c.inserts.len(),
-                    self.channel_send_targets(id).len(),
+        let (has_out, ins, snd) = match sel_rack {
+            RackRef::Master => (false, self.project().master.chain.len(), 0usize),
+            RackRef::Rack(id) => match self.rack(id) {
+                Some(r) => (
+                    r.role.can_route_to_bus(),
+                    r.chain.len(),
+                    self.rack_send_targets(id).len(),
                 ),
                 None => (false, 0, 0),
             },
@@ -689,15 +688,15 @@ mod tests {
     use crate::view::DeckView;
     use crate::App;
     use cadence_core::material::{Modulation, Node, NodeBody, Project, ValuePoint, ValueUnit};
-    use cadence_core::mixer::{ChannelParam, ChannelRef};
+    use cadence_core::mixer::{OutParam, Rack, RackRef};
     use cadence_core::params::{ParamAddress, ValueMode};
     use cadence_core::runtime::AudioSnapshot;
 
     #[test]
     fn mixer_view_projects_live_automated_effective_gain() {
         let mut project = Project::demo();
-        let target_ch = project.mixer.channels[0].id;
-        project.mixer.channels[0].strip.gain = 0.8;
+        let target_rack = project.racks[0].id;
+        project.racks[0].out.gain = 0.8;
         let pat_id = project.max_id() + 1;
         project.nodes.push(Node::named(
             pat_id,
@@ -721,11 +720,11 @@ mod tests {
         let mod_id = project.max_id() + 1;
         project.modulations.push(Modulation {
             id: mod_id,
-            name: "Ch0 Fade".into(),
+            name: "Rack0 Fade".into(),
             node: pat_id,
-            target: ParamAddress::Channel {
-                channel: ChannelRef::Channel(target_ch),
-                param: ChannelParam::Gain,
+            target: ParamAddress::Out {
+                rack: RackRef::Rack(target_rack),
+                param: OutParam::Gain,
             },
         });
 
@@ -748,22 +747,22 @@ mod tests {
                 _ => None,
             })
             .expect("MixerDeckView");
-        let ch = mixer
-            .channels
+        let r = mixer
+            .racks
             .iter()
-            .find(|c| c.channel == ChannelRef::Channel(target_ch))
-            .expect("target channel");
+            .find(|c| c.rack == RackRef::Rack(target_rack))
+            .expect("target rack");
         // Midpoint of 0.25 -> 0.75 ramp at step 4 is 0.50; 0.8 * 0.50 = 0.40!
-        assert!((ch.automated_gain_scale.unwrap() - 0.5).abs() < 1e-3);
-        assert!((ch.effective_gain.unwrap() - 0.4).abs() < 1e-3);
-        assert!(ch.effective_gain_db.is_some());
+        assert!((r.automated_gain_scale.unwrap() - 0.5).abs() < 1e-3);
+        assert!((r.effective_gain.unwrap() - 0.4).abs() < 1e-3);
+        assert!(r.effective_gain_db.is_some());
 
-        // Unmodulated channel has None for automated gain fields.
+        // Unmodulated Rack has None for automated gain fields.
         let master = mixer
-            .channels
+            .racks
             .iter()
-            .find(|c| c.channel == ChannelRef::Master)
-            .expect("master channel");
+            .find(|c| c.rack == RackRef::Master)
+            .expect("master rack");
         assert!(master.automated_gain_scale.is_none());
         assert!(master.effective_gain.is_none());
     }
@@ -772,18 +771,18 @@ mod tests {
     fn mixer_view_preserves_plus_6db_headroom_for_macro_and_scaled_boosted_strips() {
         use cadence_core::dsp::{db_to_lin, MAX_CHANNEL_GAIN};
         use cadence_core::macros::{MacroBinding, MacroControl};
-        use cadence_core::mixer::ChannelParam;
+        use cadence_core::mixer::OutParam;
         use cadence_core::params::ParamAddress;
 
         let mut project = Project::demo();
-        let ch0_id = project.mixer.channels[0].id;
-        let ch1_id = project.mixer.channels[1].id;
-        let ch0_ref = ChannelRef::Channel(ch0_id);
-        let ch1_ref = ChannelRef::Channel(ch1_id);
+        let r0_id = project.racks[0].id;
+        let r1_id = project.racks[1].id;
+        let r0_ref = RackRef::Rack(r0_id);
+        let r1_ref = RackRef::Rack(r1_id);
 
-        // ch0: boosted strip (+3.5 dB = ~1.496) * ChannelGain scale (0.9) = ~1.347 > 1.0 (never clamped at 1.0!)
+        // r0: boosted strip (+3.5 dB = ~1.496) * OutGainScale (0.9) = ~1.347 > 1.0 (never clamped at 1.0!)
         let boost = db_to_lin(3.5);
-        project.mixer.channels[0].strip.gain = boost;
+        project.racks[0].out.gain = boost;
         let pat_id = project.max_id() + 1;
         project.nodes.push(Node::named(
             pat_id,
@@ -801,23 +800,23 @@ mod tests {
         let mod_id = project.max_id() + 2;
         project.modulations.push(Modulation {
             id: mod_id,
-            name: "Ch0 Scale".into(),
+            name: "Rack0 Scale".into(),
             node: pat_id,
-            target: ParamAddress::Channel {
-                channel: ch0_ref,
-                param: ChannelParam::Gain,
+            target: ParamAddress::Out {
+                rack: r0_ref,
+                param: OutParam::Gain,
             },
         });
 
-        // ch1: static Macro driving ChannelParam::Gain to norm 1.0 (+6.02 dB = 2.0) without ChannelGain scale.
+        // r1: static Macro driving OutParam::Gain to norm 1.0 (+6.02 dB = 2.0) without OutGainScale.
         project.macros.push(MacroControl {
             index: 0,
             name: "HotBoost".into(),
             value: 1.0,
             bindings: vec![MacroBinding::new(
-                ParamAddress::Channel {
-                    channel: ch1_ref,
-                    param: ChannelParam::Gain,
+                ParamAddress::Out {
+                    rack: r1_ref,
+                    param: OutParam::Gain,
                 },
                 0.0,
                 1.0,
@@ -843,19 +842,11 @@ mod tests {
             })
             .expect("MixerDeckView");
 
-        let v0 = mixer
-            .channels
-            .iter()
-            .find(|c| c.channel == ch0_ref)
-            .unwrap();
+        let v0 = mixer.racks.iter().find(|c| c.rack == r0_ref).unwrap();
         assert!((v0.effective_gain.unwrap() - boost * 0.9).abs() < 1e-3);
         assert!(v0.effective_gain.unwrap() > 1.3);
 
-        let v1 = mixer
-            .channels
-            .iter()
-            .find(|c| c.channel == ch1_ref)
-            .unwrap();
+        let v1 = mixer.racks.iter().find(|c| c.rack == r1_ref).unwrap();
         assert!(v1.automated_gain_scale.is_none());
         assert!((v1.effective_gain.unwrap() - MAX_CHANNEL_GAIN).abs() < 1e-4);
         assert_eq!(v1.effective_gain_db.as_deref(), Some("+6.0"));
@@ -893,27 +884,24 @@ mod tests {
     }
 
     #[test]
-    fn mixer_view_tracks_smooth_bank_scroll_and_resets_detail_scroll_on_channel_switch() {
+    fn mixer_view_tracks_smooth_bank_scroll_and_resets_detail_scroll_on_rack_switch() {
         let mut project = Project::demo();
-        // Add 6 extra audio channels so we have > 6 bank channels + Master.
+        // Add 6 extra Voice Racks so we have > 6 bank strips + Master.
         for i in 0..6 {
             let id = project.max_id() + 1;
-            project
-                .mixer
-                .channels
-                .push(cadence_core::mixer::Channel::new(
-                    id,
-                    cadence_core::mixer::ChannelKind::Audio,
-                    format!("Aux {i}"),
-                ));
+            project.racks.push(Rack::voice(
+                id,
+                format!("Aux {i}"),
+                cadence_core::rack::RackPatch::default_synth(),
+            ));
         }
-        // Add 4 FX inserts onto channel 0 (+ OUT = 5 detail rows > 3 visible).
-        let ch0_id = project.mixer.channels[0].id;
-        project.mixer.channels[0].inserts.clear();
+        // Add 4 FX devices onto Rack 0 (+ OUT = 5 detail rows > 3 visible).
+        let r0_id = project.racks[0].id;
+        project.racks[0].chain.clear();
         for _ in 0..4 {
             let dev_id = project.max_id() + 1;
-            project.mixer.channels[0]
-                .inserts
+            project.racks[0]
+                .chain
                 .push(cadence_core::mixer::EffectDevice::eq(dev_id));
         }
 
@@ -921,7 +909,7 @@ mod tests {
         app.open_deck(crate::layout::DeckKind::Mixer).unwrap();
         app.view_state.mixer_page_size = 5;
         app.view_state.mixer_detail_rows = 3;
-        app.selected_channel = ChannelRef::Channel(ch0_id);
+        app.set_selected_rack(RackRef::Rack(r0_id));
 
         let snap = AudioSnapshot::default();
         let get_mixer = |a: &App| -> super::MixerDeckView {
@@ -936,7 +924,7 @@ mod tests {
         };
 
         // Visual top-to-bottom slot focus (`FX0 -> FX1 -> FX2 -> FX3 -> OUT -> Fader -> Pan`)
-        // scrolls `detail_scroll` smoothly across the 3-row chip bay and resets on channel switch.
+        // scrolls `detail_scroll` smoothly across the 3-row chip bay and resets on Rack switch.
         assert_eq!(app.view_state.mixer_slot, crate::MixerSlot::Fader);
         assert_eq!(get_mixer(&app).detail_scroll, 0);
         app.apply_pointer_op(crate::PointerOp::SelectMixerSlot(crate::MixerSlot::Pan))
@@ -966,13 +954,11 @@ mod tests {
         assert_eq!(get_mixer(&app).detail_scroll, 2);
 
         // Select Master directly: bank_scroll stays 0 while Master is selected, detail_scroll resets!
-        app.apply_pointer_op(crate::PointerOp::SelectMixerChannel(
-            cadence_core::mixer::ChannelRef::Master,
-        ))
-        .unwrap();
+        app.apply_pointer_op(crate::PointerOp::SelectMixerRack(RackRef::Master))
+            .unwrap();
         let m_master = get_mixer(&app);
         assert_eq!(
-            m_master.channels[m_master.selected_index].role,
+            m_master.racks[m_master.selected_index].role,
             super::MixerRole::Master
         );
         assert_eq!(m_master.bank_scroll, 0);
@@ -980,17 +966,17 @@ mod tests {
 
         // Select last non-Master strip: slides bank to the right end!
         let m_before_end = get_mixer(&app);
-        let first_ch_ref = m_before_end.channels[0].channel;
-        let last_non_master_ref = m_before_end.channels[m_before_end.channels.len() - 2].channel;
-        app.apply_pointer_op(crate::PointerOp::SelectMixerChannel(last_non_master_ref))
+        let first_ref = m_before_end.racks[0].rack;
+        let last_non_master_ref = m_before_end.racks[m_before_end.racks.len() - 2].rack;
+        app.apply_pointer_op(crate::PointerOp::SelectMixerRack(last_non_master_ref))
             .unwrap();
         let m_end = get_mixer(&app);
-        let bank_len = m_end.channels.len() - 1;
+        let bank_len = m_end.racks.len() - 1;
         assert_eq!(m_end.selected_index, bank_len - 1);
         assert_eq!(m_end.bank_scroll, bank_len - 5);
 
         // Select first strip -> bank_scroll returns cleanly to 0.
-        app.apply_pointer_op(crate::PointerOp::SelectMixerChannel(first_ch_ref))
+        app.apply_pointer_op(crate::PointerOp::SelectMixerRack(first_ref))
             .unwrap();
         let m_start = get_mixer(&app);
         assert_eq!(m_start.selected_index, 0);

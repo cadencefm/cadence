@@ -6,7 +6,7 @@ use crate::devices::{
 use crate::midi::MidiDeckRow;
 use crate::{App, MidiLogEntry};
 use cadence_core::midi_map::{MidiSource, MidiTarget};
-use cadence_core::mixer::ChannelParam;
+use cadence_core::mixer::OutParam;
 use cadence_core::params::ParamAddress;
 use cadence_core::runtime::{
     default_auto_buffer_frames, AudioInputStatus, AudioSnapshot, AudioStreamStatus, CapturePhase,
@@ -237,18 +237,18 @@ impl App {
         query_time: f64,
         cache: &mut LiveParamCache,
     ) -> (Option<f32>, bool) {
-        if let ParamAddress::Channel {
-            channel,
-            param: ChannelParam::Gain,
+        if let ParamAddress::Out {
+            rack,
+            param: OutParam::Gain,
         } = address
         {
             let Some(base_norm) = self.read_param_normalized(address) else {
                 return (None, false);
             };
-            let base_gain = ChannelParam::Gain.denormalize(base_norm);
+            let base_gain = OutParam::Gain.denormalize(base_norm);
             let (eff_gain, _, is_dynamic) =
-                self.evaluate_effective_channel_gain_at(channel, base_gain, query_time);
-            return (Some(ChannelParam::Gain.normalize(eff_gain)), is_dynamic);
+                self.evaluate_effective_rack_gain_at(rack, base_gain, query_time);
+            return (Some(OutParam::Gain.normalize(eff_gain)), is_dynamic);
         }
         if let Some(live) = self.evaluate_live_param_cached(address, query_time, cache) {
             (Some(live), true)
@@ -935,8 +935,8 @@ mod tests {
     #[test]
     fn smart_macro_tiles_format_non_project_macros_with_native_parameter_units() {
         let mut app = App::new_in_memory(Project::demo(), "midi-unit.json".into()).unwrap();
-        let inst_id = app.selected_instrument.expect("selected instrument");
-        app.open_instrument(inst_id).unwrap();
+        let rack_ref = app.selected_rack();
+        app.open_rack(rack_ref).unwrap();
         let view = app.build_midi_view(&AudioSnapshot::default());
         let cutoff_tile = view
             .macros

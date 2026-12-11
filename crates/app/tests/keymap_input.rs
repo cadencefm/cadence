@@ -11,7 +11,7 @@ use cadence_app::{
     RadialTarget, SongPropRow, Workspace,
 };
 use cadence_core::material::Project;
-use cadence_core::mixer::{ChannelRef, EffectKind};
+use cadence_core::mixer::{EffectKind, RackRef, RackRole};
 use cadence_core::runtime::AudioSnapshot;
 use cadence_core::sampler::SampleLibrary;
 
@@ -89,29 +89,37 @@ fn full_scope_app() -> (tempfile::TempDir, App) {
         },
     })
     .unwrap();
-    app.apply(Action::CreateInstrument {
+    app.apply(Action::CreateRack {
         name: "ScopeKit".into(),
-        sound: SoundChoice::Template(RackTemplate::Kit),
-        channel: None,
+        role: RackRole::Voice,
+        sound: Some(SoundChoice::Template(RackTemplate::Kit)),
     })
     .unwrap();
     app.apply(Action::AddEffect {
-        channel: ChannelRef::Master,
+        rack: RackRef::Master,
         kind: "filter".into(),
     })
     .unwrap();
     app.apply(Action::AddEffect {
-        channel: ChannelRef::Master,
+        rack: RackRef::Master,
         kind: "delay".into(),
     })
     .unwrap();
-    let inst = &app.project().instruments[0];
-    let inst_id = inst.id;
-    let cutoff = InstrumentParam::parse_for_rack("cutoff", &inst.rack, true)
-        .expect("cutoff param on first demo instrument");
+    let voice_rack = app
+        .project()
+        .voice_racks()
+        .next()
+        .expect("first demo voice rack");
+    let rack_id = voice_rack.id;
+    let cutoff = InstrumentParam::parse_for_rack(
+        "cutoff",
+        voice_rack.voice.as_ref().expect("voice patch"),
+        true,
+    )
+    .expect("cutoff param on first demo voice rack");
     app.apply(Action::BindMacro {
         index: 0,
-        target: ParamAddress::from_instrument(inst_id, cutoff),
+        target: ParamAddress::from_voice(rack_id, cutoff),
         min: 0.1,
         max: 0.9,
     })
@@ -168,31 +176,23 @@ fn modeless_studio_across_all_27_scopes_leaves_unbound_motion_keys_inert() {
         .id;
     let section_instance_id = app.project().instances[0].id;
     let lane_id = app.project().lanes[0].id;
-    let inst_id = app.project().instruments[0].id;
+    let voice_rack_id = app.project().voice_racks().next().expect("voice rack").id;
     let kit_id = app
         .project()
-        .instruments
+        .racks
         .iter()
-        .find(|i| i.name == "ScopeKit")
+        .find(|r| r.name == "ScopeKit")
         .expect("ScopeKit")
         .id;
     let filter_id = app
         .project()
-        .mixer
-        .channels
-        .iter()
-        .flat_map(|c| c.inserts.iter())
-        .chain(app.project().mixer.master.inserts.iter())
+        .all_effects()
         .find(|d| matches!(d.kind, EffectKind::Filter(_)))
         .expect("filter")
         .id;
     let delay_id = app
         .project()
-        .mixer
-        .channels
-        .iter()
-        .flat_map(|c| c.inserts.iter())
-        .chain(app.project().mixer.master.inserts.iter())
+        .all_effects()
         .find(|d| matches!(d.kind, EffectKind::Delay(_)))
         .expect("delay")
         .id;
@@ -293,7 +293,7 @@ fn modeless_studio_across_all_27_scopes_leaves_unbound_motion_keys_inert() {
     assert_modeless_scope(&mut app, "Take");
 
     // 14. Sample
-    app.open_instrument(kit_id).unwrap();
+    app.open_rack(RackRef::Rack(kit_id)).unwrap();
     app.open_sample_deck_view().unwrap();
     assert_modeless_scope(&mut app, "Sample");
 
@@ -322,9 +322,9 @@ fn modeless_studio_across_all_27_scopes_leaves_unbound_motion_keys_inert() {
     app.open_lane(lane_id).unwrap();
     assert_modeless_scope(&mut app, "DetailLane");
 
-    // 21. DetailChannel
-    app.open_channel(ChannelRef::Master).unwrap();
-    assert_modeless_scope(&mut app, "DetailChannel");
+    // 21. DetailBusRack
+    app.open_rack(RackRef::Master).unwrap();
+    assert_modeless_scope(&mut app, "DetailBusRack");
 
     // 22-23. DetailEffect & DetailFilterEffect
     app.open_effect(delay_id).unwrap();
@@ -332,12 +332,12 @@ fn modeless_studio_across_all_27_scopes_leaves_unbound_motion_keys_inert() {
     app.open_effect(filter_id).unwrap();
     assert_modeless_scope(&mut app, "DetailFilterEffect");
 
-    // 24-26. DetailInstrumentPanel, DetailInstrumentPatchbay, DetailInstrumentZones
-    app.open_instrument(inst_id).unwrap();
+    // 24-26. DetailRackPanel, DetailRackPatchbay, DetailRackZones
+    app.open_rack(RackRef::Rack(voice_rack_id)).unwrap();
     for (label, tab) in [
-        ("DetailInstrumentPanel", RackTab::Panel),
-        ("DetailInstrumentPatchbay", RackTab::Patchbay),
-        ("DetailInstrumentZones", RackTab::Zones),
+        ("DetailRackPanel", RackTab::Panel),
+        ("DetailRackPatchbay", RackTab::Patchbay),
+        ("DetailRackZones", RackTab::Zones),
     ] {
         app.set_rack_tab(tab);
         assert_modeless_scope(&mut app, label);
@@ -366,7 +366,7 @@ fn direct_left_hand_decks_split_tab_cycle_and_cua_chords_dispatch_cleanly() {
     app.press_keys(["2"]).unwrap();
     assert_eq!(app.focused_canvas(), Some(Workspace::Pattern));
     app.press_keys(["3"]).unwrap();
-    assert_eq!(app.focused_deck_kind(), Some(DeckKind::Instrument));
+    assert_eq!(app.focused_deck_kind(), Some(DeckKind::Rack));
     app.press_keys(["4"]).unwrap();
     assert_eq!(app.focused_canvas(), Some(Workspace::Mixer));
     app.press_keys(["5"]).unwrap();
@@ -490,8 +490,8 @@ fn direct_left_hand_decks_split_tab_cycle_and_cua_chords_dispatch_cleanly() {
     assert_eq!(app.mode_name(), "STUDIO");
 
     // 6. `Ctrl+J` & `Ctrl+Shift+J` toggle Jam (including cancelling active PresetBrowser preview).
-    let inst_id = app.project().instruments[0].id;
-    app.open_instrument(inst_id).unwrap();
+    let voice_rack_id = app.project().voice_racks().next().unwrap().id;
+    app.open_rack(RackRef::Rack(voice_rack_id)).unwrap();
     app.open_preset_browser_view().unwrap();
     assert_eq!(app.mode_name(), "PRESETS");
     send(&mut app, KeyCode::Char('J'), cs);
@@ -583,13 +583,13 @@ fn unified_cursor_pies_q_g_t_z_v_enforce_safe_tags_petal_cap_and_crown_value_ent
     assert_eq!(app.mode_name(), "STUDIO");
     assert_eq!(app.status(), status_before);
 
-    // `G -> 4` jumps to Mixer; `Q` opens MixerChannel Pie; `=` opens inline crown ValueInput; `0` resets unity!
+    // `G -> 4` jumps to Mixer; `Q` opens MixerRack Pie; `=` opens inline crown ValueInput; `0` resets unity!
     app.press_keys(["g", "4"]).unwrap();
     assert_eq!(app.focused_canvas(), Some(Workspace::Mixer));
     app.press_keys(["q"]).unwrap();
     assert!(matches!(
         app.radial().map(|r| r.target),
-        Some(RadialTarget::MixerChannel { .. })
+        Some(RadialTarget::MixerRack { .. })
     ));
     check_ring_tree(app.radial().and_then(RadialMenuState::active_ring).unwrap());
     app.press_keys(["=", "-", "3", "Enter"]).unwrap();
@@ -742,7 +742,7 @@ fn dynamic_picker_digit_ranges_macros_slots_and_modal_sheets_work_end_to_end() {
 
     // 1. Dynamic Picker digit ranges (`1–3/Enter`, `1/Enter`, `1–4/Enter`, `1–9, 0/Enter`) via `C`.
     app.open_deck(DeckKind::Mixer).unwrap();
-    app.set_selected_channel(ChannelRef::Master);
+    app.set_selected_rack(RackRef::Master);
     app.press_keys(["c"]).unwrap();
     assert_eq!(app.mode_name(), "PICK");
     assert_eq!(
@@ -751,7 +751,7 @@ fn dynamic_picker_digit_ranges_macros_slots_and_modal_sheets_work_end_to_end() {
     );
     app.press_keys([
         KeyStep::stroke("/"),
-        KeyStep::text("Insert"),
+        KeyStep::text("Effect"),
         KeyStep::stroke("Enter"),
     ])
     .unwrap();
@@ -761,8 +761,8 @@ fn dynamic_picker_digit_ranges_macros_slots_and_modal_sheets_work_end_to_end() {
     );
     app.press_keys(["Esc", "Esc"]).unwrap();
 
-    let audio_ch = app.project().mixer.channels[0].id;
-    app.set_selected_channel(ChannelRef::Channel(audio_ch));
+    let first_rack = app.project().racks[0].id;
+    app.set_selected_rack(RackRef::Rack(first_rack));
     app.press_keys(["c"]).unwrap();
     assert_eq!(
         app.hints()[0],
@@ -770,8 +770,8 @@ fn dynamic_picker_digit_ranges_macros_slots_and_modal_sheets_work_end_to_end() {
     );
     app.press_keys(["Esc"]).unwrap();
 
-    let inst_id = app.project().instruments[0].id;
-    app.open_instrument(inst_id).unwrap();
+    let voice_rack_id = app.project().voice_racks().next().unwrap().id;
+    app.open_rack(RackRef::Rack(voice_rack_id)).unwrap();
     app.set_rack_tab(RackTab::Panel);
     app.press_keys(["c"]).unwrap();
     assert_eq!(app.mode_name(), "PICK");

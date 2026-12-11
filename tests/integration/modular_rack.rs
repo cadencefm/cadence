@@ -15,10 +15,10 @@ use cadence_core::assets::load_project_samples;
 use cadence_core::dsp::EnvMode;
 use cadence_core::macros::{MacroBinding, MacroControl};
 use cadence_core::material::{
-    parse_document_json, write_document_json, InstrumentInstance, Lane, LiveFlags, Modulation,
-    Node, NodeBody, Placement, Project, ValuePoint, ValueUnit, VERSION,
+    parse_document_json, write_document_json, Lane, LiveFlags, Modulation, Node, NodeBody,
+    Placement, Project, ValuePoint, ValueUnit, VERSION,
 };
-use cadence_core::mixer::{Channel, ChannelKind};
+use cadence_core::mixer::Rack;
 use cadence_core::music::NoteEvent;
 use cadence_core::params::{InstrumentParam, ParamAddress, ValueMode};
 use cadence_core::presets::{InstrumentPreset, PresetCatalog, INSTRUMENT_PRESET_VERSION};
@@ -48,10 +48,7 @@ fn render_single_hit(
     p.bpm = 120.0;
     p.bars = (steps.div_ceil(16) as usize).max(1);
     p.root_midi = 60;
-    p.mixer.master.strip.gain = 1.0;
-    p.mixer
-        .channels
-        .push(Channel::new(1, ChannelKind::Audio, "Voice"));
+    p.master.out.gain = 1.0;
     p.nodes.push(Node::named(
         1,
         "Hit",
@@ -62,12 +59,7 @@ fn render_single_hit(
                 .with_gate(gate_steps)],
         },
     ));
-    p.instruments.push(InstrumentInstance {
-        id: 1,
-        name: "Rack".into(),
-        rack,
-        channel: 1,
-    });
+    p.racks.push(Rack::voice(1, "Rack", rack));
     let mut lane = Lane::new(1, "Voice", 1);
     lane.placements.push(Placement::new(1, 1, 0, steps as u32));
     p.lanes.push(lane);
@@ -75,9 +67,9 @@ fn render_single_hit(
     let (report, frames) =
         render_schedule_f32(&[(0, &score)], 0, steps, bank, sample_rate).unwrap();
     assert!(
-        report.channels.iter().all(|c| !c.clipped),
+        report.racks.iter().all(|r| !r.clipped),
         "single-hit render clipped: {:?}",
-        report.channels
+        report.racks
     );
     assert!(
         frames.iter().all(|f| f[0].is_finite() && f[1].is_finite()),
@@ -948,25 +940,17 @@ fn cable_modulation_macro_binding_and_json_round_trip() {
         "acid_303 must pin Filter Env -> Filter.Cv cable"
     );
     let cable_addr = ParamAddress::Cable {
-        instrument: 1,
+        rack: 1,
         zone: 1,
         cable: 5,
     };
-    assert_eq!(cable_addr.as_instrument(), Some((1, cable_param)));
+    assert_eq!(cable_addr.as_voice(), Some((1, cable_param)));
     assert!(cable_addr.is_automatable());
 
     let mut p = Project::empty();
     p.bpm = 120.0;
     p.bars = 2;
-    p.mixer
-        .channels
-        .push(Channel::new(1, ChannelKind::Audio, "Acid"));
-    p.instruments.push(InstrumentInstance {
-        id: 1,
-        name: "Acid303".into(),
-        rack: rack.clone(),
-        channel: 1,
-    });
+    p.racks.push(Rack::voice(1, "Acid303", rack.clone()));
     p.nodes.push(Node::named(
         1,
         "Pulse",
@@ -1040,7 +1024,7 @@ fn cable_modulation_macro_binding_and_json_round_trip() {
         "compiled score must preserve ModLane targeting InstrumentParam::Cable"
     );
     let (rep_mod, _) = render_schedule_pcm(&[(0, &score_mod)], 0, 32, Vec::new(), sr).unwrap();
-    assert!(rep_mod.output.peak[0] > 0.05 && rep_mod.channels.iter().all(|c| !c.clipped));
+    assert!(rep_mod.output.peak[0] > 0.05 && rep_mod.racks.iter().all(|r| !r.clipped));
 
     // 3. InstrumentPreset JSON round-trip.
     let dir = tempfile::tempdir().unwrap();
@@ -1069,7 +1053,7 @@ fn render_kit_round_trip_emits_rack_kit_and_plays_back_with_choke_groups() {
     src.title = "Mini 909".into();
     src.bpm = 120.0;
     src.bars = 1;
-    src.mixer.master.strip.gain = 1.0;
+    src.master.out.gain = 1.0;
 
     let make_hat_rack = |decay_ms: f32| RackPatch {
         kit_name: String::new(),
@@ -1146,15 +1130,7 @@ fn render_kit_round_trip_emits_rack_kit_and_plays_back_with_choke_groups() {
     ));
     for (idx, (name, rack)) in voice_specs.into_iter().enumerate() {
         let base = (idx as u64 + 1) * 10;
-        src.mixer
-            .channels
-            .push(Channel::new(base, ChannelKind::Audio, name));
-        src.instruments.push(InstrumentInstance {
-            id: base + 1,
-            name: name.into(),
-            rack,
-            channel: base,
-        });
+        src.racks.push(Rack::voice(base + 1, name, rack));
         let mut lane = Lane::new(base + 3, name, base + 1);
         lane.placements.push(Placement::new(base + 4, 1, 0, 16));
         src.lanes.push(lane);
@@ -1262,11 +1238,7 @@ fn render_kit_round_trip_emits_rack_kit_and_plays_back_with_choke_groups() {
         let mut kit_proj = Project::empty();
         kit_proj.bpm = 120.0;
         kit_proj.bars = 1;
-        kit_proj.mixer.master.strip.gain = 1.0;
-        kit_proj
-            .mixer
-            .channels
-            .push(Channel::new(1, ChannelKind::Audio, "Kit"));
+        kit_proj.master.out.gain = 1.0;
         // Make kit sample paths relative to `dir.path()` for clean Project validation!
         let mut patch = discovered.patch.clone();
         for (_, _, smp) in patch.sampler_modules_mut() {
@@ -1275,12 +1247,7 @@ fn render_kit_round_trip_emits_rack_kit_and_plays_back_with_choke_groups() {
                 smp.path = Some(format!("rendered-kit/{name}"));
             }
         }
-        kit_proj.instruments.push(InstrumentInstance {
-            id: 1,
-            name: "Mini909".into(),
-            rack: patch,
-            channel: 1,
-        });
+        kit_proj.racks.push(Rack::voice(1, "Mini909", patch));
         let mut events = vec![NoteEvent::midi(0, drum_midi::OH)
             .with_velocity(0.9)
             .with_gate(1.0)];
@@ -1339,16 +1306,8 @@ fn render_kit_round_trip_emits_rack_kit_and_plays_back_with_choke_groups() {
         let mut p = Project::empty();
         p.bpm = 120.0;
         p.bars = 1;
-        p.mixer.master.strip.gain = 1.0;
-        p.mixer
-            .channels
-            .push(Channel::new(1, ChannelKind::Audio, "Kit"));
-        p.instruments.push(InstrumentInstance {
-            id: 1,
-            name: "Kit".into(),
-            rack: patch,
-            channel: 1,
-        });
+        p.master.out.gain = 1.0;
+        p.racks.push(Rack::voice(1, "Kit", patch));
         p.nodes.push(Node::named(
             1,
             "BD",
@@ -1603,20 +1562,13 @@ fn rack_resonator_string_and_nonlinear_plate_roundtrip_and_render() {
 
     // Project JSON roundtrip preserves Resonator params cleanly.
     let mut proj = Project::empty();
-    proj.mixer
-        .channels
-        .push(Channel::new(1, ChannelKind::Audio, "Cymbal"));
-    proj.instruments.push(InstrumentInstance {
-        id: 1,
-        name: "PlateCymbal".into(),
-        rack: plate_rack.clone(),
-        channel: 1,
-    });
+    proj.racks
+        .push(Rack::voice(1, "PlateCymbal", plate_rack.clone()));
     let mut json = Vec::new();
     write_document_json(&mut json, &proj, &LiveFlags::default()).unwrap();
     let (reloaded, _) = parse_document_json(&json).unwrap();
     assert_eq!(reloaded.version, VERSION);
-    assert_eq!(reloaded.instruments[0].rack, plate_rack);
+    assert_eq!(reloaded.racks[0].voice_patch(), Some(&plate_rack));
 }
 
 #[test]

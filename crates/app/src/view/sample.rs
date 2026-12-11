@@ -86,10 +86,10 @@ pub struct SampleSliceView {
 
 #[derive(Clone, Debug)]
 pub struct SampleDeckView {
-    pub instrument_id: Id,
+    pub rack_id: Id,
     pub zone_id: u16,
     pub module_id: u16,
-    pub instrument_name: String,
+    pub rack_name: String,
     pub zone_name: String,
     pub module_name: String,
     pub sample_path: Option<String>,
@@ -246,48 +246,46 @@ impl App {
 
     pub(super) fn build_sample_deck_view(
         &self,
-        instrument_id: Id,
+        rack_id: Id,
         zone_id: u16,
         module_id: u16,
         snapshot: &AudioSnapshot,
     ) -> SampleDeckView {
-        let inst = self.instrument(instrument_id);
-        let zone = inst.and_then(|i| i.rack.zone(zone_id));
+        let rack = self.rack(rack_id);
+        let zone = rack.and_then(|r| r.voice.as_ref()?.zone(zone_id));
         let module = zone.and_then(|z| z.module(module_id));
         let smp = module.and_then(|m| match &m.kind {
             ModuleKind::Sampler(s) => Some(s),
             _ => None,
         });
 
-        let instrument_name = inst.map_or_else(|| "Sampler".into(), |i| i.name.clone());
+        let rack_name = rack.map_or_else(|| "Sampler".into(), |r| r.name.clone());
         let zone_name = zone.map_or_else(|| "Zone".into(), |z| z.name.clone());
         let module_name = module.map_or_else(|| "Sampler".into(), |m| m.name.clone());
         let sample_path = smp.and_then(|s| s.path.clone());
         let query_step = self.live_query_time(snapshot).max(0.0).floor() as u64;
         let bpm = self.project().tempo_at(query_step, self.live.live_values());
         let steps_per_bar = self.project().time_signature_at(query_step).steps_per_bar() as u8;
-        let sample = self.loaded_sample_for(instrument_id, zone_id, module_id);
+        let sample = self.loaded_sample_for(rack_id, zone_id, module_id);
 
         let load_error = sample_path.as_deref().and_then(|locator| {
             self.assets
                 .issues
                 .iter()
-                .find(|iss| {
-                    iss.instrument_id == instrument_id && iss.path.as_deref() == Some(locator)
-                })
+                .find(|iss| iss.rack_id == rack_id && iss.path.as_deref() == Some(locator))
                 .map(|iss| iss.message.clone())
         });
 
-        let default_target_label = format!("{instrument_name} › {zone_name}");
+        let default_target_label = format!("{rack_name} › {zone_name}");
         let record_monitor =
             self.build_sample_record_monitor(snapshot, &default_target_label, sample.is_some());
 
         let Some(smp) = smp else {
             return SampleDeckView {
-                instrument_id,
+                rack_id,
                 zone_id,
                 module_id,
-                instrument_name,
+                rack_name,
                 zone_name,
                 module_name,
                 sample_path,
@@ -340,10 +338,10 @@ impl App {
                 .unwrap_or("No sample loaded")
                 .to_string();
             return SampleDeckView {
-                instrument_id,
+                rack_id,
                 zone_id,
                 module_id,
-                instrument_name,
+                rack_name,
                 zone_name,
                 module_name,
                 is_wav_file: is_wav_locator(sample_path.as_deref()),
@@ -388,7 +386,7 @@ impl App {
             };
         };
 
-        let target = (instrument_id, zone_id, module_id);
+        let target = (rack_id, zone_id, module_id);
         let total_frames = sample.frames;
         let (sample_start, sample_end) = effective_sampler_bounds(smp, total_frames);
         let loop_start = smp.loop_start.min(total_frames.saturating_sub(1));
@@ -535,10 +533,10 @@ impl App {
                         || current_meta.loop_end != disk_meta.loop_end)));
 
         SampleDeckView {
-            instrument_id,
+            rack_id,
             zone_id,
             module_id,
-            instrument_name,
+            rack_name,
             zone_name,
             module_name,
             sample_path,

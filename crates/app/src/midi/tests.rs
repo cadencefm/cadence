@@ -6,9 +6,9 @@ use cadence_core::runtime::MidiMessage;
 #[test]
 fn midi_learn_soft_pickup_and_unlearn_work_end_to_end() {
     let mut app = App::new_in_memory(Project::demo(), PathBuf::from("test.json")).unwrap();
-    let inst_id = app.project().instruments[0].id;
-    app.open_instrument(inst_id).unwrap();
-    // Focus Cutoff or first parameter on the Instrument Rack deck.
+    let rack_id = app.project().voice_racks().next().unwrap().id;
+    app.open_rack(RackRef::Rack(rack_id)).unwrap();
+    // Focus Cutoff or first parameter on the Sound Rack deck.
     app.control_cursor = 0;
     let target_addr = match app.control_descriptors()[0].target {
         ControlTarget::Param(addr) => addr,
@@ -216,27 +216,27 @@ fn live_midi_note_recording_step_entry_and_polyphonic_chord_stacking() {
 }
 
 #[test]
-fn midi_cc_channel_gain_uses_headroom_taper_live_and_level_scale_when_recording() {
+fn midi_cc_rack_out_gain_uses_headroom_taper_live_and_level_scale_when_recording() {
     use cadence_core::dsp::{norm_to_channel_gain, MAX_CHANNEL_GAIN};
     use cadence_core::midi_map::{MidiMapping, MidiSource, MidiValueMode};
-    use cadence_core::mixer::{ChannelParam, ChannelRef};
+    use cadence_core::mixer::{OutParam, RackRef};
 
     let mut app = App::new_in_memory(Project::demo(), PathBuf::from("test.json")).unwrap();
-    let ch_id = app.project().mixer.channels[0].id;
-    let ch_ref = ChannelRef::Channel(ch_id);
+    let rack_id = app.project().racks[0].id;
+    let rack_ref = RackRef::Rack(rack_id);
     app.config.midi_pickup = false;
     app.config.midi_mappings.push(MidiMapping {
         id: 501,
-        label: "Ch0 Fader".into(),
+        label: "Rack0 Fader".into(),
         source: MidiSource::Cc {
             channel: None,
             cc: 7,
         },
         mode: MidiValueMode::Absolute,
         target: MidiTarget::Param {
-            address: ParamAddress::Channel {
-                channel: ch_ref,
-                param: ChannelParam::Gain,
+            address: ParamAddress::Out {
+                rack: rack_ref,
+                param: OutParam::Gain,
             },
         },
         min: 0.0,
@@ -253,7 +253,7 @@ fn midi_cc_channel_gain_uses_headroom_taper_live_and_level_scale_when_recording(
             value: 127,
         })
         .unwrap();
-    assert!((app.channel(ch_id).unwrap().strip.gain - MAX_CHANNEL_GAIN).abs() < 1e-5);
+    assert!((app.rack(rack_id).unwrap().out.gain - MAX_CHANNEL_GAIN).abs() < 1e-5);
     assert!(out_max.midi_feedback.iter().any(|f| matches!(
         f,
         MidiFeedback::Display { line2, .. } if line2 == "+6.0 dB"
@@ -267,9 +267,9 @@ fn midi_cc_channel_gain_uses_headroom_taper_live_and_level_scale_when_recording(
         value: 95,
     })
     .unwrap();
-    assert!((app.channel(ch_id).unwrap().strip.gain - expected_mid).abs() < 1e-5);
+    assert!((app.rack(rack_id).unwrap().out.gain - expected_mid).abs() < 1e-5);
 
-    // 3. Armed & playing live CC recording preserves the user's base strip.gain trim, records 0..1 scale, and displays %.
+    // 3. Armed & playing live CC recording preserves the user's base out.gain trim, records 0..1 scale, and displays %.
     app.apply(Action::Play { playing: true }).unwrap();
     app.toggle_midi_record();
     let out_rec = app
@@ -280,8 +280,8 @@ fn midi_cc_channel_gain_uses_headroom_taper_live_and_level_scale_when_recording(
         })
         .unwrap();
     assert!(
-        (app.channel(ch_id).unwrap().strip.gain - expected_mid).abs() < 1e-5,
-        "Channel Gain CC recording must preserve base fader trim instead of clobbering to 1.0"
+        (app.rack(rack_id).unwrap().out.gain - expected_mid).abs() < 1e-5,
+        "Rack Out Gain CC recording must preserve base fader trim instead of clobbering to 1.0"
     );
     assert!(out_rec.midi_feedback.iter().any(|f| matches!(
         f,
@@ -297,13 +297,13 @@ fn a_knob_on_a_driven_macro_rides_it_and_recording_writes_the_curve_instead() {
     let mut app = App::new_in_memory(Project::demo(), PathBuf::from("test.json")).unwrap();
     let saw = app
         .project()
-        .instruments
-        .iter()
-        .find(|i| i.name == "Saw")
-        .expect("demo Saw instrument");
+        .voice_racks()
+        .find(|r| r.name == "Saw")
+        .expect("demo Saw rack");
     let saw_id = saw.id;
-    let zone_id = saw.rack.zones[0].id;
-    let filter_mod_id = saw.rack.zones[0]
+    let patch = saw.voice.as_ref().expect("Saw voice");
+    let zone_id = patch.zones[0].id;
+    let filter_mod_id = patch.zones[0]
         .modules
         .iter()
         .find(|m| matches!(m.kind, ModuleKind::Filter(_)))
@@ -312,7 +312,7 @@ fn a_knob_on_a_driven_macro_rides_it_and_recording_writes_the_curve_instead() {
     app.apply(Action::BindMacro {
         index: 0,
         target: ParamAddress::Module {
-            instrument: saw_id,
+            rack: saw_id,
             zone: zone_id,
             module: filter_mod_id,
             param: ModuleParam::Cutoff,
@@ -459,41 +459,41 @@ fn midi_note_recording_supports_variation_and_surfaces_errors_on_non_note_nodes(
 }
 
 #[test]
-fn midi_feedback_learn_and_add_mapping_cover_all_param_families_and_missing_channel() {
+fn midi_feedback_learn_and_add_mapping_cover_all_param_families_and_missing_rack() {
     use cadence_core::rack::{ModuleKind, ZoneParam};
 
     let mut app = App::new_in_memory(Project::demo(), PathBuf::from("midi-families.json")).unwrap();
 
-    // 1. Missing ChannelRef::Channel(id) in Mixer must not fall back to Master inserts.
+    // 1. Missing RackRef::Rack(id) in Mixer must not fall back to Master chain FX.
     app.apply(Action::AddEffect {
-        channel: ChannelRef::Master,
+        rack: RackRef::Master,
         kind: "delay".into(),
     })
     .unwrap();
     app.show_workspace(Workspace::Mixer);
-    app.selected_channel = ChannelRef::Channel(999_999);
+    app.selected_rack = RackRef::Rack(999_999);
     let targets = app.focused_macro_targets();
     assert!(
         !targets
             .iter()
             .any(|(_, addr)| matches!(addr, ParamAddress::Effect { .. })),
-        "missing channel must never inherit Master inserts: {targets:?}"
+        "missing rack must never inherit Master chain FX: {targets:?}"
     );
 
     // 2. Discrete ZoneParam pins are skipped as continuous Smart Macro targets.
-    let inst_id = app.project().instruments[0].id;
-    let zone_id = app.project().instruments[0].rack.zones[0].id;
-    let mut rack = app.project().instruments[0].rack.clone();
-    rack.panel_pins.insert(
+    let rack_id = app.project().voice_racks().next().unwrap().id;
+    let mut voice = app.voice_patch(rack_id).unwrap().clone();
+    let zone_id = voice.zones[0].id;
+    voice.panel_pins.insert(
         0,
         cadence_core::rack::PanelPin::zone(zone_id, ZoneParam::RootMidi, "Root"),
     );
     app.apply(Action::Edit {
-        edit: Edit::UpdateRackPatch { id: inst_id, rack },
+        edit: Edit::UpdateRackVoice { id: rack_id, voice },
     })
     .unwrap();
     app.show_workspace(Workspace::Arrange);
-    app.selected_instrument = Some(inst_id);
+    app.selected_rack = RackRef::Rack(rack_id);
     let macro_targets = app.focused_macro_targets();
     assert!(
         !macro_targets.iter().any(|(_, a)| matches!(
@@ -507,15 +507,15 @@ fn midi_feedback_learn_and_add_mapping_cover_all_param_families_and_missing_chan
     );
 
     // 3. 1-key MIDI Learn covers Patchbay Cable, Pattern Node, and SongProperties Song targets.
-    app.open_instrument(inst_id).unwrap();
+    app.open_rack(RackRef::Rack(rack_id)).unwrap();
     app.rack_ui.tab = RackTab::Patchbay;
-    let cable_id = app.instrument(inst_id).unwrap().rack.zones[0].cables[0].id;
+    let cable_id = app.voice_patch(rack_id).unwrap().zones[0].cables[0].id;
     app.rack_ui.patchbay_cable_id = Some(cable_id);
     assert_eq!(
         app.learn_target_from_focus().map(|(t, _)| t),
         Some(MidiTarget::Param {
             address: ParamAddress::Cable {
-                instrument: inst_id,
+                rack: rack_id,
                 zone: zone_id,
                 cable: cable_id,
             }
@@ -595,7 +595,7 @@ fn midi_feedback_learn_and_add_mapping_cover_all_param_families_and_missing_chan
     assert!(has(|t| matches!(
         t,
         MidiTarget::Param {
-            address: ParamAddress::Channel { .. }
+            address: ParamAddress::Out { .. }
         }
     )));
     assert!(has(|t| matches!(
@@ -639,24 +639,24 @@ fn focused_macro_targets_covers_detail_section_and_mixer_sends() {
     // 1. Detail::Section exposes Section Conductor slots and Section/Instance value pins.
     let inst = app.project().instances[0].clone();
     let sec_id = inst.section;
-    let ch0 = ChannelRef::Channel(app.project().mixer.channels[0].id);
-    let ch0_gain = ParamAddress::Channel {
-        channel: ch0,
-        param: ChannelParam::Gain,
+    let r0 = RackRef::Rack(app.project().racks[0].id);
+    let r0_gain = ParamAddress::Out {
+        rack: r0,
+        param: OutParam::Gain,
     };
-    let ch0_pan = ParamAddress::Channel {
-        channel: ch0,
-        param: ChannelParam::Pan,
+    let r0_pan = ParamAddress::Out {
+        rack: r0,
+        param: OutParam::Pan,
     };
     app.apply(Action::SetSectionValue {
         section: sec_id,
-        address: ch0_gain,
+        address: r0_gain,
         value: Some(0.8),
     })
     .unwrap();
     app.apply(Action::SetInstanceValue {
         instance: inst.id,
-        address: ch0_pan,
+        address: r0_pan,
         value: Some(-0.25),
     })
     .unwrap();
@@ -673,39 +673,38 @@ fn focused_macro_targets_covers_detail_section_and_mixer_sends() {
         "Detail::Section must expose section conductor targets: {sec_targets:?}"
     );
     assert!(
-        sec_targets.iter().any(|(_, a)| *a == ch0_gain),
+        sec_targets.iter().any(|(_, a)| *a == r0_gain),
         "Detail::Section must expose section value pin targets: {sec_targets:?}"
     );
     assert!(
-        sec_targets.iter().any(|(_, a)| *a == ch0_pan),
+        sec_targets.iter().any(|(_, a)| *a == r0_pan),
         "Detail::Section must expose instance value pin targets: {sec_targets:?}"
     );
 
-    // 2. Mixer focus exposes ParamAddress::Send alongside Gain and Pan for channels with sends.
+    // 2. Mixer focus exposes ParamAddress::Send alongside Gain and Pan for racks with sends.
     let ret_id = app
         .project()
-        .mixer
-        .channels
+        .racks
         .iter()
-        .find(|c| c.kind == cadence_core::mixer::ChannelKind::Return)
-        .expect("demo Return channel")
+        .find(|r| r.role == cadence_core::mixer::RackRole::Return)
+        .expect("demo Return rack")
         .id;
-    let src_id = app.project().mixer.channels[0].id;
-    app.apply(Action::SetChannelSend {
-        channel: src_id,
+    let src_id = app.project().racks[0].id;
+    app.apply(Action::SetRackSend {
+        rack: src_id,
         target: ret_id,
         amount: Some(0.45),
     })
     .unwrap();
     app.show_workspace(Workspace::Mixer);
-    app.selected_channel = ChannelRef::Channel(src_id);
+    app.selected_rack = RackRef::Rack(src_id);
     let mix_targets = app.focused_macro_targets();
     assert!(
         mix_targets.iter().any(|(_, a)| *a
             == ParamAddress::Send {
-                channel: ChannelRef::Channel(src_id),
+                rack: RackRef::Rack(src_id),
                 target: ret_id,
             }),
-        "Mixer focus must include channel send targets: {mix_targets:?}"
+        "Mixer focus must include rack send targets: {mix_targets:?}"
     );
 }

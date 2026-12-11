@@ -583,9 +583,9 @@ impl AudioTapHandle {
 /// state if a snapshot read hits transient RT contention across all retries.
 struct SnapshotCache {
     track_count: usize,
-    track_ids: [u64; MAX_INSTRUMENTS],
+    track_ids: [u64; MAX_VOICE_RACKS],
     track_waveforms: Vec<Vec<f32>>,
-    channel_meters: Vec<ChannelMeter>,
+    rack_meters: Vec<RackMeter>,
     effect_meters: [EffectMeter; MAX_EFFECT_DEVICES],
     effect_meter_count: usize,
     rack_activity: RackActivityTelemetry,
@@ -595,9 +595,9 @@ impl Default for SnapshotCache {
     fn default() -> Self {
         Self {
             track_count: 0,
-            track_ids: [0; MAX_INSTRUMENTS],
+            track_ids: [0; MAX_VOICE_RACKS],
             track_waveforms: Vec::new(),
-            channel_meters: Vec::new(),
+            rack_meters: Vec::new(),
             effect_meters: [EffectMeter::default(); MAX_EFFECT_DEVICES],
             effect_meter_count: 0,
             rack_activity: RackActivityTelemetry::default(),
@@ -1179,16 +1179,16 @@ impl AudioRuntime {
         self.publish_audition(AuditionKind::Stop);
     }
 
-    fn instrument_index(&self, id: u64) -> Option<usize> {
+    fn voice_rack_slot(&self, id: u64) -> Option<usize> {
         (0..self
             .shared
             .input_track_count
             .load(Ordering::Acquire)
-            .min(MAX_INSTRUMENTS))
+            .min(MAX_VOICE_RACKS))
             .find(|&i| self.shared.input_track_id(i) == Some(id))
     }
-    pub fn audition_instrument(&self, id: u64, midi: u8, velocity: f32) -> bool {
-        let Some(index) = self.instrument_index(id) else {
+    pub fn audition_rack(&self, id: u64, midi: u8, velocity: f32) -> bool {
+        let Some(index) = self.voice_rack_slot(id) else {
             return false;
         };
         if !velocity.is_finite() || midi > 127 || !self.shared.alive.load(Ordering::Acquire) {
@@ -1198,7 +1198,7 @@ impl AudioRuntime {
         let packed = 1 | ((index as u64) << 3) | ((midi as u64) << 11) | (vel << 18);
         self.shared.push_audition_event(packed, id)
     }
-    pub fn live_note_on_instrument(
+    pub fn live_note_on_rack(
         &self,
         id: u64,
         midi: u8,
@@ -1206,7 +1206,7 @@ impl AudioRuntime {
         sustain: bool,
         source_lane: Option<u64>,
     ) -> bool {
-        let Some(index) = self.instrument_index(id) else {
+        let Some(index) = self.voice_rack_slot(id) else {
             return false;
         };
         if !velocity.is_finite() || midi > 127 {
@@ -1233,12 +1233,12 @@ impl AudioRuntime {
         }
         accepted
     }
-    pub fn live_note_off_instrument(&self, id: u64, midi: u8) -> bool {
+    pub fn live_note_off_rack(&self, id: u64, midi: u8) -> bool {
         if midi > 127 {
             return false;
         }
         let key = usize::from(midi);
-        if let Some(index) = (0..MAX_INSTRUMENTS).find(|&i| {
+        if let Some(index) = (0..MAX_VOICE_RACKS).find(|&i| {
             self.shared.note_owned[i][key].load(Ordering::Acquire)
                 && self.shared.note_owners[i][key].load(Ordering::Relaxed) == id
         }) {
@@ -1284,9 +1284,9 @@ impl AudioRuntime {
         const SEQLOCK_RETRIES: usize = 8;
         let mut scope_ok = false;
         let mut track_count = 0usize;
-        let mut track_ids = [0u64; MAX_INSTRUMENTS];
+        let mut track_ids = [0u64; MAX_VOICE_RACKS];
         let mut track_waveforms: Vec<Vec<f32>> = Vec::new();
-        let mut scratch_ids = [0u64; MAX_INSTRUMENTS];
+        let mut scratch_ids = [0u64; MAX_VOICE_RACKS];
         let mut scratch_waves: Vec<Vec<f32>> = Vec::new();
         for _ in 0..SEQLOCK_RETRIES {
             let gen1 = self.shared.output.scope_generation.load(Ordering::Acquire);
@@ -1299,7 +1299,7 @@ impl AudioRuntime {
                 .output
                 .track_count
                 .load(Ordering::Acquire)
-                .min(MAX_INSTRUMENTS);
+                .min(MAX_VOICE_RACKS);
             let end = self.shared.output.track_wave_write.load(Ordering::Acquire);
             for (i, slot) in scratch_ids.iter_mut().enumerate() {
                 *slot = self.shared.track_ids[i].load(Ordering::Relaxed);
@@ -1323,8 +1323,8 @@ impl AudioRuntime {
         }
 
         let mut meter_ok = false;
-        let mut channel_meters = Vec::new();
-        let mut scratch_channel_meters = Vec::with_capacity(MAX_CHANNELS);
+        let mut rack_meters = Vec::new();
+        let mut scratch_rack_meters = Vec::with_capacity(MAX_RACK_SLOTS);
         let mut effect_meters = [EffectMeter::default(); MAX_EFFECT_DEVICES];
         let mut effect_meter_count = 0usize;
         let mut rack_activity = RackActivityTelemetry::default();
@@ -1338,12 +1338,12 @@ impl AudioRuntime {
                 std::hint::spin_loop();
                 continue;
             }
-            scratch_channel_meters.clear();
-            scratch_channel_meters.extend(
+            scratch_rack_meters.clear();
+            scratch_rack_meters.extend(
                 self.shared
                     .mixer_meters
                     .iter()
-                    .filter_map(SharedChannelMeter::read),
+                    .filter_map(SharedRackMeter::read),
             );
             let mut em = [EffectMeter::default(); MAX_EFFECT_DEVICES];
             let mut em_count = 0usize;
@@ -1363,7 +1363,7 @@ impl AudioRuntime {
                 .mixer_meter_generation
                 .load(Ordering::Relaxed);
             if gen1 == gen2 {
-                channel_meters = scratch_channel_meters;
+                rack_meters = scratch_rack_meters;
                 effect_meters = em;
                 effect_meter_count = em_count;
                 rack_activity = ra;
@@ -1387,12 +1387,12 @@ impl AudioRuntime {
                 track_waveforms = cache.track_waveforms.clone();
             }
             if meter_ok {
-                cache.channel_meters.clone_from(&channel_meters);
+                cache.rack_meters.clone_from(&rack_meters);
                 cache.effect_meters = effect_meters;
                 cache.effect_meter_count = effect_meter_count;
                 cache.rack_activity = rack_activity;
             } else {
-                channel_meters = cache.channel_meters.clone();
+                rack_meters = cache.rack_meters.clone();
                 effect_meters = cache.effect_meters;
                 effect_meter_count = cache.effect_meter_count;
                 rack_activity = cache.rack_activity;
@@ -1406,7 +1406,7 @@ impl AudioRuntime {
         let audition_active = self.shared.audition_pending() || self.shared.audition_active();
         let audition_generation = self.shared.audition_generation();
         AudioSnapshot {
-            channel_meters,
+            rack_meters,
             effect_meters,
             effect_meter_count,
             rack_activity,
@@ -1434,8 +1434,8 @@ impl AudioRuntime {
     }
 
     /// Reset peak holds/overload latches without editing the musical project.
-    pub fn clear_mixer_meters(&self, channel: Option<ChannelRef>) {
-        let Some(channel) = channel else {
+    pub fn clear_mixer_meters(&self, rack: Option<RackRef>) {
+        let Some(rack) = rack else {
             self.shared.clear_all_meters.store(true, Ordering::Release);
             self.shared
                 .input
@@ -1444,9 +1444,9 @@ impl AudioRuntime {
             self.shared.input.clipped.store(false, Ordering::Relaxed);
             return;
         };
-        let (kind, id) = match channel {
-            ChannelRef::Master => (0, 0),
-            ChannelRef::Channel(id) => (2, id),
+        let (kind, id) = match rack {
+            RackRef::Master => (0, 0),
+            RackRef::Rack(id) => (2, id),
         };
         if !self.shared.push_event_for_id(4 | (kind << 3), id) {
             // Meter resets are harmless session state; queue pressure must not
@@ -2228,8 +2228,8 @@ where
 #[cfg(test)]
 mod effect_meter_tests {
     use super::*;
-    use cadence_core::material::{InstrumentInstance, Lane, Node, NodeBody, Placement, Project};
-    use cadence_core::mixer::{Channel, ChannelKind, CompressorPatch, EffectDevice, EffectKind};
+    use cadence_core::material::{Lane, Node, NodeBody, Placement, Project};
+    use cadence_core::mixer::{CompressorPatch, EffectDevice, EffectKind, Rack};
     use cadence_core::music::{EndRule, NoteEvent};
     use cadence_core::rack::{ModuleKind, RackPatch};
 
@@ -2239,9 +2239,9 @@ mod effect_meter_tests {
         p.bpm = 120.0;
         p.bars = 2;
         p.end = EndRule::Loop;
-        p.mixer.master.strip.gain = 1.0;
+        p.master.out.gain = 1.0;
         let comp_id = 42_u64;
-        p.mixer.master.inserts.push(EffectDevice {
+        p.master.chain.push(EffectDevice {
             id: comp_id,
             name: "Master Comp".into(),
             bypassed: false,
@@ -2254,9 +2254,6 @@ mod effect_meter_tests {
                 mix: 1.0,
             }),
         });
-        p.mixer
-            .channels
-            .push(Channel::new(1, ChannelKind::Audio, "Lead"));
         let events: Vec<NoteEvent> = (0..16u32)
             .map(|step| NoteEvent::degree(step, 1).with_velocity(1.0).with_gate(0.9))
             .collect();
@@ -2275,12 +2272,7 @@ mod effect_meter_tests {
                 env.sustain = 1.0;
             }
         }
-        p.instruments.push(InstrumentInstance {
-            id: 1,
-            name: "Lead".into(),
-            rack,
-            channel: 1,
-        });
+        p.racks.push(Rack::voice(1, "Lead", rack));
         let mut lane = Lane::new(1, "Lead", 1);
         lane.placements.push(Placement::new(1, 1, 0, 32));
         p.lanes.push(lane);
@@ -2313,7 +2305,7 @@ mod effect_meter_tests {
         );
 
         // Bypassing the compressor resets its live GR and GR hold readouts to 0.0 dB.
-        p.mixer.master.inserts[0].bypassed = true;
+        p.master.chain[0].bypassed = true;
         rt.replace_project(p.compile().unwrap()).unwrap();
         let deadline = Instant::now() + Duration::from_secs(3);
         let mut bypassed_gr = observed_gr;

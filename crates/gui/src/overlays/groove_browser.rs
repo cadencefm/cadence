@@ -14,7 +14,7 @@ pub(super) fn draw_groove_browser(
 ) {
     let title = format!(
         "FILTER GROOVES  ·  {}  [{}]",
-        view.device_name, view.channel_name
+        view.device_name, view.rack_name
     );
     let count_text = format!("{}/{} Grooves", view.items.len(), view.total_count);
     let empty_message = if view.query.is_empty() {

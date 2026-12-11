@@ -1035,13 +1035,15 @@ pub(super) fn dispatch_left_click(
             }
             HitTarget::Rack(RackHit::PatchbayCable { cable_id }) => {
                 let _ = select_hit_entity(target, bounds, pos, mods, frame, app, outcome, redraw);
-                if let Some(inst) = find_instrument_view_for_tile(frame, tile) {
-                    if let InstrumentVisualView::Rack(r) = &inst.visual {
+                if let Some(inst) = find_rack_view_for_tile(frame, tile) {
+                    if let (Some(rack_id), RackLensVisualView::Voice(r)) =
+                        (inst.rack_ref.id(), &inst.visual)
+                    {
                         apply_op(
                             app,
                             PointerOp::OpenParamValueInput {
                                 address: ParamAddress::Cable {
-                                    instrument: inst.id,
+                                    rack: rack_id,
                                     zone: r.active_zone_id,
                                     cable: cable_id,
                                 },
@@ -1066,57 +1068,61 @@ pub(super) fn dispatch_left_click(
                 }
             }
             HitTarget::Rack(RackHit::FilterHandle { module_id }) => {
-                if let Some(inst) = find_instrument_view_for_tile(frame, tile) {
-                    if let Some((zone, module)) = resolve_rack_module_id(
-                        inst,
-                        module_id,
-                        ModuleKindTag::Filter,
-                        ModuleParam::Cutoff,
-                    ) {
-                        apply_op(
-                            app,
-                            PointerOp::OpenParamValueInput {
-                                address: ParamAddress::Module {
-                                    instrument: inst.id,
-                                    zone,
-                                    module,
-                                    param: ModuleParam::Cutoff,
+                if let Some(inst) = find_rack_view_for_tile(frame, tile) {
+                    if let Some(rack_id) = inst.rack_ref.id() {
+                        if let Some((zone, module)) = resolve_rack_module_id(
+                            inst,
+                            module_id,
+                            ModuleKindTag::Filter,
+                            ModuleParam::Cutoff,
+                        ) {
+                            apply_op(
+                                app,
+                                PointerOp::OpenParamValueInput {
+                                    address: ParamAddress::Module {
+                                        rack: rack_id,
+                                        zone,
+                                        module,
+                                        param: ModuleParam::Cutoff,
+                                    },
                                 },
-                            },
-                            outcome,
-                            redraw,
-                        );
-                        return;
+                                outcome,
+                                redraw,
+                            );
+                            return;
+                        }
                     }
                 }
             }
             HitTarget::Rack(RackHit::EnvPoint { module_id, stage }) => {
-                if let Some(inst) = find_instrument_view_for_tile(frame, tile) {
-                    if let Some((zone, module)) = resolve_rack_module_id(
-                        inst,
-                        module_id,
-                        ModuleKindTag::Env,
-                        ModuleParam::Attack,
-                    ) {
-                        let param = match stage {
-                            0 | 1 => ModuleParam::Attack,
-                            2 => ModuleParam::Decay,
-                            _ => ModuleParam::Release,
-                        };
-                        apply_op(
-                            app,
-                            PointerOp::OpenParamValueInput {
-                                address: ParamAddress::Module {
-                                    instrument: inst.id,
-                                    zone,
-                                    module,
-                                    param,
+                if let Some(inst) = find_rack_view_for_tile(frame, tile) {
+                    if let Some(rack_id) = inst.rack_ref.id() {
+                        if let Some((zone, module)) = resolve_rack_module_id(
+                            inst,
+                            module_id,
+                            ModuleKindTag::Env,
+                            ModuleParam::Attack,
+                        ) {
+                            let param = match stage {
+                                0 | 1 => ModuleParam::Attack,
+                                2 => ModuleParam::Decay,
+                                _ => ModuleParam::Release,
+                            };
+                            apply_op(
+                                app,
+                                PointerOp::OpenParamValueInput {
+                                    address: ParamAddress::Module {
+                                        rack: rack_id,
+                                        zone,
+                                        module,
+                                        param,
+                                    },
                                 },
-                            },
-                            outcome,
-                            redraw,
-                        );
-                        return;
+                                outcome,
+                                redraw,
+                            );
+                            return;
+                        }
                     }
                 }
             }
@@ -1154,14 +1160,18 @@ pub(super) fn dispatch_left_click(
                     return;
                 }
             }
-            HitTarget::Mixer(MixerHit::Fader(ch)) => {
+            HitTarget::Mixer(MixerHit::Strip(rack)) => {
+                apply_op(app, PointerOp::OpenRack(rack), outcome, redraw);
+                return;
+            }
+            HitTarget::Mixer(MixerHit::Fader(rack)) => {
                 let _ = select_hit_entity(target, bounds, pos, mods, frame, app, outcome, redraw);
                 apply_op(
                     app,
                     PointerOp::OpenParamValueInput {
-                        address: ParamAddress::Channel {
-                            channel: ch,
-                            param: ChannelParam::Gain,
+                        address: ParamAddress::Out {
+                            rack,
+                            param: OutParam::Gain,
                         },
                     },
                     outcome,
@@ -1169,14 +1179,14 @@ pub(super) fn dispatch_left_click(
                 );
                 return;
             }
-            HitTarget::Mixer(MixerHit::Pan(ch)) => {
+            HitTarget::Mixer(MixerHit::Pan(rack)) => {
                 let _ = select_hit_entity(target, bounds, pos, mods, frame, app, outcome, redraw);
                 apply_op(
                     app,
                     PointerOp::OpenParamValueInput {
-                        address: ParamAddress::Channel {
-                            channel: ch,
-                            param: ChannelParam::Pan,
+                        address: ParamAddress::Out {
+                            rack,
+                            param: OutParam::Pan,
                         },
                     },
                     outcome,
@@ -1185,13 +1195,13 @@ pub(super) fn dispatch_left_click(
                 return;
             }
             HitTarget::Mixer(MixerHit::DetailRow {
-                channel,
+                rack,
                 slot: MixerSlot::Insert(idx),
             }) => {
                 let _ = select_hit_entity(target, bounds, pos, mods, frame, app, outcome, redraw);
                 apply_op(
                     app,
-                    PointerOp::OpenChannelInsert { channel, slot: idx },
+                    PointerOp::OpenRackEffect { rack, slot: idx },
                     outcome,
                     redraw,
                 );
@@ -1782,8 +1792,24 @@ pub(super) fn dispatch_left_click(
         HitTarget::Rack(RackHit::KitZoneCard(idx)) => {
             apply_op(app, PointerOp::SelectRackKitZone(idx), outcome, redraw);
         }
-        HitTarget::Rack(RackHit::ChannelInsert(device_id)) => {
+        HitTarget::Rack(RackHit::ChainEffect(device_id)) => {
             apply_op(app, PointerOp::OpenEffectDevice(device_id), outcome, redraw);
+        }
+        HitTarget::Rack(RackHit::AddChainEffect) => {
+            if let Some(inst) = find_rack_view_for_tile(frame, tile) {
+                apply_op(
+                    app,
+                    PointerOp::OpenRadial {
+                        target: RadialTarget::AddRackEffect {
+                            rack: inst.rack_ref,
+                        },
+                        anchor_x: pos[0],
+                        anchor_y: pos[1],
+                    },
+                    outcome,
+                    redraw,
+                );
+            }
         }
         HitTarget::Rack(RackHit::OpenSampleDeck { module_id }) => {
             apply_op(
@@ -1804,11 +1830,11 @@ pub(super) fn dispatch_left_click(
         HitTarget::Effect(EffectHit::BypassToggle) => {
             apply_op(app, PointerOp::ToggleFocusedEffectBypass, outcome, redraw);
         }
-        HitTarget::Mixer(MixerHit::Mute(ch)) => {
-            apply_op(app, PointerOp::ToggleChannelMute(ch), outcome, redraw);
+        HitTarget::Mixer(MixerHit::Mute(rack)) => {
+            apply_op(app, PointerOp::ToggleRackMute(rack), outcome, redraw);
         }
-        HitTarget::Mixer(MixerHit::Solo(ch)) => {
-            apply_op(app, PointerOp::ToggleChannelSolo(ch), outcome, redraw);
+        HitTarget::Mixer(MixerHit::Solo(rack)) => {
+            apply_op(app, PointerOp::ToggleRackSolo(rack), outcome, redraw);
         }
         HitTarget::Sample(h) => match h {
             SampleHit::WaveformCanvas => {
@@ -1852,7 +1878,7 @@ pub(super) fn dispatch_left_click(
                         app,
                         PointerOp::OpenRadial {
                             target: RadialTarget::Sample {
-                                instrument_id: smp.instrument_id,
+                                rack_id: smp.rack_id,
                                 zone_id: smp.zone_id,
                                 module_id: smp.module_id,
                                 slice_index: None,
@@ -2316,8 +2342,8 @@ pub(super) fn select_hit_entity(
             true
         }
         HitTarget::Rack(RackHit::ZoneBlock { zone_id }) => {
-            if let Some(inst) = find_instrument_view(frame) {
-                if let InstrumentVisualView::Rack(rack) = &inst.visual {
+            if let Some(inst) = find_rack_view(frame) {
+                if let RackLensVisualView::Voice(rack) = &inst.visual {
                     if let Some(idx) = rack.zones.iter().position(|z| z.id == zone_id) {
                         apply_op(app, PointerOp::SelectRackZone(idx), outcome, redraw);
                     }
@@ -2339,8 +2365,8 @@ pub(super) fn select_hit_entity(
             true
         }
         HitTarget::Rack(RackHit::PatchbayPort { module_id, .. }) => {
-            if let Some(inst) = find_instrument_view(frame) {
-                if let InstrumentVisualView::Rack(rack) = &inst.visual {
+            if let Some(inst) = find_rack_view(frame) {
+                if let RackLensVisualView::Voice(rack) = &inst.visual {
                     if let Some(node) = rack
                         .patchbay
                         .nodes
@@ -2372,12 +2398,12 @@ pub(super) fn select_hit_entity(
             apply_op(app, PointerOp::SelectControlRow(row), outcome, redraw);
             true
         }
-        HitTarget::Mixer(MixerHit::Strip(ch)) => {
-            apply_op(app, PointerOp::SelectMixerChannel(ch), outcome, redraw);
+        HitTarget::Mixer(MixerHit::Strip(rack)) => {
+            apply_op(app, PointerOp::SelectMixerRack(rack), outcome, redraw);
             true
         }
-        HitTarget::Mixer(MixerHit::Fader(ch)) => {
-            apply_op(app, PointerOp::SelectMixerChannel(ch), outcome, redraw);
+        HitTarget::Mixer(MixerHit::Fader(rack)) => {
+            apply_op(app, PointerOp::SelectMixerRack(rack), outcome, redraw);
             apply_op(
                 app,
                 PointerOp::SelectMixerSlot(MixerSlot::Fader),
@@ -2386,8 +2412,8 @@ pub(super) fn select_hit_entity(
             );
             true
         }
-        HitTarget::Mixer(MixerHit::Pan(ch)) => {
-            apply_op(app, PointerOp::SelectMixerChannel(ch), outcome, redraw);
+        HitTarget::Mixer(MixerHit::Pan(rack)) => {
+            apply_op(app, PointerOp::SelectMixerRack(rack), outcome, redraw);
             apply_op(
                 app,
                 PointerOp::SelectMixerSlot(MixerSlot::Pan),
@@ -2396,8 +2422,8 @@ pub(super) fn select_hit_entity(
             );
             true
         }
-        HitTarget::Mixer(MixerHit::DetailRow { channel, slot }) => {
-            apply_op(app, PointerOp::SelectMixerChannel(channel), outcome, redraw);
+        HitTarget::Mixer(MixerHit::DetailRow { rack, slot }) => {
+            apply_op(app, PointerOp::SelectMixerRack(rack), outcome, redraw);
             apply_op(app, PointerOp::SelectMixerSlot(slot), outcome, redraw);
             true
         }
@@ -2524,8 +2550,8 @@ pub(super) fn select_for_radial(
         HitTarget::Pattern(PatternHit::NoteBar { step, .. } | PatternHit::RhythmPad { step }) => {
             apply_op(app, PointerOp::SelectPatternStep { step }, outcome, redraw);
         }
-        HitTarget::Mixer(MixerHit::Mute(ch) | MixerHit::Solo(ch)) => {
-            apply_op(app, PointerOp::SelectMixerChannel(ch), outcome, redraw);
+        HitTarget::Mixer(MixerHit::Mute(rack) | MixerHit::Solo(rack)) => {
+            apply_op(app, PointerOp::SelectMixerRack(rack), outcome, redraw);
         }
         _ => {}
     }
@@ -2650,15 +2676,18 @@ pub(super) fn radial_target_for_hit_with_param(
             }
         }
         HitTarget::Rack(h) => {
-            let inst = find_instrument_view_for_tile(frame, tile);
-            let rack = inst.and_then(|i| match &i.visual {
-                InstrumentVisualView::Rack(r) => Some((i.id, r)),
-                _ => None,
+            let inst = find_rack_view_for_tile(frame, tile);
+            let rack = inst.and_then(|i| {
+                let rack_id = i.rack_ref.id()?;
+                match &i.visual {
+                    RackLensVisualView::Voice(r) => Some((rack_id, r.as_ref())),
+                    _ => None,
+                }
             });
             match h {
                 RackHit::PatchbayCable { cable_id } => {
-                    rack.map(|(inst_id, r)| RadialTarget::RackCable {
-                        instrument_id: inst_id,
+                    rack.map(|(rack_id, r)| RadialTarget::RackCable {
+                        rack_id,
                         zone_id: r.active_zone_id,
                         cable_id,
                     })
@@ -2667,42 +2696,44 @@ pub(super) fn radial_target_for_hit_with_param(
                 | RackHit::PatchbayPort { module_id, .. }
                 | RackHit::OpenSampleDeck { module_id }
                 | RackHit::ModuleBypass(module_id) => {
-                    rack.map(|(inst_id, r)| RadialTarget::RackModule {
-                        instrument_id: inst_id,
+                    rack.map(|(rack_id, r)| RadialTarget::RackModule {
+                        rack_id,
                         zone_id: r.active_zone_id,
                         module_id,
                     })
                 }
-                RackHit::ModulePill(slot) => rack.and_then(|(inst_id, r)| {
+                RackHit::ModulePill(slot) => rack.and_then(|(rack_id, r)| {
                     r.modules
                         .get(slot)
                         .and_then(|m| m.module_id)
                         .map(|module_id| RadialTarget::RackModule {
-                            instrument_id: inst_id,
+                            rack_id,
                             zone_id: r.active_zone_id,
                             module_id,
                         })
                         .or(Some(RadialTarget::RackZone {
-                            instrument_id: inst_id,
+                            rack_id,
                             zone_id: r.active_zone_id,
                         }))
                 }),
                 RackHit::ZonePill(idx)
                 | RackHit::KitZoneCard(idx)
                 | RackHit::ZoneMute(idx)
-                | RackHit::ZoneSolo(idx) => rack.and_then(|(inst_id, r)| {
+                | RackHit::ZoneSolo(idx) => rack.and_then(|(rack_id, r)| {
                     r.zones.get(idx).map(|z| RadialTarget::RackZone {
-                        instrument_id: inst_id,
+                        rack_id,
                         zone_id: z.id,
                     })
                 }),
-                RackHit::ChannelInsert(device_id) => app
+                RackHit::ChainEffect(device_id) => app
                     .effect(device_id)
-                    .map(|(channel, _)| RadialTarget::Effect { channel, device_id }),
-                RackHit::ZoneBlock { zone_id } => rack.map(|(inst_id, _)| RadialTarget::RackZone {
-                    instrument_id: inst_id,
-                    zone_id,
-                }),
+                    .map(|(rack, _)| RadialTarget::Effect { rack, device_id }),
+                RackHit::AddChainEffect => {
+                    inst.map(|i| RadialTarget::AddRackEffect { rack: i.rack_ref })
+                }
+                RackHit::ZoneBlock { zone_id } => {
+                    rack.map(|(rack_id, _)| RadialTarget::RackZone { rack_id, zone_id })
+                }
                 RackHit::ControlRow(_)
                 | RackHit::FilterHandle { .. }
                 | RackHit::EnvPoint { .. } => {
@@ -2717,7 +2748,7 @@ pub(super) fn radial_target_for_hit_with_param(
                 }
             }
             .or(Some(RadialTarget::DeckGeneric {
-                deck: DeckKind::Instrument,
+                deck: DeckKind::Rack,
             }))
         }
         HitTarget::Effect(EffectHit::ControlRow(_)) => {
@@ -2726,8 +2757,8 @@ pub(super) fn radial_target_for_hit_with_param(
             } else {
                 find_effect_view_for_tile(frame, tile)
                     .and_then(|fx| {
-                        app.effect(fx.id).map(|(channel, _)| RadialTarget::Effect {
-                            channel,
+                        app.effect(fx.id).map(|(rack, _)| RadialTarget::Effect {
+                            rack,
                             device_id: fx.id,
                         })
                     })
@@ -2736,52 +2767,45 @@ pub(super) fn radial_target_for_hit_with_param(
         }
         HitTarget::Effect(_) => find_effect_view_for_tile(frame, tile)
             .and_then(|fx| {
-                app.effect(fx.id).map(|(channel, _)| RadialTarget::Effect {
-                    channel,
+                app.effect(fx.id).map(|(rack, _)| RadialTarget::Effect {
+                    rack,
                     device_id: fx.id,
                 })
             })
             .or_else(|| Some(app.radial_target_from_focus())),
         HitTarget::Mixer(h) => match h {
             MixerHit::DetailRow {
-                channel,
+                rack,
                 slot: MixerSlot::Insert(idx),
             } => {
-                let device_id = match channel {
-                    ChannelRef::Master => app.project().mixer.master.inserts.get(idx).map(|d| d.id),
-                    ChannelRef::Channel(id) => app
-                        .channel(id)
-                        .and_then(|c| c.inserts.get(idx))
-                        .map(|d| d.id),
-                };
-                if let Some(device_id) = device_id {
-                    Some(RadialTarget::Effect { channel, device_id })
+                if let Some(device_id) = app.rack_effect_id(rack, idx) {
+                    Some(RadialTarget::Effect { rack, device_id })
                 } else {
-                    Some(RadialTarget::MixerChannel { channel })
+                    Some(RadialTarget::MixerRack { rack })
                 }
             }
-            MixerHit::Fader(channel) => Some(RadialTarget::FocusedParam {
-                address: ParamAddress::Channel {
-                    channel,
-                    param: ChannelParam::Gain,
+            MixerHit::Fader(rack) => Some(RadialTarget::FocusedParam {
+                address: ParamAddress::Out {
+                    rack,
+                    param: OutParam::Gain,
                 },
             }),
-            MixerHit::Pan(channel) => Some(RadialTarget::FocusedParam {
-                address: ParamAddress::Channel {
-                    channel,
-                    param: ChannelParam::Pan,
+            MixerHit::Pan(rack) => Some(RadialTarget::FocusedParam {
+                address: ParamAddress::Out {
+                    rack,
+                    param: OutParam::Pan,
                 },
             }),
             MixerHit::DetailRow {
-                channel,
+                rack,
                 slot: MixerSlot::Send(send_idx),
-            } => resolve_mixer_send_param_for_tile(channel, send_idx, tile, app, frame)
+            } => resolve_mixer_send_param_for_tile(rack, send_idx, tile, app, frame)
                 .map(|(address, _)| RadialTarget::FocusedParam { address })
-                .or(Some(RadialTarget::MixerChannel { channel })),
-            MixerHit::Strip(channel)
-            | MixerHit::Mute(channel)
-            | MixerHit::Solo(channel)
-            | MixerHit::DetailRow { channel, .. } => Some(RadialTarget::MixerChannel { channel }),
+                .or(Some(RadialTarget::MixerRack { rack })),
+            MixerHit::Strip(rack)
+            | MixerHit::Mute(rack)
+            | MixerHit::Solo(rack)
+            | MixerHit::DetailRow { rack, .. } => Some(RadialTarget::MixerRack { rack }),
         },
         HitTarget::Sample(h) => {
             let slice_index = match h {
@@ -2790,7 +2814,7 @@ pub(super) fn radial_target_for_hit_with_param(
             };
             find_sample_view_for_tile(frame, tile)
                 .map(|s| RadialTarget::Sample {
-                    instrument_id: s.instrument_id,
+                    rack_id: s.rack_id,
                     zone_id: s.zone_id,
                     module_id: s.module_id,
                     slice_index,
@@ -2912,9 +2936,10 @@ fn radial_target_for_deck_tile(
             .unwrap_or(RadialTarget::DeckGeneric {
                 deck: DeckKind::Pattern,
             }),
-        DeckKind::Instrument => find_instrument_view_for_tile(frame, tile)
+        DeckKind::Rack => find_rack_view_for_tile(frame, tile)
             .and_then(|inst| match &inst.visual {
-                InstrumentVisualView::Rack(r) => {
+                RackLensVisualView::Voice(r) => {
+                    let rack_id = inst.rack_ref.id()?;
                     let mod_id = r
                         .modules
                         .iter()
@@ -2922,25 +2947,28 @@ fn radial_target_for_deck_tile(
                         .and_then(|m| m.module_id);
                     Some(match mod_id {
                         Some(module_id) => RadialTarget::RackModule {
-                            instrument_id: inst.id,
+                            rack_id,
                             zone_id: r.active_zone_id,
                             module_id,
                         },
                         None => RadialTarget::RackZone {
-                            instrument_id: inst.id,
+                            rack_id,
                             zone_id: r.active_zone_id,
                         },
                     })
                 }
-                _ => None,
+                RackLensVisualView::Bus(_) => Some(RadialTarget::MixerRack {
+                    rack: inst.rack_ref,
+                }),
+                RackLensVisualView::Missing => None,
             })
             .unwrap_or(RadialTarget::DeckGeneric {
-                deck: DeckKind::Instrument,
+                deck: DeckKind::Rack,
             }),
         DeckKind::Effect => find_effect_view_for_tile(frame, tile)
             .and_then(|fx| {
-                app.effect(fx.id).map(|(channel, _)| RadialTarget::Effect {
-                    channel,
+                app.effect(fx.id).map(|(rack, _)| RadialTarget::Effect {
+                    rack,
                     device_id: fx.id,
                 })
             })
@@ -2951,16 +2979,16 @@ fn radial_target_for_deck_tile(
             .decks
             .iter()
             .find_map(|d| match &d.view {
-                DeckView::Mixer(m) => m.channels.get(m.selected_index).map(|c| c.channel),
+                DeckView::Mixer(m) => m.racks.get(m.selected_index).map(|c| c.rack),
                 _ => None,
             })
-            .map(|channel| RadialTarget::MixerChannel { channel })
+            .map(|rack| RadialTarget::MixerRack { rack })
             .unwrap_or(RadialTarget::DeckGeneric {
                 deck: DeckKind::Mixer,
             }),
         DeckKind::Sample => find_sample_view(frame)
             .map(|smp| RadialTarget::Sample {
-                instrument_id: smp.instrument_id,
+                rack_id: smp.rack_id,
                 zone_id: smp.zone_id,
                 module_id: smp.module_id,
                 slice_index: None,
@@ -3000,8 +3028,7 @@ fn radial_target_for_deck_tile(
         | DeckKind::Graph
         | DeckKind::Placement
         | DeckKind::Section
-        | DeckKind::Lane
-        | DeckKind::Channel => {
+        | DeckKind::Lane => {
             if app.focused_deck_kind() == Some(kind) {
                 app.radial_target_from_focus()
             } else {
@@ -3045,12 +3072,12 @@ fn dispatch_alt_reset_click(
             true
         }
         HitTarget::Mixer(MixerHit::DetailRow {
-            channel,
+            rack,
             slot: MixerSlot::Send(send_idx),
         }) => {
             let _ = select_hit_entity(target, bounds, pos, mods, frame, app, outcome, redraw);
             if let Some((address, _)) =
-                resolve_mixer_send_param_for_tile(channel, send_idx, tile, app, frame)
+                resolve_mixer_send_param_for_tile(rack, send_idx, tile, app, frame)
             {
                 apply_op(app, PointerOp::ResetParam { address }, outcome, redraw);
             }
@@ -3076,40 +3103,42 @@ fn dispatch_alt_reset_click(
             true
         }
         HitTarget::Rack(RackHit::FilterHandle { module_id }) => {
-            if let Some(inst) = find_instrument_view_for_tile(frame, tile) {
-                if let Some((zone, module)) = resolve_rack_module_id(
-                    inst,
-                    module_id,
-                    ModuleKindTag::Filter,
-                    ModuleParam::Cutoff,
-                ) {
-                    apply_op(
-                        app,
-                        PointerOp::ResetParam {
-                            address: ParamAddress::Module {
-                                instrument: inst.id,
-                                zone,
-                                module,
-                                param: ModuleParam::Cutoff,
+            if let Some(inst) = find_rack_view_for_tile(frame, tile) {
+                if let Some(rack_id) = inst.rack_ref.id() {
+                    if let Some((zone, module)) = resolve_rack_module_id(
+                        inst,
+                        module_id,
+                        ModuleKindTag::Filter,
+                        ModuleParam::Cutoff,
+                    ) {
+                        apply_op(
+                            app,
+                            PointerOp::ResetParam {
+                                address: ParamAddress::Module {
+                                    rack: rack_id,
+                                    zone,
+                                    module,
+                                    param: ModuleParam::Cutoff,
+                                },
                             },
-                        },
-                        outcome,
-                        redraw,
-                    );
-                    apply_op(
-                        app,
-                        PointerOp::ResetParam {
-                            address: ParamAddress::Module {
-                                instrument: inst.id,
-                                zone,
-                                module,
-                                param: ModuleParam::Resonance,
+                            outcome,
+                            redraw,
+                        );
+                        apply_op(
+                            app,
+                            PointerOp::ResetParam {
+                                address: ParamAddress::Module {
+                                    rack: rack_id,
+                                    zone,
+                                    module,
+                                    param: ModuleParam::Resonance,
+                                },
                             },
-                        },
-                        outcome,
-                        redraw,
-                    );
-                    return true;
+                            outcome,
+                            redraw,
+                        );
+                        return true;
+                    }
                 }
             }
             false

@@ -366,11 +366,11 @@ fn write_slot_velocity(
 
 impl App {
     /// True when notes are being written for a kit, so note names and piano keys write fixed
-    /// notes: the selected instrument answers each of its zones on a single key.
+    /// notes: the selected Voice Rack answers each of its zones on a single key.
     pub(crate) fn writes_fixed_notes(&self) -> bool {
-        self.selected_instrument
-            .and_then(|id| self.instrument(id))
-            .is_some_and(|instrument| instrument.rack.is_kit())
+        self.selected_voice_rack_id()
+            .and_then(|id| self.voice_patch(id))
+            .is_some_and(RackPatch::is_kit)
     }
 
     /// Resolve a conductor-scoped property (`key_for`, `time_signature_for`, etc.) active for the
@@ -463,10 +463,10 @@ impl App {
     /// The pitch a note written on an empty step starts from: the kit's first pad when
     /// writing for a kit, the first scale degree otherwise.
     pub(crate) fn first_note_pitch(&self) -> Pitch {
-        self.selected_instrument
-            .and_then(|id| self.instrument(id))
-            .filter(|instrument| instrument.rack.is_kit())
-            .and_then(|instrument| instrument.rack.lowest_key())
+        self.selected_voice_rack_id()
+            .and_then(|id| self.voice_patch(id))
+            .filter(|voice| voice.is_kit())
+            .and_then(RackPatch::lowest_key)
             .map_or(Pitch::degree(1), Pitch::Midi)
     }
 
@@ -655,9 +655,10 @@ impl App {
         self.note_voice = self.note_voice.min(count.saturating_sub(1));
     }
 
-    /// Audition a single MIDI note through the selected instrument (or preview rack).
+    /// Audition a single MIDI note through the selected Voice Rack (or preview rack).
     pub(crate) fn attach_note_audition(&mut self, out: &mut Outcome, midi: u8, velocity: f32) {
-        self.start_transient_note_audition(out, self.selected_instrument, midi, velocity);
+        let rack_id = self.selected_voice_rack_id();
+        self.start_transient_note_audition(out, rack_id, midi, velocity);
     }
 
     fn selected_slot_in(&self, events: &[NoteEvent]) -> Option<StepVoiceSlot> {
@@ -2356,23 +2357,17 @@ mod tests {
         // Song key is C major (MIDI 60).
         project.root_midi = 60;
         project.scale = named_scale("major").unwrap();
-        let ch_id = 99;
-        let inst_id = 100;
+        let rack_id = 100;
         let lane_id = 101;
         let node_id = 102;
         let sec_id = 103;
         let pl_id = 104;
         let inst_sec_id = 105;
-        project
-            .mixer
-            .channels
-            .push(Channel::new(ch_id, ChannelKind::Audio, "Lead"));
-        project.instruments.push(InstrumentInstance {
-            id: inst_id,
-            name: "Lead".into(),
-            rack: RackPatch::from_template(RackTemplate::Synth),
-            channel: ch_id,
-        });
+        project.racks.push(cadence_core::mixer::Rack::voice(
+            rack_id,
+            "Lead",
+            RackPatch::from_template(RackTemplate::Synth),
+        ));
         project.nodes.push(Node {
             id: node_id,
             name: Some("ChorusLead".into()),
@@ -2381,7 +2376,7 @@ mod tests {
                 events: Vec::new(),
             },
         });
-        project.lanes.push(Lane::new(lane_id, "Lead", inst_id));
+        project.lanes.push(Lane::new(lane_id, "Lead", rack_id));
         let g_major = named_scale("major").unwrap();
         let mut section = Section::new(sec_id, "Chorus", 16);
         section.conductor = ConductorSlots {
@@ -2402,7 +2397,7 @@ mod tests {
 
         let mut app = App::new_in_memory(project, PathBuf::from("/tmp/alt-key.json")).unwrap();
         app.selected_lane = Some(lane_id);
-        app.selected_instrument = Some(inst_id);
+        app.set_selected_rack(RackRef::Rack(rack_id));
         app.selected_node = Some(node_id);
         app.selected_placement = Some(pl_id);
         app.arrange_ui.step = 16;
@@ -2436,21 +2431,15 @@ mod tests {
     #[test]
     fn variation_step_edits_write_variation_overrides_with_probability_and_retrigger() {
         let mut project = Project::empty();
-        let ch_id = 99;
-        let inst_id = 100;
+        let rack_id = 100;
         let lane_id = 101;
         let base_id = 102;
         let var_id = 103;
-        project
-            .mixer
-            .channels
-            .push(Channel::new(ch_id, ChannelKind::Audio, "Lead"));
-        project.instruments.push(InstrumentInstance {
-            id: inst_id,
-            name: "Lead".into(),
-            rack: RackPatch::from_template(RackTemplate::Synth),
-            channel: ch_id,
-        });
+        project.racks.push(cadence_core::mixer::Rack::voice(
+            rack_id,
+            "Lead",
+            RackPatch::from_template(RackTemplate::Synth),
+        ));
         project.nodes.push(Node {
             id: base_id,
             name: Some("Base".into()),
@@ -2467,12 +2456,12 @@ mod tests {
                 changes: Vec::new(),
             },
         });
-        project.lanes.push(Lane::new(lane_id, "Lead", inst_id));
+        project.lanes.push(Lane::new(lane_id, "Lead", rack_id));
 
         let mut app =
             App::new_in_memory(project, PathBuf::from("/tmp/variation-edit.json")).unwrap();
         app.selected_lane = Some(lane_id);
-        app.selected_instrument = Some(inst_id);
+        app.set_selected_rack(RackRef::Rack(rack_id));
         app.selected_node = Some(var_id);
         app.scope = EditScope::Definition;
         app.cursor = 0;
@@ -2506,24 +2495,14 @@ mod tests {
     #[test]
     fn sub_step_edit_controls_add_subdivide_grid_nudge_voice_focus_and_undo() {
         let mut project = Project::empty();
-        let ch_id = 1;
-        let inst_id = 2;
+        let rack_id = 2;
         let node_id = 3;
         let lane_id = 4;
-        project
-            .mixer
-            .channels
-            .push(cadence_core::mixer::Channel::new(
-                ch_id,
-                cadence_core::mixer::ChannelKind::Audio,
-                "Main",
-            ));
-        project.instruments.push(InstrumentInstance {
-            id: inst_id,
-            name: "Lead".into(),
-            channel: ch_id,
-            rack: cadence_core::rack::RackPatch::default_synth(),
-        });
+        project.racks.push(cadence_core::mixer::Rack::voice(
+            rack_id,
+            "Lead",
+            cadence_core::rack::RackPatch::default_synth(),
+        ));
         project.nodes.push(Node::named(
             node_id,
             "Motif",
@@ -2532,7 +2511,7 @@ mod tests {
                 events: vec![NoteEvent::degree(0, 1)],
             },
         ));
-        project.lanes.push(Lane::new(lane_id, "Lead", inst_id));
+        project.lanes.push(Lane::new(lane_id, "Lead", rack_id));
 
         let mut app = App::new_in_memory(project, PathBuf::from("/tmp/substep-edit.json")).unwrap();
         app.apply(Action::SelectNode { node: node_id }).unwrap();
@@ -2613,8 +2592,7 @@ mod tests {
 
         let mut project = Project::empty();
         project.bars = 12; // 4 bars 4/4 (64) + 4 bars 7/8 (56) + 4 bars 6/8 (48) = 168 steps
-        let ch_id = 1;
-        let inst_id = 2;
+        let rack_id = 2;
         let node_7_8 = 3;
         let lane_id = 4;
         let sec_7_8 = 10;
@@ -2622,20 +2600,11 @@ mod tests {
         let sec_6_8 = 12;
         let inst_6_8 = 13;
         let pl_id = 14;
-        project
-            .mixer
-            .channels
-            .push(cadence_core::mixer::Channel::new(
-                ch_id,
-                cadence_core::mixer::ChannelKind::Audio,
-                "Main",
-            ));
-        project.instruments.push(InstrumentInstance {
-            id: inst_id,
-            name: "Lead".into(),
-            channel: ch_id,
-            rack: cadence_core::rack::RackPatch::default_synth(),
-        });
+        project.racks.push(cadence_core::mixer::Rack::voice(
+            rack_id,
+            "Lead",
+            cadence_core::rack::RackPatch::default_synth(),
+        ));
         project.nodes.push(Node::named(
             node_7_8,
             "OddRiff",
@@ -2644,7 +2613,7 @@ mod tests {
                 events: vec![NoteEvent::degree(0, 1), NoteEvent::degree(14, 5)],
             },
         ));
-        let mut lane = Lane::new(lane_id, "Lead", inst_id);
+        let mut lane = Lane::new(lane_id, "Lead", rack_id);
         lane.placements
             .push(Placement::new(pl_id, node_7_8, 64, 56));
         project.lanes.push(lane);

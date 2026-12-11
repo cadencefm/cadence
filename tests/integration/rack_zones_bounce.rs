@@ -10,6 +10,7 @@ use cadence_app::{
 use cadence_core::material::{
     ContextMode, Lane, Node, NodeBody, PhaseMode, Placement, Project, VoiceSlots,
 };
+use cadence_core::mixer::{Rack, RackRef, RackRole};
 use cadence_core::music::{NoteEvent, Pitch};
 use cadence_core::params::{InstrumentParam, ParamAddress, ZoneParam};
 use cadence_core::rack::{drum_midi, module_sample_key, ModuleKind, ModuleParam, RackTemplate};
@@ -42,15 +43,15 @@ fn make_temp_demo_app() -> (tempfile::TempDir, App) {
 fn rack_zone_navigation_controls_direct_edit_and_undo_redo() {
     let (_dir, mut app) = make_temp_demo_app();
 
-    // Create a TR-808 Rack Kit and open it in the Instrument deck (Zones tab).
-    app.apply(Action::CreateInstrument {
+    // Create a TR-808 Rack Kit and open it in the Rack deck (Zones tab).
+    app.apply(Action::CreateRack {
         name: "Kit808".into(),
-        sound: SoundChoice::Preset("tr-808".into()),
-        channel: None,
+        role: RackRole::Voice,
+        sound: Some(SoundChoice::Preset("tr-808".into())),
     })
     .unwrap();
-    let kit_id = app.selected_instrument().expect("created kit selected");
-    assert_eq!(app.detail(), Detail::Instrument(kit_id));
+    let kit_id = app.selected_voice_rack_id().expect("created kit selected");
+    assert_eq!(app.detail(), Detail::Rack(RackRef::Rack(kit_id)));
     assert_eq!(app.rack_ui().zone_cursor, 0);
     app.set_rack_tab(RackTab::Zones);
     assert_eq!(app.rack_ui().tab, RackTab::Zones);
@@ -76,12 +77,12 @@ fn rack_zone_navigation_controls_direct_edit_and_undo_redo() {
 
     // Load an external synthesized drum preset into Zone 0 via `Action::ZoneLoadPreset` and verify its modular voice!
     app.apply(Action::ZoneLoadPreset {
-        instrument: Some(kit_id),
+        rack: Some(kit_id),
         preset: "analog-kick".into(),
     })
     .unwrap();
     assert!(
-        app.instrument(kit_id).unwrap().rack.zones[0]
+        app.voice_patch(kit_id).unwrap().zones[0]
             .modules
             .iter()
             .any(|m| matches!(m.kind, ModuleKind::Vco(_))),
@@ -110,19 +111,19 @@ fn rack_zone_navigation_controls_direct_edit_and_undo_redo() {
     })
     .unwrap();
     {
-        let kit = &app.instrument(kit_id).unwrap().rack;
+        let kit = app.voice_patch(kit_id).unwrap();
         assert_eq!((kit.zones[0].low_midi, kit.zones[0].high_midi), (37, 37));
     }
     // Expand MIDI High up by +12 semitones.
     app.apply(Action::ZoneSetRange {
-        instrument: Some(kit_id),
+        rack: Some(kit_id),
         low_midi: 37,
         high_midi: 49,
         root_midi: None,
     })
     .unwrap();
     {
-        let kit = &app.instrument(kit_id).unwrap().rack;
+        let kit = app.voice_patch(kit_id).unwrap();
         assert_eq!((kit.zones[0].low_midi, kit.zones[0].high_midi), (37, 49));
     }
     // Adjust Vel Low and Vel High via ValueInput while keeping 0 <= low_vel <= high_vel <= 1.
@@ -131,10 +132,10 @@ fn rack_zone_navigation_controls_direct_edit_and_undo_redo() {
     app.select_control(find_control_index(&app, ZoneControl::HighVel));
     app.press_keys(["Enter", "9", "5", "%", "Enter"]).unwrap();
     // Adjust Zone Gain (+2.0 dB), Zone Pan (+0.10), Choke Group (None -> Group 1).
-    let zone0_id = app.instrument(kit_id).unwrap().rack.zones[0].id;
+    let zone0_id = app.voice_patch(kit_id).unwrap().zones[0].id;
     app.apply(Action::SetParam {
         address: ParamAddress::Zone {
-            instrument: kit_id,
+            rack: kit_id,
             zone: zone0_id,
             param: ZoneParam::Gain,
         },
@@ -143,7 +144,7 @@ fn rack_zone_navigation_controls_direct_edit_and_undo_redo() {
     .unwrap();
     app.apply(Action::SetParam {
         address: ParamAddress::Zone {
-            instrument: kit_id,
+            rack: kit_id,
             zone: zone0_id,
             param: ZoneParam::Pan,
         },
@@ -151,7 +152,7 @@ fn rack_zone_navigation_controls_direct_edit_and_undo_redo() {
     })
     .unwrap();
     app.apply(Action::ZoneSetChoke {
-        instrument: Some(kit_id),
+        rack: Some(kit_id),
         choke_group: Some(1),
     })
     .unwrap();
@@ -180,7 +181,7 @@ fn rack_zone_navigation_controls_direct_edit_and_undo_redo() {
     app.set_rack_tab(RackTab::Zones);
 
     {
-        let kit = &app.instrument(kit_id).unwrap().rack;
+        let kit = app.voice_patch(kit_id).unwrap();
         let z = &kit.zones[0];
         assert!((z.low_vel - 0.05).abs() < 1e-4);
         assert!((z.high_vel - 0.95).abs() < 1e-4);
@@ -206,19 +207,13 @@ fn rack_zone_navigation_controls_direct_edit_and_undo_redo() {
         cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap();
-    assert_eq!(
-        app.instrument(kit_id).unwrap().rack.zones[0].name,
-        "SubKick"
-    );
+    assert_eq!(app.voice_patch(kit_id).unwrap().zones[0].name, "SubKick");
 
     // Undo and Redo restore and reapply zone rename cleanly.
     app.apply(Action::Undo).unwrap();
-    assert_eq!(app.instrument(kit_id).unwrap().rack.zones[0].name, "BD");
+    assert_eq!(app.voice_patch(kit_id).unwrap().zones[0].name, "BD");
     app.apply(Action::Redo).unwrap();
-    assert_eq!(
-        app.instrument(kit_id).unwrap().rack.zones[0].name,
-        "SubKick"
-    );
+    assert_eq!(app.voice_patch(kit_id).unwrap().zones[0].name, "SubKick");
 }
 
 #[test]
@@ -236,16 +231,7 @@ fn rack_zone_sample_loading_params_and_audio_effect() {
         .patch
         .clone();
     let mut project = Project::empty();
-    let ch = cadence_core::mixer::Channel::new(1, cadence_core::mixer::ChannelKind::Audio, "Drums");
-    project.mixer.channels.push(ch);
-    project
-        .instruments
-        .push(cadence_core::material::InstrumentInstance {
-            id: 2,
-            name: "Kit808".into(),
-            rack: tr808_patch,
-            channel: 1,
-        });
+    project.racks.push(Rack::voice(2, "Kit808", tr808_patch));
     let (deg, acc) = project.midi_to_degree(drum_midi::BD);
     let events: Vec<NoteEvent> = [0u32, 8]
         .into_iter()
@@ -272,7 +258,7 @@ fn rack_zone_sample_loading_params_and_audio_effect() {
     project.lanes.push(Lane {
         id: 5,
         name: "Drums".into(),
-        instrument: 2,
+        rack: 2,
         voice: VoiceSlots::default(),
         launch: Vec::new(),
         placements: vec![Placement::new(6, 3, 0, 16)],
@@ -282,7 +268,7 @@ fn rack_zone_sample_loading_params_and_audio_effect() {
     let kit_path = dir.path().join("kit_audio.json");
     let lib = common::factory_sample_library(Some(&kit_path), false);
     let mut audio_app = App::new_with_library(project, kit_path, lib).unwrap();
-    audio_app.open_instrument(2).unwrap();
+    audio_app.open_rack(RackRef::Rack(2)).unwrap();
     let (base_report, base_pcm) = render_schedule_pcm(
         &[(0, audio_app.compiled_project())],
         0,
@@ -294,9 +280,8 @@ fn rack_zone_sample_loading_params_and_audio_effect() {
     assert!(base_report.output.rms[0] > 0.01);
 
     let (bd_zone_id, _, bd_mod_id, _) = audio_app
-        .instrument(2)
+        .voice_patch(2)
         .unwrap()
-        .rack
         .sampler_modules()
         .next()
         .expect("BD zone must have a Sampler module");
@@ -304,14 +289,14 @@ fn rack_zone_sample_loading_params_and_audio_effect() {
     // Edit BD zone: pan hard right + pitch up +7 st -> audible change + right-heavy stereo!
     audio_app
         .apply(Action::ZoneSelect {
-            instrument: Some(2),
+            rack: Some(2),
             zone: "1".into(),
         })
         .unwrap();
     audio_app
         .apply(Action::SetParam {
             address: ParamAddress::Zone {
-                instrument: 2,
+                rack: 2,
                 zone: bd_zone_id,
                 param: ZoneParam::Pan,
             },
@@ -321,7 +306,7 @@ fn rack_zone_sample_loading_params_and_audio_effect() {
     audio_app
         .apply(Action::SetParam {
             address: ParamAddress::Module {
-                instrument: 2,
+                rack: 2,
                 zone: bd_zone_id,
                 module: bd_mod_id,
                 param: ModuleParam::CoarseTune,
@@ -351,7 +336,7 @@ fn rack_zone_sample_loading_params_and_audio_effect() {
     // Load custom sample into BD zone Sampler module and verify sample loading + controls + audio!
     let out = audio_app
         .apply(Action::ZoneSetSample {
-            instrument: Some(2),
+            rack: Some(2),
             path: "samples/punch.wav".into(),
         })
         .unwrap();
@@ -389,7 +374,7 @@ fn rack_zone_sample_loading_params_and_audio_effect() {
     audio_app
         .apply(Action::SetParam {
             address: ParamAddress::Module {
-                instrument: 2,
+                rack: 2,
                 zone: bd_zone_id,
                 module: bd_mod_id,
                 param: ModuleParam::CoarseTune,
@@ -404,12 +389,12 @@ fn rack_zone_sample_loading_params_and_audio_effect() {
     };
     audio_app
         .apply(Action::SetParam {
-            address: ParamAddress::from_instrument(2, loop_param),
+            address: ParamAddress::from_voice(2, loop_param),
             value: SampleLoopMode::Forward.to_index() as f32,
         })
         .unwrap();
     {
-        let rack = &audio_app.instrument(2).unwrap().rack;
+        let rack = audio_app.voice_patch(2).unwrap();
         let ModuleKind::Sampler(smp) = &rack.zones[0].module(bd_mod_id).unwrap().kind else {
             panic!("expected Sampler module");
         };
@@ -420,7 +405,7 @@ fn rack_zone_sample_loading_params_and_audio_effect() {
     // Reset loop mode to Off and render sampled zone audio; verify non-silent & distinct!
     audio_app
         .apply(Action::SetParam {
-            address: ParamAddress::from_instrument(2, loop_param),
+            address: ParamAddress::from_voice(2, loop_param),
             value: SampleLoopMode::Off.to_index() as f32,
         })
         .unwrap();
@@ -483,24 +468,25 @@ fn bounce_lane_node_and_bars_to_playable_sampler_end_to_end() {
         "bounced lane WAV must be non-silent (peak={peak})"
     );
 
-    // Verify the new Sampler instrument is open in `gi` and uses the portable relative path.
-    let Detail::Instrument(bounced_inst_id) = app.detail() else {
+    // Verify the new Sampler rack is open in Rack deck and uses the portable relative path.
+    let Detail::Rack(RackRef::Rack(bounced_rack_id)) = app.detail() else {
         panic!(
-            "expected new Sampler instrument open in gi, got {:?}",
+            "expected new Sampler rack open in Rack deck, got {:?}",
             app.detail()
         );
     };
-    let inst = app.instrument(bounced_inst_id).unwrap();
-    assert_eq!(inst.name, "LeadBounce");
-    let (z_id, _, m_id, patch) = inst
-        .rack
+    let rack = app.rack(bounced_rack_id).unwrap();
+    assert_eq!(rack.name, "LeadBounce");
+    let (z_id, _, m_id, patch) = rack
+        .voice_patch()
+        .unwrap()
         .sampler_modules()
         .next()
         .expect("expected Sampler module in bounced Rack");
     assert_eq!(patch.path.as_deref(), Some("samples/leadbounce.wav"));
     assert_eq!(patch.root_midi, 60);
     assert!(app
-        .instrument_sample(module_sample_key(bounced_inst_id, z_id, m_id))
+        .rack_sample(module_sample_key(bounced_rack_id, z_id, m_id))
         .is_some());
 
     // Collision avoidance: bouncing again with same name writes samples/leadbounce-2.wav!
@@ -598,7 +584,7 @@ fn bounce_lane_node_and_bars_to_playable_sampler_end_to_end() {
     playback_proj.lanes = vec![Lane {
         id: lane_id,
         name: "BouncedOnly".into(),
-        instrument: new_lane.instrument,
+        rack: new_lane.rack,
         voice: VoiceSlots::default(),
         launch: Vec::new(),
         placements: vec![Placement {
@@ -649,15 +635,15 @@ fn sampler_source_row_and_rack_zone_sample_open_sample_browser() {
     };
 
     // Standalone Sampler Rack: `SOURCE · Sample` top row opens Sample Browser directly on Enter.
-    app.apply(Action::CreateInstrument {
+    app.apply(Action::CreateRack {
         name: "SoloSamp".into(),
-        sound: SoundChoice::Template(RackTemplate::Sampler),
-        channel: None,
+        role: RackRole::Voice,
+        sound: Some(SoundChoice::Template(RackTemplate::Sampler)),
     })
     .unwrap();
-    let samp_id = app.selected_instrument().unwrap();
-    app.open_instrument(samp_id).unwrap();
-    assert_eq!(app.detail(), Detail::Instrument(samp_id));
+    let samp_id = app.selected_voice_rack_id().unwrap();
+    app.open_rack(RackRef::Rack(samp_id)).unwrap();
+    assert_eq!(app.detail(), Detail::Rack(RackRef::Rack(samp_id)));
     assert_eq!(app.rack_ui().tab, RackTab::Panel);
 
     app.set_rack_panel_slot(1);
@@ -667,10 +653,10 @@ fn sampler_source_row_and_rack_zone_sample_open_sample_browser() {
     assert!(matches!(
         controls[0].target,
         ControlTarget::SamplerSource {
-            instrument,
+            rack,
             zone: 1,
             module: 1,
-        } if instrument == samp_id
+        } if rack == samp_id
     ));
     assert_eq!(controls[0].display, "(Click Browse…)");
 
@@ -683,37 +669,37 @@ fn sampler_source_row_and_rack_zone_sample_open_sample_browser() {
     assert_eq!(app.control_descriptors()[0].display, "kick-fixture.wav");
 
     // Multi-Zone Rack `ZoneControl::SamplePath`: auto-adds a Sampler module while preserving zone metadata & undo.
-    app.apply(Action::CreateInstrument {
+    app.apply(Action::CreateRack {
         name: "Kit".into(),
-        sound: SoundChoice::Template(RackTemplate::Kit),
-        channel: None,
+        role: RackRole::Voice,
+        sound: Some(SoundChoice::Template(RackTemplate::Kit)),
     })
     .unwrap();
-    let kit_id = app.selected_instrument().unwrap();
+    let kit_id = app.selected_voice_rack_id().unwrap();
     app.apply(Action::ZoneAdd {
-        instrument: Some(kit_id),
+        rack: Some(kit_id),
         name: Some("BD".into()),
         midi: Some(36),
         sample_path: None,
     })
     .unwrap();
     let z_idx = app.rack_ui().zone_cursor;
-    let bd_zone_id = app.instrument(kit_id).unwrap().rack.zones[z_idx].id;
+    let bd_zone_id = app.voice_patch(kit_id).unwrap().zones[z_idx].id;
     app.apply(Action::ZoneSetRange {
-        instrument: Some(kit_id),
+        rack: Some(kit_id),
         low_midi: 36,
         high_midi: 40,
         root_midi: Some(38),
     })
     .unwrap();
     app.apply(Action::ZoneSetChoke {
-        instrument: Some(kit_id),
+        rack: Some(kit_id),
         choke_group: Some(2),
     })
     .unwrap();
     app.apply(Action::SetParam {
         address: ParamAddress::Zone {
-            instrument: kit_id,
+            rack: kit_id,
             zone: bd_zone_id,
             param: ZoneParam::Gain,
         },
@@ -722,26 +708,26 @@ fn sampler_source_row_and_rack_zone_sample_open_sample_browser() {
     .unwrap();
     app.apply(Action::SetParam {
         address: ParamAddress::Zone {
-            instrument: kit_id,
+            rack: kit_id,
             zone: bd_zone_id,
             param: ZoneParam::Pan,
         },
         value: 0.25,
     })
     .unwrap();
-    app.open_instrument(kit_id).unwrap();
-    assert_eq!(app.detail(), Detail::Instrument(kit_id));
+    app.open_rack(RackRef::Rack(kit_id)).unwrap();
+    assert_eq!(app.detail(), Detail::Rack(RackRef::Rack(kit_id)));
 
     app.set_rack_tab(RackTab::Zones);
     assert_eq!(app.rack_ui().tab, RackTab::Zones);
 
     let path_idx = find_control_index(&app, ZoneControl::SamplePath);
     assert_eq!(app.control_descriptors()[path_idx].display, "+ Add");
-    assert!(app.instrument(kit_id).unwrap().rack.zones[z_idx]
+    assert!(app.voice_patch(kit_id).unwrap().zones[z_idx]
         .modules
         .iter()
         .any(|m| matches!(m.kind, ModuleKind::Vco(_))));
-    assert!(app.instrument(kit_id).unwrap().rack.zones[z_idx]
+    assert!(app.voice_patch(kit_id).unwrap().zones[z_idx]
         .modules
         .iter()
         .all(|m| !matches!(m.kind, ModuleKind::Sampler(_))));
@@ -757,7 +743,7 @@ fn sampler_source_row_and_rack_zone_sample_open_sample_browser() {
     wait_browser_close(&mut app);
     assert_eq!(app.mode_name(), "STUDIO");
 
-    let z = &app.instrument(kit_id).unwrap().rack.zones[z_idx];
+    let z = &app.voice_patch(kit_id).unwrap().zones[z_idx];
     assert_eq!(z.name, "BD");
     assert_eq!(z.low_midi, 36);
     assert_eq!(z.high_midi, 40);
@@ -797,7 +783,7 @@ fn sampler_source_row_and_rack_zone_sample_open_sample_browser() {
 
     // Undo cleanly removes the auto-added Sampler while preserving zone metadata.
     app.apply(Action::Undo).unwrap();
-    let z_undone = &app.instrument(kit_id).unwrap().rack.zones[z_idx];
+    let z_undone = &app.voice_patch(kit_id).unwrap().zones[z_idx];
     assert!(z_undone
         .modules
         .iter()
@@ -809,30 +795,30 @@ fn sampler_source_row_and_rack_zone_sample_open_sample_browser() {
 #[test]
 fn rack_zone_repeat_nudges_coalesce_without_sample_resync() {
     let (_dir, mut app) = make_temp_demo_app();
-    app.apply(Action::CreateInstrument {
+    app.apply(Action::CreateRack {
         name: "KitTest".into(),
-        sound: SoundChoice::Preset("tr-808".into()),
-        channel: None,
+        role: RackRole::Voice,
+        sound: Some(SoundChoice::Preset("tr-808".into())),
     })
     .unwrap();
     let kit_id = app
         .project()
-        .instruments
+        .racks
         .iter()
-        .find(|i| i.name == "KitTest")
+        .find(|r| r.name == "KitTest")
         .unwrap()
         .id;
-    let init_gain = app.instrument(kit_id).unwrap().rack.zones[0].gain_db;
-    app.open_instrument(kit_id).unwrap();
+    let init_gain = app.voice_patch(kit_id).unwrap().zones[0].gain_db;
+    app.open_rack(RackRef::Rack(kit_id)).unwrap();
     app.set_rack_tab(RackTab::Zones);
     let gain_row = app
         .control_descriptors()
         .iter()
         .position(|c| c.group == "ZONE" && c.label.eq_ignore_ascii_case("Zone Gain"))
         .expect("zone gain control");
-    let zone_id = app.instrument(kit_id).unwrap().rack.zones[0].id;
+    let zone_id = app.voice_patch(kit_id).unwrap().zones[0].id;
     let gain_addr = cadence_core::params::ParamAddress::Zone {
-        instrument: kit_id,
+        rack: kit_id,
         zone: zone_id,
         param: cadence_core::rack::ZoneParam::Gain,
     };
@@ -852,10 +838,10 @@ fn rack_zone_repeat_nudges_coalesce_without_sample_resync() {
         );
     }
     app.end_pointer_drag();
-    let nudged_gain = app.instrument(kit_id).unwrap().rack.zones[0].gain_db;
+    let nudged_gain = app.voice_patch(kit_id).unwrap().zones[0].gain_db;
     assert!(nudged_gain > init_gain + 0.5);
     app.apply(Action::Undo).unwrap();
-    let undone_gain = app.instrument(kit_id).unwrap().rack.zones[0].gain_db;
+    let undone_gain = app.voice_patch(kit_id).unwrap().zones[0].gain_db;
     assert!(
         (undone_gain - init_gain).abs() < 1e-4,
         "5 coalesced zone gain drag updates must collapse into 1 undo step"
@@ -879,21 +865,21 @@ fn bounce_to_rack_zone_and_incremental_register_without_full_rescan() {
     assert_eq!(lib.total_count(), 1);
 
     let mut app = App::new_with_library(Project::demo(), proj_path, lib).unwrap();
-    app.apply(Action::CreateInstrument {
+    app.apply(Action::CreateRack {
         name: "BounceKit".into(),
-        sound: SoundChoice::Preset("tr-808".into()),
-        channel: None,
+        role: RackRole::Voice,
+        sound: Some(SoundChoice::Preset("tr-808".into())),
     })
     .unwrap();
     let kit_id = app
         .project()
-        .instruments
+        .racks
         .iter()
-        .find(|i| i.name == "BounceKit")
+        .find(|r| r.name == "BounceKit")
         .unwrap()
         .id;
     let (orig_z0_name, orig_z0_modules) = {
-        let z0 = &app.instrument(kit_id).unwrap().rack.zones[0];
+        let z0 = &app.voice_patch(kit_id).unwrap().zones[0];
         (z0.name.clone(), z0.modules.clone())
     };
 
@@ -916,7 +902,7 @@ fn bounce_to_rack_zone_and_incremental_register_without_full_rescan() {
             name: None,
             create_lane: false,
             target: Some(BounceTarget::RackZone {
-                instrument: kit_id,
+                rack: kit_id,
                 zone_index: Some(0),
                 midi: None,
                 zone_name: None,
@@ -927,10 +913,10 @@ fn bounce_to_rack_zone_and_incremental_register_without_full_rescan() {
     assert!(matches!(
         req.target,
         BounceTarget::RackZone {
-            instrument,
+            rack,
             zone_index: Some(0),
             ..
-        } if instrument == kit_id
+        } if rack == kit_id
     ));
     let report = cadence_engine::audio::render::render_bounce_wav(
         &req.score,
@@ -945,7 +931,7 @@ fn bounce_to_rack_zone_and_incremental_register_without_full_rescan() {
     let done = app.complete_bounce(&req, secs).unwrap();
     assert!(done.samples_changed);
 
-    let kit = &app.instrument(kit_id).unwrap().rack;
+    let kit = app.voice_patch(kit_id).unwrap();
     let z0 = &kit.zones[0];
     let (smp_mod_id, smp) = z0
         .modules
@@ -980,7 +966,7 @@ fn bounce_to_rack_zone_and_incremental_register_without_full_rescan() {
 
     // Undo restores zone 0 cleanly.
     app.apply(Action::Undo).unwrap();
-    let kit_after_undo = &app.instrument(kit_id).unwrap().rack;
+    let kit_after_undo = app.voice_patch(kit_id).unwrap();
     assert_eq!(kit_after_undo.zones[0].name, orig_z0_name);
     assert_eq!(kit_after_undo.zones[0].modules, orig_z0_modules);
 
@@ -995,7 +981,7 @@ fn bounce_to_rack_zone_and_incremental_register_without_full_rescan() {
             name: Some("HighBounce".into()),
             create_lane: false,
             target: Some(BounceTarget::RackZone {
-                instrument: kit_id,
+                rack: kit_id,
                 zone_index: None,
                 midi: Some(72),
                 zone_name: Some("HighBounce".into()),
@@ -1014,7 +1000,7 @@ fn bounce_to_rack_zone_and_incremental_register_without_full_rescan() {
     .unwrap();
     let secs2 = report2.frames as f64 / report2.sample_rate as f64;
     app.complete_bounce(&req2, secs2).unwrap();
-    let kit2 = &app.instrument(kit_id).unwrap().rack;
+    let kit2 = app.voice_patch(kit_id).unwrap();
     assert_eq!(kit2.zones.len(), zones_before + 1);
     let new_z = kit2.zones.last().unwrap();
     assert_eq!(new_z.name, "HighBounce");
@@ -1022,9 +1008,9 @@ fn bounce_to_rack_zone_and_incremental_register_without_full_rescan() {
     assert_eq!(new_z.high_midi, 72);
     assert_eq!(new_z.root_midi, 72);
 
-    // 3. Focusing the multi-zone Rack instrument deck and pressing `t r d` opens pre-filled Bounce dialog;
+    // 3. Focusing the multi-zone Rack deck and pressing `t r d` opens pre-filled Bounce dialog;
     //    pressing `Enter` immediately commits targeting the active zone!
-    app.open_instrument(kit_id).unwrap();
+    app.open_rack(RackRef::Rack(kit_id)).unwrap();
     app.rack_ui_mut().zone_cursor = 1;
     app.press_keys(["t", "r", "d"]).unwrap();
     assert_eq!(app.mode_name(), "WORKFLOW");
@@ -1036,10 +1022,10 @@ fn bounce_to_rack_zone_and_incremental_register_without_full_rescan() {
     assert!(matches!(
         req3.target,
         BounceTarget::RackZone {
-            instrument,
+            rack,
             zone_index: Some(1),
             ..
-        } if instrument == kit_id
+        } if rack == kit_id
     ));
 }
 
@@ -1058,16 +1044,16 @@ fn bounce_dialog_respects_arrange_loop_from_zones_preset_browser_save_reload_and
     let lib = cadence_core::sampler::SampleLibrary::from_roots(&[samples_dir], Some(&save_path));
     let mut app = App::new_with_library(Project::demo(), save_path, lib).unwrap();
 
-    // 1. Active Arrange loop is respected when pressing `tb` from `gi → Zones`!
+    // 1. Active Arrange loop is respected when pressing `t r d` from `Rack → Zones`!
     app.apply(Action::SetLoopRegion {
         start_step: 16,
         length_steps: 32,
     })
     .unwrap();
     assert_eq!(app.playing_loop(), Some((16, 48)));
-    let inst_id = app.project().instruments[0].id;
-    app.apply(Action::SelectInstrument {
-        instrument: inst_id,
+    let rack_id = app.project().racks[0].id;
+    app.apply(Action::SelectRack {
+        rack: RackRef::Rack(rack_id),
     })
     .unwrap();
     app.set_rack_tab(RackTab::Zones);
@@ -1096,7 +1082,7 @@ fn bounce_dialog_respects_arrange_loop_from_zones_preset_browser_save_reload_and
     );
     assert!(matches!(
         req.target,
-        BounceTarget::RackZone { instrument, zone_index: Some(0), .. } if instrument == inst_id
+        BounceTarget::RackZone { rack, zone_index: Some(0), .. } if rack == rack_id
     ));
 
     // 2. Customize Target (`New Zone + MIDI`), MIDI (`C5`), Name (`"LoopSlice"`), and arrange lane (`y`) in Bounce modal!
@@ -1118,15 +1104,15 @@ fn bounce_dialog_respects_arrange_loop_from_zones_preset_browser_save_reload_and
     assert!(matches!(
         custom_req.target,
         BounceTarget::RackZone {
-            instrument,
+            rack,
             zone_index: None,
             midi: Some(72),
             ..
-        } if instrument == inst_id
+        } if rack == rack_id
     ));
 
     // 3. PresetBrowser `R` reloads newly added external presets, and `s` saves original patch with Category & Name!
-    let orig_patch = app.instrument(inst_id).unwrap().rack.clone();
+    let orig_patch = app.voice_patch(rack_id).unwrap().clone();
     app.press_keys(["q", "f", "e"]).unwrap();
     assert_eq!(app.mode_name(), "PRESETS");
     // Drop a brand-new external preset onto disk while PresetBrowser is open and press `R`!
@@ -1156,8 +1142,8 @@ fn bounce_dialog_respects_arrange_loop_from_zones_preset_browser_save_reload_and
     assert_eq!(app.mode_name(), "WORKFLOW");
     assert_eq!(app.authoring_view().unwrap().title, "SAVE PRESET");
     assert_eq!(
-        app.instrument(inst_id).unwrap().rack,
-        orig_patch,
+        app.voice_patch(rack_id).unwrap(),
+        &orig_patch,
         "Pressing s inside PresetBrowser must restore original patch before saving"
     );
     app.press_keys([

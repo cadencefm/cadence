@@ -80,8 +80,8 @@ pub(super) fn draw_overview_with_zoom_and_scroll(
             body.x,
             y,
             row_h,
-            lane.shares_instrument_above,
-            lane.shares_instrument_below,
+            lane.shares_rack_above,
+            lane.shares_rack_below,
             theme,
         );
 
@@ -255,7 +255,7 @@ pub(super) fn draw_overview_with_zoom_and_scroll(
                         theme.shaded_accent(base, 0.50 + 0.50 * note.velocity.clamp(0.0, 1.0));
                     if displaced {
                         vel_col = theme.dimmed(vel_col, 0.28);
-                    } else if note.channel_muted {
+                    } else if note.rack_muted {
                         vel_col = theme.dimmed(vel_col, 0.50);
                     }
                     let sounding = !displaced
@@ -318,8 +318,8 @@ mod tests {
                     name: name.into(),
                     voice_hint: (index == 0).then(|| "swing 18%".into()),
                     key_char: None,
-                    shares_instrument_above: above,
-                    shares_instrument_below: below,
+                    shares_rack_above: above,
+                    shares_rack_below: below,
                     folded_count: folded,
                     selected: index == 0,
                     muted: false,
@@ -392,7 +392,7 @@ mod tests {
                 local_exception: false,
                 live_override: false,
                 selected: false,
-                channel_muted: false,
+                rack_muted: false,
             }],
             pitch_range: (48, 72),
             root_pc: 0,

@@ -205,13 +205,12 @@ fn quantized_audio_recording_lands_24bit_wav_sampler_placement_audibly_and_undoe
     assert_eq!(wav_reader.spec().bits_per_sample, 24);
     assert_eq!(wav_reader.spec().sample_format, hound::SampleFormat::Int);
 
-    let inst = app
+    let rack = app
         .project()
-        .instruments
-        .iter()
-        .find(|i| i.name == "LeadTake")
-        .expect("LeadTake Sampler instrument must be created");
-    let sampler_path = inst.rack.zones[0]
+        .voice_racks()
+        .find(|r| r.name == "LeadTake")
+        .expect("LeadTake Sampler Voice Rack must be created");
+    let sampler_path = rack.voice_patch().expect("LeadTake voice patch").zones[0]
         .modules
         .iter()
         .find_map(|m| match &m.kind {
@@ -230,7 +229,7 @@ fn quantized_audio_recording_lands_24bit_wav_sampler_placement_audibly_and_undoe
         .project()
         .lanes
         .iter()
-        .find(|l| l.instrument == inst.id)
+        .find(|l| l.rack == rack.id)
         .expect("lane must be created for LeadTake");
     let placement = lane
         .placements
@@ -255,20 +254,14 @@ fn quantized_audio_recording_lands_24bit_wav_sampler_placement_audibly_and_undoe
     let undo_out = app.apply(Action::Undo).unwrap();
     dispatch(&mut app, &mut engine, &mut hooks, undo_out);
     assert!(
-        app.project()
-            .instruments
-            .iter()
-            .all(|i| i.name != "LeadTake"),
-        "Undo must cleanly remove recorded LeadTake instrument"
+        app.project().voice_racks().all(|r| r.name != "LeadTake"),
+        "Undo must cleanly remove recorded LeadTake Voice Rack"
     );
     let redo_out = app.apply(Action::Redo).unwrap();
     dispatch(&mut app, &mut engine, &mut hooks, redo_out);
     assert!(
-        app.project()
-            .instruments
-            .iter()
-            .any(|i| i.name == "LeadTake"),
-        "Redo must cleanly restore recorded LeadTake instrument"
+        app.project().voice_racks().any(|r| r.name == "LeadTake"),
+        "Redo must cleanly restore recorded LeadTake Voice Rack"
     );
 
     // 7. Verify control protocol `meters` & action responses expose `audio_input` JSON.
@@ -380,14 +373,13 @@ fn free_time_count_in_rack_zone_and_record_workflow_dialog_all_work() {
         dispatch(&mut app, &mut engine, &mut hooks, o);
     }
     assert!(!hooks.recorder.is_active());
-    let free_inst = app
+    let free_rack = app
         .project()
-        .instruments
-        .iter()
-        .find(|i| i.name == "FreeClip")
-        .expect("FreeClip Sampler instrument must be created");
-    let free_inst_id = free_inst.id;
-    let free_smp_frames = free_inst.rack.zones[0]
+        .voice_racks()
+        .find(|r| r.name == "FreeClip")
+        .expect("FreeClip Sampler Voice Rack must be created");
+    let free_rack_id = free_rack.id;
+    let free_smp_frames = free_rack.voice_patch().expect("FreeClip voice patch").zones[0]
         .modules
         .iter()
         .find_map(|m| match &m.kind {
@@ -431,22 +423,19 @@ fn free_time_count_in_rack_zone_and_record_workflow_dialog_all_work() {
         Duration::from_secs(8),
     );
     assert!(
-        app.project()
-            .instruments
-            .iter()
-            .any(|i| i.name == "CountTake"),
+        app.project().voice_racks().any(|r| r.name == "CountTake"),
         "CountTake must land after 1-bar count-in + 1-bar capture"
     );
     let stop_transport = app.apply(Action::Play { playing: false }).unwrap();
     dispatch(&mut app, &mut engine, &mut hooks, stop_transport);
 
     // 3. Target RackZone recording replaces the existing zone sample in place.
-    let inst_count_before = app.project().instruments.len();
+    let rack_count_before = app.project().voice_rack_count();
     let zone_out = app
         .apply(Action::StartAudioRecord {
             mode: None,
             target: Some(BounceTarget::RackZone {
-                instrument: free_inst_id,
+                rack: free_rack_id,
                 zone_index: Some(0),
                 midi: None,
                 zone_name: None,
@@ -476,9 +465,9 @@ fn free_time_count_in_rack_zone_and_record_workflow_dialog_all_work() {
     }
     assert!(!hooks.recorder.is_active());
     assert_eq!(
-        app.project().instruments.len(),
-        inst_count_before,
-        "recording into an existing RackZone must update in place without spawning a new instrument"
+        app.project().voice_rack_count(),
+        rack_count_before,
+        "recording into an existing RackZone must update in place without spawning a new Voice Rack"
     );
     let stop_transport = app.apply(Action::Play { playing: false }).unwrap();
     dispatch(&mut app, &mut engine, &mut hooks, stop_transport);

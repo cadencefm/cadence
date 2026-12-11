@@ -1,5 +1,5 @@
 //! Ableton / Bitwig `Polymer`-style Quick Strip module cards and labeled semantic
-//! control pods shared across the Rack (`InstrumentDeckView`) and Insert Effect (`EffectDeckView`) decks.
+//! control pods shared across the Sound Rack (`RackLensView`) and Insert Effect (`EffectDeckView`) lenses.
 //!
 //! Zero hardcoded RGBA values (all colors sourced strictly from `&Theme`), balanced scissor clips
 //! via `DisplayList::with_clip`, and full direct-manipulation `HitTarget` co-emission.
@@ -12,8 +12,8 @@ use crate::theme::{Color, Theme};
 use crate::widgets::primitives::{draw_glass_top_sheen, eval_cubic_bezier};
 use crate::widgets::{draw_pod_control_grid, param_pill_strip_height, pod_control_grid_metrics};
 use cadence_app::view::{
-    ControlPodView, ControlView, InstrumentDeckView, RackDeckView, RackInsertCardView,
-    RackQuickCableView, RackQuickCardView, RackTab, RackZoneSourceKind,
+    ControlPodView, ControlView, RackInsertCardView, RackLensView, RackQuickCableView,
+    RackQuickCardView, RackTab, RackZoneSourceKind, VoiceRackView,
 };
 
 /// Compute the height needed for a horizontal row of labeled semantic pods along the bottom
@@ -171,8 +171,8 @@ fn draw_single_pod(
 pub(super) fn draw_focused_rack_module_stage(
     dl: &mut DisplayList,
     area: Rect,
-    view: &InstrumentDeckView,
-    rack: &RackDeckView,
+    view: &RackLensView,
+    rack: &VoiceRackView,
     focused: bool,
     theme: &Theme,
 ) {
@@ -394,7 +394,8 @@ fn draw_routing_sidebar_pod(
 pub(super) fn draw_rack_quick_strip(
     dl: &mut DisplayList,
     area: Rect,
-    rack: &RackDeckView,
+    rack: &VoiceRackView,
+    chain_effects: &[RackInsertCardView],
     rack_strip_scroll: usize,
     focused: bool,
     theme: &Theme,
@@ -441,7 +442,7 @@ pub(super) fn draw_rack_quick_strip(
     } else {
         theme.scale_px(6.0).max(4.0)
     };
-    let show_out = (!rack.quick_out_controls.is_empty() || !rack.channel_inserts.is_empty())
+    let show_out = (!rack.quick_out_controls.is_empty() || !chain_effects.is_empty())
         && area.w >= theme.scale_px(320.0);
     let out_w = if show_out {
         (area.w * 0.15).clamp(theme.scale_px(84.0), theme.scale_px(136.0))
@@ -575,7 +576,7 @@ pub(super) fn draw_rack_quick_strip(
             dl,
             r,
             &rack.quick_out_controls,
-            &rack.channel_inserts,
+            chain_effects,
             focused,
             theme,
         );
@@ -724,7 +725,7 @@ fn draw_quick_circuit_wires(
 fn draw_drill_in_breadcrumb_bar(
     dl: &mut DisplayList,
     bar: Rect,
-    rack: &RackDeckView,
+    rack: &VoiceRackView,
     theme: &Theme,
 ) {
     if bar.is_empty() {
@@ -808,7 +809,7 @@ fn draw_drill_in_breadcrumb_bar(
 pub(super) fn draw_kit_zone_macro_grid(
     dl: &mut DisplayList,
     area: Rect,
-    rack: &RackDeckView,
+    rack: &VoiceRackView,
     theme: &Theme,
 ) {
     if area.is_empty() || rack.zones.is_empty() {
@@ -1224,14 +1225,14 @@ fn draw_quick_out_strip(
     dl: &mut DisplayList,
     rect: Rect,
     controls: &[ControlView],
-    channel_inserts: &[RackInsertCardView],
+    chain_effects: &[RackInsertCardView],
     focused: bool,
     theme: &Theme,
 ) {
     if rect.is_empty() {
         return;
     }
-    if channel_inserts.is_empty() || rect.h < 136.0 {
+    if chain_effects.is_empty() || rect.h < 136.0 {
         let max_cols = if rect.w >= 122.0 && controls.len() >= 4 {
             2
         } else {
@@ -1250,9 +1251,9 @@ fn draw_quick_out_strip(
         return;
     }
 
-    // Channel Bus FX inserts stack cleanly above the OUT dials inside the right-end strip.
+    // Stereo FX chain inserts stack cleanly above the OUT dials inside the right-end strip.
     let pill_h = theme.scale_px(18.0).clamp(16.0, 22.0);
-    let shown_fx = channel_inserts.len().min(3);
+    let shown_fx = chain_effects.len().min(3);
     let fx_box_h =
         (theme.scale_px(16.0) + shown_fx as f32 * (pill_h + 3.0) + 10.0).min(rect.h * 0.42);
     let (fx_rect, out_rect) = rect.split_top(fx_box_h);
@@ -1281,7 +1282,7 @@ fn draw_quick_out_strip(
             );
             let mut y = body.y + 2.0;
             let cw = theme.char_width(cap_font).max(1.0);
-            for ins in channel_inserts.iter().take(shown_fx) {
+            for ins in chain_effects.iter().take(shown_fx) {
                 if y + pill_h > fx_inner.bottom() + 0.5 {
                     break;
                 }
@@ -1307,7 +1308,7 @@ fn draw_quick_out_strip(
                     fg,
                     TextAlign::Center,
                 );
-                dl.push_hit_rect(pr, HitTarget::Rack(RackHit::ChannelInsert(ins.device_id)));
+                dl.push_hit_rect(pr, HitTarget::Rack(RackHit::ChainEffect(ins.device_id)));
                 y += pill_h + 3.0;
             }
         });

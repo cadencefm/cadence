@@ -89,19 +89,25 @@ impl App {
     /// Default `Compose` tiled preset: `Arrange` across the top over `Pattern` (left) and `Rack` (right).
     pub(super) fn default_layout_for(
         selected_node: Option<Id>,
-        selected_instrument: Option<Id>,
+        selected_rack: Option<RackRef>,
     ) -> Layout {
         let pat = Deck::new(
             DeckKind::Pattern,
             selected_node.map_or(Target::Song, Target::Node),
         );
-        let inst =
-            selected_instrument.map(|id| Deck::new(DeckKind::Instrument, Target::Instrument(id)));
-        Layout::from_preset(WorkspacePreset::Compose, pat, inst)
+        let rack = selected_rack.map(|r| Deck::new(DeckKind::Rack, Target::Rack(r)));
+        Layout::from_preset(WorkspacePreset::Compose, pat, rack)
     }
 
     pub(super) fn reset_layout(&mut self) {
-        self.layout = Self::default_layout_for(self.selected_node, self.selected_instrument);
+        let initial_rack = self
+            .selected_voice_rack_id()
+            .map(RackRef::Rack)
+            .or_else(|| {
+                self.rack_ref(self.selected_rack)
+                    .map(|_| self.selected_rack)
+            });
+        self.layout = Self::default_layout_for(self.selected_node, initial_rack);
         self.load_focused();
         self.sync_view();
     }
@@ -112,16 +118,14 @@ impl App {
         match kind {
             DeckKind::Pattern => self.selected_node.map_or(Target::Song, Target::Node),
             DeckKind::Sample => self
-                .selected_instrument
-                .and_then(|id| self.sampler_target_for_instrument(id))
-                .map_or(Target::Song, |(instrument, zone, module)| Target::Sample {
-                    instrument,
+                .selected_voice_rack_id()
+                .and_then(|id| self.sampler_target_for_rack(id))
+                .map_or(Target::Song, |(rack, zone, module)| Target::Sample {
+                    rack,
                     zone,
                     module,
                 }),
-            DeckKind::Instrument => self
-                .selected_instrument
-                .map_or(Target::Song, Target::Instrument),
+            DeckKind::Rack => Target::Rack(self.selected_rack),
             DeckKind::Lane => self.selected_lane.map_or(Target::Song, Target::Lane),
             DeckKind::Placement => self
                 .selected_placement
@@ -129,42 +133,13 @@ impl App {
             DeckKind::Section => self
                 .section_at_cursor()
                 .map_or(Target::Song, |s| Target::Section(s.instance)),
-            DeckKind::Channel => {
-                let mixer = self
-                    .layout
-                    .focused()
-                    .is_some_and(|d| d.kind == DeckKind::Mixer);
-                if mixer {
-                    Target::Channel(self.selected_channel)
-                } else {
-                    self.selected_instrument
-                        .and_then(|id| self.instrument(id))
-                        .map_or(Target::Channel(self.selected_channel), |i| {
-                            Target::Channel(ChannelRef::Channel(i.channel))
-                        })
-                }
-            }
             DeckKind::Effect => match self.detail {
                 Detail::Effect(id) => Target::Effect(id),
-                _ => {
-                    let mixer = &self.doc.project().mixer;
-                    let active_ch = self
-                        .selected_instrument
-                        .and_then(|id| self.instrument(id))
-                        .map(|i| ChannelRef::Channel(i.channel))
-                        .unwrap_or(self.selected_channel);
-                    let active_ch_insert = match active_ch {
-                        ChannelRef::Master => mixer.master.inserts.first(),
-                        ChannelRef::Channel(cid) => mixer
-                            .channels
-                            .iter()
-                            .find(|c| c.id == cid)
-                            .and_then(|c| c.inserts.first()),
-                    };
-                    active_ch_insert
-                        .or_else(|| mixer.all_inserts().next())
-                        .map_or(Target::Song, |d| Target::Effect(d.id))
-                }
+                _ => self
+                    .rack_chain(self.selected_rack)
+                    .first()
+                    .or_else(|| self.doc.project().all_effects().next())
+                    .map_or(Target::Song, |d| Target::Effect(d.id)),
             },
             _ => Target::Song,
         }
@@ -185,11 +160,10 @@ impl App {
     pub(super) fn object_deck(detail: Detail) -> Option<Deck> {
         let (kind, target) = match detail {
             Detail::None => return None,
-            Detail::Instrument(id) => (DeckKind::Instrument, Target::Instrument(id)),
+            Detail::Rack(r) => (DeckKind::Rack, Target::Rack(r)),
             Detail::Placement(id) => (DeckKind::Placement, Target::Placement(id)),
             Detail::Section(id) => (DeckKind::Section, Target::Section(id)),
             Detail::Lane(id) => (DeckKind::Lane, Target::Lane(id)),
-            Detail::Channel(channel) => (DeckKind::Channel, Target::Channel(channel)),
             Detail::Effect(id) => (DeckKind::Effect, Target::Effect(id)),
         };
         Some(Deck::new(kind, target))
@@ -197,11 +171,10 @@ impl App {
 
     pub(crate) fn deck_detail(deck: &Deck) -> Detail {
         match deck.target {
-            Target::Instrument(id) => Detail::Instrument(id),
+            Target::Rack(r) => Detail::Rack(r),
             Target::Placement(id) => Detail::Placement(id),
             Target::Section(id) => Detail::Section(id),
             Target::Lane(id) => Detail::Lane(id),
-            Target::Channel(channel) => Detail::Channel(channel),
             Target::Effect(id) => Detail::Effect(id),
             Target::Song | Target::Node(_) | Target::Sample { .. } => Detail::None,
         }
@@ -312,7 +285,7 @@ impl App {
         let next_kind = kind.unwrap_or(match source_kind {
             DeckKind::Arrange => DeckKind::Pattern,
             DeckKind::Pattern => DeckKind::Pattern,
-            DeckKind::Instrument => DeckKind::Mixer,
+            DeckKind::Rack => DeckKind::Mixer,
             DeckKind::Mixer => DeckKind::Graph,
             _ => DeckKind::Pattern,
         });
@@ -453,10 +426,9 @@ impl App {
         self.stash_focused();
         self.back.clear();
         let pat_deck = self.workspace_deck(Workspace::Pattern);
-        let inst_deck = self
-            .selected_instrument
-            .map(|id| Deck::new(DeckKind::Instrument, Target::Instrument(id)));
-        self.layout = Layout::from_preset(preset, pat_deck, inst_deck);
+        let rack_deck = (!self.doc.project().racks.is_empty())
+            .then(|| Deck::new(DeckKind::Rack, Target::Rack(self.selected_rack)));
+        self.layout = Layout::from_preset(preset, pat_deck, rack_deck);
         if preset == WorkspacePreset::SongMap {
             self.sync_graph_cursors_from_selection();
         }
@@ -489,17 +461,15 @@ impl App {
         let name = match deck.target {
             Target::Song => None,
             Target::Node(id) => self.node(id).map(Node::display_name),
-            Target::Sample {
-                instrument, zone, ..
-            } => self.instrument(instrument).map(|inst| {
-                if inst.rack.zones.len() > 1 {
-                    let zn = inst.rack.zone(zone).map_or("Zone", |z| z.name.as_str());
-                    format!("{} · {zn}", inst.name)
+            Target::Sample { rack, zone, .. } => self.rack(rack).map(|r| {
+                if let Some(patch) = r.voice_patch().filter(|p| p.zones.len() > 1) {
+                    let zn = patch.zone(zone).map_or("Zone", |z| z.name.as_str());
+                    format!("{} · {zn}", r.name)
                 } else {
-                    inst.name.clone()
+                    r.name.clone()
                 }
             }),
-            Target::Instrument(id) => self.instrument(id).map(|i| i.name.clone()),
+            Target::Rack(r) => Some(self.rack_name(r).to_string()),
             Target::Lane(id) => self.lane(id).map(|l| l.name.clone()),
             Target::Placement(id) => self.block(id).and_then(|block| {
                 let lane = self.lane(block.lane)?;
@@ -514,7 +484,6 @@ impl App {
                 .resolve_placed_section_for_id(id)
                 .map(|p| p.name)
                 .or_else(|| self.doc.project().section(id).map(|s| s.name.clone())),
-            Target::Channel(channel) => Some(self.channel_name(channel).to_string()),
             Target::Effect(id) => self.effect(id).map(|(_, d)| d.name.clone()),
         };
         match name {
@@ -560,8 +529,8 @@ impl App {
 
     /// Save the session's view state into the focused tile before focus moves.
     pub(crate) fn stash_focused(&mut self) {
-        if let Some(id) = self.active_rack_ui_instrument {
-            self.rack_ui_by_instrument.insert(id, self.rack_ui);
+        if let Some(id) = self.active_rack_ui {
+            self.rack_ui_by_rack.insert(id, self.rack_ui);
         }
         let mut state = DeckState {
             cursor: self.cursor,
@@ -617,9 +586,12 @@ impl App {
                     .map_or(EditScope::Definition, EditScope::Placement);
                 self.sync_pattern_pitch_for_switched_node(prev_node, self.scope);
             }
-            (DeckKind::Instrument, Target::Instrument(id)) => {
+            (DeckKind::Rack, Target::Rack(r)) => {
                 self.control_cursor = deck.state.control_cursor;
-                self.sync_active_rack_ui(Some(id));
+                let voice_id = r.id().filter(|&id| self.voice_rack(id).is_some());
+                if voice_id.is_some() {
+                    self.sync_active_rack_ui(voice_id);
+                }
             }
             (kind, _) if kind.is_object() => self.control_cursor = deck.state.control_cursor,
             _ => {}
@@ -630,39 +602,23 @@ impl App {
     fn follow_selection(&mut self) {
         let pat_target = self.selected_node.map(Target::Node);
         let sample_target = self
-            .selected_instrument
-            .and_then(|id| self.sampler_target_for_instrument(id))
-            .map(|(instrument, zone, module)| Target::Sample {
-                instrument,
-                zone,
-                module,
-            });
-        let inst_target = self.selected_instrument.map(Target::Instrument);
+            .selected_voice_rack_id()
+            .and_then(|id| self.sampler_target_for_rack(id))
+            .map(|(rack, zone, module)| Target::Sample { rack, zone, module });
+        let rack_target = Some(Target::Rack(self.selected_rack));
         let lane_target = self.selected_lane.map(Target::Lane);
         let placement_target = self.selected_placement.map(Target::Placement);
         let section_target = self
             .section_at_cursor()
             .map(|s| Target::Section(s.instance));
-        let channel_target = if self
-            .layout
-            .focused()
-            .is_some_and(|d| d.kind == DeckKind::Mixer)
-        {
-            Some(Target::Channel(self.selected_channel))
-        } else {
-            self.selected_instrument
-                .and_then(|id| self.instrument(id))
-                .map(|i| Target::Channel(ChannelRef::Channel(i.channel)))
-        };
 
         self.layout.retarget_unpinned(|tile| match tile.deck.kind {
             DeckKind::Pattern => pat_target,
             DeckKind::Sample => sample_target,
-            DeckKind::Instrument => inst_target,
+            DeckKind::Rack => rack_target,
             DeckKind::Lane => lane_target,
             DeckKind::Placement => placement_target,
             DeckKind::Section => section_target,
-            DeckKind::Channel => channel_target,
             _ => None,
         });
     }
@@ -713,21 +669,21 @@ impl App {
         self.layout.find_kind(DeckKind::Output).is_some()
     }
 
-    /// Derive the context-deck `detail` cursor from [`Layout`] and sync per-instrument `RackUiState`.
+    /// Derive the context-deck `detail` cursor from [`Layout`] and sync per-rack `RackUiState`.
     pub(super) fn sync_view(&mut self) {
         self.follow_selection();
         self.detail = self
             .context_object_tile()
             .map_or(Detail::None, |(_, deck)| Self::deck_detail(&deck));
-        let active_inst = match self.layout.focused() {
+        let active_voice = match self.layout.focused() {
             Some(Deck {
-                kind: DeckKind::Instrument,
-                target: Target::Instrument(id),
+                kind: DeckKind::Rack,
+                target: Target::Rack(RackRef::Rack(id)),
                 ..
-            }) => Some(*id),
-            _ => self.selected_instrument,
+            }) if self.voice_rack(*id).is_some() => Some(*id),
+            _ => self.selected_voice_rack_id(),
         };
-        self.sync_active_rack_ui(active_inst);
+        self.sync_active_rack_ui(active_voice);
     }
 
     /// Drop decks whose objects were deleted.
@@ -736,16 +692,13 @@ impl App {
         let exists = |deck: &Deck| match deck.target {
             Target::Song => true,
             Target::Node(id) => project.node(id).is_some(),
-            Target::Sample {
-                instrument,
-                zone,
-                module,
-            } => project
-                .instrument(instrument)
-                .and_then(|i| i.rack.zone(zone))
+            Target::Sample { rack, zone, module } => project
+                .voice_rack(rack)
+                .and_then(Rack::voice_patch)
+                .and_then(|p| p.zone(zone))
                 .and_then(|z| z.module(module))
                 .is_some_and(|m| matches!(m.kind, ModuleKind::Sampler(_))),
-            Target::Instrument(id) => project.instrument(id).is_some(),
+            Target::Rack(r) => project.rack_ref(r).is_some(),
             Target::Lane(id) => project.lane(id).is_some(),
             Target::Placement(id) => project.block(id, None).is_some(),
             Target::Section(id) => {
@@ -755,28 +708,18 @@ impl App {
                     .any(|i| i.id == id && project.section(i.section).is_some())
                     || project.section(id).is_some()
             }
-            Target::Channel(ChannelRef::Channel(id)) => {
-                project.mixer.channels.iter().any(|c| c.id == id)
-            }
-            Target::Channel(_) => true,
-            Target::Effect(id) => project
-                .mixer
-                .channels
-                .iter()
-                .flat_map(|c| &c.inserts)
-                .chain(&project.mixer.master.inserts)
-                .any(|d| d.id == id),
+            Target::Effect(id) => project.device(id).is_some(),
         };
         let layout = &mut self.layout;
         layout.retain(exists);
         let project = self.doc.project();
-        self.rack_ui_by_instrument
-            .retain(|id, _| project.instrument(*id).is_some());
+        self.rack_ui_by_rack
+            .retain(|id, _| project.voice_rack(*id).is_some());
         if self
-            .active_rack_ui_instrument
-            .is_some_and(|id| project.instrument(id).is_none())
+            .active_rack_ui
+            .is_some_and(|id| project.voice_rack(id).is_none())
         {
-            self.active_rack_ui_instrument = None;
+            self.active_rack_ui = None;
         }
     }
 
@@ -869,19 +812,19 @@ mod tests {
     #[test]
     fn sibling_pinned_racks_keep_independent_tabs_and_slots() {
         let mut app = test_app();
-        let inst0 = app.project().instruments[0].id;
-        let inst1 = app.project().instruments[1].id;
-        app.open_instrument(inst0).unwrap();
+        let rack0 = app.project().voice_racks().next().unwrap().id;
+        let rack1 = app.project().voice_racks().nth(1).unwrap().id;
+        app.open_rack(RackRef::Rack(rack0)).unwrap();
         let tile0 = app.layout.focus();
         app.toggle_tile_pin(tile0).unwrap();
         app.rack_ui.tab = RackTab::Patchbay;
         app.rack_ui.strip_scroll = 3;
 
-        app.split_tile(tile0, SplitAxis::Horizontal, Some(DeckKind::Instrument))
+        app.split_tile(tile0, SplitAxis::Horizontal, Some(DeckKind::Rack))
             .unwrap();
         let tile1 = app.layout.focus();
-        // Retarget tile1 to inst1 cleanly and pin it on Panel tab.
-        app.selected_instrument = Some(inst1);
+        // Retarget tile1 to rack1 cleanly and pin it on Panel tab.
+        app.selected_rack = RackRef::Rack(rack1);
         app.sync_view();
         app.toggle_tile_pin(tile1).unwrap();
         app.rack_ui.tab = RackTab::Panel;
@@ -891,19 +834,19 @@ mod tests {
         let fv = app.frame_view(&cadence_core::runtime::AudioSnapshot::default(), "");
         let slot0 = fv.decks.iter().find(|d| d.id == tile0).unwrap();
         let slot1 = fv.decks.iter().find(|d| d.id == tile1).unwrap();
-        let crate::view::DeckView::Instrument(v0) = &slot0.view else {
-            panic!("expected Instrument view on tile0");
+        let crate::view::DeckView::Rack(v0) = &slot0.view else {
+            panic!("expected Rack view on tile0");
         };
-        let crate::view::DeckView::Instrument(v1) = &slot1.view else {
-            panic!("expected Instrument view on tile1");
+        let crate::view::DeckView::Rack(v1) = &slot1.view else {
+            panic!("expected Rack view on tile1");
         };
-        assert_eq!(v0.id, inst0);
-        assert_eq!(v1.id, inst1);
-        let crate::view::InstrumentVisualView::Rack(r0) = &v0.visual else {
-            panic!("expected Rack visual on tile0");
+        assert_eq!(v0.rack_ref, RackRef::Rack(rack0));
+        assert_eq!(v1.rack_ref, RackRef::Rack(rack1));
+        let crate::view::RackLensVisualView::Voice(r0) = &v0.visual else {
+            panic!("expected Voice Rack visual on tile0");
         };
-        let crate::view::InstrumentVisualView::Rack(r1) = &v1.visual else {
-            panic!("expected Rack visual on tile1");
+        let crate::view::RackLensVisualView::Voice(r1) = &v1.visual else {
+            panic!("expected Voice Rack visual on tile1");
         };
         assert_eq!(r0.active_tab, RackTab::Patchbay);
         assert_eq!(r1.active_tab, RackTab::Panel);

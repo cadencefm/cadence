@@ -365,7 +365,7 @@ pub fn draw_jam_hud(
         };
         let hdr_text = format!(
             "JAM SURFACE  ·  {}  ·  Octave {}{bank_suffix}",
-            jam.instrument_name, jam.octave
+            jam.rack_name, jam.octave
         );
         let max_hdr = (hdr.w / theme.char_width(theme.font.small))
             .floor()
@@ -729,7 +729,7 @@ mod tests {
         let viewport = Rect::new(0.0, 0.0, 1440.0, 860.0);
 
         let single_bank = JamHudView {
-            instrument_name: "Anthem Lead".into(),
+            rack_name: "Anthem Lead".into(),
             octave: 4,
             bank: 0,
             bank_count: 1,
@@ -857,7 +857,7 @@ mod tests {
     fn jam_hud_narrow_viewports_never_overflow_and_shed_keyboard_cleanly() {
         let theme = Theme::cadence_dark();
         let jam = JamHudView {
-            instrument_name: "Anthem Synth Lead".into(),
+            rack_name: "Anthem Synth Lead".into(),
             octave: 4,
             bank: 0,
             bank_count: 2,

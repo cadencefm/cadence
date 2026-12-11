@@ -10,7 +10,7 @@ use cadence_core::{
         ContextMode, Edit, NodeBody, NodeValue, PhaseMode, Project, TransformOp, ValuePoint,
         ValueUnit, VoiceSlots,
     },
-    mixer::{ChannelKind, ChannelRef, EffectParam},
+    mixer::{EffectParam, RackRef, RackRole},
     music::{NoteEvent, Pitch, StepCondition},
     params::{resolve_control_for_rack, InstrumentParam, ParamAddress, ValueMode},
     rack::{ModuleKind, ModuleParam, RackTemplate},
@@ -65,10 +65,10 @@ fn playable_creation_is_one_undo_and_ids_never_reuse_after_undo() {
     let mut app = empty_app();
     placed_synth(&mut app, "Lead", &[1, 3, 5, 7, 8]);
     assert_eq!(app.project().nodes.len(), 1);
-    assert_eq!(app.project().instruments.len(), 1);
+    assert_eq!(app.project().racks.len(), 1);
+    assert_eq!(app.project().voice_racks().count(), 1);
     assert_eq!(app.project().lanes.len(), 1);
     assert_eq!(app.project().lanes[0].placements.len(), 1);
-    assert_eq!(app.project().mixer.channels.len(), 1);
     let prior = app.project().clone();
     let max = prior.max_id();
     app.apply(Action::Undo).unwrap();
@@ -192,16 +192,16 @@ fn sources_stay_shared_and_local_exceptions_are_placement_relative_and_undoable(
     })
     .unwrap();
     let derived = app.selected_node().unwrap();
-    app.apply(Action::CreateInstrument {
+    app.apply(Action::CreateRack {
         name: "Lead".into(),
-        sound: SoundChoice::Template(RackTemplate::Synth),
-        channel: None,
+        role: RackRole::Voice,
+        sound: Some(SoundChoice::Template(RackTemplate::Synth)),
     })
     .unwrap();
-    let lead = app.selected_instrument().unwrap();
+    let lead = app.selected_voice_rack_id().unwrap();
     app.apply(Action::CreateLane {
         name: "A".into(),
-        instrument: lead,
+        rack: lead,
     })
     .unwrap();
     let lane = app.project().lanes.last().unwrap().id;
@@ -398,7 +398,7 @@ fn solo_audition_uses_exact_period_and_restores_non_bar_song_position() {
         ]
     );
     assert_eq!(app.project(), &original);
-    assert_eq!(app.project().instruments.len(), 0);
+    assert_eq!(app.project().racks.len(), 0);
     app.observe_transport(2, 3, true, false);
     let out = app.apply(Action::StopAudition).unwrap();
     assert_eq!(
@@ -481,53 +481,53 @@ fn mute_and_solo_latch_and_ignore_repeated_keydown() {
     })
     .unwrap();
     assert!(app.flags().lane_muted(lane));
-    let ch = ChannelRef::Channel(app.project().mixer.channels[0].id);
-    app.open_channel(ch).unwrap();
+    let rack = RackRef::Rack(app.project().racks[0].id);
+    app.open_rack(rack).unwrap();
     app.open_deck(DeckKind::Mixer).unwrap();
     alt(&mut app, 's', KeyEventKind::Press);
     alt(&mut app, 's', KeyEventKind::Repeat);
-    assert!(app.flags().channel_solo(ch));
+    assert!(app.flags().rack_solo(rack));
     app.open_deck(DeckKind::Arrange).unwrap();
-    assert!(app.flags().channel_solo(ch));
+    assert!(app.flags().rack_solo(rack));
 }
 #[test]
 fn jam_release_owns_original_instrument_and_non_release_notes_are_finite() {
     let mut app = empty_app();
-    app.apply(Action::CreateInstrument {
+    app.apply(Action::CreateRack {
         name: "First".into(),
-        sound: SoundChoice::Template(RackTemplate::Synth),
-        channel: None,
+        role: RackRole::Voice,
+        sound: Some(SoundChoice::Template(RackTemplate::Synth)),
     })
     .unwrap();
-    let first = app.selected_instrument().unwrap();
+    let first = app.selected_voice_rack_id().unwrap();
     app.set_jam_mode(true);
     let on = key(&mut app, 'z', KeyEventKind::Press);
-    assert_eq!(on.live_notes_on[0].instrument_id, first);
+    assert_eq!(on.live_notes_on[0].rack_id, first);
     assert!(on.live_notes_on[0].sustain);
     assert!(key(&mut app, 'z', KeyEventKind::Repeat)
         .live_notes_on
         .is_empty());
-    app.apply(Action::CreateInstrument {
+    app.apply(Action::CreateRack {
         name: "Second".into(),
-        sound: SoundChoice::Template(RackTemplate::Synth),
-        channel: None,
+        role: RackRole::Voice,
+        sound: Some(SoundChoice::Template(RackTemplate::Synth)),
     })
     .unwrap();
-    let second = app.selected_instrument().unwrap();
+    let second = app.selected_voice_rack_id().unwrap();
     assert_ne!(first, second);
     let off = key(&mut app, 'z', KeyEventKind::Release);
-    assert_eq!(off.live_notes_off[0].instrument_id, first);
+    assert_eq!(off.live_notes_off[0].rack_id, first);
     let out = app
         .handle_script_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE))
         .unwrap();
-    assert_eq!(out.live_notes_on[0].instrument_id, second);
+    assert_eq!(out.live_notes_on[0].rack_id, second);
     assert!(!out.live_notes_on[0].sustain);
 }
 #[test]
 fn global_navigation_leaves_deck_focus_but_retains_its_target_and_context() {
     let mut app = empty_app();
     placed_synth(&mut app, "Lead", &[1, 3, 5]);
-    let lead = app.project().instruments[0].id;
+    let lead = app.project().racks[0].id;
     app.press_keys(["3", "z", "z", "4"]).unwrap();
     assert_eq!(app.workspace(), Workspace::Mixer);
     assert!(!app.deck_focused());
@@ -535,7 +535,7 @@ fn global_navigation_leaves_deck_focus_but_retains_its_target_and_context() {
     assert_eq!(app.focus(), Focus::Canvas);
     // The sound's deck is one step back along the trail, still zoomed.
     app.press_keys(["Esc"]).unwrap();
-    assert_eq!(app.detail(), Detail::Instrument(lead));
+    assert_eq!(app.detail(), Detail::Rack(RackRef::Rack(lead)));
     assert!(app.deck_focused() && app.deck_zoomed());
     app.press_keys(["Tab"]).unwrap();
     assert!(
@@ -547,19 +547,19 @@ fn global_navigation_leaves_deck_focus_but_retains_its_target_and_context() {
     app.press_keys([cadence_app::KeyStep::text("`")]).unwrap();
     assert!(!app.hints().is_empty());
     app.press_keys(["Esc", "2", "3"]).unwrap();
-    assert!(matches!(app.detail(), Detail::Instrument(_)));
+    assert!(matches!(app.detail(), Detail::Rack(_)));
 }
 #[test]
 fn synth_unison_controls_are_registry_backed_and_parameters_keep_native_units() {
     let mut app = empty_app();
-    app.apply(Action::CreateInstrument {
+    app.apply(Action::CreateRack {
         name: "Lead".into(),
-        sound: SoundChoice::Template(RackTemplate::Synth),
-        channel: None,
+        role: RackRole::Voice,
+        sound: Some(SoundChoice::Template(RackTemplate::Synth)),
     })
     .unwrap();
-    let inst_id = app.selected_instrument().unwrap();
-    app.open_instrument(inst_id).unwrap();
+    let rack_id = app.selected_voice_rack_id().unwrap();
+    app.open_rack(RackRef::Rack(rack_id)).unwrap();
     app.set_rack_tab(RackTab::Panel);
     app.set_rack_panel_slot(1); // focus VCO 1 module panel
     assert!(app.control_descriptors().iter().any(|c| matches!(
@@ -569,10 +569,10 @@ fn synth_unison_controls_are_registry_backed_and_parameters_keep_native_units() 
             ..
         })
     )));
-    let zone_id = app.instrument(inst_id).unwrap().rack.zones[0].id;
+    let zone_id = app.voice_patch(rack_id).unwrap().zones[0].id;
     app.apply(Action::SetParam {
         address: ParamAddress::Module {
-            instrument: inst_id,
+            rack: rack_id,
             zone: zone_id,
             module: 1,
             param: ModuleParam::UnisonVoices,
@@ -582,7 +582,7 @@ fn synth_unison_controls_are_registry_backed_and_parameters_keep_native_units() 
     .unwrap();
     app.apply(Action::SetParam {
         address: ParamAddress::Module {
-            instrument: inst_id,
+            rack: rack_id,
             zone: zone_id,
             module: 2,
             param: ModuleParam::Cutoff,
@@ -590,11 +590,14 @@ fn synth_unison_controls_are_registry_backed_and_parameters_keep_native_units() 
         value: 1500.0,
     })
     .unwrap();
-    let rack = &app.selected_instrument_object().unwrap().rack;
-    let ModuleKind::Vco(vco) = rack.zones[0].module(1).unwrap().kind else {
+    let patch = app
+        .selected_rack_object()
+        .and_then(|r| r.voice.as_ref())
+        .unwrap();
+    let ModuleKind::Vco(vco) = patch.zones[0].module(1).unwrap().kind else {
         panic!("expected VCO 1")
     };
-    let ModuleKind::Filter(flt) = rack.zones[0].module(2).unwrap().kind else {
+    let ModuleKind::Filter(flt) = patch.zones[0].module(2).unwrap().kind else {
         panic!("expected Filter")
     };
     assert_eq!(vco.unison_voices, 4);
@@ -605,8 +608,8 @@ fn instrument_links_resolve_pan_to_the_instrument_and_retained_shapes_stay_visib
     let mut app = empty_app();
     placed_synth(&mut app, "Lead", &[1, 3, 5]);
     let placement = app.project().lanes[0].placements[0].id;
-    let inst_id = app.project().instruments[0].id;
-    let zone = &app.instrument(inst_id).unwrap().rack.zones[0];
+    let rack_id = app.project().racks[0].id;
+    let zone = &app.voice_patch(rack_id).unwrap().zones[0];
     let zone_id = zone.id;
     let out_id = zone.out_module().unwrap().id;
     app.apply(Action::CreateNode {
@@ -640,7 +643,7 @@ fn instrument_links_resolve_pan_to_the_instrument_and_retained_shapes_stay_visib
         } if target == "pan" && side.as_slice() == [pan_node]
     ));
     assert!(matches!(
-        resolve_control_for_rack("pan", &app.instrument(inst_id).unwrap().rack),
+        resolve_control_for_rack("pan", app.voice_patch(rack_id).unwrap()),
         Ok(InstrumentParam::Module {
             param: ModuleParam::Pan,
             ..
@@ -649,7 +652,7 @@ fn instrument_links_resolve_pan_to_the_instrument_and_retained_shapes_stay_visib
     app.apply(Action::AddModulation {
         name: "Drift".into(),
         target: ParamAddress::Module {
-            instrument: inst_id,
+            rack: rack_id,
             zone: zone_id,
             module: out_id,
             param: ModuleParam::Pan,
@@ -665,58 +668,50 @@ fn mixer_routing_reverb_controls_and_bypass_are_independent_of_node_ownership() 
     let mut app = empty_app();
     placed_synth(&mut app, "Lead", &[1, 3, 5]);
     let source = app.project().clone().nodes;
-    let lead_ch = app.project().mixer.channels[0].id;
-    app.apply(Action::CreateChannel {
+    let lead_rack = app.project().racks[0].id;
+    app.apply(Action::CreateRack {
         name: "Music".into(),
-        kind: ChannelKind::Group,
+        role: RackRole::Bus,
+        sound: None,
     })
     .unwrap();
-    let music_ch = app
+    let music_rack = app
         .project()
-        .mixer
-        .channels
+        .racks
         .iter()
-        .find(|c| c.name == "Music")
+        .find(|r| r.name == "Music")
         .unwrap()
         .id;
-    app.apply(Action::CreateChannel {
+    app.apply(Action::CreateRack {
         name: "Space".into(),
-        kind: ChannelKind::Return,
+        role: RackRole::Return,
+        sound: None,
     })
     .unwrap();
-    let space_ch = app
+    let space_rack = app
         .project()
-        .mixer
-        .channels
+        .racks
         .iter()
-        .find(|c| c.name == "Space")
+        .find(|r| r.name == "Space")
         .unwrap()
         .id;
-    app.apply(Action::SetChannelOutput {
-        channel: lead_ch,
-        output: ChannelRef::Channel(music_ch),
+    app.apply(Action::SetRackOutput {
+        rack: lead_rack,
+        output: RackRef::Rack(music_rack),
     })
     .unwrap();
-    app.apply(Action::SetChannelSend {
-        channel: lead_ch,
-        target: space_ch,
+    app.apply(Action::SetRackSend {
+        rack: lead_rack,
+        target: space_rack,
         amount: Some(0.25),
     })
     .unwrap();
     app.apply(Action::AddEffect {
-        channel: ChannelRef::Channel(space_ch),
+        rack: RackRef::Rack(space_rack),
         kind: "reverb".into(),
     })
     .unwrap();
-    let id = app
-        .project()
-        .mixer
-        .channels
-        .iter()
-        .flat_map(|c| &c.inserts)
-        .next()
-        .unwrap()
-        .id;
+    let id = app.project().all_effects().next().unwrap().id;
     app.open_effect(id).unwrap();
     let before = app.effect(id).unwrap().1.clone();
     app.apply(Action::SetEffectBypass {
@@ -742,26 +737,20 @@ fn mixer_routing_reverb_controls_and_bypass_are_independent_of_node_ownership() 
         Some(0.75)
     );
     assert_eq!(app.project().nodes, source);
-    let audio = app
-        .project()
-        .mixer
-        .channels
-        .iter()
-        .find(|c| c.id == lead_ch)
-        .unwrap();
-    assert_eq!(audio.output, ChannelRef::Channel(music_ch));
-    assert_eq!(audio.sends[0].amount, 0.25);
+    let lead = app.project().rack(lead_rack).unwrap();
+    assert_eq!(lead.out.output, RackRef::Rack(music_rack));
+    assert_eq!(lead.out.sends[0].amount, 0.25);
 }
 #[test]
 fn asset_diagnostics_and_reload_do_not_mutate_the_score() {
     let mut app = empty_app();
-    app.apply(Action::CreateInstrument {
+    app.apply(Action::CreateRack {
         name: "Missing".into(),
-        sound: SoundChoice::Sampler {
+        role: RackRole::Voice,
+        sound: Some(SoundChoice::Sampler {
             path: Some("./does-not-exist.wav".into()),
             label: None,
-        },
-        channel: None,
+        }),
     })
     .unwrap();
     let score = app.project().clone();
@@ -789,7 +778,7 @@ fn local_edit_scope_never_compounds_lane_voice_pitch_or_velocity() {
     let lane = app.project().lanes[0].id;
     app.apply(Action::UpdateLane {
         lane,
-        instrument: None,
+        rack: None,
         voice: Some(VoiceSlots {
             transpose: Some(5),
             dynamics: Some(0.5),
@@ -864,7 +853,7 @@ fn lane_inspector_can_edit_voice_slots_and_rebind_without_copying_material() {
     let source = app.project().nodes[0].clone();
     app.apply(Action::UpdateLane {
         lane,
-        instrument: None,
+        rack: None,
         voice: Some(VoiceSlots {
             transpose: Some(5),
             dynamics: Some(0.8),
@@ -873,7 +862,7 @@ fn lane_inspector_can_edit_voice_slots_and_rebind_without_copying_material() {
     })
     .unwrap();
     app.open_lane(lane).unwrap();
-    // Detail::Lane controls: 0 = Instrument, 1 = Transpose, 2 = Dynamics, 3 = Feel.
+    // Detail::Lane controls: 0 = Rack, 1 = Transpose, 2 = Dynamics, 3 = Feel.
     app.apply_pointer_op(PointerOp::NudgeControlRow { row: 1, delta: 1 })
         .unwrap();
     assert_eq!(app.project().lanes[0].voice.transpose, Some(6));
@@ -911,20 +900,20 @@ fn lane_inspector_can_edit_voice_slots_and_rebind_without_copying_material() {
         app.node(stage).is_none(),
         "unnamed unwrapped stage is collected"
     );
-    app.apply(Action::CreateInstrument {
+    app.apply(Action::CreateRack {
         name: "Other".into(),
-        sound: SoundChoice::Template(RackTemplate::Synth),
-        channel: None,
+        role: RackRole::Voice,
+        sound: Some(SoundChoice::Template(RackTemplate::Synth)),
     })
     .unwrap();
-    let other = app.selected_instrument().unwrap();
+    let other = app.selected_voice_rack_id().unwrap();
     app.apply(Action::UpdateLane {
         lane,
-        instrument: Some(other),
+        rack: Some(other),
         voice: None,
     })
     .unwrap();
-    assert_eq!(app.project().lanes[0].instrument, other);
+    assert_eq!(app.project().lanes[0].rack, other);
     assert_eq!(app.project().nodes[0], source);
 }
 

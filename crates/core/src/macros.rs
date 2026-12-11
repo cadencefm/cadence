@@ -128,7 +128,7 @@ mod tests {
     #[test]
     fn macro_binding_evaluates_forward_and_inverted_ranges() {
         let target = ParamAddress::Module {
-            instrument: 1,
+            rack: 1,
             zone: 1,
             module: 2,
             param: ModuleParam::Cutoff,

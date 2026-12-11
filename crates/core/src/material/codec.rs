@@ -1,10 +1,10 @@
 //! Flat JSON document serialization and deserialization for `Project` + `LiveFlags`.
 
 use super::{
-    Id, InstrumentInstance, Lane, LiveFlags, LiveTiming, MacroControl, MixerGraph, Modulation,
-    Node, Project, Section, SectionInstance,
+    Id, Lane, LiveFlags, LiveTiming, MacroControl, Modulation, Node, Project, Section,
+    SectionInstance,
 };
-use crate::mixer::Duck;
+use crate::mixer::{Duck, Rack};
 use crate::music::{EndRule, TimeSignature};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -50,11 +50,11 @@ struct ProjectFile {
     #[serde(default)]
     feel: Option<f32>,
     nodes: Vec<Node>,
-    instruments: Vec<InstrumentInstance>,
+    racks: Vec<Rack>,
+    master: Rack,
     lanes: Vec<Lane>,
     sections: Vec<Section>,
     instances: Vec<SectionInstance>,
-    mixer: MixerGraph,
     ducks: Vec<Duck>,
     modulations: Vec<Modulation>,
     #[serde(default)]
@@ -83,11 +83,11 @@ pub fn parse_document_json(bytes: &[u8]) -> Result<(Project, LiveFlags)> {
         harmony: parsed.harmony,
         feel: parsed.feel,
         nodes: parsed.nodes,
-        instruments: parsed.instruments,
+        racks: parsed.racks,
+        master: parsed.master,
         lanes: parsed.lanes,
         sections: parsed.sections,
         instances: parsed.instances,
-        mixer: parsed.mixer,
         ducks: parsed.ducks,
         modulations: parsed.modulations,
         macros: parsed.macros,
@@ -103,10 +103,10 @@ pub fn parse_document_json(bytes: &[u8]) -> Result<(Project, LiveFlags)> {
 mod tests {
     use super::*;
     use crate::material::{
-        ContextMode, Edit, InstrumentInstance, Lane, Node, NodeBody, Placement, Section,
-        SectionInstance, TransformOp, VoiceSlots, VERSION,
+        ContextMode, Edit, Lane, Node, NodeBody, Placement, Section, SectionInstance, TransformOp,
+        VoiceSlots, VERSION,
     };
-    use crate::mixer::{Channel, ChannelKind};
+    use crate::mixer::Rack;
     use crate::music::NoteEvent;
     use crate::params::{NodeParam, ParamAddress, VoiceSlotParam};
     use crate::rack::RackPatch;
@@ -117,15 +117,8 @@ mod tests {
         p.version = VERSION;
         p.bars = 4;
         p.feel = Some(0.18);
-        p.mixer
-            .channels
-            .push(Channel::new(1, ChannelKind::Audio, "Lead"));
-        p.instruments.push(InstrumentInstance {
-            id: 10,
-            name: "Lead".into(),
-            rack: RackPatch::default_synth(),
-            channel: 1,
-        });
+        p.racks
+            .push(Rack::voice(10, "Lead", RackPatch::default_synth()));
         p.nodes.push(Node::named(
             100,
             "Motif",

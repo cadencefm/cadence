@@ -917,10 +917,10 @@ impl App {
                     if !has_substep_detail {
                         sub_notes.clear();
                     }
-                    let node_inst = self.node_instrument_id(node.id, scope);
+                    let node_rack = self.node_rack_id(node.id, scope);
                     let kit_layout =
-                        node_inst.and_then(|id| crate::navigation::kit_zone_layout(project, id));
-                    let zone_labels = node_inst
+                        node_rack.and_then(|id| crate::navigation::kit_zone_layout(project, id));
+                    let zone_labels = node_rack
                         .map(|id| crate::navigation::kit_zone_labels(project, id))
                         .unwrap_or_default();
                     if !zone_labels.is_empty() {
@@ -1227,8 +1227,8 @@ impl App {
                 }
             }
         }
-        let node_inst = self.node_instrument_id(node_id, scope);
-        let kit_layout = node_inst.and_then(|id| crate::navigation::kit_zone_layout(project, id));
+        let node_rack = self.node_rack_id(node_id, scope);
+        let kit_layout = node_rack.and_then(|id| crate::navigation::kit_zone_layout(project, id));
         if kit_layout.is_none() {
             let _ = self.collect_sibling_ghost_notes(
                 node_id,
@@ -1603,7 +1603,7 @@ impl App {
                     .iter()
                     .filter(|m| roots.contains(&m.node))
                     .collect();
-                let drives_filter_env = project.all_inserts().any(|dev| {
+                let drives_filter_env = project.all_effects().any(|dev| {
                     matches!(
                         dev.kind,
                         EffectKind::Filter(patch)
@@ -1821,7 +1821,7 @@ mod tests {
     use crate::view::DeckView;
     use crate::Action;
     use cadence_core::material::{
-        InstrumentInstance, Lane, Node, NodeBody, Placement, Project, TransformOp, ValuePoint,
+        Lane, Node, NodeBody, Placement, Project, TransformOp, ValuePoint,
     };
     use cadence_core::music::{NoteEvent, StepChange};
     use cadence_core::rack::{RackPatch, RackZone};
@@ -1982,15 +1982,6 @@ mod tests {
     fn empty_kit_pattern_centers_on_kit_zone_range_and_exposes_zone_labels() {
         let mut project = Project::empty();
         project.root_midi = 62; // D4
-        let ch_id = 1;
-        project
-            .mixer
-            .channels
-            .push(cadence_core::mixer::Channel::new(
-                ch_id,
-                cadence_core::mixer::ChannelKind::Audio,
-                "Main",
-            ));
         let kit_id = 10;
         let synth_id = 11;
         let zones = [
@@ -2010,23 +2001,21 @@ mod tests {
             z
         })
         .collect();
-        project.instruments.push(InstrumentInstance {
-            id: kit_id,
-            name: "TR-909 Synth".into(),
-            channel: ch_id,
-            rack: RackPatch {
+        project.racks.push(cadence_core::mixer::Rack::voice(
+            kit_id,
+            "TR-909 Synth",
+            RackPatch {
                 kit_name: "TR-909 Synth".into(),
                 zones,
                 panel_pins: Vec::new(),
                 ..RackPatch::default_synth()
             },
-        });
-        project.instruments.push(InstrumentInstance {
-            id: synth_id,
-            name: "Lead Synth".into(),
-            channel: ch_id,
-            rack: RackPatch::default_synth(),
-        });
+        ));
+        project.racks.push(cadence_core::mixer::Rack::voice(
+            synth_id,
+            "Lead Synth",
+            RackPatch::default_synth(),
+        ));
         project.nodes.push(Node::named(
             20,
             "Kit Roll",
@@ -2104,22 +2093,12 @@ mod tests {
     #[test]
     fn definition_scope_badge_distinguishes_single_vs_shared_consumers() {
         let mut project = Project::empty();
-        let ch_id = 1;
-        project
-            .mixer
-            .channels
-            .push(cadence_core::mixer::Channel::new(
-                ch_id,
-                cadence_core::mixer::ChannelKind::Audio,
-                "Main",
-            ));
         let inst_id = 10;
-        project.instruments.push(InstrumentInstance {
-            id: inst_id,
-            name: "Lead".into(),
-            channel: ch_id,
-            rack: RackPatch::default_synth(),
-        });
+        project.racks.push(cadence_core::mixer::Rack::voice(
+            inst_id,
+            "Lead",
+            RackPatch::default_synth(),
+        ));
         project.nodes.push(Node::named(
             20,
             "Unused Node",
@@ -2255,20 +2234,11 @@ mod tests {
         project.bars = 2;
         project.root_midi = 60; // C4
         project.scale = vec![0, 2, 4, 5, 7, 9, 11]; // Major
-        project
-            .mixer
-            .channels
-            .push(cadence_core::mixer::Channel::new(
-                1,
-                cadence_core::mixer::ChannelKind::Audio,
-                "Lead",
-            ));
-        project.instruments.push(InstrumentInstance {
-            id: 10,
-            name: "Lead".into(),
-            channel: 1,
-            rack: RackPatch::default_synth(),
-        });
+        project.racks.push(cadence_core::mixer::Rack::voice(
+            10,
+            "Lead",
+            RackPatch::default_synth(),
+        ));
         project.nodes.push(Node::named(
             20,
             "Motif",

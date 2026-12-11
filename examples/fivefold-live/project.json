@@ -28,35 +28,30 @@
           {
             "step": 0,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.82,
             "gate": 0.64
           },
           {
             "step": 1,
             "degree": 3,
-            "accidental": 0,
             "velocity": 0.65,
             "gate": 0.64
           },
           {
             "step": 2,
             "degree": 5,
-            "accidental": 0,
             "velocity": 0.73,
             "gate": 0.64
           },
           {
             "step": 3,
             "degree": 8,
-            "accidental": 0,
             "velocity": 0.7,
             "gate": 0.64
           },
           {
             "step": 4,
             "degree": 7,
-            "accidental": 0,
             "velocity": 0.78,
             "gate": 0.64
           }
@@ -273,28 +268,24 @@
           {
             "step": 0,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.96,
             "gate": 0.8
           },
           {
             "step": 4,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.91,
             "gate": 0.8
           },
           {
             "step": 8,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.91,
             "gate": 0.8
           },
           {
             "step": 12,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.91,
             "gate": 0.8
           }
@@ -311,63 +302,54 @@
           {
             "step": 0,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.42,
             "gate": 0.4
           },
           {
             "step": 2,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.72,
             "gate": 0.4
           },
           {
             "step": 4,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.42,
             "gate": 0.4
           },
           {
             "step": 6,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.72,
             "gate": 0.4
           },
           {
             "step": 8,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.42,
             "gate": 0.4
           },
           {
             "step": 10,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.72,
             "gate": 0.4
           },
           {
             "step": 12,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.42,
             "gate": 0.4
           },
           {
             "step": 14,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.72,
             "gate": 0.4
           },
           {
             "step": 15,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.48,
             "gate": 0.3,
             "condition": {
@@ -388,14 +370,12 @@
           {
             "step": 2,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.62,
             "gate": 1.0
           },
           {
             "step": 10,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.62,
             "gate": 1.0
           }
@@ -412,21 +392,18 @@
           {
             "step": 4,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.72,
             "gate": 0.8
           },
           {
             "step": 12,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.8,
             "gate": 0.8
           },
           {
             "step": 15,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.29,
             "gate": 0.5,
             "condition": {
@@ -447,56 +424,48 @@
           {
             "step": 0,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.23,
             "gate": 0.6
           },
           {
             "step": 2,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.262,
             "gate": 0.6
           },
           {
             "step": 4,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.294,
             "gate": 0.6
           },
           {
             "step": 6,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.326,
             "gate": 0.6
           },
           {
             "step": 8,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.358,
             "gate": 0.6
           },
           {
             "step": 10,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.39,
             "gate": 0.6
           },
           {
             "step": 12,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.422,
             "gate": 0.6
           },
           {
             "step": 14,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.454,
             "gate": 0.6
           }
@@ -513,112 +482,96 @@
           {
             "step": 0,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.23,
             "gate": 0.6
           },
           {
             "step": 1,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.246,
             "gate": 0.6
           },
           {
             "step": 2,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.262,
             "gate": 0.6
           },
           {
             "step": 3,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.278,
             "gate": 0.6
           },
           {
             "step": 4,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.294,
             "gate": 0.6
           },
           {
             "step": 5,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.31,
             "gate": 0.6
           },
           {
             "step": 6,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.326,
             "gate": 0.6
           },
           {
             "step": 7,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.342,
             "gate": 0.6
           },
           {
             "step": 8,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.358,
             "gate": 0.6
           },
           {
             "step": 9,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.374,
             "gate": 0.6
           },
           {
             "step": 10,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.39,
             "gate": 0.6
           },
           {
             "step": 11,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.40600002,
             "gate": 0.6
           },
           {
             "step": 12,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.422,
             "gate": 0.6
           },
           {
             "step": 13,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.43800002,
             "gate": 0.6
           },
           {
             "step": 14,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.454,
             "gate": 0.6
           },
           {
             "step": 15,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.47,
             "gate": 0.6
           }
@@ -635,56 +588,48 @@
           {
             "step": 0,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.33,
             "gate": 3.2
           },
           {
             "step": 4,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.38714287,
             "gate": 3.2
           },
           {
             "step": 8,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.44428575,
             "gate": 3.2
           },
           {
             "step": 12,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.5014286,
             "gate": 3.2
           },
           {
             "step": 16,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.55857146,
             "gate": 3.2
           },
           {
             "step": 20,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.6157143,
             "gate": 3.2
           },
           {
             "step": 24,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.67285717,
             "gate": 3.2
           },
           {
             "step": 28,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.73,
             "gate": 3.2
           }
@@ -1711,11 +1656,12 @@
       }
     }
   ],
-  "instruments": [
+  "racks": [
     {
       "id": 1,
       "name": "Five-step Cell",
-      "rack": {
+      "role": "voice",
+      "voice": {
         "zones": [
           {
             "id": 1,
@@ -2042,12 +1988,54 @@
           }
         ]
       },
-      "channel": 1
+      "chain": [
+        {
+          "id": 4,
+          "name": "Acid Bite",
+          "bypassed": false,
+          "kind": {
+            "type": "drive",
+            "patch": {
+              "mode": "hard_clip",
+              "drive": 0.255,
+              "asymmetry": 0.0,
+              "tone_hz": 5663.1,
+              "output_db": -1.5,
+              "mix": 0.383
+            }
+          }
+        },
+        {
+          "id": 5,
+          "name": "Cell Sculpt EQ",
+          "bypassed": false,
+          "kind": {
+            "type": "eq",
+            "patch": {
+              "hpf_hz": 150.0,
+              "low_db": -2.0,
+              "mid_db": -1.8,
+              "mid_hz": 2400.0,
+              "mid_q": 1.2,
+              "high_db": 1.8
+            }
+          }
+        }
+      ],
+      "out": {
+        "gain": 0.84,
+        "pan": 0.0,
+        "output": {
+          "kind": "rack",
+          "id": 21
+        }
+      }
     },
     {
       "id": 2,
       "name": "Pulse Source",
-      "rack": {
+      "role": "voice",
+      "voice": {
         "zones": [
           {
             "id": 1,
@@ -2422,12 +2410,54 @@
           }
         ]
       },
-      "channel": 2
+      "chain": [
+        {
+          "id": 6,
+          "name": "Kick Weight EQ",
+          "bypassed": false,
+          "kind": {
+            "type": "eq",
+            "patch": {
+              "hpf_hz": 28.0,
+              "low_db": 3.5,
+              "mid_db": -3.2,
+              "mid_hz": 260.0,
+              "mid_q": 1.4,
+              "high_db": 2.2
+            }
+          }
+        },
+        {
+          "id": 7,
+          "name": "Kick Punch",
+          "bypassed": false,
+          "kind": {
+            "type": "drive",
+            "patch": {
+              "mode": "tape",
+              "drive": 0.28,
+              "asymmetry": 0.0,
+              "tone_hz": 9500.0,
+              "output_db": 1.0,
+              "mix": 0.55
+            }
+          }
+        }
+      ],
+      "out": {
+        "gain": 0.95,
+        "pan": 0.0,
+        "output": {
+          "kind": "rack",
+          "id": 20
+        }
+      }
     },
     {
       "id": 3,
       "name": "Refracted Air",
-      "rack": {
+      "role": "voice",
+      "voice": {
         "zones": [
           {
             "id": 1,
@@ -2721,12 +2751,52 @@
           }
         ]
       },
-      "channel": 3
+      "chain": [
+        {
+          "id": 8,
+          "name": "Air Chorus",
+          "bypassed": false,
+          "kind": {
+            "type": "chorus",
+            "patch": {
+              "rate_hz": 0.42,
+              "depth": 0.46,
+              "width": 0.95,
+              "mix": 0.41
+            }
+          }
+        },
+        {
+          "id": 9,
+          "name": "Air Shimmer EQ",
+          "bypassed": false,
+          "kind": {
+            "type": "eq",
+            "patch": {
+              "hpf_hz": 280.0,
+              "low_db": -3.5,
+              "mid_db": -1.0,
+              "mid_hz": 1600.0,
+              "mid_q": 0.8,
+              "high_db": 3.13
+            }
+          }
+        }
+      ],
+      "out": {
+        "gain": 0.86,
+        "pan": 0.0,
+        "output": {
+          "kind": "rack",
+          "id": 21
+        }
+      }
     },
     {
       "id": 4,
       "name": "Harmonic Weight",
-      "rack": {
+      "role": "voice",
+      "voice": {
         "zones": [
           {
             "id": 1,
@@ -3034,12 +3104,54 @@
           }
         ]
       },
-      "channel": 4
+      "chain": [
+        {
+          "id": 10,
+          "name": "Bass Tape",
+          "bypassed": false,
+          "kind": {
+            "type": "drive",
+            "patch": {
+              "mode": "tape",
+              "drive": 0.28,
+              "asymmetry": 0.0,
+              "tone_hz": 3200.0,
+              "output_db": 0.0,
+              "mix": 0.48
+            }
+          }
+        },
+        {
+          "id": 11,
+          "name": "Bass Pocket EQ",
+          "bypassed": false,
+          "kind": {
+            "type": "eq",
+            "patch": {
+              "hpf_hz": 34.0,
+              "low_db": 2.5,
+              "mid_db": -2.0,
+              "mid_hz": 340.0,
+              "mid_q": 1.2,
+              "high_db": 0.5
+            }
+          }
+        }
+      ],
+      "out": {
+        "gain": 0.78,
+        "pan": 0.0,
+        "output": {
+          "kind": "rack",
+          "id": 22
+        }
+      }
     },
     {
       "id": 5,
       "name": "Closed Spark",
-      "rack": {
+      "role": "voice",
+      "voice": {
         "zones": [
           {
             "id": 1,
@@ -3219,12 +3331,20 @@
           }
         ]
       },
-      "channel": 5
+      "out": {
+        "gain": 0.7,
+        "pan": 0.12,
+        "output": {
+          "kind": "rack",
+          "id": 20
+        }
+      }
     },
     {
       "id": 6,
       "name": "Open Spark",
-      "rack": {
+      "role": "voice",
+      "voice": {
         "zones": [
           {
             "id": 1,
@@ -3404,12 +3524,20 @@
           }
         ]
       },
-      "channel": 6
+      "out": {
+        "gain": 0.67,
+        "pan": -0.12,
+        "output": {
+          "kind": "rack",
+          "id": 20
+        }
+      }
     },
     {
       "id": 7,
       "name": "Handclap",
-      "rack": {
+      "role": "voice",
+      "voice": {
         "zones": [
           {
             "id": 1,
@@ -3555,12 +3683,44 @@
           }
         ]
       },
-      "channel": 7
+      "chain": [
+        {
+          "id": 12,
+          "name": "Clap Snap EQ",
+          "bypassed": false,
+          "kind": {
+            "type": "eq",
+            "patch": {
+              "hpf_hz": 260.0,
+              "low_db": -2.0,
+              "mid_db": 2.2,
+              "mid_hz": 1800.0,
+              "mid_q": 1.1,
+              "high_db": 3.0
+            }
+          }
+        }
+      ],
+      "out": {
+        "gain": 0.85,
+        "pan": 0.0,
+        "output": {
+          "kind": "rack",
+          "id": 20
+        },
+        "sends": [
+          {
+            "target": 23,
+            "amount": 0.0
+          }
+        ]
+      }
     },
     {
       "id": 8,
       "name": "Current Lift",
-      "rack": {
+      "role": "voice",
+      "voice": {
         "zones": [
           {
             "id": 1,
@@ -3765,14 +3925,248 @@
           }
         ]
       },
-      "channel": 8
+      "out": {
+        "gain": 0.48,
+        "pan": 0.0,
+        "output": {
+          "kind": "rack",
+          "id": 21
+        }
+      }
+    },
+    {
+      "id": 20,
+      "name": "Drums",
+      "role": "bus",
+      "chain": [
+        {
+          "id": 13,
+          "name": "Drum Glue",
+          "bypassed": false,
+          "kind": {
+            "type": "compressor",
+            "patch": {
+              "threshold_db": -15.36,
+              "ratio": 3.0,
+              "attack_ms": 16.0,
+              "release_ms": 95.0,
+              "makeup_db": 1.4,
+              "mix": 0.82
+            }
+          }
+        }
+      ],
+      "out": {
+        "gain": 0.73,
+        "pan": 0.0
+      }
+    },
+    {
+      "id": 21,
+      "name": "Music",
+      "role": "bus",
+      "chain": [
+        {
+          "id": 14,
+          "name": "Music Clear EQ",
+          "bypassed": false,
+          "kind": {
+            "type": "eq",
+            "patch": {
+              "hpf_hz": 135.0,
+              "low_db": -2.0,
+              "mid_db": 0.0,
+              "mid_hz": 1200.0,
+              "mid_q": 0.8,
+              "high_db": 1.2
+            }
+          }
+        }
+      ],
+      "out": {
+        "gain": 0.72,
+        "pan": 0.0,
+        "sends": [
+          {
+            "target": 23,
+            "amount": 0.409
+          },
+          {
+            "target": 24,
+            "amount": 0.275
+          },
+          {
+            "target": 25,
+            "amount": 0.294
+          }
+        ]
+      }
+    },
+    {
+      "id": 22,
+      "name": "Low Current",
+      "role": "bus",
+      "out": {
+        "gain": 0.74,
+        "pan": 0.0
+      }
+    },
+    {
+      "id": 23,
+      "name": "Dotted Echo",
+      "role": "return",
+      "chain": [
+        {
+          "id": 1,
+          "name": "Delay",
+          "bypassed": false,
+          "kind": {
+            "type": "delay",
+            "patch": {
+              "mode": "ping_pong",
+              "steps": 3.0,
+              "feedback": 0.3661,
+              "mix": 1.0
+            }
+          }
+        }
+      ],
+      "out": {
+        "gain": 0.56,
+        "pan": 0.0
+      }
+    },
+    {
+      "id": 24,
+      "name": "Long Echo",
+      "role": "return",
+      "chain": [
+        {
+          "id": 2,
+          "name": "Delay",
+          "bypassed": false,
+          "kind": {
+            "type": "delay",
+            "patch": {
+              "mode": "ping_pong",
+              "steps": 5.0,
+              "feedback": 0.301,
+              "mix": 1.0
+            }
+          }
+        }
+      ],
+      "out": {
+        "gain": 0.48,
+        "pan": 0.0
+      }
+    },
+    {
+      "id": 25,
+      "name": "Prism Space",
+      "role": "return",
+      "chain": [
+        {
+          "id": 3,
+          "name": "Reverb",
+          "bypassed": false,
+          "kind": {
+            "type": "reverb",
+            "patch": {
+              "size": 0.686,
+              "decay_seconds": 2.35,
+              "damping_hz": 6200.0,
+              "predelay_ms": 22.0,
+              "mix": 1.0,
+              "width": 0.94
+            }
+          }
+        },
+        {
+          "id": 15,
+          "name": "Space Clean EQ",
+          "bypassed": false,
+          "kind": {
+            "type": "eq",
+            "patch": {
+              "hpf_hz": 260.0,
+              "low_db": -3.0,
+              "mid_db": 0.0,
+              "mid_hz": 1000.0,
+              "mid_q": 0.8,
+              "high_db": 1.5
+            }
+          }
+        }
+      ],
+      "out": {
+        "gain": 0.84,
+        "pan": 0.0
+      }
     }
   ],
+  "master": {
+    "id": 0,
+    "name": "Master",
+    "role": "master",
+    "chain": [
+      {
+        "id": 16,
+        "name": "Master Glue",
+        "bypassed": false,
+        "kind": {
+          "type": "compressor",
+          "patch": {
+            "threshold_db": -15.36,
+            "ratio": 2.4,
+            "attack_ms": 20.0,
+            "release_ms": 110.0,
+            "makeup_db": 1.2,
+            "mix": 0.67
+          }
+        }
+      },
+      {
+        "id": 17,
+        "name": "Master Tape",
+        "bypassed": false,
+        "kind": {
+          "type": "drive",
+          "patch": {
+            "mode": "tape",
+            "drive": 0.232,
+            "asymmetry": 0.0,
+            "tone_hz": 15000.0,
+            "output_db": 0.9,
+            "mix": 0.49
+          }
+        }
+      },
+      {
+        "id": 18,
+        "name": "Master Limiter",
+        "bypassed": false,
+        "kind": {
+          "type": "limiter",
+          "patch": {
+            "ceiling_db": -1.0,
+            "input_drive_db": 3.2,
+            "release_ms": 68.0,
+            "mix": 1.0
+          }
+        }
+      }
+    ],
+    "out": {
+      "gain": 1.0,
+      "pan": 0.0
+    }
+  },
   "lanes": [
     {
       "id": 1,
       "name": "Cell",
-      "instrument": 1,
+      "rack": 1,
       "launch": [
         {
           "node": 1,
@@ -3804,7 +4198,6 @@
                 {
                   "step": 504,
                   "degree": 1,
-                  "accidental": 0,
                   "velocity": 0.78,
                   "gate": 3.4
                 }
@@ -3838,7 +4231,7 @@
     {
       "id": 2,
       "name": "Pulse",
-      "instrument": 2,
+      "rack": 2,
       "launch": [
         {
           "node": 13,
@@ -3870,7 +4263,7 @@
     {
       "id": 3,
       "name": "Prism",
-      "instrument": 3,
+      "rack": 3,
       "voice": {
         "dynamics": 0.87
       },
@@ -3904,7 +4297,7 @@
     {
       "id": 4,
       "name": "Weight",
-      "instrument": 4,
+      "rack": 4,
       "voice": {
         "transpose": -24
       },
@@ -3949,7 +4342,7 @@
     {
       "id": 5,
       "name": "Spark",
-      "instrument": 5,
+      "rack": 5,
       "launch": [
         {
           "node": 14,
@@ -3976,7 +4369,7 @@
     {
       "id": 6,
       "name": "Breath",
-      "instrument": 6,
+      "rack": 6,
       "launch": [
         {
           "node": 15,
@@ -4003,7 +4396,7 @@
     {
       "id": 7,
       "name": "Hands",
-      "instrument": 7,
+      "rack": 7,
       "launch": [
         {
           "node": 16,
@@ -4066,7 +4459,7 @@
     {
       "id": 8,
       "name": "Lift",
-      "instrument": 8,
+      "rack": 8,
       "launch": [
         {
           "node": 19,
@@ -4185,537 +4578,13 @@
       "start_step": 896
     }
   ],
-  "mixer": {
-    "master": {
-      "strip": {
-        "gain": 1.0,
-        "pan": 0.0
-      },
-      "inserts": [
-        {
-          "id": 16,
-          "name": "Master Glue",
-          "bypassed": false,
-          "kind": {
-            "type": "compressor",
-            "patch": {
-              "threshold_db": -15.36,
-              "ratio": 2.4,
-              "attack_ms": 20.0,
-              "release_ms": 110.0,
-              "makeup_db": 1.2,
-              "mix": 0.67
-            }
-          }
-        },
-        {
-          "id": 17,
-          "name": "Master Tape",
-          "bypassed": false,
-          "kind": {
-            "type": "drive",
-            "patch": {
-              "mode": "tape",
-              "drive": 0.232,
-              "asymmetry": 0.0,
-              "tone_hz": 15000.0,
-              "output_db": 0.9,
-              "mix": 0.49
-            }
-          }
-        },
-        {
-          "id": 18,
-          "name": "Master Limiter",
-          "bypassed": false,
-          "kind": {
-            "type": "limiter",
-            "patch": {
-              "ceiling_db": -1.0,
-              "input_drive_db": 3.2,
-              "release_ms": 68.0,
-              "mix": 1.0
-            }
-          }
-        }
-      ]
-    },
-    "channels": [
-      {
-        "id": 1,
-        "name": "Five-step Cell",
-        "kind": "audio",
-        "output": {
-          "kind": "channel",
-          "id": 21
-        },
-        "strip": {
-          "gain": 0.84,
-          "pan": 0.0
-        },
-        "inserts": [
-          {
-            "id": 4,
-            "name": "Acid Bite",
-            "bypassed": false,
-            "kind": {
-              "type": "drive",
-              "patch": {
-                "mode": "hard_clip",
-                "drive": 0.255,
-                "asymmetry": 0.0,
-                "tone_hz": 5663.1,
-                "output_db": -1.5,
-                "mix": 0.383
-              }
-            }
-          },
-          {
-            "id": 5,
-            "name": "Cell Sculpt EQ",
-            "bypassed": false,
-            "kind": {
-              "type": "eq",
-              "patch": {
-                "hpf_hz": 150.0,
-                "low_db": -2.0,
-                "mid_db": -1.8,
-                "mid_hz": 2400.0,
-                "mid_q": 1.2,
-                "high_db": 1.8
-              }
-            }
-          }
-        ],
-        "sends": []
-      },
-      {
-        "id": 2,
-        "name": "Pulse Source",
-        "kind": "audio",
-        "output": {
-          "kind": "channel",
-          "id": 20
-        },
-        "strip": {
-          "gain": 0.95,
-          "pan": 0.0
-        },
-        "inserts": [
-          {
-            "id": 6,
-            "name": "Kick Weight EQ",
-            "bypassed": false,
-            "kind": {
-              "type": "eq",
-              "patch": {
-                "hpf_hz": 28.0,
-                "low_db": 3.5,
-                "mid_db": -3.2,
-                "mid_hz": 260.0,
-                "mid_q": 1.4,
-                "high_db": 2.2
-              }
-            }
-          },
-          {
-            "id": 7,
-            "name": "Kick Punch",
-            "bypassed": false,
-            "kind": {
-              "type": "drive",
-              "patch": {
-                "mode": "tape",
-                "drive": 0.28,
-                "asymmetry": 0.0,
-                "tone_hz": 9500.0,
-                "output_db": 1.0,
-                "mix": 0.55
-              }
-            }
-          }
-        ],
-        "sends": []
-      },
-      {
-        "id": 3,
-        "name": "Refracted Air",
-        "kind": "audio",
-        "output": {
-          "kind": "channel",
-          "id": 21
-        },
-        "strip": {
-          "gain": 0.86,
-          "pan": 0.0
-        },
-        "inserts": [
-          {
-            "id": 8,
-            "name": "Air Chorus",
-            "bypassed": false,
-            "kind": {
-              "type": "chorus",
-              "patch": {
-                "rate_hz": 0.42,
-                "depth": 0.46,
-                "width": 0.95,
-                "mix": 0.41
-              }
-            }
-          },
-          {
-            "id": 9,
-            "name": "Air Shimmer EQ",
-            "bypassed": false,
-            "kind": {
-              "type": "eq",
-              "patch": {
-                "hpf_hz": 280.0,
-                "low_db": -3.5,
-                "mid_db": -1.0,
-                "mid_hz": 1600.0,
-                "mid_q": 0.8,
-                "high_db": 3.13
-              }
-            }
-          }
-        ],
-        "sends": []
-      },
-      {
-        "id": 4,
-        "name": "Harmonic Weight",
-        "kind": "audio",
-        "output": {
-          "kind": "channel",
-          "id": 22
-        },
-        "strip": {
-          "gain": 0.78,
-          "pan": 0.0
-        },
-        "inserts": [
-          {
-            "id": 10,
-            "name": "Bass Tape",
-            "bypassed": false,
-            "kind": {
-              "type": "drive",
-              "patch": {
-                "mode": "tape",
-                "drive": 0.28,
-                "asymmetry": 0.0,
-                "tone_hz": 3200.0,
-                "output_db": 0.0,
-                "mix": 0.48
-              }
-            }
-          },
-          {
-            "id": 11,
-            "name": "Bass Pocket EQ",
-            "bypassed": false,
-            "kind": {
-              "type": "eq",
-              "patch": {
-                "hpf_hz": 34.0,
-                "low_db": 2.5,
-                "mid_db": -2.0,
-                "mid_hz": 340.0,
-                "mid_q": 1.2,
-                "high_db": 0.5
-              }
-            }
-          }
-        ],
-        "sends": []
-      },
-      {
-        "id": 5,
-        "name": "Closed Spark",
-        "kind": "audio",
-        "output": {
-          "kind": "channel",
-          "id": 20
-        },
-        "strip": {
-          "gain": 0.7,
-          "pan": 0.12
-        },
-        "inserts": [],
-        "sends": []
-      },
-      {
-        "id": 6,
-        "name": "Open Spark",
-        "kind": "audio",
-        "output": {
-          "kind": "channel",
-          "id": 20
-        },
-        "strip": {
-          "gain": 0.67,
-          "pan": -0.12
-        },
-        "inserts": [],
-        "sends": []
-      },
-      {
-        "id": 7,
-        "name": "Handclap",
-        "kind": "audio",
-        "output": {
-          "kind": "channel",
-          "id": 20
-        },
-        "strip": {
-          "gain": 0.85,
-          "pan": 0.0
-        },
-        "inserts": [
-          {
-            "id": 12,
-            "name": "Clap Snap EQ",
-            "bypassed": false,
-            "kind": {
-              "type": "eq",
-              "patch": {
-                "hpf_hz": 260.0,
-                "low_db": -2.0,
-                "mid_db": 2.2,
-                "mid_hz": 1800.0,
-                "mid_q": 1.1,
-                "high_db": 3.0
-              }
-            }
-          }
-        ],
-        "sends": [
-          {
-            "target": 23,
-            "amount": 0.0
-          }
-        ]
-      },
-      {
-        "id": 8,
-        "name": "Current Lift",
-        "kind": "audio",
-        "output": {
-          "kind": "channel",
-          "id": 21
-        },
-        "strip": {
-          "gain": 0.48,
-          "pan": 0.0
-        },
-        "inserts": [],
-        "sends": []
-      },
-      {
-        "id": 20,
-        "name": "Drums",
-        "kind": "group",
-        "output": {
-          "kind": "master"
-        },
-        "strip": {
-          "gain": 0.73,
-          "pan": 0.0
-        },
-        "inserts": [
-          {
-            "id": 13,
-            "name": "Drum Glue",
-            "bypassed": false,
-            "kind": {
-              "type": "compressor",
-              "patch": {
-                "threshold_db": -15.36,
-                "ratio": 3.0,
-                "attack_ms": 16.0,
-                "release_ms": 95.0,
-                "makeup_db": 1.4,
-                "mix": 0.82
-              }
-            }
-          }
-        ],
-        "sends": []
-      },
-      {
-        "id": 21,
-        "name": "Music",
-        "kind": "group",
-        "output": {
-          "kind": "master"
-        },
-        "strip": {
-          "gain": 0.72,
-          "pan": 0.0
-        },
-        "inserts": [
-          {
-            "id": 14,
-            "name": "Music Clear EQ",
-            "bypassed": false,
-            "kind": {
-              "type": "eq",
-              "patch": {
-                "hpf_hz": 135.0,
-                "low_db": -2.0,
-                "mid_db": 0.0,
-                "mid_hz": 1200.0,
-                "mid_q": 0.8,
-                "high_db": 1.2
-              }
-            }
-          }
-        ],
-        "sends": [
-          {
-            "target": 23,
-            "amount": 0.409
-          },
-          {
-            "target": 24,
-            "amount": 0.275
-          },
-          {
-            "target": 25,
-            "amount": 0.294
-          }
-        ]
-      },
-      {
-        "id": 22,
-        "name": "Low Current",
-        "kind": "group",
-        "output": {
-          "kind": "master"
-        },
-        "strip": {
-          "gain": 0.74,
-          "pan": 0.0
-        },
-        "inserts": [],
-        "sends": []
-      },
-      {
-        "id": 23,
-        "name": "Dotted Echo",
-        "kind": "return",
-        "output": {
-          "kind": "master"
-        },
-        "strip": {
-          "gain": 0.56,
-          "pan": 0.0
-        },
-        "inserts": [
-          {
-            "id": 1,
-            "name": "Delay",
-            "bypassed": false,
-            "kind": {
-              "type": "delay",
-              "patch": {
-                "mode": "ping_pong",
-                "steps": 3.0,
-                "feedback": 0.3661,
-                "mix": 1.0
-              }
-            }
-          }
-        ],
-        "sends": []
-      },
-      {
-        "id": 24,
-        "name": "Long Echo",
-        "kind": "return",
-        "output": {
-          "kind": "master"
-        },
-        "strip": {
-          "gain": 0.48,
-          "pan": 0.0
-        },
-        "inserts": [
-          {
-            "id": 2,
-            "name": "Delay",
-            "bypassed": false,
-            "kind": {
-              "type": "delay",
-              "patch": {
-                "mode": "ping_pong",
-                "steps": 5.0,
-                "feedback": 0.301,
-                "mix": 1.0
-              }
-            }
-          }
-        ],
-        "sends": []
-      },
-      {
-        "id": 25,
-        "name": "Prism Space",
-        "kind": "return",
-        "output": {
-          "kind": "master"
-        },
-        "strip": {
-          "gain": 0.84,
-          "pan": 0.0
-        },
-        "inserts": [
-          {
-            "id": 3,
-            "name": "Reverb",
-            "bypassed": false,
-            "kind": {
-              "type": "reverb",
-              "patch": {
-                "size": 0.686,
-                "decay_seconds": 2.35,
-                "damping_hz": 6200.0,
-                "predelay_ms": 22.0,
-                "mix": 1.0,
-                "width": 0.94
-              }
-            }
-          },
-          {
-            "id": 15,
-            "name": "Space Clean EQ",
-            "bypassed": false,
-            "kind": {
-              "type": "eq",
-              "patch": {
-                "hpf_hz": 260.0,
-                "low_db": -3.0,
-                "mid_db": 0.0,
-                "mid_hz": 1000.0,
-                "mid_q": 0.8,
-                "high_db": 1.5
-              }
-            }
-          }
-        ],
-        "sends": []
-      }
-    ]
-  },
   "ducks": [
     {
       "id": 1,
       "name": "Pulse to Music",
       "source_lane": 2,
       "target": {
-        "kind": "channel",
+        "kind": "rack",
         "id": 21
       },
       "depth": 0.6,
@@ -4726,7 +4595,7 @@
       "name": "Pulse to Low Current",
       "source_lane": 2,
       "target": {
-        "kind": "channel",
+        "kind": "rack",
         "id": 22
       },
       "depth": 0.68,
@@ -4737,7 +4606,7 @@
       "name": "Pulse to Dotted Echo",
       "source_lane": 2,
       "target": {
-        "kind": "channel",
+        "kind": "rack",
         "id": 23
       },
       "depth": 0.56,
@@ -4748,7 +4617,7 @@
       "name": "Pulse to Long Echo",
       "source_lane": 2,
       "target": {
-        "kind": "channel",
+        "kind": "rack",
         "id": 24
       },
       "depth": 0.56,
@@ -4759,7 +4628,7 @@
       "name": "Pulse to Prism Space",
       "source_lane": 2,
       "target": {
-        "kind": "channel",
+        "kind": "rack",
         "id": 25
       },
       "depth": 0.58,
@@ -4772,7 +4641,7 @@
       "name": "Five-step Cell Tone",
       "target": {
         "kind": "module",
-        "instrument": 1,
+        "rack": 1,
         "zone": 1,
         "module": 5,
         "param": "cutoff"
@@ -4784,7 +4653,7 @@
       "name": "Refracted Air Tone",
       "target": {
         "kind": "module",
-        "instrument": 3,
+        "rack": 3,
         "zone": 1,
         "module": 3,
         "param": "cutoff"
@@ -4796,7 +4665,7 @@
       "name": "Harmonic Weight Tone",
       "target": {
         "kind": "module",
-        "instrument": 4,
+        "rack": 4,
         "zone": 1,
         "module": 4,
         "param": "cutoff"
@@ -4808,7 +4677,7 @@
       "name": "Current Lift Tone",
       "target": {
         "kind": "module",
-        "instrument": 8,
+        "rack": 8,
         "zone": 1,
         "module": 2,
         "param": "cutoff"
@@ -4819,9 +4688,9 @@
       "id": 5,
       "name": "Energy to Music",
       "target": {
-        "kind": "channel",
-        "channel": {
-          "kind": "channel",
+        "kind": "out",
+        "rack": {
+          "kind": "rack",
           "id": 21
         },
         "param": "gain"
@@ -4832,9 +4701,9 @@
       "id": 6,
       "name": "Energy to Low Current",
       "target": {
-        "kind": "channel",
-        "channel": {
-          "kind": "channel",
+        "kind": "out",
+        "rack": {
+          "kind": "rack",
           "id": 22
         },
         "param": "gain"
@@ -4845,9 +4714,9 @@
       "id": 7,
       "name": "Energy to Dotted Echo",
       "target": {
-        "kind": "channel",
-        "channel": {
-          "kind": "channel",
+        "kind": "out",
+        "rack": {
+          "kind": "rack",
           "id": 23
         },
         "param": "gain"
@@ -4858,9 +4727,9 @@
       "id": 8,
       "name": "Energy to Long Echo",
       "target": {
-        "kind": "channel",
-        "channel": {
-          "kind": "channel",
+        "kind": "out",
+        "rack": {
+          "kind": "rack",
           "id": 24
         },
         "param": "gain"
@@ -4871,9 +4740,9 @@
       "id": 9,
       "name": "Energy to Prism Space",
       "target": {
-        "kind": "channel",
-        "channel": {
-          "kind": "channel",
+        "kind": "out",
+        "rack": {
+          "kind": "rack",
           "id": 25
         },
         "param": "gain"
@@ -4885,8 +4754,8 @@
       "name": "Handclap Echo Throw",
       "target": {
         "kind": "send",
-        "channel": {
-          "kind": "channel",
+        "rack": {
+          "kind": "rack",
           "id": 7
         },
         "target": 23
@@ -4903,7 +4772,7 @@
         {
           "target": {
             "kind": "module",
-            "instrument": 1,
+            "rack": 1,
             "zone": 1,
             "module": 5,
             "param": "resonance"
@@ -4914,7 +4783,7 @@
         {
           "target": {
             "kind": "cable",
-            "instrument": 1,
+            "rack": 1,
             "zone": 1,
             "cable": 8
           },
@@ -4976,8 +4845,8 @@
         {
           "target": {
             "kind": "send",
-            "channel": {
-              "kind": "channel",
+            "rack": {
+              "kind": "rack",
               "id": 21
             },
             "target": 25
@@ -5013,8 +4882,8 @@
         {
           "target": {
             "kind": "send",
-            "channel": {
-              "kind": "channel",
+            "rack": {
+              "kind": "rack",
               "id": 21
             },
             "target": 23
@@ -5025,8 +4894,8 @@
         {
           "target": {
             "kind": "send",
-            "channel": {
-              "kind": "channel",
+            "rack": {
+              "kind": "rack",
               "id": 21
             },
             "target": 24

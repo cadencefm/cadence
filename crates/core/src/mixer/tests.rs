@@ -1,5 +1,6 @@
 use super::*;
 use crate::params::ChoiceEnum;
+use crate::rack::RackPatch;
 
 #[test]
 fn generic_device_parameters_roundtrip_units_and_reject_wrong_device_controls() {
@@ -29,35 +30,38 @@ fn generic_device_parameters_roundtrip_units_and_reject_wrong_device_controls() 
 }
 
 #[test]
-fn independent_audio_topology_and_envelopes_validate_as_a_bounded_graph() {
-    let mut mixer = Mixer {
-        channels: Vec::new(),
-        ..Mixer::default()
-    };
-    mixer
-        .channels
-        .push(Channel::new(1, ChannelKind::Audio, "Bass"));
-    mixer
-        .channels
-        .push(Channel::new(2, ChannelKind::Group, "Music"));
-    mixer.channel_mut(1).unwrap().output = ChannelRef::Channel(2);
-    mixer.ducks.push(Duck {
+fn unified_rack_topology_and_ducks_validate_as_a_bounded_graph() {
+    let master = Rack::master();
+    let mut bass = Rack::voice(1, "Bass", RackPatch::demo_bass());
+    bass.out.output = RackRef::Rack(2);
+    let music = Rack::bus(2, "Music");
+    let mut racks = vec![bass, music];
+    let mut ducks = vec![Duck {
         id: 1,
         name: "Pump".into(),
         source_lane: 99,
-        target: ChannelRef::Channel(1),
+        target: RackRef::Rack(1),
         depth: 0.75,
         recovery_ms: 120.0,
-    });
-    mixer.validate(16).unwrap();
-    mixer.channel_mut(2).unwrap().output = ChannelRef::Channel(1);
-    assert!(mixer.validate(16).is_err());
-    mixer.channel_mut(2).unwrap().output = ChannelRef::Master;
-    mixer.ducks[0].target = ChannelRef::Channel(999);
-    assert!(mixer.validate(16).is_err());
-    mixer.ducks[0].target = ChannelRef::Channel(1);
-    mixer.ducks[0].recovery_ms = f32::INFINITY;
-    assert!(mixer.validate(16).is_err());
+    }];
+    fn refs(rs: &[Rack]) -> Vec<&Rack> {
+        rs.iter().collect()
+    }
+    validate_rack_graph(&master, &refs(&racks), &ducks).unwrap();
+
+    // Bus -> Voice rejected.
+    racks[1].out.output = RackRef::Rack(1);
+    assert!(validate_rack_graph(&master, &refs(&racks), &ducks).is_err());
+    racks[1].out.output = RackRef::Master;
+
+    // Missing duck target rejected.
+    ducks[0].target = RackRef::Rack(999);
+    assert!(validate_rack_graph(&master, &refs(&racks), &ducks).is_err());
+    ducks[0].target = RackRef::Rack(1);
+
+    // Non-finite duck recovery rejected.
+    ducks[0].recovery_ms = f32::INFINITY;
+    assert!(validate_rack_graph(&master, &refs(&racks), &ducks).is_err());
 }
 
 #[test]
@@ -72,63 +76,58 @@ fn effect_device_reports_exact_limiter_lookahead_latency() {
 }
 
 #[test]
-fn group_to_group_routing_allows_dags_and_rejects_cycles() {
-    let mut mixer = Mixer {
-        channels: vec![
-            Channel::new(1, ChannelKind::Audio, "Kick"),
-            Channel::new(2, ChannelKind::Group, "Drums"),
-            Channel::new(3, ChannelKind::Group, "Bus"),
-            Channel::new(4, ChannelKind::Group, "Stem"),
-            Channel::new(5, ChannelKind::Return, "Verb"),
-        ],
-        ..Mixer::default()
-    };
+fn bus_to_bus_routing_allows_dags_and_rejects_cycles() {
+    let master = Rack::master();
+    let mut racks = vec![
+        Rack::voice(1, "Kick", RackPatch::demo_kick()),
+        Rack::bus(2, "Drums"),
+        Rack::bus(3, "Bus"),
+        Rack::bus(4, "Stem"),
+        Rack::return_rack(5, "Verb"),
+    ];
     // Valid 3-deep chain: Kick -> Drums -> Bus -> Stem -> Master
-    mixer.channel_mut(1).unwrap().output = ChannelRef::Channel(2);
-    mixer.channel_mut(2).unwrap().output = ChannelRef::Channel(3);
-    mixer.channel_mut(3).unwrap().output = ChannelRef::Channel(4);
-    mixer.channel_mut(4).unwrap().output = ChannelRef::Master;
-    mixer.validate(16).unwrap();
+    racks[0].out.output = RackRef::Rack(2);
+    racks[1].out.output = RackRef::Rack(3);
+    racks[2].out.output = RackRef::Rack(4);
+    racks[3].out.output = RackRef::Master;
+    let check = |rs: &[Rack]| {
+        let refs: Vec<&Rack> = rs.iter().collect();
+        validate_rack_graph(&master, &refs, &[])
+    };
+    check(&racks).unwrap();
 
     // valid_output_targets excludes cycles cleanly!
+    assert_eq!(valid_output_targets(&racks, 4), vec![RackRef::Master]);
     assert_eq!(
-        valid_output_targets(&mixer.channels, 4),
-        vec![ChannelRef::Master]
+        valid_output_targets(&racks, 3),
+        vec![RackRef::Master, RackRef::Rack(4)]
     );
-    assert_eq!(
-        valid_output_targets(&mixer.channels, 3),
-        vec![ChannelRef::Master, ChannelRef::Channel(4)]
-    );
-    assert_eq!(
-        valid_output_targets(&mixer.channels, 5),
-        vec![ChannelRef::Master]
-    );
+    assert_eq!(valid_output_targets(&racks, 5), vec![RackRef::Master]);
 
     // Self-loop rejected.
-    mixer.channel_mut(4).unwrap().output = ChannelRef::Channel(4);
-    assert!(mixer.validate(16).is_err());
+    racks[3].out.output = RackRef::Rack(4);
+    assert!(check(&racks).is_err());
 
     // 3-node cycle Stem -> Drums -> Bus -> Stem rejected with cycle error.
-    mixer.channel_mut(4).unwrap().output = ChannelRef::Channel(2);
-    let err = mixer.validate(16).unwrap_err().to_string();
+    racks[3].out.output = RackRef::Rack(2);
+    let err = check(&racks).unwrap_err().to_string();
     assert!(
         err.to_ascii_lowercase().contains("cycle"),
         "expected cycle error, got: {err}"
     );
 
-    // Group -> Audio rejected.
-    mixer.channel_mut(4).unwrap().output = ChannelRef::Channel(1);
-    assert!(mixer.validate(16).is_err());
+    // Bus -> Voice rejected.
+    racks[3].out.output = RackRef::Rack(1);
+    assert!(check(&racks).is_err());
 
-    // Return -> Group rejected.
-    mixer.channel_mut(4).unwrap().output = ChannelRef::Master;
-    mixer.channel_mut(5).unwrap().output = ChannelRef::Channel(2);
-    assert!(mixer.validate(16).is_err());
+    // Return -> Bus rejected.
+    racks[3].out.output = RackRef::Master;
+    racks[4].out.output = RackRef::Rack(2);
+    assert!(check(&racks).is_err());
 }
 
 #[test]
 fn delay_and_drive_modes_roundtrip_serde_params_parsing_and_nudging() {
-    // 1. Enum methods: ALL, label, parse, to_index, from_index.
     for (i, &m) in DelayMode::ALL.iter().enumerate() {
         assert_eq!(m.to_index(), i);
         assert_eq!(DelayMode::from_index(i), m);
@@ -152,7 +151,6 @@ fn delay_and_drive_modes_roundtrip_serde_params_parsing_and_nudging() {
     assert_eq!(DriveMode::parse("fold"), Some(DriveMode::Fold));
     assert_eq!(DriveMode::parse("invalid"), None);
 
-    // 2. EffectParam metadata, discrete classification, ALL canonical name roundtrip, and contextual `mode`.
     assert!(EffectParam::DelayMode.is_discrete());
     assert!(EffectParam::DriveMode.is_discrete());
     assert!(EffectParam::FilterMode.is_discrete());
@@ -184,7 +182,6 @@ fn delay_and_drive_modes_roundtrip_serde_params_parsing_and_nudging() {
     assert_eq!(flt.parse_param("mode"), Some(EffectParam::FilterMode));
     assert_eq!(EffectDevice::eq(4).parse_param("mode"), None);
 
-    // 4. Device read/write/nudge/format/parse_value roundtrip for DelayMode & DriveMode.
     assert_eq!(delay.read_normalized(EffectParam::DelayMode), Some(0.0));
     delay.nudge(EffectParam::DelayMode, 1, false).unwrap();
     assert_eq!(delay.read_normalized(EffectParam::DelayMode), Some(1.0));
@@ -212,31 +209,35 @@ fn delay_and_drive_modes_roundtrip_serde_params_parsing_and_nudging() {
         Some(DriveMode::HardClip.to_index() as f32)
     );
 
-    // Reject cross-device mode writes cleanly.
     assert!(delay.write_normalized(EffectParam::DriveMode, 0.5).is_err());
     assert!(drive.write_normalized(EffectParam::DelayMode, 1.0).is_err());
 }
 
 #[test]
-fn channel_strip_validates_plus_6db_headroom_and_formats_normalized_targets() {
+fn out_strip_validates_plus_6db_headroom_and_formats_normalized_targets() {
     for gain in [0.0, 0.5, 1.0, crate::dsp::db_to_lin(6.0), MAX_CHANNEL_GAIN] {
-        ChannelStrip { gain, pan: 0.0 }.validate().unwrap();
+        OutStrip {
+            gain,
+            ..OutStrip::default()
+        }
+        .validate()
+        .unwrap();
     }
     for bad in [-0.01, MAX_CHANNEL_GAIN + 0.01, f32::NAN, f32::INFINITY] {
         assert!(
-            ChannelStrip {
+            OutStrip {
                 gain: bad,
-                pan: 0.0
+                ..OutStrip::default()
             }
             .validate()
             .is_err(),
-            "gain={bad} must fail ChannelStrip::validate"
+            "gain={bad} must fail OutStrip::validate"
         );
     }
 
-    let gain_target = MixerParamTarget::Channel {
-        channel: ChannelRef::Master,
-        param: ChannelParam::Gain,
+    let gain_target = MixerParamTarget::Out {
+        rack: RackRef::Master,
+        param: OutParam::Gain,
     };
     assert_eq!(gain_target.format_normalized(0.0), "-inf dB");
     assert_eq!(
@@ -245,17 +246,16 @@ fn channel_strip_validates_plus_6db_headroom_and_formats_normalized_targets() {
     );
     assert_eq!(gain_target.format_normalized(1.0), "+6.0 dB");
 
-    let scale_target = CompiledMixerTarget::ChannelGainScale {
-        channel: ChannelRef::Master,
+    let scale_target = CompiledMixerTarget::OutGainScale {
+        rack: RackRef::Master,
     };
     assert_eq!(scale_target.format_normalized(0.75), "75%");
     let send_target = MixerParamTarget::Send {
-        channel: ChannelRef::Channel(1),
+        rack: RackRef::Rack(1),
         target: 2,
     };
     assert_eq!(send_target.format_normalized(0.5), "50%");
 
-    // Shared Duck recovery range SPOT & FilterMode::parse delegation.
     assert_eq!(normalize_duck_recovery_ms(DUCK_RECOVERY_MIN_MS), 0.0);
     assert_eq!(normalize_duck_recovery_ms(DUCK_RECOVERY_MAX_MS), 1.0);
     assert_eq!(normalize_duck_recovery_ms(f32::NAN), 0.0);
@@ -274,7 +274,6 @@ fn channel_strip_validates_plus_6db_headroom_and_formats_normalized_targets() {
         2.0
     );
 
-    // Drive asymmetry parameter parsing, formatting, nudging, and validation.
     let mut drv = EffectDevice::drive(99);
     assert_eq!(drv.parse_param("asym"), Some(EffectParam::Asymmetry));
     assert_eq!(drv.parse_param("bias"), Some(EffectParam::Asymmetry));
@@ -288,7 +287,6 @@ fn channel_strip_validates_plus_6db_headroom_and_formats_normalized_targets() {
     drv.nudge(EffectParam::Asymmetry, 1, true).unwrap();
     assert!((drv.native_value(EffectParam::Asymmetry).unwrap() + 0.30).abs() < 1e-5);
 
-    // EffectKind::label covers all 8 native insert kinds.
     assert_eq!(EffectDevice::delay(1).kind.label(), "Delay");
     assert_eq!(EffectDevice::reverb(2).kind.label(), "Reverb");
     assert_eq!(EffectDevice::eq(3).kind.label(), "EQ");
@@ -298,22 +296,21 @@ fn channel_strip_validates_plus_6db_headroom_and_formats_normalized_targets() {
     assert_eq!(EffectDevice::compressor(7).kind.label(), "Compressor");
     assert_eq!(EffectDevice::limiter(8).kind.label(), "Limiter");
 
-    // ChannelParam::{normalize, denormalize} round-trip and NaN guards.
-    assert_eq!(ChannelParam::Gain.normalize(0.0), 0.0);
-    assert_eq!(ChannelParam::Gain.normalize(1.0), CHANNEL_GAIN_UNITY_NORM);
-    assert_eq!(ChannelParam::Gain.normalize(MAX_CHANNEL_GAIN), 1.0);
-    assert_eq!(ChannelParam::Gain.denormalize(CHANNEL_GAIN_UNITY_NORM), 1.0);
-    assert_eq!(ChannelParam::Gain.denormalize(1.0), MAX_CHANNEL_GAIN);
-    assert_eq!(ChannelParam::Gain.denormalize(f32::NAN), 0.0);
+    assert_eq!(OutParam::Gain.normalize(0.0), 0.0);
+    assert_eq!(OutParam::Gain.normalize(1.0), CHANNEL_GAIN_UNITY_NORM);
+    assert_eq!(OutParam::Gain.normalize(MAX_CHANNEL_GAIN), 1.0);
+    assert_eq!(OutParam::Gain.denormalize(CHANNEL_GAIN_UNITY_NORM), 1.0);
+    assert_eq!(OutParam::Gain.denormalize(1.0), MAX_CHANNEL_GAIN);
+    assert_eq!(OutParam::Gain.denormalize(f32::NAN), 0.0);
 
-    assert_eq!(ChannelParam::Pan.normalize(-1.0), 0.0);
-    assert_eq!(ChannelParam::Pan.normalize(0.0), 0.5);
-    assert_eq!(ChannelParam::Pan.normalize(1.0), 1.0);
-    assert_eq!(ChannelParam::Pan.normalize(f32::NAN), 0.5);
-    assert_eq!(ChannelParam::Pan.denormalize(0.0), -1.0);
-    assert_eq!(ChannelParam::Pan.denormalize(0.5), 0.0);
-    assert_eq!(ChannelParam::Pan.denormalize(1.0), 1.0);
-    assert_eq!(ChannelParam::Pan.denormalize(f32::NAN), 0.0);
+    assert_eq!(OutParam::Pan.normalize(-1.0), 0.0);
+    assert_eq!(OutParam::Pan.normalize(0.0), 0.5);
+    assert_eq!(OutParam::Pan.normalize(1.0), 1.0);
+    assert_eq!(OutParam::Pan.normalize(f32::NAN), 0.5);
+    assert_eq!(OutParam::Pan.denormalize(0.0), -1.0);
+    assert_eq!(OutParam::Pan.denormalize(0.5), 0.0);
+    assert_eq!(OutParam::Pan.denormalize(1.0), 1.0);
+    assert_eq!(OutParam::Pan.denormalize(f32::NAN), 0.0);
 }
 
 #[test]
@@ -340,16 +337,18 @@ fn mixer_choice_enums_and_effect_kind_tag_dispatch_roundtrip() {
         EffectDevice::from_kind_name(1, "lim").map(|d| d.kind.tag()),
         Some(EffectKindTag::Limiter)
     );
-    assert!(ChannelRef::Master.is_master());
-    assert!(!ChannelRef::Channel(1).is_master());
+    assert!(RackRef::Master.is_master());
+    assert!(!RackRef::Rack(1).is_master());
+    assert_eq!(RackRef::parse("master"), Some(RackRef::Master));
+    assert_eq!(RackRef::parse("rack:7"), Some(RackRef::Rack(7)));
+    assert_eq!(RackRef::Rack(7).to_string(), "rack:7");
 
-    // ChoiceEnum generic cycle wrapping works identically on array-backed and slice-backed enums.
     fn round_cycle<T: ChoiceEnum + std::fmt::Debug>(v: T) {
         assert_eq!(v.cycle(1).cycle(-1), v);
     }
     round_cycle(DelayMode::PingPong);
     round_cycle(DriveMode::Tape);
-    round_cycle(ChannelKind::Audio);
-    round_cycle(ChannelParam::Gain);
+    round_cycle(RackRole::Voice);
+    round_cycle(OutParam::Gain);
     round_cycle(EffectKindTag::Delay);
 }

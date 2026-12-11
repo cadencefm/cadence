@@ -12,7 +12,7 @@ use cadence_core::material::{
     ValuePoint, ValueUnit,
 };
 use cadence_core::midi_map::{MidiFeedback, MidiMapping, MidiSource, MidiTarget, MidiValueMode};
-use cadence_core::mixer::{ChannelParam, ChannelRef, EffectParam, MixerParamTarget};
+use cadence_core::mixer::{EffectParam, MixerParamTarget, OutParam, Rack, RackRef, RackRole};
 use cadence_core::params::{
     InstrumentParam, ModuleParam, ParamAddress, RackParam, ValueMode, ZoneParam,
 };
@@ -66,9 +66,9 @@ fn spectral_brightness(pcm: &[[i16; 2]], start_frame: usize, end_frame: usize) -
 #[test]
 fn macro_crud_inverted_bindings_undo_redo_pruning_and_roundtrip() {
     let mut app = app_demo();
-    let saw_id = app.project().instruments[0].id;
-    let lead_ch = ChannelRef::Channel(app.project().mixer.channels[0].id);
-    let delay_dev_id = app.project().mixer.channels[4].inserts[0].id;
+    let saw_id = app.project().racks[0].id;
+    let saw_rack = RackRef::Rack(saw_id);
+    let delay_dev_id = app.project().racks[4].chain[0].id;
 
     // 1. Empty `macros` list is omitted on serialization and round-trips cleanly.
     let mut raw_empty = Vec::new();
@@ -90,7 +90,7 @@ fn macro_crud_inverted_bindings_undo_redo_pruning_and_roundtrip() {
     app.apply(Action::BindMacro {
         index: 0,
         target: ParamAddress::Module {
-            instrument: saw_id,
+            rack: saw_id,
             zone: 1,
             module: 4,
             param: ModuleParam::Cutoff,
@@ -101,9 +101,9 @@ fn macro_crud_inverted_bindings_undo_redo_pruning_and_roundtrip() {
     .unwrap();
     app.apply(Action::BindMacro {
         index: 0,
-        target: ParamAddress::Channel {
-            channel: lead_ch,
-            param: ChannelParam::Pan,
+        target: ParamAddress::Out {
+            rack: saw_rack,
+            param: OutParam::Pan,
         },
         min: 0.90,
         max: 0.10, // inverted!
@@ -135,24 +135,14 @@ fn macro_crud_inverted_bindings_undo_redo_pruning_and_roundtrip() {
     assert!((m1.bindings[1].evaluate(1.0) - 0.10).abs() < 1e-5);
     assert!((m1.bindings[1].evaluate(0.75) - 0.30).abs() < 1e-5);
 
-    // Original authored project base patch & channel strip remain untouched!
-    let base_pan = app
-        .project()
-        .channel(app.project().mixer.channels[0].id)
-        .unwrap()
-        .strip
-        .pan;
+    // Original authored project base patch & out strip remain untouched!
+    let base_pan = app.project().rack(saw_id).unwrap().out.pan;
     assert!(
         base_pan.abs() < 1e-5,
-        "authored channel base pan must stay untouched when macro overrides compiled ScoreWindow"
+        "authored rack base pan must stay untouched when macro overrides compiled ScoreWindow"
     );
     // Compiled ScoreWindow reflects the mapped macro values!
-    let compiled_pan = app
-        .compiled_project()
-        .channel(app.project().mixer.channels[0].id)
-        .unwrap()
-        .strip
-        .pan;
+    let compiled_pan = app.compiled_project().rack(saw_id).unwrap().out.pan;
     let expected_pan = 0.30 * 2.0 - 1.0; // -0.40
     assert!(
         (compiled_pan - expected_pan).abs() < 1e-4,
@@ -221,9 +211,9 @@ fn macro_crud_inverted_bindings_undo_redo_pruning_and_roundtrip() {
 
     let mut bad_bounds = app.project().clone();
     bad_bounds.macros[0].bindings.push(MacroBinding::new(
-        ParamAddress::Channel {
-            channel: lead_ch,
-            param: ChannelParam::Gain,
+        ParamAddress::Out {
+            rack: saw_rack,
+            param: OutParam::Gain,
         },
         -0.1,
         1.2,
@@ -251,7 +241,7 @@ fn macro_crud_inverted_bindings_undo_redo_pruning_and_roundtrip() {
     assert!(
         app.project()
             .validate_address(ParamAddress::Zone {
-                instrument: saw_id,
+                rack: saw_id,
                 zone: 1,
                 param: ZoneParam::VoiceMode,
             })
@@ -265,20 +255,19 @@ fn static_macro_and_automated_macro_audibly_sweep_multiple_targets_including_inv
     // Build a clean isolated Synth lead project (no pan control stage so L/R stereo balance is pure!).
     let mut project = Project::demo();
     project.lanes[0].placements[1].node = 4;
-    // Solo Lead lane so audio measurements reflect Lead Synth cutoff + Lead Channel pan directly.
+    // Solo Lead lane so audio measurements reflect Saw Synth cutoff + Saw Out pan directly.
     let flags = LiveFlags {
         solo_lanes: BTreeSet::from([project.lanes[0].id]),
         ..LiveFlags::default()
     };
-    let saw_id = project.instruments[0].id;
-    let lead_ch_id = project.mixer.channels[0].id;
-    let lead_ch = ChannelRef::Channel(lead_ch_id);
-    // Keep Echo return quiet so stereo pan measurement on Lead is crystal clear.
-    project.mixer.channels[4].strip.gain = 0.0;
+    let saw_id = project.racks[0].id;
+    let saw_rack = RackRef::Rack(saw_id);
+    // Keep Echo return quiet so stereo pan measurement on Saw is crystal clear.
+    project.racks[4].out.gain = 0.0;
 
     // Bind Macro 1 to:
     //  - Saw Filter Cutoff (zone 1, module 4): 0.08 -> 0.96 (dark -> bright)
-    //  - Lead Pan:                              0.95 -> 0.05 (INVERTED! Right -> Left!)
+    //  - Saw Out Pan:                           0.95 -> 0.05 (INVERTED! Right -> Left!)
     let saw_cutoff_param = InstrumentParam::Module {
         zone: 1,
         module: 4,
@@ -288,14 +277,14 @@ fn static_macro_and_automated_macro_audibly_sweep_multiple_targets_including_inv
     m1.value = 0.0;
     m1.bindings = vec![
         MacroBinding::new(
-            ParamAddress::from_instrument(saw_id, saw_cutoff_param),
+            ParamAddress::from_voice(saw_id, saw_cutoff_param),
             0.08,
             0.96,
         ),
         MacroBinding::new(
-            ParamAddress::Channel {
-                channel: lead_ch,
-                param: ChannelParam::Pan,
+            ParamAddress::Out {
+                rack: saw_rack,
+                param: OutParam::Pan,
             },
             0.95,
             0.05,
@@ -374,7 +363,7 @@ fn static_macro_and_automated_macro_audibly_sweep_multiple_targets_including_inv
     })
     .unwrap();
 
-    // Verify compiled ScoreWindow emitted BOTH mapped ModLane (Rack Filter Cutoff) AND inverted MixerAutomation (Channel Pan)!
+    // Verify compiled ScoreWindow emitted BOTH mapped ModLane (Rack Filter Cutoff) AND inverted MixerAutomation (Out Pan)!
     let compiled = app.compiled_project();
     let cutoff_lane = compiled
         .mod_lanes
@@ -390,12 +379,12 @@ fn static_macro_and_automated_macro_audibly_sweep_multiple_targets_including_inv
         .iter()
         .find(|a| {
             a.target
-                == MixerParamTarget::Channel {
-                    channel: lead_ch,
-                    param: ChannelParam::Pan,
+                == MixerParamTarget::Out {
+                    rack: saw_rack,
+                    param: OutParam::Pan,
                 }
         })
-        .expect("MixerAutomation emitted for inverted Channel Pan");
+        .expect("MixerAutomation emitted for inverted Out Pan");
     assert!((pan_auto.points[0].value - 0.95).abs() < 1e-4);
     assert!((pan_auto.points[20].value - 0.05).abs() < 1e-4);
 
@@ -433,8 +422,8 @@ fn minilab3_smart_macros_midi_learn_and_live_cc_recording_drive_project_macros()
     .unwrap();
 
     // Configure Project Macro 1 ("Filter Wash") bound to Saw Cutoff + Delay Mix.
-    let saw_id = app.project().instruments[0].id;
-    let delay_id = app.project().mixer.channels[4].inserts[0].id;
+    let saw_id = app.project().racks[0].id;
+    let delay_id = app.project().racks[4].chain[0].id;
     app.apply(Action::RenameMacro {
         index: 0,
         name: "Filter Wash".into(),
@@ -443,7 +432,7 @@ fn minilab3_smart_macros_midi_learn_and_live_cc_recording_drive_project_macros()
     app.apply(Action::BindMacro {
         index: 0,
         target: ParamAddress::Module {
-            instrument: saw_id,
+            rack: saw_id,
             zone: 1,
             module: 4,
             param: ModuleParam::Cutoff,
@@ -487,8 +476,8 @@ fn minilab3_smart_macros_midi_learn_and_live_cc_recording_drive_project_macros()
         out.midi_feedback
     );
 
-    // 2. When explicitly focused inside an Instrument deck, FocusedMacro 0 targets the Instrument instead!
-    app.open_instrument(saw_id).unwrap();
+    // 2. When explicitly focused inside a Rack deck, FocusedMacro 0 targets the Rack instead!
+    app.open_rack(RackRef::Rack(saw_id)).unwrap();
     assert!(app.deck_focused());
     let prev_m1 = app.project().macro_control(0).unwrap().value;
     app.handle_midi(MidiMessage::Control {
@@ -499,7 +488,7 @@ fn minilab3_smart_macros_midi_learn_and_live_cc_recording_drive_project_macros()
     .unwrap();
     assert!(
         (app.project().macro_control(0).unwrap().value - prev_m1).abs() < 1e-6,
-        "FocusedMacro must yield to focused Instrument object deck when explicitly inside it"
+        "FocusedMacro must yield to focused Rack object deck when explicitly inside it"
     );
 
     // 3. Open Macros Deck, select M2, arm MIDI Learn onto Project Macro 2 (`MidiTarget::ProjectMacro { slot: 1 }`)!
@@ -614,9 +603,9 @@ fn minilab3_smart_macros_midi_learn_and_live_cc_recording_drive_project_macros()
 #[test]
 fn signal_graph_projects_macro_nodes_and_fanout_edges_and_navigates_to_macros_deck() {
     let mut app = app_demo();
-    let saw_id = app.project().instruments[0].id;
-    let lead_ch = ChannelRef::Channel(app.project().mixer.channels[0].id);
-    let delay_id = app.project().mixer.channels[4].inserts[0].id;
+    let saw_id = app.project().racks[0].id;
+    let music_rack = RackRef::Rack(app.project().racks[3].id);
+    let delay_id = app.project().racks[4].chain[0].id;
     let energy_node_id = app.project().nodes[6].id;
 
     app.apply(Action::RenameMacro {
@@ -627,7 +616,7 @@ fn signal_graph_projects_macro_nodes_and_fanout_edges_and_navigates_to_macros_de
     app.apply(Action::BindMacro {
         index: 0,
         target: ParamAddress::Module {
-            instrument: saw_id,
+            rack: saw_id,
             zone: 1,
             module: 4,
             param: ModuleParam::Cutoff,
@@ -638,9 +627,9 @@ fn signal_graph_projects_macro_nodes_and_fanout_edges_and_navigates_to_macros_de
     .unwrap();
     app.apply(Action::BindMacro {
         index: 0,
-        target: ParamAddress::Channel {
-            channel: lead_ch,
-            param: ChannelParam::Pan,
+        target: ParamAddress::Out {
+            rack: music_rack,
+            param: OutParam::Pan,
         },
         min: 0.85,
         max: 0.15,
@@ -705,14 +694,14 @@ fn signal_graph_projects_macro_nodes_and_fanout_edges_and_navigates_to_macros_de
         .columns
         .iter()
         .flat_map(|c| c.nodes.iter())
-        .find(|n| n.target == GraphTarget::Instrument(saw_id))
-        .expect("Saw instrument node");
-    let lead_node = graph
+        .find(|n| n.target == GraphTarget::Rack(RackRef::Rack(saw_id)))
+        .expect("Saw voice rack node");
+    let music_node = graph
         .columns
         .iter()
         .flat_map(|c| c.nodes.iter())
-        .find(|n| n.target == GraphTarget::Channel(lead_ch))
-        .expect("Lead channel node");
+        .find(|n| n.target == GraphTarget::Rack(music_rack))
+        .expect("Music bus rack node");
     let echo_node = graph
         .columns
         .iter()
@@ -728,10 +717,10 @@ fn signal_graph_projects_macro_nodes_and_fanout_edges_and_navigates_to_macros_de
             && e.to_col == macro_node.col
             && e.to_row == macro_node.row
     }));
-    // Downstream Macro fan-out cables to Instrument (Saw), Channel (Lead), and Effect's Channel (Echo)!
+    // Downstream Macro fan-out cables to Voice Rack (Saw), Bus Rack (Music), and Effect (Echo FX)!
     for (label, dst) in [
         ("Saw", saw_node),
-        ("Lead", lead_node),
+        ("Music", music_node),
         ("Echo FX", echo_node),
     ] {
         assert!(
@@ -763,20 +752,20 @@ fn macro_works_with_sampler_and_multizone_kit_racks_too() {
         cadence_core::sampler::SampleLibrary::from_roots(&[], None),
     )
     .unwrap();
-    app.apply(Action::CreateInstrument {
+    app.apply(Action::CreateRack {
         name: "Drums808".into(),
-        sound: SoundChoice::Preset("tr-808".into()),
-        channel: None,
+        role: RackRole::Voice,
+        sound: Some(SoundChoice::Preset("tr-808".into())),
     })
     .unwrap();
     let kit_id = app
         .project()
-        .instruments
+        .racks
         .iter()
-        .find(|i| i.name == "Drums808")
+        .find(|r| r.name == "Drums808")
         .unwrap()
         .id;
-    assert!(app.instrument(kit_id).unwrap().rack.zones.len() > 1);
+    assert!(app.voice_patch(kit_id).unwrap().zones.len() > 1);
     app.apply(Action::RenameMacro {
         index: 3,
         name: "Kit Tone".into(),
@@ -785,7 +774,7 @@ fn macro_works_with_sampler_and_multizone_kit_racks_too() {
     app.apply(Action::BindMacro {
         index: 3,
         target: ParamAddress::Rack {
-            instrument: kit_id,
+            rack: kit_id,
             param: RackParam::Cutoff,
         },
         min: 0.15,
@@ -800,27 +789,24 @@ fn macro_works_with_sampler_and_multizone_kit_racks_too() {
 
     let compiled_kit = app
         .compiled_project()
-        .instruments
-        .iter()
-        .find(|i| i.id == kit_id)
+        .rack(kit_id)
+        .unwrap()
+        .voice_patch()
         .unwrap();
     assert!(
-        compiled_kit.rack.cutoff_hz < 18_000.0 && compiled_kit.rack.cutoff_hz > 200.0,
+        compiled_kit.cutoff_hz < 18_000.0 && compiled_kit.cutoff_hz > 200.0,
         "Macro 4 should modulate multi-zone Kit Rack bus cutoff in compiled ScoreWindow, got {}",
-        compiled_kit.rack.cutoff_hz
+        compiled_kit.cutoff_hz
     );
 }
 
 #[test]
 fn frame_sampler_macro_synthetic_sends_device_move_and_precedence() {
-    use cadence_core::material::InstrumentInstance;
-
     let mut project = Project::demo();
-    let lead_ch_id = project.mixer.channels[0].id;
-    let bass_ch_id = project.mixer.channels[1].id;
-    let echo_ch_id = project.mixer.channels[4].id;
-    let delay_dev_id = project.mixer.channels[4].inserts[0].id;
-    let saw_id = project.instruments[0].id;
+    let saw_id = project.racks[0].id;
+    let bass_id = project.racks[1].id;
+    let echo_id = project.racks[4].id;
+    let delay_dev_id = project.racks[4].chain[0].id;
 
     // Static Macro bound to frame-based Sampler ModuleParam emits a constant ModLane instead of
     // truncating SamplerModule against total_frames = 0.
@@ -830,12 +816,7 @@ fn frame_sampler_macro_synthetic_sends_device_move_and_precedence() {
         s.sample_start = 1000;
         s.sample_end = 48_000;
     }
-    project.instruments.push(InstrumentInstance {
-        id: smp_id,
-        name: "Chop".into(),
-        channel: lead_ch_id,
-        rack: chop_rack,
-    });
+    project.racks.push(Rack::voice(smp_id, "Chop", chop_rack));
     let smp_start_param = InstrumentParam::Module {
         zone: 1,
         module: 1,
@@ -849,21 +830,13 @@ fn frame_sampler_macro_synthetic_sends_device_move_and_precedence() {
     let mut m1 = MacroControl::new(0, "Frame Macro");
     m1.value = 0.5;
     m1.bindings = vec![
-        MacroBinding::new(
-            ParamAddress::from_instrument(smp_id, smp_start_param),
-            0.2,
-            0.8,
-        ),
-        MacroBinding::new(
-            ParamAddress::from_instrument(smp_id, smp_end_param),
-            0.6,
-            1.0,
-        ),
+        MacroBinding::new(ParamAddress::from_voice(smp_id, smp_start_param), 0.2, 0.8),
+        MacroBinding::new(ParamAddress::from_voice(smp_id, smp_end_param), 0.6, 1.0),
     ];
     project.macros.push(m1);
     let score = project.compile().unwrap();
-    let smp_idx = score.instrument_index(smp_id).unwrap();
-    let Some(ModuleKind::Sampler(compiled_smp)) = score.instruments[smp_idx].rack.zones[0]
+    let smp_idx = score.rack_index(smp_id).unwrap();
+    let Some(ModuleKind::Sampler(compiled_smp)) = score.racks[smp_idx].voice().unwrap().zones[0]
         .module(1)
         .map(|m| &m.kind)
     else {
@@ -874,7 +847,7 @@ fn frame_sampler_macro_synthetic_sends_device_move_and_precedence() {
     let start_lane = score
         .mod_lanes
         .iter()
-        .find(|l| usize::from(l.inst_idx) == smp_idx && l.target == smp_start_param)
+        .find(|l| usize::from(l.rack_idx) == smp_idx && l.target == smp_start_param)
         .expect("static Macro on SampleStart must emit constant ModLane");
     assert!((start_lane.values[0] - 0.5).abs() < 1e-5);
 
@@ -886,16 +859,16 @@ fn frame_sampler_macro_synthetic_sends_device_move_and_precedence() {
     let patched_start = patched
         .mod_lanes
         .iter()
-        .find(|l| usize::from(l.inst_idx) == smp_idx && l.target == smp_start_param)
+        .find(|l| usize::from(l.rack_idx) == smp_idx && l.target == smp_start_param)
         .unwrap();
     assert!((patched_start.values[0] - 0.8).abs() < 1e-5);
 
-    // patch_score_sound preserves synthetic ChannelSend for automated Macro sends.
+    // patch_score_sound preserves synthetic RackSend for automated Macro sends.
     let mut m2 = MacroControl::new(1, "Auto Send");
     m2.bindings = vec![MacroBinding::new(
         ParamAddress::Send {
-            channel: ChannelRef::Channel(lead_ch_id),
-            target: echo_ch_id,
+            rack: RackRef::Rack(saw_id),
+            target: echo_id,
         },
         0.1,
         0.9,
@@ -909,28 +882,30 @@ fn frame_sampler_macro_synthetic_sends_device_move_and_precedence() {
         target: ParamAddress::Macro { index: 1 },
         node: energy_node,
     });
-    assert!(project.channel(lead_ch_id).unwrap().sends.is_empty());
+    assert!(project.rack(saw_id).unwrap().out.sends.is_empty());
     let score_send = project.compile().unwrap();
     assert!(score_send
-        .channel(lead_ch_id)
+        .rack(saw_id)
         .unwrap()
+        .out
         .sends
         .iter()
-        .any(|s| s.target == echo_ch_id));
+        .any(|s| s.target == echo_id));
     let patched_send = project
         .patch_score_sound(&score_send, &LiveFlags::default())
         .unwrap();
     assert!(
         patched_send
-            .channel(lead_ch_id)
+            .rack(saw_id)
             .unwrap()
+            .out
             .sends
             .iter()
-            .any(|s| s.target == echo_ch_id),
-        "patch_score_sound must re-synthesize missing ChannelSend for automated Macro sends"
+            .any(|s| s.target == echo_id),
+        "patch_score_sound must re-synthesize missing RackSend for automated Macro sends"
     );
 
-    // Moving an effect device from one channel to another in one transaction preserves Macro bindings.
+    // Moving an effect device from one rack to another in one transaction preserves Macro bindings.
     let mut m3 = MacroControl::new(2, "FX Macro");
     m3.bindings = vec![MacroBinding::new(
         ParamAddress::Effect {
@@ -944,14 +919,14 @@ fn frame_sampler_macro_synthetic_sends_device_move_and_precedence() {
     project
         .apply(Edit::MoveEffect {
             device: delay_dev_id,
-            target_channel: ChannelRef::Channel(bass_ch_id),
+            target_rack: RackRef::Rack(bass_id),
             target_slot: None,
         })
         .unwrap();
     assert_eq!(
         project.macro_control(2).unwrap().bindings.len(),
         1,
-        "moving effect device across channels must not destroy Macro binding"
+        "moving effect device across racks must not destroy Macro binding"
     );
 
     // Validate ParamAddress::Macro existence, guard RemoveMacro, and enforce deterministic precedence.
@@ -1005,7 +980,7 @@ fn frame_sampler_macro_synthetic_sends_device_move_and_precedence() {
     };
     let mut m4 = MacroControl::new(3, "Cutoff Macro");
     m4.bindings = vec![MacroBinding::new(
-        ParamAddress::from_instrument(saw_id, saw_cutoff_param),
+        ParamAddress::from_voice(saw_id, saw_cutoff_param),
         0.0,
         1.0,
     )];
@@ -1013,7 +988,7 @@ fn frame_sampler_macro_synthetic_sends_device_move_and_precedence() {
     let direct_mod = Modulation {
         id: project.max_id() + 1,
         name: "DirectCutoff".into(),
-        target: ParamAddress::from_instrument(saw_id, saw_cutoff_param),
+        target: ParamAddress::from_voice(saw_id, saw_cutoff_param),
         node: low_node,
     };
     let macro_mod = Modulation {
@@ -1032,17 +1007,17 @@ fn frame_sampler_macro_synthetic_sends_device_move_and_precedence() {
 
     let score_a = order_a.compile().unwrap();
     let score_b = order_b.compile().unwrap();
-    let saw_idx = score_a.instrument_index(saw_id).unwrap();
+    let saw_idx = score_a.rack_index(saw_id).unwrap();
     let val_a = score_a
         .mod_lanes
         .iter()
-        .find(|l| usize::from(l.inst_idx) == saw_idx && l.target == saw_cutoff_param)
+        .find(|l| usize::from(l.rack_idx) == saw_idx && l.target == saw_cutoff_param)
         .unwrap()
         .values[0];
     let val_b = score_b
         .mod_lanes
         .iter()
-        .find(|l| usize::from(l.inst_idx) == saw_idx && l.target == saw_cutoff_param)
+        .find(|l| usize::from(l.rack_idx) == saw_idx && l.target == saw_cutoff_param)
         .unwrap()
         .values[0];
     assert!((val_a - 0.12).abs() < 1e-5);
@@ -1052,11 +1027,11 @@ fn frame_sampler_macro_synthetic_sends_device_move_and_precedence() {
 #[test]
 fn midi_macro_cc_sweeps_and_keyboard_nudges_coalesce_via_sound_only_fast_path() {
     let mut app = app_demo();
-    let synth_id = app.project().instruments[0].id;
+    let synth_id = app.project().racks[0].id;
     app.apply(Action::BindMacro {
         index: 0,
         target: ParamAddress::Module {
-            instrument: synth_id,
+            rack: synth_id,
             zone: 1,
             module: 4,
             param: ModuleParam::Cutoff,
@@ -1140,14 +1115,11 @@ fn macros_deck_gui_crud_rename_bind_jump_invert_reorder_and_automated_clear() {
     };
 
     let mut app = app_demo();
-    let saw_id = app.project().instruments[0].id;
-    let lead_ch = app.project().mixer.channels[0].id;
+    let saw_id = app.project().racks[0].id;
+    let music_id = app.project().racks[3].id;
     let delay_id = app
         .project()
-        .mixer
-        .channels
-        .iter()
-        .flat_map(|c| c.inserts.iter())
+        .all_effects()
         .find(|d| matches!(d.kind, cadence_core::mixer::EffectKind::Delay(_)))
         .expect("Delay insert in demo")
         .id;
@@ -1184,7 +1156,7 @@ fn macros_deck_gui_crud_rename_bind_jump_invert_reorder_and_automated_clear() {
         picker.items.into_iter().map(|it| it.0).collect()
     };
     for badge in [
-        "[RACK]", "[ZONE]", "[MOD]", "[CABLE]", "[FX]", "[CH]", "[SEND]", "[NODE]", "[LANE]",
+        "[RACK]", "[ZONE]", "[MOD]", "[CABLE]", "[FX]", "[OUT]", "[SEND]", "[NODE]", "[LANE]",
         "[SONG]", "[SEC]",
     ] {
         assert!(
@@ -1194,7 +1166,7 @@ fn macros_deck_gui_crud_rename_bind_jump_invert_reorder_and_automated_clear() {
     }
 
     // Bind 3 distinct target kinds via multi-token fuzzy search: Module (Saw Filter Cutoff),
-    // Channel (Lead Pan), and Effect (Delay Mix), plus a Cable target.
+    // Out (Music Bus Pan), and Effect (Delay Mix), plus a Cable target.
     app.press_keys([
         cadence_app::KeyStep::text("/mod saw filter cutoff"),
         cadence_app::KeyStep::stroke("Enter"),
@@ -1206,7 +1178,7 @@ fn macros_deck_gui_crud_rename_bind_jump_invert_reorder_and_automated_clear() {
     assert_eq!(app.view_state().macro_binding_cursor, Some(0));
 
     app.press_keys([
-        cadence_app::KeyStep::text("c/ch lead pan"),
+        cadence_app::KeyStep::text("c/out music pan"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("Enter"),
     ])
@@ -1267,23 +1239,23 @@ fn macros_deck_gui_crud_rename_bind_jump_invert_reorder_and_automated_clear() {
     assert!((app.project().macro_control(4).unwrap().value - 0.65).abs() < 1e-4);
 
     // 5. `Enter` on binding rows jumps directly to bound target parameter's deck & control!
-    // Binding 0: Saw Filter Cutoff -> Detail::Instrument(saw_id), RackTab::Panel, exact control.
+    // Binding 0: Saw Filter Cutoff -> Detail::Rack(Saw), RackTab::Panel, exact control.
     app.view_state_mut().macro_binding_cursor = Some(0);
     app.press_keys(["Enter"]).unwrap();
-    assert_eq!(app.detail(), Detail::Instrument(saw_id));
+    assert_eq!(app.detail(), Detail::Rack(RackRef::Rack(saw_id)));
     assert_eq!(app.rack_ui().tab, RackTab::Panel);
     assert!(matches!(
         selected_target(&app),
         Some(ControlTarget::Param(t)) if t == first_target
     ));
 
-    // Binding 1: Lead Pan -> Detail::Channel(Lead), exact Pan control.
+    // Binding 1: Music Pan -> Detail::Rack(Music), exact Pan control.
     app.press_keys(["g", "e", "1"]).unwrap();
     app.apply_pointer_op(cadence_app::PointerOp::SelectMacro { index: 4 })
         .unwrap();
     app.view_state_mut().macro_binding_cursor = Some(1);
     app.press_keys(["Enter"]).unwrap();
-    assert_eq!(app.detail(), Detail::Channel(ChannelRef::Channel(lead_ch)));
+    assert_eq!(app.detail(), Detail::Rack(RackRef::Rack(music_id)));
     assert!(matches!(
         selected_target(&app),
         Some(ControlTarget::Param(t)) if t == second_target
@@ -1302,7 +1274,7 @@ fn macros_deck_gui_crud_rename_bind_jump_invert_reorder_and_automated_clear() {
         Some(ControlTarget::Param(t)) if t == fx_target
     ));
 
-    // Binding 3: Saw Cable -> Detail::Instrument(saw_id), RackTab::Patchbay, exact cable selected.
+    // Binding 3: Saw Cable -> Detail::Rack(Saw), RackTab::Patchbay, exact cable selected.
     app.press_keys(["g", "e", "1"]).unwrap();
     app.apply_pointer_op(cadence_app::PointerOp::SelectMacro { index: 4 })
         .unwrap();
@@ -1313,7 +1285,7 @@ fn macros_deck_gui_crud_rename_bind_jump_invert_reorder_and_automated_clear() {
     };
     app.view_state_mut().macro_binding_cursor = Some(3);
     app.press_keys(["Enter"]).unwrap();
-    assert_eq!(app.detail(), Detail::Instrument(saw_id));
+    assert_eq!(app.detail(), Detail::Rack(RackRef::Rack(saw_id)));
     assert_eq!(app.rack_ui().tab, RackTab::Patchbay);
     assert_eq!(app.rack_ui().patchbay_cable_id, Some(cab_id));
 

@@ -4,10 +4,10 @@ use cadence_core::{
         ArrangementRequest, EventCursor, EventKey, MAX_VISIBLE_NOTES, MAX_VISIBLE_STEPS,
     },
     material::{
-        InstrumentInstance, Lane, Launchable, LiveFlags, Node, NodeBody, NodeValue, PhaseMode,
-        Placement, Project, TransformOp, ValuePoint, ValueUnit, VoiceSlots,
+        Lane, Launchable, LiveFlags, Node, NodeBody, NodeValue, PhaseMode, Placement, Project,
+        TransformOp, ValuePoint, ValueUnit, VoiceSlots,
     },
-    mixer::{Channel, ChannelKind, ChannelRef},
+    mixer::{Rack, RackRef},
     music::{ChordTone, NoteEvent, Pitch, StepChange, StepCondition},
     params::ValueMode,
     rack::RackPatch,
@@ -69,21 +69,13 @@ fn fixture() -> Project {
             },
         ),
     ];
-    for (channel, instrument, lane_id, placement_id, node_id) in
-        [(20, 21, 23, 24, 4), (30, 31, 33, 34, 1)]
-    {
-        project.mixer.channels.push(Channel::new(
-            channel,
-            ChannelKind::Audio,
-            format!("Audio{channel}"),
+    for (rack_id, lane_id, placement_id, node_id) in [(21, 23, 24, 4), (31, 33, 34, 1)] {
+        project.racks.push(Rack::voice(
+            rack_id,
+            format!("Synth{rack_id}"),
+            RackPatch::default_synth(),
         ));
-        project.instruments.push(InstrumentInstance {
-            id: instrument,
-            name: format!("Synth{instrument}"),
-            rack: RackPatch::default_synth(),
-            channel,
-        });
-        let mut lane = Lane::new(lane_id, format!("Lane{lane_id}"), instrument);
+        let mut lane = Lane::new(lane_id, format!("Lane{lane_id}"), rack_id);
         lane.launch.push(Launchable::new(node_id));
         lane.placements
             .push(Placement::new(placement_id, node_id, 0, 128));
@@ -363,13 +355,13 @@ fn conditions_masks_and_lane_activation_match_the_finite_scheduled_song() {
     .unwrap()
     .is_none());
     flags
-        .set_channel_muted(ChannelRef::Channel(project.mixer.channels[1].id), true)
+        .set_rack_muted(RackRef::Rack(project.racks[1].id), true)
         .unwrap();
     let muted = project.compile_with_flags(&flags).unwrap();
     let muted_events =
         arrangement_notes(&project, &muted, &flags, request(0, 16, Some(33))).unwrap();
     assert_eq!(events.notes.len(), muted_events.notes.len());
-    assert!(muted_events.notes.iter().all(|n| n.channel_muted));
+    assert!(muted_events.notes.iter().all(|n| n.rack_muted));
     for (before, after) in events.notes.iter().zip(&muted_events.notes) {
         assert_eq!(before.key, after.key);
     }
@@ -501,8 +493,7 @@ fn dense_supported_view_and_invalid_requests_are_bounded_without_silent_truncati
     let flags = LiveFlags::default();
     project.bars = 32;
     project.lanes.clear();
-    project.instruments.clear();
-    project.mixer.channels.clear();
+    project.racks.clear();
     let dense = note(0, 0, 16.0).with_chord(
         (1..=5)
             .map(|i| ChordTone {
@@ -522,16 +513,11 @@ fn dense_supported_view_and_invalid_requests_are_bounded_without_silent_truncati
     )];
     for i in 0..16 {
         let id = 10 + i * 5;
-        project
-            .mixer
-            .channels
-            .push(Channel::new(id, ChannelKind::Audio, format!("Audio{i}")));
-        project.instruments.push(InstrumentInstance {
-            id: id + 1,
-            name: format!("Synth{i}"),
-            rack: RackPatch::default_synth(),
-            channel: id,
-        });
+        project.racks.push(Rack::voice(
+            id + 1,
+            format!("Synth{i}"),
+            RackPatch::default_synth(),
+        ));
         let mut lane = Lane::new(id + 3, format!("Lane{i}"), id + 1);
         lane.launch.push(Launchable::new(1));
         lane.placements.push(Placement::new(id + 4, 1, 0, 512));

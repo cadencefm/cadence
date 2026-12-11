@@ -43,13 +43,9 @@ fn demo_with_launchables() -> Project {
     project
 }
 
-fn track_of(
-    project: &Project,
-    compiled: &cadence_core::score::ScoreWindow,
-    instrument: u64,
-) -> usize {
+fn track_of(project: &Project, compiled: &cadence_core::score::ScoreWindow, rack: u64) -> usize {
     let _ = project;
-    compiled.instrument_index(instrument).unwrap()
+    compiled.rack_index(rack).unwrap()
 }
 
 #[test]
@@ -293,9 +289,9 @@ fn song_changes_never_overtake_each_other_and_compile_from_their_step() {
         128
     );
     let compiled = session.compile(&project, &flags, None).unwrap();
-    let lead = compiled.instrument_index(1).unwrap();
+    let lead = compiled.rack_index(1).unwrap();
     let reference = project.compile().unwrap();
-    let r = reference.instrument_index(1).unwrap();
+    let r = reference.rack_index(1).unwrap();
     // Song phase: live step s and song step s read the same source time.
     let mut compared = (0, 0);
     for step in 64..256u64 {
@@ -417,8 +413,8 @@ fn song_phase_overrides_and_modulations_follow_timeline_loop_passes_and_continui
             }],
         )
         .unwrap();
-    let target = cadence_core::mixer::CompiledMixerTarget::ChannelGainScale {
-        channel: cadence_core::mixer::ChannelRef::Channel(4),
+    let target = cadence_core::mixer::CompiledMixerTarget::OutGainScale {
+        rack: cadence_core::mixer::RackRef::Rack(4),
     };
     let at_end = compiled.resolve_mixer_param(target, (song_len - 1) as f64);
     let past_end = compiled.resolve_mixer_param(target, (song_len + 32) as f64);

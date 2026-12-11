@@ -1,16 +1,17 @@
 use crate::common::{
     build_showcase_project, build_snapshot, frame_diff_ratio, render_checked,
-    reset_inserts_and_channel_gain_automation, with_gpu, DEFAULT_H, DEFAULT_W, STATUS,
+    reset_chains_and_out_gain_automation, with_gpu, DEFAULT_H, DEFAULT_W, STATUS,
 };
 use cadence_app::view::DeckView;
 use cadence_app::{Action, App, DeckKind, MixerSlot};
 use cadence_core::dsp::db_to_lin;
 use cadence_core::material::{Modulation, Node, NodeBody, Project, ValuePoint, ValueUnit};
 use cadence_core::mixer::{
-    ChannelKind, ChannelParam, ChannelRef, CompressorPatch, EffectDevice, EffectKind, LimiterPatch,
+    CompressorPatch, EffectDevice, EffectKind, LimiterPatch, OutParam, Rack, RackRef, RackRole,
+    RackSend,
 };
 use cadence_core::params::{ParamAddress, ValueMode};
-use cadence_core::runtime::{AudioHealth, AudioSnapshot, ChannelMeter};
+use cadence_core::runtime::{AudioHealth, AudioSnapshot, RackMeter};
 use cadence_gui::theme::Theme;
 
 #[test]
@@ -19,27 +20,26 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
         let dark = Theme::cadence_dark();
         let light = Theme::studio_light();
         let (mut project, demo_path) = build_showcase_project();
-        reset_inserts_and_channel_gain_automation(&mut project);
+        reset_chains_and_out_gain_automation(&mut project);
 
         let mut next_id = project.max_id() + 1;
-        let ch0_id = project.mixer.channels[0].id;
-        let ch1_id = project.mixer.channels[1].id;
-        let ch2_id = project.mixer.channels[2].id;
+        let ch0_id = project.racks[0].id;
+        let ch1_id = project.racks[1].id;
+        let ch2_id = project.racks[2].id;
         let grp_id = project
-            .mixer
-            .channels
+            .racks
             .iter()
-            .find(|c| c.kind == ChannelKind::Group)
-            .map(|c| c.id)
+            .find(|r| r.role == RackRole::Bus)
+            .map(|r| r.id)
             .unwrap_or(ch2_id);
 
-        project.mixer.channels[0].strip.gain = db_to_lin(-6.0);
-        project.mixer.channels[1].strip.gain = 1.0;
-        project.mixer.channels[2].strip.gain = db_to_lin(4.0);
+        project.racks[0].out.gain = db_to_lin(-6.0);
+        project.racks[1].out.gain = 1.0;
+        project.racks[2].out.gain = db_to_lin(4.0);
 
         let strip_comp_id = next_id;
         next_id += 1;
-        project.mixer.channels[1].inserts.push(EffectDevice {
+        project.racks[1].chain.push(EffectDevice {
             id: strip_comp_id,
             name: "Bus Glue".into(),
             bypassed: false,
@@ -55,8 +55,8 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
 
         let grp_comp_id = next_id;
         next_id += 1;
-        if let Some(grp) = project.mixer.channels.iter_mut().find(|c| c.id == grp_id) {
-            grp.inserts.push(EffectDevice {
+        if let Some(grp) = project.rack_mut(grp_id) {
+            grp.chain.push(EffectDevice {
                 id: grp_comp_id,
                 name: "Group Smash".into(),
                 bypassed: false,
@@ -72,7 +72,7 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
         }
 
         let master_lim_id = next_id;
-        project.mixer.master.inserts.push(EffectDevice {
+        project.master.chain.push(EffectDevice {
             id: master_lim_id,
             name: "Master Limiter".into(),
             bypassed: false,
@@ -85,10 +85,10 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
         });
 
         let base_snap = build_snapshot(&project, 64);
-        let build_meters = |master_clipped: bool| -> Vec<ChannelMeter> {
+        let build_meters = |master_clipped: bool| -> Vec<RackMeter> {
             let mut meters = vec![if master_clipped {
-                ChannelMeter {
-                    channel: ChannelRef::Master,
+                RackMeter {
+                    rack: RackRef::Master,
                     input_peak: [db_to_lin(3.5), db_to_lin(3.1)],
                     input_peak_hold: [db_to_lin(4.2), db_to_lin(3.8)],
                     output_peak: [db_to_lin(2.2), db_to_lin(1.9)],
@@ -99,8 +99,8 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
                     clipped: true,
                 }
             } else {
-                ChannelMeter {
-                    channel: ChannelRef::Master,
+                RackMeter {
+                    rack: RackRef::Master,
                     input_peak: [db_to_lin(2.6), db_to_lin(2.2)],
                     input_peak_hold: [db_to_lin(3.2), db_to_lin(2.9)],
                     output_peak: [db_to_lin(-0.8), db_to_lin(-1.1)],
@@ -111,10 +111,10 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
                     clipped: false,
                 }
             }];
-            for (idx, ch) in project.mixer.channels.iter().enumerate() {
-                let meter = if ch.id == ch0_id {
-                    ChannelMeter {
-                        channel: ChannelRef::Channel(ch.id),
+            for (idx, r) in project.racks.iter().enumerate() {
+                let meter = if r.id == ch0_id {
+                    RackMeter {
+                        rack: RackRef::Rack(r.id),
                         input_peak: [db_to_lin(3.6), db_to_lin(3.2)],
                         input_peak_hold: [db_to_lin(4.2), db_to_lin(3.9)],
                         output_peak: [db_to_lin(-2.4), db_to_lin(-2.8)],
@@ -124,9 +124,9 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
                         hot: true,
                         clipped: false,
                     }
-                } else if ch.id == grp_id {
-                    ChannelMeter {
-                        channel: ChannelRef::Channel(ch.id),
+                } else if r.id == grp_id {
+                    RackMeter {
+                        rack: RackRef::Rack(r.id),
                         input_peak: [db_to_lin(1.8), db_to_lin(1.5)],
                         input_peak_hold: [db_to_lin(2.6), db_to_lin(2.2)],
                         output_peak: [db_to_lin(2.1), db_to_lin(1.7)],
@@ -136,9 +136,9 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
                         hot: true,
                         clipped: false,
                     }
-                } else if ch.id == ch1_id {
-                    ChannelMeter {
-                        channel: ChannelRef::Channel(ch.id),
+                } else if r.id == ch1_id {
+                    RackMeter {
+                        rack: RackRef::Rack(r.id),
                         input_peak: [db_to_lin(-3.0), db_to_lin(-3.6)],
                         input_peak_hold: [db_to_lin(-1.4), db_to_lin(-2.0)],
                         output_peak: [db_to_lin(-5.2), db_to_lin(-5.8)],
@@ -152,8 +152,8 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
                     let db = -18.0 + ((idx * 7) % 14) as f32;
                     let lin = db_to_lin(db);
                     let hold = db_to_lin(db + 2.2);
-                    ChannelMeter {
-                        channel: ChannelRef::Channel(ch.id),
+                    RackMeter {
+                        rack: RackRef::Rack(r.id),
                         input_peak: [lin * 1.15, lin * 1.05],
                         input_peak_hold: [hold * 1.15, hold * 1.05],
                         output_peak: [lin, lin * 0.92],
@@ -173,7 +173,7 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
             peak: db_to_lin(-0.8),
             peak_left: db_to_lin(-0.8),
             peak_right: db_to_lin(-1.1),
-            channel_meters: build_meters(false),
+            rack_meters: build_meters(false),
             ..base_snap.clone()
         };
         snap_hot.set_effect_meter(strip_comp_id, 5.8, 9.4);
@@ -184,7 +184,7 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
             peak: db_to_lin(2.2),
             peak_left: db_to_lin(2.2),
             peak_right: db_to_lin(1.9),
-            channel_meters: build_meters(true),
+            rack_meters: build_meters(true),
             ..base_snap
         };
         snap_clip.set_effect_meter(strip_comp_id, 5.8, 9.4);
@@ -216,14 +216,14 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
         assert_ne!(px_zoom_hot, px_clip);
 
         // 2. Smooth console scroll with `<` and `>` rails beside pinned Master + 3-row detail (Dark & Light)
-        let mid_ch = app.channels()[5];
+        let mid_rack = app.all_racks()[5];
         for kind in ["eq", "filter", "drive", "chorus"] {
             let _ = app.apply(Action::AddEffect {
-                channel: mid_ch,
+                rack: mid_rack,
                 kind: kind.into(),
             });
         }
-        app.set_selected_channel(mid_ch);
+        app.set_selected_rack(mid_rack);
         app.view_state_mut().mixer_page_size = 10;
         app.view_state_mut().mixer_scroll = 2;
         let fv_scrolled = app.frame_view(&snap_hot, STATUS);
@@ -296,21 +296,15 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
         );
         assert_ne!(px_compact_dark, px_warn);
 
-        // 4. Automated ChannelPan + ChannelGain ghost markers + focusable strip rows (Fader / Pan / Insert)
+        // 4. Automated OutPan + OutGain ghost markers + focusable strip rows (Fader / Pan / Insert)
         let mut auto_proj = Project::demo();
         let mut next = auto_proj.max_id() + 1;
-        let ch_ids: Vec<u64> = auto_proj
-            .mixer
-            .channels
-            .iter()
-            .take(4)
-            .map(|c| c.id)
-            .collect();
-        for (idx, ch_id) in ch_ids.iter().copied().enumerate() {
-            if let Some(ch) = auto_proj.mixer.channels.iter_mut().find(|c| c.id == ch_id) {
+        let rack_ids: Vec<u64> = auto_proj.racks.iter().take(4).map(|r| r.id).collect();
+        for (idx, rack_id) in rack_ids.iter().copied().enumerate() {
+            if let Some(r) = auto_proj.rack_mut(rack_id) {
                 if idx < 2 {
-                    ch.strip.gain = 0.90;
-                    ch.strip.pan = if idx == 0 { -0.25 } else { 0.30 };
+                    r.out.gain = 0.90;
+                    r.out.pan = if idx == 0 { -0.25 } else { 0.30 };
                 }
             }
             let pan_pat = next;
@@ -343,15 +337,15 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
             ));
             auto_proj.modulations.push(Modulation {
                 id: pan_mod,
-                name: format!("Ch{} Pan", idx + 1),
-                target: ParamAddress::Channel {
-                    channel: ChannelRef::Channel(ch_id),
-                    param: ChannelParam::Pan,
+                name: format!("Rack{} Pan", idx + 1),
+                target: ParamAddress::Out {
+                    rack: RackRef::Rack(rack_id),
+                    param: OutParam::Pan,
                 },
                 node: pan_pat,
             });
         }
-        for (idx, ch_id) in ch_ids.iter().copied().take(2).enumerate() {
+        for (idx, rack_id) in rack_ids.iter().copied().take(2).enumerate() {
             let g_pat = next;
             next += 1;
             let g_mod = next;
@@ -381,19 +375,19 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
             ));
             auto_proj.modulations.push(Modulation {
                 id: g_mod,
-                name: format!("Ch{} Gain", idx + 1),
-                target: ParamAddress::Channel {
-                    channel: ChannelRef::Channel(ch_id),
-                    param: ChannelParam::Gain,
+                name: format!("Rack{} Gain", idx + 1),
+                target: ParamAddress::Out {
+                    rack: RackRef::Rack(rack_id),
+                    param: OutParam::Gain,
                 },
                 node: g_pat,
             });
         }
         let mut auto_app = App::new_in_memory(auto_proj, "mixer-auto.json".into()).unwrap();
-        let audio_id = auto_app.project().mixer.channels[0].id;
+        let audio_id = auto_app.project().racks[0].id;
         auto_app
             .apply(Action::AddEffect {
-                channel: ChannelRef::Channel(audio_id),
+                rack: RackRef::Rack(audio_id),
                 kind: "filter".into(),
             })
             .unwrap();
@@ -401,7 +395,7 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
 
         auto_app.open_deck(DeckKind::Mixer).unwrap();
         auto_app.set_zoomed(true);
-        auto_app.set_selected_channel(ChannelRef::Channel(ch_ids[0]));
+        auto_app.set_selected_rack(RackRef::Rack(rack_ids[0]));
         let fv_fader = auto_app.frame_view(&auto_snap, STATUS);
         let mv = fv_fader
             .decks
@@ -413,7 +407,7 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
             .expect("MixerDeckView");
         assert_eq!(mv.focused_slot, MixerSlot::Fader);
         assert!(
-            mv.channels
+            mv.racks
                 .iter()
                 .filter(|c| c.effective_pan.is_some())
                 .count()
@@ -430,9 +424,9 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
         auto_app.set_mixer_slot(MixerSlot::Pan);
         auto_app
             .apply(Action::SetParam {
-                address: ParamAddress::Channel {
-                    channel: ChannelRef::Channel(ch_ids[0]),
-                    param: ChannelParam::Pan,
+                address: ParamAddress::Out {
+                    rack: RackRef::Rack(rack_ids[0]),
+                    param: OutParam::Pan,
                 },
                 value: 0.475,
             })
@@ -489,33 +483,19 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
         let grp_id = next;
         let ret_id = next + 1;
         let duck_id = next + 2;
+        route_proj.racks.push(Rack::bus(grp_id, "Synth Bus"));
         route_proj
-            .mixer
-            .channels
-            .push(cadence_core::mixer::Channel::new(
-                grp_id,
-                cadence_core::mixer::ChannelKind::Group,
-                "Synth Bus",
-            ));
-        route_proj
-            .mixer
-            .channels
-            .push(cadence_core::mixer::Channel::new(
-                ret_id,
-                cadence_core::mixer::ChannelKind::Return,
-                "Hall Verb",
-            ));
-        let ch0_id = route_proj.mixer.channels[0].id;
-        route_proj.mixer.channels[0].output = ChannelRef::Channel(grp_id);
-        route_proj.mixer.channels[0]
-            .sends
-            .push(cadence_core::mixer::ChannelSend {
-                target: ret_id,
-                amount: 0.42,
-            });
-        if let Some(ch1) = route_proj.mixer.channels.get_mut(1) {
-            ch1.output = ChannelRef::Channel(grp_id);
-            ch1.sends.push(cadence_core::mixer::ChannelSend {
+            .racks
+            .push(Rack::return_rack(ret_id, "Hall Verb"));
+        let ch0_id = route_proj.racks[0].id;
+        route_proj.racks[0].out.output = RackRef::Rack(grp_id);
+        route_proj.racks[0].out.sends.push(RackSend {
+            target: ret_id,
+            amount: 0.42,
+        });
+        if let Some(r1) = route_proj.racks.get_mut(1) {
+            r1.out.output = RackRef::Rack(grp_id);
+            r1.out.sends.push(RackSend {
                 target: ret_id,
                 amount: 0.28,
             });
@@ -525,7 +505,7 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
             id: duck_id,
             name: "Pump".into(),
             source_lane,
-            target: ChannelRef::Channel(grp_id),
+            target: RackRef::Rack(grp_id),
             depth: 0.55,
             recovery_ms: 140.0,
         });
@@ -536,9 +516,9 @@ fn gpu_renders_float_metering_console_scroll_chrome_cpu_and_automated_strips() {
             ))
             .unwrap();
         route_app
-            .apply_pointer_op(cadence_app::PointerOp::SelectMixerChannel(
-                ChannelRef::Channel(ch0_id),
-            ))
+            .apply_pointer_op(cadence_app::PointerOp::SelectMixerRack(RackRef::Rack(
+                ch0_id,
+            )))
             .unwrap();
         route_app.set_zoomed(true);
         let route_snap = build_snapshot(route_app.project(), 24);

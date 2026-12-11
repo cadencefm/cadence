@@ -403,9 +403,10 @@ fn gpu_renders_patterns_edit_mode_jam_and_overlays() {
         assert!(frame_diff_ratio(&px_pal_fuzzy, &px_pal_cmd) > 0.01);
         app.press_keys(["Esc"]).unwrap();
 
-        // 7. Instrument Panel Rotary Knob Grid + ValueInput popover on Cutoff with live preview (Dark & Light)
-        let inst_id = app.project().instruments[0].id;
-        app.open_instrument(inst_id).unwrap();
+        // 7. Rack Panel Rotary Knob Grid + ValueInput popover on Cutoff with live preview (Dark & Light)
+        let rack_id = app.project().voice_racks().next().unwrap().id;
+        app.open_rack(cadence_core::mixer::RackRef::Rack(rack_id))
+            .unwrap();
         let cutoff_idx = app
             .control_descriptors()
             .iter()
@@ -581,10 +582,10 @@ fn gpu_renders_takes_filehub_settings_help_authoring_and_inspect() {
             .unwrap();
         take_app.apply(Action::Stop).unwrap();
         take_app
-            .apply(Action::CreateInstrument {
+            .apply(Action::CreateRack {
                 name: "DrumBox".into(),
-                sound: SoundChoice::Template(RackTemplate::Sampler),
-                channel: None,
+                role: cadence_core::mixer::RackRole::Voice,
+                sound: Some(SoundChoice::Template(RackTemplate::Sampler)),
             })
             .unwrap();
         take_app.set_rack_panel_slot(1);
@@ -623,7 +624,7 @@ fn gpu_renders_takes_filehub_settings_help_authoring_and_inspect() {
         io.set_home_dir("/virtual/home");
         io.insert_file(
             "/virtual/studio/session.json",
-            b"{\"version\":2,\"title\":\"Afterglow\",\"bpm\":128.0,\"bars\":16,\"instruments\":[],\"nodes\":[]}",
+            b"{\"version\":2,\"title\":\"Afterglow\",\"bpm\":128.0,\"bars\":16,\"racks\":[],\"nodes\":[]}",
         );
         io.insert_file("/virtual/studio/LiveJam.take.jsonl", b"{}\n");
         io.create_dir("/virtual/studio/archive");
@@ -1091,11 +1092,11 @@ fn gpu_renders_capsule_radial_tether_sculpt_petals_bind_subring_and_leaders() {
         app.open_deck(DeckKind::Mixer).unwrap();
         app.set_zoomed(true);
 
-        let ch_id = app.project().mixer.channels[0].id;
-        let ch = cadence_core::mixer::ChannelRef::Channel(ch_id);
-        let gain_addr = ParamAddress::Channel {
-            channel: ch,
-            param: cadence_core::mixer::ChannelParam::Gain,
+        let rack_id = app.project().racks[0].id;
+        let rack = cadence_core::mixer::RackRef::Rack(rack_id);
+        let gain_addr = ParamAddress::Out {
+            rack,
+            param: cadence_core::mixer::OutParam::Gain,
         };
         // Bind Macro M1 to Fader so the root Mixer Capsule Radial renders modulated Fader (M1 badge + delta span)
         // alongside bipolar center-outward Pan and contextual Action / SubRing (`▸`) petals.
@@ -1113,15 +1114,14 @@ fn gpu_renders_capsule_radial_tether_sculpt_petals_bind_subring_and_leaders() {
         .unwrap();
         if let Some(ret_id) = app
             .project()
-            .mixer
-            .channels
+            .racks
             .iter()
-            .find(|c| c.kind == cadence_core::mixer::ChannelKind::Return)
-            .map(|c| c.id)
+            .find(|r| r.role == cadence_core::mixer::RackRole::Return)
+            .map(|r| r.id)
         {
             app.apply(Action::SetParam {
                 address: ParamAddress::Send {
-                    channel: ch,
+                    rack,
                     target: ret_id,
                 },
                 value: 0.42,
@@ -1135,7 +1135,7 @@ fn gpu_renders_capsule_radial_tether_sculpt_petals_bind_subring_and_leaders() {
 
         // 1. Viewport-clamped Capsule Radial near top-left edge -> dashed quadratic Bézier tether + Sculpt capsules (Dark & Studio Light).
         app.open_radial(
-            cadence_app::RadialTarget::MixerChannel { channel: ch },
+            cadence_app::RadialTarget::MixerRack { rack },
             cadence_app::RadialOrigin::Pointer { x: 56.0, y: 88.0 },
         );
         let fv_root_dark = app.frame_view(&snap, STATUS);
@@ -1260,13 +1260,43 @@ fn gpu_renders_shared_ground_six_ring_conductor_orbit_and_authoring_footer_pills
                 .expect("read Shared Ground");
         let (project, _) =
             cadence_core::material::parse_document_json(&sg_bytes).expect("parse Shared Ground");
+        let bass_lane_id = project
+            .lanes
+            .iter()
+            .find(|l| l.name == "Bass")
+            .expect("Shared Ground Bass lane")
+            .id;
+        let chorus_sec = project
+            .sections
+            .iter()
+            .find(|s| s.name == "Chorus")
+            .expect("Shared Ground Chorus section");
+        let chorus_sec_id = chorus_sec.id;
+        let chorus_bass_pl_id = chorus_sec
+            .items
+            .iter()
+            .find_map(|it| match it {
+                cadence_core::material::Item::Play { lane, placement } if *lane == bass_lane_id => {
+                    Some(placement.id)
+                }
+                _ => None,
+            })
+            .expect("Bass placement in Chorus");
+        let chorus_inst1 = project
+            .instances
+            .iter()
+            .find(|inst| inst.section == chorus_sec_id && inst.start_step == 128)
+            .expect("Chorus instance #1 at step 128")
+            .id;
         let snap = build_snapshot(&project, 144);
         let mut app = App::new_in_memory(project, PathBuf::from("gpu_shared_ground_orbit.json"))
             .expect("init Shared Ground app");
 
-        // 1. 6-ring `Shared Ground` `Detail::Section` (`~Chorus`, instance 37).
-        app.apply_pointer_op(cadence_app::PointerOp::OpenArrangeSection { instance_id: 37 })
-            .unwrap();
+        // 1. 6-ring `Shared Ground` `Detail::Section` (`~Chorus`, pass #1).
+        app.apply_pointer_op(cadence_app::PointerOp::OpenArrangeSection {
+            instance_id: chorus_inst1,
+        })
+        .unwrap();
         let fv_sec = app.frame_view(&snap, STATUS);
         let px_sec = render_checked(
             gpu,
@@ -1276,11 +1306,11 @@ fn gpu_renders_shared_ground_six_ring_conductor_orbit_and_authoring_footer_pills
             0.12,
         );
 
-        // 2. 6-ring `Shared Ground` `Detail::Placement` (`Bass`, placement 46 in `~Chorus`):
+        // 2. 6-ring `Shared Ground` `Detail::Placement` (`Bass` in `~Chorus`):
         //    identical canonical ring order & lane colors, highlighting `Bass` hero ring in place.
         app.apply_pointer_op(cadence_app::PointerOp::SelectOrbitPlacement {
-            lane_id: 22,
-            placement_id: 46,
+            lane_id: bass_lane_id,
+            placement_id: chorus_bass_pl_id,
             start_step: 128,
             open: false,
         })
@@ -1310,7 +1340,7 @@ fn gpu_renders_shared_ground_six_ring_conductor_orbit_and_authoring_footer_pills
         // 3. Soloing `Bass` (`SetLaneSolo`) lights the `Bass` `[S]` badge in `Arrange` and dims
         //    non-soloed `Conductor Orbit` rings while keeping canonical lane order & colors.
         app.apply(Action::SetLaneSolo {
-            lane: 22,
+            lane: bass_lane_id,
             solo: true,
         })
         .unwrap();
@@ -1324,7 +1354,7 @@ fn gpu_renders_shared_ground_six_ring_conductor_orbit_and_authoring_footer_pills
         );
         assert!(frame_diff_ratio(&px_pl, &px_solo) > 0.001);
         app.apply(Action::SetLaneSolo {
-            lane: 22,
+            lane: bass_lane_id,
             solo: false,
         })
         .unwrap();

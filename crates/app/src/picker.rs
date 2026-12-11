@@ -36,7 +36,7 @@ pub(super) enum Purpose {
         placement: Id,
         what: Replace,
     },
-    ReplaceLaneInstrument {
+    ReplaceLaneRack {
         lane: Id,
     },
     PlacementContext {
@@ -62,11 +62,8 @@ pub(super) enum Purpose {
     FilterEnvSource {
         device: Id,
     },
-    GraphRouteChannel {
-        channel: Id,
-    },
-    GraphRouteInstrument {
-        instrument: Id,
+    GraphRouteRack {
+        rack: Id,
     },
     GraphEditCable {
         cables: Vec<GraphCable>,
@@ -76,32 +73,32 @@ pub(super) enum Purpose {
     },
     GraphAdd,
     RackAddModule {
-        instrument: Id,
+        rack: Id,
         zone_id: u16,
         kinds: Vec<ModuleKindTag>,
     },
     RackAddZone {
-        instrument: Id,
+        rack: Id,
     },
     RackZonePreset {
-        instrument: Id,
+        rack: Id,
         replace_active: bool,
         preset_ids: Vec<String>,
     },
     RackConnectCable {
-        instrument: Id,
+        rack: Id,
         zone_id: u16,
         from_module: u16,
         targets: Vec<(u16, InPort)>,
     },
     RackRepatchCable {
-        instrument: Id,
+        rack: Id,
         zone_id: u16,
         cable_id: u16,
         targets: Vec<(u16, InPort)>,
     },
     RackSelectCable {
-        instrument: Id,
+        rack: Id,
         zone_id: u16,
         cables: Vec<u16>,
     },
@@ -113,7 +110,7 @@ pub(super) enum Purpose {
         actions: Vec<LinkMenuAction>,
     },
     MixerAdd {
-        channel: ChannelRef,
+        rack: RackRef,
     },
     MidiPort {
         is_input: bool,
@@ -137,16 +134,16 @@ pub(super) enum Purpose {
         sizes: Vec<Option<u32>>,
     },
     SliceToKit {
-        instrument: Id,
+        rack: Id,
         zone: u16,
         module: u16,
     },
     SampleEdit {
-        instrument: Id,
+        rack: Id,
         zone: u16,
         module: u16,
     },
-    MoveEffectToChannel {
+    MoveEffectToRack {
         device_id: Id,
     },
     PlaceExistingOnLane {
@@ -160,9 +157,7 @@ impl Purpose {
         match self {
             Self::LaunchCycle => "Launch quantize unchanged",
             Self::FilterEnvSource { .. } => "Env source unchanged",
-            Self::GraphRouteChannel { .. } | Self::GraphRouteInstrument { .. } => {
-                "Routing unchanged"
-            }
+            Self::GraphRouteRack { .. } => "Routing unchanged",
             Self::GraphEditCable { .. }
             | Self::GraphDeleteCable { .. }
             | Self::RackConnectCable { .. }
@@ -187,9 +182,9 @@ impl Purpose {
             Self::RackAddZone { .. } | Self::RackZonePreset { .. } => "Zones unchanged",
             Self::SliceToKit { .. } => "Slice to Rack Kit cancelled",
             Self::SampleEdit { .. } => "Sample edit cancelled",
-            Self::MoveEffectToChannel { .. } => "Effect channel unchanged",
+            Self::MoveEffectToRack { .. } => "Effect rack unchanged",
             Self::PlaceExistingOnLane { .. } => "Nothing placed",
-            Self::Replace { .. } | Self::ReplaceLaneInstrument { .. } => "Nothing replaced",
+            Self::Replace { .. } | Self::ReplaceLaneRack { .. } => "Nothing replaced",
         }
     }
 
@@ -197,7 +192,7 @@ impl Purpose {
         matches!(
             self,
             Self::Replace { .. }
-                | Self::ReplaceLaneInstrument { .. }
+                | Self::ReplaceLaneRack { .. }
                 | Self::BankAddLaunchable { .. }
                 | Self::PlaceExistingOnLane { .. }
                 | Self::LaunchCycle
@@ -303,15 +298,16 @@ impl App {
                 ranked.sort_by_key(|(rank, _)| *rank);
                 ranked.into_iter().map(|(_, item)| item).collect()
             }
-            Replace::Instrument => self
+            Replace::Rack => self
                 .doc
                 .project()
-                .instruments
+                .racks
                 .iter()
-                .map(|i| {
-                    let zones = i.rack.zones.len();
-                    let mods: usize = i.rack.zones.iter().map(|z| z.modules.len()).sum();
-                    (i.id, i.name.clone(), format!("Rack · {zones}z/{mods}m"))
+                .filter_map(|r| {
+                    let voice = r.voice.as_ref()?;
+                    let zones = voice.zones.len();
+                    let mods: usize = voice.zones.iter().map(|z| z.modules.len()).sum();
+                    Some((r.id, r.name.clone(), format!("Rack · {zones}z/{mods}m")))
                 })
                 .collect(),
         }
@@ -328,9 +324,9 @@ impl App {
             + 1;
         let (title, current) = match what {
             Replace::Node => (format!("REPLACE NODE · {} · bar {bar}", lane.name), p.node),
-            Replace::Instrument => (
+            Replace::Rack => (
                 format!("REPLACE SOUND · {} · bar {bar}", lane.name),
-                lane.instrument,
+                lane.rack,
             ),
         };
         let items = self.replace_picker_items(what, current);
@@ -350,17 +346,17 @@ impl App {
         Ok(Outcome::default())
     }
 
-    pub(super) fn open_replace_lane_instrument(&mut self, lane_id: Id) -> Result<Outcome> {
+    pub(super) fn open_replace_lane_rack(&mut self, lane_id: Id) -> Result<Outcome> {
         let lane = self.lane(lane_id).context("Lane missing")?;
         let lane_name = lane.name.clone();
-        let current = lane.instrument;
-        let items = self.replace_picker_items(Replace::Instrument, current);
+        let current = lane.rack;
+        let items = self.replace_picker_items(Replace::Rack, current);
         let cursor = items
             .iter()
             .position(|(id, _, _)| *id == current)
             .unwrap_or(0);
         self.open_picker(Picker {
-            purpose: Purpose::ReplaceLaneInstrument { lane: lane_id },
+            purpose: Purpose::ReplaceLaneRack { lane: lane_id },
             title: format!("REBIND SOUND · {lane_name}"),
             items,
             current: Some(current),
@@ -596,7 +592,7 @@ impl App {
         Ok(Outcome::default())
     }
 
-    pub(crate) fn open_move_effect_channel_picker(&mut self, device_id: Id) -> Result<Outcome> {
+    pub(crate) fn open_move_effect_rack_picker(&mut self, device_id: Id) -> Result<Outcome> {
         let (owner, dev) = self
             .doc
             .project()
@@ -606,36 +602,35 @@ impl App {
         let mut items: Vec<(Id, String, String)> = self
             .doc
             .project()
-            .mixer
-            .channels
+            .racks
             .iter()
-            .map(|c| {
-                let is_cur = owner == ChannelRef::Channel(c.id);
+            .map(|r| {
+                let is_cur = owner == RackRef::Rack(r.id);
                 let detail = if is_cur {
-                    format!("{} · current ({} FX)", c.kind.label(), c.inserts.len())
+                    format!("{} · current ({} FX)", r.role.label(), r.chain.len())
                 } else {
-                    format!("{} · {} FX", c.kind.label(), c.inserts.len())
+                    format!("{} · {} FX", r.role.label(), r.chain.len())
                 };
-                (c.id, c.name.clone(), detail)
+                (r.id, r.name.clone(), detail)
             })
             .collect();
-        let master_fx = self.doc.project().mixer.master.inserts.len();
+        let master_fx = self.doc.project().master.chain.len();
         items.push((
             0,
             "Master".into(),
-            if owner == ChannelRef::Master {
+            if owner == RackRef::Master {
                 format!("Master · current ({master_fx} FX)")
             } else {
                 format!("Master · {master_fx} FX")
             },
         ));
         let current = match owner {
-            ChannelRef::Master => Some(0),
-            ChannelRef::Channel(cid) => Some(cid),
+            RackRef::Master => Some(0),
+            RackRef::Rack(rid) => Some(rid),
         };
         self.open_picker(Picker {
-            purpose: Purpose::MoveEffectToChannel { device_id },
-            title: format!("MOVE EFFECT TO CHANNEL · {dev_name}"),
+            purpose: Purpose::MoveEffectToRack { device_id },
+            title: format!("MOVE EFFECT TO RACK · {dev_name}"),
             items,
             current,
             query: String::new(),
@@ -757,81 +752,41 @@ impl App {
         Ok(Outcome::default())
     }
 
-    pub(super) fn open_graph_route_channel_picker(&mut self, channel: Id) -> Result<Outcome> {
-        let ch = self.channel(channel).context("Channel missing")?;
+    pub(super) fn open_graph_route_rack_picker(&mut self, rack: Id) -> Result<Outcome> {
+        let r = self.rack(rack).context("Rack missing")?;
         ensure!(
-            ch.kind != ChannelKind::Return,
-            "Return channels always route directly to Master"
+            r.role != RackRole::Return,
+            "Return racks always route directly to Master"
         );
-        let ch_name = ch.name.clone();
-        let current_out = ch.output;
-        let targets =
-            cadence_core::mixer::valid_output_targets(&self.doc.project().mixer.channels, channel);
+        let rack_name = r.name.clone();
+        let current_out = r.out.output;
+        let targets = cadence_core::mixer::valid_output_targets(&self.doc.project().racks, rack);
         let items: Vec<(Id, String, String)> = targets
             .into_iter()
             .map(|dest| match dest {
-                ChannelRef::Master => (0, "Master".into(), "Master output bus".into()),
-                ChannelRef::Channel(gid) => {
-                    let gname = self.channel_name(ChannelRef::Channel(gid)).to_string();
-                    let next = self
-                        .channel(gid)
-                        .map_or("Master".into(), |g| self.channel_name(g.output).to_string());
-                    (gid, gname, format!("Group bus → {next}"))
+                RackRef::Master => (0, "Master".into(), "Master output rack".into()),
+                RackRef::Rack(gid) => {
+                    let gname = self.rack_name(RackRef::Rack(gid)).to_string();
+                    let next = self.rack(gid).map_or("Master".into(), |g| {
+                        self.rack_name(g.out.output).to_string()
+                    });
+                    (gid, gname, format!("Bus rack → {next}"))
                 }
             })
             .collect();
         let current_id = match current_out {
-            ChannelRef::Master => 0,
-            ChannelRef::Channel(id) => id,
+            RackRef::Master => 0,
+            RackRef::Rack(id) => id,
         };
         let cursor = items
             .iter()
             .position(|(id, _, _)| *id == current_id)
             .unwrap_or(0);
         self.open_picker(Picker {
-            purpose: Purpose::GraphRouteChannel { channel },
-            title: format!("ROUTE OUTPUT · {ch_name}"),
+            purpose: Purpose::GraphRouteRack { rack },
+            title: format!("ROUTE OUTPUT · {rack_name}"),
             items,
             current: Some(current_id),
-            query: String::new(),
-            searching: false,
-            cursor,
-        });
-        Ok(Outcome::default())
-    }
-
-    pub(super) fn open_graph_route_instrument_picker(&mut self, instrument: Id) -> Result<Outcome> {
-        let inst = self.instrument(instrument).context("Instrument missing")?;
-        let inst_name = inst.name.clone();
-        let current_ch = inst.channel;
-        let items: Vec<(Id, String, String)> = self
-            .doc
-            .project()
-            .mixer
-            .channels
-            .iter()
-            .filter(|c| c.kind == ChannelKind::Audio)
-            .map(|c| {
-                (
-                    c.id,
-                    c.name.clone(),
-                    format!("Audio channel → {}", self.channel_name(c.output)),
-                )
-            })
-            .collect();
-        ensure!(
-            !items.is_empty(),
-            "No Audio channels available for instrument routing"
-        );
-        let cursor = items
-            .iter()
-            .position(|(id, _, _)| *id == current_ch)
-            .unwrap_or(0);
-        self.open_picker(Picker {
-            purpose: Purpose::GraphRouteInstrument { instrument },
-            title: format!("ROUTE INSTRUMENT · {inst_name}"),
-            items,
-            current: Some(current_ch),
             query: String::new(),
             searching: false,
             cursor,
@@ -867,10 +822,10 @@ impl App {
         Ok(Outcome::default())
     }
 
-    pub(crate) fn open_rack_add_module_picker(&mut self, instrument: Id) -> Result<Outcome> {
-        let inst = self.instrument(instrument).context("Instrument missing")?;
-        let z_idx = inst.rack.clamp_zone_index(self.rack_ui.zone_cursor);
-        let zone = inst.rack.zones.get(z_idx).context("Rack zone missing")?;
+    pub(crate) fn open_rack_add_module_picker(&mut self, rack: Id) -> Result<Outcome> {
+        let voice = self.voice_patch(rack).context("Voice Rack missing")?;
+        let z_idx = voice.clamp_zone_index(self.rack_ui_for(rack).zone_cursor);
+        let zone = voice.zones.get(z_idx).context("Rack zone missing")?;
         ensure!(
             zone.modules.len() < cadence_core::rack::MAX_MODULES_PER_ZONE,
             "Zone '{}' already has the maximum {} modules",
@@ -905,7 +860,7 @@ impl App {
         let count = items.len();
         self.open_picker(Picker {
             purpose: Purpose::RackAddModule {
-                instrument,
+                rack,
                 zone_id,
                 kinds,
             },
@@ -925,13 +880,13 @@ impl App {
         Ok(Outcome::default())
     }
 
-    pub(crate) fn open_rack_add_zone_picker(&mut self, instrument: Id) -> Result<Outcome> {
-        let inst = self.instrument(instrument).context("Instrument missing")?;
-        let inst_name = inst.name.clone();
-        let active_zone = inst
-            .rack
+    pub(crate) fn open_rack_add_zone_picker(&mut self, rack: Id) -> Result<Outcome> {
+        let r = self.rack(rack).context("Rack missing")?;
+        let voice = r.voice.as_ref().context("Rack has no voice stage")?;
+        let rack_name = r.name.clone();
+        let active_zone = voice
             .zones
-            .get(self.active_zone_index(&inst.rack))
+            .get(self.active_zone_index(voice))
             .map(|z| z.name.clone())
             .unwrap_or_else(|| "Zone".into());
         let items = vec![
@@ -979,8 +934,8 @@ impl App {
         ];
         let count = items.len();
         self.open_picker(Picker {
-            purpose: Purpose::RackAddZone { instrument },
-            title: format!("ADD ZONE · {inst_name}"),
+            purpose: Purpose::RackAddZone { rack },
+            title: format!("ADD ZONE · {rack_name}"),
             items,
             current: None,
             query: String::new(),
@@ -996,19 +951,19 @@ impl App {
 
     pub(crate) fn open_rack_zone_preset_picker(
         &mut self,
-        instrument: Id,
+        rack: Id,
         replace_active: bool,
     ) -> Result<Outcome> {
-        let inst = self.instrument(instrument).context("Instrument missing")?;
+        let r = self.rack(rack).context("Rack missing")?;
+        let voice = r.voice.as_ref().context("Rack has no voice stage")?;
         let title = if replace_active {
-            let zname = inst
-                .rack
+            let zname = voice
                 .zones
-                .get(self.active_zone_index(&inst.rack))
+                .get(self.active_zone_index(voice))
                 .map_or("Zone", |z| z.name.as_str());
             format!("LOAD PRESET INTO ZONE · {zname}")
         } else {
-            format!("ADD ZONE FROM PRESET · {}", inst.name)
+            format!("ADD ZONE FROM PRESET · {}", r.name)
         };
         let mut entries: Vec<(String, String, String)> = self
             .assets
@@ -1039,7 +994,7 @@ impl App {
         }
         self.open_picker(Picker {
             purpose: Purpose::RackZonePreset {
-                instrument,
+                rack,
                 replace_active,
                 preset_ids,
             },
@@ -1150,12 +1105,12 @@ impl App {
 
     pub(crate) fn open_rack_repatch_cable_picker(
         &mut self,
-        instrument: Id,
+        rack: Id,
         zone_id: u16,
         cable_id: u16,
     ) -> Result<Outcome> {
-        let inst = self.instrument(instrument).context("Instrument missing")?;
-        let zone = inst.rack.zone(zone_id).context("Rack zone missing")?;
+        let voice = self.voice_patch(rack).context("Voice Rack missing")?;
+        let zone = voice.zone(zone_id).context("Rack zone missing")?;
         let cable = *zone.cable(cable_id).context("Patchbay cable missing")?;
         let src = zone
             .module(cable.from_module)
@@ -1173,7 +1128,7 @@ impl App {
         );
         self.open_picker(Picker {
             purpose: Purpose::RackRepatchCable {
-                instrument,
+                rack,
                 zone_id,
                 cable_id,
                 targets,
@@ -1193,12 +1148,12 @@ impl App {
 
     pub(crate) fn open_rack_connect_cable_picker(
         &mut self,
-        instrument: Id,
+        rack: Id,
         zone_id: u16,
         from_module: u16,
     ) -> Result<Outcome> {
-        let inst = self.instrument(instrument).context("Instrument missing")?;
-        let zone = inst.rack.zone(zone_id).context("Rack zone missing")?;
+        let voice = self.voice_patch(rack).context("Voice Rack missing")?;
+        let zone = voice.zone(zone_id).context("Rack zone missing")?;
         let src = zone.module(from_module).context("Source module missing")?;
         ensure!(
             src.kind.has_output(),
@@ -1222,7 +1177,7 @@ impl App {
         );
         self.open_picker(Picker {
             purpose: Purpose::RackConnectCable {
-                instrument,
+                rack,
                 zone_id,
                 from_module,
                 targets,
@@ -1240,12 +1195,12 @@ impl App {
 
     pub(crate) fn open_rack_select_cable_picker(
         &mut self,
-        instrument: Id,
+        rack: Id,
         zone_id: u16,
         attached: &[u16],
     ) -> Result<Outcome> {
-        let inst = self.instrument(instrument).context("Instrument missing")?;
-        let zone = inst.rack.zone(zone_id).context("Rack zone missing")?;
+        let voice = self.voice_patch(rack).context("Voice Rack missing")?;
+        let zone = voice.zone(zone_id).context("Rack zone missing")?;
         let compiled = compile_zone_graph(zone).ok();
         let mut cables = Vec::new();
         let mut items = Vec::new();
@@ -1283,7 +1238,7 @@ impl App {
         ensure!(!cables.is_empty(), "No attached cables found");
         self.open_picker(Picker {
             purpose: Purpose::RackSelectCable {
-                instrument,
+                rack,
                 zone_id,
                 cables,
             },
@@ -1378,19 +1333,19 @@ impl App {
         let items = vec![
             (
                 0,
-                "Add Channel Send…".into(),
-                "Route an Audio or Group channel to a Return bus (s)".into(),
+                "Add Rack Send…".into(),
+                "Route a Voice or Bus Rack to a Return Rack (s)".into(),
             ),
             (
                 1,
                 "Add Modulation…".into(),
-                "Connect a Values curve to any Rack, Effect, Channel, Macro, or Score target (m)"
+                "Connect a Values curve to any Rack, Effect, Out, Macro, or Score target (m)"
                     .into(),
             ),
             (
                 2,
                 "Add Sidechain Duck…".into(),
-                "Trigger gain ducking on a channel from a Lane (d)".into(),
+                "Trigger gain ducking on a Rack from a Lane (d)".into(),
             ),
         ];
         let choose = quick_digit_choose_hint(items.len());
@@ -1407,42 +1362,40 @@ impl App {
         Ok(Outcome::default())
     }
 
-    pub(crate) fn open_mixer_add_picker(&mut self, channel: ChannelRef) -> Result<Outcome> {
-        let ch_name = self.channel_name(channel).to_string();
-        let can_send = match channel {
-            ChannelRef::Master => false,
-            ChannelRef::Channel(cid) => self
-                .channel(cid)
-                .is_some_and(|c| c.kind != ChannelKind::Return),
+    pub(crate) fn open_mixer_add_picker(&mut self, rack: RackRef) -> Result<Outcome> {
+        let rack_name = self.rack_name(rack).to_string();
+        let can_send = match rack {
+            RackRef::Master => false,
+            RackRef::Rack(rid) => self.rack(rid).is_some_and(|r| r.role != RackRole::Return),
         };
         let mut items: Vec<(Id, String, String)> = vec![(
             0,
-            "Add Insert Effect…".into(),
+            "Add Chain Effect…".into(),
             format!(
-                "Insert EQ, Filter, Comp, Drive, Delay, Chorus, Reverb, or Limiter on {ch_name}"
+                "Add EQ, Filter, Comp, Drive, Delay, Chorus, Reverb, or Limiter on {rack_name}"
             ),
         )];
         if can_send {
             items.push((
                 1,
-                "Add Channel Send…".into(),
-                format!("Route {ch_name} to a Return bus"),
+                "Add Rack Send…".into(),
+                format!("Route {rack_name} to a Return Rack"),
             ));
         }
         items.push((
             2,
             "Add Sidechain Duck…".into(),
-            format!("Configure lane-triggered ducking on {ch_name}"),
+            format!("Configure lane-triggered ducking on {rack_name}"),
         ));
         items.push((
             3,
-            "Add Mixer Channel…".into(),
-            "Create a new Audio, Group, or Return channel".into(),
+            "Add Bus / Return Rack…".into(),
+            "Create a new Bus or Return Sound Rack".into(),
         ));
         let count = items.len();
         self.open_picker(Picker {
-            purpose: Purpose::MixerAdd { channel },
-            title: format!("ADD TO MIXER · {ch_name}"),
+            purpose: Purpose::MixerAdd { rack },
+            title: format!("ADD TO MIXER · {rack_name}"),
             items,
             current: None,
             query: String::new(),
@@ -1568,19 +1521,19 @@ impl App {
 
     pub(crate) fn open_slice_to_kit_picker(
         &mut self,
-        instrument: Id,
+        rack: Id,
         zone: u16,
         module: u16,
     ) -> Result<Outcome> {
         let smp = self
-            .sampler_module_at(instrument, zone, module)
+            .sampler_module_at(rack, zone, module)
             .context("Sampler module missing")?;
         ensure!(
             !smp.slices.is_empty(),
             "No slice markers yet · use Q → Detect Transients, Equal Grid, or C split first"
         );
         let sample = self
-            .loaded_sample_for(instrument, zone, module)
+            .loaded_sample_for(rack, zone, module)
             .context("Load a sample before slicing to a Rack kit")?;
         let (crop_start, crop_end) =
             crate::sample_deck::effective_sampler_bounds(smp, sample.frames);
@@ -1591,26 +1544,22 @@ impl App {
             (
                 0,
                 format!("New Rack Kit + Slice Notes Node ({pad_count} pads)"),
-                "Creates a new Audio channel, chromatic Rack Kit (C2+), sequential Notes node & Arrange Placement".into(),
+                "Creates a new chromatic Voice Rack Kit (C2+), sequential Notes node & Arrange Placement".into(),
             ),
             (
                 1,
                 format!("New Rack Kit Only ({pad_count} pads)"),
-                "Creates a new Audio channel and chromatic Rack Kit (C2+) with choke group 1".into(),
+                "Creates a new chromatic Voice Rack Kit (C2+) with choke group 1".into(),
             ),
             (
                 2,
                 format!("Replace Current Rack with Sliced Kit ({pad_count} pads)"),
-                "Replaces this instrument's Rack zones with the sliced kit (single undoable step)".into(),
+                "Replaces this Rack's voice zones with the sliced kit (single undoable step)".into(),
             ),
         ];
         let count = items.len();
         self.open_picker(Picker {
-            purpose: Purpose::SliceToKit {
-                instrument,
-                zone,
-                module,
-            },
+            purpose: Purpose::SliceToKit { rack, zone, module },
             title: format!("SLICE TO RACK KIT · {} ({pad_count} pads)", sample.name),
             items,
             current: Some(0),
@@ -1627,15 +1576,15 @@ impl App {
 
     pub(crate) fn open_sample_edit_picker(
         &mut self,
-        instrument: Id,
+        rack: Id,
         zone: u16,
         module: u16,
     ) -> Result<Outcome> {
         let smp = self
-            .sampler_module_at(instrument, zone, module)
+            .sampler_module_at(rack, zone, module)
             .context("Sampler module missing")?;
         let sample = self
-            .loaded_sample_for(instrument, zone, module)
+            .loaded_sample_for(rack, zone, module)
             .context("Load a sample first (Cmd/Ctrl+B)")?;
         let total = sample.frames;
         let sr = sample.sample_rate.max(8_000);
@@ -1693,11 +1642,7 @@ impl App {
         ];
         let count = items.len();
         self.open_picker(Picker {
-            purpose: Purpose::SampleEdit {
-                instrument,
-                zone,
-                module,
-            },
+            purpose: Purpose::SampleEdit { rack, zone, module },
             title: format!(
                 "OFFLINE SAMPLE EDIT · {} (new WAV · Cmd/Ctrl+Z undoes)",
                 sample.name
@@ -1804,16 +1749,16 @@ impl App {
         }
 
         // 4. Master & Lanes (Gain / Mute / Solo / Bank Part launch)
-        let master_gain = ParamAddress::Channel {
-            channel: ChannelRef::Master,
-            param: ChannelParam::Gain,
+        let master_gain = ParamAddress::Out {
+            rack: RackRef::Master,
+            param: OutParam::Gain,
         };
         push_target(
             MidiTarget::Param {
                 address: master_gain,
             },
             "Master · Gain".into(),
-            "Master output channel fader".into(),
+            "Master Rack output fader".into(),
         );
         let lane_count = self.doc.project().lanes.len().max(4);
         for lane_index in 0..lane_count {
@@ -1826,7 +1771,7 @@ impl App {
             push_target(
                 MidiTarget::LaneGain { lane_index },
                 format!("Lane {} Gain · {lane_name}", lane_index + 1),
-                "Channel fader following arrangement lane order".into(),
+                "Rack fader following arrangement lane order".into(),
             );
             push_target(
                 MidiTarget::MuteLane { lane_index },
@@ -2048,7 +1993,7 @@ impl App {
         match cable {
             GraphCable::Send { source, target, .. } => {
                 let mut ctx = self.workflow_context();
-                ctx.mixer_channel = Some(ChannelRef::Channel(source));
+                ctx.rack = Some(RackRef::Rack(source));
                 ctx.send_target = Some(target);
                 self.begin_workflow_with_context(WorkflowKind::Send, ctx)
             }
@@ -2061,7 +2006,7 @@ impl App {
                 Ok(Outcome::default())
             }
             GraphCable::Duck(id) => self.begin_workflow(WorkflowKind::EditDuck(id)),
-            GraphCable::BusRoute { channel, .. } => self.open_graph_route_channel_picker(channel),
+            GraphCable::BusRoute { rack, .. } => self.open_graph_route_rack_picker(rack),
             GraphCable::FilterEnv { device, .. } => {
                 self.open_effect(device)?;
                 if let Some(pos) = self.control_descriptors().iter().position(
@@ -2217,7 +2162,7 @@ impl App {
                     } => return self.start_audition(chosen_id, None),
                     Purpose::Replace {
                         placement,
-                        what: Replace::Instrument,
+                        what: Replace::Rack,
                     } => {
                         let node = self
                             .placement(placement)
@@ -2225,7 +2170,7 @@ impl App {
                             .context("Placement node missing")?;
                         return self.start_audition_on(node, chosen_id, None);
                     }
-                    Purpose::ReplaceLaneInstrument { lane } => {
+                    Purpose::ReplaceLaneRack { lane } => {
                         let node = self
                             .selected_placement
                             .and_then(|pid| self.placement(pid))
@@ -2245,8 +2190,8 @@ impl App {
                     }
                     Purpose::BankAddLaunchable { lane } => {
                         if chosen_id != 0 {
-                            if let Some(inst) = self.lane(lane).map(|l| l.instrument) {
-                                return self.start_audition_on(chosen_id, inst, None);
+                            if let Some(rack) = self.lane(lane).map(|l| l.rack) {
+                                return self.start_audition_on(chosen_id, rack, None);
                             }
                         }
                     }
@@ -2265,8 +2210,7 @@ impl App {
                     | Purpose::PinSectionValue { .. }
                     | Purpose::PinInstanceValue { .. }
                     | Purpose::SectionConductorSlot { .. }
-                    | Purpose::GraphRouteChannel { .. }
-                    | Purpose::GraphRouteInstrument { .. }
+                    | Purpose::GraphRouteRack { .. }
                     | Purpose::GraphEditCable { .. }
                     | Purpose::GraphDeleteCable { .. }
                     | Purpose::RackAddModule { .. }
@@ -2289,7 +2233,7 @@ impl App {
                     | Purpose::AudioBufferSize { .. }
                     | Purpose::SliceToKit { .. }
                     | Purpose::SampleEdit { .. }
-                    | Purpose::MoveEffectToChannel { .. } => {}
+                    | Purpose::MoveEffectToRack { .. } => {}
                     Purpose::PlaceExistingOnLane { .. } => {
                         if chosen_id != 0 {
                             return self.start_audition(chosen_id, None);
@@ -2336,9 +2280,7 @@ impl App {
             Purpose::Replace { placement, what } => {
                 self.replace_on_placement(placement, what, chosen)?
             }
-            Purpose::ReplaceLaneInstrument { lane } => {
-                self.replace_lane_instrument(lane, chosen)?
-            }
+            Purpose::ReplaceLaneRack { lane } => self.replace_lane_rack(lane, chosen)?,
             Purpose::PlacementContext { placement, choices } => {
                 let mode = *choices
                     .get(chosen as usize)
@@ -2447,19 +2389,13 @@ impl App {
                 let next = (chosen != 0).then_some(chosen);
                 self.set_filter_env_source(device, next)?
             }
-            Purpose::GraphRouteChannel { channel } => {
+            Purpose::GraphRouteRack { rack } => {
                 let output = if chosen == 0 {
-                    ChannelRef::Master
+                    RackRef::Master
                 } else {
-                    ChannelRef::Channel(chosen)
+                    RackRef::Rack(chosen)
                 };
-                self.apply(Action::SetChannelOutput { channel, output })?
-            }
-            Purpose::GraphRouteInstrument { instrument } => {
-                self.apply(Action::RouteInstrument {
-                    instrument,
-                    channel: chosen,
-                })?
+                self.apply(Action::SetRackOutput { rack, output })?
             }
             Purpose::GraphEditCable { cables } => {
                 let cable = *cables
@@ -2474,7 +2410,7 @@ impl App {
                 self.unlink_graph_cable(cable)?
             }
             Purpose::RackAddModule {
-                instrument,
+                rack,
                 zone_id,
                 kinds,
             } => {
@@ -2482,35 +2418,31 @@ impl App {
                     .get(chosen as usize)
                     .context("Module choice missing")?;
                 self.apply(Action::RackAddModule {
-                    instrument,
+                    rack,
                     zone: zone_id,
                     kind,
                     name: None,
                 })?
             }
-            Purpose::RackAddZone { instrument } => match chosen {
-                0 => self.add_rack_zone_template(
-                    instrument,
-                    crate::zones::AddZoneTemplate::BlankSampler,
-                )?,
-                1 => self
-                    .add_rack_zone_template(instrument, crate::zones::AddZoneTemplate::SynthPad)?,
-                2 => self.add_rack_zone_template(
-                    instrument,
-                    crate::zones::AddZoneTemplate::BlankModular,
-                )?,
-                3 => self.begin_sample_browser(browser::BrowserTarget::AddZone { instrument })?,
-                4 => self.open_rack_zone_preset_picker(instrument, false)?,
-                5 => self.open_rack_zone_preset_picker(instrument, true)?,
-                6 => self.begin_workflow(WorkflowKind::ZoneImportFolder(instrument))?,
-                7 => self.add_rack_zone_template(
-                    instrument,
-                    crate::zones::AddZoneTemplate::BlankSynthKit,
-                )?,
+            Purpose::RackAddZone { rack } => match chosen {
+                0 => {
+                    self.add_rack_zone_template(rack, crate::zones::AddZoneTemplate::BlankSampler)?
+                }
+                1 => self.add_rack_zone_template(rack, crate::zones::AddZoneTemplate::SynthPad)?,
+                2 => {
+                    self.add_rack_zone_template(rack, crate::zones::AddZoneTemplate::BlankModular)?
+                }
+                3 => self.begin_sample_browser(browser::BrowserTarget::AddZone { rack })?,
+                4 => self.open_rack_zone_preset_picker(rack, false)?,
+                5 => self.open_rack_zone_preset_picker(rack, true)?,
+                6 => self.begin_workflow(WorkflowKind::ZoneImportFolder(rack))?,
+                7 => {
+                    self.add_rack_zone_template(rack, crate::zones::AddZoneTemplate::BlankSynthKit)?
+                }
                 _ => Outcome::default(),
             },
             Purpose::RackZonePreset {
-                instrument,
+                rack,
                 replace_active,
                 preset_ids,
             } => {
@@ -2519,13 +2451,13 @@ impl App {
                     .cloned()
                     .context("Preset choice missing")?;
                 if replace_active {
-                    self.apply_zone_load_preset(Some(instrument), &preset_id)?
+                    self.apply_zone_load_preset(Some(rack), &preset_id)?
                 } else {
-                    self.add_rack_zone_from_preset(instrument, &preset_id)?
+                    self.add_rack_zone_from_preset(rack, &preset_id)?
                 }
             }
             Purpose::RackConnectCable {
-                instrument,
+                rack,
                 zone_id,
                 from_module,
                 targets,
@@ -2533,16 +2465,10 @@ impl App {
                 let &(to_module, to_port) = targets
                     .get(chosen as usize)
                     .context("Cable target choice missing")?;
-                self.begin_rack_cable_amount_input(
-                    instrument,
-                    zone_id,
-                    from_module,
-                    to_module,
-                    to_port,
-                )?
+                self.begin_rack_cable_amount_input(rack, zone_id, from_module, to_module, to_port)?
             }
             Purpose::RackRepatchCable {
-                instrument,
+                rack,
                 zone_id,
                 cable_id,
                 targets,
@@ -2550,20 +2476,21 @@ impl App {
                 let &(to_module, to_port) = targets
                     .get(chosen as usize)
                     .context("Cable target choice missing")?;
-                self.apply_rack_repatch_cable(instrument, zone_id, cable_id, to_module, to_port)?
+                self.apply_rack_repatch_cable(rack, zone_id, cable_id, to_module, to_port)?
             }
             Purpose::RackSelectCable {
-                instrument,
+                rack,
                 zone_id,
                 cables,
             } => {
                 let cid = *cables
                     .get(chosen as usize)
                     .context("Cable choice missing")?;
-                self.rack_ui.patchbay_cable_id = Some(cid);
+                self.sync_active_rack_ui(Some(rack));
+                self.rack_ui_mut().patchbay_cable_id = Some(cid);
                 self.begin_param_value_input(
                     ParamAddress::Cable {
-                        instrument,
+                        rack,
                         zone: zone_id,
                         cable: cid,
                     },
@@ -2600,14 +2527,14 @@ impl App {
                 2 => self.begin_workflow(WorkflowKind::Duck)?,
                 _ => Outcome::default(),
             },
-            Purpose::MixerAdd { channel } => {
+            Purpose::MixerAdd { rack } => {
                 let mut ctx = self.workflow_context();
-                ctx.mixer_channel = Some(channel);
+                ctx.rack = Some(rack);
                 match chosen {
                     0 => self.begin_workflow_with_context(WorkflowKind::Effect, ctx)?,
                     1 => self.begin_workflow_with_context(WorkflowKind::Send, ctx)?,
                     2 => self.begin_workflow_with_context(WorkflowKind::Duck, ctx)?,
-                    3 => self.begin_workflow_with_context(WorkflowKind::Channel, ctx)?,
+                    3 => self.begin_workflow_with_context(WorkflowKind::BusRack, ctx)?,
                     _ => Outcome::default(),
                 }
             }
@@ -2681,13 +2608,9 @@ impl App {
                     .context("Audio buffer size choice missing")?;
                 self.set_audio_buffer_size_choice(size)
             }
-            Purpose::SliceToKit {
-                instrument,
-                zone,
-                module,
-            } => match chosen {
+            Purpose::SliceToKit { rack, zone, module } => match chosen {
                 0 => self.apply(Action::SliceToRackKit {
-                    instrument,
+                    rack,
                     zone,
                     module,
                     replace_existing: false,
@@ -2696,7 +2619,7 @@ impl App {
                     kit_name: None,
                 })?,
                 1 => self.apply(Action::SliceToRackKit {
-                    instrument,
+                    rack,
                     zone,
                     module,
                     replace_existing: false,
@@ -2705,7 +2628,7 @@ impl App {
                     kit_name: None,
                 })?,
                 2 => self.apply(Action::SliceToRackKit {
-                    instrument,
+                    rack,
                     zone,
                     module,
                     replace_existing: true,
@@ -2715,11 +2638,7 @@ impl App {
                 })?,
                 _ => Outcome::default(),
             },
-            Purpose::SampleEdit {
-                instrument,
-                zone,
-                module,
-            } => {
+            Purpose::SampleEdit { rack, zone, module } => {
                 let edit = match chosen {
                     0 => Some(SampleEditOp::Trim),
                     1 => Some(SampleEditOp::Normalize {
@@ -2732,7 +2651,7 @@ impl App {
                 };
                 match edit {
                     Some(edit) => self.apply(Action::ProcessSample {
-                        instrument,
+                        rack,
                         zone,
                         module,
                         edit,
@@ -2740,31 +2659,28 @@ impl App {
                     None => Outcome::default(),
                 }
             }
-            Purpose::MoveEffectToChannel { device_id } => {
+            Purpose::MoveEffectToRack { device_id } => {
                 let target = if chosen == 0 {
-                    ChannelRef::Master
+                    RackRef::Master
                 } else {
-                    ChannelRef::Channel(chosen)
+                    RackRef::Rack(chosen)
                 };
-                let position = match target {
-                    ChannelRef::Master => self.doc.project().mixer.master.inserts.len(),
-                    ChannelRef::Channel(cid) => self.channel(cid).map_or(0, |c| c.inserts.len()),
-                };
+                let position = self.rack_chain(target).len();
                 let (owner, _) = self
                     .doc
                     .project()
                     .device(device_id)
                     .context("Effect device missing")?;
                 if owner == target {
-                    self.status = "Effect already on that channel".into();
+                    self.status = "Effect already on that rack".into();
                     Outcome::default()
                 } else {
                     let res = self.apply(Action::MoveEffect {
                         device: device_id,
-                        channel: target,
+                        rack: target,
                         position,
                     })?;
-                    self.selected_channel = target;
+                    self.set_selected_rack(target);
                     if matches!(self.detail, Detail::Effect(id) if id == device_id) {
                         self.show_detail(Detail::Effect(device_id));
                     }

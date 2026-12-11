@@ -11,6 +11,7 @@ use cadence_app::{
 };
 use cadence_core::material::Project;
 use cadence_core::midi_map::MidiProfile;
+use cadence_core::mixer::{RackRef, RackRole};
 use cadence_core::params::InstrumentParam;
 use cadence_core::presets::{InstrumentPreset, PresetCatalog};
 use cadence_core::rack::{ModuleKind, ModuleParam, RackPatch, RackTemplate};
@@ -187,7 +188,7 @@ fn filehub_take_bundle_preset_library_open_json_routing_and_reload_presets() {
     move_file_hub_cursor(&mut app, bundle_idx);
     assert!(file_hub_view(&app).preview.contains("Portable Bundle"));
 
-    // Selecting a preset `.json` in Browse tab loads it onto the active instrument.
+    // Selecting a preset `.json` in Browse tab loads it onto the active Voice Rack.
     let orig_title = app.project().title.clone();
     move_file_hub_cursor(&mut app, preset_json_idx);
     app.press_keys(["Enter"]).unwrap();
@@ -196,9 +197,10 @@ fn filehub_take_bundle_preset_library_open_json_routing_and_reload_presets() {
         orig_title,
         "Opening a preset .json must not replace the active project"
     );
-    let active_inst = app.instrument(app.selected_instrument().unwrap()).unwrap();
-    let loaded_cutoff = active_inst
-        .rack
+    let active_patch = app
+        .voice_patch(app.selected_voice_rack_id().unwrap())
+        .unwrap();
+    let loaded_cutoff = active_patch
         .read_param_native(InstrumentParam::Module {
             zone: 1,
             module: 2,
@@ -231,14 +233,14 @@ fn filehub_take_bundle_preset_library_open_json_routing_and_reload_presets() {
     assert_eq!(app.project().title, "Portable Bundle Song");
     assert_eq!(app.project().bpm, 134.0);
 
-    // Create a Kit Rack instrument so PRESET LIBRARY direct load targets it cleanly.
-    app.apply(Action::CreateInstrument {
+    // Create a Kit Voice Rack so PRESET LIBRARY direct load targets it cleanly.
+    app.apply(Action::CreateRack {
         name: "TargetKit".into(),
-        sound: SoundChoice::Template(RackTemplate::Kit),
-        channel: None,
+        role: RackRole::Voice,
+        sound: Some(SoundChoice::Template(RackTemplate::Kit)),
     })
     .unwrap();
-    let kit_inst_id = app.selected_instrument().unwrap();
+    let kit_rack_id = app.selected_voice_rack_id().unwrap();
 
     // 4. Import tab surfaces `PRESET LIBRARY` entries, loads them directly, and `R` reloads.
     app.open_file_hub(FileHubTab::Import);
@@ -277,7 +279,7 @@ fn filehub_take_bundle_preset_library_open_json_routing_and_reload_presets() {
         .unwrap();
     move_file_hub_cursor(&mut app, kit_idx);
     app.press_keys(["Enter"]).unwrap();
-    let loaded_kit = &app.instrument(kit_inst_id).unwrap().rack;
+    let loaded_kit = app.voice_patch(kit_rack_id).unwrap();
     assert!(loaded_kit.zones.iter().any(|z| z.name == "ExtKick"));
 
     // 5. `Action::ReloadPresets` reports preset count in status.
@@ -444,11 +446,11 @@ fn file_hub_auto_closes_on_preset_load_across_open_import_and_finder_and_keeps_o
     app.config_mut().preset_dirs = vec![presets_dir.display().to_string()];
     app.reload_presets();
 
-    let synth_inst = &app.project().instruments[0];
-    let synth_id = synth_inst.id;
-    let synth_name = synth_inst.name.clone();
-    app.apply(Action::SelectInstrument {
-        instrument: synth_id,
+    let synth_rack = app.project().voice_racks().next().unwrap();
+    let synth_id = synth_rack.id;
+    let synth_name = synth_rack.name.clone();
+    app.apply(Action::SelectRack {
+        rack: RackRef::Rack(synth_id),
     })
     .unwrap();
 
@@ -467,16 +469,16 @@ fn file_hub_auto_closes_on_preset_load_across_open_import_and_finder_and_keeps_o
         "Quick Open search preset load must auto-close FileHub"
     );
     assert!(snap_view(&app).overlay.is_none());
-    assert_eq!(app.detail(), Detail::Instrument(synth_id));
+    assert_eq!(app.detail(), Detail::Rack(RackRef::Rack(synth_id)));
     assert!(
         app.deck_focused(),
-        "focus must land cleanly on the instrument deck"
+        "focus must land cleanly on the rack deck"
     );
     assert_eq!(
         app.status(),
         format!("Loaded preset Bright Lead into {synth_name}")
     );
-    let Some(ModuleKind::Filter(loaded_flt)) = app.instrument(synth_id).unwrap().rack.zones[0]
+    let Some(ModuleKind::Filter(loaded_flt)) = app.voice_patch(synth_id).unwrap().zones[0]
         .module(2)
         .map(|m| &m.kind)
     else {
@@ -499,7 +501,7 @@ fn file_hub_auto_closes_on_preset_load_across_open_import_and_finder_and_keeps_o
         "Import tab preset load must auto-close FileHub"
     );
     assert!(snap_view(&app).overlay.is_none());
-    assert_eq!(app.detail(), Detail::Instrument(synth_id));
+    assert_eq!(app.detail(), Detail::Rack(RackRef::Rack(synth_id)));
     assert_eq!(
         app.status(),
         format!("Loaded preset Bright Lead into {synth_name}")
@@ -534,12 +536,12 @@ fn file_hub_auto_closes_on_preset_load_across_open_import_and_finder_and_keeps_o
         format!("Loaded preset Bright Lead into {synth_name}")
     );
 
-    // Cross-topology Sampler Rack preset loads cleanly onto any Rack instrument.
+    // Cross-topology Sampler Rack preset loads cleanly onto any Voice Rack.
     app.open_file_hub(FileHubTab::Import);
     app.apply_file_dialog_result(FileDialogRequest::ImportAsset, sampler_path)
         .unwrap();
     assert_eq!(app.mode_name(), "STUDIO");
-    assert!(app.instrument(synth_id).unwrap().rack.has_samplers());
+    assert!(app.voice_patch(synth_id).unwrap().has_samplers());
 
     // 4. Corrupt preset error keeps FileHub open.
     app.apply(Action::Save { path: proj_path }).unwrap();
@@ -1012,7 +1014,7 @@ fn settings_clamps_toggles_persistence_and_workflow_folder_dialog() {
     //    and round-trips through `App::apply_file_dialog_result`!
     let sample_folder = dir.path().join("kit-hits");
     std::fs::create_dir_all(&sample_folder).unwrap();
-    // Open New Instrument workflow (`Ctrl+n → i`), accept name (`<Enter>`), choose Kit (`d`), choose Sample folder (`f`).
+    // Open New Voice Rack workflow (`Ctrl+n → i`), accept name (`<Enter>`), choose Kit (`d`), choose Sample folder (`f`).
     app.press_keys(["Ctrl+n", "i", "Enter", "d", "f"]).unwrap();
     assert_eq!(app.mode_name(), "WORKFLOW");
     let typed_f = app

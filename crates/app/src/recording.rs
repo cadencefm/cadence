@@ -315,15 +315,15 @@ impl App {
                 (unique.clone(), unique)
             }
             BounceTarget::RackZone {
-                instrument,
+                rack,
                 zone_index,
                 midi,
                 zone_name,
             } => {
-                let inst = self.instrument(*instrument).context("Instrument missing")?;
+                let r = self.voice_rack(*rack).context("Sound Rack missing")?;
+                let patch = r.voice_patch().context("Sound Rack missing voice")?;
                 let zlabel = match *zone_index {
-                    Some(idx) => inst
-                        .rack
+                    Some(idx) => patch
                         .zones
                         .get(idx)
                         .map_or_else(|| format!("z{}", idx + 1), |z| z.name.clone()),
@@ -332,8 +332,8 @@ impl App {
                         .unwrap_or_else(|| note_name(midi.unwrap_or(60))),
                 };
                 (
-                    format!("{} [{}]", inst.name, zlabel),
-                    format!("{}-{}-{}", inst.name, zlabel, requested_name),
+                    format!("{} [{}]", r.name, zlabel),
+                    format!("{}-{}-{}", r.name, zlabel, requested_name),
                 )
             }
         };
@@ -656,10 +656,10 @@ mod tests {
         project.timing.launch = Boundary::Bar;
         project.timing.late_tolerance_steps = 0;
         let mut app = App::new_in_memory(project, "recording-song-bar.json".into()).unwrap();
-        app.apply(Action::CreateInstrument {
+        app.apply(Action::CreateRack {
             name: "Rec".into(),
-            sound: workflow::SoundChoice::Template(RackTemplate::Sampler),
-            channel: None,
+            role: RackRole::Voice,
+            sound: Some(workflow::SoundChoice::Template(RackTemplate::Sampler)),
         })
         .unwrap();
         app.config.audio_input_device = Some("Built-in Mic".into());

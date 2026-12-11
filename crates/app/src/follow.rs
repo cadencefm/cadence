@@ -221,6 +221,7 @@ impl App {
     }
 
     pub(crate) fn capture_cursor_follow_snapshot(&self) -> CursorFollowSnapshot {
+        let rack_ui = self.rack_ui();
         CursorFollowSnapshot {
             arrange_step: self.arrange_ui.step,
             selected_lane: self.selected_lane,
@@ -228,16 +229,16 @@ impl App {
             selected_node: self.selected_node,
             pattern_cursor: self.cursor,
             sample_cursor_frame: self.sample_ui.cursor_frame,
-            selected_channel: self.selected_channel,
+            selected_rack: self.selected_rack(),
             mixer_slot: self.view_state.mixer_slot,
             bank_launch_idx: self.view_state.bank_launch_idx,
             graph_col: self.view_state.graph_col,
             graph_row: self.view_state.graph_row,
             comp_col: self.view_state.composition_col,
             comp_row: self.view_state.composition_row,
-            patchbay_col: self.rack_ui.patchbay_col,
-            patchbay_row: self.rack_ui.patchbay_row,
-            panel_slot: self.rack_ui.panel_slot,
+            patchbay_col: rack_ui.patchbay_col,
+            patchbay_row: rack_ui.patchbay_row,
+            panel_slot: rack_ui.panel_slot,
             macro_cursor: self.view_state.macro_cursor,
             macro_binding: self.view_state.macro_binding_cursor,
             take_bar: self.takes.cursor_bar,
@@ -263,7 +264,7 @@ impl App {
         if self.sample_ui.cursor_frame != before.sample_cursor_frame {
             self.sample_ui.view_follow_cursor = true;
         }
-        if self.selected_channel != before.selected_channel {
+        if self.selected_rack() != before.selected_rack {
             self.view_state.mixer_bank_follow_selection = true;
             self.view_state.mixer_detail_follow_selection = true;
             self.view_state.mixer_hovered_chip_scroll = None;
@@ -284,14 +285,18 @@ impl App {
         {
             self.view_state.graph_row_scroll = None;
         }
-        if self.rack_ui.patchbay_col != before.patchbay_col {
-            self.rack_ui.patchbay_col_scroll = None;
-        }
-        if self.rack_ui.patchbay_row != before.patchbay_row {
-            self.rack_ui.patchbay_row_scroll = None;
-        }
-        if self.rack_ui.panel_slot != before.panel_slot {
-            self.rack_ui.strip_scroll = 0;
+        if let Some(rack_id) = self.active_voice_rack_id() {
+            self.sync_active_rack_ui(Some(rack_id));
+            let ui = self.rack_ui_mut();
+            if ui.patchbay_col != before.patchbay_col {
+                ui.patchbay_col_scroll = None;
+            }
+            if ui.patchbay_row != before.patchbay_row {
+                ui.patchbay_row_scroll = None;
+            }
+            if ui.panel_slot != before.panel_slot {
+                ui.strip_scroll = 0;
+            }
         }
         if self.view_state.macro_cursor != before.macro_cursor {
             self.view_state.macro_strip_scroll = None;
@@ -356,7 +361,7 @@ pub(crate) struct CursorFollowSnapshot {
     selected_node: Option<Id>,
     pattern_cursor: usize,
     sample_cursor_frame: usize,
-    selected_channel: cadence_core::mixer::ChannelRef,
+    selected_rack: cadence_core::mixer::RackRef,
     mixer_slot: crate::MixerSlot,
     bank_launch_idx: usize,
     graph_col: usize,
@@ -385,10 +390,7 @@ pub(super) fn material_changed(before: &Project, after: &Project) -> bool {
         || before.feel != after.feel
         || before.lanes.len() != after.lanes.len()
         || before.lanes.iter().zip(&after.lanes).any(|(a, b)| {
-            a.id != b.id
-                || a.instrument != b.instrument
-                || a.voice != b.voice
-                || a.placements != b.placements
+            a.id != b.id || a.rack != b.rack || a.voice != b.voice || a.placements != b.placements
         })
         || before.sections != after.sections
         || before.instances != after.instances

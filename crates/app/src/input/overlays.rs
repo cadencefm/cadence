@@ -428,14 +428,11 @@ impl App {
                 self.overlays.take_file_hub();
                 Ok(out)
             }
-            ConfirmAction::DeleteChannel(channel) => self.apply(Action::DeleteChannel { channel }),
+            ConfirmAction::DeleteRack(rack) => self.apply(Action::DeleteRack { rack }),
             ConfirmAction::DeleteEffect(device) => self.apply(Action::DeleteEffect { device }),
             ConfirmAction::DeleteNode(node) => self.delete_node_safe(node),
             ConfirmAction::DeleteLane(lane) => self.delete_lane_safe(lane),
             ConfirmAction::DeleteSection(section) => self.delete_section_confirmed(section),
-            ConfirmAction::DeleteInstrument(instrument) => {
-                self.apply(Action::DeleteInstrument { instrument })
-            }
             ConfirmAction::DiscardTake => self.apply(Action::DiscardTake),
             ConfirmAction::ClearMidiMappings => Ok(self.clear_user_midi_mappings()),
             ConfirmAction::SwitchMidiProfile(target_id) => {

@@ -8,7 +8,7 @@ use cadence_core::{
         parse_document_json, write_document_json, Edit, Launchable, LiveFlags, NodeBody, PhaseMode,
         Project, VERSION,
     },
-    mixer::ChannelRef,
+    mixer::RackRef,
     music::NoteEvent,
     take::{Take, TAKE_VERSION},
 };
@@ -20,7 +20,7 @@ fn document_round_trips_live_flags_outside_undo_and_prunes_stale_flags() {
     let path = dir.path().join("song.json");
     let mut app = hermetic_app(Project::demo(), path.clone());
     let lead = app.project().lanes[0].id;
-    let ch = ChannelRef::Channel(app.project().mixer.channels[0].id);
+    let rack = RackRef::Rack(app.project().racks[0].id);
 
     let rev0 = app.revision();
     app.apply(Action::SetLaneMuted {
@@ -28,11 +28,7 @@ fn document_round_trips_live_flags_outside_undo_and_prunes_stale_flags() {
         muted: true,
     })
     .unwrap();
-    app.apply(Action::SetChannelSolo {
-        channel: ch,
-        solo: true,
-    })
-    .unwrap();
+    app.apply(Action::SetRackSolo { rack, solo: true }).unwrap();
     assert_eq!(app.revision(), rev0, "flags never bump revision");
     assert!(app.dirty(), "flags mark document dirty for save");
 
@@ -42,7 +38,7 @@ fn document_round_trips_live_flags_outside_undo_and_prunes_stale_flags() {
     app.apply(Action::Undo).unwrap();
     assert_eq!(app.project().bpm, 136.0);
     assert!(app.flags().lane_muted(lead));
-    assert!(app.flags().channel_solo(ch));
+    assert!(app.flags().rack_solo(rack));
 
     // Save writes exactly one trailing newline and reloads cleanly via load_document.
     app.save_project(&path).unwrap();
@@ -60,21 +56,21 @@ fn document_round_trips_live_flags_outside_undo_and_prunes_stale_flags() {
     );
     assert!(raw.get("flags").is_some());
     assert!(
-        raw["instruments"][0].get("rack").is_some(),
-        "instruments serialize unified `rack`"
+        raw["racks"][0].get("voice").is_some(),
+        "voice racks serialize unified `voice`"
     );
 
     let (loaded, flags) = load_document(&path).unwrap();
     assert_eq!(&loaded, app.project());
     assert!(flags.lane_muted(lead));
-    assert!(flags.channel_solo(ch));
+    assert!(flags.rack_solo(rack));
 
-    // Stale flags referencing non-existent lanes/channels are rejected on load.
+    // Stale flags referencing non-existent lanes/racks are rejected on load.
     let mut bad = raw.clone();
     bad["flags"]["muted_lanes"] = json!([9999]);
     assert!(parse_document_json(&serde_json::to_vec(&bad).unwrap()).is_err());
 
-    // write_document_json prunes flags for deleted lanes/channels before writing.
+    // write_document_json prunes flags for deleted lanes/racks before writing.
     let mut stale_flags = LiveFlags::default();
     stale_flags.set_lane_muted(9999, true);
     let mut buf = Vec::new();
@@ -165,15 +161,15 @@ fn strict_schema_rejects_wrong_versions_missing_end_and_unknown_fields() {
     no_end.as_object_mut().unwrap().remove("end");
     assert!(parse_document_json(&serde_json::to_vec(&no_end).unwrap()).is_err());
 
-    // 3. `deny_unknown_fields` rejects unknown keys across Project, Instrument, Lane, Placement,
-    //    ChannelStrip, ChannelRef, and Edit.
+    // 3. `deny_unknown_fields` rejects unknown keys across Project, Rack, Lane, Placement,
+    //    OutStrip, RackRef, and Edit.
     let mut bad_top = base.clone();
     bad_top["unexpected_field"] = json!(1);
     assert!(parse_document_json(&serde_json::to_vec(&bad_top).unwrap()).is_err());
 
-    let mut bad_inst = base.clone();
-    bad_inst["instruments"][0]["unexpected_field"] = json!({});
-    assert!(parse_document_json(&serde_json::to_vec(&bad_inst).unwrap()).is_err());
+    let mut bad_rack = base.clone();
+    bad_rack["racks"][0]["unexpected_field"] = json!({});
+    assert!(parse_document_json(&serde_json::to_vec(&bad_rack).unwrap()).is_err());
 
     let mut bad_lane = base.clone();
     bad_lane["lanes"][0]["unexpected_field"] = json!(false);
@@ -183,12 +179,12 @@ fn strict_schema_rejects_wrong_versions_missing_end_and_unknown_fields() {
     bad_place["lanes"][0]["placements"][0]["unexpected_field"] = json!([]);
     assert!(parse_document_json(&serde_json::to_vec(&bad_place).unwrap()).is_err());
 
-    let mut bad_strip = base.clone();
-    bad_strip["mixer"]["channels"][0]["strip"]["unexpected_field"] = json!(false);
-    assert!(parse_document_json(&serde_json::to_vec(&bad_strip).unwrap()).is_err());
+    let mut bad_out = base.clone();
+    bad_out["racks"][0]["out"]["unexpected_field"] = json!(false);
+    assert!(parse_document_json(&serde_json::to_vec(&bad_out).unwrap()).is_err());
 
     let mut bad_ref = base.clone();
-    bad_ref["mixer"]["channels"][0]["output"] = json!({"kind": "unknown_kind", "id": 4});
+    bad_ref["racks"][0]["out"]["output"] = json!({"kind": "unknown_kind", "id": 4});
     assert!(parse_document_json(&serde_json::to_vec(&bad_ref).unwrap()).is_err());
 
     assert!(serde_json::from_value::<Edit>(json!({"op": "unknown_edit_op"})).is_err());

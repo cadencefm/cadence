@@ -38,7 +38,7 @@ pub(crate) enum LinkMenuAction {
         stage: Id,
     },
     PickSiteForControlTransform {
-        instrument: Id,
+        rack: Id,
         target_name: String,
     },
     WrapControlAtSite {
@@ -81,21 +81,21 @@ pub(crate) enum LinkMenuAction {
     },
 }
 
-/// Single source of truth for human-readable short instrument parameter labels
+/// Single source of truth for human-readable short Voice Rack parameter labels
 /// using actual zone/module/cable names instead of raw IDs.
-pub(crate) fn format_instrument_param_short(
+pub(crate) fn format_voice_param_short(
     project: &Project,
-    instrument: Id,
+    rack: Id,
     param: InstrumentParam,
 ) -> String {
-    let inst = project.instrument(instrument);
-    let multi_zone = inst.is_some_and(|i| i.rack.zones.len() > 1);
+    let patch = project.voice_rack(rack).and_then(|r| r.voice_patch());
+    let multi_zone = patch.is_some_and(|p| p.zones.len() > 1);
     match param {
         InstrumentParam::Rack { param } => format!("Rack {}", param.label()),
         InstrumentParam::Zone { zone, param } => {
             if multi_zone {
-                let zname = inst
-                    .and_then(|i| i.rack.zone(zone))
+                let zname = patch
+                    .and_then(|p| p.zone(zone))
                     .map_or_else(|| format!("z{zone}"), |z| z.name.clone());
                 format!("{zname} {}", param.label())
             } else {
@@ -107,7 +107,7 @@ pub(crate) fn format_instrument_param_short(
             module,
             param,
         } => {
-            let z = inst.and_then(|i| i.rack.zone(zone));
+            let z = patch.and_then(|p| p.zone(zone));
             let mname = z
                 .and_then(|z| z.module(module))
                 .map_or_else(|| format!("m{module}"), |m| m.name.clone());
@@ -119,7 +119,7 @@ pub(crate) fn format_instrument_param_short(
             }
         }
         InstrumentParam::Cable { zone, cable } => {
-            if let Some(z) = inst.and_then(|i| i.rack.zone(zone)) {
+            if let Some(z) = patch.and_then(|p| p.zone(zone)) {
                 if let Some(c) = z.cable(cable) {
                     let from = z
                         .module(c.from_module)
@@ -184,29 +184,21 @@ pub(crate) fn canonical_control_target_name(rack: &RackPatch, param: InstrumentP
     }
 }
 
-fn channel_label(project: &Project, ch: ChannelRef) -> String {
-    match ch {
-        ChannelRef::Master => "Master".into(),
-        ChannelRef::Channel(id) => project
-            .mixer
-            .channels
-            .iter()
-            .find(|c| c.id == id)
-            .map_or_else(|| format!("Ch #{id}"), |c| c.name.clone()),
+fn rack_label(project: &Project, rack: RackRef) -> String {
+    match rack {
+        RackRef::Master => "Master".into(),
+        RackRef::Rack(id) => project
+            .rack(id)
+            .map_or_else(|| format!("Rack #{id}"), |r| r.name.clone()),
     }
 }
 
 /// Single source of truth for human-readable `ParamAddress` target labels across
-/// links menus, node consumer chips, action palette, and modulation workflows (all 12 variants).
+/// links menus, node consumer chips, action palette, and modulation workflows (all 13 variants).
 pub(crate) fn format_modulation_target(project: &Project, target: ParamAddress) -> String {
-    if let Some((instrument, ip)) = target.as_instrument() {
-        let iname = project
-            .instrument(instrument)
-            .map_or_else(|| format!("Inst #{instrument}"), |i| i.name.clone());
-        return format!(
-            "{iname} · {}",
-            format_instrument_param_short(project, instrument, ip)
-        );
+    if let Some((rack, vp)) = target.as_voice() {
+        let rname = rack_label(project, RackRef::Rack(rack));
+        return format!("{rname} · {}", format_voice_param_short(project, rack, vp));
     }
     match target {
         ParamAddress::Macro { index } => {
@@ -218,17 +210,17 @@ pub(crate) fn format_modulation_target(project: &Project, target: ParamAddress) 
         ParamAddress::Effect { device, param } => {
             let dev_lbl = project.device(device).map_or_else(
                 || format!("FX #{device}"),
-                |(ch, d)| format!("{} · {}", channel_label(project, ch), d.name),
+                |(owner, d)| format!("{} · {}", rack_label(project, owner), d.name),
             );
             format!("{dev_lbl} · {}", param.label())
         }
-        ParamAddress::Channel { channel, param } => {
-            format!("{} · {}", channel_label(project, channel), param.label())
+        ParamAddress::Out { rack, param } => {
+            format!("{} · {}", rack_label(project, rack), param.label())
         }
-        ParamAddress::Send { channel, target } => format!(
+        ParamAddress::Send { rack, target } => format!(
             "{} · Send → {}",
-            channel_label(project, channel),
-            channel_label(project, ChannelRef::Channel(target))
+            rack_label(project, rack),
+            rack_label(project, RackRef::Rack(target))
         ),
         ParamAddress::Node { node, param } => {
             let name = project
@@ -272,18 +264,14 @@ pub(crate) fn format_modulation_target(project: &Project, target: ParamAddress) 
 }
 
 impl App {
-    /// Human-readable short parameter label for an instrument's `InstrumentParam`
+    /// Human-readable short parameter label for a Voice Rack's `InstrumentParam`
     /// using actual zone/module/cable names instead of raw IDs.
-    pub(crate) fn format_instrument_param_short(
-        &self,
-        instrument: Id,
-        param: InstrumentParam,
-    ) -> String {
-        format_instrument_param_short(self.doc.project(), instrument, param)
+    pub(crate) fn format_voice_param_short(&self, rack: Id, param: InstrumentParam) -> String {
+        format_voice_param_short(self.doc.project(), rack, param)
     }
 
     /// Enumerate every automatable `ParamAddress` across Sound and Score addresses
-    /// (`Rack`, `Zone`, `Module`, `Cable`, `Channel`, `Send`, `Effect`, `Node`, `Lane`, `Song`,
+    /// (`Rack`, `Zone`, `Module`, `Cable`, `Out`, `Send`, `Effect`, `Node`, `Lane`, `Song`,
     /// `Section`) for fuzzy Macro/Section-Value binding pickers.
     pub(crate) fn all_bindable_macro_targets(&self) -> Vec<(ParamAddress, String, String)> {
         let project = self.project();
@@ -308,24 +296,27 @@ impl App {
             out.push((addr, format!("[{}] {label}", kind.badge()), cur));
         };
 
-        // 1–4. Rack, Zone, Module, Cable parameters across every instrument.
-        for inst in &project.instruments {
+        // 1–4. Rack, Zone, Module, Cable parameters across every Voice Rack.
+        for r in project.voice_racks() {
+            let Some(patch) = r.voice_patch() else {
+                continue;
+            };
             for p in RackParam::ALL {
                 if p.is_automatable() {
                     push_addr(ParamAddress::Rack {
-                        instrument: inst.id,
+                        rack: r.id,
                         param: p,
                     });
                 }
             }
-            for zone in &inst.rack.zones {
+            for zone in &patch.zones {
                 for zp in ZoneParam::ALL
                     .iter()
                     .copied()
                     .filter(|p| p.is_automatable())
                 {
                     push_addr(ParamAddress::Zone {
-                        instrument: inst.id,
+                        rack: r.id,
                         zone: zone.id,
                         param: zp,
                     });
@@ -334,7 +325,7 @@ impl App {
                     for &mp in m.kind.tag().params() {
                         if mp.is_automatable() {
                             push_addr(ParamAddress::Module {
-                                instrument: inst.id,
+                                rack: r.id,
                                 zone: zone.id,
                                 module: m.id,
                                 param: mp,
@@ -344,7 +335,7 @@ impl App {
                 }
                 for c in &zone.cables {
                     push_addr(ParamAddress::Cable {
-                        instrument: inst.id,
+                        rack: r.id,
                         zone: zone.id,
                         cable: c.id,
                     });
@@ -352,51 +343,38 @@ impl App {
             }
         }
 
-        // 5. Channel Gain & Pan across all channels + Master.
-        for ch_ref in self.channels() {
-            push_addr(ParamAddress::Channel {
-                channel: ch_ref,
-                param: ChannelParam::Gain,
+        // 5. Out Gain & Pan across all Racks + Master.
+        for rack_ref in self.all_racks() {
+            push_addr(ParamAddress::Out {
+                rack: rack_ref,
+                param: OutParam::Gain,
             });
-            push_addr(ParamAddress::Channel {
-                channel: ch_ref,
-                param: ChannelParam::Pan,
+            push_addr(ParamAddress::Out {
+                rack: rack_ref,
+                param: OutParam::Pan,
             });
         }
 
-        // 6. Channel → Return Sends (all valid non-Return source × Return target pairs).
+        // 6. Rack → Return Sends (all valid Voice/Bus source × Return target pairs).
         let returns: Vec<Id> = project
-            .mixer
-            .channels
+            .racks
             .iter()
-            .filter(|c| c.kind == ChannelKind::Return)
-            .map(|c| c.id)
+            .filter(|r| r.role == RackRole::Return)
+            .map(|r| r.id)
             .collect();
-        for ch in &project.mixer.channels {
-            if ch.kind != ChannelKind::Return {
+        for r in &project.racks {
+            if r.role.can_send() {
                 for &ret_id in &returns {
                     push_addr(ParamAddress::Send {
-                        channel: ChannelRef::Channel(ch.id),
+                        rack: r.rack_ref(),
                         target: ret_id,
                     });
                 }
             }
         }
 
-        // 7. Effect parameters across all channel inserts + Master inserts.
-        for ch in &project.mixer.channels {
-            for dev in &ch.inserts {
-                for &ep in dev.params() {
-                    if dev.read_normalized(ep).is_some() {
-                        push_addr(ParamAddress::Effect {
-                            device: dev.id,
-                            param: ep,
-                        });
-                    }
-                }
-            }
-        }
-        for dev in &project.mixer.master.inserts {
+        // 7. Effect parameters across all Rack chains + Master chain.
+        for dev in project.all_effects() {
             for &ep in dev.params() {
                 if dev.read_normalized(ep).is_some() {
                     push_addr(ParamAddress::Effect {
@@ -464,20 +442,18 @@ impl App {
     /// Jump directly to the deck, tab, zone, module/cable, and exact `control_cursor` of `target`.
     pub(crate) fn jump_to_param_address(&mut self, target: ParamAddress) -> Result<()> {
         match target {
-            ParamAddress::Rack { instrument, .. } => {
-                self.open_instrument(instrument)?;
+            ParamAddress::Rack { rack, .. } => {
+                self.open_rack(RackRef::Rack(rack))?;
                 self.rack_ui.tab = RackTab::Panel;
                 self.rack_ui.panel_slot = 0;
                 self.rack_ui.patchbay_cable_id = None;
                 self.focus_control_for_param(target);
             }
-            ParamAddress::Zone {
-                instrument, zone, ..
-            } => {
-                self.open_instrument(instrument)?;
+            ParamAddress::Zone { rack, zone, .. } => {
+                self.open_rack(RackRef::Rack(rack))?;
                 if let Some(z_idx) = self
-                    .instrument(instrument)
-                    .and_then(|i| i.rack.zones.iter().position(|z| z.id == zone))
+                    .voice_patch(rack)
+                    .and_then(|p| p.zones.iter().position(|z| z.id == zone))
                 {
                     self.rack_ui.zone_cursor = z_idx;
                 }
@@ -485,8 +461,8 @@ impl App {
                 self.rack_ui.patchbay_cable_id = None;
                 if !self.focus_control_for_param(target) {
                     let out_mod = self
-                        .instrument(instrument)
-                        .and_then(|i| i.rack.zone(zone))
+                        .voice_patch(rack)
+                        .and_then(|p| p.zone(zone))
                         .and_then(|z| {
                             z.modules
                                 .iter()
@@ -494,37 +470,30 @@ impl App {
                                 .map(|m| m.id)
                         });
                     if let Some(mid) = out_mod {
-                        self.focus_rack_module_panel(instrument, mid);
+                        self.focus_rack_module_panel(rack, mid);
                         self.focus_control_for_param(target);
                     }
                 }
             }
             ParamAddress::Module {
-                instrument,
-                zone,
-                module,
-                ..
+                rack, zone, module, ..
             } => {
-                self.open_instrument(instrument)?;
+                self.open_rack(RackRef::Rack(rack))?;
                 if let Some(z_idx) = self
-                    .instrument(instrument)
-                    .and_then(|i| i.rack.zones.iter().position(|z| z.id == zone))
+                    .voice_patch(rack)
+                    .and_then(|p| p.zones.iter().position(|z| z.id == zone))
                 {
                     self.rack_ui.zone_cursor = z_idx;
                 }
-                self.focus_rack_module_panel(instrument, module);
+                self.focus_rack_module_panel(rack, module);
                 self.focus_control_for_param(target);
             }
-            ParamAddress::Cable {
-                instrument,
-                zone,
-                cable,
-            } => {
-                self.open_instrument(instrument)?;
-                let focus_mod = self.instrument(instrument).and_then(|i| {
-                    let z_idx = i.rack.zones.iter().position(|z| z.id == zone)?;
-                    let from_mod = i.rack.zones[z_idx].cable(cable).map(|c| c.from_module);
-                    Some((z_idx, i.rack.zones[z_idx].clone(), from_mod))
+            ParamAddress::Cable { rack, zone, cable } => {
+                self.open_rack(RackRef::Rack(rack))?;
+                let focus_mod = self.voice_patch(rack).and_then(|p| {
+                    let z_idx = p.zones.iter().position(|z| z.id == zone)?;
+                    let from_mod = p.zones[z_idx].cable(cable).map(|c| c.from_module);
+                    Some((z_idx, p.zones[z_idx].clone(), from_mod))
                 });
                 if let Some((z_idx, z_clone, from_mod)) = focus_mod {
                     self.rack_ui.zone_cursor = z_idx;
@@ -540,8 +509,8 @@ impl App {
                 self.open_effect(device)?;
                 self.focus_control_for_param(target);
             }
-            ParamAddress::Channel { channel, .. } | ParamAddress::Send { channel, .. } => {
-                self.open_channel(channel)?;
+            ParamAddress::Out { rack, .. } | ParamAddress::Send { rack, .. } => {
+                self.open_rack(rack)?;
                 self.focus_control_for_param(target);
             }
             ParamAddress::Macro { index } => {
@@ -617,21 +586,11 @@ impl App {
                 });
             }
         }
-        for ch in &project.mixer.channels {
-            for dev in &ch.inserts {
-                if matches!(dev.kind, EffectKind::Filter(fp) if fp.env_node_id == Some(node_id)) {
-                    chips.push(PatternConsumerChip {
-                        label: format!("Filter Env · {}", dev.name),
-                        detail: ch.name.clone(),
-                    });
-                }
-            }
-        }
-        for dev in &project.mixer.master.inserts {
+        for (owner, dev) in project.all_effects_with_owner() {
             if matches!(dev.kind, EffectKind::Filter(fp) if fp.env_node_id == Some(node_id)) {
                 chips.push(PatternConsumerChip {
                     label: format!("Filter Env · {}", dev.name),
-                    detail: "Master".into(),
+                    detail: rack_label(project, owner),
                 });
             }
         }
@@ -653,21 +612,16 @@ impl App {
         chips
     }
 
-    /// Collect candidate chain sites (placements / launch slots) on lanes naming `instrument_id`
-    /// (or across all lanes if `instrument_id` is `None`).
-    fn candidate_control_sites(
-        &self,
-        instrument_id: Option<Id>,
-    ) -> Vec<(ChainSite, String, String)> {
+    /// Collect candidate chain sites (placements / launch slots) on lanes targeting `rack_id`
+    /// (or across all lanes if `rack_id` is `None`).
+    fn candidate_control_sites(&self, rack_id: Option<Id>) -> Vec<(ChainSite, String, String)> {
         let project = self.project();
         let mut out = Vec::new();
         for lane in &project.lanes {
-            if instrument_id.is_some_and(|id| lane.instrument != id) {
+            if rack_id.is_some_and(|id| lane.rack != id) {
                 continue;
             }
-            let inst_name = self
-                .instrument(lane.instrument)
-                .map_or("?", |i| i.name.as_str());
+            let rack_name = self.rack(lane.rack).map_or("?", |r| r.name.as_str());
             for (slot, entry) in lane.launch.iter().enumerate() {
                 let nname = self.node_name(entry.node);
                 out.push((
@@ -676,7 +630,7 @@ impl App {
                         slot,
                     },
                     format!("{} · Launch {}: {nname}", lane.name, slot + 1),
-                    inst_name.into(),
+                    rack_name.into(),
                 ));
             }
             let bar_map = project.bar_map();
@@ -686,7 +640,7 @@ impl App {
                 out.push((
                     ChainSite::Placement(pl.id),
                     format!("{} · B{bar} {nname}", lane.name),
-                    inst_name.into(),
+                    rack_name.into(),
                 ));
             }
             for item in project.sheet_items() {
@@ -696,7 +650,7 @@ impl App {
                         out.push((
                             ChainSite::Placement(pl.id),
                             format!("{} · § {nname}", lane.name),
-                            inst_name.into(),
+                            rack_name.into(),
                         ));
                     }
                 }
@@ -724,18 +678,18 @@ impl App {
         }
         if self.mixer_canvas_focused() {
             return match self.view_state.mixer_slot {
-                MixerSlot::Fader => Some(ParamAddress::Channel {
-                    channel: self.selected_channel,
-                    param: ChannelParam::Gain,
+                MixerSlot::Fader => Some(ParamAddress::Out {
+                    rack: self.selected_rack,
+                    param: OutParam::Gain,
                 }),
-                MixerSlot::Pan => Some(ParamAddress::Channel {
-                    channel: self.selected_channel,
-                    param: ChannelParam::Pan,
+                MixerSlot::Pan => Some(ParamAddress::Out {
+                    rack: self.selected_rack,
+                    param: OutParam::Pan,
                 }),
                 MixerSlot::Send(idx) => {
                     self.mixer_focused_send(idx)
-                        .map(|(ch, target)| ParamAddress::Send {
-                            channel: ChannelRef::Channel(ch),
+                        .map(|(r, target)| ParamAddress::Send {
+                            rack: RackRef::Rack(r),
                             target,
                         })
                 }
@@ -743,14 +697,14 @@ impl App {
             };
         }
         if self.deck_focused() {
-            if let Detail::Instrument(inst_id) = self.detail {
-                if self.rack_ui.tab == RackTab::Patchbay {
+            if let Detail::Rack(RackRef::Rack(rack_id)) = self.detail {
+                if self.voice_rack(rack_id).is_some() && self.rack_ui.tab == RackTab::Patchbay {
                     if let (Some(zone), Some(cable)) = (
-                        self.active_rack_zone(inst_id),
+                        self.active_rack_zone(rack_id),
                         self.rack_ui.patchbay_cable_id,
                     ) {
                         return Some(ParamAddress::Cable {
-                            instrument: inst_id,
+                            rack: rack_id,
                             zone: zone.id,
                             cable,
                         });
@@ -786,7 +740,7 @@ impl App {
         None
     }
 
-    /// Universal `&` entry point across Rack (`Panel`/`Patchbay`/`Zones`), `Detail::Channel`,
+    /// Universal `&` entry point across Sound Rack (`Panel`/`Patchbay`/`Zones` and Bus/Return/Master),
     /// `Detail::Effect`, `Detail::Lane`, `Detail::Placement`, `Mixer` slots, `Macros`, and `Values` nodes.
     pub(crate) fn open_focused_links_menu(&mut self) -> Result<Outcome> {
         if self.macros_focused() {
@@ -807,29 +761,30 @@ impl App {
 
         if self.deck_focused() {
             match self.detail {
-                Detail::Instrument(inst_id) => {
-                    if self.rack_ui.tab == RackTab::Patchbay {
-                        if let Some(cid) = self.rack_ui.patchbay_cable_id {
-                            if let Some(z) = self.active_rack_zone(inst_id) {
-                                return self.open_param_links_menu(ParamAddress::Cable {
-                                    instrument: inst_id,
-                                    zone: z.id,
-                                    cable: cid,
-                                });
+                Detail::Rack(rack_ref) => {
+                    if let RackRef::Rack(rack_id) = rack_ref {
+                        if self.voice_rack(rack_id).is_some()
+                            && self.rack_ui.tab == RackTab::Patchbay
+                        {
+                            if let Some(cid) = self.rack_ui.patchbay_cable_id {
+                                if let Some(z) = self.active_rack_zone(rack_id) {
+                                    return self.open_param_links_menu(ParamAddress::Cable {
+                                        rack: rack_id,
+                                        zone: z.id,
+                                        cable: cid,
+                                    });
+                                }
                             }
+                            self.status =
+                                "Click a cable or open a module Panel to manage links".into();
+                            return Ok(Outcome::default());
                         }
-                        self.status = "Click a cable or open a module Panel to manage links".into();
-                        return Ok(Outcome::default());
                     }
                     if let Some(ctrl) = self.selected_control() {
                         return self.open_control_target_links_menu(ctrl.target);
                     }
                 }
-                Detail::Channel(_)
-                | Detail::Effect(_)
-                | Detail::Lane(_)
-                | Detail::Placement(_)
-                | Detail::Section(_) => {
+                Detail::Effect(_) | Detail::Lane(_) | Detail::Placement(_) | Detail::Section(_) => {
                     if let Some(ctrl) = self.selected_control() {
                         return self.open_control_target_links_menu(ctrl.target);
                     }
@@ -841,18 +796,18 @@ impl App {
         if self.mixer_canvas_focused() {
             self.clamp_mixer_slot();
             return match self.view_state.mixer_slot {
-                MixerSlot::Fader => self.open_param_links_menu(ParamAddress::Channel {
-                    channel: self.selected_channel,
-                    param: ChannelParam::Gain,
+                MixerSlot::Fader => self.open_param_links_menu(ParamAddress::Out {
+                    rack: self.selected_rack,
+                    param: OutParam::Gain,
                 }),
-                MixerSlot::Pan => self.open_param_links_menu(ParamAddress::Channel {
-                    channel: self.selected_channel,
-                    param: ChannelParam::Pan,
+                MixerSlot::Pan => self.open_param_links_menu(ParamAddress::Out {
+                    rack: self.selected_rack,
+                    param: OutParam::Pan,
                 }),
                 MixerSlot::Send(idx) => {
-                    if let Some((ch, target)) = self.mixer_focused_send(idx) {
+                    if let Some((r, target)) = self.mixer_focused_send(idx) {
                         self.open_param_links_menu(ParamAddress::Send {
-                            channel: ChannelRef::Channel(ch),
+                            rack: RackRef::Rack(r),
                             target,
                         })
                     } else {
@@ -1150,16 +1105,15 @@ impl App {
             ));
         }
 
-        // 3. Active per-note `TransformOp::Control` stages resolving to this instrument param.
-        if let Some((inst_id, inst_param)) = address.as_instrument() {
-            if let Some(inst) = self.instrument(inst_id) {
-                let rack = &inst.rack;
-                for stage in self.instrument_control_stages(inst_id) {
+        // 3. Active per-note `TransformOp::Control` stages resolving to this Voice Rack param.
+        if let Some((rack_id, voice_param)) = address.as_voice() {
+            if let Some(patch) = self.voice_patch(rack_id) {
+                for stage in self.rack_control_stages(rack_id) {
                     let stage_id = stage.stage_id;
                     let target_name = stage.target_name;
                     let curve_id = stage.curve_id;
                     let bypassed = stage.bypassed;
-                    if resolve_control_for_rack(&target_name, rack).ok() == Some(inst_param) {
+                    if resolve_control_for_rack(&target_name, patch).ok() == Some(voice_param) {
                         let cname = self.node_name(curve_id);
                         entries.push((
                             LinkMenuAction::JumpToNode(curve_id),
@@ -1243,11 +1197,11 @@ impl App {
                 "instance value override".into(),
             ));
         }
-        if let Some((inst_id, inst_param)) = address.as_instrument() {
-            if let Some(inst) = self.instrument(inst_id) {
-                let target_name = canonical_control_target_name(&inst.rack, inst_param);
-                if resolve_control_for_rack(&target_name, &inst.rack).is_ok() {
-                    let sites = self.candidate_control_sites(Some(inst_id));
+        if let Some((rack_id, voice_param)) = address.as_voice() {
+            if let Some(patch) = self.voice_patch(rack_id) {
+                let target_name = canonical_control_target_name(patch, voice_param);
+                if resolve_control_for_rack(&target_name, patch).is_ok() {
+                    let sites = self.candidate_control_sites(Some(rack_id));
                     if sites.len() == 1 {
                         entries.push((
                             LinkMenuAction::PickControlCurveForSite {
@@ -1260,7 +1214,7 @@ impl App {
                     } else if sites.len() > 1 {
                         entries.push((
                             LinkMenuAction::PickSiteForControlTransform {
-                                instrument: inst_id,
+                                rack: rack_id,
                                 target_name: target_name.clone(),
                             },
                             format!("+ Add per-note Control '{target_name}'…"),
@@ -1483,27 +1437,15 @@ impl App {
         }
 
         // 2. Filter FX envelope triggers using this node.
-        for ch in &project.mixer.channels {
-            for dev in &ch.inserts {
-                if matches!(dev.kind, EffectKind::Filter(fp) if fp.env_node_id == Some(node_id)) {
-                    entries.push((
-                        LinkMenuAction::JumpToEffect(dev.id),
-                        format!("Jump to Filter FX: {} ({})", dev.name, ch.name),
-                        "Filter Env consumer".into(),
-                    ));
-                    entries.push((
-                        LinkMenuAction::UnlinkFilterEnv { device: dev.id },
-                        format!("Unlink Filter Env from {}", dev.name),
-                        "revert to Groove Bank".into(),
-                    ));
-                }
-            }
-        }
-        for dev in &project.mixer.master.inserts {
+        for (owner, dev) in project.all_effects_with_owner() {
             if matches!(dev.kind, EffectKind::Filter(fp) if fp.env_node_id == Some(node_id)) {
                 entries.push((
                     LinkMenuAction::JumpToEffect(dev.id),
-                    format!("Jump to Filter FX: {} (Master)", dev.name),
+                    format!(
+                        "Jump to Filter FX: {} ({})",
+                        dev.name,
+                        rack_label(project, owner)
+                    ),
                     "Filter Env consumer".into(),
                 ));
                 entries.push((
@@ -1636,11 +1578,8 @@ impl App {
             LinkMenuAction::UnwrapControlStage { site, stage } => {
                 self.apply(Action::Unwrap { site, stage })
             }
-            LinkMenuAction::PickSiteForControlTransform {
-                instrument,
-                target_name,
-            } => {
-                let sites = self.candidate_control_sites(Some(instrument));
+            LinkMenuAction::PickSiteForControlTransform { rack, target_name } => {
+                let sites = self.candidate_control_sites(Some(rack));
                 let entries: Vec<_> = sites
                     .into_iter()
                     .map(|(site, name, detail)| {
@@ -1791,13 +1730,10 @@ impl App {
                 )
             }
             LinkMenuAction::AttachNodeAsModulation(node_id) => {
-                let mut ctx = WorkflowContext {
+                let ctx = WorkflowContext {
                     node: Some(node_id),
                     ..self.workflow_context()
                 };
-                if !self.mixer_canvas_focused() {
-                    ctx.mixer_channel = None;
-                }
                 self.begin_workflow_with_context(WorkflowKind::Modulation, ctx)
             }
             LinkMenuAction::PickSiteForCurveControl(curve_id) => {
@@ -1820,20 +1756,21 @@ impl App {
             }
             LinkMenuAction::PickTargetForCurveControl { site, curve } => {
                 let cname = self.node_name(curve);
-                let inst_id = match site {
-                    ChainSite::Launch { lane, .. } => self.lane(lane).map(|l| l.instrument),
-                    ChainSite::Placement(id) => self.placement(id).map(|(l, _)| l.instrument),
-                    ChainSite::Node(id) => self.node_instrument_id(id, EditScope::Definition),
+                let rack_id = match site {
+                    ChainSite::Launch { lane, .. } => self.lane(lane).map(|l| l.rack),
+                    ChainSite::Placement(id) => self.placement(id).map(|(l, _)| l.rack),
+                    ChainSite::Node(id) => self.node_rack_id(id, EditScope::Definition),
                 };
                 let mut entries: Vec<(LinkMenuAction, String, String)> = Vec::new();
-                if let Some(inst) = inst_id.and_then(|id| self.instrument(id)) {
+                if let Some((rid, patch)) =
+                    rack_id.and_then(|id| self.voice_patch(id).map(|p| (id, p)))
+                {
                     let mut seen: Vec<InstrumentParam> = Vec::new();
-                    let mut push_param = |ip: InstrumentParam, group: &str| {
-                        if !seen.contains(&ip) && inst.rack.supports_automatable_param(ip) {
-                            seen.push(ip);
-                            let target_name = canonical_control_target_name(&inst.rack, ip);
-                            let label =
-                                format_instrument_param_short(self.doc.project(), inst.id, ip);
+                    let mut push_param = |vp: InstrumentParam, group: &str| {
+                        if !seen.contains(&vp) && patch.supports_automatable_param(vp) {
+                            seen.push(vp);
+                            let target_name = canonical_control_target_name(patch, vp);
+                            let label = format_voice_param_short(self.doc.project(), rid, vp);
                             entries.push((
                                 LinkMenuAction::WrapControlAtSite {
                                     site,
@@ -1845,13 +1782,13 @@ impl App {
                             ));
                         }
                     };
-                    for pin in &inst.rack.panel_pins {
+                    for pin in &patch.panel_pins {
                         push_param(pin.target, "Pinned");
                     }
                     for p in RackParam::ALL {
                         push_param(InstrumentParam::Rack { param: p }, "Rack");
                     }
-                    for zone in &inst.rack.zones {
+                    for zone in &patch.zones {
                         for zp in ZoneParam::ALL {
                             push_param(
                                 InstrumentParam::Zone {
@@ -1993,8 +1930,8 @@ impl App {
     pub(crate) fn unlink_graph_cable(&mut self, cable: crate::view::GraphCable) -> Result<Outcome> {
         use crate::view::GraphCable;
         match cable {
-            GraphCable::Send { source, target, .. } => self.apply(Action::SetChannelSend {
-                channel: source,
+            GraphCable::Send { source, target, .. } => self.apply(Action::SetRackSend {
+                rack: source,
                 target,
                 amount: None,
             }),
@@ -2034,9 +1971,9 @@ impl App {
                     "Unlinked filter envelope trigger node · Cmd/Ctrl+Z undoes".into(),
                 )
             }
-            GraphCable::BusRoute { channel, .. } => self.apply(Action::SetChannelOutput {
-                channel,
-                output: ChannelRef::Master,
+            GraphCable::BusRoute { rack, .. } => self.apply(Action::SetRackOutput {
+                rack,
+                output: RackRef::Master,
             }),
             GraphCable::MacroBinding { index, binding } => self.apply(Action::UnbindMacro {
                 index,
@@ -2082,16 +2019,16 @@ impl App {
                         if matches!(
                             m.target,
                             ParamAddress::Send {
-                                channel: ChannelRef::Channel(ch),
+                                rack: RackRef::Rack(r),
                                 target: ret,
-                            } if ch == source && ret == target
+                            } if r == source && ret == target
                         ) {
                             mod_ids.insert(m.id);
                         }
                     }
                 }
-                GraphCable::BusRoute { channel, .. } => {
-                    bus_resets.insert(channel);
+                GraphCable::BusRoute { rack, .. } => {
+                    bus_resets.insert(rack);
                 }
                 GraphCable::FilterEnv { device, .. } => {
                     filter_env_devs.insert(device);
@@ -2110,20 +2047,21 @@ impl App {
         for id in duck_ids {
             edits.push(Edit::RemoveDuck { id });
         }
-        let mut touched_channels: HashSet<Id> = send_removals.keys().copied().collect();
-        touched_channels.extend(bus_resets.iter().copied());
-        for ch_id in touched_channels {
-            if let Some(ch) = self.channel(ch_id) {
-                let sends = send_removals.get(&ch_id).map(|targets| {
-                    ch.sends
+        let mut touched_racks: HashSet<Id> = send_removals.keys().copied().collect();
+        touched_racks.extend(bus_resets.iter().copied());
+        for rack_id in touched_racks {
+            if let Some(r) = self.rack(rack_id) {
+                let sends = send_removals.get(&rack_id).map(|targets| {
+                    r.out
+                        .sends
                         .iter()
                         .filter(|s| !targets.contains(&s.target))
                         .cloned()
                         .collect()
                 });
-                let output = bus_resets.contains(&ch_id).then_some(ChannelRef::Master);
-                edits.push(Edit::UpdateChannelMeta {
-                    id: ch_id,
+                let output = bus_resets.contains(&rack_id).then_some(RackRef::Master);
+                edits.push(Edit::UpdateRackMeta {
+                    id: rack_id,
                     name: None,
                     output,
                     sends,

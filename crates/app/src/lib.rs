@@ -5,10 +5,9 @@ use anyhow::{bail, ensure, Context, Result};
 use cadence_core::assets::{load_project_samples_with, SampleIssue};
 use cadence_core::filter_patterns::FilterGrooveCatalog;
 use cadence_core::follow::FollowState;
-use cadence_core::material::{self, Audition, Block, BlockKind, Home, AUDITION_INSTRUMENT_ID};
+use cadence_core::material::{self, Audition, Block, BlockKind, Home, AUDITION_RACK_ID};
 use cadence_core::mixer::{
-    Channel, ChannelKind, ChannelParam, ChannelRef, ChannelSend, Duck, EffectDevice, EffectParam,
-    LiveFlags,
+    Duck, EffectDevice, EffectParam, LiveFlags, OutParam, Rack, RackRef, RackRole, RackSend,
 };
 use cadence_core::presets::{InstrumentPreset, PresetCatalog, INSTRUMENT_PRESET_VERSION};
 use cadence_core::rack::{
@@ -29,9 +28,12 @@ pub use cadence_core::store::MAX_PROJECT_BYTES;
 
 pub use cadence_core::material::{
     ArpMode, Boundary, ConductorSlots, Consumer, ContextMode, Edit, EditTiming, EventOrigin, Id,
-    InstrumentInstance, Item, Key, Lane, Launchable, LiveTiming, Modulation, Node, NodeBody,
-    NodeType, NodeValue, PhaseMode, Placement, Project, Section, SectionInstance, TransformOp,
-    ValuePoint, ValueUnit, VoiceSlots,
+    Item, Key, Lane, Launchable, LiveTiming, Modulation, Node, NodeBody, NodeType, NodeValue,
+    PhaseMode, Placement, Project, Section, SectionInstance, TransformOp, ValuePoint, ValueUnit,
+    VoiceSlots,
+};
+pub use cadence_core::mixer::{
+    OutParam as AppOutParam, Rack as SoundRack, RackRef as SoundRackRef, RackRole as SoundRackRole,
 };
 pub use cadence_core::music::{ChordTone, EndRule, NoteEvent, Pitch, StepChange, StepCondition};
 pub use cadence_core::params::{
@@ -195,12 +197,11 @@ pub enum Detail {
     Lane(Id),
     Placement(Id),
     Section(Id),
-    Instrument(Id),
-    Channel(ChannelRef),
+    Rack(RackRef),
     Effect(Id),
 }
 
-/// Focused interactive slot within the selected channel strip on the Mixer deck.
+/// Focused interactive slot within the selected rack strip on the Mixer deck.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "slot", content = "index", rename_all = "snake_case")]
 pub enum MixerSlot {
@@ -220,12 +221,11 @@ pub(crate) enum ConfirmAction {
     Open(PathBuf),
     ImportExternal(PathBuf),
     LoadTake(PathBuf),
-    DeleteChannel(Id),
+    DeleteRack(Id),
     DeleteEffect(Id),
     DeleteNode(Id),
     DeleteLane(Id),
     DeleteSection(Id),
-    DeleteInstrument(Id),
     DiscardTake,
     ClearMidiMappings,
     SwitchMidiProfile(String),
@@ -246,8 +246,7 @@ struct SelectionNav {
     node: Option<Id>,
     lane: Option<Id>,
     placement: Option<Id>,
-    instrument: Option<Id>,
-    channel: ChannelRef,
+    rack: RackRef,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -272,8 +271,8 @@ pub(crate) struct Navigation {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct InstrumentNoteOn {
-    pub instrument_id: Id,
+pub struct RackNoteOn {
+    pub rack_id: Id,
     pub midi: u8,
     pub velocity: f32,
     pub sustain: bool,
@@ -281,8 +280,8 @@ pub struct InstrumentNoteOn {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct InstrumentNoteOff {
-    pub instrument_id: Id,
+pub struct RackNoteOff {
+    pub rack_id: Id,
     pub midi: u8,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -302,8 +301,8 @@ pub struct ExportRequest {
 #[derive(Clone, Debug)]
 pub enum AuditionCommand {
     Stop,
-    InstrumentNote {
-        instrument_id: Id,
+    RackNote {
+        rack_id: Id,
         midi: u8,
         velocity: f32,
     },
@@ -320,8 +319,8 @@ impl AuditionCommand {
         matches!(self, Self::Stop)
     }
 
-    pub fn is_instrument_note(&self) -> bool {
-        matches!(self, Self::InstrumentNote { .. })
+    pub fn is_rack_note(&self) -> bool {
+        matches!(self, Self::RackNote { .. })
     }
 
     pub fn is_rack(&self) -> bool {
@@ -343,9 +342,9 @@ pub struct Outcome {
     pub project_boundary: bool,
     pub transport: Vec<TransportIntent>,
     pub audition: Option<AuditionCommand>,
-    pub live_notes_on: Vec<InstrumentNoteOn>,
-    pub live_notes_off: Vec<InstrumentNoteOff>,
-    pub clear_mixer_meters: Option<Option<ChannelRef>>,
+    pub live_notes_on: Vec<RackNoteOn>,
+    pub live_notes_off: Vec<RackNoteOff>,
+    pub clear_mixer_meters: Option<Option<RackRef>>,
     pub export: Option<ExportRequest>,
     pub bounce: Option<BounceRequest>,
     pub inspection: Option<serde_json::Value>,
@@ -588,11 +587,11 @@ pub struct App {
     pub(crate) settings_ui: SettingsUiState,
     pub(crate) help_ui: HelpUiState,
     pub(crate) rack_ui: RackUiState,
-    /// Per-instrument saved `RackUiState` so sibling pinned Rack tiles keep independent tabs,
+    /// Per-rack saved `RackUiState` so sibling pinned Rack tiles keep independent tabs,
     /// active modules, zone cursors, scroll offsets, and drill state.
-    pub(crate) rack_ui_by_instrument: HashMap<Id, RackUiState>,
-    /// Instrument whose working state is currently loaded in `self.rack_ui`.
-    pub(crate) active_rack_ui_instrument: Option<Id>,
+    pub(crate) rack_ui_by_rack: HashMap<Id, RackUiState>,
+    /// Voice Rack whose working state is currently loaded in `self.rack_ui`.
+    pub(crate) active_rack_ui: Option<Id>,
     pub(crate) sample_ui: SampleDeckUiState,
     pub(crate) arrange_ui: ArrangeUiState,
     pub(crate) view_state: ViewState,
@@ -604,8 +603,8 @@ pub struct App {
     pub(crate) selected_node: Option<Id>,
     pub(crate) selected_lane: Option<Id>,
     pub(crate) selected_placement: Option<Id>,
-    pub(crate) selected_instrument: Option<Id>,
-    pub(crate) selected_channel: ChannelRef,
+    /// Single authoritative Sound Rack selection (Voice, Bus, Return, or Master).
+    pub(crate) selected_rack: RackRef,
     pub(crate) cursor: usize,
     /// Visually ordered voice index (`0` = lowest pitch .. `N-1` = highest pitch) at `cursor` in Pattern Notes.
     pub(crate) note_voice: usize,
@@ -682,7 +681,10 @@ impl App {
             .or_else(|| project.nodes.first())
             .map(|n| n.id);
         let selected_lane = project.lanes.first().map(|l| l.id);
-        let selected_instrument = project.instruments.first().map(|i| i.id);
+        let first_voice_rack = project.voice_racks().next().map(|r| r.id);
+        let selected_rack = first_voice_rack
+            .map(RackRef::Rack)
+            .unwrap_or(RackRef::Master);
         let default_config = cadence_core::config::UserConfig::default();
         let presets = io.discover_presets(&[], Some(&save_path), &default_config);
         let groove_roots = filter_groove_roots_for(&asset_base, presets.roots());
@@ -703,7 +705,7 @@ impl App {
             doc,
             io,
             input: Input::default(),
-            layout: Self::default_layout_for(selected_node, selected_instrument),
+            layout: Self::default_layout_for(selected_node, first_voice_rack.map(RackRef::Rack)),
             overlays: OverlayStack::default(),
             pending_confirm_action: None,
             clipboard: None,
@@ -729,8 +731,8 @@ impl App {
             settings_ui: SettingsUiState::default(),
             help_ui: HelpUiState::default(),
             rack_ui: RackUiState::default(),
-            rack_ui_by_instrument: HashMap::new(),
-            active_rack_ui_instrument: selected_instrument,
+            rack_ui_by_rack: HashMap::new(),
+            active_rack_ui: first_voice_rack,
             sample_ui: SampleDeckUiState::default(),
             arrange_ui: ArrangeUiState::new(selected_lane),
             view_state: ViewState::default(),
@@ -740,8 +742,7 @@ impl App {
             selected_node,
             selected_lane,
             selected_placement: None,
-            selected_instrument,
-            selected_channel: ChannelRef::Master,
+            selected_rack,
             cursor: 0,
             note_voice: 0,
             control_cursor: 0,
@@ -753,50 +754,43 @@ impl App {
         app.select_at_cursor();
         Ok(app)
     }
-    /// Authoritative `RackUiState` for `instrument_id`: returns live `self.rack_ui` when
-    /// `instrument_id` is the active Rack instrument, otherwise its stashed per-instrument state.
-    pub(crate) fn rack_ui_for(&self, instrument_id: Id) -> &RackUiState {
+    /// Authoritative `RackUiState` for Voice Rack `rack_id`: returns live `self.rack_ui` when
+    /// `rack_id` is the active Voice Rack, otherwise its stashed per-rack state.
+    pub(crate) fn rack_ui_for(&self, rack_id: Id) -> &RackUiState {
         static DEFAULT_RACK_UI: std::sync::OnceLock<RackUiState> = std::sync::OnceLock::new();
-        if self.active_rack_ui_instrument == Some(instrument_id)
-            || (self.active_rack_ui_instrument.is_none()
-                && self.selected_instrument == Some(instrument_id))
+        if self.active_rack_ui == Some(rack_id)
+            || (self.active_rack_ui.is_none() && self.selected_rack == RackRef::Rack(rack_id))
         {
             &self.rack_ui
         } else {
-            self.rack_ui_by_instrument
-                .get(&instrument_id)
+            self.rack_ui_by_rack
+                .get(&rack_id)
                 .unwrap_or_else(|| DEFAULT_RACK_UI.get_or_init(RackUiState::default))
         }
     }
 
-    /// Save the active instrument's `self.rack_ui` into `rack_ui_by_instrument` and load
-    /// `next_instrument`'s state whenever switching Rack instruments.
-    pub(crate) fn sync_active_rack_ui(&mut self, next_instrument: Option<Id>) {
-        if let Some(prev) = self.active_rack_ui_instrument {
-            self.rack_ui_by_instrument.insert(prev, self.rack_ui);
+    /// Save the active Voice Rack's `self.rack_ui` into `rack_ui_by_rack` and load
+    /// `next_rack`'s state whenever switching Voice Racks.
+    pub(crate) fn sync_active_rack_ui(&mut self, next_rack: Option<Id>) {
+        if let Some(prev) = self.active_rack_ui {
+            self.rack_ui_by_rack.insert(prev, self.rack_ui);
         }
-        if self.active_rack_ui_instrument != next_instrument {
-            if let Some(next) = next_instrument {
-                if self.active_rack_ui_instrument.is_some()
-                    || self.rack_ui_by_instrument.contains_key(&next)
-                {
-                    self.rack_ui = self
-                        .rack_ui_by_instrument
-                        .get(&next)
-                        .copied()
-                        .unwrap_or_default();
+        if self.active_rack_ui != next_rack {
+            if let Some(next) = next_rack {
+                if self.active_rack_ui.is_some() || self.rack_ui_by_rack.contains_key(&next) {
+                    self.rack_ui = self.rack_ui_by_rack.get(&next).copied().unwrap_or_default();
                 }
             }
-            self.active_rack_ui_instrument = next_instrument;
+            self.active_rack_ui = next_rack;
         }
     }
 
     /// Update viewport-dependent paging and scroll metrics from the frontend's Mixer pane
     /// inner dimensions so keyboard paging stays aligned without mutating `view_state` directly.
     pub fn set_viewport_metrics(&mut self, mixer_inner_w: f32, mixer_inner_h: f32) {
-        let total_channels = self.channels().len();
+        let total_racks = self.all_racks().len();
         self.view_state.mixer_page_size =
-            view::mixer_bank_capacity_for_width(mixer_inner_w, total_channels, true).max(1);
+            view::mixer_bank_capacity_for_width(mixer_inner_w, total_racks, true).max(1);
         self.view_state.mixer_detail_rows =
             view::mixer_detail_visible_rows_for_height(mixer_inner_h).max(1);
         self.arrange_ui.page_steps = None;
@@ -1012,21 +1006,32 @@ impl App {
         self.selected_placement = placement;
     }
 
-    pub fn selected_instrument(&self) -> Option<Id> {
-        self.selected_instrument
+    pub fn selected_rack(&self) -> RackRef {
+        self.selected_rack
     }
 
-    pub fn set_selected_instrument(&mut self, instrument: Option<Id>) {
-        self.selected_instrument = instrument;
-    }
-
-    pub fn selected_channel(&self) -> ChannelRef {
-        self.selected_channel
-    }
-
-    pub fn set_selected_channel(&mut self, channel: ChannelRef) {
-        self.selected_channel = channel;
+    pub fn set_selected_rack(&mut self, rack: RackRef) {
+        self.selected_rack = rack;
+        if let RackRef::Rack(id) = rack {
+            if self.rack(id).is_some_and(|r| r.role.is_voice()) {
+                self.sync_active_rack_ui(Some(id));
+            }
+        }
         self.sync_mixer_scroll();
+    }
+
+    /// Resolve the active Voice Rack ID from `selected_rack` (if Voice), falling back to the
+    /// selected lane's target Rack or the project's first Voice Rack.
+    pub fn selected_voice_rack_id(&self) -> Option<Id> {
+        if let RackRef::Rack(id) = self.selected_rack {
+            if self.rack(id).is_some_and(Rack::is_voice) {
+                return Some(id);
+            }
+        }
+        self.selected_lane_object()
+            .map(|l| l.rack)
+            .filter(|&id| self.rack(id).is_some_and(Rack::is_voice))
+            .or_else(|| self.doc.project().voice_racks().next().map(|r| r.id))
     }
 
     pub fn cursor(&self) -> usize {
@@ -1167,17 +1172,17 @@ impl App {
     pub fn audition_node(&self) -> Option<Id> {
         self.live.audition.map(|a| a.node)
     }
-    pub fn scope_instrument(&self) -> Option<Id> {
-        self.detail_instrument()
+    pub fn scope_rack(&self) -> Option<Id> {
+        self.detail_voice_rack_id()
             .filter(|_| self.deck_active())
             .or_else(|| {
                 self.sample_deck_focused()
                     .then(|| self.focused_sample_target().map(|(id, _, _)| id))
                     .flatten()
             })
-            .or_else(|| self.live.audition.map(|a| a.instrument))
-            .or_else(|| self.preview_audition_instrument())
-            .or(self.selected_instrument)
+            .or_else(|| self.live.audition.map(|a| a.rack))
+            .or_else(|| self.preview_audition_rack())
+            .or_else(|| self.selected_voice_rack_id())
     }
     pub fn sync_loaded_samples(&mut self) {
         let io = Arc::clone(&self.io);
@@ -1234,12 +1239,7 @@ impl App {
         self.assets
             .issues
             .iter()
-            .filter(|s| {
-                self.doc
-                    .compiled()
-                    .required_instrument_ids
-                    .contains(&s.instrument_id)
-            })
+            .filter(|s| self.doc.compiled().required_rack_ids.contains(&s.rack_id))
             .collect()
     }
     pub fn ready(&self) -> bool {
@@ -1249,7 +1249,7 @@ impl App {
         let issues: Vec<_> = self.required_sample_issues().into_iter().cloned().collect();
         cadence_core::assets::ensure_samples_ready(&issues)
     }
-    pub fn instrument_sample(
+    pub fn rack_sample(
         &self,
         sample_key: cadence_core::rack::ModuleSampleKey,
     ) -> Option<&Arc<SampleData>> {
@@ -1407,12 +1407,11 @@ impl App {
                 ("Discard Take & Load", Some("Save Take & Load"))
             }
             ConfirmAction::LoadTake(_) => ("Load Take", None),
-            ConfirmAction::DeleteChannel(_)
+            ConfirmAction::DeleteRack(_)
             | ConfirmAction::DeleteEffect(_)
             | ConfirmAction::DeleteNode(_)
             | ConfirmAction::DeleteLane(_)
-            | ConfirmAction::DeleteSection(_)
-            | ConfirmAction::DeleteInstrument(_) => ("Delete", None),
+            | ConfirmAction::DeleteSection(_) => ("Delete", None),
             ConfirmAction::DiscardTake => ("Discard Take", None),
             ConfirmAction::ClearMidiMappings => ("Clear All", None),
             ConfirmAction::SwitchMidiProfile(_) => ("Switch", None),
@@ -1472,9 +1471,9 @@ impl App {
                     .into(),
             ),
             ConfirmAction::LoadTake(_) => ("LOAD TAKE", "Load the selected take?".into()),
-            ConfirmAction::DeleteChannel(_) => (
-                "DELETE CHANNEL",
-                "y / Enter delete channel and reroute dependents · Esc cancel".into(),
+            ConfirmAction::DeleteRack(_) => (
+                "DELETE RACK",
+                "y / Enter delete rack and update dependents · Esc cancel".into(),
             ),
             ConfirmAction::DeleteEffect(id) => (
                 "DELETE EFFECT",
@@ -1495,10 +1494,6 @@ impl App {
                 "DELETE SECTION",
                 self.section_delete_summary(*id)
                     .unwrap_or_else(|_| "Delete section?".into()),
-            ),
-            ConfirmAction::DeleteInstrument(_) => (
-                "DELETE INSTRUMENT",
-                "y / Enter delete instrument and dependent lanes/modulations · Esc cancel".into(),
             ),
             ConfirmAction::DiscardTake => (
                 "DISCARD TAKE",
@@ -1541,10 +1536,9 @@ impl App {
     pub fn confirm_detail(&self) -> Option<String> {
         let action = self.overlays.confirm()?;
         match action {
-            ConfirmAction::DeleteInstrument(id) => self
-                .instrument_delete_summary(*id)
-                .ok()
-                .map(|(_, detail)| detail),
+            ConfirmAction::DeleteRack(id) => {
+                self.rack_delete_summary(*id).ok().map(|(_, detail)| detail)
+            }
             _ => self.confirm_prompt().map(|(_, msg)| msg),
         }
     }
@@ -1593,17 +1587,26 @@ impl App {
     pub fn deck_focused(&self) -> bool {
         self.layout.focused().is_some_and(|d| d.kind.is_object())
     }
-    pub fn detail_instrument(&self) -> Option<Id> {
+    pub fn detail_rack(&self) -> Option<RackRef> {
         match self.detail {
-            Detail::Instrument(id) => Some(id),
+            Detail::Rack(r) => Some(r),
             _ => None,
         }
     }
-    fn active_instrument(&self) -> Option<Id> {
+    pub fn detail_voice_rack_id(&self) -> Option<Id> {
+        match self.detail {
+            Detail::Rack(RackRef::Rack(id)) if self.rack(id).is_some_and(Rack::is_voice) => {
+                Some(id)
+            }
+            _ => None,
+        }
+    }
+    pub(crate) fn active_voice_rack_id(&self) -> Option<Id> {
         if self.deck_focused() {
-            self.detail_instrument().or(self.selected_instrument)
+            self.detail_voice_rack_id()
+                .or_else(|| self.selected_voice_rack_id())
         } else {
-            self.selected_instrument
+            self.selected_voice_rack_id()
         }
     }
     pub fn visible_nodes(&self) -> Vec<&Node> {
@@ -1625,8 +1628,17 @@ impl App {
     pub fn node(&self, id: Id) -> Option<&Node> {
         self.doc.project().nodes.iter().find(|n| n.id == id)
     }
-    pub fn instrument(&self, id: Id) -> Option<&InstrumentInstance> {
-        self.doc.project().instruments.iter().find(|p| p.id == id)
+    pub fn rack(&self, id: Id) -> Option<&Rack> {
+        self.doc.project().rack(id)
+    }
+    pub fn rack_ref(&self, rack: RackRef) -> Option<&Rack> {
+        self.doc.project().rack_ref(rack)
+    }
+    pub fn voice_rack(&self, id: Id) -> Option<&Rack> {
+        self.rack(id).filter(|r| r.is_voice())
+    }
+    pub fn voice_patch(&self, id: Id) -> Option<&RackPatch> {
+        self.rack(id).and_then(|r| r.voice.as_ref())
     }
     pub fn lane(&self, id: Id) -> Option<&Lane> {
         self.doc.project().lanes.iter().find(|p| p.id == id)
@@ -1700,8 +1712,8 @@ impl App {
     pub fn selected_lane_object(&self) -> Option<&Lane> {
         self.selected_lane.and_then(|id| self.lane(id))
     }
-    pub fn selected_instrument_object(&self) -> Option<&InstrumentInstance> {
-        self.selected_instrument.and_then(|id| self.instrument(id))
+    pub fn selected_rack_object(&self) -> Option<&Rack> {
+        self.rack_ref(self.selected_rack)
     }
     pub fn resolve_node(&self, id: Id, time: i64) -> Result<NodeValue> {
         self.doc.project().evaluate_node(id, time)
@@ -1774,12 +1786,14 @@ impl App {
         } else {
             Detail::None
         } {
-            Detail::Instrument(id) => format!(
-                "Instrument · {}",
-                self.instrument(id).map_or("missing", |x| x.name.as_str())
-            ),
+            Detail::Rack(r) => {
+                let label = match self.rack_ref(r) {
+                    Some(rk) => format!("{} · {}", rk.role.label(), rk.name),
+                    None => format!("{r}"),
+                };
+                label
+            }
             Detail::Effect(id) => format!("Device {id}"),
-            Detail::Channel(c) => format!("{}", c),
             Detail::Lane(id) => format!(
                 "Lane · {}",
                 self.lane(id).map_or("missing", |x| x.name.as_str())
@@ -1813,7 +1827,7 @@ impl App {
                 Workspace::Arrange => self
                     .selected_lane_object()
                     .map_or("No lane".into(), |l| l.name.clone()),
-                Workspace::Mixer => format!("{}", self.selected_channel),
+                Workspace::Mixer => format!("{}", self.selected_rack),
             },
         };
         let scope = match self.scope {

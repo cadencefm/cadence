@@ -226,10 +226,7 @@ impl Draft {
         }
     }
 
-    fn wrap_instrument<'a>(
-        &self,
-        project: &'a Project,
-    ) -> Option<&'a cadence_core::material::InstrumentInstance> {
+    fn wrap_rack<'a>(&self, project: &'a Project) -> Option<&'a cadence_core::mixer::Rack> {
         let (site, ..) = self.wrap.as_ref()?;
         let lane_id = match *site {
             ChainSite::Placement(pid) => project.block(pid, None).map(|b| b.lane),
@@ -237,43 +234,44 @@ impl Draft {
             ChainSite::Node(_) => None,
         }?;
         let lane = project.lane(lane_id)?;
-        project.instrument(lane.instrument)
+        project.voice_rack(lane.rack)
     }
 
     fn control_target_diagnostic(&self, project: &Project) -> Option<String> {
-        let inst = self.wrap_instrument(project)?;
+        let rack_obj = self.wrap_rack(project)?;
+        let patch = rack_obj.voice_patch()?;
         let raw = self.transform.control_target.trim();
         if raw.is_empty() {
             return Some(format!(
                 "Enter a pin or parameter name on {} (e.g. cutoff, resonance, Module.param)",
-                inst.name
+                rack_obj.name
             ));
         }
-        match resolve_control_for_rack(raw, &inst.rack) {
-            Ok(ip) => Some(format!(
+        match resolve_control_for_rack(raw, patch) {
+            Ok(vp) => Some(format!(
                 "Resolves on {} → {}",
-                inst.name,
-                crate::links_ui::format_instrument_param_short(project, inst.id, ip)
+                rack_obj.name,
+                crate::links_ui::format_voice_param_short(project, rack_obj.id, vp)
             )),
             Err(ControlResolveError::Ambiguous(matches)) => Some(format!(
                 "Ambiguous on {} ({}) — qualify as Module.param",
-                inst.name,
+                rack_obj.name,
                 matches.join(", ")
             )),
             Err(ControlResolveError::NotFound) => Some(format!(
                 "No match for '{raw}' on {} (ignored unless another lane's Rack matches)",
-                inst.name
+                rack_obj.name
             )),
         }
     }
 
     fn control_target_pins_hint(&self, project: &Project) -> Option<String> {
-        let inst = self.wrap_instrument(project)?;
-        let mut names: Vec<String> = inst
-            .rack
+        let rack_obj = self.wrap_rack(project)?;
+        let patch = rack_obj.voice_patch()?;
+        let mut names: Vec<String> = patch
             .panel_pins
             .iter()
-            .filter(|pin| inst.rack.supports_automatable_param(pin.target))
+            .filter(|pin| patch.supports_automatable_param(pin.target))
             .map(|pin| pin.display_label().to_string())
             .take(6)
             .collect();
@@ -284,7 +282,7 @@ impl Draft {
                     .map(|p| p.name().to_string()),
             );
         }
-        (!names.is_empty()).then(|| format!("{} pins: {}", inst.name, names.join(", ")))
+        (!names.is_empty()).then(|| format!("{} pins: {}", rack_obj.name, names.join(", ")))
     }
 
     fn field_value(&self, project: &Project, field: DraftField) -> String {

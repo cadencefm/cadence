@@ -4,7 +4,7 @@
 //! operations (`split`, `close`, `resize`, `dock`/`swap`, `pin`/`follow`, `presets`,
 //! and spatial directional focus) are verified independently of rendering.
 use cadence_core::material::Id;
-use cadence_core::mixer::ChannelRef;
+use cadence_core::mixer::RackRef;
 
 /// Minimum allowed fraction for either child of a split node.
 pub const MIN_SPLIT_RATIO: f32 = 0.08;
@@ -145,11 +145,10 @@ pub enum DeckKind {
     Graph,
     Midi,
     Macros,
-    Instrument,
+    Rack,
     Placement,
     Section,
     Lane,
-    Channel,
     Effect,
 }
 
@@ -158,7 +157,7 @@ impl DeckKind {
     pub const TILE_SWITCH_KINDS: [Self; 9] = [
         Self::Arrange,
         Self::Pattern,
-        Self::Instrument,
+        Self::Rack,
         Self::Mixer,
         Self::Graph,
         Self::Bank,
@@ -179,11 +178,10 @@ impl DeckKind {
             Self::Graph => "GRAPH",
             Self::Midi => "DEVICES",
             Self::Macros => "MACROS",
-            Self::Instrument => "RACK",
+            Self::Rack => "RACK",
             Self::Placement => "PLACEMENT",
             Self::Section => "SECTION",
             Self::Lane => "LANE",
-            Self::Channel => "CHANNEL",
             Self::Effect => "EFFECT",
         }
     }
@@ -201,11 +199,10 @@ impl DeckKind {
             Self::Graph => "Song Graph",
             Self::Midi => "Devices",
             Self::Macros => "Macros",
-            Self::Instrument => "Rack",
+            Self::Rack => "Rack",
             Self::Placement => "Placement",
             Self::Section => "Section",
             Self::Lane => "Lane",
-            Self::Channel => "Channel",
             Self::Effect => "Effect",
         }
     }
@@ -214,12 +211,7 @@ impl DeckKind {
     pub const fn is_object(self) -> bool {
         matches!(
             self,
-            Self::Instrument
-                | Self::Placement
-                | Self::Section
-                | Self::Lane
-                | Self::Channel
-                | Self::Effect
+            Self::Rack | Self::Placement | Self::Section | Self::Lane | Self::Effect
         )
     }
 
@@ -243,16 +235,11 @@ impl DeckKind {
 pub enum Target {
     Song,
     Node(Id),
-    Sample {
-        instrument: Id,
-        zone: u16,
-        module: u16,
-    },
-    Instrument(Id),
+    Sample { rack: Id, zone: u16, module: u16 },
+    Rack(RackRef),
     Placement(Id),
     Section(Id),
     Lane(Id),
-    Channel(ChannelRef),
     Effect(Id),
 }
 
@@ -1070,15 +1057,15 @@ impl Layout {
     }
 
     /// Swap the `--empty` placeholder `Bank` tile in `Compose` / `SoundDesign` to `Rack` once the
-    /// user creates their first Lane/Instrument, preserving `active_preset`.
-    pub fn promote_bank_placeholder_to_rack(&mut self, inst_id: Id) -> bool {
+    /// user creates their first Lane/Rack, preserving `active_preset`.
+    pub fn promote_bank_placeholder_to_rack(&mut self, rack_ref: RackRef) -> bool {
         if !matches!(
             self.active_preset,
             Some(WorkspacePreset::Compose | WorkspacePreset::SoundDesign)
         ) {
             return false;
         }
-        if self.find_kind(DeckKind::Instrument).is_some() {
+        if self.find_kind(DeckKind::Rack).is_some() {
             return false;
         }
         let Some(bank_tile) = self.visible().into_iter().find(|&id| {
@@ -1087,7 +1074,7 @@ impl Layout {
             return false;
         };
         if let Some(tile) = self.tile_mut(bank_tile) {
-            tile.deck = Deck::new(DeckKind::Instrument, Target::Instrument(inst_id));
+            tile.deck = Deck::new(DeckKind::Rack, Target::Rack(rack_ref));
             return true;
         }
         false
@@ -1396,7 +1383,7 @@ mod tests {
         Layout::from_preset(
             WorkspacePreset::Compose,
             Deck::new(DeckKind::Pattern, Target::Node(10)),
-            Some(Deck::new(DeckKind::Instrument, Target::Instrument(20))),
+            Some(Deck::new(DeckKind::Rack, Target::Rack(RackRef::Rack(20)))),
         )
     }
 
@@ -1408,7 +1395,7 @@ mod tests {
         let kinds: Vec<DeckKind> = layout.tiles().iter().map(|t| t.deck.kind).collect();
         assert_eq!(
             kinds,
-            vec![DeckKind::Arrange, DeckKind::Pattern, DeckKind::Instrument]
+            vec![DeckKind::Arrange, DeckKind::Pattern, DeckKind::Rack]
         );
         assert_eq!(layout.focused().map(|d| d.kind), Some(DeckKind::Arrange));
         assert!(layout.is_pinned(layout.focus()));
@@ -1451,12 +1438,15 @@ mod tests {
         // Unpinned Follow tiles retarget while pinned Pattern stays locked to Node(42).
         layout.retarget_unpinned(|t| match t.deck.kind {
             DeckKind::Pattern => Some(Target::Node(99)),
-            DeckKind::Instrument => Some(Target::Instrument(77)),
+            DeckKind::Rack => Some(Target::Rack(RackRef::Rack(77))),
             _ => None,
         });
         assert_eq!(layout.deck(pat_id).unwrap().target, Target::Node(42));
-        let rack_id = layout.find_kind(DeckKind::Instrument).unwrap();
-        assert_eq!(layout.deck(rack_id).unwrap().target, Target::Instrument(77));
+        let rack_id = layout.find_kind(DeckKind::Rack).unwrap();
+        assert_eq!(
+            layout.deck(rack_id).unwrap().target,
+            Target::Rack(RackRef::Rack(77))
+        );
     }
 
     #[test]
@@ -1464,7 +1454,7 @@ mod tests {
         let mut layout = compose_layout();
         let arr_id = layout.find_kind(DeckKind::Arrange).unwrap();
         let pat_id = layout.find_kind(DeckKind::Pattern).unwrap();
-        let rack_id = layout.find_kind(DeckKind::Instrument).unwrap();
+        let rack_id = layout.find_kind(DeckKind::Rack).unwrap();
 
         // Dock Rack to the Right of Arrange.
         assert!(layout.dock_tile(rack_id, arr_id, DropZone::Right));
@@ -1496,7 +1486,7 @@ mod tests {
         let mut layout = compose_layout();
         let arr_id = layout.find_kind(DeckKind::Arrange).unwrap();
         let pat_id = layout.find_kind(DeckKind::Pattern).unwrap();
-        let rack_id = layout.find_kind(DeckKind::Instrument).unwrap();
+        let rack_id = layout.find_kind(DeckKind::Rack).unwrap();
 
         assert_eq!(layout.focus(), arr_id);
         assert!(layout.move_focus(Direction::Down));
@@ -1514,7 +1504,7 @@ mod tests {
     #[test]
     fn close_tile_lifts_sibling_and_never_closes_last_tile() {
         let mut layout = compose_layout();
-        let rack_id = layout.find_kind(DeckKind::Instrument).unwrap();
+        let rack_id = layout.find_kind(DeckKind::Rack).unwrap();
         let pat_id = layout.find_kind(DeckKind::Pattern).unwrap();
         let arr_id = layout.find_kind(DeckKind::Arrange).unwrap();
 

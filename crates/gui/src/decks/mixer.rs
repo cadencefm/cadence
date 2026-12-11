@@ -12,8 +12,8 @@ use crate::widgets::primitives::{draw_dashed_polyline, draw_glass_top_sheen, eva
 use crate::widgets::studio::{GrMeter, MeterOrientation, StereoMeter};
 use cadence_app::view::{
     mixer_bank_capacity_for_width, mixer_bank_scroll_window, mixer_detail_scroll_window,
-    mixer_detail_visible_rows_for_height, MixerChannelView, MixerDeckView, MixerRole, MixerSlot,
-    UiModeKind, METER_SCALE_MARKS,
+    mixer_detail_visible_rows_for_height, MixerDeckView, MixerRackView, MixerRole, MixerSlot,
+    RackRef, UiModeKind, METER_SCALE_MARKS,
 };
 
 /// Minimum logical width of a single vertical mixer channel strip.
@@ -195,9 +195,9 @@ struct DetailRow {
     dimmed: bool,
 }
 
-fn build_detail_rows(ch: &MixerChannelView, theme: &Theme) -> Vec<DetailRow> {
-    let mut rows = Vec::with_capacity(ch.inserts.len() + ch.sends.len() + ch.ducks.len() + 1);
-    for (i, (fx_name, bypassed)) in ch.inserts.iter().enumerate() {
+fn build_detail_rows(ch: &MixerRackView, theme: &Theme) -> Vec<DetailRow> {
+    let mut rows = Vec::with_capacity(ch.chain.len() + ch.sends.len() + ch.ducks.len() + 1);
+    for (i, (fx_name, bypassed)) in ch.chain.iter().enumerate() {
         rows.push(DetailRow {
             slot: MixerSlot::Insert(i),
             tag: format!("FX {}", i + 1),
@@ -352,9 +352,9 @@ fn resolve_bank_window(
     bank_follow_selection: bool,
 ) -> (usize, usize, usize) {
     let bank_len = if layout.master_pinned {
-        view.channels.len().saturating_sub(1)
+        view.racks.len().saturating_sub(1)
     } else {
-        view.channels.len()
+        view.racks.len()
     };
     let selected_bank_idx = if !bank_follow_selection
         || (layout.master_pinned && view.selected_index >= bank_len)
@@ -393,20 +393,20 @@ pub fn draw_mixer_with_scroll(
     view: &MixerDeckView,
     bank_follow_selection: bool,
     detail_follow_selection: bool,
-    hovered_chip_scroll: Option<(cadence_app::view::ChannelRef, usize)>,
+    hovered_chip_scroll: Option<(RackRef, usize)>,
     focused: bool,
     mode: UiModeKind,
     theme: &Theme,
 ) {
     let est_inner_w = (area.w - crate::chrome::DECK_FRAME_INSET_X).max(0.0);
     let has_master = view
-        .channels
+        .racks
         .last()
         .is_some_and(|c| c.role == MixerRole::Master);
     let pre_layout = compute_strip_layout(
         0.0,
         est_inner_w,
-        view.channels.len(),
+        view.racks.len(),
         has_master,
         theme.ui_scale(),
     );
@@ -429,7 +429,7 @@ pub fn draw_mixer_with_scroll(
             )
         }
     } else {
-        format!("{} channels", view.channels.len())
+        format!("{} racks", view.racks.len())
     };
     let inner = draw_deck_frame(
         dl,
@@ -447,7 +447,7 @@ pub fn draw_mixer_with_scroll(
         return;
     }
     dl.with_clip(inner, |dl| {
-        let selected_ch = view.channels.get(view.selected_index);
+        let selected_ch = view.racks.get(view.selected_index);
         let visible_chip_rows = mixer_detail_visible_rows(inner.h);
         let telemetry_h = if inner.h >= 120.0 {
             CONSOLE_TELEMETRY_H
@@ -455,7 +455,7 @@ pub fn draw_mixer_with_scroll(
             0.0
         };
         let (strips_and_routing, telemetry_area) = inner.split_bottom(telemetry_h);
-        let show_routing_gutter = strips_and_routing.h >= 240.0 && view.channels.len() >= 2;
+        let show_routing_gutter = strips_and_routing.h >= 240.0 && view.racks.len() >= 2;
         let routing_h = if show_routing_gutter {
             theme.scale_px(30.0).clamp(24.0, 38.0)
         } else {
@@ -467,7 +467,7 @@ pub fn draw_mixer_with_scroll(
         let layout = compute_strip_layout(
             strips_area.x,
             strips_area.w,
-            view.channels.len(),
+            view.racks.len(),
             has_master,
             theme.ui_scale(),
         );
@@ -475,7 +475,7 @@ pub fn draw_mixer_with_scroll(
             resolve_bank_window(view, &layout, bank_follow_selection);
         let left_hidden = first;
         let right_hidden = bank_len.saturating_sub(first + shown_bank);
-        let mut visible_pins: Vec<(cadence_app::view::ChannelRef, f32, MixerRole, bool)> =
+        let mut visible_pins: Vec<(RackRef, f32, MixerRole, bool)> =
             Vec::with_capacity(shown_bank + usize::from(layout.master_pinned));
 
         if layout.bank_overflows {
@@ -488,7 +488,7 @@ pub fn draw_mixer_with_scroll(
             );
         }
 
-        for (slot, ch) in view.channels[..bank_len]
+        for (slot, ch) in view.racks[..bank_len]
             .iter()
             .skip(first)
             .take(shown_bank)
@@ -496,14 +496,14 @@ pub fn draw_mixer_with_scroll(
         {
             let x = layout.bank_x + slot as f32 * (layout.strip_w + STRIP_GAP);
             let rect = Rect::new(x, strips_area.y, layout.strip_w, strip_h);
-            visible_pins.push((ch.channel, rect.center()[0], ch.role, ch.selected));
+            visible_pins.push((ch.rack, rect.center()[0], ch.role, ch.selected));
             let active_slot = ch.selected.then_some(view.focused_slot);
             let chip_follow = ch.selected && detail_follow_selection;
             let chip_scroll = if ch.selected {
                 view.detail_scroll
             } else {
                 hovered_chip_scroll
-                    .filter(|(c, _)| *c == ch.channel)
+                    .filter(|(c, _)| *c == ch.rack)
                     .map_or(0, |(_, s)| s)
             };
             draw_strip(
@@ -530,7 +530,7 @@ pub fn draw_mixer_with_scroll(
         }
 
         if layout.master_pinned {
-            if let Some(master) = view.channels.last() {
+            if let Some(master) = view.racks.last() {
                 draw_master_divider(
                     dl,
                     layout.divider_x,
@@ -540,19 +540,14 @@ pub fn draw_mixer_with_scroll(
                     theme,
                 );
                 let mrect = Rect::new(layout.master_x, strips_area.y, layout.strip_w, strip_h);
-                visible_pins.push((
-                    master.channel,
-                    mrect.center()[0],
-                    master.role,
-                    master.selected,
-                ));
+                visible_pins.push((master.rack, mrect.center()[0], master.role, master.selected));
                 let active_slot = master.selected.then_some(view.focused_slot);
                 let chip_follow = master.selected && detail_follow_selection;
                 let chip_scroll = if master.selected {
                     view.detail_scroll
                 } else {
                     hovered_chip_scroll
-                        .filter(|(c, _)| *c == master.channel)
+                        .filter(|(c, _)| *c == master.rack)
                         .map_or(0, |(_, s)| s)
                 };
                 draw_strip(
@@ -618,8 +613,8 @@ enum RoutingLinkKind {
 
 #[derive(Clone, Copy)]
 struct RoutingLink {
-    src: cadence_app::view::ChannelRef,
-    dst: cadence_app::view::ChannelRef,
+    src: RackRef,
+    dst: RackRef,
     kind: RoutingLinkKind,
 }
 
@@ -634,7 +629,7 @@ fn draw_routing_gutter(
     dl: &mut DisplayList,
     area: Rect,
     view: &MixerDeckView,
-    visible_pins: &[(cadence_app::view::ChannelRef, f32, MixerRole, bool)],
+    visible_pins: &[(RackRef, f32, MixerRole, bool)],
     first: usize,
     (off_left_x, off_right_x): (f32, f32),
     theme: &Theme,
@@ -650,14 +645,14 @@ fn draw_routing_gutter(
         );
 
         let pin_y = area.y + 4.5;
-        let focus_ch = view.channels.get(view.selected_index).map(|c| c.channel);
-        let hover_ch = view.hovered_channel.filter(|&hc| Some(hc) != focus_ch);
+        let focus_ch = view.racks.get(view.selected_index).map(|c| c.rack);
+        let hover_ch = view.hovered_rack.filter(|&hc| Some(hc) != focus_ch);
 
-        let resolve_loc = |target: cadence_app::view::ChannelRef| -> Option<PinLoc> {
+        let resolve_loc = |target: RackRef| -> Option<PinLoc> {
             if let Some(&(_, x, _, _)) = visible_pins.iter().find(|(ch, _, _, _)| *ch == target) {
                 return Some(PinLoc::Visible(x));
             }
-            let idx = view.channels.iter().position(|c| c.channel == target)?;
+            let idx = view.racks.iter().position(|c| c.rack == target)?;
             if idx < first {
                 Some(PinLoc::OffLeft)
             } else {
@@ -666,31 +661,31 @@ fn draw_routing_gutter(
         };
 
         let mut links: Vec<RoutingLink> = Vec::new();
-        for ch in &view.channels {
+        for ch in &view.racks {
             if let Some(dst) = ch.output_target {
-                if dst != ch.channel {
+                if dst != ch.rack {
                     links.push(RoutingLink {
-                        src: ch.channel,
+                        src: ch.rack,
                         dst,
                         kind: RoutingLinkKind::Bus,
                     });
                 }
             }
             for (i, &(dst, amount)) in ch.send_targets.iter().enumerate() {
-                if amount > 0.005 && dst != ch.channel {
+                if amount > 0.005 && dst != ch.rack {
                     let controlled = ch.send_controlled.get(i).copied().unwrap_or(false);
                     links.push(RoutingLink {
-                        src: ch.channel,
+                        src: ch.rack,
                         dst,
                         kind: RoutingLinkKind::Send { amount, controlled },
                     });
                 }
             }
             for &src in &ch.duck_sources {
-                if src != ch.channel {
+                if src != ch.rack {
                     links.push(RoutingLink {
                         src,
-                        dst: ch.channel,
+                        dst: ch.rack,
                         kind: RoutingLinkKind::Duck,
                     });
                 }
@@ -859,10 +854,8 @@ fn draw_routing_gutter(
 
         // Pin socket terminals along top gutter edge for each visible strip.
         for &(ch, cx, role, selected) in visible_pins {
-            let is_bus_input = matches!(
-                role,
-                MixerRole::Group | MixerRole::Return | MixerRole::Master
-            );
+            let is_bus_input =
+                matches!(role, MixerRole::Bus | MixerRole::Return | MixerRole::Master);
             let connected_to_focus = focus_ch.is_some_and(|fc| {
                 links
                     .iter()
@@ -892,9 +885,9 @@ fn draw_routing_gutter(
                 dl.rounded(dot, pin_col, r);
             }
             let hit_rect = Rect::new(cx - 10.0, area.y, 20.0, 12.0);
-            let hit = if matches!(role, MixerRole::Audio | MixerRole::Group) {
+            let hit = if matches!(role, MixerRole::Voice | MixerRole::Bus) {
                 HitTarget::Mixer(MixerHit::DetailRow {
-                    channel: ch,
+                    rack: ch,
                     slot: MixerSlot::Output,
                 })
             } else {
@@ -909,7 +902,7 @@ fn draw_routing_gutter(
 fn draw_console_telemetry_bar(
     dl: &mut DisplayList,
     area: Rect,
-    ch: &MixerChannelView,
+    ch: &MixerRackView,
     focused_slot: MixerSlot,
     detail_follow_selection: bool,
     prev_detail_scroll: usize,
@@ -1007,7 +1000,7 @@ fn draw_console_telemetry_bar(
 fn draw_strip_chip_bay(
     dl: &mut DisplayList,
     bay: Rect,
-    ch: &MixerChannelView,
+    ch: &MixerRackView,
     rows: &[DetailRow],
     focused_slot: Option<MixerSlot>,
     chip_follow: bool,
@@ -1117,7 +1110,7 @@ fn draw_strip_chip_bay(
             dl.push_hit_rect(
                 cr,
                 HitTarget::Mixer(MixerHit::DetailRow {
-                    channel: ch.channel,
+                    rack: ch.rack,
                     slot: row.slot,
                 }),
             );
@@ -1148,7 +1141,7 @@ fn draw_strip_chip_bay(
         }
 
         if ch.selected
-            && ch.inserts.is_empty()
+            && ch.chain.is_empty()
             && ch.sends.is_empty()
             && ch.ducks.is_empty()
             && rows.len() < visible_rows
@@ -1157,7 +1150,7 @@ fn draw_strip_chip_bay(
             if hy + STRIP_CHIP_H <= bay.bottom() + 0.5 {
                 let hr = Rect::new(bay.x, hy, bay.w, STRIP_CHIP_H);
                 let hint = match ch.role {
-                    MixerRole::Audio | MixerRole::Group => "+ fx · snd",
+                    MixerRole::Voice | MixerRole::Bus => "+ fx · snd",
                     MixerRole::Return | MixerRole::Master => "+ fx · duck",
                 };
                 dl.text(
@@ -1176,8 +1169,8 @@ fn draw_strip_chip_bay(
 fn role_color(role: MixerRole, theme: &Theme) -> Color {
     match role {
         MixerRole::Master => theme.accent.focus,
-        MixerRole::Audio => theme.accent.routing,
-        MixerRole::Group => theme.accent.modulation,
+        MixerRole::Voice => theme.accent.routing,
+        MixerRole::Bus => theme.accent.modulation,
         MixerRole::Return => theme.accent.warning_key,
     }
 }
@@ -1186,7 +1179,7 @@ fn role_color(role: MixerRole, theme: &Theme) -> Color {
 fn draw_strip(
     dl: &mut DisplayList,
     rect: Rect,
-    ch: &MixerChannelView,
+    ch: &MixerRackView,
     deck_focused: bool,
     focused_slot: Option<MixerSlot>,
     chip_follow: bool,
@@ -1255,7 +1248,7 @@ fn draw_strip(
             }),
     );
     draw_glass_top_sheen(dl, rect, theme.radii.pill + 1.0, theme.glass.highlight);
-    dl.push_hit_rect(rect, HitTarget::Mixer(MixerHit::Strip(ch.channel)));
+    dl.push_hit_rect(rect, HitTarget::Mixer(MixerHit::Strip(ch.rack)));
 
     let inner = rect.inset(6.0, 5.0);
     if inner.h < 64.0 {
@@ -1447,10 +1440,10 @@ fn draw_strip(
         let fx = meter_x + stereo_meter_w + meter_to_fader;
         let gr_x = fx + fader_w + gr_gap;
 
-        // Dock live stereo phase correlation bar under Master / Group / Return bus meters when room allows.
+        // Dock live stereo phase correlation bar under Master / Bus / Return meters when room allows.
         let show_corr = matches!(
             ch.role,
-            MixerRole::Master | MixerRole::Group | MixerRole::Return
+            MixerRole::Master | MixerRole::Bus | MixerRole::Return
         ) && mf.h >= 76.0;
         // Align dB scale, StereoMeter inner bars, Fader track, and GrMeter onto one exact vertical span.
         let meter_span_h = if show_corr {
@@ -1644,7 +1637,7 @@ fn draw_strip(
                 (fader_hit_right - fader_hit_left).max(fader_w + 8.0),
                 cal_h,
             ),
-            HitTarget::Mixer(MixerHit::Fader(ch.channel)),
+            HitTarget::Mixer(MixerHit::Fader(ch.rack)),
         );
 
         // Studio vertical dynamics GrMeter (0..-24 dB) + peak-hold tick.
@@ -1834,7 +1827,7 @@ fn draw_strip(
             pan_track.w,
             pan_track.h + 8.0,
         ),
-        HitTarget::Mixer(MixerHit::Pan(ch.channel)),
+        HitTarget::Mixer(MixerHit::Pan(ch.rack)),
     );
 
     // M / S pills.
@@ -1846,7 +1839,7 @@ fn draw_strip(
             ch.muted,
             theme.accent.alert,
             0.35,
-            MixerHit::Mute(ch.channel),
+            MixerHit::Mute(ch.rack),
         ),
         (
             Rect::new(bottom.x + half_w + 4.0, bottom.y + 32.0, half_w, 20.0),
@@ -1854,7 +1847,7 @@ fn draw_strip(
             ch.solo,
             theme.accent.warning_key,
             0.30,
-            MixerHit::Solo(ch.channel),
+            MixerHit::Solo(ch.rack),
         ),
     ] {
         let (bg, border, fg) = if active {
@@ -1890,16 +1883,11 @@ fn draw_strip(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cadence_core::mixer::ChannelRef;
+    use cadence_core::mixer::RackRef;
 
-    fn sample_channel(
-        role: MixerRole,
-        inserts: usize,
-        sends: usize,
-        ducks: usize,
-    ) -> MixerChannelView {
-        MixerChannelView {
-            channel: ChannelRef::Channel(1),
+    fn sample_rack(role: MixerRole, chain_fx: usize, sends: usize, ducks: usize) -> MixerRackView {
+        MixerRackView {
+            rack: RackRef::Rack(1),
             index: 0,
             name: "Strip".into(),
             role,
@@ -1914,20 +1902,20 @@ mod tests {
             output_target: if role == MixerRole::Master {
                 None
             } else {
-                Some(ChannelRef::Master)
+                Some(RackRef::Master)
             },
             sends: (0..sends).map(|i| (format!("Ret{i}"), 0.25)).collect(),
             send_targets: (0..sends)
-                .map(|i| (ChannelRef::Channel((i + 10) as u64), 0.25))
+                .map(|i| (RackRef::Rack((i + 10) as u64), 0.25))
                 .collect(),
             send_addresses: (0..sends)
                 .map(|i| cadence_core::params::ParamAddress::Send {
-                    channel: ChannelRef::Channel(1),
+                    rack: RackRef::Rack(1),
                     target: (i + 10) as u64,
                 })
                 .collect(),
             send_controlled: vec![false; sends],
-            inserts: (0..inserts).map(|i| (format!("FX{i}"), i == 1)).collect(),
+            chain: (0..chain_fx).map(|i| (format!("FX{i}"), i == 1)).collect(),
             ducks: (0..ducks).map(|i| format!("Duck{i}")).collect(),
             duck_details: (0..ducks).map(|_| (0.6, 150.0, "Kick".into())).collect(),
             duck_sources: Vec::new(),
@@ -1953,25 +1941,25 @@ mod tests {
     #[test]
     fn detail_stack_omits_output_on_return_and_master_and_stacks_in_slot_order() {
         let theme = Theme::cadence_dark();
-        let ret = sample_channel(MixerRole::Return, 1, 0, 1);
+        let ret = sample_rack(MixerRole::Return, 1, 0, 1);
         let ret_rows = build_detail_rows(&ret, &theme);
         assert!(
             !ret_rows.iter().any(|r| r.slot == MixerSlot::Output),
-            "Return channel must omit OUT row from Mixer detail stack"
+            "Return rack must omit OUT row from Mixer detail stack"
         );
         assert_eq!(
             ret_rows.iter().map(|r| r.slot).collect::<Vec<_>>(),
             vec![MixerSlot::Insert(0), MixerSlot::Duck(0)]
         );
 
-        let master = sample_channel(MixerRole::Master, 1, 0, 0);
+        let master = sample_rack(MixerRole::Master, 1, 0, 0);
         let master_rows = build_detail_rows(&master, &theme);
         assert!(!master_rows.iter().any(|r| r.slot == MixerSlot::Output));
 
-        let audio = sample_channel(MixerRole::Audio, 2, 2, 1);
-        let audio_rows = build_detail_rows(&audio, &theme);
+        let voice = sample_rack(MixerRole::Voice, 2, 2, 1);
+        let voice_rows = build_detail_rows(&voice, &theme);
         assert_eq!(
-            audio_rows.iter().map(|r| r.slot).collect::<Vec<_>>(),
+            voice_rows.iter().map(|r| r.slot).collect::<Vec<_>>(),
             vec![
                 MixerSlot::Insert(0),
                 MixerSlot::Insert(1),
@@ -1983,11 +1971,11 @@ mod tests {
         );
 
         // Render with many rows to verify scrolling, vertical stacking order, and non-empty draw list.
-        let crowded = sample_channel(MixerRole::Audio, 6, 3, 2);
+        let crowded = sample_rack(MixerRole::Voice, 6, 3, 2);
         let view = MixerDeckView {
-            channels: vec![crowded],
+            racks: vec![crowded],
             selected_index: 0,
-            hovered_channel: None,
+            hovered_rack: None,
             focused_slot: MixerSlot::Duck(1),
             bank_scroll: 0,
             detail_scroll: 0,
@@ -2028,21 +2016,21 @@ mod tests {
     #[test]
     fn smooth_console_scrolling_pins_master_locks_strip_widths_and_keeps_detail_height_stable() {
         let theme = Theme::cadence_dark();
-        let make_console = |selected_idx: usize| -> Vec<MixerChannelView> {
-            let mut chs: Vec<MixerChannelView> = (0..13)
+        let make_console = |selected_idx: usize| -> Vec<MixerRackView> {
+            let mut chs: Vec<MixerRackView> = (0..13)
                 .map(|i| {
-                    // Alternate empty vs heavily loaded channels to prove detail height never shifts.
+                    // Alternate empty vs heavily loaded racks to prove detail height never shifts.
                     let (ins, snd, dck) = if i % 2 == 0 { (0, 0, 0) } else { (5, 2, 1) };
-                    let mut ch = sample_channel(MixerRole::Audio, ins, snd, dck);
-                    ch.channel = ChannelRef::Channel(i as u64 + 1);
+                    let mut ch = sample_rack(MixerRole::Voice, ins, snd, dck);
+                    ch.rack = RackRef::Rack(i as u64 + 1);
                     ch.index = i;
                     ch.name = format!("Ch{i:02}");
                     ch.selected = i == selected_idx;
                     ch
                 })
                 .collect();
-            let mut master = sample_channel(MixerRole::Master, 1, 0, 0);
-            master.channel = ChannelRef::Master;
+            let mut master = sample_rack(MixerRole::Master, 1, 0, 0);
+            master.rack = RackRef::Master;
             master.index = 13;
             master.name = "Master".into();
             master.selected = selected_idx == 13;
@@ -2060,9 +2048,9 @@ mod tests {
 
         // Render at scroll 0 (Ch00 selected): Ch00..Ch08 + Master visible, `>` rail shows 4 hidden strips!
         let view0 = MixerDeckView {
-            channels: make_console(0),
+            racks: make_console(0),
             selected_index: 0,
-            hovered_channel: None,
+            hovered_rack: None,
             focused_slot: MixerSlot::Fader,
             bank_scroll: 0,
             detail_scroll: 0,
@@ -2081,12 +2069,12 @@ mod tests {
         );
         assert!(texts0.contains(&">") && texts0.contains(&"4"));
 
-        // Render at scroll 2 (Ch05 selected — crowded channel with 9 detail rows):
+        // Render at scroll 2 (Ch05 selected — crowded rack with 9 detail rows):
         // Ch02..Ch10 + Master visible, `<` shows 2 hidden, `>` shows 2 hidden, and Master X/Y + detail divider Y stay IDENTICAL!
         let view2 = MixerDeckView {
-            channels: make_console(5),
+            racks: make_console(5),
             selected_index: 5,
-            hovered_channel: None,
+            hovered_rack: None,
             focused_slot: MixerSlot::Fader,
             bank_scroll: 2,
             detail_scroll: 0,
@@ -2132,10 +2120,10 @@ mod tests {
         assert!((master_rect(&dl0).w - master_rect(&dl2).w).abs() < 0.01);
         assert!(
             (detail_hdr_y(&dl0) - detail_hdr_y(&dl2)).abs() < 0.01,
-            "Detail stack height must remain locked across empty vs crowded channels"
+            "Detail stack height must remain locked across empty vs crowded racks"
         );
 
-        // 2. Small 4-channel project caps strips at MIXER_MAX_STRIP_W (112px) without ballooning.
+        // 2. Small 4-rack project caps strips at MIXER_MAX_STRIP_W (112px) without ballooning.
         let small = compute_strip_layout(0.0, 1060.0, 4, true, 1.0);
         assert!(small.master_pinned && !small.bank_overflows);
         assert!((small.strip_w - MIXER_MAX_STRIP_W).abs() < 0.01);
@@ -2153,11 +2141,11 @@ mod tests {
     #[test]
     fn narrow_strip_collapse_omits_scale_and_compact_height_collapses_detail_list() {
         let theme = Theme::cadence_dark();
-        let ch = sample_channel(MixerRole::Audio, 0, 0, 0);
+        let ch = sample_rack(MixerRole::Voice, 0, 0, 0);
         let view = MixerDeckView {
-            channels: vec![ch],
+            racks: vec![ch],
             selected_index: 0,
-            hovered_channel: None,
+            hovered_rack: None,
             focused_slot: MixerSlot::Fader,
             bank_scroll: 0,
             detail_scroll: 0,
@@ -2181,22 +2169,22 @@ mod tests {
 
         // 2. Narrow 4-strip bank (~88 px/strip) with GR bar collapses dB scale labels cleanly
         //    (`mf.w < core_w + 26.0` when GR column is shown).
-        let mut channels_4 = Vec::new();
+        let mut racks_4 = Vec::new();
         for i in 0..4 {
-            let mut c = sample_channel(MixerRole::Audio, 0, 0, 0);
-            c.channel = ChannelRef::Channel(i as u64 + 1);
+            let mut c = sample_rack(MixerRole::Voice, 0, 0, 0);
+            c.rack = RackRef::Rack(i as u64 + 1);
             c.index = i;
             c.name = format!("S{i}");
             c.selected = i == 0;
             c.gr_tag = Some("CMP");
             c.gr_db = 4.5;
             c.gr_hold_db = 6.0;
-            channels_4.push(c);
+            racks_4.push(c);
         }
         let view_narrow = MixerDeckView {
-            channels: channels_4,
+            racks: racks_4,
             selected_index: 0,
-            hovered_channel: None,
+            hovered_rack: None,
             focused_slot: MixerSlot::Fader,
             bank_scroll: 0,
             detail_scroll: 0,
@@ -2244,60 +2232,60 @@ mod tests {
 
     #[test]
     fn hot_vs_master_clip_badges_and_effective_gain_pan_ghost_needles() {
-        use cadence_core::runtime::ChannelMeter;
+        use cadence_core::runtime::RackMeter;
 
         let theme = Theme::cadence_dark();
-        let mut hot_audio = sample_channel(MixerRole::Audio, 0, 0, 0);
-        hot_audio.name = "Bass".into();
-        hot_audio.selected = true;
-        hot_audio.gain = 1.0;
-        hot_audio.effective_gain = Some(0.5);
-        hot_audio.effective_gain_meter_norm = Some(cadence_core::dsp::lin_to_meter_norm(0.5));
-        hot_audio.effective_gain_db = Some("-6.0".into());
-        hot_audio.automated_gain_scale = Some(0.5);
-        hot_audio.pan = -0.25;
-        hot_audio.pan_label = "L25".into();
-        hot_audio.effective_pan = Some(0.65);
-        hot_audio.effective_pan_label = Some("R65".into());
-        hot_audio.meter = Some(ChannelMeter {
-            channel: ChannelRef::Channel(1),
+        let mut hot_voice = sample_rack(MixerRole::Voice, 0, 0, 0);
+        hot_voice.name = "Bass".into();
+        hot_voice.selected = true;
+        hot_voice.gain = 1.0;
+        hot_voice.effective_gain = Some(0.5);
+        hot_voice.effective_gain_meter_norm = Some(cadence_core::dsp::lin_to_meter_norm(0.5));
+        hot_voice.effective_gain_db = Some("-6.0".into());
+        hot_voice.automated_gain_scale = Some(0.5);
+        hot_voice.pan = -0.25;
+        hot_voice.pan_label = "L25".into();
+        hot_voice.effective_pan = Some(0.65);
+        hot_voice.effective_pan_label = Some("R65".into());
+        hot_voice.meter = Some(RackMeter {
+            rack: RackRef::Rack(1),
             input_peak: [1.35, 1.25],
             input_peak_hold: [1.45, 1.38],
             output_peak: [1.20, 1.15],
             output_peak_hold: [1.42, 1.32],
             hot: true,
             clipped: false,
-            ..ChannelMeter::default()
+            ..RackMeter::default()
         });
-        hot_audio.meter_norms = hot_audio
+        hot_voice.meter_norms = hot_voice
             .meter
             .as_ref()
-            .map(cadence_app::view::StereoMeterNorms::from_channel_meter);
+            .map(cadence_app::view::StereoMeterNorms::from_rack_meter);
 
-        let mut clipped_master = sample_channel(MixerRole::Master, 0, 0, 0);
-        clipped_master.channel = ChannelRef::Master;
+        let mut clipped_master = sample_rack(MixerRole::Master, 0, 0, 0);
+        clipped_master.rack = RackRef::Master;
         clipped_master.index = 1;
         clipped_master.name = "Master".into();
         clipped_master.selected = false;
-        clipped_master.meter = Some(ChannelMeter {
-            channel: ChannelRef::Master,
+        clipped_master.meter = Some(RackMeter {
+            rack: RackRef::Master,
             input_peak: [1.30, 1.28],
             input_peak_hold: [1.40, 1.35],
             output_peak: [1.25, 1.22],
             output_peak_hold: [1.32, 1.29],
             hot: true,
             clipped: true,
-            ..ChannelMeter::default()
+            ..RackMeter::default()
         });
         clipped_master.meter_norms = clipped_master
             .meter
             .as_ref()
-            .map(cadence_app::view::StereoMeterNorms::from_channel_meter);
+            .map(cadence_app::view::StereoMeterNorms::from_rack_meter);
 
         let view = MixerDeckView {
-            channels: vec![hot_audio, clipped_master],
+            racks: vec![hot_voice, clipped_master],
             selected_index: 0,
-            hovered_channel: None,
+            hovered_rack: None,
             focused_slot: MixerSlot::Fader,
             bank_scroll: 0,
             detail_scroll: 0,
@@ -2315,8 +2303,8 @@ mod tests {
         );
         assert_eq!(dl.current_clip(), dl.viewport);
 
-        // Hot internal audio bus renders `CH` + `HOT` badge (never `!CLIP`), while Master renders `MST` + `!CLIP`.
-        assert!(dl.base.texts.iter().any(|t| t.text == "CH"));
+        // Hot internal Voice Rack renders `VOX` + `HOT` badge (never `!CLIP`), while Master renders `MST` + `!CLIP`.
+        assert!(dl.base.texts.iter().any(|t| t.text == "VOX"));
         assert!(dl
             .base
             .texts

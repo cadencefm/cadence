@@ -42,7 +42,7 @@ pub enum FocusedEntityAnchor {
     RackZonePill(usize),
     EffectControlRow(usize),
     MixerSlot {
-        channel: cadence_core::mixer::ChannelRef,
+        rack: cadence_core::mixer::RackRef,
         slot: crate::MixerSlot,
     },
     SampleSliceOrToolbar {
@@ -727,7 +727,7 @@ impl App {
                         Some(t) => format!("Saves live take ({} bars · {} changes) as portable .take.jsonl", t.bars(), t.events.len()),
                         None => "No live take recorded yet · press T for Transport Pie to arm take recording, or load a .take.jsonl in Open/Import.".into(),
                     },
-                    _ => format!("Active project: \"{}\" · {} bars @ {:.1} BPM · {} instruments", self.doc.project().title, self.doc.project().bars, self.doc.project().bpm, self.doc.project().instruments.len()),
+                    _ => format!("Active project: \"{}\" · {} bars @ {:.1} BPM · {} racks", self.doc.project().title, self.doc.project().bars, self.doc.project().bpm, self.doc.project().racks.len()),
                 };
                 (rows, preview)
             }
@@ -755,20 +755,19 @@ impl App {
                         None => "Active Take (no take recorded yet)".into(),
                     },
                 };
-                let audio_ch_count = self
+                let voice_rack_count = self
                     .doc
                     .project()
-                    .mixer
-                    .channels
+                    .racks
                     .iter()
-                    .filter(|c| c.kind == cadence_core::mixer::ChannelKind::Audio)
+                    .filter(|r| r.is_voice())
                     .count();
                 let dest_detail = match hub.export_mode {
                     crate::ExportMode::MasterWav => {
                         "16-bit PCM stereo WAV · Click to edit path · F Finder Save".into()
                     }
                     crate::ExportMode::MasterAndStems => format!(
-                        "Writes 00-Master.wav + {audio_ch_count} isolated Audio stems · F pick folder"
+                        "Writes 00-Master.wav + {voice_rack_count} isolated Voice Rack stems · F pick folder"
                     ),
                 };
                 let rows = vec![
@@ -831,7 +830,7 @@ impl App {
                         label: match hub.export_mode {
                             crate::ExportMode::MasterWav => "▶ Render Stereo WAV Now".into(),
                             crate::ExportMode::MasterAndStems => {
-                                format!("▶ Render Master + {audio_ch_count} Stems Now")
+                                format!("▶ Render Master + {voice_rack_count} Stems Now")
                             }
                         },
                         value: "Enter".into(),
@@ -919,20 +918,20 @@ impl App {
                             .and_then(|v| self.normalized_for_native(*address, v));
                         let (base_norm, effective_norm, value_label, is_dynamic) = if *disabled {
                             (0.0, 0.0, "Empty".into(), false)
-                        } else if let ParamAddress::Channel {
-                            channel,
-                            param: cadence_core::mixer::ChannelParam::Gain,
+                        } else if let ParamAddress::Out {
+                            rack,
+                            param: cadence_core::mixer::OutParam::Gain,
                         } = *address
                         {
                             let base_gain = self.read_param_native(*address).unwrap_or(1.0);
-                            let base_n = cadence_core::mixer::ChannelParam::Gain
+                            let base_n = cadence_core::mixer::OutParam::Gain
                                 .normalize(base_gain)
                                 .clamp(0.0, 1.0);
-                            let (eff_gain, _scale, dynamic) = self
-                                .evaluate_effective_channel_gain_at(channel, base_gain, query_time);
+                            let (eff_gain, _scale, dynamic) =
+                                self.evaluate_effective_rack_gain_at(rack, base_gain, query_time);
                             (
                                 base_n,
-                                cadence_core::mixer::ChannelParam::Gain
+                                cadence_core::mixer::OutParam::Gain
                                     .normalize(eff_gain)
                                     .clamp(0.0, 1.0),
                                 cadence_core::dsp::format_gain_db(eff_gain),
@@ -1084,7 +1083,7 @@ impl App {
 
     fn focused_entity_anchor(&self, target: &crate::RadialTarget) -> Option<FocusedEntityAnchor> {
         use crate::commands::NormalScope;
-        use crate::{Detail, RackTab, RadialTarget};
+        use crate::{RackTab, RadialTarget};
         use cadence_core::macros::MAX_PROJECT_MACROS;
 
         let scope = self.normal_scope();
@@ -1127,7 +1126,7 @@ impl App {
                 })
             }
             RadialTarget::RackModule {
-                instrument_id,
+                rack_id,
                 zone_id,
                 module_id,
             } => {
@@ -1137,37 +1136,37 @@ impl App {
                     })
                 } else {
                     let pill_idx = self
-                        .instrument(*instrument_id)
-                        .and_then(|inst| inst.rack.zone(*zone_id).map(|z| (&inst.rack, z)))
-                        .map_or(self.rack_ui.panel_slot, |(rack, zone)| {
-                            let pills = crate::rack::rack_panel_pills(rack, zone);
+                        .voice_patch(*rack_id)
+                        .and_then(|patch| patch.zone(*zone_id).map(|z| (patch, z)))
+                        .map_or(self.rack_ui.panel_slot, |(patch, zone)| {
+                            let pills = crate::rack::rack_panel_pills(patch, zone);
                             self.rack_ui.panel_slot.min(pills.len().saturating_sub(1))
                         });
                     Some(FocusedEntityAnchor::RackModulePill(pill_idx))
                 }
             }
-            RadialTarget::RackZone { instrument_id, .. } => {
+            RadialTarget::RackZone { rack_id, .. } => {
                 let z_idx = self
-                    .instrument(*instrument_id)
-                    .map_or(0, |inst| self.active_zone_index(&inst.rack));
+                    .voice_patch(*rack_id)
+                    .map_or(0, |patch| self.active_zone_index(patch));
                 Some(FocusedEntityAnchor::RackZonePill(z_idx))
             }
             RadialTarget::Effect { .. } => match scope {
                 NormalScope::Mixer => Some(FocusedEntityAnchor::MixerSlot {
-                    channel: self.selected_channel,
+                    rack: self.selected_rack,
                     slot: self.view_state.mixer_slot,
                 }),
-                NormalScope::DetailChannel => {
-                    Some(FocusedEntityAnchor::ObjectControlRow(self.control_cursor))
+                NormalScope::DetailRackBus => {
+                    Some(FocusedEntityAnchor::RackControlRow(self.control_cursor))
                 }
                 _ => Some(FocusedEntityAnchor::EffectControlRow(self.control_cursor)),
             },
-            RadialTarget::MixerChannel { channel } => match scope {
-                NormalScope::DetailChannel => {
-                    Some(FocusedEntityAnchor::ObjectControlRow(self.control_cursor))
+            RadialTarget::MixerRack { rack } => match scope {
+                NormalScope::DetailRackBus => {
+                    Some(FocusedEntityAnchor::RackControlRow(self.control_cursor))
                 }
                 _ => Some(FocusedEntityAnchor::MixerSlot {
-                    channel: *channel,
+                    rack: *rack,
                     slot: self.view_state.mixer_slot,
                 }),
             },
@@ -1205,19 +1204,21 @@ impl App {
             }
             RadialTarget::FocusedParam { .. } => match scope {
                 NormalScope::Mixer => Some(FocusedEntityAnchor::MixerSlot {
-                    channel: self.selected_channel,
+                    rack: self.selected_rack,
                     slot: self.view_state.mixer_slot,
                 }),
-                NormalScope::DetailInstrumentPanel | NormalScope::DetailInstrumentZones => {
+                NormalScope::DetailRackPanel
+                | NormalScope::DetailRackZones
+                | NormalScope::DetailRackBus => {
                     Some(FocusedEntityAnchor::RackControlRow(self.control_cursor))
                 }
-                NormalScope::DetailInstrumentPatchbay => self
+                NormalScope::DetailRackPatchbay => self
                     .rack_ui
                     .patchbay_cable_id
                     .map(|cable_id| FocusedEntityAnchor::RackPatchbayCable { cable_id })
                     .or_else(|| {
-                        if let Detail::Instrument(inst_id) = self.detail {
-                            self.active_rack_zone(inst_id)
+                        if let Some(rack_id) = self.detail_voice_rack_id() {
+                            self.active_rack_zone(rack_id)
                                 .and_then(|z| self.focused_patchbay_module_in(z))
                                 .map(|module_id| FocusedEntityAnchor::RackPatchbayNode {
                                     module_id,
@@ -1229,9 +1230,7 @@ impl App {
                 NormalScope::DetailEffect | NormalScope::DetailFilterEffect => {
                     Some(FocusedEntityAnchor::EffectControlRow(self.control_cursor))
                 }
-                NormalScope::DetailChannel
-                | NormalScope::DetailLane
-                | NormalScope::DetailPlacement => {
+                NormalScope::DetailLane | NormalScope::DetailPlacement => {
                     Some(FocusedEntityAnchor::ObjectControlRow(self.control_cursor))
                 }
                 NormalScope::Sample => Some(FocusedEntityAnchor::SampleSliceOrToolbar {
@@ -1259,6 +1258,7 @@ impl App {
             },
             RadialTarget::TileLens { .. }
             | RadialTarget::AddTile
+            | RadialTarget::AddRackEffect { .. }
             | RadialTarget::BranchPattern { .. }
             | RadialTarget::MaterialNode { .. }
             | RadialTarget::NewMaterial { .. } => None,

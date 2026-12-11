@@ -7,7 +7,7 @@ impl App {
     pub(crate) fn focused_effect_for_reorder(&self) -> Option<Id> {
         match self.detail {
             Detail::Effect(id) => Some(id),
-            Detail::Channel(_) => self
+            Detail::Rack(_) => self
                 .control_descriptors()
                 .get(self.control_cursor)
                 .and_then(|c| match c.target {
@@ -35,7 +35,7 @@ impl App {
             };
         }
         if self.deck_focused() {
-            if let Detail::Instrument(id) = self.detail {
+            if let Some(id) = self.detail_voice_rack_id() {
                 if self.rack_ui.tab == RackTab::Patchbay {
                     return self.reset_patchbay_cable(id);
                 }
@@ -45,18 +45,18 @@ impl App {
         if self.mixer_canvas_focused() {
             self.clamp_mixer_slot();
             return match self.view_state.mixer_slot {
-                MixerSlot::Fader => self.reset_param_default(ParamAddress::Channel {
-                    channel: self.selected_channel,
-                    param: ChannelParam::Gain,
+                MixerSlot::Fader => self.reset_param_default(ParamAddress::Out {
+                    rack: self.selected_rack,
+                    param: OutParam::Gain,
                 }),
-                MixerSlot::Pan => self.reset_param_default(ParamAddress::Channel {
-                    channel: self.selected_channel,
-                    param: ChannelParam::Pan,
+                MixerSlot::Pan => self.reset_param_default(ParamAddress::Out {
+                    rack: self.selected_rack,
+                    param: OutParam::Pan,
                 }),
                 MixerSlot::Send(idx) => {
-                    if let Some((ch, target)) = self.mixer_focused_send(idx) {
+                    if let Some((rack_id, target)) = self.mixer_focused_send(idx) {
                         self.reset_param_default(ParamAddress::Send {
-                            channel: ChannelRef::Channel(ch),
+                            rack: RackRef::Rack(rack_id),
                             target,
                         })
                     } else {

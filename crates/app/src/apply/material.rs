@@ -363,11 +363,11 @@ impl App {
         self.commit(vec![Edit::SetVariationStep { node, step, events }], label)
     }
 
-    pub(super) fn apply_create_lane(&mut self, name: String, instrument: Id) -> Result<Outcome> {
+    pub(super) fn apply_create_lane(&mut self, name: String, rack: Id) -> Result<Outcome> {
         let clean = crate::drafts::form::validate_printable_name("Lane", &name, 120)?;
         ensure!(
-            self.instrument(instrument).is_some(),
-            "Instrument {instrument} is missing"
+            self.voice_rack(rack).is_some(),
+            "Voice Rack {rack} is missing"
         );
         let id = self.doc.fresh_ids(1)?[0];
         let out = self.commit(
@@ -375,7 +375,7 @@ impl App {
                 lane: Lane {
                     id,
                     name: clean.clone(),
-                    instrument,
+                    rack,
                     voice: VoiceSlots::default(),
                     launch: Vec::new(),
                     placements: Vec::new(),
@@ -392,16 +392,16 @@ impl App {
     pub(super) fn apply_update_lane(
         &mut self,
         lane_id: Id,
-        instrument: Option<Id>,
+        rack: Option<Id>,
         voice: Option<VoiceSlots>,
     ) -> Result<Outcome> {
         let mut lane = self.lane(lane_id).context("Lane missing")?.clone();
-        if instrument.is_none() && voice.is_none() {
+        if rack.is_none() && voice.is_none() {
             return Ok(Outcome::default());
         }
-        if let Some(iid) = instrument {
-            ensure!(self.instrument(iid).is_some(), "Instrument missing");
-            lane.instrument = iid;
+        if let Some(rid) = rack {
+            ensure!(self.voice_rack(rid).is_some(), "Voice Rack missing");
+            lane.rack = rid;
         }
         if let Some(next_voice) = voice {
             validate_voice_slots(&next_voice)?;
@@ -491,10 +491,10 @@ impl App {
         } = spec;
         ensure!(start_step >= 0, "Song placement start_step must be >= 0");
         validate_voice_slots(&voice)?;
-        let new_rack = match &sound {
+        let new_voice = match &sound {
             PlacedSound::New(choice) => Some(self.materialize_sound_choice(choice, false)?),
-            PlacedSound::Instrument(id) => {
-                ensure!(self.instrument(*id).is_some(), "Instrument {id} is missing");
+            PlacedSound::Rack(id) => {
+                ensure!(self.voice_rack(*id).is_some(), "Voice Rack {id} is missing");
                 None
             }
         };
@@ -503,14 +503,14 @@ impl App {
             .checked_sub(start_step as u32)
             .context("Placement starts beyond the song")?;
         let duration_steps = duration_steps.unwrap_or(remaining);
-        let (node_id, lane_id, placement_id, instrument, new_channel) = match &sound {
-            PlacedSound::Instrument(id) => {
+        let (node_id, lane_id, rack_id, placement_id) = match &sound {
+            PlacedSound::Rack(id) => {
                 let ids = self.doc.fresh_ids(3)?;
-                (ids[0], ids[1], ids[2], *id, None)
+                (ids[0], ids[1], *id, ids[2])
             }
             PlacedSound::New(_) => {
-                let ids = self.doc.fresh_ids(5)?;
-                (ids[0], ids[1], ids[4], ids[2], Some(ids[3]))
+                let ids = self.doc.fresh_ids(4)?;
+                (ids[0], ids[1], ids[2], ids[3])
             }
         };
         // Inline unnamed 1-pointer Notes node owned by the new placement (spec §3.1).
@@ -523,17 +523,18 @@ impl App {
                 },
             ),
         }];
-        if let (Some(rack), Some(channel)) = (new_rack, new_channel) {
-            edits.push(Edit::CreateChannel {
-                channel: Channel::new(channel, ChannelKind::Audio, name.clone()),
-            });
-            edits.push(Edit::CreateInstrument {
-                instrument: InstrumentInstance {
-                    id: instrument,
-                    name: format!("{name} sound"),
-                    rack,
-                    channel,
-                },
+        if let Some(voice_patch) = new_voice {
+            let rack_name = crate::unique_name_in(
+                &name,
+                self.doc
+                    .project()
+                    .racks
+                    .iter()
+                    .map(|r| r.name.as_str())
+                    .chain(std::iter::once("Master")),
+            );
+            edits.push(Edit::CreateRack {
+                rack: Rack::voice(rack_id, rack_name, voice_patch),
             });
         }
         edits.extend([
@@ -541,7 +542,7 @@ impl App {
                 lane: Lane {
                     id: lane_id,
                     name: name.clone(),
-                    instrument,
+                    rack: rack_id,
                     voice,
                     launch: Vec::new(),
                     placements: Vec::new(),
@@ -562,12 +563,12 @@ impl App {
                 },
             },
         ]);
-        // A lane on an instrument that other lanes play goes directly below the last of them.
+        // A lane on a Voice Rack that other lanes play goes directly below the last of them.
         let project = self.doc.project();
         if let Some(last) = project
             .lanes
             .iter()
-            .rposition(|other| project.lane_plays(other, instrument))
+            .rposition(|other| project.lane_plays(other, rack_id))
         {
             edits.push(Edit::ReorderLane {
                 lane: lane_id,
@@ -1905,7 +1906,7 @@ impl App {
         &mut self,
         name: String,
         source_lane: Id,
-        target: ChannelRef,
+        target: RackRef,
         depth: f32,
         recovery_ms: f32,
     ) -> Result<Outcome> {
@@ -1921,7 +1922,7 @@ impl App {
                     recovery_ms,
                 },
             }],
-            "Created duck; channel trim remains independent".into(),
+            "Created duck; Rack out gain remains independent".into(),
         )
     }
 
@@ -1943,61 +1944,37 @@ impl App {
             lane: target.clone(),
         }];
 
-        // When a lane owns a dedicated single-lane instrument (and audio channel) still carrying
-        // its auto-generated default name (`"Track 1 Synth"` / `"Track 1"`), rename them in sync
-        // in the same atomic commit so Rack, Mixer, and Arrange stay coherent.
+        // When a lane owns a dedicated single-lane Voice Rack still carrying its auto-generated
+        // default name (`"Track 1 Synth"` / `"Track 1"`), rename it in sync in the same atomic
+        // commit so Rack, Mixer, and Arrange stay coherent.
         let single_lane_owner = project
             .lanes
             .iter()
-            .filter(|l| l.instrument == target.instrument)
+            .filter(|l| l.rack == target.rack)
             .count()
             == 1;
         if single_lane_owner {
-            if let Some(inst) = project.instrument(target.instrument) {
+            if let Some(rack) = project.voice_rack(target.rack) {
                 let default_synth_name = format!("{old_name} Synth");
-                let synced_inst_name = if inst.name.eq_ignore_ascii_case(&default_synth_name) {
+                let synced_rack_name = if rack.name.eq_ignore_ascii_case(&default_synth_name) {
                     Some(format!("{clean} Synth"))
-                } else if inst.name.eq_ignore_ascii_case(&old_name) {
+                } else if rack.name.eq_ignore_ascii_case(&old_name) {
                     Some(clean.clone())
                 } else {
                     None
                 };
-                if let Some(new_inst_name) = synced_inst_name {
-                    let collides = project
-                        .instruments
-                        .iter()
-                        .any(|i| i.id != inst.id && i.name.eq_ignore_ascii_case(&new_inst_name));
-                    if !collides {
-                        edits.push(Edit::UpdateInstrumentMeta {
-                            id: inst.id,
-                            name: Some(new_inst_name),
-                            channel: None,
+                if let Some(new_rack_name) = synced_rack_name {
+                    let collides = new_rack_name.eq_ignore_ascii_case("Master")
+                        || project.racks.iter().any(|r| {
+                            r.id != rack.id && r.name.eq_ignore_ascii_case(&new_rack_name)
                         });
-                    }
-                }
-                let single_inst_ch_owner = project
-                    .instruments
-                    .iter()
-                    .filter(|i| i.channel == inst.channel)
-                    .count()
-                    == 1;
-                if single_inst_ch_owner && !clean.eq_ignore_ascii_case("Master") {
-                    if let Some(ch) = project.channel(inst.channel) {
-                        if ch.kind == ChannelKind::Audio
-                            && ch.name.eq_ignore_ascii_case(&old_name)
-                            && !project
-                                .mixer
-                                .channels
-                                .iter()
-                                .any(|c| c.id != ch.id && c.name.eq_ignore_ascii_case(&clean))
-                        {
-                            edits.push(Edit::UpdateChannelMeta {
-                                id: ch.id,
-                                name: Some(clean.clone()),
-                                output: None,
-                                sends: None,
-                            });
-                        }
+                    if !collides {
+                        edits.push(Edit::UpdateRackMeta {
+                            id: rack.id,
+                            name: Some(new_rack_name),
+                            output: None,
+                            sends: None,
+                        });
                     }
                 }
             }
@@ -2141,7 +2118,7 @@ impl App {
                 edits.push(Edit::PutInstance { instance: updated });
             }
         }
-        for dev in project.mixer.all_inserts() {
+        for dev in project.all_effects() {
             if let cadence_core::mixer::EffectKind::Filter(mut patch) = dev.kind {
                 if patch
                     .env_node_id
@@ -2307,7 +2284,7 @@ impl App {
         duck_id: Id,
         name: Option<String>,
         source_lane: Option<Id>,
-        target: Option<ChannelRef>,
+        target: Option<RackRef>,
         depth: Option<f32>,
         recovery_ms: Option<f32>,
     ) -> Result<Outcome> {
@@ -2334,9 +2311,9 @@ impl App {
             ensure!(self.lane(sl).is_some(), "Lane missing");
             duck.source_lane = sl;
         }
-        if let Some(ch) = target {
-            ensure!(self.strip(ch).is_some(), "Channel missing");
-            duck.target = ch;
+        if let Some(r) = target {
+            ensure!(self.rack_ref(r).is_some(), "Rack missing");
+            duck.target = r;
         }
         if let Some(d) = depth {
             duck.depth = d;
@@ -2491,8 +2468,7 @@ fn collect_node_delete_impact(project: &Project, root_id: Id) -> NodeDeleteImpac
             .filter(|i| i.conductor.harmony.is_some_and(|h| visited.contains(&h)))
             .count();
     let filters = project
-        .mixer
-        .all_inserts()
+        .all_effects()
         .filter(|dev| {
             matches!(
                 dev.kind,

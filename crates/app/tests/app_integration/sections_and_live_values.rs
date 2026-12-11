@@ -9,7 +9,7 @@ use cadence_core::material::{
     ConductorSlots, ContextMode, Edit, Item, Key, NodeBody, PhaseMode, Placement, TransformOp,
     ValuePoint, ValueUnit, VoiceSlots,
 };
-use cadence_core::mixer::{ChannelParam, ChannelRef};
+use cadence_core::mixer::{OutParam, RackRef, RackRole};
 use cadence_core::music::{pitch_midi, NoteEvent};
 use cadence_core::params::{
     ConductorSlotParam, InstrumentParam, NodeParam, ParamAddress, ValueMode, VoiceSlotParam,
@@ -29,31 +29,30 @@ fn context_modes_follow_own_and_instance_plus_section_tempo_feel_and_values() {
     .unwrap();
     app.apply(Action::SetBars { bars: 12 }).unwrap();
 
-    // Two lanes playing a degree-1 note on every bar (step 0 of a 16-step Notes node).
-    app.apply(Action::CreateInstrument {
+    // Three lanes playing a degree-1 note on every bar (step 0 of a 16-step Notes node).
+    app.apply(Action::CreateRack {
         name: "Keys".into(),
-        sound: SoundChoice::Template(RackTemplate::Synth),
-        channel: None,
+        role: RackRole::Voice,
+        sound: Some(SoundChoice::Template(RackTemplate::Synth)),
     })
     .unwrap();
-    let inst_id = app.project().instruments[0].id;
-    let ch_id = app.project().instruments[0].channel;
+    let rack_id = app.project().voice_racks().next().unwrap().id;
 
     app.apply(Action::CreateLane {
         name: "FollowLane".into(),
-        instrument: inst_id,
+        rack: rack_id,
     })
     .unwrap();
     let follow_lane = app.project().lanes[0].id;
     app.apply(Action::CreateLane {
         name: "OwnLane".into(),
-        instrument: inst_id,
+        rack: rack_id,
     })
     .unwrap();
     let own_lane = app.project().lanes[1].id;
     app.apply(Action::CreateLane {
         name: "AnchorLane".into(),
-        instrument: inst_id,
+        rack: rack_id,
     })
     .unwrap();
     let anchor_lane = app.project().lanes[2].id;
@@ -163,11 +162,11 @@ fn context_modes_follow_own_and_instance_plus_section_tempo_feel_and_values() {
     })
     .unwrap();
 
-    // 4. `SetSectionValue` pins channel gain across all instances of SecA,
+    // 4. `SetSectionValue` pins rack output gain across all instances of SecA,
     //    while `SetInstanceValue` overrides ONLY inst_a2.
-    let gain_addr = ParamAddress::Channel {
-        channel: ChannelRef::Channel(ch_id),
-        param: ChannelParam::Gain,
+    let gain_addr = ParamAddress::Out {
+        rack: RackRef::Rack(rack_id),
+        param: OutParam::Gain,
     };
     app.apply(Action::SetSectionValue {
         section: sec_a,
@@ -239,22 +238,22 @@ fn context_modes_follow_own_and_instance_plus_section_tempo_feel_and_values() {
     assert!((compiled.bpm_at(64) - 120.0).abs() < 1e-6);
     assert!((compiled.bpm_at(128) - 160.0).abs() < 1e-6);
 
-    // Section values vs instance values on Channel Gain lane:
+    // Section values vs instance values on Rack Output Gain lane:
     let gain_lane = compiled
         .mixer
         .automations
         .iter()
         .find(|l| {
             l.target
-                == cadence_core::mixer::MixerParamTarget::Channel {
-                    channel: ChannelRef::Channel(ch_id),
-                    param: ChannelParam::Gain,
+                == cadence_core::mixer::MixerParamTarget::Out {
+                    rack: RackRef::Rack(rack_id),
+                    param: OutParam::Gain,
                 }
         })
-        .expect("compiled channel gain automation lane from section/instance values");
-    let norm_40 = ChannelParam::Gain.normalize(0.40);
-    let norm_90 = ChannelParam::Gain.normalize(0.90);
-    let norm_song = ChannelParam::Gain.normalize(app.channel(ch_id).unwrap().strip.gain);
+        .expect("compiled rack gain automation lane from section/instance values");
+    let norm_40 = OutParam::Gain.normalize(0.40);
+    let norm_90 = OutParam::Gain.normalize(0.90);
+    let norm_song = OutParam::Gain.normalize(app.rack(rack_id).unwrap().out.gain);
     let gain_at = |auto: &cadence_core::mixer::MixerAutomation, step: u32| {
         auto.points
             .iter()
@@ -280,9 +279,9 @@ fn context_modes_follow_own_and_instance_plus_section_tempo_feel_and_values() {
         .iter()
         .find(|l| {
             l.target
-                == cadence_core::mixer::MixerParamTarget::Channel {
-                    channel: ChannelRef::Channel(ch_id),
-                    param: ChannelParam::Gain,
+                == cadence_core::mixer::MixerParamTarget::Out {
+                    rack: RackRef::Rack(rack_id),
+                    param: OutParam::Gain,
                 }
         })
         .unwrap();
@@ -294,22 +293,22 @@ fn context_modes_follow_own_and_instance_plus_section_tempo_feel_and_values() {
 fn from_here_rewrites_song_section_and_instance_sheets_and_undoes_atomically() {
     let mut app = empty_app();
     app.apply(Action::SetBars { bars: 12 }).unwrap();
-    app.apply(Action::CreateInstrument {
+    app.apply(Action::CreateRack {
         name: "Synth".into(),
-        sound: SoundChoice::Template(RackTemplate::Synth),
-        channel: None,
+        role: RackRole::Voice,
+        sound: Some(SoundChoice::Template(RackTemplate::Synth)),
     })
     .unwrap();
-    let inst_id = app.project().instruments[0].id;
+    let rack_id = app.project().voice_racks().next().unwrap().id;
     app.apply(Action::CreateLane {
         name: "SongLane".into(),
-        instrument: inst_id,
+        rack: rack_id,
     })
     .unwrap();
     let song_lane = app.project().lanes[0].id;
     app.apply(Action::CreateLane {
         name: "SecLane".into(),
-        instrument: inst_id,
+        rack: rack_id,
     })
     .unwrap();
     let sec_lane = app.project().lanes[1].id;
@@ -479,14 +478,14 @@ fn live_values_on_sound_and_score_addresses_keep_breakpoint_flatten_and_keep_all
     let mut app = demo_app();
 
     // Prepare a Sound address (Synth Cutoff) + Score addresses (Node Transpose, Lane Dynamics, Song Tempo).
-    let inst_id = app.project().instruments[0].id;
+    let rack_id = app.project().voice_racks().next().unwrap().id;
     let cutoff_param = InstrumentParam::parse_for_rack(
         "cutoff",
-        &app.project().instrument(inst_id).unwrap().rack,
+        app.project().voice_patch(rack_id).unwrap(),
         true,
     )
     .unwrap();
-    let cutoff_addr = ParamAddress::from_instrument(inst_id, cutoff_param);
+    let cutoff_addr = ParamAddress::from_voice(rack_id, cutoff_param);
 
     // Add a Transpose stage onto lane 0's first placement so we have a `ParamAddress::Node`.
     let pl0_id = app.project().lanes[0].placements[0].id;
@@ -655,9 +654,8 @@ fn live_values_on_sound_and_score_addresses_keep_breakpoint_flatten_and_keep_all
     );
     let written_cutoff_norm = app
         .project()
-        .instrument(inst_id)
+        .voice_patch(rack_id)
         .unwrap()
-        .rack
         .read_param_normalized(cutoff_param, 0)
         .unwrap();
     assert!((written_cutoff_norm - 0.60).abs() < 1e-3);
@@ -742,16 +740,16 @@ fn live_values_on_sound_and_score_addresses_keep_breakpoint_flatten_and_keep_all
 #[test]
 fn section_jump_preserves_focused_pattern_deck_node_and_chain_rows_show_side_inputs() {
     let mut app = empty_app();
-    app.apply(Action::CreateInstrument {
+    app.apply(Action::CreateRack {
         name: "LeadSynth".into(),
-        sound: SoundChoice::Template(RackTemplate::Synth),
-        channel: None,
+        role: RackRole::Voice,
+        sound: Some(SoundChoice::Template(RackTemplate::Synth)),
     })
     .unwrap();
-    let inst_id = app.project().instruments[0].id;
+    let rack_id = app.project().voice_racks().next().unwrap().id;
     app.apply(Action::CreateLane {
         name: "Lead".into(),
-        instrument: inst_id,
+        rack: rack_id,
     })
     .unwrap();
     let lane_id = app.project().lanes[0].id;
@@ -914,10 +912,10 @@ fn section_jump_preserves_focused_pattern_deck_node_and_chain_rows_show_side_inp
     app.set_status("Stale status");
     app.open_lane(lane_id).unwrap();
     let lane_name = app.lane(lane_id).unwrap().name.clone();
-    let inst_name = app.instrument(inst_id).unwrap().name.clone();
+    let rack_name = app.rack(rack_id).unwrap().name.clone();
     assert!(
-        app.status().contains(&lane_name) && app.status().contains(&inst_name),
-        "open_lane must report lane and instrument in status, got: {}",
+        app.status().contains(&lane_name) && app.status().contains(&rack_name),
+        "open_lane must report lane and rack in status, got: {}",
         app.status()
     );
 }

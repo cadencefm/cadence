@@ -225,8 +225,7 @@ impl App {
                 "node": self.selected_node,
                 "lane": self.selected_lane,
                 "placement": self.selected_placement,
-                "instrument": self.selected_instrument,
-                "channel": self.selected_channel,
+                "rack": self.selected_rack,
                 "scope": self.scope,
                 "deck": {
                     "target": self.detail,
@@ -264,7 +263,7 @@ impl App {
             "message": self.status,
             "dirty": self.dirty(),
             "ready": self.ready(),
-            "channel_meters": serde_json::json!([]),
+            "rack_meters": serde_json::json!([]),
             "effect_meters": serde_json::json!([]),
         });
         if let Some(insp) = inspection {

@@ -1,16 +1,12 @@
-//! GPU Unified Eurorack Modular Instrument Deck (`Rack`):
-//! - Header + mode tabs (`Panel | Patchbay | Zones`), active zone badge, and channel output badge.
-//! - `Panel`: scrollable horizontal module pill strip (`Quick` pins + zone modules) + dedicated
-//!   live GPU visualizers for all 12 `ModuleVisualView` variants (`PinnedOverview`, `Vco`,
-//!   `Sampler`, `Noise`, `Env`, `Lfo`, `Filter`, `Vca`, `Drive`, `LoFi`, `Resonator`, `Out`) + control list.
-//! - `Patchbay`: multi-column Eurorack node-and-cable graph delegated strictly to
-//!   [`crate::decks::cable_graph`] (SPOT) with semantic cable colors, inline attenuverter pills,
-//!   ASCII `"z-1"` dashed feedback cables, selected-cable halo, and footer selection summary.
-//! - `Zones`: scrollable horizontal Zone pill strip + 2D Key × Velocity map with 1:1 chromatic
-//!   piano strip + live dry oscilloscope + zone/voice/rack control list.
+//! GPU Unified Sound Rack Lens (`Voice`, `Bus`, `Return`, and `Master`):
+//! - Voice Racks: Header + mode tabs (`Panel | Patchbay | Zones`), active zone badge, live GPU
+//!   visualizers for all 12 `ModuleVisualView` variants, Eurorack Patchbay, and 2D Zone Map.
+//! - Bus / Return / Master Racks: Signal routing bar (incoming sources → output), interactive
+//!   stereo FX chain bay, live stereo/GR meter card, and terminal `Out` strip rotary pods.
 //!
 //! Zero duplicated DSP math (all curves pre-sampled via `cadence_core::dsp::*` in `cadence-app`),
 //! zero hardcoded RGBA outside `theme.rs`, and strictly balanced clips via `DisplayList::with_clip`.
+mod bus;
 pub(crate) mod cards;
 mod panel;
 mod patchbay;
@@ -30,34 +26,34 @@ use crate::hit::{HitTarget, RackHit};
 use crate::theme::{Color, Theme};
 use crate::widgets::draw_param_pill_strip;
 use cadence_app::view::{
-    InstrumentDeckView, InstrumentVisualView, ModuleKindTag, RackDeckView, RackTab, UiModeKind,
+    ModuleKindTag, RackLensView, RackLensVisualView, RackRole, RackTab, UiModeKind, VoiceRackView,
 };
 
 #[cfg(test)]
-pub(crate) fn draw_instrument(
+pub(crate) fn draw_rack(
     dl: &mut DisplayList,
     area: Rect,
-    view: &InstrumentDeckView,
+    view: &RackLensView,
     focused: bool,
     mode: UiModeKind,
     theme: &Theme,
 ) {
-    draw_instrument_with_zoom(dl, area, view, 1.0, 1.0, focused, mode, theme);
+    draw_rack_with_zoom(dl, area, view, 1.0, 1.0, focused, mode, theme);
 }
 
 #[cfg(test)]
 #[allow(clippy::too_many_arguments)]
-pub fn draw_instrument_with_zoom(
+pub fn draw_rack_with_zoom(
     dl: &mut DisplayList,
     area: Rect,
-    view: &InstrumentDeckView,
+    view: &RackLensView,
     patchbay_zoom_h: f32,
     patchbay_zoom_v: f32,
     focused: bool,
     mode: UiModeKind,
     theme: &Theme,
 ) {
-    draw_instrument_with_zoom_and_scroll(
+    draw_rack_with_zoom_and_scroll(
         dl,
         area,
         view,
@@ -73,10 +69,10 @@ pub fn draw_instrument_with_zoom(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn draw_instrument_with_zoom_and_scroll(
+pub fn draw_rack_with_zoom_and_scroll(
     dl: &mut DisplayList,
     area: Rect,
-    view: &InstrumentDeckView,
+    view: &RackLensView,
     patchbay_zoom_h: f32,
     patchbay_zoom_v: f32,
     patchbay_col_scroll: Option<usize>,
@@ -98,19 +94,24 @@ pub fn draw_instrument_with_zoom_and_scroll(
     };
     let is_patchbay = matches!(
         &view.visual,
-        InstrumentVisualView::Rack(r) if r.active_tab == RackTab::Patchbay
+        RackLensVisualView::Voice(r) if r.active_tab == RackTab::Patchbay
     );
     let zoom_tag = if is_patchbay && ((zh - 1.0).abs() > 0.02 || (zv - 1.0).abs() > 0.02) {
         format!("  ·  H {:.0}% V {:.0}%", zh * 100.0, zv * 100.0)
     } else {
         String::new()
     };
-    let badge = if view.channel_name.is_empty() {
+    let badge = if view.output_label.is_empty() {
         (!zoom_tag.is_empty()).then(|| zoom_tag.trim().to_string())
     } else {
-        Some(format!("→ {}{zoom_tag}", view.channel_name))
+        Some(format!("→ {}{zoom_tag}", view.output_label))
     };
-    let title = format!("RACK  ·  {}", view.name);
+    let title = match view.role {
+        RackRole::Voice => format!("RACK  ·  {}", view.name),
+        RackRole::Bus => format!("BUS RACK  ·  {}", view.name),
+        RackRole::Return => format!("RETURN RACK  ·  {}", view.name),
+        RackRole::Master => "MASTER RACK".to_string(),
+    };
     let inner = draw_deck_frame(
         dl,
         area,
@@ -127,12 +128,12 @@ pub fn draw_instrument_with_zoom_and_scroll(
         return;
     }
     dl.with_clip(inner, |dl| match &view.visual {
-        InstrumentVisualView::Rack(rack) => {
-            draw_rack_deck(
+        RackLensVisualView::Voice(voice) => {
+            draw_voice_rack_deck(
                 dl,
                 inner,
                 view,
-                rack,
+                voice,
                 zh,
                 zv,
                 patchbay_col_scroll,
@@ -143,7 +144,10 @@ pub fn draw_instrument_with_zoom_and_scroll(
                 theme,
             );
         }
-        InstrumentVisualView::Missing => {
+        RackLensVisualView::Bus(bus_view) => {
+            bus::draw_bus_rack_deck(dl, inner, view, bus_view, focused, mode, theme);
+        }
+        RackLensVisualView::Missing => {
             draw_param_pill_strip(
                 dl,
                 inner,
@@ -159,11 +163,11 @@ pub fn draw_instrument_with_zoom_and_scroll(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_rack_deck(
+fn draw_voice_rack_deck(
     dl: &mut DisplayList,
     area: Rect,
-    view: &InstrumentDeckView,
-    rack: &RackDeckView,
+    view: &RackLensView,
+    rack: &VoiceRackView,
     patchbay_zoom_h: f32,
     patchbay_zoom_v: f32,
     patchbay_col_scroll: Option<usize>,
@@ -218,7 +222,7 @@ fn draw_rack_deck(
 fn draw_rack_mode_bar(
     dl: &mut DisplayList,
     bar: Rect,
-    rack: &RackDeckView,
+    rack: &VoiceRackView,
     focused: bool,
     mode: UiModeKind,
     theme: &Theme,

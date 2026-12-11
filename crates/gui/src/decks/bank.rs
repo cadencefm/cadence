@@ -910,11 +910,11 @@ fn draw_lane_row_header(
                 if lane.total_launches == 1 { "" } else { "s" }
             )
         };
-        let sub = if !lane.instrument_name.is_empty()
-            && lane.instrument_name != "?"
-            && !lane.instrument_name.eq_ignore_ascii_case(&lane.lane_name)
+        let sub = if !lane.rack_name.is_empty()
+            && lane.rack_name != "?"
+            && !lane.rack_name.eq_ignore_ascii_case(&lane.lane_name)
         {
-            format!("{} · {count_str}", lane.instrument_name)
+            format!("{} · {count_str}", lane.rack_name)
         } else {
             count_str
         };
@@ -1597,8 +1597,8 @@ mod tests {
         BankLaneGroup {
             lane_id: id,
             lane_name: name.into(),
-            instrument_id: id,
-            instrument_name: name.into(),
+            rack_id: id,
+            rack_name: name.into(),
             key_char: Some(key),
             muted: false,
             solo: false,

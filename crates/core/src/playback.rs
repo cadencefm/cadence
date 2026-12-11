@@ -354,7 +354,7 @@ pub fn pattern_playback_live(
                             }
                         }
                     }
-                    for dev in project.all_inserts() {
+                    for dev in project.all_effects() {
                         if let EffectKind::Filter(patch) = dev.kind {
                             if let Some(env_pat) = patch.env_node_id {
                                 if roots.contains(&env_pat) {
@@ -614,49 +614,51 @@ mod tests {
         let val_node = project.nodes[6].id;
         let mut next_id = project.max_id() + 1;
         let targets: Vec<(Id, InstrumentParam)> = project
-            .instruments
-            .iter()
-            .flat_map(|inst| {
-                let inst_id = inst.id;
-                inst.rack.zones.iter().flat_map(move |z| {
-                    let z_id = z.id;
-                    let mod_targets = z.modules.iter().flat_map(move |m| {
-                        let m_id = m.id;
-                        m.kind
-                            .tag()
-                            .params()
-                            .iter()
-                            .copied()
-                            .filter(|p| p.is_automatable())
-                            .map(move |param| {
-                                (
-                                    inst_id,
-                                    InstrumentParam::Module {
-                                        zone: z_id,
-                                        module: m_id,
-                                        param,
-                                    },
-                                )
-                            })
-                    });
-                    let cable_targets = z.cables.iter().map(move |c| {
-                        (
-                            inst_id,
-                            InstrumentParam::Cable {
-                                zone: z_id,
-                                cable: c.id,
-                            },
-                        )
-                    });
-                    mod_targets.chain(cable_targets)
-                })
+            .voice_racks()
+            .flat_map(|rack| {
+                let rack_id = rack.id;
+                rack.voice
+                    .iter()
+                    .flat_map(move |voice| voice.zones.iter())
+                    .flat_map(move |z| {
+                        let z_id = z.id;
+                        let mod_targets = z.modules.iter().flat_map(move |m| {
+                            let m_id = m.id;
+                            m.kind
+                                .tag()
+                                .params()
+                                .iter()
+                                .copied()
+                                .filter(|p| p.is_automatable())
+                                .map(move |param| {
+                                    (
+                                        rack_id,
+                                        InstrumentParam::Module {
+                                            zone: z_id,
+                                            module: m_id,
+                                            param,
+                                        },
+                                    )
+                                })
+                        });
+                        let cable_targets = z.cables.iter().map(move |c| {
+                            (
+                                rack_id,
+                                InstrumentParam::Cable {
+                                    zone: z_id,
+                                    cable: c.id,
+                                },
+                            )
+                        });
+                        mod_targets.chain(cable_targets)
+                    })
             })
             .collect();
-        for (inst_id, parameter) in targets {
+        for (rack_id, parameter) in targets {
             if project.modulations.len() >= 40 {
                 break;
             }
-            let target = ParamAddress::from_instrument(inst_id, parameter);
+            let target = ParamAddress::from_voice(rack_id, parameter);
             if project.modulations.iter().any(|m| m.target == target) {
                 continue;
             }
@@ -858,14 +860,14 @@ mod tests {
         if let EffectKind::Filter(ref mut fp) = ch_filter.kind {
             fp.env_node_id = Some(base_rhythm_id);
         }
-        project.mixer.channels[0].inserts.push(ch_filter);
+        project.racks[0].chain.push(ch_filter);
 
         let master_filter_id = next_id;
         let mut master_filter = EffectDevice::filter(master_filter_id);
         if let EffectKind::Filter(ref mut fp) = master_filter.kind {
             fp.env_node_id = Some(fast_rhythm_id);
         }
-        project.mixer.master.inserts.push(master_filter);
+        project.master.chain.push(master_filter);
         project.validate().unwrap();
 
         // Mute all lanes to verify Filter envelope clock follows song time independently of lanes.

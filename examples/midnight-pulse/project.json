@@ -551,11 +551,368 @@
       }
     }
   ],
-  "instruments": [
+  "lanes": [
+    {
+      "id": 5,
+      "name": "Kick",
+      "launch": [
+        {
+          "node": 1,
+          "phase": "song"
+        }
+      ],
+      "placements": [
+        {
+          "id": 6,
+          "node": 1,
+          "start_step": 0,
+          "length_steps": 128,
+          "phase": "song"
+        }
+      ],
+      "rack": 3
+    },
+    {
+      "id": 9,
+      "name": "Hats",
+      "launch": [
+        {
+          "node": 7,
+          "phase": "song"
+        }
+      ],
+      "placements": [
+        {
+          "id": 10,
+          "node": 7,
+          "start_step": 0,
+          "length_steps": 128,
+          "phase": "song"
+        }
+      ],
+      "rack": 3
+    },
+    {
+      "id": 13,
+      "name": "Clap",
+      "launch": [
+        {
+          "node": 11,
+          "phase": "song"
+        }
+      ],
+      "placements": [
+        {
+          "id": 14,
+          "node": 11,
+          "start_step": 0,
+          "length_steps": 128,
+          "phase": "song"
+        }
+      ],
+      "rack": 3
+    },
+    {
+      "id": 19,
+      "name": "Bass",
+      "voice": {
+        "transpose": -24
+      },
+      "launch": [
+        {
+          "node": 15,
+          "phase": "song"
+        }
+      ],
+      "placements": [
+        {
+          "id": 20,
+          "node": 15,
+          "start_step": 0,
+          "length_steps": 128,
+          "phase": "song"
+        }
+      ],
+      "rack": 17
+    },
+    {
+      "id": 26,
+      "name": "Lead",
+      "launch": [
+        {
+          "node": 31,
+          "phase": "song"
+        }
+      ],
+      "placements": [
+        {
+          "id": 27,
+          "node": 31,
+          "start_step": 0,
+          "length_steps": 128,
+          "phase": "song"
+        }
+      ],
+      "rack": 24
+    },
+    {
+      "id": 59,
+      "name": "Pad",
+      "launch": [
+        {
+          "node": 55,
+          "phase": "song"
+        }
+      ],
+      "rack": 57
+    }
+  ],
+  "sections": [
+    {
+      "id": 36,
+      "name": "Verse",
+      "length_steps": 128
+    },
+    {
+      "id": 38,
+      "name": "Chorus",
+      "length_steps": 128,
+      "conductor": {
+        "harmony": 35
+      },
+      "items": [
+        {
+          "kind": "play",
+          "lane": 5,
+          "placement": {
+            "id": 47,
+            "node": 1,
+            "start_step": 0,
+            "length_steps": 128,
+            "phase": "section",
+            "context": {
+              "mode": "own"
+            }
+          }
+        },
+        {
+          "kind": "play",
+          "lane": 9,
+          "placement": {
+            "id": 48,
+            "node": 7,
+            "start_step": 0,
+            "length_steps": 128,
+            "phase": "section",
+            "context": {
+              "mode": "own"
+            }
+          }
+        },
+        {
+          "kind": "play",
+          "lane": 13,
+          "placement": {
+            "id": 49,
+            "node": 11,
+            "start_step": 0,
+            "length_steps": 128,
+            "phase": "section",
+            "context": {
+              "mode": "own"
+            }
+          }
+        },
+        {
+          "kind": "play",
+          "lane": 19,
+          "placement": {
+            "id": 50,
+            "node": 15,
+            "start_step": 0,
+            "length_steps": 128,
+            "phase": "section",
+            "context": {
+              "mode": "own"
+            }
+          }
+        },
+        {
+          "kind": "play",
+          "lane": 26,
+          "placement": {
+            "id": 51,
+            "node": 31,
+            "start_step": -4,
+            "length_steps": 132,
+            "phase": "section",
+            "offset_steps": 128,
+            "context": {
+              "mode": "own"
+            }
+          }
+        },
+        {
+          "kind": "play",
+          "lane": 59,
+          "placement": {
+            "id": 63,
+            "node": 55,
+            "start_step": 0,
+            "length_steps": 128,
+            "phase": "section",
+            "context": {
+              "mode": "own"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": 64,
+      "name": "Break",
+      "length_steps": 128,
+      "items": [
+        {
+          "kind": "play",
+          "lane": 59,
+          "placement": {
+            "id": 67,
+            "node": 55,
+            "start_step": 0,
+            "length_steps": 128,
+            "phase": "section",
+            "context": {
+              "mode": "own"
+            }
+          }
+        },
+        {
+          "kind": "play",
+          "lane": 19,
+          "placement": {
+            "id": 69,
+            "node": 15,
+            "start_step": 0,
+            "length_steps": 128,
+            "phase": "section",
+            "context": {
+              "mode": "own"
+            }
+          }
+        },
+        {
+          "kind": "play",
+          "lane": 13,
+          "placement": {
+            "id": 71,
+            "node": 11,
+            "start_step": 0,
+            "length_steps": 128,
+            "phase": "section",
+            "context": {
+              "mode": "own"
+            }
+          }
+        },
+        {
+          "kind": "play",
+          "lane": 9,
+          "placement": {
+            "id": 73,
+            "node": 7,
+            "start_step": 0,
+            "length_steps": 128,
+            "phase": "section",
+            "context": {
+              "mode": "own"
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "instances": [
+    {
+      "id": 37,
+      "section": 36,
+      "start_step": 0,
+      "overrides": [
+        {
+          "kind": "silence",
+          "id": 46,
+          "lane": 26,
+          "start_step": 0,
+          "length_steps": 128
+        }
+      ]
+    },
+    {
+      "id": 39,
+      "section": 38,
+      "start_step": 128
+    },
+    {
+      "id": 65,
+      "section": 64,
+      "start_step": 256
+    },
+    {
+      "id": 74,
+      "section": 38,
+      "start_step": 384
+    }
+  ],
+  "ducks": [
+    {
+      "id": 30,
+      "name": "Kick Duck",
+      "source_lane": 5,
+      "target": {
+        "kind": "rack",
+        "id": 17
+      },
+      "depth": 0.5,
+      "recovery_ms": 160.0
+    }
+  ],
+  "modulations": [
+    {
+      "id": 83,
+      "name": "Pad sound Rack Cutoff",
+      "target": {
+        "kind": "rack",
+        "rack": 57,
+        "param": "cutoff"
+      },
+      "node": 82
+    }
+  ],
+  "macros": [
+    {
+      "index": 0,
+      "name": "Acid Sweep",
+      "value": 0.55,
+      "bindings": [
+        {
+          "target": {
+            "kind": "rack",
+            "rack": 17,
+            "param": "cutoff"
+          },
+          "min": 0.0,
+          "max": 1.0
+        }
+      ]
+    }
+  ],
+  "end": "loop",
+  "racks": [
     {
       "id": 3,
-      "name": "Kick sound",
-      "rack": {
+      "name": "Kick",
+      "role": "voice",
+      "voice": {
         "kit_name": "TR-909 Synth",
         "zones": [
           {
@@ -3436,12 +3793,16 @@
           }
         ]
       },
-      "channel": 2
+      "out": {
+        "gain": 1.0,
+        "pan": 0.0
+      }
     },
     {
       "id": 17,
-      "name": "Bass sound",
-      "rack": {
+      "name": "Bass",
+      "role": "voice",
+      "voice": {
         "zones": [
           {
             "id": 1,
@@ -3708,12 +4069,16 @@
           }
         ]
       },
-      "channel": 16
+      "out": {
+        "gain": 1.0,
+        "pan": 0.0
+      }
     },
     {
       "id": 24,
-      "name": "Lead sound",
-      "rack": {
+      "name": "Lead",
+      "role": "voice",
+      "voice": {
         "zones": [
           {
             "id": 1,
@@ -4047,12 +4412,65 @@
           }
         ]
       },
-      "channel": 23
+      "out": {
+        "gain": 0.70794576,
+        "pan": 0.0,
+        "sends": [
+          {
+            "target": 52,
+            "amount": 0.3
+          }
+        ]
+      },
+      "chain": [
+        {
+          "id": 29,
+          "name": "Delay",
+          "bypassed": false,
+          "kind": {
+            "type": "delay",
+            "patch": {
+              "mode": "ping_pong",
+              "steps": 3.0,
+              "feedback": 0.3,
+              "mix": 0.3
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": 52,
+      "name": "Hall",
+      "role": "return",
+      "out": {
+        "gain": 1.0,
+        "pan": 0.0
+      },
+      "chain": [
+        {
+          "id": 53,
+          "name": "Reverb",
+          "bypassed": false,
+          "kind": {
+            "type": "reverb",
+            "patch": {
+              "size": 0.72,
+              "decay_seconds": 3.6,
+              "damping_hz": 6000.0,
+              "predelay_ms": 12.0,
+              "mix": 1.0,
+              "width": 0.8
+            }
+          }
+        }
+      ]
     },
     {
       "id": 57,
-      "name": "Pad sound",
-      "rack": {
+      "name": "Pad",
+      "role": "voice",
+      "voice": {
         "zones": [
           {
             "id": 1,
@@ -4354,450 +4772,9 @@
           }
         ]
       },
-      "channel": 56
-    }
-  ],
-  "lanes": [
-    {
-      "id": 5,
-      "name": "Kick",
-      "instrument": 3,
-      "launch": [
-        {
-          "node": 1,
-          "phase": "song"
-        }
-      ],
-      "placements": [
-        {
-          "id": 6,
-          "node": 1,
-          "start_step": 0,
-          "length_steps": 128,
-          "phase": "song"
-        }
-      ]
-    },
-    {
-      "id": 9,
-      "name": "Hats",
-      "instrument": 3,
-      "launch": [
-        {
-          "node": 7,
-          "phase": "song"
-        }
-      ],
-      "placements": [
-        {
-          "id": 10,
-          "node": 7,
-          "start_step": 0,
-          "length_steps": 128,
-          "phase": "song"
-        }
-      ]
-    },
-    {
-      "id": 13,
-      "name": "Clap",
-      "instrument": 3,
-      "launch": [
-        {
-          "node": 11,
-          "phase": "song"
-        }
-      ],
-      "placements": [
-        {
-          "id": 14,
-          "node": 11,
-          "start_step": 0,
-          "length_steps": 128,
-          "phase": "song"
-        }
-      ]
-    },
-    {
-      "id": 19,
-      "name": "Bass",
-      "instrument": 17,
-      "voice": {
-        "transpose": -24
-      },
-      "launch": [
-        {
-          "node": 15,
-          "phase": "song"
-        }
-      ],
-      "placements": [
-        {
-          "id": 20,
-          "node": 15,
-          "start_step": 0,
-          "length_steps": 128,
-          "phase": "song"
-        }
-      ]
-    },
-    {
-      "id": 26,
-      "name": "Lead",
-      "instrument": 24,
-      "launch": [
-        {
-          "node": 31,
-          "phase": "song"
-        }
-      ],
-      "placements": [
-        {
-          "id": 27,
-          "node": 31,
-          "start_step": 0,
-          "length_steps": 128,
-          "phase": "song"
-        }
-      ]
-    },
-    {
-      "id": 59,
-      "name": "Pad",
-      "instrument": 57,
-      "launch": [
-        {
-          "node": 55,
-          "phase": "song"
-        }
-      ]
-    }
-  ],
-  "sections": [
-    {
-      "id": 36,
-      "name": "Verse",
-      "length_steps": 128
-    },
-    {
-      "id": 38,
-      "name": "Chorus",
-      "length_steps": 128,
-      "conductor": {
-        "harmony": 35
-      },
-      "items": [
-        {
-          "kind": "play",
-          "lane": 5,
-          "placement": {
-            "id": 47,
-            "node": 1,
-            "start_step": 0,
-            "length_steps": 128,
-            "phase": "section",
-            "context": {
-              "mode": "own"
-            }
-          }
-        },
-        {
-          "kind": "play",
-          "lane": 9,
-          "placement": {
-            "id": 48,
-            "node": 7,
-            "start_step": 0,
-            "length_steps": 128,
-            "phase": "section",
-            "context": {
-              "mode": "own"
-            }
-          }
-        },
-        {
-          "kind": "play",
-          "lane": 13,
-          "placement": {
-            "id": 49,
-            "node": 11,
-            "start_step": 0,
-            "length_steps": 128,
-            "phase": "section",
-            "context": {
-              "mode": "own"
-            }
-          }
-        },
-        {
-          "kind": "play",
-          "lane": 19,
-          "placement": {
-            "id": 50,
-            "node": 15,
-            "start_step": 0,
-            "length_steps": 128,
-            "phase": "section",
-            "context": {
-              "mode": "own"
-            }
-          }
-        },
-        {
-          "kind": "play",
-          "lane": 26,
-          "placement": {
-            "id": 51,
-            "node": 31,
-            "start_step": -4,
-            "length_steps": 132,
-            "phase": "section",
-            "offset_steps": 128,
-            "context": {
-              "mode": "own"
-            }
-          }
-        },
-        {
-          "kind": "play",
-          "lane": 59,
-          "placement": {
-            "id": 63,
-            "node": 55,
-            "start_step": 0,
-            "length_steps": 128,
-            "phase": "section",
-            "context": {
-              "mode": "own"
-            }
-          }
-        }
-      ]
-    },
-    {
-      "id": 64,
-      "name": "Break",
-      "length_steps": 128,
-      "items": [
-        {
-          "kind": "play",
-          "lane": 59,
-          "placement": {
-            "id": 67,
-            "node": 55,
-            "start_step": 0,
-            "length_steps": 128,
-            "phase": "section",
-            "context": {
-              "mode": "own"
-            }
-          }
-        },
-        {
-          "kind": "play",
-          "lane": 19,
-          "placement": {
-            "id": 69,
-            "node": 15,
-            "start_step": 0,
-            "length_steps": 128,
-            "phase": "section",
-            "context": {
-              "mode": "own"
-            }
-          }
-        },
-        {
-          "kind": "play",
-          "lane": 13,
-          "placement": {
-            "id": 71,
-            "node": 11,
-            "start_step": 0,
-            "length_steps": 128,
-            "phase": "section",
-            "context": {
-              "mode": "own"
-            }
-          }
-        },
-        {
-          "kind": "play",
-          "lane": 9,
-          "placement": {
-            "id": 73,
-            "node": 7,
-            "start_step": 0,
-            "length_steps": 128,
-            "phase": "section",
-            "context": {
-              "mode": "own"
-            }
-          }
-        }
-      ]
-    }
-  ],
-  "instances": [
-    {
-      "id": 37,
-      "section": 36,
-      "start_step": 0,
-      "overrides": [
-        {
-          "kind": "silence",
-          "id": 46,
-          "lane": 26,
-          "start_step": 0,
-          "length_steps": 128
-        }
-      ]
-    },
-    {
-      "id": 39,
-      "section": 38,
-      "start_step": 128
-    },
-    {
-      "id": 65,
-      "section": 64,
-      "start_step": 256
-    },
-    {
-      "id": 74,
-      "section": 38,
-      "start_step": 384
-    }
-  ],
-  "mixer": {
-    "master": {
-      "strip": {
-        "gain": 1.0,
-        "pan": 0.0
-      },
-      "inserts": [
-        {
-          "id": 28,
-          "name": "Limiter",
-          "bypassed": false,
-          "kind": {
-            "type": "limiter",
-            "patch": {
-              "ceiling_db": -0.29999924,
-              "input_drive_db": 0.0,
-              "release_ms": 80.0,
-              "mix": 1.0
-            }
-          }
-        }
-      ]
-    },
-    "channels": [
-      {
-        "id": 2,
-        "name": "Kick",
-        "kind": "audio",
-        "output": {
-          "kind": "master"
-        },
-        "strip": {
-          "gain": 1.0,
-          "pan": 0.0
-        },
-        "inserts": [],
-        "sends": []
-      },
-      {
-        "id": 16,
-        "name": "Bass",
-        "kind": "audio",
-        "output": {
-          "kind": "master"
-        },
-        "strip": {
-          "gain": 1.0,
-          "pan": 0.0
-        },
-        "inserts": [],
-        "sends": []
-      },
-      {
-        "id": 23,
-        "name": "Lead",
-        "kind": "audio",
-        "output": {
-          "kind": "master"
-        },
-        "strip": {
-          "gain": 0.70794576,
-          "pan": 0.0
-        },
-        "inserts": [
-          {
-            "id": 29,
-            "name": "Delay",
-            "bypassed": false,
-            "kind": {
-              "type": "delay",
-              "patch": {
-                "mode": "ping_pong",
-                "steps": 3.0,
-                "feedback": 0.3,
-                "mix": 0.3
-              }
-            }
-          }
-        ],
-        "sends": [
-          {
-            "target": 52,
-            "amount": 0.3
-          }
-        ]
-      },
-      {
-        "id": 52,
-        "name": "Hall",
-        "kind": "return",
-        "output": {
-          "kind": "master"
-        },
-        "strip": {
-          "gain": 1.0,
-          "pan": 0.0
-        },
-        "inserts": [
-          {
-            "id": 53,
-            "name": "Reverb",
-            "bypassed": false,
-            "kind": {
-              "type": "reverb",
-              "patch": {
-                "size": 0.72,
-                "decay_seconds": 3.6,
-                "damping_hz": 6000.0,
-                "predelay_ms": 12.0,
-                "mix": 1.0,
-                "width": 0.8
-              }
-            }
-          }
-        ],
-        "sends": []
-      },
-      {
-        "id": 56,
-        "name": "Pad",
-        "kind": "audio",
-        "output": {
-          "kind": "master"
-        },
-        "strip": {
-          "gain": 0.31622776,
-          "pan": 0.0
-        },
-        "inserts": [],
+      "out": {
+        "gain": 0.31622776,
+        "pan": 0.0,
         "sends": [
           {
             "target": 52,
@@ -4805,50 +4782,31 @@
           }
         ]
       }
-    ]
-  },
-  "ducks": [
-    {
-      "id": 30,
-      "name": "Kick Duck",
-      "source_lane": 5,
-      "target": {
-        "kind": "channel",
-        "id": 16
-      },
-      "depth": 0.5,
-      "recovery_ms": 160.0
     }
   ],
-  "modulations": [
-    {
-      "id": 83,
-      "name": "Pad sound Rack Cutoff",
-      "target": {
-        "kind": "rack",
-        "instrument": 57,
-        "param": "cutoff"
-      },
-      "node": 82
-    }
-  ],
-  "macros": [
-    {
-      "index": 0,
-      "name": "Acid Sweep",
-      "value": 0.55,
-      "bindings": [
-        {
-          "target": {
-            "kind": "rack",
-            "instrument": 17,
-            "param": "cutoff"
-          },
-          "min": 0.0,
-          "max": 1.0
+  "master": {
+    "id": 0,
+    "name": "Master",
+    "role": "master",
+    "out": {
+      "gain": 1.0,
+      "pan": 0.0
+    },
+    "chain": [
+      {
+        "id": 28,
+        "name": "Limiter",
+        "bypassed": false,
+        "kind": {
+          "type": "limiter",
+          "patch": {
+            "ceiling_db": -0.29999924,
+            "input_drive_db": 0.0,
+            "release_ms": 80.0,
+            "mix": 1.0
+          }
         }
-      ]
-    }
-  ],
-  "end": "loop"
+      }
+    ]
+  }
 }

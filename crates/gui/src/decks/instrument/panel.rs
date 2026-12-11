@@ -10,16 +10,16 @@ use crate::hit::{HitTarget, RackHit};
 use crate::theme::{Color, Theme};
 use crate::widgets::{pill_scroll_window, HStack, VStack};
 use cadence_app::view::{
-    InstrumentDeckView, ModuleVisualView, RackDeckView, RackModulePillView, RackZoneSourceKind,
-    RackZoneView, UiModeKind,
+    ModuleVisualView, RackLensView, RackModulePillView, RackZoneSourceKind, RackZoneView,
+    UiModeKind, VoiceRackView,
 };
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_panel_tab(
     dl: &mut DisplayList,
     body: Rect,
-    view: &InstrumentDeckView,
-    rack: &RackDeckView,
+    view: &RackLensView,
+    rack: &VoiceRackView,
     rack_strip_scroll: usize,
     focused: bool,
     _mode: UiModeKind,
@@ -51,7 +51,15 @@ pub(super) fn draw_panel_tab(
 
     let stage = stack.take_remaining();
     if is_quick {
-        draw_rack_quick_strip(dl, stage, rack, rack_strip_scroll, focused, theme);
+        draw_rack_quick_strip(
+            dl,
+            stage,
+            rack,
+            &view.chain_effects,
+            rack_strip_scroll,
+            focused,
+            theme,
+        );
     } else {
         draw_focused_rack_module_stage(dl, stage, view, rack, focused, theme);
     }

@@ -16,11 +16,9 @@ use cadence_app::{
     ExportRequest, FileDialogRequest, FileHubTab, HostIo, MemoryHostIo, MidiConnectRequest,
     Outcome,
 };
-use cadence_core::material::{InstrumentInstance, Lane, Node, NodeBody, Placement, Project};
+use cadence_core::material::{Lane, Node, NodeBody, Placement, Project};
 use cadence_core::midi_map::{MidiFeedback, MidiProfile};
-use cadence_core::mixer::{
-    Channel, ChannelKind, ChannelRef, CompressorPatch, EffectDevice, EffectKind,
-};
+use cadence_core::mixer::{CompressorPatch, EffectDevice, EffectKind, Rack, RackRef, RackRole};
 use cadence_core::music::{EndRule, NoteEvent, Pitch};
 use cadence_core::presets::{InstrumentPreset, INSTRUMENT_PRESET_VERSION};
 use cadence_core::rack::{ModuleKind, RackPatch};
@@ -52,16 +50,16 @@ fn minimal_rbs_bytes() -> Vec<u8> {
     crate::common::minimal_rbs_bytes("Synthetic RBS Test", 132_000)
 }
 
-/// Build a loud 2-channel synth project with a Master Compressor so live meters + GR + solo work deterministically.
+/// Build a loud 2-rack synth project with a Master Compressor so live meters + GR + solo work deterministically.
 fn build_loud_synth_project() -> (Project, u64) {
     let mut p = Project::empty();
     p.title = "Ctl Bridge Test".into();
     p.bpm = 128.0;
     p.bars = 4;
     p.end = EndRule::Loop;
-    p.mixer.master.strip.gain = 1.0;
+    p.master.out.gain = 1.0;
     let comp_id = 900;
-    p.mixer.master.inserts.push(EffectDevice {
+    p.master.chain.push(EffectDevice {
         id: comp_id,
         name: "Master Comp".into(),
         bypassed: false,
@@ -74,12 +72,6 @@ fn build_loud_synth_project() -> (Project, u64) {
             mix: 1.0,
         }),
     });
-    p.mixer
-        .channels
-        .push(Channel::new(1, ChannelKind::Audio, "Bass"));
-    p.mixer
-        .channels
-        .push(Channel::new(2, ChannelKind::Audio, "Lead"));
 
     let bass_events: Vec<NoteEvent> = (0..16u32)
         .map(|step| {
@@ -127,18 +119,10 @@ fn build_loud_synth_project() -> (Project, u64) {
         }
         rack
     };
-    p.instruments.push(InstrumentInstance {
-        id: 1,
-        name: "Bass".into(),
-        rack: make_loud_rack(1_200.0),
-        channel: 1,
-    });
-    p.instruments.push(InstrumentInstance {
-        id: 2,
-        name: "Lead".into(),
-        rack: make_loud_rack(4_000.0),
-        channel: 2,
-    });
+    p.racks
+        .push(Rack::voice(1, "Bass", make_loud_rack(1_200.0)));
+    p.racks
+        .push(Rack::voice(2, "Lead", make_loud_rack(4_000.0)));
     let mut l1 = Lane::new(1, "Bass", 1);
     l1.placements.push(Placement::new(1, 1, 0, 64));
     let mut l2 = Lane::new(2, "Lead", 2);
@@ -174,9 +158,9 @@ fn app_runs_100_percent_in_memory_via_memory_host_io() {
 
     // Save & load InstrumentPreset purely in memory.
     let preset_path = Path::new("/virtual/studio/lead.preset.json");
-    let inst_id = app.project().instruments[0].id;
+    let rack_id = app.project().voice_racks().next().unwrap().id;
     app.apply(Action::SavePreset {
-        instrument: inst_id,
+        rack: rack_id,
         path: preset_path.to_path_buf(),
     })
     .unwrap();
@@ -230,7 +214,7 @@ fn app_runs_100_percent_in_memory_via_memory_host_io() {
         })
         .unwrap();
         assert_eq!(app.project().title, "Synthetic RBS Test");
-        assert_eq!(app.project().instruments.len(), 4);
+        assert_eq!(app.project().voice_rack_count(), 4);
     }
     #[cfg(not(feature = "rbs"))]
     {
@@ -277,13 +261,13 @@ fn sample_bank_and_riff_writeback_run_100_percent_in_memory_via_memory_host_io()
         Arc::clone(&io) as Arc<dyn HostIo>,
     )
     .unwrap();
-    app.apply(Action::CreateInstrument {
+    app.apply(Action::CreateRack {
         name: "VirtSampler".into(),
-        sound: SoundChoice::Sampler {
+        role: RackRole::Voice,
+        sound: Some(SoundChoice::Sampler {
             path: Some("samples/break.wav".into()),
             label: None,
-        },
-        channel: None,
+        }),
     })
     .unwrap();
 
@@ -294,15 +278,15 @@ fn sample_bank_and_riff_writeback_run_100_percent_in_memory_via_memory_host_io()
         app.sample_issues()
     );
     assert!(app.ready());
-    let inst = app
+    let rack = app
         .project()
-        .instruments
-        .iter()
-        .find(|i| i.name == "VirtSampler")
+        .voice_racks()
+        .find(|r| r.name == "VirtSampler")
         .expect("VirtSampler created");
-    let inst_id = inst.id;
-    let (zone_id, smp_mod_id) = inst
-        .rack
+    let rack_id = rack.id;
+    let (zone_id, smp_mod_id) = rack
+        .voice_patch()
+        .expect("VirtSampler voice patch")
         .sampler_modules()
         .next()
         .map(|(z, _, m, _)| (z, m))
@@ -322,14 +306,14 @@ fn sample_bank_and_riff_writeback_run_100_percent_in_memory_via_memory_host_io()
         .map(|i| SampleSlice::new(i * (frames / 4), Some(format!("Slice {}", i + 1))))
         .collect();
     app.apply(Action::SetSamplerSlices {
-        instrument: inst_id,
+        rack: rack_id,
         zone: zone_id,
         module: smp_mod_id,
         slices: grid_slices,
     })
     .unwrap();
     app.apply(Action::WriteSampleRiffMetadata {
-        instrument: inst_id,
+        rack: rack_id,
         zone: zone_id,
         module: smp_mod_id,
     })
@@ -355,8 +339,8 @@ fn sample_bank_and_riff_writeback_run_100_percent_in_memory_via_memory_host_io()
     // Reload the virtual project in a brand-new App over the same MemoryHostIo:
     // the fresh instance must read back all 4 persisted RIFF slice markers purely from memory!
     let mut project2 = app.project().clone();
-    if let Some(inst2) = project2.instruments.iter_mut().find(|i| i.id == inst_id) {
-        if let Some(ModuleKind::Sampler(s)) = inst2.rack.zones[0]
+    if let Some(patch2) = project2.rack_mut(rack_id).and_then(|r| r.voice_patch_mut()) {
+        if let Some(ModuleKind::Sampler(s)) = patch2.zones[0]
             .modules
             .iter_mut()
             .map(|m| &mut m.kind)
@@ -397,8 +381,8 @@ fn outcome_merge_preserves_every_field_including_bounce_export_and_dialog() {
 
     let mut dst = Outcome {
         changed: false,
-        audition: Some(cadence_app::AuditionCommand::InstrumentNote {
-            instrument_id: 1,
+        audition: Some(cadence_app::AuditionCommand::RackNote {
+            rack_id: 1,
             midi: 60,
             velocity: 0.85,
         }),
@@ -431,7 +415,7 @@ fn outcome_merge_preserves_every_field_including_bounce_export_and_dialog() {
             output: Some(Some("MiniLab Out".into())),
         }),
         midi_rescan: true,
-        clear_mixer_meters: Some(Some(ChannelRef::Master)),
+        clear_mixer_meters: Some(Some(RackRef::Master)),
         quit: true,
         ..Outcome::default()
     };
@@ -522,16 +506,16 @@ fn headless_script_executes_bounce_and_export_wav_without_audio_runtime() {
         .samples::<i16>()
         .any(|s| s.unwrap().unsigned_abs() > 500));
 
-    // Bounced WAV & new Sampler instrument must be present in saved project!
+    // Bounced WAV & new Sampler Voice Rack must be present in saved project!
     let after = load_project(&out_proj).unwrap();
     assert_eq!(after.bpm, 134.0);
-    let bounced_inst = after
-        .instruments
-        .iter()
-        .find(|i| i.name == "ResampledBass")
-        .expect("headless --script bounce must create the Sampler instrument");
-    let (_, _, _, bounced_smp) = bounced_inst
-        .rack
+    let bounced_rack = after
+        .voice_racks()
+        .find(|r| r.name == "ResampledBass")
+        .expect("headless --script bounce must create the Sampler Voice Rack");
+    let (_, _, _, bounced_smp) = bounced_rack
+        .voice_patch()
+        .expect("bounced voice patch")
         .sampler_modules()
         .next()
         .expect("expected bounced Rack with Sampler module");
@@ -621,7 +605,7 @@ fn cli_rejects_flag_conflicts_standalone_output_and_handles_project_rbs_batch() 
         );
         let converted = load_project(&json_path).unwrap();
         assert_eq!(converted.title, "Synthetic RBS Test");
-        assert_eq!(converted.instruments.len(), 4);
+        assert_eq!(converted.voice_rack_count(), 4);
     }
 }
 
@@ -733,7 +717,7 @@ fn live_unix_ctl_socket_and_cli_client_roundtrip_state_meters_action_undo_and_li
         state.get("project").is_none(),
         "state --compact must omit full project JSON"
     );
-    assert!(state["channel_meters"].is_array());
+    assert!(state["rack_meters"].is_array());
     assert!(state["effect_meters"].is_array());
 
     // Auto-discovery via CADENCE_CTL_SOCK env var.
@@ -824,7 +808,7 @@ fn live_unix_ctl_socket_and_cli_client_roundtrip_state_meters_action_undo_and_li
     assert_eq!(listen["bars"][0]["bar"], 1);
     assert_eq!(listen["bars"][1]["bar"], 2);
     assert!(listen["bars"][0]["rms_db"].as_f64().unwrap() > -40.0);
-    assert!(listen["channels"].as_array().unwrap().len() >= 2);
+    assert!(listen["racks"].as_array().unwrap().len() >= 2);
     assert!(listen["effects"]
         .as_array()
         .unwrap()
@@ -860,7 +844,7 @@ fn live_unix_ctl_socket_and_cli_client_roundtrip_state_meters_action_undo_and_li
     });
     assert_eq!(full_state["ok"], true);
     assert!(
-        full_state["flags"]["solo_channels"]
+        full_state["flags"]["solo_racks"]
             .as_array()
             .is_none_or(Vec::is_empty),
         "listen --bars --solo must NOT mutate live App flags: {}",
@@ -890,9 +874,9 @@ fn live_unix_ctl_socket_and_cli_client_roundtrip_state_meters_action_undo_and_li
                 e["device_id"] == comp_id && e["gain_reduction_db"].as_f64().unwrap_or(0.0) > 0.5
             })
         });
-        let has_peak = meters["channel_meters"].as_array().is_some_and(|arr| {
-            arr.iter().any(|c| {
-                c["output_peak"]
+        let has_peak = meters["rack_meters"].as_array().is_some_and(|arr| {
+            arr.iter().any(|r| {
+                r["output_peak"]
                     .as_array()
                     .is_some_and(|p| p[0].as_f64().unwrap_or(0.0) > 0.05)
             })

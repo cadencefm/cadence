@@ -38,10 +38,10 @@ pub fn draw_effect(
     } else {
         theme.accent.focus
     };
-    let raw_title = if view.channel_name.is_empty() {
+    let raw_title = if view.rack_name.is_empty() {
         format!("EFFECT  ·  {}", view.name)
     } else {
-        format!("EFFECT  ·  {}  ·  on {}", view.name, view.channel_name)
+        format!("EFFECT  ·  {}  ·  on {}", view.name, view.rack_name)
     };
     let status_text = if view.bypassed { "BYPASSED" } else { "ACTIVE" };
     let right_badge = if view.kind_label.is_empty() {

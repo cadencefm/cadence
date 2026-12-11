@@ -102,12 +102,12 @@ pub(crate) enum NormalScope {
     DetailPlacement,
     DetailSection,
     DetailLane,
-    DetailChannel,
+    DetailRackBus,
     DetailEffect,
     DetailFilterEffect,
-    DetailInstrumentPanel,
-    DetailInstrumentPatchbay,
-    DetailInstrumentZones,
+    DetailRackPanel,
+    DetailRackPatchbay,
+    DetailRackZones,
     Global,
 }
 
@@ -133,12 +133,12 @@ impl NormalScope {
         Self::DetailPlacement,
         Self::DetailSection,
         Self::DetailLane,
-        Self::DetailChannel,
+        Self::DetailRackBus,
         Self::DetailEffect,
         Self::DetailFilterEffect,
-        Self::DetailInstrumentPanel,
-        Self::DetailInstrumentPatchbay,
-        Self::DetailInstrumentZones,
+        Self::DetailRackPanel,
+        Self::DetailRackPatchbay,
+        Self::DetailRackZones,
         Self::Global,
     ];
 }
@@ -176,12 +176,12 @@ impl ScopeSet {
                 NormalScope::DetailPlacement
                     | NormalScope::DetailSection
                     | NormalScope::DetailLane
-                    | NormalScope::DetailChannel
+                    | NormalScope::DetailRackBus
                     | NormalScope::DetailEffect
                     | NormalScope::DetailFilterEffect
-                    | NormalScope::DetailInstrumentPanel
-                    | NormalScope::DetailInstrumentPatchbay
-                    | NormalScope::DetailInstrumentZones
+                    | NormalScope::DetailRackPanel
+                    | NormalScope::DetailRackPatchbay
+                    | NormalScope::DetailRackZones
             ),
         }
     }
@@ -355,7 +355,7 @@ pub(crate) enum NormalVerb {
     // ── Direct Deck Row (`1..5`) & Pane Cycle (`Tab` / `Shift+Tab`) ──
     FocusArrange,
     FocusPattern,
-    FocusInstrument,
+    FocusRack,
     FocusMixer,
     FocusSample,
     CycleFocusNext,

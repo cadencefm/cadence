@@ -3,10 +3,9 @@ use crate::audio::engine::Engine;
 use crate::audio::shared::Shared;
 use cadence_core::dsp::{resample_stereo, EnvMode};
 use cadence_core::material::{
-    InstrumentInstance, Lane, Modulation, Node, NodeBody, Placement, Project, TransformOp,
-    ValuePoint, ValueUnit,
+    Lane, Modulation, Node, NodeBody, Placement, Project, TransformOp, ValuePoint, ValueUnit,
 };
-use cadence_core::mixer::{Channel, ChannelKind, ChannelRef, ChannelSend, EffectDevice};
+use cadence_core::mixer::{EffectDevice, OutParam, Rack, RackRef, RackSend};
 use cadence_core::music::{ChordTone, EndRule, NoteEvent};
 use cadence_core::params::{ParamAddress, RackParam, ValueMode, ZoneParam};
 use cadence_core::rack::{
@@ -36,10 +35,7 @@ fn rack_project(length_steps: u32, events: Vec<NoteEvent>, rack: RackPatch) -> P
     p.bpm = 120.0;
     p.bars = 2;
     p.end = EndRule::Loop;
-    p.mixer.master.strip.gain = 1.0;
-    p.mixer
-        .channels
-        .push(Channel::new(1, ChannelKind::Audio, "Lead"));
+    p.master.out.gain = 1.0;
     p.nodes.push(Node::named(
         1,
         "Notes",
@@ -48,12 +44,7 @@ fn rack_project(length_steps: u32, events: Vec<NoteEvent>, rack: RackPatch) -> P
             events,
         },
     ));
-    p.instruments.push(InstrumentInstance {
-        id: 1,
-        name: "Lead".into(),
-        rack,
-        channel: 1,
-    });
+    p.racks.push(Rack::voice(1, "Lead", rack));
     let mut lane = Lane::new(1, "Lead", 1);
     lane.placements.push(Placement::new(1, 1, 0, 32));
     p.lanes.push(lane);
@@ -171,7 +162,7 @@ fn sub_step_frame_scheduler_fires_events_at_exact_fractional_offsets() {
 
     // Inject two sub-step hits into step 0: offset 0.0 (frame 0) and offset 0.5 (frame 1000).
     let make_ev = |offset: f32, midi: u8| ScoreEvent {
-        inst_idx: 0,
+        rack_idx: 0,
         lane_id: Some(1),
         offset,
         midi,
@@ -213,10 +204,10 @@ fn silent_runtime_handles_transport_live_jam_notes_audition_and_score_hotswap() 
     let rt = AudioRuntime::start_with_samples(score.clone(), Vec::new(), true).unwrap();
 
     // Live Jam NoteOn produces audio even while transport is stopped!
-    let inst_id = score.instruments[0].id;
-    assert!(rt.live_note_on_instrument(inst_id, 64, 0.9, true, None));
+    let rack_id = score.racks[0].id();
+    assert!(rt.live_note_on_rack(rack_id, 64, 0.9, true, None));
     wait_until(|| rt.snapshot().peak > 0.02);
-    assert!(rt.live_note_off_instrument(inst_id, 64));
+    assert!(rt.live_note_off_rack(rack_id, 64));
 
     // Audition preview_rack & preview_sample work cleanly while stopped!
     rt.preview_rack(RackPatch::acid_303(), 48, 0.95).unwrap();
@@ -270,14 +261,14 @@ fn polyphonic_chords_and_channel_send_delay_render_cleanly() {
         },
     ]);
     let mut p = rack_project(4, vec![chord_step], RackPatch::default_synth());
-    let mut ret = Channel::new(2, ChannelKind::Return, "Echo");
-    ret.inserts.push(EffectDevice::delay(1));
-    p.mixer.channels.push(ret);
-    p.mixer.channels[0].sends.push(ChannelSend {
+    let mut ret = Rack::return_rack(2, "Echo");
+    ret.chain.push(EffectDevice::delay(1));
+    p.racks.push(ret);
+    p.racks[0].out.sends.push(RackSend {
         target: 2,
         amount: 0.0,
     });
-    // Automate Channel 1 -> Echo return send via first-class ParamAddress::Send!
+    // Automate Rack 1 -> Echo return send via first-class ParamAddress::Send!
     p.nodes.push(Node::named(
         2,
         "Echo Send",
@@ -301,7 +292,7 @@ fn polyphonic_chords_and_channel_send_delay_render_cleanly() {
         id: 1,
         name: "Lead Echo Send".into(),
         target: ParamAddress::Send {
-            channel: ChannelRef::Channel(1),
+            rack: RackRef::Rack(1),
             target: 2,
         },
         node: 2,
@@ -312,10 +303,10 @@ fn polyphonic_chords_and_channel_send_delay_render_cleanly() {
     assert!(report.output.peak[0] > 0.05);
     assert!(
         report
-            .channels
+            .racks
             .iter()
-            .any(|c| c.channel == ChannelRef::Channel(2) && c.output_peak_hold[0] > 0.01),
-        "return delay must receive modulated Channel.sends audio"
+            .any(|c| c.rack == RackRef::Rack(2) && c.output_peak_hold[0] > 0.01),
+        "return delay must receive modulated Rack.out.sends audio"
     );
 }
 
@@ -613,16 +604,7 @@ fn acid_303_accent_and_percussion_rack_with_hat_choke_render_cleanly() {
         project.bars = 1;
         project.root_midi = drum_midi::BD; // C2 = 36
         project.scale = (0..12).collect(); // chromatic so degrees map directly to kit pads
-        project
-            .mixer
-            .channels
-            .push(Channel::new(1, ChannelKind::Audio, "Drums"));
-        project.instruments.push(InstrumentInstance {
-            id: 1,
-            name: "Test Kit".into(),
-            rack: kit.clone(),
-            channel: 1,
-        });
+        project.racks.push(Rack::voice(1, "Test Kit", kit.clone()));
         project.nodes.push(Node::named(
             1,
             "Beat",
@@ -700,13 +682,7 @@ fn per_channel_stem_export_writes_master_and_isolated_audio_stems() {
     let dir2 = tempfile::tempdir().unwrap();
     let fx = crate::test_fixtures::kitchen_sink_fixture(24_000);
     let flags = cadence_core::mixer::LiveFlags::default();
-    let expected_audio_channels = fx
-        .project
-        .mixer
-        .channels
-        .iter()
-        .filter(|c| c.kind == ChannelKind::Audio)
-        .count();
+    let expected_voice_racks = fx.project.voice_racks().count();
     let summary1 = render_stems_with_samples_report(
         &fx.project,
         &flags,
@@ -729,7 +705,7 @@ fn per_channel_stem_export_writes_master_and_isolated_audio_stems() {
     .unwrap();
 
     assert!(summary1.master_path.is_file());
-    assert_eq!(summary1.stem_paths.len(), expected_audio_channels);
+    assert_eq!(summary1.stem_paths.len(), expected_voice_racks);
     assert_eq!(summary1.master_report, summary2.master_report);
     assert_eq!(
         std::fs::read(&summary1.master_path).unwrap(),
@@ -793,10 +769,7 @@ fn unity_master_output_has_no_hidden_tanh_attenuation() {
     p.bpm = 120.0;
     p.bars = 1;
     p.root_midi = 60;
-    p.mixer.master.strip.gain = 1.0;
-    p.mixer
-        .channels
-        .push(Channel::new(1, ChannelKind::Audio, "Ref"));
+    p.master.out.gain = 1.0;
     let hit = note(0, 1).with_velocity(1.0).with_gate(4.0);
     p.nodes.push(Node::named(
         1,
@@ -828,12 +801,7 @@ fn unity_master_output_has_no_hidden_tanh_attenuation() {
     }
     out_mut(&mut rack, 5).pan = -1.0; // pan_mono_equal_power(-1.0) = [1.0, 0.0]
 
-    p.instruments.push(InstrumentInstance {
-        id: 1,
-        name: "RefSmp".into(),
-        rack,
-        channel: 1,
-    });
+    p.racks.push(Rack::voice(1, "RefSmp", rack));
     let mut lane = Lane::new(1, "Ref", 1);
     lane.placements.push(Placement::new(1, 1, 0, 16));
     p.lanes.push(lane);
@@ -896,16 +864,8 @@ fn multizone_rack_survives_live_edit_unclamped_gain_choke_and_filter_isolation()
     p.bpm = 120.0;
     p.bars = 1;
     p.root_midi = 60;
-    p.mixer.master.strip.gain = 1.0;
-    p.mixer
-        .channels
-        .push(Channel::new(1, ChannelKind::Audio, "Kit"));
-    p.instruments.push(InstrumentInstance {
-        id: 10,
-        name: "Kit".into(),
-        rack: kit,
-        channel: 1,
-    });
+    p.master.out.gain = 1.0;
+    p.racks.push(Rack::voice(10, "Kit", kit));
     let hit = note(0, 1).with_velocity(1.0).with_gate(4.0);
     p.nodes.push(Node::named(
         1,
@@ -965,7 +925,7 @@ fn multizone_rack_survives_live_edit_unclamped_gain_choke_and_filter_isolation()
     // sample-zone voices and leaves internal HighPass zone filter cutoffs intact.
     let mut edited = score;
     edited.bpm = 128.0;
-    edited.instruments[0].rack.cutoff_hz = 300.0;
+    edited.racks[0].voice_mut().unwrap().cutoff_hz = 300.0;
     engine.publish_score_update(edited, None);
     engine.poll_controls();
     let surviving_layers = engine
@@ -1033,7 +993,7 @@ fn end_rule_stop_sub_step_ordering_bpm_phase_and_continue_clamp() {
     mono.zones[0].voice.legato = false;
     let mut s_order = rack_project(16, Vec::new(), mono).compile().unwrap();
     let make_ev = |offset: f32, midi: u8| ScoreEvent {
-        inst_idx: 0,
+        rack_idx: 0,
         lane_id: Some(1),
         offset,
         midi,
@@ -1090,9 +1050,9 @@ fn end_rule_stop_sub_step_ordering_bpm_phase_and_continue_clamp() {
         .mixer
         .automations
         .push(cadence_core::mixer::MixerAutomation {
-            target: cadence_core::mixer::MixerParamTarget::Channel {
-                channel: ChannelRef::Channel(1),
-                param: cadence_core::mixer::ChannelParam::Gain,
+            target: cadence_core::mixer::MixerParamTarget::Out {
+                rack: RackRef::Rack(1),
+                param: OutParam::Gain,
             }
             .into(),
             mode: ValueMode::Ramp,
@@ -1133,10 +1093,7 @@ fn sampler_forward_loop_xfade_zero_loop_end_pingpong_and_long_oneshot() {
     p.bpm = 120.0;
     p.bars = 2;
     p.root_midi = 60;
-    p.mixer.master.strip.gain = 1.0;
-    p.mixer
-        .channels
-        .push(Channel::new(1, ChannelKind::Audio, "Loop"));
+    p.master.out.gain = 1.0;
     let hit = note(0, 1).with_velocity(1.0).with_gate(8.0);
     p.nodes.push(Node::named(
         1,
@@ -1168,12 +1125,7 @@ fn sampler_forward_loop_xfade_zero_loop_end_pingpong_and_long_oneshot() {
         flt.cutoff_hz = 20_000.0;
         flt.resonance = 0.0;
     }
-    p.instruments.push(InstrumentInstance {
-        id: 1,
-        name: "LoopSmp".into(),
-        rack: rack.clone(),
-        channel: 1,
-    });
+    p.racks.push(Rack::voice(1, "LoopSmp", rack.clone()));
     let mut lane = Lane::new(1, "Loop", 1);
     lane.placements.push(Placement::new(1, 1, 0, 32));
     p.lanes.push(lane);
@@ -1196,7 +1148,7 @@ fn sampler_forward_loop_xfade_zero_loop_end_pingpong_and_long_oneshot() {
     // 2. PingPong with loop_end=0 and +12 st pitch shift stays finite, smooth, and oscillating.
     let mut pp_proj = p.clone();
     {
-        let smp = sampler_mut(&mut pp_proj.instruments[0].rack);
+        let smp = sampler_mut(pp_proj.racks[0].voice_patch_mut().unwrap());
         smp.loop_mode = SampleLoopMode::PingPong;
         smp.coarse_semitones = 12;
     }
@@ -1240,7 +1192,7 @@ fn sampler_forward_loop_xfade_zero_loop_end_pingpong_and_long_oneshot() {
         flt.cutoff_hz = 20_000.0;
         flt.resonance = 0.0;
     }
-    long_proj.instruments[0].rack = long_rack;
+    long_proj.racks[0].voice = Some(long_rack);
     let long_score = long_proj.compile().unwrap();
     let (_, long_pcm) = render_schedule_pcm(
         &[(0, &long_score)],
@@ -1273,28 +1225,16 @@ fn sampler_forward_loop_xfade_zero_loop_end_pingpong_and_long_oneshot() {
 }
 
 #[test]
-fn render_stems_skips_audio_channels_under_muted_parent_group() {
+fn render_stems_skips_voice_racks_under_muted_parent_bus() {
     let dir = tempfile::tempdir().unwrap();
     let mut p = Project::empty();
     p.bpm = 120.0;
     p.bars = 1;
-    let mut ch_a = Channel::new(1, ChannelKind::Audio, "LeadA");
-    ch_a.output = ChannelRef::Channel(10);
-    let ch_b = Channel::new(2, ChannelKind::Audio, "LeadB");
-    let grp = Channel::new(10, ChannelKind::Group, "MutedGroup");
-    p.mixer.channels = vec![ch_a, ch_b, grp];
-    p.instruments.push(InstrumentInstance {
-        id: 1,
-        name: "A".into(),
-        rack: RackPatch::default_synth(),
-        channel: 1,
-    });
-    p.instruments.push(InstrumentInstance {
-        id: 2,
-        name: "B".into(),
-        rack: RackPatch::default_synth(),
-        channel: 2,
-    });
+    let mut rk_a = Rack::voice(1, "LeadA", RackPatch::default_synth());
+    rk_a.out.output = RackRef::Rack(10);
+    let rk_b = Rack::voice(2, "LeadB", RackPatch::default_synth());
+    let bus = Rack::bus(10, "MutedGroup");
+    p.racks = vec![rk_a, rk_b, bus];
     p.nodes.push(Node::named(
         1,
         "P",
@@ -1310,16 +1250,14 @@ fn render_stems_skips_audio_channels_under_muted_parent_group() {
     p.lanes = vec![l1, l2];
 
     let mut flags = cadence_core::mixer::LiveFlags::default();
-    flags
-        .set_channel_muted(ChannelRef::Channel(10), true)
-        .unwrap();
+    flags.set_rack_muted(RackRef::Rack(10), true).unwrap();
     let summary =
         render_stems_with_samples_report(&p, &flags, Vec::new(), dir.path(), 0, 16, 24_000)
             .unwrap();
     assert_eq!(
         summary.stem_paths.len(),
         1,
-        "muted parent group must exclude child Audio stem: {:?}",
+        "muted parent bus must exclude child Voice stem: {:?}",
         summary.stem_paths
     );
     assert!(summary.stem_paths[0]
@@ -1330,20 +1268,26 @@ fn render_stems_skips_audio_channels_under_muted_parent_group() {
 }
 
 #[test]
-fn render_report_records_float_channel_headroom_and_compressor_limiter_gr_stats() {
+fn render_report_records_float_rack_headroom_and_compressor_limiter_gr_stats() {
     use cadence_core::mixer::{CompressorPatch, DrivePatch, EffectKind, LimiterPatch};
 
     let mut p = Project::empty();
     p.bpm = 120.0;
     p.bars = 2; // 4 seconds (> 1.5s hold window) to prove session maxima never decay!
-    p.mixer.master.strip.gain = 1.0;
+    p.master.out.gain = 1.0;
 
     let comp_id = 101_u64;
     let lim_id = 102_u64;
 
-    let mut hot_ch = Channel::new(1, ChannelKind::Audio, "HotLead");
-    hot_ch.strip.gain = 1.0;
-    hot_ch.inserts = vec![
+    let mut lead_rack = RackPatch::default_synth();
+    {
+        let env = amp_env_mut(&mut lead_rack);
+        env.attack_ms = 1.0;
+        env.sustain = 0.9;
+    }
+    let mut hot_rk = Rack::voice(1, "HotLead", lead_rack);
+    hot_rk.out.gain = 1.0;
+    hot_rk.chain = vec![
         EffectDevice {
             id: 100,
             name: "Boost".into(),
@@ -1370,8 +1314,8 @@ fn render_report_records_float_channel_headroom_and_compressor_limiter_gr_stats(
             }),
         },
     ];
-    p.mixer.channels = vec![hot_ch];
-    p.mixer.master.inserts = vec![EffectDevice {
+    p.racks = vec![hot_rk];
+    p.master.chain = vec![EffectDevice {
         id: lim_id,
         name: "Master Limiter".into(),
         bypassed: false,
@@ -1382,18 +1326,6 @@ fn render_report_records_float_channel_headroom_and_compressor_limiter_gr_stats(
             mix: 1.0,
         }),
     }];
-    let mut lead_rack = RackPatch::default_synth();
-    {
-        let env = amp_env_mut(&mut lead_rack);
-        env.attack_ms = 1.0;
-        env.sustain = 0.9;
-    }
-    p.instruments.push(InstrumentInstance {
-        id: 1,
-        name: "Lead".into(),
-        rack: lead_rack,
-        channel: 1,
-    });
     // Loud hit on bar 1 only, followed by >2.5s of quiet/silence so 1.5s live hold decays!
     let events: Vec<NoteEvent> = (0..4u32)
         .map(|step| NoteEvent::degree(step, 1).with_velocity(1.0).with_gate(0.9))
@@ -1413,20 +1345,20 @@ fn render_report_records_float_channel_headroom_and_compressor_limiter_gr_stats(
     let score = p.compile().unwrap();
     let report = render_measure_report(&score, Vec::new(), 2, 24_000).unwrap();
 
-    // Channel report preserves session maxima even after >2.5s of silence at end of bar 2!
+    // Rack report preserves session maxima even after >2.5s of silence at end of bar 2!
     let ch1 = report
-        .channels
+        .racks
         .iter()
-        .find(|c| c.channel == ChannelRef::Channel(1))
-        .expect("ch1 report");
+        .find(|c| c.rack == RackRef::Rack(1))
+        .expect("rack 1 report");
     let mst = report
-        .channels
+        .racks
         .iter()
-        .find(|c| c.channel == ChannelRef::Master)
+        .find(|c| c.rack == RackRef::Master)
         .expect("master report");
     assert!(
         ch1.output_peak_hold[0] > 1.0,
-        "ch1 session output peak should exceed unity: {ch1:?}"
+        "rack 1 session output peak should exceed unity: {ch1:?}"
     );
     assert!(
         ch1.hot && !ch1.clipped,
@@ -1452,7 +1384,7 @@ fn render_report_records_float_channel_headroom_and_compressor_limiter_gr_stats(
         .iter()
         .find(|e| e.device_id == lim_id)
         .expect("limiter render effect report");
-    assert_eq!(comp_rep.channel, ChannelRef::Channel(1));
+    assert_eq!(comp_rep.rack, RackRef::Rack(1));
     assert!(matches!(comp_rep.kind, EffectKind::Compressor(_)));
     assert!(
         comp_rep.max_gr_db > 2.0
@@ -1460,7 +1392,7 @@ fn render_report_records_float_channel_headroom_and_compressor_limiter_gr_stats(
             && comp_rep.avg_gr_db <= comp_rep.max_gr_db,
         "compressor GR stats: {comp_rep:?}"
     );
-    assert_eq!(lim_rep.channel, ChannelRef::Master);
+    assert_eq!(lim_rep.rack, RackRef::Master);
     assert!(matches!(lim_rep.kind, EffectKind::Limiter(_)));
     assert!(
         lim_rep.max_gr_db > 2.0
@@ -1574,10 +1506,7 @@ fn plock_vs_modlane_precedence_across_module_cable_zone_and_rack_params() {
     p.bpm = 120.0;
     p.bars = 2;
     p.end = EndRule::Loop;
-    p.mixer.master.strip.gain = 1.0;
-    p.mixer
-        .channels
-        .push(Channel::new(1, ChannelKind::Audio, "Smp"));
+    p.master.out.gain = 1.0;
     p.nodes.push(Node::named(
         1,
         "Hit",
@@ -1725,17 +1654,12 @@ fn plock_vs_modlane_precedence_across_module_cable_zone_and_rack_params() {
         PanelPin::cable(1, 1, "Cable1"),
     ];
 
-    p.instruments.push(InstrumentInstance {
-        id: 1,
-        name: "Smp".into(),
-        rack,
-        channel: 1,
-    });
+    p.racks.push(Rack::voice(1, "Smp", rack));
     p.modulations.push(Modulation {
         id: 1,
         name: "CutMod".into(),
         target: ParamAddress::Module {
-            instrument: 1,
+            rack: 1,
             zone: 1,
             module: 2,
             param: ModuleParam::Cutoff,
@@ -1746,7 +1670,7 @@ fn plock_vs_modlane_precedence_across_module_cable_zone_and_rack_params() {
         id: 2,
         name: "ResMod".into(),
         target: ParamAddress::Module {
-            instrument: 1,
+            rack: 1,
             zone: 1,
             module: 2,
             param: ModuleParam::Resonance,
@@ -1757,7 +1681,7 @@ fn plock_vs_modlane_precedence_across_module_cable_zone_and_rack_params() {
         id: 3,
         name: "ZonePanMod".into(),
         target: ParamAddress::Zone {
-            instrument: 1,
+            rack: 1,
             zone: 1,
             param: ZoneParam::Pan,
         },
@@ -1767,7 +1691,7 @@ fn plock_vs_modlane_precedence_across_module_cable_zone_and_rack_params() {
         id: 4,
         name: "RackGainMod".into(),
         target: ParamAddress::Rack {
-            instrument: 1,
+            rack: 1,
             param: RackParam::Gain,
         },
         node: 7,
@@ -1873,7 +1797,7 @@ fn callback_watchdog_overload_fades_silences_latches_and_recovers_on_play_and_re
         env.release_ms = 200.0;
     }
     let mut p = rack_project(16, all_notes(16, 1), rack);
-    p.mixer.master.inserts.push(EffectDevice {
+    p.master.chain.push(EffectDevice {
         id: 10,
         name: "Delay".into(),
         bypassed: false,
@@ -1883,7 +1807,7 @@ fn callback_watchdog_overload_fades_silences_latches_and_recovers_on_play_and_re
             ..DelayPatch::default()
         }),
     });
-    p.mixer.master.inserts.push(EffectDevice {
+    p.master.chain.push(EffectDevice {
         id: 11,
         name: "Verb".into(),
         bypassed: false,
@@ -2222,11 +2146,18 @@ fn engine_and_mixer_multi_sample_rate_stability_pdc_and_zero_rt_allocs() {
     p.bpm = 128.0;
     p.bars = 2;
     p.end = EndRule::Loop;
-    p.mixer.master.strip.gain = 1.0;
+    p.master.out.gain = 1.0;
 
-    let mut ch_synth = Channel::new(1, ChannelKind::Audio, "Synth");
-    ch_synth.output = ChannelRef::Channel(3);
-    ch_synth.inserts.push(EffectDevice {
+    let mut smp_rack = RackPatch::default_sampler();
+    {
+        let smp = sampler_mut(&mut smp_rack);
+        smp.path = Some("./test.wav".into());
+        smp.one_shot = true;
+    }
+
+    let mut rk_synth = Rack::voice(1, "Synth", RackPatch::default_synth());
+    rk_synth.out.output = RackRef::Rack(3);
+    rk_synth.chain.push(EffectDevice {
         id: 10,
         name: "Comp".into(),
         bypassed: false,
@@ -2236,15 +2167,15 @@ fn engine_and_mixer_multi_sample_rate_stability_pdc_and_zero_rt_allocs() {
             ..CompressorPatch::default()
         }),
     });
-    ch_synth.sends.push(ChannelSend {
+    rk_synth.out.sends.push(RackSend {
         target: 4,
         amount: 0.35,
     });
-    let mut ch_smp = Channel::new(2, ChannelKind::Audio, "Sampler");
-    ch_smp.output = ChannelRef::Channel(3);
-    ch_smp.inserts.push(EffectDevice {
+    let mut rk_smp = Rack::voice(2, "Sampler", smp_rack);
+    rk_smp.out.output = RackRef::Rack(3);
+    rk_smp.chain.push(EffectDevice {
         id: 11,
-        name: "ChannelLim".into(),
+        name: "RackLim".into(),
         bypassed: false,
         kind: EffectKind::Limiter(LimiterPatch {
             ceiling_db: -1.0,
@@ -2252,8 +2183,8 @@ fn engine_and_mixer_multi_sample_rate_stability_pdc_and_zero_rt_allocs() {
             ..LimiterPatch::default()
         }),
     });
-    let mut ch_grp = Channel::new(3, ChannelKind::Group, "Bus");
-    ch_grp.inserts.push(EffectDevice {
+    let mut rk_bus = Rack::bus(3, "Bus");
+    rk_bus.chain.push(EffectDevice {
         id: 12,
         name: "Delay".into(),
         bypassed: false,
@@ -2263,8 +2194,8 @@ fn engine_and_mixer_multi_sample_rate_stability_pdc_and_zero_rt_allocs() {
             ..DelayPatch::default()
         }),
     });
-    let mut ch_ret = Channel::new(4, ChannelKind::Return, "Verb");
-    ch_ret.inserts.push(EffectDevice {
+    let mut rk_ret = Rack::return_rack(4, "Verb");
+    rk_ret.chain.push(EffectDevice {
         id: 13,
         name: "Reverb".into(),
         bypassed: false,
@@ -2274,8 +2205,8 @@ fn engine_and_mixer_multi_sample_rate_stability_pdc_and_zero_rt_allocs() {
             ..ReverbPatch::default()
         }),
     });
-    p.mixer.channels = vec![ch_synth, ch_smp, ch_grp, ch_ret];
-    p.mixer.master.inserts.push(EffectDevice {
+    p.racks = vec![rk_synth, rk_smp, rk_bus, rk_ret];
+    p.master.chain.push(EffectDevice {
         id: 14,
         name: "MasterLim".into(),
         bypassed: false,
@@ -2294,24 +2225,6 @@ fn engine_and_mixer_multi_sample_rate_stability_pdc_and_zero_rt_allocs() {
             events: vec![note(0, 1), note(2, 5)],
         },
     ));
-    let mut smp_rack = RackPatch::default_sampler();
-    {
-        let smp = sampler_mut(&mut smp_rack);
-        smp.path = Some("./test.wav".into());
-        smp.one_shot = true;
-    }
-    p.instruments.push(InstrumentInstance {
-        id: 1,
-        name: "Lead".into(),
-        rack: RackPatch::default_synth(),
-        channel: 1,
-    });
-    p.instruments.push(InstrumentInstance {
-        id: 2,
-        name: "Hit".into(),
-        rack: smp_rack,
-        channel: 2,
-    });
     let mut l1 = Lane::new(1, "Lead", 1);
     l1.placements.push(Placement::new(1, 1, 0, 32));
     let mut l2 = Lane::new(2, "Hit", 2);
@@ -2417,7 +2330,7 @@ fn event_ring_and_scheduler_backpressure_and_live_note_off_release_all_fallback(
     let score = rack_project(16, all_notes(16, 1), fast_release_synth)
         .compile()
         .unwrap();
-    let inst_id = score.instruments[0].id;
+    let rack_id = score.racks[0].id();
     let shared = Shared::new_arc();
     shared.publish_input_tracks(&score);
 
@@ -2425,28 +2338,28 @@ fn event_ring_and_scheduler_backpressure_and_live_note_off_release_all_fallback(
     let packed_audition = 1 | (60_u64 << 11) | (32_768_u64 << 18);
     for i in 0..MAILBOXES {
         assert!(
-            shared.push_event_for_id(packed_audition, inst_id),
+            shared.push_event_for_id(packed_audition, rack_id),
             "slot {i} must accept before mailbox fills"
         );
     }
-    assert!(!shared.push_event_for_id(packed_audition, inst_id));
+    assert!(!shared.push_event_for_id(packed_audition, rack_id));
     assert_eq!(shared.output.event_overflows.load(Ordering::Relaxed), 1);
 
-    // 2. When mailboxes are saturated, `live_note_off_instrument` triggers `release_all_requested`
+    // 2. When mailboxes are saturated, `live_note_off_rack` triggers `release_all_requested`
     // fallback so a live Jam voice can NEVER stay permanently stuck.
     let rt = AudioRuntime::start_with_samples(score.clone(), Vec::new(), true).unwrap();
-    assert!(rt.live_note_on_instrument(inst_id, 64, 0.85, true, None));
+    assert!(rt.live_note_on_rack(rack_id, 64, 0.85, true, None));
     wait_until(|| rt.snapshot().peak > 0.02);
     // Saturate live event mailboxes faster than one silent block (~5.3 ms) and send NoteOff.
     // Using held live notes ensures `release_all_requested` releases every saturated voice immediately.
     let mut overflowed = false;
     for _ in 0..(MAILBOXES * 3) {
-        if !rt.live_note_on_instrument(inst_id, 60, 0.5, true, None) {
+        if !rt.live_note_on_rack(rack_id, 60, 0.5, true, None) {
             overflowed = true;
             break;
         }
     }
-    assert!(rt.live_note_off_instrument(inst_id, 64));
+    assert!(rt.live_note_off_rack(rack_id, 64));
     assert!(
         overflowed || rt.snapshot().event_overflows > 0,
         "expected mailbox saturation under burst audition pressure"
@@ -2459,7 +2372,7 @@ fn event_ring_and_scheduler_backpressure_and_live_note_off_release_all_fallback(
     let total_events = SUB_EVENT_QUEUE + overflow_extra;
     dense.events = (0..total_events)
         .map(|i| ScoreEvent {
-            inst_idx: 0,
+            rack_idx: 0,
             lane_id: Some(1),
             offset: 0.25 + (i as f32 * 0.001).min(0.6),
             midi: 60,
@@ -2536,15 +2449,11 @@ fn step_scheduler_idle_fast_path_and_exact_sub_step_firing_order() {
 
     let sr = 16_000.0; // 120 BPM -> 1 step = 0.125 s = 2000 frames exact.
     let mut p = rack_project(16, Vec::new(), RackPatch::default_synth());
-    p.instruments.push(InstrumentInstance {
-        id: 2,
-        name: "Bass".into(),
-        rack: RackPatch::default_synth(),
-        channel: 1,
-    });
+    p.racks
+        .push(Rack::voice(2, "Bass", RackPatch::default_synth()));
     let mut score = p.compile().unwrap();
-    let make_ev = |inst_idx: u8, offset: f32, midi: u8| ScoreEvent {
-        inst_idx,
+    let make_ev = |rack_idx: u8, offset: f32, midi: u8| ScoreEvent {
+        rack_idx,
         lane_id: Some(1),
         offset,
         midi,
@@ -2588,7 +2497,7 @@ fn step_scheduler_idle_fast_path_and_exact_sub_step_firing_order() {
     let mut fired: Vec<(u64, u8, u8)> = Vec::new();
     for frame in 0..=1600u64 {
         scheduler.fire_due(|ev, _, _, _| {
-            fired.push((frame, ev.inst_idx, ev.midi));
+            fired.push((frame, ev.rack_idx, ev.midi));
         });
         if frame < 500 {
             assert_eq!(scheduler.pending_count(), 4);
@@ -2706,7 +2615,7 @@ fn buffer_size_clamping_device_matching_inventory_panic_silence_and_change_summa
     let score = rack_project(16, all_notes(16, 1), RackPatch::default_synth())
         .compile()
         .unwrap();
-    let inst_id = score.instruments[0].id;
+    let rack_id = score.racks[0].id();
     let req = AudioStreamRequest {
         output_device: None,
         sample_rate: Some(48_000),
@@ -2725,7 +2634,7 @@ fn buffer_size_clamping_device_matching_inventory_panic_silence_and_change_summa
     assert_eq!(inv.active_format_label, "Silent");
 
     // panic_silence immediately kills held live note and pauses transport.
-    assert!(rt.live_note_on_instrument(inst_id, 60, 0.9, true, None));
+    assert!(rt.live_note_on_rack(rack_id, 60, 0.9, true, None));
     assert!(rt.transport(TransportIntent::Play { playing: true }));
     wait_until(|| {
         let snap = rt.snapshot();
@@ -3670,7 +3579,7 @@ fn watchdog_ema_time_based_overload_sr_scaled_fade_and_engine_pdc_telemetry() {
         assert_eq!(sh.read_health().pdc_latency_frames, 0, "sr={sr}");
 
         // Live-adopt a Master Limiter -> pdc_latency_frames updates to `lookahead`.
-        p.mixer.master.inserts.push(EffectDevice {
+        p.master.chain.push(EffectDevice {
             id: 901,
             name: "Master Limiter".into(),
             bypassed: false,
@@ -3738,7 +3647,7 @@ fn mono_dac_downmix_sums_before_clamping_and_master_meters_live_monitor() {
     use crate::audio::runtime::{
         overload_fade_frames, render_output_slice_with_elapsed, CallbackWatchdog,
     };
-    use crate::audio::shared::SharedChannelMeter;
+    use crate::audio::shared::SharedRackMeter;
     use cadence_core::runtime::{AudioInputMode, InputMonitorMode};
 
     let sr = 48_000u32;
@@ -3804,8 +3713,8 @@ fn mono_dac_downmix_sums_before_clamping_and_master_meters_live_monitor() {
     let master_meter = sh_mo
         .mixer_meters
         .iter()
-        .filter_map(SharedChannelMeter::read)
-        .find(|m| m.channel == ChannelRef::Master)
+        .filter_map(SharedRackMeter::read)
+        .find(|m| m.rack == RackRef::Master)
         .expect("master meter published");
     assert!(
         master_meter.clipped && master_meter.output_peak_hold[0] >= 1.19,
@@ -3902,26 +3811,8 @@ fn voice_steal_micro_fade_contributes_to_track_scope() {
 
     let mut project = Project::empty();
     project.bars = 1;
-    project
-        .mixer
-        .channels
-        .push(Channel::new(1, ChannelKind::Audio, "Sampler"));
-    project
-        .mixer
-        .channels
-        .push(Channel::new(2, ChannelKind::Audio, "Delayed"));
-    project.instruments.push(InstrumentInstance {
-        id: 1,
-        name: "Sampler".into(),
-        rack: track0_rack,
-        channel: 1,
-    });
-    project.instruments.push(InstrumentInstance {
-        id: 2,
-        name: "Delayed".into(),
-        rack: track1_rack,
-        channel: 2,
-    });
+    project.racks.push(Rack::voice(1, "Sampler", track0_rack));
+    project.racks.push(Rack::voice(2, "Delayed", track1_rack));
     let score = project.compile().unwrap();
 
     let stereo_dc = Arc::new(SampleData {
@@ -3951,7 +3842,7 @@ fn voice_steal_micro_fade_contributes_to_track_scope() {
     pool.trigger_on_track(
         &ctx,
         &TriggerRequest {
-            inst_index: 0,
+            rack_index: 0,
             origin: super::voices::VoiceOrigin::Sequencer,
             live_key: None,
             midi: 60,
@@ -3982,7 +3873,7 @@ fn voice_steal_micro_fade_contributes_to_track_scope() {
         pool.trigger_on_track(
             &ctx,
             &TriggerRequest {
-                inst_index: 1,
+                rack_index: 1,
                 origin: super::voices::VoiceOrigin::Sequencer,
                 live_key: None,
                 midi: 60,
@@ -4037,7 +3928,7 @@ fn voice_steal_micro_fade_contributes_to_track_scope() {
     pool.trigger_on_track(
         &ctx,
         &TriggerRequest {
-            inst_index: 0,
+            rack_index: 0,
             origin: super::voices::VoiceOrigin::Sequencer,
             live_key: None,
             midi: 60,
@@ -4055,7 +3946,7 @@ fn voice_steal_micro_fade_contributes_to_track_scope() {
         pool.trigger_on_track(
             &ctx,
             &TriggerRequest {
-                inst_index: 1,
+                rack_index: 1,
                 origin: super::voices::VoiceOrigin::Sequencer,
                 live_key: None,
                 midi: 60,
@@ -4068,7 +3959,7 @@ fn voice_steal_micro_fade_contributes_to_track_scope() {
         );
     }
     let mut swapped = score.clone();
-    swapped.instruments.swap(0, 1);
+    swapped.racks.swap(0, 1);
     pool.remap_tracks(&swapped);
     let after_swap = pool.render_frame(&samples, None);
     assert!(
@@ -4078,7 +3969,7 @@ fn voice_steal_micro_fade_contributes_to_track_scope() {
     );
 
     let mut removed = swapped;
-    removed.instruments.pop();
+    removed.racks.pop();
     pool.remap_tracks(&removed);
     let after_remove = pool.render_frame(&samples, None);
     assert_eq!(after_remove.sources[1], [0.0, 0.0]);
@@ -4197,14 +4088,14 @@ fn kitchen_sink_sleeping_matches_always_awake_across_audio_meters_and_gr() {
         "kitchen-sink oracle must render audible signal (peak={peak})"
     );
 
-    // Verify channel metering parity (including muted channels' live pre-insert input metering).
+    // Verify rack metering parity (including muted racks' live pre-chain input metering).
     assert_eq!(sleep_ch.len(), awake_ch.len());
     assert!(sleep_ch.len() >= 10);
     for (s, a) in sleep_ch.iter().zip(awake_ch.iter()) {
-        assert_eq!(s.channel, a.channel);
+        assert_eq!(s.rack, a.rack);
         assert_eq!(s.name, a.name);
-        assert_eq!(s.hot, a.hot, "channel {} hot mismatch", s.name);
-        assert_eq!(s.clipped, a.clipped, "channel {} clipped mismatch", s.name);
+        assert_eq!(s.hot, a.hot, "rack {} hot mismatch", s.name);
+        assert_eq!(s.clipped, a.clipped, "rack {} clipped mismatch", s.name);
         for c in 0..2 {
             assert!(
                 (s.input_peak_hold[c] - a.input_peak_hold[c]).abs() < 1e-4,
@@ -4269,7 +4160,7 @@ fn runtime_replace_project_coalesces_rapid_effect_adds_kind_swaps_and_boundary_r
     // Edit 1 adds Delay(10) + Limiter(11); Edit 2 swaps 10 -> Chorus(10), keeps Limiter(11),
     // and adds Reverb(12) + Compressor(13).
     let mut edit1 = base_proj.clone();
-    edit1.mixer.channels[0].inserts = vec![
+    edit1.racks[0].chain = vec![
         EffectDevice {
             id: 10,
             name: "Delay".into(),
@@ -4289,19 +4180,19 @@ fn runtime_replace_project_coalesces_rapid_effect_adds_kind_swaps_and_boundary_r
         },
     ];
     let mut edit2 = edit1.clone();
-    edit2.mixer.channels[0].inserts[0] = EffectDevice {
+    edit2.racks[0].chain[0] = EffectDevice {
         id: 10,
         name: "Chorus".into(),
         bypassed: false,
         kind: EffectKind::Chorus(ChorusPatch::default()),
     };
-    edit2.mixer.channels[0].inserts.push(EffectDevice {
+    edit2.racks[0].chain.push(EffectDevice {
         id: 12,
         name: "Verb".into(),
         bypassed: false,
         kind: EffectKind::Reverb(ReverbPatch::default()),
     });
-    edit2.mixer.master.inserts.push(EffectDevice {
+    edit2.master.chain.push(EffectDevice {
         id: 13,
         name: "Comp".into(),
         bypassed: false,
@@ -4330,7 +4221,7 @@ fn runtime_replace_project_coalesces_rapid_effect_adds_kind_swaps_and_boundary_r
     // the boundary load may still be queued: must carry forward both sample bank and fresh FX!
     let mut reload_proj = rack_project(16, all_notes(16, 1), RackPatch::default_sampler());
     {
-        let smp = sampler_mut(&mut reload_proj.instruments[0].rack);
+        let smp = sampler_mut(reload_proj.racks[0].voice_patch_mut().unwrap());
         smp.path = Some("./test.wav".into());
         smp.sample_start = 0;
         smp.sample_end = 4_800;
@@ -4339,7 +4230,7 @@ fn runtime_replace_project_coalesces_rapid_effect_adds_kind_swaps_and_boundary_r
         smp.loop_end = 4_400;
         smp.one_shot = false;
     }
-    reload_proj.mixer.channels[0].inserts = vec![
+    reload_proj.racks[0].chain = vec![
         EffectDevice {
             id: 20,
             name: "Eq".into(),
@@ -4363,7 +4254,7 @@ fn runtime_replace_project_coalesces_rapid_effect_adds_kind_swaps_and_boundary_r
             kind: EffectKind::Filter(FilterPatch::default()),
         },
     ];
-    reload_proj.mixer.master.inserts = vec![EffectDevice {
+    reload_proj.master.chain = vec![EffectDevice {
         id: 23,
         name: "MasterLim".into(),
         bypassed: false,
@@ -4499,9 +4390,13 @@ fn reconfigure_preserves_transport_step_inside_live_window_and_resumes_audible_p
 fn rack_activity_telemetry_captures_modules_cables_zero_alloc_and_decays() {
     let project = Project::demo();
     let score = project.compile().expect("compile demo");
-    let inst = &score.instruments[0];
-    let inst_id = inst.id;
-    let zone = &inst.rack.zones[0];
+    let sr_rack = score
+        .racks
+        .iter()
+        .find(|r| r.voice().is_some())
+        .expect("demo voice rack");
+    let inst_id = sr_rack.id();
+    let zone = &sr_rack.voice().unwrap().zones[0];
     let zone_id = zone.id;
     assert!(!zone.modules.is_empty());
     assert!(!zone.cables.is_empty());
@@ -4598,18 +4493,11 @@ fn dry_track_waveform_captures_active_rack_audio_and_zeroes_during_rests() {
     // followed by 7.6 steps (~950 ms) of silence.
     let staccato = NoteEvent::degree(0, -7).with_velocity(1.0).with_gate(0.4);
     let mut proj = rack_project(8, vec![staccato], bass_rack);
-    proj.mixer
-        .channels
-        .push(Channel::new(2, ChannelKind::Audio, "Idle"));
-    proj.instruments.push(InstrumentInstance {
-        id: 2,
-        name: "Idle Rack".into(),
-        rack: RackPatch::default_synth(),
-        channel: 2,
-    });
-    let bass_id = proj.instruments[0].id;
-    let idle_id = proj.instruments[1].id;
-    let bass_ch = ChannelRef::Channel(proj.instruments[0].channel);
+    proj.racks
+        .push(Rack::voice(2, "Idle Rack", RackPatch::default_synth()));
+    let bass_id = proj.racks[0].id;
+    let idle_id = proj.racks[1].id;
+    let bass_ch = RackRef::Rack(bass_id);
     let score = proj.compile().expect("compile dry scope project");
 
     // 1. Deterministic RT-safe engine check: peak-preserving ~170 ms ring captures active
@@ -4721,9 +4609,9 @@ fn dry_track_waveform_captures_active_rack_audio_and_zeroes_during_rests() {
     let ch_meter = shared
         .mixer_meters
         .iter()
-        .filter_map(crate::audio::shared::SharedChannelMeter::read)
-        .find(|m| m.channel == bass_ch)
-        .expect("bass channel meter");
+        .filter_map(crate::audio::shared::SharedRackMeter::read)
+        .find(|m| m.rack == bass_ch)
+        .expect("bass rack meter");
     assert!(
         ch_meter.output_peak_hold[0].max(ch_meter.output_peak_hold[1]) > 0.05,
         "channel meter peak hold remains active during rest while dry scope is flat: {ch_meter:?}"
@@ -4868,7 +4756,7 @@ fn section_tempo_map_shifts_onsets_and_updates_synced_delay_and_lfo_zero_alloc()
         note(18, 1).with_velocity(0.95).with_gate(0.2), // frame 35_200 -> 150 BPM 2-step echo at 38_400 (not 39_200!)
     ];
     let mut delay_proj = rack_project(32, delay_events, perc_rack);
-    delay_proj.mixer.channels[0].inserts.push(EffectDevice {
+    delay_proj.racks[0].chain.push(EffectDevice {
         id: 501,
         name: "SyncDelay".into(),
         bypassed: false,
@@ -5061,14 +4949,7 @@ fn lane_triggered_sidechain_duck_triggers_only_from_source_lane_on_shared_instru
     p.bpm = 120.0;
     p.bars = 1;
     p.end = EndRule::Loop;
-    p.mixer.master.strip.gain = 1.0;
-
-    // Silence Channel 1 strip gain so Master output reflects strictly Channel 2 ("Pad"),
-    // while Instrument 1 still triggers every score event and its lane duck triggers.
-    let mut ch_kit = Channel::new(1, ChannelKind::Audio, "Kit");
-    ch_kit.strip.gain = 0.0;
-    let ch_pad = Channel::new(2, ChannelKind::Audio, "Pad");
-    p.mixer.channels = vec![ch_kit, ch_pad];
+    p.master.out.gain = 1.0;
 
     let pad_rack = RackPatch {
         kit_name: String::new(),
@@ -5109,20 +4990,12 @@ fn lane_triggered_sidechain_duck_triggers_only_from_source_lane_on_shared_instru
         resonance: 0.0,
         panel_pins: Vec::new(),
     };
-    p.instruments = vec![
-        InstrumentInstance {
-            id: 1,
-            name: "SharedKit".into(),
-            rack: RackPatch::default_synth(),
-            channel: 1,
-        },
-        InstrumentInstance {
-            id: 2,
-            name: "Pad".into(),
-            rack: pad_rack,
-            channel: 2,
-        },
-    ];
+    // Silence Rack 1 strip gain so Master output reflects strictly Rack 2 ("Pad"),
+    // while Rack 1 still triggers every score event and its lane duck triggers.
+    let mut rk_kit = Rack::voice(1, "SharedKit", RackPatch::default_synth());
+    rk_kit.out.gain = 0.0;
+    let rk_pad = Rack::voice(2, "Pad", pad_rack);
+    p.racks = vec![rk_kit, rk_pad];
 
     // Node 1 (KickLane): downbeats at steps 0, 8 AND a sub-step hit at step 14 + offset 0.5!
     // Node 2 (HatLane, sharing Instrument 1): hits at steps 4, 12 — must NOT trigger the duck!
@@ -5175,25 +5048,25 @@ fn lane_triggered_sidechain_duck_triggers_only_from_source_lane_on_shared_instru
         id: 1,
         name: "KickDuckPad".into(),
         source_lane: 1,
-        target: ChannelRef::Channel(2),
+        target: RackRef::Rack(2),
         depth: 0.85,
         recovery_ms: 80.0,
     });
 
     let score = p.compile().unwrap();
-    // Confirm both lanes compiled onto inst_idx 0 with distinct lane_id tags.
+    // Confirm both lanes compiled onto rack_idx 0 with distinct lane_id tags.
     assert!(score
         .step_events(0)
         .iter()
-        .any(|e| e.inst_idx == 0 && e.lane_id == Some(1)));
+        .any(|e| e.rack_idx == 0 && e.lane_id == Some(1)));
     assert!(score
         .step_events(4)
         .iter()
-        .any(|e| e.inst_idx == 0 && e.lane_id == Some(2)));
+        .any(|e| e.rack_idx == 0 && e.lane_id == Some(2)));
     assert!(score
         .step_events(14)
         .iter()
-        .any(|e| e.inst_idx == 0 && e.lane_id == Some(1) && (e.offset - 0.5).abs() < 1e-4));
+        .any(|e| e.rack_idx == 0 && e.lane_id == Some(1) && (e.offset - 0.5).abs() < 1e-4));
 
     let shared = Shared::new_arc();
     shared.playing.store(true, Ordering::Release);
@@ -5256,15 +5129,12 @@ fn lane_triggered_sidechain_duck_triggers_only_from_source_lane_on_shared_instru
 }
 
 #[test]
-fn muted_instrument_audition_routes_to_cue_bus_with_dry_scope_and_rack_activity() {
-    use cadence_core::material::{InstrumentInstance, Project};
-    use cadence_core::mixer::{Channel, ChannelKind, ChannelRef, LiveFlags};
+fn muted_rack_audition_routes_to_cue_bus_with_dry_scope_and_rack_activity() {
+    use cadence_core::material::Project;
+    use cadence_core::mixer::{LiveFlags, Rack, RackRef};
     use cadence_core::rack::{ModuleKind, RackPatch};
 
     let mut p = Project::empty();
-    p.mixer
-        .channels
-        .push(Channel::new(1, ChannelKind::Audio, "MutedLead"));
     let mut rack = RackPatch::default_synth();
     if let Some(ModuleKind::Env(env)) = rack.zones[0]
         .modules
@@ -5276,27 +5146,20 @@ fn muted_instrument_audition_routes_to_cue_bus_with_dry_scope_and_rack_activity(
         env.sustain = 0.8;
         env.release_ms = 120.0;
     }
-    p.instruments.push(InstrumentInstance {
-        id: 27,
-        name: "Vocal Synth".into(),
-        rack,
-        channel: 1,
-    });
+    p.racks.push(Rack::voice(27, "Vocal Synth", rack));
     let mut flags = LiveFlags::default();
-    flags
-        .set_channel_muted(ChannelRef::Channel(1), true)
-        .unwrap();
+    flags.set_rack_muted(RackRef::Rack(27), true).unwrap();
     let score = p.compile_with_flags(&flags).unwrap();
-    let zone_id = score.instruments[0].rack.zones[0].id;
+    let zone_id = score.racks[0].voice().unwrap().zones[0].id;
 
     let rt = AudioRuntime::start_with_samples(score, Vec::new(), true).unwrap();
     rt.set_rack_activity_watch(Some((27, zone_id)));
     assert_eq!(rt.audition_generation(), 0);
     assert!(!rt.snapshot().audition_active);
 
-    // Enqueue audition on muted instrument: `audition_active` must be true immediately
+    // Enqueue audition on muted rack: `audition_active` must be true immediately
     // via `audition_pending` (zero async false-inactive race) and generation increments.
-    assert!(rt.audition_instrument(27, 60, 0.9));
+    assert!(rt.audition_rack(27, 60, 0.9));
     let expected_gen = rt.audition_generation();
     assert_eq!(expected_gen, 1);
     let immediate = rt.snapshot();
@@ -5306,7 +5169,7 @@ fn muted_instrument_audition_routes_to_cue_bus_with_dry_scope_and_rack_activity(
     );
     assert_eq!(immediate.audition_generation, expected_gen);
 
-    // Wait for audio thread to render muted-instrument audition through post-mute cue bus.
+    // Wait for audio thread to render muted-rack audition through post-mute cue bus.
     wait_until(|| {
         let s = rt.snapshot();
         let dry_peak = s
@@ -5324,26 +5187,23 @@ fn muted_instrument_audition_routes_to_cue_bus_with_dry_scope_and_rack_activity(
     wait_until(|| !rt.snapshot().audition_active);
     let master_meter = rt
         .snapshot()
-        .channel_meters
+        .rack_meters
         .into_iter()
-        .find(|m| m.channel == ChannelRef::Master)
+        .find(|m| m.rack == RackRef::Master)
         .expect("master meter present");
     assert!(master_meter.stereo_correlation.is_finite());
     assert!(master_meter.output_rms[0].is_finite() && master_meter.output_rms[1].is_finite());
 }
 
 #[test]
-fn instrument_audition_uses_attack_aware_gate_preserves_release_tail_and_clears_on_stop() {
+fn rack_audition_uses_attack_aware_gate_preserves_release_tail_and_clears_on_stop() {
     use super::voice_pool::audition_gate_seconds;
-    use cadence_core::material::{InstrumentInstance, Project};
-    use cadence_core::mixer::{Channel, ChannelKind};
+    use cadence_core::material::Project;
+    use cadence_core::mixer::Rack;
     use cadence_core::rack::{compile_zone_graph, ModuleKind, RackPatch};
 
     let sr = 24_000u32;
     let mut p = Project::empty();
-    p.mixer
-        .channels
-        .push(Channel::new(1, ChannelKind::Audio, "SlowPad"));
     let mut rack = RackPatch::default_synth();
     if let Some(ModuleKind::Env(env)) = rack.zones[0]
         .modules
@@ -5363,12 +5223,7 @@ fn instrument_audition_uses_attack_aware_gate_preserves_release_tail_and_clears_
         "700 ms attack must yield 1.0 s audition gate (0.7 + 0.3), got {gate_s}"
     );
 
-    p.instruments.push(InstrumentInstance {
-        id: 1,
-        name: "SlowPad".into(),
-        rack,
-        channel: 1,
-    });
+    p.racks.push(Rack::voice(1, "SlowPad", rack));
     let score = p.compile().unwrap();
     let shared = Shared::new_arc();
     let mut engine = Engine::new(score, Vec::new(), sr, Arc::clone(&shared));
@@ -5453,15 +5308,12 @@ fn instrument_audition_uses_attack_aware_gate_preserves_release_tail_and_clears_
 
 #[test]
 fn non_sustained_live_notes_are_polyphonic_and_do_not_cancel_or_mutate_audition() {
-    use cadence_core::material::{InstrumentInstance, Project};
-    use cadence_core::mixer::{Channel, ChannelKind};
+    use cadence_core::material::Project;
+    use cadence_core::mixer::Rack;
     use cadence_core::rack::{ModuleKind, RackPatch};
 
     let sr = 24_000u32;
     let mut p = Project::empty();
-    p.mixer
-        .channels
-        .push(Channel::new(1, ChannelKind::Audio, "Poly"));
     let mut rack = RackPatch::default_synth();
     if let Some(ModuleKind::Env(env)) = rack.zones[0]
         .modules
@@ -5473,30 +5325,25 @@ fn non_sustained_live_notes_are_polyphonic_and_do_not_cancel_or_mutate_audition(
         env.sustain = 0.8;
         env.release_ms = 120.0;
     }
-    p.instruments.push(InstrumentInstance {
-        id: 1,
-        name: "Poly".into(),
-        rack,
-        channel: 1,
-    });
+    p.racks.push(Rack::voice(1, "Poly", rack));
     let score = p.compile().unwrap();
 
     // 1. Live runtime: non-sustained live notes must NOT touch audition_generation or audition_active,
     //    and must sound polyphonically without cancelling an active audition.
     let rt = AudioRuntime::start_with_samples(score.clone(), Vec::new(), true).unwrap();
     assert_eq!(rt.audition_generation(), 0);
-    assert!(rt.live_note_on_instrument(1, 60, 1.0, false, None));
-    assert!(rt.live_note_on_instrument(1, 64, 1.0, false, None));
-    assert!(rt.live_note_on_instrument(1, 67, 1.0, false, None));
+    assert!(rt.live_note_on_rack(1, 60, 1.0, false, None));
+    assert!(rt.live_note_on_rack(1, 64, 1.0, false, None));
+    assert!(rt.live_note_on_rack(1, 67, 1.0, false, None));
     assert_eq!(
         rt.audition_generation(),
         0,
-        "live_note_on_instrument(sustain=false) must not increment audition_generation"
+        "live_note_on_rack(sustain=false) must not increment audition_generation"
     );
     wait_until(|| rt.snapshot().peak > 0.02);
     assert!(
         !rt.snapshot().audition_active,
-        "live_note_on_instrument(sustain=false) must not set audition_active"
+        "live_note_on_rack(sustain=false) must not set audition_active"
     );
 
     // 2. Direct Engine check: 3 simultaneous non-sustained live notes spawn 3 active voices,
@@ -5527,8 +5374,8 @@ fn non_sustained_live_notes_are_polyphonic_and_do_not_cancel_or_mutate_audition(
 fn overload_circuit_breaker_clears_scopes_prevents_zombie_voices_and_recovers_on_audition_or_live_note(
 ) {
     use crate::audio::runtime::{render_output_slice_with_elapsed, CallbackWatchdog};
-    use cadence_core::material::{InstrumentInstance, Project};
-    use cadence_core::mixer::{Channel, ChannelKind};
+    use cadence_core::material::Project;
+    use cadence_core::mixer::Rack;
     use cadence_core::rack::RackPatch;
 
     let sr = 48_000u32;
@@ -5537,15 +5384,8 @@ fn overload_circuit_breaker_clears_scopes_prevents_zombie_voices_and_recovers_on
     let budget = Duration::from_secs_f64(frames as f64 / f64::from(sr));
 
     let mut p = Project::empty();
-    p.mixer
-        .channels
-        .push(Channel::new(1, ChannelKind::Audio, "Lead"));
-    p.instruments.push(InstrumentInstance {
-        id: 1,
-        name: "Lead".into(),
-        rack: RackPatch::default_synth(),
-        channel: 1,
-    });
+    p.racks
+        .push(Rack::voice(1, "Lead", RackPatch::default_synth()));
     let score = p.compile().unwrap();
 
     let shared = Shared::new_arc();
@@ -5675,16 +5515,14 @@ fn overload_circuit_breaker_clears_scopes_prevents_zombie_voices_and_recovers_on
 #[test]
 fn render_stems_with_grooves_uses_explicit_groove_bank_and_supports_high_sample_rate() {
     use cadence_core::filter_patterns::{FilterEnvPreset, FilterGrooveCatalog};
-    use cadence_core::material::{InstrumentInstance, Lane, Node, Placement, Project};
-    use cadence_core::mixer::{
-        Channel, ChannelKind, EffectDevice, EffectKind, FilterPatch, LiveFlags,
-    };
+    use cadence_core::material::{Lane, Node, Placement, Project};
+    use cadence_core::mixer::{EffectDevice, EffectKind, FilterPatch, LiveFlags, Rack};
     use cadence_core::rack::RackPatch;
 
     let mut p = Project::empty();
     p.bars = 1;
-    let mut ch = Channel::new(1, ChannelKind::Audio, "Acid");
-    ch.inserts.push(EffectDevice {
+    let mut rk = Rack::voice(1, "Acid", RackPatch::default_synth());
+    rk.chain.push(EffectDevice {
         id: 10,
         name: "Filter".into(),
         bypassed: false,
@@ -5696,13 +5534,7 @@ fn render_stems_with_grooves_uses_explicit_groove_bank_and_supports_high_sample_
             ..FilterPatch::default()
         }),
     });
-    p.mixer.channels.push(ch);
-    p.instruments.push(InstrumentInstance {
-        id: 1,
-        name: "Acid".into(),
-        rack: RackPatch::default_synth(),
-        channel: 1,
-    });
+    p.racks.push(rk);
     p.nodes = vec![Node::named(
         1,
         "Notes",
@@ -6146,22 +5978,15 @@ fn atomic_stream_error_codes_synthesize_diagnostics_without_rt_mutex() {
 
 #[test]
 fn rack_zone_mute_and_solo_isolate_kit_voices_and_release_ringing_notes() {
-    use cadence_core::material::{InstrumentInstance, Lane, Node, NodeBody, Placement, Project};
-    use cadence_core::mixer::{Channel, ChannelKind};
+    use cadence_core::material::{Lane, Node, NodeBody, Placement, Project};
+    use cadence_core::mixer::Rack;
     use cadence_core::music::NoteEvent;
     use cadence_core::rack::RackPatch;
 
     let mut base = Project::empty();
     base.bars = 1;
-    base.mixer
-        .channels
-        .push(Channel::new(1, ChannelKind::Audio, "Kit"));
-    base.instruments.push(InstrumentInstance {
-        id: 1,
-        name: "Kit".into(),
-        rack: RackPatch::default_synth_kit(),
-        channel: 1,
-    });
+    base.racks
+        .push(Rack::voice(1, "Kit", RackPatch::default_synth_kit()));
     // BD (MIDI 36) on step 0, SD (MIDI 37) on step 4.
     base.nodes.push(Node::named(
         10,
@@ -6190,8 +6015,8 @@ fn rack_zone_mute_and_solo_isolate_kit_voices_and_release_ringing_notes() {
 
     // Mute both BD and SD zones -> complete silence.
     let mut both_muted = base.clone();
-    both_muted.instruments[0].rack.zones[0].muted = true; // BD
-    both_muted.instruments[0].rack.zones[1].muted = true; // SD
+    both_muted.racks[0].voice_patch_mut().unwrap().zones[0].muted = true; // BD
+    both_muted.racks[0].voice_patch_mut().unwrap().zones[1].muted = true; // SD
     assert!(
         peak_of(&both_muted) < 1e-5,
         "muting all triggered zones must yield silence"
@@ -6199,7 +6024,7 @@ fn rack_zone_mute_and_solo_isolate_kit_voices_and_release_ringing_notes() {
 
     // Solo BD even while BD is muted -> solo overrides mute and silences SD!
     let mut solo_bd = both_muted.clone();
-    solo_bd.instruments[0].rack.zones[0].solo = true;
+    solo_bd.racks[0].voice_patch_mut().unwrap().zones[0].solo = true;
     assert!(
         peak_of(&solo_bd) > 0.1,
         "zone solo must override zone mute and play the soloed pad"
@@ -6207,7 +6032,7 @@ fn rack_zone_mute_and_solo_isolate_kit_voices_and_release_ringing_notes() {
 
     // Solo CH (zone 2, never triggered in pattern) -> silences both BD and SD.
     let mut solo_ch = base.clone();
-    solo_ch.instruments[0].rack.zones[2].solo = true;
+    solo_ch.racks[0].voice_patch_mut().unwrap().zones[2].solo = true;
     assert!(
         peak_of(&solo_ch) < 1e-5,
         "soloing an untriggered zone must silence non-soloed sibling zones"

@@ -1,24 +1,24 @@
 use crate::common::{
-    build_showcase_project, render_checked, reset_inserts_and_channel_gain_automation, with_gpu,
+    build_showcase_project, render_checked, reset_chains_and_out_gain_automation, with_gpu,
     DEFAULT_H, DEFAULT_W, STATUS,
 };
 use cadence_app::view::{DeckView, OverlayView};
 use cadence_app::{Action, App};
 use cadence_core::material::{Modulation, Node, NodeBody, Project, ValuePoint, ValueUnit};
 use cadence_core::mixer::{
-    ChannelRef, ChorusPatch, CompressorPatch, DelayMode, DelayPatch, DriveMode, DrivePatch,
-    EffectDevice, EffectKind, EffectParam, EqPatch, FilterPatch, LimiterPatch, ReverbPatch,
+    ChorusPatch, CompressorPatch, DelayMode, DelayPatch, DriveMode, DrivePatch, EffectDevice,
+    EffectKind, EffectParam, EqPatch, FilterPatch, LimiterPatch, RackRef, ReverbPatch,
 };
 use cadence_core::params::{ParamAddress, ValueMode};
 use cadence_core::rack::FilterMode;
-use cadence_core::runtime::{AudioSnapshot, ChannelMeter};
+use cadence_core::runtime::{AudioSnapshot, RackMeter};
 use cadence_gui::theme::Theme;
 
 #[test]
 fn gpu_renders_all_eight_fx_decks_bypass_and_compact_limiter() {
     with_gpu(DEFAULT_W, DEFAULT_H, |gpu| {
         let (mut project, demo_path) = build_showcase_project();
-        reset_inserts_and_channel_gain_automation(&mut project);
+        reset_chains_and_out_gain_automation(&mut project);
 
         let base_id = project.max_id() + 1;
         let eq_id = base_id;
@@ -30,8 +30,8 @@ fn gpu_renders_all_eight_fx_decks_bypass_and_compact_limiter() {
         let reverb_id = base_id + 6;
         let limiter_id = base_id + 7;
 
-        project.mixer.master.inserts.clear();
-        project.mixer.master.inserts.push(EffectDevice {
+        project.master.chain.clear();
+        project.master.chain.push(EffectDevice {
             id: eq_id,
             name: "Master Tone EQ".into(),
             bypassed: false,
@@ -44,7 +44,7 @@ fn gpu_renders_all_eight_fx_decks_bypass_and_compact_limiter() {
                 high_db: 4.8,
             }),
         });
-        project.mixer.master.inserts.push(EffectDevice {
+        project.master.chain.push(EffectDevice {
             id: comp_id,
             name: "Bus Glue Comp".into(),
             bypassed: false,
@@ -57,7 +57,7 @@ fn gpu_renders_all_eight_fx_decks_bypass_and_compact_limiter() {
                 mix: 0.90,
             }),
         });
-        project.mixer.master.inserts.push(EffectDevice {
+        project.master.chain.push(EffectDevice {
             id: filter_id,
             name: "Acid PCF Filter".into(),
             bypassed: false,
@@ -73,7 +73,7 @@ fn gpu_renders_all_eight_fx_decks_bypass_and_compact_limiter() {
                 env_decay_ms: 220.0,
             }),
         });
-        project.mixer.master.inserts.push(EffectDevice {
+        project.master.chain.push(EffectDevice {
             id: drive_id,
             name: "Tape Saturator".into(),
             bypassed: false,
@@ -87,9 +87,9 @@ fn gpu_renders_all_eight_fx_decks_bypass_and_compact_limiter() {
             }),
         });
 
-        if let Some(ch0) = project.mixer.channels.first_mut() {
-            ch0.inserts.clear();
-            ch0.inserts.push(EffectDevice {
+        if let Some(r0) = project.racks.first_mut() {
+            r0.chain.clear();
+            r0.chain.push(EffectDevice {
                 id: delay_id,
                 name: "Dub Ping-Pong".into(),
                 bypassed: false,
@@ -100,7 +100,7 @@ fn gpu_renders_all_eight_fx_decks_bypass_and_compact_limiter() {
                     mix: 0.42,
                 }),
             });
-            ch0.inserts.push(EffectDevice {
+            r0.chain.push(EffectDevice {
                 id: chorus_id,
                 name: "Juno Stereo Chorus".into(),
                 bypassed: false,
@@ -111,7 +111,7 @@ fn gpu_renders_all_eight_fx_decks_bypass_and_compact_limiter() {
                     mix: 0.48,
                 }),
             });
-            ch0.inserts.push(EffectDevice {
+            r0.chain.push(EffectDevice {
                 id: reverb_id,
                 name: "Cathedral Hall".into(),
                 bypassed: false,
@@ -124,7 +124,7 @@ fn gpu_renders_all_eight_fx_decks_bypass_and_compact_limiter() {
                     width: 0.88,
                 }),
             });
-            ch0.inserts.push(EffectDevice {
+            r0.chain.push(EffectDevice {
                 id: limiter_id,
                 name: "Brickwall Limiter".into(),
                 bypassed: false,
@@ -175,8 +175,8 @@ fn gpu_renders_all_eight_fx_decks_bypass_and_compact_limiter() {
                 (t * 2.0).sin() * 0.45 + (t * 5.0).sin() * 0.25
             })
             .collect();
-        let mut meters = vec![ChannelMeter {
-            channel: ChannelRef::Master,
+        let mut meters = vec![RackMeter {
+            rack: RackRef::Master,
             input_peak: [0.84, 0.78],
             input_peak_hold: [0.92, 0.88],
             output_peak: [0.76, 0.72],
@@ -186,10 +186,10 @@ fn gpu_renders_all_eight_fx_decks_bypass_and_compact_limiter() {
             hot: false,
             clipped: false,
         }];
-        for (idx, ch) in project.mixer.channels.iter().enumerate() {
+        for (idx, r) in project.racks.iter().enumerate() {
             let lvl = (0.36 + ((idx * 13) % 9) as f32 * 0.055).min(0.86);
-            meters.push(ChannelMeter {
-                channel: ChannelRef::Channel(ch.id),
+            meters.push(RackMeter {
+                rack: RackRef::Rack(r.id),
                 input_peak: [lvl, (lvl * 0.92).min(0.86)],
                 input_peak_hold: [(lvl + 0.06).min(0.92), (lvl + 0.04).min(0.90)],
                 output_peak: [lvl, (lvl * 0.92).min(0.86)],
@@ -209,7 +209,7 @@ fn gpu_renders_all_eight_fx_decks_bypass_and_compact_limiter() {
             peak_left: 0.80,
             peak_right: 0.75,
             waveform: wave,
-            channel_meters: meters,
+            rack_meters: meters,
             ..AudioSnapshot::default()
         };
         snap.set_effect_meter(comp_id, 8.6, 11.4);
@@ -294,14 +294,14 @@ fn gpu_renders_fx_edge_cases_modes_and_groove_browser() {
 
         // 1. Edge cases: Mono Reverb, negative-makeup Compressor, 44.1 kHz Parallel Acid Filter.
         let mut project = Project::demo();
-        reset_inserts_and_channel_gain_automation(&mut project);
+        reset_chains_and_out_gain_automation(&mut project);
         let base_id = project.max_id() + 1;
         let rev_mono_id = base_id;
         let comp_hot_id = base_id + 1;
         let filt_par_id = base_id + 2;
 
-        project.mixer.master.inserts.clear();
-        project.mixer.master.inserts.push(EffectDevice {
+        project.master.chain.clear();
+        project.master.chain.push(EffectDevice {
             id: rev_mono_id,
             name: "Mono Plate".into(),
             bypassed: false,
@@ -314,7 +314,7 @@ fn gpu_renders_fx_edge_cases_modes_and_groove_browser() {
                 width: 0.0,
             }),
         });
-        project.mixer.master.inserts.push(EffectDevice {
+        project.master.chain.push(EffectDevice {
             id: comp_hot_id,
             name: "Trim Comp".into(),
             bypassed: false,
@@ -327,7 +327,7 @@ fn gpu_renders_fx_edge_cases_modes_and_groove_browser() {
                 mix: 1.0,
             }),
         });
-        project.mixer.master.inserts.push(EffectDevice {
+        project.master.chain.push(EffectDevice {
             id: filt_par_id,
             name: "Parallel Acid 44k".into(),
             bypassed: false,
@@ -394,11 +394,11 @@ fn gpu_renders_fx_edge_cases_modes_and_groove_browser() {
 
         // 2. Delay (PingPong vs Stereo) & Drive (Tape vs HardClip vs Fold + Light Fold) mode renders.
         let mut mode_proj = Project::demo();
-        reset_inserts_and_channel_gain_automation(&mut mode_proj);
+        reset_chains_and_out_gain_automation(&mut mode_proj);
         let base = mode_proj.max_id() + 1;
         let (delay_pp_id, delay_st_id, drive_tape_id, drive_hard_id, drive_fold_id) =
             (base, base + 1, base + 2, base + 3, base + 4);
-        mode_proj.mixer.master.inserts = vec![
+        mode_proj.master.chain = vec![
             EffectDevice {
                 id: delay_pp_id,
                 name: "Ping-Pong Delay".into(),
@@ -448,8 +448,8 @@ fn gpu_renders_fx_edge_cases_modes_and_groove_browser() {
                 }),
             },
         ];
-        if let Some(ch0) = mode_proj.mixer.channels.first_mut() {
-            ch0.inserts = vec![EffectDevice {
+        if let Some(r0) = mode_proj.racks.first_mut() {
+            r0.chain = vec![EffectDevice {
                 id: drive_fold_id,
                 name: "West-Coast Fold".into(),
                 bypassed: false,

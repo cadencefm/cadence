@@ -90,9 +90,9 @@ fn mute_and_solo_are_live_state_outside_undo_and_revision() {
         app.flags().lane_muted(lead),
         "undo restores material, not live flags"
     );
-    let channel = app.project().mixer.channels[0].id;
-    app.apply(Action::SetChannelMuted {
-        channel: cadence_core::mixer::ChannelRef::Channel(channel),
+    let rack = app.project().racks[0].id;
+    app.apply(Action::SetRackMuted {
+        rack: cadence_core::mixer::RackRef::Rack(rack),
         muted: true,
     })
     .unwrap();
@@ -152,17 +152,14 @@ fn launches_land_on_the_bar_and_a_late_press_joins_the_downbeat() {
 fn a_launch_on_another_lane_keeps_a_lane_that_shares_its_instrument_playing() {
     let mut app = app();
     let lead_lane = lane(&app, "Lead");
-    let saw_inst = app.project().lane(lead_lane).unwrap().instrument;
+    let saw_rack = app.project().lane(lead_lane).unwrap().rack;
     app.apply(Action::CreateLane {
         name: "Lead Counter".into(),
-        instrument: saw_inst,
+        rack: saw_rack,
     })
     .unwrap();
     let counter_lane = lane(&app, "Lead Counter");
-    assert_eq!(
-        app.project().lane(counter_lane).unwrap().instrument,
-        saw_inst
-    );
+    assert_eq!(app.project().lane(counter_lane).unwrap().rack, saw_rack);
     let motif = node(&app, "Motif");
     app.apply(Action::AddLaunchable {
         lane: counter_lane,
@@ -230,7 +227,7 @@ fn edits_on_launch_timing_change_the_document_now_and_the_sound_on_the_bar() {
     assert_eq!(app.live().pending.len(), 1);
     assert_eq!(app.live().pending[0].at, 80);
     let compiled = app.audio_compiled();
-    let saw = compiled.instrument_index(1).unwrap();
+    let saw = compiled.rack_index(1).unwrap();
     let reference = app.compiled_project();
     let mut checked = (false, false);
     for step in 70..112u64 {
@@ -647,9 +644,9 @@ fn a_lane_key_then_a_note_plays_that_lane_and_caps_lock_only_accents() {
     let selected = app.selected_lane();
     keys(&mut app, ["w"]);
     let out = press(&mut app, 'z');
-    let bass = app.project().lane(lane(&app, "Bass")).map(|l| l.instrument);
+    let bass = app.project().lane(lane(&app, "Bass")).map(|l| l.rack);
     assert_eq!(out.live_notes_on.len(), 1);
-    assert_eq!(Some(out.live_notes_on[0].instrument_id), bass);
+    assert_eq!(Some(out.live_notes_on[0].rack_id), bass);
     assert!(out.live_notes_on[0].velocity < 1.0);
     assert_eq!(
         app.selected_lane(),
@@ -663,10 +660,8 @@ fn a_lane_key_then_a_note_plays_that_lane_and_caps_lock_only_accents() {
     let out = press(&mut app, 'Z');
     assert_eq!(out.live_notes_on[0].velocity, 1.0);
     assert_eq!(
-        Some(out.live_notes_on[0].instrument_id),
-        app.project()
-            .lane(lane(&app, "Drums"))
-            .map(|l| l.instrument)
+        Some(out.live_notes_on[0].rack_id),
+        app.project().lane(lane(&app, "Drums")).map(|l| l.rack)
     );
     keys(&mut app, ["Ctrl+Shift+J"]);
     assert!(!app.is_jam());
@@ -997,16 +992,16 @@ fn layered_audition_leaves_other_instruments_untouched_and_never_records_or_keep
     })
     .unwrap();
     let aud_node = app.selected_node().unwrap();
-    app.set_selected_instrument(Some(1)); // Lead (instrument 1)
+    app.set_selected_rack(cadence_core::mixer::RackRef::Rack(1)); // Lead (Saw rack 1)
 
     let baseline = app.audio_compiled().clone();
-    let bass_idx = app.audio_compiled().instrument_index(2).unwrap();
-    let drums_idx = app.audio_compiled().instrument_index(3).unwrap();
-    let lead_idx = app.audio_compiled().instrument_index(1).unwrap();
+    let bass_idx = app.audio_compiled().rack_index(2).unwrap();
+    let drums_idx = app.audio_compiled().rack_index(3).unwrap();
+    let lead_idx = app.audio_compiled().rack_index(1).unwrap();
 
     app.apply(Action::SetTakeArmed { armed: true }).unwrap();
     playing_live(&mut app);
-    advance(&mut app, 68); // inside Motion (bars 5..16, all 3 instruments play)
+    advance(&mut app, 68); // inside Motion (bars 5..16, all 3 voice racks play)
 
     let out = app
         .apply(Action::Audition {
@@ -1021,7 +1016,7 @@ fn layered_audition_leaves_other_instruments_untouched_and_never_records_or_keep
     );
     let aud = app.audition().unwrap();
     assert!(!aud.solo);
-    assert_eq!(aud.instrument, 1);
+    assert_eq!(aud.rack, 1);
     assert_eq!(aud.anchor, 80, "lands on next bar boundary");
 
     // Every OTHER instrument (Bass & Drums) is 100% identical across steps 64..144!

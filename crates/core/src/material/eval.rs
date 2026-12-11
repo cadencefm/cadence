@@ -7,7 +7,7 @@ use super::{
     SectionInstance, TransformOp, ValuePoint, ValueUnit, VoiceSlots, MAX_DEPTH, MAX_LITERAL_STEPS,
     SWING_AMOUNT, TEMPO_BPM,
 };
-use crate::mixer::{ChannelKind, ChannelParam, ChannelRef, EffectKind};
+use crate::mixer::{EffectKind, OutParam, RackRef, RackRole};
 use crate::music::{self, NoteEvent};
 use crate::params::{ConductorSlotParam, NodeParam, ParamAddress, ValueMode, VoiceSlotParam};
 use anyhow::{bail, ensure, Context, Result};
@@ -454,9 +454,9 @@ impl Project {
     /// Resolve dynamic overrides (`live value -> direct modulation -> section value -> macro
     /// fan-out`) for one address without reading its written constant.
     /// Resolve the fader-trim layer (`section value -> macro fan-out -> written fader`)
-    /// in linear gain (`0.0..=MAX_CHANNEL_GAIN`) for a channel gain parameter, excluding
-    /// direct `ChannelGainScale` modulation and live rides on that scale.
-    pub(super) fn resolve_channel_fader_trim_native_at(
+    /// in linear gain (`0.0..=MAX_CHANNEL_GAIN`) for a Rack Out gain parameter, excluding
+    /// direct `OutGainScale` modulation and live rides on that scale.
+    pub(super) fn resolve_out_fader_trim_native_at(
         &self,
         address: ParamAddress,
         song_step: Option<u64>,
@@ -468,7 +468,7 @@ impl Project {
             }
         }
         if let Some(norm) = self.macro_fanout_at(address, song_step, live_values) {
-            return Some(ChannelParam::Gain.denormalize(norm));
+            return Some(OutParam::Gain.denormalize(norm));
         }
         self.read_param_native(address)
             .map(|g| g.clamp(0.0, crate::mixer::MAX_CHANNEL_GAIN))
@@ -480,7 +480,7 @@ impl Project {
         song_step: Option<u64>,
         live_values: &[(ParamAddress, f32)],
     ) -> Option<f32> {
-        if address.is_channel_gain() && self.driver(address).is_some() {
+        if address.is_out_gain() && self.driver(address).is_some() {
             let scale = lookup_live_value(live_values, address).or_else(|| {
                 song_step.and_then(|step| self.direct_mod_at(address, step, live_values))
             });
@@ -492,7 +492,7 @@ impl Project {
                 .is_some();
             if scale.is_some() || has_section || has_macro {
                 let trim =
-                    self.resolve_channel_fader_trim_native_at(address, song_step, live_values)?;
+                    self.resolve_out_fader_trim_native_at(address, song_step, live_values)?;
                 return Some(
                     (trim * scale.unwrap_or(1.0)).clamp(0.0, crate::mixer::MAX_CHANNEL_GAIN),
                 );
@@ -652,36 +652,38 @@ impl Project {
     /// Read the written constant native value at `address`. Optional slots (`Lane.voice.feel`,
     /// `Section.conductor.{tempo,feel}`) return `None` when unset so inheritance falls through.
     pub fn read_param_native(&self, address: ParamAddress) -> Option<f32> {
-        if let Some((instrument, param)) = address.as_instrument() {
-            return self.instrument(instrument)?.rack.read_param_native(param);
+        if let Some((rack_id, param)) = address.as_voice() {
+            return self
+                .voice_rack(rack_id)?
+                .voice
+                .as_ref()?
+                .read_param_native(param);
         }
         match address {
-            ParamAddress::Channel { channel, param } => {
-                let strip = match channel {
-                    ChannelRef::Master => &self.mixer.master.strip,
-                    ChannelRef::Channel(id) => &self.channel(id)?.strip,
-                };
+            ParamAddress::Out { rack, param } => {
+                let out = self.rack_out(rack)?;
                 Some(match param {
-                    ChannelParam::Gain => strip.gain,
-                    ChannelParam::Pan => strip.pan,
+                    OutParam::Gain => out.gain,
+                    OutParam::Pan => out.pan,
                 })
             }
-            ParamAddress::Send { channel, target } => {
-                let ChannelRef::Channel(id) = channel else {
+            ParamAddress::Send { rack, target } => {
+                let RackRef::Rack(id) = rack else {
                     return None;
                 };
-                let src = self.channel(id)?;
-                if src.kind == ChannelKind::Return {
+                let src = self.rack(id)?;
+                if !src.role.can_send() {
                     return None;
                 }
                 if !self
-                    .channel(target)
-                    .is_some_and(|c| c.kind == ChannelKind::Return)
+                    .rack(target)
+                    .is_some_and(|r| r.role == RackRole::Return)
                 {
                     return None;
                 }
                 Some(
-                    src.sends
+                    src.out
+                        .sends
                         .iter()
                         .find(|s| s.target == target)
                         .map_or(0.0, |s| s.amount),
@@ -723,48 +725,38 @@ impl Project {
     /// True when `address` refers to an existing entity and supported parameter in this project.
     pub fn param_address_exists(&self, address: ParamAddress) -> bool {
         match address {
-            ParamAddress::Rack { instrument, .. } => self.instrument(instrument).is_some(),
-            ParamAddress::Zone {
-                instrument, zone, ..
-            } => self
-                .instrument(instrument)
-                .and_then(|i| i.rack.zone(zone))
+            ParamAddress::Rack { rack, .. } => self.voice_rack(rack).is_some(),
+            ParamAddress::Zone { rack, zone, .. } => self
+                .voice_rack(rack)
+                .and_then(|r| r.voice.as_ref()?.zone(zone))
                 .is_some(),
             ParamAddress::Module {
-                instrument,
+                rack,
                 zone,
                 module,
                 param,
             } => self
-                .instrument(instrument)
-                .and_then(|i| i.rack.zone(zone))
+                .voice_rack(rack)
+                .and_then(|r| r.voice.as_ref()?.zone(zone))
                 .and_then(|z| z.module(module))
                 .is_some_and(|m| m.kind.supports_param(param)),
-            ParamAddress::Cable {
-                instrument,
-                zone,
-                cable,
-            } => self
-                .instrument(instrument)
-                .and_then(|i| i.rack.zone(zone))
+            ParamAddress::Cable { rack, zone, cable } => self
+                .voice_rack(rack)
+                .and_then(|r| r.voice.as_ref()?.zone(zone))
                 .and_then(|z| {
                     let c = z.cable(cable)?;
                     z.module(c.to_module)
                 })
                 .is_some(),
-            ParamAddress::Channel { channel, .. } => match channel {
-                ChannelRef::Master => true,
-                ChannelRef::Channel(id) => self.channel(id).is_some(),
-            },
-            ParamAddress::Send { channel, target } => {
-                let ChannelRef::Channel(id) = channel else {
+            ParamAddress::Out { rack, .. } => self.rack_ref(rack).is_some(),
+            ParamAddress::Send { rack, target } => {
+                let RackRef::Rack(id) = rack else {
                     return false;
                 };
-                self.channel(id)
-                    .is_some_and(|src| src.kind != ChannelKind::Return)
+                self.rack(id).is_some_and(|src| src.role.can_send())
                     && self
-                        .channel(target)
-                        .is_some_and(|dst| dst.kind == ChannelKind::Return)
+                        .rack(target)
+                        .is_some_and(|dst| dst.role == RackRole::Return)
             }
             ParamAddress::Effect { device, param } => self
                 .device(device)
@@ -790,19 +782,15 @@ impl Project {
             ParamAddress::Rack { param, .. } => Some(param.normalize(native)),
             ParamAddress::Zone { param, .. } => Some(param.normalize(native)),
             ParamAddress::Module { param, .. } => param.normalize_with_frames(native, 0),
-            ParamAddress::Cable {
-                instrument,
-                zone,
-                cable,
-            } => {
-                let z = self.instrument(instrument)?.rack.zone(zone)?;
+            ParamAddress::Cable { rack, zone, cable } => {
+                let z = self.voice_rack(rack)?.voice.as_ref()?.zone(zone)?;
                 let c = z.cable(cable)?;
                 let to_kind = z.module(c.to_module)?.kind.tag();
                 Some(crate::rack::modules::normalize_cable_amount(
                     to_kind, c.to_port, native,
                 ))
             }
-            ParamAddress::Channel { param, .. } => Some(param.normalize(native)),
+            ParamAddress::Out { param, .. } => Some(param.normalize(native)),
             ParamAddress::Send { .. } | ParamAddress::Macro { .. } => Some(if native.is_finite() {
                 native.clamp(0.0, 1.0)
             } else {
@@ -856,19 +844,15 @@ impl Project {
             ParamAddress::Rack { param, .. } => Some(param.denormalize(norm)),
             ParamAddress::Zone { param, .. } => Some(param.denormalize(norm)),
             ParamAddress::Module { param, .. } => param.denormalize_with_frames(norm, total_frames),
-            ParamAddress::Cable {
-                instrument,
-                zone,
-                cable,
-            } => {
-                let z = self.instrument(instrument)?.rack.zone(zone)?;
+            ParamAddress::Cable { rack, zone, cable } => {
+                let z = self.voice_rack(rack)?.voice.as_ref()?.zone(zone)?;
                 let c = z.cable(cable)?;
                 let to_kind = z.module(c.to_module)?.kind.tag();
                 Some(crate::rack::modules::denormalize_cable_amount(
                     to_kind, c.to_port, norm,
                 ))
             }
-            ParamAddress::Channel { param, .. } => Some(param.denormalize(norm)),
+            ParamAddress::Out { param, .. } => Some(param.denormalize(norm)),
             ParamAddress::Send { .. } | ParamAddress::Macro { .. } => Some(if norm.is_finite() {
                 norm.clamp(0.0, 1.0)
             } else {
@@ -948,24 +932,23 @@ impl Project {
 
     /// Unified normalized (`0.0..=1.0`) parameter resolution SPOT:
     /// `live value -> direct modulation -> section value -> macro fan-out -> written constant`
-    /// (composing multiplicative `ChannelGainScale` `0..=1` with fader trim `0..=2` when a
-    /// direct modulation drives `ChannelParam::Gain`, matching compiled `Mixer` audio).
+    /// (composing multiplicative `OutGainScale` `0..=1` with fader trim `0..=2` when a
+    /// direct modulation drives `OutParam::Gain`, matching compiled router audio).
     pub fn resolve_param_at(
         &self,
         address: ParamAddress,
         song_step: Option<u64>,
         live_values: &[(ParamAddress, f32)],
     ) -> Option<f32> {
-        if address.is_channel_gain() && self.driver(address).is_some() {
-            let trim =
-                self.resolve_channel_fader_trim_native_at(address, song_step, live_values)?;
+        if address.is_out_gain() && self.driver(address).is_some() {
+            let trim = self.resolve_out_fader_trim_native_at(address, song_step, live_values)?;
             let scale = lookup_live_value(live_values, address)
                 .or_else(|| {
                     song_step.and_then(|step| self.direct_mod_at(address, step, live_values))
                 })
                 .unwrap_or(1.0);
             let effective = (trim * scale).clamp(0.0, crate::mixer::MAX_CHANNEL_GAIN);
-            return Some(ChannelParam::Gain.normalize(effective));
+            return Some(OutParam::Gain.normalize(effective));
         }
         if let Some(norm) = lookup_live_value(live_values, address) {
             return Some(norm);
@@ -981,10 +964,11 @@ impl Project {
         if let Some(norm) = self.macro_fanout_at(address, song_step, live_values) {
             return Some(norm);
         }
-        if let Some((instrument, param)) = address.as_instrument() {
+        if let Some((rack_id, param)) = address.as_voice() {
             return self
-                .instrument(instrument)?
-                .rack
+                .voice_rack(rack_id)?
+                .voice
+                .as_ref()?
                 .read_param_normalized(param, 0);
         }
         if let ParamAddress::Effect { device, param } = address {
@@ -1519,7 +1503,7 @@ impl Project {
             lane: lane.id,
             placement: place.id,
             node: place.node,
-            instrument: lane.instrument,
+            rack: lane.rack,
             song_step,
             pattern_time,
             events,
@@ -1713,7 +1697,7 @@ impl Project {
                 return;
             }
         }
-        for dev in self.all_inserts() {
+        for dev in self.all_effects() {
             if let EffectKind::Filter(patch) = dev.kind {
                 if let Some(node) = patch.env_node_id {
                     if let ControlFlow::Break(()) = visit(node, "effect", dev.id, &dev.name) {

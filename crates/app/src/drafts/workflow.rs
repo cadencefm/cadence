@@ -9,14 +9,13 @@ use super::form::{
     unique_name, DraftCandidate, DraftField, FormInputState,
 };
 pub use super::plan::{
-    ChannelChoice, InstrumentChoice, InstrumentSpec, LaneChoice, LaneSpec, ModNodeChoice,
-    NodeChoice, PlacementSpec, SoundChoice, WorkflowContext, WorkflowKind, WorkflowOutcome,
-    WorkflowPlan,
+    LaneChoice, LaneSpec, ModNodeChoice, NodeChoice, PlacementSpec, RackChoice, RackSpec,
+    ReturnChoice, SoundChoice, WorkflowContext, WorkflowKind, WorkflowOutcome, WorkflowPlan,
 };
 use crate::keys::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use cadence_core::macros::MAX_PROJECT_MACROS;
 use cadence_core::material::{Id, NodeType, PhaseMode, Project, ValueUnit};
-use cadence_core::mixer::{ChannelKind, ChannelRef};
+use cadence_core::mixer::{RackRef, RackRole};
 use cadence_core::music::{note_name, scale_label, scale_spec};
 use cadence_core::params::ParamAddress;
 use cadence_core::presets::PresetCatalog;
@@ -24,9 +23,8 @@ use cadence_core::rack::RackTemplate;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ModTargetNode {
-    Instrument(Id),
+    Rack(RackRef),
     Effect(Id),
-    Channel(ChannelRef),
     Macro(u8),
     Node(Id),
     Lane(Id),
@@ -38,14 +36,12 @@ pub(super) enum ModTargetNode {
 impl ModTargetNode {
     pub(super) fn from_address(target: ParamAddress) -> Self {
         match target {
-            ParamAddress::Rack { instrument, .. }
-            | ParamAddress::Zone { instrument, .. }
-            | ParamAddress::Module { instrument, .. }
-            | ParamAddress::Cable { instrument, .. } => Self::Instrument(instrument),
+            ParamAddress::Rack { rack, .. }
+            | ParamAddress::Zone { rack, .. }
+            | ParamAddress::Module { rack, .. }
+            | ParamAddress::Cable { rack, .. } => Self::Rack(RackRef::Rack(rack)),
             ParamAddress::Effect { device, .. } => Self::Effect(device),
-            ParamAddress::Channel { channel, .. } | ParamAddress::Send { channel, .. } => {
-                Self::Channel(channel)
-            }
+            ParamAddress::Out { rack, .. } | ParamAddress::Send { rack, .. } => Self::Rack(rack),
             ParamAddress::Macro { index } => Self::Macro(index),
             ParamAddress::Node { node, .. } => Self::Node(node),
             ParamAddress::Lane { lane, .. } => Self::Lane(lane),
@@ -120,8 +116,8 @@ pub(super) enum Choice {
     SamplerSource(SamplerSourceChoice),
     KitSource(KitSourceChoice),
     Phase(PhaseMode),
-    ChannelKind(ChannelKind),
-    ChannelRef(ChannelRef),
+    RackRole(RackRole),
+    RackRef(RackRef),
     EffectKind(&'static str),
     ExistingId(Id),
     OptionalId(Option<Id>),
@@ -152,10 +148,9 @@ pub(super) struct Candidate {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct SoundForm {
-    pub(super) instrument: Option<RefChoice>,
-    pub(super) instrument_name: String,
-    pub(super) channel: Option<RefChoice>,
-    pub(super) channel_name: String,
+    pub(super) rack: Option<RefChoice>,
+    pub(super) rack_name: String,
+    pub(super) output: RackRef,
     pub(super) rack_template: RackTemplate,
     pub(super) preset: Option<String>,
     pub(super) sampler_source: SamplerSourceChoice,
@@ -194,17 +189,17 @@ pub(super) struct SectionForm {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct MixerForm {
-    pub(super) channel_kind: ChannelKind,
-    pub(super) channel_output: ChannelRef,
+    pub(super) rack_role: RackRole,
+    pub(super) rack_output: RackRef,
     pub(super) effect_kind: &'static str,
-    pub(super) effect_channel: ChannelRef,
+    pub(super) effect_rack: RackRef,
     pub(super) effect_slot: String,
     pub(super) send_source: Option<Id>,
     pub(super) send_target: Option<RefChoice>,
-    pub(super) send_channel_name: String,
+    pub(super) return_name: String,
     pub(super) send_amount: String,
     pub(super) duck_source: Option<Id>,
-    pub(super) duck_target: ChannelRef,
+    pub(super) duck_target: RackRef,
     pub(super) duck_depth: String,
     pub(super) duck_recovery: String,
 }
@@ -224,7 +219,7 @@ pub(super) struct BounceRecordForm {
     pub(super) node: Option<Id>,
     pub(super) range: String,
     pub(super) target_kind: BounceTargetKind,
-    pub(super) zone_instrument: Option<Id>,
+    pub(super) zone_rack: Option<Id>,
     pub(super) zone_index: usize,
     pub(super) zone_midi: String,
     pub(super) create_lane: bool,
@@ -259,24 +254,20 @@ pub struct WorkflowDraft {
     pub(super) input: FormInputState,
 }
 
-/// True when `lane_id`'s instrument routes into `target` directly or through a Group bus chain.
-fn lane_routes_to_channel(project: &Project, lane_id: Id, target: ChannelRef) -> bool {
-    let ChannelRef::Channel(target_id) = target else {
+/// True when `lane_id`'s Sound Rack routes into `target` directly or through a Bus chain.
+fn lane_routes_to_rack(project: &Project, lane_id: Id, target: RackRef) -> bool {
+    let RackRef::Rack(target_id) = target else {
         return false;
     };
-    let Some(mut ch_id) = project
-        .lane(lane_id)
-        .and_then(|l| project.instrument(l.instrument))
-        .map(|i| i.channel)
-    else {
+    let Some(mut rack_id) = project.lane(lane_id).map(|l| l.rack) else {
         return false;
     };
-    for _ in 0..=project.mixer.channels.len() {
-        if ch_id == target_id {
+    for _ in 0..=project.racks.len() {
+        if rack_id == target_id {
             return true;
         }
-        match project.channel(ch_id).map(|c| c.output) {
-            Some(ChannelRef::Channel(next)) => ch_id = next,
+        match project.rack(rack_id).map(|r| r.out.output) {
+            Some(RackRef::Rack(next)) => rack_id = next,
             _ => break,
         }
     }
@@ -300,21 +291,19 @@ impl WorkflowDraft {
     ) -> Self {
         let horizon = project.arrangement_steps().max(1) as u32;
         let start = context.arrange_step.min(horizon - 1);
-        let default_mixer_ch = context
-            .mixer_channel
-            .filter(|ch| match ch {
-                ChannelRef::Master => true,
-                ChannelRef::Channel(id) => project.channel(*id).is_some(),
-            })
-            .or_else(|| context.channel.map(ChannelRef::Channel))
-            .unwrap_or(ChannelRef::Master);
+        let default_rack_ref = context
+            .rack
+            .filter(|r| project.rack_ref(*r).is_some())
+            .unwrap_or(RackRef::Master);
+        let default_voice_rack = context
+            .rack
+            .and_then(RackRef::id)
+            .filter(|&id| project.voice_rack(id).is_some());
 
         let name = match kind {
-            WorkflowKind::Instrument => unique_name(
-                "Instrument",
-                project.instruments.iter().map(|i| i.name.as_str()),
-                120,
-            ),
+            WorkflowKind::Rack => {
+                unique_name("Rack", project.racks.iter().map(|r| r.name.as_str()), 120)
+            }
             WorkflowKind::Lane | WorkflowKind::PlacedLane | WorkflowKind::Place => {
                 unique_name("Lane", project.lanes.iter().map(|l| l.name.as_str()), 120)
             }
@@ -339,11 +328,9 @@ impl WorkflowDraft {
                 .iter()
                 .find(|s| s.id == id)
                 .map_or_else(|| "Section".into(), |s| s.name.clone()),
-            WorkflowKind::Channel => unique_name(
-                "Audio",
-                project.mixer.channels.iter().map(|c| c.name.as_str()),
-                80,
-            ),
+            WorkflowKind::BusRack => {
+                unique_name("Bus", project.racks.iter().map(|r| r.name.as_str()), 80)
+            }
             WorkflowKind::Effect | WorkflowKind::Send => String::new(),
             WorkflowKind::Duck => {
                 unique_name("Duck", project.ducks.iter().map(|d| d.name.as_str()), 80)
@@ -367,8 +354,8 @@ impl WorkflowDraft {
                 String::new()
             }
             WorkflowKind::SavePreset(id) => project
-                .instrument(id)
-                .map_or_else(|| "Preset".into(), |i| i.name.clone()),
+                .rack(id)
+                .map_or_else(|| "Preset".into(), |r| r.name.clone()),
         };
 
         let bar_map = project.bar_map();
@@ -469,44 +456,32 @@ impl WorkflowDraft {
             ),
         };
 
-        let (init_fx_ch, init_fx_slot) = (default_mixer_ch, "1".to_string());
+        let (init_fx_rack, init_fx_slot) = (default_rack_ref, "1".to_string());
 
-        let init_send_source = match default_mixer_ch {
-            ChannelRef::Channel(id)
-                if project
-                    .channel(id)
-                    .is_some_and(|c| c.kind != ChannelKind::Return) =>
-            {
-                Some(id)
-            }
+        let init_send_source = match default_rack_ref {
+            RackRef::Rack(id) if project.rack(id).is_some_and(|r| r.role.can_send()) => Some(id),
             _ => project
-                .mixer
-                .channels
+                .racks
                 .iter()
-                .find(|c| c.kind != ChannelKind::Return)
-                .map(|c| c.id),
+                .find(|r| r.role.can_send())
+                .map(|r| r.id),
         };
         let init_send_target = context
             .send_target
-            .filter(|&id| {
-                project
-                    .channel(id)
-                    .is_some_and(|c| c.kind == ChannelKind::Return)
-            })
+            .filter(|&id| project.rack(id).is_some_and(|r| r.role == RackRole::Return))
             .map(RefChoice::Existing)
             .or_else(|| {
                 project
-                    .mixer
-                    .channels
+                    .racks
                     .iter()
-                    .find(|c| c.kind == ChannelKind::Return)
-                    .map(|c| RefChoice::Existing(c.id))
+                    .find(|r| r.role == RackRole::Return)
+                    .map(|r| RefChoice::Existing(r.id))
             })
             .or(Some(RefChoice::New));
         let init_send_amount = match (init_send_source, init_send_target) {
             (Some(src), Some(RefChoice::Existing(ret))) => project
-                .channel(src)
-                .and_then(|c| c.sends.iter().find(|s| s.target == ret))
+                .rack(src)
+                .and_then(|r| r.out.sends.iter().find(|s| s.target == ret))
                 .map_or_else(|| "30%".into(), |s| format!("{:.0}%", s.amount * 100.0)),
             _ => "30%".into(),
         };
@@ -556,18 +531,9 @@ impl WorkflowDraft {
                         })
                         .or_else(|| {
                             context
-                                .mixer_channel
-                                .filter(|ch| match ch {
-                                    ChannelRef::Master => true,
-                                    ChannelRef::Channel(id) => project.channel(*id).is_some(),
-                                })
-                                .map(ModTargetNode::Channel)
-                        })
-                        .or_else(|| {
-                            context
-                                .instrument
-                                .filter(|&id| project.instrument(id).is_some())
-                                .map(ModTargetNode::Instrument)
+                                .rack
+                                .filter(|r| project.rack_ref(*r).is_some())
+                                .map(ModTargetNode::Rack)
                         })
                         .or_else(|| {
                             context
@@ -587,11 +553,11 @@ impl WorkflowDraft {
                         })
                         .or_else(|| {
                             project
-                                .instruments
+                                .racks
                                 .first()
-                                .map(|i| ModTargetNode::Instrument(i.id))
+                                .map(|r| ModTargetNode::Rack(r.rack_ref()))
                         })
-                        .or(Some(ModTargetNode::Channel(ChannelRef::Master)));
+                        .or(Some(ModTargetNode::Rack(RackRef::Master)));
                     let target = match node {
                         Some(ModTargetNode::Macro(index)) => Some(ParamAddress::Macro { index }),
                         _ => None,
@@ -607,7 +573,7 @@ impl WorkflowDraft {
                 || {
                     (
                         context.lane.or_else(|| project.lanes.first().map(|l| l.id)),
-                        default_mixer_ch,
+                        default_rack_ref,
                         "50%".into(),
                         "160ms".into(),
                     )
@@ -622,17 +588,17 @@ impl WorkflowDraft {
                 },
             ),
             _ => {
-                let target = default_mixer_ch;
+                let target = default_rack_ref;
                 let source = context
                     .lane
                     .filter(|&id| {
-                        project.lane(id).is_some() && !lane_routes_to_channel(project, id, target)
+                        project.lane(id).is_some() && !lane_routes_to_rack(project, id, target)
                     })
                     .or_else(|| {
                         project
                             .lanes
                             .iter()
-                            .find(|l| !lane_routes_to_channel(project, l.id, target))
+                            .find(|l| !lane_routes_to_rack(project, l.id, target))
                             .map(|l| l.id)
                     })
                     .or_else(|| context.lane.filter(|&id| project.lane(id).is_some()))
@@ -644,7 +610,7 @@ impl WorkflowDraft {
         let initial_field = match kind {
             WorkflowKind::Place => DraftField::Node,
             WorkflowKind::EditLaunchable { .. } => DraftField::Phase,
-            WorkflowKind::Channel => DraftField::ChannelKind,
+            WorkflowKind::BusRack => DraftField::RackRole,
             WorkflowKind::Effect => DraftField::EffectKind,
             WorkflowKind::Send => DraftField::SendSource,
             WorkflowKind::Modulation | WorkflowKind::EditModulation(_) => DraftField::ModNode,
@@ -655,8 +621,9 @@ impl WorkflowDraft {
         };
         let init_preset_category = match kind {
             WorkflowKind::SavePreset(id) => project
-                .instrument(id)
-                .map(|i| crate::App::default_preset_category(&i.rack))
+                .voice_rack(id)
+                .and_then(|r| r.voice_patch())
+                .map(crate::App::default_preset_category)
                 .unwrap_or("Synth"),
             _ => "Synth",
         };
@@ -674,10 +641,8 @@ impl WorkflowDraft {
                     .find(|n| project.node_type(n.id).ok() == Some(NodeType::Notes))
                     .map(|n| n.id)
             });
-        let default_bounce_inst = context
-            .instrument
-            .filter(|&id| project.instrument(id).is_some())
-            .or_else(|| project.instruments.first().map(|i| i.id));
+        let default_bounce_rack =
+            default_voice_rack.or_else(|| project.voice_racks().next().map(|r| r.id));
 
         let (init_phase, init_offset) = match kind {
             WorkflowKind::EditLaunchable { lane, node } => project
@@ -712,30 +677,15 @@ impl WorkflowDraft {
         let init_duration_str = format_duration_in(init_duration, init_meter);
 
         let build_sound_form = || SoundForm {
-            instrument: if kind == WorkflowKind::PlacedLane {
+            rack: if kind == WorkflowKind::PlacedLane {
                 Some(RefChoice::New)
             } else {
-                context
-                    .instrument
-                    .filter(|&id| project.instrument(id).is_some())
+                default_voice_rack
                     .map(RefChoice::Existing)
                     .or(Some(RefChoice::New))
             },
-            instrument_name: String::new(),
-            channel: if kind == WorkflowKind::PlacedLane {
-                Some(RefChoice::New)
-            } else {
-                context
-                    .channel
-                    .filter(|&id| {
-                        project
-                            .channel(id)
-                            .is_some_and(|c| c.kind == ChannelKind::Audio)
-                    })
-                    .map(RefChoice::Existing)
-                    .or(Some(RefChoice::New))
-            },
-            channel_name: String::new(),
+            rack_name: String::new(),
+            output: RackRef::Master,
             rack_template: RackTemplate::Synth,
             preset: None,
             sampler_source: SamplerSourceChoice::Blank,
@@ -782,7 +732,7 @@ impl WorkflowDraft {
         };
 
         let form = match kind {
-            WorkflowKind::Instrument
+            WorkflowKind::Rack
             | WorkflowKind::ZoneImportFolder(_)
             | WorkflowKind::SavePreset(_) => WorkflowForm::Sound(Box::new(build_sound_form())),
             WorkflowKind::EditLaunchable { .. } | WorkflowKind::FreezeNode(_) => {
@@ -806,19 +756,19 @@ impl WorkflowDraft {
                     time_signature: init_section_time_signature,
                 })
             }
-            WorkflowKind::Channel
+            WorkflowKind::BusRack
             | WorkflowKind::Effect
             | WorkflowKind::Send
             | WorkflowKind::Duck
             | WorkflowKind::EditDuck(_) => WorkflowForm::Mixer(MixerForm {
-                channel_kind: ChannelKind::Audio,
-                channel_output: ChannelRef::Master,
+                rack_role: RackRole::Bus,
+                rack_output: RackRef::Master,
                 effect_kind: "eq",
-                effect_channel: init_fx_ch,
+                effect_rack: init_fx_rack,
                 effect_slot: init_fx_slot,
                 send_source: init_send_source,
                 send_target: init_send_target,
-                send_channel_name: String::new(),
+                return_name: String::new(),
                 send_amount: init_send_amount,
                 duck_source: init_duck_src,
                 duck_target: init_duck_target,
@@ -846,7 +796,7 @@ impl WorkflowDraft {
                     node: default_bounce_node,
                     range: format!("1..{}", project.bars.max(1)),
                     target_kind: BounceTargetKind::NewSampler,
-                    zone_instrument: default_bounce_inst,
+                    zone_rack: default_bounce_rack,
                     zone_index: 0,
                     zone_midi: "C4".into(),
                     create_lane: false,
@@ -890,18 +840,15 @@ impl WorkflowDraft {
 
     fn ensure_initial_references(&mut self, project: &Project) {
         let initial_fields: &[DraftField] = match &self.form {
-            WorkflowForm::Sound(_) => &[DraftField::Instrument, DraftField::Channel],
+            WorkflowForm::Sound(_) => &[DraftField::Rack, DraftField::RackOutput],
             WorkflowForm::PlacementOnly(_) => &[DraftField::Node],
-            WorkflowForm::PlacedSound { .. } => &[
-                DraftField::Node,
-                DraftField::Instrument,
-                DraftField::Channel,
-                DraftField::Lane,
-            ],
+            WorkflowForm::PlacedSound { .. } => {
+                &[DraftField::Node, DraftField::Rack, DraftField::Lane]
+            }
             WorkflowForm::Section(_) => &[DraftField::SectionHarmony],
             WorkflowForm::Mixer(_) => &[
-                DraftField::ChannelOutput,
-                DraftField::EffectChannel,
+                DraftField::RackOutput,
+                DraftField::EffectRack,
                 DraftField::SendSource,
                 DraftField::SendTarget,
                 DraftField::DuckSource,
@@ -915,7 +862,7 @@ impl WorkflowDraft {
             WorkflowForm::Capture(_) => &[
                 DraftField::BounceLane,
                 DraftField::BounceNode,
-                DraftField::BounceZoneInstrument,
+                DraftField::BounceZoneRack,
             ],
         };
         for &field in initial_fields {
@@ -1031,34 +978,20 @@ impl WorkflowDraft {
         }
     }
 
-    pub(super) fn channel_name_text(&self) -> Option<&str> {
-        match &self.form {
-            WorkflowForm::Sound(s) | WorkflowForm::PlacedSound { sound: s, .. } => {
-                Some(&s.channel_name)
-            }
-            WorkflowForm::Mixer(m) => Some(&m.send_channel_name),
-            _ => None,
-        }
-    }
-
-    pub fn instrument_with_sample(
+    pub fn rack_with_sample(
         project: &Project,
         context: WorkflowContext,
         path: String,
         label: String,
         presets: &PresetCatalog,
     ) -> Self {
-        let mut draft = Self::new(WorkflowKind::Instrument, project, context, presets);
+        let mut draft = Self::new(WorkflowKind::Rack, project, context, presets);
         if let Some(sound) = draft.sound_mut() {
             sound.rack_template = RackTemplate::Sampler;
             sound.sampler_source = SamplerSourceChoice::SelectedSample;
             sound.sample = Some((path, label.clone()));
         }
-        draft.name = unique_name(
-            &label,
-            project.instruments.iter().map(|i| i.name.as_str()),
-            120,
-        );
+        draft.name = unique_name(&label, project.racks.iter().map(|r| r.name.as_str()), 120);
         draft.input.replace_on_type = true;
         draft
     }
@@ -1122,13 +1055,13 @@ impl WorkflowDraft {
                 }
             }
             crate::bounce::BounceTarget::RackZone {
-                instrument,
+                rack,
                 zone_index,
                 midi,
                 zone_name,
             } => {
                 if let Some(capture) = self.capture_mut() {
-                    capture.zone_instrument = Some(instrument);
+                    capture.zone_rack = Some(rack);
                     if let Some(zi) = zone_index {
                         capture.target_kind = BounceTargetKind::ReplaceZone;
                         capture.zone_index = zi;
@@ -1174,7 +1107,7 @@ impl WorkflowDraft {
     }
 
     pub fn sample_target_label(&self, project: &Project) -> String {
-        format!("{} · staged Sampler", self.instrument_name(project))
+        format!("{} · staged Sampler", self.rack_name(project))
     }
 
     pub fn set_sample(
@@ -1193,12 +1126,8 @@ impl WorkflowDraft {
             sound.sampler_source = SamplerSourceChoice::SelectedSample;
         }
         self.input.error = None;
-        if self.kind == WorkflowKind::Instrument && !self.input.name_edited {
-            self.name = unique_name(
-                &label,
-                project.instruments.iter().map(|i| i.name.as_str()),
-                120,
-            );
+        if self.kind == WorkflowKind::Rack && !self.input.name_edited {
+            self.name = unique_name(&label, project.racks.iter().map(|r| r.name.as_str()), 120);
         }
         if self.field == DraftField::Sample {
             self.advance(project)
@@ -1352,13 +1281,14 @@ impl WorkflowDraft {
         use DraftField::*;
         let mut fields = Vec::new();
         match self.kind {
-            WorkflowKind::Instrument => {
+            WorkflowKind::Rack => {
                 fields.push(Name);
-                self.instrument_fields(&mut fields);
+                self.rack_fields(&mut fields);
+                fields.push(RackOutput);
             }
             WorkflowKind::Lane => {
                 fields.push(Name);
-                self.lane_voice_and_instrument_fields(&mut fields);
+                self.lane_voice_and_rack_fields(&mut fields);
             }
             WorkflowKind::EditLaunchable { .. } => fields.extend([Phase, Offset]),
             WorkflowKind::FreezeNode(_) => fields.extend([Name, Start, NodeLength]),
@@ -1370,7 +1300,7 @@ impl WorkflowDraft {
                 fields.push(Lane);
                 if self.placement().and_then(|p| p.lane) == Some(RefChoice::New) {
                     fields.push(LaneName);
-                    self.lane_voice_and_instrument_fields(&mut fields);
+                    self.lane_voice_and_rack_fields(&mut fields);
                 }
                 fields.extend([Start, Duration, Phase, Offset]);
             }
@@ -1380,7 +1310,7 @@ impl WorkflowDraft {
                 if self.placement().and_then(|p| p.node) == Some(RefChoice::New) {
                     fields.push(NodeLength);
                 }
-                self.lane_voice_and_instrument_fields(&mut fields);
+                self.lane_voice_and_rack_fields(&mut fields);
                 fields.extend([Start, Duration, Phase, Offset]);
             }
             WorkflowKind::Section | WorkflowKind::EditSection(_) => {
@@ -1395,21 +1325,20 @@ impl WorkflowDraft {
                     SectionTimeSignature,
                 ]);
             }
-            WorkflowKind::Channel => {
-                fields.extend([ChannelKind, Name]);
-                if self.mixer().map(|m| m.channel_kind)
-                    != Some(cadence_core::mixer::ChannelKind::Return)
+            WorkflowKind::BusRack => {
+                fields.extend([RackRole, Name]);
+                if self.mixer().map(|m| m.rack_role) != Some(cadence_core::mixer::RackRole::Return)
                 {
-                    fields.push(ChannelOutput);
+                    fields.push(RackOutput);
                 }
             }
             WorkflowKind::Effect => {
-                fields.extend([EffectKind, EffectChannel]);
+                fields.extend([EffectKind, EffectRack]);
             }
             WorkflowKind::Send => {
                 fields.extend([SendSource, SendTarget]);
                 if self.mixer().and_then(|m| m.send_target) == Some(RefChoice::New) {
-                    fields.push(ChannelName);
+                    fields.push(ReturnName);
                 }
                 fields.push(SendAmount);
             }
@@ -1446,10 +1375,10 @@ impl WorkflowDraft {
                     match capture.target_kind {
                         BounceTargetKind::NewSampler => {}
                         BounceTargetKind::ReplaceZone => {
-                            fields.extend([BounceZoneInstrument, BounceZone]);
+                            fields.extend([BounceZoneRack, BounceZone]);
                         }
                         BounceTargetKind::NewZoneMidi => {
-                            fields.extend([BounceZoneInstrument, BounceZoneMidi]);
+                            fields.extend([BounceZoneRack, BounceZoneMidi]);
                         }
                     }
                     fields.extend([Name, BounceCreateLane]);
@@ -1466,10 +1395,10 @@ impl WorkflowDraft {
                     match capture.target_kind {
                         BounceTargetKind::NewSampler => {}
                         BounceTargetKind::ReplaceZone => {
-                            fields.extend([BounceZoneInstrument, BounceZone]);
+                            fields.extend([BounceZoneRack, BounceZone]);
                         }
                         BounceTargetKind::NewZoneMidi => {
-                            fields.extend([BounceZoneInstrument, BounceZoneMidi]);
+                            fields.extend([BounceZoneRack, BounceZoneMidi]);
                         }
                     }
                     fields.extend([Name, BounceCreateLane]);
@@ -1479,35 +1408,33 @@ impl WorkflowDraft {
         fields
     }
 
-    fn lane_voice_and_instrument_fields(&self, fields: &mut Vec<DraftField>) {
+    fn lane_voice_and_rack_fields(&self, fields: &mut Vec<DraftField>) {
         use DraftField::*;
-        fields.push(Instrument);
-        if self.sound().and_then(|s| s.instrument) == Some(RefChoice::New) {
-            fields.push(InstrumentName);
-            self.instrument_fields(fields);
+        fields.push(Rack);
+        if self.sound().and_then(|s| s.rack) == Some(RefChoice::New) {
+            fields.push(RackName);
+            self.rack_fields(fields);
         }
         fields.extend([VoiceTranspose, VoiceDynamics]);
     }
 
-    fn instrument_fields(&self, fields: &mut Vec<DraftField>) {
+    fn rack_fields(&self, fields: &mut Vec<DraftField>) {
         use DraftField::*;
         let Some(sound) = self.sound() else {
             return;
         };
-        fields.push(InstrumentKind);
+        fields.push(RackTemplate);
         match sound.rack_template {
-            RackTemplate::Synth | RackTemplate::Modular => fields.push(Preset),
-            RackTemplate::Sampler => fields.push(Sample),
-            RackTemplate::Kit | RackTemplate::SynthKit => {
+            cadence_core::rack::RackTemplate::Synth | cadence_core::rack::RackTemplate::Modular => {
+                fields.push(Preset)
+            }
+            cadence_core::rack::RackTemplate::Sampler => fields.push(Sample),
+            cadence_core::rack::RackTemplate::Kit | cadence_core::rack::RackTemplate::SynthKit => {
                 fields.push(KitSource);
                 if sound.kit_source == KitSourceChoice::Folder {
                     fields.push(SampleFolder);
                 }
             }
-        }
-        fields.push(Channel);
-        if sound.channel == Some(RefChoice::New) {
-            fields.push(ChannelName);
         }
     }
 
@@ -1690,8 +1617,8 @@ impl WorkflowDraft {
                     (mixer.send_source, mixer.send_target)
                 {
                     if let Some(existing) = project
-                        .channel(src)
-                        .and_then(|c| c.sends.iter().find(|s| s.target == ret))
+                        .rack(src)
+                        .and_then(|r| r.out.sends.iter().find(|s| s.target == ret))
                     {
                         mixer.send_amount = format!("{:.0}%", existing.amount * 100.0);
                     }
@@ -1736,8 +1663,8 @@ impl WorkflowDraft {
     pub(super) fn text(&self) -> Option<&str> {
         match self.field {
             DraftField::Name => Some(&self.name),
-            DraftField::InstrumentName => self.sound().map(|s| s.instrument_name.as_str()),
-            DraftField::ChannelName => self.channel_name_text(),
+            DraftField::RackName => self.sound().map(|s| s.rack_name.as_str()),
+            DraftField::ReturnName => self.mixer().map(|m| m.return_name.as_str()),
             DraftField::LaneName => self.placement().map(|p| p.lane_name.as_str()),
             DraftField::NodeLength => self.placement().map(|p| p.node_length.as_str()),
             DraftField::VoiceTranspose => self.placement().map(|p| p.voice_transpose.as_str()),
@@ -1801,14 +1728,8 @@ impl WorkflowDraft {
         let text =
             match field {
                 DraftField::Name => name,
-                DraftField::InstrumentName => &mut sound_mut(form)?.instrument_name,
-                DraftField::ChannelName => match form {
-                    WorkflowForm::Sound(s) | WorkflowForm::PlacedSound { sound: s, .. } => {
-                        &mut s.channel_name
-                    }
-                    WorkflowForm::Mixer(m) => &mut m.send_channel_name,
-                    _ => return None,
-                },
+                DraftField::RackName => &mut sound_mut(form)?.rack_name,
+                DraftField::ReturnName => &mut mixer_mut(form)?.return_name,
                 DraftField::LaneName => &mut placement_mut(form)?.lane_name,
                 DraftField::NodeLength => &mut placement_mut(form)?.node_length,
                 DraftField::VoiceTranspose => &mut placement_mut(form)?.voice_transpose,
@@ -1846,8 +1767,7 @@ impl WorkflowDraft {
     pub(super) fn reference(&self, field: DraftField) -> Option<RefChoice> {
         match field {
             DraftField::Node => self.placement()?.node,
-            DraftField::Instrument => self.sound()?.instrument,
-            DraftField::Channel => self.sound()?.channel,
+            DraftField::Rack => self.sound()?.rack,
             DraftField::Lane => self.placement()?.lane,
             DraftField::SendTarget => self.mixer()?.send_target,
             DraftField::ModNode => self.modulation()?.node,
@@ -1857,19 +1777,23 @@ impl WorkflowDraft {
 
     pub(super) fn selected_choice(&self, field: DraftField) -> Option<Choice> {
         match field {
-            DraftField::InstrumentKind => Some(Choice::Template(self.sound()?.rack_template)),
+            DraftField::RackTemplate => Some(Choice::Template(self.sound()?.rack_template)),
             DraftField::Preset => Some(Choice::Preset(self.sound()?.preset.clone())),
             DraftField::Sample => Some(Choice::SamplerSource(self.sound()?.sampler_source.clone())),
             DraftField::KitSource => Some(Choice::KitSource(self.sound()?.kit_source.clone())),
             DraftField::SectionHarmony => Some(Choice::OptionalId(self.section()?.harmony)),
             DraftField::Phase => Some(Choice::Phase(self.placement()?.phase)),
-            DraftField::ChannelKind => Some(Choice::ChannelKind(self.mixer()?.channel_kind)),
-            DraftField::ChannelOutput => Some(Choice::ChannelRef(self.mixer()?.channel_output)),
+            DraftField::RackRole => Some(Choice::RackRole(self.mixer()?.rack_role)),
+            DraftField::RackOutput => self
+                .mixer()
+                .map(|m| m.rack_output)
+                .or_else(|| self.sound().map(|s| s.output))
+                .map(Choice::RackRef),
             DraftField::EffectKind => Some(Choice::EffectKind(self.mixer()?.effect_kind)),
-            DraftField::EffectChannel => Some(Choice::ChannelRef(self.mixer()?.effect_channel)),
+            DraftField::EffectRack => Some(Choice::RackRef(self.mixer()?.effect_rack)),
             DraftField::SendSource => self.mixer()?.send_source.map(Choice::ExistingId),
             DraftField::DuckSource => self.mixer()?.duck_source.map(Choice::ExistingId),
-            DraftField::DuckTarget => Some(Choice::ChannelRef(self.mixer()?.duck_target)),
+            DraftField::DuckTarget => Some(Choice::RackRef(self.mixer()?.duck_target)),
             DraftField::ModTarget => self.modulation()?.target_node.map(Choice::ModTargetNode),
             DraftField::ModParam => self.modulation()?.target.map(Choice::ModTarget),
             DraftField::PresetCategory => {
@@ -1880,9 +1804,7 @@ impl WorkflowDraft {
             DraftField::BounceLane => self.capture()?.lane.map(Choice::ExistingId),
             DraftField::BounceNode => self.capture()?.node.map(Choice::ExistingId),
             DraftField::BounceTarget => Some(Choice::BounceTargetKind(self.capture()?.target_kind)),
-            DraftField::BounceZoneInstrument => {
-                self.capture()?.zone_instrument.map(Choice::ExistingId)
-            }
+            DraftField::BounceZoneRack => self.capture()?.zone_rack.map(Choice::ExistingId),
             DraftField::BounceZone => Some(Choice::BounceZoneIndex(self.capture()?.zone_index)),
             DraftField::BounceCreateLane => Some(Choice::Bool(self.capture()?.create_lane)),
             DraftField::RecordAction => Some(Choice::RecordAction(self.capture()?.record_action)),
@@ -1898,14 +1820,9 @@ impl WorkflowDraft {
                     p.node = Some(value);
                 }
             }
-            (DraftField::Instrument, Choice::Reference(value)) => {
+            (DraftField::Rack, Choice::Reference(value)) => {
                 if let Some(s) = self.sound_mut() {
-                    s.instrument = Some(value);
-                }
-            }
-            (DraftField::Channel, Choice::Reference(value)) => {
-                if let Some(s) = self.sound_mut() {
-                    s.channel = Some(value);
+                    s.rack = Some(value);
                 }
             }
             (DraftField::Lane, Choice::Reference(value)) => {
@@ -1942,7 +1859,7 @@ impl WorkflowDraft {
                     m.target = Some(target);
                 }
             }
-            (DraftField::InstrumentKind, Choice::Template(value)) => {
+            (DraftField::RackTemplate, Choice::Template(value)) => {
                 if let Some(s) = self.sound_mut() {
                     s.rack_template = value;
                 }
@@ -1978,21 +1895,23 @@ impl WorkflowDraft {
                     p.phase = value;
                 }
             }
-            (DraftField::ChannelKind, Choice::ChannelKind(value)) => {
+            (DraftField::RackRole, Choice::RackRole(value)) => {
                 if let Some(m) = self.mixer_mut() {
-                    m.channel_kind = value;
+                    m.rack_role = value;
                 }
-                if !self.input.name_edited && self.kind == WorkflowKind::Channel {
+                if !self.input.name_edited && self.kind == WorkflowKind::BusRack {
                     self.name = unique_name(
                         value.label(),
-                        project.mixer.channels.iter().map(|c| c.name.as_str()),
+                        project.racks.iter().map(|r| r.name.as_str()),
                         80,
                     );
                 }
             }
-            (DraftField::ChannelOutput, Choice::ChannelRef(value)) => {
+            (DraftField::RackOutput, Choice::RackRef(value)) => {
                 if let Some(m) = self.mixer_mut() {
-                    m.channel_output = value;
+                    m.rack_output = value;
+                } else if let Some(s) = self.sound_mut() {
+                    s.output = value;
                 }
             }
             (DraftField::EffectKind, Choice::EffectKind(value)) => {
@@ -2000,9 +1919,9 @@ impl WorkflowDraft {
                     m.effect_kind = value;
                 }
             }
-            (DraftField::EffectChannel, Choice::ChannelRef(value)) => {
+            (DraftField::EffectRack, Choice::RackRef(value)) => {
                 if let Some(m) = self.mixer_mut() {
-                    m.effect_channel = value;
+                    m.effect_rack = value;
                 }
             }
             (DraftField::SendSource, Choice::ExistingId(value)) => {
@@ -2015,7 +1934,7 @@ impl WorkflowDraft {
                     m.duck_source = Some(value);
                 }
             }
-            (DraftField::DuckTarget, Choice::ChannelRef(value)) => {
+            (DraftField::DuckTarget, Choice::RackRef(value)) => {
                 if let Some(m) = self.mixer_mut() {
                     m.duck_target = value;
                 }
@@ -2050,11 +1969,11 @@ impl WorkflowDraft {
                     c.target_kind = kind;
                 }
             }
-            (DraftField::BounceZoneInstrument, Choice::ExistingId(id)) => {
+            (DraftField::BounceZoneRack, Choice::ExistingId(id)) => {
                 if let Some(c) = self.capture_mut() {
-                    c.zone_instrument = Some(id);
-                    if let Some(inst) = project.instrument(id) {
-                        c.zone_index = inst.rack.clamp_zone_index(c.zone_index);
+                    c.zone_rack = Some(id);
+                    if let Some(patch) = project.voice_rack(id).and_then(|r| r.voice_patch()) {
+                        c.zone_index = patch.clamp_zone_index(c.zone_index);
                     }
                 }
             }
@@ -2155,14 +2074,9 @@ impl WorkflowDraft {
                             p.node = None;
                         }
                     }
-                    DraftField::Instrument => {
+                    DraftField::Rack => {
                         if let Some(s) = self.sound_mut() {
-                            s.instrument = None;
-                        }
-                    }
-                    DraftField::Channel => {
-                        if let Some(s) = self.sound_mut() {
-                            s.channel = None;
+                            s.rack = None;
                         }
                     }
                     DraftField::Lane => {
@@ -2210,9 +2124,9 @@ impl WorkflowDraft {
                             c.node = None;
                         }
                     }
-                    DraftField::BounceZoneInstrument => {
+                    DraftField::BounceZoneRack => {
                         if let Some(c) = self.capture_mut() {
-                            c.zone_instrument = None;
+                            c.zone_rack = None;
                         }
                     }
                     _ => {}
@@ -2309,12 +2223,12 @@ mod tests {
                 "DuckDepth({raw:?}) = {depth}, expected {expected}"
             );
 
-            let first_inst = project.instruments[0].id;
+            let first_rack = project.voice_racks().next().unwrap().id;
             let mut lane = WorkflowDraft::new(
                 WorkflowKind::Lane,
                 &project,
                 WorkflowContext {
-                    instrument: Some(first_inst),
+                    rack: Some(RackRef::Rack(first_rack)),
                     ..Default::default()
                 },
                 &presets,
@@ -2607,7 +2521,7 @@ mod tests {
         let ctx = WorkflowContext::default();
         let node_id = project.nodes[0].id;
 
-        let sound = WorkflowDraft::new(WorkflowKind::Instrument, &project, ctx, &presets);
+        let sound = WorkflowDraft::new(WorkflowKind::Rack, &project, ctx, &presets);
         assert!(matches!(sound.form, WorkflowForm::Sound(_)));
         assert!(sound.sound().is_some() && sound.mixer().is_none() && sound.section().is_none());
 

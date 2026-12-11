@@ -11,7 +11,7 @@ use crate::drafts::WorkflowKind;
 use crate::layout::{DeckKind, TileId};
 use crate::{ArrangeView, ChainSite, SampleEditOp, StageChoice};
 use cadence_core::material::Id;
-use cadence_core::mixer::{ChannelRef, EffectKindTag};
+use cadence_core::mixer::{EffectKindTag, RackRef};
 use cadence_core::params::{ParamAddress, ValueMode};
 use cadence_core::rack::ModuleKindTag;
 
@@ -148,28 +148,31 @@ pub enum RadialTarget {
         tile: Option<TileId>,
     },
     RackModule {
-        instrument_id: Id,
+        rack_id: Id,
         zone_id: u16,
         module_id: u16,
     },
     RackCable {
-        instrument_id: Id,
+        rack_id: Id,
         zone_id: u16,
         cable_id: u16,
     },
     RackZone {
-        instrument_id: Id,
+        rack_id: Id,
         zone_id: u16,
     },
     Effect {
-        channel: ChannelRef,
+        rack: RackRef,
         device_id: Id,
     },
-    MixerChannel {
-        channel: ChannelRef,
+    AddRackEffect {
+        rack: RackRef,
+    },
+    MixerRack {
+        rack: RackRef,
     },
     Sample {
-        instrument_id: Id,
+        rack_id: Id,
         zone_id: u16,
         module_id: u16,
         slice_index: Option<usize>,
@@ -365,8 +368,8 @@ pub enum RadialCommand {
     AuditionLane {
         lane_id: Id,
     },
-    OpenInstrument {
-        instrument_id: Id,
+    OpenRack {
+        rack: RackRef,
     },
     RenameLane {
         lane_id: Id,
@@ -487,65 +490,65 @@ pub enum RadialCommand {
 
     // ── Rack Module / Cable / Zone ──
     RackAddModule {
-        instrument_id: Id,
+        rack_id: Id,
         zone_id: u16,
         kind: ModuleKindTag,
     },
     RackTogglePinModule {
-        instrument_id: Id,
+        rack_id: Id,
         zone_id: u16,
         module_id: u16,
     },
     RackRenameModule {
-        instrument_id: Id,
+        rack_id: Id,
         zone_id: u16,
         module_id: u16,
     },
     RackToggleModuleBypass {
-        instrument_id: Id,
+        rack_id: Id,
         zone_id: u16,
         module_id: u16,
     },
     RackToggleZoneMuted {
-        instrument_id: Id,
+        rack_id: Id,
         zone_id: u16,
     },
     RackToggleZoneSolo {
-        instrument_id: Id,
+        rack_id: Id,
         zone_id: u16,
     },
     OpenPresetBrowser {
-        instrument_id: Id,
+        rack_id: Id,
     },
-    AuditionInstrument {
-        instrument_id: Id,
+    AuditionRack {
+        rack_id: Id,
     },
     RackRemoveModule {
-        instrument_id: Id,
+        rack_id: Id,
         zone_id: u16,
         module_id: u16,
     },
     RackDisconnectCable {
-        instrument_id: Id,
+        rack_id: Id,
         zone_id: u16,
         cable_id: u16,
     },
     RackAddZone {
-        instrument_id: Id,
+        rack_id: Id,
     },
     BrowseSamples,
     RackOpenWaveform {
-        instrument_id: Id,
+        rack_id: Id,
     },
     RackDeleteZone {
-        instrument_id: Id,
+        rack_id: Id,
         zone_id: u16,
     },
-    RouteInstrument {
-        instrument_id: Id,
+    RouteRack {
+        rack_id: Id,
     },
-    DeleteInstrument {
-        instrument_id: Id,
+    DeleteRack {
+        rack_id: Id,
     },
 
     // ── Effect ──
@@ -562,85 +565,76 @@ pub enum RadialCommand {
         device_id: Id,
         delta: isize,
     },
-    MoveEffectChannel {
+    MoveEffectRack {
         device_id: Id,
     },
     ShowModLinks,
     AddEffect {
-        channel: ChannelRef,
+        rack: RackRef,
         kind: EffectKindTag,
     },
     DeleteEffect {
         device_id: Id,
     },
 
-    // ── Mixer Channel ──
-    ToggleChannelMute {
-        channel: ChannelRef,
+    // ── Mixer Rack Strip ──
+    ToggleRackMute {
+        rack: RackRef,
     },
-    ToggleChannelSolo {
-        channel: ChannelRef,
+    ToggleRackSolo {
+        rack: RackRef,
     },
-    OpenChannelDetail {
-        channel: ChannelRef,
-    },
-    AddChannel,
+    AddBusRack,
     AddDuck {
-        target: ChannelRef,
+        target: RackRef,
     },
     CreateSend {
-        channel: ChannelRef,
+        rack: RackRef,
     },
-    RouteChannel {
-        channel: Id,
-    },
-    ClearChannelMeters {
-        channel: ChannelRef,
-    },
-    DeleteChannel {
-        channel: Id,
+    ClearRackMeters {
+        rack: RackRef,
     },
 
     // ── Sample Deck ──
     SampleAudition {
-        instrument_id: Id,
+        rack_id: Id,
         zone_id: u16,
         module_id: u16,
     },
     SampleDetectTransients {
-        instrument_id: Id,
+        rack_id: Id,
         zone_id: u16,
         module_id: u16,
     },
     SampleEqualGridSlice {
-        instrument_id: Id,
+        rack_id: Id,
         zone_id: u16,
         module_id: u16,
     },
     SampleRenameSlice {
-        instrument_id: Id,
+        rack_id: Id,
         zone_id: u16,
         module_id: u16,
         slice_index: usize,
     },
     SampleClearSlices {
-        instrument_id: Id,
+        rack_id: Id,
         zone_id: u16,
         module_id: u16,
     },
     SampleProcess {
-        instrument_id: Id,
+        rack_id: Id,
         zone_id: u16,
         module_id: u16,
         op: SampleEditOp,
     },
     SampleBuildPadKit {
-        instrument_id: Id,
+        rack_id: Id,
         zone_id: u16,
         module_id: u16,
     },
     SampleWriteRiff {
-        instrument_id: Id,
+        rack_id: Id,
         zone_id: u16,
         module_id: u16,
     },

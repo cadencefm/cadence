@@ -114,7 +114,7 @@ pub(crate) fn normal_hints_for_scope(
             ("A", "audition"),
             ("Q", "pie"),
         ],
-        NormalScope::DetailChannel => vec![
+        NormalScope::DetailRackBus => vec![
             ("Drag", "knobs"),
             ("C", "add FX/send/duck"),
             ("W / S", "mute / solo"),
@@ -131,7 +131,7 @@ pub(crate) fn normal_hints_for_scope(
             ("Shift+X", "del FX"),
             ("Q / R-Click", "bind pie"),
         ],
-        NormalScope::DetailInstrumentPanel => vec![
+        NormalScope::DetailRackPanel => vec![
             ("Drag", "knobs / 2D plot"),
             ("Shift+Drag", "10× fine"),
             ("C / X", "add / del mod"),
@@ -140,7 +140,7 @@ pub(crate) fn normal_hints_for_scope(
             ("A", "audition"),
             ("V / Q", "tab / bind pie"),
         ],
-        NormalScope::DetailInstrumentPatchbay => vec![
+        NormalScope::DetailRackPatchbay => vec![
             ("Drag port", "patch cable"),
             ("Drag knob", "cable amount"),
             ("C / X", "add mod / cut"),
@@ -148,7 +148,7 @@ pub(crate) fn normal_hints_for_scope(
             ("A", "audition"),
             ("V / Q", "tab / pie"),
         ],
-        NormalScope::DetailInstrumentZones => vec![
+        NormalScope::DetailRackZones => vec![
             ("Drag", "knobs / 2D zones"),
             ("C / D / X", "add / dup / del zone"),
             ("E / 0", "exact / reset"),
@@ -577,7 +577,7 @@ impl App {
                 ("↑/↓", "source row"),
                 ("s / Enter", "follow source"),
                 ("o", "local occurrence"),
-                ("i", "instrument"),
+                ("i", "rack"),
                 ("Esc", "back"),
             ],
             Some(ActiveOverlay::Help) if self.help_ui.searching => vec![
@@ -755,12 +755,12 @@ mod tests {
 
         let mut project_lanes = Project::demo();
         let mut next_id = project_lanes.max_id() + 1;
-        let inst_id = project_lanes.instruments[0].id;
+        let rack_id = project_lanes.racks[0].id;
         while project_lanes.lanes.len() < 11 {
             let n = project_lanes.lanes.len() + 1;
             project_lanes
                 .lanes
-                .push(Lane::new(next_id, format!("Extra Lane {n}"), inst_id));
+                .push(Lane::new(next_id, format!("Extra Lane {n}"), rack_id));
             next_id += 1;
         }
         let mut app_lanes = App::new_in_memory(project_lanes, path.clone()).unwrap();
@@ -846,11 +846,11 @@ mod tests {
         app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
             .unwrap();
 
-        app.open_replace_lane_instrument(lane_id).unwrap();
+        app.open_replace_lane_rack(lane_id).unwrap();
         assert_eq!(app.mode_name(), "PICK");
         assert!(
             app.hints().iter().any(|(k, d)| k == "A" && d == "audition"),
-            "Instrument picker must advertise audition"
+            "Rack picker must advertise audition"
         );
     }
 

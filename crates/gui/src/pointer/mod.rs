@@ -21,12 +21,11 @@ use cadence_app::layout::{DeckKind, DropZone, SplitAxis, SplitId, TileId};
 use cadence_app::pointer::PointerOp;
 use cadence_app::view::{
     ArrangeDeckView, ControlView, DeckView, EffectDeckView, EffectVisualView, FrameView,
-    InstrumentDeckView, InstrumentVisualView, MacrosDeckView, MixerDeckView, MixerSlot,
-    ModuleVisualView, OverlayView, PatternContentView, PatternDeckView, RadialPetalKindView,
-    SampleDeckView,
+    MacrosDeckView, MixerDeckView, MixerSlot, ModuleVisualView, OverlayView, PatternContentView,
+    PatternDeckView, RackLensView, RackLensVisualView, RadialPetalKindView, SampleDeckView,
 };
 use cadence_app::view::{
-    AudioSnapshot, ChannelParam, ChannelRef, EffectParam, ModuleKindTag, ModuleParam, ParamAddress,
+    AudioSnapshot, EffectParam, ModuleKindTag, ModuleParam, OutParam, ParamAddress, RackRef,
     ValueUnit, CHANNEL_GAIN_UNITY_NORM,
 };
 use cadence_app::{App, Outcome, RadialTarget};
@@ -452,7 +451,7 @@ enum ActiveDrag {
         press_mods: PointerMods,
         draggable: bool,
     },
-    /// Continuous 1D parameter drag (`SetChannelFader`, `SetChannelPan`, `SetMacroValue`, `SetParamNormalized`).
+    /// Continuous 1D parameter drag (`SetRackFader`, `SetRackPan`, `SetMacroValue`, `SetParamNormalized`).
     Param1D {
         kind: Param1DKind,
         axis: DragAxis,
@@ -636,8 +635,8 @@ enum ActiveDrag {
 
 #[derive(Clone, Copy, Debug)]
 enum Param1DKind {
-    Fader(ChannelRef),
-    Pan(ChannelRef),
+    Fader(RackRef),
+    Pan(RackRef),
     Macro(u8),
     Param(ParamAddress),
     RadialPetal(usize),

@@ -2,11 +2,12 @@ use cadence_app::keys::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use cadence_app::{
     authoring::{DraftField, DraftInput},
     workflow::{
-        ChannelChoice, InstrumentChoice, LaneChoice, NodeChoice, SoundChoice, WorkflowContext,
-        WorkflowDraft, WorkflowKind, WorkflowOutcome, WorkflowPlan,
+        LaneChoice, NodeChoice, RackChoice, SoundChoice, WorkflowContext, WorkflowDraft,
+        WorkflowKind, WorkflowOutcome, WorkflowPlan,
     },
 };
 use cadence_core::material::{Lane, PhaseMode, Project};
+use cadence_core::mixer::{RackRef, RackRole};
 use cadence_core::presets::PresetCatalog;
 
 fn repo_presets() -> PresetCatalog {
@@ -51,16 +52,11 @@ fn submitted(out: WorkflowOutcome) -> WorkflowPlan {
 }
 
 #[test]
-fn instrument_uses_registry_presets_and_stages_audio_destination_without_mutation() {
+fn rack_uses_registry_presets_and_stages_output_bus_without_mutation() {
     let p = Project::empty();
     let before = p.clone();
     let presets = repo_presets();
-    let mut d = WorkflowDraft::new(
-        WorkflowKind::Instrument,
-        &p,
-        WorkflowContext::default(),
-        &presets,
-    );
+    let mut d = WorkflowDraft::new(WorkflowKind::Rack, &p, WorkflowContext::default(), &presets);
     text(&mut d, &p, "Lead\ns");
     assert_eq!(d.view(&p).field, DraftField::Preset);
     assert_eq!(
@@ -71,34 +67,22 @@ fn instrument_uses_registry_presets_and_stages_audio_destination_without_mutatio
     assert!(!d.view(&p).searching);
     assert_eq!(d.view(&p).field, DraftField::Preset);
     accept(&mut d, &p);
-    assert_eq!(d.view(&p).field, DraftField::Channel);
-    accept(&mut d, &p);
-    assert_eq!(d.view(&p).field, DraftField::ChannelName);
-    let WorkflowPlan::Instrument(i) = submitted(accept(&mut d, &p)) else {
+    assert_eq!(d.view(&p).field, DraftField::RackOutput);
+    let WorkflowPlan::Rack(r) = submitted(accept(&mut d, &p)) else {
         panic!()
     };
-    assert_eq!(i.name, "Lead");
-    assert_eq!(i.sound, SoundChoice::Preset("pulse-lead".into()));
-    assert_eq!(
-        i.channel,
-        ChannelChoice::New {
-            name: "Lead".into()
-        }
-    );
+    assert_eq!(r.name, "Lead");
+    assert_eq!(r.sound, SoundChoice::Preset("pulse-lead".into()));
+    assert_eq!(r.output, RackRef::Master);
     assert_eq!(p, before);
-    assert!(p.instruments.is_empty());
+    assert!(p.racks.is_empty());
 }
 
 #[test]
 fn tab_keeps_the_filtered_preset_ready_to_audition_before_accepting() {
     let p = Project::empty();
     let presets = repo_presets();
-    let mut d = WorkflowDraft::new(
-        WorkflowKind::Instrument,
-        &p,
-        WorkflowContext::default(),
-        &presets,
-    );
+    let mut d = WorkflowDraft::new(WorkflowKind::Rack, &p, WorkflowContext::default(), &presets);
     text(&mut d, &p, "Lead\ns/pulse");
     assert!(d.view(&p).searching);
     assert!(d.view(&p).hints.iter().any(|(key, _)| *key == "Tab"));
@@ -111,25 +95,20 @@ fn tab_keeps_the_filtered_preset_ready_to_audition_before_accepting() {
         WorkflowOutcome::AuditionPreset(Some("pulse-lead".into()))
     );
     assert_eq!(d.view(&p).field, DraftField::Preset);
-    assert!(p.instruments.is_empty());
+    assert!(p.racks.is_empty());
     let plan = finish(&mut d, &p);
-    let WorkflowPlan::Instrument(instrument) = plan else {
+    let WorkflowPlan::Rack(rack) = plan else {
         panic!()
     };
-    assert_eq!(instrument.sound, SoundChoice::Preset("pulse-lead".into()));
-    assert_eq!(instrument.name, "Lead");
+    assert_eq!(rack.sound, SoundChoice::Preset("pulse-lead".into()));
+    assert_eq!(rack.name, "Lead");
 }
 
 #[test]
 fn sample_handoff_keeps_exact_path_and_does_not_publish_or_decode_it() {
     let p = Project::empty();
     let presets = PresetCatalog::empty();
-    let mut d = WorkflowDraft::new(
-        WorkflowKind::Instrument,
-        &p,
-        WorkflowContext::default(),
-        &presets,
-    );
+    let mut d = WorkflowDraft::new(WorkflowKind::Rack, &p, WorkflowContext::default(), &presets);
     text(&mut d, &p, "Kit\nm");
     assert_eq!(d.view(&p).field, DraftField::Sample);
     assert_eq!(
@@ -141,22 +120,22 @@ fn sample_handoff_keeps_exact_path_and_does_not_publish_or_decode_it() {
         d.set_sample(&p, "/virtual/library/tone.wav".into(), "tone".into()),
         WorkflowOutcome::Continue
     );
-    assert_eq!(d.view(&p).field, DraftField::Channel);
+    assert_eq!(d.view(&p).field, DraftField::RackOutput);
     let plan = finish(&mut d, &p);
-    let WorkflowPlan::Instrument(i) = &plan else {
+    let WorkflowPlan::Rack(r) = &plan else {
         panic!()
     };
-    assert_eq!(i.name, "Kit");
+    assert_eq!(r.name, "Kit");
     assert_eq!(
-        i.sound,
+        r.sound,
         SoundChoice::Sampler {
             path: Some("/virtual/library/tone.wav".into()),
             label: Some("tone".into()),
         }
     );
-    assert_eq!(plan.new_object_count(), 2);
-    assert!(p.instruments.is_empty());
-    let mut pref = WorkflowDraft::instrument_with_sample(
+    assert_eq!(plan.new_object_count(), 1);
+    assert!(p.racks.is_empty());
+    let mut pref = WorkflowDraft::rack_with_sample(
         &p,
         WorkflowContext::default(),
         "/virtual/other.wav".into(),
@@ -165,28 +144,28 @@ fn sample_handoff_keeps_exact_path_and_does_not_publish_or_decode_it() {
     );
     assert_eq!(pref.view(&p).field, DraftField::Name);
     assert_eq!(pref.view(&p).text, "Other");
-    assert!(matches!(finish(&mut pref, &p), WorkflowPlan::Instrument(_)));
+    assert!(matches!(finish(&mut pref, &p), WorkflowPlan::Rack(_)));
 }
 
 #[test]
-fn lane_and_place_pickers_reuse_derived_notes_and_existing_instrument_by_stable_id() {
+fn lane_and_place_pickers_reuse_derived_notes_and_existing_rack_by_stable_id() {
     let p = Project::demo();
     let before = p.clone();
     let presets = PresetCatalog::empty();
 
-    // 1. `WorkflowKind::Lane` reuses an existing instrument by ID with voice controls.
+    // 1. `WorkflowKind::Lane` reuses an existing Voice Rack by ID with voice controls.
     let mut lane_draft = WorkflowDraft::new(
         WorkflowKind::Lane,
         &p,
         WorkflowContext {
             node: Some(4),
-            instrument: Some(1),
+            rack: Some(RackRef::Rack(1)),
             ..Default::default()
         },
         &presets,
     );
     text(&mut lane_draft, &p, "NewLane\n");
-    assert_eq!(lane_draft.view(&p).field, DraftField::Instrument);
+    assert_eq!(lane_draft.view(&p).field, DraftField::Rack);
     assert_eq!(lane_draft.view(&p).input, DraftInput::Reference);
     accept(&mut lane_draft, &p);
     assert_eq!(lane_draft.view(&p).field, DraftField::VoiceTranspose);
@@ -197,7 +176,7 @@ fn lane_and_place_pickers_reuse_derived_notes_and_existing_instrument_by_stable_
         panic!("expected Lane plan, got {lane_plan:?}");
     };
     assert_eq!(lane_spec.name, "NewLane");
-    assert_eq!(lane_spec.instrument, InstrumentChoice::Existing(1));
+    assert_eq!(lane_spec.rack, RackChoice::Existing(1));
     assert_eq!(lane_plan.new_object_count(), 1);
 
     // 2. `WorkflowKind::Place` filters `DraftField::Node` to Notes-producing nodes (including
@@ -240,7 +219,7 @@ fn playable_empty_workspace_stages_the_whole_graph_as_one_plan() {
     );
     text(&mut d, &p, "Neon\n");
     let plan = finish(&mut d, &p);
-    assert_eq!(plan.new_object_count(), 5);
+    assert_eq!(plan.new_object_count(), 4);
     plan.validate(&p).unwrap();
     let WorkflowPlan::PlacedLane(place) = plan else {
         panic!()
@@ -259,16 +238,11 @@ fn playable_empty_workspace_stages_the_whole_graph_as_one_plan() {
         panic!()
     };
     assert_eq!(lane_spec.name, "Neon");
-    let InstrumentChoice::New(i) = lane_spec.instrument else {
+    let RackChoice::New(r) = lane_spec.rack else {
         panic!()
     };
-    assert_eq!(i.name, "Neon");
-    assert_eq!(
-        i.channel,
-        ChannelChoice::New {
-            name: "Neon".into()
-        }
-    );
+    assert_eq!(r.name, "Neon");
+    assert_eq!(r.output, RackRef::Master);
     assert_eq!(p, before);
 }
 
@@ -310,20 +284,20 @@ fn nested_new_objects_cancel_and_backtrack_without_reinterpreting_existing_refs(
         WorkflowKind::Lane,
         &p,
         WorkflowContext {
-            instrument: Some(1),
+            rack: Some(RackRef::Rack(1)),
             ..Default::default()
         },
         &presets,
     );
     text(&mut d, &p, "Nested\n");
-    assert_eq!(d.view(&p).field, DraftField::Instrument);
+    assert_eq!(d.view(&p).field, DraftField::Rack);
     text(&mut d, &p, "n\nm");
     assert_eq!(d.view(&p).field, DraftField::Sample);
     d.set_sample(&p, "/virtual/file.wav".into(), "File".into());
-    assert_eq!(d.view(&p).field, DraftField::Channel);
+    assert_eq!(d.view(&p).field, DraftField::VoiceTranspose);
     key(&mut d, &p, KeyCode::BackTab);
     key(&mut d, &p, KeyCode::BackTab);
-    assert_eq!(d.view(&p).field, DraftField::InstrumentKind);
+    assert_eq!(d.view(&p).field, DraftField::RackTemplate);
     key(&mut d, &p, KeyCode::Char('s'));
     assert_eq!(d.view(&p).field, DraftField::Preset);
     assert_eq!(key(&mut d, &p, KeyCode::Esc), WorkflowOutcome::Cancel);
@@ -331,14 +305,14 @@ fn nested_new_objects_cancel_and_backtrack_without_reinterpreting_existing_refs(
 }
 
 #[test]
-fn filtered_audio_choices_never_accept_a_hidden_or_wrong_role_destination() {
+fn filtered_output_bus_choices_never_accept_a_hidden_or_wrong_role_destination() {
     let p = Project::demo();
     let presets = PresetCatalog::empty();
     let mut d = WorkflowDraft::new(
-        WorkflowKind::Instrument,
+        WorkflowKind::Rack,
         &p,
         WorkflowContext {
-            channel: Some(1),
+            rack: Some(RackRef::Rack(1)),
             ..Default::default()
         },
         &presets,
@@ -346,13 +320,14 @@ fn filtered_audio_choices_never_accept_a_hidden_or_wrong_role_destination() {
     text(&mut d, &p, "Other\ns");
     accept(&mut d, &p);
     let view = d.view(&p);
-    assert_eq!(view.field, DraftField::Channel);
-    assert!(view.candidates.iter().any(|c| c.id == Some(1)));
+    assert_eq!(view.field, DraftField::RackOutput);
+    // Master + Bus racks (`Music` #4) are eligible; Voice (`Saw` #1) and Return (`Echo` #5) are excluded.
+    assert!(view.candidates.iter().any(|c| c.id == Some(4)));
     assert!(!view
         .candidates
         .iter()
-        .any(|c| c.id == Some(4) || c.id == Some(5)));
-    text(&mut d, &p, "/Music");
+        .any(|c| c.id == Some(1) || c.id == Some(5)));
+    text(&mut d, &p, "/Echo");
     assert!(d.view(&p).candidates.is_empty());
     // First Enter locks filter; second Enter attempts accept and reports missing match.
     assert_eq!(accept(&mut d, &p), WorkflowOutcome::Continue);
@@ -365,7 +340,7 @@ fn filtered_audio_choices_never_accept_a_hidden_or_wrong_role_destination() {
     assert!(d.view(&p).query.is_empty());
     assert!(matches!(
         submitted(accept(&mut d, &p)),
-        WorkflowPlan::Instrument(_)
+        WorkflowPlan::Rack(_)
     ));
 }
 
@@ -407,7 +382,7 @@ fn invalid_fields_and_stale_references_remain_editable_and_do_not_guess() {
 }
 
 #[test]
-fn same_lane_overlap_is_rejected_while_shared_instrument_across_lanes_is_allowed() {
+fn same_lane_overlap_is_rejected_while_shared_rack_across_lanes_is_allowed() {
     let mut p = Project::demo();
     let presets = PresetCatalog::empty();
 
@@ -433,9 +408,9 @@ fn same_lane_overlap_is_rejected_while_shared_instrument_across_lanes_is_allowed
         .unwrap()
         .contains("overlaps existing material in this lane"));
 
-    // Cross-lane overlap sharing instrument 1 on a second lane (empty at bar 1) succeeds.
+    // Cross-lane overlap sharing Voice Rack 1 on a second lane (empty at bar 1) succeeds.
     p.lanes.push(Lane::new(4, "Lead layer", 1));
-    let mut shared_inst = WorkflowDraft::new(
+    let mut shared_rack = WorkflowDraft::new(
         WorkflowKind::Place,
         &p,
         WorkflowContext {
@@ -445,10 +420,10 @@ fn same_lane_overlap_is_rejected_while_shared_instrument_across_lanes_is_allowed
         },
         &presets,
     );
-    accept(&mut shared_inst, &p);
-    accept(&mut shared_inst, &p);
-    text(&mut shared_inst, &p, "1\n1\ns");
-    let plan = submitted(accept(&mut shared_inst, &p));
+    accept(&mut shared_rack, &p);
+    accept(&mut shared_rack, &p);
+    text(&mut shared_rack, &p, "1\n1\ns");
+    let plan = submitted(accept(&mut shared_rack, &p));
     plan.validate(&p).unwrap();
 }
 
@@ -495,11 +470,11 @@ fn repeated_accept_and_numeric_boundaries_do_not_skip_validation() {
 }
 
 #[test]
-fn accepting_a_default_instrument_name_is_not_undone_by_sample_selection() {
+fn accepting_a_default_rack_name_is_not_undone_by_sample_selection() {
     let project = Project::empty();
     let presets = PresetCatalog::empty();
     let mut draft = WorkflowDraft::new(
-        WorkflowKind::Instrument,
+        WorkflowKind::Rack,
         &project,
         WorkflowContext::default(),
         &presets,
@@ -508,10 +483,10 @@ fn accepting_a_default_instrument_name_is_not_undone_by_sample_selection() {
     accept(&mut draft, &project);
     key(&mut draft, &project, KeyCode::Char('m'));
     draft.set_sample(&project, "/virtual/other.wav".into(), "Other sample".into());
-    let WorkflowPlan::Instrument(instrument) = finish(&mut draft, &project) else {
+    let WorkflowPlan::Rack(rack) = finish(&mut draft, &project) else {
         panic!()
     };
-    assert_eq!(instrument.name, name);
+    assert_eq!(rack.name, name);
 }
 
 #[test]
@@ -535,7 +510,7 @@ fn unified_sound_choice_and_rack_template_creation() {
 
     // 1. Blank Sampler via 's' shortcut on DraftField::Sample.
     let mut d = WorkflowDraft::new(
-        WorkflowKind::Instrument,
+        WorkflowKind::Rack,
         &p,
         WorkflowContext::default(),
         &empty_presets,
@@ -543,15 +518,15 @@ fn unified_sound_choice_and_rack_template_creation() {
     text(&mut d, &p, "EmptySamp\nm");
     assert_eq!(d.view(&p).field, DraftField::Sample);
     text(&mut d, &p, "s");
-    assert_eq!(d.view(&p).field, DraftField::Channel);
-    let WorkflowPlan::Instrument(plan) = finish(&mut d, &p) else {
-        panic!("expected instrument plan");
+    assert_eq!(d.view(&p).field, DraftField::RackOutput);
+    let WorkflowPlan::Rack(plan) = finish(&mut d, &p) else {
+        panic!("expected rack plan");
     };
     assert_eq!(plan.sound, SoundChoice::Template(RackTemplate::Sampler));
 
     // 2. Blank Kit ('d' -> 'b') & Blank Modular ('u' -> Enter).
     let mut d = WorkflowDraft::new(
-        WorkflowKind::Instrument,
+        WorkflowKind::Rack,
         &p,
         WorkflowContext::default(),
         &empty_presets,
@@ -559,31 +534,26 @@ fn unified_sound_choice_and_rack_template_creation() {
     text(&mut d, &p, "BlankKit\nd");
     assert_eq!(d.view(&p).field, DraftField::KitSource);
     text(&mut d, &p, "b");
-    let WorkflowPlan::Instrument(plan) = finish(&mut d, &p) else {
-        panic!("expected instrument plan");
+    let WorkflowPlan::Rack(plan) = finish(&mut d, &p) else {
+        panic!("expected rack plan");
     };
     assert_eq!(plan.sound, SoundChoice::Template(RackTemplate::Kit));
 
     let mut d = WorkflowDraft::new(
-        WorkflowKind::Instrument,
+        WorkflowKind::Rack,
         &p,
         WorkflowContext::default(),
         &empty_presets,
     );
     text(&mut d, &p, "BlankMod\nu");
     assert_eq!(d.view(&p).field, DraftField::Preset);
-    let WorkflowPlan::Instrument(plan) = finish(&mut d, &p) else {
-        panic!("expected instrument plan");
+    let WorkflowPlan::Rack(plan) = finish(&mut d, &p) else {
+        panic!("expected rack plan");
     };
     assert_eq!(plan.sound, SoundChoice::Template(RackTemplate::Modular));
 
     // 3. External Preset Kit ('d' lists only Kit / multi-zone presets; '/tr-808\n' selects `tr-808` ahead of `tr-808-synth`).
-    let mut d = WorkflowDraft::new(
-        WorkflowKind::Instrument,
-        &p,
-        WorkflowContext::default(),
-        &presets,
-    );
+    let mut d = WorkflowDraft::new(WorkflowKind::Rack, &p, WorkflowContext::default(), &presets);
     text(&mut d, &p, "Kit808\nd");
     assert_eq!(d.view(&p).field, DraftField::KitSource);
     let kit_candidates: Vec<_> = d
@@ -607,27 +577,22 @@ fn unified_sound_choice_and_rack_template_creation() {
         "KitSource must exclude single-zone non-Kit presets; got {kit_candidates:?}"
     );
     text(&mut d, &p, "/tr-808\n");
-    let WorkflowPlan::Instrument(plan) = finish(&mut d, &p) else {
-        panic!("expected instrument plan");
+    let WorkflowPlan::Rack(plan) = finish(&mut d, &p) else {
+        panic!("expected rack plan");
     };
     assert_eq!(plan.sound, SoundChoice::Preset("tr-808".into()));
 
     // Single-zone Drum presets remain selectable via Synth -> Preset ('s').
-    let mut d_cl = WorkflowDraft::new(
-        WorkflowKind::Instrument,
-        &p,
-        WorkflowContext::default(),
-        &presets,
-    );
+    let mut d_cl = WorkflowDraft::new(WorkflowKind::Rack, &p, WorkflowContext::default(), &presets);
     text(&mut d_cl, &p, "Claves\ns/tr-808-cl\n");
-    let WorkflowPlan::Instrument(plan_cl) = finish(&mut d_cl, &p) else {
-        panic!("expected instrument plan");
+    let WorkflowPlan::Rack(plan_cl) = finish(&mut d_cl, &p) else {
+        panic!("expected rack plan");
     };
     assert_eq!(plan_cl.sound, SoundChoice::Preset("tr-808-cl".into()));
 
     // 4. Folder Kit ('d' -> 'f' -> path).
     let mut d = WorkflowDraft::new(
-        WorkflowKind::Instrument,
+        WorkflowKind::Rack,
         &p,
         WorkflowContext::default(),
         &empty_presets,
@@ -635,8 +600,8 @@ fn unified_sound_choice_and_rack_template_creation() {
     text(&mut d, &p, "StrFolder\ndf");
     assert_eq!(d.view(&p).field, DraftField::SampleFolder);
     text(&mut d, &p, "./strings\n");
-    let WorkflowPlan::Instrument(plan) = finish(&mut d, &p) else {
-        panic!("expected instrument plan");
+    let WorkflowPlan::Rack(plan) = finish(&mut d, &p) else {
+        panic!("expected rack plan");
     };
     assert_eq!(
         plan.sound,
@@ -646,7 +611,7 @@ fn unified_sound_choice_and_rack_template_creation() {
         }
     );
 
-    // 5. Typed `Action::CreateInstrument` & `Action::PlacedLane` cover all Rack templates, presets,
+    // 5. Typed `Action::CreateRack` & `Action::PlacedLane` cover all Rack templates, presets,
     //    folder kits, and JSON serde round-tripping.
     let save_path = dir.path().join("project.json");
     let lib = SampleLibrary::from_roots_only(&[], Some(&save_path));
@@ -666,10 +631,10 @@ fn unified_sound_choice_and_rack_template_creation() {
             },
         ),
     ] {
-        app.apply(Action::CreateInstrument {
+        app.apply(Action::CreateRack {
             name: name.into(),
-            sound,
-            channel: None,
+            role: RackRole::Voice,
+            sound: Some(sound),
         })
         .unwrap();
     }
@@ -698,11 +663,12 @@ fn unified_sound_choice_and_rack_template_creation() {
 
     let by_name = |name: &str| {
         app.project()
-            .instruments
-            .iter()
-            .find(|i| i.name == name)
+            .voice_racks()
+            .find(|r| r.name == name)
             .unwrap()
-            .rack
+            .voice
+            .as_ref()
+            .unwrap()
             .clone()
     };
     assert_eq!(by_name("Lead").zones.len(), 1);
@@ -717,31 +683,28 @@ fn unified_sound_choice_and_rack_template_creation() {
     assert!(by_name("Kit909").has_samplers());
     assert_eq!(by_name("StrKit").zones.len(), 2);
 
-    // Serde roundtrip of unified SoundChoice inside Action::CreateInstrument.
-    let action = Action::CreateInstrument {
+    // Serde roundtrip of unified SoundChoice inside Action::CreateRack.
+    let action = Action::CreateRack {
         name: "SerdeKit".into(),
-        sound: SoundChoice::Preset("tr-808".into()),
-        channel: None,
+        role: RackRole::Voice,
+        sound: Some(SoundChoice::Preset("tr-808".into())),
     };
     let json = serde_json::to_string(&action).unwrap();
     let roundtrip: Action = serde_json::from_str(&json).unwrap();
     app.apply(roundtrip).unwrap();
-    assert!(app
-        .project()
-        .instruments
-        .iter()
-        .any(|i| i.name == "SerdeKit" && i.rack.zones.len() == 16));
+    assert!(app.project().voice_racks().any(|r| {
+        r.name == "SerdeKit" && r.voice.as_ref().is_some_and(|p| p.zones.len() == 16)
+    }));
 }
 
 #[test]
 fn mixer_fader_exact_entry_parses_bare_numbers_as_db_and_percent() {
     use cadence_app::{App, KeyStep};
     use cadence_core::dsp::db_to_lin;
-    use cadence_core::mixer::ChannelRef;
 
     let mut app = App::new_in_memory(Project::demo(), "fader-db.json".into()).unwrap();
     app.press_keys(["4"]).unwrap();
-    app.set_selected_channel(ChannelRef::Master);
+    app.set_selected_rack(RackRef::Master);
 
     let enter_fader = |app: &mut App, raw: &str| {
         app.press_keys([
@@ -753,46 +716,45 @@ fn mixer_fader_exact_entry_parses_bare_numbers_as_db_and_percent() {
     };
 
     enter_fader(&mut app, "0");
-    assert_eq!(app.project().mixer.master.strip.gain, 1.0);
+    assert_eq!(app.project().master.out.gain, 1.0);
 
     enter_fader(&mut app, "-3");
-    assert!((app.project().mixer.master.strip.gain - db_to_lin(-3.0)).abs() < 1e-5);
+    assert!((app.project().master.out.gain - db_to_lin(-3.0)).abs() < 1e-5);
 
     enter_fader(&mut app, "-inf");
-    assert_eq!(app.project().mixer.master.strip.gain, 0.0);
+    assert_eq!(app.project().master.out.gain, 0.0);
 
     enter_fader(&mut app, "50%");
-    assert!((app.project().mixer.master.strip.gain - 0.5).abs() < 1e-6);
+    assert!((app.project().master.out.gain - 0.5).abs() < 1e-6);
 
     enter_fader(&mut app, "0%");
-    assert_eq!(app.project().mixer.master.strip.gain, 0.0);
+    assert_eq!(app.project().master.out.gain, 0.0);
 }
 
 #[test]
-fn mixer_shortcut_follows_active_lane_channel_and_cursor_syncs_section_blocks() {
+fn mixer_shortcut_follows_active_lane_rack_and_cursor_syncs_section_blocks() {
     use cadence_app::{Action, App};
-    use cadence_core::mixer::ChannelRef;
 
-    let mut app = App::new_in_memory(Project::demo(), "gm-channel.json".into()).unwrap();
-    // Demo lanes: lane 1 -> Lead (ch 1), lane 2 -> Bass (ch 2), lane 3 -> Drums (ch 3).
+    let mut app = App::new_in_memory(Project::demo(), "gm-rack.json".into()).unwrap();
+    // Demo lanes: lane 1 -> Lead (rack 1), lane 2 -> Bass (rack 2), lane 3 -> Drums (rack 3).
     app.press_keys(["1"]).unwrap();
-    app.set_arrange_cursor(Some(2), 0); // Lane 2 (Bass -> ch 2)
+    app.set_arrange_cursor(Some(2), 0); // Lane 2 (Bass -> rack 2)
     app.press_keys(["4"]).unwrap();
-    assert_eq!(app.selected_channel(), ChannelRef::Channel(2));
+    assert_eq!(app.selected_rack(), RackRef::Rack(2));
 
-    // Pressing `4` while already in Mixer preserves the current channel (including Master).
-    app.set_selected_channel(ChannelRef::Master);
+    // Pressing `4` while already in Mixer preserves the current rack (including Master).
+    app.set_selected_rack(RackRef::Master);
     app.press_keys(["4"]).unwrap();
-    assert_eq!(app.selected_channel(), ChannelRef::Master);
+    assert_eq!(app.selected_rack(), RackRef::Master);
 
-    // Back to Arrange on Lane 3 (Drums -> ch 3): `4` focuses channel 3.
+    // Back to Arrange on Lane 3 (Drums -> rack 3): `4` focuses rack 3.
     app.press_keys(["1"]).unwrap();
     app.set_arrange_cursor(Some(3), 0);
     app.press_keys(["4"]).unwrap();
-    assert_eq!(app.selected_channel(), ChannelRef::Channel(3));
+    assert_eq!(app.selected_rack(), RackRef::Rack(3));
 
     // Capturing Section 2 (`Motion`, steps 64..256) turns Bass into a `§` section block;
-    // landing the Arrange cursor on that `§` block syncs lane, node, and instrument.
+    // landing the Arrange cursor on that `§` block syncs lane, node, and rack.
     app.press_keys(["1"]).unwrap();
     app.apply(Action::CaptureSection {
         section: 2,
@@ -801,38 +763,37 @@ fn mixer_shortcut_follows_active_lane_channel_and_cursor_syncs_section_blocks() 
     .unwrap();
     app.set_selected_lane(None);
     app.set_selected_node(None);
-    app.set_selected_instrument(None);
+    app.set_selected_rack(RackRef::Master);
     app.set_arrange_cursor(Some(2), 64);
     let bass_lane = app.project().lane(2).unwrap();
     assert_eq!(app.selected_lane(), Some(bass_lane.id));
     assert_eq!(app.selected_node(), Some(5)); // Bass notes
-    assert_eq!(app.selected_instrument(), Some(bass_lane.instrument));
-    // And `4` from a `§` section block also focuses the section block's channel.
-    app.set_selected_channel(ChannelRef::Master);
+    assert_eq!(app.selected_rack(), RackRef::Rack(bass_lane.rack));
+    // And `4` from a `§` section block also focuses the section block's rack.
+    app.set_selected_rack(RackRef::Master);
     app.press_keys(["4"]).unwrap();
-    assert_eq!(app.selected_channel(), ChannelRef::Channel(2));
+    assert_eq!(app.selected_rack(), RackRef::Rack(2));
 }
 
 #[test]
 fn mixer_add_picker_reports_exact_choice_count_and_clears_status_on_workflow_launch() {
     use cadence_app::App;
-    use cadence_core::mixer::ChannelRef;
 
     let mut app = App::new_in_memory(Project::demo(), "mixer-add.json".into()).unwrap();
     app.press_keys(["4"]).unwrap();
 
-    // Audio channel (`Lead`, ch 1) has 4 choices (`1–4`).
-    app.set_selected_channel(ChannelRef::Channel(1));
+    // Voice Rack (`Saw`, rack 1) has 4 choices (`1–4`).
+    app.set_selected_rack(RackRef::Rack(1));
     app.press_keys(["c"]).unwrap();
     assert!(
         app.status().contains("1–4"),
-        "Audio channel Add-to-mixer picker should advertise 1–4, got: {}",
+        "Voice Rack Add-to-mixer picker should advertise 1–4, got: {}",
         app.status()
     );
     app.press_keys(["Esc"]).unwrap();
 
     // Master has no Send option -> 3 choices (`1–3`).
-    app.set_selected_channel(ChannelRef::Master);
+    app.set_selected_rack(RackRef::Master);
     app.press_keys(["c"]).unwrap();
     assert!(
         app.status().contains("1–3") && !app.status().contains("1–4"),
@@ -857,20 +818,18 @@ fn mixer_add_picker_reports_exact_choice_count_and_clears_status_on_workflow_lau
 }
 
 #[test]
-fn new_duck_avoids_self_ducking_and_placed_lane_defaults_to_new_audio_channel() {
-    use cadence_core::mixer::ChannelRef;
-
+fn new_duck_avoids_self_ducking_and_placed_lane_defaults_to_new_voice_rack() {
     let p = Project::demo();
     let presets = PresetCatalog::empty();
 
-    // 1. Opening `New Duck` targeting Lead (ch 1) while focused on Lead lane (routes to ch 1)
-    //    must pick a non-Lead sidechain lane instead of self-ducking Lead -> Lead.
+    // 1. Opening `New Duck` targeting Saw (rack 1) while focused on Lead lane (targets rack 1)
+    //    must pick a non-Lead sidechain lane instead of self-ducking Lead -> Saw.
     let duck_lead = WorkflowDraft::new(
         WorkflowKind::Duck,
         &p,
         WorkflowContext {
-            lane: Some(1), // Lead -> Saw -> ch 1 (Lead)
-            mixer_channel: Some(ChannelRef::Channel(1)),
+            lane: Some(1), // Lead -> Saw (rack 1)
+            rack: Some(RackRef::Rack(1)),
             ..Default::default()
         },
         &presets,
@@ -885,13 +844,13 @@ fn new_duck_avoids_self_ducking_and_placed_lane_defaults_to_new_audio_channel() 
         .clone();
     assert_ne!(source_val, "Lead");
 
-    // Targeting the Music group bus (ch 4, fed by Lead + Bass) defaults to Drums (ch 3 -> Master).
+    // Targeting the Music Bus Rack (rack 4, fed by Saw + Low voice) defaults to Drums (rack 3 -> Master).
     let duck_music = WorkflowDraft::new(
         WorkflowKind::Duck,
         &p,
         WorkflowContext {
             lane: Some(1),
-            mixer_channel: Some(ChannelRef::Channel(4)),
+            rack: Some(RackRef::Rack(4)),
             ..Default::default()
         },
         &presets,
@@ -906,7 +865,7 @@ fn new_duck_avoids_self_ducking_and_placed_lane_defaults_to_new_audio_channel() 
         .clone();
     assert_eq!(music_source, "Drums");
 
-    // When only one lane exists and it routes to the target channel, fall back cleanly to it.
+    // When only one lane exists and it routes to the target rack, fall back cleanly to it.
     let mut single = Project::demo();
     single.lanes.retain(|lane| lane.id == 1);
     let duck_fallback = WorkflowDraft::new(
@@ -914,7 +873,7 @@ fn new_duck_avoids_self_ducking_and_placed_lane_defaults_to_new_audio_channel() 
         &single,
         WorkflowContext {
             lane: Some(1),
-            mixer_channel: Some(ChannelRef::Channel(1)),
+            rack: Some(RackRef::Rack(1)),
             ..Default::default()
         },
         &presets,
@@ -929,14 +888,13 @@ fn new_duck_avoids_self_ducking_and_placed_lane_defaults_to_new_audio_channel() 
         .clone();
     assert_eq!(fallback_source, "Lead");
 
-    // 2. `PlacedLane` with an active existing Audio channel in context still defaults a new
-    //    instrument's Audio destination to `+ New Audio channel`.
+    // 2. `PlacedLane` with an active existing Voice Rack in context still creates a new Voice Rack
+    //    routed cleanly to Master.
     let mut placed = WorkflowDraft::new(
         WorkflowKind::PlacedLane,
         &p,
         WorkflowContext {
-            channel: Some(1),
-            mixer_channel: Some(ChannelRef::Channel(1)),
+            rack: Some(RackRef::Rack(1)),
             ..Default::default()
         },
         &presets,
@@ -948,15 +906,11 @@ fn new_duck_avoids_self_ducking_and_placed_lane_defaults_to_new_audio_channel() 
     let LaneChoice::New(lane_spec) = spec.lane else {
         panic!("expected new LaneSpec");
     };
-    let InstrumentChoice::New(inst_spec) = lane_spec.instrument else {
-        panic!("expected new InstrumentSpec");
+    let RackChoice::New(rack_spec) = lane_spec.rack else {
+        panic!("expected new RackSpec");
     };
-    assert_eq!(
-        inst_spec.channel,
-        ChannelChoice::New {
-            name: "SynthPad".into()
-        }
-    );
+    assert_eq!(rack_spec.name, "SynthPad");
+    assert_eq!(rack_spec.output, RackRef::Master);
 }
 
 #[test]
@@ -966,8 +920,7 @@ fn non_material_workflows_omit_material_footer_while_material_workflows_keep_it(
     let ctx = WorkflowContext {
         node: Some(1), // Motif (Notes)
         lane: Some(1),
-        instrument: Some(1),
-        channel: Some(1),
+        rack: Some(RackRef::Rack(1)),
         ..Default::default()
     };
 
@@ -975,9 +928,9 @@ fn non_material_workflows_omit_material_footer_while_material_workflows_keep_it(
         WorkflowKind::Effect,
         WorkflowKind::Duck,
         WorkflowKind::Section,
-        WorkflowKind::Channel,
+        WorkflowKind::BusRack,
         WorkflowKind::Send,
-        WorkflowKind::Instrument,
+        WorkflowKind::Rack,
         WorkflowKind::Lane,
     ] {
         let draft = WorkflowDraft::new(kind, &p, ctx, &presets);
@@ -1015,12 +968,12 @@ fn non_material_workflows_omit_material_footer_while_material_workflows_keep_it(
 }
 
 #[test]
-fn place_form_permits_overlapping_shared_instrument_lanes() {
+fn place_form_permits_overlapping_shared_rack_lanes() {
     let mut p = Project::demo();
     let presets = PresetCatalog::empty();
 
-    // Add a second lane sharing instrument 1 (`Saw`): placing node 9 (`Moving`) on Lane 4 at
-    // bar 1 overlaps Lane 1 (also instrument 1) across bars 1..3 — cross-lane shared instrument is valid.
+    // Add a second lane sharing Voice Rack 1 (`Saw`): placing node 9 (`Moving`) on Lane 4 at
+    // bar 1 overlaps Lane 1 (also rack 1) across bars 1..3 — cross-lane shared rack is valid.
     p.lanes.push(Lane::new(4, "Lead alt", 1));
     let mut draft = WorkflowDraft::new(
         WorkflowKind::Place,

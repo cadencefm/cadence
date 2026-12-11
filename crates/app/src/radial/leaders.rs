@@ -122,7 +122,7 @@ impl App {
             RadialPetal::action(
                 '3',
                 "Rack",
-                RadialCommand::GoDeck(DeckKind::Instrument),
+                RadialCommand::GoDeck(DeckKind::Rack),
                 None,
                 false,
             ),
@@ -420,8 +420,8 @@ impl App {
             .unwrap_or(DeckKind::Arrange);
 
         match active_deck {
-            DeckKind::Instrument => {
-                let cur = self.rack_ui.tab;
+            DeckKind::Rack => {
+                let cur = self.rack_ui().tab;
                 let petals = vec![
                     RadialPetal::action(
                         'w',
@@ -445,7 +445,7 @@ impl App {
                         false,
                     ),
                 ];
-                RadialRing::new("LENS · RACK", Some("Instrument Sub-View".into()), petals)
+                RadialRing::new("LENS · RACK", Some("Sound Rack Sub-View".into()), petals)
             }
             DeckKind::Arrange => {
                 let cur = self.arrange_ui.view;

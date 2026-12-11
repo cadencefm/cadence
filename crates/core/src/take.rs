@@ -9,7 +9,7 @@ use crate::live::{Change, Landed, PerformanceState};
 use crate::material::{
     Edit, Id, Launchable, LiveFlags, LiveSegment, Override, Project, LIVE_RING_STEPS,
 };
-use crate::mixer::{ChannelParam, ChannelRef};
+use crate::mixer::{OutParam, RackRef};
 use crate::params::ParamAddress;
 use crate::score::ScoreWindow;
 use crate::store;
@@ -728,132 +728,139 @@ pub fn diff_project_edits(before: &Project, after: &Project) -> Vec<Edit> {
     }
 
     // Additions & modifications first (in reference order).
-    // 1. Channels: create new channels (with empty inserts so moved effects settle cleanly),
-    //    update existing channel metadata, and diff strip gain/pan via `Edit::SetParam`.
-    for ch in &after.mixer.channels {
-        match before.channel(ch.id) {
+    // 1. Racks: create new Racks (with empty chain so moved effects settle cleanly),
+    //    update existing Rack metadata/voice, and diff Out strip gain/pan via `Edit::SetParam`.
+    for rack in &after.racks {
+        match before.rack(rack.id) {
             None => {
-                let mut created = ch.clone();
-                created.inserts.clear();
-                edits.push(Edit::CreateChannel { channel: created });
+                let mut created = rack.clone();
+                created.chain.clear();
+                edits.push(Edit::CreateRack { rack: created });
             }
             Some(prev) => {
-                let name = (prev.name != ch.name).then(|| ch.name.clone());
-                let output = (prev.output != ch.output).then_some(ch.output);
-                let sends = (prev.sends != ch.sends).then(|| ch.sends.clone());
+                let name = (prev.name != rack.name).then(|| rack.name.clone());
+                let output = (prev.out.output != rack.out.output).then_some(rack.out.output);
+                let sends = (prev.out.sends != rack.out.sends).then(|| rack.out.sends.clone());
                 if name.is_some() || output.is_some() || sends.is_some() {
-                    edits.push(Edit::UpdateChannelMeta {
-                        id: ch.id,
+                    edits.push(Edit::UpdateRackMeta {
+                        id: rack.id,
                         name,
                         output,
                         sends,
                     });
                 }
-                if prev.strip.gain != ch.strip.gain {
+                if prev.voice != rack.voice {
+                    if let Some(voice) = &rack.voice {
+                        edits.push(Edit::UpdateRackVoice {
+                            id: rack.id,
+                            voice: voice.clone(),
+                        });
+                    }
+                }
+                if prev.out.gain != rack.out.gain {
                     edits.push(Edit::SetParam {
-                        address: ParamAddress::Channel {
-                            channel: ChannelRef::Channel(ch.id),
-                            param: ChannelParam::Gain,
+                        address: ParamAddress::Out {
+                            rack: RackRef::Rack(rack.id),
+                            param: OutParam::Gain,
                         },
-                        value: ch.strip.gain,
+                        value: rack.out.gain,
                     });
                 }
-                if prev.strip.pan != ch.strip.pan {
+                if prev.out.pan != rack.out.pan {
                     edits.push(Edit::SetParam {
-                        address: ParamAddress::Channel {
-                            channel: ChannelRef::Channel(ch.id),
-                            param: ChannelParam::Pan,
+                        address: ParamAddress::Out {
+                            rack: RackRef::Rack(rack.id),
+                            param: OutParam::Pan,
                         },
-                        value: ch.strip.pan,
+                        value: rack.out.pan,
                     });
                 }
             }
         }
     }
-    if before.mixer.master.strip.gain != after.mixer.master.strip.gain {
+    if before.master.out.gain != after.master.out.gain {
         edits.push(Edit::SetParam {
-            address: ParamAddress::Channel {
-                channel: ChannelRef::Master,
-                param: ChannelParam::Gain,
+            address: ParamAddress::Out {
+                rack: RackRef::Master,
+                param: OutParam::Gain,
             },
-            value: after.mixer.master.strip.gain,
+            value: after.master.out.gain,
         });
     }
-    if before.mixer.master.strip.pan != after.mixer.master.strip.pan {
+    if before.master.out.pan != after.master.out.pan {
         edits.push(Edit::SetParam {
-            address: ParamAddress::Channel {
-                channel: ChannelRef::Master,
-                param: ChannelParam::Pan,
+            address: ParamAddress::Out {
+                rack: RackRef::Master,
+                param: OutParam::Pan,
             },
-            value: after.mixer.master.strip.pan,
+            value: after.master.out.pan,
         });
     }
 
-    // 2. Effects across all channels + Master: remove deleted devices, then add/move/update
-    //    inserts in exact target slot order.
-    let mut sim_buses: std::collections::HashMap<ChannelRef, Vec<Id>> =
+    // 2. Effects across all Racks + Master: remove deleted devices, then add/move/update
+    //    chains in exact target slot order.
+    let mut sim_racks: std::collections::HashMap<RackRef, Vec<Id>> =
         std::collections::HashMap::new();
-    for ch in &before.mixer.channels {
-        let mut ids = Vec::with_capacity(ch.inserts.len());
-        for dev in &ch.inserts {
+    for rack in &before.racks {
+        let mut ids = Vec::with_capacity(rack.chain.len());
+        for dev in &rack.chain {
             if after.device(dev.id).is_none() {
                 edits.push(Edit::RemoveEffect { device: dev.id });
             } else {
                 ids.push(dev.id);
             }
         }
-        sim_buses.insert(ChannelRef::Channel(ch.id), ids);
+        sim_racks.insert(RackRef::Rack(rack.id), ids);
     }
-    let mut master_ids = Vec::with_capacity(before.mixer.master.inserts.len());
-    for dev in &before.mixer.master.inserts {
+    let mut master_ids = Vec::with_capacity(before.master.chain.len());
+    for dev in &before.master.chain {
         if after.device(dev.id).is_none() {
             edits.push(Edit::RemoveEffect { device: dev.id });
         } else {
             master_ids.push(dev.id);
         }
     }
-    sim_buses.insert(ChannelRef::Master, master_ids);
-    for ch in &after.mixer.channels {
-        sim_buses.entry(ChannelRef::Channel(ch.id)).or_default();
+    sim_racks.insert(RackRef::Master, master_ids);
+    for rack in &after.racks {
+        sim_racks.entry(RackRef::Rack(rack.id)).or_default();
     }
 
-    let target_buses = after
-        .mixer
-        .channels
+    let target_chains = after
+        .racks
         .iter()
-        .map(|ch| (ChannelRef::Channel(ch.id), ch.inserts.as_slice()))
+        .map(|r| (RackRef::Rack(r.id), r.chain.as_slice()))
         .chain(std::iter::once((
-            ChannelRef::Master,
-            after.mixer.master.inserts.as_slice(),
+            RackRef::Master,
+            after.master.chain.as_slice(),
         )));
-    for (bus, inserts) in target_buses {
-        for (slot, dev) in inserts.iter().enumerate() {
+    for (rack_ref, chain) in target_chains {
+        for (slot, dev) in chain.iter().enumerate() {
             match before.device(dev.id) {
                 None => {
-                    let cur_len = sim_buses.get(&bus).map_or(0, Vec::len);
+                    let cur_len = sim_racks.get(&rack_ref).map_or(0, Vec::len);
                     let index = if slot == cur_len { None } else { Some(slot) };
                     edits.push(Edit::AddEffect {
-                        channel: bus,
+                        rack: rack_ref,
                         device: dev.clone(),
                         index,
                     });
-                    sim_buses.entry(bus).or_default().insert(slot, dev.id);
+                    sim_racks.entry(rack_ref).or_default().insert(slot, dev.id);
                 }
                 Some((_, prev_dev)) => {
-                    let already_in_place = sim_buses
-                        .get(&bus)
+                    let already_in_place = sim_racks
+                        .get(&rack_ref)
                         .and_then(|v| v.get(slot))
                         .is_some_and(|&id| id == dev.id);
                     if !already_in_place {
                         edits.push(Edit::MoveEffect {
                             device: dev.id,
-                            target_channel: bus,
+                            target_rack: rack_ref,
                             target_slot: Some(slot),
                         });
-                        for list in sim_buses.values_mut() {
+                        for list in sim_racks.values_mut() {
                             list.retain(|&id| id != dev.id);
                         }
-                        sim_buses.entry(bus).or_default().insert(slot, dev.id);
+                        sim_racks.entry(rack_ref).or_default().insert(slot, dev.id);
                     }
                     let name = (prev_dev.name != dev.name).then(|| dev.name.clone());
                     let bypassed = (prev_dev.bypassed != dev.bypassed).then_some(dev.bypassed);
@@ -884,32 +891,6 @@ pub fn diff_project_edits(before: &Project, after: &Project) -> Vec<Edit> {
         edits.push(Edit::SetLiveTiming {
             timing: after.timing,
         });
-    }
-    for inst in &after.instruments {
-        match before.instruments.iter().find(|b| b.id == inst.id) {
-            None => {
-                edits.push(Edit::CreateInstrument {
-                    instrument: inst.clone(),
-                });
-            }
-            Some(prev) => {
-                let name = (prev.name != inst.name).then(|| inst.name.clone());
-                let channel = (prev.channel != inst.channel).then_some(inst.channel);
-                if name.is_some() || channel.is_some() {
-                    edits.push(Edit::UpdateInstrumentMeta {
-                        id: inst.id,
-                        name,
-                        channel,
-                    });
-                }
-                if prev.rack != inst.rack {
-                    edits.push(Edit::UpdateRackPatch {
-                        id: inst.id,
-                        rack: inst.rack.clone(),
-                    });
-                }
-            }
-        }
     }
     for lane in &after.lanes {
         if before.lanes.iter().find(|b| b.id == lane.id) != Some(lane) {
@@ -1004,19 +985,14 @@ pub fn diff_project_edits(before: &Project, after: &Project) -> Vec<Edit> {
             }
         }
     }
-    for inst in &before.instruments {
-        if !after.instruments.iter().any(|a| a.id == inst.id) {
-            edits.push(Edit::RemoveInstrument { id: inst.id });
-        }
-    }
     for node in &before.nodes {
         if !after.nodes.iter().any(|a| a.id == node.id) {
             edits.push(Edit::RemoveNode { id: node.id });
         }
     }
-    for ch in &before.mixer.channels {
-        if !after.mixer.channels.iter().any(|a| a.id == ch.id) {
-            edits.push(Edit::RemoveChannel { id: ch.id });
+    for rack in &before.racks {
+        if !after.racks.iter().any(|a| a.id == rack.id) {
+            edits.push(Edit::RemoveRack { id: rack.id });
         }
     }
     edits
@@ -1428,69 +1404,59 @@ mod tests {
     }
 
     #[test]
-    fn diff_project_edits_emits_typed_instrument_creation_meta_and_rack_edits() {
-        use crate::material::InstrumentInstance;
+    fn diff_project_edits_emits_typed_rack_creation_meta_and_voice_edits() {
+        use crate::mixer::Rack;
         use crate::rack::{ModuleParam, RackPatch};
 
         let base = Project::demo();
         let mut modified = base.clone();
-        // 1. Metadata-only change (name + channel) on existing instrument 0.
-        let inst0_id = modified.instruments[0].id;
-        let alt_ch = modified
-            .mixer
-            .channels
-            .iter()
-            .find(|c| {
-                c.id != modified.instruments[0].channel
-                    && c.kind == crate::mixer::ChannelKind::Audio
-            })
-            .unwrap()
-            .id;
-        modified.instruments[0].name = "Lead Prime".into();
-        modified.instruments[0].channel = alt_ch;
-        // 2. Patch-only change on existing Rack instrument 1.
-        let inst1_id = modified.instruments[1].id;
+        // 1. Metadata-only change (name + output) on existing Voice Rack 0.
+        let rack0_id = modified.racks[0].id;
+        modified.racks[0].name = "Lead Prime".into();
+        modified.racks[0].out.output = RackRef::Master;
+        // 2. Voice-patch-only change on existing Voice Rack 1.
+        let rack1_id = modified.racks[1].id;
         let filter_target = crate::params::InstrumentParam::Module {
             zone: 1,
             module: 3,
             param: ModuleParam::Cutoff,
         };
-        modified.instruments[1]
-            .rack
+        modified.racks[1]
+            .voice
+            .as_mut()
+            .unwrap()
             .write_param_native(filter_target, 1_800.0)
             .unwrap();
-        // 3. Brand-new Sampler Rack instrument.
+        // 3. Brand-new Sampler Voice Rack.
         let new_id = modified.max_id() + 1;
-        modified.instruments.push(InstrumentInstance {
-            id: new_id,
-            name: "OneShot".into(),
-            channel: alt_ch,
-            rack: RackPatch::default_sampler(),
-        });
+        modified
+            .racks
+            .push(Rack::voice(new_id, "OneShot", RackPatch::default_sampler()));
 
         let edits = diff_project_edits(&base, &modified);
         assert!(edits.iter().any(|e| matches!(
             e,
-            Edit::UpdateInstrumentMeta {
+            Edit::UpdateRackMeta {
                 id,
                 name: Some(name),
-                channel: Some(ch),
-            } if *id == inst0_id && name == "Lead Prime" && *ch == alt_ch
+                output: Some(RackRef::Master),
+                ..
+            } if *id == rack0_id && name == "Lead Prime"
         )));
         assert!(edits.iter().any(|e| matches!(
             e,
-            Edit::UpdateRackPatch { id, rack }
-                if *id == inst1_id
-                    && (rack.read_param_native(filter_target).unwrap() - 1_800.0).abs() < 1e-4
+            Edit::UpdateRackVoice { id, voice }
+                if *id == rack1_id
+                    && (voice.read_param_native(filter_target).unwrap() - 1_800.0).abs() < 1e-4
         )));
         assert!(edits.iter().any(|e| matches!(
             e,
-            Edit::CreateInstrument { instrument } if instrument.id == new_id
+            Edit::CreateRack { rack } if rack.id == new_id
         )));
 
         let mut rebuilt = base.clone();
         rebuilt.apply_transaction_validated(&edits).unwrap();
-        assert_eq!(rebuilt.instruments, modified.instruments);
+        assert_eq!(rebuilt.racks, modified.racks);
     }
 
     #[test]
@@ -1578,12 +1544,12 @@ mod tests {
             },
         ]);
 
-        // Remove instrument 3 (Kick) mid-take via diff_project_edits and verify Take::compile()
-        // gracefully skips arrangement steps referencing removed instruments across segments!
+        // Remove Voice Rack 3 (Kick) mid-take via diff_project_edits and verify Take::compile()
+        // gracefully skips arrangement steps referencing removed racks across segments!
         let mut trimmed = base.clone();
         trimmed.ducks.clear();
         trimmed.lanes.retain(|l| l.id != 3);
-        trimmed.instruments.retain(|i| i.id != 3);
+        trimmed.racks.retain(|r| r.id != 3);
         let edits = diff_project_edits(&base, &trimmed);
         journal.record_song(80, Some(edits), &trimmed, "remove kick");
         let take = journal.seal(128).unwrap().unwrap();

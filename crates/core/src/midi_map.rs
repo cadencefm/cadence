@@ -229,10 +229,10 @@ impl MidiTarget {
                 ParamAddress::Cable { zone, cable, .. } => {
                     format!("z{zone}.c{cable} · Cable Amt")
                 }
-                ParamAddress::Channel { channel, param } => {
-                    format!("{channel} · {}", param.label())
+                ParamAddress::Out { rack, param } => {
+                    format!("{rack} · {}", param.label())
                 }
-                ParamAddress::Send { channel, target } => format!("{channel} → ch:{target}"),
+                ParamAddress::Send { rack, target } => format!("{rack} → rack:{target}"),
                 ParamAddress::Effect { param, .. } => format!("FX · {}", param.label()),
                 ParamAddress::Macro { index } => format!("Macro {}", usize::from(index) + 1),
                 ParamAddress::Node { node, param } => format!("Node #{node} · {}", param.label()),
@@ -506,9 +506,9 @@ impl MidiProfile {
             },
             MidiValueMode::Absolute,
             MidiTarget::Param {
-                address: ParamAddress::Channel {
-                    channel: crate::mixer::ChannelRef::Master,
-                    param: crate::mixer::ChannelParam::Gain,
+                address: ParamAddress::Out {
+                    rack: crate::mixer::RackRef::Master,
+                    param: crate::mixer::OutParam::Gain,
                 },
             },
         ));
@@ -580,9 +580,9 @@ impl MidiProfile {
             },
             MidiValueMode::Absolute,
             MidiTarget::Param {
-                address: ParamAddress::Channel {
-                    channel: crate::mixer::ChannelRef::Master,
-                    param: crate::mixer::ChannelParam::Gain,
+                address: ParamAddress::Out {
+                    rack: crate::mixer::RackRef::Master,
+                    param: crate::mixer::OutParam::Gain,
                 },
             },
         ));

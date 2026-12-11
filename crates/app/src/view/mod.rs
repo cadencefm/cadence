@@ -42,7 +42,7 @@ pub use cadence_core::dsp::{
 };
 pub use cadence_core::follow::FollowMode;
 pub use cadence_core::material::{PhaseMode, ValueUnit};
-pub use cadence_core::mixer::{ChannelParam, ChannelRef, DelayMode, DriveMode, EffectParam};
+pub use cadence_core::mixer::{DelayMode, DriveMode, EffectParam, OutParam, RackRef, RackRole};
 pub use cadence_core::music::{
     midi_note_str, midi_note_str_in_key, NeoRiemannianOp, MIDI_NOTE_NAMES, MIDI_NOTE_NAMES_FLAT,
     MIDI_NOTE_NAMES_SHARP,
@@ -63,12 +63,12 @@ pub(crate) use graph::GraphCable;
 pub use graph::{GraphColumn, GraphDeckView, GraphEdge, GraphEdgeKind, GraphNode, GraphTarget};
 pub(crate) use instrument::rack_quick_fallback_params;
 pub use instrument::{
-    patchbay_input_port_y, ChannelFlowSummary, ConductorOrbitRing, ConductorOrbitView,
-    ControlDriverPillKind, ControlPodView, ControlView, InstrumentDeckView, InstrumentVisualView,
-    ModuleVisualView, ObjectChainPillKind, ObjectChainPillView, ObjectDeckView, ObjectPreviewNote,
-    ObjectPreviewView, OrbitNoteDot, OutputDeckView, PatchbayCableKind, PatchbayCableView,
-    PatchbayColumnView, PatchbayDeckView, PatchbayNodeView, RackDeckView, RackInsertCardView,
-    RackModulePillView, RackQuickCableView, RackQuickCardView, RackZoneSourceKind, RackZoneView,
+    patchbay_input_port_y, BusRackView, ConductorOrbitRing, ConductorOrbitView,
+    ControlDriverPillKind, ControlPodView, ControlView, ModuleVisualView, ObjectChainPillKind,
+    ObjectChainPillView, ObjectDeckView, ObjectPreviewNote, ObjectPreviewView, OrbitNoteDot,
+    OutputDeckView, PatchbayCableKind, PatchbayCableView, PatchbayColumnView, PatchbayDeckView,
+    PatchbayNodeView, RackInsertCardView, RackLensView, RackLensVisualView, RackModulePillView,
+    RackQuickCableView, RackQuickCardView, RackZoneSourceKind, RackZoneView, VoiceRackView,
 };
 pub(crate) use live_params::Driven;
 pub use macros::{MacroBindingView, MacroSlotView, MacroTargetKind, MacrosDeckView};
@@ -79,7 +79,7 @@ pub use midi::{
 };
 pub use mixer::{
     mixer_bank_capacity_for_width, mixer_bank_scroll_window, mixer_detail_scroll_window,
-    mixer_detail_visible_rows_for_height, MixerChannelView, MixerDeckView, MixerRole,
+    mixer_detail_visible_rows_for_height, MixerDeckView, MixerRackView, MixerRole,
 };
 pub use overlays::{
     FileHubBadgeTone, FileHubRowView, FileHubView, FocusedEntityAnchor, HelpEntry, HelpTab,
@@ -152,7 +152,7 @@ impl StereoMeterNorms {
     }
 
     #[inline]
-    pub fn from_channel_meter(m: &cadence_core::runtime::ChannelMeter) -> Self {
+    pub fn from_rack_meter(m: &cadence_core::runtime::RackMeter) -> Self {
         use cadence_core::dsp::lin_to_meter_norm;
         let corr = if m.stereo_correlation.is_finite() {
             m.stereo_correlation.clamp(-1.0, 1.0)
@@ -250,7 +250,7 @@ pub struct DeckZoomView {
     pub rack_strip_scroll: usize,
     pub mixer_bank_follow_selection: bool,
     pub mixer_detail_follow_selection: bool,
-    pub mixer_hovered_chip_scroll: Option<(ChannelRef, usize)>,
+    pub mixer_hovered_chip_scroll: Option<(RackRef, usize)>,
     pub macro_strip_scroll: Option<usize>,
     pub macro_binding_scroll: Option<usize>,
     pub take_bar_scroll: Option<usize>,
@@ -275,7 +275,7 @@ pub struct FrameView {
 /// Live floating Jam keyboard HUD drawer (rendered only while in Jam mode).
 #[derive(Clone, Debug)]
 pub struct JamHudView {
-    pub instrument_name: String,
+    pub rack_name: String,
     pub octave: i8,
     pub bank: usize,
     pub bank_count: usize,
@@ -406,16 +406,14 @@ pub enum DeckView {
     Composition(CompositionDeckView),
     Midi(MidiDeckView),
     Macros(MacrosDeckView),
-    Instrument(InstrumentDeckView),
+    Rack(Box<RackLensView>),
     Effect(EffectDeckView),
     Object(ObjectDeckView),
     Output(OutputDeckView),
 }
 
 pub(crate) fn output_observed(snapshot: &AudioSnapshot) -> bool {
-    snapshot.sample_rate != 0
-        || !snapshot.waveform.is_empty()
-        || !snapshot.channel_meters.is_empty()
+    snapshot.sample_rate != 0 || !snapshot.waveform.is_empty() || !snapshot.rack_meters.is_empty()
 }
 
 pub(crate) fn format_db(peak: f32) -> String {
@@ -477,7 +475,7 @@ impl App {
                 )
             };
             let tile_rack_ui = match (tile.deck.kind, tile.deck.target) {
-                (DeckKind::Instrument, Target::Instrument(inst_id)) => self.rack_ui_for(inst_id),
+                (DeckKind::Rack, Target::Rack(RackRef::Rack(rack_id))) => self.rack_ui_for(rack_id),
                 _ => &self.rack_ui,
             };
             decks.push(DeckSlot {
@@ -631,12 +629,12 @@ impl App {
                 ))
             })
             .collect();
-        let instrument_name = self
-            .jam_instrument()
-            .and_then(|id| self.instrument(id))
-            .map_or_else(|| "Preview Rack".into(), |i| i.name.clone());
+        let rack_name = self
+            .jam_rack()
+            .and_then(|id| self.rack(id))
+            .map_or_else(|| "Preview Rack".into(), |r| r.name.clone());
         JamHudView {
-            instrument_name,
+            rack_name,
             octave: self.note_octave(),
             bank,
             bank_count,
@@ -724,7 +722,7 @@ impl App {
             loop_label(self.playing_loop(), self.end_rule(), &bar_map)
         };
         let end_rule_label = (!self.end_rule().is_loop()).then(|| self.end_rule().label());
-        let master_meter = snapshot.channel_meter(ChannelRef::Master);
+        let master_meter = snapshot.rack_meter(RackRef::Master);
         let master_clipped = master_meter.is_some_and(|m| m.clipped);
         let master_hot = master_meter.is_some_and(|m| m.hot);
         let status = if !self.ready() {
@@ -939,15 +937,11 @@ impl App {
                 ))
             }
             DeckKind::Sample => {
-                let (instrument, zone, module) = match deck.target {
-                    Target::Sample {
-                        instrument,
-                        zone,
-                        module,
-                    } => (instrument, zone, module),
+                let (rack, zone, module) = match deck.target {
+                    Target::Sample { rack, zone, module } => (rack, zone, module),
                     _ => self.resolve_sample_deck_target().unwrap_or((0, 0, 0)),
                 };
-                DeckView::Sample(self.build_sample_deck_view(instrument, zone, module, snapshot))
+                DeckView::Sample(self.build_sample_deck_view(rack, zone, module, snapshot))
             }
             DeckKind::Bank => DeckView::Bank(self.build_bank_view()),
             DeckKind::Mixer => DeckView::Mixer(self.build_mixer_view(snapshot)),
@@ -966,17 +960,17 @@ impl App {
             DeckKind::Midi => DeckView::Midi(self.build_midi_view(snapshot)),
             DeckKind::Macros => DeckView::Macros(self.build_macros_view(snapshot)),
             DeckKind::Output => DeckView::Output(self.build_output_view(snapshot)),
-            DeckKind::Instrument => {
-                let id = match deck.target {
-                    Target::Instrument(id) => id,
-                    _ => self.selected_instrument.unwrap_or(0),
+            DeckKind::Rack => {
+                let rack_ref = match deck.target {
+                    Target::Rack(r) => r,
+                    _ => self.selected_rack,
                 };
                 let cursor = if focused {
                     self.control_cursor
                 } else {
                     deck.state.control_cursor
                 };
-                DeckView::Instrument(self.build_instrument_view(id, cursor, snapshot))
+                DeckView::Rack(Box::new(self.build_rack_view(rack_ref, cursor, snapshot)))
             }
             DeckKind::Effect => {
                 let id = match deck.target {
@@ -993,12 +987,11 @@ impl App {
                 };
                 DeckView::Effect(self.build_effect_view(id, cursor, snapshot))
             }
-            DeckKind::Placement | DeckKind::Section | DeckKind::Lane | DeckKind::Channel => {
+            DeckKind::Placement | DeckKind::Section | DeckKind::Lane => {
                 let detail = match deck.target {
                     Target::Placement(id) => Detail::Placement(id),
                     Target::Section(id) => Detail::Section(id),
                     Target::Lane(id) => Detail::Lane(id),
-                    Target::Channel(ch) => Detail::Channel(ch),
                     _ => self.detail,
                 };
                 let cursor = if focused {

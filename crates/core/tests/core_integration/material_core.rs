@@ -1,9 +1,9 @@
 use cadence_core::{
     material::{
-        Edit, InstrumentInstance, Lane, LiveFlags, Modulation, Node, NodeBody, NodeType, NodeValue,
-        PhaseMode, Placement, Project, TransformOp, ValuePoint, ValueUnit, VoiceSlots,
+        Edit, Lane, LiveFlags, Modulation, Node, NodeBody, NodeType, NodeValue, PhaseMode,
+        Placement, Project, TransformOp, ValuePoint, ValueUnit, VoiceSlots,
     },
-    mixer::{Channel, ChannelKind, ChannelParam, ChannelRef, CompiledMixerTarget},
+    mixer::{CompiledMixerTarget, OutParam, Rack, RackRef},
     music::{NoteEvent, StepCondition},
     params::{InstrumentParam, ParamAddress, ValueMode},
     rack::{ModuleParam, RackPatch},
@@ -16,13 +16,13 @@ fn note(step: u32, degree: i16) -> NoteEvent {
 }
 
 #[test]
-fn empty_workspace_has_a_real_horizon_and_no_phony_instruments() {
+fn empty_workspace_has_a_real_horizon_and_no_phony_racks() {
     let mut p = Project::empty();
     p.bars = 256;
     let prepared = p.compile().unwrap();
-    assert!(prepared.instruments.is_empty());
+    assert!(prepared.racks.is_empty());
     assert_eq!(prepared.bars(), 256);
-    assert!(prepared.instruments.is_empty() && prepared.required_instrument_ids.is_empty());
+    assert!(prepared.racks.is_empty() && prepared.required_rack_ids.is_empty());
     let reopened: Project = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
     assert_eq!(reopened, p);
     assert_eq!(reopened.compile().unwrap(), prepared);
@@ -34,7 +34,7 @@ fn independent_clocks_and_explicit_placement_phase_survive_moves() {
     assert_eq!(p.node_period(4).unwrap(), 320);
     assert_eq!(p.node_type(4).unwrap(), NodeType::Notes);
     let compiled = p.compile().unwrap();
-    let lead = compiled.instrument_index(1).unwrap();
+    let lead = compiled.rack_index(1).unwrap();
     for at in 64..256 {
         let NodeValue::Notes(source) = p.evaluate_node(4, at as i64).unwrap() else {
             panic!()
@@ -67,7 +67,7 @@ fn shared_harmony_updates_two_instruments_without_rewriting_their_bindings() {
     .unwrap();
     let before = p.compile().unwrap();
     let lanes = p.lanes.clone();
-    let instruments = p.instruments.clone();
+    let racks = p.racks.clone();
     let values = if let NodeBody::Values { points, .. } = &p.node(2).unwrap().body {
         points.clone()
     } else {
@@ -83,15 +83,15 @@ fn shared_harmony_updates_two_instruments_without_rewriting_their_bindings() {
         .collect();
     let after = p.apply_transaction(&edits).unwrap();
     assert_eq!(p.lanes, lanes);
-    assert_eq!(p.instruments, instruments);
+    assert_eq!(p.racks, racks);
     for id in [1, 2] {
-        let index = after.instrument_index(id).unwrap();
+        let index = after.rack_index(id).unwrap();
         assert_ne!(
             after.event_for(index, 66).unwrap().midi,
             before.event_for(index, 66).unwrap().midi
         );
     }
-    let lead = after.instrument_index(1).unwrap();
+    let lead = after.rack_index(1).unwrap();
     assert_eq!(after.event_for(lead, 255).unwrap().midi, 62);
     assert_eq!(before.event_for(lead, 255).unwrap().midi, 62);
     assert!(matches!(
@@ -115,7 +115,7 @@ fn local_exception_addresses_one_occurrence_of_a_short_source() {
             events: Some(Vec::new()),
         })
         .unwrap();
-    let track = compiled.instrument_index(1).unwrap();
+    let track = compiled.rack_index(1).unwrap();
     assert!(compiled.event_for(track, 0).is_some());
     assert!(compiled.event_for(track, 5).is_none());
     assert!(compiled.event_for(track, 10).is_some());
@@ -206,8 +206,7 @@ fn invalid_dependencies_and_transactions_leave_the_source_document_unchanged() {
             ),
         },
         Edit::RemoveNode { id: 2 },
-        Edit::RemoveInstrument { id: 1 },
-        Edit::RemoveChannel { id: 1 },
+        Edit::RemoveRack { id: 1 },
         Edit::SetValue {
             node: 2,
             step: 0,
@@ -229,34 +228,34 @@ fn invalid_dependencies_and_transactions_leave_the_source_document_unchanged() {
 }
 
 #[test]
-fn lanes_sharing_an_instrument_all_reach_it_in_lane_order() {
+fn lanes_sharing_a_voice_rack_all_reach_it_in_lane_order() {
     let mut p = Project::demo();
-    let shared = p.lanes[0].instrument;
+    let shared = p.lanes[0].rack;
     let events = |score: &cadence_core::score::ScoreWindow| {
-        let instrument = score.instrument_index(shared).unwrap();
+        let rack = score.rack_index(shared).unwrap();
         (80..96_u64)
             .flat_map(|step| score.step_events(step).to_vec())
-            .filter(|event| usize::from(event.inst_idx) == instrument)
+            .filter(|event| usize::from(event.rack_idx) == rack)
             .count()
     };
     let alone = events(&p.compile().unwrap());
     assert!(alone > 0, "the demo plays lane 1 across steps 80..96");
 
-    // A second lane targeting the same instrument places the same node over the same bar.
+    // A second lane targeting the same Voice Rack places the same node over the same bar.
     let mut lane = Lane::new(4, "Layer", shared);
     lane.placements.push(Placement::new(5, 9, 80, 16));
     p.apply(Edit::PutLane { lane }).unwrap();
     let layered = p.compile().unwrap();
     assert_eq!(events(&layered), alone * 2);
 
-    // At each instant the instrument hears the lanes in lane order.
+    // At each instant the Voice Rack hears the lanes in lane order.
     let order: Vec<_> = p.lanes.iter().map(|l| l.id).collect();
-    let instrument = layered.instrument_index(shared).unwrap();
+    let rack = layered.rack_index(shared).unwrap();
     for step in 80..96_u64 {
         let heard: Vec<_> = layered
             .step_events(step)
             .iter()
-            .filter(|event| usize::from(event.inst_idx) == instrument)
+            .filter(|event| usize::from(event.rack_idx) == rack)
             .collect();
         for pair in heard.windows(2) {
             assert!(pair[0].offset <= pair[1].offset);
@@ -265,7 +264,7 @@ fn lanes_sharing_an_instrument_all_reach_it_in_lane_order() {
     let lanes_heard: Vec<_> = layered
         .provenance
         .iter()
-        .filter(|o| o.instrument == shared && (80..96).contains(&o.song_step))
+        .filter(|o| o.rack == shared && (80..96).contains(&o.song_step))
         .map(|o| order.iter().position(|&id| id == o.lane).unwrap())
         .collect();
     assert!(
@@ -283,17 +282,15 @@ fn lanes_sharing_an_instrument_all_reach_it_in_lane_order() {
 fn audio_mute_does_not_erase_events_but_lane_activation_does() {
     let p = Project::demo();
     let mut flags = LiveFlags::default();
-    flags
-        .set_channel_muted(ChannelRef::Channel(3), true)
-        .unwrap();
+    flags.set_rack_muted(RackRef::Rack(3), true).unwrap();
     let muted = p.compile_with_flags(&flags).unwrap();
-    let kick = muted.instrument_index(3).unwrap();
+    let kick = muted.rack_index(3).unwrap();
     let ev = muted.event_for(kick, 64).unwrap();
     assert_eq!(ev.lane_id, Some(3));
     flags.set_lane_muted(3, true);
     let disabled = p.compile_with_flags(&flags).unwrap();
     assert!(disabled.event_for(kick, 64).is_none());
-    assert!(!disabled.required_instrument_ids.contains(&3));
+    assert!(!disabled.required_rack_ids.contains(&3));
     assert!(p.evaluate_node(6, 64).unwrap().active());
     assert!(disabled.provenance.iter().all(|e| e.lane != 3));
 }
@@ -322,7 +319,7 @@ fn per_note_controls_do_not_leak_and_global_values_remain_separate() {
     p.modulations.push(Modulation {
         id: 2,
         name: "Global pan".into(),
-        target: ParamAddress::from_instrument(1, target),
+        target: ParamAddress::from_voice(1, target),
         node: 10,
     });
     p.apply(Edit::SetException {
@@ -332,7 +329,7 @@ fn per_note_controls_do_not_leak_and_global_values_remain_separate() {
     })
     .unwrap();
     let prepared = p.compile().unwrap();
-    let lead = prepared.instrument_index(1).unwrap();
+    let lead = prepared.rack_index(1).unwrap();
     for step in 0..64 {
         if let Some(ev) = prepared.event_for(lead, step) {
             assert!(prepared.event_locks(ev).iter().all(|l| l.target != target));
@@ -349,7 +346,7 @@ fn per_note_controls_do_not_leak_and_global_values_remain_separate() {
     let mod_lane = prepared
         .mod_lanes
         .iter()
-        .find(|l| usize::from(l.inst_idx) == lead && l.target == target)
+        .find(|l| usize::from(l.rack_idx) == lead && l.target == target)
         .unwrap();
     let continuous = mod_lane.evaluate(64.0);
     assert!((continuous - 0.1).abs() < 1e-6);
@@ -359,22 +356,22 @@ fn per_note_controls_do_not_leak_and_global_values_remain_separate() {
 }
 
 #[test]
-fn channel_trim_is_not_flattened_into_level_shape_or_ducking() {
+fn out_trim_is_not_flattened_into_level_shape_or_ducking() {
     let mut p = Project::demo();
     let prepared = p
         .apply(Edit::SetParam {
-            address: ParamAddress::Channel {
-                channel: ChannelRef::Channel(4),
-                param: ChannelParam::Gain,
+            address: ParamAddress::Out {
+                rack: RackRef::Rack(4),
+                param: OutParam::Gain,
             },
             value: 0.3,
         })
         .unwrap();
-    let target = CompiledMixerTarget::ChannelGainScale {
-        channel: ChannelRef::Channel(4),
+    let target = CompiledMixerTarget::OutGainScale {
+        rack: RackRef::Rack(4),
     };
     assert!((prepared.resolve_mixer_param(target, 0.0) - 0.65).abs() < 1e-6);
-    assert!((prepared.channel(4).unwrap().strip.gain - 0.3).abs() < 1e-6);
+    assert!((prepared.rack(4).unwrap().out.gain - 0.3).abs() < 1e-6);
     assert_eq!(prepared.mixer.ducks, p.ducks);
     assert_eq!(p.modulations[0].node, 7);
 }
@@ -383,26 +380,13 @@ fn channel_trim_is_not_flattened_into_level_shape_or_ducking() {
 fn unplaced_sampler_keeps_identity_without_becoming_a_required_render_asset() {
     let mut p = Project::demo();
     let prepared = p
-        .apply_transaction(&[
-            Edit::CreateChannel {
-                channel: Channel::new(6, ChannelKind::Audio, "Sampler channel"),
-            },
-            Edit::CreateInstrument {
-                instrument: InstrumentInstance {
-                    id: 4,
-                    name: "Unloaded sampler".into(),
-                    rack: RackPatch::default_sampler(),
-                    channel: 6,
-                },
-            },
-        ])
+        .apply(Edit::CreateRack {
+            rack: Rack::voice(6, "Unloaded sampler", RackPatch::default_sampler()),
+        })
         .unwrap();
-    assert!(prepared.instrument_index(4).is_some());
-    assert!(!prepared.required_instrument_ids.contains(&4));
-    assert_eq!(
-        prepared.instruments[prepared.instrument_index(4).unwrap()].id,
-        4
-    );
+    assert!(prepared.rack_index(6).is_some());
+    assert!(!prepared.required_rack_ids.contains(&6));
+    assert_eq!(prepared.racks[prepared.rack_index(6).unwrap()].id(), 6);
 }
 
 #[test]
@@ -413,7 +397,7 @@ fn full_horizon_compilation_has_direct_positions_and_preserves_source_bounds() {
     p.ducks.clear();
     p.lanes[0].placements = vec![Placement::new(1, 1, 0, 4096)];
     let prepared = p.compile().unwrap();
-    let track = prepared.instrument_index(1).unwrap();
+    let track = prepared.rack_index(1).unwrap();
     assert_eq!(prepared.arrangement_steps(), 4096);
     assert_eq!(prepared.step_slot(4095), Some(4095));
     assert_eq!(prepared.step_slot(4096), Some(0));
@@ -526,7 +510,6 @@ fn local_exceptions_reject_repeating_conditions_without_mutating_the_project() {
 #[test]
 fn eval_memo_keys_by_song_step_across_swing_carryover_and_shared_stack_dags() {
     use cadence_core::material::{Modulation, ValuePoint, ValueUnit};
-    use cadence_core::mixer::{Channel, ChannelKind};
     use cadence_core::params::{NodeParam, ParamAddress, ValueMode};
     use cadence_core::rack::RackPatch;
 
@@ -534,15 +517,8 @@ fn eval_memo_keys_by_song_step_across_swing_carryover_and_shared_stack_dags() {
     p.bars = 1;
     p.root_midi = 60;
     p.scale = vec![0, 2, 4, 5, 7, 9, 11];
-    p.mixer
-        .channels
-        .push(Channel::new(1, ChannelKind::Audio, "Synth"));
-    p.instruments.push(InstrumentInstance {
-        id: 1,
-        name: "Synth".into(),
-        channel: 1,
-        rack: RackPatch::default_synth(),
-    });
+    p.racks
+        .push(Rack::voice(1, "Synth", RackPatch::default_synth()));
 
     // Late sub-step note on odd step 1 (offset 0.75) that swings across into even step 2.
     p.nodes.push(Node::named(

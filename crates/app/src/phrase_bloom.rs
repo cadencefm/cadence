@@ -328,13 +328,13 @@ fn build_voiced_pitches(
 }
 
 impl App {
-    /// Sorted list of MIDI zone keys when the active instrument is a drum/pad kit.
+    /// Sorted list of MIDI zone keys when the active Voice Rack is a drum/pad kit.
     pub(crate) fn active_kit_zone_keys(&self) -> Option<Vec<u8>> {
-        let inst = self
-            .selected_instrument
-            .and_then(|id| self.instrument(id))
-            .filter(|i| i.rack.is_kit())?;
-        let mut keys: Vec<u8> = inst.rack.zones.iter().map(|z| z.low_midi).collect();
+        let voice = self
+            .selected_voice_rack_id()
+            .and_then(|id| self.voice_patch(id))
+            .filter(|v| v.is_kit())?;
+        let mut keys: Vec<u8> = voice.zones.iter().map(|z| z.low_midi).collect();
         keys.sort_unstable();
         keys.dedup();
         (!keys.is_empty()).then_some(keys)
@@ -1300,8 +1300,8 @@ impl App {
                 continue;
             }
             if project
-                .instrument(lane.instrument)
-                .is_some_and(|inst| inst.rack.is_kit())
+                .voice_patch(lane.rack)
+                .is_some_and(cadence_core::rack::RackPatch::is_kit)
             {
                 continue;
             }

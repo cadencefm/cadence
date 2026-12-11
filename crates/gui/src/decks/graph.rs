@@ -219,7 +219,7 @@ pub fn draw_graph_with_zoom_and_scroll(
                     .enumerate()
                     .map(|(row_idx, node)| {
                         let activity = match node.target {
-                            GraphTarget::Instrument(_) | GraphTarget::Channel(_) => node.meter_norm,
+                            GraphTarget::Rack(_) => node.meter_norm,
                             GraphTarget::Node(_)
                             | GraphTarget::Lane(_)
                             | GraphTarget::Macro(_)
@@ -470,16 +470,16 @@ mod tests {
 
     #[test]
     fn audio_node_shimmer_bars_use_db_norm_and_hot_clip_theme_tokens() {
-        use cadence_core::mixer::ChannelRef;
+        use cadence_core::mixer::RackRef;
 
         let make_ch =
             |row: usize, peak: f32, hot: bool, clipped: bool, is_master: bool| GraphNode {
                 col: 0,
                 row,
-                target: GraphTarget::Channel(if is_master {
-                    ChannelRef::Master
+                target: GraphTarget::Rack(if is_master {
+                    RackRef::Master
                 } else {
-                    ChannelRef::Channel(row as u64 + 1)
+                    RackRef::Rack(row as u64 + 1)
                 }),
                 name: format!("Ch{row}"),
                 badge: "AUDIO".into(),

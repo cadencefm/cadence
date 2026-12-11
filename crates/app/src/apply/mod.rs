@@ -60,7 +60,7 @@ impl App {
             Action::LoadGrooveBank { path } => self.load_filter_groove_bank_from_path(&path),
             Action::ReloadGrooveBank => self.reload_filter_groove_bank(),
             Action::SaveBundle { dir } => self.apply_save_bundle(dir),
-            Action::SavePreset { instrument, path } => self.apply_save_preset(instrument, path),
+            Action::SavePreset { rack, path } => self.apply_save_preset(rack, path),
             Action::Inspect { node } => Ok(Outcome {
                 inspection: Some(self.inspect(node)),
                 ..Outcome::default()
@@ -77,12 +77,8 @@ impl App {
                 self.select_placement(placement)?;
                 Ok(Outcome::default())
             }
-            Action::SelectInstrument { instrument } => {
-                self.open_instrument(instrument)?;
-                Ok(Outcome::default())
-            }
-            Action::SelectChannel { channel } => {
-                self.open_channel(channel)?;
+            Action::SelectRack { rack } => {
+                self.open_rack(rack)?;
                 Ok(Outcome::default())
             }
             Action::SelectEffect { device } => {
@@ -131,20 +127,9 @@ impl App {
                 stage,
                 direction,
             } => self.apply_reorder_chain(site, stage, direction),
-            Action::CreateInstrument {
-                name,
-                sound,
-                channel,
-            } => {
-                let rack = self.materialize_sound_choice(&sound, false)?;
-                self.create_instrument(name, rack, channel)
-            }
-            Action::CreateLane { name, instrument } => self.apply_create_lane(name, instrument),
-            Action::UpdateLane {
-                lane,
-                instrument,
-                voice,
-            } => self.apply_update_lane(lane, instrument, voice),
+            Action::CreateRack { name, role, sound } => self.apply_create_rack(name, role, sound),
+            Action::CreateLane { name, rack } => self.apply_create_lane(name, rack),
+            Action::UpdateLane { lane, rack, voice } => self.apply_update_lane(lane, rack, voice),
             Action::PlacedLane {
                 name,
                 sound,
@@ -192,83 +177,60 @@ impl App {
                 let label = self.describe_param(address, value);
                 self.commit_param(address, value, label, false)
             }
-            Action::SetRack { instrument, rack } => self.commit(
-                vec![Edit::UpdateRackPatch {
-                    id: instrument,
-                    rack,
+            Action::SetRackPatch { rack, patch } => self.commit(
+                vec![Edit::UpdateRackVoice {
+                    id: rack,
+                    voice: patch,
                 }],
                 "Updated Rack patch".into(),
             ),
             Action::RackAddModule {
-                instrument,
+                rack,
                 zone,
                 kind,
                 name,
-            } => self.apply_rack_add_module(instrument, zone, kind, name),
-            Action::RackRemoveModule {
-                instrument,
-                zone,
-                module,
-            } => self.apply_rack_remove_module(instrument, zone, module),
+            } => self.apply_rack_add_module(rack, zone, kind, name),
+            Action::RackRemoveModule { rack, zone, module } => {
+                self.apply_rack_remove_module(rack, zone, module)
+            }
             Action::RackRenameModule {
-                instrument,
+                rack,
                 zone,
                 module,
                 name,
-            } => self.apply_rack_rename_module(instrument, zone, module, name),
+            } => self.apply_rack_rename_module(rack, zone, module, name),
             Action::RackSetModuleBypass {
-                instrument,
+                rack,
                 zone,
                 module,
                 bypassed,
-            } => self.apply_rack_set_module_bypass(instrument, zone, module, bypassed),
-            Action::RackSetZoneMuted {
-                instrument,
-                zone,
-                muted,
-            } => self.apply_rack_set_zone_muted(instrument, zone, muted),
-            Action::RackSetZoneSolo {
-                instrument,
-                zone,
-                solo,
-            } => self.apply_rack_set_zone_solo(instrument, zone, solo),
+            } => self.apply_rack_set_module_bypass(rack, zone, module, bypassed),
+            Action::RackSetZoneMuted { rack, zone, muted } => {
+                self.apply_rack_set_zone_muted(rack, zone, muted)
+            }
+            Action::RackSetZoneSolo { rack, zone, solo } => {
+                self.apply_rack_set_zone_solo(rack, zone, solo)
+            }
             Action::RackConnectCable {
-                instrument,
+                rack,
                 zone,
                 from_module,
                 to_module,
                 to_port,
                 amount,
-            } => self.apply_rack_connect_cable(
-                instrument,
-                zone,
-                from_module,
-                to_module,
-                to_port,
-                amount,
-            ),
-            Action::RackDisconnectCable {
-                instrument,
-                zone,
-                cable,
-            } => self.apply_rack_disconnect_cable(instrument, zone, cable),
-            Action::RackPinControl { instrument, pin } => {
-                self.apply_rack_pin_control(instrument, pin)
+            } => self.apply_rack_connect_cable(rack, zone, from_module, to_module, to_port, amount),
+            Action::RackDisconnectCable { rack, zone, cable } => {
+                self.apply_rack_disconnect_cable(rack, zone, cable)
             }
-            Action::RackUnpinControl { instrument, index } => {
-                self.apply_rack_unpin_control(instrument, index)
-            }
-            Action::LoadPreset { instrument, preset } => {
-                self.load_instrument_preset(instrument, &preset)
-            }
-            Action::RenameInstrument { instrument, name } => {
-                self.apply_rename_instrument(instrument, name)
-            }
+            Action::RackPinControl { rack, pin } => self.apply_rack_pin_control(rack, pin),
+            Action::RackUnpinControl { rack, index } => self.apply_rack_unpin_control(rack, index),
+            Action::LoadPreset { rack, preset } => self.load_rack_preset(rack, &preset),
+            Action::RenameRack { rack, name } => self.apply_rename_rack(rack, name),
             Action::RenameLane { lane, name } => self.apply_rename_lane(lane, name),
             Action::ReorderLane { lane, target_index } => {
                 self.apply_reorder_lane(lane, target_index)
             }
-            Action::DeleteInstrument { instrument } => self.apply_delete_instrument(instrument),
+            Action::DeleteRack { rack } => self.delete_rack_safe(rack),
             Action::DeleteLane { lane } => self.delete_lane_safe(lane),
             Action::DeletePlacement { placement } => self.apply_delete_placement(placement),
             Action::DeleteSection { section } => self.delete_section_confirmed(section),
@@ -282,32 +244,23 @@ impl App {
                 depth,
                 recovery_ms,
             } => self.apply_update_duck(duck, name, source_lane, target, depth, recovery_ms),
-            Action::CreateChannel { name, kind } => self.apply_create_channel(name, kind),
-            Action::RenameChannel { channel, name } => self.apply_rename_channel(channel, name),
-            Action::DeleteChannel { channel } => self.delete_channel_safe(channel),
-            Action::AddEffect { channel, kind } => self.apply_add_effect(channel, kind),
+            Action::AddEffect { rack, kind } => self.apply_add_effect(rack, kind),
             Action::DeleteEffect { device } => self.apply_delete_effect(device),
             Action::MoveEffect {
                 device,
-                channel,
+                rack,
                 position,
-            } => self.apply_move_effect(device, channel, position),
+            } => self.apply_move_effect(device, rack, position),
             Action::SetEffectBypass { device, bypassed } => {
                 self.apply_set_effect_bypass(device, bypassed)
             }
             Action::RenameEffect { device, name } => self.apply_rename_effect(device, name),
-            Action::RouteInstrument {
-                instrument,
-                channel,
-            } => self.apply_route_instrument(instrument, channel),
             Action::SetLaneMuted { lane, muted } => self.set_lane_flags(lane, Some(muted), None),
             Action::SetLaneSolo { lane, solo } => self.set_lane_flags(lane, None, Some(solo)),
-            Action::SetChannelMuted { channel, muted } => {
-                self.set_channel_flags(channel, Some(muted), None)
-            }
-            Action::SetChannelSolo { channel, solo } => {
-                ensure!(channel != ChannelRef::Master, "Master cannot be soloed");
-                self.set_channel_flags(channel, None, Some(solo))
+            Action::SetRackMuted { rack, muted } => self.set_rack_flags(rack, Some(muted), None),
+            Action::SetRackSolo { rack, solo } => {
+                ensure!(rack != RackRef::Master, "Master cannot be soloed");
+                self.set_rack_flags(rack, None, Some(solo))
             }
             Action::AddLaunchable { lane, entry } => self.add_launchable(lane, entry),
             Action::DropLaunchable { lane, node } => self.drop_launchable(lane, node),
@@ -330,14 +283,12 @@ impl App {
             Action::KeepRange { start_bar, end_bar } => self.keep_take_range(start_bar, end_bar),
             Action::Stage => self.start_staging(),
             Action::FinishStaging { choice } => self.finish_staging(choice),
-            Action::SetChannelOutput { channel, output } => {
-                self.apply_set_channel_output(channel, output)
-            }
-            Action::SetChannelSend {
-                channel,
+            Action::SetRackOutput { rack, output } => self.apply_set_rack_output(rack, output),
+            Action::SetRackSend {
+                rack,
                 target,
                 amount,
-            } => self.apply_set_channel_send(channel, target, amount),
+            } => self.apply_set_rack_send(rack, target, amount),
             Action::CreateSection {
                 name,
                 start_step,
@@ -453,13 +404,13 @@ impl App {
                 depth,
                 recovery_ms,
             } => self.apply_add_duck(name, source_lane, target, depth, recovery_ms),
-            Action::ClearMeters { channel } => {
-                self.status = match channel {
-                    Some(ch) => format!("Cleared peak/clip hold on {}", self.channel_name(ch)),
+            Action::ClearMeters { rack } => {
+                self.status = match rack {
+                    Some(r) => format!("Cleared peak/clip hold on {}", self.rack_name(r)),
                     None => "Cleared all peak/clip holds".into(),
                 };
                 Ok(Outcome {
-                    clear_mixer_meters: Some(channel),
+                    clear_mixer_meters: Some(rack),
                     ..Outcome::default()
                 })
             }
@@ -504,45 +455,38 @@ impl App {
             Action::ImportExternal { path } => self.apply_import_external(path),
             Action::New { title } => self.apply_new(title),
             Action::Export { path, bars } => self.apply_export(path, bars),
-            Action::ZoneSelect { instrument, zone } => self.apply_zone_select(instrument, &zone),
-            Action::ZoneStep { instrument, delta } => self.apply_zone_step(instrument, delta),
+            Action::ZoneSelect { rack, zone } => self.apply_zone_select(rack, &zone),
+            Action::ZoneStep { rack, delta } => self.apply_zone_step(rack, delta),
             Action::ZoneAdd {
-                instrument,
+                rack,
                 name,
                 midi,
                 sample_path,
-            } => self.apply_zone_add(instrument, name, midi, sample_path),
-            Action::ZoneDuplicate { instrument, name } => {
-                self.apply_zone_duplicate(instrument, name)
-            }
-            Action::ZoneRemove { instrument } => self.apply_zone_remove(instrument),
-            Action::ZoneSetSample { instrument, path } => {
-                self.apply_zone_set_sample(instrument, path)
-            }
-            Action::ZoneLoadPreset { instrument, preset } => {
-                self.apply_zone_load_preset(instrument, &preset)
-            }
-            Action::ZoneRename { instrument, name } => self.apply_zone_rename(instrument, name),
+            } => self.apply_zone_add(rack, name, midi, sample_path),
+            Action::ZoneDuplicate { rack, name } => self.apply_zone_duplicate(rack, name),
+            Action::ZoneRemove { rack } => self.apply_zone_remove(rack),
+            Action::ZoneSetSample { rack, path } => self.apply_zone_set_sample(rack, path),
+            Action::ZoneLoadPreset { rack, preset } => self.apply_zone_load_preset(rack, &preset),
+            Action::ZoneRename { rack, name } => self.apply_zone_rename(rack, name),
             Action::ZoneSetRange {
-                instrument,
+                rack,
                 low_midi,
                 high_midi,
                 root_midi,
-            } => self.apply_zone_set_range(instrument, low_midi, high_midi, root_midi),
+            } => self.apply_zone_set_range(rack, low_midi, high_midi, root_midi),
             Action::ZoneSetVelocity {
-                instrument,
+                rack,
                 low_vel,
                 high_vel,
-            } => self.apply_zone_set_velocity(instrument, low_vel, high_vel),
-            Action::ZoneSetChoke {
-                instrument,
-                choke_group,
-            } => self.apply_zone_set_choke(instrument, choke_group),
-            Action::ZoneImportFolder { instrument, folder } => {
-                self.apply_zone_import_folder(instrument, folder)
+            } => self.apply_zone_set_velocity(rack, low_vel, high_vel),
+            Action::ZoneSetChoke { rack, choke_group } => {
+                self.apply_zone_set_choke(rack, choke_group)
+            }
+            Action::ZoneImportFolder { rack, folder } => {
+                self.apply_zone_import_folder(rack, folder)
             }
             Action::SetSamplerRegion {
-                instrument,
+                rack,
                 zone,
                 module,
                 sample_start,
@@ -552,7 +496,7 @@ impl App {
                 loop_end,
                 loop_xfade_ms,
             } => self.apply_set_sampler_region(
-                instrument,
+                rack,
                 zone,
                 module,
                 sample_start,
@@ -563,13 +507,13 @@ impl App {
                 loop_xfade_ms,
             ),
             Action::SetSamplerSlices {
-                instrument,
+                rack,
                 zone,
                 module,
                 slices,
-            } => self.apply_set_sampler_slices(instrument, zone, module, slices),
+            } => self.apply_set_sampler_slices(rack, zone, module, slices),
             Action::SliceToRackKit {
-                instrument,
+                rack,
                 zone,
                 module,
                 replace_existing,
@@ -577,7 +521,7 @@ impl App {
                 choke_group,
                 kit_name,
             } => self.apply_slice_to_rack_kit(
-                instrument,
+                rack,
                 zone,
                 module,
                 replace_existing,
@@ -585,17 +529,15 @@ impl App {
                 choke_group,
                 kit_name,
             ),
-            Action::WriteSampleRiffMetadata {
-                instrument,
-                zone,
-                module,
-            } => self.apply_write_sample_riff_metadata(instrument, zone, module),
+            Action::WriteSampleRiffMetadata { rack, zone, module } => {
+                self.apply_write_sample_riff_metadata(rack, zone, module)
+            }
             Action::ProcessSample {
-                instrument,
+                rack,
                 zone,
                 module,
                 edit,
-            } => self.apply_process_sample(instrument, zone, module, edit),
+            } => self.apply_process_sample(rack, zone, module, edit),
             Action::Bounce {
                 scope,
                 name,

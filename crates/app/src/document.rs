@@ -56,8 +56,7 @@ pub(super) struct SelectionSnapshot {
     pub selected_node: Option<Id>,
     pub selected_lane: Option<Id>,
     pub selected_placement: Option<Id>,
-    pub selected_instrument: Option<Id>,
-    pub selected_channel: ChannelRef,
+    pub selected_rack: RackRef,
 }
 
 pub(super) struct History {
@@ -93,7 +92,7 @@ pub(super) enum HistoryStep {
 pub(super) enum CoalesceKey {
     Param(ParamAddress),
     Zone {
-        instrument: Id,
+        rack: Id,
         zone_idx: usize,
         field: ZoneControl,
     },
@@ -138,18 +137,18 @@ pub(super) enum CoalesceKey {
     NodeParameter(Id),
     PlacementShape(Id),
     SampleSliceMove {
-        instrument: Id,
+        rack: Id,
         zone: u16,
         module: u16,
         index: usize,
     },
     SampleLoopXfade {
-        instrument: Id,
+        rack: Id,
         zone: u16,
         module: u16,
     },
     SampleRegion {
-        instrument: Id,
+        rack: Id,
         zone: u16,
         module: u16,
     },
@@ -366,26 +365,23 @@ impl Document {
     pub(super) fn break_coalesce(&mut self) {
         self.coalesce_key = None;
     }
-    /// Temporarily swap an instrument's patch starting from an untouched `base` project snapshot
+    /// Temporarily swap a Voice Rack's patch starting from an untouched `base` project snapshot
     /// for non-destructive live auditioning (Preset Browser scroll preview).
     ///
     /// Always clones `base` (never a previously previewed project) so scrolling past a preset with
     /// fewer zones (such as `Blank Kit`) never cascades zone-pruning into subsequent
     /// previews or leaks into the real document. Never touches `undo`, `redo`, `saved`, `revision`,
     /// `high_water`, or `coalesce_key`.
-    pub(super) fn preview_instrument_patch_from(
+    pub(super) fn preview_rack_voice_from(
         &mut self,
         base: &Project,
         base_flags: &LiveFlags,
         base_compiled: &ScoreWindow,
-        instrument_id: Id,
-        rack: RackPatch,
+        rack_id: Id,
+        voice: RackPatch,
     ) -> Result<()> {
         let mut next = base.clone();
-        next.apply_transaction_validated(&[Edit::UpdateRackPatch {
-            id: instrument_id,
-            rack,
-        }])?;
+        next.apply_transaction_validated(&[Edit::UpdateRackVoice { id: rack_id, voice }])?;
         let compiled = if &self.flags == base_flags && base.sound_patch_compatible(&next) {
             next.patch_score_sound_with_grooves(
                 base_compiled,
@@ -400,7 +396,7 @@ impl Document {
         Ok(())
     }
 
-    /// Temporarily switch a `Filter` insert's active groove starting from an untouched `base`
+    /// Temporarily switch a `Filter` effect's active groove starting from an untouched `base`
     /// project snapshot for non-destructive live Groove Browser auditioning.
     /// Never touches `undo`, `redo`, `saved`, `revision`, `high_water`, or `coalesce_key`.
     pub(super) fn preview_filter_groove_from(
@@ -413,7 +409,7 @@ impl Document {
     ) -> Result<()> {
         let mut next = base.clone();
         let mut found = false;
-        for dev in next.all_inserts_mut() {
+        for dev in next.all_effects_mut() {
             if dev.id == device_id {
                 if let cadence_core::mixer::EffectKind::Filter(fp) = &mut dev.kind {
                     fp.env_node_id = None;
@@ -647,18 +643,21 @@ struct FromHereRewrite {
     status: String,
 }
 
-/// Fingerprint of every sample-backed instrument, zone, & Sampler module locator so we only
+/// Fingerprint of every sample-backed Voice Rack, zone, & Sampler module locator so we only
 /// re-run `sync_loaded_samples()` / publish a new `SampleBank` when sample
 /// paths or Sampler modules actually change.
 pub(super) fn sample_bindings_changed(before: &Project, after: &Project) -> bool {
     type SampleBindingSig<'a> = (Id, &'a str, u16, &'a str, u16, Option<&'a str>);
     fn sig(project: &Project) -> Vec<SampleBindingSig<'_>> {
         let mut out = Vec::new();
-        for inst in &project.instruments {
-            for (zone_id, zone, mod_id, smp) in inst.rack.sampler_modules() {
+        for rack in project.voice_racks() {
+            let Some(patch) = rack.voice_patch() else {
+                continue;
+            };
+            for (zone_id, zone, mod_id, smp) in patch.sampler_modules() {
                 out.push((
-                    inst.id,
-                    inst.name.as_str(),
+                    rack.id,
+                    rack.name.as_str(),
                     zone_id,
                     zone.name.as_str(),
                     mod_id,
@@ -712,11 +711,14 @@ impl App {
 
     pub(crate) fn build_saved_project(&self, parent: &Path) -> Project {
         let mut saved = self.doc.project().clone();
-        for instrument in &mut saved.instruments {
-            let inst_id = instrument.id;
-            for (zone_id, mod_id, smp) in instrument.rack.sampler_modules_mut() {
+        for rack in saved.voice_racks_mut() {
+            let rack_id = rack.id;
+            let Some(patch) = rack.voice_patch_mut() else {
+                continue;
+            };
+            for (zone_id, mod_id, smp) in patch.sampler_modules_mut() {
                 if let Some(locator) = smp.path.as_deref() {
-                    let key = module_sample_key(inst_id, zone_id, mod_id);
+                    let key = module_sample_key(rack_id, zone_id, mod_id);
                     if let Some(next) = self.relativize_sample_locator(key, locator, parent) {
                         smp.path = Some(next);
                     }
@@ -1154,25 +1156,24 @@ impl App {
         default_label: String,
     ) -> Result<(Vec<Edit>, String)> {
         if let ParamAddress::Module {
-            instrument,
+            rack: rack_id,
             zone,
             module,
             param: cadence_core::params::ModuleParam::LoopMode,
         } = address
         {
-            let mut rack = self
-                .instrument(instrument)
-                .context("Instrument missing")?
-                .rack
+            let mut voice = self
+                .voice_patch(rack_id)
+                .context("Voice Rack missing")?
                 .clone();
             let ip = cadence_core::params::InstrumentParam::Module {
                 zone,
                 module,
                 param: cadence_core::params::ModuleParam::LoopMode,
             };
-            let frames = self.total_frames_for_instrument_param(instrument, ip);
-            rack.write_param_native(ip, value)?;
-            if let Some(cadence_core::rack::ModuleKind::Sampler(smp)) = rack
+            let frames = self.total_frames_for_voice_param(rack_id, ip);
+            voice.write_param_native(ip, value)?;
+            if let Some(cadence_core::rack::ModuleKind::Sampler(smp)) = voice
                 .zone_mut(zone)
                 .and_then(|z| z.module_mut(module))
                 .map(|m| &mut m.kind)
@@ -1184,7 +1185,7 @@ impl App {
                     }
                 }
             }
-            let formatted = rack
+            let formatted = voice
                 .format_param(ip, frames)
                 .unwrap_or_else(|| "Off".into());
             let label = if default_label.starts_with("Reset ") {
@@ -1192,13 +1193,7 @@ impl App {
             } else {
                 format!("{} → {formatted}", self.param_label(address))
             };
-            return Ok((
-                vec![Edit::UpdateRackPatch {
-                    id: instrument,
-                    rack,
-                }],
-                label,
-            ));
+            return Ok((vec![Edit::UpdateRackVoice { id: rack_id, voice }], label));
         }
 
         if let ParamAddress::Effect {
@@ -1252,14 +1247,14 @@ impl App {
         coalesce: bool,
     ) -> Result<Outcome> {
         let focused_mixer_send = if let ParamAddress::Send {
-            channel: ChannelRef::Channel(ch_id),
+            rack: RackRef::Rack(rack_id),
             target,
         } = address
         {
-            if self.selected_channel == ChannelRef::Channel(ch_id) {
+            if self.selected_rack == RackRef::Rack(rack_id) {
                 if let MixerSlot::Send(idx) = self.view_state.mixer_slot {
                     self.mixer_focused_send(idx)
-                        .filter(|&(c, t)| c == ch_id && t == target)
+                        .filter(|&(r, t)| r == rack_id && t == target)
                 } else {
                     None
                 }
@@ -1270,7 +1265,7 @@ impl App {
             None
         };
         let focused_detail_send = matches!(address, ParamAddress::Send { .. })
-            && matches!(self.detail, Detail::Channel(_))
+            && matches!(self.detail, Detail::Rack(_))
             && self
                 .control_descriptors()
                 .get(self.control_cursor)
@@ -1283,9 +1278,9 @@ impl App {
             self.commit_inner(edits, label, Some((key, coalesce)), None)?
         };
 
-        if let Some((ch_id, target)) = focused_mixer_send {
+        if let Some((rack_id, target)) = focused_mixer_send {
             if let Some(new_idx) = self
-                .channel_send_targets(ch_id)
+                .rack_send_targets(rack_id)
                 .iter()
                 .position(|&(t, _)| t == target)
             {
@@ -1420,7 +1415,7 @@ impl App {
         self.arrange_ui.pitch_anchor = None;
         self.arrange_ui.pitch_lane = None;
         self.arrange_ui.source_cursor = 0;
-        self.arrange_ui.folded_instruments.clear();
+        self.arrange_ui.folded_racks.clear();
         self.arrange_ui.inspection_cache.borrow_mut().take();
         self.view_state.pattern_zoom = 1.0;
         self.view_state.pattern_v_zoom = 1.0;
@@ -1432,7 +1427,7 @@ impl App {
         self.view_state.mixer_slot = MixerSlot::Fader;
         self.view_state.mixer_scroll = 0;
         self.view_state.mixer_detail_scroll = 0;
-        self.view_state.mixer_detail_channel = None;
+        self.view_state.mixer_detail_rack = None;
         self.view_state.bank_lane_idx = 0;
         self.view_state.bank_launch_idx = 0;
         self.view_state.graph_col = 0;
@@ -1442,15 +1437,14 @@ impl App {
         self.view_state.macro_cursor = 0;
         self.view_state.macro_binding_cursor = None;
         self.rack_ui = RackUiState::default();
-        self.rack_ui_by_instrument.clear();
-        self.active_rack_ui_instrument = None;
+        self.rack_ui_by_rack.clear();
+        self.active_rack_ui = None;
         self.sample_ui = SampleDeckUiState::default();
         self.pointer_drag = PointerDragSession::default();
         self.selected_node = None;
         self.selected_lane = None;
         self.selected_placement = None;
-        self.selected_instrument = None;
-        self.selected_channel = ChannelRef::Master;
+        self.selected_rack = RackRef::Master;
         self.cursor = 0;
         self.note_voice = 0;
         self.control_cursor = 0;
@@ -1542,8 +1536,7 @@ impl App {
             selected_node: self.selected_node,
             selected_lane: self.selected_lane,
             selected_placement: self.selected_placement,
-            selected_instrument: self.selected_instrument,
-            selected_channel: self.selected_channel,
+            selected_rack: self.selected_rack,
         }
     }
 
@@ -1628,27 +1621,13 @@ impl App {
                     }
                 }
             }
-            if let Some(inst_id) = sel
-                .selected_instrument
-                .filter(|id| proj.instrument(*id).is_some())
-            {
-                let current_invalid = self
-                    .selected_instrument
-                    .is_none_or(|cur| proj.instrument(cur).is_none());
-                let recreated = is_redo && prev.is_some_and(|p| p.instrument(inst_id).is_none());
+            let rack_exists = proj.rack_ref(sel.selected_rack).is_some();
+            if rack_exists {
+                let current_invalid = proj.rack_ref(self.selected_rack).is_none();
+                let recreated = is_redo
+                    && matches!(sel.selected_rack, RackRef::Rack(rid) if prev.is_some_and(|p| p.rack(rid).is_none()));
                 if current_invalid || recreated {
-                    self.selected_instrument = Some(inst_id);
-                }
-            }
-            let ch_exists = match sel.selected_channel {
-                ChannelRef::Master => true,
-                ChannelRef::Channel(cid) => proj.mixer.channels.iter().any(|c| c.id == cid),
-            };
-            if ch_exists && is_redo {
-                if let ChannelRef::Channel(cid) = sel.selected_channel {
-                    if prev.is_some_and(|p| !p.mixer.channels.iter().any(|c| c.id == cid)) {
-                        self.selected_channel = sel.selected_channel;
-                    }
+                    self.selected_rack = sel.selected_rack;
                 }
             }
         }

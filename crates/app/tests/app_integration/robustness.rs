@@ -4,6 +4,7 @@ use super::common::hermetic_app;
 use cadence_app::keys::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use cadence_app::workflow::SoundChoice;
 use cadence_app::{load_project, Action, App, RackTab};
+use cadence_core::mixer::{RackRef, RackRole};
 use cadence_core::rack::RackTemplate;
 use cadence_core::runtime::MidiMessage;
 use cadence_core::{
@@ -458,12 +459,12 @@ fn sampler_envelope_range_is_unified_and_held_nudges_coalesce_to_one_undo() {
     // Coalesced pointer parameter drag updates collapse into ONE undo step
     let dir = tempfile::tempdir().unwrap();
     let mut app = hermetic_app(Project::demo(), dir.path().join("demo.json"));
-    let inst_id = app.project().instruments[0].id;
-    app.open_instrument(inst_id).unwrap();
-    let initial_rack = app.project().instrument(inst_id).unwrap().rack.clone();
+    let rack_id = app.project().voice_racks().next().unwrap().id;
+    app.open_rack(RackRef::Rack(rack_id)).unwrap();
+    let initial_patch = app.project().voice_patch(rack_id).unwrap().clone();
     app.set_rack_tab(RackTab::Panel);
-    let cutoff_param = InstrumentParam::parse_for_rack("cutoff", &initial_rack, false).unwrap();
-    let cutoff_addr = cadence_core::params::ParamAddress::from_instrument(inst_id, cutoff_param);
+    let cutoff_param = InstrumentParam::parse_for_rack("cutoff", &initial_patch, false).unwrap();
+    let cutoff_addr = cadence_core::params::ParamAddress::from_voice(rack_id, cutoff_param);
     let base_norm = app.read_param_normalized(cutoff_addr).unwrap();
     app.begin_pointer_drag();
     for step in 1..=6 {
@@ -474,21 +475,17 @@ fn sampler_envelope_range_is_unified_and_held_nudges_coalesce_to_one_undo() {
         .unwrap();
     }
     app.end_pointer_drag();
-    let before_cutoff = initial_rack.read_param_native(cutoff_param).unwrap();
+    let before_cutoff = initial_patch.read_param_native(cutoff_param).unwrap();
     let after_cutoff = app
         .project()
-        .instrument(inst_id)
+        .voice_patch(rack_id)
         .unwrap()
-        .rack
         .read_param_native(cutoff_param)
         .unwrap();
     assert!(after_cutoff > before_cutoff * 1.4);
     // One single undo restores exact pre-drag cutoff
     app.apply(Action::Undo).unwrap();
-    assert_eq!(
-        app.project().instrument(inst_id).unwrap().rack,
-        initial_rack
-    );
+    assert_eq!(app.project().voice_patch(rack_id).unwrap(), &initial_patch);
 }
 
 #[test]
@@ -642,13 +639,13 @@ fn ctrl_r_redo_is_blocked_in_modal_overlays_and_repeat_nudges_coalesce() {
     app.apply(Action::Undo).unwrap();
     assert!((app.lane(lane_id).unwrap().voice.dynamics.unwrap_or(1.0) - init_dyn).abs() < 1e-4);
 
-    app.apply(Action::CreateInstrument {
+    app.apply(Action::CreateRack {
         name: "LoopSamp".into(),
-        sound: SoundChoice::Template(RackTemplate::Sampler),
-        channel: None,
+        role: RackRole::Voice,
+        sound: Some(SoundChoice::Template(RackTemplate::Sampler)),
     })
     .unwrap();
-    let samp_id = app.selected_instrument().unwrap();
+    let samp_id = app.selected_voice_rack_id().unwrap();
     app.set_rack_panel_slot(1);
     let loop_row = app
         .control_descriptors()
@@ -673,9 +670,8 @@ fn ctrl_r_redo_is_blocked_in_modal_overlays_and_repeat_nudges_coalesce() {
     }
     app.end_pointer_drag();
     let loop_mode_of = |app: &App| {
-        app.instrument(samp_id)
+        app.voice_patch(samp_id)
             .unwrap()
-            .rack
             .sampler_modules()
             .next()
             .unwrap()

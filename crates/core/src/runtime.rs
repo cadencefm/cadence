@@ -3,10 +3,9 @@
 //! Pure data structures shared across `core`, `engine`, `app`, `gui`,
 //! and the host binary without pulling audio/MIDI/windowing crates into the
 //! domain or controller layers.
-use crate::mixer::{ChannelRef, MAX_EFFECT_DEVICES};
+use crate::mixer::{RackRef, MAX_EFFECT_DEVICES, MAX_VOICE_RACKS};
 use crate::rack::{ModuleSampleKey, MAX_CABLES_PER_ZONE, MAX_MODULES_PER_ZONE};
 use crate::sampler::SampleData;
-use crate::score::MAX_INSTRUMENTS;
 use serde::Serialize;
 use std::sync::Arc;
 
@@ -486,8 +485,8 @@ pub enum TransportIntent {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ChannelMeter {
-    pub channel: ChannelRef,
+pub struct RackMeter {
+    pub rack: RackRef,
     pub input_peak: [f32; 2],
     pub input_peak_hold: [f32; 2],
     pub output_peak: [f32; 2],
@@ -500,14 +499,14 @@ pub struct ChannelMeter {
     /// exceeds 0 dBFS (`> 1.0`) on input or output (does NOT mean audible clipping!).
     pub hot: bool,
     /// True digital clipping flag: strictly true when non-finite occurs anywhere OR
-    /// Master post-insert post-fader output exceeds `1.0` (0 dBFS DAC/WAV ceiling).
+    /// Master post-chain post-fader output exceeds `1.0` (0 dBFS DAC/WAV ceiling).
     pub clipped: bool,
 }
 
-impl Default for ChannelMeter {
+impl Default for RackMeter {
     fn default() -> Self {
         Self {
-            channel: ChannelRef::Master,
+            rack: RackRef::Master,
             input_peak: [0.0; 2],
             input_peak_hold: [0.0; 2],
             output_peak: [0.0; 2],
@@ -520,7 +519,7 @@ impl Default for ChannelMeter {
     }
 }
 
-/// Live zero-alloc telemetry for one active insert effect device.
+/// Live zero-alloc telemetry for one active rack-chain effect device.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EffectMeter {
     pub device_id: u64,
@@ -531,16 +530,16 @@ pub struct EffectMeter {
 }
 
 /// Live zero-alloc per-module and per-cable peak telemetry for one watched Eurorack
-/// Modular Rack zone (`(instrument_id, zone_id)`), published on [`AudioSnapshot`].
+/// Modular Rack zone (`(rack_id, zone_id)`), published on [`AudioSnapshot`].
 ///
 /// Audio modules and `InPort::In` cables report unclamped 32-bit float linear peaks
 /// (`> 1.0` indicates internal float headroom); CV/Env/LFO modules and non-audio
 /// modulation cables report normalized `0.0..=1.0` activity magnitudes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RackActivityTelemetry {
-    /// Watched instrument ID (`0` when inactive / no Patchbay target is watched).
-    pub instrument_id: u64,
-    /// Watched zone ID inside `instrument_id`.
+    /// Watched Voice Rack ID (`0` when inactive / no Patchbay target is watched).
+    pub rack_id: u64,
+    /// Watched zone ID inside `rack_id`.
     pub zone_id: u16,
     pub module_count: u8,
     pub module_ids: [u16; MAX_MODULES_PER_ZONE],
@@ -553,7 +552,7 @@ pub struct RackActivityTelemetry {
 impl Default for RackActivityTelemetry {
     fn default() -> Self {
         Self {
-            instrument_id: 0,
+            rack_id: 0,
             zone_id: 0,
             module_count: 0,
             module_ids: [0; MAX_MODULES_PER_ZONE],
@@ -566,11 +565,11 @@ impl Default for RackActivityTelemetry {
 }
 
 impl RackActivityTelemetry {
-    /// Create a zeroed telemetry snapshot bound to `(instrument_id, zone_id)`.
+    /// Create a zeroed telemetry snapshot bound to `(rack_id, zone_id)`.
     #[inline]
-    pub fn for_zone(instrument_id: u64, zone_id: u16) -> Self {
+    pub fn for_zone(rack_id: u64, zone_id: u16) -> Self {
         Self {
-            instrument_id,
+            rack_id,
             zone_id,
             ..Self::default()
         }
@@ -578,12 +577,12 @@ impl RackActivityTelemetry {
 
     #[inline]
     pub const fn is_active(&self) -> bool {
-        self.instrument_id != 0
+        self.rack_id != 0
     }
 
     #[inline]
-    pub const fn is_for(&self, instrument_id: u64, zone_id: u16) -> bool {
-        self.instrument_id != 0 && self.instrument_id == instrument_id && self.zone_id == zone_id
+    pub const fn is_for(&self, rack_id: u64, zone_id: u16) -> bool {
+        self.rack_id != 0 && self.rack_id == rack_id && self.zone_id == zone_id
     }
 
     /// Peak output magnitude for `module_id` (`0.0` if absent or non-finite).
@@ -682,9 +681,9 @@ impl RackActivityTelemetry {
     }
 
     /// Merge all module and cable peaks from `other` (preserving max per ID) when
-    /// both track the same `(instrument_id, zone_id)`.
+    /// both track the same `(rack_id, zone_id)`.
     pub fn merge_from(&mut self, other: &Self) {
-        if !other.is_for(self.instrument_id, self.zone_id) {
+        if !other.is_for(self.rack_id, self.zone_id) {
             return;
         }
         let mc = usize::from(other.module_count).min(MAX_MODULES_PER_ZONE);
@@ -761,12 +760,12 @@ pub struct AudioSnapshot {
     pub peak_right: f32,
     pub waveform: Vec<f32>,
     pub sample_rate: u32,
-    pub track_ids: [u64; MAX_INSTRUMENTS],
+    pub track_ids: [u64; MAX_VOICE_RACKS],
     pub track_count: usize,
-    /// Full-rate dry instrument output; no channel gain/pan, mute, or shared FX.
+    /// Full-rate dry Voice Rack output; no chain FX, Out fader/pan, or mute.
     pub track_waveforms: Vec<Vec<f32>>,
     pub event_overflows: u64,
-    pub channel_meters: Vec<ChannelMeter>,
+    pub rack_meters: Vec<RackMeter>,
     /// Fixed-size zero-alloc live effect metering (e.g. dynamics gain reduction dB).
     pub effect_meters: [EffectMeter; MAX_EFFECT_DEVICES],
     pub effect_meter_count: usize,
@@ -799,11 +798,11 @@ impl Default for AudioSnapshot {
             peak_right: 0.0,
             waveform: Vec::new(),
             sample_rate: 0,
-            track_ids: [0; MAX_INSTRUMENTS],
+            track_ids: [0; MAX_VOICE_RACKS],
             track_count: 0,
             track_waveforms: Vec::new(),
             event_overflows: 0,
-            channel_meters: Vec::new(),
+            rack_meters: Vec::new(),
             effect_meters: [EffectMeter::default(); MAX_EFFECT_DEVICES],
             effect_meter_count: 0,
             rack_activity: RackActivityTelemetry::default(),
@@ -860,7 +859,7 @@ impl AudioSnapshot {
         {
             return true;
         }
-        if self.channel_meters.iter().any(|m| {
+        if self.rack_meters.iter().any(|m| {
             m.input_peak[0] > EPS
                 || m.input_peak[1] > EPS
                 || m.input_peak_hold[0] > EPS
@@ -899,10 +898,8 @@ impl AudioSnapshot {
         }
         false
     }
-    pub fn channel_meter(&self, channel: ChannelRef) -> Option<&ChannelMeter> {
-        self.channel_meters
-            .iter()
-            .find(|meter| meter.channel == channel)
+    pub fn rack_meter(&self, rack: RackRef) -> Option<&RackMeter> {
+        self.rack_meters.iter().find(|meter| meter.rack == rack)
     }
 
     pub fn effect_meter(&self, device_id: u64) -> Option<&EffectMeter> {
@@ -962,29 +959,29 @@ impl AudioSnapshot {
         }
     }
 
-    pub fn track_waveform(&self, track_id: u64) -> &[f32] {
+    pub fn track_waveform(&self, rack_id: u64) -> &[f32] {
         self.track_ids
             .iter()
-            .take(self.track_count.min(MAX_INSTRUMENTS))
-            .position(|&id| id == track_id)
+            .take(self.track_count.min(MAX_VOICE_RACKS))
+            .position(|&id| id == rack_id)
             .and_then(|index| self.track_waveforms.get(index))
             .map_or(&[], Vec::as_slice)
     }
 
-    /// Live peak magnitude for `module_id` in `(instrument_id, zone_id)` (`0.0` when unwatched/silent).
+    /// Live peak magnitude for `module_id` in `(rack_id, zone_id)` (`0.0` when unwatched/silent).
     #[inline]
-    pub fn rack_module_peak(&self, instrument_id: u64, zone_id: u16, module_id: u16) -> f32 {
-        if self.rack_activity.is_for(instrument_id, zone_id) {
+    pub fn rack_module_peak(&self, rack_id: u64, zone_id: u16, module_id: u16) -> f32 {
+        if self.rack_activity.is_for(rack_id, zone_id) {
             self.rack_activity.module_peak(module_id)
         } else {
             0.0
         }
     }
 
-    /// Live peak magnitude for `cable_id` in `(instrument_id, zone_id)` (`0.0` when unwatched/silent).
+    /// Live peak magnitude for `cable_id` in `(rack_id, zone_id)` (`0.0` when unwatched/silent).
     #[inline]
-    pub fn rack_cable_peak(&self, instrument_id: u64, zone_id: u16, cable_id: u16) -> f32 {
-        if self.rack_activity.is_for(instrument_id, zone_id) {
+    pub fn rack_cable_peak(&self, rack_id: u64, zone_id: u16, cable_id: u16) -> f32 {
+        if self.rack_activity.is_for(rack_id, zone_id) {
             self.rack_activity.cable_peak(cable_id)
         } else {
             0.0
@@ -1279,7 +1276,7 @@ mod tests {
         assert!(!snap.audition_active);
         assert!(!snap.has_visual_activity());
 
-        let meter = ChannelMeter::default();
+        let meter = RackMeter::default();
         assert_eq!(meter.output_rms, [0.0, 0.0]);
         assert_eq!(meter.stereo_correlation, 0.0);
 

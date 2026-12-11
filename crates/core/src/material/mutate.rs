@@ -5,7 +5,7 @@ use super::{
     ContextMode, Edit, Id, LiveFlags, MacroControl, Node, NodeBody, NodeType, Project, ValuePoint,
     MAX_BARS, MAX_LITERAL_STEPS, MAX_PROJECT_MACROS, MAX_STEPS_PER_BAR, MAX_TRANSACTION_EDITS,
 };
-use crate::mixer::{Channel, ChannelParam, ChannelRef, EffectDevice};
+use crate::mixer::{EffectDevice, OutParam, Rack, RackRef, RackSend};
 use crate::music::{StepChange, StepCondition};
 use crate::params::{ConductorSlotParam, ParamAddress};
 use crate::rack::{
@@ -29,18 +29,18 @@ impl Project {
         }
     }
 
-    fn prune_stale_instrument_refs(&mut self, inst_id: Id) {
-        if let Some(inst) = self.instrument_mut(inst_id) {
-            inst.rack.prune_invalid_pins();
+    fn prune_stale_voice_refs(&mut self, rack_id: Id) {
+        if let Some(voice) = self.rack_mut(rack_id).and_then(|r| r.voice.as_mut()) {
+            voice.prune_invalid_pins();
         }
-        let Some(rack) = self.instrument(inst_id).map(|inst| inst.rack.clone()) else {
+        let Some(voice) = self.rack(rack_id).and_then(|r| r.voice.clone()) else {
             return;
         };
         self.prune_address_refs(|addr| {
             matches!(
-                addr.as_instrument(),
-                Some((instrument, param))
-                    if instrument == inst_id && !rack.supports_automatable_param(param)
+                addr.as_voice(),
+                Some((id, param))
+                    if id == rack_id && !voice.supports_automatable_param(param)
             )
         });
     }
@@ -133,22 +133,22 @@ impl Project {
         self.apply_transaction_with_flags(edits, &LiveFlags::default())
     }
 
-    fn check_channel_kind_invariance(&self, channel: &Channel) -> Result<()> {
-        if let Some(existing) = self.channel(channel.id) {
+    fn check_rack_role_invariance(&self, rack: &Rack) -> Result<()> {
+        if let Some(existing) = self.rack(rack.id) {
             ensure!(
-                existing.kind == channel.kind,
-                "Cannot change channel '{}' (#{}) kind from {} to {}",
+                existing.role == rack.role,
+                "Cannot change rack '{}' (#{}) role from {} to {}",
                 existing.name,
-                channel.id,
-                existing.kind.label(),
-                channel.kind.label()
+                rack.id,
+                existing.role.label(),
+                rack.role.label()
             );
         }
         Ok(())
     }
 
-    fn check_effect_kind_invariance(&self, inserts: &[EffectDevice]) -> Result<()> {
-        for incoming in inserts {
+    fn check_effect_kind_invariance(&self, chain: &[EffectDevice]) -> Result<()> {
+        for incoming in chain {
             if let Some((_, existing)) = self.device(incoming.id) {
                 ensure!(
                     std::mem::discriminant(&existing.kind)
@@ -164,31 +164,36 @@ impl Project {
         Ok(())
     }
 
-    fn require_channel_inserts_mut(
+    fn require_rack_chain_mut(&mut self, rack: RackRef) -> Result<&mut Vec<EffectDevice>> {
+        self.rack_chain_mut(rack).with_context(|| match rack {
+            RackRef::Master => "Master rack does not exist".to_string(),
+            RackRef::Rack(id) => format!("Rack #{id} does not exist"),
+        })
+    }
+
+    fn require_voice_patch_mut(
         &mut self,
-        channel: ChannelRef,
-    ) -> Result<&mut Vec<EffectDevice>> {
-        self.channel_inserts_mut(channel)
-            .with_context(|| match channel {
-                ChannelRef::Master => "Master channel does not exist".to_string(),
-                ChannelRef::Channel(id) => format!("Channel #{id} does not exist"),
-            })
+        rack_id: Id,
+    ) -> Result<(&str, &mut crate::rack::RackPatch)> {
+        let rack = self
+            .rack_mut(rack_id)
+            .with_context(|| format!("Rack #{rack_id} does not exist"))?;
+        let name: &str = rack.name.as_str();
+        let role_label = rack.role.label();
+        let Some(voice) = rack.voice.as_mut() else {
+            bail!("Rack '{name}' ({role_label}) has no voice patch");
+        };
+        Ok((name, voice))
     }
 
     fn remove_device_owned(&mut self, device: Id) -> Option<EffectDevice> {
-        for ch in &mut self.mixer.channels {
-            if let Some(pos) = ch.inserts.iter().position(|d| d.id == device) {
-                return Some(ch.inserts.remove(pos));
+        for rack in &mut self.racks {
+            if let Some(pos) = rack.chain.iter().position(|d| d.id == device) {
+                return Some(rack.chain.remove(pos));
             }
         }
-        if let Some(pos) = self
-            .mixer
-            .master
-            .inserts
-            .iter()
-            .position(|d| d.id == device)
-        {
-            return Some(self.mixer.master.inserts.remove(pos));
+        if let Some(pos) = self.master.chain.iter().position(|d| d.id == device) {
+            return Some(self.master.chain.remove(pos));
         }
         None
     }
@@ -199,28 +204,27 @@ impl Project {
             "Transaction exceeds {MAX_TRANSACTION_EDITS} operations"
         );
         let mut candidate = self.clone();
-        let mut needs_mixer_check = false;
+        let mut needs_rack_check = false;
         let mut needs_macro_prune = false;
         for edit in edits {
             if matches!(
                 edit,
-                Edit::CreateChannel { .. }
-                    | Edit::RemoveChannel { .. }
+                Edit::CreateRack { .. }
+                    | Edit::RemoveRack { .. }
                     | Edit::AddEffect { .. }
                     | Edit::RemoveEffect { .. }
                     | Edit::UpdateEffect { .. }
             ) {
-                needs_mixer_check = true;
+                needs_rack_check = true;
                 needs_macro_prune = true;
             } else if matches!(
                 edit,
                 Edit::PutNode { .. }
                     | Edit::RemoveNode { .. }
-                    | Edit::UpdateRackPatch { .. }
+                    | Edit::UpdateRackVoice { .. }
                     | Edit::RemoveRackZone { .. }
                     | Edit::RemoveRackModule { .. }
                     | Edit::DisconnectCable { .. }
-                    | Edit::RemoveInstrument { .. }
                     | Edit::RemoveLane { .. }
                     | Edit::RemoveSection { .. }
             ) {
@@ -236,12 +240,12 @@ impl Project {
             );
             needs_macro_prune = true;
         }
-        if needs_mixer_check {
-            for ch in &candidate.mixer.channels {
-                self.check_channel_kind_invariance(ch)?;
-                self.check_effect_kind_invariance(&ch.inserts)?;
+        if needs_rack_check {
+            for rack in &candidate.racks {
+                self.check_rack_role_invariance(rack)?;
+                self.check_effect_kind_invariance(&rack.chain)?;
             }
-            self.check_effect_kind_invariance(&candidate.mixer.master.inserts)?;
+            self.check_effect_kind_invariance(&candidate.master.chain)?;
         }
         if needs_macro_prune {
             candidate.prune_macro_bindings();
@@ -543,109 +547,105 @@ impl Project {
                 );
                 *flag = *bypassed;
             }
-            Edit::CreateInstrument { instrument } => {
+            Edit::CreateRack { rack } => {
                 ensure!(
-                    self.instrument(instrument.id).is_none(),
-                    "Instrument #{} already exists",
-                    instrument.id
+                    self.rack(rack.id).is_none(),
+                    "Rack #{} already exists",
+                    rack.id
                 );
-                self.instruments.push(instrument.clone());
-            }
-            Edit::UpdateInstrumentMeta { id, name, channel } => {
-                let inst = self
-                    .instrument_mut(*id)
-                    .with_context(|| format!("Instrument #{id} does not exist"))?;
-                if let Some(next_name) = name {
-                    inst.name = next_name.trim().into();
+                let mut seen_devices = HashSet::with_capacity(rack.chain.len());
+                for dev in &rack.chain {
+                    ensure!(
+                        self.device(dev.id).is_none() && seen_devices.insert(dev.id),
+                        "Effect device #{} already exists",
+                        dev.id
+                    );
                 }
-                if let Some(next_channel) = channel {
-                    inst.channel = *next_channel;
-                }
+                self.racks.push(rack.clone());
             }
-            Edit::UpdateRackPatch { id, rack } => {
-                let inst = self
-                    .instrument_mut(*id)
-                    .with_context(|| format!("Instrument #{id} does not exist"))?;
-                inst.rack = rack.clone();
-                self.prune_stale_instrument_refs(*id);
-            }
-            Edit::AddRackZone {
-                instrument,
-                zone,
-                index,
+            Edit::UpdateRackMeta {
+                id,
+                name,
+                output,
+                sends,
             } => {
-                let inst = self
-                    .instrument_mut(*instrument)
-                    .with_context(|| format!("Instrument #{instrument} does not exist"))?;
+                let rack = self
+                    .rack_mut(*id)
+                    .with_context(|| format!("Rack #{id} does not exist"))?;
+                if let Some(next_name) = name {
+                    rack.name = next_name.trim().into();
+                }
+                if let Some(next_output) = output {
+                    rack.out.output = *next_output;
+                }
+                if let Some(next_sends) = sends {
+                    rack.out.sends = next_sends.clone();
+                    let remaining: Vec<Id> = next_sends.iter().map(|s| s.target).collect();
+                    self.prune_address_refs(|addr| {
+                        matches!(addr, ParamAddress::Send { rack, target } if rack == RackRef::Rack(*id) && !remaining.contains(&target))
+                    });
+                }
+            }
+            Edit::UpdateRackVoice { id, voice } => {
+                let (_, patch) = self.require_voice_patch_mut(*id)?;
+                *patch = voice.clone();
+                self.prune_stale_voice_refs(*id);
+            }
+            Edit::AddRackZone { rack, zone, index } => {
+                let (name, patch) = self.require_voice_patch_mut(*rack)?;
                 ensure!(
-                    inst.rack.zone(zone.id).is_none(),
-                    "Zone z{} already exists on '{}'",
-                    zone.id,
-                    inst.name
+                    patch.zone(zone.id).is_none(),
+                    "Zone z{} already exists on '{name}'",
+                    zone.id
                 );
                 ensure!(
-                    inst.rack.zones.len() < MAX_ZONES,
-                    "Rack '{}' already has the maximum {MAX_ZONES} zones",
-                    inst.name
+                    patch.zones.len() < MAX_ZONES,
+                    "Rack '{name}' already has the maximum {MAX_ZONES} zones"
                 );
                 match index {
                     Some(at) => {
                         ensure!(
-                            *at <= inst.rack.zones.len(),
+                            *at <= patch.zones.len(),
                             "Zone index {at} is out of range (0..={})",
-                            inst.rack.zones.len()
+                            patch.zones.len()
                         );
-                        inst.rack.zones.insert(*at, zone.clone());
+                        patch.zones.insert(*at, zone.clone());
                     }
-                    None => inst.rack.zones.push(zone.clone()),
+                    None => patch.zones.push(zone.clone()),
                 }
             }
-            Edit::RemoveRackZone { instrument, zone } => {
-                let inst = self
-                    .instrument_mut(*instrument)
-                    .with_context(|| format!("Instrument #{instrument} does not exist"))?;
+            Edit::RemoveRackZone { rack, zone } => {
+                let (name, patch) = self.require_voice_patch_mut(*rack)?;
                 ensure!(
-                    inst.rack.zones.len() > 1,
-                    "Cannot remove the last zone from '{}'",
-                    inst.name
+                    patch.zones.len() > 1,
+                    "Cannot remove the last zone from '{name}'"
                 );
-                let pos = inst
-                    .rack
+                let pos = patch
                     .zone_index(*zone)
-                    .with_context(|| format!("Zone z{zone} does not exist on '{}'", inst.name))?;
-                inst.rack.zones.remove(pos);
-                self.prune_stale_instrument_refs(*instrument);
+                    .with_context(|| format!("Zone z{zone} does not exist on '{name}'"))?;
+                patch.zones.remove(pos);
+                self.prune_stale_voice_refs(*rack);
             }
             Edit::ReorderRackZone {
-                instrument,
+                rack,
                 zone,
                 target_index,
             } => {
-                let inst = self
-                    .instrument_mut(*instrument)
-                    .with_context(|| format!("Instrument #{instrument} does not exist"))?;
-                let pos = inst
-                    .rack
+                let (name, patch) = self.require_voice_patch_mut(*rack)?;
+                let pos = patch
                     .zone_index(*zone)
-                    .with_context(|| format!("Zone z{zone} does not exist on '{}'", inst.name))?;
+                    .with_context(|| format!("Zone z{zone} does not exist on '{name}'"))?;
                 ensure!(
-                    *target_index < inst.rack.zones.len(),
+                    *target_index < patch.zones.len(),
                     "Target zone index {target_index} is out of range (0..{})",
-                    inst.rack.zones.len()
+                    patch.zones.len()
                 );
-                let item = inst.rack.zones.remove(pos);
-                inst.rack.zones.insert(*target_index, item);
+                let item = patch.zones.remove(pos);
+                patch.zones.insert(*target_index, item);
             }
-            Edit::AddRackModule {
-                instrument,
-                zone,
-                module,
-            } => {
-                let inst = self
-                    .instrument_mut(*instrument)
-                    .with_context(|| format!("Instrument #{instrument} does not exist"))?;
-                let z = inst
-                    .rack
+            Edit::AddRackModule { rack, zone, module } => {
+                let (_, patch) = self.require_voice_patch_mut(*rack)?;
+                let z = patch
                     .zone_mut(*zone)
                     .with_context(|| format!("Zone z{zone} does not exist"))?;
                 ensure!(
@@ -666,16 +666,9 @@ impl Project {
                 );
                 z.modules.push(module.clone());
             }
-            Edit::RemoveRackModule {
-                instrument,
-                zone,
-                module,
-            } => {
-                let inst = self
-                    .instrument_mut(*instrument)
-                    .with_context(|| format!("Instrument #{instrument} does not exist"))?;
-                let z = inst
-                    .rack
+            Edit::RemoveRackModule { rack, zone, module } => {
+                let (_, patch) = self.require_voice_patch_mut(*rack)?;
+                let z = patch
                     .zone_mut(*zone)
                     .with_context(|| format!("Zone z{zone} does not exist"))?;
                 let pos = z
@@ -693,19 +686,16 @@ impl Project {
                 z.modules.remove(pos);
                 z.cables
                     .retain(|c| c.from_module != *module && c.to_module != *module);
-                self.prune_stale_instrument_refs(*instrument);
+                self.prune_stale_voice_refs(*rack);
             }
             Edit::RenameRackModule {
-                instrument,
+                rack,
                 zone,
                 module,
                 name,
             } => {
-                let inst = self
-                    .instrument_mut(*instrument)
-                    .with_context(|| format!("Instrument #{instrument} does not exist"))?;
-                let z = inst
-                    .rack
+                let (_, patch) = self.require_voice_patch_mut(*rack)?;
+                let z = patch
                     .zone_mut(*zone)
                     .with_context(|| format!("Zone z{zone} does not exist"))?;
                 let m = z
@@ -714,16 +704,13 @@ impl Project {
                 m.name = name.trim().into();
             }
             Edit::SetRackModuleBypass {
-                instrument,
+                rack,
                 zone,
                 module,
                 bypassed,
             } => {
-                let inst = self
-                    .instrument_mut(*instrument)
-                    .with_context(|| format!("Instrument #{instrument} does not exist"))?;
-                let z = inst
-                    .rack
+                let (_, patch) = self.require_voice_patch_mut(*rack)?;
+                let z = patch
                     .zone_mut(*zone)
                     .with_context(|| format!("Zone z{zone} does not exist"))?;
                 let m = z
@@ -736,44 +723,23 @@ impl Project {
                 );
                 m.bypassed = *bypassed;
             }
-            Edit::SetRackZoneMuted {
-                instrument,
-                zone,
-                muted,
-            } => {
-                let inst = self
-                    .instrument_mut(*instrument)
-                    .with_context(|| format!("Instrument #{instrument} does not exist"))?;
-                let z = inst
-                    .rack
+            Edit::SetRackZoneMuted { rack, zone, muted } => {
+                let (_, patch) = self.require_voice_patch_mut(*rack)?;
+                let z = patch
                     .zone_mut(*zone)
                     .with_context(|| format!("Zone z{zone} does not exist"))?;
                 z.muted = *muted;
             }
-            Edit::SetRackZoneSolo {
-                instrument,
-                zone,
-                solo,
-            } => {
-                let inst = self
-                    .instrument_mut(*instrument)
-                    .with_context(|| format!("Instrument #{instrument} does not exist"))?;
-                let z = inst
-                    .rack
+            Edit::SetRackZoneSolo { rack, zone, solo } => {
+                let (_, patch) = self.require_voice_patch_mut(*rack)?;
+                let z = patch
                     .zone_mut(*zone)
                     .with_context(|| format!("Zone z{zone} does not exist"))?;
                 z.solo = *solo;
             }
-            Edit::ConnectCable {
-                instrument,
-                zone,
-                cable,
-            } => {
-                let inst = self
-                    .instrument_mut(*instrument)
-                    .with_context(|| format!("Instrument #{instrument} does not exist"))?;
-                let z = inst
-                    .rack
+            Edit::ConnectCable { rack, zone, cable } => {
+                let (_, patch) = self.require_voice_patch_mut(*rack)?;
+                let z = patch
                     .zone_mut(*zone)
                     .with_context(|| format!("Zone z{zone} does not exist"))?;
                 ensure!(
@@ -789,16 +755,9 @@ impl Project {
                 );
                 z.cables.push(*cable);
             }
-            Edit::DisconnectCable {
-                instrument,
-                zone,
-                cable,
-            } => {
-                let inst = self
-                    .instrument_mut(*instrument)
-                    .with_context(|| format!("Instrument #{instrument} does not exist"))?;
-                let z = inst
-                    .rack
+            Edit::DisconnectCable { rack, zone, cable } => {
+                let (_, patch) = self.require_voice_patch_mut(*rack)?;
+                let z = patch
                     .zone_mut(*zone)
                     .with_context(|| format!("Zone z{zone} does not exist"))?;
                 let pos = z
@@ -809,62 +768,68 @@ impl Project {
                         format!("Cable c{cable} does not exist in zone '{}'", z.name)
                     })?;
                 z.cables.remove(pos);
-                self.prune_stale_instrument_refs(*instrument);
+                self.prune_stale_voice_refs(*rack);
             }
-            Edit::PinPanelControl {
-                instrument,
-                pin,
-                index,
-            } => {
-                let inst = self
-                    .instrument_mut(*instrument)
-                    .with_context(|| format!("Instrument #{instrument} does not exist"))?;
+            Edit::PinPanelControl { rack, pin, index } => {
+                let (name, patch) = self.require_voice_patch_mut(*rack)?;
                 ensure!(
-                    inst.rack.contains_param(pin.target),
-                    "Panel pin target does not exist on '{}'",
-                    inst.name
+                    patch.contains_param(pin.target),
+                    "Panel pin target does not exist on '{name}'"
                 );
                 let mut clean = pin.clone();
                 clean.label = clean.label.trim().into();
-                if let Some(existing) = inst
-                    .rack
+                if let Some(existing) = patch
                     .panel_pins
                     .iter()
                     .position(|p| p.target == clean.target)
                 {
-                    inst.rack.panel_pins.remove(existing);
+                    patch.panel_pins.remove(existing);
                 }
                 ensure!(
-                    inst.rack.panel_pins.len() < MAX_PANEL_PINS,
-                    "Rack '{}' already has the maximum {MAX_PANEL_PINS} panel pins",
-                    inst.name
+                    patch.panel_pins.len() < MAX_PANEL_PINS,
+                    "Rack '{name}' already has the maximum {MAX_PANEL_PINS} panel pins"
                 );
                 match index {
                     Some(at) => {
                         ensure!(
-                            *at <= inst.rack.panel_pins.len(),
+                            *at <= patch.panel_pins.len(),
                             "Panel pin index {at} is out of range (0..={})",
-                            inst.rack.panel_pins.len()
+                            patch.panel_pins.len()
                         );
-                        inst.rack.panel_pins.insert(*at, clean);
+                        patch.panel_pins.insert(*at, clean);
                     }
-                    None => inst.rack.panel_pins.push(clean),
+                    None => patch.panel_pins.push(clean),
                 }
             }
-            Edit::UnpinPanelControl { instrument, index } => {
-                let inst = self
-                    .instrument_mut(*instrument)
-                    .with_context(|| format!("Instrument #{instrument} does not exist"))?;
+            Edit::UnpinPanelControl { rack, index } => {
+                let (_, patch) = self.require_voice_patch_mut(*rack)?;
                 ensure!(
-                    *index < inst.rack.panel_pins.len(),
+                    *index < patch.panel_pins.len(),
                     "Panel pin index {index} is out of range"
                 );
-                inst.rack.panel_pins.remove(*index);
+                patch.panel_pins.remove(*index);
             }
-            Edit::RemoveInstrument { id } => {
-                remove(&mut self.instruments, *id, |p| p.id, "Instrument")?;
-                self.prune_address_refs(|addr| {
-                    addr.as_instrument().is_some_and(|(inst, _)| inst == *id)
+            Edit::RemoveRack { id } => {
+                let removed_effects: Vec<Id> = self
+                    .rack(*id)
+                    .map(|r| r.chain.iter().map(|d| d.id).collect())
+                    .unwrap_or_default();
+                remove(&mut self.racks, *id, |r| r.id, "Rack")?;
+                self.ducks.retain(|d| d.target != RackRef::Rack(*id));
+                for r in &mut self.racks {
+                    r.out.sends.retain(|s| s.target != *id);
+                    if r.out.output == RackRef::Rack(*id) {
+                        r.out.output = RackRef::Master;
+                    }
+                }
+                self.prune_address_refs(|addr| match addr {
+                    _ if addr.as_voice().is_some_and(|(rack_id, _)| rack_id == *id) => true,
+                    ParamAddress::Out { rack, .. } => rack == RackRef::Rack(*id),
+                    ParamAddress::Send { rack, target } => {
+                        rack == RackRef::Rack(*id) || target == *id
+                    }
+                    ParamAddress::Effect { device, .. } => removed_effects.contains(&device),
+                    _ => false,
                 });
             }
             Edit::PutLane { lane } => {
@@ -1026,72 +991,8 @@ impl Project {
                     inst.values.push((*address, *v));
                 }
             }
-            Edit::CreateChannel { channel } => {
-                ensure!(
-                    self.channel(channel.id).is_none(),
-                    "Channel #{} already exists",
-                    channel.id
-                );
-                let mut seen_devices = HashSet::with_capacity(channel.inserts.len());
-                for dev in &channel.inserts {
-                    ensure!(
-                        self.device(dev.id).is_none() && seen_devices.insert(dev.id),
-                        "Effect device #{} already exists",
-                        dev.id
-                    );
-                }
-                self.mixer.channels.push(channel.clone());
-            }
-            Edit::UpdateChannelMeta {
-                id,
-                name,
-                output,
-                sends,
-            } => {
-                let ch = self
-                    .mixer
-                    .channels
-                    .iter_mut()
-                    .find(|c| c.id == *id)
-                    .with_context(|| format!("Channel #{id} does not exist"))?;
-                if let Some(next_name) = name {
-                    ch.name = next_name.trim().into();
-                }
-                if let Some(next_output) = output {
-                    ch.output = *next_output;
-                }
-                if let Some(next_sends) = sends {
-                    ch.sends = next_sends.clone();
-                    let remaining: Vec<Id> = next_sends.iter().map(|s| s.target).collect();
-                    self.prune_address_refs(|addr| {
-                        matches!(addr, ParamAddress::Send { channel, target } if channel == ChannelRef::Channel(*id) && !remaining.contains(&target))
-                    });
-                }
-            }
-            Edit::RemoveChannel { id } => {
-                let removed_effects: Vec<Id> = self
-                    .channel(*id)
-                    .map(|ch| ch.inserts.iter().map(|d| d.id).collect())
-                    .unwrap_or_default();
-                remove(&mut self.mixer.channels, *id, |p| p.id, "Channel")?;
-                self.ducks.retain(|d| d.target != ChannelRef::Channel(*id));
-                for ch in &mut self.mixer.channels {
-                    ch.sends.retain(|s| s.target != *id);
-                    if ch.output == ChannelRef::Channel(*id) {
-                        ch.output = ChannelRef::Master;
-                    }
-                }
-                self.prune_address_refs(|addr| match addr {
-                    ParamAddress::Channel { channel, .. } => channel == ChannelRef::Channel(*id),
-                    ParamAddress::Send { channel, target } => {
-                        channel == ChannelRef::Channel(*id) || target == *id
-                    }
-                    ParamAddress::Effect { device, .. } => removed_effects.contains(&device),
-                    _ => false,
-                });
-            }
             Edit::AddEffect {
-                channel,
+                rack,
                 device,
                 index,
             } => {
@@ -1100,17 +1001,17 @@ impl Project {
                     "Effect device #{} already exists",
                     device.id
                 );
-                let inserts = self.require_channel_inserts_mut(*channel)?;
+                let chain = self.require_rack_chain_mut(*rack)?;
                 match index {
                     Some(at) => {
                         ensure!(
-                            *at <= inserts.len(),
+                            *at <= chain.len(),
                             "Effect slot index {at} is out of range (0..={})",
-                            inserts.len()
+                            chain.len()
                         );
-                        inserts.insert(*at, device.clone());
+                        chain.insert(*at, device.clone());
                     }
-                    None => inserts.push(device.clone()),
+                    None => chain.push(device.clone()),
                 }
             }
             Edit::RemoveEffect { device } => {
@@ -1124,23 +1025,23 @@ impl Project {
             }
             Edit::MoveEffect {
                 device,
-                target_channel,
+                target_rack,
                 target_slot,
             } => {
                 let dev = self
                     .remove_device_owned(*device)
                     .with_context(|| format!("Effect device #{device} does not exist"))?;
-                let inserts = self.require_channel_inserts_mut(*target_channel)?;
+                let chain = self.require_rack_chain_mut(*target_rack)?;
                 match target_slot {
                     Some(slot) => {
                         ensure!(
-                            *slot <= inserts.len(),
+                            *slot <= chain.len(),
                             "Effect slot index {slot} is out of range (0..={})",
-                            inserts.len()
+                            chain.len()
                         );
-                        inserts.insert(*slot, dev);
+                        chain.insert(*slot, dev);
                     }
-                    None => inserts.push(dev),
+                    None => chain.push(dev),
                 }
             }
             Edit::UpdateEffect {
@@ -1249,63 +1150,45 @@ impl Project {
     }
 
     fn set_param(&mut self, address: ParamAddress, value: f32) -> Result<()> {
-        if let Some((instrument, param)) = address.as_instrument() {
-            let inst = self
-                .instrument_mut(instrument)
-                .context("Instrument is missing")?;
-            return inst.rack.write_param_native(param, value);
+        if let Some((rack_id, param)) = address.as_voice() {
+            let (_, patch) = self.require_voice_patch_mut(rack_id)?;
+            return patch.write_param_native(param, value);
         }
         match address {
-            ParamAddress::Channel { channel, param } => {
-                let strip = match channel {
-                    ChannelRef::Master => &mut self.mixer.master.strip,
-                    ChannelRef::Channel(id) => {
-                        &mut self
-                            .mixer
-                            .channels
-                            .iter_mut()
-                            .find(|c| c.id == id)
-                            .context("Channel is missing")?
-                            .strip
-                    }
-                };
+            ParamAddress::Out { rack, param } => {
+                let out = self.rack_out_mut(rack).context("Rack is missing")?;
                 match param {
-                    ChannelParam::Gain => {
+                    OutParam::Gain => {
                         ensure!(
                             value.is_finite()
                                 && (0.0..=crate::dsp::MAX_CHANNEL_GAIN).contains(&value),
-                            "Channel gain must be within 0..={}",
+                            "Out gain must be within 0..={}",
                             crate::dsp::MAX_CHANNEL_GAIN
                         );
-                        strip.gain = value;
+                        out.gain = value;
                     }
-                    ChannelParam::Pan => {
+                    OutParam::Pan => {
                         ensure!(
                             value.is_finite() && (-1.0..=1.0).contains(&value),
-                            "Channel pan must be within -1..=1"
+                            "Out pan must be within -1..=1"
                         );
-                        strip.pan = value;
+                        out.pan = value;
                     }
                 }
             }
-            ParamAddress::Send { channel, target } => {
+            ParamAddress::Send { rack, target } => {
                 ensure!(
                     value.is_finite() && (0.0..=1.0).contains(&value),
                     "Send amount must be within 0..=1"
                 );
-                let ChannelRef::Channel(id) = channel else {
-                    bail!("Only channels have sends");
+                let RackRef::Rack(id) = rack else {
+                    bail!("Master rack cannot hold outgoing sends");
                 };
-                let bus = self
-                    .mixer
-                    .channels
-                    .iter_mut()
-                    .find(|c| c.id == id)
-                    .context("Channel is missing")?;
-                if let Some(send) = bus.sends.iter_mut().find(|s| s.target == target) {
+                let src = self.rack_mut(id).context("Rack is missing")?;
+                if let Some(send) = src.out.sends.iter_mut().find(|s| s.target == target) {
                     send.amount = value;
                 } else {
-                    bus.sends.push(crate::mixer::ChannelSend {
+                    src.out.sends.push(RackSend {
                         target,
                         amount: value,
                     });

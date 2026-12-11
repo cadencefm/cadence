@@ -39,7 +39,7 @@ impl App {
         match op {
             // ── Chrome, Focus & BSP Tiling ──
             PointerOp::TogglePlay => self.toggle_play_or_stop_preview(),
-            PointerOp::ClearClips => self.apply(Action::ClearMeters { channel: None }),
+            PointerOp::ClearClips => self.apply(Action::ClearMeters { rack: None }),
             PointerOp::CycleFollow => self.apply(Action::ToggleFollow),
             PointerOp::FocusTile(tile_id) => {
                 self.focus_tile_if_focusable(tile_id);
@@ -594,8 +594,8 @@ impl App {
                 self.set_rack_tab(tab);
                 self.rack_ui.patchbay_cable_id = None;
                 if tab == RackTab::Patchbay {
-                    if let Some(inst_id) = self.detail_instrument().or(self.selected_instrument) {
-                        if let Some(zone) = self.active_rack_zone(inst_id).cloned() {
+                    if let Some(rack_id) = self.active_voice_rack_id() {
+                        if let Some(zone) = self.active_rack_zone(rack_id).cloned() {
                             self.clamp_patchbay_state(&zone);
                         }
                     }
@@ -608,77 +608,77 @@ impl App {
                 Ok(Outcome::default())
             }
             PointerOp::SelectRackZone(index) => {
-                if let Some(inst_id) = self.detail_instrument().or(self.selected_instrument) {
-                    if let Some(rack) = self.instrument(inst_id).map(|i| i.rack.clone()) {
-                        self.rack_ui.zone_cursor = rack.clamp_zone_index(index);
+                if let Some(rack_id) = self.active_voice_rack_id() {
+                    if let Some(patch) = self.voice_patch(rack_id).cloned() {
+                        self.rack_ui.zone_cursor = patch.clamp_zone_index(index);
                         self.rack_ui.kit_grid = false;
                         self.rack_ui.panel_slot = 0;
                         self.rack_ui.patchbay_cable_id = None;
-                        self.clamp_rack_state(&rack);
+                        self.clamp_rack_state(&patch);
                         let len = self.control_descriptors().len();
                         self.control_cursor = self.control_cursor.min(len.saturating_sub(1));
-                        self.update_zone_tab_status(inst_id);
+                        self.update_zone_tab_status(rack_id);
                     }
                 }
                 Ok(Outcome::default())
             }
             PointerOp::ToggleRackModuleBypass { module_id } => {
-                let Some(inst_id) = self.detail_instrument().or(self.selected_instrument) else {
+                let Some(rack_id) = self.active_voice_rack_id() else {
                     return Ok(Outcome::default());
                 };
-                let target = self.instrument(inst_id).and_then(|inst| {
-                    let z_idx = inst.rack.clamp_zone_index(self.rack_ui.zone_cursor);
-                    let z = inst.rack.zones.get(z_idx)?;
+                let target = self.voice_patch(rack_id).and_then(|patch| {
+                    let z_idx = patch.clamp_zone_index(self.rack_ui.zone_cursor);
+                    let z = patch.zones.get(z_idx)?;
                     let m = z.module(module_id)?;
-                    Some((z.id, m.bypassed, m.kind.tag().is_bypassable(), inst.channel))
+                    Some((z.id, m.bypassed, m.kind.tag().is_bypassable()))
                 });
-                let Some((zone_id, bypassed, bypassable, ch_id)) = target else {
+                let Some((zone_id, bypassed, bypassable)) = target else {
                     return Ok(Outcome::default());
                 };
                 if !bypassable {
-                    let channel = ChannelRef::Channel(ch_id);
-                    return self.apply(Action::SetChannelMuted {
-                        channel,
-                        muted: !self.doc.flags().channel_muted(channel),
+                    let rack = RackRef::Rack(rack_id);
+                    return self.apply(Action::SetRackMuted {
+                        rack,
+                        muted: !self.doc.flags().rack_muted(rack),
                     });
                 }
                 self.apply(Action::RackSetModuleBypass {
-                    instrument: inst_id,
+                    rack: rack_id,
                     zone: zone_id,
                     module: module_id,
                     bypassed: !bypassed,
                 })
             }
             PointerOp::ToggleRackZoneMuted { zone_index } => {
-                let Some(inst_id) = self.detail_instrument().or(self.selected_instrument) else {
+                let Some(rack_id) = self.active_voice_rack_id() else {
                     return Ok(Outcome::default());
                 };
                 let target = self
-                    .instrument(inst_id)
-                    .and_then(|inst| inst.rack.zones.get(zone_index))
+                    .voice_patch(rack_id)
+                    .and_then(|patch| patch.zones.get(zone_index))
                     .map(|z| (z.id, z.muted));
                 let Some((zone_id, muted)) = target else {
                     return Ok(Outcome::default());
                 };
                 self.apply(Action::RackSetZoneMuted {
-                    instrument: inst_id,
+                    rack: rack_id,
                     zone: zone_id,
                     muted: !muted,
                 })
             }
             PointerOp::ToggleRackZoneSolo { zone_index } => {
-                let Some(inst_id) = self.detail_instrument().or(self.selected_instrument) else {
+                let Some(rack_id) = self.active_voice_rack_id() else {
                     return Ok(Outcome::default());
                 };
                 let target = self
-                    .instrument(inst_id)
-                    .and_then(|inst| inst.rack.zones.get(zone_index))
+                    .voice_patch(rack_id)
+                    .and_then(|patch| patch.zones.get(zone_index))
                     .map(|z| (z.id, z.solo));
                 let Some((zone_id, solo)) = target else {
                     return Ok(Outcome::default());
                 };
                 self.apply(Action::RackSetZoneSolo {
-                    instrument: inst_id,
+                    rack: rack_id,
                     zone: zone_id,
                     solo: !solo,
                 })
@@ -695,17 +695,17 @@ impl App {
                 Ok(Outcome::default())
             }
             PointerOp::SelectRackKitZone(index) => {
-                if let Some(inst_id) = self.detail_instrument().or(self.selected_instrument) {
-                    if let Some(rack) = self.instrument(inst_id).map(|i| i.rack.clone()) {
-                        self.rack_ui.zone_cursor = rack.clamp_zone_index(index);
+                if let Some(rack_id) = self.active_voice_rack_id() {
+                    if let Some(patch) = self.voice_patch(rack_id).cloned() {
+                        self.rack_ui.zone_cursor = patch.clamp_zone_index(index);
                         self.rack_ui.tab = RackTab::Panel;
                         self.rack_ui.panel_slot = 0;
                         self.rack_ui.kit_grid = false;
                         self.rack_ui.patchbay_cable_id = None;
-                        self.clamp_rack_state(&rack);
+                        self.clamp_rack_state(&patch);
                         let len = self.control_descriptors().len();
                         self.control_cursor = self.control_cursor.min(len.saturating_sub(1));
-                        self.update_zone_tab_status(inst_id);
+                        self.update_zone_tab_status(rack_id);
                     }
                 }
                 Ok(Outcome::default())
@@ -717,9 +717,9 @@ impl App {
                 Ok(Outcome::default())
             }
             PointerOp::OpenRackSampleDeck { module_id } => {
-                if let Some(inst_id) = self.detail_instrument().or(self.selected_instrument) {
-                    if let Some(zone_id) = self.active_rack_zone(inst_id).map(|z| z.id) {
-                        return self.open_sample_deck_for(inst_id, zone_id, module_id);
+                if let Some(rack_id) = self.active_voice_rack_id() {
+                    if let Some(zone_id) = self.active_rack_zone(rack_id).map(|z| z.id) {
+                        return self.open_sample_deck_for(rack_id, zone_id, module_id);
                     }
                 }
                 Ok(Outcome::default())
@@ -729,8 +729,8 @@ impl App {
                 Ok(Outcome::default())
             }
             PointerOp::SelectRackCable(cable_id) => {
-                if let Some(inst_id) = self.detail_instrument().or(self.selected_instrument) {
-                    if let Some(zone) = self.active_rack_zone(inst_id).cloned() {
+                if let Some(rack_id) = self.active_voice_rack_id() {
+                    if let Some(zone) = self.active_rack_zone(rack_id).cloned() {
                         if zone.cable(cable_id).is_some() {
                             self.rack_ui.patchbay_cable_id = Some(cable_id);
                             self.status = self.describe_patchbay_cable(&zone, cable_id);
@@ -754,12 +754,12 @@ impl App {
                 self.rack_ui.patchbay_col = c;
                 self.rack_ui.patchbay_row = row;
                 self.rack_ui.patchbay_cable_id = None;
-                if let Some(inst_id) = self.detail_instrument().or(self.selected_instrument) {
-                    if let Some(zone) = self.active_rack_zone(inst_id).cloned() {
+                if let Some(rack_id) = self.active_voice_rack_id() {
+                    if let Some(zone) = self.active_rack_zone(rack_id).cloned() {
                         let focused_mod = self.clamp_patchbay_state(&zone);
                         if open {
                             if let Some(mod_id) = focused_mod {
-                                self.focus_rack_module_panel(inst_id, mod_id);
+                                self.focus_rack_module_panel(rack_id, mod_id);
                             }
                         } else {
                             self.update_patchbay_status(&zone);
@@ -774,19 +774,16 @@ impl App {
                 to_port_index,
             } => self.pointer_connect_rack_cable(from_module, to_module, to_port_index),
             PointerOp::DisconnectRackCable { cable_id } => {
-                let inst_id = self
-                    .detail_instrument()
-                    .or(self.selected_instrument)
-                    .context("Select an instrument")?;
+                let rack_id = self.active_voice_rack_id().context("Select a Voice Rack")?;
                 let zone_id = self
-                    .active_rack_zone(inst_id)
+                    .active_rack_zone(rack_id)
                     .context("Active rack zone missing")?
                     .id;
                 if self.rack_ui.patchbay_cable_id == Some(cable_id) {
                     self.rack_ui.patchbay_cable_id = None;
                 }
                 self.apply(Action::RackDisconnectCable {
-                    instrument: inst_id,
+                    rack: rack_id,
                     zone: zone_id,
                     cable: cable_id,
                 })
@@ -829,12 +826,18 @@ impl App {
             }
 
             // ── Mixer ──
-            PointerOp::SelectMixerChannel(channel) => {
-                if self.strip(channel).is_some() {
-                    self.selected_channel = channel;
+            PointerOp::SelectMixerRack(rack) => {
+                if self.out_strip(rack).is_some() {
+                    self.set_selected_rack(rack);
                     self.clamp_mixer_slot();
                     self.follow_deck();
                     self.status = self.mixer_slot_status();
+                }
+                Ok(Outcome::default())
+            }
+            PointerOp::OpenRack(rack) => {
+                if self.rack_ref(rack).is_some() {
+                    self.open_rack(rack)?;
                 }
                 Ok(Outcome::default())
             }
@@ -844,48 +847,48 @@ impl App {
                 self.status = self.mixer_slot_status();
                 Ok(Outcome::default())
             }
-            PointerOp::SetChannelFader { channel, norm } => {
-                if self.strip(channel).is_some() {
-                    self.selected_channel = channel;
+            PointerOp::SetRackFader { rack, norm } => {
+                if self.out_strip(rack).is_some() {
+                    self.set_selected_rack(rack);
                     self.clamp_mixer_slot();
                 }
                 self.pointer_set_param_normalized(
-                    ParamAddress::Channel {
-                        channel,
-                        param: ChannelParam::Gain,
+                    ParamAddress::Out {
+                        rack,
+                        param: OutParam::Gain,
                     },
                     norm,
                 )
             }
-            PointerOp::SetChannelPan { channel, norm } => {
-                if self.strip(channel).is_some() {
-                    self.selected_channel = channel;
+            PointerOp::SetRackPan { rack, norm } => {
+                if self.out_strip(rack).is_some() {
+                    self.set_selected_rack(rack);
                     self.clamp_mixer_slot();
                 }
                 self.pointer_set_param_normalized(
-                    ParamAddress::Channel {
-                        channel,
-                        param: ChannelParam::Pan,
+                    ParamAddress::Out {
+                        rack,
+                        param: OutParam::Pan,
                     },
                     norm,
                 )
             }
-            PointerOp::ToggleChannelMute(channel) => self.apply(Action::SetChannelMuted {
-                channel,
-                muted: !self.doc.flags().channel_muted(channel),
+            PointerOp::ToggleRackMute(rack) => self.apply(Action::SetRackMuted {
+                rack,
+                muted: !self.doc.flags().rack_muted(rack),
             }),
-            PointerOp::ToggleChannelSolo(channel) => {
-                if channel == ChannelRef::Master {
+            PointerOp::ToggleRackSolo(rack) => {
+                if rack == RackRef::Master {
                     self.status = "Master cannot be soloed".into();
                     return Ok(Outcome::default());
                 }
-                self.apply(Action::SetChannelSolo {
-                    channel,
-                    solo: !self.doc.flags().channel_solo(channel),
+                self.apply(Action::SetRackSolo {
+                    rack,
+                    solo: !self.doc.flags().rack_solo(rack),
                 })
             }
-            PointerOp::OpenChannelInsert { channel, slot } => {
-                if let Some(device) = self.channel_inserts(channel).get(slot).map(|d| d.id) {
+            PointerOp::OpenRackEffect { rack, slot } => {
+                if let Some(device) = self.rack_chain(rack).get(slot).map(|d| d.id) {
                     self.open_effect(device)?;
                 }
                 Ok(Outcome::default())
@@ -987,7 +990,7 @@ impl App {
                 Ok(Outcome::default())
             }
             PointerOp::CycleSampleLoopMode => {
-                let Some((inst, zone, module)) = self
+                let Some((rack, zone, module)) = self
                     .focused_sample_target()
                     .or_else(|| self.resolve_sample_deck_target())
                 else {
@@ -995,8 +998,8 @@ impl App {
                 };
                 use cadence_core::sampler::SampleLoopMode;
                 let cur = self
-                    .instrument(inst)
-                    .and_then(|i| i.rack.zone(zone))
+                    .voice_patch(rack)
+                    .and_then(|p| p.zone(zone))
                     .and_then(|z| z.module(module))
                     .and_then(|m| match &m.kind {
                         ModuleKind::Sampler(s) => Some(s.loop_mode),
@@ -1009,7 +1012,7 @@ impl App {
                     SampleLoopMode::PingPong => SampleLoopMode::Off,
                 };
                 self.apply(Action::SetSamplerRegion {
-                    instrument: inst,
+                    rack,
                     zone,
                     module,
                     sample_start: None,
@@ -1033,37 +1036,33 @@ impl App {
                 Ok(Outcome::default())
             }
             PointerOp::WriteSampleRiffMetadata => {
-                let Some((inst, zone, module)) = self
+                let Some((rack, zone, module)) = self
                     .focused_sample_target()
                     .or_else(|| self.resolve_sample_deck_target())
                 else {
                     return Ok(Outcome::default());
                 };
-                self.apply(Action::WriteSampleRiffMetadata {
-                    instrument: inst,
-                    zone,
-                    module,
-                })
+                self.apply(Action::WriteSampleRiffMetadata { rack, zone, module })
             }
             PointerOp::SampleSliceOrKitAction => {
-                let Some((inst, zone, module)) = self
+                let Some((rack, zone, module)) = self
                     .focused_sample_target()
                     .or_else(|| self.resolve_sample_deck_target())
                 else {
                     return Ok(Outcome::default());
                 };
                 let has_slices = self
-                    .instrument(inst)
-                    .and_then(|i| i.rack.zone(zone))
+                    .voice_patch(rack)
+                    .and_then(|p| p.zone(zone))
                     .and_then(|z| z.module(module))
                     .is_some_and(|m| match &m.kind {
                         ModuleKind::Sampler(s) => !s.slices.is_empty(),
                         _ => false,
                     });
                 if has_slices {
-                    self.open_slice_to_kit_picker(inst, zone, module)
+                    self.open_slice_to_kit_picker(rack, zone, module)
                 } else {
-                    self.auto_slice_transients(inst, zone, module)
+                    self.auto_slice_transients(rack, zone, module)
                 }
             }
             PointerOp::BrowseSamples => self.browse_samples(),
@@ -1472,7 +1471,7 @@ impl App {
             PointerOp::WrapFocusedChain => match self.detail {
                 Detail::Placement(id) => self.placement_add_transform(id),
                 Detail::Lane(id) => self.lane_add_transform(id),
-                Detail::Channel(ch) => self.open_mixer_add_picker(ch),
+                Detail::Rack(rack) => self.open_mixer_add_picker(rack),
                 _ => Ok(Outcome::default()),
             },
             PointerOp::OpenPlacementExceptionBar {
@@ -1543,17 +1542,14 @@ impl App {
                 }
                 Ok(Outcome::default())
             }
-            DeckKind::Channel => {
-                self.open_channel(self.selected_channel)?;
+            DeckKind::Rack => {
+                self.open_rack(self.selected_rack)?;
                 Ok(Outcome::default())
             }
             DeckKind::Effect => {
                 let device = match self.detail {
                     Detail::Effect(id) => Some(id),
-                    _ => self
-                        .channel_inserts(self.selected_channel)
-                        .first()
-                        .map(|d| d.id),
+                    _ => self.rack_chain(self.selected_rack).first().map(|d| d.id),
                 };
                 if let Some(id) = device {
                     self.open_effect(id)?;
@@ -1669,7 +1665,7 @@ impl App {
         if let Some(block) = self.block(placement_id) {
             self.selected_placement = Some(placement_id);
             if let Some(lane) = self.lane(block.lane) {
-                self.selected_instrument = Some(lane.instrument);
+                self.set_selected_rack(RackRef::Rack(lane.rack));
             }
             if let Some(play) = block.as_play() {
                 self.selected_node = Some(play.node);
@@ -1750,12 +1746,9 @@ impl App {
         to_port_index: Option<u8>,
     ) -> Result<Outcome> {
         ensure!(from_module != to_module, "Cannot patch a module to itself");
-        let inst_id = self
-            .detail_instrument()
-            .or(self.selected_instrument)
-            .context("Select an instrument")?;
+        let rack_id = self.active_voice_rack_id().context("Select a Voice Rack")?;
         let zone = self
-            .active_rack_zone(inst_id)
+            .active_rack_zone(rack_id)
             .context("Active rack zone missing")?
             .clone();
         let from_kind = zone
@@ -1781,7 +1774,7 @@ impl App {
             })?;
         let amount = cable_default_amount(to_kind, to_port);
         self.apply(Action::RackConnectCable {
-            instrument: inst_id,
+            rack: rack_id,
             zone: zone.id,
             from_module,
             to_module,
@@ -1823,7 +1816,7 @@ impl App {
             .context("No active Sampler target")?;
         let snap_zero = !self.pointer_drag.active;
         let key = self.pointer_coalesce_key(CoalesceKey::SampleRegion {
-            instrument: inst,
+            rack: inst,
             zone,
             module,
         });
@@ -1852,7 +1845,7 @@ impl App {
             .context("No active Sampler target")?;
         let snap_zero = !self.pointer_drag.active;
         let key = self.pointer_coalesce_key(CoalesceKey::SampleRegion {
-            instrument: inst,
+            rack: inst,
             zone,
             module,
         });
@@ -1877,7 +1870,7 @@ impl App {
             .context("No active Sampler target")?;
         let snap_zero = !self.pointer_drag.active;
         let key = self.pointer_coalesce_key(CoalesceKey::SampleSliceMove {
-            instrument: inst,
+            rack: inst,
             zone,
             module,
             index,
@@ -2252,43 +2245,19 @@ impl App {
                 }
             }
             GraphTarget::Lane(id) => {
-                if let Some((inst_id, ch_ref)) = self.lane(id).map(|l| {
-                    let ch = self
-                        .instrument(l.instrument)
-                        .map(|inst| ChannelRef::Channel(inst.channel));
-                    (l.instrument, ch)
-                }) {
+                if let Some(rack_id) = self.lane(id).map(|l| l.rack) {
                     self.selected_lane = Some(id);
-                    self.selected_instrument = Some(inst_id);
-                    if let Some(ch) = ch_ref {
-                        self.selected_channel = ch;
-                    }
+                    self.set_selected_rack(RackRef::Rack(rack_id));
                 }
             }
-            GraphTarget::Instrument(id) => {
-                if let Some(ch) = self.instrument(id).map(|i| ChannelRef::Channel(i.channel)) {
-                    self.selected_instrument = Some(id);
-                    self.selected_channel = ch;
-                }
-            }
-            GraphTarget::Channel(ch) => {
-                self.selected_channel = ch;
-                if let ChannelRef::Channel(cid) = ch {
-                    if let Some(inst_id) = self
-                        .doc
-                        .project()
-                        .instruments
-                        .iter()
-                        .find(|i| i.channel == cid)
-                        .map(|i| i.id)
-                    {
-                        self.selected_instrument = Some(inst_id);
-                    }
+            GraphTarget::Rack(rack) => {
+                if self.rack_ref(rack).is_some() {
+                    self.set_selected_rack(rack);
                 }
             }
             GraphTarget::Effect(dev_id) => {
-                if let Some((ch, _)) = self.effect(dev_id) {
-                    self.selected_channel = ch;
+                if let Some((rack, _)) = self.effect(dev_id) {
+                    self.set_selected_rack(rack);
                 }
             }
             GraphTarget::Macro(index) => {
@@ -2310,23 +2279,14 @@ impl App {
                 }
             }
             CompositionTarget::Lane(id) => {
-                if let Some((inst_id, ch_ref)) = self.lane(id).map(|l| {
-                    let ch = self
-                        .instrument(l.instrument)
-                        .map(|inst| ChannelRef::Channel(inst.channel));
-                    (l.instrument, ch)
-                }) {
+                if let Some(rack_id) = self.lane(id).map(|l| l.rack) {
                     self.selected_lane = Some(id);
-                    self.selected_instrument = Some(inst_id);
-                    if let Some(ch) = ch_ref {
-                        self.selected_channel = ch;
-                    }
+                    self.set_selected_rack(RackRef::Rack(rack_id));
                 }
             }
-            CompositionTarget::Instrument(id) => {
-                if let Some(ch) = self.instrument(id).map(|i| ChannelRef::Channel(i.channel)) {
-                    self.selected_instrument = Some(id);
-                    self.selected_channel = ch;
+            CompositionTarget::Rack(id) => {
+                if self.rack(id).is_some() {
+                    self.set_selected_rack(RackRef::Rack(id));
                 }
             }
         }

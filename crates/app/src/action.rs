@@ -36,12 +36,12 @@ pub enum SampleEditOp {
     },
 }
 
-/// What a placed lane plays: an existing instrument (shared with any lanes already naming it),
-/// or a new instrument created on its own audio channel.
+/// What a placed lane plays: an existing Voice Rack (shared with any lanes already naming it),
+/// or a new Voice Rack created directly.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PlacedSound {
-    Instrument(Id),
+    Rack(Id),
     #[serde(untagged)]
     New(workflow::SoundChoice),
 }
@@ -81,7 +81,7 @@ pub enum Action {
         dir: PathBuf,
     },
     SavePreset {
-        instrument: Id,
+        rack: Id,
         path: PathBuf,
     },
     Inspect {
@@ -214,22 +214,24 @@ pub enum Action {
         stage: Id,
         direction: i32,
     },
-    CreateInstrument {
+    /// Create a Sound Rack (`Voice`, `Bus`, or `Return`).
+    /// For `Voice` racks, `sound` selects the initial patch/preset/template (defaults to synth).
+    CreateRack {
         name: String,
-        sound: workflow::SoundChoice,
+        role: RackRole,
         #[serde(default)]
-        channel: Option<Id>,
+        sound: Option<workflow::SoundChoice>,
     },
-    /// Create a lane naming an existing instrument.
+    /// Create a lane naming an existing Voice Rack.
     CreateLane {
         name: String,
-        instrument: Id,
+        rack: Id,
     },
-    /// Update a lane's instrument or voice slots (`transpose`, `dynamics`, local `feel`).
+    /// Update a lane's target Voice Rack or voice slots (`transpose`, `dynamics`, local `feel`).
     UpdateLane {
         lane: Id,
         #[serde(default)]
-        instrument: Option<Id>,
+        rack: Option<Id>,
         #[serde(default)]
         voice: Option<VoiceSlots>,
     },
@@ -280,11 +282,8 @@ pub enum Action {
     SelectPlacement {
         placement: Id,
     },
-    SelectInstrument {
-        instrument: Id,
-    },
-    SelectChannel {
-        channel: ChannelRef,
+    SelectRack {
+        rack: RackRef,
     },
     SelectEffect {
         device: Id,
@@ -293,46 +292,46 @@ pub enum Action {
         address: ParamAddress,
         value: f32,
     },
-    SetRack {
-        instrument: Id,
-        rack: RackPatch,
+    SetRackPatch {
+        rack: Id,
+        patch: RackPatch,
     },
     RackAddModule {
-        instrument: Id,
+        rack: Id,
         zone: u16,
         kind: ModuleKindTag,
         #[serde(default)]
         name: Option<String>,
     },
     RackRemoveModule {
-        instrument: Id,
+        rack: Id,
         zone: u16,
         module: u16,
     },
     RackRenameModule {
-        instrument: Id,
+        rack: Id,
         zone: u16,
         module: u16,
         name: String,
     },
     RackSetModuleBypass {
-        instrument: Id,
+        rack: Id,
         zone: u16,
         module: u16,
         bypassed: bool,
     },
     RackSetZoneMuted {
-        instrument: Id,
+        rack: Id,
         zone: u16,
         muted: bool,
     },
     RackSetZoneSolo {
-        instrument: Id,
+        rack: Id,
         zone: u16,
         solo: bool,
     },
     RackConnectCable {
-        instrument: Id,
+        rack: Id,
         zone: u16,
         from_module: u16,
         to_module: u16,
@@ -340,24 +339,24 @@ pub enum Action {
         amount: f32,
     },
     RackDisconnectCable {
-        instrument: Id,
+        rack: Id,
         zone: u16,
         cable: u16,
     },
     RackPinControl {
-        instrument: Id,
+        rack: Id,
         pin: PanelPin,
     },
     RackUnpinControl {
-        instrument: Id,
+        rack: Id,
         index: usize,
     },
     LoadPreset {
-        instrument: Id,
+        rack: Id,
         preset: String,
     },
-    RenameInstrument {
-        instrument: Id,
+    RenameRack {
+        rack: Id,
         name: String,
     },
     RenameLane {
@@ -368,8 +367,8 @@ pub enum Action {
         lane: Id,
         target_index: usize,
     },
-    DeleteInstrument {
-        instrument: Id,
+    DeleteRack {
+        rack: Id,
     },
     DeleteLane {
         lane: Id,
@@ -394,25 +393,14 @@ pub enum Action {
         #[serde(default)]
         source_lane: Option<Id>,
         #[serde(default)]
-        target: Option<ChannelRef>,
+        target: Option<RackRef>,
         #[serde(default)]
         depth: Option<f32>,
         #[serde(default)]
         recovery_ms: Option<f32>,
     },
-    CreateChannel {
-        name: String,
-        kind: ChannelKind,
-    },
-    RenameChannel {
-        channel: Id,
-        name: String,
-    },
-    DeleteChannel {
-        channel: Id,
-    },
     AddEffect {
-        channel: ChannelRef,
+        rack: RackRef,
         kind: String,
     },
     DeleteEffect {
@@ -420,7 +408,7 @@ pub enum Action {
     },
     MoveEffect {
         device: Id,
-        channel: ChannelRef,
+        rack: RackRef,
         position: usize,
     },
     SetEffectBypass {
@@ -431,10 +419,6 @@ pub enum Action {
         device: Id,
         name: String,
     },
-    RouteInstrument {
-        instrument: Id,
-        channel: Id,
-    },
     SetLaneMuted {
         lane: Id,
         muted: bool,
@@ -443,20 +427,20 @@ pub enum Action {
         lane: Id,
         solo: bool,
     },
-    SetChannelMuted {
-        channel: ChannelRef,
+    SetRackMuted {
+        rack: RackRef,
         muted: bool,
     },
-    SetChannelSolo {
-        channel: ChannelRef,
+    SetRackSolo {
+        rack: RackRef,
         solo: bool,
     },
-    SetChannelOutput {
-        channel: Id,
-        output: ChannelRef,
+    SetRackOutput {
+        rack: Id,
+        output: RackRef,
     },
-    SetChannelSend {
-        channel: Id,
+    SetRackSend {
+        rack: Id,
         target: Id,
         amount: Option<f32>,
     },
@@ -670,13 +654,13 @@ pub enum Action {
     AddDuck {
         name: String,
         source_lane: Id,
-        target: ChannelRef,
+        target: RackRef,
         depth: f32,
         recovery_ms: f32,
     },
     ClearMeters {
         #[serde(default)]
-        channel: Option<ChannelRef>,
+        rack: Option<RackRef>,
     },
     Audition {
         node: Id,
@@ -822,17 +806,17 @@ pub enum Action {
     /// Rack zone navigation and authoring actions.
     ZoneSelect {
         #[serde(default)]
-        instrument: Option<Id>,
+        rack: Option<Id>,
         zone: String,
     },
     ZoneStep {
         #[serde(default)]
-        instrument: Option<Id>,
+        rack: Option<Id>,
         delta: isize,
     },
     ZoneAdd {
         #[serde(default)]
-        instrument: Option<Id>,
+        rack: Option<Id>,
         #[serde(default)]
         name: Option<String>,
         #[serde(default)]
@@ -842,32 +826,32 @@ pub enum Action {
     },
     ZoneDuplicate {
         #[serde(default)]
-        instrument: Option<Id>,
+        rack: Option<Id>,
         #[serde(default)]
         name: Option<String>,
     },
     ZoneRemove {
         #[serde(default)]
-        instrument: Option<Id>,
+        rack: Option<Id>,
     },
     ZoneSetSample {
         #[serde(default)]
-        instrument: Option<Id>,
+        rack: Option<Id>,
         path: String,
     },
     ZoneLoadPreset {
         #[serde(default)]
-        instrument: Option<Id>,
+        rack: Option<Id>,
         preset: String,
     },
     ZoneRename {
         #[serde(default)]
-        instrument: Option<Id>,
+        rack: Option<Id>,
         name: String,
     },
     ZoneSetRange {
         #[serde(default)]
-        instrument: Option<Id>,
+        rack: Option<Id>,
         low_midi: u8,
         high_midi: u8,
         #[serde(default)]
@@ -875,23 +859,23 @@ pub enum Action {
     },
     ZoneSetVelocity {
         #[serde(default)]
-        instrument: Option<Id>,
+        rack: Option<Id>,
         low_vel: f32,
         high_vel: f32,
     },
     ZoneSetChoke {
         #[serde(default)]
-        instrument: Option<Id>,
+        rack: Option<Id>,
         choke_group: Option<u8>,
     },
     ZoneImportFolder {
         #[serde(default)]
-        instrument: Option<Id>,
+        rack: Option<Id>,
         folder: String,
     },
     /// Update crop, loop mode/bounds, and loop crossfade on a specific Sampler module.
     SetSamplerRegion {
-        instrument: Id,
+        rack: Id,
         zone: u16,
         module: u16,
         #[serde(default)]
@@ -909,7 +893,7 @@ pub enum Action {
     },
     /// Replace the persisted slice markers on a specific Sampler module.
     SetSamplerSlices {
-        instrument: Id,
+        rack: Id,
         zone: u16,
         module: u16,
         slices: Vec<cadence_core::sampler::SampleSlice>,
@@ -917,7 +901,7 @@ pub enum Action {
     /// Convert a Sampler module's slice markers into a multi-zone chromatic Rack Kit
     /// (with optional sequential slice `Notes` node + lane placement in one undoable transaction).
     SliceToRackKit {
-        instrument: Id,
+        rack: Id,
         zone: u16,
         module: u16,
         #[serde(default)]
@@ -931,14 +915,14 @@ pub enum Action {
     },
     /// Losslessly write a Sampler module's loop/root/cue slice markers into its RIFF WAV file on disk.
     WriteSampleRiffMetadata {
-        instrument: Id,
+        rack: Id,
         zone: u16,
         module: u16,
     },
     /// Process a Sampler module's audio offline (Trim, Normalize, Reverse, Fade In/Out),
     /// writing a new portable WAV into `samples/` and switching the Sampler atomically on Undo.
     ProcessSample {
-        instrument: Id,
+        rack: Id,
         zone: u16,
         module: u16,
         edit: SampleEditOp,

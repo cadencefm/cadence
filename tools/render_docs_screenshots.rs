@@ -17,8 +17,8 @@
 //! - Verify all 19 scenes render cleanly without modifying `docs/screenshots/`:
 //!   `cargo run --no-default-features --features gui --example render-docs-screenshots -- --check`
 use cadence_app::view::{
-    DeckView, DevicesTab, EffectVisualView, FrameView, GraphTarget, InstrumentVisualView,
-    ModuleVisualView, OverlayView, PatternContentView, RackTab, UiModeKind,
+    DeckView, DevicesTab, EffectVisualView, FrameView, GraphTarget, ModuleVisualView, OverlayView,
+    PatternContentView, RackLensVisualView, RackTab, UiModeKind,
 };
 use cadence_app::{Action, App};
 use cadence_core::assets::load_project_samples;
@@ -28,7 +28,7 @@ use cadence_core::material::{
     Boundary, Modulation, Node, NodeBody, Project, ValuePoint, ValueUnit,
 };
 use cadence_core::midi_map::{MidiMapping, MidiPadMode, MidiSource, MidiTarget, MidiValueMode};
-use cadence_core::mixer::{ChannelParam, ChannelRef, DriveMode};
+use cadence_core::mixer::{DriveMode, OutParam, Rack, RackRef};
 use cadence_core::params::{ParamAddress, ValueMode};
 use cadence_core::presets::PresetCatalog;
 use cadence_core::rack::{
@@ -38,7 +38,7 @@ use cadence_core::rack::{
 use cadence_core::runtime::{
     AudioDeviceInfo, AudioErrorCode, AudioHealth, AudioInputMode, AudioInputStatus,
     AudioInputTelemetry, AudioInventory, AudioSnapshot, AudioStreamStatus, CapturePhase,
-    ChannelMeter, InputMonitorMode, MidiMessage,
+    InputMonitorMode, MidiMessage, RackMeter,
 };
 use cadence_core::sampler::{load_sample_file, SampleLibrary};
 use cadence_engine::audio::{render_rack_activity_snapshot, render_schedule_f32, RenderReport};
@@ -75,16 +75,16 @@ fn load_mit_project_app(rel_path: &str) -> App {
     app
 }
 
-fn open_instrument_by_name(app: &mut App, name: &str) {
+fn open_rack_by_name(app: &mut App, name: &str) {
     let id = app
         .project()
-        .instruments
+        .racks
         .iter()
-        .find(|inst| inst.name == name)
-        .unwrap_or_else(|| panic!("instrument '{name}' missing"))
+        .find(|r| r.name == name)
+        .unwrap_or_else(|| panic!("rack '{name}' missing"))
         .id;
-    app.open_instrument(id)
-        .unwrap_or_else(|e| panic!("failed to open instrument '{name}': {e:#}"));
+    app.open_rack(RackRef::Rack(id))
+        .unwrap_or_else(|e| panic!("failed to open rack '{name}': {e:#}"));
 }
 
 fn open_node_by_name(app: &mut App, name: &str) {
@@ -190,10 +190,10 @@ fn capture_live_telemetry(
     )
     .unwrap_or_else(|e| panic!("failed to render telemetry for {rel_path}: {e:#}"));
 
-    for ch in &report.channels {
+    for ch in &report.racks {
         assert!(
             !ch.clipped && !ch.hot,
-            "{rel_path}: showcase channel {:?} exceeded 0 dBFS headroom (hot={}, clipped={}, in={:?}, out={:?})",
+            "{rel_path}: showcase rack {:?} exceeded 0 dBFS headroom (hot={}, clipped={}, in={:?}, out={:?})",
             ch.name,
             ch.hot,
             ch.clipped,
@@ -252,14 +252,14 @@ fn snapshot_from_telemetry(
     step_fraction: f32,
     instrument_scopes: &[(&str, &[f32])],
 ) -> AudioSnapshot {
-    let mut meters = Vec::with_capacity(telemetry.report.channels.len());
+    let mut meters = Vec::with_capacity(telemetry.report.racks.len());
     let mut master_live = [0.75_f32, 0.75_f32];
 
-    for ch in &telemetry.report.channels {
+    for ch in &telemetry.report.racks {
         let in_h = ch.input_peak_hold;
         let out_h = ch.output_peak_hold;
-        let meter = ChannelMeter {
-            channel: ch.channel,
+        let meter = RackMeter {
+            rack: ch.rack,
             input_peak: [in_h[0] * 0.88, in_h[1] * 0.88],
             input_peak_hold: in_h,
             output_peak: [out_h[0] * 0.90, out_h[1] * 0.90],
@@ -269,19 +269,20 @@ fn snapshot_from_telemetry(
             hot: ch.hot,
             clipped: ch.clipped,
         };
-        if ch.channel == ChannelRef::Master {
+        if ch.rack == RackRef::Master {
             master_live = meter.output_peak;
         }
         meters.push(meter);
     }
 
     let mut track_ids = [0u64; 16];
-    let mut track_waveforms = Vec::with_capacity(project.instruments.len());
-    for (i, inst) in project.instruments.iter().take(16).enumerate() {
-        track_ids[i] = inst.id;
+    let voice_racks: Vec<_> = project.voice_racks().take(16).collect();
+    let mut track_waveforms = Vec::with_capacity(voice_racks.len());
+    for (i, rack) in voice_racks.iter().enumerate() {
+        track_ids[i] = rack.id;
         let w = instrument_scopes
             .iter()
-            .find(|(name, _)| *name == inst.name)
+            .find(|(name, _)| *name == rack.name)
             .map(|(_, wave)| wave.to_vec())
             .unwrap_or_else(|| telemetry.main_wave.clone());
         track_waveforms.push(w);
@@ -296,10 +297,10 @@ fn snapshot_from_telemetry(
         peak_left: master_live[0],
         peak_right: master_live[1],
         waveform: telemetry.main_wave.clone(),
-        track_count: project.instruments.len().min(16),
+        track_count: voice_racks.len(),
         track_ids,
         track_waveforms,
-        channel_meters: meters,
+        rack_meters: meters,
         next_step: step + 1,
         health: AudioHealth {
             status: AudioStreamStatus::Running,
@@ -439,13 +440,12 @@ fn main() {
 
         // Select the `Rhythm` Group bus in MIXER / FX so TR-808, TR-909, nested
         // Percussion -> Rhythm -> Master DAG, FX inserts, and Macros all illuminate together.
-        let rhythm_ch_id = app
+        let rhythm_rack_id = app
             .project()
-            .mixer
-            .channels
+            .racks
             .iter()
-            .find(|c| c.name == "Rhythm")
-            .expect("Rhythm group channel in Iron Circuit")
+            .find(|r| r.name == "Rhythm")
+            .expect("Rhythm bus rack in Iron Circuit")
             .id;
         let fv_probe = app.frame_view(&snap, AUDIO_STATUS);
         let gv = fv_probe
@@ -459,14 +459,14 @@ fn main() {
         let mut found = false;
         for (c, col) in gv.columns.iter().enumerate() {
             for (r, node) in col.nodes.iter().enumerate() {
-                if node.target == GraphTarget::Channel(ChannelRef::Channel(rhythm_ch_id)) {
+                if node.target == GraphTarget::Rack(RackRef::Rack(rhythm_rack_id)) {
                     app.view_state_mut().graph_col = c;
                     app.view_state_mut().graph_row = r;
                     found = true;
                 }
             }
         }
-        assert!(found, "Rhythm channel node must appear in Signal Graph");
+        assert!(found, "Rhythm bus node must appear in Signal Graph");
 
         let fv = app.frame_view(&snap, AUDIO_STATUS);
         let px = render_and_verify(&mut gpu, "02-signal-graph.png", &fv, &dark, write_pngs);
@@ -482,17 +482,16 @@ fn main() {
         // Add live Drop 1 ChannelGain & ChannelPan rides in-memory so the console showcases
         // glowing automated ghost fader & pan needles alongside real 32f headroom & GR meters.
         let mut next_id = project.max_id() + 1;
-        let find_ch = |p: &Project, name: &str| {
-            p.mixer
-                .channels
+        let find_rack = |p: &Project, name: &str| {
+            p.racks
                 .iter()
-                .find(|c| c.name == name)
-                .unwrap_or_else(|| panic!("channel {name} missing"))
+                .find(|r| r.name == name)
+                .unwrap_or_else(|| panic!("rack {name} missing"))
                 .id
         };
-        let chords_ch = find_ch(&project, "Chords");
-        let arp_ch = find_ch(&project, "Arp");
-        let bell_ch = find_ch(&project, "Bell");
+        let chords_rack = find_rack(&project, "Chords");
+        let arp_rack = find_rack(&project, "Arp");
+        let bell_rack = find_rack(&project, "Bell");
 
         let gain_node = next_id;
         next_id += 1;
@@ -525,15 +524,15 @@ fn main() {
             id: gain_mod,
             name: "Chords Ride".into(),
             node: gain_node,
-            target: ParamAddress::Channel {
-                channel: ChannelRef::Channel(chords_ch),
-                param: ChannelParam::Gain,
+            target: ParamAddress::Out {
+                rack: RackRef::Rack(chords_rack),
+                param: OutParam::Gain,
             },
         });
 
-        for (ch_id, name, v0, v1) in [
-            (arp_ch, "Arp Drift", 0.22_f32, 0.72_f32),
-            (bell_ch, "Bell Drift", 0.78_f32, 0.28_f32),
+        for (rack_id, name, v0, v1) in [
+            (arp_rack, "Arp Drift", 0.22_f32, 0.72_f32),
+            (bell_rack, "Bell Drift", 0.78_f32, 0.28_f32),
         ] {
             let node_id = next_id;
             next_id += 1;
@@ -563,9 +562,9 @@ fn main() {
                 id: mod_id,
                 name: name.into(),
                 node: node_id,
-                target: ParamAddress::Channel {
-                    channel: ChannelRef::Channel(ch_id),
-                    param: ChannelParam::Pan,
+                target: ParamAddress::Out {
+                    rack: RackRef::Rack(rack_id),
+                    param: OutParam::Pan,
                 },
             });
         }
@@ -583,7 +582,7 @@ fn main() {
         );
         app.press_keys([cadence_app::KeyStep::text("gmzz")])
             .unwrap();
-        app.set_selected_channel(ChannelRef::Master);
+        app.set_selected_rack(RackRef::Master);
 
         let fv = app.frame_view(&snap, AUDIO_STATUS);
         let mv = fv
@@ -595,16 +594,16 @@ fn main() {
             })
             .expect("MixerDeckView");
         assert!(
-            mv.channels.iter().any(|c| c.effective_gain.is_some()),
+            mv.racks.iter().any(|c| c.effective_gain.is_some()),
             "Mixer must show live automated ghost fader"
         );
         assert!(
-            mv.channels.iter().any(|c| c.effective_pan.is_some()),
+            mv.racks.iter().any(|c| c.effective_pan.is_some()),
             "Mixer must show live automated ghost pan"
         );
         assert!(
-            mv.channels.iter().any(|c| c.gr_tag == Some("CMP"))
-                && mv.channels.iter().filter(|c| c.gr_tag.is_some()).count() >= 3,
+            mv.racks.iter().any(|c| c.gr_tag == Some("CMP"))
+                && mv.racks.iter().filter(|c| c.gr_tag.is_some()).count() >= 3,
             "Mixer must show active dynamics GR micro-meters across Drums, Music, and Master"
         );
         let px = render_and_verify(&mut gpu, "03-mixer.png", &fv, &dark, write_pngs);
@@ -620,9 +619,9 @@ fn main() {
         app.observe_transport(step, step + 1, true, false);
         let snap =
             snapshot_from_telemetry(&iron_telemetry, app.project(), step, 0.30, &iron_scopes);
-        open_instrument_by_name(&mut app, "TR-808");
+        open_rack_by_name(&mut app, "TR-808");
         app.apply(Action::ZoneSelect {
-            instrument: None,
+            rack: None,
             zone: "CH".into(),
         })
         .unwrap();
@@ -634,23 +633,23 @@ fn main() {
             .decks
             .iter()
             .find_map(|d| match &d.view {
-                DeckView::Instrument(iv) => iv.controls.iter().position(|c| c.label == "Zone Gain"),
+                DeckView::Rack(rv) => rv.controls.iter().position(|c| c.label == "Zone Gain"),
                 _ => None,
             })
             .unwrap_or(0);
         app.set_control_cursor(zone_row);
 
         let fv = app.frame_view(&snap, AUDIO_STATUS);
-        let iv = fv
+        let rv = fv
             .decks
             .iter()
             .find_map(|d| match &d.view {
-                DeckView::Instrument(iv) => Some(iv),
+                DeckView::Rack(rv) => Some(rv),
                 _ => None,
             })
-            .expect("InstrumentDeckView for TR-808");
-        match &iv.visual {
-            InstrumentVisualView::Rack(rack) => {
+            .expect("RackLensView for TR-808");
+        match &rv.visual {
+            RackLensVisualView::Voice(rack) => {
                 assert_eq!(rack.zones.len(), 16, "TR-808 must render all 16 MIT zones");
                 let sel = rack.zones.iter().find(|z| z.selected).expect("selected CH");
                 assert_eq!(sel.name, "CH");
@@ -660,7 +659,7 @@ fn main() {
                     "TR-808 Dry Scope must be active"
                 );
             }
-            other => panic!("expected Rack visual, got {other:?}"),
+            other => panic!("expected Voice Rack visual, got {other:?}"),
         }
         let px = render_and_verify(&mut gpu, "04-rack-zones.png", &fv, &dark, write_pngs);
         rendered.push(("04-rack-zones.png", px));
@@ -680,7 +679,7 @@ fn main() {
             0.40,
             &afterglow_scopes,
         );
-        open_instrument_by_name(&mut app, "Anthem Lead");
+        open_rack_by_name(&mut app, "Anthem Lead");
         app.rack_ui_mut().tab = RackTab::Panel;
         app.rack_ui_mut().panel_slot = 0;
         app.press_keys(["z", "z"]).unwrap();
@@ -690,7 +689,7 @@ fn main() {
             .decks
             .iter()
             .find_map(|d| match &d.view {
-                DeckView::Instrument(iv) => iv.controls.iter().position(|c| c.label == "Cutoff"),
+                DeckView::Rack(rv) => rv.controls.iter().position(|c| c.label == "Cutoff"),
                 _ => None,
             })
             .unwrap_or(0);
@@ -699,16 +698,16 @@ fn main() {
         let fv = app.frame_view(&snap, AUDIO_STATUS);
         assert_eq!(fv.chrome.mode_kind, UiModeKind::Normal);
         assert_eq!(fv.chrome.mode_name, "NORMAL");
-        let iv = fv
+        let rv = fv
             .decks
             .iter()
             .find_map(|d| match &d.view {
-                DeckView::Instrument(iv) => Some(iv),
+                DeckView::Rack(rv) => Some(rv),
                 _ => None,
             })
-            .expect("InstrumentDeckView for Anthem Lead");
-        match &iv.visual {
-            InstrumentVisualView::Rack(rack) => match &rack.visual {
+            .expect("RackLensView for Anthem Lead");
+        match &rv.visual {
+            RackLensVisualView::Voice(rack) => match &rack.visual {
                 ModuleVisualView::PinnedOverview {
                     filter_mod_cutoff_norm,
                     live_waveform,
@@ -722,7 +721,7 @@ fn main() {
                 }
                 other => panic!("expected PinnedOverview visual, got {other:?}"),
             },
-            other => panic!("expected Rack visual, got {other:?}"),
+            other => panic!("expected Voice Rack visual, got {other:?}"),
         }
         let px = render_and_verify(&mut gpu, "05-rack-panel.png", &fv, &dark, write_pngs);
         rendered.push(("05-rack-panel.png", px));
@@ -739,12 +738,11 @@ fn main() {
             snapshot_from_telemetry(&iron_telemetry, app.project(), step, 0.25, &iron_scopes);
         let pad_gate_id = app
             .project()
-            .mixer
-            .channels
+            .racks
             .iter()
-            .flat_map(|c| c.inserts.iter())
+            .flat_map(|r| r.chain.iter())
             .find(|d| d.name == "Pad Gate")
-            .expect("Pad Gate rhythmic Filter insert in Iron Circuit")
+            .expect("Pad Gate rhythmic Filter effect in Iron Circuit")
             .id;
         app.open_effect(pad_gate_id).unwrap();
         if !app.layout().zoomed() {
@@ -936,13 +934,12 @@ fn main() {
         app.press_keys(["g", "m"]).unwrap();
         let drums_id = app
             .project()
-            .mixer
-            .channels
+            .racks
             .iter()
-            .find(|c| c.name == "Drums")
-            .expect("Drums group channel in Afterglow")
+            .find(|r| r.name == "Drums")
+            .expect("Drums bus rack in Afterglow")
             .id;
-        app.set_selected_channel(ChannelRef::Channel(drums_id));
+        app.set_selected_rack(RackRef::Rack(drums_id));
 
         let fv = app.frame_view(&snap, AUDIO_STATUS);
         assert_eq!(fv.chrome.mode_kind, UiModeKind::Normal);
@@ -973,11 +970,11 @@ fn main() {
         // across all 4 Patchbay columns (`SOURCES` | `MODULATORS` | `PROCESSORS` | `VCA / OUT`)
         // plus a cross-column `z-1` feedback loop (`Fold Drive -> VCO.fm -28%`).
         let acid = project
-            .instruments
+            .racks
             .iter_mut()
-            .find(|i| i.name == "Acid 303")
+            .find(|r| r.name == "Acid 303")
             .expect("Acid 303 in Iron Circuit");
-        let zone = &mut acid.rack.zones[0];
+        let zone = &mut acid.voice_patch_mut().expect("Acid 303 voice").zones[0];
         let vco_id = zone.resolve_module_id("VCO").expect("VCO module");
         let filter_id = zone
             .resolve_module_id("Acid Filter")
@@ -1062,17 +1059,18 @@ fn main() {
         // Capture real 48 kHz per-module & per-cable Patchbay activity directly from
         // the production ModularVoice engine on this exact expanded Acid 303 patch!
         let acid_id = project
-            .instruments
+            .racks
             .iter()
-            .find(|i| i.name == "Acid 303")
+            .find(|r| r.name == "Acid 303")
             .expect("Acid 303 ID")
             .id;
         let acid_zone_id = project
-            .instruments
+            .racks
             .iter()
-            .find(|i| i.id == acid_id)
+            .find(|r| r.id == acid_id)
             .unwrap()
-            .rack
+            .voice_patch()
+            .expect("Acid 303 voice")
             .zones[0]
             .id;
         let compiled_pb = project.compile().expect("compile expanded Iron Circuit");
@@ -1096,7 +1094,7 @@ fn main() {
         let library = SampleLibrary::from_roots(&[], Some(&iron_path));
         let mut app = App::new_with_library(project, iron_path, library).unwrap();
         app.observe_transport(step, step + 1, true, false);
-        open_instrument_by_name(&mut app, "Acid 303");
+        open_rack_by_name(&mut app, "Acid 303");
         app.rack_ui_mut().tab = RackTab::Patchbay;
         app.rack_ui_mut().patchbay_cable_id = Some(fb_cable_id);
         app.press_keys(["z", "z"]).unwrap();
@@ -1105,16 +1103,16 @@ fn main() {
             snapshot_from_telemetry(&iron_telemetry, app.project(), step, 0.35, &iron_scopes);
         snap.set_rack_activity(rack_activity);
         let fv = app.frame_view(&snap, AUDIO_STATUS);
-        let iv = fv
+        let rv = fv
             .decks
             .iter()
             .find_map(|d| match &d.view {
-                DeckView::Instrument(iv) => Some(iv),
+                DeckView::Rack(rv) => Some(rv),
                 _ => None,
             })
-            .expect("InstrumentDeckView for Acid 303 Patchbay");
-        match &iv.visual {
-            InstrumentVisualView::Rack(rack) => {
+            .expect("RackLensView for Acid 303 Patchbay");
+        match &rv.visual {
+            RackLensVisualView::Voice(rack) => {
                 assert_eq!(rack.active_tab, RackTab::Patchbay);
                 assert!(
                     rack.patchbay.has_feedback,
@@ -1298,9 +1296,9 @@ fn main() {
             },
             MidiValueMode::Absolute,
             MidiTarget::Param {
-                address: ParamAddress::Channel {
-                    channel: ChannelRef::Master,
-                    param: ChannelParam::Gain,
+                address: ParamAddress::Out {
+                    rack: RackRef::Master,
+                    param: OutParam::Gain,
                 },
             },
         ));
@@ -1349,7 +1347,7 @@ fn main() {
         app.set_preset_catalog(PresetCatalog::from_roots(&[repo_root().join("presets")]));
         let step = 404;
         app.observe_transport(step, step + 1, true, false);
-        open_instrument_by_name(&mut app, "Acid 303");
+        open_rack_by_name(&mut app, "Acid 303");
         app.rack_ui_mut().tab = RackTab::Panel;
         app.press_keys([cadence_app::KeyStep::text("zzPj")])
             .unwrap();
@@ -1466,16 +1464,10 @@ fn main() {
     {
         let demo_path = repo_root().join("examples/demo/project.json");
         let mut project = cadence_app::load_project(&demo_path).expect("load Afterglow");
-        let master_or_lead_ch = project
-            .mixer
-            .channels
-            .iter()
-            .find(|c| c.name == "Chords" || c.name == "Lead")
-            .map_or(0, |c| c.id);
-        let inst_id = 999_001;
-        let mut rack = cadence_core::rack::RackPatch::default_sampler();
-        rack.kit_name = "Brass Pad".into();
-        if let Some(cadence_core::rack::ModuleKind::Sampler(smp)) = rack
+        let rack_id = 999_001;
+        let mut patch = cadence_core::rack::RackPatch::default_sampler();
+        patch.kit_name = "Brass Pad".into();
+        if let Some(cadence_core::rack::ModuleKind::Sampler(smp)) = patch
             .zones
             .first_mut()
             .and_then(|z| z.modules.first_mut())
@@ -1496,14 +1488,7 @@ fn main() {
                 cadence_core::sampler::SampleSlice::new(56_400, Some("Tail".into())),
             ];
         }
-        project
-            .instruments
-            .push(cadence_core::material::InstrumentInstance {
-                id: inst_id,
-                name: "Brass Pad".into(),
-                channel: master_or_lead_ch,
-                rack,
-            });
+        project.racks.push(Rack::voice(rack_id, "Brass Pad", patch));
         project.validate().expect("Afterglow + Brass Pad validates");
 
         let library = SampleLibrary::from_roots(&[], Some(&demo_path));
@@ -1512,7 +1497,7 @@ fn main() {
 
         let step = 404;
         app.observe_transport(step, step + 1, true, false);
-        app.open_instrument(inst_id).unwrap();
+        app.open_rack(RackRef::Rack(rack_id)).unwrap();
         // Open Sample / Waveform & Slicer Deck full-screen and focus slice 2 ('Swell').
         app.press_keys([cadence_app::KeyStep::text("gwzz0ww")])
             .unwrap();

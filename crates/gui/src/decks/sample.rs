@@ -236,11 +236,11 @@ fn draw_empty_state(dl: &mut DisplayList, inner: Rect, view: &SampleDeckView, th
     let card_inner = recessed_glass_shell(theme.radii.panel, 14.0, 10.0).draw(dl, card, theme);
     let (hdr, rest) = card_inner.split_top(22.0);
     let crumb = if view.zone_name.eq_ignore_ascii_case(&view.module_name) {
-        format!("{} › {}", view.instrument_name, view.zone_name)
+        format!("{} › {}", view.rack_name, view.zone_name)
     } else {
         format!(
             "{} › {} › {}",
-            view.instrument_name, view.zone_name, view.module_name
+            view.rack_name, view.zone_name, view.module_name
         )
     };
     dl.text(
@@ -457,7 +457,7 @@ fn draw_top_strip(
             .unwrap_or_default();
         let line = format!(
             "{} › {}  ·  {span_str}  ·  Root {}{active_str}",
-            trim_label(&view.instrument_name, 16),
+            trim_label(&view.rack_name, 16),
             trim_label(&view.zone_name, 14),
             view.root_note_label,
         );

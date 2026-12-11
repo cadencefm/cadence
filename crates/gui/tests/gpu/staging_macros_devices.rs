@@ -1,6 +1,6 @@
 use crate::common::{
-    build_snapshot, channel_id_named, instrument_param_addr, lane_id_named, node_id_named,
-    render_checked, with_gpu, DEFAULT_H, DEFAULT_W, STATUS,
+    build_snapshot, lane_id_named, node_id_named, rack_id_named, render_checked, voice_param_addr,
+    with_gpu, DEFAULT_H, DEFAULT_W, STATUS,
 };
 use cadence_app::view::{DeckView, DevicesTab};
 use cadence_app::{Action, App, DeckKind};
@@ -9,7 +9,7 @@ use cadence_core::material::{
     ValueUnit,
 };
 use cadence_core::midi_map::{MidiMapping, MidiPadMode, MidiSource, MidiTarget, MidiValueMode};
-use cadence_core::mixer::{ChannelParam, ChannelRef, EffectKind, EffectParam};
+use cadence_core::mixer::{EffectKind, EffectParam, OutParam, RackRef};
 use cadence_core::params::{ConductorSlotParam, ParamAddress, ValueMode, VoiceSlotParam};
 use cadence_core::runtime::{
     AudioDeviceInfo, AudioErrorCode, AudioHealth, AudioInputMode, AudioInputStatus,
@@ -29,10 +29,7 @@ fn setup_macro_showcase_app() -> App {
 
     let delay_id = app
         .project()
-        .mixer
-        .channels
-        .iter()
-        .flat_map(|c| c.inserts.iter())
+        .all_effects()
         .find(|d| matches!(d.kind, EffectKind::Delay(_)))
         .expect("Delay insert in demo project")
         .id;
@@ -67,10 +64,10 @@ fn setup_macro_showcase_app() -> App {
     })
     .unwrap();
 
-    let lead_ch = ChannelRef::Channel(channel_id_named(&app, "Lead"));
-    let bass_ch = ChannelRef::Channel(channel_id_named(&app, "Bass"));
-    let music_ch = ChannelRef::Channel(channel_id_named(&app, "Music"));
-    let echo_ch = ChannelRef::Channel(channel_id_named(&app, "Echo"));
+    let lead_rack = RackRef::Rack(rack_id_named(&app, "Saw"));
+    let bass_rack = RackRef::Rack(rack_id_named(&app, "Low voice"));
+    let music_rack = RackRef::Rack(rack_id_named(&app, "Music"));
+    let echo_rack = RackRef::Rack(rack_id_named(&app, "Echo"));
     let energy_id = node_id_named(&app, "Energy");
     let lead_lane_id = lane_id_named(&app, "Lead");
     let section1_id = app.project().sections[1].id;
@@ -84,8 +81,8 @@ fn setup_macro_showcase_app() -> App {
         })
         .unwrap();
     };
-    let bind_inst = |app: &mut App, index: u8, inst: &str, param: &str, min: f32, max: f32| {
-        let target = instrument_param_addr(app, inst, param);
+    let bind_voice = |app: &mut App, index: u8, rack: &str, param: &str, min: f32, max: f32| {
+        let target = voice_param_addr(app, rack, param);
         bind(app, index, target, min, max);
     };
 
@@ -94,14 +91,14 @@ fn setup_macro_showcase_app() -> App {
         name: "Filter Wash".into(),
     })
     .unwrap();
-    bind_inst(&mut app, 0, "Saw", "cutoff", 0.12, 0.95);
-    bind_inst(&mut app, 0, "Saw", "resonance", 0.10, 0.72);
+    bind_voice(&mut app, 0, "Saw", "cutoff", 0.12, 0.95);
+    bind_voice(&mut app, 0, "Saw", "resonance", 0.10, 0.72);
     bind(
         &mut app,
         0,
-        ParamAddress::Channel {
-            channel: lead_ch,
-            param: ChannelParam::Pan,
+        ParamAddress::Out {
+            rack: lead_rack,
+            param: OutParam::Pan,
         },
         0.92,
         0.08,
@@ -133,14 +130,14 @@ fn setup_macro_showcase_app() -> App {
         name: "Sub Punch".into(),
     })
     .unwrap();
-    bind_inst(&mut app, 1, "Low voice", "cutoff", 0.18, 0.85);
-    bind_inst(&mut app, 1, "Low voice", "drive", 0.05, 0.80);
+    bind_voice(&mut app, 1, "Low voice", "cutoff", 0.18, 0.85);
+    bind_voice(&mut app, 1, "Low voice", "drive", 0.05, 0.80);
     bind(
         &mut app,
         1,
-        ParamAddress::Channel {
-            channel: music_ch,
-            param: ChannelParam::Gain,
+        ParamAddress::Out {
+            rack: music_rack,
+            param: OutParam::Gain,
         },
         0.90,
         0.45,
@@ -169,9 +166,9 @@ fn setup_macro_showcase_app() -> App {
     bind(
         &mut app,
         2,
-        ParamAddress::Channel {
-            channel: echo_ch,
-            param: ChannelParam::Gain,
+        ParamAddress::Out {
+            rack: echo_rack,
+            param: OutParam::Gain,
         },
         0.15,
         0.88,
@@ -193,7 +190,7 @@ fn setup_macro_showcase_app() -> App {
         name: "Groove & Feel".into(),
     })
     .unwrap();
-    bind_inst(&mut app, 3, "Kick", "Amp Env.attack", 0.40, 0.02);
+    bind_voice(&mut app, 3, "Kick", "Amp Env.attack", 0.40, 0.02);
     bind(
         &mut app,
         3,
@@ -237,9 +234,9 @@ fn setup_macro_showcase_app() -> App {
     bind(
         &mut app,
         4,
-        ParamAddress::Channel {
-            channel: lead_ch,
-            param: ChannelParam::Pan,
+        ParamAddress::Out {
+            rack: lead_rack,
+            param: OutParam::Pan,
         },
         0.50,
         0.88,
@@ -247,9 +244,9 @@ fn setup_macro_showcase_app() -> App {
     bind(
         &mut app,
         4,
-        ParamAddress::Channel {
-            channel: bass_ch,
-            param: ChannelParam::Pan,
+        ParamAddress::Out {
+            rack: bass_rack,
+            param: OutParam::Pan,
         },
         0.50,
         0.12,
@@ -268,9 +265,9 @@ fn setup_macro_showcase_app() -> App {
     bind(
         &mut app,
         5,
-        ParamAddress::Channel {
-            channel: ChannelRef::Master,
-            param: ChannelParam::Gain,
+        ParamAddress::Out {
+            rack: RackRef::Master,
+            param: OutParam::Gain,
         },
         0.88,
         0.35,
@@ -494,65 +491,45 @@ fn gpu_renders_macros_deck_console_split_and_deep_scroll() {
             name: "Deep Matrix".into(),
         })
         .unwrap();
-        let lead_ch = ChannelRef::Channel(channel_id_named(&app, "Lead"));
-        let bass_ch = ChannelRef::Channel(channel_id_named(&app, "Bass"));
+        let lead_rack = RackRef::Rack(rack_id_named(&app, "Saw"));
+        let bass_rack = RackRef::Rack(rack_id_named(&app, "Low voice"));
         let deep_bindings = [
-            (instrument_param_addr(&app, "Saw", "cutoff"), 0.10, 0.90),
-            (instrument_param_addr(&app, "Saw", "resonance"), 0.05, 0.70),
-            (instrument_param_addr(&app, "Saw", "drive"), 0.00, 0.85),
+            (voice_param_addr(&app, "Saw", "cutoff"), 0.10, 0.90),
+            (voice_param_addr(&app, "Saw", "resonance"), 0.05, 0.70),
+            (voice_param_addr(&app, "Saw", "drive"), 0.00, 0.85),
+            (voice_param_addr(&app, "Saw", "Amp Env.attack"), 0.05, 0.60),
+            (voice_param_addr(&app, "Saw", "Amp Env.decay"), 0.20, 0.85),
+            (voice_param_addr(&app, "Saw", "Amp Env.release"), 0.15, 0.80),
+            (voice_param_addr(&app, "Low voice", "cutoff"), 0.15, 0.92),
+            (voice_param_addr(&app, "Low voice", "resonance"), 0.10, 0.65),
             (
-                instrument_param_addr(&app, "Saw", "Amp Env.attack"),
-                0.05,
-                0.60,
-            ),
-            (
-                instrument_param_addr(&app, "Saw", "Amp Env.decay"),
-                0.20,
-                0.85,
-            ),
-            (
-                instrument_param_addr(&app, "Saw", "Amp Env.release"),
-                0.15,
-                0.80,
-            ),
-            (
-                instrument_param_addr(&app, "Low voice", "cutoff"),
-                0.15,
-                0.92,
-            ),
-            (
-                instrument_param_addr(&app, "Low voice", "resonance"),
-                0.10,
-                0.65,
-            ),
-            (
-                ParamAddress::Channel {
-                    channel: lead_ch,
-                    param: ChannelParam::Gain,
+                ParamAddress::Out {
+                    rack: lead_rack,
+                    param: OutParam::Gain,
                 },
                 0.85,
                 0.45,
             ),
             (
-                ParamAddress::Channel {
-                    channel: lead_ch,
-                    param: ChannelParam::Pan,
+                ParamAddress::Out {
+                    rack: lead_rack,
+                    param: OutParam::Pan,
                 },
                 0.20,
                 0.80,
             ),
             (
-                ParamAddress::Channel {
-                    channel: bass_ch,
-                    param: ChannelParam::Pan,
+                ParamAddress::Out {
+                    rack: bass_rack,
+                    param: OutParam::Pan,
                 },
                 0.80,
                 0.20,
             ),
             (
-                ParamAddress::Channel {
-                    channel: ChannelRef::Master,
-                    param: ChannelParam::Gain,
+                ParamAddress::Out {
+                    rack: RackRef::Master,
+                    param: OutParam::Gain,
                 },
                 0.95,
                 0.55,
@@ -640,9 +617,9 @@ fn gpu_renders_devices_midi_and_audio_health_states() {
             },
             MidiValueMode::Absolute,
             MidiTarget::Param {
-                address: ParamAddress::Channel {
-                    channel: ChannelRef::Master,
-                    param: ChannelParam::Gain,
+                address: ParamAddress::Out {
+                    rack: RackRef::Master,
+                    param: OutParam::Gain,
                 },
             },
         ));

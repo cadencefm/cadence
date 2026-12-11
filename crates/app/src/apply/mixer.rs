@@ -1,65 +1,82 @@
-//! Mixer channel, effect insert, routing, and safe-delete action handlers.
+//! Sound Rack lifecycle, stereo effect chains, routing, and safe-delete action handlers.
 use crate::*;
 
 impl App {
-    pub(super) fn apply_create_channel(
+    pub(super) fn apply_create_rack(
         &mut self,
         name: String,
-        kind: ChannelKind,
+        role: RackRole,
+        sound: Option<workflow::SoundChoice>,
     ) -> Result<Outcome> {
-        let id = self.doc.fresh_ids(1)?[0];
-        let out = self.commit(
-            vec![Edit::CreateChannel {
-                channel: Channel::new(id, kind, name),
-            }],
-            format!("Created channel {id}"),
-        )?;
-        self.open_channel(ChannelRef::Channel(id))?;
-        Ok(out)
+        ensure!(
+            role != RackRole::Master,
+            "Master Rack already exists and cannot be duplicated"
+        );
+        match role {
+            RackRole::Voice => {
+                let choice = sound.unwrap_or(workflow::SoundChoice::Template(RackTemplate::Synth));
+                let patch = self.materialize_sound_choice(&choice, false)?;
+                self.create_voice_rack(name, patch)
+            }
+            RackRole::Bus => {
+                let id = self.doc.fresh_ids(1)?[0];
+                let out = self.commit(
+                    vec![Edit::CreateRack {
+                        rack: Rack::bus(id, name),
+                    }],
+                    format!("Created Bus Rack {id}"),
+                )?;
+                self.open_rack(RackRef::Rack(id))?;
+                Ok(out)
+            }
+            RackRole::Return => {
+                let id = self.doc.fresh_ids(1)?[0];
+                let out = self.commit(
+                    vec![Edit::CreateRack {
+                        rack: Rack::return_rack(id, name),
+                    }],
+                    format!("Created Return Rack {id}"),
+                )?;
+                self.open_rack(RackRef::Rack(id))?;
+                Ok(out)
+            }
+            RackRole::Master => unreachable!(),
+        }
     }
 
-    pub(super) fn apply_rename_channel(&mut self, channel: Id, name: String) -> Result<Outcome> {
-        let trimmed = drafts::form::validate_printable_name("Channel", &name, 80)?;
+    pub(super) fn apply_rename_rack(&mut self, rack: Id, name: String) -> Result<Outcome> {
+        let trimmed = drafts::form::validate_printable_name("Rack", &name, 80)?;
         ensure!(
             !trimmed.eq_ignore_ascii_case("Master"),
-            "Channel name 'Master' is reserved"
+            "Rack name 'Master' is reserved"
         );
         ensure!(
             !self
                 .doc
                 .project()
-                .mixer
-                .channels
+                .racks
                 .iter()
-                .any(|c| c.id != channel && c.name.eq_ignore_ascii_case(&trimmed)),
-            "A channel named '{trimmed}' already exists"
+                .any(|r| r.id != rack && r.name.eq_ignore_ascii_case(&trimmed)),
+            "A Rack named '{trimmed}' already exists"
         );
-        let old_name = self
-            .channel(channel)
-            .context("Channel missing")?
-            .name
-            .clone();
+        let old_name = self.rack(rack).context("Rack missing")?.name.clone();
         self.commit(
-            vec![Edit::UpdateChannelMeta {
-                id: channel,
+            vec![Edit::UpdateRackMeta {
+                id: rack,
                 name: Some(trimmed.clone()),
                 output: None,
                 sends: None,
             }],
-            format!("Renamed channel '{old_name}' → '{trimmed}'"),
+            format!("Renamed Rack '{old_name}' → '{trimmed}'"),
         )
     }
 
-    pub(super) fn apply_add_effect(
-        &mut self,
-        channel: ChannelRef,
-        kind: String,
-    ) -> Result<Outcome> {
+    pub(super) fn apply_add_effect(&mut self, rack: RackRef, kind: String) -> Result<Outcome> {
         let id = self.doc.fresh_ids(1)?[0];
         let mut device = EffectDevice::from_kind_name(id, &kind)
             .with_context(|| format!("Effects: {}", EffectDevice::kind_names_hint()))?;
         if device.supports_param(EffectParam::Mix) {
-            if matches!(channel, ChannelRef::Channel(id) if self.channel(id).is_some_and(|c| c.kind == ChannelKind::Return))
+            if matches!(rack, RackRef::Rack(rid) if self.rack(rid).is_some_and(|r| r.role == RackRole::Return))
             {
                 device.write_normalized(EffectParam::Mix, 1.0)?;
             } else if device.prefers_subtle_insert_mix() {
@@ -68,21 +85,21 @@ impl App {
         }
         let out = self.commit(
             vec![Edit::AddEffect {
-                channel,
+                rack,
                 device,
                 index: None,
             }],
             format!("Added {kind} device {id}"),
         )?;
         self.push_back();
-        self.selected_channel = channel;
+        self.selected_rack = rack;
         self.show_detail(Detail::Effect(id));
         Ok(out)
     }
 
     pub(crate) fn effect_delete_summary(&self, device: Id) -> Result<String> {
         let (owner, dev) = self.effect(device).context("Effect missing")?;
-        let owner_name = self.channel_name(owner);
+        let owner_name = self.rack_name(owner);
         let project = self.doc.project();
         let mods = project
             .modulations
@@ -149,8 +166,8 @@ impl App {
         edits.push(Edit::RemoveEffect { device });
         let out = self.commit(edits, format!("Deleted effect {name}"))?;
         if self.detail == Detail::Effect(device) {
-            self.selected_channel = owner;
-            self.show_detail(Detail::Channel(owner));
+            self.selected_rack = owner;
+            self.show_detail(Detail::Rack(owner));
         }
         Ok(out)
     }
@@ -158,14 +175,14 @@ impl App {
     pub(super) fn apply_move_effect(
         &mut self,
         device: Id,
-        channel: ChannelRef,
+        rack: RackRef,
         position: usize,
     ) -> Result<Outcome> {
-        let dest_name = self.channel_name(channel).to_string();
+        let dest_name = self.rack_name(rack).to_string();
         self.commit(
             vec![Edit::MoveEffect {
                 device,
-                target_channel: channel,
+                target_rack: rack,
                 target_slot: Some(position),
             }],
             format!("Moved effect {device} → {dest_name} slot {}", position + 1),
@@ -213,66 +230,33 @@ impl App {
         )
     }
 
-    pub(super) fn apply_route_instrument(
-        &mut self,
-        instrument: Id,
-        channel: Id,
-    ) -> Result<Outcome> {
-        let inst_name = self
-            .instrument(instrument)
-            .context("Instrument missing")?
-            .name
-            .clone();
-        let dest_name = self.channel_name(ChannelRef::Channel(channel)).to_string();
+    pub(super) fn apply_set_rack_output(&mut self, rack: Id, output: RackRef) -> Result<Outcome> {
+        let rack_name = self.rack(rack).context("Rack missing")?.name.clone();
+        let out_name = self.rack_name(output).to_string();
         self.commit(
-            vec![Edit::UpdateInstrumentMeta {
-                id: instrument,
-                name: None,
-                channel: Some(channel),
-            }],
-            format!("Routed {inst_name} → {dest_name}"),
-        )
-    }
-
-    pub(super) fn apply_set_channel_output(
-        &mut self,
-        channel: Id,
-        output: ChannelRef,
-    ) -> Result<Outcome> {
-        let ch_name = self
-            .channel(channel)
-            .context("Channel missing")?
-            .name
-            .clone();
-        let out_name = self.channel_name(output).to_string();
-        self.commit(
-            vec![Edit::UpdateChannelMeta {
-                id: channel,
+            vec![Edit::UpdateRackMeta {
+                id: rack,
                 name: None,
                 output: Some(output),
                 sends: None,
             }],
-            format!("{ch_name} output → {out_name}"),
+            format!("{rack_name} output → {out_name}"),
         )
     }
 
-    pub(super) fn apply_set_channel_send(
+    pub(super) fn apply_set_rack_send(
         &mut self,
-        channel: Id,
+        rack: Id,
         target: Id,
         amount: Option<f32>,
     ) -> Result<Outcome> {
-        let mut sends = self
-            .channel(channel)
-            .context("Channel missing")?
-            .sends
-            .clone();
+        let mut sends = self.rack(rack).context("Rack missing")?.out.sends.clone();
         let mut edits = Vec::new();
         if let Some(amount) = amount {
             if let Some(s) = sends.iter_mut().find(|s| s.target == target) {
                 s.amount = amount;
             } else {
-                sends.push(ChannelSend { target, amount });
+                sends.push(RackSend { target, amount });
             }
         } else {
             sends.retain(|s| s.target != target);
@@ -280,9 +264,9 @@ impl App {
                 matches!(
                     addr,
                     ParamAddress::Send {
-                        channel: ChannelRef::Channel(ch),
+                        rack: RackRef::Rack(r),
                         target: send_target,
-                    } if ch == channel && send_target == target
+                    } if r == rack && send_target == target
                 )
             };
             let project = self.doc.project();
@@ -293,97 +277,144 @@ impl App {
             }
             push_clear_pinned_values(project, matches_send, &mut edits);
         }
-        edits.push(Edit::UpdateChannelMeta {
-            id: channel,
+        edits.push(Edit::UpdateRackMeta {
+            id: rack,
             name: None,
             output: None,
             sends: Some(sends),
         });
-        self.commit(edits, "Updated channel send".into())
+        self.commit(edits, "Updated Rack send".into())
     }
 
-    fn channel_delete_preflight(&self, id: Id) -> Result<(String, Option<Id>, usize)> {
-        let project = self.doc.project();
-        let ch = project.channel(id).context("Channel missing")?;
-        let routed_instruments = project
-            .instruments
-            .iter()
-            .filter(|i| i.channel == id)
-            .count();
-        let fallback_audio = if routed_instruments > 0 {
-            let fallback = project
-                .mixer
-                .channels
-                .iter()
-                .find(|c| c.id != id && c.kind == ChannelKind::Audio)
-                .map(|c| c.id)
-                .context(
-                    "Cannot delete the only Audio channel while instruments are routed to it",
-                )?;
-            Some(fallback)
-        } else {
-            None
-        };
-        let insert_ids: Vec<Id> = ch.inserts.iter().map(|d| d.id).collect();
-        let child_outputs = project
-            .mixer
-            .channels
-            .iter()
-            .filter(|c| c.id != id && c.output == ChannelRef::Channel(id))
-            .count();
-        let incoming_sends = project
-            .mixer
-            .channels
-            .iter()
-            .filter(|c| c.id != id)
-            .flat_map(|c| c.sends.iter())
-            .filter(|s| s.target == id)
-            .count();
-        let mod_deps = project
-            .modulations
-            .iter()
-            .filter(|m| Self::param_targets_channel(m.target, id, &insert_ids))
-            .count();
-        let duck_deps = project
-            .ducks
-            .iter()
-            .filter(|d| d.target == ChannelRef::Channel(id))
-            .count();
-        let macro_deps = project
-            .macros
-            .iter()
-            .flat_map(|m| m.bindings.iter())
-            .filter(|b| Self::param_targets_channel(b.target, id, &insert_ids))
-            .count();
-        let deps = routed_instruments
-            + child_outputs
-            + incoming_sends
-            + ch.inserts.len()
-            + ch.sends.len()
-            + mod_deps
-            + duck_deps
-            + macro_deps;
-        Ok((ch.name.clone(), fallback_audio, deps))
-    }
-
-    fn param_targets_channel(addr: ParamAddress, id: Id, insert_ids: &[Id]) -> bool {
+    fn param_targets_rack(addr: ParamAddress, id: Id, chain_ids: &[Id], lane_ids: &[Id]) -> bool {
         match addr {
-            ParamAddress::Channel { channel, .. } => channel == ChannelRef::Channel(id),
-            ParamAddress::Send { channel, target } => {
-                channel == ChannelRef::Channel(id) || target == id
-            }
-            ParamAddress::Effect { device, .. } => insert_ids.contains(&device),
+            _ if addr.as_voice().is_some_and(|(rid, _)| rid == id) => true,
+            ParamAddress::Out { rack, .. } => rack == RackRef::Rack(id),
+            ParamAddress::Send { rack, target } => rack == RackRef::Rack(id) || target == id,
+            ParamAddress::Effect { device, .. } => chain_ids.contains(&device),
+            ParamAddress::Lane { lane, .. } => lane_ids.contains(&lane),
             ParamAddress::Rack { .. }
             | ParamAddress::Zone { .. }
             | ParamAddress::Module { .. }
             | ParamAddress::Cable { .. }
             | ParamAddress::Macro { .. }
             | ParamAddress::Node { .. }
-            | ParamAddress::Lane { .. }
             | ParamAddress::Placement { .. }
             | ParamAddress::Song { .. }
             | ParamAddress::Section { .. } => false,
         }
+    }
+
+    pub(crate) fn rack_delete_summary(&self, id: Id) -> Result<(String, String)> {
+        let project = self.doc.project();
+        let rack = project.rack(id).context("Rack missing")?;
+        let chain_ids: Vec<Id> = rack.chain.iter().map(|d| d.id).collect();
+        let lane_ids: Vec<Id> = project
+            .lanes
+            .iter()
+            .filter(|l| l.rack == id)
+            .map(|l| l.id)
+            .collect();
+        let placement_count: usize = project
+            .lanes
+            .iter()
+            .filter(|l| l.rack == id)
+            .map(|l| project.placements_on(l))
+            .sum();
+        let child_outputs = project
+            .racks
+            .iter()
+            .filter(|r| r.id != id && r.out.output == RackRef::Rack(id))
+            .count();
+        let incoming_sends = project
+            .racks
+            .iter()
+            .filter(|r| r.id != id)
+            .flat_map(|r| r.out.sends.iter())
+            .filter(|s| s.target == id)
+            .count();
+        let duck_count = project
+            .ducks
+            .iter()
+            .filter(|d| d.target == RackRef::Rack(id) || lane_ids.contains(&d.source_lane))
+            .count();
+        let mod_count = project
+            .modulations
+            .iter()
+            .filter(|m| Self::param_targets_rack(m.target, id, &chain_ids, &lane_ids))
+            .count();
+        let macro_count: usize = project
+            .macros
+            .iter()
+            .flat_map(|m| &m.bindings)
+            .filter(|b| Self::param_targets_rack(b.target, id, &chain_ids, &lane_ids))
+            .count();
+
+        let mut deps = Vec::new();
+        if !lane_ids.is_empty() {
+            deps.push(format!(
+                "{} lane{}",
+                lane_ids.len(),
+                if lane_ids.len() == 1 { "" } else { "s" }
+            ));
+        }
+        if placement_count > 0 {
+            deps.push(format!(
+                "{placement_count} placement{}",
+                if placement_count == 1 { "" } else { "s" }
+            ));
+        }
+        if child_outputs > 0 {
+            deps.push(format!(
+                "{child_outputs} routed output{}",
+                if child_outputs == 1 { "" } else { "s" }
+            ));
+        }
+        if incoming_sends > 0 {
+            deps.push(format!(
+                "{incoming_sends} incoming send{}",
+                if incoming_sends == 1 { "" } else { "s" }
+            ));
+        }
+        if !chain_ids.is_empty() {
+            deps.push(format!(
+                "{} effect{}",
+                chain_ids.len(),
+                if chain_ids.len() == 1 { "" } else { "s" }
+            ));
+        }
+        if duck_count > 0 {
+            deps.push(format!(
+                "{duck_count} duck{}",
+                if duck_count == 1 { "" } else { "s" }
+            ));
+        }
+        if mod_count > 0 {
+            deps.push(format!(
+                "{mod_count} modulation{}",
+                if mod_count == 1 { "" } else { "s" }
+            ));
+        }
+        if macro_count > 0 {
+            deps.push(format!(
+                "{macro_count} macro binding{}",
+                if macro_count == 1 { "" } else { "s" }
+            ));
+        }
+        let role_label = rack.role.label();
+        let detail = if deps.is_empty() {
+            format!(
+                "Delete {role_label} Rack '{}'?\nNo dependent lanes or routing · undoable with u.",
+                rack.name
+            )
+        } else {
+            format!(
+                "Delete {role_label} Rack '{}'?\nAlso cleans up/reroutes {} · undoable with u.",
+                rack.name,
+                deps.join(", ")
+            )
+        };
+        Ok((rack.name.clone(), detail))
     }
 
     pub(super) fn apply_set_filter_env_source(
@@ -421,56 +452,46 @@ impl App {
         Ok(out)
     }
 
-    pub(crate) fn request_delete_channel(&mut self, id: Id) -> Result<Outcome> {
-        let (name, _, deps) = self.channel_delete_preflight(id)?;
-        if deps > 0 {
-            self.open_confirm_overlay(ConfirmAction::DeleteChannel(id));
-            self.status = format!(
-                "Delete channel '{name}' ({deps} dependent{} will be cleaned up/rerouted)? y confirm · Esc cancel",
-                if deps == 1 { "" } else { "s" }
-            );
-            Ok(Outcome::default())
-        } else {
-            self.delete_channel_safe(id)
-        }
+    pub(crate) fn request_delete_rack(&mut self, id: Id) -> Result<Outcome> {
+        let (name, detail) = self.rack_delete_summary(id)?;
+        let single_line = detail.replace('\n', " · ");
+        self.open_confirm_overlay(ConfirmAction::DeleteRack(id));
+        self.status = format!("{single_line} · y/Enter confirm · Esc cancel ({name})");
+        Ok(Outcome::default())
     }
 
-    pub(crate) fn delete_channel_safe(&mut self, id: Id) -> Result<Outcome> {
-        let (ch_name, fallback_audio, _) = self.channel_delete_preflight(id)?;
+    pub(crate) fn delete_rack_safe(&mut self, id: Id) -> Result<Outcome> {
         let project = self.doc.project();
-        let ch = project.channel(id).context("Channel missing")?;
-        let insert_ids: Vec<Id> = ch.inserts.iter().map(|d| d.id).collect();
+        let rack = project.rack(id).context("Rack missing")?;
+        let rack_name = rack.name.clone();
+        let was_voice = rack.role == RackRole::Voice;
+        let chain_ids: Vec<Id> = rack.chain.iter().map(|d| d.id).collect();
+        let lane_ids: Vec<Id> = project
+            .lanes
+            .iter()
+            .filter(|l| l.rack == id)
+            .map(|l| l.id)
+            .collect();
         let mut edits = Vec::new();
         let mut rerouted = 0usize;
 
-        if let Some(fallback) = fallback_audio {
-            for inst in &project.instruments {
-                if inst.channel == id {
-                    edits.push(Edit::UpdateInstrumentMeta {
-                        id: inst.id,
-                        name: None,
-                        channel: Some(fallback),
-                    });
-                    rerouted += 1;
-                }
-            }
-        }
-        for other in &project.mixer.channels {
+        for other in &project.racks {
             if other.id == id {
                 continue;
             }
-            let routes_here = other.output == ChannelRef::Channel(id);
-            let sends_here = other.sends.iter().any(|s| s.target == id);
+            let routes_here = other.out.output == RackRef::Rack(id);
+            let sends_here = other.out.sends.iter().any(|s| s.target == id);
             if routes_here || sends_here {
                 if routes_here {
                     rerouted += 1;
                 }
-                edits.push(Edit::UpdateChannelMeta {
+                edits.push(Edit::UpdateRackMeta {
                     id: other.id,
                     name: None,
-                    output: routes_here.then_some(ChannelRef::Master),
+                    output: routes_here.then_some(RackRef::Master),
                     sends: sends_here.then(|| {
                         other
+                            .out
                             .sends
                             .iter()
                             .filter(|s| s.target != id)
@@ -480,38 +501,70 @@ impl App {
                 });
             }
         }
+        for d in &project.ducks {
+            if d.target == RackRef::Rack(id) || lane_ids.contains(&d.source_lane) {
+                edits.push(Edit::RemoveDuck { id: d.id });
+            }
+        }
+        for &lane_id in &lane_ids {
+            edits.push(Edit::RemoveLane { id: lane_id });
+        }
         for m in &project.modulations {
-            if Self::param_targets_channel(m.target, id, &insert_ids) {
+            if Self::param_targets_rack(m.target, id, &chain_ids, &lane_ids) {
                 edits.push(Edit::RemoveModulation { id: m.id });
             }
         }
         push_clear_pinned_values(
             project,
-            |addr| Self::param_targets_channel(addr, id, &insert_ids),
+            |addr| Self::param_targets_rack(addr, id, &chain_ids, &lane_ids),
             &mut edits,
         );
-        for d in &project.ducks {
-            if d.target == ChannelRef::Channel(id) {
-                edits.push(Edit::RemoveDuck { id: d.id });
-            }
-        }
-        edits.push(Edit::RemoveChannel { id });
+        edits.push(Edit::RemoveRack { id });
 
-        let label = if rerouted > 0 {
-            format!("Deleted channel '{ch_name}' ({rerouted} rerouted)")
+        let label = if !lane_ids.is_empty() {
+            format!(
+                "Deleted Rack '{rack_name}' ({} lane{} removed) · Cmd/Ctrl+Z undoes",
+                lane_ids.len(),
+                if lane_ids.len() == 1 { "" } else { "s" }
+            )
+        } else if rerouted > 0 {
+            format!("Deleted Rack '{rack_name}' ({rerouted} rerouted)")
         } else {
-            format!("Deleted channel '{ch_name}'")
+            format!("Deleted Rack '{rack_name}' · Cmd/Ctrl+Z undoes")
         };
+
+        let was_viewing_deleted = self.detail == Detail::Rack(RackRef::Rack(id))
+            || matches!(self.detail, Detail::Lane(lid) if lane_ids.contains(&lid))
+            || matches!(self.detail, Detail::Effect(dev) if chain_ids.contains(&dev));
+
         let out = self.commit(edits, label)?;
-        if self.selected_channel == ChannelRef::Channel(id) {
-            self.selected_channel = ChannelRef::Master;
-        }
-        if self.detail == Detail::Channel(ChannelRef::Channel(id))
-            || matches!(self.detail, Detail::Effect(dev) if insert_ids.contains(&dev))
+        if self
+            .selected_lane
+            .is_some_and(|lid| lane_ids.contains(&lid))
         {
-            self.detail = Detail::Channel(ChannelRef::Master);
-            self.control_cursor = 0;
+            self.selected_lane = self.doc.project().lanes.first().map(|l| l.id);
         }
+        let next_rack = if was_voice {
+            self.doc
+                .project()
+                .voice_racks()
+                .next()
+                .map_or(RackRef::Master, |r| RackRef::Rack(r.id))
+        } else {
+            RackRef::Master
+        };
+        if self.selected_rack == RackRef::Rack(id) {
+            self.selected_rack = next_rack;
+        }
+        if was_viewing_deleted {
+            self.rack_ui.zone_cursor = 0;
+            self.rack_ui.panel_slot = 0;
+            self.rack_ui.patchbay_cable_id = None;
+            self.control_cursor = 0;
+            self.selected_rack = next_rack;
+            self.show_detail(Detail::Rack(next_rack));
+        }
+        self.normalize_focus();
         Ok(out)
     }
 }

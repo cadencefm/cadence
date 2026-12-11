@@ -12,7 +12,7 @@ use cadence_app::{
     KeyModifiers, MemoryHostIo, PointerOp, RackTab,
 };
 use cadence_core::material::{Edit, NodeBody, Project};
-use cadence_core::mixer::{ChannelRef, EffectKind, EffectParam};
+use cadence_core::mixer::{EffectKind, EffectParam, OutParam, RackRef};
 use cadence_core::music::{NoteEvent, StepChange};
 use cadence_core::params::ParamAddress;
 use cadence_core::presets::PresetCatalog;
@@ -164,18 +164,18 @@ fn unified_edge_and_page_navigation_across_graph_take_macros_song_props_and_over
     assert_eq!(app.takes().bar_scroll_offset, Some(4));
 
     // 3. Macros deck: pointer macro/binding selection & wheel scrolling pan `macro_binding_scroll` without clearing selection!
-    let lead_ch = app.project().mixer.channels[0].id;
-    let saw_id = app.project().instruments[0].id;
-    let addr0 = ParamAddress::Channel {
-        channel: ChannelRef::Channel(lead_ch),
-        param: cadence_core::mixer::ChannelParam::Gain,
+    let saw_id = app.project().voice_racks().next().unwrap().id;
+    let saw_ref = RackRef::Rack(saw_id);
+    let addr0 = ParamAddress::Out {
+        rack: saw_ref,
+        param: OutParam::Gain,
     };
-    let addr1 = ParamAddress::Channel {
-        channel: ChannelRef::Channel(lead_ch),
-        param: cadence_core::mixer::ChannelParam::Pan,
+    let addr1 = ParamAddress::Out {
+        rack: saw_ref,
+        param: OutParam::Pan,
     };
     let addr2 = ParamAddress::Rack {
-        instrument: saw_id,
+        rack: saw_id,
         param: cadence_core::rack::RackParam::Gain,
     };
     for addr in [addr0, addr1, addr2] {
@@ -376,10 +376,7 @@ fn palette_discard_take_and_bounce_and_x_confirm_guards_on_section_and_effect() 
     // 4. `X` on Detail::Effect opens Confirm overlay reporting dependent mod/macro counts!
     let delay_id = app
         .project()
-        .mixer
-        .channels
-        .iter()
-        .flat_map(|c| c.inserts.iter())
+        .all_effects()
         .find(|d| matches!(d.kind, EffectKind::Delay(_)))
         .expect("Delay insert")
         .id;
@@ -496,11 +493,11 @@ fn space_play_pause_placement_value_input_and_groove_browser_save() {
     )
     .unwrap();
     app.apply(Action::AddEffect {
-        channel: ChannelRef::Master,
+        rack: RackRef::Master,
         kind: "filter".into(),
     })
     .unwrap();
-    let filter_id = app.project().mixer.master.inserts.last().unwrap().id;
+    let filter_id = app.project().master.chain.last().unwrap().id;
     app.open_effect(filter_id).unwrap();
     let orig_groove = match app.effect(filter_id).unwrap().1.kind {
         EffectKind::Filter(fp) => fp.env_pattern,
@@ -578,10 +575,7 @@ fn rhythm_staging_links_nonliteral_filehub_hints_and_help_rename_coverage() {
     // 3. Modeless rotary/exact/reset and Q bind pie cues on Detail::Effect, Detail::Lane, and Rack Panel/Patchbay/Zones.
     let delay_id = app
         .project()
-        .mixer
-        .channels
-        .iter()
-        .flat_map(|c| c.inserts.iter())
+        .all_effects()
         .find(|d| matches!(d.kind, EffectKind::Delay(_)))
         .unwrap()
         .id;
@@ -600,8 +594,8 @@ fn rhythm_staging_links_nonliteral_filehub_hints_and_help_rename_coverage() {
         .iter()
         .any(|(k, d)| k.contains('Q') && d.contains("pie")));
 
-    let saw_id = app.project().instruments[0].id;
-    app.open_instrument(saw_id).unwrap();
+    let saw_id = app.project().voice_racks().next().unwrap().id;
+    app.open_rack(RackRef::Rack(saw_id)).unwrap();
     for tab in [RackTab::Panel, RackTab::Patchbay, RackTab::Zones] {
         app.rack_ui_mut().tab = tab;
         let h = app.hints();
@@ -823,14 +817,14 @@ fn save_as_updates_asset_base_relativizes_preset_and_keeps_memory_samples_hermet
     .unwrap();
     io.insert_file(&sample_path, wav_bytes);
 
-    let inst_id = app.project().instruments[0].id;
-    let mut rack = cadence_core::rack::RackPatch::default_sampler();
-    for (_, _, smp) in rack.sampler_modules_mut() {
+    let rack_id = app.project().voice_racks().next().unwrap().id;
+    let mut voice = cadence_core::rack::RackPatch::default_sampler();
+    for (_, _, smp) in voice.sampler_modules_mut() {
         smp.path = Some("./samples/kick.wav".into());
     }
-    rack.validate().unwrap();
+    voice.validate().unwrap();
     app.apply(Action::Edit {
-        edit: Edit::UpdateRackPatch { id: inst_id, rack },
+        edit: Edit::UpdateRackVoice { id: rack_id, voice },
     })
     .unwrap();
 
@@ -849,9 +843,8 @@ fn save_as_updates_asset_base_relativizes_preset_and_keeps_memory_samples_hermet
     );
     assert!(!app.dirty());
     let in_mem_path = app
-        .instrument(inst_id)
+        .voice_patch(rack_id)
         .unwrap()
-        .rack
         .sampler_modules()
         .next()
         .and_then(|(_, _, _, s)| s.path.as_deref())
@@ -861,7 +854,7 @@ fn save_as_updates_asset_base_relativizes_preset_and_keeps_memory_samples_hermet
     // Save Preset into a sibling presets directory relativizes sample paths against preset parent.
     let preset_path = PathBuf::from("/virtual/presets/kick.preset.json");
     app.apply(Action::SavePreset {
-        instrument: inst_id,
+        rack: rack_id,
         path: preset_path.clone(),
     })
     .unwrap();
@@ -897,16 +890,16 @@ fn controller_lifecycle_guards_song_props_live_ride_and_modal_modifier_isolation
 
     let (mut app, _) = memory_app(Project::demo());
 
-    // 1. Delete Instrument updates layout cleanly via show_detail (no dead shadow writes).
-    let inst0 = app.project().instruments[0].id;
-    let inst1 = app.project().instruments[1].id;
-    app.open_instrument(inst0).unwrap();
-    assert_eq!(app.detail(), Detail::Instrument(inst0));
+    // 1. Delete Rack updates layout cleanly via show_detail (no dead shadow writes).
+    let rack0 = app.project().racks[0].id;
+    let rack1 = app.project().racks[1].id;
+    app.open_rack(RackRef::Rack(rack0)).unwrap();
+    assert_eq!(app.detail(), Detail::Rack(RackRef::Rack(rack0)));
     app.press_keys(["X", "y"]).unwrap();
     assert_eq!(
         app.detail(),
-        Detail::Instrument(inst1),
-        "deleting active instrument must switch layout deck to next surviving instrument"
+        Detail::Rack(RackRef::Rack(rack1)),
+        "deleting active rack must switch layout deck to next surviving rack"
     );
 
     // 2. SongProperties Tempo rides live when modulated instead of writing an unheard constant.
@@ -1027,12 +1020,12 @@ fn midi_learn_escape_cancels_with_oled_feedback_in_studio() {
     )));
 
     // 2. Parameter Bind Radial (`PointerOp::OpenRadial` -> `t`): Esc cancels armed MIDI Learn cleanly in Studio.
-    let ch0 = ChannelRef::Channel(app.project().mixer.channels[0].id);
+    let rack0 = RackRef::Rack(app.project().racks[0].id);
     app.apply_pointer_op(PointerOp::OpenRadial {
         target: cadence_app::RadialTarget::FocusedParam {
-            address: ParamAddress::Channel {
-                channel: ch0,
-                param: cadence_core::mixer::ChannelParam::Gain,
+            address: ParamAddress::Out {
+                rack: rack0,
+                param: OutParam::Gain,
             },
         },
         anchor_x: 120.0,
@@ -1060,34 +1053,34 @@ fn zone_load_preset_prunes_dangling_panel_pins_and_pad_kit_add_zone_preserves_bo
 
     // 1. Loading a preset into a zone prunes panel_pins that pointed to replaced modules.
     let (mut app, _io) = memory_app(Project::demo());
-    let inst_id = app.project().instruments[0].id;
-    let rack = &app.instrument(inst_id).unwrap().rack;
-    let old_module_id = rack.zones[0]
+    let rack_id = app.project().voice_racks().next().unwrap().id;
+    let patch = app.voice_patch(rack_id).unwrap();
+    let old_module_id = patch.zones[0]
         .modules
         .iter()
         .find(|m| matches!(m.kind, ModuleKind::Filter(_)))
-        .expect("demo instrument has Filter module")
+        .expect("demo voice rack has Filter module")
         .id;
     assert!(
-        rack.panel_pins.iter().any(|p| matches!(
+        patch.panel_pins.iter().any(|p| matches!(
             p.target,
             InstrumentParam::Module { module, .. } if module == old_module_id
         )),
-        "demo instrument starts with a panel pin targeting its Filter module"
+        "demo voice rack starts with a panel pin targeting its Filter module"
     );
-    app.open_instrument(inst_id).unwrap();
+    app.open_rack(RackRef::Rack(rack_id)).unwrap();
     app.apply(Action::ZoneLoadPreset {
-        instrument: Some(inst_id),
+        rack: Some(rack_id),
         preset: "blank".into(),
     })
     .unwrap();
-    let updated_rack = &app.instrument(inst_id).unwrap().rack;
+    let updated_patch = app.voice_patch(rack_id).unwrap();
     assert!(
-        updated_rack.validate().is_ok(),
+        updated_patch.validate().is_ok(),
         "rack must remain valid after loading zone preset"
     );
     assert!(
-        !updated_rack.panel_pins.iter().any(|p| matches!(
+        !updated_patch.panel_pins.iter().any(|p| matches!(
             p.target,
             InstrumentParam::Module { module, .. } if module == old_module_id
         )),
@@ -1108,20 +1101,20 @@ fn zone_load_preset_prunes_dangling_panel_pins_and_pad_kit_add_zone_preserves_bo
     std::fs::write(&wav_path, wav).unwrap();
 
     let mut kit_app = App::new(Project::demo(), tmp.path().join("kit.json")).unwrap();
-    let kit_inst = kit_app.project().instruments[0].id;
-    let kit_rack = RackPatch {
+    let kit_rack_id = kit_app.project().voice_racks().next().unwrap().id;
+    let kit_voice = RackPatch {
         zones: vec![RackZone::sample_pad(1, "Kick", 36, "WideInst_C4.wav")],
         ..Default::default()
     };
     kit_app
         .apply(Action::Edit {
-            edit: Edit::UpdateRackPatch {
-                id: kit_inst,
-                rack: kit_rack,
+            edit: Edit::UpdateRackVoice {
+                id: kit_rack_id,
+                voice: kit_voice,
             },
         })
         .unwrap();
-    kit_app.open_instrument(kit_inst).unwrap();
+    kit_app.open_rack(RackRef::Rack(kit_rack_id)).unwrap();
     // Switch Panel -> Zones (`V → r`), open Add Zone (`c`), pick "Sample from library…" (`4`).
     kit_app.press_keys(["v", "r", "c", "4"]).unwrap();
     assert_eq!(kit_app.mode_name(), "SAMPLES");
@@ -1134,7 +1127,7 @@ fn zone_load_preset_prunes_dangling_panel_pins_and_pad_kit_add_zone_preserves_bo
         let _ = kit_app.poll_browser_updates();
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
-    let final_zones = &kit_app.instrument(kit_inst).unwrap().rack.zones;
+    let final_zones = &kit_app.voice_patch(kit_rack_id).unwrap().zones;
     assert_eq!(final_zones.len(), 2, "pad kit should now have 2 zones");
     let pad = &final_zones[1];
     assert_eq!(pad.low_midi, 37);

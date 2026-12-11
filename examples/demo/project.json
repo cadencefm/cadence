@@ -44,7 +44,7 @@
       }
     },
     {
-      "id": 44,
+      "id": 35,
       "name": "Harmony",
       "body": {
         "type": "values",
@@ -72,7 +72,7 @@
       }
     },
     {
-      "id": 45,
+      "id": 36,
       "name": "Chord Cell",
       "body": {
         "type": "notes",
@@ -81,25 +81,21 @@
           {
             "step": 0,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.7,
             "gate": 14.8,
             "chord": [
               {
                 "degree": 3,
-                "accidental": 0,
                 "velocity": 0.7,
                 "gate": 14.8
               },
               {
                 "degree": 5,
-                "accidental": 0,
                 "velocity": 0.7,
                 "gate": 14.8
               },
               {
                 "degree": 8,
-                "accidental": 0,
                 "velocity": 0.7,
                 "gate": 14.8
               }
@@ -109,21 +105,21 @@
       }
     },
     {
-      "id": 46,
+      "id": 37,
       "name": "Pad Chords",
       "body": {
         "type": "apply",
         "op": {
           "op": "follow"
         },
-        "main": 45,
+        "main": 36,
         "side": [
-          44
+          35
         ]
       }
     },
     {
-      "id": 47,
+      "id": 38,
       "name": "Lush Pad",
       "body": {
         "type": "apply",
@@ -131,11 +127,11 @@
           "op": "velocity",
           "scale": 0.54
         },
-        "main": 46
+        "main": 37
       }
     },
     {
-      "id": 48,
+      "id": 39,
       "body": {
         "type": "notes",
         "length_steps": 16,
@@ -143,25 +139,21 @@
           {
             "step": 0,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.94,
             "gate": 2.9,
             "chord": [
               {
                 "degree": 3,
-                "accidental": 0,
                 "velocity": 0.94,
                 "gate": 2.9
               },
               {
                 "degree": 5,
-                "accidental": 0,
                 "velocity": 0.94,
                 "gate": 2.9
               },
               {
                 "degree": 8,
-                "accidental": 0,
                 "velocity": 0.94,
                 "gate": 2.9
               }
@@ -170,25 +162,21 @@
           {
             "step": 1,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.94,
             "gate": 2.9,
             "chord": [
               {
                 "degree": 3,
-                "accidental": 0,
                 "velocity": 0.94,
                 "gate": 2.9
               },
               {
                 "degree": 5,
-                "accidental": 0,
                 "velocity": 0.94,
                 "gate": 2.9
               },
               {
                 "degree": 8,
-                "accidental": 0,
                 "velocity": 0.94,
                 "gate": 2.9
               }
@@ -197,25 +185,21 @@
           {
             "step": 2,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.94,
             "gate": 2.9,
             "chord": [
               {
                 "degree": 3,
-                "accidental": 0,
                 "velocity": 0.94,
                 "gate": 2.9
               },
               {
                 "degree": 5,
-                "accidental": 0,
                 "velocity": 0.94,
                 "gate": 2.9
               },
               {
                 "degree": 8,
-                "accidental": 0,
                 "velocity": 0.94,
                 "gate": 2.9
               }
@@ -224,25 +208,21 @@
           {
             "step": 3,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.94,
             "gate": 2.9,
             "chord": [
               {
                 "degree": 3,
-                "accidental": 0,
                 "velocity": 0.94,
                 "gate": 2.9
               },
               {
                 "degree": 5,
-                "accidental": 0,
                 "velocity": 0.94,
                 "gate": 2.9
               },
               {
                 "degree": 8,
-                "accidental": 0,
                 "velocity": 0.94,
                 "gate": 2.9
               }
@@ -251,25 +231,21 @@
           {
             "step": 4,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.94,
             "gate": 2.9,
             "chord": [
               {
                 "degree": 3,
-                "accidental": 0,
                 "velocity": 0.94,
                 "gate": 2.9
               },
               {
                 "degree": 5,
-                "accidental": 0,
                 "velocity": 0.94,
                 "gate": 2.9
               },
               {
                 "degree": 8,
-                "accidental": 0,
                 "velocity": 0.94,
                 "gate": 2.9
               }
@@ -278,25 +254,21 @@
           {
             "step": 5,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.94,
             "gate": 2.9,
             "chord": [
               {
                 "degree": 3,
-                "accidental": 0,
                 "velocity": 0.94,
                 "gate": 2.9
               },
               {
                 "degree": 5,
-                "accidental": 0,
                 "velocity": 0.94,
                 "gate": 2.9
               },
               {
                 "degree": 8,
-                "accidental": 0,
                 "velocity": 0.94,
                 "gate": 2.9
               }
@@ -305,25 +277,21 @@
           {
             "step": 6,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.94,
             "gate": 2.9,
             "chord": [
               {
                 "degree": 3,
-                "accidental": 0,
                 "velocity": 0.94,
                 "gate": 2.9
               },
               {
                 "degree": 5,
-                "accidental": 0,
                 "velocity": 0.94,
                 "gate": 2.9
               },
               {
                 "degree": 8,
-                "accidental": 0,
                 "velocity": 0.94,
                 "gate": 2.9
               }
@@ -332,25 +300,21 @@
           {
             "step": 7,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.94,
             "gate": 2.9,
             "chord": [
               {
                 "degree": 3,
-                "accidental": 0,
                 "velocity": 0.94,
                 "gate": 2.9
               },
               {
                 "degree": 5,
-                "accidental": 0,
                 "velocity": 0.94,
                 "gate": 2.9
               },
               {
                 "degree": 8,
-                "accidental": 0,
                 "velocity": 0.94,
                 "gate": 2.9
               }
@@ -359,25 +323,21 @@
           {
             "step": 8,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.94,
             "gate": 2.9,
             "chord": [
               {
                 "degree": 3,
-                "accidental": 0,
                 "velocity": 0.94,
                 "gate": 2.9
               },
               {
                 "degree": 5,
-                "accidental": 0,
                 "velocity": 0.94,
                 "gate": 2.9
               },
               {
                 "degree": 8,
-                "accidental": 0,
                 "velocity": 0.94,
                 "gate": 2.9
               }
@@ -386,25 +346,21 @@
           {
             "step": 9,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.94,
             "gate": 2.9,
             "chord": [
               {
                 "degree": 3,
-                "accidental": 0,
                 "velocity": 0.94,
                 "gate": 2.9
               },
               {
                 "degree": 5,
-                "accidental": 0,
                 "velocity": 0.94,
                 "gate": 2.9
               },
               {
                 "degree": 8,
-                "accidental": 0,
                 "velocity": 0.94,
                 "gate": 2.9
               }
@@ -413,25 +369,21 @@
           {
             "step": 10,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.94,
             "gate": 2.9,
             "chord": [
               {
                 "degree": 3,
-                "accidental": 0,
                 "velocity": 0.94,
                 "gate": 2.9
               },
               {
                 "degree": 5,
-                "accidental": 0,
                 "velocity": 0.94,
                 "gate": 2.9
               },
               {
                 "degree": 8,
-                "accidental": 0,
                 "velocity": 0.94,
                 "gate": 2.9
               }
@@ -440,25 +392,21 @@
           {
             "step": 11,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.94,
             "gate": 2.9,
             "chord": [
               {
                 "degree": 3,
-                "accidental": 0,
                 "velocity": 0.94,
                 "gate": 2.9
               },
               {
                 "degree": 5,
-                "accidental": 0,
                 "velocity": 0.94,
                 "gate": 2.9
               },
               {
                 "degree": 8,
-                "accidental": 0,
                 "velocity": 0.94,
                 "gate": 2.9
               }
@@ -467,25 +415,21 @@
           {
             "step": 12,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.94,
             "gate": 2.9,
             "chord": [
               {
                 "degree": 3,
-                "accidental": 0,
                 "velocity": 0.94,
                 "gate": 2.9
               },
               {
                 "degree": 5,
-                "accidental": 0,
                 "velocity": 0.94,
                 "gate": 2.9
               },
               {
                 "degree": 8,
-                "accidental": 0,
                 "velocity": 0.94,
                 "gate": 2.9
               }
@@ -494,25 +438,21 @@
           {
             "step": 13,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.94,
             "gate": 2.9,
             "chord": [
               {
                 "degree": 3,
-                "accidental": 0,
                 "velocity": 0.94,
                 "gate": 2.9
               },
               {
                 "degree": 5,
-                "accidental": 0,
                 "velocity": 0.94,
                 "gate": 2.9
               },
               {
                 "degree": 8,
-                "accidental": 0,
                 "velocity": 0.94,
                 "gate": 2.9
               }
@@ -521,25 +461,21 @@
           {
             "step": 14,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.94,
             "gate": 2.9,
             "chord": [
               {
                 "degree": 3,
-                "accidental": 0,
                 "velocity": 0.94,
                 "gate": 2.9
               },
               {
                 "degree": 5,
-                "accidental": 0,
                 "velocity": 0.94,
                 "gate": 2.9
               },
               {
                 "degree": 8,
-                "accidental": 0,
                 "velocity": 0.94,
                 "gate": 2.9
               }
@@ -548,25 +484,21 @@
           {
             "step": 15,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.94,
             "gate": 2.9,
             "chord": [
               {
                 "degree": 3,
-                "accidental": 0,
                 "velocity": 0.94,
                 "gate": 2.9
               },
               {
                 "degree": 5,
-                "accidental": 0,
                 "velocity": 0.94,
                 "gate": 2.9
               },
               {
                 "degree": 8,
-                "accidental": 0,
                 "velocity": 0.94,
                 "gate": 2.9
               }
@@ -576,20 +508,20 @@
       }
     },
     {
-      "id": 49,
+      "id": 40,
       "body": {
         "type": "apply",
         "op": {
           "op": "follow"
         },
-        "main": 48,
+        "main": 39,
         "side": [
-          44
+          35
         ]
       }
     },
     {
-      "id": 50,
+      "id": 41,
       "body": {
         "type": "rhythm",
         "steps": [
@@ -613,21 +545,21 @@
       }
     },
     {
-      "id": 51,
+      "id": 42,
       "name": "Drop Stabs",
       "body": {
         "type": "apply",
         "op": {
           "op": "mask"
         },
-        "main": 49,
+        "main": 40,
         "side": [
-          50
+          41
         ]
       }
     },
     {
-      "id": 52,
+      "id": 43,
       "name": "Sparkle Arp",
       "body": {
         "type": "apply",
@@ -636,11 +568,11 @@
           "mode": "up_down",
           "rate": 1
         },
-        "main": 46
+        "main": 37
       }
     },
     {
-      "id": 53,
+      "id": 44,
       "name": "Arp Accent",
       "body": {
         "type": "values",
@@ -668,20 +600,20 @@
       }
     },
     {
-      "id": 54,
+      "id": 45,
       "body": {
         "type": "apply",
         "op": {
           "op": "shape"
         },
-        "main": 52,
+        "main": 43,
         "side": [
-          53
+          44
         ]
       }
     },
     {
-      "id": 55,
+      "id": 46,
       "name": "Arp Shimmer",
       "body": {
         "type": "apply",
@@ -689,11 +621,11 @@
           "op": "velocity",
           "scale": 0.8
         },
-        "main": 54
+        "main": 45
       }
     },
     {
-      "id": 56,
+      "id": 47,
       "name": "Arp 32nd Lift",
       "body": {
         "type": "apply",
@@ -701,11 +633,11 @@
           "op": "velocity",
           "scale": 0.86
         },
-        "main": 52
+        "main": 43
       }
     },
     {
-      "id": 57,
+      "id": 48,
       "name": "Afterglow Hook",
       "body": {
         "type": "notes",
@@ -714,161 +646,138 @@
           {
             "step": 0,
             "degree": 12,
-            "accidental": 0,
             "velocity": 0.92,
             "gate": 2.6
           },
           {
             "step": 3,
             "degree": 14,
-            "accidental": 0,
             "velocity": 0.88,
             "gate": 2.5
           },
           {
             "step": 6,
             "degree": 15,
-            "accidental": 0,
             "velocity": 0.96,
             "gate": 3.2
           },
           {
             "step": 10,
             "degree": 14,
-            "accidental": 0,
             "velocity": 0.82,
             "gate": 1.7
           },
           {
             "step": 12,
             "degree": 12,
-            "accidental": 0,
             "velocity": 0.86,
             "gate": 1.8
           },
           {
             "step": 14,
             "degree": 11,
-            "accidental": 0,
             "velocity": 0.8,
             "gate": 1.6
           },
           {
             "step": 16,
             "degree": 10,
-            "accidental": 0,
             "velocity": 0.9,
             "gate": 2.6
           },
           {
             "step": 19,
             "degree": 12,
-            "accidental": 0,
             "velocity": 0.88,
             "gate": 2.5
           },
           {
             "step": 22,
             "degree": 13,
-            "accidental": 0,
             "velocity": 0.92,
             "gate": 3.2
           },
           {
             "step": 26,
             "degree": 12,
-            "accidental": 0,
             "velocity": 0.84,
             "gate": 1.7
           },
           {
             "step": 28,
             "degree": 10,
-            "accidental": 0,
             "velocity": 0.82,
             "gate": 3.0
           },
           {
             "step": 32,
             "degree": 12,
-            "accidental": 0,
             "velocity": 0.92,
             "gate": 2.6
           },
           {
             "step": 35,
             "degree": 14,
-            "accidental": 0,
             "velocity": 0.9,
             "gate": 2.5
           },
           {
             "step": 38,
             "degree": 16,
-            "accidental": 0,
             "velocity": 1.0,
             "gate": 3.5
           },
           {
             "step": 42,
             "degree": 15,
-            "accidental": 0,
             "velocity": 0.88,
             "gate": 1.7
           },
           {
             "step": 44,
             "degree": 14,
-            "accidental": 0,
             "velocity": 0.86,
             "gate": 1.8
           },
           {
             "step": 46,
             "degree": 12,
-            "accidental": 0,
             "velocity": 0.84,
             "gate": 1.6
           },
           {
             "step": 48,
             "degree": 11,
-            "accidental": 0,
             "velocity": 0.9,
             "gate": 2.6
           },
           {
             "step": 51,
             "degree": 14,
-            "accidental": 0,
             "velocity": 0.92,
             "gate": 2.5
           },
           {
             "step": 54,
             "degree": 15,
-            "accidental": 0,
             "velocity": 0.96,
             "gate": 2.8
           },
           {
             "step": 58,
             "degree": 14,
-            "accidental": 0,
             "velocity": 0.86,
             "gate": 1.7
           },
           {
             "step": 60,
             "degree": 11,
-            "accidental": 0,
             "velocity": 0.82,
             "gate": 1.8
           },
           {
             "step": 62,
             "degree": 9,
-            "accidental": 0,
             "velocity": 0.78,
             "gate": 1.6
           }
@@ -876,7 +785,7 @@
       }
     },
     {
-      "id": 58,
+      "id": 49,
       "name": "Tease Mask",
       "body": {
         "type": "rhythm",
@@ -901,20 +810,20 @@
       }
     },
     {
-      "id": 59,
+      "id": 50,
       "body": {
         "type": "apply",
         "op": {
           "op": "mask"
         },
-        "main": 57,
+        "main": 48,
         "side": [
-          58
+          49
         ]
       }
     },
     {
-      "id": 60,
+      "id": 51,
       "name": "Hook Tease",
       "body": {
         "type": "apply",
@@ -922,46 +831,46 @@
           "op": "velocity",
           "scale": 0.6
         },
-        "main": 59
+        "main": 50
       }
     },
     {
-      "id": 61,
+      "id": 52,
       "body": {
         "type": "apply",
         "op": {
           "op": "transpose",
           "semitones": 12
         },
-        "main": 57
+        "main": 48
       }
     },
     {
-      "id": 62,
+      "id": 53,
       "body": {
         "type": "apply",
         "op": {
           "op": "velocity",
           "scale": 0.42
         },
-        "main": 61
+        "main": 52
       }
     },
     {
-      "id": 63,
+      "id": 54,
       "body": {
         "type": "apply",
         "op": {
           "op": "stack"
         },
-        "main": 57,
+        "main": 48,
         "side": [
-          62
+          53
         ]
       }
     },
     {
-      "id": 64,
+      "id": 55,
       "name": "Hook Climax",
       "body": {
         "type": "apply",
@@ -969,14 +878,14 @@
           "op": "every",
           "interval": 2
         },
-        "main": 57,
+        "main": 48,
         "side": [
-          63
+          54
         ]
       }
     },
     {
-      "id": 65,
+      "id": 56,
       "name": "Bell Shimmer",
       "body": {
         "type": "notes",
@@ -985,14 +894,12 @@
           {
             "step": 1,
             "degree": 12,
-            "accidental": 0,
             "velocity": 0.8,
             "gate": 0.85
           },
           {
             "step": 3,
             "degree": 14,
-            "accidental": 0,
             "velocity": 0.8,
             "gate": 0.425
           },
@@ -1000,14 +907,12 @@
             "step": 3,
             "offset": 0.5,
             "degree": 15,
-            "accidental": 0,
             "velocity": 0.8,
             "gate": 0.425
           },
           {
             "step": 6,
             "degree": 16,
-            "accidental": 0,
             "velocity": 0.8,
             "gate": 0.425
           },
@@ -1015,28 +920,24 @@
             "step": 6,
             "offset": 0.5,
             "degree": 15,
-            "accidental": 0,
             "velocity": 0.8,
             "gate": 0.425
           },
           {
             "step": 7,
             "degree": 14,
-            "accidental": 0,
             "velocity": 0.8,
             "gate": 0.85
           },
           {
             "step": 9,
             "degree": 12,
-            "accidental": 0,
             "velocity": 0.8,
             "gate": 0.85
           },
           {
             "step": 11,
             "degree": 11,
-            "accidental": 0,
             "velocity": 0.8,
             "gate": 0.425
           },
@@ -1044,14 +945,12 @@
             "step": 11,
             "offset": 0.5,
             "degree": 12,
-            "accidental": 0,
             "velocity": 0.8,
             "gate": 0.425
           },
           {
             "step": 12,
             "degree": 14,
-            "accidental": 0,
             "velocity": 0.8,
             "gate": 0.85,
             "retrigger": 2
@@ -1059,7 +958,6 @@
           {
             "step": 14,
             "degree": 15,
-            "accidental": 0,
             "velocity": 0.8,
             "gate": 0.425
           },
@@ -1067,7 +965,6 @@
             "step": 14,
             "offset": 0.5,
             "degree": 16,
-            "accidental": 0,
             "velocity": 0.8,
             "gate": 0.425
           }
@@ -1075,7 +972,7 @@
       }
     },
     {
-      "id": 66,
+      "id": 57,
       "body": {
         "type": "rhythm",
         "steps": [
@@ -1099,7 +996,7 @@
       }
     },
     {
-      "id": 67,
+      "id": 58,
       "body": {
         "type": "apply",
         "op": {
@@ -1108,14 +1005,14 @@
           "velocity": 0.9,
           "gate": 0.8
         },
-        "main": 44,
+        "main": 35,
         "side": [
-          66
+          57
         ]
       }
     },
     {
-      "id": 68,
+      "id": 59,
       "body": {
         "type": "apply",
         "op": {
@@ -1123,11 +1020,11 @@
           "low_midi": 36,
           "high_midi": 48
         },
-        "main": 67
+        "main": 58
       }
     },
     {
-      "id": 69,
+      "id": 60,
       "name": "Bass Bounce",
       "body": {
         "type": "values",
@@ -1151,21 +1048,21 @@
       }
     },
     {
-      "id": 70,
+      "id": 61,
       "name": "Rolling Bass",
       "body": {
         "type": "apply",
         "op": {
           "op": "shape"
         },
-        "main": 68,
+        "main": 59,
         "side": [
-          69
+          60
         ]
       }
     },
     {
-      "id": 71,
+      "id": 62,
       "body": {
         "type": "rhythm",
         "steps": [
@@ -1189,7 +1086,7 @@
       }
     },
     {
-      "id": 72,
+      "id": 63,
       "body": {
         "type": "apply",
         "op": {
@@ -1198,14 +1095,14 @@
           "velocity": 0.56,
           "gate": 11.0
         },
-        "main": 44,
+        "main": 35,
         "side": [
-          71
+          62
         ]
       }
     },
     {
-      "id": 73,
+      "id": 64,
       "body": {
         "type": "apply",
         "op": {
@@ -1213,11 +1110,11 @@
           "low_midi": 36,
           "high_midi": 48
         },
-        "main": 72
+        "main": 63
       }
     },
     {
-      "id": 74,
+      "id": 65,
       "name": "Warm Sub",
       "body": {
         "type": "apply",
@@ -1225,11 +1122,11 @@
           "op": "velocity",
           "scale": 0.44
         },
-        "main": 73
+        "main": 64
       }
     },
     {
-      "id": 75,
+      "id": 66,
       "name": "Kick 4x4",
       "body": {
         "type": "notes",
@@ -1263,7 +1160,7 @@
       }
     },
     {
-      "id": 76,
+      "id": 67,
       "body": {
         "type": "notes",
         "length_steps": 16,
@@ -1284,7 +1181,7 @@
       }
     },
     {
-      "id": 77,
+      "id": 68,
       "body": {
         "type": "notes",
         "length_steps": 16,
@@ -1341,23 +1238,23 @@
       }
     },
     {
-      "id": 79,
+      "id": 69,
       "name": "Kick Build",
       "body": {
         "type": "apply",
         "op": {
           "op": "concat"
         },
-        "main": 75,
+        "main": 66,
         "side": [
-          75,
-          77,
-          76
+          66,
+          68,
+          67
         ]
       }
     },
     {
-      "id": 80,
+      "id": 70,
       "body": {
         "type": "notes",
         "length_steps": 16,
@@ -1438,14 +1335,14 @@
       }
     },
     {
-      "id": 81,
+      "id": 71,
       "body": {
         "type": "apply",
         "op": {
           "op": "swing",
           "amount": 0.14
         },
-        "main": 80
+        "main": 70
       }
     },
     {
@@ -1458,11 +1355,11 @@
           "probability": 0.9,
           "seed": 42
         },
-        "main": 81
+        "main": 71
       }
     },
     {
-      "id": 82,
+      "id": 72,
       "name": "Offbeat Open Hat",
       "body": {
         "type": "notes",
@@ -1520,7 +1417,7 @@
       }
     },
     {
-      "id": 83,
+      "id": 73,
       "body": {
         "type": "notes",
         "length_steps": 16,
@@ -1547,7 +1444,7 @@
       }
     },
     {
-      "id": 84,
+      "id": 74,
       "name": "Swung Rim",
       "body": {
         "type": "apply",
@@ -1555,11 +1452,11 @@
           "op": "swing",
           "amount": 0.12
         },
-        "main": 83
+        "main": 73
       }
     },
     {
-      "id": 85,
+      "id": 75,
       "name": "Rim Pan Motion",
       "body": {
         "type": "values",
@@ -1583,7 +1480,7 @@
       }
     },
     {
-      "id": 86,
+      "id": 76,
       "name": "Drop Rim",
       "body": {
         "type": "apply",
@@ -1591,14 +1488,14 @@
           "op": "control",
           "target": "RS Pan"
         },
-        "main": 84,
+        "main": 74,
         "side": [
-          85
+          75
         ]
       }
     },
     {
-      "id": 87,
+      "id": 77,
       "name": "Backbeat Clap",
       "body": {
         "type": "notes",
@@ -1620,7 +1517,7 @@
       }
     },
     {
-      "id": 88,
+      "id": 79,
       "body": {
         "type": "notes",
         "length_steps": 16,
@@ -1661,7 +1558,7 @@
       }
     },
     {
-      "id": 89,
+      "id": 80,
       "body": {
         "type": "notes",
         "length_steps": 16,
@@ -1720,7 +1617,7 @@
       }
     },
     {
-      "id": 90,
+      "id": 81,
       "name": "Drop Kit Backbeat",
       "body": {
         "type": "apply",
@@ -1728,14 +1625,14 @@
           "op": "every",
           "interval": 4
         },
-        "main": 88,
+        "main": 79,
         "side": [
-          89
+          80
         ]
       }
     },
     {
-      "id": 91,
+      "id": 82,
       "name": "Drop Crash",
       "body": {
         "type": "notes",
@@ -1751,7 +1648,7 @@
       }
     },
     {
-      "id": 92,
+      "id": 83,
       "name": "Release Crash",
       "body": {
         "type": "notes",
@@ -1767,7 +1664,7 @@
       }
     },
     {
-      "id": 93,
+      "id": 84,
       "name": "Climax Ride",
       "body": {
         "type": "notes",
@@ -1825,7 +1722,7 @@
       }
     },
     {
-      "id": 94,
+      "id": 85,
       "body": {
         "type": "notes",
         "length_steps": 16,
@@ -1886,7 +1783,7 @@
       }
     },
     {
-      "id": 95,
+      "id": 86,
       "body": {
         "type": "notes",
         "length_steps": 16,
@@ -1971,7 +1868,7 @@
       }
     },
     {
-      "id": 96,
+      "id": 87,
       "body": {
         "type": "notes",
         "length_steps": 16,
@@ -2104,7 +2001,7 @@
       }
     },
     {
-      "id": 97,
+      "id": 88,
       "body": {
         "type": "notes",
         "length_steps": 4,
@@ -2144,7 +2041,7 @@
       }
     },
     {
-      "id": 98,
+      "id": 89,
       "body": {
         "type": "notes",
         "length_steps": 4,
@@ -2177,25 +2074,25 @@
       }
     },
     {
-      "id": 99,
+      "id": 90,
       "body": {
         "type": "apply",
         "op": {
           "op": "ratchet",
           "count": 2
         },
-        "main": 98
+        "main": 89
       }
     },
     {
-      "id": 100,
+      "id": 91,
       "body": {
         "type": "notes",
         "length_steps": 4
       }
     },
     {
-      "id": 101,
+      "id": 92,
       "body": {
         "type": "notes",
         "length_steps": 4,
@@ -2243,25 +2140,25 @@
       }
     },
     {
-      "id": 102,
+      "id": 93,
       "body": {
         "type": "apply",
         "op": {
           "op": "concat"
         },
-        "main": 94,
+        "main": 85,
         "side": [
-          95,
-          96,
-          97,
-          99,
-          100,
-          101
+          86,
+          87,
+          88,
+          90,
+          91,
+          92
         ]
       }
     },
     {
-      "id": 103,
+      "id": 94,
       "name": "Crescendo",
       "body": {
         "type": "values",
@@ -2305,20 +2202,20 @@
       }
     },
     {
-      "id": 104,
+      "id": 95,
       "body": {
         "type": "apply",
         "op": {
           "op": "shape"
         },
-        "main": 102,
+        "main": 93,
         "side": [
-          103
+          94
         ]
       }
     },
     {
-      "id": 105,
+      "id": 96,
       "name": "Snare Pitch Rise",
       "body": {
         "type": "values",
@@ -2354,7 +2251,7 @@
       }
     },
     {
-      "id": 106,
+      "id": 97,
       "name": "Snare Filter Rise",
       "body": {
         "type": "values",
@@ -2382,21 +2279,21 @@
       }
     },
     {
-      "id": 107,
+      "id": 98,
       "body": {
         "type": "apply",
         "op": {
           "op": "control",
           "target": "SD Pitch"
         },
-        "main": 104,
+        "main": 95,
         "side": [
-          105
+          96
         ]
       }
     },
     {
-      "id": 108,
+      "id": 99,
       "name": "EDM Snare Build",
       "body": {
         "type": "apply",
@@ -2404,14 +2301,14 @@
           "op": "control",
           "target": "SD Cutoff"
         },
-        "main": 107,
+        "main": 98,
         "side": [
-          106
+          97
         ]
       }
     },
     {
-      "id": 109,
+      "id": 100,
       "body": {
         "type": "euclidean",
         "pulses": 5,
@@ -2420,7 +2317,7 @@
       }
     },
     {
-      "id": 110,
+      "id": 101,
       "body": {
         "type": "seeded_values",
         "unit": "degrees",
@@ -2431,7 +2328,7 @@
       }
     },
     {
-      "id": 111,
+      "id": 102,
       "name": "Euclid Perc",
       "body": {
         "type": "apply",
@@ -2441,14 +2338,14 @@
           "velocity": 0.78,
           "gate": 0.65
         },
-        "main": 110,
+        "main": 101,
         "side": [
-          109
+          100
         ]
       }
     },
     {
-      "id": 112,
+      "id": 103,
       "name": "Build Riser",
       "body": {
         "type": "notes",
@@ -2457,14 +2354,12 @@
           {
             "step": 0,
             "degree": 8,
-            "accidental": 0,
             "velocity": 0.9,
             "gate": 64.0
           },
           {
             "step": 64,
             "degree": 8,
-            "accidental": 0,
             "velocity": 0.92,
             "gate": 55.0
           }
@@ -2472,7 +2367,7 @@
       }
     },
     {
-      "id": 113,
+      "id": 104,
       "name": "Drop Impact",
       "body": {
         "type": "notes",
@@ -2481,7 +2376,6 @@
           {
             "step": 0,
             "degree": 1,
-            "accidental": 0,
             "velocity": 0.96,
             "gate": 30.0
           }
@@ -2489,7 +2383,7 @@
       }
     },
     {
-      "id": 114,
+      "id": 105,
       "name": "Filter Lift Arc",
       "body": {
         "type": "values",
@@ -2585,7 +2479,7 @@
       }
     },
     {
-      "id": 115,
+      "id": 106,
       "name": "Drop Wash Arc",
       "body": {
         "type": "values",
@@ -2677,7 +2571,7 @@
       }
     },
     {
-      "id": 116,
+      "id": 107,
       "name": "Gate Pump Arc",
       "body": {
         "type": "values",
@@ -2721,7 +2615,7 @@
       }
     },
     {
-      "id": 117,
+      "id": 108,
       "name": "Sweep Cutoff Arc",
       "body": {
         "type": "values",
@@ -2821,7 +2715,7 @@
       }
     },
     {
-      "id": 118,
+      "id": 109,
       "name": "Sweep Pitch Arc",
       "body": {
         "type": "values",
@@ -2905,7 +2799,7 @@
       }
     },
     {
-      "id": 119,
+      "id": 110,
       "name": "Sweep Gain Arc",
       "body": {
         "type": "values",
@@ -3045,11 +2939,12 @@
       }
     }
   ],
-  "instruments": [
+  "racks": [
     {
-      "id": 35,
+      "id": 6,
       "name": "Club Kick",
-      "rack": {
+      "role": "voice",
+      "voice": {
         "zones": [
           {
             "id": 1,
@@ -3320,12 +3215,38 @@
           }
         ]
       },
-      "channel": 6
+      "chain": [
+        {
+          "id": 26,
+          "name": "Kick Sculpt",
+          "bypassed": false,
+          "kind": {
+            "type": "eq",
+            "patch": {
+              "hpf_hz": 32.0,
+              "low_db": 1.8,
+              "mid_db": -2.2,
+              "mid_hz": 280.0,
+              "mid_q": 1.3,
+              "high_db": 1.8
+            }
+          }
+        }
+      ],
+      "out": {
+        "gain": 0.88,
+        "pan": 0.0,
+        "output": {
+          "kind": "rack",
+          "id": 2
+        }
+      }
     },
     {
-      "id": 36,
+      "id": 7,
       "name": "EDM Kit",
-      "rack": {
+      "role": "voice",
+      "voice": {
         "kit_name": "EDM Kit",
         "zones": [
           {
@@ -4154,12 +4075,30 @@
           }
         ]
       },
-      "channel": 7
+      "out": {
+        "gain": 0.72,
+        "pan": 0.0,
+        "output": {
+          "kind": "rack",
+          "id": 2
+        },
+        "sends": [
+          {
+            "target": 5,
+            "amount": 0.14
+          },
+          {
+            "target": 4,
+            "amount": 0.08
+          }
+        ]
+      }
     },
     {
-      "id": 37,
+      "id": 8,
       "name": "Tech Perc",
-      "rack": {
+      "role": "voice",
+      "voice": {
         "zones": [
           {
             "id": 1,
@@ -4472,12 +4411,30 @@
           }
         ]
       },
-      "channel": 8
+      "out": {
+        "gain": 0.8,
+        "pan": -0.3,
+        "output": {
+          "kind": "rack",
+          "id": 2
+        },
+        "sends": [
+          {
+            "target": 4,
+            "amount": 0.3
+          },
+          {
+            "target": 5,
+            "amount": 0.18
+          }
+        ]
+      }
     },
     {
-      "id": 38,
+      "id": 9,
       "name": "Sub Drive",
-      "rack": {
+      "role": "voice",
+      "voice": {
         "zones": [
           {
             "id": 1,
@@ -4748,12 +4705,50 @@
           }
         ]
       },
-      "channel": 9
+      "chain": [
+        {
+          "id": 19,
+          "name": "Bass Drive",
+          "bypassed": false,
+          "kind": {
+            "type": "drive",
+            "patch": {
+              "mode": "tape",
+              "drive": 0.38,
+              "asymmetry": 0.0,
+              "tone_hz": 2400.0,
+              "output_db": 0.0,
+              "mix": 0.42
+            }
+          }
+        },
+        {
+          "id": 27,
+          "name": "Bass Sculpt",
+          "bypassed": false,
+          "kind": {
+            "type": "eq",
+            "patch": {
+              "hpf_hz": 32.0,
+              "low_db": 2.2,
+              "mid_db": -1.0,
+              "mid_hz": 340.0,
+              "mid_q": 1.0,
+              "high_db": 2.0
+            }
+          }
+        }
+      ],
+      "out": {
+        "gain": 0.58,
+        "pan": 0.0
+      }
     },
     {
-      "id": 39,
+      "id": 10,
       "name": "Supersaw",
-      "rack": {
+      "role": "voice",
+      "voice": {
         "zones": [
           {
             "id": 1,
@@ -5020,12 +5015,58 @@
           }
         ]
       },
-      "channel": 10
+      "chain": [
+        {
+          "id": 28,
+          "name": "Wide Chorus",
+          "bypassed": false,
+          "kind": {
+            "type": "chorus",
+            "patch": {
+              "rate_hz": 0.3,
+              "depth": 0.24,
+              "width": 1.0,
+              "mix": 0.16
+            }
+          }
+        },
+        {
+          "id": 29,
+          "name": "Chord Warmth",
+          "bypassed": false,
+          "kind": {
+            "type": "eq",
+            "patch": {
+              "hpf_hz": 210.0,
+              "low_db": -3.2,
+              "mid_db": -3.4,
+              "mid_hz": 2300.0,
+              "mid_q": 1.0,
+              "high_db": 2.0
+            }
+          }
+        }
+      ],
+      "out": {
+        "gain": 0.72,
+        "pan": 0.0,
+        "output": {
+          "kind": "rack",
+          "id": 3
+        },
+        "sends": [
+          {
+            "target": 5,
+            "amount": 0.28
+          }
+        ]
+      }
     },
     {
-      "id": 40,
+      "id": 11,
       "name": "Anthem Lead",
-      "rack": {
+      "role": "voice",
+      "voice": {
         "zones": [
           {
             "id": 1,
@@ -5352,12 +5393,48 @@
           }
         ]
       },
-      "channel": 11
+      "chain": [
+        {
+          "id": 30,
+          "name": "Lead Presence",
+          "bypassed": false,
+          "kind": {
+            "type": "eq",
+            "patch": {
+              "hpf_hz": 320.0,
+              "low_db": -3.2,
+              "mid_db": 0.8,
+              "mid_hz": 3400.0,
+              "mid_q": 1.0,
+              "high_db": 2.4
+            }
+          }
+        }
+      ],
+      "out": {
+        "gain": 0.8,
+        "pan": 0.0,
+        "output": {
+          "kind": "rack",
+          "id": 3
+        },
+        "sends": [
+          {
+            "target": 4,
+            "amount": 0.3
+          },
+          {
+            "target": 5,
+            "amount": 0.28
+          }
+        ]
+      }
     },
     {
-      "id": 41,
+      "id": 12,
       "name": "Glass Arp",
-      "rack": {
+      "role": "voice",
+      "voice": {
         "zones": [
           {
             "id": 1,
@@ -5662,12 +5739,30 @@
           }
         ]
       },
-      "channel": 12
+      "out": {
+        "gain": 0.82,
+        "pan": -0.36,
+        "output": {
+          "kind": "rack",
+          "id": 3
+        },
+        "sends": [
+          {
+            "target": 4,
+            "amount": 0.42
+          },
+          {
+            "target": 5,
+            "amount": 0.28
+          }
+        ]
+      }
     },
     {
-      "id": 42,
+      "id": 13,
       "name": "Shimmer Bell",
-      "rack": {
+      "role": "voice",
+      "voice": {
         "zones": [
           {
             "id": 1,
@@ -5972,12 +6067,30 @@
           }
         ]
       },
-      "channel": 13
+      "out": {
+        "gain": 0.84,
+        "pan": 0.38,
+        "output": {
+          "kind": "rack",
+          "id": 3
+        },
+        "sends": [
+          {
+            "target": 4,
+            "amount": 0.46
+          },
+          {
+            "target": 5,
+            "amount": 0.44
+          }
+        ]
+      }
     },
     {
-      "id": 43,
+      "id": 14,
       "name": "FX Sweep",
-      "rack": {
+      "role": "voice",
+      "voice": {
         "zones": [
           {
             "id": 1,
@@ -6198,47 +6311,340 @@
           }
         ]
       },
-      "channel": 14
+      "chain": [
+        {
+          "id": 31,
+          "name": "Sweep Sculpt",
+          "bypassed": false,
+          "kind": {
+            "type": "eq",
+            "patch": {
+              "hpf_hz": 180.0,
+              "low_db": -3.0,
+              "mid_db": -1.2,
+              "mid_hz": 1600.0,
+              "mid_q": 0.9,
+              "high_db": 2.0
+            }
+          }
+        }
+      ],
+      "out": {
+        "gain": 0.54,
+        "pan": 0.0,
+        "sends": [
+          {
+            "target": 5,
+            "amount": 0.5
+          },
+          {
+            "target": 4,
+            "amount": 0.28
+          }
+        ]
+      }
+    },
+    {
+      "id": 2,
+      "name": "Drums",
+      "role": "bus",
+      "chain": [
+        {
+          "id": 20,
+          "name": "Drum Glue",
+          "bypassed": false,
+          "kind": {
+            "type": "compressor",
+            "patch": {
+              "threshold_db": -12.0,
+              "ratio": 2.6,
+              "attack_ms": 26.0,
+              "release_ms": 60.0,
+              "makeup_db": 0.8,
+              "mix": 0.65
+            }
+          }
+        },
+        {
+          "id": 21,
+          "name": "Drum Tape",
+          "bypassed": false,
+          "kind": {
+            "type": "drive",
+            "patch": {
+              "mode": "tape",
+              "drive": 0.3,
+              "asymmetry": 0.0,
+              "tone_hz": 15000.0,
+              "output_db": 0.0,
+              "mix": 0.3
+            }
+          }
+        },
+        {
+          "id": 15,
+          "name": "Drum Punch",
+          "bypassed": false,
+          "kind": {
+            "type": "eq",
+            "patch": {
+              "hpf_hz": 30.0,
+              "low_db": 1.4,
+              "mid_db": -1.8,
+              "mid_hz": 360.0,
+              "mid_q": 1.2,
+              "high_db": 1.6
+            }
+          }
+        }
+      ],
+      "out": {
+        "gain": 0.76,
+        "pan": 0.0
+      }
+    },
+    {
+      "id": 3,
+      "name": "Music",
+      "role": "bus",
+      "chain": [
+        {
+          "id": 16,
+          "name": "Music Filter",
+          "bypassed": false,
+          "kind": {
+            "type": "filter",
+            "patch": {
+              "mode": "low_pass",
+              "cutoff_hz": 18000.0,
+              "resonance": 0.1,
+              "drive": 0.06,
+              "mix": 1.0,
+              "env_pattern": 8,
+              "env_node_id": 1,
+              "env_amount": 0.0,
+              "env_decay_ms": 165.0
+            }
+          }
+        },
+        {
+          "id": 22,
+          "name": "Music Glue",
+          "bypassed": false,
+          "kind": {
+            "type": "compressor",
+            "patch": {
+              "threshold_db": -14.0,
+              "ratio": 2.2,
+              "attack_ms": 16.0,
+              "release_ms": 80.0,
+              "makeup_db": 0.6,
+              "mix": 0.6
+            }
+          }
+        },
+        {
+          "id": 23,
+          "name": "Music Carve",
+          "bypassed": false,
+          "kind": {
+            "type": "eq",
+            "patch": {
+              "hpf_hz": 160.0,
+              "low_db": -2.2,
+              "mid_db": -1.6,
+              "mid_hz": 420.0,
+              "mid_q": 1.0,
+              "high_db": 1.4
+            }
+          }
+        }
+      ],
+      "out": {
+        "gain": 0.76,
+        "pan": 0.0
+      }
+    },
+    {
+      "id": 4,
+      "name": "Echo",
+      "role": "return",
+      "chain": [
+        {
+          "id": 17,
+          "name": "Dotted 8th",
+          "bypassed": false,
+          "kind": {
+            "type": "delay",
+            "patch": {
+              "mode": "ping_pong",
+              "steps": 3.0,
+              "feedback": 0.36,
+              "mix": 1.0
+            }
+          }
+        },
+        {
+          "id": 24,
+          "name": "Echo Sculpt",
+          "bypassed": false,
+          "kind": {
+            "type": "eq",
+            "patch": {
+              "hpf_hz": 450.0,
+              "low_db": -4.0,
+              "mid_db": -1.5,
+              "mid_hz": 1400.0,
+              "mid_q": 0.9,
+              "high_db": -0.4
+            }
+          }
+        }
+      ],
+      "out": {
+        "gain": 0.84,
+        "pan": 0.0
+      }
+    },
+    {
+      "id": 5,
+      "name": "Hall",
+      "role": "return",
+      "chain": [
+        {
+          "id": 18,
+          "name": "Sky Hall",
+          "bypassed": false,
+          "kind": {
+            "type": "reverb",
+            "patch": {
+              "size": 0.78,
+              "decay_seconds": 3.4,
+              "damping_hz": 5200.0,
+              "predelay_ms": 24.0,
+              "mix": 1.0,
+              "width": 0.96
+            }
+          }
+        },
+        {
+          "id": 25,
+          "name": "Hall Sculpt",
+          "bypassed": false,
+          "kind": {
+            "type": "eq",
+            "patch": {
+              "hpf_hz": 380.0,
+              "low_db": -5.0,
+              "mid_db": -2.0,
+              "mid_hz": 800.0,
+              "mid_q": 0.8,
+              "high_db": 1.8
+            }
+          }
+        }
+      ],
+      "out": {
+        "gain": 0.96,
+        "pan": 0.0
+      }
     }
   ],
+  "master": {
+    "id": 0,
+    "name": "Master",
+    "role": "master",
+    "chain": [
+      {
+        "id": 32,
+        "name": "Master Glue",
+        "bypassed": false,
+        "kind": {
+          "type": "compressor",
+          "patch": {
+            "threshold_db": -12.0,
+            "ratio": 1.8,
+            "attack_ms": 25.0,
+            "release_ms": 85.0,
+            "makeup_db": 0.6,
+            "mix": 0.65
+          }
+        }
+      },
+      {
+        "id": 33,
+        "name": "Master Air",
+        "bypassed": false,
+        "kind": {
+          "type": "eq",
+          "patch": {
+            "hpf_hz": 28.0,
+            "low_db": 0.6,
+            "mid_db": -0.4,
+            "mid_hz": 600.0,
+            "mid_q": 0.8,
+            "high_db": 1.0
+          }
+        }
+      },
+      {
+        "id": 34,
+        "name": "Master Limiter",
+        "bypassed": false,
+        "kind": {
+          "type": "limiter",
+          "patch": {
+            "ceiling_db": -0.8,
+            "input_drive_db": 2.2,
+            "release_ms": 45.0,
+            "mix": 1.0
+          }
+        }
+      }
+    ],
+    "out": {
+      "gain": 1.0,
+      "pan": 0.0
+    }
+  },
   "lanes": [
     {
-      "id": 120,
+      "id": 111,
       "name": "Lead",
-      "instrument": 40,
+      "rack": 11,
       "launch": [
         {
-          "node": 60,
+          "node": 51,
           "phase": "song"
         },
         {
-          "node": 57,
+          "node": 48,
           "phase": "song"
         },
         {
-          "node": 64,
+          "node": 55,
           "phase": "song"
         }
       ]
     },
     {
-      "id": 121,
+      "id": 112,
       "name": "Chords",
-      "instrument": 39,
+      "rack": 10,
       "launch": [
         {
-          "node": 47,
+          "node": 38,
           "phase": "song"
         },
         {
-          "node": 51,
+          "node": 42,
           "phase": "song"
         }
       ],
       "placements": [
         {
-          "id": 136,
-          "node": 47,
+          "id": 127,
+          "node": 38,
           "start_step": 0,
           "length_steps": 1008,
           "phase": "song"
@@ -6246,26 +6652,26 @@
       ]
     },
     {
-      "id": 122,
+      "id": 113,
       "name": "Arp",
-      "instrument": 41,
+      "rack": 12,
       "voice": {
         "transpose": 12
       },
       "launch": [
         {
-          "node": 55,
+          "node": 46,
           "phase": "song"
         },
         {
-          "node": 56,
+          "node": 47,
           "phase": "song"
         }
       ],
       "placements": [
         {
-          "id": 137,
-          "node": 55,
+          "id": 128,
+          "node": 46,
           "start_step": 64,
           "length_steps": 928,
           "phase": "song"
@@ -6273,104 +6679,104 @@
       ]
     },
     {
-      "id": 123,
+      "id": 114,
       "name": "Bell",
-      "instrument": 42,
+      "rack": 13,
       "voice": {
         "dynamics": 0.92
       },
       "launch": [
         {
-          "node": 65,
+          "node": 56,
           "phase": "song"
         }
       ]
     },
     {
-      "id": 124,
+      "id": 115,
       "name": "Bass",
-      "instrument": 38,
+      "rack": 9,
       "launch": [
         {
-          "node": 74,
+          "node": 65,
           "phase": "song"
         },
         {
-          "node": 70,
+          "node": 61,
           "phase": "song"
         }
       ]
     },
     {
-      "id": 125,
+      "id": 116,
       "name": "Kick",
-      "instrument": 35,
+      "rack": 6,
       "launch": [
         {
-          "node": 75,
+          "node": 66,
           "phase": "song"
         }
       ]
     },
     {
-      "id": 126,
+      "id": 117,
       "name": "Build Kick",
-      "instrument": 35,
+      "rack": 6,
       "voice": {
         "dynamics": 0.94
       },
       "launch": [
         {
-          "node": 79,
+          "node": 69,
           "phase": "restart"
         }
       ]
     },
     {
-      "id": 127,
+      "id": 118,
       "name": "Crash",
-      "instrument": 36,
+      "rack": 7,
       "launch": [
         {
-          "node": 91,
+          "node": 82,
           "phase": "restart"
         },
         {
-          "node": 92,
+          "node": 83,
           "phase": "restart"
         }
       ]
     },
     {
-      "id": 128,
+      "id": 119,
       "name": "Snare",
-      "instrument": 36,
+      "rack": 7,
       "launch": [
         {
-          "node": 90,
+          "node": 81,
           "phase": "song"
         },
         {
-          "node": 108,
+          "node": 99,
           "phase": "restart"
         }
       ]
     },
     {
-      "id": 129,
+      "id": 120,
       "name": "Clap",
-      "instrument": 36,
+      "rack": 7,
       "launch": [
         {
-          "node": 87,
+          "node": 77,
           "phase": "song"
         }
       ]
     },
     {
-      "id": 130,
+      "id": 121,
       "name": "Hats",
-      "instrument": 36,
+      "rack": 7,
       "launch": [
         {
           "node": 78,
@@ -6379,67 +6785,67 @@
       ]
     },
     {
-      "id": 131,
+      "id": 122,
       "name": "Open Hat",
-      "instrument": 36,
+      "rack": 7,
       "launch": [
         {
-          "node": 82,
+          "node": 72,
           "phase": "song"
         }
       ]
     },
     {
-      "id": 132,
+      "id": 123,
       "name": "Ride",
-      "instrument": 36,
-      "launch": [
-        {
-          "node": 93,
-          "phase": "song"
-        }
-      ]
-    },
-    {
-      "id": 133,
-      "name": "Rim",
-      "instrument": 36,
+      "rack": 7,
       "launch": [
         {
           "node": 84,
           "phase": "song"
+        }
+      ]
+    },
+    {
+      "id": 124,
+      "name": "Rim",
+      "rack": 7,
+      "launch": [
+        {
+          "node": 74,
+          "phase": "song"
         },
         {
-          "node": 86,
+          "node": 76,
           "phase": "song"
         }
       ]
     },
     {
-      "id": 134,
+      "id": 125,
       "name": "Perc",
-      "instrument": 37,
+      "rack": 8,
       "voice": {
         "dynamics": 0.94
       },
       "launch": [
         {
-          "node": 111,
+          "node": 102,
           "phase": "song"
         }
       ]
     },
     {
-      "id": 135,
+      "id": 126,
       "name": "FX Sweep",
-      "instrument": 43,
+      "rack": 14,
       "launch": [
         {
-          "node": 112,
+          "node": 103,
           "phase": "restart"
         },
         {
-          "node": 113,
+          "node": 104,
           "phase": "restart"
         }
       ]
@@ -6447,16 +6853,16 @@
   ],
   "sections": [
     {
-      "id": 138,
+      "id": 129,
       "name": "Intro",
       "length_steps": 128,
       "items": [
         {
           "kind": "play",
-          "lane": 124,
+          "lane": 115,
           "placement": {
-            "id": 144,
-            "node": 74,
+            "id": 135,
+            "node": 65,
             "start_step": 64,
             "length_steps": 64,
             "phase": "song",
@@ -6468,16 +6874,16 @@
       ]
     },
     {
-      "id": 139,
+      "id": 130,
       "name": "Hook Tease",
       "length_steps": 128,
       "items": [
         {
           "kind": "play",
-          "lane": 120,
+          "lane": 111,
           "placement": {
-            "id": 145,
-            "node": 60,
+            "id": 136,
+            "node": 51,
             "start_step": 0,
             "length_steps": 128,
             "phase": "song",
@@ -6488,10 +6894,10 @@
         },
         {
           "kind": "play",
-          "lane": 124,
+          "lane": 115,
           "placement": {
-            "id": 146,
-            "node": 70,
+            "id": 137,
+            "node": 61,
             "start_step": 0,
             "length_steps": 128,
             "phase": "song",
@@ -6505,10 +6911,10 @@
         },
         {
           "kind": "play",
-          "lane": 125,
+          "lane": 116,
           "placement": {
-            "id": 147,
-            "node": 75,
+            "id": 138,
+            "node": 66,
             "start_step": 0,
             "length_steps": 128,
             "phase": "song",
@@ -6519,9 +6925,9 @@
         },
         {
           "kind": "play",
-          "lane": 130,
+          "lane": 121,
           "placement": {
-            "id": 148,
+            "id": 139,
             "node": 78,
             "start_step": 0,
             "length_steps": 64,
@@ -6536,9 +6942,9 @@
         },
         {
           "kind": "play",
-          "lane": 130,
+          "lane": 121,
           "placement": {
-            "id": 149,
+            "id": 140,
             "node": 78,
             "start_step": 64,
             "length_steps": 64,
@@ -6553,10 +6959,10 @@
         },
         {
           "kind": "play",
-          "lane": 131,
+          "lane": 122,
           "placement": {
-            "id": 150,
-            "node": 82,
+            "id": 141,
+            "node": 72,
             "start_step": 0,
             "length_steps": 64,
             "phase": "song",
@@ -6570,10 +6976,10 @@
         },
         {
           "kind": "play",
-          "lane": 131,
+          "lane": 122,
           "placement": {
-            "id": 151,
-            "node": 82,
+            "id": 142,
+            "node": 72,
             "start_step": 64,
             "length_steps": 64,
             "phase": "song",
@@ -6587,10 +6993,10 @@
         },
         {
           "kind": "play",
-          "lane": 133,
+          "lane": 124,
           "placement": {
-            "id": 152,
-            "node": 84,
+            "id": 143,
+            "node": 74,
             "start_step": 0,
             "length_steps": 64,
             "phase": "song",
@@ -6604,10 +7010,10 @@
         },
         {
           "kind": "play",
-          "lane": 133,
+          "lane": 124,
           "placement": {
-            "id": 153,
-            "node": 84,
+            "id": 144,
+            "node": 74,
             "start_step": 64,
             "length_steps": 64,
             "phase": "song",
@@ -6621,10 +7027,10 @@
         },
         {
           "kind": "play",
-          "lane": 129,
+          "lane": 120,
           "placement": {
-            "id": 154,
-            "node": 87,
+            "id": 145,
+            "node": 77,
             "start_step": 64,
             "length_steps": 64,
             "phase": "song",
@@ -6639,16 +7045,16 @@
       ]
     },
     {
-      "id": 140,
+      "id": 131,
       "name": "Build",
       "length_steps": 128,
       "items": [
         {
           "kind": "play",
-          "lane": 120,
+          "lane": 111,
           "placement": {
-            "id": 155,
-            "node": 60,
+            "id": 146,
+            "node": 51,
             "start_step": 0,
             "length_steps": 120,
             "phase": "song",
@@ -6659,24 +7065,24 @@
         },
         {
           "kind": "silence",
-          "id": 156,
-          "lane": 121,
+          "id": 147,
+          "lane": 112,
           "start_step": 120,
           "length_steps": 8
         },
         {
           "kind": "silence",
-          "id": 157,
-          "lane": 122,
+          "id": 148,
+          "lane": 113,
           "start_step": 120,
           "length_steps": 8
         },
         {
           "kind": "play",
-          "lane": 124,
+          "lane": 115,
           "placement": {
-            "id": 158,
-            "node": 74,
+            "id": 149,
+            "node": 65,
             "start_step": 0,
             "length_steps": 64,
             "phase": "song",
@@ -6687,10 +7093,10 @@
         },
         {
           "kind": "play",
-          "lane": 126,
+          "lane": 117,
           "placement": {
-            "id": 159,
-            "node": 79,
+            "id": 150,
+            "node": 69,
             "start_step": 64,
             "length_steps": 64,
             "phase": "restart",
@@ -6701,9 +7107,9 @@
         },
         {
           "kind": "play",
-          "lane": 130,
+          "lane": 121,
           "placement": {
-            "id": 160,
+            "id": 151,
             "node": 78,
             "start_step": 0,
             "length_steps": 64,
@@ -6718,10 +7124,10 @@
         },
         {
           "kind": "play",
-          "lane": 131,
+          "lane": 122,
           "placement": {
-            "id": 161,
-            "node": 82,
+            "id": 152,
+            "node": 72,
             "start_step": 0,
             "length_steps": 64,
             "phase": "song",
@@ -6735,10 +7141,10 @@
         },
         {
           "kind": "play",
-          "lane": 133,
+          "lane": 124,
           "placement": {
-            "id": 162,
-            "node": 84,
+            "id": 153,
+            "node": 74,
             "start_step": 0,
             "length_steps": 64,
             "phase": "song",
@@ -6752,10 +7158,10 @@
         },
         {
           "kind": "play",
-          "lane": 128,
+          "lane": 119,
           "placement": {
-            "id": 163,
-            "node": 108,
+            "id": 154,
+            "node": 99,
             "start_step": 64,
             "length_steps": 64,
             "phase": "restart",
@@ -6769,10 +7175,10 @@
         },
         {
           "kind": "play",
-          "lane": 135,
+          "lane": 126,
           "placement": {
-            "id": 164,
-            "node": 112,
+            "id": 155,
+            "node": 103,
             "start_step": 0,
             "length_steps": 120,
             "phase": "restart",
@@ -6784,14 +7190,14 @@
       ]
     },
     {
-      "id": 141,
+      "id": 132,
       "name": "Drop",
       "length_steps": 128,
       "values": [
         [
           {
             "kind": "lane",
-            "lane": 127,
+            "lane": 118,
             "slot": "dynamics"
           },
           0.98
@@ -6799,7 +7205,7 @@
         [
           {
             "kind": "lane",
-            "lane": 128,
+            "lane": 119,
             "slot": "dynamics"
           },
           0.98
@@ -6807,7 +7213,7 @@
         [
           {
             "kind": "lane",
-            "lane": 130,
+            "lane": 121,
             "slot": "dynamics"
           },
           0.98
@@ -6815,7 +7221,7 @@
         [
           {
             "kind": "lane",
-            "lane": 131,
+            "lane": 122,
             "slot": "dynamics"
           },
           0.98
@@ -6823,7 +7229,7 @@
         [
           {
             "kind": "lane",
-            "lane": 133,
+            "lane": 124,
             "slot": "dynamics"
           },
           0.98
@@ -6832,10 +7238,10 @@
       "items": [
         {
           "kind": "play",
-          "lane": 120,
+          "lane": 111,
           "placement": {
-            "id": 165,
-            "node": 57,
+            "id": 156,
+            "node": 48,
             "start_step": 0,
             "length_steps": 128,
             "phase": "song",
@@ -6849,10 +7255,10 @@
         },
         {
           "kind": "play",
-          "lane": 121,
+          "lane": 112,
           "placement": {
-            "id": 166,
-            "node": 51,
+            "id": 157,
+            "node": 42,
             "start_step": 0,
             "length_steps": 128,
             "phase": "song",
@@ -6863,10 +7269,10 @@
         },
         {
           "kind": "play",
-          "lane": 124,
+          "lane": 115,
           "placement": {
-            "id": 167,
-            "node": 70,
+            "id": 158,
+            "node": 61,
             "start_step": 0,
             "length_steps": 128,
             "phase": "song",
@@ -6877,10 +7283,10 @@
         },
         {
           "kind": "play",
-          "lane": 125,
+          "lane": 116,
           "placement": {
-            "id": 168,
-            "node": 75,
+            "id": 159,
+            "node": 66,
             "start_step": 0,
             "length_steps": 128,
             "phase": "song",
@@ -6891,51 +7297,9 @@
         },
         {
           "kind": "play",
-          "lane": 127,
+          "lane": 118,
           "placement": {
-            "id": 169,
-            "node": 91,
-            "start_step": 0,
-            "length_steps": 128,
-            "phase": "section",
-            "context": {
-              "mode": "own"
-            }
-          }
-        },
-        {
-          "kind": "play",
-          "lane": 128,
-          "placement": {
-            "id": 170,
-            "node": 90,
-            "start_step": 0,
-            "length_steps": 128,
-            "phase": "section",
-            "context": {
-              "mode": "own"
-            }
-          }
-        },
-        {
-          "kind": "play",
-          "lane": 130,
-          "placement": {
-            "id": 171,
-            "node": 78,
-            "start_step": 0,
-            "length_steps": 128,
-            "phase": "section",
-            "context": {
-              "mode": "own"
-            }
-          }
-        },
-        {
-          "kind": "play",
-          "lane": 131,
-          "placement": {
-            "id": 172,
+            "id": 160,
             "node": 82,
             "start_step": 0,
             "length_steps": 128,
@@ -6947,10 +7311,10 @@
         },
         {
           "kind": "play",
-          "lane": 133,
+          "lane": 119,
           "placement": {
-            "id": 173,
-            "node": 86,
+            "id": 161,
+            "node": 81,
             "start_step": 0,
             "length_steps": 128,
             "phase": "section",
@@ -6961,10 +7325,52 @@
         },
         {
           "kind": "play",
-          "lane": 134,
+          "lane": 121,
           "placement": {
-            "id": 174,
-            "node": 111,
+            "id": 162,
+            "node": 78,
+            "start_step": 0,
+            "length_steps": 128,
+            "phase": "section",
+            "context": {
+              "mode": "own"
+            }
+          }
+        },
+        {
+          "kind": "play",
+          "lane": 122,
+          "placement": {
+            "id": 163,
+            "node": 72,
+            "start_step": 0,
+            "length_steps": 128,
+            "phase": "section",
+            "context": {
+              "mode": "own"
+            }
+          }
+        },
+        {
+          "kind": "play",
+          "lane": 124,
+          "placement": {
+            "id": 164,
+            "node": 76,
+            "start_step": 0,
+            "length_steps": 128,
+            "phase": "section",
+            "context": {
+              "mode": "own"
+            }
+          }
+        },
+        {
+          "kind": "play",
+          "lane": 125,
+          "placement": {
+            "id": 165,
+            "node": 102,
             "start_step": 64,
             "length_steps": 64,
             "phase": "song",
@@ -6975,10 +7381,10 @@
         },
         {
           "kind": "play",
-          "lane": 135,
+          "lane": 126,
           "placement": {
-            "id": 175,
-            "node": 113,
+            "id": 166,
+            "node": 104,
             "start_step": 0,
             "length_steps": 64,
             "phase": "restart",
@@ -6990,16 +7396,16 @@
       ]
     },
     {
-      "id": 142,
+      "id": 133,
       "name": "Breakdown",
       "length_steps": 128,
       "items": [
         {
           "kind": "play",
-          "lane": 123,
+          "lane": 114,
           "placement": {
-            "id": 176,
-            "node": 65,
+            "id": 167,
+            "node": 56,
             "start_step": 0,
             "length_steps": 128,
             "phase": "song",
@@ -7010,10 +7416,10 @@
         },
         {
           "kind": "play",
-          "lane": 124,
+          "lane": 115,
           "placement": {
-            "id": 177,
-            "node": 74,
+            "id": 168,
+            "node": 65,
             "start_step": 64,
             "length_steps": 64,
             "phase": "song",
@@ -7024,10 +7430,10 @@
         },
         {
           "kind": "play",
-          "lane": 127,
+          "lane": 118,
           "placement": {
-            "id": 178,
-            "node": 92,
+            "id": 169,
+            "node": 83,
             "start_step": 0,
             "length_steps": 16,
             "phase": "section",
@@ -7041,10 +7447,10 @@
         },
         {
           "kind": "play",
-          "lane": 135,
+          "lane": 126,
           "placement": {
-            "id": 179,
-            "node": 113,
+            "id": 170,
+            "node": 104,
             "start_step": 0,
             "length_steps": 64,
             "phase": "restart",
@@ -7056,16 +7462,16 @@
       ]
     },
     {
-      "id": 143,
+      "id": 134,
       "name": "Outro",
       "length_steps": 128,
       "items": [
         {
           "kind": "play",
-          "lane": 120,
+          "lane": 111,
           "placement": {
-            "id": 180,
-            "node": 60,
+            "id": 171,
+            "node": 51,
             "start_step": 0,
             "length_steps": 64,
             "phase": "song",
@@ -7076,24 +7482,24 @@
         },
         {
           "kind": "play",
-          "lane": 123,
+          "lane": 114,
           "placement": {
-            "id": 181,
+            "id": 172,
+            "node": 56,
+            "start_step": 0,
+            "length_steps": 64,
+            "phase": "song",
+            "context": {
+              "mode": "own"
+            }
+          }
+        },
+        {
+          "kind": "play",
+          "lane": 115,
+          "placement": {
+            "id": 173,
             "node": 65,
-            "start_step": 0,
-            "length_steps": 64,
-            "phase": "song",
-            "context": {
-              "mode": "own"
-            }
-          }
-        },
-        {
-          "kind": "play",
-          "lane": 124,
-          "placement": {
-            "id": 182,
-            "node": 74,
             "start_step": 0,
             "length_steps": 80,
             "phase": "song",
@@ -7104,10 +7510,10 @@
         },
         {
           "kind": "play",
-          "lane": 125,
+          "lane": 116,
           "placement": {
-            "id": 183,
-            "node": 75,
+            "id": 174,
+            "node": 66,
             "start_step": 0,
             "length_steps": 64,
             "phase": "song",
@@ -7118,10 +7524,10 @@
         },
         {
           "kind": "play",
-          "lane": 127,
+          "lane": 118,
           "placement": {
-            "id": 184,
-            "node": 91,
+            "id": 175,
+            "node": 82,
             "start_step": 0,
             "length_steps": 64,
             "phase": "section",
@@ -7135,10 +7541,10 @@
         },
         {
           "kind": "play",
-          "lane": 129,
+          "lane": 120,
           "placement": {
-            "id": 185,
-            "node": 87,
+            "id": 176,
+            "node": 77,
             "start_step": 0,
             "length_steps": 64,
             "phase": "section",
@@ -7152,9 +7558,9 @@
         },
         {
           "kind": "play",
-          "lane": 130,
+          "lane": 121,
           "placement": {
-            "id": 186,
+            "id": 177,
             "node": 78,
             "start_step": 0,
             "length_steps": 64,
@@ -7173,38 +7579,38 @@
   "instances": [
     {
       "id": 1,
-      "section": 138,
+      "section": 129,
       "start_step": 0
     },
     {
       "id": 2,
-      "section": 139,
+      "section": 130,
       "start_step": 128
     },
     {
       "id": 3,
-      "section": 140,
+      "section": 131,
       "start_step": 256
     },
     {
       "id": 4,
-      "section": 141,
+      "section": 132,
       "start_step": 384
     },
     {
       "id": 5,
-      "section": 142,
+      "section": 133,
       "start_step": 512
     },
     {
       "id": 6,
-      "section": 140,
+      "section": 131,
       "start_step": 640,
       "values": [
         [
           {
             "kind": "node",
-            "node": 52,
+            "node": 43,
             "param": "arp_rate"
           },
           2.0
@@ -7213,10 +7619,10 @@
       "overrides": [
         {
           "kind": "play",
-          "lane": 122,
+          "lane": 113,
           "placement": {
-            "id": 187,
-            "node": 56,
+            "id": 178,
+            "node": 47,
             "start_step": 0,
             "length_steps": 120,
             "phase": "song",
@@ -7229,13 +7635,13 @@
     },
     {
       "id": 7,
-      "section": 141,
+      "section": 132,
       "start_step": 768,
       "values": [
         [
           {
             "kind": "node",
-            "node": 52,
+            "node": 43,
             "param": "arp_rate"
           },
           2.0
@@ -7243,7 +7649,7 @@
         [
           {
             "kind": "lane",
-            "lane": 127,
+            "lane": 118,
             "slot": "dynamics"
           },
           1.0
@@ -7251,7 +7657,7 @@
         [
           {
             "kind": "lane",
-            "lane": 128,
+            "lane": 119,
             "slot": "dynamics"
           },
           1.0
@@ -7259,7 +7665,7 @@
         [
           {
             "kind": "lane",
-            "lane": 130,
+            "lane": 121,
             "slot": "dynamics"
           },
           1.0
@@ -7267,7 +7673,7 @@
         [
           {
             "kind": "lane",
-            "lane": 131,
+            "lane": 122,
             "slot": "dynamics"
           },
           1.0
@@ -7275,7 +7681,7 @@
         [
           {
             "kind": "lane",
-            "lane": 133,
+            "lane": 124,
             "slot": "dynamics"
           },
           1.0
@@ -7284,10 +7690,10 @@
       "overrides": [
         {
           "kind": "play",
-          "lane": 120,
+          "lane": 111,
           "placement": {
-            "id": 188,
-            "node": 64,
+            "id": 179,
+            "node": 55,
             "start_step": 0,
             "length_steps": 128,
             "phase": "song",
@@ -7298,9 +7704,23 @@
         },
         {
           "kind": "play",
-          "lane": 122,
+          "lane": 113,
           "placement": {
-            "id": 189,
+            "id": 180,
+            "node": 47,
+            "start_step": 0,
+            "length_steps": 128,
+            "phase": "song",
+            "context": {
+              "mode": "own"
+            }
+          }
+        },
+        {
+          "kind": "play",
+          "lane": 114,
+          "placement": {
+            "id": 181,
             "node": 56,
             "start_step": 0,
             "length_steps": 128,
@@ -7314,22 +7734,8 @@
           "kind": "play",
           "lane": 123,
           "placement": {
-            "id": 190,
-            "node": 65,
-            "start_step": 0,
-            "length_steps": 128,
-            "phase": "song",
-            "context": {
-              "mode": "own"
-            }
-          }
-        },
-        {
-          "kind": "play",
-          "lane": 132,
-          "placement": {
-            "id": 191,
-            "node": 93,
+            "id": 182,
+            "node": 84,
             "start_step": 0,
             "length_steps": 128,
             "phase": "section",
@@ -7340,10 +7746,10 @@
         },
         {
           "kind": "play",
-          "lane": 134,
+          "lane": 125,
           "placement": {
-            "id": 192,
-            "node": 111,
+            "id": 183,
+            "node": 102,
             "start_step": 0,
             "length_steps": 128,
             "phase": "song",
@@ -7356,647 +7762,61 @@
     },
     {
       "id": 8,
-      "section": 143,
+      "section": 134,
       "start_step": 896
     }
   ],
-  "mixer": {
-    "master": {
-      "strip": {
-        "gain": 1.0,
-        "pan": 0.0
-      },
-      "inserts": [
-        {
-          "id": 32,
-          "name": "Master Glue",
-          "bypassed": false,
-          "kind": {
-            "type": "compressor",
-            "patch": {
-              "threshold_db": -12.0,
-              "ratio": 1.8,
-              "attack_ms": 25.0,
-              "release_ms": 85.0,
-              "makeup_db": 0.6,
-              "mix": 0.65
-            }
-          }
-        },
-        {
-          "id": 33,
-          "name": "Master Air",
-          "bypassed": false,
-          "kind": {
-            "type": "eq",
-            "patch": {
-              "hpf_hz": 28.0,
-              "low_db": 0.6,
-              "mid_db": -0.4,
-              "mid_hz": 600.0,
-              "mid_q": 0.8,
-              "high_db": 1.0
-            }
-          }
-        },
-        {
-          "id": 34,
-          "name": "Master Limiter",
-          "bypassed": false,
-          "kind": {
-            "type": "limiter",
-            "patch": {
-              "ceiling_db": -0.8,
-              "input_drive_db": 2.2,
-              "release_ms": 45.0,
-              "mix": 1.0
-            }
-          }
-        }
-      ]
-    },
-    "channels": [
-      {
-        "id": 6,
-        "name": "Kick",
-        "kind": "audio",
-        "output": {
-          "kind": "channel",
-          "id": 2
-        },
-        "strip": {
-          "gain": 0.88,
-          "pan": 0.0
-        },
-        "inserts": [
-          {
-            "id": 26,
-            "name": "Kick Sculpt",
-            "bypassed": false,
-            "kind": {
-              "type": "eq",
-              "patch": {
-                "hpf_hz": 32.0,
-                "low_db": 1.8,
-                "mid_db": -2.2,
-                "mid_hz": 280.0,
-                "mid_q": 1.3,
-                "high_db": 1.8
-              }
-            }
-          }
-        ],
-        "sends": []
-      },
-      {
-        "id": 7,
-        "name": "EDM Kit",
-        "kind": "audio",
-        "output": {
-          "kind": "channel",
-          "id": 2
-        },
-        "strip": {
-          "gain": 0.72,
-          "pan": 0.0
-        },
-        "inserts": [],
-        "sends": [
-          {
-            "target": 5,
-            "amount": 0.14
-          },
-          {
-            "target": 4,
-            "amount": 0.08
-          }
-        ]
-      },
-      {
-        "id": 8,
-        "name": "Perc",
-        "kind": "audio",
-        "output": {
-          "kind": "channel",
-          "id": 2
-        },
-        "strip": {
-          "gain": 0.8,
-          "pan": -0.3
-        },
-        "inserts": [],
-        "sends": [
-          {
-            "target": 4,
-            "amount": 0.3
-          },
-          {
-            "target": 5,
-            "amount": 0.18
-          }
-        ]
-      },
-      {
-        "id": 9,
-        "name": "Bass",
-        "kind": "audio",
-        "output": {
-          "kind": "master"
-        },
-        "strip": {
-          "gain": 0.58,
-          "pan": 0.0
-        },
-        "inserts": [
-          {
-            "id": 19,
-            "name": "Bass Drive",
-            "bypassed": false,
-            "kind": {
-              "type": "drive",
-              "patch": {
-                "mode": "tape",
-                "drive": 0.38,
-                "asymmetry": 0.0,
-                "tone_hz": 2400.0,
-                "output_db": 0.0,
-                "mix": 0.42
-              }
-            }
-          },
-          {
-            "id": 27,
-            "name": "Bass Sculpt",
-            "bypassed": false,
-            "kind": {
-              "type": "eq",
-              "patch": {
-                "hpf_hz": 32.0,
-                "low_db": 2.2,
-                "mid_db": -1.0,
-                "mid_hz": 340.0,
-                "mid_q": 1.0,
-                "high_db": 2.0
-              }
-            }
-          }
-        ],
-        "sends": []
-      },
-      {
-        "id": 10,
-        "name": "Chords",
-        "kind": "audio",
-        "output": {
-          "kind": "channel",
-          "id": 3
-        },
-        "strip": {
-          "gain": 0.72,
-          "pan": 0.0
-        },
-        "inserts": [
-          {
-            "id": 28,
-            "name": "Wide Chorus",
-            "bypassed": false,
-            "kind": {
-              "type": "chorus",
-              "patch": {
-                "rate_hz": 0.3,
-                "depth": 0.24,
-                "width": 1.0,
-                "mix": 0.16
-              }
-            }
-          },
-          {
-            "id": 29,
-            "name": "Chord Warmth",
-            "bypassed": false,
-            "kind": {
-              "type": "eq",
-              "patch": {
-                "hpf_hz": 210.0,
-                "low_db": -3.2,
-                "mid_db": -3.4,
-                "mid_hz": 2300.0,
-                "mid_q": 1.0,
-                "high_db": 2.0
-              }
-            }
-          }
-        ],
-        "sends": [
-          {
-            "target": 5,
-            "amount": 0.28
-          }
-        ]
-      },
-      {
-        "id": 11,
-        "name": "Lead",
-        "kind": "audio",
-        "output": {
-          "kind": "channel",
-          "id": 3
-        },
-        "strip": {
-          "gain": 0.8,
-          "pan": 0.0
-        },
-        "inserts": [
-          {
-            "id": 30,
-            "name": "Lead Presence",
-            "bypassed": false,
-            "kind": {
-              "type": "eq",
-              "patch": {
-                "hpf_hz": 320.0,
-                "low_db": -3.2,
-                "mid_db": 0.8,
-                "mid_hz": 3400.0,
-                "mid_q": 1.0,
-                "high_db": 2.4
-              }
-            }
-          }
-        ],
-        "sends": [
-          {
-            "target": 4,
-            "amount": 0.3
-          },
-          {
-            "target": 5,
-            "amount": 0.28
-          }
-        ]
-      },
-      {
-        "id": 12,
-        "name": "Arp",
-        "kind": "audio",
-        "output": {
-          "kind": "channel",
-          "id": 3
-        },
-        "strip": {
-          "gain": 0.82,
-          "pan": -0.36
-        },
-        "inserts": [],
-        "sends": [
-          {
-            "target": 4,
-            "amount": 0.42
-          },
-          {
-            "target": 5,
-            "amount": 0.28
-          }
-        ]
-      },
-      {
-        "id": 13,
-        "name": "Bell",
-        "kind": "audio",
-        "output": {
-          "kind": "channel",
-          "id": 3
-        },
-        "strip": {
-          "gain": 0.84,
-          "pan": 0.38
-        },
-        "inserts": [],
-        "sends": [
-          {
-            "target": 4,
-            "amount": 0.46
-          },
-          {
-            "target": 5,
-            "amount": 0.44
-          }
-        ]
-      },
-      {
-        "id": 14,
-        "name": "FX Sweep",
-        "kind": "audio",
-        "output": {
-          "kind": "master"
-        },
-        "strip": {
-          "gain": 0.54,
-          "pan": 0.0
-        },
-        "inserts": [
-          {
-            "id": 31,
-            "name": "Sweep Sculpt",
-            "bypassed": false,
-            "kind": {
-              "type": "eq",
-              "patch": {
-                "hpf_hz": 180.0,
-                "low_db": -3.0,
-                "mid_db": -1.2,
-                "mid_hz": 1600.0,
-                "mid_q": 0.9,
-                "high_db": 2.0
-              }
-            }
-          }
-        ],
-        "sends": [
-          {
-            "target": 5,
-            "amount": 0.5
-          },
-          {
-            "target": 4,
-            "amount": 0.28
-          }
-        ]
-      },
-      {
-        "id": 2,
-        "name": "Drums",
-        "kind": "group",
-        "output": {
-          "kind": "master"
-        },
-        "strip": {
-          "gain": 0.76,
-          "pan": 0.0
-        },
-        "inserts": [
-          {
-            "id": 20,
-            "name": "Drum Glue",
-            "bypassed": false,
-            "kind": {
-              "type": "compressor",
-              "patch": {
-                "threshold_db": -12.0,
-                "ratio": 2.6,
-                "attack_ms": 26.0,
-                "release_ms": 60.0,
-                "makeup_db": 0.8,
-                "mix": 0.65
-              }
-            }
-          },
-          {
-            "id": 21,
-            "name": "Drum Tape",
-            "bypassed": false,
-            "kind": {
-              "type": "drive",
-              "patch": {
-                "mode": "tape",
-                "drive": 0.3,
-                "asymmetry": 0.0,
-                "tone_hz": 15000.0,
-                "output_db": 0.0,
-                "mix": 0.3
-              }
-            }
-          },
-          {
-            "id": 15,
-            "name": "Drum Punch",
-            "bypassed": false,
-            "kind": {
-              "type": "eq",
-              "patch": {
-                "hpf_hz": 30.0,
-                "low_db": 1.4,
-                "mid_db": -1.8,
-                "mid_hz": 360.0,
-                "mid_q": 1.2,
-                "high_db": 1.6
-              }
-            }
-          }
-        ],
-        "sends": []
-      },
-      {
-        "id": 3,
-        "name": "Music",
-        "kind": "group",
-        "output": {
-          "kind": "master"
-        },
-        "strip": {
-          "gain": 0.76,
-          "pan": 0.0
-        },
-        "inserts": [
-          {
-            "id": 16,
-            "name": "Music Filter",
-            "bypassed": false,
-            "kind": {
-              "type": "filter",
-              "patch": {
-                "mode": "low_pass",
-                "cutoff_hz": 18000.0,
-                "resonance": 0.1,
-                "drive": 0.06,
-                "mix": 1.0,
-                "env_pattern": 8,
-                "env_node_id": 1,
-                "env_amount": 0.0,
-                "env_decay_ms": 165.0
-              }
-            }
-          },
-          {
-            "id": 22,
-            "name": "Music Glue",
-            "bypassed": false,
-            "kind": {
-              "type": "compressor",
-              "patch": {
-                "threshold_db": -14.0,
-                "ratio": 2.2,
-                "attack_ms": 16.0,
-                "release_ms": 80.0,
-                "makeup_db": 0.6,
-                "mix": 0.6
-              }
-            }
-          },
-          {
-            "id": 23,
-            "name": "Music Carve",
-            "bypassed": false,
-            "kind": {
-              "type": "eq",
-              "patch": {
-                "hpf_hz": 160.0,
-                "low_db": -2.2,
-                "mid_db": -1.6,
-                "mid_hz": 420.0,
-                "mid_q": 1.0,
-                "high_db": 1.4
-              }
-            }
-          }
-        ],
-        "sends": []
-      },
-      {
-        "id": 4,
-        "name": "Echo",
-        "kind": "return",
-        "output": {
-          "kind": "master"
-        },
-        "strip": {
-          "gain": 0.84,
-          "pan": 0.0
-        },
-        "inserts": [
-          {
-            "id": 17,
-            "name": "Dotted 8th",
-            "bypassed": false,
-            "kind": {
-              "type": "delay",
-              "patch": {
-                "mode": "ping_pong",
-                "steps": 3.0,
-                "feedback": 0.36,
-                "mix": 1.0
-              }
-            }
-          },
-          {
-            "id": 24,
-            "name": "Echo Sculpt",
-            "bypassed": false,
-            "kind": {
-              "type": "eq",
-              "patch": {
-                "hpf_hz": 450.0,
-                "low_db": -4.0,
-                "mid_db": -1.5,
-                "mid_hz": 1400.0,
-                "mid_q": 0.9,
-                "high_db": -0.4
-              }
-            }
-          }
-        ],
-        "sends": []
-      },
-      {
-        "id": 5,
-        "name": "Hall",
-        "kind": "return",
-        "output": {
-          "kind": "master"
-        },
-        "strip": {
-          "gain": 0.96,
-          "pan": 0.0
-        },
-        "inserts": [
-          {
-            "id": 18,
-            "name": "Sky Hall",
-            "bypassed": false,
-            "kind": {
-              "type": "reverb",
-              "patch": {
-                "size": 0.78,
-                "decay_seconds": 3.4,
-                "damping_hz": 5200.0,
-                "predelay_ms": 24.0,
-                "mix": 1.0,
-                "width": 0.96
-              }
-            }
-          },
-          {
-            "id": 25,
-            "name": "Hall Sculpt",
-            "bypassed": false,
-            "kind": {
-              "type": "eq",
-              "patch": {
-                "hpf_hz": 380.0,
-                "low_db": -5.0,
-                "mid_db": -2.0,
-                "mid_hz": 800.0,
-                "mid_q": 0.8,
-                "high_db": 1.8
-              }
-            }
-          }
-        ],
-        "sends": []
-      }
-    ]
-  },
   "ducks": [
     {
-      "id": 199,
+      "id": 190,
       "name": "Kick -> Music",
-      "source_lane": 125,
+      "source_lane": 116,
       "target": {
-        "kind": "channel",
+        "kind": "rack",
         "id": 3
       },
       "depth": 0.8,
       "recovery_ms": 135.0
     },
     {
-      "id": 200,
+      "id": 191,
       "name": "Kick -> Bass",
-      "source_lane": 125,
+      "source_lane": 116,
       "target": {
-        "kind": "channel",
+        "kind": "rack",
         "id": 9
       },
       "depth": 0.82,
       "recovery_ms": 84.0
     },
     {
-      "id": 201,
+      "id": 192,
       "name": "Kick -> Hall",
-      "source_lane": 125,
+      "source_lane": 116,
       "target": {
-        "kind": "channel",
+        "kind": "rack",
         "id": 5
       },
       "depth": 0.86,
       "recovery_ms": 175.0
     },
     {
-      "id": 202,
+      "id": 193,
       "name": "Build Kick -> Music",
-      "source_lane": 126,
+      "source_lane": 117,
       "target": {
-        "kind": "channel",
+        "kind": "rack",
         "id": 3
       },
       "depth": 0.5,
       "recovery_ms": 105.0
     },
     {
-      "id": 203,
+      "id": 194,
       "name": "Kick -> FX Sweep",
-      "source_lane": 125,
+      "source_lane": 116,
       "target": {
-        "kind": "channel",
+        "kind": "rack",
         "id": 14
       },
       "depth": 0.72,
@@ -8005,66 +7825,66 @@
   ],
   "modulations": [
     {
-      "id": 193,
+      "id": 184,
       "name": "M1 Filter Lift",
       "target": {
         "kind": "macro",
         "index": 0
       },
-      "node": 114
+      "node": 105
     },
     {
-      "id": 194,
+      "id": 185,
       "name": "M2 Drop Wash",
       "target": {
         "kind": "macro",
         "index": 1
       },
-      "node": 115
+      "node": 106
     },
     {
-      "id": 195,
+      "id": 186,
       "name": "M6 Gate Pump",
       "target": {
         "kind": "macro",
         "index": 5
       },
-      "node": 116
+      "node": 107
     },
     {
-      "id": 196,
+      "id": 187,
       "name": "FX Sweep Cutoff",
       "target": {
         "kind": "module",
-        "instrument": 43,
+        "rack": 14,
         "zone": 1,
         "module": 4,
         "param": "cutoff"
       },
-      "node": 117
+      "node": 108
     },
     {
-      "id": 197,
+      "id": 188,
       "name": "FX Sweep Pitch",
       "target": {
         "kind": "rack",
-        "instrument": 43,
+        "rack": 14,
         "param": "tune"
       },
-      "node": 118
+      "node": 109
     },
     {
-      "id": 198,
+      "id": 189,
       "name": "FX Sweep Gain",
       "target": {
-        "kind": "channel",
-        "channel": {
-          "kind": "channel",
+        "kind": "out",
+        "rack": {
+          "kind": "rack",
           "id": 14
         },
         "param": "gain"
       },
-      "node": 119
+      "node": 110
     }
   ],
   "macros": [
@@ -8076,7 +7896,7 @@
         {
           "target": {
             "kind": "module",
-            "instrument": 39,
+            "rack": 10,
             "zone": 1,
             "module": 3,
             "param": "cutoff"
@@ -8087,7 +7907,7 @@
         {
           "target": {
             "kind": "module",
-            "instrument": 40,
+            "rack": 11,
             "zone": 1,
             "module": 3,
             "param": "cutoff"
@@ -8098,7 +7918,7 @@
         {
           "target": {
             "kind": "module",
-            "instrument": 41,
+            "rack": 12,
             "zone": 1,
             "module": 3,
             "param": "cutoff"
@@ -8109,7 +7929,7 @@
         {
           "target": {
             "kind": "module",
-            "instrument": 39,
+            "rack": 10,
             "zone": 1,
             "module": 3,
             "param": "resonance"
@@ -8127,8 +7947,8 @@
         {
           "target": {
             "kind": "send",
-            "channel": {
-              "kind": "channel",
+            "rack": {
+              "kind": "rack",
               "id": 10
             },
             "target": 5
@@ -8139,8 +7959,8 @@
         {
           "target": {
             "kind": "send",
-            "channel": {
-              "kind": "channel",
+            "rack": {
+              "kind": "rack",
               "id": 11
             },
             "target": 5
@@ -8151,8 +7971,8 @@
         {
           "target": {
             "kind": "send",
-            "channel": {
-              "kind": "channel",
+            "rack": {
+              "kind": "rack",
               "id": 11
             },
             "target": 4
@@ -8163,8 +7983,8 @@
         {
           "target": {
             "kind": "send",
-            "channel": {
-              "kind": "channel",
+            "rack": {
+              "kind": "rack",
               "id": 7
             },
             "target": 5
@@ -8191,7 +8011,7 @@
         {
           "target": {
             "kind": "rack",
-            "instrument": 36,
+            "rack": 7,
             "param": "cutoff"
           },
           "min": 0.6605389,
@@ -8200,7 +8020,7 @@
         {
           "target": {
             "kind": "module",
-            "instrument": 36,
+            "rack": 7,
             "zone": 3,
             "module": 2,
             "param": "cutoff"
@@ -8211,7 +8031,7 @@
         {
           "target": {
             "kind": "module",
-            "instrument": 36,
+            "rack": 7,
             "zone": 4,
             "module": 2,
             "param": "cutoff"
@@ -8238,7 +8058,7 @@
         {
           "target": {
             "kind": "module",
-            "instrument": 38,
+            "rack": 9,
             "zone": 1,
             "module": 4,
             "param": "cutoff"
@@ -8249,7 +8069,7 @@
         {
           "target": {
             "kind": "module",
-            "instrument": 38,
+            "rack": 9,
             "zone": 1,
             "module": 4,
             "param": "drive"
@@ -8312,7 +8132,7 @@
         {
           "target": {
             "kind": "cable",
-            "instrument": 42,
+            "rack": 13,
             "zone": 1,
             "cable": 7
           },

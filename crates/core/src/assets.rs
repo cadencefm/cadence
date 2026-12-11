@@ -14,10 +14,10 @@ use std::sync::Arc;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct SampleIssue {
-    pub instrument_id: u64,
+    pub rack_id: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub zone_id: Option<u16>,
-    pub instrument_name: String,
+    pub rack_name: String,
     pub path: Option<String>,
     pub message: String,
 }
@@ -81,16 +81,19 @@ pub fn load_project_samples_with(
         bank: Vec::new(),
         issues: Vec::new(),
     };
-    for inst in &score.instruments {
-        let zone_count = inst.rack.zones.len();
-        for (zone_id, zone, mod_id, smp) in inst.rack.sampler_modules() {
+    for sr in &score.racks {
+        let Some(voice) = sr.voice() else {
+            continue;
+        };
+        let zone_count = voice.zones.len();
+        for (zone_id, zone, mod_id, smp) in voice.sampler_modules() {
             let path = smp.path.as_deref();
             let message = match path {
                 Some(path) => match library.load_with(path, &is_file, &canonicalize, &load_file) {
                     Ok(sample) => {
                         report
                             .bank
-                            .push((module_sample_key(inst.id, zone_id, mod_id), sample));
+                            .push((module_sample_key(sr.id(), zone_id, mod_id), sample));
                         continue;
                     }
                     Err(error) => format!("{error:#}"),
@@ -104,9 +107,9 @@ pub fn load_project_samples_with(
                 }
             };
             report.issues.push(SampleIssue {
-                instrument_id: inst.id,
+                rack_id: sr.id(),
                 zone_id: Some(zone_id),
-                instrument_name: issue_label(&inst.name, zone_count, &zone.name),
+                rack_name: issue_label(sr.name(), zone_count, &zone.name),
                 path: path.map(str::to_string),
                 message,
             });
@@ -152,13 +155,16 @@ pub fn load_schedule_segment_samples<'a>(
 pub fn ensure_sample_bank_ready(score: &ScoreWindow, bank: &SampleBank) -> Result<()> {
     let sorted = bank.is_sorted_by_key(|(id, _)| *id);
     let mut issues = Vec::new();
-    for inst in &score.instruments {
-        if !score.required_instrument_ids.contains(&inst.id) {
+    for sr in &score.racks {
+        if !score.required_rack_ids.contains(&sr.id()) {
             continue;
         }
-        let zone_count = inst.rack.zones.len();
-        for (zone_id, zone, mod_id, smp) in inst.rack.sampler_modules() {
-            let key = module_sample_key(inst.id, zone_id, mod_id);
+        let Some(voice) = sr.voice() else {
+            continue;
+        };
+        let zone_count = voice.zones.len();
+        for (zone_id, zone, mod_id, smp) in voice.sampler_modules() {
+            let key = module_sample_key(sr.id(), zone_id, mod_id);
             let path = smp.path.clone();
             let found = if sorted {
                 lookup_sample_in_bank(bank, key).map(|(_, s)| s)
@@ -178,9 +184,9 @@ pub fn ensure_sample_bank_ready(score: &ScoreWindow, bank: &SampleBank) -> Resul
             };
             if let Some(message) = message {
                 issues.push(SampleIssue {
-                    instrument_id: inst.id,
+                    rack_id: sr.id(),
                     zone_id: Some(zone_id),
-                    instrument_name: issue_label(&inst.name, zone_count, &zone.name),
+                    rack_name: issue_label(sr.name(), zone_count, &zone.name),
                     path,
                     message: message.to_string(),
                 });
@@ -199,9 +205,9 @@ pub fn ensure_samples_ready(issues: &[SampleIssue]) -> Result<()> {
         .iter()
         .map(|issue| {
             format!(
-                "{} (instrument {}, {}): {}",
-                issue.instrument_name,
-                issue.instrument_id,
+                "{} (rack {}, {}): {}",
+                issue.rack_name,
+                issue.rack_id,
                 issue.path.as_deref().unwrap_or("unassigned"),
                 issue.message,
             )
@@ -214,7 +220,8 @@ pub fn ensure_samples_ready(issues: &[SampleIssue]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::material::{InstrumentInstance, Project};
+    use crate::material::Project;
+    use crate::mixer::Rack;
     use crate::rack::RackPatch;
     use std::fs;
 
@@ -224,27 +231,18 @@ mod tests {
         let invalid = folder.path().join("broken.wav");
         fs::write(&invalid, b"not an audio file").unwrap();
         let mut project = Project::empty();
-        project.mixer.channels.push(crate::mixer::Channel::new(
-            1,
-            crate::mixer::ChannelKind::Audio,
-            "Kit",
-        ));
-        let ch = project.mixer.channels[0].id;
         for (id, path) in [
             (1, Some("./missing.wav")),
             (2, Some("./broken.wav")),
             (3, None),
         ] {
-            let mut rack = RackPatch::default_sampler();
-            if let Some((_, _, smp)) = rack.sampler_modules_mut().next() {
+            let mut voice = RackPatch::default_sampler();
+            if let Some((_, _, smp)) = voice.sampler_modules_mut().next() {
                 smp.path = path.map(str::to_string);
             }
-            project.instruments.push(InstrumentInstance {
-                id,
-                name: format!("Sampler {id}"),
-                rack,
-                channel: ch,
-            });
+            project
+                .racks
+                .push(Rack::voice(id, format!("Sampler {id}"), voice));
         }
         let score = project.compile().unwrap();
         let before = score.clone();
@@ -303,19 +301,9 @@ mod tests {
 
         let mk_score = |path: &str| {
             let mut project = Project::empty();
-            project.mixer.channels.push(crate::mixer::Channel::new(
-                1,
-                crate::mixer::ChannelKind::Audio,
-                "Smp",
-            ));
-            let mut rack = RackPatch::default_sampler();
-            rack.sampler_modules_mut().next().unwrap().2.path = Some(path.into());
-            project.instruments.push(InstrumentInstance {
-                id: 1,
-                name: "Smp".into(),
-                rack,
-                channel: 1,
-            });
+            let mut voice = RackPatch::default_sampler();
+            voice.sampler_modules_mut().next().unwrap().2.path = Some(path.into());
+            project.racks.push(Rack::voice(1, "Smp", voice));
             project.compile().unwrap()
         };
         let score_a = mk_score("./a.wav");

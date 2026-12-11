@@ -1,32 +1,32 @@
 use crate::common::{demo_app, snap_view};
 use cadence_app::pointer::{BankPane, HoveredContext, HoveredEntity, PointerOp};
-use cadence_app::view::{DeckView, InstrumentVisualView, OverlayView, RackDeckView, RackTab};
+use cadence_app::view::{DeckView, OverlayView, RackLensVisualView, RackTab, VoiceRackView};
 use cadence_app::{Action, DeckKind};
 use cadence_core::follow::FollowMode;
 use cadence_core::material::{
     Edit, Launchable, NodeBody, Placement, Section, SectionInstance, ValuePoint, ValueUnit,
 };
-use cadence_core::mixer::{ChannelRef, EffectKindTag};
+use cadence_core::mixer::{EffectKindTag, RackRef};
 use cadence_core::music::{NoteEvent, Pitch, StepChange};
-use cadence_core::params::{InstrumentParam, ValueMode};
+use cadence_core::params::{InstrumentParam, ParamAddress, ValueMode};
 use cadence_core::rack::{
     DriveModule, EnvModule, FilterModule, InPort, LfoModule, LoFiModule, ModuleKind, ModuleKindTag,
     ModuleParam, NoiseModule, OutModule, PanelPin, PatchCable, RackModule, RackPatch, RackZone,
     ResonatorModule, SamplerModule, VcaModule, VcoModule, VoiceSettings,
 };
 
-fn rack_view_of(app: &cadence_app::App) -> RackDeckView {
+fn rack_view_of(app: &cadence_app::App) -> VoiceRackView {
     let fv = snap_view(app);
     fv.decks
         .iter()
         .find_map(|d| match &d.view {
-            DeckView::Instrument(iv) => match &iv.visual {
-                InstrumentVisualView::Rack(r) => Some((**r).clone()),
+            DeckView::Rack(rv) => match &rv.visual {
+                RackLensVisualView::Voice(v) => Some((**v).clone()),
                 _ => None,
             },
             _ => None,
         })
-        .expect("RackDeckView in active frame")
+        .expect("VoiceRackView in active frame")
 }
 
 fn hover_bank_pane(app: &mut cadence_app::App, pane: BankPane) {
@@ -44,7 +44,7 @@ fn hover_bank_pane(app: &mut cadence_app::App, pane: BankPane) {
 #[test]
 fn rack_quick_cards_focused_module_semantic_pods_routing_pod_and_all_effect_pods_project_cleanly() {
     let mut app = demo_app();
-    let inst_id = app.project().instruments[0].id;
+    let rack_id = app.project().voice_racks().next().unwrap().id;
 
     // Build a multi-module Rack zone covering all 11 module kinds with outgoing patchbay cables
     // and explicit panel pins so Quick Strip cards, focused pods, and routing pods are exercised.
@@ -127,11 +127,14 @@ fn rack_quick_cards_focused_module_semantic_pods_routing_pod_and_all_effect_pods
         ],
     };
     app.apply(Action::Edit {
-        edit: Edit::UpdateRackPatch { id: inst_id, rack },
+        edit: Edit::UpdateRackVoice {
+            id: rack_id,
+            voice: rack,
+        },
     })
     .unwrap();
 
-    app.open_instrument(inst_id).unwrap();
+    app.open_rack(RackRef::Rack(rack_id)).unwrap();
     app.set_rack_tab(RackTab::Panel);
     app.set_rack_panel_slot(0);
 
@@ -211,8 +214,7 @@ fn rack_quick_cards_focused_module_semantic_pods_routing_pod_and_all_effect_pods
     }
 
     // 3. All 8 `EffectKindTag`s populate labeled semantic `EffectDeckView.pods` covering every control.
-    let ch_id = app.project().mixer.channels[0].id;
-    let ch_ref = ChannelRef::Channel(ch_id);
+    let rack_ref = RackRef::Rack(app.project().racks[0].id);
     for (idx, tag) in [
         EffectKindTag::Eq,
         EffectKindTag::Compressor,
@@ -229,7 +231,7 @@ fn rack_quick_cards_focused_module_semantic_pods_routing_pod_and_all_effect_pods
         let fx_id = 900 + idx as u64;
         app.apply(Action::Edit {
             edit: Edit::AddEffect {
-                channel: ch_ref,
+                rack: rack_ref,
                 index: None,
                 device: tag.default_device(fx_id),
             },
@@ -371,17 +373,17 @@ fn dual_live_bank_hover_scroll_preset_browser_non_mutating_scroll_and_unbound_co
     app.set_hovered_context(None);
 
     // 3. `PresetBrowser` wheel scroll pans `scroll_offset` WITHOUT moving `cursor` and WITHOUT
-    //    hot-swapping the live instrument rack preview until a row is explicitly clicked!
-    let inst_id = app.project().instruments[0].id;
-    app.open_instrument(inst_id).unwrap();
+    //    hot-swapping the live Voice Rack preview until a row is explicitly clicked!
+    let rack_id = app.project().voice_racks().next().unwrap().id;
+    app.open_rack(RackRef::Rack(rack_id)).unwrap();
     app.open_preset_browser_view().unwrap();
-    let rack_on_open = app.project().instrument(inst_id).unwrap().rack.clone();
+    let rack_on_open = app.project().voice_patch(rack_id).unwrap().clone();
     let cursor_on_open = match snap_view(&app).overlay {
         Some(OverlayView::PresetBrowser(pb)) => pb.cursor,
         other => panic!("expected PresetBrowser, got {other:?}"),
     };
     app.apply_pointer_op(PointerOp::ScrollDeck {
-        deck: DeckKind::Instrument,
+        deck: DeckKind::Rack,
         delta_x: 0.0,
         delta_y: 4.0,
     })
@@ -400,8 +402,8 @@ fn dual_live_bank_hover_scroll_preset_browser_non_mutating_scroll_and_unbound_co
         "wheel scroll on PresetBrowser must keep selected cursor stationary"
     );
     assert_eq!(
-        app.project().instrument(inst_id).unwrap().rack,
-        rack_on_open,
+        app.project().voice_patch(rack_id).unwrap(),
+        &rack_on_open,
         "wheel scroll on PresetBrowser must never hot-swap live audio preset preview"
     );
     app.press_keys(["Esc"]).unwrap();
@@ -416,7 +418,7 @@ fn dual_live_bank_hover_scroll_preset_browser_non_mutating_scroll_and_unbound_co
         .unwrap()
         .cursor;
     app.apply_pointer_op(PointerOp::ScrollDeck {
-        deck: DeckKind::Instrument,
+        deck: DeckKind::Rack,
         delta_x: 0.0,
         delta_y: 3.0,
     })
@@ -976,37 +978,45 @@ fn arrange_2d_multi_placement_box_copy_paste_exceptions_clamp_cut_delete_duplica
 #[test]
 fn zones_semantic_pods_scale_degree_box_paste_sub_bar_placement_paste_and_alt_overlay_reset() {
     let mut app = demo_app();
-    let inst_id = app.project().instruments[0].id;
-    app.open_instrument(inst_id).unwrap();
+    let rack_id = app.project().voice_racks().next().unwrap().id;
+    app.open_rack(RackRef::Rack(rack_id)).unwrap();
 
-    // 1. `RackTab::Zones` partitions all non-chain Zone / Voice / Rack / Routing controls into
+    // 1. `RackTab::Zones` partitions all non-chain voice Zone / Voice / Rack / Routing controls into
     //    `ZONE RANGE & SAMPLE` | `VOICE & FILTER` | `OUTPUT` bottom semantic pods.
     app.apply_pointer_op(PointerOp::SelectRackTab(RackTab::Zones))
         .unwrap();
     let fv_zones = snap_view(&app);
-    let iv_zones = fv_zones
+    let rv_zones = fv_zones
         .decks
         .iter()
         .find_map(|d| match &d.view {
-            DeckView::Instrument(iv) => Some(iv),
+            DeckView::Rack(rv) => Some(rv),
             _ => None,
         })
-        .expect("InstrumentDeckView on Zones tab");
-    let InstrumentVisualView::Rack(rv_zones) = &iv_zones.visual else {
-        panic!("expected Rack visual");
+        .expect("RackLensView on Zones tab");
+    let RackLensVisualView::Voice(voice_zones) = &rv_zones.visual else {
+        panic!("expected Voice Rack visual");
     };
-    let zone_pod_titles: Vec<&str> = rv_zones.zone_pods.iter().map(|p| p.title).collect();
+    let zone_pod_titles: Vec<&str> = voice_zones.zone_pods.iter().map(|p| p.title).collect();
     assert_eq!(
         zone_pod_titles,
         vec!["ZONE RANGE & SAMPLE", "VOICE & FILTER", "OUTPUT"]
     );
-    let zone_pod_ctrl_count: usize = rv_zones.zone_pods.iter().map(|p| p.controls.len()).sum();
-    let non_chain_count = iv_zones
+    let zone_pod_ctrl_count: usize = voice_zones.zone_pods.iter().map(|p| p.controls.len()).sum();
+    let voice_non_chain_count = rv_zones
         .controls
         .iter()
-        .filter(|c| !c.is_chain_item)
+        .filter(|c| {
+            !c.is_chain_item
+                && !matches!(
+                    c.address,
+                    Some(ParamAddress::Out { .. } | ParamAddress::Send { .. })
+                )
+                && !matches!(c.module, "SENDS" | "DUCK")
+                && !(c.module == "OUT" && c.address.is_none())
+        })
         .count();
-    assert_eq!(zone_pod_ctrl_count, non_chain_count);
+    assert_eq!(zone_pod_ctrl_count, voice_non_chain_count);
 
     // 2. Idle `Macros` and `Devices · Audio` views expose zero passive `active_edit` focus rings,
     //    and `Devices · Audio` action rows use clean pointer-first button labels.

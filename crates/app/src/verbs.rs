@@ -7,13 +7,13 @@ use super::*;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Replace {
     Node,
-    Instrument,
+    Rack,
 }
 
 impl App {
     pub(super) fn placement_replace(&mut self, id: Id) -> Result<Outcome> {
         match self.selected_control().map(|c| c.target) {
-            Some(ControlTarget::Instrument(_)) => self.open_replace(id, Replace::Instrument),
+            Some(ControlTarget::Rack(_)) => self.open_replace(id, Replace::Rack),
             Some(ControlTarget::Chain { node, .. }) => {
                 Draft::edit(self.doc.project(), node).and_then(|d| self.begin_authoring(d))
             }
@@ -34,17 +34,17 @@ impl App {
             return Ok(Outcome::default());
         };
         let node = placement.node;
-        let instrument = lane.instrument;
+        let rack = lane.rack;
         if self.audition_node() == Some(node) {
             self.stop_audition()
         } else {
-            self.start_audition_on(node, instrument, None)
+            self.start_audition_on(node, rack, None)
         }
     }
 
     pub(super) fn lane_replace_or_rename(&mut self, id: Id) -> Result<Outcome> {
         match self.selected_control().map(|c| c.target) {
-            Some(ControlTarget::Instrument(_)) => self.open_replace_lane_instrument(id),
+            Some(ControlTarget::Rack(_)) => self.open_replace_lane_rack(id),
             Some(ControlTarget::Chain { node, .. }) => {
                 Draft::edit(self.doc.project(), node).and_then(|d| self.begin_authoring(d))
             }
@@ -190,23 +190,19 @@ impl App {
         )
     }
 
-    /// Rebind an existing `Lane`'s instrument in-place.
-    pub(super) fn replace_lane_instrument(
-        &mut self,
-        lane_id: Id,
-        instrument_id: Id,
-    ) -> Result<Outcome> {
+    /// Rebind an existing `Lane`'s Voice Rack in-place.
+    pub(super) fn replace_lane_rack(&mut self, lane_id: Id, rack_id: Id) -> Result<Outcome> {
         let lane = self.lane(lane_id).context("Lane missing")?;
-        if lane.instrument == instrument_id {
-            self.status = "Lane already uses that instrument".into();
+        if lane.rack == rack_id {
+            self.status = "Lane already uses that rack".into();
             return Ok(Outcome::default());
         }
         let out = self.apply(Action::UpdateLane {
             lane: lane_id,
-            instrument: Some(instrument_id),
+            rack: Some(rack_id),
             voice: None,
         })?;
-        self.selected_instrument = Some(instrument_id);
+        self.set_selected_rack(RackRef::Rack(rack_id));
         self.sync_view();
         Ok(out)
     }
@@ -528,7 +524,7 @@ impl App {
                 self.sync_view();
                 Ok(out)
             }
-            Replace::Instrument => self.replace_lane_instrument(lane_id, with),
+            Replace::Rack => self.replace_lane_rack(lane_id, with),
         }
     }
 

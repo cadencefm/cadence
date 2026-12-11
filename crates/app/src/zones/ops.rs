@@ -82,34 +82,26 @@ fn default_synth_pad_zone(zone_id: u16, name: String, midi: u8) -> RackZone {
 
 impl App {
     pub(super) fn clone_rack_patch(&self, id: Id) -> Result<RackPatch> {
-        Ok(self
-            .instrument(id)
-            .context("Instrument missing")?
-            .rack
-            .clone())
+        Ok(self.voice_patch(id).context("Sound Rack missing")?.clone())
     }
 
-    pub(crate) fn apply_zone_select(
-        &mut self,
-        instrument: Option<Id>,
-        query: &str,
-    ) -> Result<Outcome> {
-        let id = self.resolve_rack_instrument_id(instrument)?;
+    pub(crate) fn apply_zone_select(&mut self, rack: Option<Id>, query: &str) -> Result<Outcome> {
+        let id = self.resolve_voice_rack_id(rack)?;
         let (idx, summary, rack_clone) = {
-            let rack = &self.instrument(id).context("Instrument missing")?.rack;
-            let idx = rack
+            let patch = self.voice_patch(id).context("Sound Rack missing")?;
+            let idx = patch
                 .find_zone(query)
                 .with_context(|| format!("Zone '{query}' not found"))?;
-            let zone = &rack.zones[idx];
+            let zone = &patch.zones[idx];
             let summary = format!(
                 "Zone {}/{}: {} ({}m/{}c)",
                 idx + 1,
-                rack.zones.len(),
+                patch.zones.len(),
                 zone.name,
                 zone.modules.len(),
                 zone.cables.len()
             );
-            (idx, summary, rack.clone())
+            (idx, summary, patch.clone())
         };
         self.rack_ui.zone_cursor = idx;
         self.clamp_rack_state(&rack_clone);
@@ -119,24 +111,20 @@ impl App {
         Ok(Outcome::default())
     }
 
-    pub(crate) fn apply_zone_step(
-        &mut self,
-        instrument: Option<Id>,
-        delta: isize,
-    ) -> Result<Outcome> {
-        let id = self.resolve_rack_instrument_id(instrument)?;
+    pub(crate) fn apply_zone_step(&mut self, rack: Option<Id>, delta: isize) -> Result<Outcome> {
+        let id = self.resolve_voice_rack_id(rack)?;
         self.step_zone_cursor_for(id, delta);
         Ok(Outcome::default())
     }
 
     pub(crate) fn apply_zone_add(
         &mut self,
-        instrument: Option<Id>,
+        rack_opt: Option<Id>,
         name: Option<String>,
         midi: Option<u8>,
         sample_path: Option<String>,
     ) -> Result<Outcome> {
-        let id = self.resolve_rack_instrument_id(instrument)?;
+        let id = self.resolve_voice_rack_id(rack_opt)?;
         let rack = self.clone_rack_patch(id)?;
         ensure!(
             rack.zones.len() < MAX_ZONES,
@@ -175,7 +163,7 @@ impl App {
         let new_idx = rack.zones.len();
         let out = self.commit(
             vec![Edit::AddRackZone {
-                instrument: id,
+                rack: id,
                 zone,
                 index: None,
             }],
@@ -186,7 +174,7 @@ impl App {
             ),
         )?;
         self.rack_ui.zone_cursor = new_idx;
-        if let Some(r) = self.instrument(id).map(|i| i.rack.clone()) {
+        if let Some(r) = self.voice_patch(id).cloned() {
             self.clamp_rack_state(&r);
         }
         Ok(out)
@@ -194,10 +182,10 @@ impl App {
 
     pub(crate) fn add_rack_zone_template(
         &mut self,
-        instrument_id: Id,
+        rack_id: Id,
         template: AddZoneTemplate,
     ) -> Result<Outcome> {
-        let mut rack = self.clone_rack_patch(instrument_id)?;
+        let mut rack = self.clone_rack_patch(rack_id)?;
         if template == AddZoneTemplate::BlankSynthKit {
             let untouched_single_blank = rack.zones.len() == 1 && {
                 let z = &rack.zones[0];
@@ -213,16 +201,16 @@ impl App {
             let starter = RackPatch::default_synth_kit();
             if untouched_single_blank {
                 let out = self.commit(
-                    vec![Edit::UpdateRackPatch {
-                        id: instrument_id,
-                        rack: starter,
+                    vec![Edit::UpdateRackVoice {
+                        id: rack_id,
+                        voice: starter,
                     }],
                     "Seeded Blank Synth Kit (BD, SD, CH, OH)".into(),
                 )?;
                 self.rack_ui.zone_cursor = 0;
                 self.rack_ui.panel_slot = 0;
                 self.rack_ui.patchbay_cable_id = None;
-                if let Some(r) = self.instrument(instrument_id).map(|i| i.rack.clone()) {
+                if let Some(r) = self.voice_patch(rack_id).cloned() {
                     self.clamp_rack_state(&r);
                 }
                 let count = self.control_descriptors().len();
@@ -266,7 +254,7 @@ impl App {
                 }
                 rack.zones.push(sz.clone());
                 edits.push(Edit::AddRackZone {
-                    instrument: instrument_id,
+                    rack: rack_id,
                     zone: sz,
                     index: None,
                 });
@@ -275,7 +263,7 @@ impl App {
             self.rack_ui.zone_cursor = first_new_idx;
             self.rack_ui.panel_slot = 0;
             self.rack_ui.patchbay_cable_id = None;
-            if let Some(r) = self.instrument(instrument_id).map(|i| i.rack.clone()) {
+            if let Some(r) = self.voice_patch(rack_id).cloned() {
                 self.clamp_rack_state(&r);
             }
             let count = self.control_descriptors().len();
@@ -337,7 +325,7 @@ impl App {
         let new_idx = rack.zones.len();
         let out = self.commit(
             vec![Edit::AddRackZone {
-                instrument: instrument_id,
+                rack: rack_id,
                 zone,
                 index: None,
             }],
@@ -346,7 +334,7 @@ impl App {
         self.rack_ui.zone_cursor = new_idx;
         self.rack_ui.panel_slot = 0;
         self.rack_ui.patchbay_cable_id = None;
-        if let Some(r) = self.instrument(instrument_id).map(|i| i.rack.clone()) {
+        if let Some(r) = self.voice_patch(rack_id).cloned() {
             self.clamp_rack_state(&r);
         }
         let count = self.control_descriptors().len();
@@ -356,7 +344,7 @@ impl App {
 
     pub(crate) fn add_rack_zone_from_preset(
         &mut self,
-        instrument_id: Id,
+        rack_id: Id,
         preset_spec: &str,
     ) -> Result<Outcome> {
         let preset = self.resolve_instrument_preset(preset_spec)?;
@@ -365,7 +353,7 @@ impl App {
             preset.patch.zones.len() == 1,
             "Cannot append multi-zone preset '{preset_name}' as a single zone (use P Preset Browser on the Rack)"
         );
-        let rack = self.clone_rack_patch(instrument_id)?;
+        let rack = self.clone_rack_patch(rack_id)?;
         ensure!(
             rack.zones.len() < MAX_ZONES,
             "Rack already has the maximum {MAX_ZONES} zones"
@@ -400,7 +388,7 @@ impl App {
         let new_idx = rack.zones.len();
         let mut out = self.commit(
             vec![Edit::AddRackZone {
-                instrument: instrument_id,
+                rack: rack_id,
                 zone,
                 index: None,
             }],
@@ -409,7 +397,7 @@ impl App {
         self.rack_ui.zone_cursor = new_idx;
         self.rack_ui.panel_slot = 0;
         self.rack_ui.patchbay_cable_id = None;
-        if let Some(r) = self.instrument(instrument_id).map(|i| i.rack.clone()) {
+        if let Some(r) = self.voice_patch(rack_id).cloned() {
             self.clamp_rack_state(&r);
         }
         let count = self.control_descriptors().len();
@@ -423,10 +411,10 @@ impl App {
 
     pub(crate) fn apply_zone_duplicate(
         &mut self,
-        instrument: Option<Id>,
+        rack_opt: Option<Id>,
         name: Option<String>,
     ) -> Result<Outcome> {
-        let id = self.resolve_rack_instrument_id(instrument)?;
+        let id = self.resolve_voice_rack_id(rack_opt)?;
         let rack = self.clone_rack_patch(id)?;
         ensure!(!rack.zones.is_empty(), "Rack has no zones");
         ensure!(
@@ -454,7 +442,7 @@ impl App {
         let new_idx = cur + 1;
         let out = self.commit(
             vec![Edit::AddRackZone {
-                instrument: id,
+                rack: id,
                 zone: dup,
                 index: Some(new_idx),
             }],
@@ -463,7 +451,7 @@ impl App {
         self.rack_ui.zone_cursor = new_idx;
         self.rack_ui.panel_slot = 0;
         self.rack_ui.patchbay_cable_id = None;
-        if let Some(r) = self.instrument(id).map(|i| i.rack.clone()) {
+        if let Some(r) = self.voice_patch(id).cloned() {
             self.clamp_rack_state(&r);
         }
         let count = self.control_descriptors().len();
@@ -471,8 +459,8 @@ impl App {
         Ok(out)
     }
 
-    pub(crate) fn apply_zone_remove(&mut self, instrument: Option<Id>) -> Result<Outcome> {
-        let id = self.resolve_rack_instrument_id(instrument)?;
+    pub(crate) fn apply_zone_remove(&mut self, rack_opt: Option<Id>) -> Result<Outcome> {
+        let id = self.resolve_voice_rack_id(rack_opt)?;
         let rack = self.clone_rack_patch(id)?;
         ensure!(
             rack.zones.len() > 1,
@@ -484,13 +472,13 @@ impl App {
         let next_cursor = cur.min(rack.zones.len().saturating_sub(2));
         let out = self.commit(
             vec![Edit::RemoveRackZone {
-                instrument: id,
+                rack: id,
                 zone: removed_id,
             }],
             format!("Removed zone {removed_name}"),
         )?;
         self.rack_ui.zone_cursor = next_cursor;
-        if let Some(r) = self.instrument(id).map(|i| i.rack.clone()) {
+        if let Some(r) = self.voice_patch(id).cloned() {
             self.clamp_rack_state(&r);
         }
         Ok(out)
@@ -498,37 +486,37 @@ impl App {
 
     pub(crate) fn apply_zone_set_sample(
         &mut self,
-        instrument: Option<Id>,
+        rack_opt: Option<Id>,
         path: String,
     ) -> Result<Outcome> {
-        let id = self.resolve_rack_instrument_id(instrument)?;
-        let mut rack = self.clone_rack_patch(id)?;
-        ensure!(!rack.zones.is_empty(), "Rack has no zones");
-        let cur = rack.clamp_zone_index(self.rack_ui.zone_cursor);
+        let id = self.resolve_voice_rack_id(rack_opt)?;
+        let mut voice = self.clone_rack_patch(id)?;
+        ensure!(!voice.zones.is_empty(), "Rack has no zones");
+        let cur = voice.clamp_zone_index(self.rack_ui.zone_cursor);
         let trimmed = path.trim().to_string();
-        let fallback_midi = rack.zones[cur].root_midi;
-        let mod_id = Self::ensure_zone_sampler_module(&mut rack.zones[cur], None)?;
+        let fallback_midi = voice.zones[cur].root_midi;
+        let mod_id = Self::ensure_zone_sampler_module(&mut voice.zones[cur], None)?;
         self.load_and_apply_zone_sample(
-            &mut rack.zones[cur],
+            &mut voice.zones[cur],
             Some(mod_id),
             &trimmed,
             fallback_midi,
             true,
             false,
         )?;
-        let zone_name = rack.zones[cur].name.clone();
+        let zone_name = voice.zones[cur].name.clone();
         self.commit(
-            vec![Edit::UpdateRackPatch { id, rack }],
+            vec![Edit::UpdateRackVoice { id, voice }],
             format!("Zone {zone_name} sample → {trimmed}"),
         )
     }
 
     pub(crate) fn apply_zone_load_preset(
         &mut self,
-        instrument: Option<Id>,
+        rack_opt: Option<Id>,
         preset_spec: &str,
     ) -> Result<Outcome> {
-        let id = self.resolve_rack_instrument_id(instrument)?;
+        let id = self.resolve_voice_rack_id(rack_opt)?;
         let preset = match preset_spec.trim().to_ascii_lowercase().as_str() {
             "blank" | "empty" => InstrumentPreset::bare_default(RackTemplate::Sampler),
             _ => self.resolve_instrument_preset(preset_spec)?,
@@ -536,7 +524,7 @@ impl App {
         let preset_name = preset.name.clone();
         ensure!(
             preset.patch.zones.len() == 1,
-            "Cannot load multi-zone preset '{preset_name}' into a single zone (press Cmd/Ctrl+P on the Rack instrument to browse multi-zone presets)"
+            "Cannot load multi-zone preset '{preset_name}' into a single zone (press Cmd/Ctrl+P on the Sound Rack to browse multi-zone presets)"
         );
         let src_zone = preset
             .patch
@@ -544,10 +532,10 @@ impl App {
             .into_iter()
             .next()
             .context("Preset has no zones")?;
-        let mut rack = self.clone_rack_patch(id)?;
-        ensure!(!rack.zones.is_empty(), "Rack has no zones");
-        let cur = rack.clamp_zone_index(self.rack_ui.zone_cursor);
-        let zone = &mut rack.zones[cur];
+        let mut voice = self.clone_rack_patch(id)?;
+        ensure!(!voice.zones.is_empty(), "Rack has no zones");
+        let cur = voice.clamp_zone_index(self.rack_ui.zone_cursor);
+        let zone = &mut voice.zones[cur];
         let has_samplers = src_zone
             .modules
             .iter()
@@ -563,10 +551,10 @@ impl App {
             }
         }
         let zone_name = zone.name.clone();
-        rack.prune_invalid_pins();
-        rack.validate()?;
+        voice.prune_invalid_pins();
+        voice.validate()?;
         let out = self.commit(
-            vec![Edit::UpdateRackPatch { id, rack }],
+            vec![Edit::UpdateRackVoice { id, voice }],
             format!("Loaded preset '{preset_name}' into zone {zone_name}"),
         )?;
         if has_samplers {
@@ -574,7 +562,7 @@ impl App {
                 .assets
                 .issues
                 .iter()
-                .filter(|issue| issue.instrument_id == id)
+                .filter(|issue| issue.rack_id == id)
                 .count();
             if missing_count > 0 {
                 self.status = format!(
@@ -588,24 +576,24 @@ impl App {
 
     pub(crate) fn apply_zone_import_folder(
         &mut self,
-        instrument: Option<Id>,
+        rack_opt: Option<Id>,
         folder: String,
     ) -> Result<Outcome> {
-        let id = self.resolve_rack_instrument_id(instrument)?;
+        let id = self.resolve_voice_rack_id(rack_opt)?;
         let imported = self.import_multisample_folder(&folder)?;
         let zone_count = imported.zones.len();
         let kit_name = imported.kit_name.clone();
-        let mut rack = self.clone_rack_patch(id)?;
-        rack.kit_name = kit_name.clone();
-        rack.zones = imported.zones;
-        rack.panel_pins.clear();
-        rack.validate()?;
+        let mut voice = self.clone_rack_patch(id)?;
+        voice.kit_name = kit_name.clone();
+        voice.zones = imported.zones;
+        voice.panel_pins.clear();
+        voice.validate()?;
         let out = self.commit(
-            vec![Edit::UpdateRackPatch { id, rack }],
+            vec![Edit::UpdateRackVoice { id, voice }],
             format!("Imported {zone_count} zones from {kit_name}"),
         )?;
         self.rack_ui.zone_cursor = 0;
-        if let Some(r) = self.instrument(id).map(|i| i.rack.clone()) {
+        if let Some(r) = self.voice_patch(id).cloned() {
             self.clamp_rack_state(&r);
         }
         Ok(out)
@@ -613,24 +601,24 @@ impl App {
 
     pub(crate) fn apply_zone_rename(
         &mut self,
-        instrument: Option<Id>,
+        rack_opt: Option<Id>,
         name: String,
     ) -> Result<Outcome> {
-        let id = self.resolve_rack_instrument_id(instrument)?;
-        let mut rack = self.clone_rack_patch(id)?;
-        ensure!(!rack.zones.is_empty(), "Rack has no zones");
-        let cur = rack.clamp_zone_index(self.rack_ui.zone_cursor);
-        rack.zones[cur].set_name(&name)?;
-        let next_name = rack.zones[cur].name.clone();
+        let id = self.resolve_voice_rack_id(rack_opt)?;
+        let mut voice = self.clone_rack_patch(id)?;
+        ensure!(!voice.zones.is_empty(), "Rack has no zones");
+        let cur = voice.clamp_zone_index(self.rack_ui.zone_cursor);
+        voice.zones[cur].set_name(&name)?;
+        let next_name = voice.zones[cur].name.clone();
         self.commit(
-            vec![Edit::UpdateRackPatch { id, rack }],
+            vec![Edit::UpdateRackVoice { id, voice }],
             format!("Renamed zone {} → {next_name}", cur + 1),
         )
     }
 
     pub(crate) fn apply_zone_set_range(
         &mut self,
-        instrument: Option<Id>,
+        rack_opt: Option<Id>,
         low_midi: u8,
         high_midi: u8,
         root_midi: Option<u8>,
@@ -639,12 +627,12 @@ impl App {
             low_midi <= high_midi && high_midi <= 127 && root_midi.is_none_or(|r| r <= 127),
             "Zone MIDI range must satisfy 0 <= low <= high <= 127"
         );
-        let id = self.resolve_rack_instrument_id(instrument)?;
-        let mut rack = self.clone_rack_patch(id)?;
-        ensure!(!rack.zones.is_empty(), "Rack has no zones");
-        let cur = rack.clamp_zone_index(self.rack_ui.zone_cursor);
-        rack.zones[cur].set_midi_bounds(low_midi, high_midi, root_midi);
-        let zone = &rack.zones[cur];
+        let id = self.resolve_voice_rack_id(rack_opt)?;
+        let mut voice = self.clone_rack_patch(id)?;
+        ensure!(!voice.zones.is_empty(), "Rack has no zones");
+        let cur = voice.clamp_zone_index(self.rack_ui.zone_cursor);
+        voice.zones[cur].set_midi_bounds(low_midi, high_midi, root_midi);
+        let zone = &voice.zones[cur];
         let label = format!(
             "Zone {} range → {}..{} (root {})",
             zone.name,
@@ -652,12 +640,12 @@ impl App {
             note_name(zone.high_midi),
             note_name(zone.root_midi)
         );
-        self.commit(vec![Edit::UpdateRackPatch { id, rack }], label)
+        self.commit(vec![Edit::UpdateRackVoice { id, voice }], label)
     }
 
     pub(crate) fn apply_zone_set_velocity(
         &mut self,
-        instrument: Option<Id>,
+        rack_opt: Option<Id>,
         low_vel: f32,
         high_vel: f32,
     ) -> Result<Outcome> {
@@ -669,32 +657,32 @@ impl App {
                 && low_vel <= high_vel,
             "Zone velocity range must satisfy 0 <= low <= high <= 1"
         );
-        let id = self.resolve_rack_instrument_id(instrument)?;
-        let mut rack = self.clone_rack_patch(id)?;
-        ensure!(!rack.zones.is_empty(), "Rack has no zones");
-        let cur = rack.clamp_zone_index(self.rack_ui.zone_cursor);
-        rack.zones[cur].set_vel_bounds(low_vel, high_vel);
-        let zone = &rack.zones[cur];
+        let id = self.resolve_voice_rack_id(rack_opt)?;
+        let mut voice = self.clone_rack_patch(id)?;
+        ensure!(!voice.zones.is_empty(), "Rack has no zones");
+        let cur = voice.clamp_zone_index(self.rack_ui.zone_cursor);
+        voice.zones[cur].set_vel_bounds(low_vel, high_vel);
+        let zone = &voice.zones[cur];
         let label = format!(
             "Zone {} vel → {:.0}%..{:.0}%",
             zone.name,
             zone.low_vel * 100.0,
             zone.high_vel * 100.0
         );
-        self.commit(vec![Edit::UpdateRackPatch { id, rack }], label)
+        self.commit(vec![Edit::UpdateRackVoice { id, voice }], label)
     }
 
     pub(crate) fn apply_zone_set_choke(
         &mut self,
-        instrument: Option<Id>,
+        rack_opt: Option<Id>,
         choke_group: Option<u8>,
     ) -> Result<Outcome> {
-        let id = self.resolve_rack_instrument_id(instrument)?;
-        let mut rack = self.clone_rack_patch(id)?;
-        ensure!(!rack.zones.is_empty(), "Rack has no zones");
-        let cur = rack.clamp_zone_index(self.rack_ui.zone_cursor);
-        rack.zones[cur].set_choke_group(choke_group)?;
-        let zone_name = rack.zones[cur].name.clone();
+        let id = self.resolve_voice_rack_id(rack_opt)?;
+        let mut voice = self.clone_rack_patch(id)?;
+        ensure!(!voice.zones.is_empty(), "Rack has no zones");
+        let cur = voice.clamp_zone_index(self.rack_ui.zone_cursor);
+        voice.zones[cur].set_choke_group(choke_group)?;
+        let zone_name = voice.zones[cur].name.clone();
         let label = format!(
             "Zone {zone_name} choke → {}",
             match choke_group {
@@ -702,6 +690,6 @@ impl App {
                 Some(g) => format!("Group {g}"),
             }
         );
-        self.commit(vec![Edit::UpdateRackPatch { id, rack }], label)
+        self.commit(vec![Edit::UpdateRackVoice { id, voice }], label)
     }
 }

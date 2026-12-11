@@ -202,10 +202,11 @@ fn synthetic_rbs_42_parses_converts_validates_and_compiles() {
     assert_eq!(project.bars, 4);
     assert_eq!(summary.version.major, 4);
     assert_eq!(summary.version.minor, 2);
-    assert_eq!(project.instruments.len(), 4);
+    let voice_racks: Vec<_> = project.voice_racks().collect();
+    assert_eq!(voice_racks.len(), 4);
     assert_eq!(project.lanes.len(), 4);
-    for (lane, inst) in project.lanes.iter().zip(&project.instruments) {
-        assert_eq!(lane.instrument, inst.id);
+    for (lane, rack) in project.lanes.iter().zip(&voice_racks) {
+        assert_eq!(lane.rack, rack.id);
     }
     // Shuffle should have wrapped 303A A1 in a derived Swing node!
     assert!(project.nodes.iter().any(|n| matches!(
@@ -221,11 +222,11 @@ fn synthetic_rbs_42_parses_converts_validates_and_compiles() {
         .modulations
         .iter()
         .any(|m| m.name.contains("303A Cutoff")));
-    let pcf_dev = project.mixer.channels[0]
-        .inserts
+    let pcf_dev = project.racks[0]
+        .chain
         .iter()
         .find(|d| d.name == "PCF")
-        .expect("PCF insert on TB-303 A");
+        .expect("PCF effect on TB-303 A");
     match pcf_dev.kind {
         EffectKind::Filter(p) => {
             assert_eq!(p.env_pattern, 2);
@@ -348,11 +349,11 @@ fn synthetic_rebirth_1x_smf_parses_and_compiles() {
     assert!((project.bpm - 132.0).abs() < 1e-6);
     assert_eq!(summary.version.major, 3);
     assert_eq!(project.bars, 2);
-    // ReBirth 1.x has no TR-909 -> exactly 3 instruments, 3 lanes, 6 mixer channels!
-    assert_eq!(project.instruments.len(), 3);
-    assert!(!project.instruments.iter().any(|i| i.name == "TR-909"));
+    // ReBirth 1.x has no TR-909 -> exactly 3 voice racks, 3 lanes, 6 total racks (3 Voice + 2 Bus + 1 Return)!
+    assert_eq!(project.voice_racks().count(), 3);
+    assert!(!project.racks.iter().any(|r| r.name == "TR-909"));
     assert_eq!(project.lanes.len(), 3);
-    assert_eq!(project.mixer.channels.len(), 6);
+    assert_eq!(project.racks.len(), 6);
     assert!(project.macros.is_empty());
     assert!(summary.status_line().contains("ReBirth v3.1"));
     assert!(summary.status_line().contains("Retro 1x RB"));
@@ -435,10 +436,11 @@ fn v1x_808_tom_tune_cc_matches_official_rebirth_1x_loader() {
 }
 
 #[test]
-fn rbs_title_sanitization_channel_gain_section_fade_comp_makeup_and_32_step_delay() {
+fn rbs_title_sanitization_out_gain_section_fade_comp_makeup_and_32_step_delay() {
     use cadence_core::material::{Modulation, Node, NodeBody, ValuePoint, ValueUnit};
-    use cadence_core::mixer::{Channel, ChannelKind, ChannelParam, ChannelRef};
+    use cadence_core::mixer::{OutParam, Rack, RackRef};
     use cadence_core::params::{ParamAddress, ValueMode};
+    use cadence_core::rack::RackPatch;
 
     // 1. Title sanitization strips control bytes / escapes cleanly.
     assert_eq!(
@@ -463,15 +465,15 @@ fn rbs_title_sanitization_channel_gain_section_fade_comp_makeup_and_32_step_dela
     assert!((calibration::rbs_delay_steps(32, 1) - 32.0).abs() < 1e-4);
     assert!((calibration::rbs_delay_steps(24, 0) - 32.0).abs() < 1e-4);
 
-    // 4. detect_musical_sections accounts for ChannelParam::Gain fade-to-0 silence lanes!
+    // 4. detect_musical_sections accounts for OutParam::Gain fade-to-0 silence lanes!
     let mut song = RbsSong::default();
     song.mixer.channels[0].enabled = true;
     song.mixer.channels[1].enabled = true;
-    let mut ch1 = Channel::new(1, ChannelKind::Audio, "TB-303 #1");
-    ch1.strip.gain = 0.85;
-    let mut ch2 = Channel::new(2, ChannelKind::Audio, "TB-303 #2");
-    ch2.strip.gain = 0.85;
-    let channels = vec![ch1, ch2];
+    let mut r1 = Rack::voice(1, "TB-303 #1", RackPatch::default_synth());
+    r1.out.gain = 0.85;
+    let mut r2 = Rack::voice(2, "TB-303 #2", RackPatch::default_synth());
+    r2.out.gain = 0.85;
+    let racks = vec![r1, r2];
     let nodes = vec![Node::named(
         11,
         "FadeToZero",
@@ -494,9 +496,9 @@ fn rbs_title_sanitization_channel_gain_section_fade_comp_makeup_and_32_step_dela
     let modulations = vec![Modulation {
         id: 50,
         name: "Lead Gain".into(),
-        target: ParamAddress::Channel {
-            channel: ChannelRef::Channel(1),
-            param: ChannelParam::Gain,
+        target: ParamAddress::Out {
+            rack: RackRef::Rack(1),
+            param: OutParam::Gain,
         },
         node: 11,
     }];
@@ -519,7 +521,7 @@ fn rbs_title_sanitization_channel_gain_section_fade_comp_makeup_and_32_step_dela
         2,
         &bar_states,
         &pat_non_empty,
-        &channels,
+        &racks,
         &modulations,
         &nodes,
         &mut lanes,
@@ -926,24 +928,24 @@ fn per_zone_drum_ccs_automate_both_sample_and_synth_kits_with_calibrated_values(
             .unwrap();
         assert!(notices.is_empty(), "unexpected preset notices: {notices:?}");
 
-        let inst808 = &proj.instruments[2];
-        let inst909 = &proj.instruments[3];
-        let kit808 = &inst808.rack;
-        let kit909 = &inst909.rack;
+        let rack808 = &proj.racks[2];
+        let rack909 = &proj.racks[3];
+        let kit808 = rack808.voice_patch().unwrap();
+        let kit909 = rack909.voice_patch().unwrap();
 
         // Never emit kit-wide RackParam automations for per-voice drum CCs.
-        for inst in [inst808, inst909] {
+        for rack in [rack808, rack909] {
             for rp in RackParam::ALL {
                 assert!(
                     !proj.modulations.iter().any(|m| {
                         m.target
                             == ParamAddress::Rack {
-                                instrument: inst.id,
+                                rack: rack.id,
                                 param: rp,
                             }
                     }),
                     "must not emit kit-wide {rp:?} on {} (use_synth={use_synth})",
-                    inst.name
+                    rack.name
                 );
             }
         }
@@ -955,41 +957,41 @@ fn per_zone_drum_ccs_automate_both_sample_and_synth_kits_with_calibrated_values(
                 .unwrap()
                 .id
         };
-        let find_zone_mod = |inst_id: u64, zone: u16, param: ZoneParam| {
+        let find_zone_mod = |rack_id: u64, zone: u16, param: ZoneParam| {
             proj.modulations
                 .iter()
                 .find(|m| {
                     m.target
                         == ParamAddress::Zone {
-                            instrument: inst_id,
+                            rack: rack_id,
                             zone,
                             param,
                         }
                 })
                 .unwrap_or_else(|| {
                     panic!(
-                        "missing Zone modulation for inst={inst_id} z{zone} {param:?} (use_synth={use_synth}); have: {:?}",
+                        "missing Zone modulation for rack={rack_id} z{zone} {param:?} (use_synth={use_synth}); have: {:?}",
                         proj.modulations.iter().map(|m| (&m.name, m.target)).collect::<Vec<_>>()
                     )
                 })
         };
-        let find_mod_param = |inst_id: u64, zone: u16, param: ModuleParam| {
+        let find_mod_param = |rack_id: u64, zone: u16, param: ModuleParam| {
             proj.modulations
                 .iter()
                 .find(|m| {
                     matches!(
                         m.target,
                         ParamAddress::Module {
-                            instrument,
+                            rack,
                             zone: z,
                             param: p,
                             ..
-                        } if instrument == inst_id && z == zone && p == param
+                        } if rack == rack_id && z == zone && p == param
                     )
                 })
                 .unwrap_or_else(|| {
                     panic!(
-                        "missing Module modulation for inst={inst_id} z{zone} {param:?} (use_synth={use_synth}); have: {:?}",
+                        "missing Module modulation for rack={rack_id} z{zone} {param:?} (use_synth={use_synth}); have: {:?}",
                         proj.modulations.iter().map(|m| (&m.name, m.target)).collect::<Vec<_>>()
                     )
                 })
@@ -1009,7 +1011,7 @@ fn per_zone_drum_ccs_automate_both_sample_and_synth_kits_with_calibrated_values(
         let z909_cr = zone_id(kit909, drum_midi::CB_OR_CR);
 
         // Verify calibrated BD Gain values drop from bar 0 (115) -> bar 2 (45).
-        let bd808_gain = find_zone_mod(inst808.id, z808_bd, ZoneParam::Gain);
+        let bd808_gain = find_zone_mod(rack808.id, z808_bd, ZoneParam::Gain);
         let g0 = proj.value_at(bd808_gain.node, 0.0).unwrap();
         let g32 = proj.value_at(bd808_gain.node, 32.0).unwrap();
         let bd808_trim = controls::TR808_ZONE_CONTROLS
@@ -1032,12 +1034,12 @@ fn per_zone_drum_ccs_automate_both_sample_and_synth_kits_with_calibrated_values(
         assert!(g0 > g32 + 0.1);
 
         // Verify 808 dynamic LT + LC alt zone BOTH receive Gain and Tune automations.
-        find_zone_mod(inst808.id, z808_lt, ZoneParam::Gain);
-        find_zone_mod(inst808.id, z808_lc, ZoneParam::Gain);
+        find_zone_mod(rack808.id, z808_lt, ZoneParam::Gain);
+        find_zone_mod(rack808.id, z808_lc, ZoneParam::Gain);
 
         // Verify 909 shared HH level ctrl 22 drives BOTH CH and OH Gain with distinct trims.
-        let ch909_gain = find_zone_mod(inst909.id, z909_ch, ZoneParam::Gain);
-        let oh909_gain = find_zone_mod(inst909.id, z909_oh, ZoneParam::Gain);
+        let ch909_gain = find_zone_mod(rack909.id, z909_ch, ZoneParam::Gain);
+        let oh909_gain = find_zone_mod(rack909.id, z909_oh, ZoneParam::Gain);
         assert!(
             proj.value_at(oh909_gain.node, 0.0).unwrap()
                 > proj.value_at(ch909_gain.node, 0.0).unwrap()
@@ -1045,7 +1047,7 @@ fn per_zone_drum_ccs_automate_both_sample_and_synth_kits_with_calibrated_values(
 
         if use_synth {
             // Synth zones target Filter/Env/Vco/Noise ModuleParams.
-            let bd808_cut = find_mod_param(inst808.id, z808_bd, ModuleParam::Cutoff);
+            let bd808_cut = find_mod_param(rack808.id, z808_bd, ModuleParam::Cutoff);
             let c0 = proj.value_at(bd808_cut.node, 0.0).unwrap();
             let c32 = proj.value_at(bd808_cut.node, 32.0).unwrap();
             assert!(
@@ -1063,31 +1065,31 @@ fn per_zone_drum_ccs_automate_both_sample_and_synth_kits_with_calibrated_values(
                     < 1e-3
             );
             assert!(c32 > c0 + 0.15);
-            find_mod_param(inst808.id, z808_bd, ModuleParam::Decay);
-            find_mod_param(inst808.id, z808_sd, ModuleParam::Cutoff);
-            find_mod_param(inst808.id, z808_sd, ModuleParam::Level);
-            find_mod_param(inst808.id, z808_lt, ModuleParam::Tune);
-            find_mod_param(inst808.id, z808_lc, ModuleParam::Tune);
-            find_mod_param(inst808.id, z808_cy, ModuleParam::Cutoff);
-            find_mod_param(inst808.id, z808_oh, ModuleParam::Decay);
+            find_mod_param(rack808.id, z808_bd, ModuleParam::Decay);
+            find_mod_param(rack808.id, z808_sd, ModuleParam::Cutoff);
+            find_mod_param(rack808.id, z808_sd, ModuleParam::Level);
+            find_mod_param(rack808.id, z808_lt, ModuleParam::Tune);
+            find_mod_param(rack808.id, z808_lc, ModuleParam::Tune);
+            find_mod_param(rack808.id, z808_cy, ModuleParam::Cutoff);
+            find_mod_param(rack808.id, z808_oh, ModuleParam::Decay);
 
-            find_mod_param(inst909.id, z909_bd, ModuleParam::Tune);
-            find_mod_param(inst909.id, z909_bd, ModuleParam::Level);
-            find_mod_param(inst909.id, z909_bd, ModuleParam::Decay);
-            find_mod_param(inst909.id, z909_sd, ModuleParam::Tune);
-            find_mod_param(inst909.id, z909_sd, ModuleParam::Cutoff);
-            find_mod_param(inst909.id, z909_sd, ModuleParam::Level);
-            find_mod_param(inst909.id, z909_ch, ModuleParam::Decay);
-            find_mod_param(inst909.id, z909_oh, ModuleParam::Decay);
-            find_mod_param(inst909.id, z909_cr, ModuleParam::Tune);
+            find_mod_param(rack909.id, z909_bd, ModuleParam::Tune);
+            find_mod_param(rack909.id, z909_bd, ModuleParam::Level);
+            find_mod_param(rack909.id, z909_bd, ModuleParam::Decay);
+            find_mod_param(rack909.id, z909_sd, ModuleParam::Tune);
+            find_mod_param(rack909.id, z909_sd, ModuleParam::Cutoff);
+            find_mod_param(rack909.id, z909_sd, ModuleParam::Level);
+            find_mod_param(rack909.id, z909_ch, ModuleParam::Decay);
+            find_mod_param(rack909.id, z909_oh, ModuleParam::Decay);
+            find_mod_param(rack909.id, z909_cr, ModuleParam::Tune);
         } else {
             // Sampled zones splice Filter / OneShot Env -> Vca on demand and target Sampler.CoarseTune.
-            let bd808_cut = find_mod_param(inst808.id, z808_bd, ModuleParam::Cutoff);
+            let bd808_cut = find_mod_param(rack808.id, z808_bd, ModuleParam::Cutoff);
             let c0 = proj.value_at(bd808_cut.node, 0.0).unwrap();
             let c32 = proj.value_at(bd808_cut.node, 32.0).unwrap();
             assert!(c32 > c0 + 0.3);
 
-            find_mod_param(inst808.id, z808_bd, ModuleParam::Decay);
+            find_mod_param(rack808.id, z808_bd, ModuleParam::Decay);
             // BD started at decay=127 (unspliced) and dipped below 0.72 -> OneShot Decay Env spliced!
             let bd_zone = kit808.zone(z808_bd).unwrap();
             let spliced_env = bd_zone
@@ -1101,8 +1103,8 @@ fn per_zone_drum_ccs_automate_both_sample_and_synth_kits_with_calibrated_values(
             assert_eq!(spliced_env.sustain, 0.0);
 
             // LT started at tune=40 (-1.5 st -> fine_cents=50) and automated CoarseTune -> fine_cents cleared!
-            find_mod_param(inst808.id, z808_lt, ModuleParam::CoarseTune);
-            find_mod_param(inst808.id, z808_lc, ModuleParam::CoarseTune);
+            find_mod_param(rack808.id, z808_lt, ModuleParam::CoarseTune);
+            find_mod_param(rack808.id, z808_lc, ModuleParam::CoarseTune);
             let lt_smp = kit808
                 .zone(z808_lt)
                 .unwrap()
@@ -1118,18 +1120,18 @@ fn per_zone_drum_ccs_automate_both_sample_and_synth_kits_with_calibrated_values(
                 "Sample zone with automated CoarseTune must zero static fine_cents"
             );
 
-            find_mod_param(inst808.id, z808_sd, ModuleParam::Cutoff);
-            find_mod_param(inst808.id, z808_cy, ModuleParam::Cutoff);
-            find_mod_param(inst808.id, z808_oh, ModuleParam::Decay);
+            find_mod_param(rack808.id, z808_sd, ModuleParam::Cutoff);
+            find_mod_param(rack808.id, z808_cy, ModuleParam::Cutoff);
+            find_mod_param(rack808.id, z808_oh, ModuleParam::Decay);
 
-            find_mod_param(inst909.id, z909_bd, ModuleParam::CoarseTune);
-            find_mod_param(inst909.id, z909_bd, ModuleParam::Cutoff);
-            find_mod_param(inst909.id, z909_bd, ModuleParam::Decay);
-            find_mod_param(inst909.id, z909_sd, ModuleParam::CoarseTune);
-            find_mod_param(inst909.id, z909_sd, ModuleParam::Cutoff);
-            find_mod_param(inst909.id, z909_ch, ModuleParam::Decay);
-            find_mod_param(inst909.id, z909_oh, ModuleParam::Decay);
-            find_mod_param(inst909.id, z909_cr, ModuleParam::CoarseTune);
+            find_mod_param(rack909.id, z909_bd, ModuleParam::CoarseTune);
+            find_mod_param(rack909.id, z909_bd, ModuleParam::Cutoff);
+            find_mod_param(rack909.id, z909_bd, ModuleParam::Decay);
+            find_mod_param(rack909.id, z909_sd, ModuleParam::CoarseTune);
+            find_mod_param(rack909.id, z909_sd, ModuleParam::Cutoff);
+            find_mod_param(rack909.id, z909_ch, ModuleParam::Decay);
+            find_mod_param(rack909.id, z909_oh, ModuleParam::Decay);
+            find_mod_param(rack909.id, z909_cr, ModuleParam::CoarseTune);
         }
 
         // Must validate and compile cleanly into executable ScoreWindow mod lanes!
@@ -1236,14 +1238,9 @@ fn rbs_comp_zero_makeup_and_sample_drum_calibration_avoids_double_envelope() {
     let (proj, _) = song
         .to_cadence_project_with_presets("Comp&SampleTest", &catalog)
         .unwrap();
-    let ch_808 = proj
-        .mixer
-        .channels
-        .iter()
-        .find(|c| c.name == "TR-808")
-        .unwrap();
-    let comp_808 = ch_808
-        .inserts
+    let rack_808 = proj.racks.iter().find(|r| r.name == "TR-808").unwrap();
+    let comp_808 = rack_808
+        .chain
         .iter()
         .find_map(|d| match &d.kind {
             EffectKind::Compressor(cp) => Some(cp),
@@ -1257,28 +1254,21 @@ fn rbs_comp_zero_makeup_and_sample_drum_calibration_avoids_double_envelope() {
     );
 
     // 2. Imported TR-909 kit applies RBS_DRUM_KIT_GAIN_DB, scales spliced decay by 2.6x, and keeps BD tune <= +3.0 st.
-    let inst303 = proj
-        .instruments
-        .iter()
-        .find(|i| i.name == "TB-303 A")
-        .unwrap();
-    assert_eq!(inst303.rack.gain_db, calibration::RBS_303_RACK_GAIN_DB);
-    let inst808 = proj
-        .instruments
-        .iter()
-        .find(|i| i.name == "TR-808")
-        .unwrap();
-    assert!(
-        (inst808.rack.gain_db - (-4.84 + calibration::RBS_DRUM_KIT_GAIN_DB)).abs() < 1e-4,
-        "TR-808 headroom trim must preserve preset base gain_db, got {}",
-        inst808.rack.gain_db
+    let rack303 = proj.racks.iter().find(|r| r.name == "TB-303 A").unwrap();
+    assert_eq!(
+        rack303.voice_patch().unwrap().gain_db,
+        calibration::RBS_303_RACK_GAIN_DB
     );
-    let inst909 = proj
-        .instruments
-        .iter()
-        .find(|i| i.name == "TR-909")
-        .unwrap();
-    let k909 = &inst909.rack;
+    let rack808 = proj.racks.iter().find(|r| r.name == "TR-808").unwrap();
+    assert!(
+        (rack808.voice_patch().unwrap().gain_db - (-4.84 + calibration::RBS_DRUM_KIT_GAIN_DB))
+            .abs()
+            < 1e-4,
+        "TR-808 headroom trim must preserve preset base gain_db, got {}",
+        rack808.voice_patch().unwrap().gain_db
+    );
+    let rack909 = proj.racks.iter().find(|r| r.name == "TR-909").unwrap();
+    let k909 = rack909.voice_patch().unwrap();
     assert_eq!(k909.gain_db, calibration::RBS_DRUM_KIT_GAIN_DB);
     let bd = &k909.zones[0];
     let smp = bd
@@ -1423,10 +1413,9 @@ fn tb303_velocity_threshold_vintage_drive_and_decay_ramp_mode() {
     let (iff_vintage, _) = import_rbs_bytes(&iff_bytes, "IffVintage").unwrap();
 
     let decay_of = |p: &Project| {
-        let targets = calibration::resolve_tb303_targets(&p.instruments[0].rack)
-            .expect("expected Acid 303 Rack");
-        p.instruments[0]
-            .rack
+        let voice = p.racks[0].voice_patch().expect("expected Acid 303 Rack");
+        let targets = calibration::resolve_tb303_targets(voice).expect("expected Acid 303 Rack");
+        voice
             .read_param_native(InstrumentParam::Module {
                 zone: targets.zone_id,
                 module: targets.filter_env_id,
@@ -1444,15 +1433,17 @@ fn tb303_velocity_threshold_vintage_drive_and_decay_ramp_mode() {
         (decay_of(&iff_vintage) - calibration::rbs_303_decay_ms_for_mode(75, true)).abs() < 1e-3
     );
 
-    let mod_targets = calibration::resolve_tb303_targets(&modern.instruments[0].rack).unwrap();
-    let vin_targets = calibration::resolve_tb303_targets(&vintage.instruments[0].rack).unwrap();
+    let mod_targets =
+        calibration::resolve_tb303_targets(modern.racks[0].voice_patch().unwrap()).unwrap();
+    let vin_targets =
+        calibration::resolve_tb303_targets(vintage.racks[0].voice_patch().unwrap()).unwrap();
     let decay_mod = modern
         .modulations
         .iter()
         .find(|m| {
             m.target
                 == ParamAddress::Module {
-                    instrument: modern.instruments[0].id,
+                    rack: modern.racks[0].id,
                     zone: mod_targets.zone_id,
                     module: mod_targets.filter_env_id,
                     param: ModuleParam::Decay,
@@ -1465,7 +1456,7 @@ fn tb303_velocity_threshold_vintage_drive_and_decay_ramp_mode() {
         .find(|m| {
             m.target
                 == ParamAddress::Module {
-                    instrument: vintage.instruments[0].id,
+                    rack: vintage.racks[0].id,
                     zone: vin_targets.zone_id,
                     module: vin_targets.filter_env_id,
                     param: ModuleParam::Decay,
@@ -1783,30 +1774,30 @@ fn fixed_midi_drum_notes_stay_immune_to_key_changes_and_emit_substep_flams() {
     let score_after = proj_90.compile().unwrap();
 
     let events_for =
-        |score: &cadence_core::score::ScoreWindow, inst: u8| -> Vec<(usize, u8, f32)> {
+        |score: &cadence_core::score::ScoreWindow, rack: u8| -> Vec<(usize, u8, f32)> {
             (0..score.arrangement_steps())
                 .flat_map(|step| {
                     score
                         .step_events(step as u64)
                         .iter()
-                        .filter(move |ev| ev.inst_idx == inst)
+                        .filter(move |ev| ev.rack_idx == rack)
                         .map(move |ev| (step, ev.midi, ev.offset))
                 })
                 .collect()
         };
 
-    // Drum kits (inst 2 = TR-808, inst 3 = TR-909) are 100% immune to song key & scale changes!
+    // Drum kits (rack 2 = TR-808, rack 3 = TR-909) are 100% immune to song key & scale changes!
     assert_eq!(events_for(&score_before, 2), events_for(&score_after, 2));
     assert_eq!(events_for(&score_before, 3), events_for(&score_after, 3));
-    // Melodic TB-303 A (inst 0) DOES follow the new song key!
+    // Melodic TB-303 A (rack 0) DOES follow the new song key!
     assert_ne!(events_for(&score_before, 0), events_for(&score_after, 0));
 
     // 4. All 9 simultaneous 808 hits on step 0, dynamic LT->LC on bar 1, and all 8 909 hits survive!
-    let midis_at = |score: &cadence_core::score::ScoreWindow, inst: u8, step: u64| -> HashSet<u8> {
+    let midis_at = |score: &cadence_core::score::ScoreWindow, rack: u8, step: u64| -> HashSet<u8> {
         score
             .step_events(step)
             .iter()
-            .filter(|e| e.inst_idx == inst)
+            .filter(|e| e.rack_idx == rack)
             .map(|e| e.midi)
             .collect()
     };
@@ -1848,7 +1839,7 @@ fn fixed_midi_drum_notes_stay_immune_to_key_changes_and_emit_substep_flams() {
         let mut v: Vec<(f32, f32)> = score
             .step_events(step)
             .iter()
-            .filter(|e| e.inst_idx == 3 && e.midi == drum_midi::SD)
+            .filter(|e| e.rack_idx == 3 && e.midi == drum_midi::SD)
             .map(|e| (e.offset, e.velocity))
             .collect();
         v.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -1988,7 +1979,7 @@ fn reusable_sections_deduplicate_repeated_spans_with_relative_play_and_silence_i
         let has_808 = score_abab
             .step_events(step)
             .iter()
-            .any(|e| e.inst_idx == 2 && e.midi == drum_midi::BD);
+            .any(|e| e.rack_idx == 2 && e.midi == drum_midi::BD);
         assert_eq!(has_808, (4..8).contains(&bar) || (12..16).contains(&bar));
     }
 
@@ -2088,11 +2079,11 @@ fn reusable_sections_deduplicate_repeated_spans_with_relative_play_and_silence_i
         let has_808 = score_bed
             .step_events(s0)
             .iter()
-            .any(|e| e.inst_idx == 2 && e.midi == drum_midi::BD);
+            .any(|e| e.rack_idx == 2 && e.midi == drum_midi::BD);
         let has_909 = score_bed
             .step_events(s0 + 4)
             .iter()
-            .any(|e| e.inst_idx == 3 && e.midi == drum_midi::SD);
+            .any(|e| e.rack_idx == 3 && e.midi == drum_midi::SD);
         assert_eq!(has_808, !(8..12).contains(&bar), "808 bar {bar}");
         assert_eq!(
             has_909,
@@ -2547,9 +2538,10 @@ fn multi_vco_synth_drum_tune_automation_preserves_intervals_and_base_pitch() {
         .to_cadence_project_with_presets("MultiVcoTune", &catalog)
         .unwrap();
     proj.validate().unwrap();
-    let inst = &proj.instruments[2];
-    let lt_zone = inst
-        .rack
+    let rack = &proj.racks[2];
+    let lt_zone = rack
+        .voice_patch()
+        .unwrap()
         .zones
         .iter()
         .find(|z| z.low_midi == cadence_core::rack::drum_midi::LT)
@@ -2558,7 +2550,7 @@ fn multi_vco_synth_drum_tune_automation_preserves_intervals_and_base_pitch() {
     let mut vco_mods = Vec::new();
     for vco_id in [1u16, 2u16] {
         let target = cadence_core::params::ParamAddress::Module {
-            instrument: inst.id,
+            rack: rack.id,
             zone: lt_zone.id,
             module: vco_id,
             param: ModuleParam::Tune,

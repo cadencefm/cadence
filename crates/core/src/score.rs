@@ -3,14 +3,15 @@
 
 use crate::material::{EventOrigin, Id};
 use crate::mixer::{
-    Channel, ChannelParam, ChannelRef, CompiledMixerTarget, EffectDevice, Mixer, MixerParamTarget,
+    validate_mixer_automations, validate_rack_graph, CompiledMixerTarget, EffectDevice,
+    MixerParamTarget, MixerState, OutParam, Rack, RackRef, RackRole, MAX_RACKS,
 };
 use crate::music::{EndRule, TimeSignature, MAX_CHORD_TONES, MAX_STEPS_PER_BAR};
 use crate::params::{InstrumentParam, ValueMode};
 use crate::rack::{compile_zone_graph, CompiledZoneGraph, RackPatch};
 use anyhow::{ensure, Context, Result};
 
-pub use crate::material::MAX_INSTRUMENTS;
+pub use crate::mixer::MAX_VOICE_RACKS;
 pub const MAX_BARS: usize = crate::material::MAX_BARS;
 
 /// Transport step window covered by a live ring score.
@@ -53,24 +54,60 @@ pub struct ParamLock {
     pub value: f32,
 }
 
-/// One dense instrument entry inside a `ScoreWindow`.
+/// One compiled Sound Rack entry inside a [`ScoreWindow`] (`Voice`, `Bus`, or `Return`).
+///
+/// Maps 1:1 to a slot index in the runtime router (`0..MAX_RACKS`), holding both the
+/// authored `Rack` (voice patch, stereo effect chain, and terminal `OutStrip`) and the
+/// pre-compiled flat zone DAGs for `Voice` Racks with zero duplication.
 #[derive(Clone, Debug, PartialEq)]
-pub struct ScoreInstrument {
-    pub id: Id,
-    pub name: String,
-    pub rack: RackPatch,
-    /// Pre-compiled flat topological DAGs aligned 1:1 with `rack.zones`.
+pub struct ScoreRack {
+    pub rack: Rack,
+    /// Pre-compiled flat topological DAGs aligned 1:1 with `rack.voice.zones` (empty for Bus/Return).
     pub compiled_zones: Vec<CompiledZoneGraph>,
-    pub channel: Id,
 }
 
-impl ScoreInstrument {
-    /// Re-compile all `rack.zones` into flat [`CompiledZoneGraph`] programs.
+impl ScoreRack {
+    pub fn new(rack: Rack) -> Self {
+        Self {
+            rack,
+            compiled_zones: Vec::new(),
+        }
+    }
+
+    #[inline]
+    pub const fn id(&self) -> Id {
+        self.rack.id
+    }
+
+    #[inline]
+    pub fn name(&self) -> &str {
+        &self.rack.name
+    }
+
+    #[inline]
+    pub const fn role(&self) -> RackRole {
+        self.rack.role
+    }
+
+    #[inline]
+    pub fn voice(&self) -> Option<&RackPatch> {
+        self.rack.voice.as_ref()
+    }
+
+    #[inline]
+    pub fn voice_mut(&mut self) -> Option<&mut RackPatch> {
+        self.rack.voice.as_mut()
+    }
+
+    /// Re-compile all `rack.voice.zones` into flat [`CompiledZoneGraph`] programs.
     /// Must be called after any static macro mutation so `CompiledCable.amount` matches `rack`.
     pub fn compile_zones(&mut self) -> Result<()> {
         self.compiled_zones.clear();
-        self.compiled_zones.reserve(self.rack.zones.len());
-        for zone in &self.rack.zones {
+        let Some(voice) = &self.rack.voice else {
+            return Ok(());
+        };
+        self.compiled_zones.reserve(voice.zones.len());
+        for zone in &voice.zones {
             self.compiled_zones.push(compile_zone_graph(zone)?);
         }
         Ok(())
@@ -84,7 +121,10 @@ impl ScoreInstrument {
 
     /// True if any zone inside this Rack contains a `Sampler` module.
     pub fn has_samplers(&self) -> bool {
-        self.rack.has_samplers()
+        self.rack
+            .voice
+            .as_ref()
+            .is_some_and(RackPatch::has_samplers)
     }
 }
 
@@ -92,7 +132,8 @@ impl ScoreInstrument {
 /// at fractional offset `offset ∈ [0.0, 1.0)` inside a 16th-note step.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ScoreEvent {
-    pub inst_idx: u8,
+    /// Dense index into [`ScoreWindow::racks`] (always targeting a `RackRole::Voice` Rack).
+    pub rack_idx: u8,
     pub lane_id: Option<Id>,
     /// Fractional position inside the 16th-note step (`0.0 <= offset < 1.0`).
     pub offset: f32,
@@ -112,11 +153,12 @@ impl ScoreEvent {
     }
 }
 
-/// Active continuous modulation lane targeting one instrument parameter.
+/// Active continuous modulation lane targeting one Voice Rack parameter.
 /// Enforces the Value Rule structurally: only modulated targets exist here.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ModLane {
-    pub inst_idx: u8,
+    /// Dense index into [`ScoreWindow::racks`] (always targeting a `RackRole::Voice` Rack).
+    pub rack_idx: u8,
     pub target: InstrumentParam,
     pub mode: ValueMode,
     /// Normalized `0.0..=1.0` value sampled at each step `0..timeline_steps`.
@@ -170,9 +212,13 @@ pub struct ScoreWindow {
     pub bars: usize,
     pub end_rule: EndRule,
     pub live_window: Option<LiveWindow>,
-    pub instruments: Vec<ScoreInstrument>,
-    pub mixer: Mixer,
-    /// Flat per-step events sorted by `(step_slot, offset, inst_idx)`.
+    /// All compiled user Sound Racks (`Voice`, `Bus`, `Return`), indexed 1:1 by router slot.
+    pub racks: Vec<ScoreRack>,
+    /// Singular terminal Master Sound Rack.
+    pub master: Rack,
+    /// Compiled runtime mixer state (automations, ducks, live flags, filter grooves).
+    pub mixer: MixerState,
+    /// Flat per-step events sorted by `(step_slot, offset, rack_idx)`.
     pub events: Vec<ScoreEvent>,
     /// `(start, end)` bounds into `events` for each step slot `0..timeline_steps`.
     pub step_ranges: Vec<(u32, u32)>,
@@ -180,10 +226,10 @@ pub struct ScoreWindow {
     pub step_bpm: Vec<f64>,
     /// Flat per-event parameter locks referenced by `ScoreEvent::{lock_start, lock_len}`.
     pub locks: Vec<ParamLock>,
-    /// Active continuous/step instrument modulations (Value Rule: unmodulated params absent).
+    /// Active continuous/step voice modulations (Value Rule: unmodulated params absent).
     pub mod_lanes: Vec<ModLane>,
-    /// Sorted unique instrument IDs that emit at least one event in this window.
-    pub required_instrument_ids: Vec<Id>,
+    /// Sorted unique Voice Rack IDs that emit at least one event in this window.
+    pub required_rack_ids: Vec<Id>,
     /// Provenance records linking emitted events back to source lanes, placements, and nodes.
     pub provenance: Vec<EventOrigin>,
 }
@@ -211,8 +257,48 @@ impl ScoreWindow {
         self.step_bpm.get(step_slot).copied().unwrap_or(self.bpm)
     }
 
-    pub fn instrument_index(&self, id: Id) -> Option<usize> {
-        self.instruments.iter().position(|inst| inst.id == id)
+    pub fn rack_index(&self, id: Id) -> Option<usize> {
+        self.racks.iter().position(|r| r.rack.id == id)
+    }
+
+    pub fn rack(&self, id: Id) -> Option<&Rack> {
+        self.racks.iter().find(|r| r.rack.id == id).map(|r| &r.rack)
+    }
+
+    pub fn rack_mut(&mut self, id: Id) -> Option<&mut Rack> {
+        self.racks
+            .iter_mut()
+            .find(|r| r.rack.id == id)
+            .map(|r| &mut r.rack)
+    }
+
+    pub fn rack_ref(&self, rack: RackRef) -> Option<&Rack> {
+        match rack {
+            RackRef::Master => Some(&self.master),
+            RackRef::Rack(id) => self.rack(id),
+        }
+    }
+
+    pub fn rack_ref_mut(&mut self, rack: RackRef) -> Option<&mut Rack> {
+        match rack {
+            RackRef::Master => Some(&mut self.master),
+            RackRef::Rack(id) => self.rack_mut(id),
+        }
+    }
+
+    pub fn rack_name(&self, rack: RackRef) -> Option<&str> {
+        match rack {
+            RackRef::Master => Some(self.master.name.as_str()),
+            RackRef::Rack(id) => self.rack(id).map(|r| r.name.as_str()),
+        }
+    }
+
+    /// Iterate over every chain effect device across all user Racks and Master.
+    pub fn all_effects(&self) -> impl Iterator<Item = &EffectDevice> {
+        self.racks
+            .iter()
+            .flat_map(|r| r.rack.chain.iter())
+            .chain(self.master.chain.iter())
     }
 
     /// Map an absolute transport step to its slot in `step_ranges` (`0..timeline_steps`).
@@ -248,12 +334,12 @@ impl ScoreWindow {
         self.events.get(start as usize..end as usize).unwrap_or(&[])
     }
 
-    /// First event emitted by instrument `inst_idx` at `abs_step`, if any.
+    /// First event emitted by Rack slot `rack_idx` at `abs_step`, if any.
     #[inline]
-    pub fn event_for(&self, inst_idx: usize, abs_step: u64) -> Option<&ScoreEvent> {
+    pub fn event_for(&self, rack_idx: usize, abs_step: u64) -> Option<&ScoreEvent> {
         self.step_events(abs_step)
             .iter()
-            .find(|ev| usize::from(ev.inst_idx) == inst_idx)
+            .find(|ev| usize::from(ev.rack_idx) == rack_idx)
     }
 
     /// Zero-allocation slice of per-hit parameter locks for `event`.
@@ -266,53 +352,33 @@ impl ScoreWindow {
         self.locks.get(start..end).unwrap_or(&[])
     }
 
-    /// Find an effect device on any mixer channel or Master by its stable ID.
-    pub fn find_device(&self, id: u64) -> Option<(ChannelRef, &EffectDevice)> {
-        for ch in &self.mixer.channels {
-            if let Some(dev) = ch.inserts.iter().find(|d| d.id == id) {
-                return Some((ChannelRef::Channel(ch.id), dev));
+    /// Find an effect device on any Rack or Master by its stable ID.
+    pub fn find_device(&self, id: u64) -> Option<(RackRef, &EffectDevice)> {
+        for r in &self.racks {
+            if let Some(dev) = r.rack.chain.iter().find(|d| d.id == id) {
+                return Some((RackRef::Rack(r.rack.id), dev));
             }
         }
-        if let Some(dev) = self.mixer.master.inserts.iter().find(|d| d.id == id) {
-            return Some((ChannelRef::Master, dev));
+        if let Some(dev) = self.master.chain.iter().find(|d| d.id == id) {
+            return Some((RackRef::Master, dev));
         }
         None
     }
 
-    pub fn channel(&self, id: u64) -> Option<&Channel> {
-        self.mixer.channels.iter().find(|c| c.id == id)
-    }
-
-    pub fn channel_name(&self, channel: ChannelRef) -> Option<&str> {
-        match channel {
-            ChannelRef::Master => Some("Master"),
-            ChannelRef::Channel(id) => self.channel(id).map(|c| c.name.as_str()),
-        }
-    }
-
     pub fn read_mixer_param(&self, target: impl Into<CompiledMixerTarget>) -> Option<f32> {
         match target.into() {
-            CompiledMixerTarget::Param(MixerParamTarget::Channel { channel, param }) => {
-                let strip = match channel {
-                    ChannelRef::Channel(id) => &self.channel(id)?.strip,
-                    ChannelRef::Master => &self.mixer.master.strip,
-                };
+            CompiledMixerTarget::Param(MixerParamTarget::Out { rack, param }) => {
+                let out = &self.rack_ref(rack)?.out;
                 Some(match param {
-                    ChannelParam::Gain => param.normalize(strip.gain),
-                    ChannelParam::Pan => param.normalize(strip.pan),
+                    OutParam::Gain => param.normalize(out.gain),
+                    OutParam::Pan => param.normalize(out.pan),
                 })
             }
-            CompiledMixerTarget::ChannelGainScale { channel } => {
-                let exists = match channel {
-                    ChannelRef::Channel(id) => self.channel(id).is_some(),
-                    ChannelRef::Master => true,
-                };
-                exists.then_some(1.0)
-            }
-            CompiledMixerTarget::Param(MixerParamTarget::Send { channel, target }) => {
-                let sends = match channel {
-                    ChannelRef::Channel(id) => &self.channel(id)?.sends,
-                    ChannelRef::Master => return None,
+            CompiledMixerTarget::OutGainScale { rack } => self.rack_ref(rack).map(|_| 1.0),
+            CompiledMixerTarget::Param(MixerParamTarget::Send { rack, target }) => {
+                let sends = match rack {
+                    RackRef::Rack(id) => &self.rack(id)?.out.sends,
+                    RackRef::Master => return None,
                 };
                 Some(
                     sends
@@ -360,78 +426,88 @@ impl ScoreWindow {
             "Score bars must be 1..={MAX_BARS}"
         );
         ensure!(
-            self.instruments.len() <= MAX_INSTRUMENTS,
-            "At most {MAX_INSTRUMENTS} instruments are supported"
+            self.racks.len() <= MAX_RACKS,
+            "At most {MAX_RACKS} racks are supported"
         );
-        for inst in &self.instruments {
-            ensure!(
-                inst.id > 0,
-                "Score instrument '{}' must have nonzero id",
-                inst.name
-            );
-            inst.rack.validate()?;
-            ensure!(
-                inst.compiled_zones.len() == inst.rack.zones.len(),
-                "Score instrument '{}' compiled zone graph count mismatch",
-                inst.name
-            );
-            for (zone, graph) in inst.rack.zones.iter().zip(&inst.compiled_zones) {
+        let rack_refs: Vec<&Rack> = self.racks.iter().map(|r| &r.rack).collect();
+        validate_rack_graph(&self.master, &rack_refs, &self.mixer.ducks)?;
+        validate_mixer_automations(
+            &self.master,
+            &rack_refs,
+            &self.mixer.automations,
+            self.arrangement_steps() as u32,
+        )?;
+        for sr in &self.racks {
+            if let Some(voice) = &sr.rack.voice {
                 ensure!(
-                    graph.zone_id == zone.id,
-                    "Score instrument '{}' compiled zone ID {} does not match zone {}",
-                    inst.name,
-                    graph.zone_id,
-                    zone.id
+                    sr.compiled_zones.len() == voice.zones.len(),
+                    "Score rack '{}' compiled zone graph count mismatch",
+                    sr.rack.name
                 );
-                let op_count = graph.ops.len();
+                for (zone, graph) in voice.zones.iter().zip(&sr.compiled_zones) {
+                    ensure!(
+                        graph.zone_id == zone.id,
+                        "Score rack '{}' compiled zone ID {} does not match zone {}",
+                        sr.rack.name,
+                        graph.zone_id,
+                        zone.id
+                    );
+                    let op_count = graph.ops.len();
+                    ensure!(
+                        op_count == zone.modules.len()
+                            && graph.column_layout.len() == op_count
+                            && usize::from(graph.out_slot) < op_count,
+                        "Score rack '{}' zone '{}' has invalid compiled op bounds",
+                        sr.rack.name,
+                        zone.name
+                    );
+                    for op in &graph.ops {
+                        ensure!(
+                            usize::from(op.module_index) < zone.modules.len(),
+                            "Score rack '{}' zone '{}' op module_index out of bounds",
+                            sr.rack.name,
+                            zone.name
+                        );
+                        let cable_end = usize::from(op.in_cable_start)
+                            .checked_add(usize::from(op.in_cable_len));
+                        ensure!(
+                            cable_end.is_some_and(|e| e <= graph.cables.len()),
+                            "Score rack '{}' zone '{}' op cable slice out of bounds",
+                            sr.rack.name,
+                            zone.name
+                        );
+                    }
+                    for cable in &graph.cables {
+                        ensure!(
+                            usize::from(cable.from_slot) < op_count
+                                && usize::from(cable.to_slot) < op_count
+                                && cable.amount.is_finite(),
+                            "Score rack '{}' zone '{}' compiled cable out of bounds",
+                            sr.rack.name,
+                            zone.name
+                        );
+                    }
+                    for &slot in graph
+                        .lifetime_envs
+                        .iter()
+                        .chain(graph.env_gated_vcas.iter())
+                        .chain(graph.post_gate_tail_slots.iter())
+                        .chain(graph.sampler_slots.iter())
+                    {
+                        ensure!(
+                            usize::from(slot) < op_count,
+                            "Score rack '{}' zone '{}' compiled slot index out of bounds",
+                            sr.rack.name,
+                            zone.name
+                        );
+                    }
+                }
+            } else {
                 ensure!(
-                    op_count == zone.modules.len()
-                        && graph.column_layout.len() == op_count
-                        && usize::from(graph.out_slot) < op_count,
-                    "Score instrument '{}' zone '{}' has invalid compiled op bounds",
-                    inst.name,
-                    zone.name
+                    sr.compiled_zones.is_empty(),
+                    "Non-voice rack '{}' must have empty compiled_zones",
+                    sr.rack.name
                 );
-                for op in &graph.ops {
-                    ensure!(
-                        usize::from(op.module_index) < zone.modules.len(),
-                        "Score instrument '{}' zone '{}' op module_index out of bounds",
-                        inst.name,
-                        zone.name
-                    );
-                    let cable_end =
-                        usize::from(op.in_cable_start).checked_add(usize::from(op.in_cable_len));
-                    ensure!(
-                        cable_end.is_some_and(|e| e <= graph.cables.len()),
-                        "Score instrument '{}' zone '{}' op cable slice out of bounds",
-                        inst.name,
-                        zone.name
-                    );
-                }
-                for cable in &graph.cables {
-                    ensure!(
-                        usize::from(cable.from_slot) < op_count
-                            && usize::from(cable.to_slot) < op_count
-                            && cable.amount.is_finite(),
-                        "Score instrument '{}' zone '{}' compiled cable out of bounds",
-                        inst.name,
-                        zone.name
-                    );
-                }
-                for &slot in graph
-                    .lifetime_envs
-                    .iter()
-                    .chain(graph.env_gated_vcas.iter())
-                    .chain(graph.post_gate_tail_slots.iter())
-                    .chain(graph.sampler_slots.iter())
-                {
-                    ensure!(
-                        usize::from(slot) < op_count,
-                        "Score instrument '{}' zone '{}' compiled slot index out of bounds",
-                        inst.name,
-                        zone.name
-                    );
-                }
             }
         }
         self.time_signature.validate()?;
@@ -455,11 +531,18 @@ impl ScoreWindow {
             crate::domain::Bpm::new(bpm).context("Invalid per-step tempo")?;
         }
         for ev in &self.events {
+            let rack = self.racks.get(usize::from(ev.rack_idx)).with_context(|| {
+                format!(
+                    "Score event rack_idx {} out of bounds ({} racks)",
+                    ev.rack_idx,
+                    self.racks.len()
+                )
+            })?;
             ensure!(
-                usize::from(ev.inst_idx) < self.instruments.len(),
-                "Score event inst_idx {} out of bounds ({} instruments)",
-                ev.inst_idx,
-                self.instruments.len()
+                rack.rack.role == RackRole::Voice,
+                "Score event rack_idx {} targets non-voice rack '{}'",
+                ev.rack_idx,
+                rack.rack.name
             );
             ensure!(
                 ev.offset.is_finite() && (0.0..1.0).contains(&ev.offset),
@@ -506,11 +589,21 @@ impl ScoreWindow {
             );
         }
         for lane in &self.mod_lanes {
+            let rack = self
+                .racks
+                .get(usize::from(lane.rack_idx))
+                .with_context(|| {
+                    format!(
+                        "Score mod_lane rack_idx {} out of bounds ({} racks)",
+                        lane.rack_idx,
+                        self.racks.len()
+                    )
+                })?;
             ensure!(
-                usize::from(lane.inst_idx) < self.instruments.len(),
-                "Score mod_lane inst_idx {} out of bounds ({} instruments)",
-                lane.inst_idx,
-                self.instruments.len()
+                rack.rack.role == RackRole::Voice,
+                "Score mod_lane rack_idx {} targets non-voice rack '{}'",
+                lane.rack_idx,
+                rack.rack.name
             );
             ensure!(
                 !lane.values.is_empty(),
@@ -523,21 +616,22 @@ impl ScoreWindow {
                 "Score mod_lane values must be finite in [0.0, 1.0]"
             );
         }
-        self.mixer.validate(self.arrangement_steps() as u32)?;
         Ok(())
     }
 
-    /// Fast sound-only patch update: updates BPM, instrument patches, and mixer state
-    /// while reusing all evaluated events, locks, modulations, and provenance!
+    /// Fast sound-only patch update: updates BPM, compiled Racks, Master, and runtime mixer
+    /// state while reusing all evaluated events, locks, modulations, and provenance.
     pub fn with_sound_updates(
         &self,
         bpm: f64,
-        instruments: Vec<ScoreInstrument>,
-        mixer: Mixer,
+        racks: Vec<ScoreRack>,
+        master: Rack,
+        mixer: MixerState,
     ) -> Self {
         let mut next = self.clone();
         next.bpm = bpm;
-        next.instruments = instruments;
+        next.racks = racks;
+        next.master = master;
         next.mixer = mixer;
         next
     }
@@ -558,14 +652,15 @@ mod tests {
             bars: 1,
             end_rule: EndRule::Loop,
             live_window: None,
-            instruments: Vec::new(),
-            mixer: Mixer::default(),
+            racks: Vec::new(),
+            master: Rack::master(),
+            mixer: MixerState::default(),
             events: Vec::new(),
             step_ranges: vec![(0, 0); 16],
             step_bpm: Vec::new(),
             locks: Vec::new(),
             mod_lanes: Vec::new(),
-            required_instrument_ids: Vec::new(),
+            required_rack_ids: Vec::new(),
             provenance: Vec::new(),
         };
         score.validate().unwrap();
@@ -582,7 +677,7 @@ mod tests {
         assert!(score.validate().is_err());
         score.step_bpm.clear();
 
-        score.mixer.master.strip.gain = f32::NAN;
+        score.master.out.gain = f32::NAN;
         assert!(score.validate().is_err());
     }
 
@@ -604,10 +699,10 @@ mod tests {
         bad_range.step_ranges[0] = (0, bad_range.events.len() as u32 + 5);
         assert!(bad_range.validate().is_err());
 
-        // OOB inst_idx rejected.
-        let mut bad_inst = score.clone();
-        bad_inst.events[0].inst_idx = 250;
-        assert!(bad_inst.validate().is_err());
+        // OOB rack_idx rejected.
+        let mut bad_rack = score.clone();
+        bad_rack.events[0].rack_idx = 250;
+        assert!(bad_rack.validate().is_err());
 
         // OOB chord_len rejected.
         let mut bad_chord = score.clone();
@@ -622,7 +717,7 @@ mod tests {
 
         // Empty / NaN ModLane rejected, and ModLane::evaluate(NaN) stays finite.
         let lane = ModLane {
-            inst_idx: 0,
+            rack_idx: 0,
             target: InstrumentParam::Rack {
                 param: crate::rack::RackParam::Cutoff,
             },

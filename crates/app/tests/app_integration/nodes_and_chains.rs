@@ -8,6 +8,7 @@ use cadence_app::{Action, ChainSite, EditScope, KeyStep, PlacedSound};
 use cadence_core::material::{
     ContextMode, NodeBody, PhaseMode, TransformOp, ValuePoint, ValueUnit, VoiceSlots,
 };
+use cadence_core::mixer::RackRole;
 use cadence_core::music::NoteEvent;
 use cadence_core::params::{InstrumentParam, ValueMode};
 use cadence_core::rack::RackTemplate;
@@ -194,17 +195,17 @@ fn inline_unnamed_creation_vs_bank_named_creation_and_automatic_gc() {
 fn variation_edits_preserve_probability_and_retrigger_detach_flattens_and_exceptions_isolate() {
     let mut app = empty_app();
 
-    // Seed an instrument + two lanes sharing material.
-    app.apply(Action::CreateInstrument {
+    // Seed a Voice Rack + lane sharing material.
+    app.apply(Action::CreateRack {
         name: "LeadSynth".into(),
-        sound: SoundChoice::Template(RackTemplate::Synth),
-        channel: None,
+        role: RackRole::Voice,
+        sound: Some(SoundChoice::Template(RackTemplate::Synth)),
     })
     .unwrap();
-    let inst_id = app.project().instruments[0].id;
+    let rack_id = app.project().voice_racks().next().unwrap().id;
     app.apply(Action::CreateLane {
         name: "Main".into(),
-        instrument: inst_id,
+        rack: rack_id,
     })
     .unwrap();
     let lane_id = app.project().lanes[0].id;
@@ -456,7 +457,7 @@ fn velocity_and_control_transforms_bypass_and_control_warnings() {
     })
     .unwrap();
     let pl_id = app.project().lanes[0].placements[0].id;
-    let inst_id = app.project().instruments[0].id;
+    let rack_id = app.project().voice_racks().next().unwrap().id;
     let base_vel = app.compiled_project().step_events(0)[0].velocity;
     assert!((base_vel - 0.8).abs() < 1e-4);
 
@@ -544,7 +545,7 @@ fn velocity_and_control_transforms_bypass_and_control_warnings() {
 
     let expected_param = InstrumentParam::parse_for_rack(
         "cutoff",
-        &app.project().instrument(inst_id).unwrap().rack,
+        app.project().voice_patch(rack_id).unwrap(),
         true,
     )
     .expect("cutoff resolves on Synth rack");

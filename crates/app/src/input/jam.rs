@@ -34,9 +34,9 @@ impl App {
         self.input.lane_layer = None;
         // Notes go to what you are on until a lane key names a lane.
         self.input.focused_lane = None;
-        let jam_inst = self.jam_instrument();
+        let jam_rack = self.jam_rack();
         if let Some(layout) =
-            jam_inst.and_then(|id| crate::navigation::kit_zone_layout(self.doc.project(), id))
+            jam_rack.and_then(|id| crate::navigation::kit_zone_layout(self.doc.project(), id))
         {
             if !crate::navigation::octave_overlaps_range(
                 self.input.octave,
@@ -46,8 +46,8 @@ impl App {
                 self.input.octave = layout.default_octave;
             }
         }
-        self.status = match jam_inst.and_then(|id| self.instrument(id)) {
-            Some(instrument) => format!("Jam · notes play {}", instrument.name),
+        self.status = match jam_rack.and_then(|id| self.rack(id)) {
+            Some(rack) => format!("Jam · notes play {}", rack.name),
             None => "Jam".into(),
         };
         Outcome::default()
@@ -191,18 +191,18 @@ impl App {
         }
     }
 
-    /// The instrument Jam and MIDI notes play: the named lane's instrument,
-    /// otherwise what you are on, otherwise the selected lane's instrument.
-    pub(crate) fn jam_instrument(&self) -> Option<Id> {
-        let lane_instrument = |lane: Id| self.lane(lane).map(|l| l.instrument);
+    /// The Voice Rack Jam and MIDI notes play: the named lane's Rack,
+    /// otherwise the active Voice Rack, otherwise the selected lane's Rack.
+    pub(crate) fn jam_rack(&self) -> Option<Id> {
+        let lane_rack = |lane: Id| self.lane(lane).map(|l| l.rack);
         self.input
             .focused_lane
-            .and_then(lane_instrument)
-            .or_else(|| self.active_instrument())
-            .or_else(|| self.selected_lane.and_then(lane_instrument))
+            .and_then(lane_rack)
+            .or_else(|| self.active_voice_rack_id())
+            .or_else(|| self.selected_lane.and_then(lane_rack))
     }
 
-    /// Play a note key. Without any instrument, the preview patch sounds.
+    /// Play a note key. Without any Voice Rack, the preview patch sounds.
     pub(crate) fn jam_note(&mut self, c: char, sustain_notes: bool) -> Result<Option<Outcome>> {
         let Some((semitone, accent)) = note_key(c) else {
             return Ok(None);
@@ -213,24 +213,24 @@ impl App {
         }
         let midi = midi_note(self.input.octave, semitone);
         let velocity = if accent { ACCENT_VELOCITY } else { VELOCITY };
-        let Some(instrument) = self.jam_instrument() else {
+        let Some(rack) = self.jam_rack() else {
             let mut out = Outcome::default();
             self.start_transient_note_audition(&mut out, None, midi, velocity);
             return Ok(Some(out));
         };
-        self.instrument_samples_ready(instrument)?;
+        self.rack_samples_ready(rack)?;
         if sustain_notes {
-            self.input.held.push((held, instrument, midi));
+            self.input.held.push((held, rack, midi));
         }
         Ok(Some(Outcome {
-            live_notes_on: vec![InstrumentNoteOn {
-                instrument_id: instrument,
+            live_notes_on: vec![RackNoteOn {
+                rack_id: rack,
                 midi,
                 velocity,
                 sustain: sustain_notes,
                 lane_id: self
                     .focused_lane()
-                    .filter(|lane| self.lane(*lane).is_some_and(|l| l.instrument == instrument)),
+                    .filter(|lane| self.lane(*lane).is_some_and(|l| l.rack == rack)),
             }],
             ..Outcome::default()
         }))
@@ -240,8 +240,8 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cadence_core::material::{InstrumentInstance, Project};
-    use cadence_core::mixer::{Channel, ChannelKind};
+    use cadence_core::material::Project;
+    use cadence_core::mixer::{Rack, RackRef};
     use cadence_core::rack::{RackPatch, RackZone};
 
     fn make_kit(pads: &[(u8, &str)]) -> RackPatch {
@@ -267,37 +267,28 @@ mod tests {
     #[test]
     fn enter_jam_snaps_out_of_range_octave_for_kit_and_preserves_in_range_or_synth() {
         let mut project = Project::empty();
-        let ch = 1;
-        project
-            .mixer
-            .channels
-            .push(Channel::new(ch, ChannelKind::Audio, "Main"));
         let synth_id = 2;
         let kit_id = 3;
-        project.instruments.push(InstrumentInstance {
-            id: synth_id,
-            name: "Lead".into(),
-            channel: ch,
-            rack: RackPatch::default_synth(),
-        });
-        project.instruments.push(InstrumentInstance {
-            id: kit_id,
-            name: "Drums".into(),
-            channel: ch,
-            rack: make_kit(&[(36, "Kick"), (38, "Snare"), (42, "Hat"), (51, "Ride")]),
-        });
+        project
+            .racks
+            .push(Rack::voice(synth_id, "Lead", RackPatch::default_synth()));
+        project.racks.push(Rack::voice(
+            kit_id,
+            "Drums",
+            make_kit(&[(36, "Kick"), (38, "Snare"), (42, "Hat"), (51, "Ride")]),
+        ));
 
         let mut app = App::new_in_memory(project, "jam-kit-octave.json".into()).unwrap();
 
         // Single-zone synth keeps current octave untouched.
-        app.selected_instrument = Some(synth_id);
+        app.set_selected_rack(RackRef::Rack(synth_id));
         app.input.octave = 4;
         app.enter_jam();
         assert_eq!(app.note_octave(), 4);
         app.leave_jam();
 
         // Multi-zone kit with out-of-range octave (4 = MIDI 60..71 vs pads 36..51) snaps to 2.
-        app.selected_instrument = Some(kit_id);
+        app.set_selected_rack(RackRef::Rack(kit_id));
         app.input.octave = 4;
         app.enter_jam();
         assert_eq!(app.note_octave(), 2);

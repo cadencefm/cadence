@@ -6,7 +6,7 @@ use cadence_core::material::{
     VoiceSlots,
 };
 use cadence_core::midi_map::MidiPadMode;
-use cadence_core::mixer::{ChannelRef, EffectKind};
+use cadence_core::mixer::{EffectKind, RackRef, RackRole};
 use cadence_core::params::ValueMode;
 use cadence_core::runtime::{AudioInputMode, InputMonitorMode};
 use std::path::PathBuf;
@@ -68,7 +68,7 @@ fn typed_actions_round_trip_through_json_without_loss() {
         Action::DeleteDuck { duck: 8 },
         Action::UpdateLane {
             lane: 1,
-            instrument: Some(3),
+            rack: Some(3),
             voice: Some(VoiceSlots {
                 transpose: Some(-12),
                 dynamics: Some(0.85),
@@ -79,7 +79,7 @@ fn typed_actions_round_trip_through_json_without_loss() {
             duck: 4,
             name: Some("Pump".into()),
             source_lane: Some(2),
-            target: Some(ChannelRef::Channel(1)),
+            target: Some(RackRef::Rack(1)),
             depth: Some(0.7),
             recovery_ms: Some(180.0),
         },
@@ -190,7 +190,7 @@ fn typed_actions_round_trip_through_json_without_loss() {
             dir: PathBuf::from("out/bundle"),
         },
         Action::SavePreset {
-            instrument: 1,
+            rack: 1,
             path: PathBuf::from("presets/lead.json"),
         },
     ];
@@ -466,13 +466,13 @@ fn song_node_chain_and_filter_env_actions_apply_and_undo_cleanly() {
     assert_eq!(app.project().section(sec_id).unwrap().conductor.feel, None);
 
     // SetFilterEnvSource, SelectEffect, and SelectLane.
-    let ch0 = ChannelRef::Channel(app.project().mixer.channels[0].id);
+    let r0 = RackRef::Rack(app.project().racks[0].id);
     app.apply(Action::AddEffect {
-        channel: ch0,
+        rack: r0,
         kind: "filter".into(),
     })
     .unwrap();
-    let fx_id = app.project().mixer.channels[0].inserts.last().unwrap().id;
+    let fx_id = app.project().racks[0].chain.last().unwrap().id;
     let rhythm_id = app
         .project()
         .nodes
@@ -515,7 +515,7 @@ fn symmetric_crud_update_and_delete_actions_round_trip_with_undo() {
     let orig_lane = app.lane(lane_id).unwrap().clone();
     app.apply(Action::UpdateLane {
         lane: lane_id,
-        instrument: None,
+        rack: None,
         voice: Some(VoiceSlots {
             transpose: Some(7),
             dynamics: Some(0.65),
@@ -701,10 +701,10 @@ fn live_performance_midi_audio_and_asset_actions_execute_hermetically() {
         .is_err());
 
     // SavePreset, ReloadPresets, LoadGrooveBank, ReloadGrooveBank, SaveBundle via MemoryHostIo.
-    let inst0 = app.project().instruments[0].id;
+    let rack0 = app.project().voice_racks().next().unwrap().id;
     let preset_path = PathBuf::from("/virtual/studio/presets/custom_lead.json");
     app.apply(Action::SavePreset {
-        instrument: inst0,
+        rack: rack0,
         path: preset_path.clone(),
     })
     .unwrap();
@@ -770,9 +770,10 @@ fn public_view_focus_and_overlay_helpers_control_session_state() {
     assert_eq!(app.focused_deck_kind(), Some(DeckKind::Midi));
 
     // Object deck openers + Rack tab/slot + control cursor.
-    let inst0 = app.project().instruments[0].id;
-    app.open_instrument(inst0).unwrap();
-    assert_eq!(app.detail, Detail::Instrument(inst0));
+    let rack0 = app.project().voice_racks().next().unwrap().id;
+    let rack0_ref = RackRef::Rack(rack0);
+    app.open_rack(rack0_ref).unwrap();
+    assert_eq!(app.detail, Detail::Rack(rack0_ref));
     app.set_rack_tab(RackTab::Patchbay);
     assert_eq!(app.rack_ui.tab, RackTab::Patchbay);
     app.set_rack_tab(RackTab::Panel);
@@ -788,16 +789,15 @@ fn public_view_focus_and_overlay_helpers_control_session_state() {
     app.open_placement(placement0).unwrap();
     assert_eq!(app.detail, Detail::Placement(placement0));
 
-    let ch0 = ChannelRef::Channel(app.project().mixer.channels[0].id);
-    app.open_channel(ch0).unwrap();
-    assert_eq!(app.detail, Detail::Channel(ch0));
+    app.open_rack(RackRef::Master).unwrap();
+    assert_eq!(app.detail, Detail::Rack(RackRef::Master));
 
     app.apply(Action::AddEffect {
-        channel: ch0,
+        rack: rack0_ref,
         kind: "filter".into(),
     })
     .unwrap();
-    let fx_id = app.project().mixer.channels[0].inserts.last().unwrap().id;
+    let fx_id = app.rack(rack0).unwrap().chain.last().unwrap().id;
     app.open_effect(fx_id).unwrap();
     assert_eq!(app.detail, Detail::Effect(fx_id));
 
@@ -843,7 +843,7 @@ fn public_view_focus_and_overlay_helpers_control_session_state() {
     app.open_palette_view("bpm ");
     assert_eq!(app.command_line(), Some("bpm "));
 
-    app.open_instrument(inst0).unwrap();
+    app.open_rack(rack0_ref).unwrap();
     app.open_preset_browser_view().unwrap();
     assert!(app.preset_browser_view().is_some());
     app.cancel_active_preview_browser().unwrap();
@@ -852,11 +852,11 @@ fn public_view_focus_and_overlay_helpers_control_session_state() {
     assert!(app.groove_browser_view().is_some());
     app.cancel_active_preview_browser().unwrap();
 
-    // Sample deck view & Sample edit picker (requires a Sampler instrument).
-    app.apply(Action::CreateInstrument {
+    // Sample deck view & Sample edit picker (requires a Sampler Voice Rack).
+    app.apply(Action::CreateRack {
         name: "Smp".into(),
-        sound: workflow::SoundChoice::Template(RackTemplate::Sampler),
-        channel: None,
+        role: RackRole::Voice,
+        sound: Some(workflow::SoundChoice::Template(RackTemplate::Sampler)),
     })
     .unwrap();
     app.open_sample_deck_view().unwrap();
@@ -866,33 +866,33 @@ fn public_view_focus_and_overlay_helpers_control_session_state() {
 }
 
 #[test]
-fn rename_instrument_and_section_duplicate_name_guards() {
+fn rename_rack_and_section_duplicate_name_guards() {
     let mut app = App::new_in_memory(Project::demo(), "guards.json".into()).unwrap();
-    let inst0 = app.doc.project().instruments[0].id;
-    let orig_name = app.doc.project().instruments[0].name.clone();
-    let inst1_name = app.doc.project().instruments[1].name.clone();
+    let rack0 = app.doc.project().racks[0].id;
+    let orig_name = app.doc.project().racks[0].name.clone();
+    let rack1_name = app.doc.project().racks[1].name.clone();
 
-    // Action::RenameInstrument trims whitespace, supports Undo/Redo, and rejects empty/colliding names.
-    app.apply(Action::RenameInstrument {
-        instrument: inst0,
+    // Action::RenameRack trims whitespace, supports Undo/Redo, and rejects empty/colliding names.
+    app.apply(Action::RenameRack {
+        rack: rack0,
         name: "  Acid Lead  ".into(),
     })
     .unwrap();
-    assert_eq!(app.instrument(inst0).unwrap().name, "Acid Lead");
+    assert_eq!(app.rack(rack0).unwrap().name, "Acid Lead");
     app.apply(Action::Undo).unwrap();
-    assert_eq!(app.instrument(inst0).unwrap().name, orig_name);
+    assert_eq!(app.rack(rack0).unwrap().name, orig_name);
     app.apply(Action::Redo).unwrap();
-    assert_eq!(app.instrument(inst0).unwrap().name, "Acid Lead");
+    assert_eq!(app.rack(rack0).unwrap().name, "Acid Lead");
     assert!(app
-        .apply(Action::RenameInstrument {
-            instrument: inst0,
+        .apply(Action::RenameRack {
+            rack: rack0,
             name: "   ".into(),
         })
         .is_err());
     assert!(app
-        .apply(Action::RenameInstrument {
-            instrument: inst0,
-            name: inst1_name.to_ascii_uppercase(),
+        .apply(Action::RenameRack {
+            rack: rack0,
+            name: rack1_name.to_ascii_uppercase(),
         })
         .is_err());
 

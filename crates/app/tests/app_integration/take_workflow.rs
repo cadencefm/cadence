@@ -331,7 +331,7 @@ fn take_journal_records_and_seals_purely_in_memory_host_io() {
 
 #[test]
 fn confirm_load_take_save_and_continue_saves_current_take_without_touching_project() {
-    use cadence_core::mixer::{ChannelParam, ChannelRef};
+    use cadence_core::mixer::{OutParam, RackRef};
     use cadence_core::params::ParamAddress;
 
     let io = Arc::new(MemoryHostIo::new("/virtual"));
@@ -344,10 +344,10 @@ fn confirm_load_take_save_and_continue_saves_current_take_without_touching_proje
     .unwrap();
 
     // Create a saved target take on disk (with 1 live event at Pan = 0.25).
-    let ch0 = ChannelRef::Channel(app.project().mixer.channels[0].id);
-    let pan_addr = ParamAddress::Channel {
-        channel: ch0,
-        param: ChannelParam::Pan,
+    let rack0 = RackRef::Rack(app.project().racks[0].id);
+    let pan_addr = ParamAddress::Out {
+        rack: rack0,
+        param: OutParam::Pan,
     };
     let target_take_path = PathBuf::from("/virtual/target.take.jsonl");
     app.apply(Action::SetTakeArmed { armed: true }).unwrap();
@@ -439,9 +439,9 @@ fn confirm_load_take_save_and_continue_saves_current_take_without_touching_proje
     .unwrap();
     app.apply(Action::SetTempo { bpm: 135.0 }).unwrap();
     assert!(app.dirty());
-    let master_pan = ParamAddress::Channel {
-        channel: ChannelRef::Master,
-        param: ChannelParam::Pan,
+    let master_pan = ParamAddress::Out {
+        rack: RackRef::Master,
+        param: OutParam::Pan,
     };
     app.apply(Action::SetTakeArmed { armed: true }).unwrap();
     app.apply(Action::Play { playing: true }).unwrap();

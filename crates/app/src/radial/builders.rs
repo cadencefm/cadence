@@ -11,7 +11,7 @@ use crate::view::{CompositionTarget, GraphTarget};
 use crate::{App, ControlTarget, Detail, DevicesTab, EditScope, MixerSlot, RackTab, SampleEditOp};
 use cadence_core::macros::{MacroControl, MAX_MACRO_BINDINGS, MAX_PROJECT_MACROS};
 use cadence_core::material::{Id, Node, NodeBody, NodeType, ValueUnit};
-use cadence_core::mixer::{ChannelKind, ChannelParam, ChannelRef, EffectKind, EffectKindTag};
+use cadence_core::mixer::{EffectKind, EffectKindTag, OutParam, RackRef, RackRole};
 use cadence_core::params::{
     ConductorSlotParam, InstrumentParam, ParamAddress, ValueMode, VoiceSlotParam,
 };
@@ -57,14 +57,14 @@ const fn module_kind_tag_char(kind: ModuleKindTag) -> char {
     }
 }
 
-fn add_effect_petals(channel: ChannelRef) -> Vec<RadialPetal> {
+fn add_effect_petals(rack: RackRef) -> Vec<RadialPetal> {
     EFFECT_MENU_ORDER
         .into_iter()
         .map(|kind| {
             RadialPetal::action(
                 effect_kind_tag_char(kind),
                 kind.label(),
-                RadialCommand::AddEffect { channel, kind },
+                RadialCommand::AddEffect { rack, kind },
                 Some(kind.short_tag().into()),
                 false,
             )
@@ -72,7 +72,7 @@ fn add_effect_petals(channel: ChannelRef) -> Vec<RadialPetal> {
         .collect()
 }
 
-fn add_module_petals(instrument_id: Id, zone_id: u16) -> Vec<RadialPetal> {
+fn add_module_petals(rack_id: Id, zone_id: u16) -> Vec<RadialPetal> {
     ModuleKindTag::ADDABLE
         .iter()
         .copied()
@@ -81,7 +81,7 @@ fn add_module_petals(instrument_id: Id, zone_id: u16) -> Vec<RadialPetal> {
                 module_kind_tag_char(kind),
                 kind.label(),
                 RadialCommand::RackAddModule {
-                    instrument_id,
+                    rack_id,
                     zone_id,
                     kind,
                 },
@@ -145,7 +145,7 @@ impl App {
                 }),
             ControlTarget::Effect(device_id) => self
                 .effect(device_id)
-                .map(|(channel, _)| RadialTarget::Effect { channel, device_id }),
+                .map(|(rack, _)| RadialTarget::Effect { rack, device_id }),
             ControlTarget::Param(address)
             | ControlTarget::SectionValue { address, .. }
             | ControlTarget::InstanceValue { address, .. }
@@ -172,13 +172,17 @@ impl App {
             ControlTarget::Macro(index) | ControlTarget::MacroBinding { index, .. } => {
                 Some(RadialTarget::MacroSlot { index })
             }
-            ControlTarget::Instrument(instrument_id) => self
-                .instrument(instrument_id)
-                .and_then(|i| i.rack.zones.first())
-                .map(|z| RadialTarget::RackZone {
-                    instrument_id,
-                    zone_id: z.id,
-                }),
+            ControlTarget::Rack(rack_ref) => match rack_ref {
+                RackRef::Rack(rack_id) => self
+                    .voice_patch(rack_id)
+                    .and_then(|p| p.zones.first())
+                    .map(|z| RadialTarget::RackZone {
+                        rack_id,
+                        zone_id: z.id,
+                    })
+                    .or(Some(RadialTarget::MixerRack { rack: rack_ref })),
+                RackRef::Master => Some(RadialTarget::MixerRack { rack: rack_ref }),
+            },
             ControlTarget::Node(node_id)
             | ControlTarget::SongHarmony(node_id)
             | ControlTarget::ModulationLink { node: node_id, .. } => {
@@ -247,21 +251,20 @@ impl App {
                     }
                 }
             }
-            NormalScope::DetailInstrumentPanel
-            | NormalScope::DetailInstrumentPatchbay
-            | NormalScope::DetailInstrumentZones => {
-                let inst_id = self.detail_instrument().or(self.selected_instrument);
-                if let Some(instrument_id) = inst_id {
-                    if let Some(inst) = self.instrument(instrument_id) {
-                        let z_idx = self.active_zone_index(&inst.rack);
-                        if let Some(zone) = inst.rack.zones.get(z_idx) {
+            NormalScope::DetailRackPanel
+            | NormalScope::DetailRackPatchbay
+            | NormalScope::DetailRackZones => {
+                let rack_id = self
+                    .detail_voice_rack_id()
+                    .or_else(|| self.selected_voice_rack_id());
+                if let Some(rack_id) = rack_id {
+                    if let Some(patch) = self.voice_patch(rack_id) {
+                        let z_idx = self.active_zone_index(patch);
+                        if let Some(zone) = patch.zones.get(z_idx) {
                             let zone_id = zone.id;
                             match self.rack_ui.tab {
                                 RackTab::Zones => {
-                                    return RadialTarget::RackZone {
-                                        instrument_id,
-                                        zone_id,
-                                    };
+                                    return RadialTarget::RackZone { rack_id, zone_id };
                                 }
                                 RackTab::Patchbay => {
                                     if let Some(cable_id) = self
@@ -270,7 +273,7 @@ impl App {
                                         .filter(|&cid| zone.cable(cid).is_some())
                                     {
                                         return RadialTarget::RackCable {
-                                            instrument_id,
+                                            rack_id,
                                             zone_id,
                                             cable_id,
                                         };
@@ -280,40 +283,55 @@ impl App {
                                         .or_else(|| zone.modules.first().map(|m| m.id))
                                     {
                                         return RadialTarget::RackModule {
-                                            instrument_id,
+                                            rack_id,
                                             zone_id,
                                             module_id,
                                         };
                                     }
                                 }
                                 RackTab::Panel => {
+                                    if let Some(ctrl) =
+                                        self.control_descriptors().get(self.control_cursor)
+                                    {
+                                        if let ControlTarget::Effect(device_id) = ctrl.target {
+                                            return RadialTarget::Effect {
+                                                rack: RackRef::Rack(rack_id),
+                                                device_id,
+                                            };
+                                        }
+                                        if matches!(
+                                            ctrl.group,
+                                            "OUT" | "ROUTING" | "SENDS" | "CHAIN" | "DUCK"
+                                        ) {
+                                            return RadialTarget::MixerRack {
+                                                rack: RackRef::Rack(rack_id),
+                                            };
+                                        }
+                                    }
                                     if let Some(module_id) = self
-                                        .focused_rack_module_id(&inst.rack)
+                                        .focused_rack_module_id(patch)
                                         .or_else(|| zone.modules.first().map(|m| m.id))
                                     {
                                         return RadialTarget::RackModule {
-                                            instrument_id,
+                                            rack_id,
                                             zone_id,
                                             module_id,
                                         };
                                     }
                                 }
                             }
-                            return RadialTarget::RackZone {
-                                instrument_id,
-                                zone_id,
-                            };
+                            return RadialTarget::RackZone { rack_id, zone_id };
                         }
                     }
                 }
                 RadialTarget::DeckGeneric {
-                    deck: DeckKind::Instrument,
+                    deck: DeckKind::Rack,
                 }
             }
             NormalScope::DetailEffect | NormalScope::DetailFilterEffect => {
                 if let Detail::Effect(device_id) = self.detail {
-                    if let Some((channel, _)) = self.effect(device_id) {
-                        return RadialTarget::Effect { channel, device_id };
+                    if let Some((rack, _)) = self.effect(device_id) {
+                        return RadialTarget::Effect { rack, device_id };
                     }
                 }
                 RadialTarget::DeckGeneric {
@@ -324,28 +342,25 @@ impl App {
                 if let MixerSlot::Insert(idx) = self.view_state.mixer_slot {
                     if let Some(device_id) = self.mixer_focused_insert(idx) {
                         return RadialTarget::Effect {
-                            channel: self.selected_channel,
+                            rack: self.selected_rack,
                             device_id,
                         };
                     }
                 }
-                RadialTarget::MixerChannel {
-                    channel: self.selected_channel,
+                RadialTarget::MixerRack {
+                    rack: self.selected_rack,
                 }
             }
-            NormalScope::DetailChannel => {
-                let channel = match self.detail {
-                    Detail::Channel(ch) => ch,
-                    _ => self.selected_channel,
-                };
+            NormalScope::DetailRackBus => {
+                let rack = self.detail_rack().unwrap_or(self.selected_rack);
                 if let Some(&ControlTarget::Effect(device_id)) = self
                     .control_descriptors()
                     .get(self.control_cursor)
                     .map(|c| &c.target)
                 {
-                    return RadialTarget::Effect { channel, device_id };
+                    return RadialTarget::Effect { rack, device_id };
                 }
-                RadialTarget::MixerChannel { channel }
+                RadialTarget::MixerRack { rack }
             }
             NormalScope::DetailPlacement => {
                 match self
@@ -436,21 +451,20 @@ impl App {
                 }
             }
             NormalScope::Sample => {
-                if let Some((instrument_id, zone_id, module_id)) = self
+                if let Some((rack_id, zone_id, module_id)) = self
                     .focused_sample_target()
                     .or_else(|| self.resolve_sample_deck_target())
                 {
                     let slice_index = self
-                        .sampler_module_at(instrument_id, zone_id, module_id)
+                        .sampler_module_at(rack_id, zone_id, module_id)
                         .and_then(|smp| {
-                            let frames =
-                                self.module_sample_frames(instrument_id, zone_id, module_id);
+                            let frames = self.module_sample_frames(rack_id, zone_id, module_id);
                             let (start, end) = effective_sampler_bounds(smp, frames);
                             let regions = cadence_core::dsp::slice_regions(&smp.slices, start, end);
                             active_slice_index_for_cursor(&regions, self.sample_ui.cursor_frame)
                         });
                     return RadialTarget::Sample {
-                        instrument_id,
+                        rack_id,
                         zone_id,
                         module_id,
                         slice_index,
@@ -512,14 +526,14 @@ impl App {
 
     pub fn focused_automatable_control_param(&self) -> Option<ParamAddress> {
         if self.deck_focused() {
-            if let Detail::Instrument(inst_id) = self.detail {
+            if let Some(rack_id) = self.detail_voice_rack_id() {
                 if self.rack_ui.tab == RackTab::Patchbay {
                     return self
-                        .active_rack_zone(inst_id)
+                        .active_rack_zone(rack_id)
                         .zip(self.rack_ui.patchbay_cable_id)
                         .filter(|(zone, cid)| zone.cable(*cid).is_some())
                         .map(|(zone, cable)| ParamAddress::Cable {
-                            instrument: inst_id,
+                            rack: rack_id,
                             zone: zone.id,
                             cable,
                         });
@@ -543,20 +557,20 @@ impl App {
                 });
         }
         if self.mixer_canvas_focused() {
-            let ch = self.selected_channel;
+            let rack = self.selected_rack;
             return match self.view_state.mixer_slot {
-                MixerSlot::Fader => Some(ParamAddress::Channel {
-                    channel: ch,
-                    param: ChannelParam::Gain,
+                MixerSlot::Fader => Some(ParamAddress::Out {
+                    rack,
+                    param: OutParam::Gain,
                 }),
-                MixerSlot::Pan => Some(ParamAddress::Channel {
-                    channel: ch,
-                    param: ChannelParam::Pan,
+                MixerSlot::Pan => Some(ParamAddress::Out {
+                    rack,
+                    param: OutParam::Pan,
                 }),
                 MixerSlot::Send(idx) => {
                     self.mixer_focused_send(idx)
-                        .map(|(ch_id, target)| ParamAddress::Send {
-                            channel: ChannelRef::Channel(ch_id),
+                        .map(|(rack_id, target)| ParamAddress::Send {
+                            rack: RackRef::Rack(rack_id),
                             target,
                         })
                 }
@@ -565,12 +579,12 @@ impl App {
         }
         if self.sample_deck_focused() {
             if self.sample_ui.toolbar_field == crate::state::SampleToolbarField::LoopXfade {
-                if let Some((instrument, zone, module)) = self
+                if let Some((rack, zone, module)) = self
                     .focused_sample_target()
                     .or_else(|| self.resolve_sample_deck_target())
                 {
                     return Some(ParamAddress::Module {
-                        instrument,
+                        rack,
                         zone,
                         module,
                         param: ModuleParam::LoopXfade,
@@ -611,11 +625,11 @@ impl App {
     pub(crate) fn param_is_disabled_in_ui(&self, address: ParamAddress) -> bool {
         match address {
             ParamAddress::Module {
-                instrument,
+                rack,
                 zone,
                 module,
                 param,
-            } if param.is_frame_based() => self.module_sample_frames(instrument, zone, module) == 0,
+            } if param.is_frame_based() => self.module_sample_frames(rack, zone, module) == 0,
             _ => false,
         }
     }
@@ -746,10 +760,10 @@ impl App {
         }
 
         if !disabled {
-            if let Some((inst_id, target)) = address.as_instrument() {
+            if let Some((rack_id, target)) = address.as_voice() {
                 let is_pinned = self
-                    .instrument(inst_id)
-                    .is_some_and(|i| i.rack.panel_pins.iter().any(|p| p.target == target));
+                    .voice_patch(rack_id)
+                    .is_some_and(|p| p.panel_pins.iter().any(|pin| pin.target == target));
                 petals.push(RadialPetal::action(
                     'q',
                     if is_pinned {
@@ -806,29 +820,31 @@ impl App {
             RadialTarget::MaterialNode { node_id } => self.build_material_node_ring(node_id),
             RadialTarget::NewMaterial { tile } => self.build_new_material_ring(tile),
             RadialTarget::RackModule {
-                instrument_id,
+                rack_id,
                 zone_id,
                 module_id,
-            } => self.build_rack_module_ring(instrument_id, zone_id, module_id),
+            } => self.build_rack_module_ring(rack_id, zone_id, module_id),
             RadialTarget::RackCable {
-                instrument_id,
+                rack_id,
                 zone_id,
                 cable_id,
-            } => self.build_rack_cable_ring(instrument_id, zone_id, cable_id),
-            RadialTarget::RackZone {
-                instrument_id,
-                zone_id,
-            } => self.build_rack_zone_ring(instrument_id, zone_id),
-            RadialTarget::Effect { channel, device_id } => {
-                self.build_effect_ring(channel, device_id)
+            } => self.build_rack_cable_ring(rack_id, zone_id, cable_id),
+            RadialTarget::RackZone { rack_id, zone_id } => {
+                self.build_rack_zone_ring(rack_id, zone_id)
             }
-            RadialTarget::MixerChannel { channel } => self.build_mixer_channel_ring(channel),
+            RadialTarget::Effect { rack, device_id } => self.build_effect_ring(rack, device_id),
+            RadialTarget::AddRackEffect { rack } => RadialRing::new(
+                format!("ADD FX · {}", self.rack_name(rack)),
+                None,
+                add_effect_petals(rack),
+            ),
+            RadialTarget::MixerRack { rack } => self.build_mixer_rack_ring(rack),
             RadialTarget::Sample {
-                instrument_id,
+                rack_id,
                 zone_id,
                 module_id,
                 slice_index,
-            } => self.build_sample_ring(instrument_id, zone_id, module_id, slice_index),
+            } => self.build_sample_ring(rack_id, zone_id, module_id, slice_index),
             RadialTarget::Bank { lane_idx, slot_idx } => self.build_bank_ring(lane_idx, slot_idx),
             RadialTarget::GraphNode {
                 is_composition,
@@ -1031,7 +1047,7 @@ impl App {
                 ));
                 p_idx += 1;
             }
-            if self.instrument(l.instrument).is_some() {
+            if self.voice_rack(l.rack).is_some() {
                 for param in [
                     RackParam::Cutoff,
                     RackParam::Resonance,
@@ -1039,7 +1055,7 @@ impl App {
                     RackParam::Pan,
                 ] {
                     let addr = ParamAddress::Rack {
-                        instrument: l.instrument,
+                        rack: l.rack,
                         param,
                     };
                     sculpt_sub.push(RadialPetal::sculpt(
@@ -1287,10 +1303,8 @@ impl App {
     fn build_arrange_lane_ring(&self, lane_id: Id) -> RadialRing {
         let lane = self.lane(lane_id);
         let lane_name = lane.map_or_else(|| format!("Lane #{lane_id}"), |l| l.name.clone());
-        let inst_id = lane.map(|l| l.instrument);
-        let inst_name = inst_id
-            .and_then(|id| self.instrument(id))
-            .map(|i| i.name.clone());
+        let rack_id = lane.map(|l| l.rack);
+        let rack_name = rack_id.and_then(|id| self.rack(id)).map(|r| r.name.clone());
         let muted = self.effective_lane_muted(lane_id);
         let solo = self.effective_lane_solo(lane_id);
 
@@ -1298,16 +1312,14 @@ impl App {
         let mut voice_sends = Vec::new();
         let mut p_idx = 0usize;
 
-        if let Some(ch) = inst_id
-            .and_then(|id| self.instrument(id))
-            .map(|i| ChannelRef::Channel(i.channel))
-        {
+        if let Some(rid) = rack_id.filter(|&id| self.rack(id).is_some()) {
+            let rack_ref = RackRef::Rack(rid);
             petals.push(RadialPetal::sculpt(
                 Some('1'),
                 "Fader",
-                ParamAddress::Channel {
-                    channel: ch,
-                    param: ChannelParam::Gain,
+                ParamAddress::Out {
+                    rack: rack_ref,
+                    param: OutParam::Gain,
                 },
                 Some("Fader".into()),
                 false,
@@ -1315,30 +1327,28 @@ impl App {
             voice_sends.push(RadialPetal::sculpt(
                 dynamic_petal_tag(p_idx),
                 "Pan",
-                ParamAddress::Channel {
-                    channel: ch,
-                    param: ChannelParam::Pan,
+                ParamAddress::Out {
+                    rack: rack_ref,
+                    param: OutParam::Pan,
                 },
                 Some("Pan".into()),
                 false,
             ));
             p_idx += 1;
-            if let ChannelRef::Channel(cid) = ch {
-                if let Some(c) = self.channel(cid) {
-                    for send in &c.sends {
-                        let dst = self.channel_name(ChannelRef::Channel(send.target));
-                        voice_sends.push(RadialPetal::sculpt(
-                            dynamic_petal_tag(p_idx),
-                            format!("Send → {dst}"),
-                            ParamAddress::Send {
-                                channel: ch,
-                                target: send.target,
-                            },
-                            Some(format!("Send → {dst}")),
-                            false,
-                        ));
-                        p_idx += 1;
-                    }
+            if let Some(r) = self.rack(rid) {
+                for send in &r.out.sends {
+                    let dst = self.rack_name(RackRef::Rack(send.target));
+                    voice_sends.push(RadialPetal::sculpt(
+                        dynamic_petal_tag(p_idx),
+                        format!("Send → {dst}"),
+                        ParamAddress::Send {
+                            rack: rack_ref,
+                            target: send.target,
+                        },
+                        Some(format!("Send → {dst}")),
+                        false,
+                    ));
+                    p_idx += 1;
                 }
             }
         }
@@ -1386,12 +1396,14 @@ impl App {
             Some(if solo { "SOLO" } else { "OFF" }.into()),
             false,
         ));
-        if let Some(instrument_id) = inst_id {
+        if let Some(rid) = rack_id {
             petals.push(RadialPetal::action(
                 'e',
-                "Instrument Rack",
-                RadialCommand::OpenInstrument { instrument_id },
-                inst_name.clone(),
+                "Sound Rack",
+                RadialCommand::OpenRack {
+                    rack: RackRef::Rack(rid),
+                },
+                rack_name.clone(),
                 false,
             ));
         }
@@ -1458,7 +1470,7 @@ impl App {
 
         RadialRing::new(
             format!("LANE · {lane_name}"),
-            inst_name.map(|n| format!("Instrument: {n}")),
+            rack_name.map(|n| format!("Rack: {n}")),
             petals,
         )
     }
@@ -2361,16 +2373,12 @@ impl App {
         )
     }
 
-    fn build_rack_module_ring(
-        &self,
-        instrument_id: Id,
-        zone_id: u16,
-        module_id: u16,
-    ) -> RadialRing {
-        let inst = self.instrument(instrument_id);
-        let zone = inst.and_then(|i| i.rack.zone(zone_id));
+    fn build_rack_module_ring(&self, rack_id: Id, zone_id: u16, module_id: u16) -> RadialRing {
+        let rack = self.rack(rack_id);
+        let patch = rack.and_then(|r| r.voice.as_ref());
+        let zone = patch.and_then(|p| p.zone(zone_id));
         let module = zone.and_then(|z| z.module(module_id));
-        let inst_name = inst.map_or_else(|| "Rack".to_string(), |i| i.name.clone());
+        let rack_name = rack.map_or_else(|| "Rack".to_string(), |r| r.name.clone());
         let mod_name = module.map_or_else(|| format!("Module #{module_id}"), |m| m.name.clone());
         let tag = module.map(|m| m.kind.tag());
 
@@ -2383,7 +2391,7 @@ impl App {
                 .enumerate()
             {
                 let addr = ParamAddress::Module {
-                    instrument: instrument_id,
+                    rack: rack_id,
                     zone: zone_id,
                     module: module_id,
                     param,
@@ -2399,8 +2407,8 @@ impl App {
             }
         }
 
-        let is_pinned = inst.is_some_and(|i| {
-            i.rack.panel_pins.iter().any(|pin| {
+        let is_pinned = patch.is_some_and(|p| {
+            p.panel_pins.iter().any(|pin| {
                 matches!(
                     pin.target,
                     InstrumentParam::Module {
@@ -2443,7 +2451,7 @@ impl App {
             'a',
             "Add Module",
             "ADD RACK MODULE",
-            add_module_petals(instrument_id, zone_id),
+            add_module_petals(rack_id, zone_id),
         ));
 
         let patch_actions = vec![
@@ -2455,7 +2463,7 @@ impl App {
                     "Pin Quick Panel"
                 },
                 RadialCommand::RackTogglePinModule {
-                    instrument_id,
+                    rack_id,
                     zone_id,
                     module_id,
                 },
@@ -2466,7 +2474,7 @@ impl App {
                 'r',
                 "Rename Module",
                 RadialCommand::RackRenameModule {
-                    instrument_id,
+                    rack_id,
                     zone_id,
                     module_id,
                 },
@@ -2476,7 +2484,7 @@ impl App {
             RadialPetal::action(
                 'e',
                 "Preset Browser",
-                RadialCommand::OpenPresetBrowser { instrument_id },
+                RadialCommand::OpenPresetBrowser { rack_id },
                 None,
                 false,
             ),
@@ -2490,7 +2498,7 @@ impl App {
             RadialPetal::action(
                 'v',
                 "Open Sample Deck",
-                RadialCommand::RackOpenWaveform { instrument_id },
+                RadialCommand::RackOpenWaveform { rack_id },
                 Some("WAVE".into()),
                 false,
             ),
@@ -2498,14 +2506,14 @@ impl App {
             RadialPetal::action(
                 'g',
                 "Route Output",
-                RadialCommand::RouteInstrument { instrument_id },
+                RadialCommand::RouteRack { rack_id },
                 None,
                 false,
             ),
             RadialPetal::action(
                 'a',
                 "Audition",
-                RadialCommand::AuditionInstrument { instrument_id },
+                RadialCommand::AuditionRack { rack_id },
                 None,
                 false,
             ),
@@ -2513,7 +2521,7 @@ impl App {
         petals.push(RadialPetal::subring(
             'f',
             "Patch & Routing",
-            format!("RACK · {inst_name}"),
+            format!("RACK · {rack_name}"),
             patch_actions,
         ));
 
@@ -2527,7 +2535,7 @@ impl App {
                     "Bypass Module"
                 },
                 RadialCommand::RackToggleModuleBypass {
-                    instrument_id,
+                    rack_id,
                     zone_id,
                     module_id,
                 },
@@ -2538,7 +2546,7 @@ impl App {
                 'x',
                 "Delete Module",
                 RadialCommand::RackRemoveModule {
-                    instrument_id,
+                    rack_id,
                     zone_id,
                     module_id,
                 },
@@ -2550,22 +2558,22 @@ impl App {
         RadialRing::new(
             format!("MODULE · {mod_name}"),
             Some(match tag {
-                Some(t) => format!("{inst_name} · {}", t.short_badge()),
-                None => inst_name,
+                Some(t) => format!("{rack_name} · {}", t.short_badge()),
+                None => rack_name,
             }),
             petals,
         )
     }
 
-    fn build_rack_cable_ring(&self, instrument_id: Id, zone_id: u16, cable_id: u16) -> RadialRing {
+    fn build_rack_cable_ring(&self, rack_id: Id, zone_id: u16, cable_id: u16) -> RadialRing {
         let addr = ParamAddress::Cable {
-            instrument: instrument_id,
+            rack: rack_id,
             zone: zone_id,
             cable: cable_id,
         };
         let detail = self
-            .instrument(instrument_id)
-            .and_then(|i| i.rack.zone(zone_id))
+            .voice_patch(rack_id)
+            .and_then(|p| p.zone(zone_id))
             .map(|z| self.patchbay_cable_summary(z, cable_id))
             .unwrap_or_else(|| format!("Cable #{cable_id}"));
 
@@ -2588,7 +2596,7 @@ impl App {
                 'x',
                 "Cut Cable",
                 RadialCommand::RackDisconnectCable {
-                    instrument_id,
+                    rack_id,
                     zone_id,
                     cable_id,
                 },
@@ -2600,12 +2608,13 @@ impl App {
         RadialRing::new("PATCH CABLE", Some(detail), petals)
     }
 
-    fn build_rack_zone_ring(&self, instrument_id: Id, zone_id: u16) -> RadialRing {
-        let inst = self.instrument(instrument_id);
-        let zone = inst.and_then(|i| i.rack.zone(zone_id));
-        let inst_name = inst.map_or_else(|| "Rack".to_string(), |i| i.name.clone());
+    fn build_rack_zone_ring(&self, rack_id: Id, zone_id: u16) -> RadialRing {
+        let rack = self.rack(rack_id);
+        let patch = rack.and_then(|r| r.voice.as_ref());
+        let zone = patch.and_then(|p| p.zone(zone_id));
+        let rack_name = rack.map_or_else(|| "Rack".to_string(), |r| r.name.clone());
         let zone_name = zone.map_or_else(|| format!("Zone #{zone_id}"), |z| z.name.clone());
-        let can_delete = inst.is_some_and(|i| i.rack.zones.len() > 1);
+        let can_delete = patch.is_some_and(|p| p.zones.len() > 1);
 
         let zone_muted = zone.is_some_and(|z| z.muted);
         let zone_solo = zone.is_some_and(|z| z.solo);
@@ -2614,7 +2623,7 @@ impl App {
                 Some('1'),
                 "Rack Cutoff",
                 ParamAddress::Rack {
-                    instrument: instrument_id,
+                    rack: rack_id,
                     param: RackParam::Cutoff,
                 },
                 Some("Rack Cutoff".into()),
@@ -2624,7 +2633,7 @@ impl App {
                 Some('2'),
                 "Rack Resonance",
                 ParamAddress::Rack {
-                    instrument: instrument_id,
+                    rack: rack_id,
                     param: RackParam::Resonance,
                 },
                 Some("Rack Reso".into()),
@@ -2634,7 +2643,7 @@ impl App {
                 Some('3'),
                 "Glide",
                 ParamAddress::Zone {
-                    instrument: instrument_id,
+                    rack: rack_id,
                     zone: zone_id,
                     param: ZoneParam::Glide,
                 },
@@ -2647,7 +2656,7 @@ impl App {
             RadialPetal::action(
                 'e',
                 "Preset Browser",
-                RadialCommand::OpenPresetBrowser { instrument_id },
+                RadialCommand::OpenPresetBrowser { rack_id },
                 None,
                 false,
             ),
@@ -2661,7 +2670,7 @@ impl App {
             RadialPetal::action(
                 'v',
                 "Open Sample Deck",
-                RadialCommand::RackOpenWaveform { instrument_id },
+                RadialCommand::RackOpenWaveform { rack_id },
                 Some("WAVE".into()),
                 false,
             ),
@@ -2669,14 +2678,14 @@ impl App {
             RadialPetal::action(
                 'g',
                 "Route Output",
-                RadialCommand::RouteInstrument { instrument_id },
+                RadialCommand::RouteRack { rack_id },
                 None,
                 false,
             ),
             RadialPetal::action(
                 'x',
-                "Delete Instrument",
-                RadialCommand::DeleteInstrument { instrument_id },
+                "Delete Rack",
+                RadialCommand::DeleteRack { rack_id },
                 None,
                 true,
             ),
@@ -2687,7 +2696,7 @@ impl App {
                 Some('1'),
                 "Zone Gain",
                 ParamAddress::Zone {
-                    instrument: instrument_id,
+                    rack: rack_id,
                     zone: zone_id,
                     param: ZoneParam::Gain,
                 },
@@ -2698,7 +2707,7 @@ impl App {
                 Some('2'),
                 "Zone Pan",
                 ParamAddress::Zone {
-                    instrument: instrument_id,
+                    rack: rack_id,
                     zone: zone_id,
                     param: ZoneParam::Pan,
                 },
@@ -2712,10 +2721,7 @@ impl App {
                 } else {
                     "Mute Zone"
                 },
-                RadialCommand::RackToggleZoneMuted {
-                    instrument_id,
-                    zone_id,
-                },
+                RadialCommand::RackToggleZoneMuted { rack_id, zone_id },
                 Some(if zone_muted { "MUTED" } else { "M" }.into()),
                 false,
             ),
@@ -2726,25 +2732,22 @@ impl App {
                 } else {
                     "Solo Zone"
                 },
-                RadialCommand::RackToggleZoneSolo {
-                    instrument_id,
-                    zone_id,
-                },
+                RadialCommand::RackToggleZoneSolo { rack_id, zone_id },
                 Some(if zone_solo { "SOLO" } else { "S" }.into()),
                 false,
             ),
-            RadialPetal::subring('t', "Rack Tone", format!("TONE · {inst_name}"), rack_tone),
+            RadialPetal::subring('t', "Rack Tone", format!("TONE · {rack_name}"), rack_tone),
             RadialPetal::action(
                 'a',
                 "Add Zone",
-                RadialCommand::RackAddZone { instrument_id },
+                RadialCommand::RackAddZone { rack_id },
                 None,
                 false,
             ),
             RadialPetal::subring(
                 'f',
                 "Patch & Routing",
-                format!("RACK · {inst_name}"),
+                format!("RACK · {rack_name}"),
                 sample_actions,
             ),
         ];
@@ -2752,24 +2755,21 @@ impl App {
             petals.push(RadialPetal::action(
                 'x',
                 "Delete Zone",
-                RadialCommand::RackDeleteZone {
-                    instrument_id,
-                    zone_id,
-                },
+                RadialCommand::RackDeleteZone { rack_id, zone_id },
                 None,
                 true,
             ));
         }
 
-        RadialRing::new(format!("ZONE · {zone_name}"), Some(inst_name), petals)
+        RadialRing::new(format!("ZONE · {zone_name}"), Some(rack_name), petals)
     }
 
-    fn build_effect_ring(&self, channel: ChannelRef, device_id: Id) -> RadialRing {
+    fn build_effect_ring(&self, rack: RackRef, device_id: Id) -> RadialRing {
         let dev = self.effect(device_id).map(|(_, d)| d);
         let dev_name = dev.map_or_else(|| format!("FX #{device_id}"), |d| d.name.clone());
         let bypassed = dev.is_some_and(|d| d.bypassed);
         let is_filter = dev.is_some_and(|d| matches!(d.kind, EffectKind::Filter(_)));
-        let ch_name = self.channel_name(channel).to_string();
+        let rack_name = self.rack_name(rack).to_string();
 
         let mut all_sculpt = Vec::new();
         if let Some(d) = dev {
@@ -2833,8 +2833,8 @@ impl App {
         petals.push(RadialPetal::subring(
             'a',
             "Add Effect",
-            format!("ADD FX · {ch_name}"),
-            add_effect_petals(channel),
+            format!("ADD FX · {rack_name}"),
+            add_effect_petals(rack),
         ));
         let mut chain_petals = vec![
             RadialPetal::action(
@@ -2859,9 +2859,9 @@ impl App {
             ),
             RadialPetal::action(
                 'r',
-                "Move to Channel…",
-                RadialCommand::MoveEffectChannel { device_id },
-                Some("BUS".into()),
+                "Move to Rack…",
+                RadialCommand::MoveEffectRack { device_id },
+                Some("RACK".into()),
                 false,
             ),
             RadialPetal::action('e', "Mod Links", RadialCommand::ShowModLinks, None, false),
@@ -2889,27 +2889,27 @@ impl App {
             true,
         ));
 
-        RadialRing::new(format!("EFFECT · {dev_name}"), Some(ch_name), petals)
+        RadialRing::new(format!("EFFECT · {dev_name}"), Some(rack_name), petals)
     }
 
-    fn build_mixer_channel_ring(&self, channel: ChannelRef) -> RadialRing {
-        let ch_name = self.channel_name(channel).to_string();
-        let muted = self.doc.flags().channel_muted(channel);
-        let solo = self.doc.flags().channel_solo(channel);
-        let is_master = channel == ChannelRef::Master;
+    fn build_mixer_rack_ring(&self, rack: RackRef) -> RadialRing {
+        let rack_name = self.rack_name(rack).to_string();
+        let muted = self.doc.flags().rack_muted(rack);
+        let solo = self.doc.flags().rack_solo(rack);
+        let is_master = rack == RackRef::Master;
         let can_send = matches!(
-            channel,
-            ChannelRef::Channel(id)
-                if self.channel(id).is_some_and(|c| c.kind != ChannelKind::Return)
+            rack,
+            RackRef::Rack(id)
+                if self.rack(id).is_some_and(|r| r.role.can_send())
         );
 
         let mut petals = vec![
             RadialPetal::sculpt(
                 Some('1'),
                 "Fader",
-                ParamAddress::Channel {
-                    channel,
-                    param: ChannelParam::Gain,
+                ParamAddress::Out {
+                    rack,
+                    param: OutParam::Gain,
                 },
                 Some("Fader".into()),
                 false,
@@ -2917,9 +2917,9 @@ impl App {
             RadialPetal::sculpt(
                 Some('2'),
                 "Pan",
-                ParamAddress::Channel {
-                    channel,
-                    param: ChannelParam::Pan,
+                ParamAddress::Out {
+                    rack,
+                    param: OutParam::Pan,
                 },
                 Some("Pan".into()),
                 false,
@@ -2927,15 +2927,15 @@ impl App {
         ];
 
         let mut send_petals = Vec::new();
-        if let ChannelRef::Channel(id) = channel {
-            if let Some(ch) = self.channel(id) {
-                for (i, send) in ch.sends.iter().enumerate() {
-                    let dst_name = self.channel_name(ChannelRef::Channel(send.target));
+        if let RackRef::Rack(id) = rack {
+            if let Some(r) = self.rack(id) {
+                for (i, send) in r.out.sends.iter().enumerate() {
+                    let dst_name = self.rack_name(RackRef::Rack(send.target));
                     send_petals.push(RadialPetal::sculpt(
                         dynamic_petal_tag(i),
                         format!("Send → {dst_name}"),
                         ParamAddress::Send {
-                            channel,
+                            rack,
                             target: send.target,
                         },
                         Some(format!("Send → {dst_name}")),
@@ -2948,7 +2948,7 @@ impl App {
             petals.push(RadialPetal::subring(
                 'e',
                 "Send Levels",
-                format!("SENDS · {ch_name}"),
+                format!("SENDS · {rack_name}"),
                 send_petals,
             ));
         }
@@ -2956,7 +2956,7 @@ impl App {
         petals.push(RadialPetal::action(
             'w',
             "Toggle Mute",
-            RadialCommand::ToggleChannelMute { channel },
+            RadialCommand::ToggleRackMute { rack },
             Some(if muted { "MUTED" } else { "OFF" }.into()),
             false,
         ));
@@ -2964,16 +2964,16 @@ impl App {
             petals.push(RadialPetal::action(
                 's',
                 "Toggle Solo",
-                RadialCommand::ToggleChannelSolo { channel },
+                RadialCommand::ToggleRackSolo { rack },
                 Some(if solo { "SOLO" } else { "OFF" }.into()),
                 false,
             ));
         }
         petals.push(RadialPetal::subring(
             'f',
-            "Add Insert FX",
-            format!("ADD INSERT FX · {ch_name}"),
-            add_effect_petals(channel),
+            "Add Chain FX",
+            format!("ADD FX · {rack_name}"),
+            add_effect_petals(rack),
         ));
 
         let mut bus_petals = Vec::new();
@@ -2981,39 +2981,39 @@ impl App {
             bus_petals.push(RadialPetal::action(
                 'w',
                 "Add Send",
-                RadialCommand::CreateSend { channel },
+                RadialCommand::CreateSend { rack },
                 None,
                 false,
             ));
         }
-        if let ChannelRef::Channel(id) = channel {
+        if let RackRef::Rack(id) = rack {
             bus_petals.push(RadialPetal::action(
                 'r',
                 "Route Output",
-                RadialCommand::RouteChannel { channel: id },
+                RadialCommand::RouteRack { rack_id: id },
                 None,
                 false,
             ));
         }
         bus_petals.push(RadialPetal::action(
             'a',
-            "Add Channel / Bus",
-            RadialCommand::AddChannel,
+            "Add Bus / Return",
+            RadialCommand::AddBusRack,
             None,
             false,
         ));
         bus_petals.push(RadialPetal::action(
             'd',
             "Add Sidechain Duck",
-            RadialCommand::AddDuck { target: channel },
+            RadialCommand::AddDuck { target: rack },
             None,
             false,
         ));
         bus_petals.push(RadialPetal::action(
             'e',
-            "Channel Inspector",
-            RadialCommand::OpenChannelDetail { channel },
-            Some("DECK".into()),
+            "Open Sound Rack",
+            RadialCommand::OpenRack { rack },
+            Some("RACK".into()),
             false,
         ));
         bus_petals.push(RadialPetal::action(
@@ -3026,56 +3026,57 @@ impl App {
         bus_petals.push(RadialPetal::action(
             'c',
             "Clear Clips",
-            RadialCommand::ClearChannelMeters { channel },
+            RadialCommand::ClearRackMeters { rack },
             None,
             false,
         ));
         petals.push(RadialPetal::subring(
             'r',
             "Routing & Sends",
-            format!("ROUTING · {ch_name}"),
+            format!("ROUTING · {rack_name}"),
             bus_petals,
         ));
 
-        if let ChannelRef::Channel(id) = channel {
+        if let RackRef::Rack(id) = rack {
             petals.push(RadialPetal::action(
                 'x',
-                "Delete Channel",
-                RadialCommand::DeleteChannel { channel: id },
+                "Delete Rack",
+                RadialCommand::DeleteRack { rack_id: id },
                 None,
                 true,
             ));
         }
 
-        let role = match channel {
-            ChannelRef::Master => "Master Bus",
-            ChannelRef::Channel(id) => match self.channel(id).map(|c| c.kind) {
-                Some(ChannelKind::Audio) => "Audio Channel",
-                Some(ChannelKind::Group) => "Group Bus",
-                Some(ChannelKind::Return) => "Return Bus",
-                None => "Channel",
+        let role = match rack {
+            RackRef::Master => "Master Rack",
+            RackRef::Rack(id) => match self.rack(id).map(|r| r.role) {
+                Some(RackRole::Voice) => "Voice Rack",
+                Some(RackRole::Bus) => "Group Bus",
+                Some(RackRole::Return) => "Return Bus",
+                Some(RackRole::Master) => "Master Rack",
+                None => "Rack",
             },
         };
 
-        RadialRing::new(format!("MIXER · {ch_name}"), Some(role.into()), petals)
+        RadialRing::new(format!("MIXER · {rack_name}"), Some(role.into()), petals)
     }
 
     fn build_sample_ring(
         &self,
-        instrument_id: Id,
+        rack_id: Id,
         zone_id: u16,
         module_id: u16,
         slice_index: Option<usize>,
     ) -> RadialRing {
-        let inst_name = self
-            .instrument(instrument_id)
-            .map_or_else(|| "Sampler".to_string(), |i| i.name.clone());
-        let total_frames = self.module_sample_frames(instrument_id, zone_id, module_id);
+        let rack_name = self
+            .rack(rack_id)
+            .map_or_else(|| "Sampler".to_string(), |r| r.name.clone());
+        let total_frames = self.module_sample_frames(rack_id, zone_id, module_id);
         let empty = total_frames == 0;
         let subtitle = match slice_index {
-            Some(idx) => Some(format!("{inst_name} · Slice #{}", idx + 1)),
-            None if empty => Some(format!("{inst_name} · No sample loaded")),
-            None => Some(inst_name),
+            Some(idx) => Some(format!("{rack_name} · Slice #{}", idx + 1)),
+            None if empty => Some(format!("{rack_name} · No sample loaded")),
+            None => Some(rack_name),
         };
 
         let mut petals = vec![
@@ -3083,7 +3084,7 @@ impl App {
                 Some('1'),
                 "Start Frame",
                 ParamAddress::Module {
-                    instrument: instrument_id,
+                    rack: rack_id,
                     zone: zone_id,
                     module: module_id,
                     param: ModuleParam::SampleStart,
@@ -3095,7 +3096,7 @@ impl App {
                 Some('2'),
                 "End Frame",
                 ParamAddress::Module {
-                    instrument: instrument_id,
+                    rack: rack_id,
                     zone: zone_id,
                     module: module_id,
                     param: ModuleParam::SampleEnd,
@@ -3118,7 +3119,7 @@ impl App {
                     '1',
                     "Normalize (-0.5 dBFS)",
                     RadialCommand::SampleProcess {
-                        instrument_id,
+                        rack_id,
                         zone_id,
                         module_id,
                         op: SampleEditOp::Normalize { target_dbfs: -0.5 },
@@ -3130,7 +3131,7 @@ impl App {
                     '2',
                     "Trim to Crop Range",
                     RadialCommand::SampleProcess {
-                        instrument_id,
+                        rack_id,
                         zone_id,
                         module_id,
                         op: SampleEditOp::Trim,
@@ -3142,7 +3143,7 @@ impl App {
                     '3',
                     "Reverse Sample",
                     RadialCommand::SampleProcess {
-                        instrument_id,
+                        rack_id,
                         zone_id,
                         module_id,
                         op: SampleEditOp::Reverse,
@@ -3154,7 +3155,7 @@ impl App {
                     '4',
                     "Fade In",
                     RadialCommand::SampleProcess {
-                        instrument_id,
+                        rack_id,
                         zone_id,
                         module_id,
                         op: SampleEditOp::FadeIn { duration_ms: None },
@@ -3166,7 +3167,7 @@ impl App {
                     '5',
                     "Fade Out",
                     RadialCommand::SampleProcess {
-                        instrument_id,
+                        rack_id,
                         zone_id,
                         module_id,
                         op: SampleEditOp::FadeOut { duration_ms: None },
@@ -3182,7 +3183,7 @@ impl App {
                     'r',
                     "Rename Slice",
                     RadialCommand::SampleRenameSlice {
-                        instrument_id,
+                        rack_id,
                         zone_id,
                         module_id,
                         slice_index: slice_idx,
@@ -3196,7 +3197,7 @@ impl App {
                     'e',
                     "Build Pad Kit",
                     RadialCommand::SampleBuildPadKit {
-                        instrument_id,
+                        rack_id,
                         zone_id,
                         module_id,
                     },
@@ -3207,7 +3208,7 @@ impl App {
                     'w',
                     "Write RIFF Metadata",
                     RadialCommand::SampleWriteRiff {
-                        instrument_id,
+                        rack_id,
                         zone_id,
                         module_id,
                     },
@@ -3218,7 +3219,7 @@ impl App {
                     'x',
                     "Clear All Slices",
                     RadialCommand::SampleClearSlices {
-                        instrument_id,
+                        rack_id,
                         zone_id,
                         module_id,
                     },
@@ -3241,7 +3242,7 @@ impl App {
                     'a',
                     "Audition Sample",
                     RadialCommand::SampleAudition {
-                        instrument_id,
+                        rack_id,
                         zone_id,
                         module_id,
                     },
@@ -3252,7 +3253,7 @@ impl App {
                     't',
                     "Detect Hits",
                     RadialCommand::SampleDetectTransients {
-                        instrument_id,
+                        rack_id,
                         zone_id,
                         module_id,
                     },
@@ -3263,7 +3264,7 @@ impl App {
                     'g',
                     "Equal Grid Slice",
                     RadialCommand::SampleEqualGridSlice {
-                        instrument_id,
+                        rack_id,
                         zone_id,
                         module_id,
                     },
@@ -3344,11 +3345,11 @@ impl App {
                         .map_or_else(|| format!("Lane {id}"), |l| l.name.clone());
                     (format!("LANE · {name}"), Some("Composition Lane".into()))
                 }
-                Some(CompositionTarget::Instrument(id)) => {
+                Some(CompositionTarget::Rack(id)) => {
                     let name = self
-                        .instrument(id)
-                        .map_or_else(|| format!("Inst {id}"), |i| i.name.clone());
-                    (format!("RACK · {name}"), Some("Instrument".into()))
+                        .rack(id)
+                        .map_or_else(|| format!("Rack {id}"), |r| r.name.clone());
+                    (format!("RACK · {name}"), Some("Voice Rack".into()))
                 }
                 None => ("COMPOSITION NODE".into(), Some("Composition Graph".into())),
             }
@@ -3365,10 +3366,17 @@ impl App {
                         GraphTarget::Node(_) => "Material Node",
                         GraphTarget::Lane(_) => "Lane",
                         GraphTarget::Macro(_) => "Project Macro",
-                        GraphTarget::Instrument(_) => "Instrument Rack",
-                        GraphTarget::Channel(ChannelRef::Master) => "Master Bus",
-                        GraphTarget::Channel(_) => "Mixer Channel",
-                        GraphTarget::Effect(_) => "Insert Effect",
+                        GraphTarget::Rack(RackRef::Master) => "Master Rack",
+                        GraphTarget::Rack(RackRef::Rack(id)) => {
+                            match self.rack(id).map(|r| r.role) {
+                                Some(RackRole::Voice) => "Voice Rack",
+                                Some(RackRole::Bus) => "Group Bus",
+                                Some(RackRole::Return) => "Return Bus",
+                                Some(RackRole::Master) => "Master Rack",
+                                None => "Rack",
+                            }
+                        }
+                        GraphTarget::Effect(_) => "Rack Effect",
                     };
                     (format!("SIGNAL · {name}"), Some(role.into()))
                 }
@@ -3687,7 +3695,7 @@ impl App {
         if matches!(
             deck,
             DeckKind::Arrange | DeckKind::Pattern | DeckKind::Sample | DeckKind::Graph
-        ) || (deck == DeckKind::Instrument && self.rack_ui.tab == RackTab::Patchbay)
+        ) || (deck == DeckKind::Rack && self.rack_ui.tab == RackTab::Patchbay)
         {
             petals.push(RadialPetal::action(
                 'z',
@@ -3766,7 +3774,7 @@ impl App {
         vec![
             make_petal('1', DeckKind::Arrange, "Arrange"),
             make_petal('2', DeckKind::Pattern, "Pattern"),
-            make_petal('3', DeckKind::Instrument, "Rack"),
+            make_petal('3', DeckKind::Rack, "Rack"),
             make_petal('4', DeckKind::Mixer, "Mixer"),
             make_petal('5', DeckKind::Sample, "Sample"),
             make_petal('w', DeckKind::Bank, "Bank"),

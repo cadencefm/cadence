@@ -126,15 +126,18 @@ pub fn save_portable_bundle(
     let mut samples_copied = 0usize;
 
     // Pass 1: resolve all sources and pre-reserve canonical files already inside `samples_dir`
-    // so an earlier instrument with a colliding basename cannot clobber a later in-place sample.
+    // so an earlier Voice Rack with a colliding basename cannot clobber a later in-place sample.
     let mut resolved_plan: Vec<Option<PathBuf>> = Vec::new();
-    for inst in &bundled.instruments {
-        let inst_id = inst.id;
-        for (zone_id, _, mod_id, smp) in inst.rack.sampler_modules() {
+    for rack in &bundled.racks {
+        let Some(voice) = &rack.voice else {
+            continue;
+        };
+        let rack_id = rack.id;
+        for (zone_id, _, mod_id, smp) in voice.sampler_modules() {
             let Some(locator) = smp.path.as_deref() else {
                 continue;
             };
-            let hint = resolved_samplers.get(&module_sample_key(inst_id, zone_id, mod_id));
+            let hint = resolved_samplers.get(&module_sample_key(rack_id, zone_id, mod_id));
             let resolved = resolve_sample_source(locator, asset_base, library, hint)
                 .map(|src| src.canonicalize().unwrap_or(src));
             if let (Some(canonical), Some(existing_dir)) = (&resolved, &existing_samples_dir) {
@@ -157,8 +160,11 @@ pub fn save_portable_bundle(
 
     // Pass 2: copy external (or unsanitized in-place) samples and rewrite paths.
     let mut plan_iter = resolved_plan.into_iter();
-    for inst in &mut bundled.instruments {
-        for (_, _, smp) in inst.rack.sampler_modules_mut() {
+    for rack in &mut bundled.racks {
+        let Some(voice) = &mut rack.voice else {
+            continue;
+        };
+        for (_, _, smp) in voice.sampler_modules_mut() {
             let Some(locator) = smp.path.clone() else {
                 continue;
             };
@@ -209,7 +215,8 @@ pub fn save_portable_bundle(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::material::{parse_document_json, InstrumentInstance};
+    use crate::material::parse_document_json;
+    use crate::mixer::Rack;
     use crate::rack::{RackPatch, RackZone};
 
     #[test]
@@ -219,18 +226,14 @@ mod tests {
         std::fs::write(&sample_file, b"RIFF0000WAVE").unwrap();
 
         let mut project = Project::demo();
-        let ch_id = project.mixer.channels[0].id;
-        let inst_id = 9999u64;
-        let mut rack = RackPatch::default_sampler();
-        if let Some((_, _, smp)) = rack.sampler_modules_mut().next() {
+        let rack_id = 9999u64;
+        let mut voice = RackPatch::default_sampler();
+        if let Some((_, _, smp)) = voice.sampler_modules_mut().next() {
             smp.path = Some("./kick hit.wav".into());
         }
-        project.instruments.push(InstrumentInstance {
-            id: inst_id,
-            name: "Bundled Kick".into(),
-            channel: ch_id,
-            rack,
-        });
+        project
+            .racks
+            .push(Rack::voice(rack_id, "Bundled Kick", voice));
 
         let out_dir = tempfile::tempdir().unwrap();
         let bundle_dir = out_dir.path().join("my-song-bundle");
@@ -256,13 +259,12 @@ mod tests {
             "bundle project.json should have exactly one trailing newline"
         );
         let (reloaded, _) = parse_document_json(&bytes).unwrap();
-        let inst = reloaded
-            .instruments
-            .iter()
-            .find(|i| i.id == inst_id)
-            .unwrap();
-        let (_, _, _, smp) = inst
-            .rack
+        let (_, _, _, smp) = reloaded
+            .voice_rack(rack_id)
+            .unwrap()
+            .voice
+            .as_ref()
+            .unwrap()
             .sampler_modules()
             .next()
             .expect("expected sampler");
@@ -276,8 +278,7 @@ mod tests {
         std::fs::write(&zone_file, b"RIFF0000WAVE").unwrap();
 
         let mut project = Project::demo();
-        let ch_id = project.mixer.channels[0].id;
-        let inst_id = 8888u64;
+        let rack_id = 8888u64;
         let mut kit = RackPatch::default_kit();
         let zone_id = kit.next_zone_id();
         let snare_zone =
@@ -289,15 +290,10 @@ mod tests {
             .unwrap()
             .id;
         kit.zones.push(snare_zone);
-        project.instruments.push(InstrumentInstance {
-            id: inst_id,
-            name: "HintKit".into(),
-            channel: ch_id,
-            rack: kit,
-        });
+        project.racks.push(Rack::voice(rack_id, "HintKit", kit));
 
         let mut hints = HashMap::new();
-        hints.insert(module_sample_key(inst_id, zone_id, mod_id), zone_file);
+        hints.insert(module_sample_key(rack_id, zone_id, mod_id), zone_file);
         let empty_base = tempfile::tempdir().unwrap();
         let out_dir = tempfile::tempdir().unwrap();
         let bundle_dir = out_dir.path().join("kit-bundle");
@@ -328,23 +324,17 @@ mod tests {
         std::fs::write(dir_b.join("kick.wav"), b"RIFF_PACK_B_WAVE").unwrap();
 
         let mut project = Project::demo();
-        let ch_id = project.mixer.channels[0].id;
         let id_a = project.max_id() + 1;
         let id_b = id_a + 1;
-        for (inst_id, name, path) in [
+        for (rack_id, name, path) in [
             (id_a, "Kick A", "./pack_a/kick.wav"),
             (id_b, "Kick B", "./pack_b/kick.wav"),
         ] {
-            let mut rack = RackPatch::default_sampler();
-            if let Some((_, _, smp)) = rack.sampler_modules_mut().next() {
+            let mut voice = RackPatch::default_sampler();
+            if let Some((_, _, smp)) = voice.sampler_modules_mut().next() {
                 smp.path = Some(path.into());
             }
-            project.instruments.push(InstrumentInstance {
-                id: inst_id,
-                name: name.into(),
-                channel: ch_id,
-                rack,
-            });
+            project.racks.push(Rack::voice(rack_id, name, voice));
         }
 
         let out_dir = tempfile::tempdir().unwrap();
@@ -375,11 +365,11 @@ mod tests {
             parse_document_json(&std::fs::read(&report.project_path).unwrap()).unwrap();
         let path_for = |id: u64| -> String {
             reloaded
-                .instruments
-                .iter()
-                .find(|i| i.id == id)
+                .voice_rack(id)
                 .unwrap()
-                .rack
+                .voice
+                .as_ref()
+                .unwrap()
                 .sampler_modules()
                 .next()
                 .unwrap()
@@ -401,8 +391,7 @@ mod tests {
         std::fs::write(&shared_wav, b"RIFF_SHARED_HAT_WAVE").unwrap();
 
         let mut project = Project::demo();
-        let ch_id = project.mixer.channels[0].id;
-        let inst_id = project.max_id() + 1;
+        let rack_id = project.max_id() + 1;
         let mut kit = RackPatch::default_kit();
         let z1 = kit.next_zone_id();
         kit.zones
@@ -414,12 +403,7 @@ mod tests {
             46,
             "./drums/../drums/hat.wav",
         ));
-        project.instruments.push(InstrumentInstance {
-            id: inst_id,
-            name: "SharedKit".into(),
-            channel: ch_id,
-            rack: kit,
-        });
+        project.racks.push(Rack::voice(rack_id, "SharedKit", kit));
 
         let out_dir = tempfile::tempdir().unwrap();
         let bundle_dir = out_dir.path().join("dedup-bundle");
@@ -441,13 +425,12 @@ mod tests {
 
         let (reloaded, _) =
             parse_document_json(&std::fs::read(&report.project_path).unwrap()).unwrap();
-        let kit_inst = reloaded
-            .instruments
-            .iter()
-            .find(|i| i.id == inst_id)
-            .unwrap();
-        let paths: Vec<String> = kit_inst
-            .rack
+        let paths: Vec<String> = reloaded
+            .voice_rack(rack_id)
+            .unwrap()
+            .voice
+            .as_ref()
+            .unwrap()
             .sampler_modules()
             .filter_map(|(_, _, _, smp)| smp.path.clone())
             .collect();
@@ -460,8 +443,7 @@ mod tests {
         std::fs::write(src_root.path().join("present.wav"), b"RIFF_OK_WAVE").unwrap();
 
         let mut project = Project::demo();
-        let ch_id = project.mixer.channels[0].id;
-        let inst_id = project.max_id() + 1;
+        let rack_id = project.max_id() + 1;
         let mut kit = RackPatch::default_kit();
         let z1 = kit.next_zone_id();
         kit.zones
@@ -469,12 +451,7 @@ mod tests {
         let z2 = kit.next_zone_id();
         kit.zones
             .push(RackZone::sample_pad(z2, "Ghost", 38, "./missing_snare.wav"));
-        project.instruments.push(InstrumentInstance {
-            id: inst_id,
-            name: "PartialKit".into(),
-            channel: ch_id,
-            rack: kit,
-        });
+        project.racks.push(Rack::voice(rack_id, "PartialKit", kit));
 
         let out_dir = tempfile::tempdir().unwrap();
         let bundle_dir = out_dir.path().join("partial-bundle");
@@ -494,13 +471,12 @@ mod tests {
         assert!(bundle_dir.join("samples/present.wav").is_file());
         let (reloaded, _) =
             parse_document_json(&std::fs::read(&report.project_path).unwrap()).unwrap();
-        let inst = reloaded
-            .instruments
-            .iter()
-            .find(|i| i.id == inst_id)
-            .unwrap();
-        let paths: Vec<String> = inst
-            .rack
+        let paths: Vec<String> = reloaded
+            .voice_rack(rack_id)
+            .unwrap()
+            .voice
+            .as_ref()
+            .unwrap()
             .sampler_modules()
             .filter_map(|(_, _, _, smp)| smp.path.clone())
             .collect();
@@ -516,18 +492,14 @@ mod tests {
         std::fs::write(samples_dir.join("loop.wav"), payload).unwrap();
 
         let mut project = Project::demo();
-        let ch_id = project.mixer.channels[0].id;
-        let inst_id = project.max_id() + 1;
-        let mut rack = RackPatch::default_sampler();
-        if let Some((_, _, smp)) = rack.sampler_modules_mut().next() {
+        let rack_id = project.max_id() + 1;
+        let mut voice = RackPatch::default_sampler();
+        if let Some((_, _, smp)) = voice.sampler_modules_mut().next() {
             smp.path = Some("./samples/loop.wav".into());
         }
-        project.instruments.push(InstrumentInstance {
-            id: inst_id,
-            name: "InPlaceSampler".into(),
-            channel: ch_id,
-            rack,
-        });
+        project
+            .racks
+            .push(Rack::voice(rack_id, "InPlaceSampler", voice));
 
         let library = SampleLibrary::from_roots_only(&[], None);
         let report = save_portable_bundle(
@@ -549,13 +521,13 @@ mod tests {
         );
         let (reloaded, _) =
             parse_document_json(&std::fs::read(&report.project_path).unwrap()).unwrap();
-        let inst = reloaded
-            .instruments
-            .iter()
-            .find(|i| i.id == inst_id)
-            .unwrap();
         assert_eq!(
-            inst.rack
+            reloaded
+                .voice_rack(rack_id)
+                .unwrap()
+                .voice
+                .as_ref()
+                .unwrap()
                 .sampler_modules()
                 .next()
                 .unwrap()
@@ -573,18 +545,14 @@ mod tests {
         std::fs::write(&hidden, b"RIFF_DOTFILE_WAVE").unwrap();
 
         let mut project = Project::demo();
-        let ch_id = project.mixer.channels[0].id;
-        let inst_id = project.max_id() + 1;
-        let mut rack = RackPatch::default_sampler();
-        if let Some((_, _, smp)) = rack.sampler_modules_mut().next() {
+        let rack_id = project.max_id() + 1;
+        let mut voice = RackPatch::default_sampler();
+        if let Some((_, _, smp)) = voice.sampler_modules_mut().next() {
             smp.path = Some("./.secret hit!?.wav".into());
         }
-        project.instruments.push(InstrumentInstance {
-            id: inst_id,
-            name: "DotSampler".into(),
-            channel: ch_id,
-            rack,
-        });
+        project
+            .racks
+            .push(Rack::voice(rack_id, "DotSampler", voice));
 
         let out_dir = tempfile::tempdir().unwrap();
         let bundle_dir = out_dir.path().join("dot-bundle");
@@ -604,13 +572,12 @@ mod tests {
         assert!(bundle_dir.join("samples/sample_.secret_hit.wav").is_file());
         let (reloaded, _) =
             parse_document_json(&std::fs::read(&report.project_path).unwrap()).unwrap();
-        let inst = reloaded
-            .instruments
-            .iter()
-            .find(|i| i.id == inst_id)
-            .unwrap();
-        let bundled_path = inst
-            .rack
+        let bundled_path = reloaded
+            .voice_rack(rack_id)
+            .unwrap()
+            .voice
+            .as_ref()
+            .unwrap()
             .sampler_modules()
             .next()
             .unwrap()
@@ -638,27 +605,21 @@ mod tests {
         std::fs::write(&local_kick, b"IN_PLACE_KICK_BYTES").unwrap();
 
         let mut project = Project::demo();
-        let ch_id = project.mixer.channels[0].id;
         let id_ext = project.max_id() + 1;
-        let mut rack_ext = RackPatch::default_sampler();
-        rack_ext.sampler_modules_mut().next().unwrap().2.path =
+        let mut voice_ext = RackPatch::default_sampler();
+        voice_ext.sampler_modules_mut().next().unwrap().2.path =
             Some(ext_kick.to_string_lossy().into_owned());
-        project.instruments.push(InstrumentInstance {
-            id: id_ext,
-            name: "ExtKick".into(),
-            channel: ch_id,
-            rack: rack_ext,
-        });
+        project
+            .racks
+            .push(Rack::voice(id_ext, "ExtKick", voice_ext));
 
         let id_local = id_ext + 1;
-        let mut rack_local = RackPatch::default_sampler();
-        rack_local.sampler_modules_mut().next().unwrap().2.path = Some("./samples/kick.wav".into());
-        project.instruments.push(InstrumentInstance {
-            id: id_local,
-            name: "LocalKick".into(),
-            channel: ch_id,
-            rack: rack_local,
-        });
+        let mut voice_local = RackPatch::default_sampler();
+        voice_local.sampler_modules_mut().next().unwrap().2.path =
+            Some("./samples/kick.wav".into());
+        project
+            .racks
+            .push(Rack::voice(id_local, "LocalKick", voice_local));
 
         let library = SampleLibrary::from_roots_only(&[], None);
         let report = save_portable_bundle(
@@ -683,11 +644,11 @@ mod tests {
             parse_document_json(&std::fs::read(&report.project_path).unwrap()).unwrap();
         let path_for = |id: u64| {
             reloaded
-                .instruments
-                .iter()
-                .find(|i| i.id == id)
+                .voice_rack(id)
                 .unwrap()
-                .rack
+                .voice
+                .as_ref()
+                .unwrap()
                 .sampler_modules()
                 .next()
                 .unwrap()
@@ -706,16 +667,10 @@ mod tests {
         std::fs::write(src_dir.path().join("rawkick"), b"RAW_SAMPLE").unwrap();
 
         let mut project = Project::demo();
-        let ch_id = project.mixer.channels[0].id;
-        let inst_id = project.max_id() + 1;
-        let mut rack = RackPatch::default_sampler();
-        rack.sampler_modules_mut().next().unwrap().2.path = Some("./rawkick".into());
-        project.instruments.push(InstrumentInstance {
-            id: inst_id,
-            name: "Raw".into(),
-            channel: ch_id,
-            rack,
-        });
+        let rack_id = project.max_id() + 1;
+        let mut voice = RackPatch::default_sampler();
+        voice.sampler_modules_mut().next().unwrap().2.path = Some("./rawkick".into());
+        project.racks.push(Rack::voice(rack_id, "Raw", voice));
 
         let out_dir = tempfile::tempdir().unwrap();
         let bundle_dir = out_dir.path().join("extless");

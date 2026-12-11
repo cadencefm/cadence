@@ -28,15 +28,14 @@ use cadence_core::assets::load_project_samples;
 use cadence_core::dsp::lin_to_db_f64;
 use cadence_core::macros::{MacroBinding, MacroControl};
 use cadence_core::material::{
-    write_document_json, ArpMode, ConductorSlots, ContextMode, Id, InstrumentInstance, Item, Lane,
-    Launchable, LiveFlags, LiveTiming, MixerGraph, Modulation, Node, NodeBody, PhaseMode,
-    Placement, Project, Section, SectionInstance, TransformOp, ValuePoint, ValueUnit, VoiceSlots,
-    VERSION,
+    write_document_json, ArpMode, ConductorSlots, ContextMode, Id, Item, Lane, Launchable,
+    LiveFlags, LiveTiming, Modulation, Node, NodeBody, PhaseMode, Placement, Project, Section,
+    SectionInstance, TransformOp, ValuePoint, ValueUnit, VoiceSlots, VERSION,
 };
 use cadence_core::mixer::{
-    Channel, ChannelKind, ChannelParam, ChannelRef, ChannelSend, ChannelStrip, ChorusPatch,
-    CompressorPatch, DelayMode, DelayPatch, DriveMode, DrivePatch, Duck, EffectDevice, EffectKind,
-    EffectParam, EqPatch, FilterPatch, LimiterPatch, MasterChannel, ReverbPatch,
+    ChorusPatch, CompressorPatch, DelayMode, DelayPatch, DriveMode, DrivePatch, Duck, EffectDevice,
+    EffectKind, EffectParam, EqPatch, FilterPatch, LimiterPatch, OutParam, Rack, RackRef, RackSend,
+    ReverbPatch,
 };
 use cadence_core::music::{ChordTone, EndRule, NoteEvent, Pitch};
 use cadence_core::params::{NodeParam, ParamAddress, ValueMode, VoiceSlotParam};
@@ -1476,21 +1475,21 @@ fn build_afterglow() -> Result<Project> {
     // Pre-allocate rhythmic filter gate pattern ID so `Music Filter` binds directly to it.
     let pat_gate_rhythm = ids.next();
 
-    // ─── 1. Mixer Architecture (9 Audio → 2 Groups + 2 Returns → Master, 20 total FX) ───
-    let ch_drums_grp = ids.next();
-    let ch_music_grp = ids.next();
-    let ch_echo_ret = ids.next();
-    let ch_hall_ret = ids.next();
+    // ─── 1. Unified Sound Rack Architecture (9 Voice → 2 Bus + 2 Return → Master, 20 total FX) ───
+    let bus_drums = ids.next();
+    let bus_music = ids.next();
+    let ret_echo = ids.next();
+    let ret_hall = ids.next();
 
-    let ch_kick = ids.next();
-    let ch_kit = ids.next();
-    let ch_perc = ids.next();
-    let ch_bass = ids.next();
-    let ch_chords = ids.next();
-    let ch_lead = ids.next();
-    let ch_arp = ids.next();
-    let ch_bell = ids.next();
-    let ch_fx_sweep = ids.next();
+    let rack_kick = ids.next();
+    let rack_kit = ids.next();
+    let rack_perc = ids.next();
+    let rack_bass = ids.next();
+    let rack_chords = ids.next();
+    let rack_lead = ids.next();
+    let rack_arp = ids.next();
+    let rack_bell = ids.next();
+    let rack_fx_sweep = ids.next();
 
     // FX IDs referenced by Project Macros
     let fx_drum_punch = ids.next();
@@ -1499,10 +1498,10 @@ fn build_afterglow() -> Result<Project> {
     let fx_sky_hall = ids.next();
     let fx_bass_drive = ids.next();
 
-    // Drums Group (3 inserts)
-    let mut drums_grp = Channel::new(ch_drums_grp, ChannelKind::Group, "Drums");
-    drums_grp.strip.gain = 0.76;
-    drums_grp.inserts = vec![
+    // Drums Bus (3 FX)
+    let mut drums_grp = Rack::bus(bus_drums, "Drums");
+    drums_grp.out.gain = 0.76;
+    drums_grp.chain = vec![
         fx(
             ids.next(),
             "Drum Glue",
@@ -1541,10 +1540,10 @@ fn build_afterglow() -> Result<Project> {
         ),
     ];
 
-    // Music Group (3 inserts: rhythmic Filter + Bus Glue Compressor + Carve EQ)
-    let mut music_grp = Channel::new(ch_music_grp, ChannelKind::Group, "Music");
-    music_grp.strip.gain = 0.76;
-    music_grp.inserts = vec![
+    // Music Bus (3 FX: rhythmic Filter + Bus Glue Compressor + Carve EQ)
+    let mut music_grp = Rack::bus(bus_music, "Music");
+    music_grp.out.gain = 0.76;
+    music_grp.chain = vec![
         fx(
             fx_music_filter,
             "Music Filter",
@@ -1586,10 +1585,10 @@ fn build_afterglow() -> Result<Project> {
         ),
     ];
 
-    // Echo Return (2 inserts)
-    let mut echo_ret = Channel::new(ch_echo_ret, ChannelKind::Return, "Echo");
-    echo_ret.strip.gain = 0.84;
-    echo_ret.inserts = vec![
+    // Echo Return (2 FX)
+    let mut echo_ret = Rack::return_rack(ret_echo, "Echo");
+    echo_ret.out.gain = 0.84;
+    echo_ret.chain = vec![
         fx(
             fx_echo_delay,
             "Dotted 8th",
@@ -1614,10 +1613,10 @@ fn build_afterglow() -> Result<Project> {
         ),
     ];
 
-    // Hall Return (2 inserts)
-    let mut hall_ret = Channel::new(ch_hall_ret, ChannelKind::Return, "Hall");
-    hall_ret.strip.gain = 0.96;
-    hall_ret.inserts = vec![
+    // Hall Return (2 FX)
+    let mut hall_ret = Rack::return_rack(ret_hall, "Hall");
+    hall_ret.out.gain = 0.96;
+    hall_ret.chain = vec![
         fx(
             fx_sky_hall,
             "Sky Hall",
@@ -1644,11 +1643,11 @@ fn build_afterglow() -> Result<Project> {
         ),
     ];
 
-    // ch0: Kick (1 insert: Kick Sculpt EQ, clean headroom into Drums bus)
-    let mut kick_ch = Channel::new(ch_kick, ChannelKind::Audio, "Kick");
-    kick_ch.output = ChannelRef::Channel(ch_drums_grp);
-    kick_ch.strip.gain = 0.88;
-    kick_ch.inserts = vec![fx(
+    // r0: Club Kick (1 FX: Kick Sculpt EQ, clean headroom into Drums bus)
+    let mut kick_r = Rack::voice(rack_kick, "Club Kick", kick_rack());
+    kick_r.out.output = RackRef::Rack(bus_drums);
+    kick_r.out.gain = 0.88;
+    kick_r.chain = vec![fx(
         ids.next(),
         "Kick Sculpt",
         EffectKind::Eq(EqPatch {
@@ -1661,44 +1660,42 @@ fn build_afterglow() -> Result<Project> {
         }),
     )];
 
-    // ch1: EDM Kit multi-zone Rack (0 inserts)
-    let mut kit_ch = Channel::new(ch_kit, ChannelKind::Audio, "EDM Kit");
-    kit_ch.output = ChannelRef::Channel(ch_drums_grp);
-    kit_ch.strip.gain = 0.72;
-    kit_ch.sends = vec![
-        ChannelSend {
-            target: ch_hall_ret,
+    // r1: EDM Kit multi-zone Voice Rack
+    let mut kit_r = Rack::voice(rack_kit, "EDM Kit", edm_kit_rack());
+    kit_r.out.output = RackRef::Rack(bus_drums);
+    kit_r.out.gain = 0.72;
+    kit_r.out.sends = vec![
+        RackSend {
+            target: ret_hall,
             amount: 0.14,
         },
-        ChannelSend {
-            target: ch_echo_ret,
+        RackSend {
+            target: ret_echo,
             amount: 0.08,
         },
     ];
 
-    // ch2: Tech Perc (0 inserts)
-    let mut perc_ch = Channel::new(ch_perc, ChannelKind::Audio, "Perc");
-    perc_ch.output = ChannelRef::Channel(ch_drums_grp);
-    perc_ch.strip = ChannelStrip {
-        gain: 0.80,
-        pan: -0.30,
-    };
-    perc_ch.sends = vec![
-        ChannelSend {
-            target: ch_echo_ret,
+    // r2: Tech Perc
+    let mut perc_r = Rack::voice(rack_perc, "Tech Perc", perc_rack());
+    perc_r.out.output = RackRef::Rack(bus_drums);
+    perc_r.out.gain = 0.80;
+    perc_r.out.pan = -0.30;
+    perc_r.out.sends = vec![
+        RackSend {
+            target: ret_echo,
             amount: 0.30,
         },
-        ChannelSend {
-            target: ch_hall_ret,
+        RackSend {
+            target: ret_hall,
             amount: 0.18,
         },
     ];
 
-    // ch3: Sub Drive Bass (2 inserts, direct to Master, ducked independently!)
-    let mut bass_ch = Channel::new(ch_bass, ChannelKind::Audio, "Bass");
-    bass_ch.output = ChannelRef::Master;
-    bass_ch.strip.gain = 0.58;
-    bass_ch.inserts = vec![
+    // r3: Sub Drive Bass (2 FX, direct to Master, ducked independently!)
+    let mut bass_r = Rack::voice(rack_bass, "Sub Drive", bass_rack());
+    bass_r.out.output = RackRef::Master;
+    bass_r.out.gain = 0.58;
+    bass_r.chain = vec![
         fx(
             fx_bass_drive,
             "Bass Drive",
@@ -1725,11 +1722,11 @@ fn build_afterglow() -> Result<Project> {
         ),
     ];
 
-    // ch4: Supersaw Chords (2 inserts)
-    let mut chords_ch = Channel::new(ch_chords, ChannelKind::Audio, "Chords");
-    chords_ch.output = ChannelRef::Channel(ch_music_grp);
-    chords_ch.strip.gain = 0.72; // -2.85 dB — leaves clean pocket for octave Lead
-    chords_ch.inserts = vec![
+    // r4: Supersaw Chords (2 FX)
+    let mut chords_r = Rack::voice(rack_chords, "Supersaw", supersaw_rack());
+    chords_r.out.output = RackRef::Rack(bus_music);
+    chords_r.out.gain = 0.72; // -2.85 dB — leaves clean pocket for octave Lead
+    chords_r.chain = vec![
         fx(
             ids.next(),
             "Wide Chorus",
@@ -1753,16 +1750,16 @@ fn build_afterglow() -> Result<Project> {
             }),
         ),
     ];
-    chords_ch.sends = vec![ChannelSend {
-        target: ch_hall_ret,
+    chords_r.out.sends = vec![RackSend {
+        target: ret_hall,
         amount: 0.28,
     }];
 
-    // ch5: Anthem Lead (1 insert)
-    let mut lead_ch = Channel::new(ch_lead, ChannelKind::Audio, "Lead");
-    lead_ch.output = ChannelRef::Channel(ch_music_grp);
-    lead_ch.strip.gain = 0.80;
-    lead_ch.inserts = vec![fx(
+    // r5: Anthem Lead (1 FX)
+    let mut lead_r = Rack::voice(rack_lead, "Anthem Lead", lead_rack());
+    lead_r.out.output = RackRef::Rack(bus_music);
+    lead_r.out.gain = 0.80;
+    lead_r.chain = vec![fx(
         ids.next(),
         "Lead Presence",
         EffectKind::Eq(EqPatch {
@@ -1774,58 +1771,54 @@ fn build_afterglow() -> Result<Project> {
             high_db: 2.4,
         }),
     )];
-    lead_ch.sends = vec![
-        ChannelSend {
-            target: ch_echo_ret,
+    lead_r.out.sends = vec![
+        RackSend {
+            target: ret_echo,
             amount: 0.30,
         },
-        ChannelSend {
-            target: ch_hall_ret,
+        RackSend {
+            target: ret_hall,
             amount: 0.28,
         },
     ];
 
-    // ch6: Glass Arp (0 inserts, clear left stereo pocket!)
-    let mut arp_ch = Channel::new(ch_arp, ChannelKind::Audio, "Arp");
-    arp_ch.output = ChannelRef::Channel(ch_music_grp);
-    arp_ch.strip = ChannelStrip {
-        gain: 0.82,
-        pan: -0.36,
-    };
-    arp_ch.sends = vec![
-        ChannelSend {
-            target: ch_echo_ret,
+    // r6: Glass Arp (clear left stereo pocket!)
+    let mut arp_r = Rack::voice(rack_arp, "Glass Arp", arp_rack());
+    arp_r.out.output = RackRef::Rack(bus_music);
+    arp_r.out.gain = 0.82;
+    arp_r.out.pan = -0.36;
+    arp_r.out.sends = vec![
+        RackSend {
+            target: ret_echo,
             amount: 0.42,
         },
-        ChannelSend {
-            target: ch_hall_ret,
+        RackSend {
+            target: ret_hall,
             amount: 0.28,
         },
     ];
 
-    // ch7: Shimmer Bell (0 inserts, clear right stereo pocket!)
-    let mut bell_ch = Channel::new(ch_bell, ChannelKind::Audio, "Bell");
-    bell_ch.output = ChannelRef::Channel(ch_music_grp);
-    bell_ch.strip = ChannelStrip {
-        gain: 0.84,
-        pan: 0.38,
-    };
-    bell_ch.sends = vec![
-        ChannelSend {
-            target: ch_echo_ret,
+    // r7: Shimmer Bell (clear right stereo pocket!)
+    let mut bell_r = Rack::voice(rack_bell, "Shimmer Bell", bell_rack());
+    bell_r.out.output = RackRef::Rack(bus_music);
+    bell_r.out.gain = 0.84;
+    bell_r.out.pan = 0.38;
+    bell_r.out.sends = vec![
+        RackSend {
+            target: ret_echo,
             amount: 0.46,
         },
-        ChannelSend {
-            target: ch_hall_ret,
+        RackSend {
+            target: ret_hall,
             amount: 0.44,
         },
     ];
 
-    // ch8: FX Sweep (1 insert, direct to Master, ducked independently on drops!)
-    let mut fx_sweep_ch = Channel::new(ch_fx_sweep, ChannelKind::Audio, "FX Sweep");
-    fx_sweep_ch.output = ChannelRef::Master;
-    fx_sweep_ch.strip.gain = 0.54;
-    fx_sweep_ch.inserts = vec![fx(
+    // r8: FX Sweep (1 FX, direct to Master, ducked independently on drops!)
+    let mut fx_sweep_r = Rack::voice(rack_fx_sweep, "FX Sweep", fx_sweep_rack());
+    fx_sweep_r.out.output = RackRef::Master;
+    fx_sweep_r.out.gain = 0.54;
+    fx_sweep_r.chain = vec![fx(
         ids.next(),
         "Sweep Sculpt",
         EffectKind::Eq(EqPatch {
@@ -1837,144 +1830,59 @@ fn build_afterglow() -> Result<Project> {
             high_db: 2.0,
         }),
     )];
-    fx_sweep_ch.sends = vec![
-        ChannelSend {
-            target: ch_hall_ret,
+    fx_sweep_r.out.sends = vec![
+        RackSend {
+            target: ret_hall,
             amount: 0.50,
         },
-        ChannelSend {
-            target: ch_echo_ret,
+        RackSend {
+            target: ret_echo,
             amount: 0.28,
         },
     ];
 
-    // Master Bus (3 inserts: Compressor + EQ + Limiter @ -0.6 dBFS!)
-    let mixer = MixerGraph {
-        channels: vec![
-            kick_ch,
-            kit_ch,
-            perc_ch,
-            bass_ch,
-            chords_ch,
-            lead_ch,
-            arp_ch,
-            bell_ch,
-            fx_sweep_ch,
-            drums_grp,
-            music_grp,
-            echo_ret,
-            hall_ret,
-        ],
-        master: MasterChannel {
-            strip: ChannelStrip {
-                gain: 1.0,
-                pan: 0.0,
-            },
-            inserts: vec![
-                fx(
-                    ids.next(),
-                    "Master Glue",
-                    EffectKind::Compressor(CompressorPatch {
-                        threshold_db: -12.0,
-                        ratio: 1.8,
-                        attack_ms: 25.0,
-                        release_ms: 85.0,
-                        makeup_db: 0.6,
-                        mix: 0.65,
-                    }),
-                ),
-                fx(
-                    ids.next(),
-                    "Master Air",
-                    EffectKind::Eq(EqPatch {
-                        hpf_hz: 28.0,
-                        low_db: 0.6,
-                        mid_db: -0.4,
-                        mid_hz: 600.0,
-                        mid_q: 0.8,
-                        high_db: 1.0,
-                    }),
-                ),
-                fx(
-                    ids.next(),
-                    "Master Limiter",
-                    EffectKind::Limiter(LimiterPatch {
-                        ceiling_db: -0.8,
-                        input_drive_db: 2.2,
-                        release_ms: 45.0,
-                        mix: 1.0,
-                    }),
-                ),
-            ],
-        },
-    };
-
-    // ─── 2. Sculpted Instruments (8 Synth Racks + 1 MIT Multi-Zone EDM Kit Rack) ───
-    let inst_kick = ids.next();
-    let inst_kit = ids.next();
-    let inst_perc = ids.next();
-    let inst_bass = ids.next();
-    let inst_chords = ids.next();
-    let inst_lead = ids.next();
-    let inst_arp = ids.next();
-    let inst_bell = ids.next();
-    let inst_fx_sweep = ids.next();
-
-    let instruments = vec![
-        InstrumentInstance {
-            id: inst_kick,
-            name: "Club Kick".into(),
-            channel: ch_kick,
-            rack: kick_rack(),
-        },
-        InstrumentInstance {
-            id: inst_kit,
-            name: "EDM Kit".into(),
-            channel: ch_kit,
-            rack: edm_kit_rack(),
-        },
-        InstrumentInstance {
-            id: inst_perc,
-            name: "Tech Perc".into(),
-            channel: ch_perc,
-            rack: perc_rack(),
-        },
-        InstrumentInstance {
-            id: inst_bass,
-            name: "Sub Drive".into(),
-            channel: ch_bass,
-            rack: bass_rack(),
-        },
-        InstrumentInstance {
-            id: inst_chords,
-            name: "Supersaw".into(),
-            channel: ch_chords,
-            rack: supersaw_rack(),
-        },
-        InstrumentInstance {
-            id: inst_lead,
-            name: "Anthem Lead".into(),
-            channel: ch_lead,
-            rack: lead_rack(),
-        },
-        InstrumentInstance {
-            id: inst_arp,
-            name: "Glass Arp".into(),
-            channel: ch_arp,
-            rack: arp_rack(),
-        },
-        InstrumentInstance {
-            id: inst_bell,
-            name: "Shimmer Bell".into(),
-            channel: ch_bell,
-            rack: bell_rack(),
-        },
-        InstrumentInstance {
-            id: inst_fx_sweep,
-            name: "FX Sweep".into(),
-            channel: ch_fx_sweep,
-            rack: fx_sweep_rack(),
-        },
+    // Master Sound Rack (3 FX: Compressor + EQ + Limiter @ -0.8 dBFS!)
+    let racks = vec![
+        kick_r, kit_r, perc_r, bass_r, chords_r, lead_r, arp_r, bell_r, fx_sweep_r, drums_grp,
+        music_grp, echo_ret, hall_ret,
+    ];
+    let mut master = Rack::master();
+    master.out.gain = 1.0;
+    master.chain = vec![
+        fx(
+            ids.next(),
+            "Master Glue",
+            EffectKind::Compressor(CompressorPatch {
+                threshold_db: -12.0,
+                ratio: 1.8,
+                attack_ms: 25.0,
+                release_ms: 85.0,
+                makeup_db: 0.6,
+                mix: 0.65,
+            }),
+        ),
+        fx(
+            ids.next(),
+            "Master Air",
+            EffectKind::Eq(EqPatch {
+                hpf_hz: 28.0,
+                low_db: 0.6,
+                mid_db: -0.4,
+                mid_hz: 600.0,
+                mid_q: 0.8,
+                high_db: 1.0,
+            }),
+        ),
+        fx(
+            ids.next(),
+            "Master Limiter",
+            EffectKind::Limiter(LimiterPatch {
+                ceiling_db: -0.8,
+                input_drive_db: 2.2,
+                release_ms: 45.0,
+                mix: 1.0,
+            }),
+        ),
     ];
 
     // ─── 3. Expressive Nodes (Named Shared Cells + Unnamed Single-Consumer Chains) ───
@@ -3048,7 +2956,7 @@ fn build_afterglow() -> Result<Project> {
         Lane {
             id: lane_lead,
             name: "Lead".into(),
-            instrument: inst_lead,
+            rack: rack_lead,
             voice: VoiceSlots::default(),
             launch: vec![
                 Launchable::new(node_hook_tease),
@@ -3060,7 +2968,7 @@ fn build_afterglow() -> Result<Project> {
         Lane {
             id: lane_chords,
             name: "Chords".into(),
-            instrument: inst_chords,
+            rack: rack_chords,
             voice: VoiceSlots::default(),
             launch: vec![
                 Launchable::new(node_lush_pad),
@@ -3072,7 +2980,7 @@ fn build_afterglow() -> Result<Project> {
         Lane {
             id: lane_arp,
             name: "Arp".into(),
-            instrument: inst_arp,
+            rack: rack_arp,
             voice: VoiceSlots {
                 transpose: Some(12),
                 dynamics: None,
@@ -3088,7 +2996,7 @@ fn build_afterglow() -> Result<Project> {
         Lane {
             id: lane_bell,
             name: "Bell".into(),
-            instrument: inst_bell,
+            rack: rack_bell,
             voice: VoiceSlots {
                 transpose: None,
                 dynamics: Some(0.92),
@@ -3100,7 +3008,7 @@ fn build_afterglow() -> Result<Project> {
         Lane {
             id: lane_bass,
             name: "Bass".into(),
-            instrument: inst_bass,
+            rack: rack_bass,
             voice: VoiceSlots::default(),
             launch: vec![
                 Launchable::new(node_warm_sub),
@@ -3111,7 +3019,7 @@ fn build_afterglow() -> Result<Project> {
         Lane {
             id: lane_kick,
             name: "Kick".into(),
-            instrument: inst_kick,
+            rack: rack_kick,
             voice: VoiceSlots::default(),
             launch: vec![Launchable::new(node_kick_4)],
             placements: Vec::new(),
@@ -3119,7 +3027,7 @@ fn build_afterglow() -> Result<Project> {
         Lane {
             id: lane_build_kick,
             name: "Build Kick".into(),
-            instrument: inst_kick,
+            rack: rack_kick,
             voice: VoiceSlots {
                 transpose: None,
                 dynamics: Some(0.94),
@@ -3131,7 +3039,7 @@ fn build_afterglow() -> Result<Project> {
         Lane {
             id: lane_crash,
             name: "Crash".into(),
-            instrument: inst_kit,
+            rack: rack_kit,
             voice: VoiceSlots::default(),
             launch: vec![
                 launch_restart(node_drop_crash),
@@ -3142,7 +3050,7 @@ fn build_afterglow() -> Result<Project> {
         Lane {
             id: lane_snare,
             name: "Snare".into(),
-            instrument: inst_kit,
+            rack: rack_kit,
             voice: VoiceSlots::default(),
             launch: vec![
                 Launchable::new(node_drop_kit_backbeat),
@@ -3153,7 +3061,7 @@ fn build_afterglow() -> Result<Project> {
         Lane {
             id: lane_clap,
             name: "Clap".into(),
-            instrument: inst_kit,
+            rack: rack_kit,
             voice: VoiceSlots::default(),
             launch: vec![Launchable::new(node_backbeat_clap)],
             placements: Vec::new(),
@@ -3161,7 +3069,7 @@ fn build_afterglow() -> Result<Project> {
         Lane {
             id: lane_hats,
             name: "Hats".into(),
-            instrument: inst_kit,
+            rack: rack_kit,
             voice: VoiceSlots::default(),
             launch: vec![Launchable::new(node_live_hats)],
             placements: Vec::new(),
@@ -3169,7 +3077,7 @@ fn build_afterglow() -> Result<Project> {
         Lane {
             id: lane_open_hat,
             name: "Open Hat".into(),
-            instrument: inst_kit,
+            rack: rack_kit,
             voice: VoiceSlots::default(),
             launch: vec![Launchable::new(node_open_hat)],
             placements: Vec::new(),
@@ -3177,7 +3085,7 @@ fn build_afterglow() -> Result<Project> {
         Lane {
             id: lane_ride,
             name: "Ride".into(),
-            instrument: inst_kit,
+            rack: rack_kit,
             voice: VoiceSlots::default(),
             launch: vec![Launchable::new(node_climax_ride)],
             placements: Vec::new(),
@@ -3185,7 +3093,7 @@ fn build_afterglow() -> Result<Project> {
         Lane {
             id: lane_rim,
             name: "Rim".into(),
-            instrument: inst_kit,
+            rack: rack_kit,
             voice: VoiceSlots::default(),
             launch: vec![
                 Launchable::new(node_swung_rim),
@@ -3196,7 +3104,7 @@ fn build_afterglow() -> Result<Project> {
         Lane {
             id: lane_perc,
             name: "Perc".into(),
-            instrument: inst_perc,
+            rack: rack_perc,
             voice: VoiceSlots {
                 transpose: None,
                 dynamics: Some(0.94),
@@ -3208,7 +3116,7 @@ fn build_afterglow() -> Result<Project> {
         Lane {
             id: lane_fx_sweep,
             name: "FX Sweep".into(),
-            instrument: inst_fx_sweep,
+            rack: rack_fx_sweep,
             voice: VoiceSlots::default(),
             launch: vec![
                 launch_restart(node_fx_riser),
@@ -3616,7 +3524,7 @@ fn build_afterglow() -> Result<Project> {
             bindings: vec![
                 MacroBinding::new(
                     ParamAddress::Module {
-                        instrument: inst_chords,
+                        rack: rack_chords,
                         zone: 1,
                         module: SUPERSAW_FILTER_MOD,
                         param: ModuleParam::Cutoff,
@@ -3626,7 +3534,7 @@ fn build_afterglow() -> Result<Project> {
                 ),
                 MacroBinding::new(
                     ParamAddress::Module {
-                        instrument: inst_lead,
+                        rack: rack_lead,
                         zone: 1,
                         module: LEAD_FILTER_MOD,
                         param: ModuleParam::Cutoff,
@@ -3636,7 +3544,7 @@ fn build_afterglow() -> Result<Project> {
                 ),
                 MacroBinding::new(
                     ParamAddress::Module {
-                        instrument: inst_arp,
+                        rack: rack_arp,
                         zone: 1,
                         module: ARP_FILTER_MOD,
                         param: ModuleParam::Cutoff,
@@ -3648,7 +3556,7 @@ fn build_afterglow() -> Result<Project> {
                 ),
                 MacroBinding::new(
                     ParamAddress::Module {
-                        instrument: inst_chords,
+                        rack: rack_chords,
                         zone: 1,
                         module: SUPERSAW_FILTER_MOD,
                         param: ModuleParam::Resonance,
@@ -3670,32 +3578,32 @@ fn build_afterglow() -> Result<Project> {
             bindings: vec![
                 MacroBinding::new(
                     ParamAddress::Send {
-                        channel: ChannelRef::Channel(ch_chords),
-                        target: ch_hall_ret,
+                        rack: RackRef::Rack(rack_chords),
+                        target: ret_hall,
                     },
                     0.22,
                     0.72,
                 ),
                 MacroBinding::new(
                     ParamAddress::Send {
-                        channel: ChannelRef::Channel(ch_lead),
-                        target: ch_hall_ret,
+                        rack: RackRef::Rack(rack_lead),
+                        target: ret_hall,
                     },
                     0.28,
                     0.68,
                 ),
                 MacroBinding::new(
                     ParamAddress::Send {
-                        channel: ChannelRef::Channel(ch_lead),
-                        target: ch_echo_ret,
+                        rack: RackRef::Rack(rack_lead),
+                        target: ret_echo,
                     },
                     0.32,
                     0.64,
                 ),
                 MacroBinding::new(
                     ParamAddress::Send {
-                        channel: ChannelRef::Channel(ch_kit),
-                        target: ch_hall_ret,
+                        rack: RackRef::Rack(rack_kit),
+                        target: ret_hall,
                     },
                     0.12,
                     0.44,
@@ -3718,7 +3626,7 @@ fn build_afterglow() -> Result<Project> {
             bindings: vec![
                 MacroBinding::new(
                     ParamAddress::Rack {
-                        instrument: inst_kit,
+                        rack: rack_kit,
                         param: RackParam::Cutoff,
                     },
                     RackParam::Cutoff.normalize(2_200.0),
@@ -3726,7 +3634,7 @@ fn build_afterglow() -> Result<Project> {
                 ),
                 MacroBinding::new(
                     ParamAddress::Module {
-                        instrument: inst_kit,
+                        rack: rack_kit,
                         zone: ZONE_CH,
                         module: KIT_FILTER_MOD,
                         param: ModuleParam::Cutoff,
@@ -3740,7 +3648,7 @@ fn build_afterglow() -> Result<Project> {
                 ),
                 MacroBinding::new(
                     ParamAddress::Module {
-                        instrument: inst_kit,
+                        rack: rack_kit,
                         zone: ZONE_OH,
                         module: KIT_FILTER_MOD,
                         param: ModuleParam::Cutoff,
@@ -3770,7 +3678,7 @@ fn build_afterglow() -> Result<Project> {
             bindings: vec![
                 MacroBinding::new(
                     ParamAddress::Module {
-                        instrument: inst_bass,
+                        rack: rack_bass,
                         zone: 1,
                         module: BASS_FILTER_MOD,
                         param: ModuleParam::Cutoff,
@@ -3782,7 +3690,7 @@ fn build_afterglow() -> Result<Project> {
                 ),
                 MacroBinding::new(
                     ParamAddress::Module {
-                        instrument: inst_bass,
+                        rack: rack_bass,
                         zone: 1,
                         module: BASS_FILTER_MOD,
                         param: ModuleParam::Drive,
@@ -3840,7 +3748,7 @@ fn build_afterglow() -> Result<Project> {
                 ),
                 MacroBinding::new(
                     ParamAddress::Cable {
-                        instrument: inst_bell,
+                        rack: rack_bell,
                         zone: 1,
                         cable: BELL_FM_CABLE,
                     },
@@ -3907,7 +3815,7 @@ fn build_afterglow() -> Result<Project> {
             id: ids.next(),
             name: "FX Sweep Cutoff".into(),
             target: ParamAddress::Module {
-                instrument: inst_fx_sweep,
+                rack: rack_fx_sweep,
                 zone: 1,
                 module: FX_SWEEP_FILTER_MOD,
                 param: ModuleParam::Cutoff,
@@ -3918,7 +3826,7 @@ fn build_afterglow() -> Result<Project> {
             id: ids.next(),
             name: "FX Sweep Pitch".into(),
             target: ParamAddress::Rack {
-                instrument: inst_fx_sweep,
+                rack: rack_fx_sweep,
                 param: RackParam::Tune,
             },
             node: node_sweep_pitch_arc,
@@ -3926,9 +3834,9 @@ fn build_afterglow() -> Result<Project> {
         Modulation {
             id: ids.next(),
             name: "FX Sweep Gain".into(),
-            target: ParamAddress::Channel {
-                channel: ChannelRef::Channel(ch_fx_sweep),
-                param: ChannelParam::Gain,
+            target: ParamAddress::Out {
+                rack: RackRef::Rack(rack_fx_sweep),
+                param: OutParam::Gain,
             },
             node: node_sweep_gain_arc,
         },
@@ -3939,7 +3847,7 @@ fn build_afterglow() -> Result<Project> {
             id: ids.next(),
             name: "Kick -> Music".into(),
             source_lane: lane_kick,
-            target: ChannelRef::Channel(ch_music_grp),
+            target: RackRef::Rack(bus_music),
             depth: 0.80,
             recovery_ms: 135.0,
         },
@@ -3947,7 +3855,7 @@ fn build_afterglow() -> Result<Project> {
             id: ids.next(),
             name: "Kick -> Bass".into(),
             source_lane: lane_kick,
-            target: ChannelRef::Channel(ch_bass),
+            target: RackRef::Rack(rack_bass),
             depth: 0.82,
             recovery_ms: 84.0,
         },
@@ -3955,7 +3863,7 @@ fn build_afterglow() -> Result<Project> {
             id: ids.next(),
             name: "Kick -> Hall".into(),
             source_lane: lane_kick,
-            target: ChannelRef::Channel(ch_hall_ret),
+            target: RackRef::Rack(ret_hall),
             depth: 0.86,
             recovery_ms: 175.0,
         },
@@ -3963,7 +3871,7 @@ fn build_afterglow() -> Result<Project> {
             id: ids.next(),
             name: "Build Kick -> Music".into(),
             source_lane: lane_build_kick,
-            target: ChannelRef::Channel(ch_music_grp),
+            target: RackRef::Rack(bus_music),
             depth: 0.50,
             recovery_ms: 105.0,
         },
@@ -3971,7 +3879,7 @@ fn build_afterglow() -> Result<Project> {
             id: ids.next(),
             name: "Kick -> FX Sweep".into(),
             source_lane: lane_kick,
-            target: ChannelRef::Channel(ch_fx_sweep),
+            target: RackRef::Rack(rack_fx_sweep),
             depth: 0.72,
             recovery_ms: 110.0,
         },
@@ -3988,11 +3896,11 @@ fn build_afterglow() -> Result<Project> {
         harmony: None,
         feel: None,
         nodes: nl.0,
-        instruments,
+        racks,
+        master,
         lanes,
         sections,
         instances,
-        mixer,
         ducks,
         modulations,
         macros,
@@ -4014,21 +3922,17 @@ fn main() -> Result<()> {
     let mut json = Vec::new();
     write_document_json(&mut json, &project, &LiveFlags::default())?;
     std::fs::write(&out_path, &json)?;
-    let fx_count: usize = project.mixer.master.inserts.len()
-        + project
-            .mixer
-            .channels
-            .iter()
-            .map(|c| c.inserts.len())
-            .sum::<usize>();
+    let fx_count: usize =
+        project.master.chain.len() + project.racks.iter().map(|r| r.chain.len()).sum::<usize>();
     let named_nodes = project.nodes.iter().filter(|n| n.is_named()).count();
     println!(
-        "Wrote {} ({} bytes · {} nodes ({} named) · {} instruments · {} lanes · {} sections ({} instances) · {} macros · {} FX)",
+        "Wrote {} ({} bytes · {} nodes ({} named) · {} racks ({} voice) · {} lanes · {} sections ({} instances) · {} macros · {} FX)",
         out_path.display(),
         json.len(),
         project.nodes.len(),
         named_nodes,
-        project.instruments.len(),
+        project.racks.len(),
+        project.voice_rack_count(),
         project.lanes.len(),
         project.sections.len(),
         project.instances.len(),
@@ -4102,19 +4006,19 @@ fn main() -> Result<()> {
                 lin_to_db_f64(s_rms)
             );
         }
-        println!("\nChannel peaks (pre → post):");
-        for ch in &report.channels {
-            let pre = f64::from(ch.input_peak_hold[0].max(ch.input_peak_hold[1]));
-            let post = f64::from(ch.output_peak_hold[0].max(ch.output_peak_hold[1]));
+        println!("\nRack peaks (pre → post):");
+        for r in &report.racks {
+            let pre = f64::from(r.input_peak_hold[0].max(r.input_peak_hold[1]));
+            let post = f64::from(r.output_peak_hold[0].max(r.output_peak_hold[1]));
             println!(
                 "  {:<12}  pre={:+6.2} dBFS ({:.2})  post={:+6.2} dBFS ({:.2}){}{}",
-                ch.name,
+                r.name,
                 lin_to_db_f64(pre),
                 pre,
                 lin_to_db_f64(post),
                 post,
-                if ch.hot { "  HOT" } else { "" },
-                if ch.clipped { "  !CLIP" } else { "" },
+                if r.hot { "  HOT" } else { "" },
+                if r.clipped { "  !CLIP" } else { "" },
             );
         }
         if let Some(wav_arg) = std::env::args().skip_while(|a| a != "--wav").nth(1) {

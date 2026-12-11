@@ -19,8 +19,8 @@ pub use render::{
     render_schedule_segments_measure, render_schedule_segments_pcm,
     render_schedule_segments_report, render_stems_with_grooves_and_samples_report,
     render_stems_with_samples_report, render_wav_with_samples, render_wav_with_samples_report,
-    write_stereo_wav_16bit, write_stereo_wav_24bit, RecordedWavStats, RenderChannelReport,
-    RenderEffectReport, RenderReport, RenderSignalReport, StemExportSummary,
+    write_stereo_wav_16bit, write_stereo_wav_24bit, RecordedWavStats, RenderEffectReport,
+    RenderRackReport, RenderReport, RenderSignalReport, StemExportSummary,
 };
 pub use runtime::{
     probe_audio_device_change, AudioDeviceChange, AudioHotplugProbeSpec, AudioRuntime,
@@ -30,11 +30,11 @@ pub use shared::{build_sample_bank, AUDIO_CAPTURE_CAPACITY, AUDIO_TAP_CAPACITY};
 
 use anyhow::{bail, ensure, Context, Result};
 use cadence_core::assets::load_project_samples;
-use cadence_core::mixer::{ChannelRef, MAX_CHANNELS};
+use cadence_core::mixer::{RackRef, RackRole, MAX_RACK_SLOTS, MAX_VOICE_RACKS};
 use cadence_core::music::EndRule;
-use cadence_core::runtime::{AudioSnapshot, ChannelMeter, SampleBank, TransportIntent};
+use cadence_core::runtime::{AudioSnapshot, RackMeter, SampleBank, TransportIntent};
 use cadence_core::sampler::{SampleData, SampleLibrary};
-use cadence_core::score::{ScoreWindow, MAX_INSTRUMENTS};
+use cadence_core::score::ScoreWindow;
 
 /// Resolve the effective tempo in BPM at absolute transport step `abs_step`,
 /// using `ScoreWindow::bpm_at` for mapped slots and falling back to `score.bpm`.

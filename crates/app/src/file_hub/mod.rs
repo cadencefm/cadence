@@ -256,11 +256,10 @@ impl App {
         };
         let bundle_dir = dir.join(format!("{slug}-bundle")).display().to_string();
         let preset_name = self
-            .active_instrument()
-            .or(self.selected_instrument)
-            .and_then(|id| self.instrument(id))
-            .map(|i| slugify(&i.name))
-            .unwrap_or_else(|| "instrument".into());
+            .active_voice_rack_id()
+            .and_then(|id| self.rack(id))
+            .map(|r| slugify(&r.name))
+            .unwrap_or_else(|| "rack".into());
         let preset_path = dir
             .join("presets")
             .join(format!("{preset_name}.preset.json"))
@@ -742,22 +741,17 @@ mod tests {
 
         let lib = cadence_core::sampler::SampleLibrary::from_roots(&[], Some(&proj_path));
         let mut app = App::new_with_library(Project::demo(), proj_path, lib).unwrap();
-        let inst = app
-            .project()
-            .instruments
-            .first()
-            .expect("demo instrument")
-            .clone();
-        app.open_instrument(inst.id).unwrap();
+        let rack = app.project().racks.first().expect("demo rack").clone();
+        app.open_rack(RackRef::Rack(rack.id)).unwrap();
 
-        // `Ctrl+Shift+s` opens File Hub Save tab; `Down` × 3 focuses row 3 (Save Active Instrument Preset).
+        // `Ctrl+Shift+s` opens File Hub Save tab; `Down` × 3 focuses row 3 (Save Active Rack Preset).
         app.press_keys(["Ctrl+Shift+S", "Down", "Down", "Down"])
             .unwrap();
         let expected_path = app
             .doc
             .asset_base()
             .join("presets")
-            .join(format!("{}.preset.json", slugify(&inst.name)));
+            .join(format!("{}.preset.json", slugify(&rack.name)));
         {
             let hub = app.overlays.file_hub().expect("FileHub state active");
             assert_eq!(hub.tab, FileHubTab::Save);
@@ -770,7 +764,7 @@ mod tests {
             .unwrap();
         assert!(
             presets_dir.is_dir(),
-            "save_active_instrument_preset must create missing presets/ parent directory"
+            "save_active_rack_preset must create missing presets/ parent directory"
         );
         assert!(
             expected_path.is_file(),
@@ -786,9 +780,9 @@ mod tests {
             .preset_browser_view()
             .expect("PresetBrowserView must open via Module Radial");
         assert!(
-            pb.items.iter().any(|item| item.name == inst.name),
+            pb.items.iter().any(|item| item.name == rack.name),
             "newly saved preset '{}' must immediately appear in Preset Browser; got {:?}",
-            inst.name,
+            rack.name,
             pb.items.iter().map(|i| &i.name).collect::<Vec<_>>()
         );
     }
@@ -1160,9 +1154,9 @@ mod tests {
         .unwrap();
 
         // Add a Filter effect so Groove Browser can open cleanly.
-        let ch_id = app.project().mixer.channels[0].id;
+        let rack_id = app.project().racks[0].id;
         app.apply(Action::AddEffect {
-            channel: ChannelRef::Channel(ch_id),
+            rack: RackRef::Rack(rack_id),
             kind: "filter".into(),
         })
         .unwrap();

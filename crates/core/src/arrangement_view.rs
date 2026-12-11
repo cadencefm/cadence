@@ -4,10 +4,10 @@
 //! accepted revision. Queries never compile, flatten, or edit musical material.
 //! Notes are scheduled events, not measurements of audible voices or FX tails.
 use crate::material::{
-    EventOrigin, Id, NodeBody, NodeValue, Project, TransformOp, MAX_BARS, MAX_INSTRUMENTS,
-    MAX_LANES, MAX_LINKS, MAX_NODES, MAX_PLACEMENTS,
+    EventOrigin, Id, NodeBody, NodeValue, Project, TransformOp, MAX_BARS, MAX_LANES, MAX_LINKS,
+    MAX_NODES, MAX_PLACEMENTS,
 };
-use crate::mixer::{ChannelRef, LiveFlags};
+use crate::mixer::{LiveFlags, RackRef, MAX_RACKS};
 use crate::music::MAX_CHORD_TONES;
 use crate::score::{ScoreEvent, ScoreWindow};
 use anyhow::{ensure, Context, Result};
@@ -50,8 +50,7 @@ pub struct ArrangementNote {
     pub offset: f32,
     pub lane: Id,
     pub node: Id,
-    pub instrument: Id,
-    pub channel: Id,
+    pub rack: Id,
     pub local_step: u32,
     pub pattern_time: i64,
     /// Wrapped coordinate of the root material's editor (literal or derived).
@@ -61,8 +60,8 @@ pub struct ArrangementNote {
     /// Full musical gate, never clipped to a page or placement boundary.
     pub gate: f32,
     pub local_exception: bool,
-    /// Direct Audio-channel mute only. It does not describe gain, sends or audibility.
-    pub channel_muted: bool,
+    /// Direct Voice Rack mute only. It does not describe gain, sends or audibility.
+    pub rack_muted: bool,
 }
 
 impl ArrangementNote {
@@ -79,10 +78,10 @@ impl ArrangementNote {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ArrangementLane {
     pub id: Id,
-    pub instrument: Id,
+    pub rack: Id,
     pub muted: bool,
     pub solo: bool,
-    /// Lane mute/solo eligibility; channel mix state does not affect this flag.
+    /// Lane mute/solo eligibility; Rack mix state does not affect this flag.
     pub enabled: bool,
 }
 
@@ -148,7 +147,7 @@ pub fn arrangement_notes(
         .filter(|lane| request.lane.is_none_or(|id| lane.id == id))
         .map(|lane| ArrangementLane {
             id: lane.id,
-            instrument: lane.instrument,
+            rack: lane.rack,
             muted: flags.lane_muted(lane.id),
             solo: flags.lane_solo(lane.id),
             enabled: flags.lane_enabled(lane.id),
@@ -454,7 +453,7 @@ fn check_snapshot_shape(project: &Project, compiled: &ScoreWindow) -> Result<()>
     );
     ensure!(
         project.nodes.len() <= MAX_NODES
-            && project.instruments.len() <= MAX_INSTRUMENTS
+            && project.racks.len() <= MAX_RACKS
             && project.lanes.len() <= MAX_LANES
             && project
                 .lanes
@@ -466,7 +465,7 @@ fn check_snapshot_shape(project: &Project, compiled: &ScoreWindow) -> Result<()>
     );
     ensure!(
         compiled.arrangement_steps() == project.arrangement_steps()
-            && compiled.instruments.len() == project.instruments.len(),
+            && compiled.racks.len() == project.racks.len(),
         "Prepared arrangement does not match the authored snapshot"
     );
     Ok(())
@@ -499,8 +498,8 @@ impl<'a> Resolver<'a> {
     fn onset(&mut self, origin: &EventOrigin) -> Result<(ArrangementNote, ScoreEvent)> {
         let index = self
             .compiled
-            .instrument_index(origin.instrument)
-            .context("Prepared instrument mapping missing")?;
+            .rack_index(origin.rack)
+            .context("Prepared rack mapping missing")?;
         let slot_key = (origin.song_step, index, origin.lane);
         let occurrence = *self.consumed.get(&slot_key).unwrap_or(&0);
         let res = self.onset_at(origin, occurrence)?;
@@ -523,14 +522,10 @@ impl<'a> Resolver<'a> {
             .and_then(|played| played.as_play())
             .filter(|p| p.id == origin.placement)
             .context("Prepared placement missing")?;
-        let instrument = self
+        let rack = self
             .project
-            .instrument(origin.instrument)
-            .context("Prepared instrument missing")?;
-        let channel = self
-            .project
-            .channel(instrument.channel)
-            .context("Prepared channel missing")?;
+            .voice_rack(origin.rack)
+            .context("Prepared voice rack missing")?;
         let local_step =
             u32::try_from(i64::from(origin.song_step) - i64::from(placement.start_step))
                 .ok()
@@ -547,19 +542,19 @@ impl<'a> Resolver<'a> {
         ensure!(
             local_step < placement.length_steps
                 && placement.node == origin.node
-                && lane.instrument == instrument.id
+                && lane.rack == rack.id
                 && (same_step || carried_from_prev),
             "Prepared event does not match its authored placement"
         );
         let index = self
             .compiled
-            .instrument_index(instrument.id)
-            .context("Prepared instrument mapping missing")?;
+            .rack_index(rack.id)
+            .context("Prepared rack mapping missing")?;
         let resolved = self
             .compiled
             .step_events(u64::from(origin.song_step))
             .iter()
-            .filter(|ev| usize::from(ev.inst_idx) == index && ev.lane_id == Some(lane.id))
+            .filter(|ev| usize::from(ev.rack_idx) == index && ev.lane_id == Some(lane.id))
             .nth(occurrence)
             .cloned()
             .context("Prepared onset does not match event provenance")?;
@@ -581,8 +576,7 @@ impl<'a> Resolver<'a> {
                 offset: resolved.offset.clamp(0.0, 0.9999),
                 lane: lane.id,
                 node: placement.node,
-                instrument: instrument.id,
-                channel: instrument.channel,
+                rack: rack.id,
                 local_step,
                 pattern_time: origin.pattern_time,
                 source_step: wrapped_step(origin.pattern_time, period),
@@ -590,7 +584,7 @@ impl<'a> Resolver<'a> {
                 velocity: resolved.velocity,
                 gate: resolved.gate,
                 local_exception: origin.local_exception,
-                channel_muted: self.flags.channel_muted(ChannelRef::Channel(channel.id)),
+                rack_muted: self.flags.rack_muted(RackRef::Rack(rack.id)),
             },
             resolved,
         ))

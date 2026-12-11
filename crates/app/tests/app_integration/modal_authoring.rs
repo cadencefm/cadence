@@ -6,7 +6,7 @@ use cadence_app::{
 };
 use cadence_core::{
     material::{Edit, NodeBody, PhaseMode, TransformOp, ValuePoint, ValueUnit, VoiceSlots},
-    mixer::ChannelParam,
+    mixer::{OutParam, RackRef},
     music::NoteEvent,
     params::{ParamAddress, ValueMode},
     rack::RackTemplate,
@@ -367,32 +367,28 @@ fn mixer_strip_keys_use_decibels_and_viewport_pages_without_muting() {
     add_init_lane(&mut a, "One");
     add_init_lane(&mut a, "Two");
     a.press_keys(["4"]).unwrap();
-    let ch0 = cadence_core::mixer::ChannelRef::Channel(a.project().mixer.channels[0].id);
-    a.apply_pointer_op(PointerOp::SelectMixerChannel(ch0))
-        .unwrap();
-    let first = a.selected_channel();
+    let r0 = RackRef::Rack(a.project().racks[0].id);
+    a.apply_pointer_op(PointerOp::SelectMixerRack(r0)).unwrap();
+    let first = a.selected_rack();
     let before = a.project().clone();
     let revision = a.revision();
-    // Always-live Mixer Fader drag (`SetChannelFader` / exact `-3dB`) drops -3 dB cleanly without muting.
-    a.apply_pointer_op(PointerOp::SetChannelFader {
-        channel: first,
+    // Always-live Mixer Fader drag (`SetRackFader` / exact `-3dB`) drops -3 dB cleanly without muting.
+    a.apply_pointer_op(PointerOp::SetRackFader {
+        rack: first,
         norm: cadence_core::dsp::channel_gain_to_norm(cadence_core::dsp::db_to_lin(-3.0)),
     })
     .unwrap();
     assert_eq!(a.mode_name(), "STUDIO");
-    let channel = match first {
-        cadence_core::mixer::ChannelRef::Channel(id) => a.project().channel(id).unwrap(),
-        _ => panic!(),
-    };
-    assert!((cadence_core::dsp::lin_to_db(channel.strip.gain) + 3.0).abs() < 0.05);
-    assert!(!a.flags().channel_muted(first));
+    let rack = a.project().rack_ref(first).unwrap();
+    assert!((cadence_core::dsp::lin_to_db(rack.out.gain) + 3.0).abs() < 0.05);
+    assert!(!a.flags().rack_muted(first));
     assert_eq!(a.revision(), revision + 1);
     a.press_keys(["Ctrl+z"]).unwrap();
     assert_eq!(a.mode_name(), "STUDIO");
     assert_eq!(a.project(), &before);
 
     let revision = a.revision();
-    let ch_before = a.selected_channel();
+    let r_before = a.selected_rack();
     a.apply_pointer_op(PointerOp::ScrollDeck {
         deck: DeckKind::Mixer,
         delta_x: 2.0,
@@ -400,35 +396,27 @@ fn mixer_strip_keys_use_decibels_and_viewport_pages_without_muting() {
     })
     .unwrap();
     assert_eq!(
-        a.selected_channel(),
-        ch_before,
-        "horizontal Mixer scroll must pan bank viewport without mutating selected_channel"
+        a.selected_rack(),
+        r_before,
+        "horizontal Mixer scroll must pan bank viewport without mutating selected_rack"
     );
-    a.apply_pointer_op(PointerOp::SelectMixerChannel(
-        cadence_core::mixer::ChannelRef::Master,
-    ))
-    .unwrap();
-    assert_eq!(
-        a.selected_channel(),
-        cadence_core::mixer::ChannelRef::Master
-    );
-    a.apply_pointer_op(PointerOp::SelectMixerChannel(first))
+    a.apply_pointer_op(PointerOp::SelectMixerRack(RackRef::Master))
         .unwrap();
-    assert_eq!(a.selected_channel(), first);
+    assert_eq!(a.selected_rack(), RackRef::Master);
+    a.apply_pointer_op(PointerOp::SelectMixerRack(first))
+        .unwrap();
+    assert_eq!(a.selected_rack(), first);
     assert_eq!(a.revision(), revision);
 
-    let gain = |a: &App| match first {
-        cadence_core::mixer::ChannelRef::Channel(id) => a.project().channel(id).unwrap().strip.gain,
-        _ => panic!(),
-    };
-    a.apply_pointer_op(PointerOp::SetChannelFader {
-        channel: first,
+    let gain = |a: &App| a.project().rack_ref(first).unwrap().out.gain;
+    a.apply_pointer_op(PointerOp::SetRackFader {
+        rack: first,
         norm: 0.0,
     })
     .unwrap();
     assert_eq!(gain(&a), 0.0);
     a.press_keys(["Alt+m"]).unwrap();
-    assert!(a.flags().channel_muted(first));
+    assert!(a.flags().rack_muted(first));
 }
 
 #[test]
@@ -440,106 +428,127 @@ fn mixer_fader_and_detail_channel_nudge_headroom_and_param_db_parsing() {
     let mut a = app();
     add_init_lane(&mut a, "One");
     a.press_keys(["4"]).unwrap();
-    let ch = cadence_core::mixer::ChannelRef::Channel(a.project().mixer.channels[0].id);
-    a.apply_pointer_op(PointerOp::SelectMixerChannel(ch))
+    let rack = RackRef::Rack(a.project().racks[0].id);
+    a.apply_pointer_op(PointerOp::SelectMixerRack(rack))
         .unwrap();
-    let gain = |a: &App| match ch {
-        cadence_core::mixer::ChannelRef::Channel(id) => a.project().channel(id).unwrap().strip.gain,
-        _ => panic!("expected audio channel"),
-    };
+    let gain = |a: &App| a.project().rack_ref(rack).unwrap().out.gain;
 
     // 1. Mixer Fader headroom up to +6.0 dB (`norm = 1.0`) and unity reset (`0`).
     assert_eq!(gain(&a), 1.0);
-    a.apply_pointer_op(PointerOp::SetChannelFader {
-        channel: ch,
+    a.apply_pointer_op(PointerOp::SetRackFader {
+        rack,
         norm: channel_gain_to_norm(db_to_lin(4.0)),
     })
     .unwrap();
     assert!((lin_to_db(gain(&a)) - 4.0).abs() < 0.05);
-    a.apply_pointer_op(PointerOp::SetChannelFader {
-        channel: ch,
+    a.apply_pointer_op(PointerOp::SetRackFader {
+        rack,
         norm: channel_gain_to_norm(db_to_lin(6.0)),
     })
     .unwrap();
     assert!((lin_to_db(gain(&a)) - 6.0).abs() < 1e-4);
-    a.apply_pointer_op(PointerOp::SetChannelFader {
-        channel: ch,
-        norm: 1.0,
-    })
-    .unwrap();
+    a.apply_pointer_op(PointerOp::SetRackFader { rack, norm: 1.0 })
+        .unwrap();
     assert_eq!(gain(&a), MAX_CHANNEL_GAIN);
 
     // `0` resets fader back to exact 1.0 unity.
     a.press_keys(["0"]).unwrap();
     assert_eq!(gain(&a), 1.0);
 
-    // 2. Open Detail::Channel (`Q → r → e`), verify Trim control display & 3/4-throw unity normalized bar.
+    // 2. Open Detail::Rack (`Q → r → e`), verify Out Gain control display & 3/4-throw unity normalized bar.
     a.press_keys(["q", "r", "e"]).unwrap();
-    let trim_ctrl = &a.control_descriptors()[0];
-    assert_eq!(trim_ctrl.label, "Trim");
-    assert_eq!(trim_ctrl.display, "+0.0 dB");
-    assert_eq!(trim_ctrl.normalized, Some(CHANNEL_GAIN_UNITY_NORM));
+    let gain_row = a
+        .control_descriptors()
+        .iter()
+        .position(|c| {
+            matches!(
+                c.target,
+                cadence_app::ControlTarget::Param(ParamAddress::Out {
+                    rack: r,
+                    param: OutParam::Gain,
+                }) if r == rack
+            )
+        })
+        .expect("Out Gain control on Detail::Rack");
+    a.set_control_cursor(gain_row);
+    let gain_ctrl = &a.control_descriptors()[gain_row];
+    assert_eq!(gain_ctrl.label, "Gain");
+    assert_eq!(gain_ctrl.display, "+0.0 dB");
+    assert_eq!(gain_ctrl.normalized, Some(CHANNEL_GAIN_UNITY_NORM));
 
     // Rotary knob nudging (`PointerOp::NudgeControlRow`) up to +6.0 dB and `0` unity reset.
     for _ in 0..3 {
-        a.apply_pointer_op(PointerOp::NudgeControlRow { row: 0, delta: 1 })
-            .unwrap();
+        a.apply_pointer_op(PointerOp::NudgeControlRow {
+            row: gain_row,
+            delta: 1,
+        })
+        .unwrap();
     }
     assert!((lin_to_db(gain(&a)) - 3.0).abs() < 1e-4);
-    assert_eq!(a.control_descriptors()[0].display, "+3.0 dB");
+    assert_eq!(a.control_descriptors()[gain_row].display, "+3.0 dB");
     for _ in 0..4 {
-        a.apply_pointer_op(PointerOp::NudgeControlRow { row: 0, delta: 1 })
-            .unwrap(); // clamps at +6.0 dB
+        a.apply_pointer_op(PointerOp::NudgeControlRow {
+            row: gain_row,
+            delta: 1,
+        })
+        .unwrap(); // clamps at +6.0 dB
     }
     assert!((lin_to_db(gain(&a)) - 6.0).abs() < 1e-4);
     a.press_keys(["0"]).unwrap(); // exact 0.0 dB unity snap
     assert_eq!(gain(&a), 1.0);
 
-    // 3. ValueInput on Trim accepts bare dB, explicit dB, %, and `-inf`, and rejects out-of-range values cleanly.
-    let enter_trim = |a: &mut App, text: &str| {
+    // 3. ValueInput on Out Gain accepts bare dB, explicit dB, %, and `-inf`, and rejects out-of-range values cleanly.
+    let enter_gain = |a: &mut App, text: &str| {
         a.press_keys([
             cadence_app::KeyStep::stroke("Enter"),
             cadence_app::KeyStep::text(text),
             cadence_app::KeyStep::stroke("Enter"),
         ])
     };
-    enter_trim(&mut a, "+3.5dB").unwrap();
+    enter_gain(&mut a, "+3.5dB").unwrap();
     assert!((gain(&a) - db_to_lin(3.5)).abs() < 1e-5);
-    assert_eq!(a.control_descriptors()[0].display, "+3.5 dB");
+    assert_eq!(a.control_descriptors()[gain_row].display, "+3.5 dB");
     assert!(
-        (a.control_descriptors()[0].normalized.unwrap() - channel_gain_to_norm(db_to_lin(3.5)))
-            .abs()
+        (a.control_descriptors()[gain_row].normalized.unwrap()
+            - channel_gain_to_norm(db_to_lin(3.5)))
+        .abs()
             < 1e-5
     );
 
-    enter_trim(&mut a, "-3").unwrap();
+    enter_gain(&mut a, "-3").unwrap();
     assert!((gain(&a) - db_to_lin(-3.0)).abs() < 1e-5);
-    enter_trim(&mut a, "0").unwrap();
+    enter_gain(&mut a, "0").unwrap();
     assert_eq!(gain(&a), 1.0);
-    enter_trim(&mut a, "150%").unwrap();
+    enter_gain(&mut a, "150%").unwrap();
     assert!((gain(&a) - 1.5).abs() < 1e-5);
-    enter_trim(&mut a, "200%").unwrap();
+    enter_gain(&mut a, "200%").unwrap();
     assert_eq!(gain(&a), MAX_CHANNEL_GAIN);
-    assert_eq!(a.control_descriptors()[0].normalized, Some(1.0));
-    enter_trim(&mut a, "-inf").unwrap();
+    assert_eq!(a.control_descriptors()[gain_row].normalized, Some(1.0));
+    enter_gain(&mut a, "-inf").unwrap();
     assert_eq!(gain(&a), 0.0);
-    assert_eq!(a.control_descriptors()[0].display, "-inf dB");
-    assert_eq!(a.control_descriptors()[0].normalized, Some(0.0));
+    assert_eq!(a.control_descriptors()[gain_row].display, "-inf dB");
+    assert_eq!(a.control_descriptors()[gain_row].normalized, Some(0.0));
 
-    // Stepping up from -inf on Detail::Channel enters at -60 dB cleanly.
-    a.apply_pointer_op(PointerOp::NudgeControlRow { row: 0, delta: 1 })
-        .unwrap();
+    // Stepping up from -inf on Detail::Rack enters at -60 dB cleanly.
+    a.apply_pointer_op(PointerOp::NudgeControlRow {
+        row: gain_row,
+        delta: 1,
+    })
+    .unwrap();
     assert!((gain(&a) - 0.001).abs() < 1e-8);
-    a.apply_pointer_op(PointerOp::NudgeControlRow { row: 0, delta: -1 })
-        .unwrap();
+    a.apply_pointer_op(PointerOp::NudgeControlRow {
+        row: gain_row,
+        delta: -1,
+    })
+    .unwrap();
     assert_eq!(gain(&a), 0.0);
 
     // Out-of-range inputs are rejected without mutating state.
     for bad in ["+7dB", "6.1", "+7", "205%"] {
-        enter_trim(&mut a, bad).unwrap();
+        enter_gain(&mut a, bad).unwrap();
         assert!(
             a.value_input_view().and_then(|v| v.error).is_some(),
-            "out-of-range trim `{bad}` must show a ValueInput error"
+            "out-of-range gain `{bad}` must show a ValueInput error"
         );
         a.press_keys(["Esc"]).unwrap();
     }
@@ -604,12 +613,12 @@ fn stop_clears_pending_counts_and_consumed_motion_status_is_current() {
     let mut a = app();
     add_init_lane(&mut a, "One");
     a.press_keys(["4"]).unwrap();
-    let channel = cadence_core::mixer::ChannelRef::Channel(a.project().mixer.channels[0].id);
+    let rack = RackRef::Rack(a.project().racks[0].id);
     for home in [true, false] {
         a.apply(Action::SetParam {
-            address: ParamAddress::Channel {
-                channel,
-                param: ChannelParam::Gain,
+            address: ParamAddress::Out {
+                rack,
+                param: OutParam::Gain,
             },
             value: 0.1,
         })

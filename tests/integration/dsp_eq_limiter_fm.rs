@@ -1,14 +1,14 @@
 //! Integration tests for Parametric Studio EQ, Studio Brickwall Limiter,
 //! Modular Rack linear through-zero FM, core stereo resampling, and 32-step Delay.
 
-use cadence_app::view::{DeckView, EffectVisualView, InstrumentVisualView, ModuleVisualView};
+use cadence_app::view::{DeckView, EffectVisualView, ModuleVisualView, RackLensVisualView};
 use cadence_app::{Action, App};
 use cadence_core::dsp::{Eq, Limiter};
 use cadence_core::material::{
-    InstrumentInstance, Lane, Modulation, Node, NodeBody, Placement, Project, ValuePoint, ValueUnit,
+    Lane, Modulation, Node, NodeBody, Placement, Project, ValuePoint, ValueUnit,
 };
 use cadence_core::mixer::{
-    Channel, ChannelKind, ChannelRef, EffectDevice, EffectKind, EffectParam, EqPatch, LimiterPatch,
+    EffectDevice, EffectKind, EffectParam, EqPatch, LimiterPatch, Rack, RackRef,
 };
 use cadence_core::music::{EndRule, NoteEvent};
 use cadence_core::params::{InstrumentParam, ParamAddress, ValueMode};
@@ -177,15 +177,14 @@ fn limiter_enforces_brickwall_ceiling_reports_live_gr_and_wires_fx_add_command()
     // 2. End-to-end `Action::AddEffect` limiter + Signal Graph "LIM" tag + EffectDeckView.
     let mut app = App::new_in_memory(Project::demo(), "demo.json".into()).unwrap();
     app.apply(Action::AddEffect {
-        channel: ChannelRef::Master,
+        rack: RackRef::Master,
         kind: "limiter".into(),
     })
     .unwrap();
     let lim_dev = app
         .project()
-        .mixer
         .master
-        .inserts
+        .chain
         .last()
         .expect("limiter added to master");
     assert_eq!(lim_dev.kind.short_tag(), "LIM");
@@ -230,9 +229,9 @@ fn limiter_enforces_brickwall_ceiling_reports_live_gr_and_wires_fx_add_command()
     p.bpm = 120.0;
     p.bars = 2;
     p.end = EndRule::Loop;
-    p.mixer.master.strip.gain = 1.0;
+    p.master.out.gain = 1.0;
     let rt_lim_id = 77_u64;
-    p.mixer.master.inserts.push(EffectDevice {
+    p.master.chain.push(EffectDevice {
         id: rt_lim_id,
         name: "Master Limiter".into(),
         bypassed: false,
@@ -243,9 +242,6 @@ fn limiter_enforces_brickwall_ceiling_reports_live_gr_and_wires_fx_add_command()
             mix: 1.0,
         }),
     });
-    p.mixer
-        .channels
-        .push(Channel::new(1, ChannelKind::Audio, "HotLead"));
     let events = (0..16u32)
         .map(|step| {
             NoteEvent::degree(step, 1)
@@ -266,12 +262,7 @@ fn limiter_enforces_brickwall_ceiling_reports_live_gr_and_wires_fx_add_command()
         env.attack_ms = 1.0;
         env.sustain = 1.0;
     }
-    p.instruments.push(InstrumentInstance {
-        id: 1,
-        name: "HotLead".into(),
-        rack: hot_rack,
-        channel: 1,
-    });
+    p.racks.push(Rack::voice(1, "HotLead", hot_rack));
     let mut lane = Lane::new(1, "Hot", 1);
     lane.placements.push(Placement::new(1, 1, 0, 32));
     p.lanes.push(lane);
@@ -314,7 +305,7 @@ fn limiter_enforces_brickwall_ceiling_reports_live_gr_and_wires_fx_add_command()
     );
 
     // Bypass resets GR to 0.0 dB.
-    p.mixer.master.inserts[0].bypassed = true;
+    p.master.chain[0].bypassed = true;
     rt.replace_project(p.compile().unwrap()).unwrap();
     let deadline = Instant::now() + Duration::from_secs(3);
     let mut bypassed_gr = observed_gr;
@@ -502,15 +493,12 @@ fn rack_linear_fm_silent_modulator_sidebands_automation_and_serde_roundtrip() {
         "FM must create strong 2200 Hz higher sideband: {fm_sideband_2}"
     );
 
-    // 4. ParamAddress::Cable { instrument: 1, zone: 1, cable: 4 } modulation changes rendered audio!
+    // 4. ParamAddress::Cable { rack: 1, zone: 1, cable: 4 } modulation changes rendered audio!
     let make_project = |with_fm_mod: bool| {
         let mut p = Project::empty();
         p.bpm = 120.0;
         p.bars = 1;
-        p.mixer.master.strip.gain = 0.9;
-        p.mixer
-            .channels
-            .push(Channel::new(1, ChannelKind::Audio, "FM"));
+        p.master.out.gain = 0.9;
         let events = (0..16u32)
             .map(|step| {
                 NoteEvent::degree(step, 1)
@@ -526,12 +514,7 @@ fn rack_linear_fm_silent_modulator_sidebands_automation_and_serde_roundtrip() {
                 events,
             },
         ));
-        p.instruments.push(InstrumentInstance {
-            id: 1,
-            name: "FM Bell".into(),
-            rack: base_rack.clone(),
-            channel: 1,
-        });
+        p.racks.push(Rack::voice(1, "FM Bell", base_rack.clone()));
         let mut lane = Lane::new(1, "FM", 1);
         lane.placements.push(Placement::new(1, 1, 0, 16));
         p.lanes.push(lane);
@@ -562,7 +545,7 @@ fn rack_linear_fm_silent_modulator_sidebands_automation_and_serde_roundtrip() {
                 id: 1,
                 name: "FM Depth".into(),
                 node: 2,
-                target: ParamAddress::from_instrument(1, fm_cable_param),
+                target: ParamAddress::from_voice(1, fm_cable_param),
             });
         }
         p
@@ -580,25 +563,27 @@ fn rack_linear_fm_silent_modulator_sidebands_automation_and_serde_roundtrip() {
         "FM cable modulation lane must measurably alter rendered audio"
     );
 
-    // 5. Rack InstrumentDeckView reflects the FM cable on both PinnedOverview and VCO A module faceplate!
+    // 5. RackLensView reflects the FM cable on both PinnedOverview and VCO A module faceplate!
     let mut proj_view = make_project(false);
-    proj_view.instruments[0].rack = build_fm_rack(0.45);
+    proj_view.racks[0].voice = Some(build_fm_rack(0.45));
     let mut app = App::new_in_memory(proj_view, "fm.json".into()).unwrap();
-    app.apply(cadence_app::Action::SelectInstrument { instrument: 1 })
-        .unwrap();
+    app.apply(cadence_app::Action::SelectRack {
+        rack: RackRef::Rack(1),
+    })
+    .unwrap();
 
     // Quick PinnedOverview pill (slot 0) shows FM badge and finite FM waveform curve.
     let fv_pin = app.frame_view(&AudioSnapshot::default(), "silent");
-    let iv_pin = fv_pin
+    let rv_pin = fv_pin
         .decks
         .iter()
         .find_map(|d| match &d.view {
-            DeckView::Instrument(v) => Some(v),
+            DeckView::Rack(v) => Some(v),
             _ => None,
         })
-        .expect("InstrumentDeckView");
-    match &iv_pin.visual {
-        InstrumentVisualView::Rack(rv) => match &rv.visual {
+        .expect("RackLensView");
+    match &rv_pin.visual {
+        RackLensVisualView::Voice(vv) => match &vv.visual {
             ModuleVisualView::PinnedOverview {
                 osc_label,
                 osc_curve,
@@ -615,22 +600,22 @@ fn rack_linear_fm_silent_modulator_sidebands_automation_and_serde_roundtrip() {
             }
             other => panic!("expected PinnedOverview visual, got {other:?}"),
         },
-        other => panic!("expected Rack visual, got {other:?}"),
+        other => panic!("expected Voice Rack visual, got {other:?}"),
     }
 
     // Focusing VCO A module pill (slot 1) shows ModuleVisualView::Vco with `fm_active == true`!
     app.set_rack_panel_slot(1);
     let fv_vco = app.frame_view(&AudioSnapshot::default(), "silent");
-    let iv_vco = fv_vco
+    let rv_vco = fv_vco
         .decks
         .iter()
         .find_map(|d| match &d.view {
-            DeckView::Instrument(v) => Some(v),
+            DeckView::Rack(v) => Some(v),
             _ => None,
         })
-        .expect("InstrumentDeckView");
-    match &iv_vco.visual {
-        InstrumentVisualView::Rack(rv) => match &rv.visual {
+        .expect("RackLensView");
+    match &rv_vco.visual {
+        RackLensVisualView::Voice(vv) => match &vv.visual {
             ModuleVisualView::Vco {
                 label,
                 curve,
@@ -648,7 +633,7 @@ fn rack_linear_fm_silent_modulator_sidebands_automation_and_serde_roundtrip() {
             }
             other => panic!("expected Vco visual, got {other:?}"),
         },
-        other => panic!("expected Rack visual, got {other:?}"),
+        other => panic!("expected Voice Rack visual, got {other:?}"),
     }
 }
 
@@ -672,7 +657,7 @@ fn core_stereo_resampler_and_32_step_delay_range_and_visual_grid() {
         mix: 0.35,
         ..DelayPatch::default()
     };
-    p.mixer.master.inserts.push(EffectDevice {
+    p.master.chain.push(EffectDevice {
         id: p.max_id() + 1,
         name: "Dub32".into(),
         bypassed: false,
@@ -716,7 +701,7 @@ fn filter_custom_project_node_drives_rhythmic_envelope() {
         },
     ));
     let dev_id = 901;
-    project.mixer.master.inserts.push(EffectDevice {
+    project.master.chain.push(EffectDevice {
         id: dev_id,
         name: "Custom Step Filter".into(),
         bypassed: false,

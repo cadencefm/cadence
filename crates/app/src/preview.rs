@@ -13,14 +13,14 @@ pub const AUDITION_STOP_HINT: &str = "A / Esc stops";
 /// zone, sample, or slice starts the new preview cleanly.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum PreviewAuditionTarget {
-    InstrumentNote {
-        instrument_id: Id,
+    RackVoiceNote {
+        rack_id: Id,
         zone_id: Option<u16>,
         preset_id: Option<String>,
         midi: u8,
     },
     SampleSlice {
-        instrument_id: Id,
+        rack_id: Id,
         zone_id: u16,
         module_id: u16,
         start_frame: usize,
@@ -116,12 +116,10 @@ impl App {
         }
     }
 
-    pub(crate) fn preview_audition_instrument(&self) -> Option<Id> {
+    pub(crate) fn preview_audition_rack(&self) -> Option<Id> {
         match self.preview_audition.as_ref().map(|p| &p.target) {
-            Some(PreviewAuditionTarget::InstrumentNote { instrument_id, .. })
-            | Some(PreviewAuditionTarget::SampleSlice { instrument_id, .. }) => {
-                Some(*instrument_id)
-            }
+            Some(PreviewAuditionTarget::RackVoiceNote { rack_id, .. })
+            | Some(PreviewAuditionTarget::SampleSlice { rack_id, .. }) => Some(*rack_id),
             _ => None,
         }
     }
@@ -188,18 +186,18 @@ impl App {
         }
     }
 
-    /// Toggle an off-timeline instrument note preview (used by Rack, Zones, Preset Browser).
-    pub(crate) fn toggle_instrument_preview(
+    /// Toggle an off-timeline Voice Rack note preview (used by Sound Rack, Zones, Preset Browser).
+    pub(crate) fn toggle_rack_voice_preview(
         &mut self,
-        instrument_id: Id,
+        rack_id: Id,
         zone_id: Option<u16>,
         preset_id: Option<String>,
         midi: u8,
         velocity: f32,
         label: String,
     ) -> Result<Outcome> {
-        let target = PreviewAuditionTarget::InstrumentNote {
-            instrument_id,
+        let target = PreviewAuditionTarget::RackVoiceNote {
+            rack_id,
             zone_id,
             preset_id,
             midi,
@@ -219,8 +217,8 @@ impl App {
         self.stop_pending_browser_audition();
         let status = format!("Audition {label} · {AUDITION_STOP_HINT}");
         self.install_preview_state(target, format!("AUDITION · {label}"), status);
-        out.audition = Some(AuditionCommand::InstrumentNote {
-            instrument_id,
+        out.audition = Some(AuditionCommand::RackNote {
+            rack_id,
             midi,
             velocity,
         });
@@ -295,23 +293,23 @@ impl App {
         Ok(out)
     }
 
-    /// Fire a transient note audition (during step editing or fallback Jam without instruments)
+    /// Fire a transient note audition (during step editing or fallback Jam without racks)
     /// while keeping `preview_audition` synchronized without overwriting the caller's edit status.
     pub(crate) fn start_transient_note_audition(
         &mut self,
         out: &mut Outcome,
-        instrument_id: Option<Id>,
+        rack_id: Option<Id>,
         midi: u8,
         velocity: f32,
     ) {
         self.stop_pending_browser_audition();
-        if let Some(id) = instrument_id {
+        if let Some(id) = rack_id {
             let name = self
-                .instrument(id)
-                .map_or_else(|| format!("Inst #{id}"), |i| i.name.clone());
+                .rack(id)
+                .map_or_else(|| format!("Rack #{id}"), |r| r.name.clone());
             self.install_preview_state(
-                PreviewAuditionTarget::InstrumentNote {
-                    instrument_id: id,
+                PreviewAuditionTarget::RackVoiceNote {
+                    rack_id: id,
                     zone_id: None,
                     preset_id: None,
                     midi,
@@ -322,8 +320,8 @@ impl App {
                 ),
                 String::new(),
             );
-            out.audition = Some(AuditionCommand::InstrumentNote {
-                instrument_id: id,
+            out.audition = Some(AuditionCommand::RackNote {
+                rack_id: id,
                 midi,
                 velocity,
             });
@@ -409,7 +407,7 @@ impl App {
     }
 
     pub fn inspect_assets(&self) -> serde_json::Value {
-        serde_json::json!({"ready":self.ready(),"issues":self.sample_issues(),"required":self.required_sample_issues(),"repair":"Select an instrument, press Cmd/Ctrl+B to assign a sample, then press r in Sample Assets (or Reload Project Samples in Palette)"})
+        serde_json::json!({"ready":self.ready(),"issues":self.sample_issues(),"required":self.required_sample_issues(),"repair":"Select a Voice Rack, press Cmd/Ctrl+B to assign a sample, then press r in Sample Assets (or Reload Project Samples in Palette)"})
     }
 
     pub fn inspect(&self, node: Option<Id>) -> serde_json::Value {
@@ -429,11 +427,11 @@ impl App {
             "preview": preview,
             "placement": self.selected_placement.and_then(|id| self.placement(id).map(|(_, p)| p)),
             "lane": self.selected_lane.and_then(|id| self.lane(id)),
-            "instrument": self.selected_instrument_object(),
+            "rack": self.selected_rack_object(),
             "scope": self.scope,
             "modulations": self.doc.project().modulations,
             "ducks": self.doc.project().ducks,
-            "required_instrument_ids": self.doc.compiled().required_instrument_ids,
+            "required_rack_ids": self.doc.compiled().required_rack_ids,
         })
     }
 
@@ -484,55 +482,58 @@ impl App {
         Ok(out)
     }
 
-    /// Verify that all sample buffers referenced by `instrument_id` (across every
+    /// Verify that all sample buffers referenced by `rack_id` (across every
     /// `Sampler` module in every `RackZone`) are assigned, loaded, and ready.
-    pub(crate) fn instrument_samples_ready(&self, instrument_id: Id) -> Result<()> {
-        let Some(inst) = self.instrument(instrument_id) else {
+    pub(crate) fn rack_samples_ready(&self, rack_id: Id) -> Result<()> {
+        let Some(rack) = self.rack(rack_id) else {
             return Ok(());
         };
-        let zone_count = inst.rack.zones.len();
-        for (zone_id, zone, mod_id, smp) in inst.rack.sampler_modules() {
+        let Some(voice) = rack.voice.as_ref() else {
+            return Ok(());
+        };
+        let zone_count = voice.zones.len();
+        for (zone_id, zone, mod_id, smp) in voice.sampler_modules() {
             if smp.path.is_none() {
                 if zone_count <= 1 {
                     bail!(
                         "Rack '{}' has no sample assigned · press Cmd/Ctrl+B to assign a WAV",
-                        inst.name
+                        rack.name
                     );
                 }
                 bail!(
                     "Rack '{}' zone '{}' has no sample assigned · press Cmd/Ctrl+B to assign a WAV",
-                    inst.name,
+                    rack.name,
                     zone.name
                 );
             }
-            let key = module_sample_key(instrument_id, zone_id, mod_id);
+            let key = module_sample_key(rack_id, zone_id, mod_id);
             ensure!(
                 self.assets.samples.contains_key(&key),
                 "Rack '{}' zone '{}' sample is unavailable",
-                inst.name,
+                rack.name,
                 zone.name
             );
         }
         Ok(())
     }
 
-    /// Audition a note node in context using the active instrument.
+    /// Audition a note node in context using the active Voice Rack.
     pub(super) fn start_audition(&mut self, node: Id, length: Option<usize>) -> Result<Outcome> {
-        let instrument = self
-            .active_instrument()
-            .filter(|id| self.instrument(*id).is_some())
-            .unwrap_or(AUDITION_INSTRUMENT_ID);
-        self.start_audition_on(node, instrument, length)
+        let rack = self
+            .active_voice_rack_id()
+            .filter(|id| self.voice_rack(*id).is_some())
+            .unwrap_or(AUDITION_RACK_ID);
+        self.start_audition_on(node, rack, length)
     }
 
-    /// Audition a note node through an explicit `instrument` ID:
+    /// Audition a note node through an explicit `rack` ID:
     /// - Stopped: plays alone from step 0 with transport parked, restoring on stop.
     /// - Playing: joins over the live mix on the launch boundary without
-    ///   disturbing any other instrument, take, or override.
+    ///   disturbing any other rack, take, or override.
     pub(super) fn start_audition_on(
         &mut self,
         node: Id,
-        instrument: Id,
+        rack: Id,
         length: Option<usize>,
     ) -> Result<Outcome> {
         ensure!(
@@ -545,7 +546,7 @@ impl App {
             (1..=material::MAX_LITERAL_STEPS).contains(&length),
             "Audition range must be 1..1024 steps"
         );
-        self.instrument_samples_ready(instrument)?;
+        self.rack_samples_ready(rack)?;
         self.preview_audition = None;
         self.stop_pending_browser_audition();
         if !self.live.playing || self.is_solo_auditioning() {
@@ -558,7 +559,7 @@ impl App {
             }
             self.live.audition = Some(Audition {
                 node,
-                instrument,
+                rack,
                 anchor: 0,
                 length,
                 solo: true,
@@ -578,7 +579,7 @@ impl App {
                 .boundary(self.doc.project(), self.doc.project().timing.launch)?;
             self.live.audition = Some(Audition {
                 node,
-                instrument,
+                rack,
                 anchor,
                 length,
                 solo: false,
@@ -643,12 +644,12 @@ impl App {
             .project()
             .node_type(aud.node)
             .is_ok_and(|t| t == NodeType::Notes);
-        let instrument_ok = if self.instrument(aud.instrument).is_some() {
-            self.instrument_samples_ready(aud.instrument).is_ok()
+        let rack_ok = if self.voice_rack(aud.rack).is_some() {
+            self.rack_samples_ready(aud.rack).is_ok()
         } else {
-            aud.instrument == AUDITION_INSTRUMENT_ID
+            aud.rack == AUDITION_RACK_ID
         };
-        if !node_ok || !instrument_ok {
+        if !node_ok || !rack_ok {
             let stopped = self.stop_audition()?;
             out.merge(stopped);
             self.status = "Edit applied · audition ended".into();
@@ -666,11 +667,12 @@ impl App {
             return Ok(Outcome::default());
         };
         let (midi, velocity) = (voice.midi, voice.velocity);
-        if let Some(id) = self.selected_instrument {
-            self.instrument_samples_ready(id)?;
+        let rack_id = self.selected_voice_rack_id();
+        if let Some(id) = rack_id {
+            self.rack_samples_ready(id)?;
         }
         let mut out = Outcome::default();
-        self.start_transient_note_audition(&mut out, self.selected_instrument, midi, velocity);
+        self.start_transient_note_audition(&mut out, rack_id, midi, velocity);
         Ok(out)
     }
 }
@@ -687,7 +689,7 @@ mod tests {
         project.timing.launch = Boundary::Bar;
         project.timing.late_tolerance_steps = 0;
         let node = project.lanes[0].placements[0].node;
-        let instrument = project.lanes[0].instrument;
+        let rack = project.lanes[0].rack;
         let mut app = App::new_in_memory(project, "audition-song-bar.json".into()).unwrap();
 
         // Cue to song bar 17 (step 256) and advance 4 steps while raw transport is still in bar 1.
@@ -698,7 +700,7 @@ mod tests {
         .unwrap();
         app.advance(4);
 
-        app.start_audition_on(node, instrument, None).unwrap();
+        app.start_audition_on(node, rack, None).unwrap();
         assert!(
             app.status.contains("joins at 018.1.1"),
             "live audition must report song bar 018.1.1 (not raw transport bar 002.1.1), got: {}",
@@ -714,15 +716,12 @@ mod tests {
     #[test]
     fn preview_audition_survives_async_snapshot_race_toggles_and_clears_on_completion() {
         let mut app = App::new_in_memory(Project::demo(), "preview-race.json".into()).unwrap();
-        let inst_id = app.project().instruments[0].id;
-        app.open_instrument(inst_id).unwrap();
+        let rack_id = app.project().racks[0].id;
+        app.open_rack(RackRef::Rack(rack_id)).unwrap();
 
         // 1. Pressing A starts preview audition with AUDITION_STOP_HINT and chrome badge.
         let out = app.press_keys(["A"]).unwrap().pop().unwrap();
-        assert!(out
-            .audition
-            .as_ref()
-            .is_some_and(|c| c.is_instrument_note()));
+        assert!(out.audition.as_ref().is_some_and(|c| c.is_rack_note()));
         assert!(app.has_preview_audition());
         assert!(app.is_any_auditioning());
         assert!(app.has_pending_or_active_audition());
@@ -768,8 +767,8 @@ mod tests {
     #[test]
     fn space_stops_preview_audition_and_a_stops_after_focus_switch() {
         let mut app = App::new_in_memory(Project::demo(), "preview-controls.json".into()).unwrap();
-        let inst_id = app.project().instruments[0].id;
-        app.open_instrument(inst_id).unwrap();
+        let rack_id = app.project().racks[0].id;
+        app.open_rack(RackRef::Rack(rack_id)).unwrap();
 
         // Space while stopped during active preview audition stops the preview instead of playing.
         app.press_keys(["a"]).unwrap();
@@ -780,7 +779,7 @@ mod tests {
         assert!(!app.playing());
 
         // Switching focus to Mixer (`4`) and pressing `a` stops active preview audition cleanly.
-        app.open_instrument(inst_id).unwrap();
+        app.open_rack(RackRef::Rack(rack_id)).unwrap();
         app.press_keys(["a"]).unwrap();
         assert!(app.has_preview_audition());
         app.press_keys(["4"]).unwrap();
@@ -835,18 +834,11 @@ mod tests {
 
         // SampleDeckView sanitizes non-finite `input_waveform` values before GPU upload.
         let mut proj = Project::empty();
-        proj.mixer.channels.push(cadence_core::mixer::Channel::new(
+        proj.racks.push(cadence_core::mixer::Rack::voice(
             1,
-            cadence_core::mixer::ChannelKind::Audio,
             "Smp",
+            RackPatch::default_sampler(),
         ));
-        proj.instruments
-            .push(cadence_core::material::InstrumentInstance {
-                id: 1,
-                name: "Smp".into(),
-                channel: 1,
-                rack: RackPatch::default_sampler(),
-            });
         let mut smp_app = App::new_in_memory(proj, "nan-scope.json".into()).unwrap();
         smp_app.open_deck(DeckKind::Sample).unwrap();
         let fv_smp = smp_app.frame_view(&snap, "");

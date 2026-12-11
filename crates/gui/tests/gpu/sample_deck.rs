@@ -1,11 +1,12 @@
 use crate::common::{
-    instrument_id_named, render_checked, with_gpu, TempTestDir, DEFAULT_H, DEFAULT_W, STATUS,
+    rack_id_named, render_checked, with_gpu, TempTestDir, DEFAULT_H, DEFAULT_W, STATUS,
 };
 use cadence_app::view::DeckView;
 use cadence_app::workflow::SoundChoice;
 use cadence_app::{Action, App, DeckKind};
 use cadence_core::dsp::LivePeakRecorder;
 use cadence_core::material::Project;
+use cadence_core::mixer::RackRole;
 use cadence_core::rack::{RackTemplate, SampleLoopMode};
 use cadence_core::runtime::{
     AudioInputMode, AudioInputStatus, AudioInputTelemetry, AudioSnapshot, CapturePhase,
@@ -83,23 +84,22 @@ fn gpu_renders_sample_waveform_deck_dark_light_zoomed_and_empty() {
 
         let lib = SampleLibrary::from_roots_only(&[tmp.path().join("samples")], Some(&save_path));
         let mut app = App::new_with_library(Project::demo(), save_path, lib).unwrap();
-        app.apply(Action::CreateInstrument {
+        app.apply(Action::CreateRack {
             name: "BreakLoop".into(),
-            sound: SoundChoice::Sampler {
+            role: RackRole::Voice,
+            sound: Some(SoundChoice::Sampler {
                 path: Some("samples/funk_break_120.wav".into()),
                 label: Some("funk_break_120".into()),
-            },
-            channel: None,
+            }),
         })
         .unwrap();
         assert!(app.ready());
 
-        let break_id = instrument_id_named(&app, "BreakLoop");
+        let break_id = rack_id_named(&app, "BreakLoop");
         let (zone_id, mod_id) = {
             let (z, _, m, _) = app
-                .instrument(break_id)
+                .voice_patch(break_id)
                 .unwrap()
-                .rack
                 .sampler_modules()
                 .next()
                 .expect("BreakLoop sampler module");
@@ -141,7 +141,7 @@ fn gpu_renders_sample_waveform_deck_dark_light_zoomed_and_empty() {
         app.zoom_view(1);
         app.zoom_view(1);
         app.apply(Action::SetSamplerRegion {
-            instrument: break_id,
+            rack: break_id,
             zone: zone_id,
             module: mod_id,
             sample_start: None,
@@ -170,10 +170,10 @@ fn gpu_renders_sample_waveform_deck_dark_light_zoomed_and_empty() {
         assert_ne!(px_dark, px_light);
 
         // 3. Empty Sampler state
-        app.apply(Action::CreateInstrument {
+        app.apply(Action::CreateRack {
             name: "BlankSlot".into(),
-            sound: SoundChoice::Template(RackTemplate::Sampler),
-            channel: None,
+            role: RackRole::Voice,
+            sound: Some(SoundChoice::Template(RackTemplate::Sampler)),
         })
         .unwrap();
         app.open_sample_deck_view().unwrap();
@@ -203,13 +203,13 @@ fn gpu_renders_sample_deck_live_recording_monitor_and_offline_edit_picker() {
         let mut app = App::new_with_library(Project::demo(), save_path, lib).unwrap();
         app.config_mut().audio_input_device = Some("Focusrite Scarlett 4i4".into());
         app.config_mut().audio_input_monitor = InputMonitorMode::Auto;
-        app.apply(Action::CreateInstrument {
+        app.apply(Action::CreateRack {
             name: "BreakLoop".into(),
-            sound: SoundChoice::Sampler {
+            role: RackRole::Voice,
+            sound: Some(SoundChoice::Sampler {
                 path: Some("samples/funk_break_120.wav".into()),
                 label: Some("funk_break_120".into()),
-            },
-            channel: None,
+            }),
         })
         .unwrap();
         app.open_sample_deck_view().unwrap();

@@ -85,44 +85,44 @@ fn horizontal_and_vertical_zoom_bounds_frame_view_projection_and_reset() {
 #[test]
 fn coalesced_fader_and_param_pair_drags_collapse_into_single_undo_steps() {
     let mut app = demo_app();
-    let ch = ChannelRef::Channel(app.project().mixer.channels[0].id);
-    let initial_gain = app.strip(ch).unwrap().gain;
+    let r = RackRef::Rack(app.project().racks[0].id);
+    let initial_gain = app.out_strip(r).unwrap().gain;
 
     // 1. Explicit drag session: 10 fader moves -> 1 Undo
     app.begin_pointer_drag();
     for i in 1..=10 {
         let norm = (i as f32) * 0.08;
-        app.apply_pointer_op(PointerOp::SetChannelFader { channel: ch, norm })
+        app.apply_pointer_op(PointerOp::SetRackFader { rack: r, norm })
             .unwrap();
     }
     assert_eq!(app.pointer_drag_session().edits_committed, 10);
     app.end_pointer_drag();
     assert!(!app.pointer_drag_session().active);
-    let after_drag1 = app.strip(ch).unwrap().gain;
+    let after_drag1 = app.out_strip(r).unwrap().gain;
     assert!((after_drag1 - initial_gain).abs() > 1e-3);
 
     // 2. Second independent drag session on same fader -> separate Undo step
     app.begin_pointer_drag();
     for i in 1..=5 {
         let norm = 0.2 + (i as f32) * 0.05;
-        app.apply_pointer_op(PointerOp::SetChannelFader { channel: ch, norm })
+        app.apply_pointer_op(PointerOp::SetRackFader { rack: r, norm })
             .unwrap();
     }
     app.end_pointer_drag();
 
     // First Undo restores end of drag #1; second Undo restores original gain.
     app.apply(Action::Undo).unwrap();
-    assert!((app.strip(ch).unwrap().gain - after_drag1).abs() < 1e-5);
+    assert!((app.out_strip(r).unwrap().gain - after_drag1).abs() < 1e-5);
     app.apply(Action::Undo).unwrap();
-    assert!((app.strip(ch).unwrap().gain - initial_gain).abs() < 1e-5);
+    assert!((app.out_strip(r).unwrap().gain - initial_gain).abs() < 1e-5);
 
     // 3. 10 sequential SetParamPairNormalized ops (2D Bode/EQ handle drag) -> 1 Undo
     app.apply(Action::AddEffect {
-        channel: ch,
+        rack: r,
         kind: "eq".into(),
     })
     .unwrap();
-    let eq_id = app.channel_inserts(ch).last().unwrap().id;
+    let eq_id = app.rack_chain(r).last().unwrap().id;
     let addr_freq = ParamAddress::Effect {
         device: eq_id,
         param: EffectParam::MidFreq,
@@ -458,8 +458,8 @@ fn pattern_notes_rhythm_values_and_source_pointer_ops() {
 #[test]
 fn rack_patchbay_cable_connect_disconnect_mixer_and_effect_ops() {
     let mut app = demo_app();
-    let inst_id = app.project().instruments[0].id;
-    app.open_instrument(inst_id).unwrap();
+    let rack_id = app.project().voice_racks().next().unwrap().id;
+    app.open_rack(RackRef::Rack(rack_id)).unwrap();
 
     // Tabs, modules, zones, control rows
     app.apply_pointer_op(PointerOp::SelectRackTab(RackTab::Patchbay))
@@ -483,16 +483,16 @@ fn rack_patchbay_cable_connect_disconnect_mixer_and_effect_ops() {
         .unwrap();
 
     // Ensure an LFO and Filter exist in active zone to test intelligent InPort selection
-    let zone_id = app.active_rack_zone(inst_id).unwrap().id;
+    let zone_id = app.active_rack_zone(rack_id).unwrap().id;
     app.apply(Action::RackAddModule {
-        instrument: inst_id,
+        rack: rack_id,
         zone: zone_id,
         kind: ModuleKindTag::Lfo,
         name: Some("TestLfo".into()),
     })
     .unwrap();
     let lfo_id = app
-        .active_rack_zone(inst_id)
+        .active_rack_zone(rack_id)
         .unwrap()
         .modules
         .iter()
@@ -500,7 +500,7 @@ fn rack_patchbay_cable_connect_disconnect_mixer_and_effect_ops() {
         .unwrap()
         .id;
     let filter_id = app
-        .active_rack_zone(inst_id)
+        .active_rack_zone(rack_id)
         .unwrap()
         .modules
         .iter()
@@ -508,7 +508,7 @@ fn rack_patchbay_cable_connect_disconnect_mixer_and_effect_ops() {
         .unwrap()
         .id;
 
-    let cables_before = app.active_rack_zone(inst_id).unwrap().cables.len();
+    let cables_before = app.active_rack_zone(rack_id).unwrap().cables.len();
     app.apply_pointer_op(PointerOp::ConnectRackCable {
         from_module: lfo_id,
         to_module: filter_id,
@@ -516,7 +516,7 @@ fn rack_patchbay_cable_connect_disconnect_mixer_and_effect_ops() {
     })
     .unwrap();
     let new_cable = app
-        .active_rack_zone(inst_id)
+        .active_rack_zone(rack_id)
         .unwrap()
         .cables
         .last()
@@ -538,7 +538,7 @@ fn rack_patchbay_cable_connect_disconnect_mixer_and_effect_ops() {
     })
     .unwrap();
     assert_eq!(
-        app.active_rack_zone(inst_id).unwrap().cables.len(),
+        app.active_rack_zone(rack_id).unwrap().cables.len(),
         cables_before
     );
 
@@ -551,37 +551,34 @@ fn rack_patchbay_cable_connect_disconnect_mixer_and_effect_ops() {
         .unwrap();
     app.apply_pointer_op(PointerOp::SelectRackZone(0)).unwrap();
 
-    // Mixer channel select, pan, mute, solo, insert open, and effect bypass
-    let ch = ChannelRef::Channel(app.project().mixer.channels[0].id);
-    app.apply_pointer_op(PointerOp::SelectMixerChannel(ch))
-        .unwrap();
-    assert_eq!(app.selected_channel, ch);
+    // Mixer rack select, pan, mute, solo, effect open, and effect bypass
+    let r = RackRef::Rack(app.project().racks[0].id);
+    app.apply_pointer_op(PointerOp::SelectMixerRack(r)).unwrap();
+    assert_eq!(app.selected_rack, r);
     app.apply_pointer_op(PointerOp::SelectMixerSlot(MixerSlot::Pan))
         .unwrap();
     assert_eq!(app.view_state.mixer_slot, MixerSlot::Pan);
-    app.apply_pointer_op(PointerOp::SetChannelPan {
-        channel: ch,
+    app.apply_pointer_op(PointerOp::SetRackPan {
+        rack: r,
         norm: 0.75,
     })
     .unwrap();
-    assert!((app.strip(ch).unwrap().pan - 0.5).abs() < 1e-4);
+    assert!((app.out_strip(r).unwrap().pan - 0.5).abs() < 1e-4);
 
-    app.apply_pointer_op(PointerOp::ToggleChannelMute(ch))
-        .unwrap();
-    assert!(app.flags().channel_muted(ch));
-    app.apply_pointer_op(PointerOp::ToggleChannelSolo(ch))
-        .unwrap();
-    assert!(app.flags().channel_solo(ch));
+    app.apply_pointer_op(PointerOp::ToggleRackMute(r)).unwrap();
+    assert!(app.flags().rack_muted(r));
+    app.apply_pointer_op(PointerOp::ToggleRackSolo(r)).unwrap();
+    assert!(app.flags().rack_solo(r));
 
     app.apply(Action::AddEffect {
-        channel: ch,
+        rack: r,
         kind: "filter".into(),
     })
     .unwrap();
-    let slot_idx = app.channel_inserts(ch).len() - 1;
-    let dev_id = app.channel_inserts(ch)[slot_idx].id;
-    app.apply_pointer_op(PointerOp::OpenChannelInsert {
-        channel: ch,
+    let slot_idx = app.rack_chain(r).len() - 1;
+    let dev_id = app.rack_chain(r)[slot_idx].id;
+    app.apply_pointer_op(PointerOp::OpenRackEffect {
+        rack: r,
         slot: slot_idx,
     })
     .unwrap();
@@ -594,16 +591,16 @@ fn rack_patchbay_cable_connect_disconnect_mixer_and_effect_ops() {
 #[test]
 fn sample_deck_pointer_ops_and_coalesced_region_slice_drags() {
     let mut app = demo_app();
-    // Put a sampler template onto the first instrument and bind synthetic slices/crop
-    let inst_id = app.project().instruments[0].id;
-    app.apply(Action::SetRack {
-        instrument: inst_id,
-        rack: RackPatch::from_template(RackTemplate::Sampler),
+    // Put a sampler template onto the first Voice Rack and bind synthetic slices/crop
+    let rack_id = app.project().voice_racks().next().unwrap().id;
+    app.apply(Action::SetRackPatch {
+        rack: rack_id,
+        patch: RackPatch::from_template(RackTemplate::Sampler),
     })
     .unwrap();
-    app.selected_instrument = Some(inst_id);
+    app.selected_rack = RackRef::Rack(rack_id);
     app.open_deck(DeckKind::Sample).unwrap();
-    let (inst, zone, module) = app.focused_sample_target().expect("sample target");
+    let (rack, zone, module) = app.focused_sample_target().expect("sample target");
 
     app.apply_pointer_op(PointerOp::SetSampleCursor { frame: 512 })
         .unwrap();
@@ -623,12 +620,12 @@ fn sample_deck_pointer_ops_and_coalesced_region_slice_drags() {
         .unwrap();
     }
     app.end_pointer_drag();
-    let smp = app.sampler_module_at(inst, zone, module).unwrap();
+    let smp = app.sampler_module_at(rack, zone, module).unwrap();
     assert_eq!(smp.sample_start, 300);
     assert_eq!(smp.sample_end, 2000);
     app.apply(Action::Undo).unwrap();
     assert_eq!(
-        app.sampler_module_at(inst, zone, module)
+        app.sampler_module_at(rack, zone, module)
             .unwrap()
             .sample_start,
         0
@@ -643,19 +640,19 @@ fn sample_deck_pointer_ops_and_coalesced_region_slice_drags() {
         .unwrap();
     }
     app.end_pointer_drag();
-    let smp_loop = app.sampler_module_at(inst, zone, module).unwrap();
+    let smp_loop = app.sampler_module_at(rack, zone, module).unwrap();
     assert_eq!(smp_loop.loop_mode, SampleLoopMode::Forward);
     assert_eq!(smp_loop.loop_start, 360);
     assert_eq!(smp_loop.loop_end, 1500);
     app.apply(Action::Undo).unwrap();
     assert_eq!(
-        app.sampler_module_at(inst, zone, module).unwrap().loop_mode,
+        app.sampler_module_at(rack, zone, module).unwrap().loop_mode,
         SampleLoopMode::Off
     );
 
     // Slice select & coalesced move
     app.apply(Action::SetSamplerSlices {
-        instrument: inst,
+        rack,
         zone,
         module,
         slices: vec![SampleSlice::new(0, None), SampleSlice::new(400, None)],
@@ -672,12 +669,12 @@ fn sample_deck_pointer_ops_and_coalesced_region_slice_drags() {
     }
     app.end_pointer_drag();
     assert_eq!(
-        app.sampler_module_at(inst, zone, module).unwrap().slices[1].frame,
+        app.sampler_module_at(rack, zone, module).unwrap().slices[1].frame,
         600
     );
     app.apply(Action::Undo).unwrap();
     assert_eq!(
-        app.sampler_module_at(inst, zone, module).unwrap().slices[1].frame,
+        app.sampler_module_at(rack, zone, module).unwrap().slices[1].frame,
         400
     );
 }
@@ -703,13 +700,13 @@ fn bank_macros_graphs_devices_overlays_and_scroll_deck() {
     assert_eq!(app.focused_deck_kind(), Some(DeckKind::Pattern));
 
     // Macros select, coalesced dial drag, binding select
-    let ch_gain = ParamAddress::Channel {
-        channel: ChannelRef::Master,
-        param: ChannelParam::Gain,
+    let out_gain = ParamAddress::Out {
+        rack: RackRef::Master,
+        param: OutParam::Gain,
     };
     app.apply(Action::BindMacro {
         index: 1,
-        target: ch_gain,
+        target: out_gain,
         min: 0.2,
         max: 0.8,
     })
@@ -820,8 +817,8 @@ fn bank_macros_graphs_devices_overlays_and_scroll_deck() {
     assert!(app.overlays.file_hub().is_none());
 
     // PresetBrowser category tabs & dismiss
-    let inst0 = app.project().instruments[0].id;
-    app.open_instrument(inst0).unwrap();
+    let rack0 = app.project().voice_racks().next().unwrap().id;
+    app.open_rack(RackRef::Rack(rack0)).unwrap();
     app.open_preset_browser_view().unwrap();
     app.apply_pointer_op(PointerOp::SelectOverlayTab(1))
         .unwrap();
@@ -869,7 +866,7 @@ fn bank_macros_graphs_devices_overlays_and_scroll_deck() {
     assert_eq!(app.arrange_ui.step, step_before);
     assert_eq!(app.selected_lane, lane_before);
     assert!(app.arrange_ui.viewport_start_step > 0);
-    let ch_before = app.selected_channel;
+    let rack_before = app.selected_rack;
     let slot_before = app.view_state.mixer_slot;
     app.apply_pointer_op(PointerOp::ScrollDeck {
         deck: DeckKind::Mixer,
@@ -877,7 +874,7 @@ fn bank_macros_graphs_devices_overlays_and_scroll_deck() {
         delta_y: 1.0,
     })
     .unwrap();
-    assert_eq!(app.selected_channel, ch_before);
+    assert_eq!(app.selected_rack, rack_before);
     assert_eq!(app.view_state.mixer_slot, slot_before);
     let graph_col_before = app.view_state.graph_col;
     app.apply_pointer_op(PointerOp::ScrollDeck {
@@ -895,19 +892,18 @@ fn sample_end_clamping_bank_two_lanes_modal_barriers_coalescing_and_zoom_reset()
     let mut app = demo_app();
 
     // 1. Sample CropEnd / LoopEnd `end: Some(0)` clamps to `start + min_span` instead of teleporting to end.
-    let inst_id = app.project().instruments[0].id;
-    let zone_id = app.project().instruments[0].rack.zones[0].id;
+    let rack_id = app.project().voice_racks().next().unwrap().id;
+    let zone_id = app.voice_patch(rack_id).unwrap().zones[0].id;
     app.apply(Action::RackAddModule {
-        instrument: inst_id,
+        rack: rack_id,
         zone: zone_id,
         kind: cadence_core::rack::ModuleKindTag::Sampler,
         name: Some("TestSmp".into()),
     })
     .unwrap();
     let mod_id = app
-        .instrument(inst_id)
+        .voice_patch(rack_id)
         .unwrap()
-        .rack
         .zone(zone_id)
         .unwrap()
         .modules
@@ -916,7 +912,7 @@ fn sample_end_clamping_bank_two_lanes_modal_barriers_coalescing_and_zoom_reset()
         .unwrap()
         .id;
     app.assets.samples.insert(
-        cadence_core::rack::module_sample_key(inst_id, zone_id, mod_id),
+        cadence_core::rack::module_sample_key(rack_id, zone_id, mod_id),
         std::sync::Arc::new(cadence_core::sampler::SampleData {
             name: "test.wav".into(),
             path_label: "test.wav".into(),
@@ -930,7 +926,7 @@ fn sample_end_clamping_bank_two_lanes_modal_barriers_coalescing_and_zoom_reset()
             meta: cadence_core::sampler::SampleMetadata::default(),
         }),
     );
-    app.open_sample_deck_for(inst_id, zone_id, mod_id).unwrap();
+    app.open_sample_deck_for(rack_id, zone_id, mod_id).unwrap();
     app.apply_pointer_op(PointerOp::SetSampleCrop {
         start: Some(100),
         end: Some(800),
@@ -943,7 +939,7 @@ fn sample_end_clamping_bank_two_lanes_modal_barriers_coalescing_and_zoom_reset()
     })
     .unwrap();
     app.end_pointer_drag();
-    let smp = app.sampler_module_at(inst_id, zone_id, mod_id).unwrap();
+    let smp = app.sampler_module_at(rack_id, zone_id, mod_id).unwrap();
     assert_eq!(smp.sample_end, 116);
     app.begin_pointer_drag();
     app.apply_pointer_op(PointerOp::SetSampleLoop {
@@ -952,7 +948,7 @@ fn sample_end_clamping_bank_two_lanes_modal_barriers_coalescing_and_zoom_reset()
     })
     .unwrap();
     app.end_pointer_drag();
-    let smp = app.sampler_module_at(inst_id, zone_id, mod_id).unwrap();
+    let smp = app.sampler_module_at(rack_id, zone_id, mod_id).unwrap();
     assert_eq!(smp.loop_end, 116);
 
     // 2. Bank 2 (lane index >= 10) menu & actions target project.lanes[lane_idx] directly.
@@ -960,7 +956,7 @@ fn sample_end_clamping_bank_two_lanes_modal_barriers_coalescing_and_zoom_reset()
         let idx = app.project().lanes.len() + 1;
         app.apply(Action::CreateLane {
             name: format!("ExtraLane{idx}"),
-            instrument: inst_id,
+            rack: rack_id,
         })
         .unwrap();
     }
@@ -989,9 +985,9 @@ fn sample_end_clamping_bank_two_lanes_modal_barriers_coalescing_and_zoom_reset()
     assert!(app.effective_lane_muted(lane_10_id));
 
     // 3. Per-`(gesture_id, ParamAddress)` coalescing & ValueInput return_mode preservation.
-    let ch = app.selected_channel;
+    let rack_ref = app.selected_rack;
     app.apply_pointer_op(PointerOp::OpenRadial {
-        target: RadialTarget::MixerChannel { channel: ch },
+        target: RadialTarget::MixerRack { rack: rack_ref },
         anchor_x: 120.0,
         anchor_y: 120.0,
     })
@@ -1011,16 +1007,16 @@ fn sample_end_clamping_bank_two_lanes_modal_barriers_coalescing_and_zoom_reset()
     // Undo once must revert ONLY Pan (index 1), preserving Fader (index 0).
     app.press_keys(["Esc", "u"]).unwrap();
     let fader_norm = app
-        .read_param_normalized(ParamAddress::Channel {
-            channel: ch,
-            param: ChannelParam::Gain,
+        .read_param_normalized(ParamAddress::Out {
+            rack: rack_ref,
+            param: OutParam::Gain,
         })
         .unwrap();
     assert!((fader_norm - 0.40).abs() < 0.02);
 
     // `=` on Sculpt petal opens ValueInput stacked over Radial and returns to Radial on backdrop dismiss.
     app.apply_pointer_op(PointerOp::OpenRadial {
-        target: RadialTarget::MixerChannel { channel: ch },
+        target: RadialTarget::MixerRack { rack: rack_ref },
         anchor_x: 120.0,
         anchor_y: 120.0,
     })
@@ -1071,47 +1067,35 @@ fn empty_compose_lane_lifecycle_syncs_rack_rename_and_clip_playhead() {
     app.apply_workspace_preset(WorkspacePreset::Compose);
     assert!(
         app.layout.find_kind(DeckKind::Bank).is_some()
-            && app.layout.find_kind(DeckKind::Instrument).is_none(),
-        "empty Compose starts with Bank placeholder until first instrument exists"
+            && app.layout.find_kind(DeckKind::Rack).is_none(),
+        "empty Compose starts with Bank placeholder until first Voice Rack exists"
     );
 
     // 1. Adding the first Lane promotes the unpinned Bank placeholder to Rack in-place.
     app.apply_pointer_op(PointerOp::QuickAddLane).unwrap();
     assert_eq!(app.layout.active_preset(), Some(WorkspacePreset::Compose));
     assert!(
-        app.layout.find_kind(DeckKind::Instrument).is_some(),
+        app.layout.find_kind(DeckKind::Rack).is_some(),
         "first lane must promote empty Bank placeholder to Rack"
     );
     let lane_id = app.project().lanes[0].id;
-    let inst_id = app.project().lanes[0].instrument;
-    let ch_id = app.project().instrument(inst_id).unwrap().channel;
+    let rack_id = app.project().lanes[0].rack;
     assert_eq!(app.project().lanes[0].name, "Track 1");
-    assert_eq!(
-        app.project().instrument(inst_id).unwrap().name,
-        "Track 1 Synth"
-    );
+    assert_eq!(app.project().rack(rack_id).unwrap().name, "Track 1 Synth");
 
-    // 2. Renaming the freshly created lane atomically syncs its default Synth & Audio channel.
+    // 2. Renaming the freshly created lane atomically syncs its default Synth Rack.
     app.apply(Action::RenameLane {
         lane: lane_id,
         name: "Lead".into(),
     })
     .unwrap();
     assert_eq!(app.project().lane(lane_id).unwrap().name, "Lead");
-    assert_eq!(
-        app.project().instrument(inst_id).unwrap().name,
-        "Lead Synth"
-    );
-    assert_eq!(app.project().channel(ch_id).unwrap().name, "Lead");
+    assert_eq!(app.project().rack(rack_id).unwrap().name, "Lead Synth");
 
-    // Single Undo reverts lane, Synth, and channel together.
+    // Single Undo reverts lane and Synth Rack together.
     app.apply(Action::Undo).unwrap();
     assert_eq!(app.project().lane(lane_id).unwrap().name, "Track 1");
-    assert_eq!(
-        app.project().instrument(inst_id).unwrap().name,
-        "Track 1 Synth"
-    );
-    assert_eq!(app.project().channel(ch_id).unwrap().name, "Track 1");
+    assert_eq!(app.project().rack(rack_id).unwrap().name, "Track 1 Synth");
 
     // 3. Double-clicking an empty lane snaps clip start AND cues playhead to bar start (step 16).
     let out = app

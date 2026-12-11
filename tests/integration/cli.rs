@@ -309,7 +309,7 @@ fn key_scripts_build_real_material_and_reject_failed_expectations() {
             json!({
                 "label": "Create a 5-step motif via modal keys",
                 "keys": ["Ctrl+n", {"text": "nMotif"}, "Enter", "5", "Enter", {"text": "i13587"}, "Esc"],
-                "expect": {"nodes": 1, "instruments": 0}
+                "expect": {"nodes": 1, "voice_racks": 0}
             }),
             json!({
                 "label": "Add independent 64-step harmony and retained Follow transform",
@@ -344,13 +344,13 @@ fn key_scripts_build_real_material_and_reject_failed_expectations() {
                 "expect": {"nodes": 3}
             }),
             json!({
-                "label": "Create a synth instrument, lane, and placement on the song",
+                "label": "Create a synth Voice Rack, lane, and placement on the song",
                 "actions": [
-                    {"op": "create_instrument", "name": "Lead", "sound": {"preset": "reese"}},
-                    {"op": "create_lane", "name": "Sequence", "instrument": 4},
-                    {"op": "place_node", "lane": 6, "node": 3, "start_step": 0, "length_steps": 64, "phase": "song"}
+                    {"op": "create_rack", "name": "Lead", "role": "voice", "sound": {"preset": "reese"}},
+                    {"op": "create_lane", "name": "Sequence", "rack": 4},
+                    {"op": "place_node", "lane": 5, "node": 3, "start_step": 0, "length_steps": 64, "phase": "song"}
                 ],
-                "expect": {"lanes": 1, "placements": 1, "ready": true}
+                "expect": {"racks": 1, "voice_racks": 1, "lanes": 1, "placements": 1, "ready": true}
             }),
         ],
     );
@@ -365,7 +365,8 @@ fn key_scripts_build_real_material_and_reject_failed_expectations() {
     assert_success(&output);
     let project = load_project(&score).unwrap();
     assert_eq!(project.node_period(project.nodes[2].id).unwrap(), 320);
-    assert_eq!(project.instruments.len(), 1);
+    assert_eq!(project.voice_rack_count(), 1);
+    assert_eq!(project.racks.len(), 1);
     assert_eq!(project.lanes.len(), 1);
     assert_eq!(project.compile().unwrap().bars() * 16, project.bars * 16);
     write_script(
@@ -430,7 +431,7 @@ fn modal_journeys_replay_with_an_isolated_sample_catalog() {
             json!({
                 "label": "Create a 5-step Notes node and enter scale degrees",
                 "keys": ["Ctrl+n", {"text": "nMotif"}, "Enter", "5", "Enter", {"text": "i13587"}, "Esc"],
-                "expect": {"nodes": 1, "instruments": 0}
+                "expect": {"nodes": 1, "voice_racks": 0}
             }),
             json!({
                 "label": "Create a 64-step Degrees curve with breakpoints",
@@ -467,14 +468,14 @@ fn modal_journeys_replay_with_an_isolated_sample_catalog() {
                 "expect": {"nodes": 4, "/nodes/3/body/mode": "ramp", "/nodes/3/body/points/1/step": 8}
             }),
             json!({
-                "label": "Stage a Synth preset instrument and audition before commit",
+                "label": "Stage a Synth preset Voice Rack and audition before commit",
                 "keys": ["Ctrl+n", {"text": "iLead"}, "Enter", {"text": "s/pulse"}, "Tab", "A"],
-                "expect": {"instruments": 0, "draft_open": true}
+                "expect": {"voice_racks": 0, "draft_open": true}
             }),
             json!({
-                "label": "Commit Lead and its Audio channel together",
-                "keys": ["Enter", "Enter", "Enter"],
-                "expect": {"instruments": 1, "channels": 1, "draft_open": false}
+                "label": "Commit Lead Voice Rack",
+                "keys": ["Enter", "Enter"],
+                "expect": {"racks": 1, "voice_racks": 1, "draft_open": false}
             }),
             json!({
                 "label": "Create a lane naming Lead and place Moving across 4 bars",
@@ -485,7 +486,7 @@ fn modal_journeys_replay_with_an_isolated_sample_catalog() {
                 "label": "Wrap placement in an inline Control transform driven by Sweep",
                 "action": {
                     "op": "wrap",
-                    "site": {"placement": 8},
+                    "site": {"placement": 7},
                     "transform": {"op": "control", "target": "pan"},
                     "side": [4]
                 },
@@ -509,24 +510,24 @@ fn modal_journeys_replay_with_an_isolated_sample_catalog() {
         &sounds_script,
         &[
             json!({
-                "label": "Start a Sampler instrument draft and open Sample Browser",
+                "label": "Start a Sampler Voice Rack draft and open Sample Browser",
                 "keys": ["Ctrl+n", {"text": "iTexture"}, "Enter", "m", "b"],
-                "expect": {"instruments": 0}
+                "expect": {"voice_racks": 0}
             }),
             json!({
                 "label": "Search synthetic catalog and audition selected sample",
                 "keys": [{"text": "/bass-tone"}, "Tab", "A"],
-                "expect": {"instruments": 0}
+                "expect": {"voice_racks": 0}
             }),
             json!({
-                "label": "Commit Sampler instrument and its Audio channel",
-                "keys": ["Enter", "Enter", "Enter"],
-                "expect": {"instruments": 1, "channels": 1, "ready": true, "draft_open": false}
+                "label": "Commit Sampler Voice Rack",
+                "keys": ["Enter", "Enter"],
+                "expect": {"racks": 1, "voice_racks": 1, "ready": true, "draft_open": false}
             }),
             json!({
-                "label": "Browse replacement sample and cancel without mutating instrument",
+                "label": "Browse replacement sample and cancel without mutating rack",
                 "keys": ["Ctrl+b", "/", "Ctrl+u", {"text": "pad-tone"}, "Tab", "A", "Esc", "Esc"],
-                "expect": {"instruments": 1, "ready": true}
+                "expect": {"voice_racks": 1, "ready": true}
             }),
             json!({
                 "label": "Create Notes, Lane, and Placement for the Sampler",
@@ -554,7 +555,7 @@ fn modal_journeys_replay_with_an_isolated_sample_catalog() {
             .unwrap();
         assert_success(&result);
         let project = load_project(&output).unwrap();
-        assert_eq!(project.instruments.len(), 1);
+        assert_eq!(project.voice_rack_count(), 1);
         assert_eq!(project.lanes.len(), 1);
         assert_eq!(project.lanes[0].placements.len(), 1);
         assert!(project.compile().is_ok());
@@ -571,7 +572,8 @@ fn modal_journeys_replay_with_an_isolated_sample_catalog() {
         assert_eq!(summary["valid"], true);
         assert_eq!(summary["ready"], true);
         assert_eq!(summary["nodes"], project.nodes.len());
-        assert_eq!(summary["instruments"], 1);
+        assert_eq!(summary["racks"], 1);
+        assert_eq!(summary["voice_racks"], 1);
         assert_eq!(summary["lanes"], 1);
         assert!(summary.get("patterns").is_none());
         assert!(summary.get("parts").is_none());
@@ -588,8 +590,9 @@ fn empty_project_resolves_relative_samples_at_its_save_origin() {
         &script,
         &[json!({
             "action": {
-                "op": "create_instrument",
+                "op": "create_rack",
                 "name": "Hat",
+                "role": "voice",
                 "sound": {"sampler": {"path": "./samples/local.wav"}}
             },
             "expect": {"ready": true}
@@ -677,10 +680,10 @@ fn evaluated_performance_session_preserves_the_authored_project_after_undo() {
         &deck_script,
         &[
             json!({
-                "label": "Pin instrument beside node definition and play",
+                "label": "Pin Sound Rack beside node definition and play",
                 "actions": [
                     {"op": "select_node", "node": 1},
-                    {"op": "select_instrument", "instrument": 1}
+                    {"op": "select_rack", "rack": {"kind": "rack", "id": 1}}
                 ],
                 "keys": ["z", "w", "2", "Home", "Space"],
                 "expect": {"revision": 0, "dirty": false, "playing": true}
@@ -714,8 +717,8 @@ fn evaluated_performance_session_preserves_the_authored_project_after_undo() {
                 "expect": {"revision": 0, "dirty": false, "playing": true}
             }),
             json!({
-                "label": "Inspect instrument and toggle output scope cleanly",
-                "action": {"op": "select_instrument", "instrument": 1},
+                "label": "Inspect Sound Rack and toggle output scope cleanly",
+                "action": {"op": "select_rack", "rack": {"kind": "rack", "id": 1}},
                 "keys": ["3", "g", "e", "5", "g", "e", "5", "Home"],
                 "expect": {"revision": 0, "dirty": false, "playing": false}
             }),
@@ -865,7 +868,8 @@ fn cli_imports_rebirth_rbs_checks_saves_and_renders_wav() {
     assert_eq!(summary["valid"], true);
     assert_eq!(summary["ready"], true);
     assert_eq!(summary["bars"], 2);
-    assert_eq!(summary["instruments"], 4);
+    assert_eq!(summary["racks"], 7);
+    assert_eq!(summary["voice_racks"], 4);
     assert!(summary["nodes"].as_u64().unwrap() > 0);
     assert!(summary["lanes"].as_u64().unwrap() > 0);
     assert!(summary.get("patterns").is_none());
@@ -873,7 +877,7 @@ fn cli_imports_rebirth_rbs_checks_saves_and_renders_wav() {
 
     // Converted JSON must reopen cleanly and rendered WAV must be non-empty audio.
     let reopened = load_project(&json_path).unwrap();
-    assert_eq!(reopened.instruments.len(), 4);
+    assert_eq!(reopened.voice_rack_count(), 4);
     let mut reader = hound::WavReader::open(&wav_path).unwrap();
     let peak = reader
         .samples::<i16>()
@@ -960,7 +964,7 @@ fn cli_renders_take_stems_and_atomic_render_report() {
     assert_eq!(report_json["bars"], 1);
     assert_eq!(report_json["sample_rate"], 8_000);
     assert!(report_json["frames"].as_u64().unwrap() > 0);
-    assert!(report_json["channels"].is_array());
+    assert!(report_json["racks"].is_array());
 
     // 2. `--render --take` + `--render-report` renders a recorded take journal cleanly.
     let take_path = dir.path().join("live.take.jsonl");
@@ -1208,36 +1212,36 @@ fn script_builds_section_driven_song_with_conductor_context_and_shared_kit() {
                     }
                 }
             }),
-            // Shared Kit instrument (id 7, channel 8) with synthetic WAV + Synth (id 9, channel 10)
-            json!({"action": {"op": "create_instrument", "name": "Drums", "sound": {"template": "kit"}}}),
-            json!({"action": {"op": "zone_set_sample", "instrument": 7, "path": "./samples/drum.wav"}}),
-            json!({"action": {"op": "create_instrument", "name": "Synth", "sound": {"template": "synth"}}}),
-            // Three lanes sharing the Drums kit + one melodic lane (lanes 11..=14)
-            json!({"action": {"op": "create_lane", "name": "Kick", "instrument": 7}}),
-            json!({"action": {"op": "create_lane", "name": "Snare", "instrument": 7}}),
-            json!({"action": {"op": "create_lane", "name": "Hat", "instrument": 7}}),
-            json!({"action": {"op": "create_lane", "name": "Lead", "instrument": 9}}),
+            // Shared Kit Voice Rack (id 7) with synthetic WAV + Synth Voice Rack (id 8)
+            json!({"action": {"op": "create_rack", "name": "Drums", "role": "voice", "sound": {"template": "kit"}}}),
+            json!({"action": {"op": "zone_set_sample", "rack": 7, "path": "./samples/drum.wav"}}),
+            json!({"action": {"op": "create_rack", "name": "Synth", "role": "voice", "sound": {"template": "synth"}}}),
+            // Three lanes sharing the Drums kit + one melodic lane (lanes 9..=12)
+            json!({"action": {"op": "create_lane", "name": "Kick", "rack": 7}}),
+            json!({"action": {"op": "create_lane", "name": "Snare", "rack": 7}}),
+            json!({"action": {"op": "create_lane", "name": "Hat", "rack": 7}}),
+            json!({"action": {"op": "create_lane", "name": "Lead", "rack": 8}}),
             // Author bars 1..5 (Verse) and 5..9 (Chorus) on the song, then capture into Sections.
-            json!({"action": {"op": "place_node", "lane": 11, "node": 3, "start_step": 0, "length_steps": 64}}),
-            json!({"action": {"op": "place_node", "lane": 12, "node": 4, "start_step": 0, "length_steps": 64}}),
-            json!({"action": {"op": "place_node", "lane": 13, "node": 5, "start_step": 0, "length_steps": 64}}),
-            json!({"action": {"op": "place_node", "lane": 14, "node": 6, "start_step": 0, "length_steps": 64}}),
-            json!({"action": {"op": "place_node", "lane": 11, "node": 3, "start_step": 64, "length_steps": 64}}),
-            json!({"action": {"op": "place_node", "lane": 12, "node": 4, "start_step": 64, "length_steps": 64}}),
-            json!({"action": {"op": "place_node", "lane": 13, "node": 5, "start_step": 64, "length_steps": 64}}),
-            json!({"action": {"op": "place_node", "lane": 14, "node": 6, "start_step": 64, "length_steps": 64}}),
-            // Verse section (id 23, instance 24); capture allocates item IDs 25..=28.
+            json!({"action": {"op": "place_node", "lane": 9, "node": 3, "start_step": 0, "length_steps": 64}}),
+            json!({"action": {"op": "place_node", "lane": 10, "node": 4, "start_step": 0, "length_steps": 64}}),
+            json!({"action": {"op": "place_node", "lane": 11, "node": 5, "start_step": 0, "length_steps": 64}}),
+            json!({"action": {"op": "place_node", "lane": 12, "node": 6, "start_step": 0, "length_steps": 64}}),
+            json!({"action": {"op": "place_node", "lane": 9, "node": 3, "start_step": 64, "length_steps": 64}}),
+            json!({"action": {"op": "place_node", "lane": 10, "node": 4, "start_step": 64, "length_steps": 64}}),
+            json!({"action": {"op": "place_node", "lane": 11, "node": 5, "start_step": 64, "length_steps": 64}}),
+            json!({"action": {"op": "place_node", "lane": 12, "node": 6, "start_step": 64, "length_steps": 64}}),
+            // Verse section (id 21, instance 22); capture allocates item IDs 23..=26.
             json!({"action": {"op": "create_section", "name": "Verse", "start_step": 0, "length_steps": 64}}),
-            json!({"action": {"op": "capture_section", "section": 23, "at_step": 0}}),
-            // Chorus section (id 29, instance 30); capture allocates item IDs 31..=34.
+            json!({"action": {"op": "capture_section", "section": 21, "at_step": 0}}),
+            // Chorus section (id 27, instance 28); capture allocates item IDs 29..=32.
             json!({"action": {"op": "create_section", "name": "Chorus", "start_step": 64, "length_steps": 64}}),
-            json!({"action": {"op": "capture_section", "section": 29, "at_step": 64}}),
-            json!({"action": {"op": "set_section_key", "section": 29, "key": {"root_midi": 65, "scale": [0, 2, 4, 5, 7, 9, 11]}}}),
-            json!({"action": {"op": "set_section_harmony", "section": 29, "harmony": 2}}),
-            json!({"action": {"op": "set_section_tempo", "section": 29, "bpm": 132.0}}),
+            json!({"action": {"op": "capture_section", "section": 27, "at_step": 64}}),
+            json!({"action": {"op": "set_section_key", "section": 27, "key": {"root_midi": 65, "scale": [0, 2, 4, 5, 7, 9, 11]}}}),
+            json!({"action": {"op": "set_section_harmony", "section": 27, "harmony": 2}}),
+            json!({"action": {"op": "set_section_tempo", "section": 27, "bpm": 132.0}}),
             // Repeat Verse at bar 9 (step 128) and Chorus at bar 13 (step 192).
-            json!({"action": {"op": "place_section", "section": 23, "start_step": 128}}),
-            json!({"action": {"op": "place_section", "section": 29, "start_step": 192}}),
+            json!({"action": {"op": "place_section", "section": 21, "start_step": 128}}),
+            json!({"action": {"op": "place_section", "section": 27, "start_step": 192}}),
         ],
     );
 
@@ -1253,7 +1257,8 @@ fn script_builds_section_driven_song_with_conductor_context_and_shared_kit() {
     assert_eq!(check_summary["valid"], true);
     assert_eq!(check_summary["ready"], true);
     assert_eq!(check_summary["nodes"], 6);
-    assert_eq!(check_summary["instruments"], 2);
+    assert_eq!(check_summary["racks"], 2);
+    assert_eq!(check_summary["voice_racks"], 2);
     assert_eq!(check_summary["lanes"], 4);
     assert_eq!(check_summary["sections"], 2);
     assert_eq!(check_summary["instances"], 4);
@@ -1269,7 +1274,10 @@ fn script_builds_section_driven_song_with_conductor_context_and_shared_kit() {
     assert_eq!(chorus.conductor.harmony, Some(2));
     assert_eq!(chorus.conductor.tempo, Some(132.0));
 
-    let kit = built.instruments.iter().find(|i| i.rack.is_kit()).unwrap();
+    let kit = built
+        .voice_racks()
+        .find(|r| r.voice_patch().is_some_and(|p| p.is_kit()))
+        .unwrap();
     assert_eq!(
         built
             .lanes
@@ -1305,7 +1313,7 @@ fn script_builds_section_driven_song_with_conductor_context_and_shared_kit() {
             score
                 .step_events(at)
                 .iter()
-                .map(|e| (e.inst_idx, e.midi, e.offset.to_bits()))
+                .map(|e| (e.rack_idx, e.midi, e.offset.to_bits()))
                 .collect()
         };
         assert_eq!(notes(step + 128), notes(step), "step {step}");
@@ -1409,14 +1417,14 @@ fn script_rebuilds_deterministically_and_matches_saved_document() {
                     }
                 }
             }),
-            json!({"action": {"op": "create_instrument", "name": "Lead", "sound": {"template": "synth"}}}),
-            json!({"action": {"op": "create_lane", "name": "Lead", "instrument": 5}}),
-            json!({"action": {"op": "place_node", "lane": 7, "node": 3, "start_step": 0, "length_steps": 128}}),
+            json!({"action": {"op": "create_rack", "name": "Lead", "role": "voice", "sound": {"template": "synth"}}}),
+            json!({"action": {"op": "create_lane", "name": "Lead", "rack": 5}}),
+            json!({"action": {"op": "place_node", "lane": 6, "node": 3, "start_step": 0, "length_steps": 128}}),
             json!({
                 "action": {
                     "op": "add_modulation",
                     "name": "Filter Sweep",
-                    "target": {"kind": "rack", "instrument": 5, "param": "cutoff"},
+                    "target": {"kind": "rack", "rack": 5, "param": "cutoff"},
                     "node": 4
                 }
             }),
@@ -1449,10 +1457,8 @@ fn script_rebuilds_deterministically_and_matches_saved_document() {
 
 #[test]
 fn cli_check_reports_control_warnings_in_json_and_stderr_while_staying_valid() {
-    use cadence_core::material::{
-        InstrumentInstance, Lane, Node, Placement, ValuePoint, ValueUnit,
-    };
-    use cadence_core::mixer::{Channel, ChannelKind};
+    use cadence_core::material::{Lane, Node, Placement, ValuePoint, ValueUnit};
+    use cadence_core::mixer::Rack;
     use cadence_core::music::NoteEvent;
     use cadence_core::params::ValueMode;
     use cadence_core::rack::{FilterModule, ModuleKind, RackModule, RackPatch};
@@ -1482,9 +1488,6 @@ fn cli_check_reports_control_warnings_in_json_and_stderr_while_staying_valid() {
     // stays `valid: true` (exit 0) while surfacing both diagnostics in JSON and stderr.
     let mut proj = Project::empty();
     proj.bars = 1;
-    proj.mixer
-        .channels
-        .push(Channel::new(1, ChannelKind::Audio, "Lead"));
     let mut rack = RackPatch::default_synth();
     rack.panel_pins.clear();
     let next_mod_id = rack.zones[0]
@@ -1499,12 +1502,7 @@ fn cli_check_reports_control_warnings_in_json_and_stderr_while_staying_valid() {
         "Filter B",
         ModuleKind::Filter(FilterModule::default()),
     ));
-    proj.instruments.push(InstrumentInstance {
-        id: 1,
-        name: "DualFilter".into(),
-        channel: 1,
-        rack,
-    });
+    proj.racks.push(Rack::voice(1, "DualFilter", rack));
     proj.nodes.push(Node::named(
         1,
         "Riff",

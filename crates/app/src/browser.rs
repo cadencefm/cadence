@@ -12,12 +12,12 @@ use std::thread;
 pub(super) enum BrowserTarget {
     Workflow,
     AssignModule {
-        instrument: Id,
+        rack: Id,
         zone_id: u16,
         module_id: Option<u16>,
     },
     AddZone {
-        instrument: Id,
+        rack: Id,
     },
     NewSampler,
 }
@@ -150,34 +150,32 @@ impl App {
             .collect();
         let destination = match state.target {
             BrowserTarget::AssignModule {
-                instrument,
+                rack,
                 zone_id,
                 module_id,
             } => {
-                let (inst_name, zone_name, mod_label) = self
-                    .instrument(instrument)
-                    .map(|i| {
-                        let z = i.rack.zone(zone_id);
+                let (rack_name, zone_name, mod_label) = self
+                    .rack(rack)
+                    .map(|r| {
+                        let z = r.voice.as_ref().and_then(|v| v.zone(zone_id));
                         let zn = z.map_or("zone", |z| z.name.as_str());
                         let ml = module_id
                             .and_then(|mid| z.and_then(|z| z.module(mid)).map(|m| m.name.as_str()))
                             .unwrap_or("Sampler");
-                        (i.name.as_str(), zn, ml)
+                        (r.name.as_str(), zn, ml)
                     })
                     .unwrap_or(("missing", "zone", "Sampler"));
-                format!("Assign to {inst_name} · {zone_name} · {mod_label}")
+                format!("Assign to {rack_name} · {zone_name} · {mod_label}")
             }
-            BrowserTarget::AddZone { instrument } => {
-                let inst_name = self
-                    .instrument(instrument)
-                    .map_or("missing", |i| i.name.as_str());
-                format!("Add new zone to {inst_name}")
+            BrowserTarget::AddZone { rack } => {
+                let rack_name = self.rack(rack).map_or("missing", |r| r.name.as_str());
+                format!("Add new zone to {rack_name}")
             }
             BrowserTarget::Workflow => format!(
                 "Choose for {}",
                 self.overlays
                     .browser_return_workflow()
-                    .map_or("instrument draft".into(), |d| d
+                    .map_or("rack draft".into(), |d| d
                         .sample_target_label(self.doc.project()))
             ),
             BrowserTarget::NewSampler => "Choose to create a Sampler Rack".into(),
@@ -222,20 +220,20 @@ impl App {
         })
     }
     pub(super) fn browse_samples(&mut self) -> Result<Outcome> {
-        let target = if let Some((instrument, zone_id, module_id)) = self.focused_sample_target() {
+        let target = if let Some((rack, zone_id, module_id)) = self.focused_sample_target() {
             BrowserTarget::AssignModule {
-                instrument,
+                rack,
                 zone_id,
                 module_id: Some(module_id),
             }
-        } else if let Some(inst_id) = self.active_instrument() {
-            if let Some(inst) = self.instrument(inst_id) {
-                let z_idx = self.active_zone_index(&inst.rack);
-                if let Some(zone) = inst.rack.zones.get(z_idx) {
+        } else if let Some(rack_id) = self.active_voice_rack_id() {
+            if let Some(voice) = self.voice_patch(rack_id) {
+                let z_idx = self.active_zone_index(voice);
+                if let Some(zone) = voice.zones.get(z_idx) {
                     // Prefer the currently focused Sampler module (Panel pill or Patchbay focus),
                     // else the first Sampler module in the active zone, else None (auto-adds Sampler).
-                    let focused_mod = match self.rack_ui.tab {
-                        RackTab::Panel => self.active_panel_pill(inst_id).and_then(|(_, m)| m),
+                    let focused_mod = match self.rack_ui().tab {
+                        RackTab::Panel => self.active_panel_pill(rack_id).and_then(|(_, m)| m),
                         RackTab::Patchbay => self.focused_patchbay_module_in(zone),
                         RackTab::Zones => None,
                     };
@@ -251,7 +249,7 @@ impl App {
                                 .map(|m| m.id)
                         });
                     BrowserTarget::AssignModule {
-                        instrument: inst_id,
+                        rack: rack_id,
                         zone_id: zone.id,
                         module_id,
                     }
@@ -272,12 +270,12 @@ impl App {
         }
         let preferred = match target {
             BrowserTarget::AssignModule {
-                instrument,
+                rack,
                 zone_id,
                 module_id,
             } => self
-                .instrument(instrument)
-                .and_then(|i| i.rack.zone(zone_id))
+                .voice_patch(rack)
+                .and_then(|v| v.zone(zone_id))
                 .and_then(|z| {
                     let m = module_id.and_then(|mid| z.module(mid)).or_else(|| {
                         z.modules
@@ -545,7 +543,7 @@ impl App {
                 self.restore_navigation(taken.origin);
             }
         }
-        self.status = "Sample browsing cancelled · instrument unchanged".into();
+        self.status = "Sample browsing cancelled · rack unchanged".into();
         self.stop_preview_audition_silent()
     }
     pub(crate) fn accept_browser_selection(&mut self) -> Result<Outcome> {
@@ -591,19 +589,22 @@ impl App {
         };
         let target = state.target;
         if let BrowserTarget::AssignModule {
-            instrument: id,
+            rack: id,
             zone_id,
             module_id,
         } = target
         {
             let mut assigned_label = String::new();
             let result = (|| {
-                let inst = self
-                    .instrument(id)
-                    .context("The destination instrument no longer exists")?;
-                let inst_name = inst.name.clone();
-                let mut rack = inst.rack.clone();
-                let zone = rack
+                let rack_obj = self
+                    .rack(id)
+                    .context("The destination rack no longer exists")?;
+                let rack_name = rack_obj.name.clone();
+                let mut voice = rack_obj
+                    .voice
+                    .clone()
+                    .context("The destination rack has no voice stage")?;
+                let zone = voice
                     .zone_mut(zone_id)
                     .context("The destination zone no longer exists")?;
                 let sampler_id = Self::ensure_zone_sampler_module(zone, module_id)?;
@@ -612,9 +613,9 @@ impl App {
                 let mod_name = zone
                     .module(sampler_id)
                     .map_or("Sampler", |m| m.name.as_str());
-                assigned_label = format!("{inst_name} · {} · {mod_name}", zone.name);
+                assigned_label = format!("{rack_name} · {} · {mod_name}", zone.name);
                 self.apply(Action::Edit {
-                    edit: Edit::UpdateRackPatch { id, rack },
+                    edit: Edit::UpdateRackVoice { id, voice },
                 })
             })();
             match result {
@@ -645,27 +646,31 @@ impl App {
                 }
             }
         }
-        if let BrowserTarget::AddZone { instrument: id } = target {
+        if let BrowserTarget::AddZone { rack: id } = target {
             let mut created_idx = 0usize;
             let mut created_label = String::new();
             let result = (|| {
-                let inst = self
-                    .instrument(id)
-                    .context("The destination instrument no longer exists")?;
+                let rack_obj = self
+                    .rack(id)
+                    .context("The destination rack no longer exists")?;
+                let voice = rack_obj
+                    .voice
+                    .as_ref()
+                    .context("The destination rack has no voice stage")?;
                 ensure!(
-                    inst.rack.zones.len() < cadence_core::rack::MAX_ZONES,
+                    voice.zones.len() < cadence_core::rack::MAX_ZONES,
                     "Rack already has the maximum {} zones",
                     cadence_core::rack::MAX_ZONES
                 );
-                let inst_name = inst.name.clone();
-                let next_id = inst.rack.next_zone_id();
-                let free_midi = crate::zones::next_free_midi(&inst.rack);
+                let rack_name = rack_obj.name.clone();
+                let next_id = voice.next_zone_id();
+                let free_midi = crate::zones::next_free_midi(voice);
                 let zname = crate::unique_name(
                     &entry.name,
-                    inst.rack.zones.iter().map(|z| z.name.as_str()),
+                    voice.zones.iter().map(|z| z.name.as_str()),
                     Some(32),
                 );
-                let is_pad_kit = inst.rack.zones.iter().any(|z| z.low_midi == z.high_midi);
+                let is_pad_kit = voice.zones.iter().any(|z| z.low_midi == z.high_midi);
                 let mut zone = if is_pad_kit {
                     RackZone::sample_pad(next_id, zname.clone(), free_midi, &path)
                 } else {
@@ -694,15 +699,15 @@ impl App {
                     }
                 }
                 zone.validate()?;
-                created_idx = inst.rack.zones.len();
-                created_label = format!("{inst_name} · {zname}");
+                created_idx = voice.zones.len();
+                created_label = format!("{rack_name} · {zname}");
                 self.commit(
                     vec![Edit::AddRackZone {
-                        instrument: id,
+                        rack: id,
                         zone,
                         index: None,
                     }],
-                    format!("Added sample zone '{zname}' → {inst_name}"),
+                    format!("Added sample zone '{zname}' → {rack_name}"),
                 )
             })();
             match result {
@@ -712,11 +717,15 @@ impl App {
                         .take_browser()
                         .context("Browser state missing")?;
                     self.restore_navigation(taken.origin);
-                    self.rack_ui.zone_cursor = created_idx;
-                    self.rack_ui.panel_slot = 0;
-                    self.rack_ui.patchbay_cable_id = None;
-                    if let Some(r) = self.instrument(id).map(|i| i.rack.clone()) {
-                        self.clamp_rack_state(&r);
+                    self.sync_active_rack_ui(Some(id));
+                    {
+                        let ui = self.rack_ui_mut();
+                        ui.zone_cursor = created_idx;
+                        ui.panel_slot = 0;
+                        ui.patchbay_cable_id = None;
+                    }
+                    if let Some(v) = self.voice_patch(id).cloned() {
+                        self.clamp_rack_state(&v);
                     }
                     let count = self.control_descriptors().len();
                     self.control_cursor = self.control_cursor.min(count.saturating_sub(1));
@@ -746,12 +755,12 @@ impl App {
             let (mut draft, origin) = self
                 .overlays
                 .take_workflow()
-                .context("Instrument draft missing")?;
+                .context("Rack draft missing")?;
             let next = draft.set_sample(self.doc.project(), path, entry.name);
             self.open_workflow_draft(*draft, origin);
             self.apply_workflow_outcome(next)?
         } else {
-            let draft = WorkflowDraft::instrument_with_sample(
+            let draft = WorkflowDraft::rack_with_sample(
                 self.doc.project(),
                 self.workflow_context(),
                 path,

@@ -11,7 +11,7 @@ pub enum MacroTargetKind {
     Module,
     Cable,
     Effect,
-    Channel,
+    Out,
     Send,
     Macro,
     Node,
@@ -29,7 +29,7 @@ impl MacroTargetKind {
         Self::Module,
         Self::Cable,
         Self::Effect,
-        Self::Channel,
+        Self::Out,
         Self::Send,
         Self::Macro,
         Self::Node,
@@ -47,7 +47,7 @@ impl MacroTargetKind {
             Self::Module => "MOD",
             Self::Cable => "CABLE",
             Self::Effect => "FX",
-            Self::Channel => "CH",
+            Self::Out => "OUT",
             Self::Send => "SEND",
             Self::Macro => "MACRO",
             Self::Node => "NODE",
@@ -208,7 +208,7 @@ mod tests {
     use super::*;
     use crate::Action;
     use cadence_core::material::Project;
-    use cadence_core::mixer::{ChannelParam, ChannelRef};
+    use cadence_core::mixer::{OutParam, RackRef};
     use cadence_core::params::ParamAddress;
     use cadence_core::rack::{ModuleKind, ModuleParam};
 
@@ -217,24 +217,25 @@ mod tests {
         let mut app = App::new_in_memory(Project::demo(), "macros-unit.json".into()).unwrap();
         let saw = app
             .project()
-            .instruments
+            .racks
             .iter()
-            .find(|i| i.name == "Saw")
-            .expect("demo Saw instrument");
+            .find(|r| r.name == "Saw")
+            .expect("demo Saw rack");
         let saw_id = saw.id;
-        let zone_id = saw.rack.zones[0].id;
-        let filter_mod_id = saw.rack.zones[0]
+        let saw_patch = saw.voice.as_ref().expect("Saw voice patch");
+        let zone_id = saw_patch.zones[0].id;
+        let filter_mod_id = saw_patch.zones[0]
             .modules
             .iter()
             .find(|m| matches!(m.kind, ModuleKind::Filter(_)))
             .expect("Saw filter module")
             .id;
-        let ch_ref = ChannelRef::Channel(app.project().mixer.channels[0].id);
+        let rack_ref = RackRef::Rack(app.project().racks[0].id);
 
         app.apply(Action::BindMacro {
             index: 0,
             target: ParamAddress::Module {
-                instrument: saw_id,
+                rack: saw_id,
                 zone: zone_id,
                 module: filter_mod_id,
                 param: ModuleParam::Cutoff,
@@ -245,9 +246,9 @@ mod tests {
         .unwrap();
         app.apply(Action::BindMacro {
             index: 0,
-            target: ParamAddress::Channel {
-                channel: ch_ref,
-                param: ChannelParam::Gain,
+            target: ParamAddress::Out {
+                rack: rack_ref,
+                param: OutParam::Gain,
             },
             min: 0.0,
             max: 1.0,
@@ -255,9 +256,9 @@ mod tests {
         .unwrap();
         app.apply(Action::BindMacro {
             index: 0,
-            target: ParamAddress::Channel {
-                channel: ch_ref,
-                param: ChannelParam::Pan,
+            target: ParamAddress::Out {
+                rack: rack_ref,
+                param: OutParam::Pan,
             },
             min: 0.0,
             max: 1.0,

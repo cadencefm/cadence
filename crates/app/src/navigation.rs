@@ -18,8 +18,7 @@ impl App {
                 node: self.selected_node,
                 lane: self.selected_lane,
                 placement: self.selected_placement,
-                instrument: self.selected_instrument,
-                channel: self.selected_channel,
+                rack: self.selected_rack,
             },
             cursors: CursorNav {
                 step: self.cursor,
@@ -56,8 +55,7 @@ impl App {
         self.selected_node = n.selection.node;
         self.selected_lane = n.selection.lane;
         self.selected_placement = n.selection.placement;
-        self.selected_instrument = n.selection.instrument;
-        self.selected_channel = n.selection.channel;
+        self.selected_rack = n.selection.rack;
         self.cursor = n.cursors.step;
         self.note_voice = n.cursors.note_voice;
         self.control_cursor = n.cursors.control;
@@ -120,13 +118,13 @@ impl App {
                 return Ok(());
             }
             let target = if self.workspace() == Workspace::Mixer {
-                Detail::Channel(self.selected_channel)
-            } else if let Some(id) = self.selected_instrument {
-                Detail::Instrument(id)
+                Detail::Rack(self.selected_rack)
+            } else if let Some(id) = self.selected_voice_rack_id() {
+                Detail::Rack(RackRef::Rack(id))
             } else if let Some(id) = self.selected_lane {
                 Detail::Lane(id)
             } else {
-                bail!("Select a sound, lane or channel before opening a deck");
+                Detail::Rack(self.selected_rack)
             };
             self.push_back();
             self.show_detail(target);
@@ -201,15 +199,14 @@ impl App {
                 }
             }
             Some(kind) if kind.is_object() => {
-                if matches!(self.detail, Detail::Instrument(_))
-                    && self.rack_ui.tab == RackTab::Patchbay
-                {
-                    if let Some(inst_id) = self.detail_instrument() {
-                        if let Some(inst) = self.instrument(inst_id) {
-                            let zone_idx = self.active_zone_index(&inst.rack);
-                            if let Some(zone) = inst.rack.zones.get(zone_idx).cloned() {
-                                self.rack_patchbay_navigate_edge(&zone, end);
-                            }
+                if matches!(self.detail, Detail::Rack(_)) && self.rack_ui.tab == RackTab::Patchbay {
+                    if let Some(patch) = self
+                        .detail_voice_rack_id()
+                        .and_then(|id| self.voice_patch(id))
+                    {
+                        let zone_idx = self.active_zone_index(patch);
+                        if let Some(zone) = patch.zones.get(zone_idx).cloned() {
+                            self.rack_patchbay_navigate_edge(&zone, end);
                         }
                     }
                     return;
@@ -245,13 +242,9 @@ impl App {
                 self.select_at_cursor();
             }
             Some(layout::DeckKind::Mixer) => {
-                let channels = self.channels();
-                if let Some(&channel) = if end {
-                    channels.last()
-                } else {
-                    channels.first()
-                } {
-                    self.selected_channel = channel;
+                let racks = self.all_racks();
+                if let Some(&rack) = if end { racks.last() } else { racks.first() } {
+                    self.selected_rack = rack;
                     self.clamp_mixer_slot();
                 }
             }
@@ -310,29 +303,28 @@ impl App {
             self.selected_placement = None;
             self.scope = EditScope::Definition;
         }
-        if self
-            .selected_instrument
-            .is_some_and(|id| self.instrument(id).is_none())
-        {
-            self.selected_instrument = self.doc.project().instruments.first().map(|i| i.id);
+        if self.rack_ref(self.selected_rack).is_none() {
+            self.selected_rack = self
+                .doc
+                .project()
+                .voice_racks()
+                .next()
+                .map_or(RackRef::Master, |r| RackRef::Rack(r.id));
         }
         self.retain_decks();
-        if matches!(self.selected_channel, ChannelRef::Channel(id) if self.channel(id).is_none()) {
-            self.selected_channel = ChannelRef::Master;
-        }
         let placement_context = match self.scope {
-            EditScope::Placement(id) => self.placement(id).map(|(l, p)| (p.node, l.instrument)),
+            EditScope::Placement(id) => self.placement(id).map(|(l, p)| (p.node, l.rack)),
             EditScope::Definition if self.arrange_canvas_focused() => self
                 .selected_placement
-                .and_then(|id| self.placement(id).map(|(l, p)| (p.node, l.instrument))),
+                .and_then(|id| self.placement(id).map(|(l, p)| (p.node, l.rack))),
             _ => None,
         };
-        if let Some((node, instrument)) = placement_context {
+        if let Some((node, rack_id)) = placement_context {
             self.selected_node = Some(node);
-            self.selected_instrument = Some(instrument);
+            self.selected_rack = RackRef::Rack(rack_id);
         } else if self.arrange_canvas_focused() {
-            if let Some(inst) = self.selected_lane_object().map(|l| l.instrument) {
-                self.selected_instrument = Some(inst);
+            if let Some(rack_id) = self.selected_lane_object().map(|l| l.rack) {
+                self.selected_rack = RackRef::Rack(rack_id);
             }
         }
         self.sync_view();
@@ -348,13 +340,13 @@ impl App {
             .step
             .min(self.doc.project().arrangement_steps().saturating_sub(1) as u32);
         self.normalize_arrangement_event();
-        if let Some(rack) = self
-            .detail_instrument()
-            .or(self.selected_instrument)
-            .and_then(|id| self.instrument(id))
-            .map(|i| i.rack.clone())
+        if let Some(patch) = self
+            .detail_voice_rack_id()
+            .or_else(|| self.selected_voice_rack_id())
+            .and_then(|id| self.voice_patch(id))
+            .cloned()
         {
-            self.clamp_rack_state(&rack);
+            self.clamp_rack_state(&patch);
         }
         let count = self.control_descriptors().len();
         self.control_cursor = self.control_cursor.min(count.saturating_sub(1));
@@ -402,7 +394,7 @@ impl App {
         self.selected_placement = Some(id);
         self.arrange_ui.step = block.start_step().max(0) as u32;
         if let Some(lane) = self.lane(block.lane) {
-            self.selected_instrument = Some(lane.instrument);
+            self.selected_rack = RackRef::Rack(lane.rack);
         }
         if let Some(p) = block.as_play() {
             self.selected_node = Some(p.node);
@@ -410,73 +402,60 @@ impl App {
         }
         Ok(())
     }
-    pub fn open_instrument(&mut self, id: Id) -> Result<()> {
-        let name = self
-            .instrument(id)
-            .context("Instrument missing")?
-            .name
-            .clone();
+    pub fn open_rack(&mut self, rack: RackRef) -> Result<()> {
+        let rack_obj = self.rack_ref(rack).context("Rack missing")?;
+        let name = rack_obj.name.clone();
+        let is_voice = rack_obj.role.is_voice();
+        let role_label = rack_obj.role.label();
         let prev = match self.detail {
-            Detail::Instrument(cur) => Some(cur),
-            _ => self.selected_instrument,
+            Detail::Rack(cur) => Some(cur),
+            _ => Some(self.selected_rack),
         };
-        let switched = prev != Some(id);
+        let switched = prev != Some(rack);
         self.push_back();
-        self.selected_instrument = Some(id);
-        self.show_detail(Detail::Instrument(id));
+        self.selected_rack = rack;
+        self.show_detail(Detail::Rack(rack));
         if switched {
-            self.rack_ui.panel_slot = 0;
+            if is_voice {
+                self.rack_ui.panel_slot = 0;
+            }
             self.control_cursor = 0;
         }
-        self.status = format!("Instrument '{name}' · Drag knobs · V tab · Q/R-Click pie");
-        Ok(())
-    }
-    pub fn open_channel(&mut self, channel: ChannelRef) -> Result<()> {
-        ensure!(self.strip(channel).is_some(), "Channel missing");
-        let name = match channel {
-            ChannelRef::Master => "Master".to_string(),
-            ChannelRef::Channel(id) => self
-                .project()
-                .mixer
-                .channels
-                .iter()
-                .find(|c| c.id == id)
-                .map_or_else(|| format!("Channel {id}"), |c| c.name.clone()),
+        self.status = if is_voice {
+            format!("Rack '{name}' · Drag knobs · V tab · Q/R-Click pie")
+        } else {
+            format!("{role_label} Rack '{name}' · Drag knobs · + FX · Q/R-Click pie")
         };
-        self.push_back();
-        self.selected_channel = channel;
-        self.show_detail(Detail::Channel(channel));
-        self.status = format!("Channel '{name}' · Drag knobs · Q/R-Click pie");
         Ok(())
     }
     pub fn open_effect(&mut self, device: Id) -> Result<()> {
         let (owner, eff) = self.effect(device).context("Effect missing")?;
         let name = eff.name.clone();
         self.push_back();
-        self.selected_channel = owner;
+        self.selected_rack = owner;
         self.show_detail(Detail::Effect(device));
         self.control_cursor = 0;
         self.status = format!("Effect '{name}' · Drag knobs/plot · W bypass · Q/R-Click pie");
         Ok(())
     }
     pub fn open_lane(&mut self, id: Id) -> Result<()> {
-        let (lane_name, instrument, inst_name, first_node) = {
+        let (lane_name, rack_id, rack_name, first_node) = {
             let lane = self.lane(id).context("Lane missing")?;
             let node = lane
                 .launch
                 .first()
                 .map(|l| l.node)
                 .or_else(|| lane.placements.first().map(|p| p.node));
-            let inst_name = self
-                .instrument(lane.instrument)
-                .map_or_else(|| "Unassigned".to_string(), |i| i.name.clone());
-            (lane.name.clone(), lane.instrument, inst_name, node)
+            let rack_name = self
+                .rack(lane.rack)
+                .map_or_else(|| "Unassigned".to_string(), |r| r.name.clone());
+            (lane.name.clone(), lane.rack, rack_name, node)
         };
         let prev_node = self.selected_node;
         self.suspend_follow();
         self.push_back();
         self.selected_lane = Some(id);
-        self.selected_instrument = Some(instrument);
+        self.selected_rack = RackRef::Rack(rack_id);
         if let Some(node) = first_node {
             self.selected_node = Some(node);
             self.sync_pattern_pitch_for_switched_node(prev_node, EditScope::Definition);
@@ -484,7 +463,7 @@ impl App {
         self.normalize_arrangement_event();
         self.show_detail(Detail::Lane(id));
         self.control_cursor = 0;
-        self.status = format!("Lane '{lane_name}' · {inst_name} · Drag knobs · Q/R-Click pie");
+        self.status = format!("Lane '{lane_name}' · {rack_name} · Drag knobs · Q/R-Click pie");
         Ok(())
     }
     pub fn open_placement(&mut self, id: Id) -> Result<()> {
@@ -522,13 +501,13 @@ impl App {
     pub fn set_rack_panel_slot(&mut self, slot: usize) {
         self.rack_ui.panel_slot = slot;
         self.control_cursor = 0;
-        if let Some(rack) = self
-            .detail_instrument()
-            .or(self.selected_instrument)
-            .and_then(|id| self.instrument(id))
-            .map(|i| i.rack.clone())
+        if let Some(patch) = self
+            .detail_voice_rack_id()
+            .or_else(|| self.selected_voice_rack_id())
+            .and_then(|id| self.voice_patch(id))
+            .cloned()
         {
-            self.clamp_rack_state(&rack);
+            self.clamp_rack_state(&patch);
         }
         self.reset_midi_pickup();
     }
@@ -546,8 +525,8 @@ impl App {
                         crate::view::CompositionTarget::Lane(id) => {
                             crate::view::GraphTarget::Lane(id)
                         }
-                        crate::view::CompositionTarget::Instrument(id) => {
-                            crate::view::GraphTarget::Instrument(id)
+                        crate::view::CompositionTarget::Rack(id) => {
+                            crate::view::GraphTarget::Rack(RackRef::Rack(id))
                         }
                     })
             }
@@ -622,15 +601,14 @@ impl App {
     }
 
     pub fn open_sample_edit_picker_view(&mut self) -> Result<Outcome> {
-        let (inst, zone, module) = self
+        let (rack, zone, module) = self
             .focused_sample_target()
             .or_else(|| {
-                self.active_instrument()
-                    .or(self.selected_instrument)
-                    .and_then(|id| self.sampler_target_for_instrument(id))
+                self.active_voice_rack_id()
+                    .and_then(|id| self.sampler_target_for_rack(id))
             })
-            .context("Select an instrument with a Sampler module first")?;
-        self.open_sample_edit_picker(inst, zone, module)
+            .context("Select a Voice Rack with a Sampler module first")?;
+        self.open_sample_edit_picker(rack, zone, module)
     }
 
     pub fn set_compose_halo_active(&mut self, enabled: bool) -> Result<Outcome> {
@@ -726,13 +704,13 @@ impl App {
                     as usize;
             }
             Some(layout::DeckKind::Mixer) => {
-                let ids = self.channels();
+                let ids = self.all_racks();
                 if !ids.is_empty() {
                     let at = ids
                         .iter()
-                        .position(|&c| c == self.selected_channel)
+                        .position(|&r| r == self.selected_rack)
                         .unwrap_or(0);
-                    self.selected_channel =
+                    self.selected_rack =
                         ids[(at as isize + delta).clamp(0, ids.len() as isize - 1) as usize];
                     self.clamp_mixer_slot();
                 }
@@ -755,8 +733,8 @@ impl App {
                 .map(cadence_core::material::Played::id)
         });
         self.selected_placement = selected;
-        if let Some(inst_id) = self.selected_lane_object().map(|l| l.instrument) {
-            self.selected_instrument = Some(inst_id);
+        if let Some(rack_id) = self.selected_lane_object().map(|l| l.rack) {
+            self.selected_rack = RackRef::Rack(rack_id);
         }
         let pattern_deck_node = self
             .layout
@@ -790,7 +768,7 @@ impl App {
             return self.stop_audition();
         }
         if self.deck_focused()
-            && matches!(self.detail, Detail::Instrument(_))
+            && matches!(self.detail, Detail::Rack(_))
             && self.rack_ui.tab == RackTab::Patchbay
             && self.rack_ui.patchbay_cable_id.is_some()
         {
@@ -840,11 +818,10 @@ impl App {
                     self.view_state.macro_binding_cursor = Some(binding);
                     self.go_to_deck(layout::Deck::song(layout::DeckKind::Macros));
                 }
-                ControlTarget::Instrument(id) => self.open_instrument(id)?,
-                ControlTarget::Output(id) => self.open_channel(ChannelRef::Channel(id))?,
+                ControlTarget::Rack(rack_ref) => self.open_rack(rack_ref)?,
                 ControlTarget::Effect(id) => self.open_effect(id)?,
-                ControlTarget::EffectChannel(id) => {
-                    return self.open_move_effect_channel_picker(id);
+                ControlTarget::EffectRack(id) => {
+                    return self.open_move_effect_rack_picker(id);
                 }
                 ControlTarget::Lane(id) => self.open_lane(id)?,
                 ControlTarget::Placement(id) => {
@@ -879,13 +856,9 @@ impl App {
                 ControlTarget::DuckRecovery(id) => {
                     return self.begin_duck_recovery_value_input(id, String::new());
                 }
-                ControlTarget::SamplerSource {
-                    instrument,
-                    zone,
-                    module,
-                } => {
+                ControlTarget::SamplerSource { rack, zone, module } => {
                     return self.begin_sample_browser(browser::BrowserTarget::AssignModule {
-                        instrument,
+                        rack,
                         zone_id: zone,
                         module_id: Some(module),
                     });
@@ -899,12 +872,12 @@ impl App {
                 ControlTarget::Param(address) => {
                     return self.begin_param_value_input(address, String::new());
                 }
-                ControlTarget::Zone { instrument, field } => {
+                ControlTarget::Zone { rack, field } => {
                     return match field {
                         ZoneControl::SamplePath | ZoneControl::Name => {
-                            self.open_zone_control(instrument, field)
+                            self.open_zone_control(rack, field)
                         }
-                        _ => self.begin_zone_field_value_input(instrument, field, String::new()),
+                        _ => self.begin_zone_field_value_input(rack, field, String::new()),
                     };
                 }
                 ControlTarget::PlacementStart(id) => {
@@ -916,8 +889,8 @@ impl App {
                 ControlTarget::PlacementOffset(id) => {
                     return self.begin_placement_offset_value_input(id, String::new());
                 }
-                ControlTarget::ChannelOutput(id) => {
-                    return self.open_graph_route_channel_picker(id);
+                ControlTarget::RackOutput(id) => {
+                    return self.open_graph_route_rack_picker(id);
                 }
                 ControlTarget::FilterEnvSource(id) => {
                     return self.open_filter_env_source_picker(id);
@@ -988,31 +961,31 @@ impl App {
                         Ok(Outcome::default())
                     }
                     MixerSlot::Output => {
-                        if let ChannelRef::Channel(cid) = self.selected_channel {
-                            self.open_graph_route_channel_picker(cid)
+                        if let RackRef::Rack(rid) = self.selected_rack {
+                            self.open_graph_route_rack_picker(rid)
                         } else {
                             Ok(Outcome::default())
                         }
                     }
                     MixerSlot::Fader => self.begin_param_value_input(
-                        ParamAddress::Channel {
-                            channel: self.selected_channel,
-                            param: ChannelParam::Gain,
+                        ParamAddress::Out {
+                            rack: self.selected_rack,
+                            param: OutParam::Gain,
                         },
                         String::new(),
                     ),
                     MixerSlot::Pan => self.begin_param_value_input(
-                        ParamAddress::Channel {
-                            channel: self.selected_channel,
-                            param: ChannelParam::Pan,
+                        ParamAddress::Out {
+                            rack: self.selected_rack,
+                            param: OutParam::Pan,
                         },
                         String::new(),
                     ),
                     MixerSlot::Send(idx) => {
-                        if let Some((ch, target)) = self.mixer_focused_send(idx) {
+                        if let Some((rack_id, target)) = self.mixer_focused_send(idx) {
                             self.begin_param_value_input(
                                 ParamAddress::Send {
-                                    channel: ChannelRef::Channel(ch),
+                                    rack: RackRef::Rack(rack_id),
                                     target,
                                 },
                                 String::new(),
@@ -1034,86 +1007,86 @@ impl App {
         }
     }
 
-    /// Channel associated with the currently focused deck's active lane, node,
-    /// instrument, effect, or channel.
-    pub(crate) fn active_track_channel(&self) -> Option<ChannelRef> {
-        let instrument = match self.focused_deck_kind() {
-            Some(layout::DeckKind::Channel) => match self.detail {
-                Detail::Channel(ch) => return Some(ch),
+    /// Sound Rack associated with the currently focused deck's active lane, node,
+    /// Rack, or effect.
+    pub(crate) fn active_track_rack(&self) -> Option<RackRef> {
+        let voice_id = match self.focused_deck_kind() {
+            Some(layout::DeckKind::Rack) => match self.detail {
+                Detail::Rack(r) => return Some(r),
                 _ => return None,
             },
+            Some(layout::DeckKind::Mixer) => return Some(self.selected_rack),
             Some(layout::DeckKind::Effect) => match self.detail {
-                Detail::Effect(dev) => return self.effect(dev).map(|(ch, _)| ch),
+                Detail::Effect(dev) => return self.effect(dev).map(|(r, _)| r),
                 _ => return None,
             },
-            Some(layout::DeckKind::Instrument) => self.detail_instrument(),
             Some(layout::DeckKind::Lane) => match self.detail {
-                Detail::Lane(id) => self.lane(id).map(|l| l.instrument),
+                Detail::Lane(id) => self.lane(id).map(|l| l.rack),
                 _ => None,
             },
             Some(layout::DeckKind::Placement) => match self.detail {
                 Detail::Placement(id) => self
                     .block(id)
                     .and_then(|b| self.lane(b.lane))
-                    .map(|l| l.instrument),
+                    .map(|l| l.rack),
                 _ => None,
             },
             Some(layout::DeckKind::Sample) => self
                 .focused_sample_target()
-                .map(|(inst, _, _)| inst)
-                .or_else(|| self.active_instrument()),
+                .map(|(rack, _, _)| rack)
+                .or_else(|| self.active_voice_rack_id()),
             Some(layout::DeckKind::Pattern) => self
                 .selected_node
-                .and_then(|node| self.node_instrument_id(node, self.scope))
-                .or_else(|| self.active_instrument()),
+                .and_then(|node| self.node_rack_id(node, self.scope))
+                .or_else(|| self.active_voice_rack_id()),
             Some(layout::DeckKind::Arrange) => self
                 .selected_lane_object()
-                .map(|l| l.instrument)
-                .or_else(|| self.active_instrument()),
+                .map(|l| l.rack)
+                .or_else(|| self.active_voice_rack_id()),
             Some(layout::DeckKind::Bank) => {
                 if !self.bank_target_is_material() {
                     self.doc
                         .project()
                         .lanes
                         .get(self.view_state.bank_lane_idx)
-                        .map(|l| l.instrument)
-                        .or_else(|| self.active_instrument())
+                        .map(|l| l.rack)
+                        .or_else(|| self.active_voice_rack_id())
                 } else {
                     self.selected_node
-                        .and_then(|node| self.node_instrument_id(node, EditScope::Definition))
-                        .or_else(|| self.active_instrument())
+                        .and_then(|node| self.node_rack_id(node, EditScope::Definition))
+                        .or_else(|| self.active_voice_rack_id())
                 }
             }
             Some(layout::DeckKind::Graph) => match self.focused_graph_entity() {
-                Some(crate::view::GraphTarget::Channel(ch)) => return Some(ch),
+                Some(crate::view::GraphTarget::Rack(r)) => return Some(r),
                 Some(crate::view::GraphTarget::Effect(dev)) => {
-                    return self.effect(dev).map(|(ch, _)| ch);
+                    return self.effect(dev).map(|(r, _)| r);
                 }
-                Some(crate::view::GraphTarget::Instrument(id)) => Some(id),
-                Some(crate::view::GraphTarget::Lane(id)) => self.lane(id).map(|l| l.instrument),
+                Some(crate::view::GraphTarget::Lane(id)) => self.lane(id).map(|l| l.rack),
                 Some(crate::view::GraphTarget::Node(id)) => {
-                    self.node_instrument_id(id, EditScope::Definition)
+                    self.node_rack_id(id, EditScope::Definition)
                 }
-                _ => self.active_instrument(),
+                _ => self.active_voice_rack_id(),
             },
             _ => self
                 .selected_lane_object()
-                .map(|l| l.instrument)
-                .or_else(|| self.active_instrument()),
+                .map(|l| l.rack)
+                .or_else(|| self.active_voice_rack_id()),
         };
-        let inst = instrument.and_then(|id| self.instrument(id))?;
-        Some(ChannelRef::Channel(inst.channel))
+        voice_id
+            .filter(|&id| self.rack(id).is_some())
+            .map(RackRef::Rack)
     }
 
-    /// Resolve the instrument associated with `node_id` in `scope`:
-    /// 1. Placement scope -> that placement's lane's instrument.
+    /// Resolve the Voice Rack associated with `node_id` in `scope`:
+    /// 1. Placement scope -> that placement's lane's Voice Rack.
     /// 2. Currently selected lane if any of its placements/launch slots/section items read `node_id`.
-    /// 3. Any lane reading `node_id` (preferring `selected_instrument` and direct readers).
-    /// 4. Unattached node -> active/selected instrument.
-    pub(crate) fn node_instrument_id(&self, node_id: Id, scope: EditScope) -> Option<Id> {
+    /// 3. Any lane reading `node_id` (preferring `selected_voice_rack_id` and direct readers).
+    /// 4. Unattached node -> active/selected Voice Rack.
+    pub(crate) fn node_rack_id(&self, node_id: Id, scope: EditScope) -> Option<Id> {
         if let EditScope::Placement(pid) = scope {
             if let Some((lane, _)) = self.placement(pid) {
-                return Some(lane.instrument);
+                return Some(lane.rack);
             }
         }
         let project = self.doc.project();
@@ -1141,9 +1114,10 @@ impl App {
         };
         if let Some(lane) = self.selected_lane_object() {
             if lane_reads_direct(lane) || lane_reads_derived(lane) {
-                return Some(lane.instrument);
+                return Some(lane.rack);
             }
         }
+        let sel_voice = self.selected_voice_rack_id();
         let mut direct_first: Option<Id> = None;
         let mut derived_first: Option<Id> = None;
         let mut selected_matches_direct = false;
@@ -1151,33 +1125,33 @@ impl App {
         for lane in &project.lanes {
             if lane_reads_direct(lane) {
                 if direct_first.is_none() {
-                    direct_first = Some(lane.instrument);
+                    direct_first = Some(lane.rack);
                 }
-                if self.selected_instrument == Some(lane.instrument) {
+                if sel_voice == Some(lane.rack) {
                     selected_matches_direct = true;
                 }
             } else if lane_reads_derived(lane) {
                 if derived_first.is_none() {
-                    derived_first = Some(lane.instrument);
+                    derived_first = Some(lane.rack);
                 }
-                if self.selected_instrument == Some(lane.instrument) {
+                if sel_voice == Some(lane.rack) {
                     selected_matches_derived = true;
                 }
             }
         }
         if selected_matches_direct {
-            return self.selected_instrument;
+            return sel_voice;
         }
         if let Some(id) = direct_first {
             return Some(id);
         }
         if selected_matches_derived {
-            return self.selected_instrument;
+            return sel_voice;
         }
         if let Some(id) = derived_first {
             return Some(id);
         }
-        self.active_instrument().or(self.selected_instrument)
+        self.active_voice_rack_id()
     }
 
     /// Snap the keyboard note octave onto a multi-zone Kit's lowest zone octave when opening
@@ -1193,13 +1167,13 @@ impl App {
         if !matches!(project.node_type(node_id), Ok(NodeType::Notes)) {
             return;
         }
-        let Some(inst_id) = self.node_instrument_id(node_id, scope) else {
+        let Some(rack_id) = self.node_rack_id(node_id, scope) else {
             return;
         };
-        let Some(layout) = kit_zone_layout(project, inst_id) else {
+        let Some(layout) = kit_zone_layout(project, rack_id) else {
             return;
         };
-        let Some((default_octave, _center_midi)) = kit_default_octave_and_center(project, inst_id)
+        let Some((default_octave, _center_midi)) = kit_default_octave_and_center(project, rack_id)
         else {
             return;
         };
@@ -1266,17 +1240,17 @@ fn zone_anchor_span(zone: &cadence_core::rack::RackZone) -> (u8, u8) {
 }
 
 /// Compute active zone bounds, default keyboard octave, and vertical center MIDI note
-/// for any multi-zone instrument (`zones.len() > 1`). Returns `None` for single-zone instruments.
-pub(crate) fn kit_zone_layout(project: &Project, instrument_id: Id) -> Option<KitZoneLayout> {
-    let inst = project.instrument(instrument_id)?;
-    if inst.rack.zones.len() <= 1 {
+/// for any multi-zone Voice Rack (`zones.len() > 1`). Returns `None` for single-zone Racks.
+pub(crate) fn kit_zone_layout(project: &Project, rack_id: Id) -> Option<KitZoneLayout> {
+    let patch = project.voice_rack(rack_id)?.voice_patch()?;
+    if patch.zones.len() <= 1 {
         return None;
     }
     let mut raw_min_midi = u8::MAX;
     let mut raw_max_midi = 0u8;
     let mut min_midi = u8::MAX;
     let mut max_midi = 0u8;
-    for zone in &inst.rack.zones {
+    for zone in &patch.zones {
         raw_min_midi = raw_min_midi.min(zone.low_midi);
         raw_max_midi = raw_max_midi.max(zone.high_midi);
         let (lo, hi) = zone_anchor_span(zone);
@@ -1303,25 +1277,22 @@ pub(crate) fn kit_zone_layout(project: &Project, instrument_id: Id) -> Option<Ki
 }
 
 /// Return `(default_octave, center_midi)` for a multi-zone Kit (`zones.len() > 1`).
-pub(crate) fn kit_default_octave_and_center(
-    project: &Project,
-    instrument_id: Id,
-) -> Option<(i8, u8)> {
-    let layout = kit_zone_layout(project, instrument_id)?;
+pub(crate) fn kit_default_octave_and_center(project: &Project, rack_id: Id) -> Option<(i8, u8)> {
+    let layout = kit_zone_layout(project, rack_id)?;
     Some((layout.default_octave, layout.center_midi))
 }
 
-/// Compact per-MIDI zone labels `(midi, zone_name)` for multi-zone instruments (`zones.len() > 1`),
+/// Compact per-MIDI zone labels `(midi, zone_name)` for multi-zone Voice Racks (`zones.len() > 1`),
 /// sorted ascending and deduplicated by MIDI note.
-pub(crate) fn kit_zone_labels(project: &Project, instrument_id: Id) -> Vec<(u8, String)> {
-    let Some(inst) = project.instrument(instrument_id) else {
+pub(crate) fn kit_zone_labels(project: &Project, rack_id: Id) -> Vec<(u8, String)> {
+    let Some(patch) = project.voice_rack(rack_id).and_then(Rack::voice_patch) else {
         return Vec::new();
     };
-    if inst.rack.zones.len() <= 1 {
+    if patch.zones.len() <= 1 {
         return Vec::new();
     }
     let mut entries: Vec<(u8, String)> = Vec::new();
-    for zone in &inst.rack.zones {
+    for zone in &patch.zones {
         let name = zone.name.trim();
         if name.is_empty() {
             continue;
@@ -1372,7 +1343,8 @@ fn node_notes_empty(project: &Project, node_id: Id, placement: Option<&Placement
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cadence_core::material::{InstrumentInstance, Lane, Launchable, Node, NodeBody, Project};
+    use cadence_core::material::{Lane, Launchable, Node, NodeBody, Project};
+    use cadence_core::mixer::Rack;
     use cadence_core::music::{NoteEvent, Pitch};
     use cadence_core::rack::{RackPatch, RackZone};
 
@@ -1399,28 +1371,15 @@ mod tests {
     #[test]
     fn kit_default_octave_and_center_computes_pad_range_and_ignores_single_zone() {
         let mut project = Project::empty();
-        let ch_id = 1;
-        project
-            .mixer
-            .channels
-            .push(cadence_core::mixer::Channel::new(
-                ch_id,
-                cadence_core::mixer::ChannelKind::Audio,
-                "Main",
-            ));
         let synth_id = 2;
         let kit_id = 3;
-        project.instruments.push(InstrumentInstance {
-            id: synth_id,
-            name: "Lead".into(),
-            channel: ch_id,
-            rack: RackPatch::default_synth(),
-        });
-        project.instruments.push(InstrumentInstance {
-            id: kit_id,
-            name: "TR-909 Synth".into(),
-            channel: ch_id,
-            rack: make_kit_rack(
+        project
+            .racks
+            .push(Rack::voice(synth_id, "Lead", RackPatch::default_synth()));
+        project.racks.push(Rack::voice(
+            kit_id,
+            "TR-909 Synth",
+            make_kit_rack(
                 "TR-909 Synth",
                 &[
                     (36, "Kick"),
@@ -1430,7 +1389,7 @@ mod tests {
                     (46, "OH"),
                 ],
             ),
-        });
+        ));
 
         assert_eq!(kit_default_octave_and_center(&project, synth_id), None);
         assert!(kit_zone_labels(&project, synth_id).is_empty());
@@ -1461,22 +1420,12 @@ mod tests {
     #[test]
     fn empty_kit_node_auto_sets_octave_and_step_insert_snaps_only_when_out_of_range() {
         let mut project = Project::empty();
-        let ch_id = 1;
-        project
-            .mixer
-            .channels
-            .push(cadence_core::mixer::Channel::new(
-                ch_id,
-                cadence_core::mixer::ChannelKind::Audio,
-                "Main",
-            ));
         let kit_id = 10;
         let wide_kit_id = 11;
-        project.instruments.push(InstrumentInstance {
-            id: kit_id,
-            name: "TR-909 Synth".into(),
-            channel: ch_id,
-            rack: make_kit_rack(
+        project.racks.push(Rack::voice(
+            kit_id,
+            "TR-909 Synth",
+            make_kit_rack(
                 "TR-909 Synth",
                 &[
                     (36, "BD"),
@@ -1487,13 +1436,12 @@ mod tests {
                     (46, "OH"),
                 ],
             ),
-        });
-        project.instruments.push(InstrumentInstance {
-            id: wide_kit_id,
-            name: "TR-808".into(),
-            channel: ch_id,
-            rack: make_kit_rack("TR-808", &[(36, "BD"), (42, "CH"), (48, "MC"), (51, "MA")]),
-        });
+        ));
+        project.racks.push(Rack::voice(
+            wide_kit_id,
+            "TR-808",
+            make_kit_rack("TR-808", &[(36, "BD"), (42, "CH"), (48, "MC"), (51, "MA")]),
+        ));
         let empty_node_id = 20;
         let nonempty_node_id = 21;
         let wide_node_id = 22;
@@ -1531,7 +1479,7 @@ mod tests {
         project.lanes.push(wide_lane);
 
         let mut app = App::new_in_memory(project, "kit-octave.json".into()).unwrap();
-        app.selected_instrument = Some(kit_id);
+        app.selected_rack = RackRef::Rack(kit_id);
         assert_eq!(app.note_octave(), 4);
 
         // Selecting an empty Kit node immediately snaps keyboard octave to 2 (C2 Kick).
@@ -1567,7 +1515,7 @@ mod tests {
         assert_eq!(app.note_octave(), 2);
 
         // On TR-808 (36..=51), octave 3 (48..=59) overlaps the kit range and is preserved.
-        app.selected_instrument = Some(wide_kit_id);
+        app.selected_rack = RackRef::Rack(wide_kit_id);
         app.apply(Action::SelectNode { node: wide_node_id })
             .unwrap();
         app.input.octave = 3;
@@ -1576,47 +1524,45 @@ mod tests {
     }
 
     #[test]
-    fn composition_graph_focus_drives_active_track_channel_and_workflow_context() {
+    fn composition_graph_focus_drives_active_track_rack_and_workflow_context() {
         let mut app = App::new_in_memory(Project::demo(), "comp-graph-focus.json".into()).unwrap();
         app.press_keys(["g", "e", "2", "v", "e"]).unwrap();
         assert_eq!(app.view_state.graph_mode, GraphMode::Composition);
 
-        let target_inst = app.doc.project().instruments[1].id;
-        let target_ch = app.instrument(target_inst).unwrap().channel;
-        app.focus_composition_target(crate::view::CompositionTarget::Instrument(target_inst));
+        let target_rack = app.doc.project().voice_racks().nth(1).unwrap().id;
+        app.focus_composition_target(crate::view::CompositionTarget::Rack(target_rack));
 
         assert_eq!(
             app.focused_graph_entity(),
-            Some(crate::view::GraphTarget::Instrument(target_inst))
+            Some(crate::view::GraphTarget::Rack(RackRef::Rack(target_rack)))
         );
+        assert_eq!(app.active_track_rack(), Some(RackRef::Rack(target_rack)));
         assert_eq!(
-            app.active_track_channel(),
-            Some(ChannelRef::Channel(target_ch))
+            app.workflow_context().rack,
+            Some(RackRef::Rack(target_rack))
         );
-        assert_eq!(app.workflow_context().instrument, Some(target_inst));
     }
 
     #[test]
-    fn placement_audition_uses_lane_instrument_rather_than_selected_instrument() {
+    fn placement_audition_uses_lane_rack_rather_than_selected_rack() {
         let mut app = App::new_in_memory(Project::demo(), "place-audition.json".into()).unwrap();
         let lane0 = &app.doc.project().lanes[0];
-        let lane0_inst = lane0.instrument;
+        let lane0_rack = lane0.rack;
         let pl0_id = lane0.placements[0].id;
-        let other_inst = app
+        let other_rack = app
             .doc
             .project()
-            .instruments
-            .iter()
-            .find(|i| i.id != lane0_inst)
-            .expect("second demo instrument")
+            .voice_racks()
+            .find(|r| r.id != lane0_rack)
+            .expect("second demo voice rack")
             .id;
 
-        app.selected_instrument = Some(other_inst);
+        app.selected_rack = RackRef::Rack(other_rack);
         app.placement_audition(pl0_id).unwrap();
         let aud = app.live.audition.expect("audition started");
         assert_eq!(
-            aud.instrument, lane0_inst,
-            "placement_audition must audition on placement's lane.instrument, not selected_instrument"
+            aud.rack, lane0_rack,
+            "placement_audition must audition on placement's lane.rack, not selected_rack"
         );
     }
 }

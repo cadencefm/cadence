@@ -5,9 +5,9 @@
 //! mirrors exact compiler precedence:
 //! `live value → direct modulation → section value → macro fan-out → written constant`.
 //!
-//! Direct modulation targeting `ParamAddress::Channel { param: ChannelParam::Gain }`
-//! compiles to multiplicative `ChannelGainScale` (scaling the fader trim and ducks
-//! rather than replacing them), evaluated via [`App::evaluate_channel_gain_scale_at`].
+//! Direct modulation targeting `ParamAddress::Out { param: OutParam::Gain }`
+//! compiles to multiplicative `OutGainScale` (scaling the fader trim and ducks
+//! rather than replacing them), evaluated via [`App::evaluate_rack_gain_scale_at`].
 //!
 //! All views share [`App::live_query_time`] so modulated curves and meters track
 //! smooth sub-step song position (`song_position_smooth`) across loops and live
@@ -16,7 +16,7 @@ use crate::App;
 use cadence_core::dsp::MAX_CHANNEL_GAIN;
 use cadence_core::macros::MacroControl;
 use cadence_core::material::{Id, PhaseMode};
-use cadence_core::mixer::{ChannelParam, ChannelRef};
+use cadence_core::mixer::{OutParam, RackRef};
 use cadence_core::params::{resolve_control_for_rack, InstrumentParam, ParamAddress};
 use cadence_core::runtime::AudioSnapshot;
 use std::collections::{HashMap, HashSet};
@@ -25,8 +25,8 @@ use std::collections::{HashMap, HashSet};
 /// node-graph walks across multiple controls, module visuals, and patchbay cables.
 #[derive(Default)]
 pub(crate) struct LiveParamCache {
-    inst_ctrl_pills: HashMap<Id, HashMap<InstrumentParam, Vec<String>>>,
-    inst_active_controls: HashMap<Id, HashMap<InstrumentParam, f32>>,
+    rack_ctrl_pills: HashMap<Id, HashMap<InstrumentParam, Vec<String>>>,
+    rack_active_controls: HashMap<Id, HashMap<InstrumentParam, f32>>,
     active_query_bits: Option<u64>,
 }
 
@@ -34,7 +34,7 @@ impl LiveParamCache {
     fn ensure_query_time(&mut self, query_time: f64) {
         let bits = query_time.to_bits();
         if self.active_query_bits != Some(bits) {
-            self.inst_active_controls.clear();
+            self.rack_active_controls.clear();
             self.active_query_bits = Some(bits);
         }
     }
@@ -131,9 +131,9 @@ impl App {
             });
         }
         if let Some(native) = sec_value {
-            let frames = target.as_instrument().map_or(0, |(inst, ip)| {
-                self.total_frames_for_instrument_param(inst, ip)
-            });
+            let frames = target
+                .as_voice()
+                .map_or(0, |(rack, ip)| self.total_frames_for_voice_param(rack, ip));
             let value = project
                 .normalize_param_native_with_frames(target, native, frames)?
                 .clamp(0.0, 1.0);
@@ -151,33 +151,32 @@ impl App {
         self.driven_value_at(ParamAddress::Macro { index }, query_time)
     }
 
-    /// Collect active `TransformOp::Control` curve values targeting `inst_id` at `query_time`,
-    /// strictly respecting enabled lane flags, active live overrides, solo audition, and
-    /// arranged sheet placement bounds (`[played.from, played.until)`).
+    /// Collect active `TransformOp::Control` curve values targeting Voice Rack `rack_id` at
+    /// `query_time`, strictly respecting enabled lane flags, active live overrides, solo audition,
+    /// and arranged sheet placement bounds (`[played.from, played.until)`).
     ///
     /// Outermost non-bypassed `TransformOp::Control` wins per target, matching compiler order.
-    fn collect_active_instrument_controls(
+    fn collect_active_rack_controls(
         &self,
-        inst_id: Id,
+        rack_id: Id,
         query_time: f64,
     ) -> HashMap<InstrumentParam, f32> {
         let mut out = HashMap::new();
         let project = self.project();
-        let Some(inst) = project.instrument(inst_id) else {
+        let Some(patch) = project.voice_patch(rack_id) else {
             return out;
         };
-        let rack = &inst.rack;
         let step = query_time.max(0.0).floor() as u64;
         let frac = (query_time - query_time.floor()).clamp(0.0, 0.9999);
 
         let mut active_roots: Vec<(Id, f64)> = Vec::new();
         if let Some(aud) = self.live.audition {
-            if aud.instrument == inst_id {
+            if aud.rack == rack_id {
                 active_roots.push((aud.node, query_time));
             }
             if aud.solo {
                 // While solo auditioning, arranged lanes are silent.
-                self.collect_chain_control_values(rack, &active_roots, &mut out);
+                self.collect_chain_control_values(patch, &active_roots, &mut out);
                 return out;
             }
         }
@@ -185,10 +184,10 @@ impl App {
         let has_matching_lanes = project
             .lanes
             .iter()
-            .any(|l| l.instrument == inst_id && self.flags().lane_enabled(l.id));
+            .any(|l| l.rack == rack_id && self.flags().lane_enabled(l.id));
         if has_matching_lanes {
             let sheets = project.sheets();
-            for lane in project.lanes.iter().filter(|l| l.instrument == inst_id) {
+            for lane in project.lanes.iter().filter(|l| l.rack == rack_id) {
                 if !self.flags().lane_enabled(lane.id) {
                     continue;
                 }
@@ -222,7 +221,7 @@ impl App {
             }
         }
 
-        self.collect_chain_control_values(rack, &active_roots, &mut out);
+        self.collect_chain_control_values(patch, &active_roots, &mut out);
         out
     }
 
@@ -259,17 +258,13 @@ impl App {
         }
     }
 
-    fn collect_instrument_control_pills(
-        &self,
-        inst_id: Id,
-    ) -> HashMap<InstrumentParam, Vec<String>> {
+    fn collect_rack_control_pills(&self, rack_id: Id) -> HashMap<InstrumentParam, Vec<String>> {
         let mut out: HashMap<InstrumentParam, Vec<String>> = HashMap::new();
         let project = self.project();
-        let Some(inst) = project.instrument(inst_id) else {
+        let Some(patch) = project.voice_patch(rack_id) else {
             return out;
         };
-        let rack = &inst.rack;
-        for lane in project.lanes.iter().filter(|l| l.instrument == inst_id) {
+        for lane in project.lanes.iter().filter(|l| l.rack == rack_id) {
             let roots = lane
                 .placements
                 .iter()
@@ -287,7 +282,7 @@ impl App {
                 roots,
                 false,
                 |_stage_id, target, _curve_id, _bypassed| {
-                    if let Ok(param) = resolve_control_for_rack(target, rack) {
+                    if let Ok(param) = resolve_control_for_rack(target, patch) {
                         lane_targets.insert(param);
                     }
                 },
@@ -336,10 +331,10 @@ impl App {
         let step = query_time.max(0.0).floor() as u64;
         let live_values = self.live.live_values();
 
-        // Direct channel-gain modulation (and any live value riding it) compiles to
-        // multiplicative `ChannelGainScale` via `evaluate_channel_gain_scale_at`.
+        // Direct out-gain modulation (and any live value riding it) compiles to
+        // multiplicative `OutGainScale` via `evaluate_rack_gain_scale_at`.
         // The fader trim itself still follows section values and macro fan-out.
-        let direct_gain_scale = address.is_channel_gain() && project.driver(address).is_some();
+        let direct_gain_scale = address.is_out_gain() && project.driver(address).is_some();
 
         if !direct_gain_scale {
             if self.live.live_value(address).is_some() {
@@ -356,9 +351,9 @@ impl App {
 
         if let Some(native) = project.section_value_at(address, step) {
             if direct_gain_scale {
-                let frames = address.as_instrument().map_or(0, |(inst, ip)| {
-                    self.total_frames_for_instrument_param(inst, ip)
-                });
+                let frames = address
+                    .as_voice()
+                    .map_or(0, |(rack, ip)| self.total_frames_for_voice_param(rack, ip));
                 return project
                     .normalize_param_native_with_frames(address, native, frames)
                     .map(|v| v.clamp(0.0, 1.0));
@@ -393,18 +388,16 @@ impl App {
             }
         }
 
-        if let Some((inst_id, inst_param)) = address.as_instrument() {
+        if let Some((rack_id, inst_param)) = address.as_voice() {
             if let Some(cache) = cache {
                 cache.ensure_query_time(query_time);
                 let map = cache
-                    .inst_active_controls
-                    .entry(inst_id)
-                    .or_insert_with(|| {
-                        self.collect_active_instrument_controls(inst_id, query_time)
-                    });
+                    .rack_active_controls
+                    .entry(rack_id)
+                    .or_insert_with(|| self.collect_active_rack_controls(rack_id, query_time));
                 return map.get(&inst_param).copied();
             }
-            let map = self.collect_active_instrument_controls(inst_id, query_time);
+            let map = self.collect_active_rack_controls(rack_id, query_time);
             return map.get(&inst_param).copied();
         }
 
@@ -412,41 +405,41 @@ impl App {
     }
 
     /// Evaluate the live multiplicative gain scale (`0.0..=1.0`) when a direct `Modulation`
-    /// targets `ParamAddress::Channel { channel, param: ChannelParam::Gain }` (compiled
-    /// internally as `MixerParamTarget::ChannelGainScale`), honoring any active live value.
-    pub(crate) fn evaluate_channel_gain_scale_at(
+    /// targets `ParamAddress::Out { rack, param: OutParam::Gain }` (compiled
+    /// internally as `MixerParamTarget::OutGainScale`), honoring any active live value.
+    pub(crate) fn evaluate_rack_gain_scale_at(
         &self,
-        channel: ChannelRef,
+        rack: RackRef,
         query_time: f64,
     ) -> Option<f32> {
-        let addr = ParamAddress::Channel {
-            channel,
-            param: ChannelParam::Gain,
+        let addr = ParamAddress::Out {
+            rack,
+            param: OutParam::Gain,
         };
         self.project().driver(addr)?;
         self.driven_value_at(addr, query_time)
             .map(|driven| driven.value)
     }
 
-    /// Single point of truth for effective live linear channel gain (`0.0..=MAX_CHANNEL_GAIN`),
+    /// Single point of truth for effective live linear Rack Out gain (`0.0..=MAX_CHANNEL_GAIN`),
     /// composing static `base_gain`, any live/section/macro fader trim (`evaluate_live_param_at`),
-    /// and any multiplicative `ChannelGainScale` modulation (`evaluate_channel_gain_scale_at`).
+    /// and any multiplicative `OutGainScale` modulation (`evaluate_rack_gain_scale_at`).
     ///
     /// Returns `(effective_gain, automated_gain_scale, is_dynamic)`.
-    pub(crate) fn evaluate_effective_channel_gain_at(
+    pub(crate) fn evaluate_effective_rack_gain_at(
         &self,
-        channel: ChannelRef,
+        rack: RackRef,
         base_gain: f32,
         query_time: f64,
     ) -> (f32, Option<f32>, bool) {
-        let gain_addr = ParamAddress::Channel {
-            channel,
-            param: ChannelParam::Gain,
+        let gain_addr = ParamAddress::Out {
+            rack,
+            param: OutParam::Gain,
         };
         let trim_gain = self
             .evaluate_live_param_at(gain_addr, query_time)
-            .map(|v| ChannelParam::Gain.denormalize(v));
-        let scale = self.evaluate_channel_gain_scale_at(channel, query_time);
+            .map(|v| OutParam::Gain.denormalize(v));
+        let scale = self.evaluate_rack_gain_scale_at(rack, query_time);
         match (trim_gain, scale) {
             (Some(tg), Some(sc)) => ((tg * sc).clamp(0.0, MAX_CHANNEL_GAIN), Some(sc), true),
             (Some(tg), None) => (tg.clamp(0.0, MAX_CHANNEL_GAIN), None, true),
@@ -459,10 +452,10 @@ impl App {
         }
     }
 
-    /// Unified live modulator / driver label list for a Mixer channel parameter (`Gain` or `Pan`),
+    /// Unified live modulator / driver label list for a Mixer Rack parameter (`Gain` or `Pan`),
     /// surfacing `LIVE`, direct modulation curves, covering `§Section` / `‡Instance` values via
     /// [`App::driven_value_at`], and bound Project Macro labels (`M1 <name>`).
-    pub(crate) fn channel_modulator_labels(
+    pub(crate) fn rack_modulator_labels(
         &self,
         address: ParamAddress,
         query_time: f64,
@@ -569,11 +562,11 @@ impl App {
             }
         }
 
-        if let Some((inst_id, inst_param)) = address.as_instrument() {
+        if let Some((rack_id, inst_param)) = address.as_voice() {
             let map = cache
-                .inst_ctrl_pills
-                .entry(inst_id)
-                .or_insert_with(|| self.collect_instrument_control_pills(inst_id));
+                .rack_ctrl_pills
+                .entry(rack_id)
+                .or_insert_with(|| self.collect_rack_control_pills(rack_id));
             if let Some(ctrl_pills) = map.get(&inst_param) {
                 pills.extend(ctrl_pills.iter().cloned());
             }

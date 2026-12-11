@@ -5,7 +5,7 @@ use cadence_core::material::{
     ConductorSlots, ContextMode, Id, Node, NodeType, PhaseMode, PlayedKind, Project, Section,
     SectionInstance, Sheet, ValueUnit, VoiceSlots,
 };
-use cadence_core::mixer::ChannelRef;
+use cadence_core::mixer::RackRef;
 use cadence_core::music::{key_prefers_flats, note_name_in_key};
 use cadence_core::params::ParamAddress;
 use cadence_core::runtime::AudioSnapshot;
@@ -124,11 +124,11 @@ pub struct ArrangeLaneRow {
     /// Compact non-default VoiceSlots summary for this lane (e.g., `+12st · 80% · swing 18%`).
     pub voice_hint: Option<String>,
     pub key_char: Option<char>,
-    /// True when this lane and the lane above it name the same instrument.
-    pub shares_instrument_above: bool,
-    /// True when this lane and the lane below it name the same instrument.
-    pub shares_instrument_below: bool,
-    /// When folded, the number of shared-instrument lanes collapsed into this row (`>= 2`).
+    /// True when this lane and the lane above it target the same Voice Rack.
+    pub shares_rack_above: bool,
+    /// True when this lane and the lane below it target the same Voice Rack.
+    pub shares_rack_below: bool,
+    /// When folded, the number of shared-Rack lanes collapsed into this row (`>= 2`).
     pub folded_count: Option<usize>,
     pub selected: bool,
     pub muted: bool,
@@ -214,7 +214,7 @@ pub struct ArrangeEvalNote {
     /// the underlying static arrangement placement.
     pub live_override: bool,
     pub selected: bool,
-    pub channel_muted: bool,
+    pub rack_muted: bool,
 }
 
 impl App {
@@ -392,7 +392,7 @@ impl App {
                         b.lane_ids.iter().any(|&lb| {
                             project
                                 .lane(lb)
-                                .is_some_and(|lane_b| lane_a.instrument == lane_b.instrument)
+                                .is_some_and(|lane_b| lane_a.rack == lane_b.rack)
                         })
                     })
                 })
@@ -408,11 +408,11 @@ impl App {
                         .iter()
                         .position(|&id| id == primary_lane.id)
                         .and_then(|pos| LANE_KEYS.get(pos).copied());
-                    let folded_count = group.folded_instrument.map(|_| group.lane_ids.len());
-                    let name = match group.folded_instrument {
-                        Some(inst_id) => project
-                            .instrument(inst_id)
-                            .map_or_else(|| primary_lane.name.clone(), |i| i.name.clone()),
+                    let folded_count = group.folded_rack.map(|_| group.lane_ids.len());
+                    let name = match group.folded_rack {
+                        Some(rack_id) => project
+                            .rack(rack_id)
+                            .map_or_else(|| primary_lane.name.clone(), |r| r.name.clone()),
                         None => primary_lane.name.clone(),
                     };
                     let voice_hint = if folded_count.is_some() {
@@ -566,11 +566,11 @@ impl App {
                         name,
                         voice_hint,
                         key_char,
-                        shares_instrument_above: g_idx
+                        shares_rack_above: g_idx
                             .checked_sub(1)
                             .and_then(|i| groups.get(i))
                             .is_some_and(|prev| group_shares(group, prev)),
-                        shares_instrument_below: groups
+                        shares_rack_below: groups
                             .get(g_idx + 1)
                             .is_some_and(|next| group_shares(group, next)),
                         folded_count,
@@ -657,7 +657,7 @@ impl App {
                         local_exception: n.local_exception,
                         live_override: false,
                         selected: is_selected,
-                        channel_muted: n.channel_muted,
+                        rack_muted: n.rack_muted,
                     });
                 }
             }
@@ -679,9 +679,9 @@ impl App {
                 let Some(state) = self.live.lane_state(orig_lane.id) else {
                     continue;
                 };
-                let Some(inst) = project.instrument(orig_lane.instrument) else {
+                if project.rack(orig_lane.rack).is_none() {
                     continue;
-                };
+                }
                 let (row_lane_id, row_lane_index) = if self.arrange_ui.view == ArrangeView::Overview
                 {
                     lane_to_row
@@ -691,9 +691,7 @@ impl App {
                 } else {
                     (orig_lane.id, orig_idx)
                 };
-                let ch_muted = self
-                    .flags()
-                    .channel_muted(ChannelRef::Channel(inst.channel));
+                let rack_muted = self.flags().rack_muted(RackRef::Rack(orig_lane.rack));
                 let ov_start = from_step.max(vis_start);
                 let ov_end = override_end.min(vis_end);
                 let pattern_time = |song_step: u64| match state.entry.phase {
@@ -742,7 +740,7 @@ impl App {
                             local_exception: false,
                             live_override: true,
                             selected: false,
-                            channel_muted: ch_muted,
+                            rack_muted,
                         });
                     }
                 }
@@ -755,7 +753,7 @@ impl App {
             } else {
                 let kit_center = self
                     .selected_lane_object()
-                    .and_then(|l| crate::navigation::kit_zone_layout(project, l.instrument))
+                    .and_then(|l| crate::navigation::kit_zone_layout(project, l.rack))
                     .map(|k| k.center_midi);
                 let center = self
                     .arrange_ui
@@ -837,16 +835,13 @@ impl App {
         }
     }
 
-    /// Resolve stereo peak / headroom state for an Arrange lane from its instrument's mixer channel.
+    /// Resolve stereo peak / headroom state for an Arrange lane from its Voice Rack meter.
     fn lane_meter_state(
         &self,
         lane: &cadence_core::material::Lane,
         snapshot: &AudioSnapshot,
     ) -> (Option<[f32; 2]>, bool, bool) {
-        let Some(inst) = self.instrument(lane.instrument) else {
-            return (None, false, false);
-        };
-        let Some(m) = snapshot.channel_meter(ChannelRef::Channel(inst.channel)) else {
+        let Some(m) = snapshot.rack_meter(RackRef::Rack(lane.rack)) else {
             return (None, false, false);
         };
         (Some(m.output_peak), m.hot, m.clipped)
@@ -1181,27 +1176,15 @@ mod tests {
     fn zoomed_out_overview_and_roll_project_all_notes_and_sub_step_offsets() {
         let mut project = Project::demo();
         project.bars = 64;
-        let bell_ch_id = project.max_id() + 1;
-        let bell_inst_id = bell_ch_id + 1;
-        let bell_node_id = bell_ch_id + 2;
-        let bell_place_id = bell_ch_id + 3;
-        let bell_lane_id = bell_ch_id + 4;
-        project
-            .mixer
-            .channels
-            .push(cadence_core::mixer::Channel::new(
-                bell_ch_id,
-                cadence_core::mixer::ChannelKind::Audio,
-                "Bell",
-            ));
-        project
-            .instruments
-            .push(cadence_core::material::InstrumentInstance {
-                id: bell_inst_id,
-                name: "Bell".into(),
-                rack: cadence_core::rack::RackPatch::default_synth(),
-                channel: bell_ch_id,
-            });
+        let bell_rack_id = project.max_id() + 1;
+        let bell_node_id = bell_rack_id + 1;
+        let bell_place_id = bell_rack_id + 2;
+        let bell_lane_id = bell_rack_id + 3;
+        project.racks.push(cadence_core::mixer::Rack::voice(
+            bell_rack_id,
+            "Bell",
+            cadence_core::rack::RackPatch::default_synth(),
+        ));
         project.nodes.push(Node::named(
             bell_node_id,
             "Bell Subdiv",
@@ -1227,7 +1210,7 @@ mod tests {
                 ],
             },
         ));
-        let mut bell_lane = Lane::new(bell_lane_id, "Bell", bell_inst_id);
+        let mut bell_lane = Lane::new(bell_lane_id, "Bell", bell_rack_id);
         bell_lane
             .placements
             .push(Placement::new(bell_place_id, bell_node_id, 0, 64 * 16));

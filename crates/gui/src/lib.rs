@@ -1742,8 +1742,11 @@ mod tests {
         assert!(!runner.redraw_needed);
 
         // Pending/active audition in App keeps active_audio true even while snapshot is silent.
-        let inst_id = runner.app.project().instruments[0].id;
-        runner.app.open_instrument(inst_id).unwrap();
+        let rack_id = runner.app.project().voice_racks().next().unwrap().id;
+        runner
+            .app
+            .open_rack(cadence_core::mixer::RackRef::Rack(rack_id))
+            .unwrap();
         runner.app.press_keys(["A"]).unwrap();
         assert!(runner.app.has_pending_or_active_audition());
         assert_eq!(runner.evaluate_audio_activity(&silent), (true, false));
@@ -1789,8 +1792,8 @@ mod tests {
         let rack_tile = frame
             .decks
             .iter()
-            .find(|d| d.kind == DeckKind::Instrument)
-            .expect("Instrument tile in Compose layout")
+            .find(|d| d.kind == DeckKind::Rack)
+            .expect("Rack tile in Compose layout")
             .id;
         let rack_hdr = dl
             .hits()

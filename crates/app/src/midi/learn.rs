@@ -53,14 +53,14 @@ impl App {
             return None;
         }
         if self.deck_focused() {
-            if let Detail::Instrument(inst_id) = self.detail {
-                if self.rack_ui.tab == RackTab::Patchbay {
-                    if let (Some(zone), Some(cable)) = (
-                        self.active_rack_zone(inst_id),
-                        self.rack_ui.patchbay_cable_id,
-                    ) {
+            if let Detail::Rack(RackRef::Rack(rack_id)) = self.detail {
+                let ui = self.rack_ui_for(rack_id);
+                if ui.tab == RackTab::Patchbay {
+                    if let (Some(zone), Some(cable)) =
+                        (self.active_rack_zone(rack_id), ui.patchbay_cable_id)
+                    {
                         let address = ParamAddress::Cable {
-                            instrument: inst_id,
+                            rack: rack_id,
                             zone: zone.id,
                             cable,
                         };
@@ -126,32 +126,32 @@ impl App {
             }
         }
         if self.mixer_canvas_focused() {
-            let ch = self.selected_channel;
+            let rack = self.selected_rack();
             match self.view_state.mixer_slot {
                 MixerSlot::Pan => {
                     return Some((
                         MidiTarget::Param {
-                            address: ParamAddress::Channel {
-                                channel: ch,
-                                param: ChannelParam::Pan,
+                            address: ParamAddress::Out {
+                                rack,
+                                param: OutParam::Pan,
                             },
                         },
-                        format!("{} Pan", self.channel_name(ch)),
+                        format!("{} Pan", self.rack_name(rack)),
                     ));
                 }
                 MixerSlot::Send(idx) => {
-                    if let Some((ch_id, target)) = self.mixer_focused_send(idx) {
+                    if let Some((rack_id, target)) = self.mixer_focused_send(idx) {
                         return Some((
                             MidiTarget::Param {
                                 address: ParamAddress::Send {
-                                    channel: ChannelRef::Channel(ch_id),
+                                    rack: RackRef::Rack(rack_id),
                                     target,
                                 },
                             },
                             format!(
                                 "{} → {}",
-                                self.channel_name(ch),
-                                self.channel_name(ChannelRef::Channel(target))
+                                self.rack_name(rack),
+                                self.rack_name(RackRef::Rack(target))
                             ),
                         ));
                     }
@@ -160,16 +160,16 @@ impl App {
             }
             return Some((
                 MidiTarget::Param {
-                    address: ParamAddress::Channel {
-                        channel: ch,
-                        param: ChannelParam::Gain,
+                    address: ParamAddress::Out {
+                        rack,
+                        param: OutParam::Gain,
                     },
                 },
-                format!("{} Gain", self.channel_name(ch)),
+                format!("{} Gain", self.rack_name(rack)),
             ));
         }
         if self.sample_deck_focused() {
-            if let Some((instrument, zone, module)) = self
+            if let Some((rack, zone, module)) = self
                 .focused_sample_target()
                 .or_else(|| self.resolve_sample_deck_target())
             {
@@ -181,7 +181,7 @@ impl App {
                     cadence_core::rack::ModuleParam::SampleStart
                 };
                 let address = ParamAddress::Module {
-                    instrument,
+                    rack,
                     zone,
                     module,
                     param,
@@ -210,31 +210,32 @@ impl App {
                 }
             }
         }
-        // Fallback: learn active Rack's first pinned control, first Filter cutoff, or Rack Cutoff.
-        if let Some(id) = self.selected_instrument {
-            if let Some(inst) = self.instrument(id) {
-                if let Some(pin) = inst
-                    .rack
-                    .panel_pins
-                    .iter()
-                    .find(|p| inst.rack.supports_automatable_param(p.target))
-                {
+        // Fallback: learn active Voice Rack's first pinned control, first Filter cutoff, or Rack Cutoff.
+        if let Some(id) = self.selected_voice_rack_id() {
+            if let Some(rack_obj) = self.rack(id) {
+                if let Some(voice) = rack_obj.voice.as_ref() {
+                    if let Some(pin) = voice
+                        .panel_pins
+                        .iter()
+                        .find(|p| voice.supports_automatable_param(p.target))
+                    {
+                        return Some((
+                            MidiTarget::Param {
+                                address: ParamAddress::from_voice(id, pin.target),
+                            },
+                            format!("{} · {}", rack_obj.name, pin.display_label()),
+                        ));
+                    }
                     return Some((
                         MidiTarget::Param {
-                            address: ParamAddress::from_instrument(id, pin.target),
+                            address: ParamAddress::Rack {
+                                rack: id,
+                                param: RackParam::Cutoff,
+                            },
                         },
-                        format!("{} · {}", inst.name, pin.display_label()),
+                        format!("{} · Cutoff", rack_obj.name),
                     ));
                 }
-                return Some((
-                    MidiTarget::Param {
-                        address: ParamAddress::Rack {
-                            instrument: id,
-                            param: RackParam::Cutoff,
-                        },
-                    },
-                    format!("{} · Cutoff", inst.name),
-                ));
             }
         }
         None

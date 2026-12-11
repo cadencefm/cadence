@@ -920,7 +920,7 @@ mod tests {
                 theme.accent.modulation
             );
             assert_eq!(
-                target_kind_color(MacroTargetKind::Channel, &theme),
+                target_kind_color(MacroTargetKind::Out, &theme),
                 theme.accent.playhead
             );
             assert_eq!(

@@ -1020,20 +1020,16 @@ mod tests {
         let mut proj = Project::empty();
         proj.title = "Bank Test".into();
         proj.bars = section_count.max(4) * 2;
-        proj.mixer
-            .channels
-            .push(Channel::new(50, ChannelKind::Audio, "Main"));
-        proj.instruments.push(InstrumentInstance {
-            id: 51,
-            name: "Synth".into(),
-            rack: RackPatch::default_synth(),
-            channel: 50,
-        });
+        proj.racks.push(cadence_core::mixer::Rack::voice(
+            51,
+            "Synth",
+            RackPatch::default_synth(),
+        ));
         for i in 0..lane_count {
             proj.lanes.push(cadence_core::material::Lane {
                 id: 100 + i as Id,
                 name: format!("Lane {}", i + 1),
-                instrument: 51,
+                rack: 51,
                 voice: cadence_core::material::VoiceSlots::default(),
                 launch: Vec::new(),
                 placements: Vec::new(),

@@ -1,5 +1,5 @@
 {"label": "Play from song bar three", "keys": ["t", "g", "3", "Enter", "Space"], "expect": {"revision": 0, "dirty": false, "playing": true}}
-{"label": "Independent instrument-dry and final-output scopes", "action": {"op": "select_instrument", "instrument": 4}, "keys": ["3"]}
+{"label": "Independent rack-dry and final-output scopes", "action": {"op": "select_rack", "rack": {"kind": "rack", "id": 4}}, "keys": ["3"]}
 {"label": "Hide the larger output scope; compact levels remain", "keys": ["g", "e", "5"], "expect": {"revision": 0}}
 {"label": "Restore the global output scope", "keys": ["g", "e", "5"]}
 {"label": "Home stops and returns to Song start", "keys": ["Home"], "expect": {"revision": 0, "dirty": false}}

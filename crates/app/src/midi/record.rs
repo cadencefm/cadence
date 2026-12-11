@@ -195,22 +195,22 @@ impl App {
         let norm = norm.clamp(0.0, 1.0);
         let (native, short_name, mut val_str) =
             self.resolve_param_normalized_display(address, norm)?;
-        let is_channel_gain = matches!(
+        let is_out_gain = matches!(
             address,
-            ParamAddress::Channel {
-                param: ChannelParam::Gain,
+            ParamAddress::Out {
+                param: OutParam::Gain,
                 ..
             }
         );
-        if is_channel_gain {
+        if is_out_gain {
             val_str = format!("{:.0}%", norm * 100.0);
         }
 
-        // Direct `Channel { Gain }` modulations multiply with the channel's base fader
-        // (`ChannelGainScale`), so preserve the user's mix trim instead of clobbering `strip.gain`.
+        // Direct `Out { Gain }` modulations multiply with the rack's base fader
+        // (`OutGainScale`), so preserve the user's mix trim instead of clobbering `out.gain`.
         let (node_id, step, edits) =
             self.build_lazy_cc_record_edits(address, &format!("{short_name} CC"), norm, |_| {
-                if is_channel_gain {
+                if is_out_gain {
                     None
                 } else {
                     Some(Edit::SetParam {

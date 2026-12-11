@@ -1,16 +1,16 @@
 //! Project structural validation, node type/period signature checks, and dependency queries.
 
 use super::{
-    ArpMode, ConductorSlots, ContextMode, Id, InstrumentInstance, Item, Lane, LiveFlags, NodeBody,
-    NodeType, PhaseMode, Project, TransformOp, ValueUnit, VoiceSlots, ARP_RATE, CHANCE_PROBABILITY,
-    DEGREE_OFFSET, EVERY_INTERVAL, MAX_BARS, MAX_DEPTH, MAX_DERIVED_OFFSET, MAX_GLOBAL_MODULATIONS,
-    MAX_INSTRUMENTS, MAX_LANES, MAX_LITERAL_STEPS, MAX_NODES, MAX_PLACEMENTS, MAX_PROJECT_MACROS,
-    MAX_SECTIONS, MAX_SECTION_INSTANCES, MAX_STEPS_PER_BAR, RATCHET_COUNT, SHIFT_STEPS,
-    SWING_AMOUNT, TIME_SCALE_FACTOR, TRANSPOSE_SEMITONES, VELOCITY_SCALE, VERSION,
+    ArpMode, ConductorSlots, ContextMode, Id, Item, Lane, LiveFlags, NodeBody, NodeType, PhaseMode,
+    Project, TransformOp, ValueUnit, VoiceSlots, ARP_RATE, CHANCE_PROBABILITY, DEGREE_OFFSET,
+    EVERY_INTERVAL, MAX_BARS, MAX_DEPTH, MAX_DERIVED_OFFSET, MAX_GLOBAL_MODULATIONS, MAX_LANES,
+    MAX_LITERAL_STEPS, MAX_NODES, MAX_PLACEMENTS, MAX_PROJECT_MACROS, MAX_SECTIONS,
+    MAX_SECTION_INSTANCES, MAX_STEPS_PER_BAR, RATCHET_COUNT, SHIFT_STEPS, SWING_AMOUNT,
+    TIME_SCALE_FACTOR, TRANSPOSE_SEMITONES, VELOCITY_SCALE, VERSION,
 };
-use crate::mixer::{ChannelKind, ChannelParam, ChannelRef, EffectKind};
+use crate::mixer::{validate_rack_graph, EffectKind, OutParam, Rack, RackRef, RackRole, MAX_RACKS};
 use crate::music::{self, StepChange, StepCondition};
-use crate::params::{InstrumentParam, ParamAddress, ValueMode};
+use crate::params::{ParamAddress, ValueMode};
 use anyhow::{ensure, Context, Result};
 use std::collections::{HashMap, HashSet};
 
@@ -19,36 +19,32 @@ const MAX_NAME_LEN: usize = 120;
 
 impl Project {
     /// Validate that `address` names an existing entity and an automatable parameter
-    /// across all Sound (`Rack`, `Zone`, `Module`, `Cable`, `Channel`, `Send`, `Effect`),
+    /// across all Sound (`Rack`, `Zone`, `Module`, `Cable`, `Out`, `Send`, `Effect`),
     /// Score (`Node`, `Lane`, `Song`, `Section`), and `Macro` addresses.
     pub fn validate_address(&self, address: ParamAddress) -> Result<()> {
-        if let Some((instrument, param)) = address.as_instrument() {
-            let inst = self
-                .instrument(instrument)
-                .context("Target instrument is missing")?;
-            return valid_instrument_parameter(inst, param);
+        if let Some((rack_id, param)) = address.as_voice() {
+            let rack = self
+                .voice_rack(rack_id)
+                .context("Target voice rack is missing")?;
+            return rack.validate_voice_param(param);
         }
         match address {
-            ParamAddress::Channel { channel, .. } => {
-                ensure!(
-                    matches!(channel, ChannelRef::Master)
-                        || matches!(channel, ChannelRef::Channel(id) if self.channel(id).is_some()),
-                    "Target channel is missing"
-                );
+            ParamAddress::Out { rack, .. } => {
+                ensure!(self.rack_ref(rack).is_some(), "Target rack is missing");
             }
-            ParamAddress::Send { channel, target } => {
+            ParamAddress::Send { rack, target } => {
                 ensure!(
                     matches!(
-                        channel,
-                        ChannelRef::Channel(id)
-                            if self.channel(id).is_some_and(|c| c.kind != ChannelKind::Return)
+                        rack,
+                        RackRef::Rack(id)
+                            if self.rack(id).is_some_and(|r| r.role.can_send())
                     ),
-                    "Send source channel must be an existing Audio or Group channel"
+                    "Send source rack must be an existing Voice or Bus Rack"
                 );
                 ensure!(
-                    self.channel(target)
-                        .is_some_and(|c| c.kind == ChannelKind::Return),
-                    "Send target must be an existing Return channel"
+                    self.rack(target)
+                        .is_some_and(|r| r.role == RackRole::Return),
+                    "Send target must be an existing Return Rack"
                 );
             }
             ParamAddress::Effect { device, param } => {
@@ -124,17 +120,14 @@ impl Project {
                 );
             }
             ParamAddress::Module { param, .. } => param.validate_native(value)?,
-            ParamAddress::Cable {
-                instrument,
-                zone,
-                cable,
-            } => {
-                let inst = self
-                    .instrument(instrument)
-                    .context("Cable instrument is missing")?;
-                let z = inst
-                    .rack
-                    .zone(zone)
+            ParamAddress::Cable { rack, zone, cable } => {
+                let r = self
+                    .voice_rack(rack)
+                    .context("Cable voice rack is missing")?;
+                let z = r
+                    .voice
+                    .as_ref()
+                    .and_then(|v| v.zone(zone))
                     .with_context(|| format!("Zone z{zone} does not exist"))?;
                 let c = z
                     .cable(cable)
@@ -150,15 +143,15 @@ impl Project {
                     "Cable c{cable} amount must be finite and within {lo}..={hi}"
                 );
             }
-            ParamAddress::Channel { param, .. } => match param {
-                ChannelParam::Gain => ensure!(
+            ParamAddress::Out { param, .. } => match param {
+                OutParam::Gain => ensure!(
                     value.is_finite() && (0.0..=crate::dsp::MAX_CHANNEL_GAIN).contains(&value),
-                    "Channel gain must be finite and within 0..={}",
+                    "Out gain must be finite and within 0..={}",
                     crate::dsp::MAX_CHANNEL_GAIN
                 ),
-                ChannelParam::Pan => ensure!(
+                OutParam::Pan => ensure!(
                     value.is_finite() && (-1.0..=1.0).contains(&value),
-                    "Channel pan must be finite and within -1..=1"
+                    "Out pan must be finite and within -1..=1"
                 ),
             },
             ParamAddress::Send { .. } => ensure!(
@@ -299,14 +292,14 @@ impl Project {
         (period > 0 && i64::try_from(period).is_ok()).then_some(period)
     }
 
-    /// True when `lane` names `instrument`.
-    pub fn lane_plays(&self, lane: &Lane, instrument: Id) -> bool {
-        lane.instrument == instrument
+    /// True when `lane` names `rack`.
+    pub fn lane_plays(&self, lane: &Lane, rack: Id) -> bool {
+        lane.rack == rack
     }
 
-    /// True when two lanes share the same instrument.
-    pub fn lanes_share_an_instrument(&self, a: &Lane, b: &Lane) -> bool {
-        a.instrument == b.instrument
+    /// True when two lanes share the same Voice Rack.
+    pub fn lanes_share_a_rack(&self, a: &Lane, b: &Lane) -> bool {
+        a.rack == b.rack
     }
 
     /// True when at least one entity points at `node_id`.
@@ -321,10 +314,10 @@ impl Project {
                 "Live flag references missing lane {id}"
             );
         }
-        for &id in flags.muted_channels.iter().chain(&flags.solo_channels) {
+        for &id in flags.muted_racks.iter().chain(&flags.solo_racks) {
             ensure!(
-                self.channel(id).is_some(),
-                "Live flag references missing channel {id}"
+                self.rack(id).is_some(),
+                "Live flag references missing rack {id}"
             );
         }
         Ok(())
@@ -333,10 +326,8 @@ impl Project {
     pub fn prune_flags(&self, flags: &mut LiveFlags) {
         flags.muted_lanes.retain(|id| self.lane(*id).is_some());
         flags.solo_lanes.retain(|id| self.lane(*id).is_some());
-        flags
-            .muted_channels
-            .retain(|id| self.channel(*id).is_some());
-        flags.solo_channels.retain(|id| self.channel(*id).is_some());
+        flags.muted_racks.retain(|id| self.rack(*id).is_some());
+        flags.solo_racks.retain(|id| self.rack(*id).is_some());
     }
 
     pub(super) fn signature(
@@ -632,7 +623,7 @@ impl Project {
         }
         ensure!(
             self.nodes.len() <= MAX_NODES
-                && self.instruments.len() <= MAX_INSTRUMENTS
+                && self.racks.len() <= MAX_RACKS
                 && self.lanes.len() <= MAX_LANES
                 && self.sections.len() <= MAX_SECTIONS,
             "Authoring object count exceeds workspace bounds"
@@ -651,10 +642,7 @@ impl Project {
                 }
             }
         }
-        unique(
-            self.instruments.iter().map(|p| (p.id, p.name.as_str())),
-            "instrument",
-        )?;
+        unique(self.racks.iter().map(|r| (r.id, r.name.as_str())), "rack")?;
         unique(self.lanes.iter().map(|p| (p.id, p.name.as_str())), "lane")?;
         unique(
             self.sections.iter().map(|p| (p.id, p.name.as_str())),
@@ -769,28 +757,20 @@ impl Project {
                 .with_context(|| format!("Node '{}'", node.display_name()))?;
         }
 
-        // Validate instruments.
-        for instrument in &self.instruments {
-            instrument
-                .rack
-                .validate()
-                .with_context(|| format!("Instrument {}", instrument.name))?;
-            for (_, zone, _, smp) in instrument.rack.sampler_modules() {
-                if let Some(path) = &smp.path {
-                    ensure!(
-                        !std::path::Path::new(path).is_absolute(),
-                        "Instrument {} zone {} sample path must be project-relative or a catalog label, not absolute ({path})",
-                        instrument.name,
-                        zone.name
-                    );
+        // Validate Voice Rack sample paths (full Sound Rack topology validated below).
+        for rack in &self.racks {
+            if let Some(voice) = &rack.voice {
+                for (_, zone, _, smp) in voice.sampler_modules() {
+                    if let Some(path) = &smp.path {
+                        ensure!(
+                            !std::path::Path::new(path).is_absolute(),
+                            "Rack {} zone {} sample path must be project-relative or a catalog label, not absolute ({path})",
+                            rack.name,
+                            zone.name
+                        );
+                    }
                 }
             }
-            ensure!(
-                self.channel(instrument.channel)
-                    .is_some_and(|c| c.kind == ChannelKind::Audio),
-                "Instrument {} must output to an existing Audio channel",
-                instrument.name
-            );
         }
 
         // Validate section instance spans & uniqueness first so placements can validate `ContextMode::Instance`.
@@ -828,8 +808,8 @@ impl Project {
         let mut placement_ids = HashSet::new();
         for lane in &self.lanes {
             ensure!(
-                self.instrument(lane.instrument).is_some(),
-                "Lane '{}' references a missing instrument",
+                self.voice_rack(lane.rack).is_some(),
+                "Lane '{}' must target an existing Voice Rack",
                 lane.name
             );
             validate_voice_slots(&lane.voice).with_context(|| format!("Lane '{}'", lane.name))?;
@@ -981,7 +961,7 @@ impl Project {
         }
 
         // Validate filter envelope trigger nodes.
-        for dev in self.all_inserts() {
+        for dev in self.all_effects() {
             if let EffectKind::Filter(patch) = dev.kind {
                 if let Some(node_id) = patch.env_node_id {
                     let ntype = self
@@ -996,9 +976,8 @@ impl Project {
         }
 
         self.validate_live_setup()?;
-        let mixer =
-            self.performance_mixer_with_grooves(&LiveFlags::default(), std::sync::Arc::from([]));
-        mixer.validate(self.arrangement_steps() as u32)?;
+        let rack_refs: Vec<&Rack> = self.racks.iter().collect();
+        validate_rack_graph(&self.master, &rack_refs, &self.ducks)?;
         Ok(())
     }
 
@@ -1278,23 +1257,6 @@ fn valid_value(unit: ValueUnit, value: f32) -> Result<()> {
         ),
     };
     Ok(())
-}
-
-impl InstrumentInstance {
-    /// Validate that `target` is supported and automatable on this instrument.
-    pub fn validate_parameter(&self, target: InstrumentParam) -> Result<()> {
-        valid_instrument_parameter(self, target)
-    }
-}
-
-fn valid_instrument_parameter(
-    instrument: &InstrumentInstance,
-    target: InstrumentParam,
-) -> Result<()> {
-    instrument
-        .rack
-        .validate_automatable_param(target)
-        .with_context(|| format!("Instrument {}", instrument.name))
 }
 
 /// Exceptions address single steps of the placement that carries them.

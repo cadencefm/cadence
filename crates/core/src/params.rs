@@ -7,7 +7,7 @@ use crate::material::{
     ARP_RATE, CHANCE_PROBABILITY, DEGREE_OFFSET, RATCHET_COUNT, SHIFT_STEPS, SWING_AMOUNT,
     TEMPO_BPM, TRANSPOSE_SEMITONES, VELOCITY_SCALE,
 };
-use crate::mixer::{ChannelParam, ChannelRef, EffectParam};
+use crate::mixer::{EffectParam, OutParam, RackRef};
 use crate::music::{note_name, parse_root_midi, MAX_GATE_STEPS, MIN_GATE_STEPS};
 pub use crate::rack::{ModuleParam, RackParam, RackPatch, ZoneParam};
 use crate::rack::{RackModule, RackZone};
@@ -1181,31 +1181,31 @@ pub(crate) fn parse_midi_or_note(raw: &str) -> Result<f32> {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ParamAddress {
     Rack {
-        instrument: u64,
+        rack: u64,
         param: RackParam,
     },
     Zone {
-        instrument: u64,
+        rack: u64,
         zone: u16,
         param: ZoneParam,
     },
     Module {
-        instrument: u64,
+        rack: u64,
         zone: u16,
         module: u16,
         param: ModuleParam,
     },
     Cable {
-        instrument: u64,
+        rack: u64,
         zone: u16,
         cable: u16,
     },
-    Channel {
-        channel: ChannelRef,
-        param: ChannelParam,
+    Out {
+        rack: RackRef,
+        param: OutParam,
     },
     Send {
-        channel: ChannelRef,
+        rack: RackRef,
         target: u64,
     },
     Effect {
@@ -1238,60 +1238,46 @@ pub enum ParamAddress {
 
 impl ParamAddress {
     #[inline]
-    pub fn from_instrument(instrument: u64, param: InstrumentParam) -> Self {
+    pub fn from_voice(rack: u64, param: InstrumentParam) -> Self {
         match param {
-            InstrumentParam::Rack { param } => Self::Rack { instrument, param },
-            InstrumentParam::Zone { zone, param } => Self::Zone {
-                instrument,
-                zone,
-                param,
-            },
+            InstrumentParam::Rack { param } => Self::Rack { rack, param },
+            InstrumentParam::Zone { zone, param } => Self::Zone { rack, zone, param },
             InstrumentParam::Module {
                 zone,
                 module,
                 param,
             } => Self::Module {
-                instrument,
+                rack,
                 zone,
                 module,
                 param,
             },
-            InstrumentParam::Cable { zone, cable } => Self::Cable {
-                instrument,
-                zone,
-                cable,
-            },
+            InstrumentParam::Cable { zone, cable } => Self::Cable { rack, zone, cable },
         }
     }
 
     #[inline]
-    pub fn as_instrument(self) -> Option<(u64, InstrumentParam)> {
+    pub fn as_voice(self) -> Option<(u64, InstrumentParam)> {
         match self {
-            Self::Rack { instrument, param } => Some((instrument, InstrumentParam::Rack { param })),
-            Self::Zone {
-                instrument,
-                zone,
-                param,
-            } => Some((instrument, InstrumentParam::Zone { zone, param })),
+            Self::Rack { rack, param } => Some((rack, InstrumentParam::Rack { param })),
+            Self::Zone { rack, zone, param } => Some((rack, InstrumentParam::Zone { zone, param })),
             Self::Module {
-                instrument,
+                rack,
                 zone,
                 module,
                 param,
             } => Some((
-                instrument,
+                rack,
                 InstrumentParam::Module {
                     zone,
                     module,
                     param,
                 },
             )),
-            Self::Cable {
-                instrument,
-                zone,
-                cable,
-            } => Some((instrument, InstrumentParam::Cable { zone, cable })),
-            Self::Channel { .. }
+            Self::Cable { rack, zone, cable } => {
+                Some((rack, InstrumentParam::Cable { zone, cable }))
+            }
+            Self::Out { .. }
             | Self::Send { .. }
             | Self::Effect { .. }
             | Self::Macro { .. }
@@ -1316,7 +1302,7 @@ impl ParamAddress {
                     AddressClass::Structural
                 }
             }
-            Self::Channel { .. } | Self::Send { .. } | Self::Effect { .. } | Self::Macro { .. } => {
+            Self::Out { .. } | Self::Send { .. } | Self::Effect { .. } | Self::Macro { .. } => {
                 AddressClass::Sound
             }
             Self::Node { .. }
@@ -1327,15 +1313,15 @@ impl ParamAddress {
         }
     }
 
-    /// True for `ParamAddress::Channel { param: ChannelParam::Gain, .. }`.
-    /// Direct modulations targeting channel gain multiply with the fader and duck
-    /// (`MixerParamTarget::ChannelGainScale`) rather than replacing the fader trim.
+    /// True for `ParamAddress::Out { param: OutParam::Gain, .. }`.
+    /// Direct modulations targeting Out gain multiply with the fader and duck
+    /// (`CompiledMixerTarget::OutGainScale`) rather than replacing the fader trim.
     #[inline]
-    pub fn is_channel_gain(self) -> bool {
+    pub fn is_out_gain(self) -> bool {
         matches!(
             self,
-            Self::Channel {
-                param: ChannelParam::Gain,
+            Self::Out {
+                param: OutParam::Gain,
                 ..
             }
         )
@@ -1343,7 +1329,7 @@ impl ParamAddress {
 
     /// Whether this parameter can be modulated, bound to Macros, or recorded via MIDI CC/Learn.
     pub fn is_automatable(self) -> bool {
-        match self.as_instrument() {
+        match self.as_voice() {
             Some((_, p)) => p.is_automatable(),
             None => true,
         }
@@ -1356,7 +1342,7 @@ impl ParamAddress {
             Self::Zone { param, .. } => param.label(),
             Self::Module { param, .. } => param.label(),
             Self::Cable { .. } => "Cable Amount",
-            Self::Channel { param, .. } => param.label(),
+            Self::Out { param, .. } => param.label(),
             Self::Send { .. } => "Send",
             Self::Effect { param, .. } => param.label(),
             Self::Macro { .. } => "Macro",
@@ -1373,7 +1359,7 @@ impl ParamAddress {
             Self::Zone { param, .. } => param.is_discrete(),
             Self::Module { param, .. } => param.is_discrete(),
             Self::Cable { .. }
-            | Self::Channel { .. }
+            | Self::Out { .. }
             | Self::Send { .. }
             | Self::Macro { .. }
             | Self::Song { .. }
@@ -1398,7 +1384,7 @@ impl ParamAddress {
             Self::Zone { param, .. } => is_sym(param.range()),
             Self::Module { param, .. } => !param.is_frame_based() && is_sym(param.range()),
             Self::Cable { .. } => true,
-            Self::Channel { param, .. } => matches!(param, ChannelParam::Pan),
+            Self::Out { param, .. } => matches!(param, OutParam::Pan),
             Self::Send { .. } | Self::Macro { .. } => false,
             Self::Effect { param, .. } => !param.is_discrete() && is_sym(param.range()),
             Self::Node { param, .. } => is_sym(param.bounds()),
@@ -1778,14 +1764,14 @@ mod tests {
         );
 
         // 3. ParamAddress roundtrip & automatability parity.
-        let addr = ParamAddress::from_instrument(7, InstrumentParam::Cable { zone: 1, cable: 5 });
+        let addr = ParamAddress::from_voice(7, InstrumentParam::Cable { zone: 1, cable: 5 });
         assert_eq!(
-            addr.as_instrument(),
+            addr.as_voice(),
             Some((7, InstrumentParam::Cable { zone: 1, cable: 5 }))
         );
         assert!(addr.is_automatable());
         assert!(!ParamAddress::Zone {
-            instrument: 7,
+            rack: 7,
             zone: 1,
             param: ZoneParam::VoiceMode,
         }
@@ -1890,8 +1876,8 @@ mod tests {
         assert_choice_contract::<NodeParam>();
         assert_choice_contract::<VoiceSlotParam>();
         assert_choice_contract::<ConductorSlotParam>();
-        assert_choice_contract::<crate::mixer::ChannelKind>();
-        assert_choice_contract::<crate::mixer::ChannelParam>();
+        assert_choice_contract::<crate::mixer::RackRole>();
+        assert_choice_contract::<crate::mixer::OutParam>();
         assert_choice_contract::<crate::mixer::DelayMode>();
         assert_choice_contract::<crate::mixer::DriveMode>();
         assert_choice_contract::<crate::mixer::EffectKindTag>();
@@ -2013,23 +1999,23 @@ mod tests {
         );
         assert_eq!(
             ParamAddress::Zone {
-                instrument: 1,
+                rack: 1,
                 zone: 1,
                 param: ZoneParam::VoiceMode,
             }
             .static_class(),
             AddressClass::Structural
         );
-        let ch_gain = ParamAddress::Channel {
-            channel: ChannelRef::Master,
-            param: ChannelParam::Gain,
+        let out_gain = ParamAddress::Out {
+            rack: RackRef::Master,
+            param: OutParam::Gain,
         };
-        assert!(ch_gain.is_channel_gain());
-        assert!(!ParamAddress::Channel {
-            channel: ChannelRef::Master,
-            param: ChannelParam::Pan,
+        assert!(out_gain.is_out_gain());
+        assert!(!ParamAddress::Out {
+            rack: RackRef::Master,
+            param: OutParam::Pan,
         }
-        .is_channel_gain());
+        .is_out_gain());
     }
 
     #[test]

@@ -256,8 +256,8 @@ pub(super) fn peek_file_preview(io: &dyn HostIo, path: &Path, kind: FileEntryKin
                     proj.get("bpm").and_then(|v| v.as_f64()),
                     proj.get("bars").and_then(|v| v.as_u64()),
                 ) {
-                    let insts = proj
-                        .get("instruments")
+                    let racks = proj
+                        .get("racks")
                         .and_then(|v| v.as_array())
                         .map_or(0, Vec::len);
                     let nodes = proj
@@ -265,7 +265,8 @@ pub(super) fn peek_file_preview(io: &dyn HostIo, path: &Path, kind: FileEntryKin
                         .and_then(|v| v.as_array())
                         .map_or(0, Vec::len);
                     return format!(
-                        "Cadence Project · \"{title}\" · {bars} bars @ {bpm:.1} BPM · {insts} inst · {nodes} node{}",
+                        "Cadence Project · \"{title}\" · {bars} bars @ {bpm:.1} BPM · {racks} rack{} · {nodes} node{}",
+                        if racks == 1 { "" } else { "s" },
                         if nodes == 1 { "" } else { "s" }
                     );
                 }

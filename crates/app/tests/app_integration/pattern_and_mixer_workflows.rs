@@ -13,7 +13,7 @@ use cadence_core::material::{
     ArpMode, Boundary, Edit, EditTiming, Node, NodeBody, NodeType, NodeValue, PhaseMode, Project,
     TransformOp, ValuePoint, ValueUnit, VoiceSlots,
 };
-use cadence_core::mixer::{ChannelKind, ChannelRef, EffectParam};
+use cadence_core::mixer::{EffectParam, Rack, RackRef, RackRole};
 use cadence_core::music::{ChordTone, NoteEvent, Pitch};
 use cadence_core::params::{ParamAddress, ValueMode};
 use cadence_core::rack::RackTemplate;
@@ -1236,26 +1236,25 @@ fn rhythm_and_values_clipboard_span_paste_unit_guard_and_value_mode() {
 }
 
 #[test]
-fn mixer_workflows_channel_effect_send_duck_and_case_insensitive_delete() {
+fn mixer_workflows_rack_effect_send_duck_and_case_insensitive_delete() {
     let mut app = demo_app();
     app.press_keys(["4"]).unwrap();
 
-    // 1. Create Group & Return channels from Mixer (`c -> 4`) and Audio channel via `Ctrl+N -> c`.
+    // 1. Create Bus & Return Racks from Mixer (`c -> 4`) and a second Bus Rack via `Ctrl+N -> c`.
     app.press_keys([
         cadence_app::KeyStep::stroke("c"),
         cadence_app::KeyStep::stroke("4"),
-        cadence_app::KeyStep::text("gDrumBus"),
+        cadence_app::KeyStep::text("bDrumBus"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap();
     let group_id = app
         .project()
-        .mixer
-        .channels
+        .racks
         .iter()
-        .find(|c| c.name == "DrumBus" && c.kind == ChannelKind::Group)
-        .expect("DrumBus group created")
+        .find(|r| r.name == "DrumBus" && r.role == RackRole::Bus)
+        .expect("DrumBus bus rack created")
         .id;
     app.press_keys(["4"]).unwrap();
     app.press_keys([
@@ -1267,50 +1266,48 @@ fn mixer_workflows_channel_effect_send_duck_and_case_insensitive_delete() {
     .unwrap();
     let ret_id = app
         .project()
-        .mixer
-        .channels
+        .racks
         .iter()
-        .find(|c| c.name == "HallRet" && c.kind == ChannelKind::Return)
+        .find(|r| r.name == "HallRet" && r.role == RackRole::Return)
         .expect("HallRet return created")
         .id;
     app.press_keys(["4"]).unwrap();
     app.press_keys([
         cadence_app::KeyStep::stroke("Ctrl+n"),
-        cadence_app::KeyStep::text("cuExtraCh"),
+        cadence_app::KeyStep::text("cbExtraBus"),
         cadence_app::KeyStep::stroke("Enter"),
         cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap();
-    let extra_ch_id = app
+    let extra_rack_id = app
         .project()
-        .mixer
-        .channels
+        .racks
         .iter()
-        .find(|c| c.name == "ExtraCh" && c.kind == ChannelKind::Audio)
-        .expect("ExtraCh audio created")
+        .find(|r| r.name == "ExtraBus" && r.role == RackRole::Bus)
+        .expect("ExtraBus bus rack created")
         .id;
 
-    // 2. Rename channel via UI `r` (`WorkflowKind::RenameChannel`) and via Action::RenameChannel.
+    // 2. Rename rack via UI `r` and via Action::RenameRack.
     app.press_keys([
-        cadence_app::KeyStep::text("rPercCh"),
+        cadence_app::KeyStep::text("rPercBus"),
         cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap();
-    assert_eq!(app.channel(extra_ch_id).unwrap().name, "PercCh");
-    app.apply(Action::RenameChannel {
-        channel: extra_ch_id,
-        name: "AuxAudio".into(),
+    assert_eq!(app.rack(extra_rack_id).unwrap().name, "PercBus");
+    app.apply(Action::RenameRack {
+        rack: extra_rack_id,
+        name: "AuxBus".into(),
     })
     .unwrap();
-    assert_eq!(app.channel(extra_ch_id).unwrap().name, "AuxAudio");
+    assert_eq!(app.rack(extra_rack_id).unwrap().name, "AuxBus");
 
-    // 3. Add all 8 EffectKinds via UI `c -> 1` (`WorkflowKind::Effect`) across channels & verify Return auto-100% Mix.
-    app.apply(Action::SelectChannel {
-        channel: ChannelRef::Channel(ret_id),
+    // 3. Add all 8 EffectKinds via UI `c -> 1` (`WorkflowKind::Effect`) across racks & verify Return auto-100% Mix.
+    app.apply(Action::SelectRack {
+        rack: RackRef::Rack(ret_id),
     })
     .unwrap();
     app.press_keys(["c", "1", "r", "Enter"]).unwrap(); // Reverb on HallRet
-    let rev_id = app.channel(ret_id).unwrap().inserts[0].id;
+    let rev_id = app.rack(ret_id).unwrap().chain[0].id;
     assert!(
         (app.effect(rev_id)
             .unwrap()
@@ -1323,38 +1320,38 @@ fn mixer_workflows_channel_effect_send_duck_and_case_insensitive_delete() {
         "Return insert must initialize Mix=100%"
     );
 
-    // Add remaining 7 FX kinds across group_id (`e`/`f`/`c`/`l`) and extra_ch_id (`d`/`t`/`h`) via UI `c -> 1`.
-    app.apply(Action::SelectChannel {
-        channel: ChannelRef::Channel(group_id),
+    // Add remaining 7 FX kinds across group_id (`e`/`f`/`c`/`l`) and extra_rack_id (`d`/`t`/`h`) via UI `c -> 1`.
+    app.apply(Action::SelectRack {
+        rack: RackRef::Rack(group_id),
     })
     .unwrap();
     for key in ["e", "f", "c", "l"] {
         app.press_keys(["c", "1", key, "Enter"]).unwrap();
-        app.apply(Action::SelectChannel {
-            channel: ChannelRef::Channel(group_id),
+        app.apply(Action::SelectRack {
+            rack: RackRef::Rack(group_id),
         })
         .unwrap();
     }
-    assert_eq!(app.channel(group_id).unwrap().inserts.len(), 4);
+    assert_eq!(app.rack(group_id).unwrap().chain.len(), 4);
 
-    app.apply(Action::SelectChannel {
-        channel: ChannelRef::Channel(extra_ch_id),
+    app.apply(Action::SelectRack {
+        rack: RackRef::Rack(extra_rack_id),
     })
     .unwrap();
     for key in ["d", "t", "h"] {
         app.press_keys(["c", "1", key, "Enter"]).unwrap();
-        app.apply(Action::SelectChannel {
-            channel: ChannelRef::Channel(extra_ch_id),
+        app.apply(Action::SelectRack {
+            rack: RackRef::Rack(extra_rack_id),
         })
         .unwrap();
     }
-    assert_eq!(app.channel(extra_ch_id).unwrap().inserts.len(), 3);
+    assert_eq!(app.rack(extra_rack_id).unwrap().chain.len(), 3);
 
-    // 4. Reorder Effect within channel via Target Pie (`q -> c -> d` / `q -> c -> w`) in Detail::Channel (cursor tracks moved effect!).
+    // 4. Reorder Effect within rack via Target Pie (`q -> c -> d` / `q -> c -> w`) in Detail::Rack (cursor tracks moved effect!).
     let ids_before: Vec<u64> = app
-        .channel(extra_ch_id)
+        .rack(extra_rack_id)
         .unwrap()
-        .inserts
+        .chain
         .iter()
         .map(|d| d.id)
         .collect();
@@ -1366,15 +1363,15 @@ fn mixer_workflows_channel_effect_send_duck_and_case_insensitive_delete() {
         .unwrap();
     app.set_control_cursor(fx0_ctrl_idx);
     app.press_keys(["q", "c", "d"]).unwrap();
-    assert_eq!(app.channel(extra_ch_id).unwrap().inserts[1].id, fx0);
+    assert_eq!(app.rack(extra_rack_id).unwrap().chain[1].id, fx0);
     assert!(matches!(
         app.control_descriptors()[app.control_cursor()].target,
         ControlTarget::Effect(id) if id == fx0
     ));
     app.press_keys(["q", "c", "w"]).unwrap();
-    assert_eq!(app.channel(extra_ch_id).unwrap().inserts[0].id, fx0);
+    assert_eq!(app.rack(extra_rack_id).unwrap().chain[0].id, fx0);
 
-    // 5. Move Effect across channels via Target Pie (`q -> c -> r`) AND via `Detail::Effect` `EffectChannel`!
+    // 5. Move Effect across racks via Target Pie (`q -> c -> r`) AND via `Detail::Effect` `EffectRack`!
     app.press_keys([
         cadence_app::KeyStep::stroke("q"),
         cadence_app::KeyStep::stroke("c"),
@@ -1386,32 +1383,26 @@ fn mixer_workflows_channel_effect_send_duck_and_case_insensitive_delete() {
         cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap();
-    assert!(app
-        .project()
-        .mixer
-        .master
-        .inserts
-        .iter()
-        .any(|d| d.id == fx0));
+    assert!(app.project().master.chain.iter().any(|d| d.id == fx0));
     assert!(!app
-        .channel(extra_ch_id)
+        .rack(extra_rack_id)
         .unwrap()
-        .inserts
+        .chain
         .iter()
         .any(|d| d.id == fx0));
 
-    // Open Detail::Effect(fx0) and cycle `ControlTarget::EffectChannel` directly via modeless nudge + delete via `Shift+X`.
+    // Open Detail::Effect(fx0) and cycle `ControlTarget::EffectRack` directly via modeless nudge + delete via `Shift+X`.
     app.open_effect(fx0).unwrap();
     assert_eq!(app.detail(), Detail::Effect(fx0));
-    let ch_ctrl = app
+    let rack_ctrl = app
         .control_descriptors()
         .iter()
-        .position(|c| matches!(c.target, ControlTarget::EffectChannel(id) if id == fx0))
-        .expect("EffectChannel control in Detail::Effect");
-    app.set_control_cursor(ch_ctrl);
+        .position(|c| matches!(c.target, ControlTarget::EffectRack(id) if id == fx0))
+        .expect("EffectRack control in Detail::Effect");
+    app.set_control_cursor(rack_ctrl);
     let owner_before = app.effect(fx0).unwrap().0;
     app.apply_pointer_op(PointerOp::NudgeControlRow {
-        row: ch_ctrl,
+        row: rack_ctrl,
         delta: 1,
     })
     .unwrap();
@@ -1448,9 +1439,9 @@ fn mixer_workflows_channel_effect_send_duck_and_case_insensitive_delete() {
         .iter()
         .any(|m| m.name == "FxDriveMod"));
 
-    // 6. On Detail::Channel, `w` toggles channel mute while `c` opens the Mixer Add picker (`2` -> Send) + delete Send via `x` (even when modulated!).
-    app.apply(Action::SelectChannel {
-        channel: ChannelRef::Channel(extra_ch_id),
+    // 6. On Detail::Rack, `w` toggles rack mute while `c` opens the Mixer Add picker (`2` -> Send) + delete Send via `x` (even when modulated!).
+    app.apply(Action::SelectRack {
+        rack: RackRef::Rack(extra_rack_id),
     })
     .unwrap();
     app.set_control_cursor(0);
@@ -1471,15 +1462,16 @@ fn mixer_workflows_channel_effect_send_duck_and_case_insensitive_delete() {
     ])
     .unwrap();
     assert!(app
-        .channel(extra_ch_id)
+        .rack(extra_rack_id)
         .unwrap()
+        .out
         .sends
         .iter()
         .any(|s| s.target == ret_id && (s.amount - 0.45).abs() < 1e-3));
     app.apply(Action::AddModulation {
         name: "SendMod".into(),
         target: ParamAddress::Send {
-            channel: ChannelRef::Channel(extra_ch_id),
+            rack: RackRef::Rack(extra_rack_id),
             target: ret_id,
         },
         node: val_node,
@@ -1492,15 +1484,15 @@ fn mixer_workflows_channel_effect_send_duck_and_case_insensitive_delete() {
             matches!(
                 c.target,
                 ControlTarget::Param(ParamAddress::Send {
-                    channel: ChannelRef::Channel(ch),
+                    rack: RackRef::Rack(r),
                     target,
-                }) if ch == extra_ch_id && target == ret_id
+                }) if r == extra_rack_id && target == ret_id
             )
         })
-        .expect("Send control on AuxAudio");
+        .expect("Send control on AuxBus");
     app.set_control_cursor(send_ctrl);
     app.press_keys(["x"]).unwrap();
-    assert!(app.channel(extra_ch_id).unwrap().sends.is_empty());
+    assert!(app.rack(extra_rack_id).unwrap().out.sends.is_empty());
     assert!(!app
         .project()
         .modulations
@@ -1594,41 +1586,40 @@ fn mixer_workflows_channel_effect_send_duck_and_case_insensitive_delete() {
     assert!((edited_duck.depth - 0.80).abs() < 1e-3);
     assert!((edited_duck.recovery_ms - 240.0).abs() < 1e-2);
 
-    // 8. Safe Channel delete with confirmation + atomic reroute/cleanup + undo!
-    app.apply(Action::SetChannelOutput {
-        channel: extra_ch_id,
-        output: ChannelRef::Channel(group_id),
+    // 8. Safe Rack delete with confirmation + atomic reroute/cleanup + undo!
+    app.apply(Action::SetRackOutput {
+        rack: extra_rack_id,
+        output: RackRef::Rack(group_id),
     })
     .unwrap();
-    app.apply(Action::SelectChannel {
-        channel: ChannelRef::Channel(group_id),
+    app.apply(Action::SelectRack {
+        rack: RackRef::Rack(group_id),
     })
     .unwrap();
     app.press_keys(["X"]).unwrap();
     assert!(
         app.in_confirm_mode(),
-        "deleting a channel with inserts & routed child must open Confirm overlay"
+        "deleting a rack with chain effects & routed child must open Confirm overlay"
     );
     app.press_keys(["y"]).unwrap();
-    assert!(app.channel(group_id).is_none());
+    assert!(app.rack(group_id).is_none());
     assert_eq!(
-        app.channel(extra_ch_id).unwrap().output,
-        ChannelRef::Master,
-        "child channel output must be rerouted to Master atomically"
+        app.rack(extra_rack_id).unwrap().out.output,
+        RackRef::Master,
+        "child rack output must be rerouted to Master atomically"
     );
     app.press_keys(["Ctrl+z"]).unwrap();
-    assert!(app.channel(group_id).is_some());
+    assert!(app.rack(group_id).is_some());
     assert_eq!(
-        app.channel(extra_ch_id).unwrap().output,
-        ChannelRef::Channel(group_id)
+        app.rack(extra_rack_id).unwrap().out.output,
+        RackRef::Rack(group_id)
     );
 
-    // 9. Typed delete actions for Duck and Channel.
+    // 9. Typed delete actions for Duck and Rack.
     app.apply(Action::DeleteDuck { duck: duck_id }).unwrap();
     assert!(!app.project().ducks.iter().any(|d| d.id == duck_id));
-    app.apply(Action::DeleteChannel { channel: group_id })
-        .unwrap();
-    assert!(app.channel(group_id).is_none());
+    app.apply(Action::DeleteRack { rack: group_id }).unwrap();
+    assert!(app.rack(group_id).is_none());
 }
 
 #[test]
@@ -2006,62 +1997,65 @@ fn seeded_degrees_view_and_resize_nodes() {
 fn typed_mixer_actions_delete_fx_or_macro_and_update_duck() {
     let mut app = demo_app();
 
-    // 1. Typed mixer Actions: CreateChannel, RouteInstrument, MoveEffect (JSON Request), DeleteEffect, and ClearMacro.
-    app.apply(Action::CreateChannel {
+    // 1. Typed mixer Actions: CreateRack, SetRackOutput, MoveEffect (JSON Request), DeleteEffect, and ClearMacro.
+    app.apply(Action::CreateRack {
         name: "SubBus".into(),
-        kind: ChannelKind::Group,
+        role: RackRole::Bus,
+        sound: None,
     })
     .unwrap();
-    app.apply(Action::CreateChannel {
-        name: "AltAudio".into(),
-        kind: ChannelKind::Audio,
+    app.apply(Action::CreateRack {
+        name: "AltBus".into(),
+        role: RackRole::Bus,
+        sound: None,
     })
     .unwrap();
     let bus_id = app
         .project()
-        .mixer
-        .channels
+        .racks
         .iter()
-        .find(|c| c.name == "SubBus")
+        .find(|r| r.name == "SubBus")
         .unwrap()
         .id;
-    let alt_audio_id = app
+    let alt_bus_id = app
         .project()
-        .mixer
-        .channels
+        .racks
         .iter()
-        .find(|c| c.name == "AltAudio")
+        .find(|r| r.name == "AltBus")
         .unwrap()
         .id;
-    let inst_id = app.project().instruments[0].id;
-    app.apply(Action::RouteInstrument {
-        instrument: inst_id,
-        channel: alt_audio_id,
+    let voice_id = app.project().voice_racks().next().unwrap().id;
+    app.apply(Action::SetRackOutput {
+        rack: voice_id,
+        output: RackRef::Rack(alt_bus_id),
     })
     .unwrap();
-    assert_eq!(app.instrument(inst_id).unwrap().channel, alt_audio_id);
+    assert_eq!(
+        app.rack(voice_id).unwrap().out.output,
+        RackRef::Rack(alt_bus_id)
+    );
 
     app.apply(Action::AddEffect {
-        channel: ChannelRef::Master,
+        rack: RackRef::Master,
         kind: "drive".into(),
     })
     .unwrap();
-    let fx_id = app.project().mixer.master.inserts.last().unwrap().id;
+    let fx_id = app.project().master.chain.last().unwrap().id;
     let (reply, _) = app.execute_request(Request {
         id: Some("mv".into()),
         expected_revision: None,
         compact: false,
         action: Action::MoveEffect {
             device: fx_id,
-            channel: ChannelRef::Channel(bus_id),
+            rack: RackRef::Rack(bus_id),
             position: 0,
         },
     });
     assert_eq!(reply["ok"], true);
     assert!(app
-        .channel(bus_id)
+        .rack(bus_id)
         .unwrap()
-        .inserts
+        .chain
         .iter()
         .any(|d| d.id == fx_id));
 
@@ -2084,12 +2078,12 @@ fn typed_mixer_actions_delete_fx_or_macro_and_update_duck() {
 
     // 2. AddDuck + UpdateDuck edits an existing duck in-place cleanly.
     let src_lane = app.project().lanes[0].id;
-    let dst_ch = ChannelRef::Channel(app.project().mixer.channels[1].id);
+    let dst_rack = RackRef::Rack(app.project().racks[1].id);
     let ducks_before = app.project().ducks.len();
     app.apply(Action::AddDuck {
         name: "PumpA".into(),
         source_lane: src_lane,
-        target: dst_ch,
+        target: dst_rack,
         depth: 0.5,
         recovery_ms: 120.0,
     })
@@ -2120,19 +2114,28 @@ fn typed_mixer_actions_delete_fx_or_macro_and_update_duck() {
 fn clip_meter_clearing_via_c_tc_and_palette_plus_count_row_status() {
     let mut app = demo_app();
     app.press_keys(["4"]).unwrap();
-    let ch0 = app.selected_channel();
+    let r0 = app.selected_rack();
 
-    // 1. Target Pie (`q -> r -> c`) in Mixer clears focused channel's peak/clip hold.
+    // 1. Target Pie (`q -> r -> c`) in Mixer clears focused rack's peak/clip hold.
     let out = app.press_keys(["q", "r", "c"]).unwrap();
-    assert_eq!(out.last().unwrap().clear_mixer_meters, Some(Some(ch0)));
+    assert_eq!(out.last().unwrap().clear_mixer_meters, Some(Some(r0)));
 
-    // 2. Target Pie (`q -> r -> e`) opens `Detail::Channel` and `q -> r -> c` clears that channel's peak/clip hold.
+    // 2. Target Pie (`q -> r -> e`) opens `Detail::Rack` for Music Bus and `q -> r -> c` clears that rack's peak/clip hold.
+    let bus = RackRef::Rack(
+        app.project()
+            .racks
+            .iter()
+            .find(|r| r.role == RackRole::Bus)
+            .unwrap()
+            .id,
+    );
+    app.set_selected_rack(bus);
     app.press_keys(["q", "r", "e"]).unwrap();
-    assert_eq!(app.detail(), Detail::Channel(ch0));
+    assert_eq!(app.detail(), Detail::Rack(bus));
     let out_detail = app.press_keys(["q", "r", "c"]).unwrap();
     assert_eq!(
         out_detail.last().unwrap().clear_mixer_meters,
-        Some(Some(ch0))
+        Some(Some(bus))
     );
 
     // 3. Transport Pie (`t -> s -> f`) globally clears all clipped meters from any deck.
@@ -2155,15 +2158,21 @@ fn clip_meter_clearing_via_c_tc_and_palette_plus_count_row_status() {
 #[test]
 fn effect_rename_action_shortcuts_and_commands() {
     let mut app = demo_app();
-    let ch0_id = app.project().mixer.channels[0].id;
-    let ch0 = ChannelRef::Channel(ch0_id);
-    app.apply(Action::SelectChannel { channel: ch0 }).unwrap();
+    let bus_id = app
+        .project()
+        .racks
+        .iter()
+        .find(|r| r.role == RackRole::Bus)
+        .unwrap()
+        .id;
+    let bus_ref = RackRef::Rack(bus_id);
+    app.apply(Action::SelectRack { rack: bus_ref }).unwrap();
     app.apply(Action::AddEffect {
-        channel: ch0,
+        rack: bus_ref,
         kind: "eq".into(),
     })
     .unwrap();
-    let fx_id = app.channel(ch0_id).unwrap().inserts.last().unwrap().id;
+    let fx_id = app.rack(bus_id).unwrap().chain.last().unwrap().id;
     let orig_name = app.effect(fx_id).unwrap().1.name.clone();
 
     // 1. Direct Action::RenameEffect + Undo / Redo + validation.
@@ -2190,7 +2199,7 @@ fn effect_rename_action_shortcuts_and_commands() {
         })
         .is_err());
 
-    // 2. `r` in Detail::Effect opens WorkflowKind::RenameEffect.
+    // 2. `r` in Detail::Effect renames that effect.
     app.open_effect(fx_id).unwrap();
     app.press_keys([
         cadence_app::KeyStep::text("rWarm EQ"),
@@ -2200,12 +2209,12 @@ fn effect_rename_action_shortcuts_and_commands() {
     assert_eq!(app.effect(fx_id).unwrap().1.name, "Warm EQ");
 
     // 3. `r` on focused MixerSlot::Insert in Mixer (`4`) renames that effect.
-    app.apply(Action::SelectChannel { channel: ch0 }).unwrap();
+    app.apply(Action::SelectRack { rack: bus_ref }).unwrap();
     app.press_keys(["4"]).unwrap();
     let insert_idx = app
-        .channel(ch0_id)
+        .rack(bus_id)
         .unwrap()
-        .inserts
+        .chain
         .iter()
         .position(|d| d.id == fx_id)
         .unwrap();
@@ -2217,13 +2226,13 @@ fn effect_rename_action_shortcuts_and_commands() {
     .unwrap();
     assert_eq!(app.effect(fx_id).unwrap().1.name, "Punch EQ");
 
-    // 4. `r` on focused ControlTarget::Effect in Detail::Channel renames that effect.
-    app.open_channel(ch0).unwrap();
+    // 4. `r` on focused ControlTarget::Effect in Detail::Rack renames that effect.
+    app.open_rack(bus_ref).unwrap();
     let fx_row = app
         .control_descriptors()
         .iter()
         .position(|c| matches!(c.target, ControlTarget::Effect(id) if id == fx_id))
-        .expect("Effect row in Detail::Channel");
+        .expect("Effect row in Detail::Rack");
     app.set_control_cursor(fx_row);
     app.press_keys([
         cadence_app::KeyStep::text("rFinal EQ"),
@@ -2234,21 +2243,27 @@ fn effect_rename_action_shortcuts_and_commands() {
 }
 
 #[test]
-fn effect_bypass_and_move_symmetry_across_mixer_and_channel_detail() {
+fn effect_bypass_and_move_symmetry_across_mixer_and_rack_detail() {
     let mut app = demo_app();
-    let ch0_id = app.project().mixer.channels[0].id;
-    let ch0 = ChannelRef::Channel(ch0_id);
-    app.apply(Action::SelectChannel { channel: ch0 }).unwrap();
+    let bus_id = app
+        .project()
+        .racks
+        .iter()
+        .find(|r| r.role == RackRole::Bus)
+        .unwrap()
+        .id;
+    let bus_ref = RackRef::Rack(bus_id);
+    app.apply(Action::SelectRack { rack: bus_ref }).unwrap();
     app.apply(Action::AddEffect {
-        channel: ch0,
+        rack: bus_ref,
         kind: "drive".into(),
     })
     .unwrap();
-    let fx_id = app.channel(ch0_id).unwrap().inserts.last().unwrap().id;
-    let insert_idx = app.channel(ch0_id).unwrap().inserts.len() - 1;
+    let fx_id = app.rack(bus_id).unwrap().chain.last().unwrap().id;
+    let insert_idx = app.rack(bus_id).unwrap().chain.len() - 1;
 
     // 1. Mixer (`4`): `w` toggles bypass (and ignores repeat); `q -> c -> r` opens MoveEffect.
-    app.apply(Action::SelectChannel { channel: ch0 }).unwrap();
+    app.apply(Action::SelectRack { rack: bus_ref }).unwrap();
     app.press_keys(["4"]).unwrap();
     app.view_state_mut().mixer_slot = cadence_app::MixerSlot::Insert(insert_idx);
     assert!(!app.effect(fx_id).unwrap().1.bypassed);
@@ -2268,10 +2283,10 @@ fn effect_bypass_and_move_symmetry_across_mixer_and_channel_detail() {
     assert_eq!(app.mode_name(), "PICK");
     app.press_keys(["Esc"]).unwrap();
 
-    // 2. Detail::Channel: `w` toggles bypass on focused ControlTarget::Effect, `q -> c -> r` opens MoveEffect picker,
-    //    and `w` toggles channel mute on non-Effect rows!
-    app.open_channel(ch0).unwrap();
-    assert_eq!(app.detail(), Detail::Channel(ch0));
+    // 2. Detail::Rack (Bus): `w` toggles bypass on focused ControlTarget::Effect, `q -> c -> r` opens MoveEffect picker,
+    //    and `w` toggles rack mute on non-Effect rows!
+    app.open_rack(bus_ref).unwrap();
+    assert_eq!(app.detail(), Detail::Rack(bus_ref));
     let fx_row = app
         .control_descriptors()
         .iter()
@@ -2291,7 +2306,7 @@ fn effect_bypass_and_move_symmetry_across_mixer_and_channel_detail() {
         .expect("ROUTING row");
     app.set_control_cursor(routing_row);
     app.press_keys(["w"]).unwrap();
-    assert!(app.flags().channel_muted(ch0));
+    assert!(app.flags().rack_muted(bus_ref));
 }
 
 #[test]
@@ -2301,38 +2316,28 @@ fn synthetic_macro_and_mod_sends_are_focusable_learnable_and_materialize() {
     use cadence_core::midi_map::MidiTarget;
 
     let mut project = Project::demo();
-    let ch0_id = project.mixer.channels[0].id;
-    let ch0_ref = ChannelRef::Channel(ch0_id);
-    project.mixer.channels[0].sends.clear();
+    let r0_id = project.racks[0].id;
+    let r0_ref = RackRef::Rack(r0_id);
+    project.racks[0].out.sends.clear();
 
-    // Create two fresh Return channels with NO explicit ChannelSend on ch0.
+    // Create two fresh Return Racks with NO explicit RackSend on r0.
     let ret_macro_id = project.max_id() + 1;
     let ret_mod_id = project.max_id() + 2;
     project
-        .mixer
-        .channels
-        .push(cadence_core::mixer::Channel::new(
-            ret_macro_id,
-            ChannelKind::Return,
-            "MacroVerb",
-        ));
+        .racks
+        .push(Rack::return_rack(ret_macro_id, "MacroVerb"));
     project
-        .mixer
-        .channels
-        .push(cadence_core::mixer::Channel::new(
-            ret_mod_id,
-            ChannelKind::Return,
-            "ModDelay",
-        ));
+        .racks
+        .push(Rack::return_rack(ret_mod_id, "ModDelay"));
 
-    // Bind Macro 1 to ch0 -> MacroVerb (synthetic Macro-only send).
+    // Bind Macro 1 to r0 -> MacroVerb (synthetic Macro-only send).
     project.macros.push(MacroControl {
         index: 0,
         name: "VerbSend".into(),
         value: 0.4,
         bindings: vec![MacroBinding::new(
             ParamAddress::Send {
-                channel: ch0_ref,
+                rack: r0_ref,
                 target: ret_macro_id,
             },
             0.0,
@@ -2340,7 +2345,7 @@ fn synthetic_macro_and_mod_sends_are_focusable_learnable_and_materialize() {
         )],
     });
 
-    // Bind song-clock Modulation to ch0 -> ModDelay (synthetic Mod-only send).
+    // Bind song-clock Modulation to r0 -> ModDelay (synthetic Mod-only send).
     let node_id = project.max_id() + 3;
     project.nodes.push(Node::named(
         node_id,
@@ -2361,22 +2366,21 @@ fn synthetic_macro_and_mod_sends_are_focusable_learnable_and_materialize() {
         name: "ThrowMod".into(),
         node: node_id,
         target: ParamAddress::Send {
-            channel: ch0_ref,
+            rack: r0_ref,
             target: ret_mod_id,
         },
     });
 
     let mut app = App::new_in_memory(project, "synthetic-sends.json".into()).unwrap();
-    app.apply(Action::SelectChannel { channel: ch0_ref })
-        .unwrap();
+    app.apply(Action::SelectRack { rack: r0_ref }).unwrap();
     app.press_keys(["4"]).unwrap();
 
-    // 1. Both synthetic sends appear in `mixer_slots_for` (Return channel still omits Output).
-    let slots = app.mixer_slots_for(ch0_ref);
+    // 1. Both synthetic sends appear in `mixer_slots_for` (Return rack still omits Output).
+    let slots = app.mixer_slots_for(r0_ref);
     assert!(slots.contains(&cadence_app::MixerSlot::Send(0)));
     assert!(slots.contains(&cadence_app::MixerSlot::Send(1)));
     assert!(!app
-        .mixer_slots_for(ChannelRef::Channel(ret_macro_id))
+        .mixer_slots_for(RackRef::Rack(ret_macro_id))
         .contains(&cadence_app::MixerSlot::Output));
 
     // 2. Focus synthetic Mod-only send (index 1) in Mixer: MIDI-learnable!
@@ -2386,40 +2390,40 @@ fn synthetic_macro_and_mod_sends_are_focusable_learnable_and_materialize() {
         learn.0,
         MidiTarget::Param {
             address: ParamAddress::Send {
-                channel: ch0_ref,
+                rack: r0_ref,
                 target: ret_mod_id,
             },
         }
     );
 
     // 3. A curve drives the Mod-only send, so dragging it rides it with a live value:
-    //    no ChannelSend is written and the focus stays where it is. `0` resets/releases it.
+    //    no RackSend is written and the focus stays where it is. `0` resets/releases it.
     let throw = ParamAddress::Send {
-        channel: ch0_ref,
+        rack: r0_ref,
         target: ret_mod_id,
     };
     let revision = app.revision();
-    assert!(app.channel(ch0_id).unwrap().sends.is_empty());
+    assert!(app.rack(r0_id).unwrap().out.sends.is_empty());
     app.apply_pointer_op(PointerOp::SetParamNormalized {
         address: throw,
         norm: 0.51,
     })
     .unwrap();
     assert_eq!(app.live().live_value(throw), Some(0.51));
-    assert!(app.channel(ch0_id).unwrap().sends.is_empty());
+    assert!(app.rack(r0_id).unwrap().out.sends.is_empty());
     assert_eq!(app.revision(), revision);
     assert_eq!(app.view_state().mixer_slot, cadence_app::MixerSlot::Send(1));
     app.press_keys(["0"]).unwrap();
     assert_eq!(app.live().live_value(throw), None);
 
-    //    Writing that send materializes an explicit ChannelSend AND re-anchors `mixer_slot`
+    //    Writing that send materializes an explicit RackSend AND re-anchors `mixer_slot`
     //    to the newly materialized send (which moved to index 0)!
     app.apply(Action::SetParam {
         address: throw,
         value: 0.01,
     })
     .unwrap();
-    let sends = &app.channel(ch0_id).unwrap().sends;
+    let sends = &app.rack(r0_id).unwrap().out.sends;
     assert_eq!(sends.len(), 1);
     assert_eq!(sends[0].target, ret_mod_id);
     assert!((sends[0].amount - 0.01).abs() < 1e-4);
@@ -2429,21 +2433,21 @@ fn synthetic_macro_and_mod_sends_are_focusable_learnable_and_materialize() {
         "focus must follow materialized send when it shifts into explicit sends"
     );
 
-    // 4. Open Detail::Channel: synthetic Macro-only send is visible, MIDI-learnable, and materializes via Enter!
-    app.open_channel(ch0_ref).unwrap();
+    // 4. Open Detail::Rack: synthetic Macro-only send is visible, MIDI-learnable, and materializes via Enter!
+    app.open_rack(r0_ref).unwrap();
     let macro_send_addr = ParamAddress::Send {
-        channel: ch0_ref,
+        rack: r0_ref,
         target: ret_macro_id,
     };
     let send_row = app
         .control_descriptors()
         .iter()
         .position(|c| matches!(c.target, ControlTarget::Param(a) if a == macro_send_addr))
-        .expect("Macro-only synthetic send in Detail::Channel");
+        .expect("Macro-only synthetic send in Detail::Rack");
     app.set_control_cursor(send_row);
     let detail_learn = app
         .learn_target_from_focus()
-        .expect("MIDI learn target in Detail::Channel");
+        .expect("MIDI learn target in Detail::Rack");
     assert_eq!(
         detail_learn.0,
         MidiTarget::Param {
@@ -2452,8 +2456,9 @@ fn synthetic_macro_and_mod_sends_are_focusable_learnable_and_materialize() {
     );
     app.press_keys(["Enter", "3", "5", "%", "Enter"]).unwrap();
     let materialized = app
-        .channel(ch0_id)
+        .rack(r0_id)
         .unwrap()
+        .out
         .sends
         .iter()
         .find(|s| s.target == ret_macro_id)
@@ -2513,11 +2518,11 @@ fn filter_env_source_picker_includes_long_nodes_and_gs_jumps_to_node() {
         .id;
 
     app.apply(Action::AddEffect {
-        channel: ChannelRef::Master,
+        rack: RackRef::Master,
         kind: "filter".into(),
     })
     .unwrap();
-    let fx_id = app.project().mixer.master.inserts[0].id;
+    let fx_id = app.project().master.chain[0].id;
     assert_eq!(app.detail(), Detail::Effect(fx_id));
 
     let src_row = app
@@ -2564,34 +2569,33 @@ fn filter_env_source_picker_includes_long_nodes_and_gs_jumps_to_node() {
 }
 
 #[test]
-fn channel_output_picker_and_duck_exact_value_input_and_r_edit() {
+fn rack_output_picker_and_duck_exact_value_input_and_r_edit() {
     let mut app = demo_app();
-    let ch0_id = app.project().mixer.channels[0].id;
-    let ch0_ref = ChannelRef::Channel(ch0_id);
-    app.apply(Action::CreateChannel {
+    let r0_id = app.project().racks[0].id;
+    let r0_ref = RackRef::Rack(r0_id);
+    app.apply(Action::CreateRack {
         name: "SubBus".into(),
-        kind: ChannelKind::Group,
+        role: RackRole::Bus,
+        sound: None,
     })
     .unwrap();
     let bus_id = app
         .project()
-        .mixer
-        .channels
+        .racks
         .iter()
-        .find(|c| c.name == "SubBus")
+        .find(|r| r.name == "SubBus")
         .unwrap()
         .id;
 
-    // 1. `Enter` on Detail::Channel Output opens the bus route picker directly.
+    // 1. `Enter` on Detail::Rack Output opens the bus route picker directly.
     app.press_keys(["4"]).unwrap();
-    app.apply(Action::SelectChannel { channel: ch0_ref })
-        .unwrap();
-    app.open_channel(ch0_ref).unwrap();
+    app.apply(Action::SelectRack { rack: r0_ref }).unwrap();
+    app.open_rack(r0_ref).unwrap();
     let out_row = app
         .control_descriptors()
         .iter()
-        .position(|c| matches!(c.target, ControlTarget::ChannelOutput(id) if id == ch0_id))
-        .expect("ChannelOutput control");
+        .position(|c| matches!(c.target, ControlTarget::RackOutput(id) if id == r0_id))
+        .expect("RackOutput control");
     app.set_control_cursor(out_row);
     app.press_keys(["Enter"]).unwrap();
     let pv = app.picker_view().expect("bus route picker open");
@@ -2602,17 +2606,14 @@ fn channel_output_picker_and_duck_exact_value_input_and_r_edit() {
         cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap();
-    assert_eq!(
-        app.channel(ch0_id).unwrap().output,
-        ChannelRef::Channel(bus_id)
-    );
+    assert_eq!(app.rack(r0_id).unwrap().out.output, RackRef::Rack(bus_id));
 
-    // 2. Create a Duck on ch0 and test exact ValueInput on DuckDepth & DuckRecovery in Detail::Channel.
+    // 2. Create a Duck on r0 and test exact ValueInput on DuckDepth & DuckRecovery in Detail::Rack.
     let src_lane = app.project().lanes[0].id;
     app.apply(Action::AddDuck {
         name: "Pump".into(),
         source_lane: src_lane,
-        target: ch0_ref,
+        target: r0_ref,
         depth: 0.4,
         recovery_ms: 100.0,
     })
@@ -2655,14 +2656,13 @@ fn channel_output_picker_and_duck_exact_value_input_and_r_edit() {
     assert!((duck.recovery_ms - 320.0).abs() < 1e-3);
 
     // 3. In Mixer (`4`), `Enter` on MixerSlot::Duck opens exact DuckDepth ValueInput, and `r` opens EditDuck!
-    app.apply(Action::SelectChannel { channel: ch0_ref })
-        .unwrap();
+    app.apply(Action::SelectRack { rack: r0_ref }).unwrap();
     app.press_keys(["4"]).unwrap();
     let duck_idx = app
         .project()
         .ducks
         .iter()
-        .filter(|d| d.target == ch0_ref)
+        .filter(|d| d.target == r0_ref)
         .position(|d| d.id == duck_id)
         .unwrap();
     app.view_state_mut().mixer_slot = cadence_app::MixerSlot::Duck(duck_idx);
@@ -3085,8 +3085,8 @@ fn clipboard_empty_cell_notes_arrange_paste_status_fader_db_confirm_esc_step_jum
 
     // 3. Mixer Fader status formats gain with a single `"dB"` unit (never `"dB dB"`).
     app.press_keys(["4"]).unwrap();
-    let ch_sel = app.selected_channel();
-    app.apply_pointer_op(PointerOp::SelectMixerChannel(ch_sel))
+    let rack_sel = app.selected_rack();
+    app.apply_pointer_op(PointerOp::SelectMixerRack(rack_sel))
         .unwrap();
     assert!(
         app.status().contains("Fader")

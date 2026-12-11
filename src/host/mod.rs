@@ -437,20 +437,18 @@ fn sync_audio_runtime(
             cadence_app::AuditionCommand::Stop => {
                 engine.stop_audition();
             }
-            cadence_app::AuditionCommand::InstrumentNote {
-                instrument_id,
+            cadence_app::AuditionCommand::RackNote {
+                rack_id,
                 midi,
                 velocity,
             } => {
-                if engine.audition_instrument(*instrument_id, *midi, *velocity) {
+                if engine.audition_rack(*rack_id, *midi, *velocity) {
                     app.note_audition_generation(engine.audition_generation());
                 } else {
                     app.clear_failed_preview_audition();
                     record_err(
                         &mut first_error,
-                        anyhow!(
-                            "Audition queue is full or instrument #{instrument_id} is unavailable"
-                        ),
+                        anyhow!("Audition queue is full or rack #{rack_id} is unavailable"),
                     );
                 }
             }
@@ -474,8 +472,8 @@ fn sync_audio_runtime(
         }
     }
     for note in &out.live_notes_on {
-        if !engine.live_note_on_instrument(
-            note.instrument_id,
+        if !engine.live_note_on_rack(
+            note.rack_id,
             note.midi,
             note.velocity,
             note.sustain,
@@ -484,19 +482,19 @@ fn sync_audio_runtime(
             record_err(
                 &mut first_error,
                 anyhow!(
-                    "Live note queue is full or instrument #{} is unavailable",
-                    note.instrument_id
+                    "Live note queue is full or rack #{} is unavailable",
+                    note.rack_id
                 ),
             );
         }
     }
     for note in &out.live_notes_off {
-        if !engine.live_note_off_instrument(note.instrument_id, note.midi) {
+        if !engine.live_note_off_rack(note.rack_id, note.midi) {
             record_err(
                 &mut first_error,
                 anyhow!(
-                    "Live note-off queue is full or instrument #{} is unavailable",
-                    note.instrument_id
+                    "Live note-off queue is full or rack #{} is unavailable",
+                    note.rack_id
                 ),
             );
         }
@@ -672,10 +670,8 @@ pub(crate) fn replay_view_keys(app: &mut App, keys: &KeySequence) -> Result<bool
 mod tests {
     use super::*;
     use cadence_app::{Action, ExportMode, ExportRequest};
-    use cadence_core::material::{
-        Edit, InstrumentInstance, Lane, Node, NodeBody, Placement, Project,
-    };
-    use cadence_core::mixer::{Channel, ChannelKind};
+    use cadence_core::material::{Edit, Lane, Node, NodeBody, Placement, Project};
+    use cadence_core::mixer::Rack;
     use cadence_core::music::NoteEvent;
     use cadence_core::rack::RackPatch;
     use cadence_core::sampler::{write_wav_with_metadata, SampleLibrary, SampleMetadata};
@@ -692,19 +688,11 @@ mod tests {
         let mut proj = Project::empty();
         proj.bpm = 120.0;
         proj.bars = 2;
-        proj.mixer
-            .channels
-            .push(Channel::new(1, ChannelKind::Audio, "Smp"));
         let mut rack = RackPatch::default_sampler();
         if let Some((_, _, smp)) = rack.sampler_modules_mut().next() {
             smp.path = Some("./samples/hit.wav".into());
         }
-        proj.instruments.push(InstrumentInstance {
-            id: 1,
-            name: "HitSampler".into(),
-            channel: 1,
-            rack,
-        });
+        proj.racks.push(Rack::voice(1, "HitSampler", rack));
         let events: Vec<NoteEvent> = (0..16)
             .step_by(4)
             .map(|i| NoteEvent::degree(i, 1).with_velocity(0.9).with_gate(1.0))
@@ -736,7 +724,7 @@ mod tests {
         })
         .unwrap();
         app.apply(Action::Edit {
-            edit: Edit::RemoveInstrument { id: 1 },
+            edit: Edit::RemoveRack { id: 1 },
         })
         .unwrap();
         assert!(
@@ -778,7 +766,7 @@ mod tests {
 
     #[test]
     fn headless_hooks_reject_recording_arm_and_sync_runs_cleanup_after_error() {
-        use cadence_app::{AuditionCommand, InstrumentNoteOff, RecordingMode, RecordingRequest};
+        use cadence_app::{AuditionCommand, RackNoteOff, RecordingMode, RecordingRequest};
         use cadence_core::material::Project;
         use cadence_core::runtime::CaptureArmSpec;
         use cadence_engine::audio::AudioRuntime;
@@ -836,7 +824,7 @@ mod tests {
             }
         }
 
-        let inst_id = app.project().instruments[0].id;
+        let rack_id = app.project().voice_racks().next().unwrap().id;
         let mut spy = RecordingStopSpy { stopped: false };
         let out = Outcome {
             audio_reconfigure: Some(AudioStreamRequest {
@@ -845,10 +833,7 @@ mod tests {
                 buffer_frames: None,
             }),
             audition: Some(AuditionCommand::Stop),
-            live_notes_off: vec![InstrumentNoteOff {
-                instrument_id: inst_id,
-                midi: 60,
-            }],
+            live_notes_off: vec![RackNoteOff { rack_id, midi: 60 }],
             recording_command: Some(RecordingHostCommand::Stop),
             ..Outcome::default()
         };
@@ -867,10 +852,9 @@ mod tests {
     #[test]
     fn listen_bars_slices_mixed_meter_and_tempo_change_bars_accurately() {
         use cadence_core::material::{
-            ConductorSlots, InstrumentInstance, Lane, Node, NodeBody, Placement, Project, Section,
-            SectionInstance,
+            ConductorSlots, Lane, Node, NodeBody, Placement, Project, Section, SectionInstance,
         };
-        use cadence_core::mixer::{Channel, ChannelKind};
+        use cadence_core::mixer::Rack;
         use cadence_core::music::{NoteEvent, TimeSignature};
         use cadence_core::rack::RackPatch;
 
@@ -881,16 +865,9 @@ mod tests {
         proj.bpm = 120.0;
         proj.bars = 2;
         proj.time_signature = TimeSignature::new(4, 4).unwrap();
-        proj.mixer.master.strip.gain = 1.0;
-        proj.mixer
-            .channels
-            .push(Channel::new(1, ChannelKind::Audio, "Lead"));
-        proj.instruments.push(InstrumentInstance {
-            id: 1,
-            name: "Lead".into(),
-            channel: 1,
-            rack: RackPatch::default_synth(),
-        });
+        proj.master.out.gain = 1.0;
+        proj.racks
+            .push(Rack::voice(1, "Lead", RackPatch::default_synth()));
         proj.nodes.push(Node::named(
             1,
             "Hit",

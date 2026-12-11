@@ -8,7 +8,7 @@
 //! 3. `Detail::Section` & `Detail::Placement` `Conductor Orbit` polyrhythmic concentric
 //!    phase-ring stage, angular `SetPlacementOffset` rotation with drag coalescing,
 //!    concurrent placement hopping (`SelectOrbitPlacement`), and `[Orbit | Roll]` toggle.
-//! 4. Always-live parameter controls (`SetParamNormalized`, `SetChannelFader`, `SetChannelPan`,
+//! 4. Always-live parameter controls (`SetParamNormalized`, `SetRackFader`, `SetRackPan`,
 //!    `SetMacroValue`, `NudgeControlRow`, `ResetControlRow`, `'` From-Here variation scope,
 //!    and Parameter Bind Pie -> Macro / Modulation Curve linking).
 
@@ -18,7 +18,7 @@ use cadence_app::pointer::{HoveredContext, HoveredEntity};
 use cadence_app::view::{DeckView, PatternContentView, UiModeKind};
 use cadence_app::{Action, App, ArrangeView, ObjectStageMode, PointerOp, RackTab, RadialTarget};
 use cadence_core::material::{Id, NodeBody, Project};
-use cadence_core::mixer::{ChannelParam, ChannelRef};
+use cadence_core::mixer::{OutParam, RackRef};
 use cadence_core::params::ParamAddress;
 use cadence_core::rack::{ModuleKind, ModuleParam};
 
@@ -28,8 +28,8 @@ fn temp_demo_app(name: &str) -> (tempfile::TempDir, App) {
     (dir, app)
 }
 
-fn filter_param_addr(app: &App, inst_id: Id, param: ModuleParam) -> ParamAddress {
-    let rack = &app.project().instrument(inst_id).unwrap().rack;
+fn filter_param_addr(app: &App, rack_id: Id, param: ModuleParam) -> ParamAddress {
+    let rack = app.project().voice_patch(rack_id).unwrap();
     let zone = rack.zones[0].id;
     let module = rack.zones[0]
         .modules
@@ -38,7 +38,7 @@ fn filter_param_addr(app: &App, inst_id: Id, param: ModuleParam) -> ParamAddress
         .expect("filter module")
         .id;
     ParamAddress::Module {
-        instrument: inst_id,
+        rack: rack_id,
         zone,
         module,
         param,
@@ -51,69 +51,69 @@ fn hover_first_left_hand_verbs_act_on_hovered_param_and_entity_with_focus_fallba
     assert_eq!(app.mode_name(), "STUDIO");
     assert_eq!(app.ui_mode_kind(), UiModeKind::Normal);
 
-    // Split layout: Arrange focused on top while hovering Mixer channel 1 in the Mix preset.
+    // Split layout: Arrange focused on top while hovering Mixer rack 1 in the Mix preset.
     app.press_keys(["z", "d", "3"]).unwrap();
     app.press_keys(["1"]).unwrap();
     assert_eq!(app.focused_deck_kind(), Some(DeckKind::Arrange));
 
-    let ch1_id = app.project().mixer.channels[1].id;
-    let ch1 = ChannelRef::Channel(ch1_id);
-    let ch1_gain = ParamAddress::Channel {
-        channel: ch1,
-        param: ChannelParam::Gain,
+    let r1_id = app.project().racks[1].id;
+    let r1 = RackRef::Rack(r1_id);
+    let r1_gain = ParamAddress::Out {
+        rack: r1,
+        param: OutParam::Gain,
     };
 
-    // 1. Hovering channel 1's fader while Arrange owns focus:
-    //    `W` mutes channel 1, `S` solos channel 1, `E` opens exact ValueInput on channel 1 gain,
-    //    `0` resets channel 1 gain to unity (0.0 dB = 1.0 linear), and `Q` opens `FocusedParam` Bind Pie!
+    // 1. Hovering rack 1's fader while Arrange owns focus:
+    //    `W` mutes rack 1, `S` solos rack 1, `E` opens exact ValueInput on rack 1 gain,
+    //    `0` resets rack 1 gain to unity (0.0 dB = 1.0 linear), and `Q` opens `FocusedParam` Bind Pie!
     app.set_hovered_context(Some(HoveredContext {
         cursor_pos: [640.0, 620.0],
         deck: Some(DeckKind::Mixer),
         tile: None,
-        param: Some(ch1_gain),
-        entity: Some(HoveredEntity::MixerChannel {
-            channel: ch1,
+        param: Some(r1_gain),
+        entity: Some(HoveredEntity::MixerRack {
+            rack: r1,
             slot: None,
         }),
-        radial_target: Some(RadialTarget::MixerChannel { channel: ch1 }),
+        radial_target: Some(RadialTarget::MixerRack { rack: r1 }),
     }));
 
-    assert!(!app.flags().channel_muted(ch1));
+    assert!(!app.flags().rack_muted(r1));
     app.press_keys(["w"]).unwrap();
     assert!(
-        app.flags().channel_muted(ch1),
-        "`W` must mute the hovered Mixer channel even while Arrange owns focus"
+        app.flags().rack_muted(r1),
+        "`W` must mute the hovered Mixer rack even while Arrange owns focus"
     );
     app.press_keys(["s"]).unwrap();
     assert!(
-        app.flags().channel_solo(ch1),
-        "`S` must solo the hovered Mixer channel"
+        app.flags().rack_solo(r1),
+        "`S` must solo the hovered Mixer rack"
     );
 
     app.apply(Action::SetParam {
-        address: ch1_gain,
+        address: r1_gain,
         value: 0.42,
     })
     .unwrap();
-    assert!((app.read_param_native(ch1_gain).unwrap() - 0.42).abs() < 1e-5);
+    assert!((app.read_param_native(r1_gain).unwrap() - 0.42).abs() < 1e-5);
 
     app.press_keys(["e", "-", "6", "Enter"]).unwrap();
     assert_eq!(app.mode_name(), "STUDIO");
     assert!(
-        app.read_param_native(ch1_gain).unwrap() < 0.60,
+        app.read_param_native(r1_gain).unwrap() < 0.60,
         "`E` must edit the hovered parameter directly"
     );
 
     app.press_keys(["0"]).unwrap();
     assert!(
-        (app.read_param_native(ch1_gain).unwrap() - 1.0).abs() < 1e-5,
+        (app.read_param_native(r1_gain).unwrap() - 1.0).abs() < 1e-5,
         "`0` must reset the hovered parameter to unity default"
     );
 
     app.press_keys(["q"]).unwrap();
     assert_eq!(
         app.radial().map(|r| r.target),
-        Some(RadialTarget::FocusedParam { address: ch1_gain }),
+        Some(RadialTarget::FocusedParam { address: r1_gain }),
         "`Q` over a parameter control must summon its Parameter Bind Pie"
     );
     app.press_keys(["Esc"]).unwrap();
@@ -372,12 +372,12 @@ fn conductor_orbit_section_and_placement_stage_phase_rotation_and_roll_toggle() 
 #[test]
 fn always_live_pointer_controls_coalesce_drags_and_bind_macros_and_links_cleanly() {
     let (_dir, mut app) = temp_demo_app("always_live_controls.json");
-    let inst_id = app.project().instruments[0].id;
-    let cutoff_addr = filter_param_addr(&app, inst_id, ModuleParam::Cutoff);
+    let rack_id = app.project().voice_racks().next().unwrap().id;
+    let cutoff_addr = filter_param_addr(&app, rack_id, ModuleParam::Cutoff);
 
     // 1. Modeless rotary knob drag (`SetParamNormalized`) coalesces into a single Undo step,
     //    and `ResetControlRow` / `0` resets back to parameter default.
-    app.open_instrument(inst_id).unwrap();
+    app.open_rack(RackRef::Rack(rack_id)).unwrap();
     app.set_rack_tab(RackTab::Panel);
     let orig_cutoff = app.read_param_native(cutoff_addr).unwrap();
     let rev0 = app.revision();

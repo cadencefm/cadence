@@ -351,26 +351,26 @@ impl App {
         // 6. Standard live note playing + Program Change + Live MIDI Note Recording!
         let mut out = match message {
             MidiMessage::NoteOn { note, velocity, .. } => {
-                let instrument = self
-                    .jam_instrument()
-                    .context("MIDI note: select a lane or instrument to play")?;
+                let rack = self
+                    .jam_rack()
+                    .context("MIDI note: select a lane or Voice Rack to play")?;
                 let mut out = Outcome::default();
                 if let Some(at) = self.input.midi_held.iter().position(|(n, _)| *n == note) {
                     let (_, previous) = self.input.midi_held.remove(at);
-                    out.live_notes_off.push(InstrumentNoteOff {
-                        instrument_id: previous,
+                    out.live_notes_off.push(RackNoteOff {
+                        rack_id: previous,
                         midi: note,
                     });
                 }
-                self.input.midi_held.push((note, instrument));
-                out.live_notes_on.push(InstrumentNoteOn {
-                    instrument_id: instrument,
+                self.input.midi_held.push((note, rack));
+                out.live_notes_on.push(RackNoteOn {
+                    rack_id: rack,
                     midi: note,
                     velocity: f32::from(velocity) / 127.0,
                     sustain: true,
                     lane_id: self
                         .selected_lane
-                        .filter(|&id| self.lane(id).is_some_and(|l| l.instrument == instrument)),
+                        .filter(|&id| self.lane(id).is_some_and(|l| l.rack == rack)),
                 });
                 let mut action = format!("Play {}", note_name(note));
                 if self.midi.record {
@@ -393,10 +393,10 @@ impl App {
                 let Some(at) = self.input.midi_held.iter().position(|(n, _)| *n == note) else {
                     return Ok(Outcome::default());
                 };
-                let (_, instrument) = self.input.midi_held.remove(at);
+                let (_, rack) = self.input.midi_held.remove(at);
                 Outcome {
-                    live_notes_off: vec![InstrumentNoteOff {
-                        instrument_id: instrument,
+                    live_notes_off: vec![RackNoteOff {
+                        rack_id: rack,
                         midi: note,
                     }],
                     ..Outcome::default()

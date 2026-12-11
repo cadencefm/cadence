@@ -95,10 +95,9 @@ pub fn evaluate_node_at(project: &Project, node_id: Id, step: i64) -> Result<Nod
 mod tests {
     use super::*;
     use crate::material::{
-        ArpMode, InstrumentInstance, Lane, Node, NodeBody, Placement, TransformOp, ValuePoint,
-        ValueUnit,
+        ArpMode, Lane, Node, NodeBody, Placement, TransformOp, ValuePoint, ValueUnit,
     };
-    use crate::mixer::{Channel, ChannelKind};
+    use crate::mixer::Rack;
     use crate::music::{ChordTone, Pitch, StepChange, StepCondition};
     use crate::params::{InstrumentParam, ModuleParam, ValueMode};
     use crate::rack::RackPatch;
@@ -106,15 +105,8 @@ mod tests {
     fn test_project() -> Project {
         let mut p = Project::empty();
         p.bars = 4;
-        p.mixer
-            .channels
-            .push(Channel::new(1, ChannelKind::Audio, "Lead"));
-        p.instruments.push(InstrumentInstance {
-            id: 10,
-            name: "Lead".into(),
-            rack: RackPatch::default_synth(),
-            channel: 1,
-        });
+        p.racks
+            .push(Rack::voice(10, "Lead", RackPatch::default_synth()));
         p.lanes.push(Lane::new(20, "Lead", 10));
         p
     }

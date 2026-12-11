@@ -8,7 +8,7 @@ use cadence_core::arrangement_view::EventKey;
 use cadence_core::assets::SampleIssue;
 use cadence_core::filter_patterns::FilterGrooveCatalog;
 use cadence_core::material::Id;
-use cadence_core::mixer::ChannelRef;
+use cadence_core::mixer::RackRef;
 use cadence_core::presets::PresetCatalog;
 use cadence_core::sampler::{SampleData, SampleLibrary};
 use std::cell::RefCell;
@@ -996,8 +996,8 @@ pub struct ArrangeUiState {
     pub(crate) source_cursor: usize,
     /// Decoupled scroll offset inside `ArrangementInspect` (`EventInspection`).
     pub inspect_scroll_offset: Option<usize>,
-    /// Shared instruments whose multiple Arrange lanes are currently folded into one row.
-    pub folded_instruments: BTreeSet<Id>,
+    /// Shared Voice Racks whose multiple Arrange lanes are currently folded into one row.
+    pub folded_racks: BTreeSet<Id>,
     pub(crate) inspection_cache: RefCell<Option<arrangement::CachedArrangementInspection>>,
     pub(crate) density_cache: RefCell<PlacementDensityCache>,
 }
@@ -1019,7 +1019,7 @@ impl ArrangeUiState {
             pitch_lane: selected_lane,
             source_cursor: 0,
             inspect_scroll_offset: None,
-            folded_instruments: BTreeSet::new(),
+            folded_racks: BTreeSet::new(),
             inspection_cache: RefCell::new(None),
             density_cache: RefCell::new(PlacementDensityCache::default()),
         }
@@ -1127,18 +1127,18 @@ pub struct ViewState {
     pub mixer_page_size: usize,
     /// Number of visible detail rows in the Mixer's fixed-height inspector stack, supplied by the frontend.
     pub mixer_detail_rows: usize,
-    /// Leftmost visible bank channel strip index for smooth horizontal Mixer scrolling.
+    /// Leftmost visible bank rack strip index for smooth horizontal Mixer scrolling.
     pub mixer_scroll: usize,
-    /// True when `mixer_scroll` clamps around `selected_channel`; `false` during free horizontal pan.
+    /// True when `mixer_scroll` clamps around `selected_rack`; `false` during free horizontal pan.
     pub mixer_bank_follow_selection: bool,
     /// Top visible detail row index for smooth vertical scrolling inside the Mixer detail stack.
     pub mixer_detail_scroll: usize,
     /// True when `mixer_detail_scroll` clamps around `mixer_slot`; `false` during free vertical chip pan.
     pub mixer_detail_follow_selection: bool,
-    /// Decoupled vertical chip-box scroll `(channel, top_row)` when hovering any overflowing strip.
-    pub mixer_hovered_chip_scroll: Option<(ChannelRef, usize)>,
-    /// Last channel whose Mixer detail stack was synced, so switching channels resets detail scroll cleanly.
-    pub mixer_detail_channel: Option<ChannelRef>,
+    /// Decoupled vertical chip-box scroll `(rack, top_row)` when hovering any overflowing strip.
+    pub mixer_hovered_chip_scroll: Option<(RackRef, usize)>,
+    /// Last rack whose Mixer detail stack was synced, so switching racks resets detail scroll cleanly.
+    pub mixer_detail_rack: Option<RackRef>,
     /// Remembers whether the last direct Bank focus/search targeted Material (`true`) vs Launch (`false`)
     /// solely as a fallback when no pointer cursor hovers a specific Bank sub-pane.
     pub bank_material_active: bool,
@@ -1213,7 +1213,7 @@ impl Default for ViewState {
             mixer_detail_scroll: 0,
             mixer_detail_follow_selection: true,
             mixer_hovered_chip_scroll: None,
-            mixer_detail_channel: None,
+            mixer_detail_rack: None,
             bank_material_active: false,
             bank_lane_idx: 0,
             bank_launch_idx: 0,

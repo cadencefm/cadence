@@ -7,10 +7,10 @@ use cadence_core::{
     arrangement_view::EventKey,
     follow::FollowMode,
     material::{
-        ContextMode, Edit, Id, InstrumentInstance, Key, Lane, Launchable, Node, NodeBody,
-        NodeValue, PhaseMode, Placement, Project, TransformOp, ValuePoint, ValueUnit, VoiceSlots,
+        ContextMode, Edit, Id, Key, Lane, Launchable, Node, NodeBody, NodeValue, PhaseMode,
+        Placement, Project, TransformOp, ValuePoint, ValueUnit, VoiceSlots,
     },
-    mixer::{Channel, ChannelKind},
+    mixer::Rack,
     music::{named_scale, ChordTone, NoteEvent, Pitch, StepChange},
     params::ValueMode,
     rack::{RackPatch, RackTemplate},
@@ -71,11 +71,11 @@ fn placed_kit(app: &mut App, name: &str, notes: Vec<Option<NoteEvent>>) {
     })
     .unwrap();
 }
-fn placed_on_inst(app: &mut App, name: &str, instrument: Id, notes: Vec<Option<NoteEvent>>) {
+fn placed_on_rack(app: &mut App, name: &str, rack: Id, notes: Vec<Option<NoteEvent>>) {
     let (length_steps, events) = slots_to_events(notes);
     app.apply(Action::PlacedLane {
         name: name.into(),
-        sound: PlacedSound::Instrument(instrument),
+        sound: PlacedSound::Rack(rack),
         length_steps,
         events,
         start_step: 0,
@@ -123,22 +123,16 @@ fn project() -> Project {
             },
         ),
     ];
-    for (channel, instrument, lane, placement, node) in [(20, 21, 23, 24, 3), (30, 31, 33, 34, 1)] {
-        p.mixer.channels.push(Channel::new(
-            channel,
-            ChannelKind::Audio,
-            format!("Audio{channel}"),
+    for (rack, lane, placement, node) in [(21, 23, 24, 3), (31, 33, 34, 1)] {
+        p.racks.push(Rack::voice(
+            rack,
+            format!("Sound{rack}"),
+            RackPatch::default_synth(),
         ));
-        p.instruments.push(InstrumentInstance {
-            id: instrument,
-            name: format!("Sound{instrument}"),
-            channel,
-            rack: RackPatch::default_synth(),
-        });
         p.lanes.push(Lane {
             id: lane,
             name: format!("Lane{lane}"),
-            instrument,
+            rack,
             voice: VoiceSlots::default(),
             launch: vec![Launchable::new(node)],
             placements: vec![Placement::new(placement, node, 0, 128)],
@@ -520,7 +514,7 @@ fn a_new_lane_can_play_an_instrument_that_another_lane_already_plays() {
             rest(),
         ],
     );
-    let kit = app.project().instruments[0].id;
+    let kit = app.project().racks[0].id;
     placed_synth(
         &mut app,
         "Bass",
@@ -535,14 +529,11 @@ fn a_new_lane_can_play_an_instrument_that_another_lane_already_plays() {
             rest(),
         ],
     );
-    let (instruments, channels) = (
-        app.project().instruments.len(),
-        app.project().mixer.channels.len(),
-    );
+    let racks = app.project().racks.len();
     let revision = app.revision();
 
-    // `PlacedSound::Instrument(kit)` shares the existing kit and gives the lane its own row.
-    placed_on_inst(
+    // `PlacedSound::Rack(kit)` shares the existing kit and gives the lane its own row.
+    placed_on_rack(
         &mut app,
         "Hats",
         kit,
@@ -558,15 +549,14 @@ fn a_new_lane_can_play_an_instrument_that_another_lane_already_plays() {
         ],
     );
     assert_eq!(app.revision(), revision + 1, "one transaction");
-    assert_eq!(app.project().instruments.len(), instruments);
-    assert_eq!(app.project().mixer.channels.len(), channels);
+    assert_eq!(app.project().racks.len(), racks);
     let hats = app
         .project()
         .lanes
         .iter()
         .find(|l| l.name == "Hats")
         .unwrap();
-    assert_eq!(hats.instrument, kit);
+    assert_eq!(hats.rack, kit);
     // The new lane sits directly below the lane it shares the kit with, above Bass, and
     // Arrange joins the two with a bracket.
     let names: Vec<_> = app
@@ -588,17 +578,17 @@ fn a_new_lane_can_play_an_instrument_that_another_lane_already_plays() {
     let joined: Vec<_> = arrange
         .lanes
         .iter()
-        .map(|l| (l.shares_instrument_above, l.shares_instrument_below))
+        .map(|l| (l.shares_rack_above, l.shares_rack_below))
         .collect();
     assert_eq!(joined, [(false, true), (true, false), (false, false)]);
 
     // Both lanes reach the kit over the same bars.
     let score = app.project().compile().unwrap();
-    let kit_index = score.instrument_index(kit).unwrap();
+    let kit_index = score.rack_index(kit).unwrap();
     let lanes_heard = |score: &cadence_core::score::ScoreWindow| {
         let mut lanes: Vec<_> = (0..8_u64)
             .flat_map(|step| score.step_events(step).to_vec())
-            .filter(|event| usize::from(event.inst_idx) == kit_index)
+            .filter(|event| usize::from(event.rack_idx) == kit_index)
             .filter_map(|event| event.lane_id)
             .collect();
         lanes.sort_unstable();
@@ -610,7 +600,7 @@ fn a_new_lane_can_play_an_instrument_that_another_lane_already_plays() {
     // The same thing through the typed action, as the control socket sends it.
     let request: Request = serde_json::from_str(&format!(
         r#"{{"id":"p","action":{{"op":"placed_lane","name":"Clap",
-            "sound":{{"instrument":{kit}}},
+            "sound":{{"rack":{kit}}},
             "length_steps":1,
             "events":[{{"step":0,"degree":1,"accidental":0,"velocity":0.8,"gate":0.75,
                         "condition":{{"turn":1,"every":1}}}}]}}}}"#
@@ -624,7 +614,7 @@ fn a_new_lane_can_play_an_instrument_that_another_lane_already_plays() {
         .map(|l| l.name.as_str())
         .collect();
     assert_eq!(names, ["Kick", "Hats", "Clap", "Bass"]);
-    assert_eq!(app.project().instruments.len(), instruments);
+    assert_eq!(app.project().racks.len(), racks);
 
     // A new sound is written with `PlacedSound::New`.
     let request: Request = serde_json::from_str(
@@ -643,7 +633,7 @@ fn a_new_lane_can_play_an_instrument_that_another_lane_already_plays() {
     let missing = app
         .apply(Action::PlacedLane {
             name: "Ride".into(),
-            sound: PlacedSound::Instrument(9999),
+            sound: PlacedSound::Rack(9999),
             length_steps: 1,
             events: vec![NoteEvent::degree(0, 1)],
             start_step: 0,
@@ -653,8 +643,8 @@ fn a_new_lane_can_play_an_instrument_that_another_lane_already_plays() {
         })
         .unwrap_err();
     assert!(
-        missing.to_string().contains("Instrument"),
-        "expected missing instrument error, got: {missing}"
+        missing.to_string().contains("Voice Rack"),
+        "expected missing voice rack error, got: {missing}"
     );
 }
 
@@ -766,7 +756,7 @@ fn notes_written_for_a_kit_are_fixed_and_do_not_move_with_the_key() {
             rest(),
         ],
     );
-    let kit = app.project().instruments[0].id;
+    let kit = app.project().racks[0].id;
     placed_synth(
         &mut app,
         "Lead",
@@ -840,7 +830,7 @@ fn notes_written_for_a_kit_are_fixed_and_do_not_move_with_the_key() {
     assert_eq!(mixed[1].pitch, Pitch::degree(1));
 
     // On a new lane of the same kit, fixed MIDI notes stay anchored to their pads too.
-    placed_on_inst(
+    placed_on_rack(
         &mut app,
         "Hats",
         kit,
@@ -899,7 +889,11 @@ fn editing_a_fixed_note_moves_it_by_semitones_and_shows_it_as_typed() {
     app.apply_pointer_op(PointerOp::SelectPatternStep { step: 1 })
         .unwrap();
     app.press_keys(["q", "a"]).unwrap();
-    let kit_low = app.project().instruments[0].rack.lowest_key().unwrap();
+    let kit_low = app.project().racks[0]
+        .voice_patch()
+        .unwrap()
+        .lowest_key()
+        .unwrap();
     assert_eq!(note_at(&app, 1).pitch, Pitch::Midi(kit_low));
     app.press_keys(["q", "c", "s"]).unwrap();
     assert_eq!(note_at(&app, 1).chord[0].pitch, Pitch::Midi(kit_low + 1));
@@ -958,7 +952,7 @@ fn every_lane_follows_the_song_harmony_and_feel_unless_its_chain_sets_its_own() 
             .provenance
             .iter()
             .filter(|o| o.lane == lane_id && u64::from(o.song_step) == step)
-            .map(|o| o.instrument)
+            .map(|o| o.rack)
             .collect();
         score
             .step_events(step)
@@ -966,7 +960,7 @@ fn every_lane_follows_the_song_harmony_and_feel_unless_its_chain_sets_its_own() 
             .filter(|event| {
                 origins
                     .iter()
-                    .any(|inst| score.instrument_index(*inst) == Some(usize::from(event.inst_idx)))
+                    .any(|rack| score.rack_index(*rack) == Some(usize::from(event.rack_idx)))
             })
             .map(|event| (event.offset, event.midi))
             .collect()
@@ -1289,7 +1283,7 @@ fn a_note_recorded_while_the_song_plays_plays_back_as_it_was_played() {
     let lead_node = app.project().lanes[0].placements[0].node;
     app.apply(Action::UpdateLane {
         lane: lead_lane,
-        instrument: None,
+        rack: None,
         voice: Some(VoiceSlots {
             transpose: Some(12),
             ..Default::default()
@@ -2251,11 +2245,11 @@ fn a_sections_block_has_everything_a_placement_of_the_song_has() {
         "Lead",
         [0, 1, 2, 3, 4].into_iter().map(step_deg).collect(),
     );
-    let lead_inst = app.project().instruments[0].id;
-    placed_on_inst(
+    let lead_rack = app.project().racks[0].id;
+    placed_on_rack(
         &mut app,
         "Answer",
-        lead_inst,
+        lead_rack,
         [7, 6, 5, 4].into_iter().map(step_deg).collect(),
     );
     let answer_node = app.project().lanes[1].placements[0].node;
@@ -3215,7 +3209,7 @@ fn reorder_chain_swaps_adjacent_transforms_and_refuses_shared_or_incompatible() 
     let lead_lane = app.project().lanes[0].id;
     let pl_id = app.project().lanes[0].placements[0].id;
     let motif_id = app.project().lanes[0].placements[0].node;
-    let inst_id = app.project().instruments[0].id;
+    let rack_id = app.project().racks[0].id;
     let site = ChainSite::Placement(pl_id);
 
     // Wrap Motif -> Transpose (+2 st) -> Shift (1 step).
@@ -3353,7 +3347,7 @@ fn reorder_chain_swaps_adjacent_transforms_and_refuses_shared_or_incompatible() 
     let comb_id = app.selected_node().unwrap();
     app.apply(Action::CreateLane {
         name: "CombLane".into(),
-        instrument: inst_id,
+        rack: rack_id,
     })
     .unwrap();
     let comb_lane = app.project().lanes.last().unwrap().id;
@@ -3695,11 +3689,11 @@ fn shared_instrument_folding_collapses_lanes_navigates_cleanly_and_overview_show
 
     let mut app = empty_app();
     placed_kit(&mut app, "Kick", vec![step_midi(36), rest()]);
-    let kit_id = app.project().instruments[0].id;
-    let kit_name = app.project().instrument(kit_id).unwrap().name.clone();
+    let kit_id = app.project().racks[0].id;
+    let kit_name = app.project().rack(kit_id).unwrap().name.clone();
     placed_synth(&mut app, "Bass", vec![step_deg(0), step_deg(2)]);
-    placed_on_inst(&mut app, "Hats", kit_id, vec![rest(), step_midi(42)]);
-    placed_on_inst(&mut app, "Clap", kit_id, vec![rest(), step_midi(39)]);
+    placed_on_rack(&mut app, "Hats", kit_id, vec![rest(), step_midi(42)]);
+    placed_on_rack(&mut app, "Clap", kit_id, vec![rest(), step_midi(39)]);
 
     // Lanes are [Kick, Hats, Clap, Bass] (3 lanes share `kit_id`, Bass is standalone).
     let kick_lane = app.project().lanes[0].id;
@@ -3708,7 +3702,7 @@ fn shared_instrument_folding_collapses_lanes_navigates_cleanly_and_overview_show
     app.set_arrange_cursor(Some(kick_lane), 0);
     let snap = AudioSnapshot::default();
 
-    // Unfolded Overview exposes shared-instrument brackets on Kick/Hats/Clap.
+    // Unfolded Overview exposes shared-rack brackets on Kick/Hats/Clap.
     app.press_keys(["v", "e"]).unwrap();
     assert_eq!(app.arrange_ui().view, ArrangeView::Overview);
     let frame_unfolded = app.frame_view(&snap, "ready");
@@ -3725,7 +3719,7 @@ fn shared_instrument_folding_collapses_lanes_navigates_cleanly_and_overview_show
         ov_unfolded
             .lanes
             .iter()
-            .map(|l| (l.shares_instrument_above, l.shares_instrument_below))
+            .map(|l| (l.shares_rack_above, l.shares_rack_below))
             .collect::<Vec<_>>(),
         [(false, true), (true, true), (true, false), (false, false)]
     );
@@ -3739,10 +3733,10 @@ fn shared_instrument_folding_collapses_lanes_navigates_cleanly_and_overview_show
         .count();
     assert!(kit_notes_unfolded > 0);
 
-    // Fold on Bass (unshared instrument) leaves folding unchanged with clear status message.
+    // Fold on Bass (unshared rack) leaves folding unchanged with clear status message.
     app.set_arrange_cursor(Some(bass_lane), 0);
     app.toggle_fold_shared_lanes().unwrap();
-    assert!(app.arrange_ui().folded_instruments.is_empty());
+    assert!(app.arrange_ui().folded_racks.is_empty());
     assert!(
         app.status().contains("2+ lanes"),
         "folding unshared lane must explain requirement, got: {}",
@@ -3752,7 +3746,7 @@ fn shared_instrument_folding_collapses_lanes_navigates_cleanly_and_overview_show
     // Fold on Kick (shared Kit) collapses Kick+Hats+Clap into one row with `folded_count: Some(3)`.
     app.set_arrange_cursor(Some(kick_lane), 0);
     app.toggle_fold_shared_lanes().unwrap();
-    assert!(app.arrange_ui().folded_instruments.contains(&kit_id));
+    assert!(app.arrange_ui().folded_racks.contains(&kit_id));
 
     let frame_folded_ov = app.frame_view(&snap, "ready");
     let ov_folded = frame_folded_ov
@@ -3815,7 +3809,7 @@ fn shared_instrument_folding_collapses_lanes_navigates_cleanly_and_overview_show
 
     // Unfolding restores all 4 lanes.
     app.toggle_fold_shared_lanes().unwrap();
-    assert!(app.arrange_ui().folded_instruments.is_empty());
+    assert!(app.arrange_ui().folded_racks.is_empty());
     let frame_restored = app.frame_view(&snap, "ready");
     let pl_restored = frame_restored
         .decks
@@ -3841,7 +3835,7 @@ fn detail_lane_reorders_chain_and_refuses_shared_transforms() {
     let lane_id = app.project().lanes[0].id;
     let pl_id = app.project().lanes[0].placements[0].id;
     let motif_id = app.project().lanes[0].placements[0].node;
-    let inst_id = app.project().instruments[0].id;
+    let rack_id = app.project().racks[0].id;
     let site = ChainSite::Placement(pl_id);
 
     app.apply(Action::Wrap {
@@ -3903,7 +3897,7 @@ fn detail_lane_reorders_chain_and_refuses_shared_transforms() {
     // reordering refuses cleanly without mutating the project.
     app.apply(Action::CreateLane {
         name: "Mirror".into(),
-        instrument: inst_id,
+        rack: rack_id,
     })
     .unwrap();
     let mirror_lane = app.project().lanes.last().unwrap().id;
@@ -4028,8 +4022,8 @@ fn palette_exposes_silence_fold_wrap_extract_rhythm_and_extract_contour() {
     let mut app = empty_app();
     app.apply(Action::SetBars { bars: 8 }).unwrap();
     placed_kit(&mut app, "Kick", vec![step_midi(36), rest()]);
-    let kit_id = app.project().instruments[0].id;
-    placed_on_inst(&mut app, "Hats", kit_id, vec![rest(), step_midi(42)]);
+    let kit_id = app.project().racks[0].id;
+    placed_on_rack(&mut app, "Hats", kit_id, vec![rest(), step_midi(42)]);
     placed_synth(
         &mut app,
         "Lead",
@@ -4076,20 +4070,20 @@ fn palette_exposes_silence_fold_wrap_extract_rhythm_and_extract_contour() {
     // Undo silence so Lead placement is active for Wrap test.
     app.apply(Action::Undo).unwrap();
 
-    // 2. Fold / Unfold Shared Instrument Lanes via Palette.
+    // 2. Fold / Unfold Shared Rack Lanes via Palette.
     app.set_arrange_cursor(Some(kick_lane), 0);
     run_palette(
         &mut app,
-        "Fold / Unfold Shared Instrument Lanes",
-        "Fold / Unfold Shared Instrument Lanes",
+        "Fold / Unfold Shared Rack Lanes",
+        "Fold / Unfold Shared Rack Lanes",
     );
-    assert!(app.arrange_ui().folded_instruments.contains(&kit_id));
+    assert!(app.arrange_ui().folded_racks.contains(&kit_id));
     run_palette(
         &mut app,
-        "Fold / Unfold Shared Instrument Lanes",
-        "Fold / Unfold Shared Instrument Lanes",
+        "Fold / Unfold Shared Rack Lanes",
+        "Fold / Unfold Shared Rack Lanes",
     );
-    assert!(!app.arrange_ui().folded_instruments.contains(&kit_id));
+    assert!(!app.arrange_ui().folded_racks.contains(&kit_id));
 
     // 3. Wrap / Add Transform via Palette from Arrange, Bank, and Pattern.
     app.set_arrange_cursor(Some(lead_lane), 0);
@@ -4175,7 +4169,7 @@ fn action_new_and_load_reset_arrange_cursor_scroll_and_folded_lanes() {
     let mut app = App::new_in_memory(long, PathBuf::from("/virtual/long.json")).unwrap();
     app.arrange_ui_mut().step = 144 * 16; // bar 145
     app.arrange_ui_mut().zoom = 1.5;
-    app.arrange_ui_mut().folded_instruments.insert(1);
+    app.arrange_ui_mut().folded_racks.insert(1);
     assert!(
         arrange_page_start(&app) > 0,
         "viewport should scroll to follow bar 145"
@@ -4185,7 +4179,7 @@ fn action_new_and_load_reset_arrange_cursor_scroll_and_folded_lanes() {
     app.apply(Action::New { title: None }).unwrap();
     assert_eq!(app.arrange_ui().step, 0);
     assert_eq!(arrange_page_start(&app), 0);
-    assert!(app.arrange_ui().folded_instruments.is_empty());
+    assert!(app.arrange_ui().folded_racks.is_empty());
     assert_eq!(app.arrange_ui().event, None);
     assert!((app.arrange_ui().zoom - 1.0).abs() < 1e-6);
 
@@ -4214,14 +4208,14 @@ fn action_new_and_load_reset_arrange_cursor_scroll_and_folded_lanes() {
     app.apply(Action::SetBars { bars: 164 }).unwrap();
     app.arrange_ui_mut().step = 144 * 16;
     app.arrange_ui_mut().zoom = 1.5;
-    app.arrange_ui_mut().folded_instruments.insert(99);
+    app.arrange_ui_mut().folded_racks.insert(99);
     assert!(arrange_page_start(&app) > 0);
 
     // 2. Action::Load from a high cursor position and folded lanes resets arrange_ui identically.
     app.apply(Action::Load { path: saved_path }).unwrap();
     assert_eq!(app.arrange_ui().step, 0);
     assert_eq!(arrange_page_start(&app), 0);
-    assert!(app.arrange_ui().folded_instruments.is_empty());
+    assert!(app.arrange_ui().folded_racks.is_empty());
     assert!((app.arrange_ui().zoom - 1.0).abs() < 1e-6);
 }
 
@@ -4293,7 +4287,7 @@ fn new_placed_lane_supports_shared_kit_defaults_new_notes_filters_kits_and_leads
     .unwrap();
     assert_eq!(app.project().lanes.len(), 1);
     assert_eq!(app.project().lanes[0].name, "Kick");
-    let kit_inst_id = app.project().instruments[0].id;
+    let kit_rack_id = app.project().racks[0].id;
     // Leave step insert back to Normal before creating the second lane.
     app.press_keys(["Esc"]).unwrap();
 
@@ -4312,16 +4306,16 @@ fn new_placed_lane_supports_shared_kit_defaults_new_notes_filters_kits_and_leads
         cadence_app::KeyStep::text("Hats"),
         cadence_app::KeyStep::stroke("Enter"), // Name -> Node (+ New Notes (inline))
         cadence_app::KeyStep::stroke("Enter"), // Node -> NodeLength (16)
-        cadence_app::KeyStep::stroke("Enter"), // NodeLength -> Instrument (+ New)
+        cadence_app::KeyStep::stroke("Enter"), // NodeLength -> Rack (+ New)
         cadence_app::KeyStep::stroke("Up"),    // Pick existing Kit ("Kick")
         cadence_app::KeyStep::stroke("Ctrl+Enter"),
     ])
     .unwrap();
     assert_eq!(app.project().lanes.len(), 2);
     assert_eq!(app.project().lanes[1].name, "Hats");
-    assert_eq!(app.project().instruments.len(), 1);
+    assert_eq!(app.project().racks.len(), 1);
     let hats_lane = &app.project().lanes[1];
-    assert_eq!(hats_lane.instrument, kit_inst_id);
+    assert_eq!(hats_lane.rack, kit_rack_id);
     let hats_placement = &hats_lane.placements[0];
     assert_eq!(hats_placement.start_step, 0);
     assert_eq!(hats_placement.length_steps, 256);
@@ -4363,7 +4357,7 @@ fn ctrl_enter_commits_workflow_and_authoring_defaults_or_stops_on_invalid_field(
     assert_eq!(app.project().lanes[0].name, "Bass");
     assert_eq!(app.project().nodes.len(), 1);
     assert_eq!(app.project().nodes[0].name, None);
-    assert_eq!(app.project().instruments[0].name, "Bass");
+    assert_eq!(app.project().racks[0].name, "Bass");
     app.press_keys(["Esc"]).unwrap(); // exit Step Insert
 
     // 2. Authoring (`NEW NODE` via `Ctrl+N -> n`): clearing prefilled name stops on `Name`, valid name commits in one chord!
@@ -4738,16 +4732,12 @@ fn reset_session_for_document_clears_view_state_cursors_across_new_load_and_hist
 
 #[test]
 fn unnamed_multi_zone_pad_kit_writes_fixed_midi_notes_and_snaps_jam_octave() {
-    use cadence_core::material::{InstrumentInstance, Lane, Node, NodeBody, Placement, VoiceSlots};
-    use cadence_core::mixer::{Channel, ChannelKind};
+    use cadence_core::material::{Lane, Node, NodeBody, Placement, VoiceSlots};
+    use cadence_core::mixer::Rack;
     use cadence_core::music::Pitch;
     use cadence_core::rack::{RackPatch, RackZone};
 
     let mut project = Project::empty();
-    project
-        .mixer
-        .channels
-        .push(Channel::new(1, ChannelKind::Audio, "Drums"));
     let mut kick = RackZone::blank_sample(1, "Kick");
     kick.low_midi = 36;
     kick.high_midi = 36;
@@ -4756,17 +4746,16 @@ fn unnamed_multi_zone_pad_kit_writes_fixed_midi_notes_and_snaps_jam_octave() {
     snare.low_midi = 38;
     snare.high_midi = 38;
     snare.root_midi = 38;
-    project.instruments.push(InstrumentInstance {
-        id: 2,
-        name: "Custom Pads".into(),
-        channel: 1,
-        rack: RackPatch {
+    project.racks.push(Rack::voice(
+        2,
+        "Custom Pads",
+        RackPatch {
             kit_name: String::new(),
             zones: vec![kick, snare],
             panel_pins: Vec::new(),
             ..RackPatch::default_synth()
         },
-    });
+    ));
     project.nodes.push(Node::named(
         3,
         "Beat",
@@ -4778,14 +4767,14 @@ fn unnamed_multi_zone_pad_kit_writes_fixed_midi_notes_and_snaps_jam_octave() {
     project.lanes.push(Lane {
         id: 5,
         name: "Drums".into(),
-        instrument: 2,
+        rack: 2,
         voice: VoiceSlots::default(),
         launch: Vec::new(),
         placements: vec![Placement::new(6, 3, 0, 16)],
     });
 
     let mut app = App::new_in_memory(project, "unnamed-kit.json".into()).unwrap();
-    assert!(app.project().instruments[0].rack.is_kit());
+    assert!(app.project().racks[0].voice_patch().unwrap().is_kit());
 
     // Entering Jam from default octave 4 snaps to octave 2 (C2 = MIDI 36) for the pad kit.
     assert_eq!(app.note_octave(), 4);
@@ -4935,8 +4924,8 @@ fn keep_take_range_across_full_song_loop_wrap_aligns_bars_without_extending_song
 }
 
 #[test]
-fn channel_mute_and_solo_take_effect_immediately_without_landing_pending_changes() {
-    use cadence_core::mixer::ChannelRef;
+fn rack_mute_and_solo_take_effect_immediately_without_landing_pending_changes() {
+    use cadence_core::mixer::RackRef;
     use cadence_core::take::TakeChange;
 
     let mut app = empty_app();
@@ -4953,8 +4942,8 @@ fn channel_mute_and_solo_take_effect_immediately_without_landing_pending_changes
     );
     let lead_lane = app.project().lanes[0].id;
     let bass_lane = app.project().lanes[1].id;
-    let lead_ch = app.project().instruments[0].channel;
-    let bass_ch = app.project().instruments[1].channel;
+    let lead_rack = app.project().racks[0].id;
+    let bass_rack = app.project().racks[1].id;
 
     // Second launchable node on Lead and two sections (Verse 0..64, Chorus 64..128).
     app.apply(Action::CreateNode {
@@ -5013,20 +5002,20 @@ fn channel_mute_and_solo_take_effect_immediately_without_landing_pending_changes
     );
     assert!(!app.overriding());
 
-    // Mute Lead's channel and solo Bass's channel mid-bar: must take effect immediately on
+    // Mute Lead's rack and solo Bass's rack mid-bar: must take effect immediately on
     // heard mixer flags without landing the queued launch, section jump, or lane mute early!
-    app.apply(Action::SetChannelMuted {
-        channel: ChannelRef::Channel(lead_ch),
+    app.apply(Action::SetRackMuted {
+        rack: RackRef::Rack(lead_rack),
         muted: true,
     })
     .unwrap();
     assert!(
         !app.status().contains("lands at"),
-        "immediate channel mute must not report a queued landing time: {}",
+        "immediate rack mute must not report a queued landing time: {}",
         app.status()
     );
-    app.apply(Action::SetChannelSolo {
-        channel: ChannelRef::Channel(bass_ch),
+    app.apply(Action::SetRackSolo {
+        rack: RackRef::Rack(bass_rack),
         solo: true,
     })
     .unwrap();
@@ -5035,27 +5024,27 @@ fn channel_mute_and_solo_take_effect_immediately_without_landing_pending_changes
         .audio_project()
         .mixer
         .flags
-        .channel_muted(ChannelRef::Channel(lead_ch)));
+        .rack_muted(RackRef::Rack(lead_rack)));
     assert!(app
         .audio_project()
         .mixer
         .flags
-        .channel_solo(ChannelRef::Channel(bass_ch)));
+        .rack_solo(RackRef::Rack(bass_rack)));
     assert_eq!(
         app.live_state_json()["pending"].as_array().unwrap().len(),
         3,
-        "channel mute/solo must leave all queued bar-boundary changes pending"
+        "rack mute/solo must leave all queued bar-boundary changes pending"
     );
     assert!(
         !app.overriding(),
-        "queued lane launch must not land early on channel mute/solo"
+        "queued lane launch must not land early on rack mute/solo"
     );
     assert!(
         app.song_step_heard() < 64,
-        "queued section jump must not land early on channel mute/solo"
+        "queued section jump must not land early on rack mute/solo"
     );
 
-    // The active take recorded the channel flags at step 4 without prematurely recording the
+    // The active take recorded the rack flags at step 4 without prematurely recording the
     // still-pending Bass lane mute.
     let mid_take = app.current_take().unwrap();
     let last_flags = mid_take
@@ -5066,17 +5055,17 @@ fn channel_mute_and_solo_take_effect_immediately_without_landing_pending_changes
             TakeChange::Flags { flags } => Some((ev.at, flags)),
             _ => None,
         })
-        .expect("channel flag event recorded in take");
+        .expect("rack flag event recorded in take");
     assert_eq!(last_flags.0, 4);
-    assert!(last_flags.1.channel_muted(ChannelRef::Channel(lead_ch)));
-    assert!(last_flags.1.channel_solo(ChannelRef::Channel(bass_ch)));
+    assert!(last_flags.1.rack_muted(RackRef::Rack(lead_rack)));
+    assert!(last_flags.1.rack_solo(RackRef::Rack(bass_rack)));
     assert!(
         !last_flags.1.lane_muted(bass_lane),
         "take flag record at step 4 must not include still-pending lane mute"
     );
 
     // Crossing step 16 lands the queued launch, section jump, and lane mute while keeping
-    // the immediate channel mute/solo intact.
+    // the immediate rack mute/solo intact.
     app.advance(13);
     assert!(app.live_state_json()["pending"]
         .as_array()
@@ -5092,10 +5081,10 @@ fn channel_mute_and_solo_take_effect_immediately_without_landing_pending_changes
         .audio_project()
         .mixer
         .flags
-        .channel_muted(ChannelRef::Channel(lead_ch)));
+        .rack_muted(RackRef::Rack(lead_rack)));
     assert!(app
         .audio_project()
         .mixer
         .flags
-        .channel_solo(ChannelRef::Channel(bass_ch)));
+        .rack_solo(RackRef::Rack(bass_rack)));
 }

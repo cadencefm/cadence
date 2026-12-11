@@ -280,18 +280,18 @@ impl Performance {
         self.sequence += 1;
     }
 
-    /// Apply channel mute/solo state immediately onto heard flags and onto any queued
+    /// Apply Rack mute/solo state immediately onto heard flags and onto any queued
     /// `Change::Flags` without disturbing lane flags or landing pending launches/timeline remaps.
-    pub fn apply_channel_flags(&mut self, flags: &LiveFlags) {
-        fn copy_channel_flags(dst: &mut LiveFlags, src: &LiveFlags) {
-            dst.muted_channels = src.muted_channels.clone();
-            dst.solo_channels = src.solo_channels.clone();
+    pub fn apply_rack_flags(&mut self, flags: &LiveFlags) {
+        fn copy_rack_flags(dst: &mut LiveFlags, src: &LiveFlags) {
+            dst.muted_racks = src.muted_racks.clone();
+            dst.solo_racks = src.solo_racks.clone();
             dst.master_muted = src.master_muted;
         }
-        copy_channel_flags(&mut self.state.flags, flags);
+        copy_rack_flags(&mut self.state.flags, flags);
         for pending in &mut self.pending {
             if let Change::Flags { flags: queued } = &mut pending.change {
-                copy_channel_flags(queued, flags);
+                copy_rack_flags(queued, flags);
             }
         }
         self.sequence += 1;
@@ -638,7 +638,7 @@ pub fn beats_until_in(next_step: u64, at: u64, bar_map: &crate::material::BarMap
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mixer::ChannelRef;
+    use crate::mixer::RackRef;
     use crate::params::{ConductorSlotParam, RackParam, VoiceSlotParam};
 
     #[test]
@@ -690,7 +690,7 @@ mod tests {
         let mut perf = Performance::new(&project);
 
         let sound_addr = ParamAddress::Rack {
-            instrument: project.instruments[0].id,
+            rack: project.racks[0].id,
             param: RackParam::Cutoff,
         };
         let score_lane_addr = ParamAddress::Lane {
@@ -751,12 +751,12 @@ mod tests {
     }
 
     #[test]
-    fn apply_channel_flags_updates_heard_and_queued_mixer_flags_without_landing_pending() {
+    fn apply_rack_flags_updates_heard_and_queued_mixer_flags_without_landing_pending() {
         let project = Project::demo();
         let lane0 = project.lanes[0].id;
         let lane1 = project.lanes[1].id;
         let launch0 = project.lanes[0].launch[0];
-        let ch0 = project.mixer.channels[0].id;
+        let r0 = project.racks[0].id;
 
         let mut initial_flags = LiveFlags::default();
         initial_flags.set_lane_muted(lane0, true);
@@ -790,19 +790,15 @@ mod tests {
         );
 
         let seq_before = perf.sequence;
-        let mut channel_update = queued_flags.clone();
-        channel_update
-            .set_channel_muted(ChannelRef::Channel(ch0), true)
-            .unwrap();
-        channel_update
-            .set_channel_muted(ChannelRef::Master, true)
-            .unwrap();
-        perf.apply_channel_flags(&channel_update);
+        let mut rack_update = queued_flags.clone();
+        rack_update.set_rack_muted(RackRef::Rack(r0), true).unwrap();
+        rack_update.set_rack_muted(RackRef::Master, true).unwrap();
+        perf.apply_rack_flags(&rack_update);
 
         assert_eq!(perf.sequence, seq_before + 1);
-        // Channel mute/solo takes effect immediately on heard flags without leaking queued lane mutes.
-        assert!(perf.heard_flags().channel_muted(ChannelRef::Channel(ch0)));
-        assert!(perf.heard_flags().channel_muted(ChannelRef::Master));
+        // Rack mute/solo takes effect immediately on heard flags without leaking queued lane mutes.
+        assert!(perf.heard_flags().rack_muted(RackRef::Rack(r0)));
+        assert!(perf.heard_flags().rack_muted(RackRef::Master));
         assert!(perf.heard_flags().lane_muted(lane0));
         assert!(
             !perf.heard_flags().lane_muted(lane1),
@@ -813,7 +809,7 @@ mod tests {
         assert!(perf.active().is_empty());
         assert_eq!(perf.heard_segment().song, 0);
 
-        // Once transport crosses step 16, pending changes land and keep the channel mutes intact.
+        // Once transport crosses step 16, pending changes land and keep the rack mutes intact.
         perf.next_step = 17;
         let landed = perf.land_due();
         assert_eq!(landed.len(), 3);
@@ -822,8 +818,8 @@ mod tests {
         assert_eq!(perf.last_launch(lane0), Some(launch0));
         assert_eq!(perf.heard_segment(), jump_seg);
         assert!(perf.heard_flags().lane_muted(lane1));
-        assert!(perf.heard_flags().channel_muted(ChannelRef::Channel(ch0)));
-        assert!(perf.heard_flags().channel_muted(ChannelRef::Master));
+        assert!(perf.heard_flags().rack_muted(RackRef::Rack(r0)));
+        assert!(perf.heard_flags().rack_muted(RackRef::Master));
     }
 
     #[test]

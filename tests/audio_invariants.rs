@@ -140,14 +140,11 @@ fn assert_signal_hygiene(expect: &HygieneExpectation, rep: &RenderReport) {
         "{name}: full-scale clipping detected ({} samples)",
         rep.output.full_scale_samples
     );
-    for ch in &rep.channels {
+    for rack in &rep.racks {
         assert!(
-            !ch.clipped,
-            "{name}: channel {:?} clipped or emitted non-finite samples (hot={}, in={:?}, out={:?})",
-            ch.name,
-            ch.hot,
-            ch.input_peak_hold,
-            ch.output_peak_hold
+            !rack.clipped,
+            "{name}: rack {:?} clipped or emitted non-finite samples (hot={}, in={:?}, out={:?})",
+            rack.name, rack.hot, rack.input_peak_hold, rack.output_peak_hold
         );
     }
 
@@ -254,12 +251,11 @@ fn write_synthetic_wav(path: &Path, sample_rate: u32, frames: usize, freq_hz: f6
 
 fn synthetic_parity_project(sample_rel_path: Option<&str>) -> cadence_core::material::Project {
     use cadence_core::material::{
-        InstrumentInstance, Lane, Modulation, Node, NodeBody, Placement, Project, ValuePoint,
-        ValueUnit,
+        Lane, Modulation, Node, NodeBody, Placement, Project, ValuePoint, ValueUnit,
     };
     use cadence_core::mixer::{
-        Channel, ChannelKind, ChannelParam, ChannelRef, ChannelSend, ChorusPatch, DelayMode,
-        DelayPatch, EffectDevice, EffectKind, EffectParam, LimiterPatch, ReverbPatch,
+        ChorusPatch, DelayMode, DelayPatch, EffectDevice, EffectKind, EffectParam, LimiterPatch,
+        OutParam, Rack, RackRef, RackSend, ReverbPatch,
     };
     use cadence_core::music::NoteEvent;
     use cadence_core::params::{ParamAddress, ValueMode};
@@ -270,14 +266,14 @@ fn synthetic_parity_project(sample_rel_path: Option<&str>) -> cadence_core::mate
     p.bpm = 124.0;
     p.bars = 2;
     p.root_midi = 60;
-    p.mixer.master.strip.gain = 0.85;
+    p.master.out.gain = 0.85;
 
-    let mut ch_synth = Channel::new(1, ChannelKind::Audio, "Synth");
-    ch_synth.sends.push(ChannelSend {
+    let mut r_synth = Rack::voice(1, "Synth", RackPatch::default_synth());
+    r_synth.out.sends.push(RackSend {
         target: 3,
         amount: 0.3,
     });
-    ch_synth.inserts.push(EffectDevice {
+    r_synth.chain.push(EffectDevice {
         id: 10,
         name: "Chorus".into(),
         bypassed: false,
@@ -289,15 +285,9 @@ fn synthetic_parity_project(sample_rel_path: Option<&str>) -> cadence_core::mate
         }),
     });
 
-    let mut ch_smp = Channel::new(2, ChannelKind::Audio, "Sampler");
-    ch_smp.sends.push(ChannelSend {
-        target: 3,
-        amount: 0.25,
-    });
-
-    let mut ret_fx = Channel::new(3, ChannelKind::Return, "Space");
-    ret_fx.strip.gain = 0.5;
-    ret_fx.inserts.push(EffectDevice {
+    let mut ret_fx = Rack::return_rack(3, "Space");
+    ret_fx.out.gain = 0.5;
+    ret_fx.chain.push(EffectDevice {
         id: 11,
         name: "Delay".into(),
         bypassed: false,
@@ -308,7 +298,7 @@ fn synthetic_parity_project(sample_rel_path: Option<&str>) -> cadence_core::mate
             mix: 0.5,
         }),
     });
-    ret_fx.inserts.push(EffectDevice {
+    ret_fx.chain.push(EffectDevice {
         id: 12,
         name: "Reverb".into(),
         bypassed: false,
@@ -319,8 +309,23 @@ fn synthetic_parity_project(sample_rel_path: Option<&str>) -> cadence_core::mate
             ..ReverbPatch::default()
         }),
     });
-    p.mixer.channels = vec![ch_synth, ch_smp, ret_fx];
-    p.mixer.master.inserts.push(EffectDevice {
+
+    p.racks.push(r_synth);
+    if let Some(rel) = sample_rel_path {
+        let mut smp_rack = RackPatch::default_sampler();
+        for (_, _, smp) in smp_rack.sampler_modules_mut() {
+            smp.path = Some(rel.into());
+        }
+        let mut r_smp = Rack::voice(2, "Sampler", smp_rack);
+        r_smp.out.sends.push(RackSend {
+            target: 3,
+            amount: 0.25,
+        });
+        p.racks.push(r_smp);
+    }
+    p.racks.push(ret_fx);
+
+    p.master.chain.push(EffectDevice {
         id: 13,
         name: "Limiter".into(),
         bypassed: false,
@@ -391,27 +396,11 @@ fn synthetic_parity_project(sample_rel_path: Option<&str>) -> cadence_core::mate
         ),
     ];
 
-    p.instruments.push(InstrumentInstance {
-        id: 1,
-        name: "Synth".into(),
-        rack: RackPatch::default_synth(),
-        channel: 1,
-    });
     let mut lane1 = Lane::new(1, "Synth", 1);
     lane1.placements.push(Placement::new(1, 1, 0, 32));
     p.lanes.push(lane1);
 
-    if let Some(rel) = sample_rel_path {
-        let mut smp_rack = RackPatch::default_sampler();
-        for (_, _, smp) in smp_rack.sampler_modules_mut() {
-            smp.path = Some(rel.into());
-        }
-        p.instruments.push(InstrumentInstance {
-            id: 2,
-            name: "Sampler".into(),
-            rack: smp_rack,
-            channel: 2,
-        });
+    if sample_rel_path.is_some() {
         let mut lane2 = Lane::new(2, "Sampler", 2);
         lane2.placements.push(Placement::new(2, 2, 0, 32));
         p.lanes.push(lane2);
@@ -429,9 +418,9 @@ fn synthetic_parity_project(sample_rel_path: Option<&str>) -> cadence_core::mate
     p.modulations.push(Modulation {
         id: 2,
         name: "SynthGain".into(),
-        target: ParamAddress::Channel {
-            channel: ChannelRef::Channel(1),
-            param: ChannelParam::Gain,
+        target: ParamAddress::Out {
+            rack: RackRef::Rack(1),
+            param: OutParam::Gain,
         },
         node: 3,
     });
@@ -445,14 +434,11 @@ fn absolute_sample_paths_are_rejected_and_save_stays_portable() {
     for (_, _, smp) in bad_rack.sampler_modules_mut() {
         smp.path = Some("/tmp/not-portable.wav".into());
     }
-    project
-        .instruments
-        .push(cadence_core::material::InstrumentInstance {
-            id: 999,
-            name: "BadSampler".into(),
-            rack: bad_rack,
-            channel: project.mixer.channels[0].id,
-        });
+    project.racks.push(cadence_core::mixer::Rack::voice(
+        999,
+        "BadSampler",
+        bad_rack,
+    ));
     assert!(
         project.validate().is_err(),
         "absolute sample paths must fail validation"
@@ -475,10 +461,7 @@ fn absolute_sample_paths_are_rejected_and_save_stays_portable() {
     assert!(saved.contains("../kit/hit.wav"), "saved path: {saved}");
     assert!(!Path::new("../kit/hit.wav").is_absolute());
     let reloaded = load_project(&proj_path).unwrap();
-    assert_eq!(
-        reloaded.instruments.last().unwrap().rack,
-        app.project().instruments.last().unwrap().rack
-    );
+    assert_eq!(reloaded.voice_patch(2), app.project().voice_patch(2));
 }
 
 #[test]
@@ -703,8 +686,8 @@ fn all_showcase_examples_and_fivefold_take_pass_signal_hygiene() {
 
 #[test]
 fn equal_power_pan_law_preserves_stereo_power_across_synth_and_sampler() {
-    use cadence_core::material::{InstrumentInstance, Lane, Node, NodeBody, Placement, Project};
-    use cadence_core::mixer::{Channel, ChannelKind};
+    use cadence_core::material::{Lane, Node, NodeBody, Placement, Project};
+    use cadence_core::mixer::Rack;
     use cadence_core::music::NoteEvent;
     use cadence_core::rack::{
         module_sample_key, EnvModule, InPort, ModuleKind, OutModule, PatchCable, RackModule,
@@ -718,10 +701,8 @@ fn equal_power_pan_law_preserves_stereo_power_across_synth_and_sampler() {
         let mut p = Project::empty();
         p.bpm = 120.0;
         p.bars = 1;
-        p.mixer.master.strip.gain = 1.0;
-        p.mixer
-            .channels
-            .push(Channel::new(1, ChannelKind::Audio, "Pan"));
+        p.master.out.gain = 1.0;
+        p.racks.push(Rack::voice(1, "Src", rack));
         p.nodes.push(Node::named(
             1,
             "Hold",
@@ -730,12 +711,6 @@ fn equal_power_pan_law_preserves_stereo_power_across_synth_and_sampler() {
                 events: vec![NoteEvent::degree(0, 1).with_velocity(0.9).with_gate(4.0)],
             },
         ));
-        p.instruments.push(InstrumentInstance {
-            id: 1,
-            name: "Src".into(),
-            rack,
-            channel: 1,
-        });
         let mut lane = Lane::new(1, "Pan", 1);
         lane.placements.push(Placement::new(1, 1, 0, 16));
         p.lanes.push(lane);
@@ -922,8 +897,8 @@ fn equal_power_pan_law_preserves_stereo_power_across_synth_and_sampler() {
 
 #[test]
 fn unity_master_and_limiter_ceiling_enforce_exact_dbfs_bounds() {
-    use cadence_core::material::{InstrumentInstance, Lane, Node, NodeBody, Placement, Project};
-    use cadence_core::mixer::{Channel, ChannelKind, EffectDevice, EffectKind, LimiterPatch};
+    use cadence_core::material::{Lane, Node, NodeBody, Placement, Project};
+    use cadence_core::mixer::{EffectDevice, EffectKind, LimiterPatch, Rack};
     use cadence_core::music::NoteEvent;
     use cadence_core::rack::{
         EnvModule, InPort, ModuleKind, OutModule, PatchCable, RackModule, RackPatch, RackZone,
@@ -935,10 +910,7 @@ fn unity_master_and_limiter_ceiling_enforce_exact_dbfs_bounds() {
     p.bpm = 120.0;
     p.bars = 1;
     p.root_midi = 60;
-    p.mixer.master.strip.gain = 1.0;
-    p.mixer
-        .channels
-        .push(Channel::new(1, ChannelKind::Audio, "Wall"));
+    p.master.out.gain = 1.0;
     let events: Vec<NoteEvent> = (0..16)
         .map(|s| NoteEvent::degree(s, 1).with_velocity(1.0).with_gate(4.0))
         .collect();
@@ -1001,12 +973,7 @@ fn unity_master_and_limiter_ceiling_enforce_exact_dbfs_bounds() {
         resonance: 0.0,
         panel_pins: Vec::new(),
     };
-    p.instruments.push(InstrumentInstance {
-        id: 1,
-        name: "WallSynth".into(),
-        rack: wall_rack,
-        channel: 1,
-    });
+    p.racks.push(Rack::voice(1, "WallSynth", wall_rack));
     let mut lane = Lane::new(1, "Wall", 1);
     lane.placements.push(Placement::new(1, 1, 0, 16));
     p.lanes.push(lane);
@@ -1014,7 +981,7 @@ fn unity_master_and_limiter_ceiling_enforce_exact_dbfs_bounds() {
     // Master Limiter at -3.0 dBFS with +12 dB drive must hit ceiling tightly with 0 clips.
     let ceiling_db = -3.0_f32;
     let ceiling_lin = f64::from(cadence_core::dsp::db_to_lin(ceiling_db));
-    p.mixer.master.inserts.push(EffectDevice {
+    p.master.chain.push(EffectDevice {
         id: 50,
         name: "Master Limiter".into(),
         bypassed: false,
@@ -1037,8 +1004,8 @@ fn unity_master_and_limiter_ceiling_enforce_exact_dbfs_bounds() {
 
 #[test]
 fn rack_zone_velocity_split_gain_and_choke_invariants() {
-    use cadence_core::material::{InstrumentInstance, Lane, Node, NodeBody, Placement, Project};
-    use cadence_core::mixer::{Channel, ChannelKind};
+    use cadence_core::material::{Lane, Node, NodeBody, Placement, Project};
+    use cadence_core::mixer::Rack;
     use cadence_core::music::NoteEvent;
     use cadence_core::rack::{
         EnvModule, InPort, ModuleKind, OutModule, PatchCable, RackModule, RackPatch, RackZone,
@@ -1122,10 +1089,8 @@ fn rack_zone_velocity_split_gain_and_choke_invariants() {
     p.bpm = 120.0;
     p.bars = 1;
     p.root_midi = 60;
-    p.mixer.master.strip.gain = 1.0;
-    p.mixer
-        .channels
-        .push(Channel::new(1, ChannelKind::Audio, "Kit"));
+    p.master.out.gain = 1.0;
+    p.racks.push(Rack::voice(1, "SplitKit", kit));
     p.nodes.push(Node::named(
         1,
         "Split",
@@ -1134,12 +1099,6 @@ fn rack_zone_velocity_split_gain_and_choke_invariants() {
             events: vec![NoteEvent::degree(0, 1).with_velocity(0.5).with_gate(2.0)],
         },
     ));
-    p.instruments.push(InstrumentInstance {
-        id: 1,
-        name: "SplitKit".into(),
-        rack: kit,
-        channel: 1,
-    });
     let mut lane = Lane::new(1, "Kit", 1);
     lane.placements.push(Placement::new(1, 1, 0, 16));
     p.lanes.push(lane);
@@ -1163,7 +1122,7 @@ fn rack_zone_velocity_split_gain_and_choke_invariants() {
         env.sustain = 0.0;
         env.release_ms = 5.0;
     }
-    p.instruments[0].rack.zones.push(z_choker);
+    p.racks[0].voice.as_mut().unwrap().zones.push(z_choker);
     p.nodes[0].body = NodeBody::Notes {
         length_steps: 4,
         events: vec![
@@ -1188,10 +1147,9 @@ fn rack_zone_velocity_split_gain_and_choke_invariants() {
 #[test]
 fn mixed_meter_sections_and_sub_step_offsets_render_with_exact_timing() {
     use cadence_core::material::{
-        ConductorSlots, InstrumentInstance, Item, Lane, Node, NodeBody, Placement, Project,
-        Section, SectionInstance,
+        ConductorSlots, Item, Lane, Node, NodeBody, Placement, Project, Section, SectionInstance,
     };
-    use cadence_core::mixer::{Channel, ChannelKind};
+    use cadence_core::mixer::Rack;
     use cadence_core::music::{NoteEvent, TimeSignature};
     use cadence_core::rack::{RackPatch, RackTemplate};
 
@@ -1206,17 +1164,12 @@ fn mixed_meter_sections_and_sub_step_offsets_render_with_exact_timing() {
     project.time_signature = meter_4_4;
     project.bars = 6; // 2 bars 4/4 (32) + 2 bars 7/8 (28) + 2 bars 6/8 (24) = 84 steps
     project.root_midi = 60;
-    project.mixer.master.strip.gain = 0.8;
-    project
-        .mixer
-        .channels
-        .push(Channel::new(1, ChannelKind::Audio, "Lead"));
-    project.instruments.push(InstrumentInstance {
-        id: 1,
-        name: "Lead".into(),
-        rack: RackPatch::from_template(RackTemplate::Synth),
-        channel: 1,
-    });
+    project.master.out.gain = 0.8;
+    project.racks.push(Rack::voice(
+        1,
+        "Lead",
+        RackPatch::from_template(RackTemplate::Synth),
+    ));
 
     // Node 1: 16-step 4/4 figure with fractional triplet sub-step hits on step 0 and flam on step 4.
     project.nodes.push(Node::named(
@@ -1431,8 +1384,8 @@ fn radix2_fft_magnitudes(samples: &[f64]) -> Vec<f64> {
 
 #[test]
 fn factory_synth_drum_kits_satisfy_module_budgets_crash_acoustics_choke_and_multistyle_grooves() {
-    use cadence_core::material::{InstrumentInstance, Lane, Node, NodeBody, Placement, Project};
-    use cadence_core::mixer::{Channel, ChannelKind};
+    use cadence_core::material::{Lane, Node, NodeBody, Placement, Project};
+    use cadence_core::mixer::Rack;
     use cadence_core::music::NoteEvent;
     use cadence_core::presets::PresetCatalog;
     use cadence_core::rack::drum_midi;
@@ -1472,22 +1425,23 @@ fn factory_synth_drum_kits_satisfy_module_budgets_crash_acoustics_choke_and_mult
             .join("project.json");
         let (src_proj, _) =
             cadence_app::load_document(&src_path).expect("load factory-sources project");
-        for inst in &src_proj.instruments {
+        for rack in src_proj.voice_racks() {
+            let patch = rack.voice_patch().expect("voice rack patch");
             assert_eq!(
-                inst.rack.pan, 0.0,
+                patch.pan, 0.0,
                 "{kit_dir} {} rack pan must be 0.0",
-                inst.name
+                rack.name
             );
             assert!(
-                !inst.rack.panel_pins.is_empty(),
+                !patch.panel_pins.is_empty(),
                 "{kit_dir} {} must define at least 1 panel_pin",
-                inst.name
+                rack.name
             );
-            for z in &inst.rack.zones {
+            for z in &patch.zones {
                 assert_eq!(
                     z.pan, 0.0,
                     "{kit_dir} {} zone {} pan must be 0.0",
-                    inst.name, z.name
+                    rack.name, z.name
                 );
                 for m in &z.modules {
                     match &m.kind {
@@ -1495,19 +1449,19 @@ fn factory_synth_drum_kits_satisfy_module_budgets_crash_acoustics_choke_and_mult
                             assert_eq!(
                                 out_m.pan, 0.0,
                                 "{kit_dir} {} Out.pan must be 0.0",
-                                inst.name
+                                rack.name
                             );
                             assert_eq!(
                                 out_m.spread, 0.0,
                                 "{kit_dir} {} Out.spread must be 0.0",
-                                inst.name
+                                rack.name
                             );
                         }
                         cadence_core::rack::ModuleKind::Vco(vco_m) => {
                             assert_eq!(
                                 vco_m.unison_width, 0.0,
                                 "{kit_dir} {} VCO '{}' unison_width must be 0.0",
-                                inst.name, m.name
+                                rack.name, m.name
                             );
                         }
                         _ => {}
@@ -1525,16 +1479,10 @@ fn factory_synth_drum_kits_satisfy_module_budgets_crash_acoustics_choke_and_mult
         let mut proj = Project::empty();
         proj.bpm = 120.0;
         proj.bars = 4;
-        let mut ch = Channel::new(1, ChannelKind::Audio, "Kit");
-        ch.strip.gain = 0.85;
-        proj.mixer.channels.push(ch);
-        proj.mixer.master.strip.gain = 0.90;
-        proj.instruments.push(InstrumentInstance {
-            id: 2,
-            name: "Kit".into(),
-            channel: 1,
-            rack,
-        });
+        let mut kit_rack = Rack::voice(2, "Kit", rack);
+        kit_rack.out.gain = 0.85;
+        proj.racks.push(kit_rack);
+        proj.master.out.gain = 0.90;
         proj.nodes.push(Node::named(
             3,
             "Test",

@@ -191,11 +191,11 @@ impl App {
         } else if self.focused_deck_kind() == Some(crate::layout::DeckKind::Graph) {
             let factor = if direction > 0 { 1.15 } else { 1.0 / 1.15 };
             self.zoom_deck_horizontal(crate::layout::DeckKind::Graph, factor);
-        } else if self.focused_deck_kind() == Some(crate::layout::DeckKind::Instrument)
-            && self.rack_ui.tab == crate::RackTab::Patchbay
+        } else if self.focused_deck_kind() == Some(crate::layout::DeckKind::Rack)
+            && self.rack_ui().tab == crate::RackTab::Patchbay
         {
             let factor = if direction > 0 { 1.15 } else { 1.0 / 1.15 };
-            self.zoom_deck_horizontal(crate::layout::DeckKind::Instrument, factor);
+            self.zoom_deck_horizontal(crate::layout::DeckKind::Rack, factor);
         } else {
             self.status =
                 "Zoom applies to Arrange, Pattern, Sample, Graph, or Patchbay · 1, 2, 5, or G pie"
@@ -212,10 +212,10 @@ impl App {
                 | crate::layout::DeckKind::Sample
                 | crate::layout::DeckKind::Graph),
             ) => self.reset_deck_zoom(deck),
-            Some(crate::layout::DeckKind::Instrument)
-                if self.rack_ui.tab == crate::RackTab::Patchbay =>
+            Some(crate::layout::DeckKind::Rack)
+                if self.rack_ui().tab == crate::RackTab::Patchbay =>
             {
-                self.reset_deck_zoom(crate::layout::DeckKind::Instrument);
+                self.reset_deck_zoom(crate::layout::DeckKind::Rack);
             }
             _ => {
                 self.status =
@@ -325,19 +325,21 @@ impl App {
                     self.view_state.graph_zoom * 100.0
                 );
             }
-            crate::layout::DeckKind::Instrument if self.rack_ui.tab == crate::RackTab::Patchbay => {
-                let prev = crate::state::sanitize_zoom(
-                    self.rack_ui.patchbay_zoom,
-                    crate::state::GRAPH_ZOOM_MIN,
-                    crate::state::GRAPH_ZOOM_MAX,
-                );
-                let next = (prev * factor)
-                    .clamp(crate::state::GRAPH_ZOOM_MIN, crate::state::GRAPH_ZOOM_MAX);
-                self.rack_ui.patchbay_zoom = snap_unity(next);
-                self.status = format!(
-                    "Patchbay horizontal zoom {:.0}%",
-                    self.rack_ui.patchbay_zoom * 100.0
-                );
+            crate::layout::DeckKind::Rack if self.rack_ui().tab == crate::RackTab::Patchbay => {
+                if let Some(rack_id) = self.active_voice_rack_id() {
+                    self.sync_active_rack_ui(Some(rack_id));
+                    let ui = self.rack_ui_mut();
+                    let prev = crate::state::sanitize_zoom(
+                        ui.patchbay_zoom,
+                        crate::state::GRAPH_ZOOM_MIN,
+                        crate::state::GRAPH_ZOOM_MAX,
+                    );
+                    let next = (prev * factor)
+                        .clamp(crate::state::GRAPH_ZOOM_MIN, crate::state::GRAPH_ZOOM_MAX);
+                    ui.patchbay_zoom = snap_unity(next);
+                    let pct = ui.patchbay_zoom * 100.0;
+                    self.status = format!("Patchbay horizontal zoom {pct:.0}%");
+                }
             }
             _ => {
                 self.status =
@@ -411,18 +413,22 @@ impl App {
                 self.view_state.graph_v_zoom = next;
                 self.status = format!("Graph vertical zoom {:.0}%", next * 100.0);
             }
-            crate::layout::DeckKind::Instrument if self.rack_ui.tab == crate::RackTab::Patchbay => {
-                let prev = crate::state::sanitize_zoom(
-                    self.rack_ui.patchbay_v_zoom,
-                    crate::state::GRAPH_V_ZOOM_MIN,
-                    crate::state::GRAPH_V_ZOOM_MAX,
-                );
-                let next = snap_unity((prev * factor).clamp(
-                    crate::state::GRAPH_V_ZOOM_MIN,
-                    crate::state::GRAPH_V_ZOOM_MAX,
-                ));
-                self.rack_ui.patchbay_v_zoom = next;
-                self.status = format!("Patchbay vertical zoom {:.0}%", next * 100.0);
+            crate::layout::DeckKind::Rack if self.rack_ui().tab == crate::RackTab::Patchbay => {
+                if let Some(rack_id) = self.active_voice_rack_id() {
+                    self.sync_active_rack_ui(Some(rack_id));
+                    let ui = self.rack_ui_mut();
+                    let prev = crate::state::sanitize_zoom(
+                        ui.patchbay_v_zoom,
+                        crate::state::GRAPH_V_ZOOM_MIN,
+                        crate::state::GRAPH_V_ZOOM_MAX,
+                    );
+                    let next = snap_unity((prev * factor).clamp(
+                        crate::state::GRAPH_V_ZOOM_MIN,
+                        crate::state::GRAPH_V_ZOOM_MAX,
+                    ));
+                    ui.patchbay_v_zoom = next;
+                    self.status = format!("Patchbay vertical zoom {:.0}%", next * 100.0);
+                }
             }
             _ => {
                 self.status =
@@ -470,10 +476,14 @@ impl App {
                 self.view_state.graph_v_zoom = 1.0;
                 self.status = "Graph zoom 100%".into();
             }
-            crate::layout::DeckKind::Instrument if self.rack_ui.tab == crate::RackTab::Patchbay => {
-                self.rack_ui.patchbay_zoom = 1.0;
-                self.rack_ui.patchbay_v_zoom = 1.0;
-                self.status = "Patchbay zoom 100%".into();
+            crate::layout::DeckKind::Rack if self.rack_ui().tab == crate::RackTab::Patchbay => {
+                if let Some(rack_id) = self.active_voice_rack_id() {
+                    self.sync_active_rack_ui(Some(rack_id));
+                    let ui = self.rack_ui_mut();
+                    ui.patchbay_zoom = 1.0;
+                    ui.patchbay_v_zoom = 1.0;
+                    self.status = "Patchbay zoom 100%".into();
+                }
             }
             _ => {
                 self.status =

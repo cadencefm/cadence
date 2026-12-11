@@ -58,9 +58,9 @@ impl App {
         Some(match target {
             CompositionTarget::Node(id) => self.select_node(id).map(|()| Outcome::default()),
             CompositionTarget::Lane(id) => self.open_lane(id).map(|()| Outcome::default()),
-            CompositionTarget::Instrument(id) => {
-                self.open_instrument(id).map(|()| Outcome::default())
-            }
+            CompositionTarget::Rack(id) => self
+                .open_rack(RackRef::Rack(id))
+                .map(|()| Outcome::default()),
         })
     }
 
@@ -129,11 +129,8 @@ impl App {
                 self.go_to_deck(layout::Deck::song(layout::DeckKind::Macros));
                 Ok(Outcome::default())
             }
-            crate::view::GraphTarget::Instrument(id) => {
-                self.open_instrument(id).map(|()| Outcome::default())
-            }
-            crate::view::GraphTarget::Channel(ch) => {
-                self.open_channel(ch).map(|()| Outcome::default())
+            crate::view::GraphTarget::Rack(rack) => {
+                self.open_rack(rack).map(|()| Outcome::default())
             }
             crate::view::GraphTarget::Effect(id) => {
                 self.open_effect(id).map(|()| Outcome::default())
@@ -146,26 +143,22 @@ impl App {
     pub(super) fn signal_graph_route_output(&mut self) -> Option<Result<Outcome>> {
         let target = self.selected_graph_target()?;
         let res = match target {
-            crate::view::GraphTarget::Channel(ChannelRef::Channel(cid)) => {
-                self.open_graph_route_channel_picker(cid)
+            crate::view::GraphTarget::Rack(RackRef::Rack(rack_id)) => {
+                self.open_graph_route_rack_picker(rack_id)
             }
             crate::view::GraphTarget::Effect(dev_id) => match self.effect(dev_id) {
-                Some((ChannelRef::Channel(cid), _)) => self.open_graph_route_channel_picker(cid),
+                Some((RackRef::Rack(rack_id), _)) => self.open_graph_route_rack_picker(rack_id),
                 _ => {
-                    self.status = "Master inserts route directly to Master output".into();
+                    self.status = "Master chain effects route directly to Master output".into();
                     Ok(Outcome::default())
                 }
             },
-            crate::view::GraphTarget::Instrument(inst_id) => {
-                self.open_graph_route_instrument_picker(inst_id)
-            }
-            crate::view::GraphTarget::Channel(ChannelRef::Master) => {
-                self.status = "Master is the final output bus".into();
+            crate::view::GraphTarget::Rack(RackRef::Master) => {
+                self.status = "Master is the final output Rack".into();
                 Ok(Outcome::default())
             }
             _ => {
-                self.status =
-                    "Select an Instrument, Channel, or Effect node to route output (o/r)".into();
+                self.status = "Select a Rack or Effect node to route output (o/r)".into();
                 Ok(Outcome::default())
             }
         };
@@ -210,7 +203,7 @@ impl App {
     }
 
     pub(crate) fn sync_bank_part_selection(&mut self) {
-        let (lane_id, inst_id, launch_entry) = {
+        let (lane_id, rack_id, launch_entry) = {
             let lanes = &self.doc.project().lanes;
             if lanes.is_empty() {
                 return;
@@ -225,10 +218,10 @@ impl App {
                     self.view_state.bank_launch_idx.min(lane.launch.len() - 1);
                 Some(lane.launch[self.view_state.bank_launch_idx])
             };
-            (lane.id, lane.instrument, entry)
+            (lane.id, lane.rack, entry)
         };
         self.selected_lane = Some(lane_id);
-        self.selected_instrument = Some(inst_id);
+        self.set_selected_rack(RackRef::Rack(rack_id));
         if let Some(entry) = launch_entry {
             let prev_node = self.selected_node;
             self.selected_node = Some(entry.node);
@@ -256,7 +249,7 @@ impl App {
         let lane_count = self.doc.project().lanes.len();
         self.view_state.bank_lane_idx = self.view_state.bank_lane_idx.min(lane_count - 1);
         let lane = &self.doc.project().lanes[self.view_state.bank_lane_idx];
-        Some((lane.id, lane.instrument, lane.launch.clone()))
+        Some((lane.id, lane.rack, lane.launch.clone()))
     }
 
     pub(super) fn bank_parts_launch(&mut self, immediate: bool) -> Result<Outcome> {

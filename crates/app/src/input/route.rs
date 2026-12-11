@@ -18,10 +18,7 @@ impl App {
                 .input
                 .held
                 .drain(..)
-                .map(|(_, instrument_id, midi)| InstrumentNoteOff {
-                    instrument_id,
-                    midi,
-                })
+                .map(|(_, rack_id, midi)| RackNoteOff { rack_id, midi })
                 .collect(),
             ..Outcome::default()
         }
@@ -54,10 +51,7 @@ impl App {
                 let mut off = Vec::new();
                 self.input.held.retain(|&(held_key, id, midi)| {
                     if held_key == c.to_ascii_lowercase() {
-                        off.push(InstrumentNoteOff {
-                            instrument_id: id,
-                            midi,
-                        });
+                        off.push(RackNoteOff { rack_id: id, midi });
                         false
                     } else {
                         true

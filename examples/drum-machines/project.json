@@ -2656,11 +2656,12 @@
       }
     }
   ],
-  "instruments": [
+  "racks": [
     {
       "id": 12,
       "name": "TR-909 Synth",
-      "rack": {
+      "role": "voice",
+      "voice": {
         "kit_name": "TR-909 Synth",
         "zones": [
           {
@@ -5541,12 +5542,30 @@
           }
         ]
       },
-      "channel": 13
+      "out": {
+        "gain": 0.58,
+        "pan": 0.0,
+        "output": {
+          "kind": "rack",
+          "id": 51
+        },
+        "sends": [
+          {
+            "target": 52,
+            "amount": 0.14
+          },
+          {
+            "target": 54,
+            "amount": 0.08
+          }
+        ]
+      }
     },
     {
-      "id": 14,
+      "id": 13,
       "name": "TR-808 Synth",
-      "rack": {
+      "role": "voice",
+      "voice": {
         "kit_name": "TR-808 Synth",
         "zones": [
           {
@@ -8985,12 +9004,30 @@
           }
         ]
       },
-      "channel": 15
+      "out": {
+        "gain": 0.52,
+        "pan": 0.0,
+        "output": {
+          "kind": "rack",
+          "id": 51
+        },
+        "sends": [
+          {
+            "target": 52,
+            "amount": 0.12
+          },
+          {
+            "target": 54,
+            "amount": 0.1
+          }
+        ]
+      }
     },
     {
-      "id": 16,
+      "id": 14,
       "name": "EDM Kit Synth",
-      "rack": {
+      "role": "voice",
+      "voice": {
         "kit_name": "EDM Kit Synth",
         "zones": [
           {
@@ -11985,14 +12022,117 @@
           }
         ]
       },
-      "channel": 17
+      "out": {
+        "gain": 0.52,
+        "pan": 0.0,
+        "output": {
+          "kind": "rack",
+          "id": 51
+        },
+        "sends": [
+          {
+            "target": 52,
+            "amount": 0.15
+          },
+          {
+            "target": 54,
+            "amount": 0.09
+          }
+        ]
+      }
+    },
+    {
+      "id": 51,
+      "name": "Drums",
+      "role": "bus",
+      "out": {
+        "gain": 0.9,
+        "pan": 0.0
+      }
+    },
+    {
+      "id": 52,
+      "name": "Room",
+      "role": "return",
+      "chain": [
+        {
+          "id": 53,
+          "name": "Reverb",
+          "bypassed": false,
+          "kind": {
+            "type": "reverb",
+            "patch": {
+              "size": 0.42,
+              "decay_seconds": 1.15,
+              "damping_hz": 6400.0,
+              "predelay_ms": 12.0,
+              "mix": 1.0,
+              "width": 0.8
+            }
+          }
+        }
+      ],
+      "out": {
+        "gain": 0.48,
+        "pan": 0.0
+      }
+    },
+    {
+      "id": 54,
+      "name": "Echo",
+      "role": "return",
+      "chain": [
+        {
+          "id": 55,
+          "name": "Delay",
+          "bypassed": false,
+          "kind": {
+            "type": "delay",
+            "patch": {
+              "mode": "ping_pong",
+              "steps": 3.0,
+              "feedback": 0.24,
+              "mix": 1.0
+            }
+          }
+        }
+      ],
+      "out": {
+        "gain": 0.4,
+        "pan": 0.0
+      }
     }
   ],
+  "master": {
+    "id": 0,
+    "name": "Master",
+    "role": "master",
+    "chain": [
+      {
+        "id": 56,
+        "name": "Limiter",
+        "bypassed": false,
+        "kind": {
+          "type": "limiter",
+          "patch": {
+            "ceiling_db": -1.0,
+            "input_drive_db": 0.0,
+            "release_ms": 80.0,
+            "mix": 1.0
+          }
+        }
+      }
+    ],
+    "out": {
+      "gain": 0.9,
+      "pan": 0.0
+    }
+  },
   "lanes": [
     {
-      "id": 18,
+      "id": 15,
       "name": "909 Main",
-      "instrument": 12,
+      "rack": 12,
       "launch": [
         {
           "node": 1,
@@ -12001,9 +12141,9 @@
       ]
     },
     {
-      "id": 19,
+      "id": 16,
       "name": "909 Tops",
-      "instrument": 12,
+      "rack": 12,
       "launch": [
         {
           "node": 2,
@@ -12016,9 +12156,9 @@
       ]
     },
     {
-      "id": 20,
+      "id": 17,
       "name": "808 Main",
-      "instrument": 14,
+      "rack": 13,
       "launch": [
         {
           "node": 4,
@@ -12031,9 +12171,9 @@
       ]
     },
     {
-      "id": 21,
+      "id": 18,
       "name": "808 Perc",
-      "instrument": 14,
+      "rack": 13,
       "launch": [
         {
           "node": 5,
@@ -12046,9 +12186,9 @@
       ]
     },
     {
-      "id": 22,
+      "id": 19,
       "name": "EDM Main",
-      "instrument": 16,
+      "rack": 14,
       "launch": [
         {
           "node": 8,
@@ -12065,9 +12205,9 @@
       ]
     },
     {
-      "id": 23,
+      "id": 20,
       "name": "EDM Tops",
-      "instrument": 16,
+      "rack": 14,
       "launch": [
         {
           "node": 10,
@@ -12078,7 +12218,7 @@
   ],
   "sections": [
     {
-      "id": 35,
+      "id": 32,
       "name": "909 Warehouse",
       "length_steps": 128,
       "conductor": {
@@ -12088,9 +12228,9 @@
       "items": [
         {
           "kind": "play",
-          "lane": 18,
+          "lane": 15,
           "placement": {
-            "id": 43,
+            "id": 40,
             "node": 1,
             "start_step": 0,
             "length_steps": 128,
@@ -12102,9 +12242,9 @@
         },
         {
           "kind": "play",
-          "lane": 19,
+          "lane": 16,
           "placement": {
-            "id": 44,
+            "id": 41,
             "node": 2,
             "start_step": 64,
             "length_steps": 64,
@@ -12117,7 +12257,7 @@
       ]
     },
     {
-      "id": 37,
+      "id": 34,
       "name": "808 Electro",
       "length_steps": 128,
       "conductor": {
@@ -12127,9 +12267,9 @@
       "items": [
         {
           "kind": "play",
-          "lane": 20,
+          "lane": 17,
           "placement": {
-            "id": 45,
+            "id": 42,
             "node": 4,
             "start_step": 0,
             "length_steps": 128,
@@ -12141,9 +12281,9 @@
         },
         {
           "kind": "play",
-          "lane": 21,
+          "lane": 18,
           "placement": {
-            "id": 46,
+            "id": 43,
             "node": 5,
             "start_step": 0,
             "length_steps": 128,
@@ -12156,7 +12296,7 @@
       ]
     },
     {
-      "id": 39,
+      "id": 36,
       "name": "Club Break",
       "length_steps": 128,
       "conductor": {
@@ -12166,9 +12306,9 @@
       "items": [
         {
           "kind": "play",
-          "lane": 22,
+          "lane": 19,
           "placement": {
-            "id": 47,
+            "id": 44,
             "node": 8,
             "start_step": 0,
             "length_steps": 64,
@@ -12180,9 +12320,9 @@
         },
         {
           "kind": "play",
-          "lane": 22,
+          "lane": 19,
           "placement": {
-            "id": 48,
+            "id": 45,
             "node": 9,
             "start_step": 64,
             "length_steps": 64,
@@ -12194,9 +12334,9 @@
         },
         {
           "kind": "play",
-          "lane": 23,
+          "lane": 20,
           "placement": {
-            "id": 49,
+            "id": 46,
             "node": 10,
             "start_step": 0,
             "length_steps": 128,
@@ -12209,7 +12349,7 @@
       ]
     },
     {
-      "id": 41,
+      "id": 38,
       "name": "Machine Jam",
       "length_steps": 128,
       "conductor": {
@@ -12219,9 +12359,9 @@
       "items": [
         {
           "kind": "play",
-          "lane": 19,
+          "lane": 16,
           "placement": {
-            "id": 50,
+            "id": 47,
             "node": 3,
             "start_step": 0,
             "length_steps": 128,
@@ -12233,9 +12373,9 @@
         },
         {
           "kind": "play",
-          "lane": 20,
+          "lane": 17,
           "placement": {
-            "id": 51,
+            "id": 48,
             "node": 6,
             "start_step": 0,
             "length_steps": 128,
@@ -12247,9 +12387,9 @@
         },
         {
           "kind": "play",
-          "lane": 21,
+          "lane": 18,
           "placement": {
-            "id": 52,
+            "id": 49,
             "node": 7,
             "start_step": 0,
             "length_steps": 128,
@@ -12261,9 +12401,9 @@
         },
         {
           "kind": "play",
-          "lane": 22,
+          "lane": 19,
           "placement": {
-            "id": 53,
+            "id": 50,
             "node": 11,
             "start_step": 0,
             "length_steps": 128,
@@ -12278,198 +12418,26 @@
   ],
   "instances": [
     {
-      "id": 36,
-      "section": 35,
+      "id": 33,
+      "section": 32,
       "start_step": 0
     },
     {
-      "id": 38,
-      "section": 37,
+      "id": 35,
+      "section": 34,
       "start_step": 128
     },
     {
-      "id": 40,
-      "section": 39,
+      "id": 37,
+      "section": 36,
       "start_step": 256
     },
     {
-      "id": 42,
-      "section": 41,
+      "id": 39,
+      "section": 38,
       "start_step": 384
     }
   ],
-  "mixer": {
-    "master": {
-      "strip": {
-        "gain": 0.9,
-        "pan": 0.0
-      },
-      "inserts": [
-        {
-          "id": 59,
-          "name": "Limiter",
-          "bypassed": false,
-          "kind": {
-            "type": "limiter",
-            "patch": {
-              "ceiling_db": -1.0,
-              "input_drive_db": 0.0,
-              "release_ms": 80.0,
-              "mix": 1.0
-            }
-          }
-        }
-      ]
-    },
-    "channels": [
-      {
-        "id": 13,
-        "name": "909 Kit",
-        "kind": "audio",
-        "output": {
-          "kind": "channel",
-          "id": 54
-        },
-        "strip": {
-          "gain": 0.58,
-          "pan": 0.0
-        },
-        "inserts": [],
-        "sends": [
-          {
-            "target": 55,
-            "amount": 0.14
-          },
-          {
-            "target": 57,
-            "amount": 0.08
-          }
-        ]
-      },
-      {
-        "id": 15,
-        "name": "808 Kit",
-        "kind": "audio",
-        "output": {
-          "kind": "channel",
-          "id": 54
-        },
-        "strip": {
-          "gain": 0.52,
-          "pan": 0.0
-        },
-        "inserts": [],
-        "sends": [
-          {
-            "target": 55,
-            "amount": 0.12
-          },
-          {
-            "target": 57,
-            "amount": 0.1
-          }
-        ]
-      },
-      {
-        "id": 17,
-        "name": "EDM Kit",
-        "kind": "audio",
-        "output": {
-          "kind": "channel",
-          "id": 54
-        },
-        "strip": {
-          "gain": 0.52,
-          "pan": 0.0
-        },
-        "inserts": [],
-        "sends": [
-          {
-            "target": 55,
-            "amount": 0.15
-          },
-          {
-            "target": 57,
-            "amount": 0.09
-          }
-        ]
-      },
-      {
-        "id": 54,
-        "name": "Drums",
-        "kind": "group",
-        "output": {
-          "kind": "master"
-        },
-        "strip": {
-          "gain": 0.9,
-          "pan": 0.0
-        },
-        "inserts": [],
-        "sends": []
-      },
-      {
-        "id": 55,
-        "name": "Room",
-        "kind": "return",
-        "output": {
-          "kind": "master"
-        },
-        "strip": {
-          "gain": 0.48,
-          "pan": 0.0
-        },
-        "inserts": [
-          {
-            "id": 56,
-            "name": "Reverb",
-            "bypassed": false,
-            "kind": {
-              "type": "reverb",
-              "patch": {
-                "size": 0.42,
-                "decay_seconds": 1.15,
-                "damping_hz": 6400.0,
-                "predelay_ms": 12.0,
-                "mix": 1.0,
-                "width": 0.8
-              }
-            }
-          }
-        ],
-        "sends": []
-      },
-      {
-        "id": 57,
-        "name": "Echo",
-        "kind": "return",
-        "output": {
-          "kind": "master"
-        },
-        "strip": {
-          "gain": 0.4,
-          "pan": 0.0
-        },
-        "inserts": [
-          {
-            "id": 58,
-            "name": "Delay",
-            "bypassed": false,
-            "kind": {
-              "type": "delay",
-              "patch": {
-                "mode": "ping_pong",
-                "steps": 3.0,
-                "feedback": 0.24,
-                "mix": 1.0
-              }
-            }
-          }
-        ],
-        "sends": []
-      }
-    ]
-  },
   "ducks": [],
   "modulations": [],
   "end": "loop"

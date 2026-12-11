@@ -63,19 +63,19 @@ pub enum HoveredEntity {
         node_id: Id,
     },
     RackModule {
-        instrument_id: Id,
+        rack_id: Id,
         zone_id: u16,
         module_id: u16,
         panel_slot: Option<usize>,
         patchbay_pos: Option<(usize, usize)>,
     },
     RackZone {
-        instrument_id: Id,
+        rack_id: Id,
         zone_id: u16,
         zone_idx: usize,
     },
     RackCable {
-        instrument_id: Id,
+        rack_id: Id,
         zone_id: u16,
         cable_id: u16,
     },
@@ -84,21 +84,21 @@ pub enum HoveredEntity {
         row: usize,
     },
     Effect {
-        channel: ChannelRef,
+        rack: RackRef,
         device_id: Id,
     },
-    MixerChannel {
-        channel: ChannelRef,
+    MixerRack {
+        rack: RackRef,
         slot: Option<MixerSlot>,
     },
     SampleSlice {
-        instrument_id: Id,
+        rack_id: Id,
         zone_id: u16,
         module_id: u16,
         slice_index: usize,
     },
     SampleWave {
-        instrument_id: Id,
+        rack_id: Id,
         zone_id: u16,
         module_id: u16,
         frame: usize,
@@ -445,20 +445,21 @@ pub enum PointerOp {
     ToggleFocusedEffectBypass,
 
     // ── Mixer ──
-    SelectMixerChannel(ChannelRef),
+    SelectMixerRack(RackRef),
+    OpenRack(RackRef),
     SelectMixerSlot(MixerSlot),
-    SetChannelFader {
-        channel: ChannelRef,
+    SetRackFader {
+        rack: RackRef,
         norm: f32,
     },
-    SetChannelPan {
-        channel: ChannelRef,
+    SetRackPan {
+        rack: RackRef,
         norm: f32,
     },
-    ToggleChannelMute(ChannelRef),
-    ToggleChannelSolo(ChannelRef),
-    OpenChannelInsert {
-        channel: ChannelRef,
+    ToggleRackMute(RackRef),
+    ToggleRackSolo(RackRef),
+    OpenRackEffect {
+        rack: RackRef,
         slot: usize,
     },
 
@@ -660,8 +661,8 @@ fn is_coalesced_drag_op(op: &PointerOp) -> bool {
             | PointerOp::NudgeSampleToolbar { .. }
             | PointerOp::SetParamNormalized { .. }
             | PointerOp::SetParamPairNormalized { .. }
-            | PointerOp::SetChannelFader { .. }
-            | PointerOp::SetChannelPan { .. }
+            | PointerOp::SetRackFader { .. }
+            | PointerOp::SetRackPan { .. }
             | PointerOp::SetSampleCrop { .. }
             | PointerOp::SetSampleLoop { .. }
             | PointerOp::MoveSampleSlice { .. }

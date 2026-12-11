@@ -62,12 +62,7 @@ pub(crate) const NORMAL_BINDINGS: &[ScopedBinding<ScopeSet, NormalVerb>] = &[
     // Direct Top-Row Deck Focus (`1..5`) & Pane Cycling (`Tab` / `Shift+Tab`)
     sbind(ScopeSet::Global, ch('1'), NormalVerb::FocusArrange, false),
     sbind(ScopeSet::Global, ch('2'), NormalVerb::FocusPattern, false),
-    sbind(
-        ScopeSet::Global,
-        ch('3'),
-        NormalVerb::FocusInstrument,
-        false,
-    ),
+    sbind(ScopeSet::Global, ch('3'), NormalVerb::FocusRack, false),
     sbind(ScopeSet::Global, ch('4'), NormalVerb::FocusMixer, false),
     sbind(ScopeSet::Global, ch('5'), NormalVerb::FocusSample, false),
     sbind(

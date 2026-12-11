@@ -6,15 +6,14 @@ use super::form::{
 };
 use super::pattern::Draft;
 use super::plan::{
-    ChannelChoice, InstrumentChoice, InstrumentSpec, LaneChoice, LaneSpec, ModNodeChoice,
-    NodeChoice, PlacementSpec, SoundChoice, WorkflowContext, WorkflowKind, WorkflowOutcome,
-    WorkflowPlan,
+    LaneChoice, LaneSpec, ModNodeChoice, NodeChoice, PlacementSpec, RackChoice, RackSpec,
+    ReturnChoice, SoundChoice, WorkflowContext, WorkflowKind, WorkflowOutcome, WorkflowPlan,
 };
 use super::workflow::WorkflowDraft;
 use crate::*;
 
 pub(crate) const CREATE_CHOICES: &[(char, &str, &str)] = &[
-    ('p', "Placed lane", "Notes + sound + lane + placement"),
+    ('p', "Placed lane", "Notes + Sound Rack + lane + placement"),
     ('n', "Notes", "Literal note/chord source"),
     ('r', "Rhythm", "Trigger source"),
     ('d', "Degrees", "Held harmonic offsets"),
@@ -23,29 +22,28 @@ pub(crate) const CREATE_CHOICES: &[(char, &str, &str)] = &[
     ('g', "Seeded degrees", "Deterministic scale-degree offsets"),
     ('e', "Euclidean", "Bjorklund rhythm E(pulses, steps, rot)"),
     ('a', "Derive node", "All 18 transforms + Variation"),
-    ('i', "Instrument", "Synth, Sampler, Kit, or Modular Rack"),
-    ('l', "Lane", "Arrangement lane owning an instrument"),
+    ('i', "Sound Rack", "Synth, Sampler, Kit, or Modular Rack"),
+    ('l', "Lane", "Arrangement lane targeting a Sound Rack"),
     ('o', "Placement", "Schedule a node on a lane"),
     ('t', "Section", "Named timeline section (Alt+1–0 jump)"),
-    ('c', "Channel", "Audio, Group, or Return mixer bus"),
-    ('f', "Effect", "Insert any of the 8 studio FX devices"),
-    ('w', "Send", "Route channel send to a Return bus"),
-    ('u', "Duck", "Lane-triggered sidechain duck envelope"),
     (
-        'y',
-        "Modulation",
-        "Modulate Rack, FX, Channel, Macro, or Score",
+        'c',
+        "Bus / Return",
+        "Stereo submix Bus or parallel FX Return Rack",
     ),
+    ('f', "Effect", "Add any of the 8 studio FX to a Rack chain"),
+    ('w', "Send", "Route Rack send to a Return Rack"),
+    ('u', "Duck", "Lane-triggered sidechain duck envelope"),
+    ('y', "Modulation", "Modulate Rack, FX, Out, Macro, or Score"),
 ];
 
 #[derive(Default)]
 struct CommittedSelection {
     node: Option<Id>,
     new_node: bool,
-    instrument: Option<Id>,
+    rack: Option<RackRef>,
     lane: Option<Id>,
     placement: Option<Id>,
-    channel: Option<ChannelRef>,
     section_start: Option<u32>,
 }
 
@@ -82,51 +80,36 @@ impl PlanBuilder {
         }
     }
 
-    fn instrument(&mut self, spec: &InstrumentSpec) -> Id {
-        let channel = match &spec.channel {
-            ChannelChoice::Existing(id) => *id,
-            ChannelChoice::New { name } => {
-                let id = self.id();
-                self.edits.push(Edit::CreateChannel {
-                    channel: Channel::new(id, ChannelKind::Audio, name.clone()),
-                });
-                id
-            }
-        };
-        let rack = self
+    fn rack(&mut self, spec: &RackSpec) -> Id {
+        let patch = self
             .prepared_rack
             .take()
-            .expect("instrument rack prepared before IDs");
+            .expect("rack patch prepared before IDs");
         let id = self.id();
-        self.edits.push(Edit::CreateInstrument {
-            instrument: InstrumentInstance {
-                id,
-                name: spec.name.clone(),
-                rack,
-                channel,
-            },
-        });
-        self.selected.instrument = Some(id);
+        let mut rack = Rack::voice(id, spec.name.clone(), patch);
+        rack.out.output = spec.output;
+        self.edits.push(Edit::CreateRack { rack });
+        self.selected.rack = Some(RackRef::Rack(id));
         id
     }
 
     fn lane(&mut self, spec: &LaneSpec) -> Id {
-        let instrument = match &spec.instrument {
-            InstrumentChoice::Existing(id) => *id,
-            InstrumentChoice::New(spec) => self.instrument(spec),
+        let rack = match &spec.rack {
+            RackChoice::Existing(id) => *id,
+            RackChoice::New(spec) => self.rack(spec),
         };
         let id = self.id();
         self.edits.push(Edit::PutLane {
             lane: Lane {
                 id,
                 name: spec.name.clone(),
-                instrument,
+                rack,
                 voice: spec.voice,
                 launch: Vec::new(),
                 placements: Vec::new(),
             },
         });
-        self.selected.instrument = Some(instrument);
+        self.selected.rack = Some(RackRef::Rack(rack));
         self.selected.lane = Some(id);
         id
     }
@@ -159,22 +142,22 @@ impl PlanBuilder {
 }
 
 fn plan_sound_choice(plan: &WorkflowPlan) -> Option<&SoundChoice> {
-    let instrument = match plan {
-        WorkflowPlan::Instrument(i) => Some(i),
-        WorkflowPlan::Lane(l) => match &l.instrument {
-            InstrumentChoice::New(i) => Some(i),
+    let rack = match plan {
+        WorkflowPlan::Rack(r) => Some(r),
+        WorkflowPlan::Lane(l) => match &l.rack {
+            RackChoice::New(r) => Some(r),
             _ => None,
         },
         WorkflowPlan::Place(p) | WorkflowPlan::PlacedLane(p) => match &p.lane {
-            LaneChoice::New(l) => match &l.instrument {
-                InstrumentChoice::New(i) => Some(i),
+            LaneChoice::New(l) => match &l.rack {
+                RackChoice::New(r) => Some(r),
                 _ => None,
             },
             _ => None,
         },
         _ => None,
     };
-    instrument.map(|i| &i.sound)
+    rack.map(|r| &r.sound)
 }
 
 fn materialize_inline_sides(
@@ -375,10 +358,8 @@ impl App {
             if let Some(target) = self.focused_graph_entity() {
                 let mut ctx = WorkflowContext {
                     node: self.selected_node,
-                    instrument: self.active_instrument(),
+                    rack: Some(self.selected_rack),
                     lane: self.selected_lane,
-                    channel: None,
-                    mixer_channel: None,
                     effect: None,
                     macro_slot: None,
                     mod_target: None,
@@ -392,7 +373,7 @@ impl App {
                     crate::view::GraphTarget::Lane(id) => {
                         ctx.lane = Some(id);
                         if let Some(lane) = self.lane(id) {
-                            ctx.instrument = Some(lane.instrument);
+                            ctx.rack = Some(RackRef::Rack(lane.rack));
                             if let Some(node_id) = lane
                                 .launch
                                 .first()
@@ -401,48 +382,23 @@ impl App {
                             {
                                 ctx.node = Some(node_id);
                             }
-                            if let Some(inst) = self.instrument(lane.instrument) {
-                                ctx.channel = Some(inst.channel);
-                            }
                         }
                     }
                     crate::view::GraphTarget::Macro(slot) => {
                         ctx.macro_slot = Some(slot);
-                        ctx.instrument = None;
+                        ctx.rack = None;
                     }
-                    crate::view::GraphTarget::Instrument(id) => {
-                        ctx.instrument = Some(id);
-                        if let Some(inst) = self.instrument(id) {
-                            ctx.channel = Some(inst.channel);
-                        }
-                    }
-                    crate::view::GraphTarget::Channel(ch) => {
-                        ctx.instrument = None;
-                        ctx.mixer_channel = Some(ch);
-                        if let ChannelRef::Channel(id) = ch {
-                            if let Some(c) = self.channel(id) {
-                                if c.kind == ChannelKind::Audio {
-                                    ctx.channel = Some(id);
-                                } else if c.kind == ChannelKind::Return {
-                                    ctx.send_target = Some(id);
-                                }
+                    crate::view::GraphTarget::Rack(r) => {
+                        ctx.rack = Some(r);
+                        if let RackRef::Rack(id) = r {
+                            if self.rack(id).is_some_and(|rk| rk.role == RackRole::Return) {
+                                ctx.send_target = Some(id);
                             }
                         }
                     }
                     crate::view::GraphTarget::Effect(dev_id) => {
                         ctx.effect = Some(dev_id);
-                        ctx.instrument = None;
-                        if let Some((owner, _)) = self.effect(dev_id) {
-                            ctx.mixer_channel = Some(owner);
-                            if let ChannelRef::Channel(id) = owner {
-                                if self
-                                    .channel(id)
-                                    .is_some_and(|c| c.kind == ChannelKind::Audio)
-                                {
-                                    ctx.channel = Some(id);
-                                }
-                            }
-                        }
+                        ctx.rack = self.effect(dev_id).map(|(owner, _)| owner);
                     }
                 }
                 return ctx;
@@ -450,40 +406,30 @@ impl App {
         }
         let mut node = self.selected_node;
         let mut lane = self.selected_lane;
-        let mut mixer_channel = None;
+        let mut rack = Some(self.selected_rack);
         let mut effect = None;
         let mut mod_target = None;
         let mut send_target = None;
-        let mut channel = match self.selected_channel {
-            ChannelRef::Channel(id)
-                if self
-                    .channel(id)
-                    .is_some_and(|c| c.kind == ChannelKind::Audio) =>
-            {
-                Some(id)
-            }
-            _ => None,
-        };
         if self.mixer_canvas_focused() {
-            mixer_channel = Some(self.selected_channel);
+            rack = Some(self.selected_rack);
             match self.view_state.mixer_slot {
                 MixerSlot::Fader => {
-                    mod_target = self.automatable_mod_target(ParamAddress::Channel {
-                        channel: self.selected_channel,
-                        param: ChannelParam::Gain,
+                    mod_target = self.automatable_mod_target(ParamAddress::Out {
+                        rack: self.selected_rack,
+                        param: OutParam::Gain,
                     });
                 }
                 MixerSlot::Pan => {
-                    mod_target = self.automatable_mod_target(ParamAddress::Channel {
-                        channel: self.selected_channel,
-                        param: ChannelParam::Pan,
+                    mod_target = self.automatable_mod_target(ParamAddress::Out {
+                        rack: self.selected_rack,
+                        param: OutParam::Pan,
                     });
                 }
                 MixerSlot::Send(idx) => {
                     if let Some((src, ret)) = self.mixer_focused_send(idx) {
                         send_target = Some(ret);
                         mod_target = self.automatable_mod_target(ParamAddress::Send {
-                            channel: ChannelRef::Channel(src),
+                            rack: RackRef::Rack(src),
                             target: ret,
                         });
                     }
@@ -495,48 +441,45 @@ impl App {
             }
         } else if self.deck_focused() {
             match self.detail {
-                Detail::Channel(ch) => {
-                    mixer_channel = Some(ch);
-                    if let Some(ctrl) = self.selected_control() {
-                        match ctrl.target {
-                            ControlTarget::Param(addr) => {
-                                mod_target = self.automatable_mod_target(addr);
-                                if let ParamAddress::Send { target, .. } = addr {
-                                    send_target = Some(target);
+                Detail::Rack(rack_ref) => {
+                    rack = Some(rack_ref);
+                    if let RackRef::Rack(rack_id) = rack_ref {
+                        if self.voice_rack(rack_id).is_some()
+                            && self.rack_ui.tab == RackTab::Patchbay
+                        {
+                            if let (Some(cid), Some(z)) = (
+                                self.rack_ui.patchbay_cable_id,
+                                self.active_rack_zone(rack_id),
+                            ) {
+                                mod_target = self.automatable_mod_target(ParamAddress::Cable {
+                                    rack: rack_id,
+                                    zone: z.id,
+                                    cable: cid,
+                                });
+                            }
+                        }
+                    }
+                    if mod_target.is_none() {
+                        if let Some(ctrl) = self.selected_control() {
+                            match ctrl.target {
+                                ControlTarget::Param(addr) => {
+                                    mod_target = self.automatable_mod_target(addr);
+                                    if let ParamAddress::Send { target, .. } = addr {
+                                        send_target = Some(target);
+                                    }
                                 }
+                                ControlTarget::Effect(dev) => {
+                                    effect = Some(dev);
+                                }
+                                _ => {}
                             }
-                            ControlTarget::Effect(dev) => {
-                                effect = Some(dev);
-                            }
-                            _ => {}
                         }
                     }
                 }
                 Detail::Effect(dev) => {
                     effect = Some(dev);
-                    mixer_channel = self.effect(dev).map(|(ch, _)| ch);
+                    rack = self.effect(dev).map(|(owner, _)| owner);
                     if let Some(ctrl) = self.selected_control() {
-                        if let ControlTarget::Param(addr) = ctrl.target {
-                            mod_target = self.automatable_mod_target(addr);
-                        }
-                    }
-                }
-                Detail::Instrument(inst_id) => {
-                    if let Some(inst) = self.instrument(inst_id) {
-                        channel = Some(inst.channel);
-                    }
-                    if self.rack_ui.tab == RackTab::Patchbay {
-                        if let (Some(cid), Some(z)) = (
-                            self.rack_ui.patchbay_cable_id,
-                            self.active_rack_zone(inst_id),
-                        ) {
-                            mod_target = self.automatable_mod_target(ParamAddress::Cable {
-                                instrument: inst_id,
-                                zone: z.id,
-                                cable: cid,
-                            });
-                        }
-                    } else if let Some(ctrl) = self.selected_control() {
                         if let ControlTarget::Param(addr) = ctrl.target {
                             mod_target = self.automatable_mod_target(addr);
                         }
@@ -544,10 +487,8 @@ impl App {
                 }
                 Detail::Lane(lane_id) => {
                     lane = Some(lane_id);
-                    if let Some(inst_id) = self.lane(lane_id).map(|l| l.instrument) {
-                        if let Some(inst) = self.instrument(inst_id) {
-                            channel = Some(inst.channel);
-                        }
+                    if let Some(l) = self.lane(lane_id) {
+                        rack = Some(RackRef::Rack(l.rack));
                     }
                     if let Some(ctrl) = self.selected_control() {
                         if let ControlTarget::Param(addr) = ctrl.target {
@@ -559,9 +500,7 @@ impl App {
                     if let Some((owner_lane, placement)) = self.placement(placement_id) {
                         lane = Some(owner_lane.id);
                         node = Some(placement.node);
-                        if let Some(inst) = self.instrument(owner_lane.instrument) {
-                            channel = Some(inst.channel);
-                        }
+                        rack = Some(RackRef::Rack(owner_lane.rack));
                     }
                     if let Some(ctrl) = self.selected_control() {
                         if let ControlTarget::Param(addr) = ctrl.target {
@@ -584,10 +523,8 @@ impl App {
             .then_some(self.view_state.macro_cursor as u8);
         WorkflowContext {
             node,
-            instrument: self.active_instrument(),
+            rack,
             lane,
-            channel,
-            mixer_channel,
             effect,
             macro_slot,
             mod_target,
@@ -691,11 +628,11 @@ impl App {
                 });
             } else {
                 let kind = match choice {
-                    'i' => WorkflowKind::Instrument,
+                    'i' => WorkflowKind::Rack,
                     'l' => WorkflowKind::Lane,
                     'o' => WorkflowKind::Place,
                     't' => WorkflowKind::Section,
-                    'c' => WorkflowKind::Channel,
+                    'c' => WorkflowKind::BusRack,
                     'f' => WorkflowKind::Effect,
                     'w' => WorkflowKind::Send,
                     'u' => WorkflowKind::Duck,
@@ -902,40 +839,40 @@ impl App {
                 })?;
                 return self.finish_workflow_action(out);
             }
-            WorkflowPlan::Effect { channel, kind } => {
+            WorkflowPlan::Effect { rack, kind } => {
                 if let Some(origin) = self.overlays.take_top_origin() {
                     self.restore_navigation(origin);
                 }
                 let out = self.apply(Action::AddEffect {
-                    channel: *channel,
+                    rack: *rack,
                     kind: kind.clone(),
                 })?;
                 return self.finish_workflow_action(out);
             }
             WorkflowPlan::Send {
                 source,
-                target: ChannelChoice::Existing(ret_id),
+                target: ReturnChoice::Existing(ret_id),
                 amount,
             } if *amount <= 0.0001 => {
                 if let Some(origin) = self.overlays.take_top_origin() {
                     self.restore_navigation(origin);
                 }
-                let out = self.apply(Action::SetChannelSend {
-                    channel: *source,
+                let out = self.apply(Action::SetRackSend {
+                    rack: *source,
                     target: *ret_id,
                     amount: None,
                 })?;
                 return self.finish_workflow_action(out);
             }
-            WorkflowPlan::ZoneImportFolder { instrument, folder } => {
+            WorkflowPlan::ZoneImportFolder { rack, folder } => {
                 if let Some(origin) = self.overlays.take_top_origin() {
                     self.restore_navigation(origin);
                 }
-                let out = self.apply_zone_import_folder(Some(*instrument), folder.clone())?;
+                let out = self.apply_zone_import_folder(Some(*rack), folder.clone())?;
                 return self.finish_workflow_action(out);
             }
             WorkflowPlan::SavePreset {
-                instrument,
+                rack,
                 name,
                 category,
             } => {
@@ -948,12 +885,7 @@ impl App {
                     .asset_base()
                     .join("presets")
                     .join(format!("{slug}.preset.json"));
-                self.save_instrument_preset_to_path(
-                    *instrument,
-                    name,
-                    Some(category.clone()),
-                    &path,
-                )?;
+                self.save_rack_preset_to_path(*rack, name, Some(category.clone()), &path)?;
                 return self.finish_workflow_action(Outcome::default());
             }
             WorkflowPlan::Bounce {
@@ -1007,9 +939,9 @@ impl App {
             selected: CommittedSelection::default(),
         };
         let label: String = match plan {
-            WorkflowPlan::Instrument(i) => {
-                builder.instrument(i);
-                "Created workflow objects in one transaction".into()
+            WorkflowPlan::Rack(r) => {
+                builder.rack(r);
+                format!("Created Sound Rack '{}'", r.name)
             }
             WorkflowPlan::Lane(l) => {
                 builder.lane(l);
@@ -1071,13 +1003,18 @@ impl App {
                     format!("Created section {name}")
                 }
             }
-            WorkflowPlan::Channel { name, kind, output } => {
+            WorkflowPlan::BusRack { name, role, output } => {
                 let id = builder.id();
-                let mut ch = Channel::new(id, *kind, name.clone());
-                ch.output = *output;
-                builder.edits.push(Edit::CreateChannel { channel: ch });
-                builder.selected.channel = Some(ChannelRef::Channel(id));
-                format!("Created {} channel {name}", kind.label())
+                let mut rack = match role {
+                    RackRole::Return => Rack::return_rack(id, name.clone()),
+                    _ => Rack::bus(id, name.clone()),
+                };
+                if rack.role == RackRole::Bus {
+                    rack.out.output = *output;
+                }
+                builder.edits.push(Edit::CreateRack { rack });
+                builder.selected.rack = Some(RackRef::Rack(id));
+                format!("Created {} Rack {name}", role.label())
             }
             WorkflowPlan::Send {
                 source,
@@ -1085,36 +1022,37 @@ impl App {
                 amount,
             } => {
                 let ret_id = match target {
-                    ChannelChoice::Existing(id) => *id,
-                    ChannelChoice::New { name } => {
+                    ReturnChoice::Existing(id) => *id,
+                    ReturnChoice::New { name } => {
                         let id = builder.id();
-                        builder.edits.push(Edit::CreateChannel {
-                            channel: Channel::new(id, ChannelKind::Return, name.clone()),
+                        builder.edits.push(Edit::CreateRack {
+                            rack: Rack::return_rack(id, name.clone()),
                         });
                         id
                     }
                 };
                 let mut sends = self
-                    .channel(*source)
-                    .context("Source channel missing")?
+                    .rack(*source)
+                    .context("Source Rack missing")?
+                    .out
                     .sends
                     .clone();
                 if let Some(existing) = sends.iter_mut().find(|s| s.target == ret_id) {
                     existing.amount = *amount;
                 } else {
-                    sends.push(ChannelSend {
+                    sends.push(RackSend {
                         target: ret_id,
                         amount: *amount,
                     });
                 }
-                builder.edits.push(Edit::UpdateChannelMeta {
+                builder.edits.push(Edit::UpdateRackMeta {
                     id: *source,
                     name: None,
                     output: None,
                     sends: Some(sends),
                 });
-                builder.selected.channel = Some(ChannelRef::Channel(*source));
-                "Updated channel send".into()
+                builder.selected.rack = Some(RackRef::Rack(*source));
+                "Updated Rack send".into()
             }
             WorkflowPlan::Duck {
                 id,
@@ -1135,7 +1073,7 @@ impl App {
                         recovery_ms: *recovery_ms,
                     },
                 });
-                builder.selected.channel = Some(*target);
+                builder.selected.rack = Some(*target);
                 if id.is_some() {
                     format!("Updated duck {name}")
                 } else {
@@ -1242,10 +1180,8 @@ impl App {
             }
         } else if let Some(id) = selected.lane {
             self.open_lane(id)?;
-        } else if let Some(id) = selected.instrument {
-            self.open_instrument(id)?;
-        } else if let Some(ch) = selected.channel {
-            self.open_channel(ch)?;
+        } else if let Some(rack_ref) = selected.rack {
+            self.open_rack(rack_ref)?;
         } else if let Some(start_step) = selected.section_start {
             self.arrange_ui.step = start_step;
             self.show_workspace(Workspace::Arrange);

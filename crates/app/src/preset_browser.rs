@@ -21,7 +21,7 @@ pub struct PresetBrowserItemView {
 
 #[derive(Clone, Debug)]
 pub struct PresetBrowserView {
-    pub instrument_name: String,
+    pub rack_name: String,
     pub engine_label: &'static str,
     pub categories: Vec<(&'static str, bool)>,
     pub active_category: &'static str,
@@ -54,8 +54,8 @@ pub(crate) struct OriginalPresetState {
 
 #[derive(Clone, Debug)]
 pub(crate) struct PresetBrowserState {
-    pub instrument_id: Id,
-    pub instrument_name: String,
+    pub rack_id: Id,
+    pub rack_name: String,
     pub session: PreviewSession<OriginalPresetState>,
     pub all_entries: Vec<PresetBrowserItem>,
     pub category_idx: usize,
@@ -343,22 +343,26 @@ fn build_preset_browser_entries(
 }
 
 impl App {
-    /// Open the unified Rack Instrument Preset Browser for the focused/selected instrument.
+    /// Open the unified Sound Rack Preset Browser for the focused/selected Voice Rack.
     pub(crate) fn open_preset_browser(&mut self) -> Result<Outcome> {
-        let Some(inst_id) = self.active_instrument().or(self.selected_instrument) else {
-            self.status = "Select an instrument first · 3 opens Rack deck".into();
+        let Some(rack_id) = self.active_voice_rack_id() else {
+            self.status = "Select a Voice Rack first · 3 opens Sound Rack".into();
             return Ok(Outcome::default());
         };
-        let inst = self
-            .instrument(inst_id)
-            .context("Selected instrument is missing")?;
-        let instrument_name = inst.name.clone();
-        let original_patch = inst.rack.clone();
+        let rack = self
+            .rack(rack_id)
+            .context("Selected Voice Rack is missing")?;
+        let voice = rack
+            .voice
+            .as_ref()
+            .context("Selected Rack has no voice stage")?;
+        let rack_name = rack.name.clone();
+        let original_patch = voice.clone();
         let session = PreviewSession::capture(
             &self.doc,
             OriginalPresetState {
                 patch: original_patch.clone(),
-                rack_ui: self.rack_ui,
+                rack_ui: *self.rack_ui_for(rack_id),
             },
         );
 
@@ -370,8 +374,8 @@ impl App {
             .unwrap_or(0);
 
         self.open_sheet_overlay(ActiveOverlay::PresetBrowser(Box::new(PresetBrowserState {
-            instrument_id: inst_id,
-            instrument_name: instrument_name.clone(),
+            rack_id,
+            rack_name: rack_name.clone(),
             session,
             all_entries,
             category_idx: 0,
@@ -380,26 +384,26 @@ impl App {
         let out = self.apply_preset_browser_preview()?;
         self.status = format!(
             "Presets · {} (RACK) · ←/→ category · ↑/↓ preview · s save · R reload · A audition · Enter load · Esc restore",
-            instrument_name
+            rack_name
         );
         Ok(out)
     }
 
-    /// Open the File Hub Save tab pre-focused on row 3 (`Save Active Instrument Preset`).
+    /// Open the File Hub Save tab pre-focused on row 3 (`Save Active Rack Preset`).
     pub(crate) fn open_save_preset_flow(&mut self) {
         self.open_file_hub(FileHubTab::Save);
         if let Some(hub) = self.overlays.any_file_hub_mut() {
             hub.cursor = 3;
         }
-        self.status =
-            "Save Instrument Preset · Enter saves · e edits path · F Finder · Esc back".into();
+        self.status = "Save Rack Preset · Enter saves · e edits path · F Finder · Esc back".into();
     }
 
-    /// Audition a musical note or focused zone on `instrument_id`.
-    /// Shared SPOT used by Instrument deck (`A` / Edit `A`) and Preset Browser (`A`).
-    pub(crate) fn audition_instrument_preview(&mut self, instrument_id: Id) -> Result<Outcome> {
-        let Some((inst_name, zone_count, zone_info)) = self.instrument(instrument_id).map(|inst| {
-            let info = inst.rack.zones.first().map(|zone| {
+    /// Audition a musical note or focused zone on `rack_id`.
+    /// Shared SPOT used by Sound Rack deck (`A` / Edit `A`) and Preset Browser (`A`).
+    pub(crate) fn audition_rack_preview(&mut self, rack_id: Id) -> Result<Outcome> {
+        let Some((rack_name, zone_count, zone_info)) = self.rack(rack_id).and_then(|rack| {
+            let voice = rack.voice.as_ref()?;
+            let info = voice.zones.first().map(|zone| {
                 let has_synth_src = zone
                     .modules
                     .iter()
@@ -411,26 +415,26 @@ impl App {
                     .collect();
                 (zone.id, zone.root_midi, has_synth_src, samplers)
             });
-            (inst.name.clone(), inst.rack.zones.len(), info)
+            Some((rack.name.clone(), voice.zones.len(), info))
         }) else {
             return Ok(Outcome::default());
         };
         if zone_count > 1 {
-            return self.audition_focused_zone(instrument_id);
+            return self.audition_focused_zone(rack_id);
         }
         let Some((zone_id, zone_root_midi, has_synth_src, samplers)) = zone_info else {
-            self.status = format!("{inst_name} has no zones to audition");
+            self.status = format!("{rack_name} has no zones to audition");
             return Ok(Outcome::default());
         };
         if !samplers.is_empty() && !has_synth_src {
             let any_loaded = samplers.iter().any(|&mid| {
                 self.assets
                     .samples
-                    .contains_key(&module_sample_key(instrument_id, zone_id, mid))
+                    .contains_key(&module_sample_key(rack_id, zone_id, mid))
             });
             if !any_loaded {
                 self.status =
-                    format!("{inst_name} has no loaded sample · Cmd/Ctrl+B opens Sample Browser");
+                    format!("{rack_name} has no loaded sample · Cmd/Ctrl+B opens Sample Browser");
                 return Ok(Outcome::default());
             }
         }
@@ -444,17 +448,17 @@ impl App {
             .preset_browser()
             .and_then(|pb| pb.selected_item())
             .map(|item| item.id.clone());
-        let label = format!("{inst_name} ({})", note_name(midi));
-        self.toggle_instrument_preview(instrument_id, Some(zone_id), preset_id, midi, 0.88, label)
+        let label = format!("{rack_name} ({})", note_name(midi));
+        self.toggle_rack_voice_preview(rack_id, Some(zone_id), preset_id, midi, 0.88, label)
     }
 
     /// Apply the currently highlighted preset non-destructively to the live audio engine,
     /// always branching from the untouched `original_project` snapshot so zone/module
     /// pruning during preview never leaks across previews or mutates the real document.
     pub(crate) fn apply_preset_browser_preview(&mut self) -> Result<Outcome> {
-        let Some((inst_id, session, chosen)) = self.overlays.preset_browser().map(|pb| {
+        let Some((rack_id, session, chosen)) = self.overlays.preset_browser().map(|pb| {
             (
-                pb.instrument_id,
+                pb.rack_id,
                 pb.session.clone(),
                 pb.selected_item()
                     .map(|i| (i.name.clone(), i.preset.patch.clone())),
@@ -473,11 +477,11 @@ impl App {
         let preview_res = if is_original {
             session.restore_into(&mut self.doc)
         } else {
-            self.doc.preview_instrument_patch_from(
+            self.doc.preview_rack_voice_from(
                 &session.original_project,
                 &session.original_flags,
                 &session.original_compiled,
-                inst_id,
+                rack_id,
                 target_patch.clone(),
             )
         };
@@ -488,7 +492,11 @@ impl App {
                 if samples_changed {
                     self.sync_loaded_samples();
                 }
-                self.rack_ui.zone_cursor = target_patch.clamp_zone_index(self.rack_ui.zone_cursor);
+                self.sync_active_rack_ui(Some(rack_id));
+                {
+                    let ui = self.rack_ui_mut();
+                    ui.zone_cursor = target_patch.clamp_zone_index(ui.zone_cursor);
+                }
                 self.clamp_rack_state(&target_patch);
                 self.refresh_audio()?;
                 if let Some(pb) = self.overlays.preset_browser_mut() {
@@ -528,13 +536,14 @@ impl App {
         };
         let previous = self.doc.project().clone();
         let orig = pb.session.consume_restore_into(&mut self.doc)?;
-        self.rack_ui = orig.rack_ui;
+        self.sync_active_rack_ui(Some(pb.rack_id));
+        *self.rack_ui_mut() = orig.rack_ui;
         let samples_changed = document::sample_bindings_changed(&previous, self.doc.project());
         if samples_changed {
             self.sync_loaded_samples();
         }
         self.refresh_audio()?;
-        self.status = format!("Preset preview cancelled · restored {}", pb.instrument_name);
+        self.status = format!("Preset preview cancelled · restored {}", pb.rack_name);
         let mut out = Outcome {
             changed: true,
             samples_changed,
@@ -558,7 +567,8 @@ impl App {
         };
         let prev_preview = self.doc.project().clone();
         let orig = pb.session.consume_restore_into(&mut self.doc)?;
-        self.rack_ui = orig.rack_ui;
+        self.sync_active_rack_ui(Some(pb.rack_id));
+        *self.rack_ui_mut() = orig.rack_ui;
 
         if selected.preset.patch == orig.patch {
             let samples_changed =
@@ -567,7 +577,7 @@ impl App {
                 self.sync_loaded_samples();
             }
             self.refresh_audio()?;
-            self.status = format!("Kept current patch on {}", pb.instrument_name);
+            self.status = format!("Kept current patch on {}", pb.rack_name);
             let mut out = Outcome {
                 changed: true,
                 samples_changed,
@@ -579,7 +589,7 @@ impl App {
             return Ok(out);
         }
 
-        let mut out = self.apply_loaded_instrument_preset(pb.instrument_id, selected.preset)?;
+        let mut out = self.apply_loaded_rack_preset(pb.rack_id, selected.preset)?;
         if document::sample_bindings_changed(&prev_preview, self.doc.project()) {
             out.samples_changed = true;
         }
@@ -673,21 +683,19 @@ impl App {
                 Ok(out)
             }
             KeyCode::Char('s') if !repeat => {
-                let Some(inst_id) = self.overlays.preset_browser().map(|pb| pb.instrument_id)
-                else {
+                let Some(rack_id) = self.overlays.preset_browser().map(|pb| pb.rack_id) else {
                     return Ok(Outcome::default());
                 };
                 let mut out = self.cancel_preset_browser()?;
-                let wf_out = self.begin_workflow(WorkflowKind::SavePreset(inst_id))?;
+                let wf_out = self.begin_workflow(WorkflowKind::SavePreset(rack_id))?;
                 out.merge(wf_out);
                 Ok(out)
             }
             KeyCode::Char('A') if !repeat => {
-                let Some(inst_id) = self.overlays.preset_browser().map(|pb| pb.instrument_id)
-                else {
+                let Some(rack_id) = self.overlays.preset_browser().map(|pb| pb.rack_id) else {
                     return Ok(Outcome::default());
                 };
-                self.audition_instrument_preview(inst_id)
+                self.audition_rack_preview(rack_id)
             }
             _ => Ok(Outcome::default()),
         }
@@ -721,7 +729,7 @@ impl App {
             .collect();
         let active_category = pb.active_category();
         Some(PresetBrowserView {
-            instrument_name: pb.instrument_name.clone(),
+            rack_name: pb.rack_name.clone(),
             engine_label: "RACK",
             categories,
             active_category,

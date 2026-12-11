@@ -9,16 +9,16 @@ use crate::hit::{HitTarget, RackHit};
 use crate::theme::{Color, Theme};
 use crate::widgets::pill_scroll_window;
 use cadence_app::view::{
-    midi_note_str, ControlPodView, ControlView, InstrumentDeckView, RackDeckView,
-    RackZoneSourceKind, RackZoneView, UiModeKind,
+    midi_note_str, ControlPodView, ControlView, RackLensView, RackZoneSourceKind, RackZoneView,
+    UiModeKind, VoiceRackView,
 };
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_zones_tab(
     dl: &mut DisplayList,
     body: Rect,
-    view: &InstrumentDeckView,
-    rack: &RackDeckView,
+    view: &RackLensView,
+    rack: &VoiceRackView,
     rack_strip_scroll: usize,
     focused: bool,
     mode: UiModeKind,

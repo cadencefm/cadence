@@ -366,11 +366,8 @@ impl App {
     /// Immediately silence all ringing voices & FX tails at the current step and clear overload latches.
     pub(crate) fn apply_audio_panic(&mut self) -> Result<Outcome> {
         let mut out = self.release_held();
-        for (midi, instrument_id) in self.input.midi_held.drain(..) {
-            out.live_notes_off.push(InstrumentNoteOff {
-                instrument_id,
-                midi,
-            });
+        for (midi, rack_id) in self.input.midi_held.drain(..) {
+            out.live_notes_off.push(RackNoteOff { rack_id, midi });
         }
         if self.is_any_auditioning() {
             let stopped = self.stop_audition()?;

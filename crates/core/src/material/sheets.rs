@@ -582,23 +582,16 @@ impl Project {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::material::{ContextMode, InstrumentInstance, Node, NodeBody, VoiceSlots};
-    use crate::mixer::{Channel, ChannelKind};
+    use crate::material::{ContextMode, Node, NodeBody, VoiceSlots};
+    use crate::mixer::Rack;
     use crate::music::NoteEvent;
     use crate::rack::RackPatch;
 
     fn two_section_project() -> Project {
         let mut p = Project::empty();
         p.bars = 12; // 192 steps: Verse at 0..128, Chorus at 128..192
-        p.mixer
-            .channels
-            .push(Channel::new(1, ChannelKind::Audio, "Lead"));
-        p.instruments.push(InstrumentInstance {
-            id: 10,
-            name: "Lead".into(),
-            rack: RackPatch::default_synth(),
-            channel: 1,
-        });
+        p.racks
+            .push(Rack::voice(10, "Lead", RackPatch::default_synth()));
         for (id, degree) in [(1, 1), (2, 3), (3, 5), (4, 7)] {
             p.nodes.push(Node::named(
                 id,

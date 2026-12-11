@@ -191,7 +191,7 @@ pub fn populate_display_list_animated(
                 mode,
                 theme,
             ),
-            DeckView::Instrument(v) => instrument::draw_instrument_with_zoom_and_scroll(
+            DeckView::Rack(v) => instrument::draw_rack_with_zoom_and_scroll(
                 dl,
                 *rect,
                 v,
@@ -290,7 +290,7 @@ mod tests {
     use crate::theme::Theme;
     use cadence_app::layout::DeckKind;
     use cadence_app::view::{
-        DeckView, DevicesTab, HelpTab, InstrumentVisualView, OverlayView, RackTab,
+        DeckView, DevicesTab, HelpTab, OverlayView, RackLensVisualView, RackTab,
     };
     use cadence_app::workflow::SoundChoice;
     use cadence_app::{Action, App, BrowserEntryView, BrowserView, FileHubTab, GraphMode};
@@ -299,8 +299,8 @@ mod tests {
         Edit, Node, NodeBody, Project, TransformOp, ValuePoint, ValueUnit,
     };
     use cadence_core::mixer::{
-        ChannelParam, ChannelRef, CompressorPatch, DriveMode, DrivePatch, EffectDevice, EffectKind,
-        EqPatch, FilterPatch, LimiterPatch,
+        CompressorPatch, DriveMode, DrivePatch, EffectDevice, EffectKind, EqPatch, FilterPatch,
+        LimiterPatch, OutParam, RackRef, RackRole,
     };
     use cadence_core::music::NoteEvent;
     use cadence_core::params::{ParamAddress, ValueMode};
@@ -401,8 +401,8 @@ mod tests {
     fn chrome_header_trail_and_deck_frames_emit_hit_targets() {
         let mut app =
             App::new_in_memory(Project::demo(), PathBuf::from("chrome_hits.json")).unwrap();
-        let inst0 = app.project().instruments[0].id;
-        app.open_instrument(inst0).unwrap();
+        let rack0 = app.project().voice_racks().next().unwrap().id;
+        app.open_rack(RackRef::Rack(rack0)).unwrap();
         let snap = AudioSnapshot::default();
         let mut frame = app.frame_view(&snap, STATUS);
         frame.chrome.follow_mode = FollowMode::Active;
@@ -795,12 +795,12 @@ mod tests {
             resonance: 0.0,
             panel_pins: Vec::new(),
         };
-        let inst_id = project.instruments[0].id;
-        project.instruments[0].rack = rack;
+        let rack_id = project.voice_racks().next().unwrap().id;
+        project.rack_mut(rack_id).unwrap().voice = Some(rack);
 
         let mut app = App::new_in_memory(project, PathBuf::from("rack_hits.json")).unwrap();
         app.set_zoomed(true);
-        app.open_instrument(inst_id).unwrap();
+        app.open_rack(RackRef::Rack(rack_id)).unwrap();
         let snap = AudioSnapshot::default();
 
         // Panel tab: tabs, module pills, control rows, filter cutoff handle, env breakpoints.
@@ -810,13 +810,13 @@ mod tests {
             .decks
             .iter()
             .find_map(|d| match &d.view {
-                DeckView::Instrument(inst) => match &inst.visual {
-                    InstrumentVisualView::Rack(r) => Some(r),
-                    InstrumentVisualView::Missing => None,
+                DeckView::Rack(inst) => match &inst.visual {
+                    RackLensVisualView::Voice(r) => Some(r.as_ref()),
+                    RackLensVisualView::Bus(_) | RackLensVisualView::Missing => None,
                 },
                 _ => None,
             })
-            .expect("RackView");
+            .expect("VoiceRackView");
         let filter_slot = rack_view
             .modules
             .iter()
@@ -930,7 +930,7 @@ mod tests {
         let comp_id = base + 2;
         let limiter_id = base + 3;
         let drive_id = base + 4;
-        project.mixer.master.inserts = vec![
+        project.master.chain = vec![
             EffectDevice {
                 id: filter_id,
                 name: "Filter".into(),
@@ -963,7 +963,7 @@ mod tests {
                 kind: EffectKind::Limiter(LimiterPatch::default()),
             },
         ];
-        project.mixer.channels[0].inserts = vec![EffectDevice {
+        project.racks[0].chain = vec![EffectDevice {
             id: drive_id,
             name: "Drive".into(),
             bypassed: false,
@@ -1019,7 +1019,7 @@ mod tests {
         let snap = AudioSnapshot::default();
         let dl = build_dl(&app.frame_view(&snap, STATUS));
 
-        let ch0 = ChannelRef::Channel(app.project().mixer.channels[0].id);
+        let ch0 = RackRef::Rack(app.project().racks[0].id);
         assert!(dl
             .hits()
             .find_target(HitTarget::Mixer(MixerHit::Strip(ch0)))
@@ -1047,23 +1047,23 @@ mod tests {
 
         let lib = SampleLibrary::from_roots_only(&[tmp.path().join("samples")], Some(&save_path));
         let mut app = App::new_with_library(Project::demo(), save_path, lib).unwrap();
-        app.apply(Action::CreateInstrument {
+        app.apply(Action::CreateRack {
             name: "Break".into(),
-            sound: SoundChoice::Sampler {
+            role: RackRole::Voice,
+            sound: Some(SoundChoice::Sampler {
                 path: Some("samples/loop.wav".into()),
                 label: Some("loop".into()),
-            },
-            channel: None,
+            }),
         })
         .unwrap();
-        let inst_id = app
+        let rack_id = app
             .project()
-            .instruments
+            .racks
             .iter()
-            .find(|i| i.name == "Break")
+            .find(|r| r.name == "Break")
             .unwrap()
             .id;
-        app.open_instrument(inst_id).unwrap();
+        app.open_rack(RackRef::Rack(rack_id)).unwrap();
         app.open_sample_deck_view().unwrap();
         app.set_zoomed(true);
 
@@ -1125,12 +1125,12 @@ mod tests {
         assert_target_topmost(&dl_bank, mat_row.target);
 
         // Macros
-        let ch0 = ChannelRef::Channel(app.project().mixer.channels[0].id);
+        let ch0 = RackRef::Rack(app.project().racks[0].id);
         app.apply(Action::BindMacro {
             index: 0,
-            target: ParamAddress::Channel {
-                channel: ch0,
-                param: ChannelParam::Gain,
+            target: ParamAddress::Out {
+                rack: ch0,
+                param: OutParam::Gain,
             },
             min: 0.1,
             max: 0.9,
@@ -1301,8 +1301,8 @@ mod tests {
         assert_target_topmost(&dl, HitTarget::Overlay(OverlayHit::Row(0)));
 
         // 5. PresetBrowser
-        let inst0 = app.project().instruments[0].id;
-        app.open_instrument(inst0).unwrap();
+        let rack0 = app.project().voice_racks().next().unwrap().id;
+        app.open_rack(RackRef::Rack(rack0)).unwrap();
         app.open_preset_browser_view().unwrap();
         let dl = build_dl(&app.frame_view(&snap, STATUS));
         assert_eq!(

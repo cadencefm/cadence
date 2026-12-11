@@ -9,7 +9,7 @@ use cadence_core::dsp::{
 };
 use cadence_core::filter_patterns::{CompiledFilterPattern, FilterGrooveCatalog};
 use cadence_core::material::Project;
-use cadence_core::mixer::{ChannelRef, EffectKind, LiveFlags, MAX_MIXER_CHANNELS};
+use cadence_core::mixer::{EffectKind, LiveFlags, RackRef, RackRole, MAX_RACKS};
 use cadence_core::runtime::{
     sort_sample_bank, RackActivityTelemetry, SampleBank, MAX_AUDIO_SAMPLE_RATE,
     MIN_AUDIO_SAMPLE_RATE,
@@ -29,13 +29,14 @@ pub fn render_wav_with_samples(
     render_wav_with_samples_report(project, samples, path, bars, sample_rate).map(|_| ())
 }
 
-/// Whole-render observations from actual channel processing, before WAV fading.
+/// Whole-render observations from actual Rack processing, before WAV fading.
 /// `hot` latches when a 32-bit float bus exceeds 0 dBFS (`> 1.0`) on input or output
 /// (informational headroom, not audible clipping). `clipped` latches strictly on
-/// non-finite samples anywhere OR Master post-insert post-fader output `> 1.0`.
+/// non-finite samples anywhere OR Master post-chain post-fader output `> 1.0`.
 #[derive(Clone, Debug, PartialEq)]
-pub struct RenderChannelReport {
-    pub channel: ChannelRef,
+pub struct RenderRackReport {
+    pub rack: RackRef,
+    pub role: RackRole,
     pub name: String,
     pub input_peak_hold: [f32; 2],
     pub output_peak_hold: [f32; 2],
@@ -45,11 +46,11 @@ pub struct RenderChannelReport {
     pub clipped: bool,
 }
 
-/// Whole-render dynamics telemetry for an active Compressor or Limiter insert device.
+/// Whole-render dynamics telemetry for an active Compressor or Limiter chain effect device.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RenderEffectReport {
     pub device_id: u64,
-    pub channel: ChannelRef,
+    pub rack: RackRef,
     pub kind: EffectKind,
     pub max_gr_db: f32,
     pub avg_gr_db: f32,
@@ -71,7 +72,7 @@ pub struct RenderReport {
     pub bars: u32,
     pub sample_rate: u32,
     pub frames: u64,
-    pub channels: Vec<RenderChannelReport>,
+    pub racks: Vec<RenderRackReport>,
     pub effects: Vec<RenderEffectReport>,
     pub output: RenderSignalReport,
     /// Last 500 ms, excluding the final 10 ms so the exporter fade cannot hide
@@ -804,7 +805,7 @@ fn render_schedule_validated(
             index += 1;
         }
     }
-    let (channels, effects) = engine.collect_render_telemetry();
+    let (racks, effects) = engine.collect_render_telemetry();
     let first = schedule[0].1;
     let report_bars = if start_step == 0 && steps == first.arrangement_steps() as u64 {
         first.bars() as u32
@@ -815,7 +816,7 @@ fn render_schedule_validated(
         bars: report_bars,
         sample_rate,
         frames,
-        channels,
+        racks,
         effects,
         output: output.finish(),
         tail: tail.finish(),
@@ -859,7 +860,7 @@ fn sanitize_stem_name(name: &str) -> String {
     }
     let trimmed = out.trim_matches('-');
     if trimmed.is_empty() {
-        "Channel".into()
+        "Rack".into()
     } else {
         trimmed.to_string()
     }
@@ -938,21 +939,21 @@ fn render_stems_inner(
     let master_score = project.compile_with_grooves(flags, &[], Arc::clone(grooves))?;
     let master_path = dir.join("00-Master.wav");
 
-    let is_ancestor_group_muted = |mut out: ChannelRef| -> bool {
-        for _ in 0..MAX_MIXER_CHANNELS {
-            let ChannelRef::Channel(gid) = out else {
+    let is_ancestor_bus_muted = |mut out: RackRef| -> bool {
+        for _ in 0..MAX_RACKS {
+            let RackRef::Rack(bid) = out else {
                 return false;
             };
-            if flags.channel_muted(ChannelRef::Channel(gid)) {
+            if flags.rack_muted(RackRef::Rack(bid)) {
                 return true;
             }
-            let Some(group) = project.mixer.channels.iter().find(|c| c.id == gid) else {
+            let Some(bus) = project.rack(bid) else {
                 return false;
             };
-            if group.kind != cadence_core::mixer::ChannelKind::Group {
+            if bus.role != RackRole::Bus {
                 return false;
             }
-            out = group.output;
+            out = bus.out.output;
         }
         false
     };
@@ -962,18 +963,15 @@ fn render_stems_inner(
 
     let mut stem_paths = Vec::new();
     let mut stem_idx = 1usize;
-    for ch in &project.mixer.channels {
-        if ch.kind != cadence_core::mixer::ChannelKind::Audio {
-            continue;
-        }
-        if flags.channel_muted(ChannelRef::Channel(ch.id)) || is_ancestor_group_muted(ch.output) {
+    for rack in project.voice_racks() {
+        if flags.rack_muted(RackRef::Rack(rack.id)) || is_ancestor_bus_muted(rack.out.output) {
             continue;
         }
         let mut solo_flags = flags.clone();
-        solo_flags.solo_channels.clear();
-        solo_flags.solo_channels.insert(ch.id);
+        solo_flags.solo_racks.clear();
+        solo_flags.solo_racks.insert(rack.id);
         let stem_score = project.compile_with_grooves(&solo_flags, &[], Arc::clone(grooves))?;
-        let filename = format!("{stem_idx:02}-{}.wav", sanitize_stem_name(&ch.name));
+        let filename = format!("{stem_idx:02}-{}.wav", sanitize_stem_name(&rack.name));
         let stem_path = dir.join(filename);
         stem_paths.push(stem_path.clone());
         jobs.push((stem_score, stem_path));

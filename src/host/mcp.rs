@@ -432,7 +432,7 @@ fn tool_definitions() -> Value {
                     "solo": {
                         "type": "array",
                         "items": { "type": "string" },
-                        "description": "Optional temporary solo channels/lanes for mode='bars' (never mutates GUI flags)."
+                        "description": "Optional temporary solo racks/lanes for mode='bars' (never mutates GUI flags)."
                     },
                     "seconds": {
                         "type": "number",

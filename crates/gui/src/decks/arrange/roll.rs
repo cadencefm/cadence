@@ -178,7 +178,7 @@ pub(super) fn draw_roll(
                     fill_top = theme.dimmed(fill_top, 0.24);
                     fill_bot = theme.dimmed(fill_bot, 0.24);
                     border = theme.dimmed(border, 0.35);
-                } else if note.channel_muted {
+                } else if note.rack_muted {
                     fill_top = theme.dimmed(fill_top, 0.50);
                     fill_bot = theme.dimmed(fill_bot, 0.50);
                     border = theme.dimmed(border, 0.65);

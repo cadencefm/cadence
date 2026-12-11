@@ -29,19 +29,18 @@ pub use crate::mixer::LiveFlags;
 pub use crate::music::{NoteEvent, StepChange, TimeSignature, MAX_STEPS_PER_BAR};
 pub use codec::{parse_document_json, write_document_json};
 pub use live::{
-    Audition, LiveSegment, Override, AUDITION_INSTRUMENT_ID, LIVE_RING_BARS, LIVE_RING_STEPS,
+    Audition, LiveSegment, Override, AUDITION_RACK_ID, LIVE_RING_BARS, LIVE_RING_STEPS,
 };
 pub use meter::{BarMap, BarSpan};
 pub use set::{edit_label, Boundary, EditTiming, LiveTiming, MAX_LATE_TOLERANCE};
 pub use sheets::{Block, BlockKind, Home, InstanceAt, Played, PlayedKind, Sheet, Sheets};
 pub use types::{
-    ArpMode, ConductorSlots, Consumer, ContextMode, Edit, EventOrigin, Id, InstrumentInstance,
-    Item, Key, Lane, Launchable, MixerGraph, Modulation, Node, NodeBody, NodeType, NodeValue,
-    PhaseMode, Placement, PlacementSample, PreviewStep, Project, Section, SectionInstance,
-    TransformOp, ValuePoint, ValueUnit, VoiceSlots, MAX_BARS, MAX_DEPTH, MAX_GLOBAL_MODULATIONS,
-    MAX_INSTRUMENTS, MAX_LANES, MAX_LANE_LAUNCHABLES, MAX_LAUNCHABLES, MAX_LINKS,
-    MAX_LITERAL_STEPS, MAX_NODES, MAX_PLACEMENTS, MAX_SECTIONS, MAX_SECTION_INSTANCES,
-    MAX_TRANSACTION_EDITS, VERSION,
+    ArpMode, ConductorSlots, Consumer, ContextMode, Edit, EventOrigin, Id, Item, Key, Lane,
+    Launchable, Modulation, Node, NodeBody, NodeType, NodeValue, PhaseMode, Placement,
+    PlacementSample, PreviewStep, Project, Section, SectionInstance, TransformOp, ValuePoint,
+    ValueUnit, VoiceSlots, MAX_BARS, MAX_DEPTH, MAX_GLOBAL_MODULATIONS, MAX_LANES,
+    MAX_LANE_LAUNCHABLES, MAX_LAUNCHABLES, MAX_LINKS, MAX_LITERAL_STEPS, MAX_NODES, MAX_PLACEMENTS,
+    MAX_SECTIONS, MAX_SECTION_INSTANCES, MAX_TRANSACTION_EDITS, VERSION,
 };
 pub use types::{
     ARP_RATE, CHANCE_PROBABILITY, DEGREE_OFFSET, EVERY_INTERVAL, RATCHET_COUNT, SHIFT_STEPS,

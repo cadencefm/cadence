@@ -44,7 +44,7 @@ pub struct EffectDeckView {
     pub id: Id,
     pub name: String,
     pub kind_label: String,
-    pub channel_name: String,
+    pub rack_name: String,
     pub bypassed: bool,
     pub controls: Vec<ControlView>,
     pub pods: Vec<ControlPodView>,
@@ -846,7 +846,7 @@ impl App {
                 id,
                 name: format!("Effect {id}"),
                 kind_label: "EFFECT".into(),
-                channel_name: String::new(),
+                rack_name: String::new(),
                 bypassed: false,
                 controls,
                 pods: Vec::new(),
@@ -856,7 +856,7 @@ impl App {
         };
 
         let project = self.project();
-        let channel_name = self.channel_name(owner).to_string();
+        let rack_name = self.rack_name(owner).to_string();
         let sr = effective_sr(snapshot.sample_rate);
         let query_step = query_time.max(0.0).floor() as u64;
         let bpm = project.tempo_at(query_step, self.live.live_values());
@@ -1014,7 +1014,7 @@ impl App {
             id,
             name: device.name.clone(),
             kind_label: device.kind.label().to_ascii_uppercase(),
-            channel_name,
+            rack_name,
             bypassed: device.bypassed,
             controls,
             pods,
@@ -1030,7 +1030,7 @@ mod tests {
     use crate::view::DeckView;
     use cadence_core::filter_patterns::CompiledFilterPattern;
     use cadence_core::material::{Modulation, Node, NodeBody, Project, ValuePoint, ValueUnit};
-    use cadence_core::mixer::{ChannelRef, EffectDevice};
+    use cadence_core::mixer::{EffectDevice, RackRef};
     use cadence_core::params::{ParamAddress, ValueMode};
     use cadence_core::rack::FilterMode;
 
@@ -1038,27 +1038,18 @@ mod tests {
     fn frame_view_emits_effect_deck_view_with_live_gr_and_pcf_sweep() {
         let mut project = Project::demo();
         let next_id = project
-            .mixer
-            .channels
+            .racks
             .iter()
-            .flat_map(|c| c.inserts.iter())
-            .chain(project.mixer.master.inserts.iter())
+            .flat_map(|r| r.chain.iter())
+            .chain(project.master.chain.iter())
             .map(|d| d.id)
             .max()
             .unwrap_or(0)
             + 1;
         let comp_id = next_id;
         let filt_id = next_id + 1;
-        project
-            .mixer
-            .master
-            .inserts
-            .push(EffectDevice::compressor(comp_id));
-        project
-            .mixer
-            .master
-            .inserts
-            .push(EffectDevice::filter(filt_id));
+        project.master.chain.push(EffectDevice::compressor(comp_id));
+        project.master.chain.push(EffectDevice::filter(filt_id));
 
         let pat_id = project.max_id() + 1;
         project.nodes.push(Node::named(
@@ -1111,7 +1102,7 @@ mod tests {
                 _ => None,
             })
             .expect("Compressor EffectDeckView");
-        assert_eq!(comp_deck.channel_name, app.channel_name(ChannelRef::Master));
+        assert_eq!(comp_deck.rack_name, app.rack_name(RackRef::Master));
         assert!(!comp_deck.bypassed);
         match &comp_deck.visual {
             EffectVisualView::Compressor {
@@ -1581,7 +1572,7 @@ mod tests {
 
         let mut project = Project::demo();
         let fx_id = project.max_id() + 1;
-        project.mixer.master.inserts.push(EffectDevice {
+        project.master.chain.push(EffectDevice {
             id: fx_id,
             name: "AcidFilter".into(),
             bypassed: false,

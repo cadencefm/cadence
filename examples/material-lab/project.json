@@ -101,7 +101,7 @@
       }
     },
     {
-      "id": 9,
+      "id": 8,
       "name": "Offbeats",
       "body": {
         "type": "rhythm",
@@ -126,7 +126,7 @@
       }
     },
     {
-      "id": 10,
+      "id": 9,
       "name": "Low",
       "body": {
         "type": "apply",
@@ -138,12 +138,12 @@
         },
         "main": 2,
         "side": [
-          9
+          8
         ]
       }
     },
     {
-      "id": 15,
+      "id": 13,
       "body": {
         "type": "notes",
         "length_steps": 4,
@@ -158,7 +158,7 @@
       }
     },
     {
-      "id": 20,
+      "id": 17,
       "body": {
         "type": "notes",
         "length_steps": 4,
@@ -173,7 +173,7 @@
       }
     },
     {
-      "id": 31,
+      "id": 27,
       "name": "Energy",
       "body": {
         "type": "values",
@@ -201,7 +201,7 @@
       }
     },
     {
-      "id": 33,
+      "id": 29,
       "name": "Pan",
       "body": {
         "type": "seeded_values",
@@ -213,7 +213,7 @@
       }
     },
     {
-      "id": 34,
+      "id": 30,
       "name": "MovingPan",
       "body": {
         "type": "apply",
@@ -223,12 +223,12 @@
         },
         "main": 3,
         "side": [
-          33
+          29
         ]
       }
     },
     {
-      "id": 35,
+      "id": 31,
       "name": "MovingCopy",
       "body": {
         "type": "apply",
@@ -242,7 +242,7 @@
       }
     },
     {
-      "id": 36,
+      "id": 32,
       "name": "EightBeats",
       "body": {
         "type": "notes",
@@ -444,11 +444,12 @@
       }
     }
   ],
-  "instruments": [
+  "racks": [
     {
       "id": 4,
       "name": "Lead",
-      "rack": {
+      "role": "voice",
+      "voice": {
         "zones": [
           {
             "id": 1,
@@ -801,12 +802,30 @@
           }
         ]
       },
-      "channel": 5
+      "out": {
+        "gain": 0.72,
+        "pan": 0.0,
+        "output": {
+          "kind": "rack",
+          "id": 21
+        },
+        "sends": [
+          {
+            "target": 22,
+            "amount": 0.28
+          },
+          {
+            "target": 24,
+            "amount": 0.24
+          }
+        ]
+      }
     },
     {
-      "id": 11,
+      "id": 10,
       "name": "Bass",
-      "rack": {
+      "role": "voice",
+      "voice": {
         "zones": [
           {
             "id": 1,
@@ -1055,12 +1074,20 @@
           }
         ]
       },
-      "channel": 12
+      "out": {
+        "gain": 0.92,
+        "pan": 0.0,
+        "output": {
+          "kind": "rack",
+          "id": 21
+        }
+      }
     },
     {
-      "id": 17,
-      "name": "Pulse sound",
-      "rack": {
+      "id": 15,
+      "name": "Pulse",
+      "role": "voice",
+      "voice": {
         "zones": [
           {
             "id": 1,
@@ -1401,12 +1428,16 @@
           }
         ]
       },
-      "channel": 18
+      "out": {
+        "gain": 1.0,
+        "pan": 0.0
+      }
     },
     {
-      "id": 22,
-      "name": "Spark sound",
-      "rack": {
+      "id": 19,
+      "name": "Spark",
+      "role": "voice",
+      "voice": {
         "zones": [
           {
             "id": 1,
@@ -1586,25 +1617,98 @@
           }
         ]
       },
-      "channel": 23
+      "out": {
+        "gain": 0.52,
+        "pan": 0.0
+      }
+    },
+    {
+      "id": 21,
+      "name": "Music",
+      "role": "bus",
+      "out": {
+        "gain": 1.0,
+        "pan": 0.0
+      }
+    },
+    {
+      "id": 22,
+      "name": "Echo",
+      "role": "return",
+      "chain": [
+        {
+          "id": 23,
+          "name": "Delay",
+          "bypassed": false,
+          "kind": {
+            "type": "delay",
+            "patch": {
+              "mode": "ping_pong",
+              "steps": 3.0,
+              "feedback": 0.38,
+              "mix": 1.0
+            }
+          }
+        }
+      ],
+      "out": {
+        "gain": 0.68,
+        "pan": 0.0
+      }
+    },
+    {
+      "id": 24,
+      "name": "Space",
+      "role": "return",
+      "chain": [
+        {
+          "id": 25,
+          "name": "Reverb",
+          "bypassed": false,
+          "kind": {
+            "type": "reverb",
+            "patch": {
+              "size": 0.68,
+              "decay_seconds": 2.5,
+              "damping_hz": 5200.0,
+              "predelay_ms": 12.0,
+              "mix": 1.0,
+              "width": 0.8
+            }
+          }
+        }
+      ],
+      "out": {
+        "gain": 0.72,
+        "pan": 0.0
+      }
     }
   ],
+  "master": {
+    "id": 0,
+    "name": "Master",
+    "role": "master",
+    "out": {
+      "gain": 0.88,
+      "pan": 0.0
+    }
+  },
   "lanes": [
     {
-      "id": 6,
+      "id": 5,
       "name": "Lead",
-      "instrument": 4,
+      "rack": 4,
       "placements": [
         {
-          "id": 7,
-          "node": 34,
+          "id": 6,
+          "node": 30,
           "start_step": 0,
           "length_steps": 64,
           "phase": "song"
         },
         {
-          "id": 8,
-          "node": 34,
+          "id": 7,
+          "node": 30,
           "start_step": 64,
           "length_steps": 64,
           "phase": "song",
@@ -1625,13 +1729,13 @@
       ]
     },
     {
-      "id": 13,
+      "id": 11,
       "name": "Bass",
-      "instrument": 11,
+      "rack": 10,
       "placements": [
         {
-          "id": 14,
-          "node": 10,
+          "id": 12,
+          "node": 9,
           "start_step": 0,
           "length_steps": 128,
           "phase": "song"
@@ -1639,13 +1743,13 @@
       ]
     },
     {
-      "id": 16,
+      "id": 14,
       "name": "Pulse",
-      "instrument": 17,
+      "rack": 15,
       "placements": [
         {
-          "id": 19,
-          "node": 15,
+          "id": 16,
+          "node": 13,
           "start_step": 0,
           "length_steps": 128,
           "phase": "song"
@@ -1653,13 +1757,13 @@
       ]
     },
     {
-      "id": 21,
+      "id": 18,
       "name": "Spark",
-      "instrument": 22,
+      "rack": 19,
       "placements": [
         {
-          "id": 24,
-          "node": 20,
+          "id": 20,
+          "node": 17,
           "start_step": 0,
           "length_steps": 128,
           "phase": "song"
@@ -1669,198 +1773,46 @@
   ],
   "sections": [
     {
-      "id": 37,
+      "id": 33,
       "name": "Seed",
       "length_steps": 64
     },
     {
-      "id": 39,
+      "id": 35,
       "name": "Bloom",
       "length_steps": 64
     },
     {
-      "id": 41,
+      "id": 37,
       "name": "Tail",
       "length_steps": 32
     }
   ],
   "instances": [
     {
-      "id": 38,
-      "section": 37,
+      "id": 34,
+      "section": 33,
       "start_step": 0
     },
     {
-      "id": 40,
-      "section": 39,
+      "id": 36,
+      "section": 35,
       "start_step": 64
     },
     {
-      "id": 42,
-      "section": 41,
+      "id": 38,
+      "section": 37,
       "start_step": 128
     }
   ],
-  "mixer": {
-    "master": {
-      "strip": {
-        "gain": 0.88,
-        "pan": 0.0
-      },
-      "inserts": []
-    },
-    "channels": [
-      {
-        "id": 5,
-        "name": "Lead",
-        "kind": "audio",
-        "output": {
-          "kind": "channel",
-          "id": 25
-        },
-        "strip": {
-          "gain": 0.72,
-          "pan": 0.0
-        },
-        "inserts": [],
-        "sends": [
-          {
-            "target": 26,
-            "amount": 0.28
-          },
-          {
-            "target": 28,
-            "amount": 0.24
-          }
-        ]
-      },
-      {
-        "id": 12,
-        "name": "Bass",
-        "kind": "audio",
-        "output": {
-          "kind": "channel",
-          "id": 25
-        },
-        "strip": {
-          "gain": 0.92,
-          "pan": 0.0
-        },
-        "inserts": [],
-        "sends": []
-      },
-      {
-        "id": 18,
-        "name": "Pulse",
-        "kind": "audio",
-        "output": {
-          "kind": "master"
-        },
-        "strip": {
-          "gain": 1.0,
-          "pan": 0.0
-        },
-        "inserts": [],
-        "sends": []
-      },
-      {
-        "id": 23,
-        "name": "Spark",
-        "kind": "audio",
-        "output": {
-          "kind": "master"
-        },
-        "strip": {
-          "gain": 0.52,
-          "pan": 0.0
-        },
-        "inserts": [],
-        "sends": []
-      },
-      {
-        "id": 25,
-        "name": "Music",
-        "kind": "group",
-        "output": {
-          "kind": "master"
-        },
-        "strip": {
-          "gain": 1.0,
-          "pan": 0.0
-        },
-        "inserts": [],
-        "sends": []
-      },
-      {
-        "id": 26,
-        "name": "Echo",
-        "kind": "return",
-        "output": {
-          "kind": "master"
-        },
-        "strip": {
-          "gain": 0.68,
-          "pan": 0.0
-        },
-        "inserts": [
-          {
-            "id": 27,
-            "name": "Delay",
-            "bypassed": false,
-            "kind": {
-              "type": "delay",
-              "patch": {
-                "mode": "ping_pong",
-                "steps": 3.0,
-                "feedback": 0.38,
-                "mix": 1.0
-              }
-            }
-          }
-        ],
-        "sends": []
-      },
-      {
-        "id": 28,
-        "name": "Space",
-        "kind": "return",
-        "output": {
-          "kind": "master"
-        },
-        "strip": {
-          "gain": 0.72,
-          "pan": 0.0
-        },
-        "inserts": [
-          {
-            "id": 29,
-            "name": "Reverb",
-            "bypassed": false,
-            "kind": {
-              "type": "reverb",
-              "patch": {
-                "size": 0.68,
-                "decay_seconds": 2.5,
-                "damping_hz": 5200.0,
-                "predelay_ms": 12.0,
-                "mix": 1.0,
-                "width": 0.8
-              }
-            }
-          }
-        ],
-        "sends": []
-      }
-    ]
-  },
   "ducks": [
     {
-      "id": 30,
+      "id": 26,
       "name": "Breath",
-      "source_lane": 16,
+      "source_lane": 14,
       "target": {
-        "kind": "channel",
-        "id": 25
+        "kind": "rack",
+        "id": 21
       },
       "depth": 0.66,
       "recovery_ms": 160.0
@@ -1868,17 +1820,17 @@
   ],
   "modulations": [
     {
-      "id": 32,
+      "id": 28,
       "name": "Contour",
       "target": {
-        "kind": "channel",
-        "channel": {
-          "kind": "channel",
-          "id": 25
+        "kind": "out",
+        "rack": {
+          "kind": "rack",
+          "id": 21
         },
         "param": "gain"
       },
-      "node": 31
+      "node": 27
     }
   ],
   "end": "loop"

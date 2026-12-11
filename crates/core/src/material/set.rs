@@ -173,9 +173,9 @@ pub fn edit_label(edit: &Edit) -> &'static str {
         | Edit::RemoveInstance { .. }
         | Edit::SetSectionValue { .. }
         | Edit::SetInstanceValue { .. } => "section",
-        Edit::CreateInstrument { .. }
-        | Edit::UpdateInstrumentMeta { .. }
-        | Edit::UpdateRackPatch { .. }
+        Edit::CreateRack { .. }
+        | Edit::UpdateRackMeta { .. }
+        | Edit::UpdateRackVoice { .. }
         | Edit::AddRackZone { .. }
         | Edit::RemoveRackZone { .. }
         | Edit::ReorderRackZone { .. }
@@ -189,10 +189,7 @@ pub fn edit_label(edit: &Edit) -> &'static str {
         | Edit::DisconnectCable { .. }
         | Edit::PinPanelControl { .. }
         | Edit::UnpinPanelControl { .. }
-        | Edit::RemoveInstrument { .. } => "instrument",
-        Edit::CreateChannel { .. }
-        | Edit::UpdateChannelMeta { .. }
-        | Edit::RemoveChannel { .. } => "channel",
+        | Edit::RemoveRack { .. } => "rack",
         Edit::AddEffect { .. }
         | Edit::RemoveEffect { .. }
         | Edit::MoveEffect { .. }

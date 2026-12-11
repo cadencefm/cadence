@@ -51,45 +51,42 @@ pub struct EventInspectionView {
     pub error: Option<String>,
 }
 
-/// A visible row in Arrange after collapsing any folded shared-instrument lane groups.
+/// A visible row in Arrange after collapsing any folded shared-rack lane groups.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ArrangeVisibleGroup {
     pub primary_lane_id: Id,
     pub primary_lane_index: usize,
     pub lane_ids: Vec<Id>,
-    pub folded_instrument: Option<Id>,
+    pub folded_rack: Option<Id>,
 }
 
 impl App {
-    /// Instrument(s) played by `lane` (each lane owns one instrument directly).
-    pub(crate) fn lane_instruments(&self, lane: &Lane) -> Vec<Id> {
-        vec![lane.instrument]
+    /// Sound Rack(s) played by `lane` (each lane targets one Voice Rack directly).
+    pub(crate) fn lane_racks(&self, lane: &Lane) -> Vec<Id> {
+        vec![lane.rack]
     }
 
-    /// All lane IDs in `project.lanes` that play `instrument`.
-    pub(crate) fn shared_instrument_lanes(&self, instrument: Id) -> Vec<Id> {
+    /// All lane IDs in `project.lanes` that play `rack`.
+    pub(crate) fn shared_rack_lanes(&self, rack: Id) -> Vec<Id> {
         self.doc
             .project()
             .lanes
             .iter()
-            .filter(|lane| lane.instrument == instrument)
+            .filter(|lane| lane.rack == rack)
             .map(|lane| lane.id)
             .collect()
     }
 
-    /// Visible Arrange lane rows after collapsing any folded shared-instrument groups.
+    /// Visible Arrange lane rows after collapsing any folded shared-rack groups.
     pub(crate) fn arrange_visible_groups(&self) -> Vec<ArrangeVisibleGroup> {
         let project = self.doc.project();
         let mut groups: Vec<ArrangeVisibleGroup> = Vec::with_capacity(project.lanes.len());
         for (index, lane) in project.lanes.iter().enumerate() {
-            let inst_id = lane.instrument;
-            let folded = self.arrange_ui.folded_instruments.contains(&inst_id)
-                && self.shared_instrument_lanes(inst_id).len() >= 2;
+            let rack_id = lane.rack;
+            let folded = self.arrange_ui.folded_racks.contains(&rack_id)
+                && self.shared_rack_lanes(rack_id).len() >= 2;
             if folded {
-                if let Some(existing) = groups
-                    .iter_mut()
-                    .find(|g| g.folded_instrument == Some(inst_id))
-                {
+                if let Some(existing) = groups.iter_mut().find(|g| g.folded_rack == Some(rack_id)) {
                     existing.lane_ids.push(lane.id);
                     continue;
                 }
@@ -97,26 +94,26 @@ impl App {
                     primary_lane_id: lane.id,
                     primary_lane_index: index,
                     lane_ids: vec![lane.id],
-                    folded_instrument: Some(inst_id),
+                    folded_rack: Some(rack_id),
                 });
             } else {
                 groups.push(ArrangeVisibleGroup {
                     primary_lane_id: lane.id,
                     primary_lane_index: index,
                     lane_ids: vec![lane.id],
-                    folded_instrument: None,
+                    folded_rack: None,
                 });
             }
         }
         for group in &mut groups {
             if group.lane_ids.len() < 2 {
-                group.folded_instrument = None;
+                group.folded_rack = None;
             }
         }
         groups
     }
 
-    /// Toggle folding for the cursor lane's shared instrument when `>= 2` lanes share it.
+    /// Toggle folding for the cursor lane's shared Voice Rack when `>= 2` lanes share it.
     pub fn toggle_fold_shared_lanes(&mut self) -> Result<Outcome> {
         let Some(lane_id) = self.selected_lane else {
             self.status = "Create a lane first".into();
@@ -126,32 +123,32 @@ impl App {
             self.status = "Selected lane missing".into();
             return Ok(Outcome::default());
         };
-        let inst_id = lane.instrument;
-        let inst_name = self
-            .instrument(inst_id)
-            .map_or("Instrument", |i| i.name.as_str())
+        let rack_id = lane.rack;
+        let rack_name = self
+            .rack(rack_id)
+            .map_or("Rack", |r| r.name.as_str())
             .to_string();
-        if self.arrange_ui.folded_instruments.contains(&inst_id) {
-            self.arrange_ui.folded_instruments.remove(&inst_id);
-            let count = self.shared_instrument_lanes(inst_id).len();
-            self.status = format!("Unfolded {inst_name} ({count} lanes)");
+        if self.arrange_ui.folded_racks.contains(&rack_id) {
+            self.arrange_ui.folded_racks.remove(&rack_id);
+            let count = self.shared_rack_lanes(rack_id).len();
+            self.status = format!("Unfolded {rack_name} ({count} lanes)");
             return Ok(Outcome::default());
         }
-        let shared = self.shared_instrument_lanes(inst_id);
+        let shared = self.shared_rack_lanes(rack_id);
         if shared.len() >= 2 {
-            self.arrange_ui.folded_instruments.insert(inst_id);
+            self.arrange_ui.folded_racks.insert(rack_id);
             if let Some(&first_lane) = shared.first() {
                 self.selected_lane = Some(first_lane);
                 self.select_at_cursor();
             }
             self.status = format!(
-                "Folded {} lanes sharing {inst_name} · f unfolds",
+                "Folded {} lanes sharing {rack_name} · f unfolds",
                 shared.len()
             );
             return Ok(Outcome::default());
         }
         self.status = format!(
-            "'{inst_name}' is only played by '{}' · fold requires 2+ lanes sharing an instrument",
+            "'{rack_name}' is only played by '{}' · fold requires 2+ lanes sharing a rack",
             lane.name
         );
         Ok(Outcome::default())
@@ -479,7 +476,7 @@ impl App {
         self.selected_lane = Some(note.lane);
         self.selected_placement = Some(note.key.placement);
         self.selected_node = Some(note.node);
-        self.selected_instrument = Some(note.instrument);
+        self.set_selected_rack(RackRef::Rack(note.rack));
         self.follow_deck();
     }
     pub(super) fn open_arrangement_inspection(&mut self) -> Result<Outcome> {
@@ -541,7 +538,7 @@ impl App {
         let note = &inspection.note;
         let lane = self.lane(note.lane)?;
         let node = self.node(note.node)?;
-        let instrument = self.instrument(note.instrument)?;
+        let rack = self.rack(note.rack)?;
         // The placement that made the note, on whichever sheet it lies: the song's own, a
         // section's block or an instance's.
         let sheets = self.doc.project().sheets();
@@ -655,8 +652,8 @@ impl App {
             format!(
                 "{} → {} → {} · voice {:+} st / {:.0}%",
                 node.display_name(),
-                instrument.name,
-                self.channel_name(ChannelRef::Channel(note.channel)),
+                rack.name,
+                self.rack_name(rack.out.output),
                 voice_transpose,
                 voice_dynamics * 100.0
             ),
@@ -668,8 +665,8 @@ impl App {
                 } else {
                     "retained source result"
                 },
-                if note.channel_muted {
-                    " · Audio channel muted"
+                if note.rack_muted {
+                    " · Sound Rack muted"
                 } else {
                     ""
                 }
@@ -722,7 +719,7 @@ impl App {
             }
             KeyCode::Enter | KeyCode::Char('s') => return self.follow_arrangement_source(),
             KeyCode::Char('o') => return self.follow_arrangement_local(),
-            KeyCode::Char('i') => return self.follow_arrangement_instrument(),
+            KeyCode::Char('i') => return self.follow_arrangement_rack(),
             KeyCode::Char(' ') => {
                 return self.apply(Action::Play {
                     playing: !self.live.playing,
@@ -786,12 +783,12 @@ impl App {
                 .into();
         Ok(Outcome::default())
     }
-    fn follow_arrangement_instrument(&mut self) -> Result<Outcome> {
+    fn follow_arrangement_rack(&mut self) -> Result<Outcome> {
         let note = self.inspected_arrangement_event()?;
         self.push_back();
         self.close_modal();
         self.set_arrangement_event_context(&note);
-        self.show_detail(Detail::Instrument(note.instrument));
+        self.show_detail(Detail::Rack(RackRef::Rack(note.rack)));
         Ok(Outcome::default())
     }
 
@@ -934,7 +931,7 @@ impl App {
         Ok(out)
     }
 
-    /// Directly add a new Audio channel + starter Synth Rack + Arrangement Lane in one atomic
+    /// Directly add a new starter Synth Voice Rack + Arrangement Lane in one atomic
     /// undo commit (zero-modal `+ Lane` action).
     pub(crate) fn quick_add_lane(&mut self) -> Result<Outcome> {
         let project = self.doc.project();
@@ -944,46 +941,34 @@ impl App {
             cadence_core::material::MAX_LANES
         );
         ensure!(
-            project.instruments.len() < cadence_core::material::MAX_INSTRUMENTS,
-            "Instrument limit reached ({})",
-            cadence_core::material::MAX_INSTRUMENTS
+            project.voice_rack_count() < cadence_core::mixer::MAX_VOICE_RACKS,
+            "Voice Rack limit reached ({})",
+            cadence_core::mixer::MAX_VOICE_RACKS
         );
         let base_idx = project.lanes.len() + 1;
         let lane_name = crate::unique_name_in(
             &format!("Track {base_idx}"),
             project.lanes.iter().map(|l| l.name.as_str()),
         );
-        let inst_name = crate::unique_name_in(
+        let rack_name = crate::unique_name_in(
             &format!("{lane_name} Synth"),
-            project.instruments.iter().map(|i| i.name.as_str()),
+            project.racks.iter().map(|r| r.name.as_str()),
         );
-        let ch_name = crate::unique_name_in(
-            &lane_name,
-            project.mixer.channels.iter().map(|c| c.name.as_str()),
-        );
-        let ids = self.doc.fresh_ids(3)?;
-        let (ch_id, inst_id, lane_id) = (ids[0], ids[1], ids[2]);
-        let rack =
+        let ids = self.doc.fresh_ids(2)?;
+        let (rack_id, lane_id) = (ids[0], ids[1]);
+        let voice =
             cadence_core::rack::RackPatch::from_template(cadence_core::rack::RackTemplate::Synth);
-        let had_no_instruments = self.doc.project().instruments.is_empty();
+        let had_no_voice_racks = self.doc.project().voice_rack_count() == 0;
         let out = self.commit(
             vec![
-                Edit::CreateChannel {
-                    channel: Channel::new(ch_id, ChannelKind::Audio, ch_name),
-                },
-                Edit::CreateInstrument {
-                    instrument: InstrumentInstance {
-                        id: inst_id,
-                        name: inst_name,
-                        rack,
-                        channel: ch_id,
-                    },
+                Edit::CreateRack {
+                    rack: cadence_core::mixer::Rack::voice(rack_id, rack_name, voice),
                 },
                 Edit::PutLane {
                     lane: Lane {
                         id: lane_id,
                         name: lane_name.clone(),
-                        instrument: inst_id,
+                        rack: rack_id,
                         voice: VoiceSlots::default(),
                         launch: Vec::new(),
                         placements: Vec::new(),
@@ -993,11 +978,11 @@ impl App {
             format!("Added lane '{lane_name}'"),
         )?;
         self.selected_lane = Some(lane_id);
-        self.selected_instrument = Some(inst_id);
-        self.selected_channel = ChannelRef::Channel(ch_id);
+        self.set_selected_rack(RackRef::Rack(rack_id));
         self.selected_placement = None;
-        if had_no_instruments {
-            self.layout.promote_bank_placeholder_to_rack(inst_id);
+        if had_no_voice_racks {
+            self.layout
+                .promote_bank_placeholder_to_rack(RackRef::Rack(rack_id));
         }
         self.sync_view();
         self.status = format!("Added '{lane_name}' · Double-click lane to create a pattern");

@@ -217,30 +217,30 @@ pub(super) fn promote_drag(
                 drop_target,
             })
         }
-        HitTarget::Mixer(MixerHit::Fader(channel)) => {
+        HitTarget::Mixer(MixerHit::Fader(rack)) => {
             let norm = app
-                .read_param_normalized(ParamAddress::Channel {
-                    channel,
-                    param: ChannelParam::Gain,
+                .read_param_normalized(ParamAddress::Out {
+                    rack,
+                    param: OutParam::Gain,
                 })
                 .unwrap_or(CHANNEL_GAIN_UNITY_NORM);
             Some(ActiveDrag::Param1D {
-                kind: Param1DKind::Fader(channel),
+                kind: Param1DKind::Fader(rack),
                 axis: DragAxis::Vertical,
                 span_px: bounds.h.clamp(100.0, 240.0),
                 last_pos: origin,
                 norm,
             })
         }
-        HitTarget::Mixer(MixerHit::Pan(channel)) => {
+        HitTarget::Mixer(MixerHit::Pan(rack)) => {
             let norm = app
-                .read_param_normalized(ParamAddress::Channel {
-                    channel,
-                    param: ChannelParam::Pan,
+                .read_param_normalized(ParamAddress::Out {
+                    rack,
+                    param: OutParam::Pan,
                 })
                 .unwrap_or(0.5);
             Some(ActiveDrag::Param1D {
-                kind: Param1DKind::Pan(channel),
+                kind: Param1DKind::Pan(rack),
                 axis: DragAxis::Horizontal,
                 span_px: bounds.w.clamp(80.0, 180.0),
                 last_pos: origin,
@@ -248,11 +248,10 @@ pub(super) fn promote_drag(
             })
         }
         HitTarget::Mixer(MixerHit::DetailRow {
-            channel,
+            rack,
             slot: MixerSlot::Send(send_idx),
         }) => {
-            let (addr, norm) =
-                resolve_mixer_send_param_for_tile(channel, send_idx, tile, app, frame)?;
+            let (addr, norm) = resolve_mixer_send_param_for_tile(rack, send_idx, tile, app, frame)?;
             Some(ActiveDrag::Param1D {
                 kind: Param1DKind::Param(addr),
                 axis: DragAxis::Horizontal,
@@ -508,7 +507,8 @@ pub(super) fn promote_drag(
             })
         }
         HitTarget::Rack(RackHit::FilterHandle { module_id }) => {
-            let inst = find_instrument_view_for_tile(frame, tile)?;
+            let inst = find_rack_view_for_tile(frame, tile)?;
+            let rack_id = inst.rack_ref.id()?;
             let (zone, module) = resolve_rack_module_id(
                 inst,
                 module_id,
@@ -516,13 +516,13 @@ pub(super) fn promote_drag(
                 ModuleParam::Cutoff,
             )?;
             let addr_x = ParamAddress::Module {
-                instrument: inst.id,
+                rack: rack_id,
                 zone,
                 module,
                 param: ModuleParam::Cutoff,
             };
             let addr_y = ParamAddress::Module {
-                instrument: inst.id,
+                rack: rack_id,
                 zone,
                 module,
                 param: ModuleParam::Resonance,
@@ -538,13 +538,14 @@ pub(super) fn promote_drag(
             })
         }
         HitTarget::Rack(RackHit::EnvPoint { module_id, stage }) => {
-            let inst = find_instrument_view_for_tile(frame, tile)?;
+            let inst = find_rack_view_for_tile(frame, tile)?;
+            let rack_id = inst.rack_ref.id()?;
             let (zone, module) =
                 resolve_rack_module_id(inst, module_id, ModuleKindTag::Env, ModuleParam::Attack)?;
             match stage {
                 0 | 1 => {
                     let addr = ParamAddress::Module {
-                        instrument: inst.id,
+                        rack: rack_id,
                         zone,
                         module,
                         param: ModuleParam::Attack,
@@ -559,13 +560,13 @@ pub(super) fn promote_drag(
                 }
                 2 => {
                     let addr_x = ParamAddress::Module {
-                        instrument: inst.id,
+                        rack: rack_id,
                         zone,
                         module,
                         param: ModuleParam::Decay,
                     };
                     let addr_y = ParamAddress::Module {
-                        instrument: inst.id,
+                        rack: rack_id,
                         zone,
                         module,
                         param: ModuleParam::Sustain,
@@ -582,13 +583,13 @@ pub(super) fn promote_drag(
                 }
                 3 => {
                     let addr_x = ParamAddress::Module {
-                        instrument: inst.id,
+                        rack: rack_id,
                         zone,
                         module,
                         param: ModuleParam::Release,
                     };
                     let addr_y = ParamAddress::Module {
-                        instrument: inst.id,
+                        rack: rack_id,
                         zone,
                         module,
                         param: ModuleParam::Sustain,
@@ -605,7 +606,7 @@ pub(super) fn promote_drag(
                 }
                 _ => {
                     let addr = ParamAddress::Module {
-                        instrument: inst.id,
+                        rack: rack_id,
                         zone,
                         module,
                         param: ModuleParam::Release,
@@ -1040,14 +1041,8 @@ pub(super) fn step_active_drag(
             }
             *norm = next;
             let op = match *kind {
-                Param1DKind::Fader(channel) => PointerOp::SetChannelFader {
-                    channel,
-                    norm: next,
-                },
-                Param1DKind::Pan(channel) => PointerOp::SetChannelPan {
-                    channel,
-                    norm: next,
-                },
+                Param1DKind::Fader(rack) => PointerOp::SetRackFader { rack, norm: next },
+                Param1DKind::Pan(rack) => PointerOp::SetRackPan { rack, norm: next },
                 Param1DKind::Macro(index) => PointerOp::SetMacroValue { index, value: next },
                 Param1DKind::Param(address) => PointerOp::SetParamNormalized {
                     address,

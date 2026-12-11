@@ -1,6 +1,6 @@
 //! Session-only unified scalar entry (`ValueInput` overlay) and authored-point navigation.
 //!
-//! Handles exact value entry across Node Values, Instrument / Effect / Channel / Send / Zone /
+//! Handles exact value entry across Node Values, Rack / Effect / Out / Send / Zone /
 //! Score `ParamAddress` controls, Placement voice slots, Section/Instance pinned values, Rack
 //! structural zone fields, Macro dials, Placement spans, and Song Properties (BPM, Key Root,
 //! Length) with live keystroke parse validation.
@@ -111,7 +111,7 @@ pub(super) enum ValueInputTarget {
         address: ParamAddress,
     },
     ZoneField {
-        instrument: Id,
+        rack: Id,
         field: ZoneControl,
     },
     Macro {
@@ -159,7 +159,7 @@ pub(super) enum ValueInputTarget {
         compiled: cadence_core::filter_patterns::CompiledFilterPattern,
     },
     RackConnectCable {
-        instrument: Id,
+        rack: Id,
         zone: u16,
         from_module: u16,
         to_module: u16,
@@ -168,17 +168,17 @@ pub(super) enum ValueInputTarget {
         default_amount: f32,
     },
     RackRenameModule {
-        instrument: Id,
+        rack: Id,
         zone: u16,
         module: u16,
     },
     RackRenamePin {
-        instrument: Id,
+        rack: Id,
         pin_index: usize,
         target: cadence_core::params::InstrumentParam,
     },
     SampleSliceLabel {
-        instrument: Id,
+        rack: Id,
         zone: u16,
         module: u16,
         slice_index: usize,
@@ -192,9 +192,8 @@ pub(super) enum ValueInputTarget {
 /// Entity target for the unified lightweight single-line rename popover (`ValueInput`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RenameEntity {
-    Instrument(Id),
+    Rack(Id),
     Lane(Id),
-    Channel(Id),
     Effect(Id),
     Macro(u8),
     Node(Id),
@@ -220,7 +219,7 @@ enum ParsedValueOp {
     },
     ResetParam(ParamAddress),
     ZoneField {
-        instrument: Id,
+        rack: Id,
         parsed: crate::zones::ParsedZoneField,
     },
     Macro {
@@ -276,7 +275,7 @@ enum ParsedValueOp {
         raw_name: String,
     },
     RackConnectCable {
-        instrument: Id,
+        rack: Id,
         zone: u16,
         from_module: u16,
         to_module: u16,
@@ -284,19 +283,19 @@ enum ParsedValueOp {
         amount: f32,
     },
     RackRenameModule {
-        instrument: Id,
+        rack: Id,
         zone: u16,
         module: u16,
         name: String,
     },
     RackRenamePin {
-        instrument: Id,
+        rack: Id,
         pin_index: usize,
         target: cadence_core::params::InstrumentParam,
         label: String,
     },
     SampleSliceLabel {
-        instrument: Id,
+        rack: Id,
         zone: u16,
         module: u16,
         slice_index: usize,
@@ -346,15 +345,15 @@ impl App {
             ) => a == b,
             (
                 ValueInputTarget::ZoneField {
-                    instrument: i1,
+                    rack: r1,
                     field: f1,
                 },
                 crate::ControlTarget::Zone {
-                    instrument: i2,
+                    rack: r2,
                     field: f2,
                     ..
                 },
-            ) => i1 == i2 && f1 == f2,
+            ) => r1 == r2 && f1 == f2,
             (ValueInputTarget::DuckDepth { duck: a }, crate::ControlTarget::DuckDepth(b)) => a == b,
             (ValueInputTarget::DuckRecovery { duck: a }, crate::ControlTarget::DuckRecovery(b)) => {
                 a == b
@@ -525,7 +524,7 @@ impl App {
 
     pub(crate) fn begin_zone_field_value_input(
         &mut self,
-        instrument: Id,
+        rack: Id,
         field: ZoneControl,
         initial: String,
     ) -> Result<Outcome> {
@@ -533,10 +532,11 @@ impl App {
             return Ok(Outcome::default());
         };
         let (title, subtitle, current_display) = self
-            .instrument(instrument)
-            .and_then(|inst| {
-                let idx = self.active_zone_index(&inst.rack);
-                let z = inst.rack.zones.get(idx)?;
+            .rack(rack)
+            .and_then(|r| {
+                let voice = r.voice.as_ref()?;
+                let idx = self.active_zone_index(voice);
+                let z = voice.zones.get(idx)?;
                 let cur = match field {
                     ZoneControl::Name => z.name.clone(),
                     ZoneControl::LowMidi => note_name(z.low_midi),
@@ -550,14 +550,14 @@ impl App {
                 };
                 Some((
                     format!("{} · {}", z.name, field.label()),
-                    format!("{} · z{}", inst.name, z.id),
+                    format!("{} · z{}", r.name, z.id),
                     cur,
                 ))
             })
             .unwrap_or_else(|| (field.label().into(), "ZONE".into(), "—".into()));
         let status = format!("Exact {title} ({units_hint}) · Enter applies · Esc cancels");
         self.open_value_input_state(
-            ValueInputTarget::ZoneField { instrument, field },
+            ValueInputTarget::ZoneField { rack, field },
             ValueInputPrompt {
                 title,
                 subtitle,
@@ -1115,15 +1115,15 @@ impl App {
 
     pub(crate) fn begin_rack_cable_amount_input(
         &mut self,
-        instrument: Id,
+        rack: Id,
         zone: u16,
         from_module: u16,
         to_module: u16,
         to_port: InPort,
     ) -> Result<Outcome> {
-        let inst = self.instrument(instrument).context("Instrument missing")?;
-        let z = inst
-            .rack
+        let rack_obj = self.rack(rack).context("Rack missing")?;
+        let voice = rack_obj.voice.as_ref().context("Rack has no voice stage")?;
+        let z = voice
             .zone(zone)
             .with_context(|| format!("Zone z{zone} missing"))?;
         let from_name = z
@@ -1146,10 +1146,10 @@ impl App {
             }
         };
         let title = format!("Patch {from_name} → {to_name}.{}", to_port.slug());
-        let subtitle = format!("PATCHBAY CABLE · {}", inst.name);
+        let subtitle = format!("PATCHBAY CABLE · {}", rack_obj.name);
         self.open_value_input_state(
             ValueInputTarget::RackConnectCable {
-                instrument,
+                rack,
                 zone,
                 from_module,
                 to_module,
@@ -1170,22 +1170,19 @@ impl App {
 
     pub(crate) fn begin_rack_rename_module(
         &mut self,
-        instrument: Id,
+        rack: Id,
         zone: u16,
         module: u16,
     ) -> Result<Outcome> {
-        let inst = self.instrument(instrument).context("Instrument missing")?;
-        let z = inst.rack.zone(zone).context("Rack zone missing")?;
+        let rack_obj = self.rack(rack).context("Rack missing")?;
+        let voice = rack_obj.voice.as_ref().context("Rack has no voice stage")?;
+        let z = voice.zone(zone).context("Rack zone missing")?;
         let m = z.module(module).context("Rack module missing")?;
         let current_name = m.name.clone();
         let title = format!("Rename Module · {}", m.name);
-        let subtitle = format!("{} · {} ({})", inst.name, z.name, m.kind.tag().label());
+        let subtitle = format!("{} · {} ({})", rack_obj.name, z.name, m.kind.tag().label());
         self.open_value_input_state(
-            ValueInputTarget::RackRenameModule {
-                instrument,
-                zone,
-                module,
-            },
+            ValueInputTarget::RackRenameModule { rack, zone, module },
             ValueInputPrompt {
                 title,
                 subtitle,
@@ -1197,24 +1194,20 @@ impl App {
         )
     }
 
-    pub(crate) fn begin_rack_rename_pin(
-        &mut self,
-        instrument: Id,
-        pin_index: usize,
-    ) -> Result<Outcome> {
-        let inst = self.instrument(instrument).context("Instrument missing")?;
-        let pin = inst
-            .rack
+    pub(crate) fn begin_rack_rename_pin(&mut self, rack: Id, pin_index: usize) -> Result<Outcome> {
+        let rack_obj = self.rack(rack).context("Rack missing")?;
+        let voice = rack_obj.voice.as_ref().context("Rack has no voice stage")?;
+        let pin = voice
             .panel_pins
             .get(pin_index)
             .context("Quick Panel pin missing")?;
         let current_label = pin.display_label().to_string();
         let target = pin.target;
         let title = format!("Rename Quick Pin · {current_label}");
-        let subtitle = format!("{} · Quick Pin #{}", inst.name, pin_index + 1);
+        let subtitle = format!("{} · Quick Pin #{}", rack_obj.name, pin_index + 1);
         self.open_value_input_state(
             ValueInputTarget::RackRenamePin {
-                instrument,
+                rack,
                 pin_index,
                 target,
             },
@@ -1232,13 +1225,17 @@ impl App {
     pub(crate) fn begin_rename_entity(&mut self, entity: RenameEntity) -> Result<Outcome> {
         let project = self.doc.project();
         let (kind_label, subtitle, current_name, units_hint) = match entity {
-            RenameEntity::Instrument(id) => {
-                let inst = project.instrument(id).context("Instrument missing")?;
+            RenameEntity::Rack(id) => {
+                let rack = project.rack(id).context("Rack missing")?;
                 (
-                    "Instrument",
-                    format!("RACK  ·  {}", inst.name),
-                    inst.name.clone(),
-                    "1–120 printable characters (unique instrument name)",
+                    "Rack",
+                    format!(
+                        "{} RACK  ·  {}",
+                        rack.role.label().to_ascii_uppercase(),
+                        rack.name
+                    ),
+                    rack.name.clone(),
+                    "1–80 printable characters (unique rack name)",
                 )
             }
             RenameEntity::Lane(id) => {
@@ -1250,20 +1247,11 @@ impl App {
                     "1–120 printable characters (unique lane name)",
                 )
             }
-            RenameEntity::Channel(id) => {
-                let ch = project.channel(id).context("Channel missing")?;
-                (
-                    "Channel",
-                    format!("MIXER {}  ·  {}", ch.kind.label(), ch.name),
-                    ch.name.clone(),
-                    "1–80 printable characters (unique channel name)",
-                )
-            }
             RenameEntity::Effect(id) => {
-                let (ch, dev) = project.device(id).context("Effect device missing")?;
+                let (owner, dev) = project.device(id).context("Effect device missing")?;
                 (
                     "Effect",
-                    format!("{}  ·  {}", self.channel_name(ch), dev.kind.label()),
+                    format!("{}  ·  {}", self.rack_name(owner), dev.kind.label()),
                     dev.name.clone(),
                     "1–80 printable characters",
                 )
@@ -1456,15 +1444,15 @@ impl App {
                     },
                 })
             }
-            ValueInputTarget::ZoneField { instrument, field } => {
+            ValueInputTarget::ZoneField { rack, field } => {
                 if trimmed.is_empty() {
                     return keep(Some("Kept current zone value".into()));
                 }
-                let (parsed, preview) = self.parse_zone_field_text(*instrument, *field, trimmed)?;
+                let (parsed, preview) = self.parse_zone_field_text(*rack, *field, trimmed)?;
                 Ok(ParsedValueInput {
                     preview: Some(preview),
                     op: ParsedValueOp::ZoneField {
-                        instrument: *instrument,
+                        rack: *rack,
                         parsed,
                     },
                 })
@@ -1793,7 +1781,7 @@ impl App {
                 })
             }
             ValueInputTarget::RackConnectCable {
-                instrument,
+                rack,
                 zone,
                 from_module,
                 to_module,
@@ -1815,7 +1803,7 @@ impl App {
                 Ok(ParsedValueInput {
                     preview,
                     op: ParsedValueOp::RackConnectCable {
-                        instrument: *instrument,
+                        rack: *rack,
                         zone: *zone,
                         from_module: *from_module,
                         to_module: *to_module,
@@ -1824,11 +1812,7 @@ impl App {
                     },
                 })
             }
-            ValueInputTarget::RackRenameModule {
-                instrument,
-                zone,
-                module,
-            } => {
+            ValueInputTarget::RackRenameModule { rack, zone, module } => {
                 if trimmed.is_empty() {
                     return keep(Some("Kept current module name".into()));
                 }
@@ -1836,7 +1820,7 @@ impl App {
                 Ok(ParsedValueInput {
                     preview: Some(clean.clone()),
                     op: ParsedValueOp::RackRenameModule {
-                        instrument: *instrument,
+                        rack: *rack,
                         zone: *zone,
                         module: *module,
                         name: clean,
@@ -1844,7 +1828,7 @@ impl App {
                 })
             }
             ValueInputTarget::RackRenamePin {
-                instrument,
+                rack,
                 pin_index,
                 target,
             } => {
@@ -1855,7 +1839,7 @@ impl App {
                 Ok(ParsedValueInput {
                     preview: Some(clean.clone()),
                     op: ParsedValueOp::RackRenamePin {
-                        instrument: *instrument,
+                        rack: *rack,
                         pin_index: *pin_index,
                         target: *target,
                         label: clean,
@@ -1863,7 +1847,7 @@ impl App {
                 })
             }
             ValueInputTarget::SampleSliceLabel {
-                instrument,
+                rack,
                 zone,
                 module,
                 slice_index,
@@ -1877,7 +1861,7 @@ impl App {
                 Ok(ParsedValueInput {
                     preview,
                     op: ParsedValueOp::SampleSliceLabel {
-                        instrument: *instrument,
+                        rack: *rack,
                         zone: *zone,
                         module: *module,
                         slice_index: *slice_index,
@@ -1926,15 +1910,15 @@ impl App {
                 }
                 let project = self.doc.project();
                 let clean = match entity {
-                    RenameEntity::Instrument(id) => {
+                    RenameEntity::Rack(id) => {
                         drafts::form::validate_new_name(
                             trimmed,
                             project
-                                .instruments
+                                .racks
                                 .iter()
-                                .filter(|i| i.id != *id)
-                                .map(|i| i.name.as_str()),
-                            120,
+                                .filter(|r| r.id != *id)
+                                .map(|r| r.name.as_str()),
+                            80,
                         )?;
                         trimmed.to_string()
                     }
@@ -1947,19 +1931,6 @@ impl App {
                                 .filter(|l| l.id != *id)
                                 .map(|l| l.name.as_str()),
                             120,
-                        )?;
-                        trimmed.to_string()
-                    }
-                    RenameEntity::Channel(id) => {
-                        drafts::form::validate_new_name(
-                            trimmed,
-                            project
-                                .mixer
-                                .channels
-                                .iter()
-                                .filter(|c| c.id != *id)
-                                .map(|c| c.name.as_str()),
-                            80,
                         )?;
                         trimmed.to_string()
                     }
@@ -2150,8 +2121,8 @@ impl App {
                 Ok(out)
             }
             ParsedValueOp::ResetParam(address) => self.reset_param_default(address),
-            ParsedValueOp::ZoneField { instrument, parsed } => {
-                self.commit_parsed_zone_field(instrument, parsed)
+            ParsedValueOp::ZoneField { rack, parsed } => {
+                self.commit_parsed_zone_field(rack, parsed)
             }
             ParsedValueOp::Macro { index, value } => self.set_macro_by_hand(index, value, false),
             ParsedValueOp::DuckDepth { duck, depth } => {
@@ -2286,14 +2257,14 @@ impl App {
                 raw_name,
             } => self.commit_save_filter_groove(device, compiled, &raw_name),
             ParsedValueOp::RackConnectCable {
-                instrument,
+                rack,
                 zone,
                 from_module,
                 to_module,
                 to_port,
                 amount,
             } => self.apply(Action::RackConnectCable {
-                instrument,
+                rack,
                 zone,
                 from_module,
                 to_module,
@@ -2301,18 +2272,18 @@ impl App {
                 amount,
             }),
             ParsedValueOp::RackRenameModule {
-                instrument,
+                rack,
                 zone,
                 module,
                 name,
             } => self.apply(Action::RackRenameModule {
-                instrument,
+                rack,
                 zone,
                 module,
                 name,
             }),
             ParsedValueOp::RackRenamePin {
-                instrument,
+                rack,
                 pin_index,
                 target,
                 label,
@@ -2323,7 +2294,7 @@ impl App {
                 };
                 self.commit(
                     vec![Edit::PinPanelControl {
-                        instrument,
+                        rack,
                         pin,
                         index: Some(pin_index),
                     }],
@@ -2331,21 +2302,21 @@ impl App {
                 )
             }
             ParsedValueOp::SampleSliceLabel {
-                instrument,
+                rack,
                 zone,
                 module,
                 slice_index,
                 label,
             } => {
                 let smp = self
-                    .sampler_module_at(instrument, zone, module)
+                    .sampler_module_at(rack, zone, module)
                     .context("Sampler module missing")?
                     .clone();
                 let mut slices = smp.slices;
                 ensure!(slice_index < slices.len(), "Slice marker missing");
                 slices[slice_index].label = label;
                 self.apply(Action::SetSamplerSlices {
-                    instrument,
+                    rack,
                     zone,
                     module,
                     slices,
@@ -2370,13 +2341,8 @@ impl App {
                 Ok(Outcome::default())
             }
             ParsedValueOp::RenameEntity { entity, name } => match entity {
-                RenameEntity::Instrument(instrument) => {
-                    self.apply(Action::RenameInstrument { instrument, name })
-                }
+                RenameEntity::Rack(rack) => self.apply(Action::RenameRack { rack, name }),
                 RenameEntity::Lane(lane) => self.apply(Action::RenameLane { lane, name }),
-                RenameEntity::Channel(channel) => {
-                    self.apply(Action::RenameChannel { channel, name })
-                }
                 RenameEntity::Effect(device) => self.apply(Action::RenameEffect { device, name }),
                 RenameEntity::Macro(index) => self.apply(Action::RenameMacro { index, name }),
                 RenameEntity::Node(node) => self.apply(Action::RenameNode {
@@ -2389,7 +2355,7 @@ impl App {
 
     pub(crate) fn begin_sample_slice_label_input(
         &mut self,
-        instrument: Id,
+        rack: Id,
         zone: u16,
         module: u16,
         slice_index: usize,
@@ -2402,7 +2368,7 @@ impl App {
         };
         self.open_value_input_state(
             ValueInputTarget::SampleSliceLabel {
-                instrument,
+                rack,
                 zone,
                 module,
                 slice_index,
@@ -2523,27 +2489,26 @@ mod tests {
     fn percent_value_input_targets_accept_bare_percent_and_prompt_uniformly() {
         let mut app = App::new_in_memory(Project::demo(), PathBuf::from("/tmp/pct-vi.json"))
             .expect("init app");
-        let inst_id = app.doc.project().instruments[0].id;
+        let rack_id = app.doc.project().racks[0].id;
         let lane_id = app.doc.project().lanes[0].id;
-        let ch_id = app.doc.project().mixer.channels[0].id;
-        app.apply(Action::CreateChannel {
+        app.apply(Action::CreateRack {
             name: "Verb".into(),
-            kind: cadence_core::mixer::ChannelKind::Return,
+            role: cadence_core::mixer::RackRole::Return,
+            sound: None,
         })
         .unwrap();
         let ret_id = app
             .doc
             .project()
-            .mixer
-            .channels
+            .racks
             .iter()
-            .find(|c| c.name == "Verb")
+            .find(|r| r.name == "Verb")
             .unwrap()
             .id;
         app.apply(Action::AddDuck {
             name: "Pump".into(),
             source_lane: lane_id,
-            target: ChannelRef::Channel(ch_id),
+            target: RackRef::Rack(rack_id),
             depth: 0.25,
             recovery_ms: 120.0,
         })
@@ -2560,7 +2525,7 @@ mod tests {
 
         // 2. Send (`ParamAddress::Send`): bare "60" -> 0.60.
         let send_addr = ParamAddress::Send {
-            channel: ChannelRef::Channel(ch_id),
+            rack: RackRef::Rack(rack_id),
             target: ret_id,
         };
         app.begin_param_value_input(send_addr, String::new())
@@ -2602,17 +2567,17 @@ mod tests {
         assert!(app.placement(pl_id).unwrap().1.voice.dynamics.is_none());
 
         // 5. Zone velocity bounds (`LowVel` & `HighVel`): bare "60" & "85" -> 0.60 & 0.85.
-        app.begin_zone_field_value_input(inst_id, ZoneControl::LowVel, String::new())
+        app.begin_zone_field_value_input(rack_id, ZoneControl::LowVel, String::new())
             .unwrap();
         assert!(app.status.contains("(0–100%)"), "status: {}", app.status);
         app.press_keys([KeyStep::text("60"), KeyStep::stroke("Enter")])
             .unwrap();
-        app.begin_zone_field_value_input(inst_id, ZoneControl::HighVel, String::new())
+        app.begin_zone_field_value_input(rack_id, ZoneControl::HighVel, String::new())
             .unwrap();
         assert!(app.status.contains("(0–100%)"), "status: {}", app.status);
         app.press_keys([KeyStep::text("85"), KeyStep::stroke("Enter")])
             .unwrap();
-        let zone = &app.instrument(inst_id).unwrap().rack.zones[0];
+        let zone = &app.voice_patch(rack_id).unwrap().zones[0];
         assert!((zone.low_vel - 0.60).abs() < 1e-6);
         assert!((zone.high_vel - 0.85).abs() < 1e-6);
 

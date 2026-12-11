@@ -9,14 +9,13 @@ use cadence_app::drafts::SoundChoice;
 use cadence_app::layout::DeckKind;
 use cadence_app::pointer::PointerOp;
 use cadence_app::view::{
-    ArrangeDeckView, DeckView, EffectDeckView, FrameView, InstrumentVisualView, MixerDeckView,
-    MixerSlot, OverlayView, PatternContentView, PatternDeckView, RackTab, SampleDeckView,
+    ArrangeDeckView, DeckView, EffectDeckView, FrameView, MixerDeckView, MixerSlot, OverlayView,
+    PatternContentView, PatternDeckView, RackLensVisualView, RackTab, SampleDeckView,
 };
 use cadence_app::{Action, App, FileDialogRequest, FileHubTab, GraphMode};
 use cadence_core::material::{Edit, Node, NodeBody, Project, ValuePoint, ValueUnit};
 use cadence_core::mixer::{
-    ChannelKind, ChannelParam, ChannelRef, EffectDevice, EffectKind, EffectParam, EqPatch,
-    FilterPatch,
+    EffectDevice, EffectKind, EffectParam, EqPatch, FilterPatch, OutParam, RackRef, RackRole,
 };
 use cadence_core::music::NoteEvent;
 use cadence_core::params::{ParamAddress, ValueMode};
@@ -735,8 +734,8 @@ fn pattern_rhythm_pad_velocity_gate_coalesced_drags_and_zoom_dispatch() {
 #[test]
 fn rack_tabs_module_pills_patchbay_double_click_magnetic_cable_and_filter_drag() {
     let mut project = Project::demo();
-    let inst_id = project.instruments[0].id;
-    project.instruments[0].rack = RackPatch {
+    let rack_id = project.voice_racks().next().unwrap().id;
+    project.rack_mut(rack_id).unwrap().voice = Some(RackPatch {
         zones: vec![RackZone {
             id: 1,
             name: "Main".into(),
@@ -786,10 +785,10 @@ fn rack_tabs_module_pills_patchbay_double_click_magnetic_cable_and_filter_drag()
         cutoff_hz: 18_500.0,
         resonance: 0.0,
         panel_pins: Vec::new(),
-    };
+    });
     let mut app = App::new_in_memory(project, PathBuf::from("rack_dispatch.json")).unwrap();
     app.set_zoomed(true);
-    app.open_instrument(inst_id).unwrap();
+    app.open_rack(RackRef::Rack(rack_id)).unwrap();
     let mut ctrl = PointerController::new();
 
     let active_rack = |frame: &FrameView| -> (RackTab, Option<u16>) {
@@ -797,12 +796,12 @@ fn rack_tabs_module_pills_patchbay_double_click_magnetic_cable_and_filter_drag()
             .decks
             .iter()
             .find_map(|d| match &d.view {
-                DeckView::Instrument(v) => Some(v),
+                DeckView::Rack(v) => Some(v),
                 _ => None,
             })
-            .expect("InstrumentDeckView");
-        let InstrumentVisualView::Rack(rack) = &inst.visual else {
-            panic!("expected Rack visual");
+            .expect("RackLensView");
+        let RackLensVisualView::Voice(rack) = &inst.visual else {
+            panic!("expected Voice Rack visual");
         };
         let active_mod = rack
             .modules
@@ -847,11 +846,11 @@ fn rack_tabs_module_pills_patchbay_double_click_magnetic_cable_and_filter_drag()
         .decks
         .iter()
         .find_map(|d| match &d.view {
-            DeckView::Instrument(inst) => match &inst.visual {
-                InstrumentVisualView::Rack(r) => {
+            DeckView::Rack(inst) => match &inst.visual {
+                RackLensVisualView::Voice(r) => {
                     r.modules.iter().position(|m| m.module_id == Some(2))
                 }
-                InstrumentVisualView::Missing => None,
+                _ => None,
             },
             _ => None,
         })
@@ -867,13 +866,13 @@ fn rack_tabs_module_pills_patchbay_double_click_magnetic_cable_and_filter_drag()
     assert_eq!(active_rack(&frame), (RackTab::Panel, Some(2)));
 
     let cutoff_addr = ParamAddress::Module {
-        instrument: inst_id,
+        rack: rack_id,
         zone: 1,
         module: 2,
         param: ModuleParam::Cutoff,
     };
     let reso_addr = ParamAddress::Module {
-        instrument: inst_id,
+        rack: rack_id,
         zone: 1,
         module: 2,
         param: ModuleParam::Resonance,
@@ -913,7 +912,7 @@ fn rack_tabs_module_pills_patchbay_double_click_magnetic_cable_and_filter_drag()
         HitTarget::Rack(RackHit::Tab(RackTab::Patchbay)),
     );
     let (frame, dl) = render_frame(&app);
-    let cables_before = app.project().instruments[0].rack.zones[0].cables.len();
+    let cables_before = app.voice_patch(rack_id).unwrap().zones[0].cables.len();
     let out_pt = visible_hit_point(
         &dl,
         HitTarget::Rack(RackHit::PatchbayPort {
@@ -945,7 +944,7 @@ fn rack_tabs_module_pills_patchbay_double_click_magnetic_cable_and_filter_drag()
         dl.hits(),
     );
     assert!(patch_res.outcome.changed);
-    let cables_after = &app.project().instruments[0].rack.zones[0].cables;
+    let cables_after = &app.voice_patch(rack_id).unwrap().zones[0].cables;
     assert_eq!(cables_after.len(), cables_before + 1);
     let added = cables_after.last().unwrap();
     assert_eq!(added.from_module, 4);
@@ -954,7 +953,7 @@ fn rack_tabs_module_pills_patchbay_double_click_magnetic_cable_and_filter_drag()
 
     app.apply(Action::Undo).unwrap();
     assert_eq!(
-        app.project().instruments[0].rack.zones[0].cables.len(),
+        app.voice_patch(rack_id).unwrap().zones[0].cables.len(),
         cables_before
     );
 
@@ -977,7 +976,7 @@ fn effect_eq_mid_2d_handle_filter_handle_and_bypass_dispatch() {
     let base = project.max_id() + 1;
     let eq_id = base;
     let filter_id = base + 1;
-    project.mixer.master.inserts.push(EffectDevice {
+    project.master.chain.push(EffectDevice {
         id: eq_id,
         name: "Studio EQ".into(),
         bypassed: false,
@@ -990,7 +989,7 @@ fn effect_eq_mid_2d_handle_filter_handle_and_bypass_dispatch() {
             high_db: 1.0,
         }),
     });
-    project.mixer.master.inserts.push(EffectDevice {
+    project.master.chain.push(EffectDevice {
         id: filter_id,
         name: "Master Filter".into(),
         bypassed: false,
@@ -1081,35 +1080,35 @@ fn effect_eq_mid_2d_handle_filter_handle_and_bypass_dispatch() {
 #[test]
 fn mixer_strip_fader_shift_precision_pan_mute_solo_and_detail_row_dispatch() {
     let mut app = demo_app("mixer_dispatch");
-    let ch0_id = app.project().mixer.channels[0].id;
-    let ch0 = ChannelRef::Channel(ch0_id);
-    let ch1 = ChannelRef::Channel(app.project().mixer.channels[1].id);
-    app.apply(Action::CreateChannel {
+    let ch0_id = app.project().racks[0].id;
+    let ch0 = RackRef::Rack(ch0_id);
+    let ch1 = RackRef::Rack(app.project().racks[1].id);
+    app.apply(Action::CreateRack {
         name: "Verb".into(),
-        kind: ChannelKind::Return,
+        role: RackRole::Return,
+        sound: None,
     })
     .unwrap();
     let verb_id = app
         .project()
-        .mixer
-        .channels
+        .racks
         .iter()
-        .find(|c| c.name == "Verb")
+        .find(|r| r.name == "Verb")
         .unwrap()
         .id;
-    app.apply(Action::SetChannelSend {
-        channel: ch0_id,
+    app.apply(Action::SetRackSend {
+        rack: ch0_id,
         target: verb_id,
         amount: Some(0.25),
     })
     .unwrap();
     app.apply(Action::AddEffect {
-        channel: ch0,
+        rack: ch0,
         kind: "eq".into(),
     })
     .unwrap();
-    app.apply_pointer_op(PointerOp::SetChannelFader {
-        channel: ch0,
+    app.apply_pointer_op(PointerOp::SetRackFader {
+        rack: ch0,
         norm: 0.50,
     })
     .unwrap();
@@ -1128,7 +1127,7 @@ fn mixer_strip_fader_shift_precision_pan_mute_solo_and_detail_row_dispatch() {
     );
     let (frame, dl) = render_frame(&app);
     assert_eq!(
-        find_mixer_view(&frame).channels[find_mixer_view(&frame).selected_index].channel,
+        find_mixer_view(&frame).racks[find_mixer_view(&frame).selected_index].rack,
         ch1
     );
     click_target(
@@ -1140,14 +1139,14 @@ fn mixer_strip_fader_shift_precision_pan_mute_solo_and_detail_row_dispatch() {
     );
     let (frame, dl) = render_frame(&app);
     assert_eq!(
-        find_mixer_view(&frame).channels[find_mixer_view(&frame).selected_index].channel,
+        find_mixer_view(&frame).racks[find_mixer_view(&frame).selected_index].rack,
         ch0
     );
 
     // 2. Vertical fader drag (coarse vs Shift fine precision) with single-Undo coalescing.
-    let gain_addr = ParamAddress::Channel {
-        channel: ch0,
-        param: ChannelParam::Gain,
+    let gain_addr = ParamAddress::Out {
+        rack: ch0,
+        param: OutParam::Gain,
     };
     let start_gain = app.read_param_normalized(gain_addr).unwrap();
     let coarse_res = drag_target(
@@ -1192,9 +1191,9 @@ fn mixer_strip_fader_shift_precision_pan_mute_solo_and_detail_row_dispatch() {
     app.apply(Action::Undo).unwrap();
 
     // 3. Pan drag right updates pan and coalesces into single Undo.
-    let pan_addr = ParamAddress::Channel {
-        channel: ch0,
-        param: ChannelParam::Pan,
+    let pan_addr = ParamAddress::Out {
+        rack: ch0,
+        param: OutParam::Pan,
     };
     let pan_before = app.read_param_normalized(pan_addr).unwrap();
     let (frame, dl) = render_frame(&app);
@@ -1221,7 +1220,7 @@ fn mixer_strip_fader_shift_precision_pan_mute_solo_and_detail_row_dispatch() {
         &dl,
         HitTarget::Mixer(MixerHit::Mute(ch0)),
     );
-    assert!(app.flags().channel_muted(ch0));
+    assert!(app.flags().rack_muted(ch0));
     let (frame, dl) = render_frame(&app);
     click_target(
         &mut ctrl,
@@ -1230,14 +1229,14 @@ fn mixer_strip_fader_shift_precision_pan_mute_solo_and_detail_row_dispatch() {
         &dl,
         HitTarget::Mixer(MixerHit::Solo(ch0)),
     );
-    assert!(app.flags().channel_solo(ch0));
+    assert!(app.flags().rack_solo(ch0));
 
     // 5. DetailRow Send horizontal drag via FrameView `send_addresses` + single-Undo coalescing.
     let (frame, dl) = render_frame(&app);
     let send_addr = find_mixer_view(&frame)
-        .channels
+        .racks
         .iter()
-        .find(|c| c.channel == ch0)
+        .find(|c| c.rack == ch0)
         .and_then(|c| c.send_addresses.first().copied())
         .expect("ch0 has a Return send slot");
     let send_before = app.read_param_normalized(send_addr).unwrap_or(0.0);
@@ -1246,7 +1245,7 @@ fn mixer_strip_fader_shift_precision_pan_mute_solo_and_detail_row_dispatch() {
         &mut app,
         (&frame, &dl),
         HitTarget::Mixer(MixerHit::DetailRow {
-            channel: ch0,
+            rack: ch0,
             slot: MixerSlot::Send(0),
         }),
         [60.0, 0.0],
@@ -1261,7 +1260,7 @@ fn mixer_strip_fader_shift_precision_pan_mute_solo_and_detail_row_dispatch() {
     // 6. DetailRow Insert double-click opens the FX insert in Effect deck.
     let (frame, dl) = render_frame(&app);
     let insert_target = HitTarget::Mixer(MixerHit::DetailRow {
-        channel: ch0,
+        rack: ch0,
         slot: MixerSlot::Insert(0),
     });
     double_click_target(&mut ctrl, &mut app, &frame, &dl, insert_target);
@@ -1304,23 +1303,23 @@ fn sample_waveform_cursor_slice_crop_loop_drags_and_zoom_dispatch() {
 
     let lib = SampleLibrary::from_roots_only(&[tmp.path().join("samples")], Some(&save_path));
     let mut app = App::new_with_library(Project::demo(), save_path, lib).unwrap();
-    app.apply(Action::CreateInstrument {
+    app.apply(Action::CreateRack {
         name: "Break".into(),
-        sound: SoundChoice::Sampler {
+        role: RackRole::Voice,
+        sound: Some(SoundChoice::Sampler {
             path: Some("samples/loop.wav".into()),
             label: Some("loop".into()),
-        },
-        channel: None,
+        }),
     })
     .unwrap();
-    let inst_id = app
+    let rack_id = app
         .project()
-        .instruments
+        .racks
         .iter()
-        .find(|i| i.name == "Break")
+        .find(|r| r.name == "Break")
         .unwrap()
         .id;
-    app.open_instrument(inst_id).unwrap();
+    app.open_rack(RackRef::Rack(rack_id)).unwrap();
     app.open_sample_deck_view().unwrap();
     app.set_zoomed(true);
     let mut ctrl = PointerController::new();
@@ -1469,9 +1468,9 @@ fn bank_launch_macros_dial_and_signal_graph_cable_and_zoom_dispatch() {
     let macro_addr = ParamAddress::Macro { index: 0 };
     app.apply(Action::BindMacro {
         index: 0,
-        target: ParamAddress::Channel {
-            channel: ChannelRef::Master,
-            param: ChannelParam::Gain,
+        target: ParamAddress::Out {
+            rack: RackRef::Master,
+            param: OutParam::Gain,
         },
         min: 0.2,
         max: 0.8,
@@ -1577,8 +1576,8 @@ fn overlays_preset_browser_tabs_backdrop_isolation_file_hub_finder_and_confirm()
     let play_pt = visible_hit_point(&base_dl, HitTarget::Chrome(ChromeHit::PlayToggle));
 
     // 1. PresetBrowser category tab click updates active category & live preview.
-    let inst0 = app.project().instruments[0].id;
-    app.open_instrument(inst0).unwrap();
+    let rack0 = app.project().voice_racks().next().unwrap().id;
+    app.open_rack(RackRef::Rack(rack0)).unwrap();
     app.open_preset_browser_view().unwrap();
     let (frame, dl) = render_frame(&app);
     assert_eq!(
@@ -1721,11 +1720,11 @@ fn right_click_mixer_radial_petal_drag_scrubs_fader_with_single_undo_and_crown_p
     app.set_zoomed(true);
     let mut ctrl = PointerController::new();
 
-    let ch_id = app.project().mixer.channels[0].id;
-    let ch = ChannelRef::Channel(ch_id);
-    let gain_addr = ParamAddress::Channel {
-        channel: ch,
-        param: ChannelParam::Gain,
+    let ch_id = app.project().racks[0].id;
+    let ch = RackRef::Rack(ch_id);
+    let gain_addr = ParamAddress::Out {
+        rack: ch,
+        param: OutParam::Gain,
     };
     let gain_before = app.read_param_native(gain_addr).unwrap();
 
@@ -2011,7 +2010,7 @@ fn record_badges_take_cards_value_canvas_insets_and_double_click_exact_edit() {
     // 4. Double-click on Mixer Fader, Macro Dial, and Rack FilterHandle opens exact ValueInput (`=`).
     app.open_deck(DeckKind::Mixer).unwrap();
     let (frame, dl) = render_frame(&app);
-    let ch0 = find_mixer_view(&frame).channels[0].channel;
+    let ch0 = find_mixer_view(&frame).racks[0].rack;
     double_click_target(
         &mut ctrl,
         &mut app,
@@ -2040,8 +2039,8 @@ fn record_badges_take_cards_value_canvas_insets_and_double_click_exact_edit() {
     ));
     app.press_keys(["Esc"]).unwrap();
 
-    let inst_id = app.project().instruments[0].id;
-    app.open_instrument(inst_id).unwrap();
+    let rack_id = app.project().voice_racks().next().unwrap().id;
+    app.open_rack(RackRef::Rack(rack_id)).unwrap();
     let (frame, dl) = render_frame(&app);
     if let Some(fh_target) = dl.hits().entries().iter().find_map(|e| {
         matches!(e.target, HitTarget::Rack(RackHit::FilterHandle { .. })).then_some(e.target)
@@ -2059,9 +2058,9 @@ fn record_badges_take_cards_value_canvas_insets_and_double_click_exact_edit() {
 fn rack_quick_module_cards_header_focus_direct_2d_handle_drag_and_effect_semantic_pods() {
     let mut app = demo_app("rack_quick_cards_and_pods");
     let mut ctrl = PointerController::new();
-    let inst_id = app.project().instruments[0].id;
+    let rack_id = app.project().voice_racks().next().unwrap().id;
 
-    app.open_instrument(inst_id).unwrap();
+    app.open_rack(RackRef::Rack(rack_id)).unwrap();
     app.set_zoomed(true);
     app.set_rack_tab(RackTab::Panel);
     app.set_rack_panel_slot(0);
@@ -2094,9 +2093,9 @@ fn rack_quick_module_cards_header_focus_direct_2d_handle_drag_and_effect_semanti
         "Quick Strip Envelope card must emit direct-manipulation RackHit::EnvPoint handles"
     );
 
-    let zone_id = app.project().instrument(inst_id).unwrap().rack.zones[0].id;
-    let cutoff_addr = ParamAddress::from_instrument(
-        inst_id,
+    let zone_id = app.voice_patch(rack_id).unwrap().zones[0].id;
+    let cutoff_addr = ParamAddress::from_voice(
+        rack_id,
         cadence_core::params::InstrumentParam::Module {
             zone: zone_id,
             module: filter_mod_id,
@@ -2155,10 +2154,10 @@ fn rack_quick_module_cards_header_focus_direct_2d_handle_drag_and_effect_semanti
     );
 
     // 3. Multi-control Insert Effect renders labeled semantic pods (`TIMING & FEEDBACK`, `MOD & MIX`).
-    let ch_ref = ChannelRef::Channel(app.project().mixer.channels[0].id);
+    let rack_ref = RackRef::Rack(app.project().racks[0].id);
     app.apply(Action::Edit {
         edit: Edit::AddEffect {
-            channel: ch_ref,
+            rack: rack_ref,
             index: None,
             device: EffectDevice::delay(950),
         },
@@ -2401,23 +2400,23 @@ fn fractional_wheel_accumulator_dominant_axis_deadzone_dual_live_bank_and_single
     }
 
     // Empty Sampler module on Sample deck emits clickable `SampleHit::Browse` button!
-    app.apply(Action::CreateInstrument {
+    app.apply(Action::CreateRack {
         name: "EmptySmp".into(),
-        sound: SoundChoice::Sampler {
+        role: RackRole::Voice,
+        sound: Some(SoundChoice::Sampler {
             path: None,
             label: None,
-        },
-        channel: None,
+        }),
     })
     .unwrap();
     let empty_id = app
         .project()
-        .instruments
+        .racks
         .iter()
-        .find(|i| i.name == "EmptySmp")
+        .find(|r| r.name == "EmptySmp")
         .unwrap()
         .id;
-    app.open_instrument(empty_id).unwrap();
+    app.open_rack(RackRef::Rack(empty_id)).unwrap();
     app.open_sample_deck_view().unwrap();
     let (f_smp, dl_smp) = render_frame(&app);
     assert!(
@@ -2447,10 +2446,10 @@ fn dwell_free_radial_center_cancel_subring_center_back_right_click_pop_and_sculp
 
     let mut app = demo_app("dwell_free_radial_mechanics");
     app.open_deck(DeckKind::Mixer).unwrap();
-    let ch0 = ChannelRef::Channel(app.project().mixer.channels[0].id);
-    let gain_addr = ParamAddress::Channel {
-        channel: ch0,
-        param: ChannelParam::Gain,
+    let ch0 = RackRef::Rack(app.project().racks[0].id);
+    let gain_addr = ParamAddress::Out {
+        rack: ch0,
+        param: OutParam::Gain,
     };
     let gain_before = app.read_param_normalized(gain_addr).unwrap();
 
@@ -2721,14 +2720,14 @@ fn shift_drag_marquee_overlay_multi_note_and_multi_placement_drag_and_alt_duplic
     };
 
     // 1. `Shift + Left-Drag` on a 1D rotary dial STILL runs `0.1×` fine-precision scrub (never marquee!).
-    let inst_id = app.project().instruments[0].id;
-    app.open_instrument(inst_id).unwrap();
+    let rack_id = app.project().voice_racks().next().unwrap().id;
+    app.open_rack(RackRef::Rack(rack_id)).unwrap();
     let (f_rack, dl_rack) = render_frame(&app);
     let iv_controls = &f_rack
         .decks
         .iter()
         .find_map(|d| match &d.view {
-            DeckView::Instrument(iv) => Some(iv),
+            DeckView::Rack(iv) => Some(iv),
             _ => None,
         })
         .unwrap()
@@ -2963,8 +2962,8 @@ fn discrete_switch_single_click_folded_lane_group_drag_rigid_note_clamp_ghosts_a
 
     // 1. Single-clicking a discrete `ParamAddress` switch (`Waveform` on VCO) steps cleanly on EVERY click
     //    (even rapid consecutive clicks within double-click window without hijacking into ValueInput!).
-    let inst_id = app.project().instruments[0].id;
-    app.open_instrument(inst_id).unwrap();
+    let rack_id = app.project().voice_racks().next().unwrap().id;
+    app.open_rack(RackRef::Rack(rack_id)).unwrap();
     app.apply_pointer_op(PointerOp::SelectRackModule(1))
         .unwrap();
     let (f_vco, dl_vco) = render_frame(&app);
@@ -2972,7 +2971,7 @@ fn discrete_switch_single_click_folded_lane_group_drag_rigid_note_clamp_ghosts_a
         .decks
         .iter()
         .find_map(|d| match &d.view {
-            DeckView::Instrument(iv) => Some(iv),
+            DeckView::Rack(iv) => Some(iv),
             _ => None,
         })
         .unwrap();
@@ -3097,9 +3096,9 @@ fn discrete_switch_single_click_folded_lane_group_drag_rigid_note_clamp_ghosts_a
     );
 
     // 3. `Rack → Out` renders zero horizontal parameter bars (`GAIN` / `SPREAD`) and preserves
-    //    `PATCH SENDS & ROUTING` + 1-click `Bus Out` picker even in narrow (< 460px) viewports!
+    //    `PATCH SENDS & ROUTING` + 1-click `Bus Out` selector even in narrow (< 460px) viewports!
     let out_slot = {
-        let InstrumentVisualView::Rack(rv) = &iv_vco.visual else {
+        let RackLensVisualView::Voice(rv) = &iv_vco.visual else {
             unreachable!();
         };
         rv.modules
@@ -3122,7 +3121,7 @@ fn discrete_switch_single_click_folded_lane_group_drag_rigid_note_clamp_ghosts_a
         .decks
         .iter()
         .find_map(|d| match &d.view {
-            DeckView::Instrument(iv) => Some(iv),
+            DeckView::Rack(iv) => Some(iv),
             _ => None,
         })
         .unwrap();
@@ -3136,7 +3135,7 @@ fn discrete_switch_single_click_folded_lane_group_drag_rigid_note_clamp_ghosts_a
         dl_narrow.hits().find_target(bus_hit).is_some(),
         "narrow (< 460px) focused Rack stage must fold PATCH SENDS & ROUTING + Bus Out into bottom pods without dropping hit targets"
     );
-    let expected_ch = app.project().instrument(inst_id).unwrap().channel;
+    let out_before = app.project().rack(rack_id).unwrap().out.output;
     let [bx, by] = visible_hit_point(&dl_narrow, bus_hit);
     ctrl.apply_synthetic_gesture(
         SyntheticPointerGesture::Click {
@@ -3149,12 +3148,12 @@ fn discrete_switch_single_click_folded_lane_group_drag_rigid_note_clamp_ghosts_a
         &f_narrow,
         dl_narrow.hits(),
     );
-    assert_eq!(
-        app.detail(),
-        cadence_app::Detail::Channel(ChannelRef::Channel(expected_ch)),
-        "single Left-Click on Bus Out control must open routed mixer channel detail immediately"
+    assert_ne!(
+        app.project().rack(rack_id).unwrap().out.output,
+        out_before,
+        "single Left-Click on Bus Out control must cycle Rack output routing target immediately"
     );
-    app.open_instrument(inst_id).unwrap();
+    app.open_rack(RackRef::Rack(rack_id)).unwrap();
     app.apply_pointer_op(PointerOp::SelectRackModule(1))
         .unwrap();
 
@@ -3365,11 +3364,11 @@ fn discrete_switch_single_click_folded_lane_group_drag_rigid_note_clamp_ghosts_a
         edit: Edit::SetBars { bars: 32 },
     })
     .unwrap();
-    let shared_inst = app.project().lanes[0].instrument;
+    let shared_rack = app.project().lanes[0].rack;
     let lane_a = app.project().lanes[0].id;
     app.apply(Action::CreateLane {
         name: "Lead Layer B".into(),
-        instrument: shared_inst,
+        rack: shared_rack,
     })
     .unwrap();
     let lane_b = app.selected_lane().unwrap();
@@ -3512,12 +3511,12 @@ fn kit_authoring_empty_pills_one_click_choices_hover_focus_patchbay_jacks_and_gr
         .expect("1-click Placed lane advances immediately into WorkflowForm");
     assert_eq!(wf_view.field, cadence_app::drafts::DraftField::Name);
 
-    // Jump directly to `InstrumentKind` ("Rack template") via 1-click on left-pane `OverlayHit::FieldRow`!
+    // Jump directly to `RackTemplate` ("Rack template") via 1-click on left-pane `OverlayHit::FieldRow`!
     let inst_kind_row = wf_view
         .fields
         .iter()
-        .position(|f| f.label == cadence_app::drafts::DraftField::InstrumentKind.label())
-        .expect("Rack template (InstrumentKind) field row");
+        .position(|f| f.label == cadence_app::drafts::DraftField::RackTemplate.label())
+        .expect("Rack template field row");
     let (f_wf1, dl_wf1) = render_frame(&app);
     click_target(
         &mut ctrl,
@@ -3527,10 +3526,7 @@ fn kit_authoring_empty_pills_one_click_choices_hover_focus_patchbay_jacks_and_gr
         HitTarget::Overlay(OverlayHit::FieldRow(inst_kind_row)),
     );
     let wf_kind = app.authoring_view().unwrap();
-    assert_eq!(
-        wf_kind.field,
-        cadence_app::drafts::DraftField::InstrumentKind
-    );
+    assert_eq!(wf_kind.field, cadence_app::drafts::DraftField::RackTemplate);
     let kit_choice_idx = wf_kind
         .candidates
         .iter()
@@ -3569,19 +3565,19 @@ fn kit_authoring_empty_pills_one_click_choices_hover_focus_patchbay_jacks_and_gr
 
     // 3. `Blank Synth Kit` seeds 4 pure-synthesis starter zones (BD 36, SD 37, CH 42 choke 1, OH 46 choke 1)
     //    with curated `panel_pins`, 0 `Sampler` modules, and 0 missing-asset warnings!
-    let kit_inst = &app.project().instruments[0];
-    assert_eq!(kit_inst.rack.zones.len(), 4);
-    assert_eq!(kit_inst.rack.zones[0].name, "BD");
-    assert_eq!(kit_inst.rack.zones[0].low_midi, 36);
-    assert_eq!(kit_inst.rack.zones[1].name, "SD");
-    assert_eq!(kit_inst.rack.zones[2].name, "CH");
-    assert_eq!(kit_inst.rack.zones[2].choke_group, Some(1));
-    assert_eq!(kit_inst.rack.zones[3].name, "OH");
-    assert_eq!(kit_inst.rack.zones[3].choke_group, Some(1));
-    assert!(!kit_inst.rack.panel_pins.is_empty());
+    let kit_rack = app.project().voice_racks().next().unwrap();
+    let kit_patch = kit_rack.voice.as_ref().unwrap();
+    assert_eq!(kit_patch.zones.len(), 4);
+    assert_eq!(kit_patch.zones[0].name, "BD");
+    assert_eq!(kit_patch.zones[0].low_midi, 36);
+    assert_eq!(kit_patch.zones[1].name, "SD");
+    assert_eq!(kit_patch.zones[2].name, "CH");
+    assert_eq!(kit_patch.zones[2].choke_group, Some(1));
+    assert_eq!(kit_patch.zones[3].name, "OH");
+    assert_eq!(kit_patch.zones[3].choke_group, Some(1));
+    assert!(!kit_patch.panel_pins.is_empty());
     assert!(
-        kit_inst
-            .rack
+        kit_patch
             .zones
             .iter()
             .flat_map(|z| z.modules.iter())
@@ -3590,12 +3586,12 @@ fn kit_authoring_empty_pills_one_click_choices_hover_focus_patchbay_jacks_and_gr
     );
     assert!(app.sample_issues().is_empty());
     assert!(f_after_commit.chrome.ready);
-    let kit_inst_id = kit_inst.id;
-    let mut expanded_rack = kit_inst.rack.clone();
+    let kit_rack_id = kit_rack.id;
+    let mut expanded_rack = kit_patch.clone();
 
     // Pressing `3` immediately switches deck focus to `Rack` because PlacedLane commit stayed in modeless STUDIO!
     app.press_keys(["3"]).unwrap();
-    assert_eq!(app.focused_deck_kind(), Some(DeckKind::Instrument));
+    assert_eq!(app.focused_deck_kind(), Some(DeckKind::Rack));
 
     // Expand the kit up to MIDI 58 (23-semitone pad span `36..=58`) and verify Pattern Piano Roll auto-frames `(35, 59)`
     // instead of defaulting to `D4` (`MIDI 62`), AND GUI `DisplayList` renders `BD` (`36`) pitch labels visibly!
@@ -3608,9 +3604,9 @@ fn kit_authoring_empty_pills_one_click_choices_hover_focus_patchbay_jacks_and_gr
     top_perc.choke_group = None;
     expanded_rack.zones.push(top_perc);
     app.apply(Action::Edit {
-        edit: Edit::UpdateRackPatch {
-            id: kit_inst_id,
-            rack: expanded_rack,
+        edit: Edit::UpdateRackVoice {
+            id: kit_rack_id,
+            voice: expanded_rack,
         },
     })
     .unwrap();
@@ -3686,7 +3682,7 @@ fn kit_authoring_empty_pills_one_click_choices_hover_focus_patchbay_jacks_and_gr
     // Pressing `3` (`FocusInstrument`) then `V` (`begin_key_pie('v')`) or `Q` (`begin_key_pie('q')`)
     // while the stationary mouse sits over Arrange must keep focus on `Rack` and open Rack's pie!
     app.press_keys(["3"]).unwrap();
-    assert_eq!(app.focused_deck_kind(), Some(DeckKind::Instrument));
+    assert_eq!(app.focused_deck_kind(), Some(DeckKind::Rack));
     let (f_rack_focus, dl_rack_focus) = render_frame(&app);
     ctrl.sync_hover_with_app(&mut app, &f_rack_focus, dl_rack_focus.hits());
     ctrl.begin_key_pie(
@@ -3698,7 +3694,7 @@ fn kit_authoring_empty_pills_one_click_choices_hover_focus_patchbay_jacks_and_gr
     );
     assert_eq!(
         app.focused_deck_kind(),
-        Some(DeckKind::Instrument),
+        Some(DeckKind::Rack),
         "`V` Lens Pie after explicit `3` deck focus must stay on Rack rather than snapping back to Arrange"
     );
     app.press_keys(["Esc"]).unwrap();
@@ -3712,7 +3708,7 @@ fn kit_authoring_empty_pills_one_click_choices_hover_focus_patchbay_jacks_and_gr
     );
     assert_eq!(
         app.focused_deck_kind(),
-        Some(DeckKind::Instrument),
+        Some(DeckKind::Rack),
         "`Q` Target Pie after explicit `3` deck focus must stay on Rack rather than snapping back to Arrange"
     );
     app.press_keys(["Esc"]).unwrap();
@@ -3778,9 +3774,9 @@ fn kit_authoring_empty_pills_one_click_choices_hover_focus_patchbay_jacks_and_gr
         ..RackPatch::default()
     };
     app.apply(Action::Edit {
-        edit: Edit::UpdateRackPatch {
-            id: kit_inst_id,
-            rack: pb_rack,
+        edit: Edit::UpdateRackVoice {
+            id: kit_rack_id,
+            voice: pb_rack,
         },
     })
     .unwrap();
@@ -3842,7 +3838,7 @@ fn kit_authoring_empty_pills_one_click_choices_hover_focus_patchbay_jacks_and_gr
     );
     assert!(pwm_res.outcome.changed);
     assert_eq!(
-        app.project().instruments[0].rack.zones[0]
+        app.voice_patch(kit_rack_id).unwrap().zones[0]
             .cables
             .last()
             .unwrap()
@@ -3928,9 +3924,9 @@ fn kit_authoring_empty_pills_one_click_choices_hover_focus_patchbay_jacks_and_gr
     // 6. Unassigned `Sampler` Quick-card prompt & `Resonator` primary-source fallback on `PINS Quick`!
     let blank_sampler_rack = RackPatch::from_template(cadence_core::rack::RackTemplate::Sampler);
     app.apply(Action::Edit {
-        edit: Edit::UpdateRackPatch {
-            id: kit_inst_id,
-            rack: blank_sampler_rack,
+        edit: Edit::UpdateRackVoice {
+            id: kit_rack_id,
+            voice: blank_sampler_rack,
         },
     })
     .unwrap();
@@ -3990,9 +3986,9 @@ fn kit_authoring_empty_pills_one_click_choices_hover_focus_patchbay_jacks_and_gr
         ..RackPatch::default()
     };
     app.apply(Action::Edit {
-        edit: Edit::UpdateRackPatch {
-            id: kit_inst_id,
-            rack: resonator_only_rack,
+        edit: Edit::UpdateRackVoice {
+            id: kit_rack_id,
+            voice: resonator_only_rack,
         },
     })
     .unwrap();
@@ -4015,7 +4011,7 @@ fn kit_authoring_empty_pills_one_click_choices_hover_focus_patchbay_jacks_and_gr
     app.apply_pointer_op(PointerOp::SelectRackTab(RackTab::Zones))
         .unwrap();
     app.press_keys(["c", "8"]).unwrap();
-    let zones_after = &app.project().instruments[0].rack.zones;
+    let zones_after = &app.voice_patch(kit_rack_id).unwrap().zones;
     assert_eq!(zones_after.len(), 5);
     assert_eq!(zones_after[1].name, "BD");
     assert_eq!(zones_after[1].low_midi, 36);
@@ -4053,36 +4049,36 @@ fn kit_authoring_empty_pills_one_click_choices_hover_focus_patchbay_jacks_and_gr
         .unwrap();
     let kit_node = pitch_app.project().nodes[1].id;
     pitch_app
-        .apply(Action::CreateInstrument {
+        .apply(Action::CreateRack {
             name: "LeadSynth".into(),
-            sound: cadence_app::workflow::SoundChoice::Template(
+            role: RackRole::Voice,
+            sound: Some(cadence_app::workflow::SoundChoice::Template(
                 cadence_core::rack::RackTemplate::Synth,
-            ),
-            channel: None,
+            )),
         })
         .unwrap();
-    let lead_inst = pitch_app.project().instruments[0].id;
+    let lead_rack = pitch_app.project().racks[0].id;
     pitch_app
-        .apply(Action::CreateInstrument {
+        .apply(Action::CreateRack {
             name: "DrumSynth".into(),
-            sound: cadence_app::workflow::SoundChoice::Template(
+            role: RackRole::Voice,
+            sound: Some(cadence_app::workflow::SoundChoice::Template(
                 cadence_core::rack::RackTemplate::SynthKit,
-            ),
-            channel: None,
+            )),
         })
         .unwrap();
-    let kit_inst = pitch_app.project().instruments[1].id;
+    let kit_rack = pitch_app.project().racks[1].id;
     pitch_app
         .apply(Action::CreateLane {
             name: "Lead".into(),
-            instrument: lead_inst,
+            rack: lead_rack,
         })
         .unwrap();
     let melodic_lane_id = pitch_app.project().lanes[0].id;
     pitch_app
         .apply(Action::CreateLane {
             name: "Drums".into(),
-            instrument: kit_inst,
+            rack: kit_rack,
         })
         .unwrap();
     let drum_lane_id = pitch_app.project().lanes[1].id;
@@ -4176,8 +4172,8 @@ fn kit_authoring_empty_pills_one_click_choices_hover_focus_patchbay_jacks_and_gr
     );
     assert_eq!(
         g_app.focused_deck_kind(),
-        Some(DeckKind::Instrument),
-        "double-clicking an Instrument node in Signal Graph must dive into Rack"
+        Some(DeckKind::Rack),
+        "double-clicking a Voice Rack node in Signal Graph must dive into Rack"
     );
 
     g_app.open_deck(DeckKind::Graph).unwrap();
@@ -4207,20 +4203,70 @@ fn hover_solo_and_mute_target_lanes_on_placements_and_conductor_orbit_and_author
             .expect("read Shared Ground");
     let (project, _) =
         cadence_core::material::parse_document_json(&sg_bytes).expect("parse Shared Ground");
+    let lane_id = |name: &str| {
+        project
+            .lanes
+            .iter()
+            .find(|l| l.name == name)
+            .unwrap_or_else(|| panic!("Shared Ground lane '{name}' missing"))
+            .id
+    };
+    let kick_lane = lane_id("Kick");
+    let clap_lane = lane_id("Clap");
+    let bass_lane = lane_id("Bass");
+    let verse_sec = project
+        .sections
+        .iter()
+        .find(|s| s.name == "Verse")
+        .expect("Verse section");
+    let chorus_sec = project
+        .sections
+        .iter()
+        .find(|s| s.name == "Chorus")
+        .expect("Chorus section");
+    let section_play = |sec: &cadence_core::material::Section, target_lane: u64| {
+        sec.items
+            .iter()
+            .find_map(|it| match it {
+                cadence_core::material::Item::Play { lane, placement } if *lane == target_lane => {
+                    Some(placement.id)
+                }
+                _ => None,
+            })
+            .expect("section placement for lane")
+    };
+    let verse_kick_pl = section_play(verse_sec, kick_lane);
+    let verse_bass_pl = section_play(verse_sec, bass_lane);
+    let chorus_bass_pl = section_play(chorus_sec, bass_lane);
+    let verse_inst1 = project
+        .instances
+        .iter()
+        .find(|i| i.section == verse_sec.id && i.start_step == 0)
+        .expect("Verse instance #1")
+        .id;
+    let chorus_inst2 = project
+        .instances
+        .iter()
+        .find(|i| i.section == chorus_sec.id && i.start_step == 384)
+        .expect("Chorus instance #2")
+        .id;
+
     let mut app = App::new_in_memory(project, PathBuf::from("sg_hover_solo.json")).unwrap();
     let mut ctrl = PointerController::new();
 
-    // 1. Open `Section ~Verse` (`instance_id = 35`) in `Detail::Section`: hovering `Bass` OrbitPartPill
-    //    and pressing `S` / `W` toggles `SetLaneSolo` / `SetLaneMuted` on `Bass` (`lane_id = 22`)
-    //    instead of Mixer Channel solo/mute!
-    app.apply_pointer_op(PointerOp::OpenArrangeSection { instance_id: 35 })
-        .unwrap();
+    // 1. Open `Section ~Verse` in `Detail::Section`: hovering `Bass` OrbitPartPill
+    //    and pressing `S` / `W` toggles `SetLaneSolo` / `SetLaneMuted` on `Bass`
+    //    instead of Mixer Rack solo/mute!
+    app.apply_pointer_op(PointerOp::OpenArrangeSection {
+        instance_id: verse_inst1,
+    })
+    .unwrap();
     let (f_sec, dl_sec) = render_frame(&app);
     let [bx, by] = visible_hit_point(
         &dl_sec,
         HitTarget::Object(ObjectHit::OrbitPartPill {
-            lane_id: 22,
-            placement_id: 41,
+            lane_id: bass_lane,
+            placement_id: verse_bass_pl,
             start_step: 0,
         }),
     );
@@ -4236,49 +4282,49 @@ fn hover_solo_and_mute_target_lanes_on_placements_and_conductor_orbit_and_author
     );
     app.press_keys(["s"]).unwrap();
     assert!(
-        app.flags().lane_solo(22),
-        "S over OrbitPartPill in Detail::Section must solo lane 22 (Bass)"
+        app.flags().lane_solo(bass_lane),
+        "S over OrbitPartPill in Detail::Section must solo Bass lane"
     );
     assert!(
-        app.flags().solo_channels.is_empty(),
-        "S over OrbitPartPill must not leak to Mixer Channel solo"
+        app.flags().solo_racks.is_empty(),
+        "S over OrbitPartPill must not leak to Mixer Rack solo"
     );
     app.press_keys(["s"]).unwrap();
-    assert!(!app.flags().lane_solo(22));
+    assert!(!app.flags().lane_solo(bass_lane));
 
     app.press_keys(["w"]).unwrap();
     assert!(
-        app.flags().lane_muted(22),
-        "W over OrbitPartPill in Detail::Section must mute lane 22 (Bass)"
+        app.flags().lane_muted(bass_lane),
+        "W over OrbitPartPill in Detail::Section must mute Bass lane"
     );
     app.press_keys(["w"]).unwrap();
-    assert!(!app.flags().lane_muted(22));
+    assert!(!app.flags().lane_muted(bass_lane));
 
     // 2. With pointer leaving the window (`hovered == None`) inside `Detail::Section`, `S` and `W`
-    //    target `selected_lane` (`22`) via `NormalScope::DetailSection` instead of Mixer Channel solo/mute!
+    //    target `selected_lane` (`Bass`) via `NormalScope::DetailSection` instead of Mixer Rack solo/mute!
     ctrl.handle_event(PointerEvent::Leave, &mut app, &f_sec, dl_sec.hits());
     app.press_keys(["s"]).unwrap();
     assert!(
-        app.flags().lane_solo(22),
+        app.flags().lane_solo(bass_lane),
         "Detail::Section unhovered S must solo selected_lane"
     );
-    assert!(app.flags().solo_channels.is_empty());
+    assert!(app.flags().solo_racks.is_empty());
     app.press_keys(["s"]).unwrap();
-    assert!(!app.flags().lane_solo(22));
+    assert!(!app.flags().lane_solo(bass_lane));
 
     app.press_keys(["w"]).unwrap();
     assert!(
-        app.flags().lane_muted(22),
+        app.flags().lane_muted(bass_lane),
         "Detail::Section unhovered W must mute selected_lane"
     );
     app.press_keys(["w"]).unwrap();
-    assert!(!app.flags().lane_muted(22));
+    assert!(!app.flags().lane_muted(bass_lane));
 
-    // 3. Open `Detail::Placement(Bass)` (`placement_id = 41`): hovering sibling `Kick` OrbitPhaseHandle
-    //    (`placement_id = 38`, `lane_id = 10`) and pressing `S` / `W` toggles `Kick` lane solo/mute!
+    // 3. Open `Detail::Placement(Bass)`: hovering sibling `Kick` OrbitPhaseHandle
+    //    and pressing `S` / `W` toggles `Kick` lane solo/mute!
     app.apply_pointer_op(PointerOp::SelectOrbitPlacement {
-        lane_id: 22,
-        placement_id: 41,
+        lane_id: bass_lane,
+        placement_id: verse_bass_pl,
         start_step: 0,
         open: false,
     })
@@ -4287,10 +4333,8 @@ fn hover_solo_and_mute_target_lanes_on_placements_and_conductor_orbit_and_author
     let kick_handle = find_first_entry(&dl_pl, |e| {
         matches!(
             e.target,
-            HitTarget::Object(ObjectHit::OrbitPhaseHandle {
-                placement_id: 38,
-                ..
-            })
+            HitTarget::Object(ObjectHit::OrbitPhaseHandle { placement_id, .. })
+                if placement_id == verse_kick_pl
         )
     });
     let [kx, ky] = visible_hit_point(&dl_pl, kick_handle.target);
@@ -4306,16 +4350,16 @@ fn hover_solo_and_mute_target_lanes_on_placements_and_conductor_orbit_and_author
     );
     app.press_keys(["s"]).unwrap();
     assert!(
-        app.flags().lane_solo(10) && !app.flags().lane_solo(22),
-        "S over sibling OrbitPhaseHandle must solo that ring's lane (Kick = 10)"
+        app.flags().lane_solo(kick_lane) && !app.flags().lane_solo(bass_lane),
+        "S over sibling OrbitPhaseHandle must solo that ring's lane (Kick)"
     );
     app.press_keys(["s", "w"]).unwrap();
-    assert!(!app.flags().lane_solo(10) && app.flags().lane_muted(10));
+    assert!(!app.flags().lane_solo(kick_lane) && app.flags().lane_muted(kick_lane));
     app.press_keys(["w"]).unwrap();
-    assert!(!app.flags().lane_muted(10));
+    assert!(!app.flags().lane_muted(kick_lane));
 
     // 4. While `Pattern` is the active pane (and even with an Arrange multi-selection active),
-    //    hovering an `ArrangeHit::Placement` (`Clap`, `lane_id = 19`) and pressing `S` / `W`
+    //    hovering an `ArrangeHit::Placement` (`Clap`) and pressing `S` / `W`
     //    toggles `SetLaneSolo` / `SetLaneMuted` on `Clap` directly!
     app.apply_pointer_op(PointerOp::MarqueeSelectArrange {
         start_row: 0,
@@ -4330,7 +4374,7 @@ fn hover_solo_and_mute_target_lanes_on_placements_and_conductor_orbit_and_author
     let clap_pl = find_first_entry(&dl_pat, |e| {
         matches!(
             e.target,
-            HitTarget::Arrange(ArrangeHit::Placement { lane_id: 19, .. })
+            HitTarget::Arrange(ArrangeHit::Placement { lane_id, .. }) if lane_id == clap_lane
         )
     });
     let [cx, cy] = visible_hit_point(&dl_pat, clap_pl.target);
@@ -4346,22 +4390,24 @@ fn hover_solo_and_mute_target_lanes_on_placements_and_conductor_orbit_and_author
     );
     app.press_keys(["s"]).unwrap();
     assert!(
-        app.flags().lane_solo(19),
-        "S over Arrange placement must solo hovered lane 19 even when Pattern was active and Arrange had a multi-selection"
+        app.flags().lane_solo(clap_lane),
+        "S over Arrange placement must solo hovered Clap lane even when Pattern was active and Arrange had a multi-selection"
     );
-    assert!(app.flags().solo_channels.is_empty());
+    assert!(app.flags().solo_racks.is_empty());
     app.press_keys(["s", "w"]).unwrap();
-    assert!(!app.flags().lane_solo(19) && app.flags().lane_muted(19));
+    assert!(!app.flags().lane_solo(clap_lane) && app.flags().lane_muted(clap_lane));
     app.press_keys(["w"]).unwrap();
-    assert!(!app.flags().lane_muted(19));
+    assert!(!app.flags().lane_muted(clap_lane));
 
-    // 4b. Repeated section instance (`Chorus` instance 49 at `start_step = 384`, bar 25) in
+    // 4b. Repeated section instance (`Chorus` pass #2 at `start_step = 384`, bar 25) in
     //     "Only This Pane" layout (`z -> s`, `Arrange` absent from `frame.decks`): hovering `Bass`
     //     OrbitPartPill and pressing `S` solos `Bass` AND syncs `arrange_ui.step` to `384` (never
     //     `0` or `128`), and clicking `OrbitPartPill` opens `PLACEMENT Bass Line · Bass · B25`!
     app.press_keys(["Esc"]).unwrap(); // clear Arrange multi-selection
-    app.apply_pointer_op(PointerOp::OpenArrangeSection { instance_id: 49 })
-        .unwrap();
+    app.apply_pointer_op(PointerOp::OpenArrangeSection {
+        instance_id: chorus_inst2,
+    })
+    .unwrap();
     app.press_keys(["z", "s"]).unwrap();
     let (f_rep, dl_rep) = render_frame(&app);
     assert!(
@@ -4369,8 +4415,8 @@ fn hover_solo_and_mute_target_lanes_on_placements_and_conductor_orbit_and_author
         "Only This Pane on Section deck must omit Arrange from frame.decks"
     );
     let rep_pill = HitTarget::Object(ObjectHit::OrbitPartPill {
-        lane_id: 22,
-        placement_id: 46,
+        lane_id: bass_lane,
+        placement_id: chorus_bass_pl,
         start_step: 384,
     });
     let [rx, ry] = visible_hit_point(&dl_rep, rep_pill);
@@ -4385,14 +4431,14 @@ fn hover_solo_and_mute_target_lanes_on_placements_and_conductor_orbit_and_author
         dl_rep.hits(),
     );
     app.press_keys(["s"]).unwrap();
-    assert!(app.flags().lane_solo(22));
+    assert!(app.flags().lane_solo(bass_lane));
     assert_eq!(
         app.arrange_ui().step,
         384,
         "hovering OrbitPartPill on Chorus repeat #2 with Arrange hidden must sync arrange_ui.step to 384"
     );
     app.press_keys(["s"]).unwrap();
-    assert!(!app.flags().lane_solo(22));
+    assert!(!app.flags().lane_solo(bass_lane));
 
     click_target(&mut ctrl, &mut app, &f_rep, &dl_rep, rep_pill);
     let (f_rep_pl, _) = render_frame(&app);
@@ -4483,16 +4529,16 @@ fn hover_solo_and_mute_target_lanes_on_placements_and_conductor_orbit_and_author
 #[test]
 fn rack_module_bypass_and_kit_zone_mute_solo_dispatch_via_hover_and_clicks() {
     let mut app = App::new_in_memory(Project::empty(), "rack_byp_ms.json".into()).unwrap();
-    app.apply(Action::CreateInstrument {
+    app.apply(Action::CreateRack {
         name: "Kit".into(),
-        sound: cadence_app::workflow::SoundChoice::Template(
+        role: RackRole::Voice,
+        sound: Some(cadence_app::workflow::SoundChoice::Template(
             cadence_core::rack::RackTemplate::SynthKit,
-        ),
-        channel: None,
+        )),
     })
     .unwrap();
-    let inst_id = app.project().instruments[0].id;
-    app.open_instrument(inst_id).unwrap();
+    let rack_id = app.project().racks[0].id;
+    app.open_rack(RackRef::Rack(rack_id)).unwrap();
     app.set_rack_tab(RackTab::Panel);
     app.apply_pointer_op(PointerOp::ToggleRackKitGrid).unwrap();
 
@@ -4507,10 +4553,9 @@ fn rack_module_bypass_and_kit_zone_mute_solo_dispatch_via_hover_and_clicks() {
         &dl,
         HitTarget::Rack(RackHit::ZoneMute(0)),
     );
-    assert!(app.project().instruments[0].rack.zones[0].muted);
-    assert!(!app.project().instruments[0]
-        .rack
-        .zone_audible(&app.project().instruments[0].rack.zones[0]));
+    let patch = app.voice_patch(rack_id).unwrap();
+    assert!(patch.zones[0].muted);
+    assert!(!patch.zone_audible(&patch.zones[0]));
 
     let (frame2, dl2) = render_frame(&app);
     click_target(
@@ -4520,13 +4565,10 @@ fn rack_module_bypass_and_kit_zone_mute_solo_dispatch_via_hover_and_clicks() {
         &dl2,
         HitTarget::Rack(RackHit::ZoneSolo(1)),
     );
-    assert!(app.project().instruments[0].rack.zones[1].solo);
-    assert!(app.project().instruments[0]
-        .rack
-        .zone_audible(&app.project().instruments[0].rack.zones[1]));
-    assert!(!app.project().instruments[0]
-        .rack
-        .zone_audible(&app.project().instruments[0].rack.zones[2]));
+    let patch = app.voice_patch(rack_id).unwrap();
+    assert!(patch.zones[1].solo);
+    assert!(patch.zone_audible(&patch.zones[1]));
+    assert!(!patch.zone_audible(&patch.zones[2]));
 
     // 2. Hover-first `w` and `s` on KitZoneCard(0) toggle zone mute and solo directly.
     let (frame3, dl3) = render_frame(&app);
@@ -4543,12 +4585,12 @@ fn rack_module_bypass_and_kit_zone_mute_solo_dispatch_via_hover_and_clicks() {
     );
     app.press_keys(["w"]).unwrap();
     assert!(
-        !app.project().instruments[0].rack.zones[0].muted,
+        !app.voice_patch(rack_id).unwrap().zones[0].muted,
         "hover-first w on KitZoneCard(0) must unmute zone 0"
     );
     app.press_keys(["s"]).unwrap();
     assert!(
-        app.project().instruments[0].rack.zones[0].solo,
+        app.voice_patch(rack_id).unwrap().zones[0].solo,
         "hover-first s on KitZoneCard(0) must solo zone 0"
     );
 
@@ -4567,9 +4609,9 @@ fn rack_module_bypass_and_kit_zone_mute_solo_dispatch_via_hover_and_clicks() {
         .decks
         .iter()
         .find_map(|d| match &d.view {
-            DeckView::Instrument(inst) => match &inst.visual {
-                InstrumentVisualView::Rack(r) => r.modules.get(pill_slot).and_then(|m| m.module_id),
-                InstrumentVisualView::Missing => None,
+            DeckView::Rack(inst) => match &inst.visual {
+                RackLensVisualView::Voice(r) => r.modules.get(pill_slot).and_then(|m| m.module_id),
+                _ => None,
             },
             _ => None,
         })
@@ -4587,7 +4629,7 @@ fn rack_module_bypass_and_kit_zone_mute_solo_dispatch_via_hover_and_clicks() {
     );
     app.press_keys(["w"]).unwrap();
     assert!(
-        app.project().instruments[0].rack.zones[0]
+        app.voice_patch(rack_id).unwrap().zones[0]
             .module(target_mid)
             .is_some_and(|m| m.bypassed),
         "hover-first w on Rack module pill must bypass that module"
@@ -4603,9 +4645,97 @@ fn rack_module_bypass_and_kit_zone_mute_solo_dispatch_via_hover_and_clicks() {
         HitTarget::Rack(RackHit::ModuleBypass(target_mid)),
     );
     assert!(
-        !app.project().instruments[0].rack.zones[0]
+        !app.voice_patch(rack_id).unwrap().zones[0]
             .module(target_mid)
             .is_some_and(|m| m.bypassed),
         "clicking BYP badge on bypassed Quick module card must re-enable it"
     );
+}
+
+#[test]
+fn bus_and_master_sound_rack_chain_and_add_effect_radial_dispatch() {
+    use cadence_app::{Detail, RadialTarget};
+
+    let mut app = demo_app("bus_master_sound_rack_dispatch");
+    let bus_id = app
+        .project()
+        .racks
+        .iter()
+        .find(|r| r.role == RackRole::Bus)
+        .expect("demo Bus rack")
+        .id;
+    let bus_ref = RackRef::Rack(bus_id);
+
+    for (target_rack, fx_kind) in [(bus_ref, "eq"), (RackRef::Master, "limiter")] {
+        // Seed one FX device on the Bus/Master chain before opening the Mixer strip.
+        app.apply(Action::AddEffect {
+            rack: target_rack,
+            kind: fx_kind.into(),
+        })
+        .unwrap();
+        let added_fx_id = app
+            .project()
+            .rack_ref(target_rack)
+            .expect("rack exists")
+            .chain
+            .last()
+            .expect("added effect")
+            .id;
+
+        // (a) Double-clicking the Bus/Master Mixer strip opens its unified Sound Rack.
+        app.open_deck(DeckKind::Mixer).unwrap();
+        app.set_zoomed(true);
+        let (f_mix, dl_mix) = render_frame(&app);
+        let mut ctrl = PointerController::new();
+        double_click_target(
+            &mut ctrl,
+            &mut app,
+            &f_mix,
+            &dl_mix,
+            HitTarget::Mixer(MixerHit::Strip(target_rack)),
+        );
+        assert_eq!(app.detail(), Detail::Rack(target_rack));
+        assert_eq!(app.focused_deck_kind(), Some(DeckKind::Rack));
+
+        let (f_rack, dl_rack) = render_frame(&app);
+        let rack_lens = f_rack
+            .decks
+            .iter()
+            .find_map(|d| match &d.view {
+                DeckView::Rack(rv) => Some(rv),
+                _ => None,
+            })
+            .expect("Bus/Master RackLensView");
+        assert_eq!(rack_lens.rack_ref, target_rack);
+        assert!(matches!(rack_lens.visual, RackLensVisualView::Bus(_)));
+
+        // (b) Clicking `RackHit::AddChainEffect` opens the `AddRackEffect` radial.
+        ctrl = PointerController::new();
+        click_target(
+            &mut ctrl,
+            &mut app,
+            &f_rack,
+            &dl_rack,
+            HitTarget::Rack(RackHit::AddChainEffect),
+        );
+        assert_eq!(
+            app.radial().map(|r| r.target),
+            Some(RadialTarget::AddRackEffect { rack: target_rack }),
+            "RackHit::AddChainEffect must open AddRackEffect radial for {target_rack:?}"
+        );
+        app.apply_pointer_op(PointerOp::CloseRadial).unwrap();
+
+        // (c) Clicking `RackHit::ChainEffect(id)` opens that Effect device.
+        let (f_fx, dl_fx) = render_frame(&app);
+        ctrl = PointerController::new();
+        click_target(
+            &mut ctrl,
+            &mut app,
+            &f_fx,
+            &dl_fx,
+            HitTarget::Rack(RackHit::ChainEffect(added_fx_id)),
+        );
+        assert_eq!(app.detail(), Detail::Effect(added_fx_id));
+        assert_eq!(app.focused_deck_kind(), Some(DeckKind::Effect));
+    }
 }

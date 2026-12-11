@@ -19,7 +19,7 @@ impl PaletteCategoryTone {
     pub fn for_category(category: &str) -> Self {
         match category {
             "SONG" | "AUTHOR" | "PATTERN" => Self::Routing,
-            "SOUND" | "FX" | "INSTRUMENT" => Self::Modulation,
+            "SOUND" | "FX" | "RACK" => Self::Modulation,
             "TRANSPORT" | "SECTION" => Self::Playhead,
             "MIXER" | "EDIT" => Self::Edit,
             _ => Self::Focus,
@@ -65,9 +65,8 @@ enum PaletteAction {
     ForkFilterGroove,
     SaveFilterGroove,
     LoadFilterGrooveBank,
-    RenameInstrument,
-    DeleteInstrument,
-    RenameChannel,
+    RenameRack,
+    DeleteRack,
     RenameEffect,
     RenameNode,
     RenameLane,
@@ -81,7 +80,7 @@ enum PaletteAction {
     SampleProcess(SampleEditOp),
     GoDeck(layout::DeckKind),
     GoDevices(DevicesTab),
-    GoInstrument,
+    GoRack,
     AudioPanic,
     RestartAudio,
     RescanAudio,
@@ -176,8 +175,7 @@ enum PaletteAction {
     ExtractContour,
     OpenSection(Id),
     OpenNode(Id),
-    OpenInstrument(Id),
-    OpenChannel(ChannelRef),
+    OpenRack(RackRef),
     OpenEffect(Id),
     OpenLane(Id),
     InspectLane(Id),
@@ -364,7 +362,7 @@ impl App {
     fn build_palette_entries(&self) -> Vec<PaletteEntry> {
         let p = self.doc.project();
         let mut entries: Vec<PaletteEntry> =
-            Vec::with_capacity(96 + p.sections.len() + p.nodes.len() + p.instruments.len());
+            Vec::with_capacity(96 + p.sections.len() + p.nodes.len() + p.racks.len());
 
         fn push(
             entries: &mut Vec<PaletteEntry>,
@@ -456,23 +454,25 @@ impl App {
             },
         );
 
-        // 2. Sound / Instruments / Presets
-        let active_inst_label = self
-            .active_instrument()
-            .or(self.selected_instrument)
-            .and_then(|id| self.instrument(id))
-            .map(|i| {
-                let zones = i.rack.zones.len();
-                let mods: usize = i.rack.zones.iter().map(|z| z.modules.len()).sum();
-                format!("{} (Rack · {zones}z/{mods}m)", i.name)
+        // 2. Sound / Racks / Presets
+        let active_voice_label = self
+            .active_voice_rack_id()
+            .and_then(|id| self.rack(id))
+            .map(|r| {
+                let voice = r.voice.as_ref();
+                let zones = voice.map_or(0, |v| v.zones.len());
+                let mods: usize =
+                    voice.map_or(0, |v| v.zones.iter().map(|z| z.modules.len()).sum());
+                format!("{} (Rack · {zones}z/{mods}m)", r.name)
             })
-            .unwrap_or_else(|| "Active instrument".into());
+            .unwrap_or_else(|| "Active Voice Rack".into());
+        let active_rack_label = self.rack_name(self.selected_rack()).to_string();
         push(
             &mut entries,
             "SOUND",
-            "Browse Instrument Presets",
-            format!("Live non-destructive preview on {active_inst_label}"),
-            "preset browser presets patch sound load",
+            "Browse Rack Presets",
+            format!("Live non-destructive preview on {active_voice_label}"),
+            "preset browser presets patch sound instrument load",
             "3: Q → Presets",
             PaletteAction::BrowsePresets,
         );
@@ -482,29 +482,29 @@ impl App {
         push(
             &mut entries,
             "SOUND",
-            "Save Instrument Preset",
-            format!("Save {active_inst_label} to disk"),
-            "save preset export patch json",
+            "Save Rack Preset",
+            format!("Save {active_voice_label} to disk"),
+            "save preset export patch instrument json",
             "Cmd/Ctrl+Shift+S",
             PaletteAction::SavePreset,
         );
         push(
             &mut entries,
             "SOUND",
-            "Rename Instrument",
-            format!("Rename {active_inst_label}"),
-            "rename instrument sound",
+            "Rename Sound Rack",
+            format!("Rename {active_rack_label}"),
+            "rename rack instrument channel sound bus strip",
             "R",
-            PaletteAction::RenameInstrument,
+            PaletteAction::RenameRack,
         );
         push(
             &mut entries,
             "SOUND",
-            "Delete Instrument",
-            format!("Delete {active_inst_label} (with dependency confirmation)"),
-            "delete remove instrument rack sound",
+            "Delete Sound Rack",
+            format!("Delete {active_rack_label} (with dependency confirmation)"),
+            "delete remove rack instrument channel bus sound",
             "3: Shift+X",
-            PaletteAction::DeleteInstrument,
+            PaletteAction::DeleteRack,
         );
         // Static commands from the authoritative declarative `COMMANDS` registry
         for spec in crate::commands::COMMANDS {
@@ -573,11 +573,11 @@ impl App {
             push(
                 &mut entries,
                 "AUTHOR",
-                "Replace Placement Instrument / Sound",
-                "Swap the instrument played by the focused placement's lane",
-                "replace placement instrument sound swap",
-                "R (on Instrument)",
-                PaletteAction::ReplacePlacement(pid, verbs::Replace::Instrument),
+                "Replace Placement Sound Rack",
+                "Swap the Voice Rack played by the focused placement's lane",
+                "replace placement rack instrument sound swap",
+                "R (on Rack)",
+                PaletteAction::ReplacePlacement(pid, verbs::Replace::Rack),
             );
             let ctx_desc = self
                 .placement(pid)
@@ -645,29 +645,27 @@ impl App {
             .selected_lane
             .and_then(|id| self.lane(id))
             .and_then(|lane| {
-                self.lane_instruments(lane).into_iter().find_map(|inst_id| {
-                    let count = self.shared_instrument_lanes(inst_id).len();
+                self.lane_racks(lane).into_iter().find_map(|rack_id| {
+                    let count = self.shared_rack_lanes(rack_id).len();
                     (count >= 2).then(|| {
-                        let inst_name = self
-                            .instrument(inst_id)
-                            .map_or("Instrument", |i| i.name.as_str());
-                        if self.arrange_ui.folded_instruments.contains(&inst_id) {
-                            format!("Unfold {inst_name} ({count} shared lanes)")
+                        let rack_name = self.rack(rack_id).map_or("Rack", |r| r.name.as_str());
+                        if self.arrange_ui.folded_racks.contains(&rack_id) {
+                            format!("Unfold {rack_name} ({count} shared lanes)")
                         } else {
-                            format!("Fold {count} lanes sharing {inst_name} into one row")
+                            format!("Fold {count} lanes sharing {rack_name} into one row")
                         }
                     })
                 })
             })
             .unwrap_or_else(|| {
-                "Collapse or expand Arrange lanes sharing the same instrument".into()
+                "Collapse or expand Arrange lanes sharing the same Sound Rack".into()
             });
         push(
             &mut entries,
             "ARRANGE",
-            "Fold / Unfold Shared Instrument Lanes",
+            "Fold / Unfold Shared Rack Lanes",
             fold_detail,
-            "fold unfold collapse expand shared instrument lanes arrange group",
+            "fold unfold collapse expand shared rack instrument lanes arrange group",
             "1: Q → F → F",
             PaletteAction::ToggleFoldSharedLanes,
         );
@@ -704,21 +702,9 @@ impl App {
         push(
             &mut entries,
             "MIXER",
-            "Rename Channel",
-            format!("Rename {}", self.channel_name(self.selected_channel)),
-            "rename channel mixer bus strip",
-            "4: R",
-            PaletteAction::RenameChannel,
-        );
-        push(
-            &mut entries,
-            "MIXER",
             "Add Effect (Choose Kind)",
-            format!(
-                "Insert FX onto {}",
-                self.channel_name(self.selected_channel)
-            ),
-            "add effect fx insert plugin",
+            format!("Add chain FX onto {}", self.rack_name(self.selected_rack())),
+            "add effect fx insert chain plugin",
             "4: C",
             PaletteAction::Workflow(WorkflowKind::Effect),
         );
@@ -765,10 +751,10 @@ impl App {
                 "FX",
                 fx_label,
                 format!(
-                    "Insert on {} · {fx_detail}",
-                    self.channel_name(self.selected_channel)
+                    "Add on {} · {fx_detail}",
+                    self.rack_name(self.selected_rack())
                 ),
-                format!("fx effect insert {fx_kind} {fx_detail}"),
+                format!("fx effect insert chain {fx_kind} {fx_detail}"),
                 "4: C",
                 PaletteAction::QuickAddEffect(fx_kind),
             );
@@ -788,11 +774,11 @@ impl App {
         push(
             &mut entries,
             "DECK",
-            "Open Instrument Deck",
-            format!("Inspect {active_inst_label}"),
-            "deck instrument rack synth sampler kit modular sound",
+            "Open Sound Rack",
+            format!("Inspect {active_rack_label}"),
+            "deck sound rack instrument synth sampler kit modular bus return master",
             "3",
-            PaletteAction::GoInstrument,
+            PaletteAction::GoRack,
         );
         push(
             &mut entries,
@@ -1202,99 +1188,72 @@ impl App {
                 PaletteAction::OpenNode(node.id),
             );
         }
-        for inst in &p.instruments {
-            let zones = inst.rack.zones.len();
-            let mods: usize = inst.rack.zones.iter().map(|z| z.modules.len()).sum();
-            let rack_desc = format!("Rack · {zones}z/{mods}m");
-            push(
-                &mut entries,
-                "INSTRUMENT",
-                format!("Open Instrument: {}", inst.name),
-                format!(
-                    "{rack_desc} · {}",
-                    self.channel_name(ChannelRef::Channel(inst.channel))
-                ),
-                format!("open instrument rack sound {} {rack_desc}", inst.name),
-                "3",
-                PaletteAction::OpenInstrument(inst.id),
-            );
-        }
-        for ch_ref in self.channels() {
-            let ch_name = self.channel_name(ch_ref).to_string();
-            let detail = match ch_ref {
-                ChannelRef::Master => format!(
-                    "Master bus · {} insert{}",
-                    p.mixer.master.inserts.len(),
-                    if p.mixer.master.inserts.len() == 1 {
-                        ""
-                    } else {
-                        "s"
-                    }
-                ),
-                ChannelRef::Channel(cid) => self.channel(cid).map_or_else(
-                    || "Channel".into(),
-                    |c| {
-                        format!(
-                            "{:?} → {} · {} FX",
-                            c.kind,
-                            self.channel_name(c.output),
-                            c.inserts.len()
-                        )
+        for r_ref in self.all_racks() {
+            let rack_name = self.rack_name(r_ref).to_string();
+            let detail = match r_ref {
+                RackRef::Master => format!("Master Rack · {} FX", p.master.chain.len()),
+                RackRef::Rack(rid) => self.rack(rid).map_or_else(
+                    || "Rack".into(),
+                    |r| match r.voice.as_ref() {
+                        Some(voice) => {
+                            let zones = voice.zones.len();
+                            let mods: usize = voice.zones.iter().map(|z| z.modules.len()).sum();
+                            format!(
+                                "Voice · {zones}z/{mods}m → {} · {} FX",
+                                self.rack_name(r.out.output),
+                                r.chain.len()
+                            )
+                        }
+                        None => format!(
+                            "{} → {} · {} FX",
+                            r.role.label(),
+                            self.rack_name(r.out.output),
+                            r.chain.len()
+                        ),
                     },
                 ),
             };
             push(
                 &mut entries,
-                "CHANNEL",
-                format!("Open Channel: {ch_name}"),
+                "RACK",
+                format!("Open Rack: {rack_name}"),
                 detail,
-                format!("open channel mixer strip bus {ch_name}"),
-                "4",
-                PaletteAction::OpenChannel(ch_ref),
+                format!("open rack sound instrument channel bus return strip {rack_name}"),
+                "3",
+                PaletteAction::OpenRack(r_ref),
             );
         }
-        for ch_ref in self.channels() {
-            let ch_name = self.channel_name(ch_ref).to_string();
-            let inserts = match ch_ref {
-                ChannelRef::Master => &p.mixer.master.inserts,
-                ChannelRef::Channel(cid) => match self.channel(cid) {
-                    Some(c) => &c.inserts,
-                    None => continue,
-                },
-            };
-            for dev in inserts {
-                let state = if dev.bypassed { " · bypassed" } else { "" };
-                push(
-                    &mut entries,
-                    "EFFECT",
-                    format!("Open Effect: {}", dev.name),
-                    format!("{} on {ch_name}{state}", dev.kind.label()),
-                    format!(
-                        "open effect fx insert {} {} {ch_name}",
-                        dev.name,
-                        dev.kind.label()
-                    ),
-                    "FX",
-                    PaletteAction::OpenEffect(dev.id),
-                );
-            }
+        for (owner, dev) in p.all_effects_with_owner() {
+            let rack_name = self.rack_name(owner);
+            let state = if dev.bypassed { " · bypassed" } else { "" };
+            push(
+                &mut entries,
+                "EFFECT",
+                format!("Open Effect: {}", dev.name),
+                format!("{} on {rack_name}{state}", dev.kind.label()),
+                format!(
+                    "open effect fx insert chain {} {} {rack_name}",
+                    dev.name,
+                    dev.kind.label()
+                ),
+                "FX",
+                PaletteAction::OpenEffect(dev.id),
+            );
         }
         for lane in &p.lanes {
-            let inst_name = self
-                .instrument(lane.instrument)
-                .map_or("?", |i| i.name.as_str());
+            let rack_name = self.rack(lane.rack).map_or("?", |r| r.name.as_str());
             push(
                 &mut entries,
                 "LANE",
                 format!("Open Lane: {}", lane.name),
                 format!(
-                    "{inst_name} · {} placement{} · {} launch slot{}",
+                    "{rack_name} · {} placement{} · {} launch slot{}",
                     p.placements_on(lane),
                     if p.placements_on(lane) == 1 { "" } else { "s" },
                     lane.launch.len(),
                     if lane.launch.len() == 1 { "" } else { "s" }
                 ),
-                format!("open lane track arrange {} {inst_name}", lane.name),
+                format!("open lane track arrange {} {rack_name}", lane.name),
                 "1",
                 PaletteAction::OpenLane(lane.id),
             );
@@ -1302,8 +1261,8 @@ impl App {
                 &mut entries,
                 "LANE",
                 format!("Inspect Lane: {}", lane.name),
-                format!("Open Lane Detail ({inst_name}, voice slots, launch slots)"),
-                format!("inspect detail lane {} {inst_name}", lane.name),
+                format!("Open Lane Detail ({rack_name}, voice slots, launch slots)"),
+                format!("inspect detail lane {} {rack_name}", lane.name),
                 "Lane",
                 PaletteAction::InspectLane(lane.id),
             );
@@ -1506,25 +1465,25 @@ impl App {
                 self.open_file_hub_for_groove_bank_load();
                 Ok(Outcome::default())
             }
-            PaletteAction::RenameInstrument => {
-                let id = self
-                    .active_instrument()
-                    .or(self.selected_instrument)
-                    .context("Select an instrument to rename")?;
-                self.begin_rename_entity(value_editor::RenameEntity::Instrument(id))
-            }
-            PaletteAction::DeleteInstrument => {
-                let id = self
-                    .active_instrument()
-                    .or(self.selected_instrument)
-                    .context("Select an instrument to delete")?;
-                self.request_delete_instrument(id)
-            }
-            PaletteAction::RenameChannel => {
-                let ChannelRef::Channel(id) = self.selected_channel else {
-                    bail!("Master channel cannot be renamed");
+            PaletteAction::RenameRack => {
+                let target = match self.detail {
+                    Detail::Rack(r) => r,
+                    _ => self.selected_rack(),
                 };
-                self.begin_rename_entity(value_editor::RenameEntity::Channel(id))
+                let RackRef::Rack(id) = target else {
+                    bail!("Master rack cannot be renamed");
+                };
+                self.begin_rename_entity(value_editor::RenameEntity::Rack(id))
+            }
+            PaletteAction::DeleteRack => {
+                let target = match self.detail {
+                    Detail::Rack(r) => r,
+                    _ => self.selected_rack(),
+                };
+                let RackRef::Rack(id) = target else {
+                    bail!("Master rack cannot be deleted");
+                };
+                self.request_delete_rack(id)
             }
             PaletteAction::RenameEffect => {
                 let id = match self.detail {
@@ -1533,20 +1492,7 @@ impl App {
                         if let MixerSlot::Insert(idx) = self.view_state.mixer_slot {
                             self.mixer_focused_insert(idx)
                         } else {
-                            match self.selected_channel {
-                                ChannelRef::Master => self
-                                    .doc
-                                    .project()
-                                    .mixer
-                                    .master
-                                    .inserts
-                                    .first()
-                                    .map(|d| d.id),
-                                ChannelRef::Channel(cid) => self
-                                    .channel(cid)
-                                    .and_then(|c| c.inserts.first())
-                                    .map(|d| d.id),
-                            }
+                            self.rack_chain(self.selected_rack()).first().map(|d| d.id)
                         }
                     }),
                 }
@@ -1572,42 +1518,38 @@ impl App {
             }
             PaletteAction::BrowseSamples => self.browse_samples(),
             PaletteAction::SampleAutoSlice => {
-                let (inst, zone, module) = self
+                let (rack, zone, module) = self
                     .resolve_sample_deck_target()
-                    .context("No Sampler instrument in project")?;
-                self.open_sample_deck_for(inst, zone, module)?;
-                self.auto_slice_transients(inst, zone, module)
+                    .context("No Sampler Rack in project")?;
+                self.open_sample_deck_for(rack, zone, module)?;
+                self.auto_slice_transients(rack, zone, module)
             }
             PaletteAction::SampleGridSlice => {
-                let (inst, zone, module) = self
+                let (rack, zone, module) = self
                     .resolve_sample_deck_target()
-                    .context("No Sampler instrument in project")?;
-                self.open_sample_deck_for(inst, zone, module)?;
-                self.auto_slice_grid(inst, zone, module)
+                    .context("No Sampler Rack in project")?;
+                self.open_sample_deck_for(rack, zone, module)?;
+                self.auto_slice_grid(rack, zone, module)
             }
             PaletteAction::SampleSliceToKit => {
-                let (inst, zone, module) = self
+                let (rack, zone, module) = self
                     .resolve_sample_deck_target()
-                    .context("No Sampler instrument in project")?;
-                self.open_slice_to_kit_picker(inst, zone, module)
+                    .context("No Sampler Rack in project")?;
+                self.open_slice_to_kit_picker(rack, zone, module)
             }
             PaletteAction::SampleWriteRiffMeta => {
-                let (inst, zone, module) = self
+                let (rack, zone, module) = self
                     .resolve_sample_deck_target()
-                    .context("No Sampler instrument in project")?;
-                self.apply(Action::WriteSampleRiffMetadata {
-                    instrument: inst,
-                    zone,
-                    module,
-                })
+                    .context("No Sampler Rack in project")?;
+                self.apply(Action::WriteSampleRiffMetadata { rack, zone, module })
             }
             PaletteAction::SampleProcess(edit) => {
-                let (inst, zone, module) = self
+                let (rack, zone, module) = self
                     .resolve_sample_deck_target()
-                    .context("No Sampler instrument in project")?;
-                self.open_sample_deck_for(inst, zone, module)?;
+                    .context("No Sampler Rack in project")?;
+                self.open_sample_deck_for(rack, zone, module)?;
                 self.apply(Action::ProcessSample {
-                    instrument: inst,
+                    rack,
                     zone,
                     module,
                     edit,
@@ -1622,13 +1564,9 @@ impl App {
             PaletteAction::AudioPanic => self.apply(Action::AudioPanic),
             PaletteAction::RestartAudio => self.apply(Action::RestartAudio),
             PaletteAction::RescanAudio => self.apply(Action::RescanAudio),
-            PaletteAction::GoInstrument => {
-                let id = self
-                    .active_instrument()
-                    .or(self.selected_instrument)
-                    .or_else(|| self.doc.project().instruments.first().map(|i| i.id))
-                    .context("No instrument in project yet")?;
-                self.open_instrument(id)?;
+            PaletteAction::GoRack => {
+                let r = self.detail_rack().unwrap_or_else(|| self.selected_rack());
+                self.open_rack(r)?;
                 Ok(Outcome::default())
             }
             PaletteAction::ToggleOutputMonitor => self.apply(Action::SetMonitor {
@@ -1807,10 +1745,10 @@ impl App {
             PaletteAction::NewProject => self.request_new_project(),
             PaletteAction::Workflow(kind) => self.begin_workflow(kind),
             PaletteAction::QuickAddEffect(kind) => self.apply(Action::AddEffect {
-                channel: self.selected_channel,
+                rack: self.selected_rack(),
                 kind: kind.into(),
             }),
-            PaletteAction::ClearMeters => self.apply(Action::ClearMeters { channel: None }),
+            PaletteAction::ClearMeters => self.apply(Action::ClearMeters { rack: None }),
             PaletteAction::OpenFileHub(tab) => {
                 self.open_file_hub(tab);
                 Ok(Outcome::default())
@@ -1945,12 +1883,8 @@ impl App {
                 self.go_to_deck(self.workspace_deck(Workspace::Pattern));
                 Ok(Outcome::default())
             }
-            PaletteAction::OpenInstrument(id) => {
-                self.open_instrument(id)?;
-                Ok(Outcome::default())
-            }
-            PaletteAction::OpenChannel(ch) => {
-                self.open_channel(ch)?;
+            PaletteAction::OpenRack(r) => {
+                self.open_rack(r)?;
                 Ok(Outcome::default())
             }
             PaletteAction::OpenEffect(id) => {

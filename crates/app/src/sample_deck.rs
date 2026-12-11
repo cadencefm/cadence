@@ -156,22 +156,19 @@ pub(crate) fn is_wav_locator(path: Option<&str>) -> bool {
 }
 
 impl App {
-    /// Locate a Sampler module `(instrument, zone, module)` inside `instrument_id`,
+    /// Locate a Sampler module `(rack, zone, module)` inside `rack_id`,
     /// preferring the focused Rack Panel/Patchbay module if it is a Sampler, else the
     /// active zone's first Sampler, else the first Sampler in any zone.
-    pub(crate) fn sampler_target_for_instrument(
-        &self,
-        instrument_id: Id,
-    ) -> Option<(Id, u16, u16)> {
-        let inst = self.instrument(instrument_id)?;
-        let z_idx = self.active_zone_index(&inst.rack);
-        if let Some(zone) = inst.rack.zones.get(z_idx) {
-            if let Some(focused_mod) = self.focused_rack_module_id(&inst.rack) {
+    pub(crate) fn sampler_target_for_rack(&self, rack_id: Id) -> Option<(Id, u16, u16)> {
+        let patch = self.voice_patch(rack_id)?;
+        let z_idx = self.active_zone_index(patch);
+        if let Some(zone) = patch.zones.get(z_idx) {
+            if let Some(focused_mod) = self.focused_rack_module_id(patch) {
                 if zone
                     .module(focused_mod)
                     .is_some_and(|m| matches!(m.kind, ModuleKind::Sampler(_)))
                 {
-                    return Some((instrument_id, zone.id, focused_mod));
+                    return Some((rack_id, zone.id, focused_mod));
                 }
             }
             if let Some(m) = zone
@@ -179,25 +176,21 @@ impl App {
                 .iter()
                 .find(|m| matches!(m.kind, ModuleKind::Sampler(_)))
             {
-                return Some((instrument_id, zone.id, m.id));
+                return Some((rack_id, zone.id, m.id));
             }
         }
-        inst.rack
+        patch
             .sampler_modules()
             .next()
-            .map(|(z_id, _, m_id, _)| (instrument_id, z_id, m_id))
+            .map(|(z_id, _, m_id, _)| (rack_id, z_id, m_id))
     }
 
     /// Currently focused (or visible) `DeckKind::Sample` target, if valid.
     pub(crate) fn focused_sample_target(&self) -> Option<(Id, u16, u16)> {
         let extract = |deck: &Deck| match deck.target {
-            Target::Sample {
-                instrument,
-                zone,
-                module,
-            } => self
-                .sampler_module_at(instrument, zone, module)
-                .map(|_| (instrument, zone, module)),
+            Target::Sample { rack, zone, module } => self
+                .sampler_module_at(rack, zone, module)
+                .map(|_| (rack, zone, module)),
             _ => None,
         };
         if let Some(deck) = self.layout.focused() {
@@ -216,55 +209,54 @@ impl App {
         if let Some(t) = self.focused_sample_target() {
             return Some(t);
         }
-        if let Some(inst_id) = self.active_instrument().or(self.selected_instrument) {
-            if let Some(t) = self.sampler_target_for_instrument(inst_id) {
+        if let Some(rack_id) = self
+            .active_voice_rack_id()
+            .or_else(|| self.selected_voice_rack_id())
+        {
+            if let Some(t) = self.sampler_target_for_rack(rack_id) {
                 return Some(t);
             }
         }
-        for inst in &self.doc.project().instruments {
-            if let Some(t) = self.sampler_target_for_instrument(inst.id) {
+        for r in self.doc.project().voice_racks() {
+            if let Some(t) = self.sampler_target_for_rack(r.id) {
                 return Some(t);
             }
         }
         None
     }
 
-    /// Immutable reference to the `SamplerModule` at `(instrument, zone, module)`.
+    /// Immutable reference to the `SamplerModule` at `(rack, zone, module)`.
     pub(crate) fn sampler_module_at(
         &self,
-        instrument: Id,
+        rack: Id,
         zone: u16,
         module: u16,
     ) -> Option<&SamplerModule> {
-        let m = self
-            .instrument(instrument)?
-            .rack
-            .zone(zone)?
-            .module(module)?;
+        let m = self.voice_patch(rack)?.zone(zone)?.module(module)?;
         match &m.kind {
             ModuleKind::Sampler(smp) => Some(smp),
             _ => None,
         }
     }
 
-    /// Loaded decoded audio buffer for `(instrument, zone, module)`, if any.
+    /// Loaded decoded audio buffer for `(rack, zone, module)`, if any.
     pub(crate) fn loaded_sample_for(
         &self,
-        instrument: Id,
+        rack: Id,
         zone: u16,
         module: u16,
     ) -> Option<Arc<SampleData>> {
         self.assets
             .samples
-            .get(&module_sample_key(instrument, zone, module))
+            .get(&module_sample_key(rack, zone, module))
             .cloned()
     }
 
     /// Open the dedicated Sample / Waveform deck targeting the active/first Sampler
     /// (or the live recording monitor when an audio capture is armed/recording).
     pub(crate) fn open_sample_deck(&mut self) -> Result<Outcome> {
-        if let Some((instrument, zone, module)) = self.resolve_sample_deck_target() {
-            return self.open_sample_deck_for(instrument, zone, module);
+        if let Some((rack, zone, module)) = self.resolve_sample_deck_target() {
+            return self.open_sample_deck_for(rack, zone, module);
         }
         if self.recording.phase != cadence_core::runtime::CapturePhase::Idle {
             self.go_to_deck(Deck::song(DeckKind::Sample));
@@ -273,35 +265,35 @@ impl App {
             return Ok(Outcome::default());
         }
         anyhow::bail!(
-            "No Sampler instrument in project · press Cmd/Ctrl+B to browse samples or C to create a Sampler"
+            "No Sampler Sound Rack in project · press Cmd/Ctrl+B to browse samples or C to create a Sampler"
         )
     }
 
     /// Open the dedicated Sample / Waveform deck targeting a specific Sampler module.
     pub(crate) fn open_sample_deck_for(
         &mut self,
-        instrument: Id,
+        rack: Id,
         zone: u16,
         module: u16,
     ) -> Result<Outcome> {
         ensure!(
-            self.sampler_module_at(instrument, zone, module).is_some(),
+            self.sampler_module_at(rack, zone, module).is_some(),
             "Target module is not a Sampler"
         );
-        self.selected_instrument = Some(instrument);
-        if let Some(inst) = self.instrument(instrument) {
-            if let Some(z_idx) = inst.rack.zones.iter().position(|z| z.id == zone) {
+        self.set_selected_rack(RackRef::Rack(rack));
+        if let Some(patch) = self.voice_patch(rack) {
+            if let Some(z_idx) = patch.zones.iter().position(|z| z.id == zone) {
                 self.rack_ui.zone_cursor = z_idx;
             }
         }
-        let target = (instrument, zone, module);
+        let target = (rack, zone, module);
         let frames = self
-            .loaded_sample_for(instrument, zone, module)
+            .loaded_sample_for(rack, zone, module)
             .map_or(0, |s| s.frames);
         if self.sample_ui.last_target != Some(target) {
             self.sample_ui.last_target = Some(target);
             let start = self
-                .sampler_module_at(instrument, zone, module)
+                .sampler_module_at(rack, zone, module)
                 .map_or(0, |s| s.sample_start);
             self.sample_ui.cursor_frame = if frames > 0 { start.min(frames - 1) } else { 0 };
             self.sample_ui.zoom = 1.0;
@@ -309,13 +301,9 @@ impl App {
         }
         self.go_to_deck(Deck::new(
             DeckKind::Sample,
-            Target::Sample {
-                instrument,
-                zone,
-                module,
-            },
+            Target::Sample { rack, zone, module },
         ));
-        self.update_sample_deck_status(instrument, zone, module);
+        self.update_sample_deck_status(rack, zone, module);
         Ok(Outcome::default())
     }
 
@@ -449,11 +437,11 @@ impl App {
     }
 
     pub(crate) fn sample_deck_browse_assign(&mut self) -> Result<Outcome> {
-        let Some((inst, zone, module)) = self.focused_sample_target() else {
+        let Some((rack, zone, module)) = self.focused_sample_target() else {
             return self.browse_samples();
         };
         self.begin_sample_browser(BrowserTarget::AssignModule {
-            instrument: inst,
+            rack,
             zone_id: zone,
             module_id: Some(module),
         })
@@ -669,7 +657,7 @@ impl App {
         slices.push(SampleSlice::new(snapped, None));
         self.sample_ui.cursor_frame = snapped;
         self.apply(Action::SetSamplerSlices {
-            instrument: inst,
+            rack: inst,
             zone,
             module,
             slices,
@@ -702,7 +690,7 @@ impl App {
         let mut slices = smp.slices.clone();
         let removed = slices.remove(idx);
         let out = self.apply(Action::SetSamplerSlices {
-            instrument: inst,
+            rack: inst,
             zone,
             module,
             slices,
@@ -731,7 +719,7 @@ impl App {
             return Ok(Outcome::default());
         }
         self.apply(Action::SetSamplerSlices {
-            instrument: inst,
+            rack: inst,
             zone,
             module,
             slices: Vec::new(),
@@ -768,7 +756,7 @@ impl App {
             .collect();
         let count = slices.len();
         let out = self.apply(Action::SetSamplerSlices {
-            instrument: inst,
+            rack: inst,
             zone,
             module,
             slices,
@@ -807,7 +795,7 @@ impl App {
             .collect();
         let count = slices.len();
         let out = self.apply(Action::SetSamplerSlices {
-            instrument: inst,
+            rack: inst,
             zone,
             module,
             slices,
@@ -879,7 +867,7 @@ impl App {
         let dur_ms =
             (a_end.saturating_sub(a_start) as f64 / f64::from(sample.sample_rate.max(1))) * 1000.0;
         let target = preview::PreviewAuditionTarget::SampleSlice {
-            instrument_id: inst,
+            rack_id: inst,
             zone_id: zone,
             module_id: module,
             start_frame: a_start,
@@ -900,7 +888,7 @@ impl App {
     ) -> Result<Outcome> {
         if self.loaded_sample_for(inst, zone, module).is_none() {
             return self.begin_sample_browser(BrowserTarget::AssignModule {
-                instrument: inst,
+                rack: inst,
                 zone_id: zone,
                 module_id: Some(module),
             });
@@ -930,7 +918,7 @@ impl App {
             }
             SampleToolbarField::LoopXfade => {
                 let addr = ParamAddress::Module {
-                    instrument: inst,
+                    rack: inst,
                     zone,
                     module,
                     param: ModuleParam::LoopXfade,
@@ -1015,7 +1003,7 @@ impl App {
                     format!("Loop crossfade → {next:.1}ms"),
                     Some((
                         CoalesceKey::SampleLoopXfade {
-                            instrument: inst,
+                            rack: inst,
                             zone,
                             module,
                         },
@@ -1087,7 +1075,7 @@ impl App {
             true,
             Some((
                 CoalesceKey::SampleSliceMove {
-                    instrument: inst,
+                    rack: inst,
                     zone,
                     module,
                     index: idx,
@@ -1207,7 +1195,7 @@ impl App {
                 Ok(Outcome::default())
             }
             SampleToolbarField::LoopXfade => self.apply(Action::SetSamplerRegion {
-                instrument: inst,
+                rack: inst,
                 zone,
                 module,
                 sample_start: None,
@@ -1218,7 +1206,7 @@ impl App {
                 loop_xfade_ms: Some(4.0),
             }),
             SampleToolbarField::Cursor => self.apply(Action::SetSamplerRegion {
-                instrument: inst,
+                rack: inst,
                 zone,
                 module,
                 sample_start: Some(0),
@@ -1231,32 +1219,28 @@ impl App {
         }
     }
 
-    /// Helper mutating a single `SamplerModule` inside an instrument's `RackPatch`
+    /// Helper mutating a single `SamplerModule` inside a Voice Rack's `RackPatch`
     /// through the validated `Document::commit` pipeline.
     pub(crate) fn commit_sampler_edit(
         &mut self,
-        instrument: Id,
+        rack_id: Id,
         zone: u16,
         module: u16,
         mutate: impl FnOnce(&mut SamplerModule),
         label: String,
         coalesce: Option<(CoalesceKey, bool)>,
     ) -> Result<Outcome> {
-        let mut rack = self
-            .instrument(instrument)
-            .context("Instrument missing")?
-            .rack
+        let mut voice = self
+            .voice_patch(rack_id)
+            .context("Sound Rack missing")?
             .clone();
-        let z = rack.zone_mut(zone).context("Rack zone missing")?;
+        let z = voice.zone_mut(zone).context("Rack zone missing")?;
         let m = z.module_mut(module).context("Rack module missing")?;
         match &mut m.kind {
             ModuleKind::Sampler(smp) => mutate(smp),
             _ => bail!("Module {} is not a Sampler", m.name),
         }
-        let edits = vec![Edit::UpdateRackPatch {
-            id: instrument,
-            rack,
-        }];
+        let edits = vec![Edit::UpdateRackVoice { id: rack_id, voice }];
         match coalesce {
             Some((key, merge)) => self.commit_coalesced(edits, label, key, merge),
             None => self.commit(edits, label),
@@ -1426,7 +1410,7 @@ impl App {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn apply_slice_to_rack_kit(
         &mut self,
-        instrument: Id,
+        rack_id: Id,
         zone: u16,
         module: u16,
         replace_existing: bool,
@@ -1434,16 +1418,16 @@ impl App {
         choke_group: Option<u8>,
         kit_name: Option<String>,
     ) -> Result<Outcome> {
-        let source_inst = self
-            .instrument(instrument)
-            .context("Source instrument missing")?
+        let source_rack = self
+            .voice_rack(rack_id)
+            .context("Source Sound Rack missing")?
             .clone();
         let source_smp = self
-            .sampler_module_at(instrument, zone, module)
+            .sampler_module_at(rack_id, zone, module)
             .context("Source Sampler module missing")?
             .clone();
         let sample = self
-            .loaded_sample_for(instrument, zone, module)
+            .loaded_sample_for(rack_id, zone, module)
             .context("Load a sample before slicing to a Rack kit")?;
         ensure!(
             !source_smp.slices.is_empty(),
@@ -1464,10 +1448,10 @@ impl App {
                 if !sample.name.trim().is_empty() {
                     sample.name.clone()
                 } else {
-                    source_inst.name.clone()
+                    source_rack.name.clone()
                 }
             });
-        let kit_rack = RackPatch::from_sample_slices(
+        let kit_patch = RackPatch::from_sample_slices(
             &base_label,
             &source_smp,
             frames,
@@ -1478,7 +1462,7 @@ impl App {
         let project = self.doc.project();
         let mut id_count = 0usize;
         if !replace_existing {
-            id_count += 2; // channel + instrument
+            id_count += 1; // unified Voice Rack
         }
         if create_node {
             id_count += 3; // node + lane + placement
@@ -1486,43 +1470,29 @@ impl App {
         let ids = self.doc.fresh_ids(id_count)?;
         let mut id_cursor = 0usize;
 
-        let (target_inst_id, inst_display_name) = if replace_existing {
-            edits.push(Edit::UpdateRackPatch {
-                id: instrument,
-                rack: kit_rack,
+        let (target_rack_id, rack_display_name) = if replace_existing {
+            edits.push(Edit::UpdateRackVoice {
+                id: rack_id,
+                voice: kit_patch,
             });
-            (instrument, source_inst.name.clone())
+            (rack_id, source_rack.name.clone())
         } else {
-            let ch_id = ids[id_cursor];
-            let inst_id = ids[id_cursor + 1];
-            id_cursor += 2;
+            let new_rack_id = ids[id_cursor];
+            id_cursor += 1;
             let raw_name = if base_label.to_ascii_lowercase().ends_with("kit") {
                 base_label.clone()
             } else {
                 format!("{base_label} Kit")
             };
-            let inst_name = crate::unique_name(
+            let rack_name = crate::unique_name(
                 &raw_name,
-                project.instruments.iter().map(|i| i.name.as_str()),
+                project.racks.iter().map(|r| r.name.as_str()),
                 None,
             );
-            let ch_name = crate::unique_name(
-                &inst_name,
-                project.mixer.channels.iter().map(|c| c.name.as_str()),
-                None,
-            );
-            edits.push(Edit::CreateChannel {
-                channel: Channel::new(ch_id, ChannelKind::Audio, ch_name),
+            edits.push(Edit::CreateRack {
+                rack: Rack::voice(new_rack_id, rack_name.clone(), kit_patch),
             });
-            edits.push(Edit::CreateInstrument {
-                instrument: InstrumentInstance {
-                    id: inst_id,
-                    name: inst_name.clone(),
-                    rack: kit_rack,
-                    channel: ch_id,
-                },
-            });
-            (inst_id, inst_name)
+            (new_rack_id, rack_name)
         };
 
         let mut created_node: Option<(Id, Id, Id, usize)> = None;
@@ -1592,12 +1562,12 @@ impl App {
             }
 
             let node_name = crate::unique_name(
-                &format!("{inst_display_name} Slices"),
+                &format!("{rack_display_name} Slices"),
                 project.nodes.iter().filter_map(|n| n.name_str()),
                 None,
             );
             let lane_name = crate::unique_name(
-                &inst_display_name,
+                &rack_display_name,
                 project.lanes.iter().map(|l| l.name.as_str()),
                 None,
             );
@@ -1624,7 +1594,7 @@ impl App {
                 lane: Lane {
                     id: lane_id,
                     name: lane_name,
-                    instrument: target_inst_id,
+                    rack: target_rack_id,
                     voice: cadence_core::material::VoiceSlots::default(),
                     launch: vec![cadence_core::material::Launchable {
                         node: node_id,
@@ -1654,9 +1624,9 @@ impl App {
         };
         let label = match created_node {
             Some((_, _, _, pat_len)) => format!(
-                "Sliced {pad_count} regions → '{inst_display_name}' ({pad_count} zones + {pat_len}-step node){truncation}"
+                "Sliced {pad_count} regions → '{rack_display_name}' ({pad_count} zones + {pat_len}-step node){truncation}"
             ),
-            None => format!("Sliced {pad_count} regions → '{inst_display_name}' ({pad_count} zones){truncation}"),
+            None => format!("Sliced {pad_count} regions → '{rack_display_name}' ({pad_count} zones){truncation}"),
         };
 
         let mut out = self.commit(edits, label)?;
@@ -1667,8 +1637,8 @@ impl App {
             self.selected_lane = Some(lane_id);
             self.selected_placement = Some(placement_id);
         }
-        self.selected_instrument = Some(target_inst_id);
-        self.open_instrument(target_inst_id)?;
+        self.set_selected_rack(RackRef::Rack(target_rack_id));
+        self.open_rack(RackRef::Rack(target_rack_id))?;
         self.rack_ui.zone_cursor = 0;
         self.rack_ui.panel_slot = 0;
         self.rack_ui.tab = RackTab::Zones;

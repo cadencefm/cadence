@@ -1,199 +1,8 @@
-//! Rack instrument creation, renaming, preset loading/saving, and sample/zone materialization.
+//! Voice Rack creation, preset loading/saving, and sample/zone materialization.
 use super::{load_preset_via_io, resolve_preset_file_path_with};
 use crate::*;
 
 impl App {
-    pub(super) fn apply_rename_instrument(
-        &mut self,
-        instrument: Id,
-        name: String,
-    ) -> Result<Outcome> {
-        let trimmed = drafts::form::validate_printable_name("Instrument", &name, 80)?;
-        let old_name = self
-            .instrument(instrument)
-            .context("Instrument missing")?
-            .name
-            .clone();
-        ensure!(
-            !self
-                .doc
-                .project()
-                .instruments
-                .iter()
-                .any(|i| i.id != instrument && i.name.eq_ignore_ascii_case(&trimmed)),
-            "An instrument named '{trimmed}' already exists"
-        );
-        self.commit(
-            vec![Edit::UpdateInstrumentMeta {
-                id: instrument,
-                name: Some(trimmed.clone()),
-                channel: None,
-            }],
-            format!("Renamed instrument '{old_name}' → '{trimmed}'"),
-        )
-    }
-
-    pub(crate) fn instrument_delete_summary(&self, id: Id) -> Result<(String, String)> {
-        let project = self.doc.project();
-        let inst = project.instrument(id).context("Instrument missing")?;
-        let lane_ids: Vec<Id> = project
-            .lanes
-            .iter()
-            .filter(|l| l.instrument == id)
-            .map(|l| l.id)
-            .collect();
-        let placement_count: usize = project
-            .lanes
-            .iter()
-            .filter(|l| l.instrument == id)
-            .map(|l| project.placements_on(l))
-            .sum();
-        let duck_count = project
-            .ducks
-            .iter()
-            .filter(|d| lane_ids.contains(&d.source_lane))
-            .count();
-        let mod_count = project
-            .modulations
-            .iter()
-            .filter(|m| {
-                m.target.as_instrument().is_some_and(|(iid, _)| iid == id)
-                    || matches!(m.target, ParamAddress::Lane { lane, .. } if lane_ids.contains(&lane))
-            })
-            .count();
-        let macro_count: usize = project
-            .macros
-            .iter()
-            .flat_map(|m| &m.bindings)
-            .filter(|b| {
-                b.target.as_instrument().is_some_and(|(iid, _)| iid == id)
-                    || matches!(b.target, ParamAddress::Lane { lane, .. } if lane_ids.contains(&lane))
-            })
-            .count();
-
-        let mut deps = Vec::new();
-        if !lane_ids.is_empty() {
-            deps.push(format!(
-                "{} lane{}",
-                lane_ids.len(),
-                if lane_ids.len() == 1 { "" } else { "s" }
-            ));
-        }
-        if placement_count > 0 {
-            deps.push(format!(
-                "{placement_count} placement{}",
-                if placement_count == 1 { "" } else { "s" }
-            ));
-        }
-        if duck_count > 0 {
-            deps.push(format!(
-                "{duck_count} duck{}",
-                if duck_count == 1 { "" } else { "s" }
-            ));
-        }
-        if mod_count > 0 {
-            deps.push(format!(
-                "{mod_count} modulation{}",
-                if mod_count == 1 { "" } else { "s" }
-            ));
-        }
-        if macro_count > 0 {
-            deps.push(format!(
-                "{macro_count} macro binding{}",
-                if macro_count == 1 { "" } else { "s" }
-            ));
-        }
-        let detail = if deps.is_empty() {
-            format!(
-                "Delete instrument '{}'?\nNo dependent lanes or modulations · undoable with u.",
-                inst.name
-            )
-        } else {
-            format!(
-                "Delete instrument '{}'?\nAlso removes {} · undoable with u.",
-                inst.name,
-                deps.join(", ")
-            )
-        };
-        Ok((inst.name.clone(), detail))
-    }
-
-    pub(crate) fn request_delete_instrument(&mut self, id: Id) -> Result<Outcome> {
-        let (name, detail) = self.instrument_delete_summary(id)?;
-        let single_line = detail.replace('\n', " · ");
-        self.open_confirm_overlay(ConfirmAction::DeleteInstrument(id));
-        self.status = format!("{single_line} · y/Enter confirm · Esc cancel ({name})");
-        Ok(Outcome::default())
-    }
-
-    pub(super) fn apply_delete_instrument(&mut self, id: Id) -> Result<Outcome> {
-        let project = self.doc.project();
-        let inst_name = project
-            .instrument(id)
-            .context("Instrument missing")?
-            .name
-            .clone();
-        let lane_ids: Vec<Id> = project
-            .lanes
-            .iter()
-            .filter(|l| l.instrument == id)
-            .map(|l| l.id)
-            .collect();
-        let mut edits = Vec::new();
-        for duck in &project.ducks {
-            if lane_ids.contains(&duck.source_lane) {
-                edits.push(Edit::RemoveDuck { id: duck.id });
-            }
-        }
-        for &lane_id in &lane_ids {
-            edits.push(Edit::RemoveLane { id: lane_id });
-        }
-        for m in &project.modulations {
-            if m.target.as_instrument().is_some_and(|(iid, _)| iid == id) {
-                edits.push(Edit::RemoveModulation { id: m.id });
-            }
-        }
-        super::mixer::push_clear_pinned_values(
-            project,
-            |addr| addr.as_instrument().is_some_and(|(iid, _)| iid == id),
-            &mut edits,
-        );
-        edits.push(Edit::RemoveInstrument { id });
-
-        let label = if lane_ids.is_empty() {
-            format!("Deleted instrument '{inst_name}' · Cmd/Ctrl+Z undoes")
-        } else {
-            format!(
-                "Deleted instrument '{inst_name}' ({} lane{} removed) · Cmd/Ctrl+Z undoes",
-                lane_ids.len(),
-                if lane_ids.len() == 1 { "" } else { "s" }
-            )
-        };
-        let was_viewing_deleted = self.detail == Detail::Instrument(id)
-            || matches!(self.detail, Detail::Lane(lid) if lane_ids.contains(&lid));
-        let out = self.commit(edits, label)?;
-        if self
-            .selected_lane
-            .is_some_and(|lid| lane_ids.contains(&lid))
-        {
-            self.selected_lane = self.doc.project().lanes.first().map(|l| l.id);
-        }
-        if was_viewing_deleted {
-            self.rack_ui.zone_cursor = 0;
-            self.rack_ui.panel_slot = 0;
-            self.rack_ui.patchbay_cable_id = None;
-            self.control_cursor = 0;
-            if let Some(next_id) = self.doc.project().instruments.first().map(|i| i.id) {
-                self.selected_instrument = Some(next_id);
-                self.show_detail(Detail::Instrument(next_id));
-            } else {
-                self.selected_instrument = None;
-            }
-        }
-        self.normalize_focus();
-        Ok(out)
-    }
-
     /// Ensure `zone` has a `Sampler` module (returning `preferred` if it is a `Sampler`, else
     /// the first existing `Sampler`, else adding a new `Sampler` wired `Sampler -> Out.In`).
     pub(crate) fn ensure_zone_sampler_module(
@@ -394,16 +203,16 @@ impl App {
         )
     }
 
-    /// Apply any unified [`InstrumentPreset`] onto `instrument_id`, syncing loaded samples
+    /// Apply any unified [`InstrumentPreset`] onto Voice Rack `rack_id`, syncing loaded samples
     /// and surfacing any missing sample references non-fatally.
-    pub(crate) fn apply_loaded_instrument_preset(
+    pub(crate) fn apply_loaded_rack_preset(
         &mut self,
-        instrument_id: Id,
+        rack_id: Id,
         preset: InstrumentPreset,
     ) -> Result<Outcome> {
-        let inst_name = self
-            .instrument(instrument_id)
-            .context("Instrument missing")?
+        let rack_name = self
+            .voice_rack(rack_id)
+            .context("Voice Rack missing")?
             .name
             .clone();
         preset.patch.validate()?;
@@ -411,11 +220,11 @@ impl App {
         let has_samplers = preset.patch.has_samplers();
         let zone_count = preset.patch.zones.len();
         let mut out = self.commit(
-            vec![Edit::UpdateRackPatch {
-                id: instrument_id,
-                rack: preset.patch,
+            vec![Edit::UpdateRackVoice {
+                id: rack_id,
+                voice: preset.patch,
             }],
-            format!("Loaded Rack preset '{preset_name}' into {inst_name}"),
+            format!("Loaded Rack preset '{preset_name}' into {rack_name}"),
         )?;
         self.rack_ui.zone_cursor = self.rack_ui.zone_cursor.min(zone_count.saturating_sub(1));
         self.rack_ui.panel_slot = 0;
@@ -427,11 +236,11 @@ impl App {
                 .assets
                 .issues
                 .iter()
-                .filter(|issue| issue.instrument_id == instrument_id)
+                .filter(|issue| issue.rack_id == rack_id)
                 .count();
             if missing_count > 0 {
                 self.status = format!(
-                    "Loaded Rack preset '{preset_name}' into {inst_name} ({missing_count} missing sample{} — check Assets)",
+                    "Loaded Rack preset '{preset_name}' into {rack_name} ({missing_count} missing sample{} — check Assets)",
                     if missing_count == 1 { "" } else { "s" }
                 );
             }
@@ -439,18 +248,11 @@ impl App {
         Ok(out)
     }
 
-    /// Load an external `InstrumentPreset` (by catalog name, bare template, or file path) onto `instrument_id`.
-    pub(crate) fn load_instrument_preset(
-        &mut self,
-        instrument_id: Id,
-        spec: &str,
-    ) -> Result<Outcome> {
-        ensure!(
-            self.instrument(instrument_id).is_some(),
-            "Instrument missing"
-        );
+    /// Load an external `InstrumentPreset` (by catalog name, bare template, or file path) onto `rack_id`.
+    pub(crate) fn load_rack_preset(&mut self, rack_id: Id, spec: &str) -> Result<Outcome> {
+        ensure!(self.voice_rack(rack_id).is_some(), "Voice Rack missing");
         let preset = self.resolve_instrument_preset(spec)?;
-        self.apply_loaded_instrument_preset(instrument_id, preset)
+        self.apply_loaded_rack_preset(rack_id, preset)
     }
 
     pub(crate) fn default_preset_category(rack: &RackPatch) -> &'static str {
@@ -469,26 +271,26 @@ impl App {
         }
     }
 
-    pub(crate) fn save_instrument_preset_to_path(
+    pub(crate) fn save_rack_preset_to_path(
         &mut self,
-        instrument_id: Id,
+        rack_id: Id,
         preset_name: &str,
         category: Option<String>,
         path: &Path,
     ) -> Result<()> {
         let clean_name = drafts::form::validate_printable_name("Preset", preset_name, 80)?;
-        let inst = self
-            .instrument(instrument_id)
-            .context("Selected instrument is missing")?;
+        let patch_ref = self
+            .voice_patch(rack_id)
+            .context("Selected Voice Rack is missing")?;
         let resolved_category = category
             .map(|c| c.trim().to_string())
             .filter(|c| !c.is_empty())
-            .or_else(|| Some(Self::default_preset_category(&inst.rack).into()));
+            .or_else(|| Some(Self::default_preset_category(patch_ref).into()));
         let parent = absolute_parent_with_io(self.io.as_ref(), path)?;
-        let mut patch = inst.rack.clone();
+        let mut patch = patch_ref.clone();
         for (zone_id, mod_id, smp) in patch.sampler_modules_mut() {
             if let Some(locator) = smp.path.as_deref() {
-                let key = cadence_core::rack::module_sample_key(instrument_id, zone_id, mod_id);
+                let key = cadence_core::rack::module_sample_key(rack_id, zone_id, mod_id);
                 if let Some(next) = self.relativize_sample_locator(key, locator, &parent) {
                     smp.path = Some(next);
                 }
@@ -509,23 +311,22 @@ impl App {
         Ok(())
     }
 
-    /// Save the active/focused Rack instrument as a standalone unified `InstrumentPreset` JSON file.
-    pub(crate) fn save_active_instrument_preset(&mut self, path: &Path) -> Result<()> {
-        let inst_id = self
-            .active_instrument()
-            .or(self.selected_instrument)
-            .context("Select an instrument to save an InstrumentPreset")?;
-        let _ = self.apply_save_preset(inst_id, path.to_path_buf())?;
+    /// Save the active/focused Voice Rack as a standalone unified `InstrumentPreset` JSON file.
+    pub(crate) fn save_active_rack_preset(&mut self, path: &Path) -> Result<()> {
+        let rack_id = self
+            .active_voice_rack_id()
+            .context("Select a Voice Rack to save an InstrumentPreset")?;
+        let _ = self.apply_save_preset(rack_id, path.to_path_buf())?;
         Ok(())
     }
 
-    pub(super) fn apply_save_preset(&mut self, instrument: Id, path: PathBuf) -> Result<Outcome> {
+    pub(super) fn apply_save_preset(&mut self, rack: Id, path: PathBuf) -> Result<Outcome> {
         let name = self
-            .instrument(instrument)
-            .context("Instrument missing")?
+            .voice_rack(rack)
+            .context("Voice Rack missing")?
             .name
             .clone();
-        self.save_instrument_preset_to_path(instrument, &name, None, &path)?;
+        self.save_rack_preset_to_path(rack, &name, None, &path)?;
         Ok(Outcome::default())
     }
 
@@ -559,35 +360,20 @@ impl App {
         Ok(rack)
     }
 
-    pub(crate) fn create_instrument(
-        &mut self,
-        name: String,
-        rack: RackPatch,
-        channel: Option<Id>,
-    ) -> Result<Outcome> {
-        let ids = self.doc.fresh_ids(if channel.is_some() { 1 } else { 2 })?;
-        let id = ids[0];
-        let channel = channel.unwrap_or(ids.get(1).copied().unwrap_or(0));
-        let mut edits = Vec::new();
-        if ids.len() == 2 {
-            edits.push(Edit::CreateChannel {
-                channel: Channel::new(channel, ChannelKind::Audio, name.clone()),
-            });
+    pub(crate) fn create_voice_rack(&mut self, name: String, voice: RackPatch) -> Result<Outcome> {
+        let id = self.doc.fresh_ids(1)?[0];
+        let had_no_voice_racks = self.doc.project().voice_racks().next().is_none();
+        let out = self.commit(
+            vec![Edit::CreateRack {
+                rack: Rack::voice(id, name, voice),
+            }],
+            format!("Created Voice Rack {id}"),
+        )?;
+        if had_no_voice_racks {
+            self.layout
+                .promote_bank_placeholder_to_rack(RackRef::Rack(id));
         }
-        edits.push(Edit::CreateInstrument {
-            instrument: InstrumentInstance {
-                id,
-                name,
-                rack,
-                channel,
-            },
-        });
-        let had_no_instruments = self.doc.project().instruments.is_empty();
-        let out = self.commit(edits, format!("Created Rack instrument {id}"))?;
-        if had_no_instruments {
-            self.layout.promote_bank_placeholder_to_rack(id);
-        }
-        self.open_instrument(id)?;
+        self.open_rack(RackRef::Rack(id))?;
         Ok(out)
     }
 }

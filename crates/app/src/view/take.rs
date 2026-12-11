@@ -61,7 +61,7 @@ fn take_cache_key(
         header_fingerprint: (
             p.nodes.len(),
             p.lanes.len(),
-            p.instruments.len(),
+            p.racks.len(),
             p.sections.len(),
             p.instances.len(),
         ),

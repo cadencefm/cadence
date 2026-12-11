@@ -17,10 +17,9 @@ use super::controls::{
 use super::model::RbsSong;
 use super::patterns::alloc_unique_node_name;
 use cadence_core::material::{
-    InstrumentInstance, Modulation, Node, NodeBody, ValuePoint, ValueUnit, MAX_GLOBAL_MODULATIONS,
-    MAX_NODES,
+    Modulation, Node, NodeBody, ValuePoint, ValueUnit, MAX_GLOBAL_MODULATIONS, MAX_NODES,
 };
-use cadence_core::mixer::{Channel, ChannelParam, ChannelRef, EffectParam, MAX_MIXER_AUTOMATIONS};
+use cadence_core::mixer::{EffectParam, OutParam, Rack, RackRef, MAX_MIXER_AUTOMATIONS};
 use cadence_core::params::{InstrumentParam, ParamAddress, ValueMode};
 use cadence_core::rack::{drum_midi, ModuleKind, ModuleParam, RackPatch};
 use std::collections::{BTreeMap, HashSet};
@@ -242,8 +241,7 @@ pub(super) struct AutomationRouting<'a> {
     pub(super) has_909: bool,
     pub(super) dev_count: usize,
     pub(super) prefixes: [&'static str; 4],
-    pub(super) ch_ids: &'a [u64],
-    pub(super) inst_ids: &'a [u64],
+    pub(super) rack_ids: &'a [u64],
     pub(super) echo_id: u64,
     pub(super) echo_vec_idx: usize,
     pub(super) delay_dev_id: u64,
@@ -261,7 +259,7 @@ impl RbsSong {
         &self,
         track: usize,
         prefix: &str,
-        inst_id: u64,
+        rack_id: u64,
         init_params: &[u8],
         controls: &[DrumZoneControlSpec],
         sd_pair: DrumSdPairSpec,
@@ -302,7 +300,7 @@ impl RbsSong {
                             push_mod(
                                 format!("{prefix} SD Cutoff"),
                                 ParamAddress::Module {
-                                    instrument: inst_id,
+                                    rack: rack_id,
                                     zone: sd_zone_id,
                                     module: flt_id,
                                     param: ModuleParam::Cutoff,
@@ -329,7 +327,7 @@ impl RbsSong {
                             push_mod(
                                 format!("{prefix} SD Snappy"),
                                 ParamAddress::Module {
-                                    instrument: inst_id,
+                                    rack: rack_id,
                                     zone: sd_zone_id,
                                     module: noise_id,
                                     param: ModuleParam::Level,
@@ -360,7 +358,7 @@ impl RbsSong {
                     push_mod(
                         format!("{prefix} SD Cutoff"),
                         ParamAddress::Module {
-                            instrument: inst_id,
+                            rack: rack_id,
                             zone: sd_zone_id,
                             module: flt_id,
                             param: ModuleParam::Cutoff,
@@ -417,7 +415,7 @@ impl RbsSong {
                 };
                 if push_mod(
                     label,
-                    ParamAddress::from_instrument(inst_id, param),
+                    ParamAddress::from_voice(rack_id, param),
                     ValueMode::Ramp,
                     pts,
                     false,
@@ -455,9 +453,8 @@ impl RbsSong {
         &self,
         fx: &FxTimelines,
         routing: &AutomationRouting<'_>,
-        master: &mut cadence_core::mixer::MasterChannel,
-        channels: &mut [Channel],
-        instruments: &mut [InstrumentInstance],
+        master: &mut Rack,
+        racks: &mut [Rack],
         nodes: &mut Vec<Node>,
         used_names: &mut HashSet<String>,
         fresh: &mut dyn FnMut() -> u64,
@@ -499,8 +496,7 @@ impl RbsSong {
             has_909,
             dev_count,
             prefixes,
-            ch_ids,
-            inst_ids,
+            rack_ids,
             echo_id,
             echo_vec_idx,
             delay_dev_id,
@@ -595,10 +591,10 @@ impl RbsSong {
             compress_points(&mapped, mode, total_steps, None)
         };
 
-        // 1. CRITICAL FIRST: Master Level (`ctrl 0`) & Mixer Channel Gain + v4.2 Enable/Mute
+        // 1. CRITICAL FIRST: Master Level (`ctrl 0`) & Rack Output Gain + Enable/Mute
         //    (`ctrls 5,11,17,23` composed with `6,12,18,24`).
-        //    Whenever a strip has `ChannelGain` automation (`GainScale`), set static `strip.gain = 1.0`
-        //    so `mix_engine` (`strip.gain * gain_scale`) never squares levels or zero-locks fade-ins!
+        //    Whenever a strip has `OutParam::Gain` automation (`OutGainScale`), set static `out.gain = 1.0`
+        //    so `mix_engine` (`out.gain * gain_scale`) never squares levels or zero-locks fade-ins!
         if series_varies(master_lvl_series) {
             let master_map: BTreeMap<u32, f32> = master_lvl_series
                 .iter()
@@ -606,15 +602,15 @@ impl RbsSong {
                 .collect();
             if push_mod(
                 "Master Gain".into(),
-                ParamAddress::Channel {
-                    channel: ChannelRef::Master,
-                    param: ChannelParam::Gain,
+                ParamAddress::Out {
+                    rack: RackRef::Master,
+                    param: OutParam::Gain,
                 },
                 ValueMode::Ramp,
                 compress_points(&master_map, ValueMode::Ramp, total_steps, None),
                 true,
             ) {
-                master.strip.gain = 1.0;
+                master.out.gain = 1.0;
             }
         }
 
@@ -674,19 +670,19 @@ impl RbsSong {
             };
             if push_mod(
                 format!("{} Gain", prefixes[c]),
-                ParamAddress::Channel {
-                    channel: ChannelRef::Channel(ch_ids[c]),
-                    param: ChannelParam::Gain,
+                ParamAddress::Out {
+                    rack: RackRef::Rack(rack_ids[c]),
+                    param: OutParam::Gain,
                 },
                 mode,
                 pts,
                 true,
             ) {
-                channels[c].strip.gain = 1.0;
+                racks[c].out.gain = 1.0;
             }
         }
 
-        // 2. Delay Track 5 automation: Enabled (via Echo return Channel Gain), Steps/Mode Time,
+        // 2. Delay Track 5 automation: Enabled (via Echo return Out Gain), Steps/Mode Time,
         //    Feedback, and Pan.
         let del_en_raw =
             self.ctrl_series(TRACK_DELAY, DELAY_CTRL_ENABLE, init_delay[0], total_steps);
@@ -696,15 +692,15 @@ impl RbsSong {
             .collect();
         if push_mod(
             "Echo On".into(),
-            ParamAddress::Channel {
-                channel: ChannelRef::Channel(echo_id),
-                param: ChannelParam::Gain,
+            ParamAddress::Out {
+                rack: RackRef::Rack(echo_id),
+                param: OutParam::Gain,
             },
             ValueMode::Hold,
             compress_points(&del_en_map, ValueMode::Hold, total_steps, None),
             true,
         ) {
-            channels[echo_vec_idx].strip.gain = 1.0;
+            racks[echo_vec_idx].out.gain = 1.0;
         }
 
         let del_steps_raw =
@@ -750,24 +746,24 @@ impl RbsSong {
 
         let del_pan_map: BTreeMap<u32, f32> = del_pan_series
             .iter()
-            .map(|(&s, &v)| (s, ChannelParam::Pan.normalize(rbs_pan(v))))
+            .map(|(&s, &v)| (s, OutParam::Pan.normalize(rbs_pan(v))))
             .collect();
         if push_mod(
             "Echo Pan".into(),
-            ParamAddress::Channel {
-                channel: ChannelRef::Channel(echo_id),
-                param: ChannelParam::Pan,
+            ParamAddress::Out {
+                rack: RackRef::Rack(echo_id),
+                param: OutParam::Pan,
             },
             ValueMode::Ramp,
             compress_points(&del_pan_map, ValueMode::Ramp, total_steps, None),
             true,
         ) {
-            channels[echo_vec_idx].strip.pan = 0.0;
+            racks[echo_vec_idx].out.pan = 0.0;
         }
 
         // 3. TB-303 A & B live knob automation driven directly from `TB303_CONTROLS`.
         for idx in 0..2 {
-            let Some(targets) = resolve_tb303_targets(&instruments[idx].rack) else {
+            let Some(targets) = racks[idx].voice_patch().and_then(resolve_tb303_targets) else {
                 continue;
             };
             let trk = TRACK_303_A + idx;
@@ -786,7 +782,7 @@ impl RbsSong {
                 let pts = compress_points(&mapped, spec.mode, total_steps, None);
                 push_mod(
                     format!("{tag} {}", spec.label),
-                    ParamAddress::from_instrument(inst_ids[idx], spec.resolve_param(targets)),
+                    ParamAddress::from_voice(rack_ids[idx], spec.resolve_param(targets)),
                     spec.mode,
                     pts,
                     false,
@@ -794,7 +790,7 @@ impl RbsSong {
             }
         }
 
-        // 4. Mixer channel Pan (`ChannelParam::Pan`) & post-insert Delay Send (`ParamAddress::Send`).
+        // 4. Rack Output Pan (`OutParam::Pan`) & post-chain Delay Send (`ParamAddress::Send`).
         for c in 0..dev_count {
             let pan_raw = self.ctrl_series(
                 TRACK_MIXER,
@@ -804,19 +800,19 @@ impl RbsSong {
             );
             let pan_map: BTreeMap<u32, f32> = pan_raw
                 .into_iter()
-                .map(|(s, v)| (s, ChannelParam::Pan.normalize(rbs_pan(v))))
+                .map(|(s, v)| (s, OutParam::Pan.normalize(rbs_pan(v))))
                 .collect();
             if push_mod(
                 format!("{} Pan", prefixes[c]),
-                ParamAddress::Channel {
-                    channel: ChannelRef::Channel(ch_ids[c]),
-                    param: ChannelParam::Pan,
+                ParamAddress::Out {
+                    rack: RackRef::Rack(rack_ids[c]),
+                    param: OutParam::Pan,
                 },
                 ValueMode::Ramp,
                 compress_points(&pan_map, ValueMode::Ramp, total_steps, None),
                 true,
             ) {
-                channels[c].strip.pan = 0.0;
+                racks[c].out.pan = 0.0;
             }
 
             let snd_map: BTreeMap<u32, f32> = ch_send_series[c]
@@ -826,7 +822,7 @@ impl RbsSong {
             push_mod(
                 format!("{} Echo", prefixes[c]),
                 ParamAddress::Send {
-                    channel: ChannelRef::Channel(ch_ids[c]),
+                    rack: RackRef::Rack(rack_ids[c]),
                     target: echo_id,
                 },
                 ValueMode::Ramp,
@@ -1006,17 +1002,19 @@ impl RbsSong {
             &[target_808]
         };
         for target in drum_targets {
-            self.emit_drum_zone_automations(
-                target.track,
-                prefixes[target.dev_idx],
-                inst_ids[target.dev_idx],
-                target.init,
-                target.controls,
-                target.sd_pair,
-                total_steps,
-                &mut instruments[target.dev_idx].rack,
-                &mut push_mod,
-            );
+            if let Some(kit) = racks[target.dev_idx].voice_patch_mut() {
+                self.emit_drum_zone_automations(
+                    target.track,
+                    prefixes[target.dev_idx],
+                    rack_ids[target.dev_idx],
+                    target.init,
+                    target.controls,
+                    target.sd_pair,
+                    total_steps,
+                    kit,
+                    &mut push_mod,
+                );
+            }
         }
 
         // 8. PCF Track 7: native rhythmic Filter controls driven directly from `PCF_CONTROLS`.

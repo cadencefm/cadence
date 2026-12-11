@@ -244,7 +244,7 @@ impl App {
                 if let Some(hub) = self.overlays.file_hub_mut() {
                     hub.preset_path = path.display().to_string();
                 }
-                self.save_active_instrument_preset(&path)?;
+                self.save_active_rack_preset(&path)?;
                 Ok(Outcome::default())
             }
             FileDialogRequest::SaveMidiProfile { .. } => {
@@ -283,36 +283,31 @@ impl App {
     }
 
     /// Load a validated [`InstrumentPreset`] through FileHub (Open tab, Import tab, or
-    /// native Finder dialog), closing FileHub and leaving focus cleanly on the instrument.
+    /// native Finder dialog), closing FileHub and leaving focus cleanly on the Voice Rack.
     pub(super) fn load_file_hub_preset(&mut self, preset: InstrumentPreset) -> Result<Outcome> {
-        let inst_id = self
-            .active_instrument()
-            .or(self.selected_instrument)
-            .context("Select an instrument to load an InstrumentPreset")?;
+        let rack_id = self
+            .active_voice_rack_id()
+            .context("Select a Voice Rack to load a Rack Preset")?;
         let preset_name = preset.name.clone();
-        let inst_name = self
-            .instrument(inst_id)
-            .context("Instrument missing")?
-            .name
-            .clone();
-        let out = self.apply_loaded_instrument_preset(inst_id, preset)?;
+        let rack_name = self.rack(rack_id).context("Rack missing")?.name.clone();
+        let out = self.apply_loaded_rack_preset(rack_id, preset)?;
         self.overlays.take_file_hub();
-        if self.detail != Detail::Instrument(inst_id) || !self.deck_focused() {
-            self.open_instrument(inst_id)?;
+        if self.detail != Detail::Rack(RackRef::Rack(rack_id)) || !self.deck_focused() {
+            self.open_rack(RackRef::Rack(rack_id))?;
         }
         let missing_count = self
             .assets
             .issues
             .iter()
-            .filter(|issue| issue.instrument_id == inst_id)
+            .filter(|issue| issue.rack_id == rack_id)
             .count();
         self.status = if missing_count > 0 {
             format!(
-                "Loaded preset {preset_name} into {inst_name} ({missing_count} missing sample{} — check Assets)",
+                "Loaded preset {preset_name} into {rack_name} ({missing_count} missing sample{} — check Assets)",
                 if missing_count == 1 { "" } else { "s" }
             )
         } else {
-            format!("Loaded preset {preset_name} into {inst_name}")
+            format!("Loaded preset {preset_name} into {rack_name}")
         };
         Ok(out)
     }
@@ -471,7 +466,7 @@ impl App {
                 }
                 3 => {
                     let path = PathBuf::from(&hub.preset_path);
-                    self.save_active_instrument_preset(&path)?;
+                    self.save_active_rack_preset(&path)?;
                 }
                 4 => {
                     let path = PathBuf::from(&hub.midi_profile_path);

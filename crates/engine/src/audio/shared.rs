@@ -247,7 +247,7 @@ impl ProjectPublication {
     }
 }
 
-pub(super) struct SharedChannelMeter {
+pub(super) struct SharedRackMeter {
     pub(super) kind: AtomicU32,
     pub(super) id: AtomicU64,
     pub(super) input: [AtomicU32; 2],
@@ -259,7 +259,7 @@ pub(super) struct SharedChannelMeter {
     pub(super) hot: AtomicBool,
     pub(super) clipped: AtomicBool,
 }
-impl SharedChannelMeter {
+impl SharedRackMeter {
     pub(super) fn new() -> Self {
         Self {
             kind: AtomicU32::new(0),
@@ -274,10 +274,10 @@ impl SharedChannelMeter {
             clipped: AtomicBool::new(false),
         }
     }
-    pub(super) fn write(&self, meter: ChannelMeter) {
-        let (kind, id) = match meter.channel {
-            ChannelRef::Channel(id) => (2, id),
-            ChannelRef::Master => (3, 0),
+    pub(super) fn write(&self, meter: RackMeter) {
+        let (kind, id) = match meter.rack {
+            RackRef::Rack(id) => (2, id),
+            RackRef::Master => (3, 0),
         };
         self.id.store(id, Ordering::Relaxed);
         for channel in 0..2 {
@@ -295,15 +295,15 @@ impl SharedChannelMeter {
         self.clipped.store(meter.clipped, Ordering::Relaxed);
         self.kind.store(kind, Ordering::Relaxed);
     }
-    pub(super) fn read(&self) -> Option<ChannelMeter> {
+    pub(super) fn read(&self) -> Option<RackMeter> {
         let id = self.id.load(Ordering::Relaxed);
-        let channel = match self.kind.load(Ordering::Relaxed) {
-            2 => ChannelRef::Channel(id),
-            3 => ChannelRef::Master,
+        let rack = match self.kind.load(Ordering::Relaxed) {
+            2 => RackRef::Rack(id),
+            3 => RackRef::Master,
             _ => return None,
         };
-        Some(ChannelMeter {
-            channel,
+        Some(RackMeter {
+            rack,
             input_peak: std::array::from_fn(|i| {
                 f32::from_bits(self.input[i].load(Ordering::Relaxed))
             }),
@@ -365,7 +365,7 @@ impl SharedEffectMeter {
 }
 
 pub(super) struct SharedRackActivity {
-    pub(super) instrument_id: AtomicU64,
+    pub(super) rack_id: AtomicU64,
     pub(super) zone_id: AtomicU16,
     pub(super) module_count: AtomicU8,
     pub(super) cable_count: AtomicU8,
@@ -378,7 +378,7 @@ pub(super) struct SharedRackActivity {
 impl SharedRackActivity {
     pub(super) fn new() -> Self {
         Self {
-            instrument_id: AtomicU64::new(0),
+            rack_id: AtomicU64::new(0),
             zone_id: AtomicU16::new(0),
             module_count: AtomicU8::new(0),
             cable_count: AtomicU8::new(0),
@@ -391,15 +391,14 @@ impl SharedRackActivity {
 
     pub(super) fn write(&self, telemetry: &RackActivityTelemetry) {
         if !telemetry.is_active() {
-            if self.instrument_id.load(Ordering::Relaxed) != 0 {
+            if self.rack_id.load(Ordering::Relaxed) != 0 {
                 self.clear();
             }
             return;
         }
         let mc = usize::from(telemetry.module_count).min(MAX_MODULES_PER_ZONE);
         let cc = usize::from(telemetry.cable_count).min(MAX_CABLES_PER_ZONE);
-        self.instrument_id
-            .store(telemetry.instrument_id, Ordering::Relaxed);
+        self.rack_id.store(telemetry.rack_id, Ordering::Relaxed);
         self.zone_id.store(telemetry.zone_id, Ordering::Relaxed);
         self.module_count.store(mc as u8, Ordering::Relaxed);
         self.cable_count.store(cc as u8, Ordering::Relaxed);
@@ -414,21 +413,21 @@ impl SharedRackActivity {
     }
 
     pub(super) fn clear(&self) {
-        self.instrument_id.store(0, Ordering::Relaxed);
+        self.rack_id.store(0, Ordering::Relaxed);
         self.zone_id.store(0, Ordering::Relaxed);
         self.module_count.store(0, Ordering::Relaxed);
         self.cable_count.store(0, Ordering::Relaxed);
     }
 
     pub(super) fn read(&self) -> RackActivityTelemetry {
-        let instrument_id = self.instrument_id.load(Ordering::Relaxed);
-        if instrument_id == 0 {
+        let rack_id = self.rack_id.load(Ordering::Relaxed);
+        if rack_id == 0 {
             return RackActivityTelemetry::default();
         }
         let zone_id = self.zone_id.load(Ordering::Relaxed);
         let mc = usize::from(self.module_count.load(Ordering::Relaxed)).min(MAX_MODULES_PER_ZONE);
         let cc = usize::from(self.cable_count.load(Ordering::Relaxed)).min(MAX_CABLES_PER_ZONE);
-        let mut out = RackActivityTelemetry::for_zone(instrument_id, zone_id);
+        let mut out = RackActivityTelemetry::for_zone(rack_id, zone_id);
         out.module_count = mc as u8;
         out.cable_count = cc as u8;
         for i in 0..mc {
@@ -545,15 +544,15 @@ pub(super) struct SharedControlPlane {
     pub(super) audition_pending: AtomicU32,
     pub(super) audition_pending_seq: AtomicU64,
     pub(super) input_track_count: AtomicUsize,
-    pub(super) input_track_ids: [AtomicU64; MAX_INSTRUMENTS],
+    pub(super) input_track_ids: [AtomicU64; MAX_VOICE_RACKS],
     pub(super) transport_events: [AtomicU64; TRANSPORT_MAILBOXES],
     pub(super) transport_sequences: [AtomicU64; TRANSPORT_MAILBOXES],
     pub(super) transport_generations: [AtomicU64; TRANSPORT_MAILBOXES],
     /// Packed live event mailboxes:
-    /// tag 1 = instrument audition (`VoiceOrigin::Audition`, attack-aware gate, post-mute cue)
+    /// tag 1 = Voice Rack audition (`VoiceOrigin::Audition`, attack-aware gate, post-mute cue)
     /// tag 2 = live Jam Key NoteOn (sustains until NoteOff)
     /// tag 3 = live Jam Key NoteOff
-    /// tag 4 = clear single channel meter
+    /// tag 4 = clear single Rack meter
     /// tag 7 = live non-sustained NoteOn (`VoiceOrigin::Live`, polyphonic, no audition mutation)
     pub(super) events: [AtomicU64; MAILBOXES],
     pub(super) event_track_ids: [AtomicU64; MAILBOXES],
@@ -561,8 +560,8 @@ pub(super) struct SharedControlPlane {
     pub(super) event_sequences: [AtomicU64; MAILBOXES],
     pub(super) event_generations: [AtomicU64; MAILBOXES],
     pub(super) event_audition_generations: [AtomicU32; MAILBOXES],
-    pub(super) track_ids: [AtomicU64; MAX_INSTRUMENTS],
-    pub(super) mixer_meters: Box<[SharedChannelMeter]>,
+    pub(super) track_ids: [AtomicU64; MAX_VOICE_RACKS],
+    pub(super) mixer_meters: Box<[SharedRackMeter]>,
     pub(super) effect_meters: Box<[SharedEffectMeter]>,
     pub(super) rack_activity: Box<SharedRackActivity>,
     pub(super) track_waveform: Box<[[AtomicU32; WAVE_SAMPLES]]>,
@@ -683,8 +682,8 @@ impl Shared {
     /// Allocate `Shared` directly on the heap with boxed inner arrays so debug
     /// stack frames stay small.
     pub(super) fn new_arc() -> Arc<Self> {
-        let mixer_meters = (0..MAX_CHANNELS)
-            .map(|_| SharedChannelMeter::new())
+        let mixer_meters = (0..MAX_RACK_SLOTS)
+            .map(|_| SharedRackMeter::new())
             .collect::<Vec<_>>()
             .into_boxed_slice();
         let effect_meters = (0..MAX_EFFECT_DEVICES)
@@ -692,15 +691,15 @@ impl Shared {
             .collect::<Vec<_>>()
             .into_boxed_slice();
         let rack_activity = Box::new(SharedRackActivity::new());
-        let track_waveform = (0..MAX_INSTRUMENTS)
+        let track_waveform = (0..MAX_VOICE_RACKS)
             .map(|_| std::array::from_fn(|_| AtomicU32::new(0.0_f32.to_bits())))
             .collect::<Vec<_>>()
             .into_boxed_slice();
-        let note_owners = (0..MAX_INSTRUMENTS)
+        let note_owners = (0..MAX_VOICE_RACKS)
             .map(|_| std::array::from_fn(|_| AtomicU64::new(0)))
             .collect::<Vec<_>>()
             .into_boxed_slice();
-        let note_owned = (0..MAX_INSTRUMENTS)
+        let note_owned = (0..MAX_VOICE_RACKS)
             .map(|_| std::array::from_fn(|_| AtomicBool::new(false)))
             .collect::<Vec<_>>()
             .into_boxed_slice();
@@ -1271,16 +1270,19 @@ impl Shared {
     }
 
     pub(super) fn publish_input_tracks(&self, project: &ScoreWindow) {
-        // The control thread publishes desired identities before its score. Live
-        // events can then target an existing instrument across a queued reordering.
-        for (index, slot) in self.input_track_ids.iter().enumerate() {
-            slot.store(
-                project.instruments.get(index).map_or(0, |t| t.id),
-                Ordering::Relaxed,
-            );
+        // The control thread publishes desired Voice Rack identities before its score.
+        // Live events can then target an existing Voice Rack across a queued reordering.
+        let mut count = 0usize;
+        for sr in &project.racks {
+            if sr.rack.role == RackRole::Voice && count < MAX_VOICE_RACKS {
+                self.input_track_ids[count].store(sr.rack.id, Ordering::Relaxed);
+                count += 1;
+            }
         }
-        self.input_track_count
-            .store(project.instruments.len(), Ordering::Release);
+        for slot in &self.input_track_ids[count..] {
+            slot.store(0, Ordering::Relaxed);
+        }
+        self.input_track_count.store(count, Ordering::Release);
     }
 
     pub(super) fn input_track_id(&self, track: usize) -> Option<u64> {
@@ -1288,7 +1290,7 @@ impl Shared {
             < self
                 .input_track_count
                 .load(Ordering::Acquire)
-                .min(MAX_INSTRUMENTS))
+                .min(MAX_VOICE_RACKS))
         .then(|| self.input_track_ids[track].load(Ordering::Relaxed))
     }
 

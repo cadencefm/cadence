@@ -146,8 +146,8 @@ impl App {
                 self.scroll_sample_viewport(delta_x, delta_y);
             }
             DeckKind::Mixer => {
-                let all = self.channels();
-                let has_master = all.last() == Some(&ChannelRef::Master);
+                let all = self.all_racks();
+                let has_master = all.last() == Some(&RackRef::Master);
                 let bank_len = if has_master {
                     all.len().saturating_sub(1)
                 } else {
@@ -164,22 +164,20 @@ impl App {
                     );
                 }
                 if dy != 0 {
-                    let hovered_detail_ch =
+                    let hovered_detail_rack =
                         match self.view_state.hovered.as_ref().and_then(|h| h.entity) {
-                            Some(HoveredEntity::MixerChannel {
-                                channel,
+                            Some(HoveredEntity::MixerRack {
+                                rack,
                                 slot: Some(slot),
-                            }) if !matches!(slot, MixerSlot::Fader | MixerSlot::Pan) => {
-                                Some(channel)
-                            }
-                            Some(HoveredEntity::MixerChannel { channel, .. }) => Some(channel),
+                            }) if !matches!(slot, MixerSlot::Fader | MixerSlot::Pan) => Some(rack),
+                            Some(HoveredEntity::MixerRack { rack, .. }) => Some(rack),
                             _ => None,
                         };
-                    let target_ch = hovered_detail_ch.unwrap_or(self.selected_channel);
-                    let total_rows = self.mixer_detail_row_count(target_ch);
+                    let target_rack = hovered_detail_rack.unwrap_or(self.selected_rack);
+                    let total_rows = self.mixer_detail_row_count(target_rack);
                     let vis_rows = self.view_state.mixer_detail_rows.max(1);
                     let max_first = total_rows.saturating_sub(vis_rows);
-                    if target_ch == self.selected_channel {
+                    if target_rack == self.selected_rack {
                         self.view_state.mixer_detail_follow_selection = false;
                         self.view_state.mixer_detail_scroll = step_clamped(
                             self.view_state.mixer_detail_scroll.min(max_first),
@@ -190,10 +188,10 @@ impl App {
                         let cur = self
                             .view_state
                             .mixer_hovered_chip_scroll
-                            .filter(|(ch, _)| *ch == target_ch)
+                            .filter(|(r, _)| *r == target_rack)
                             .map_or(0, |(_, s)| s.min(max_first));
                         let next = step_clamped(cur, dy, max_first + 1);
-                        self.view_state.mixer_hovered_chip_scroll = Some((target_ch, next));
+                        self.view_state.mixer_hovered_chip_scroll = Some((target_rack, next));
                     }
                 }
             }
@@ -330,7 +328,7 @@ impl App {
                     self.view_state.graph_row_scroll = Some(step_clamped(cur, dy, 64));
                 }
             }
-            DeckKind::Instrument => match self.rack_ui.tab {
+            DeckKind::Rack => match self.rack_ui.tab {
                 RackTab::Patchbay => {
                     if dx != 0 {
                         let cur = self
@@ -351,8 +349,7 @@ impl App {
                     let delta = if dx != 0 { dx } else { dy };
                     if delta != 0 {
                         let total = self
-                            .detail_instrument()
-                            .or(self.selected_instrument)
+                            .active_voice_rack_id()
                             .and_then(|id| self.active_rack_zone(id))
                             .map_or(1, |z| z.modules.len() + 1);
                         self.rack_ui.strip_scroll =
@@ -363,10 +360,9 @@ impl App {
                     let delta = if dx != 0 { dx } else { dy };
                     if delta != 0 {
                         let total = self
-                            .detail_instrument()
-                            .or(self.selected_instrument)
-                            .and_then(|id| self.instrument(id))
-                            .map_or(1, |i| i.rack.zones.len().max(1));
+                            .active_voice_rack_id()
+                            .and_then(|id| self.voice_patch(id))
+                            .map_or(1, |p| p.zones.len().max(1));
                         self.rack_ui.strip_scroll =
                             step_clamped(self.rack_ui.strip_scroll, delta, total);
                     }
@@ -442,7 +438,6 @@ impl App {
             | DeckKind::Placement
             | DeckKind::Section
             | DeckKind::Lane
-            | DeckKind::Channel
             | DeckKind::Output => {}
         }
     }
@@ -494,21 +489,21 @@ impl App {
         self.sample_ui.view_start_frame = step_clamped(cur_start, pan_frames, max_start + 1);
     }
 
-    fn mixer_detail_row_count(&self, ch: ChannelRef) -> usize {
+    fn mixer_detail_row_count(&self, rack: RackRef) -> usize {
         let ducks = self
             .doc
             .project()
             .ducks
             .iter()
-            .filter(|d| d.target == ch)
+            .filter(|d| d.target == rack)
             .count();
-        let (has_out, ins, snd) = match ch {
-            ChannelRef::Master => (false, self.doc.project().mixer.master.inserts.len(), 0usize),
-            ChannelRef::Channel(id) => match self.channel(id) {
-                Some(c) => (
-                    c.kind != cadence_core::mixer::ChannelKind::Return,
-                    c.inserts.len(),
-                    self.channel_send_targets(id).len(),
+        let (has_out, ins, snd) = match rack {
+            RackRef::Master => (false, self.doc.project().master.chain.len(), 0usize),
+            RackRef::Rack(id) => match self.rack(id) {
+                Some(r) => (
+                    r.role.can_route_to_bus(),
+                    r.chain.len(),
+                    self.rack_send_targets(id).len(),
                 ),
                 None => (false, 0, 0),
             },

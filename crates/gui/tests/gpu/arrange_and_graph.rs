@@ -1,17 +1,16 @@
 use crate::common::{
-    build_showcase_project, build_snapshot, channel_id_named, degree_events, instrument_id_named,
-    instrument_param_addr, lane_id_named, node_id_named, render_checked, section_id_named,
-    with_gpu, DEFAULT_H, DEFAULT_W, STATUS,
+    build_showcase_project, build_snapshot, degree_events, lane_id_named, node_id_named,
+    rack_id_named, render_checked, section_id_named, voice_param_addr, with_gpu, DEFAULT_H,
+    DEFAULT_W, STATUS,
 };
 use cadence_app::view::{CompositionEdgeKind, DeckView, GraphTarget};
 use cadence_app::workflow::SoundChoice;
 use cadence_app::{Action, App, ArrangeView, ChainSite, DeckKind, GraphMode, PlacedSound};
 use cadence_core::material::{
-    Boundary, ConductorSlots, Edit, InstrumentInstance, Item, Key, Lane, Launchable, Node,
-    NodeBody, PhaseMode, Placement, Project, Section, SectionInstance, TransformOp, ValuePoint,
-    ValueUnit, VoiceSlots,
+    Boundary, ConductorSlots, Edit, Item, Key, Lane, Launchable, Node, NodeBody, PhaseMode,
+    Placement, Project, Section, SectionInstance, TransformOp, ValuePoint, ValueUnit, VoiceSlots,
 };
-use cadence_core::mixer::{Channel, ChannelKind, ChannelParam, ChannelRef};
+use cadence_core::mixer::{OutParam, Rack, RackRef, RackRole};
 use cadence_core::music::{named_scale, parse_root_midi, NoteEvent};
 use cadence_core::params::{ParamAddress, ValueMode};
 use cadence_core::rack::{RackPatch, RackTemplate};
@@ -255,7 +254,7 @@ fn gpu_renders_arrange_overview_roll_scrolloff_and_signal_graph_cables() {
             .find(|n| matches!(n.body, NodeBody::Notes { .. }))
             .expect("notes node")
             .id;
-        let inst0_id = graph_project.instruments[0].id;
+        let rack0_id = graph_project.voice_racks().next().unwrap().id;
         let mut next = graph_project.max_id() + 1;
         for i in 0..16u64 {
             let src_id = next;
@@ -281,7 +280,7 @@ fn gpu_renders_arrange_overview_roll_scrolloff_and_signal_graph_cables() {
                     side: Vec::new(),
                 },
             ));
-            let mut lane = Lane::new(lane_id, format!("Layer {:02}", i + 1), inst0_id);
+            let mut lane = Lane::new(lane_id, format!("Layer {:02}", i + 1), rack0_id);
             lane.placements.push(Placement::new(pl_id, drv_id, 0, 64));
             graph_project.lanes.push(lane);
         }
@@ -302,8 +301,8 @@ fn gpu_renders_arrange_overview_roll_scrolloff_and_signal_graph_cables() {
             let inst_col = gv
                 .columns
                 .iter()
-                .position(|c| c.title == "INSTRUMENTS")
-                .expect("INSTRUMENTS column");
+                .position(|c| c.title == "VOICE RACKS")
+                .expect("VOICE RACKS column");
             let lanes_col = gv
                 .columns
                 .iter()
@@ -333,41 +332,41 @@ fn gpu_renders_arrange_overview_roll_scrolloff_and_signal_graph_cables() {
 
         // 5. Signal Graph: indented FX inserts (active + bypassed), Send, Duck, Macro fan-out cables
         let mut fx_app = App::new_in_memory(Project::demo(), "graph-fx.json".into()).unwrap();
-        let lead_ch = fx_app.project().mixer.channels[0].id;
+        let lead_rack = fx_app.project().racks[0].id;
         fx_app
-            .apply(Action::CreateChannel {
+            .apply(Action::CreateRack {
                 name: "VerbRet".into(),
-                kind: ChannelKind::Return,
+                role: RackRole::Return,
+                sound: None,
             })
             .unwrap();
         let ret_id = fx_app
             .project()
-            .mixer
-            .channels
+            .racks
             .iter()
-            .find(|c| c.name == "VerbRet")
+            .find(|r| r.name == "VerbRet")
             .unwrap()
             .id;
         fx_app
-            .apply(Action::SetChannelSend {
-                channel: lead_ch,
+            .apply(Action::SetRackSend {
+                rack: lead_rack,
                 target: ret_id,
                 amount: Some(0.42),
             })
             .unwrap();
         fx_app
             .apply(Action::AddEffect {
-                channel: ChannelRef::Channel(lead_ch),
+                rack: RackRef::Rack(lead_rack),
                 kind: "filter".into(),
             })
             .unwrap();
         fx_app
             .apply(Action::AddEffect {
-                channel: ChannelRef::Channel(lead_ch),
+                rack: RackRef::Rack(lead_rack),
                 kind: "delay".into(),
             })
             .unwrap();
-        let delay_id = fx_app.channel(lead_ch).unwrap().inserts.last().unwrap().id;
+        let delay_id = fx_app.rack(lead_rack).unwrap().chain.last().unwrap().id;
         fx_app
             .apply(Action::SetEffectBypass {
                 device: delay_id,
@@ -379,7 +378,7 @@ fn gpu_renders_arrange_overview_roll_scrolloff_and_signal_graph_cables() {
             .apply(Action::AddDuck {
                 name: "LeadPump".into(),
                 source_lane: src_lane,
-                target: ChannelRef::Channel(lead_ch),
+                target: RackRef::Rack(lead_rack),
                 depth: 0.65,
                 recovery_ms: 140.0,
             })
@@ -390,7 +389,7 @@ fn gpu_renders_arrange_overview_roll_scrolloff_and_signal_graph_cables() {
                 name: "Sweep".into(),
             })
             .unwrap();
-        let saw_cutoff = instrument_param_addr(&fx_app, "Saw", "cutoff");
+        let saw_cutoff = voice_param_addr(&fx_app, "Saw", "cutoff");
         fx_app
             .apply(Action::BindMacro {
                 index: 0,
@@ -399,9 +398,9 @@ fn gpu_renders_arrange_overview_roll_scrolloff_and_signal_graph_cables() {
                 max: 0.90,
             })
             .unwrap();
-        let lead_pan = ParamAddress::Channel {
-            channel: ChannelRef::Channel(channel_id_named(&fx_app, "Lead")),
-            param: ChannelParam::Pan,
+        let lead_pan = ParamAddress::Out {
+            rack: RackRef::Rack(rack_id_named(&fx_app, "Saw")),
+            param: OutParam::Pan,
         };
         fx_app
             .apply(Action::BindMacro {
@@ -428,7 +427,7 @@ fn gpu_renders_arrange_overview_roll_scrolloff_and_signal_graph_cables() {
             let mut ch_pos = (0, 0);
             for (c, col) in g.columns.iter().enumerate() {
                 for (r, node) in col.nodes.iter().enumerate() {
-                    if node.target == GraphTarget::Channel(ChannelRef::Channel(lead_ch)) {
+                    if node.target == GraphTarget::Rack(RackRef::Rack(lead_rack)) {
                         ch_pos = (c, r);
                     }
                 }
@@ -464,12 +463,11 @@ fn gpu_renders_arrange_overview_roll_scrolloff_and_signal_graph_cables() {
 }
 
 #[test]
-fn gpu_renders_a_bracket_joining_lanes_that_share_an_instrument() {
+fn gpu_renders_a_bracket_joining_lanes_that_share_a_rack() {
     with_gpu(DEFAULT_W, DEFAULT_H, |gpu| {
         let dark = Theme::cadence_dark();
         let light = Theme::studio_light();
-        let mut app =
-            App::new_in_memory(Project::empty(), "shared_instrument.json".into()).unwrap();
+        let mut app = App::new_in_memory(Project::empty(), "shared_rack.json".into()).unwrap();
         // Three lanes interleave through one synth; Bass has a sound of its own.
         app.apply(Action::PlacedLane {
             name: "Acid".into(),
@@ -497,10 +495,10 @@ fn gpu_renders_a_bracket_joining_lanes_that_share_an_instrument() {
             },
         })
         .unwrap();
-        let acid_sound = instrument_id_named(&app, "Acid sound");
+        let acid_sound = rack_id_named(&app, "Acid");
         app.apply(Action::PlacedLane {
             name: "Answer".into(),
-            sound: PlacedSound::Instrument(acid_sound),
+            sound: PlacedSound::Rack(acid_sound),
             length_steps: 8,
             events: degree_events(&[None, None, Some(7), None, None, None, Some(2), None]),
             start_step: 0,
@@ -511,7 +509,7 @@ fn gpu_renders_a_bracket_joining_lanes_that_share_an_instrument() {
         .unwrap();
         app.apply(Action::PlacedLane {
             name: "Ghost".into(),
-            sound: PlacedSound::Instrument(acid_sound),
+            sound: PlacedSound::Rack(acid_sound),
             length_steps: 8,
             events: degree_events(&[None, Some(9), None, None, None, None, None, Some(9)]),
             start_step: 0,
@@ -533,13 +531,7 @@ fn gpu_renders_a_bracket_joining_lanes_that_share_an_instrument() {
             .expect("Arrange deck")
             .lanes
             .iter()
-            .map(|l| {
-                (
-                    l.name.as_str(),
-                    l.shares_instrument_above,
-                    l.shares_instrument_below,
-                )
-            })
+            .map(|l| (l.name.as_str(), l.shares_rack_above, l.shares_rack_below))
             .collect();
         assert_eq!(
             lanes,
@@ -651,10 +643,10 @@ fn gpu_renders_the_composition_graph_with_inline_chains_bypassed_stages_and_lit_
             voice: VoiceSlots::default(),
         })
         .unwrap();
-        let acid_sound = instrument_id_named(&app, "Acid sound");
+        let acid_sound = rack_id_named(&app, "Acid");
         app.apply(Action::PlacedLane {
             name: "Answer".into(),
-            sound: PlacedSound::Instrument(acid_sound),
+            sound: PlacedSound::Rack(acid_sound),
             length_steps: 8,
             events: degree_events(&[None, None, Some(7), None, None, None, Some(2), None]),
             start_step: 0,
@@ -744,10 +736,7 @@ fn gpu_renders_the_composition_graph_with_inline_chains_bypassed_stages_and_lit_
         };
         let graph = view(&mut app);
         let titles: Vec<_> = graph.columns.iter().map(|c| c.title.as_str()).collect();
-        assert_eq!(
-            titles,
-            ["SOURCES", "STAGE 1", "STAGE 2", "LANES", "INSTRUMENTS"]
-        );
+        assert_eq!(titles, ["SOURCES", "STAGE 1", "STAGE 2", "LANES", "RACKS"]);
         let names = |col: usize| -> Vec<String> {
             graph.columns[col]
                 .nodes
@@ -756,7 +745,7 @@ fn gpu_renders_the_composition_graph_with_inline_chains_bypassed_stages_and_lit_
                 .collect()
         };
         assert_eq!(names(3), ["Lead", "Bass", "Acid", "Answer"]);
-        assert_eq!(names(4), ["Lead sound", "Bass sound", "Acid sound"]);
+        assert_eq!(names(4), ["Lead", "Bass", "Acid"]);
         let answer_card = graph.columns[3]
             .nodes
             .iter()
@@ -911,7 +900,7 @@ fn gpu_renders_a_section_placed_twice_as_two_bands_with_conductor_badges() {
             amount: Some(0.0),
         })
         .unwrap();
-        let saw_cutoff = instrument_param_addr(&app, "Saw", "cutoff");
+        let saw_cutoff = voice_param_addr(&app, "Saw", "cutoff");
         app.apply(Action::SetSectionValue {
             section: motion_id,
             address: saw_cutoff,
@@ -952,7 +941,7 @@ fn gpu_renders_a_section_placed_twice_as_two_bands_with_conductor_badges() {
             .layout()
             .tiles()
             .into_iter()
-            .find(|t| t.deck.kind == cadence_app::layout::DeckKind::Instrument)
+            .find(|t| t.deck.kind == cadence_app::layout::DeckKind::Rack)
             .map(|t| t.id)
         {
             app.apply_pointer_op(cadence_app::PointerOp::SetTileKind {
@@ -1048,52 +1037,31 @@ fn gpu_renders_shared_ground_form_in_arrange_and_the_composition_graph() {
             id
         };
 
-        // Channels & instruments: 1 shared Kit (for Kick/Hats/Clap) + Bass, Pad, Lead.
-        let kit_ch = alloc();
-        let bass_ch = alloc();
-        let pad_ch = alloc();
-        let lead_ch = alloc();
-        for (id, name) in [
-            (kit_ch, "Kit"),
-            (bass_ch, "Bass"),
-            (pad_ch, "Pad"),
-            (lead_ch, "Lead"),
-        ] {
-            project
-                .mixer
-                .channels
-                .push(Channel::new(id, ChannelKind::Audio, name));
-        }
+        // Sound Racks: 1 shared Kit (for Kick/Hats/Clap) + Bass, Pad, Lead.
         let kit_inst = alloc();
         let bass_inst = alloc();
         let pad_inst = alloc();
         let lead_inst = alloc();
         let mut kit_rack = RackPatch::default_synth();
         kit_rack.kit_name = "909 Kit".into();
-        project.instruments.push(InstrumentInstance {
-            id: kit_inst,
-            name: "909 Kit".into(),
-            rack: kit_rack,
-            channel: kit_ch,
-        });
-        project.instruments.push(InstrumentInstance {
-            id: bass_inst,
-            name: "Sub Bass".into(),
-            rack: RackPatch::default_synth(),
-            channel: bass_ch,
-        });
-        project.instruments.push(InstrumentInstance {
-            id: pad_inst,
-            name: "Warm Pad".into(),
-            rack: RackPatch::default_synth(),
-            channel: pad_ch,
-        });
-        project.instruments.push(InstrumentInstance {
-            id: lead_inst,
-            name: "Pulse Lead".into(),
-            rack: RackPatch::default_synth(),
-            channel: lead_ch,
-        });
+        project
+            .racks
+            .push(Rack::voice(kit_inst, "909 Kit", kit_rack));
+        project.racks.push(Rack::voice(
+            bass_inst,
+            "Sub Bass",
+            RackPatch::default_synth(),
+        ));
+        project.racks.push(Rack::voice(
+            pad_inst,
+            "Warm Pad",
+            RackPatch::default_synth(),
+        ));
+        project.racks.push(Rack::voice(
+            lead_inst,
+            "Pulse Lead",
+            RackPatch::default_synth(),
+        ));
 
         // Harmonies (song `Ground` + Chorus `Lift`) and musical source nodes.
         let ground_harm = alloc();
@@ -1339,7 +1307,7 @@ fn gpu_renders_shared_ground_form_in_arrange_and_the_composition_graph() {
         let bracketed: Vec<_> = arrange
             .lanes
             .iter()
-            .filter(|l| l.shares_instrument_above || l.shares_instrument_below)
+            .filter(|l| l.shares_rack_above || l.shares_rack_below)
             .map(|l| l.name.as_str())
             .collect();
         assert_eq!(bracketed, ["Kick", "Hats", "Clap"]);
@@ -1493,26 +1461,16 @@ fn gpu_renders_mixed_meter_arrange_and_sub_step_pattern_focus() {
         project.time_signature = meter_4_4;
         project.bars = 6;
         project.root_midi = 60;
-        project
-            .mixer
-            .channels
-            .push(Channel::new(1, ChannelKind::Audio, "Lead"));
-        project
-            .mixer
-            .channels
-            .push(Channel::new(2, ChannelKind::Audio, "Bass"));
-        project.instruments.push(InstrumentInstance {
-            id: 1,
-            name: "Lead".into(),
-            rack: RackPatch::from_template(RackTemplate::Synth),
-            channel: 1,
-        });
-        project.instruments.push(InstrumentInstance {
-            id: 2,
-            name: "Bass".into(),
-            rack: RackPatch::from_template(RackTemplate::Synth),
-            channel: 2,
-        });
+        project.racks.push(Rack::voice(
+            1,
+            "Lead",
+            RackPatch::from_template(RackTemplate::Synth),
+        ));
+        project.racks.push(Rack::voice(
+            2,
+            "Bass",
+            RackPatch::from_template(RackTemplate::Synth),
+        ));
         project.nodes.push(Node::named(
             1,
             "IntroLead",
@@ -1773,8 +1731,8 @@ fn gpu_renders_bsp_workspace_presets_and_tile_snap_overlay() {
         let rack_tile = f_compose
             .decks
             .iter()
-            .find(|d| d.kind == DeckKind::Instrument)
-            .expect("Compose Instrument tile")
+            .find(|d| d.kind == DeckKind::Rack)
+            .expect("Compose Rack tile")
             .id;
         let rack_hdr = dl_base
             .hits()
@@ -1923,7 +1881,7 @@ fn gpu_renders_pattern_material_tree_transform_split_and_pinned_parent_child() {
             .layout()
             .tiles()
             .into_iter()
-            .find(|t| t.deck.kind == DeckKind::Instrument)
+            .find(|t| t.deck.kind == DeckKind::Rack)
             .map(|t| t.id)
         {
             app.apply_pointer_op(PointerOp::CloseTile(rack_tile))
@@ -2045,7 +2003,7 @@ fn gpu_renders_song_map_follow_sync_and_cross_tile_macro_assign_wire() {
             .layout()
             .tiles()
             .into_iter()
-            .find(|t| t.deck.kind == DeckKind::Instrument)
+            .find(|t| t.deck.kind == DeckKind::Rack)
             .expect("Rack tile")
             .id;
         app.apply_pointer_op(PointerOp::SplitTile {

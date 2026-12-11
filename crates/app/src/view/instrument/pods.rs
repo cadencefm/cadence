@@ -1,5 +1,5 @@
 //! Semantic control-pod grouping and Ableton/Polymer-style Quick Strip module cards
-//! for the Rack (`InstrumentDeckView`) and Insert Effect (`EffectDeckView`) decks.
+//! for the Sound Rack (`RackLensView`) and Insert Effect (`EffectDeckView`) lenses.
 use super::super::live_params::LiveParamCache;
 use super::{ControlView, ModuleVisualView, RackModulePillView};
 use crate::App;
@@ -46,13 +46,14 @@ pub struct RackQuickCableView {
     pub amount: f32,
 }
 
-/// Compact clickable channel Bus FX insert pill surfaced inline on the Rack `OUT` chain.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Compact clickable stereo FX chain pill surfaced inline on every Sound Rack `OUT` chain.
+#[derive(Clone, Debug, PartialEq)]
 pub struct RackInsertCardView {
     pub device_id: Id,
     pub name: String,
     pub kind_badge: &'static str,
     pub bypassed: bool,
+    pub gr_db: f32,
 }
 
 /// Determine which module in `zone` owns a `PanelPin` target (`Module` directly, or `Cable`
@@ -348,7 +349,7 @@ fn strip_redundant_module_prefix(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn build_quick_cards_and_out(
     app: &App,
-    inst_id: Id,
+    rack_id: Id,
     rack: &RackPatch,
     zone: &RackZone,
     modules: &[RackModulePillView],
@@ -359,7 +360,7 @@ pub(super) fn build_quick_cards_and_out(
     live_cache: &mut LiveParamCache,
 ) -> (Vec<RackQuickCardView>, Vec<ControlView>) {
     let find_ctrl = |target: InstrumentParam| -> Option<ControlView> {
-        let addr = ParamAddress::from_instrument(inst_id, target);
+        let addr = ParamAddress::from_voice(rack_id, target);
         controls.iter().find(|c| c.address == Some(addr)).cloned()
     };
 
@@ -419,9 +420,9 @@ pub(super) fn build_quick_cards_and_out(
         } else {
             Vec::new()
         };
-        let (eff_mod, _) = app.live_effective_module(inst_id, zone.id, m, query_time, live_cache);
+        let (eff_mod, _) = app.live_effective_module(rack_id, zone.id, m, query_time, live_cache);
         let visual = app.build_module_visual(
-            inst_id,
+            rack_id,
             rack,
             zone,
             Some(mid),
@@ -729,7 +730,14 @@ pub(super) fn build_focused_module_pods(
     let mut bus_out: Option<ControlView> = None;
 
     for ctrl in controls {
-        if ctrl.is_chain_item {
+        if ctrl.is_chain_item
+            || matches!(
+                ctrl.address,
+                Some(ParamAddress::Out { .. } | ParamAddress::Send { .. })
+            )
+            || matches!(ctrl.module, "SENDS" | "DUCK")
+            || (ctrl.module == "OUT" && ctrl.address.is_none())
+        {
             continue;
         }
         if ctrl.module == "ROUTING" && ctrl.label == "Output" {
@@ -801,7 +809,14 @@ pub(super) fn build_zone_pods(controls: &[ControlView]) -> Vec<ControlPodView> {
     let mut output_pod: Vec<ControlView> = Vec::new();
 
     for ctrl in controls {
-        if ctrl.is_chain_item {
+        if ctrl.is_chain_item
+            || matches!(
+                ctrl.address,
+                Some(ParamAddress::Out { .. } | ParamAddress::Send { .. })
+            )
+            || matches!(ctrl.module, "SENDS" | "DUCK")
+            || (ctrl.module == "OUT" && ctrl.address.is_none())
+        {
             continue;
         }
         if ctrl.module == "ROUTING" && ctrl.label == "Output" {

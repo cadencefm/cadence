@@ -232,18 +232,18 @@ fn resolve_focused_entity_hit_center(
         FocusedEntityAnchor::EffectControlRow(idx) => {
             find_rect(&|t| t == HitTarget::Effect(EffectHit::ControlRow(idx)))
         }
-        FocusedEntityAnchor::MixerSlot { channel, slot } => {
+        FocusedEntityAnchor::MixerSlot { rack, slot } => {
             let primary = match slot {
-                MixerSlot::Fader => find_rect(&|t| t == HitTarget::Mixer(MixerHit::Fader(channel))),
-                MixerSlot::Pan => find_rect(&|t| t == HitTarget::Mixer(MixerHit::Pan(channel))),
+                MixerSlot::Fader => find_rect(&|t| t == HitTarget::Mixer(MixerHit::Fader(rack))),
+                MixerSlot::Pan => find_rect(&|t| t == HitTarget::Mixer(MixerHit::Pan(rack))),
                 MixerSlot::Insert(_)
                 | MixerSlot::Send(_)
                 | MixerSlot::Output
                 | MixerSlot::Duck(_) => {
-                    find_rect(&|t| t == HitTarget::Mixer(MixerHit::DetailRow { channel, slot }))
+                    find_rect(&|t| t == HitTarget::Mixer(MixerHit::DetailRow { rack, slot }))
                 }
             };
-            primary.or_else(|| find_rect(&|t| t == HitTarget::Mixer(MixerHit::Strip(channel))))
+            primary.or_else(|| find_rect(&|t| t == HitTarget::Mixer(MixerHit::Strip(rack))))
         }
         FocusedEntityAnchor::SampleSliceOrToolbar {
             slice_index,

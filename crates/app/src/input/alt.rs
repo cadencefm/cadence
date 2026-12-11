@@ -47,20 +47,20 @@ impl App {
         Some(result)
     }
 
-    /// In the Mixer, mute acts on the selected channel until a lane is named.
-    fn mixer_channel_target(&self) -> bool {
+    /// In the Mixer, mute acts on the selected Rack until a lane is named.
+    fn mixer_rack_target(&self) -> bool {
         self.mixer_canvas_focused() && self.input.focused_lane.is_none()
     }
 
     fn toggle_focused_mute(&mut self) -> Result<Outcome> {
-        if self.mixer_channel_target() {
+        if self.mixer_rack_target() {
             ensure!(
-                self.strip(self.selected_channel).is_some(),
-                "Select a channel"
+                self.out_strip(self.selected_rack).is_some(),
+                "Select a Rack"
             );
-            return self.apply(Action::SetChannelMuted {
-                channel: self.selected_channel,
-                muted: !self.doc.flags().channel_muted(self.selected_channel),
+            return self.apply(Action::SetRackMuted {
+                rack: self.selected_rack,
+                muted: !self.doc.flags().rack_muted(self.selected_rack),
             });
         }
         let lane = self.focused_lane().context("Name a lane to mute")?;
@@ -70,14 +70,14 @@ impl App {
     }
 
     fn toggle_focused_solo(&mut self) -> Result<Outcome> {
-        if self.mixer_channel_target() {
+        if self.mixer_rack_target() {
             ensure!(
-                self.strip(self.selected_channel).is_some(),
-                "Select a channel"
+                self.out_strip(self.selected_rack).is_some(),
+                "Select a Rack"
             );
-            return self.apply(Action::SetChannelSolo {
-                channel: self.selected_channel,
-                solo: !self.doc.flags().channel_solo(self.selected_channel),
+            return self.apply(Action::SetRackSolo {
+                rack: self.selected_rack,
+                solo: !self.doc.flags().rack_solo(self.selected_rack),
             });
         }
         let lane = self.focused_lane().context("Name a lane to solo")?;

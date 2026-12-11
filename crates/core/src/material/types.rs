@@ -1,9 +1,7 @@
 //! Core retained-material domain types, constants, and entity lookups.
 
 use super::{BarMap, LiveTiming, MacroControl};
-use crate::mixer::{
-    Channel, ChannelRef, ChannelSend, ChannelStrip, Duck, EffectDevice, EffectKind, MasterChannel,
-};
+use crate::mixer::{Duck, EffectDevice, EffectKind, OutStrip, Rack, RackRef, RackRole, RackSend};
 use crate::music::{EndRule, NoteEvent, StepChange, TimeSignature};
 use crate::params::{
     AddressClass, ConductorSlotParam, NodeParam, ParamAddress, ValueMode, VoiceSlotParam,
@@ -19,7 +17,6 @@ pub const VERSION: u32 = 2;
 pub const MAX_BARS: usize = 2048;
 pub const MAX_NODES: usize = 4096;
 pub const MAX_LITERAL_STEPS: usize = 1024;
-pub const MAX_INSTRUMENTS: usize = 16;
 pub const MAX_LANES: usize = 32;
 pub const MAX_LANE_LAUNCHABLES: usize = 32;
 pub const MAX_LAUNCHABLES: usize = 512;
@@ -69,13 +66,15 @@ pub struct Project {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub feel: Option<f32>,
     pub nodes: Vec<Node>,
-    pub instruments: Vec<InstrumentInstance>,
+    /// All user Sound Racks (`Voice`, `Bus`, `Return`).
+    pub racks: Vec<Rack>,
+    /// Singular terminal `Master` Sound Rack (always present, undeletable).
+    pub master: Rack,
     pub lanes: Vec<Lane>,
     /// The sections the song is built from, each defined once.
     pub sections: Vec<Section>,
     /// Where each section is placed on the song. Instances do not overlap.
     pub instances: Vec<SectionInstance>,
-    pub mixer: MixerGraph,
     pub ducks: Vec<Duck>,
     pub modulations: Vec<Modulation>,
     /// Assignable Project Macros 1–8 (`index` in `0..8`), omitted when empty.
@@ -86,31 +85,6 @@ pub struct Project {
     pub timing: LiveTiming,
     /// What song playback does at the end: loop, stop or continue.
     pub end: EndRule,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct MixerGraph {
-    pub master: MasterChannel,
-    pub channels: Vec<Channel>,
-}
-
-impl MixerGraph {
-    /// Iterate over every insert effect device across all channels and Master.
-    pub fn all_inserts(&self) -> impl Iterator<Item = &EffectDevice> {
-        self.channels
-            .iter()
-            .flat_map(|c| c.inserts.iter())
-            .chain(self.master.inserts.iter())
-    }
-
-    /// Mutably iterate over every insert effect device across all channels and Master.
-    pub fn all_inserts_mut(&mut self) -> impl Iterator<Item = &mut EffectDevice> {
-        self.channels
-            .iter_mut()
-            .flat_map(|c| c.inserts.iter_mut())
-            .chain(self.master.inserts.iter_mut())
-    }
 }
 
 /// One addressable musical node in the shared material graph: a source (`Notes`, `Rhythm`,
@@ -314,15 +288,6 @@ impl NodeValue {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct InstrumentInstance {
-    pub id: Id,
-    pub name: String,
-    pub rack: RackPatch,
-    pub channel: Id,
-}
-
 crate::define_choice_enum! {
     /// The clock a placement or launch slot reads its node on.
     #[derive(Default)]
@@ -518,14 +483,14 @@ pub struct Placement {
     pub exceptions: Vec<StepChange>,
 }
 
-/// One voice line in the arrangement: names its instrument, carries voice context slots,
+/// One voice line in the arrangement: names its target Voice Rack, carries voice context slots,
 /// launchable nodes, and song-sheet placements.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Lane {
     pub id: Id,
     pub name: String,
-    pub instrument: Id,
+    pub rack: Id,
     #[serde(default, skip_serializing_if = "VoiceSlots::is_empty")]
     pub voice: VoiceSlots,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -759,7 +724,7 @@ pub struct EventOrigin {
     pub lane: Id,
     pub placement: Id,
     pub node: Id,
-    pub instrument: Id,
+    pub rack: Id,
     pub pattern_time: i64,
     pub local_exception: bool,
 }
@@ -782,7 +747,7 @@ pub struct PlacementSample {
     pub lane: Id,
     pub placement: Id,
     pub node: Id,
-    pub instrument: Id,
+    pub rack: Id,
     pub song_step: u32,
     pub pattern_time: i64,
     pub events: Vec<NoteEvent>,
@@ -850,88 +815,90 @@ pub enum Edit {
         node: Id,
         bypassed: bool,
     },
-    CreateInstrument {
-        instrument: InstrumentInstance,
+    CreateRack {
+        rack: Rack,
     },
-    UpdateInstrumentMeta {
+    UpdateRackMeta {
         id: Id,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        channel: Option<Id>,
+        output: Option<RackRef>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sends: Option<Vec<RackSend>>,
     },
-    UpdateRackPatch {
+    UpdateRackVoice {
         id: Id,
-        rack: RackPatch,
+        voice: RackPatch,
     },
     AddRackZone {
-        instrument: Id,
+        rack: Id,
         zone: RackZone,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         index: Option<usize>,
     },
     RemoveRackZone {
-        instrument: Id,
+        rack: Id,
         zone: u16,
     },
     ReorderRackZone {
-        instrument: Id,
+        rack: Id,
         zone: u16,
         target_index: usize,
     },
     AddRackModule {
-        instrument: Id,
+        rack: Id,
         zone: u16,
         module: RackModule,
     },
     RemoveRackModule {
-        instrument: Id,
+        rack: Id,
         zone: u16,
         module: u16,
     },
     RenameRackModule {
-        instrument: Id,
+        rack: Id,
         zone: u16,
         module: u16,
         name: String,
     },
     SetRackModuleBypass {
-        instrument: Id,
+        rack: Id,
         zone: u16,
         module: u16,
         bypassed: bool,
     },
     SetRackZoneMuted {
-        instrument: Id,
+        rack: Id,
         zone: u16,
         muted: bool,
     },
     SetRackZoneSolo {
-        instrument: Id,
+        rack: Id,
         zone: u16,
         solo: bool,
     },
     ConnectCable {
-        instrument: Id,
+        rack: Id,
         zone: u16,
         cable: PatchCable,
     },
     DisconnectCable {
-        instrument: Id,
+        rack: Id,
         zone: u16,
         cable: u16,
     },
     PinPanelControl {
-        instrument: Id,
+        rack: Id,
         pin: PanelPin,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         index: Option<usize>,
     },
     UnpinPanelControl {
-        instrument: Id,
+        rack: Id,
         index: usize,
     },
-    RemoveInstrument {
+    RemoveRack {
         id: Id,
     },
     PutLane {
@@ -991,23 +958,8 @@ pub enum Edit {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         value: Option<f32>,
     },
-    CreateChannel {
-        channel: Channel,
-    },
-    UpdateChannelMeta {
-        id: Id,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        name: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        output: Option<ChannelRef>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        sends: Option<Vec<ChannelSend>>,
-    },
-    RemoveChannel {
-        id: Id,
-    },
     AddEffect {
-        channel: ChannelRef,
+        rack: RackRef,
         device: EffectDevice,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         index: Option<usize>,
@@ -1017,7 +969,7 @@ pub enum Edit {
     },
     MoveEffect {
         device: Id,
-        target_channel: ChannelRef,
+        target_rack: RackRef,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         target_slot: Option<usize>,
     },
@@ -1586,11 +1538,11 @@ impl NodeBody {
 }
 
 impl Lane {
-    pub fn new(id: Id, name: impl Into<String>, instrument: Id) -> Self {
+    pub fn new(id: Id, name: impl Into<String>, rack: Id) -> Self {
         Self {
             id,
             name: name.into(),
-            instrument,
+            rack,
             voice: VoiceSlots::default(),
             launch: Vec::new(),
             placements: Vec::new(),
@@ -1726,12 +1678,50 @@ impl Project {
         self.nodes.iter_mut().find(|x| x.id == id)
     }
 
-    pub fn instrument(&self, id: Id) -> Option<&InstrumentInstance> {
-        self.instruments.iter().find(|x| x.id == id)
+    pub fn rack(&self, id: Id) -> Option<&Rack> {
+        self.racks.iter().find(|r| r.id == id)
     }
 
-    pub fn instrument_mut(&mut self, id: Id) -> Option<&mut InstrumentInstance> {
-        self.instruments.iter_mut().find(|x| x.id == id)
+    pub fn rack_mut(&mut self, id: Id) -> Option<&mut Rack> {
+        self.racks.iter_mut().find(|r| r.id == id)
+    }
+
+    pub fn rack_ref(&self, rack: RackRef) -> Option<&Rack> {
+        match rack {
+            RackRef::Master => Some(&self.master),
+            RackRef::Rack(id) => self.rack(id),
+        }
+    }
+
+    pub fn rack_ref_mut(&mut self, rack: RackRef) -> Option<&mut Rack> {
+        match rack {
+            RackRef::Master => Some(&mut self.master),
+            RackRef::Rack(id) => self.rack_mut(id),
+        }
+    }
+
+    pub fn voice_racks(&self) -> impl Iterator<Item = &Rack> {
+        self.racks.iter().filter(|r| r.role == RackRole::Voice)
+    }
+
+    pub fn voice_racks_mut(&mut self) -> impl Iterator<Item = &mut Rack> {
+        self.racks.iter_mut().filter(|r| r.role == RackRole::Voice)
+    }
+
+    pub fn voice_rack(&self, id: Id) -> Option<&Rack> {
+        self.rack(id).filter(|r| r.role == RackRole::Voice)
+    }
+
+    pub fn voice_rack_mut(&mut self, id: Id) -> Option<&mut Rack> {
+        self.rack_mut(id).filter(|r| r.role == RackRole::Voice)
+    }
+
+    pub fn voice_patch(&self, id: Id) -> Option<&crate::rack::RackPatch> {
+        self.voice_rack(id).and_then(|r| r.voice.as_ref())
+    }
+
+    pub fn voice_rack_count(&self) -> usize {
+        self.racks.iter().filter(|r| r.is_voice()).count()
     }
 
     pub fn lane(&self, id: Id) -> Option<&Lane> {
@@ -1833,87 +1823,78 @@ impl Project {
             .map(|(_, length, exceptions)| (length, exceptions))
     }
 
-    pub fn channel(&self, id: Id) -> Option<&Channel> {
-        self.mixer.channels.iter().find(|x| x.id == id)
+    /// Resolve the terminal [`OutStrip`] for any [`RackRef`] (`Master` or user `Rack`).
+    pub fn rack_out(&self, rack: RackRef) -> Option<&OutStrip> {
+        self.rack_ref(rack).map(|r| &r.out)
     }
 
-    pub fn channel_mut(&mut self, id: Id) -> Option<&mut Channel> {
-        self.mixer.channels.iter_mut().find(|x| x.id == id)
+    /// Mutably resolve the terminal [`OutStrip`] for any [`RackRef`].
+    pub fn rack_out_mut(&mut self, rack: RackRef) -> Option<&mut OutStrip> {
+        self.rack_ref_mut(rack).map(|r| &mut r.out)
     }
 
-    /// Resolve a [`ChannelStrip`] for either [`ChannelRef::Master`] or [`ChannelRef::Channel`].
-    pub fn channel_strip(&self, channel: ChannelRef) -> Option<&ChannelStrip> {
-        match channel {
-            ChannelRef::Master => Some(&self.mixer.master.strip),
-            ChannelRef::Channel(id) => self.channel(id).map(|c| &c.strip),
-        }
+    /// Resolve the stereo effect chain slice for any [`RackRef`].
+    pub fn rack_chain(&self, rack: RackRef) -> Option<&[EffectDevice]> {
+        self.rack_ref(rack).map(|r| r.chain.as_slice())
     }
 
-    /// Mutably resolve a [`ChannelStrip`] for either [`ChannelRef::Master`] or [`ChannelRef::Channel`].
-    pub fn channel_strip_mut(&mut self, channel: ChannelRef) -> Option<&mut ChannelStrip> {
-        match channel {
-            ChannelRef::Master => Some(&mut self.mixer.master.strip),
-            ChannelRef::Channel(id) => self.channel_mut(id).map(|c| &mut c.strip),
-        }
+    /// Mutably resolve the stereo effect chain `Vec` for any [`RackRef`].
+    pub fn rack_chain_mut(&mut self, rack: RackRef) -> Option<&mut Vec<EffectDevice>> {
+        self.rack_ref_mut(rack).map(|r| &mut r.chain)
     }
 
-    /// Resolve the insert effect chain slice for either [`ChannelRef::Master`] or [`ChannelRef::Channel`].
-    pub fn channel_inserts(&self, channel: ChannelRef) -> Option<&[EffectDevice]> {
-        match channel {
-            ChannelRef::Master => Some(self.mixer.master.inserts.as_slice()),
-            ChannelRef::Channel(id) => self.channel(id).map(|c| c.inserts.as_slice()),
-        }
+    /// Resolve the human-readable display name for `rack` (`"Master"` or the Rack's authored name).
+    pub fn rack_name(&self, rack: RackRef) -> Option<&str> {
+        self.rack_ref(rack).map(|r| r.name.as_str())
     }
 
-    /// Mutably resolve the insert effect chain `Vec` for either [`ChannelRef::Master`] or [`ChannelRef::Channel`].
-    pub fn channel_inserts_mut(&mut self, channel: ChannelRef) -> Option<&mut Vec<EffectDevice>> {
-        match channel {
-            ChannelRef::Master => Some(&mut self.mixer.master.inserts),
-            ChannelRef::Channel(id) => self.channel_mut(id).map(|c| &mut c.inserts),
-        }
-    }
-
-    /// Resolve the human-readable display name for `channel` (`"Master"` or the channel's authored name).
-    pub fn channel_name(&self, channel: ChannelRef) -> Option<&str> {
-        match channel {
-            ChannelRef::Master => Some("Master"),
-            ChannelRef::Channel(id) => self.channel(id).map(|c| c.name.as_str()),
-        }
-    }
-
-    /// Iterate over every mixer insert effect device across all channels and Master.
-    pub fn all_inserts(&self) -> impl Iterator<Item = &EffectDevice> {
-        self.mixer.all_inserts()
-    }
-
-    /// Mutably iterate over every mixer insert effect device across all channels and Master.
-    pub fn all_inserts_mut(&mut self) -> impl Iterator<Item = &mut EffectDevice> {
-        self.mixer.all_inserts_mut()
-    }
-
-    pub fn device(&self, id: Id) -> Option<(ChannelRef, &EffectDevice)> {
-        self.mixer
-            .channels
+    /// Iterate over every rack-chain effect device across all user Racks and Master.
+    pub fn all_effects(&self) -> impl Iterator<Item = &EffectDevice> {
+        self.racks
             .iter()
-            .find_map(|channel| {
-                channel
-                    .inserts
+            .flat_map(|r| r.chain.iter())
+            .chain(self.master.chain.iter())
+    }
+
+    /// Iterate over every rack-chain effect device paired with its owning [`RackRef`].
+    pub fn all_effects_with_owner(&self) -> impl Iterator<Item = (RackRef, &EffectDevice)> {
+        self.racks
+            .iter()
+            .flat_map(|r| {
+                let owner = RackRef::Rack(r.id);
+                r.chain.iter().map(move |d| (owner, d))
+            })
+            .chain(self.master.chain.iter().map(|d| (RackRef::Master, d)))
+    }
+
+    /// Mutably iterate over every rack-chain effect device across all user Racks and Master.
+    pub fn all_effects_mut(&mut self) -> impl Iterator<Item = &mut EffectDevice> {
+        self.racks
+            .iter_mut()
+            .flat_map(|r| r.chain.iter_mut())
+            .chain(self.master.chain.iter_mut())
+    }
+
+    pub fn device(&self, id: Id) -> Option<(RackRef, &EffectDevice)> {
+        self.racks
+            .iter()
+            .find_map(|rack| {
+                rack.chain
                     .iter()
                     .find(|d| d.id == id)
-                    .map(|d| (ChannelRef::Channel(channel.id), d))
+                    .map(|d| (RackRef::Rack(rack.id), d))
             })
             .or_else(|| {
-                self.mixer
-                    .master
-                    .inserts
+                self.master
+                    .chain
                     .iter()
                     .find(|d| d.id == id)
-                    .map(|d| (ChannelRef::Master, d))
+                    .map(|d| (RackRef::Master, d))
             })
     }
 
     pub fn device_mut(&mut self, id: Id) -> Option<&mut EffectDevice> {
-        self.all_inserts_mut().find(|d| d.id == id)
+        self.all_effects_mut().find(|d| d.id == id)
     }
 
     pub fn macro_control(&self, index: u8) -> Option<&MacroControl> {
@@ -1947,7 +1928,7 @@ impl Project {
         self.nodes
             .iter()
             .map(|x| x.id)
-            .chain(self.instruments.iter().map(|x| x.id))
+            .chain(self.racks.iter().map(|x| x.id))
             .chain(self.lanes.iter().map(|x| x.id))
             .chain(
                 self.lanes
@@ -1966,8 +1947,7 @@ impl Project {
                     .iter()
                     .flat_map(|i| i.overrides.iter().map(Item::id)),
             )
-            .chain(self.mixer.channels.iter().map(|x| x.id))
-            .chain(self.all_inserts().map(|x| x.id))
+            .chain(self.all_effects().map(|x| x.id))
             .chain(self.ducks.iter().map(|x| x.id))
             .chain(self.modulations.iter().map(|x| x.id))
             .max()

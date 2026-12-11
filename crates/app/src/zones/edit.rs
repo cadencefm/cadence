@@ -54,9 +54,9 @@ impl App {
     /// Open inline command entry (`Enter`) — or Sample Browser on `SamplePath` — for a Rack zone control.
     pub(crate) fn open_zone_control(&mut self, id: Id, field: ZoneControl) -> Result<Outcome> {
         if field == ZoneControl::SamplePath {
-            if let Some((zone_id, mod_id)) = self.instrument(id).and_then(|i| {
-                let idx = i.rack.clamp_zone_index(self.rack_ui.zone_cursor);
-                let z = i.rack.zones.get(idx)?;
+            if let Some((zone_id, mod_id)) = self.voice_patch(id).and_then(|patch| {
+                let idx = patch.clamp_zone_index(self.rack_ui.zone_cursor);
+                let z = patch.zones.get(idx)?;
                 let mid = z
                     .modules
                     .iter()
@@ -65,7 +65,7 @@ impl App {
                 Some((z.id, mid))
             }) {
                 return self.begin_sample_browser(browser::BrowserTarget::AssignModule {
-                    instrument: id,
+                    rack: id,
                     zone_id,
                     module_id: mod_id,
                 });
@@ -86,7 +86,7 @@ impl App {
         raw: &str,
     ) -> Result<(ParsedZoneField, String)> {
         let trimmed = raw.trim();
-        ensure!(self.instrument(id).is_some(), "Instrument missing");
+        ensure!(self.voice_rack(id).is_some(), "Sound Rack missing");
         match field {
             ZoneControl::Name => {
                 let clean = crate::drafts::form::validate_printable_name("Zone", trimmed, 32)?;
@@ -181,7 +181,7 @@ impl App {
             }
         };
         zone.validate()?;
-        self.commit(vec![Edit::UpdateRackPatch { id, rack }], label)
+        self.commit(vec![Edit::UpdateRackVoice { id, voice: rack }], label)
     }
 
     /// Nudge a focused Rack structural zone control (fine or coarse, with undo coalescing).
@@ -265,10 +265,10 @@ impl App {
             }
         };
         self.commit_coalesced(
-            vec![Edit::UpdateRackPatch { id, rack }],
+            vec![Edit::UpdateRackVoice { id, voice: rack }],
             label,
             document::CoalesceKey::Zone {
-                instrument: id,
+                rack: id,
                 zone_idx: idx,
                 field,
             },
@@ -279,9 +279,9 @@ impl App {
     /// Audition the currently focused Rack zone at its root MIDI note.
     pub(crate) fn audition_focused_zone(&mut self, id: Id) -> Result<Outcome> {
         let Some((zone_name, midi, zone_id, samplers, has_synth)) =
-            self.instrument(id).and_then(|inst| {
-                let idx = inst.rack.clamp_zone_index(self.rack_ui.zone_cursor);
-                let z = inst.rack.zones.get(idx)?;
+            self.voice_patch(id).and_then(|patch| {
+                let idx = patch.clamp_zone_index(self.rack_ui.zone_cursor);
+                let z = patch.zones.get(idx)?;
                 let midi = z.root_midi.clamp(z.low_midi, z.high_midi);
                 let samplers: Vec<u16> = z
                     .modules
@@ -315,6 +315,6 @@ impl App {
             .and_then(|pb| pb.selected_item())
             .map(|item| item.id.clone());
         let label = format!("zone {zone_name} ({})", format_midi_note(midi));
-        self.toggle_instrument_preview(id, Some(zone_id), preset_id, midi, 0.85, label)
+        self.toggle_rack_voice_preview(id, Some(zone_id), preset_id, midi, 0.85, label)
     }
 }

@@ -99,21 +99,21 @@ pub mod drum_midi {
     }
 }
 
-/// Collision-free `SampleBank` lookup key for a `Rack` zone's `Sampler` module.
+/// Collision-free `SampleBank` lookup key for a Voice Rack zone's `Sampler` module.
 ///
-/// Preserves the full 64-bit instrument ID alongside 16-bit `zone_id` and `module_id`
+/// Preserves the full 64-bit rack ID alongside 16-bit `zone_id` and `module_id`
 /// with zero bit truncation.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ModuleSampleKey {
-    pub inst_id: u64,
+    pub rack_id: u64,
     pub zone_id: u16,
     pub module_id: u16,
 }
 
 #[inline]
-pub const fn module_sample_key(inst_id: u64, zone_id: u16, module_id: u16) -> ModuleSampleKey {
+pub const fn module_sample_key(rack_id: u64, zone_id: u16, module_id: u16) -> ModuleSampleKey {
     ModuleSampleKey {
-        inst_id,
+        rack_id,
         zone_id,
         module_id,
     }

@@ -9,15 +9,15 @@ use super::{
 };
 use crate::filter_patterns::{CompiledFilterPattern, MAX_FILTER_ENV_STEPS};
 use crate::mixer::{
-    ChannelParam, ChannelRef, CompiledMixerTarget, EffectKind, Mixer, MixerAutomation,
-    MixerBreakpoint, MixerParamTarget,
+    CompiledMixerTarget, EffectKind, MixerAutomation, MixerBreakpoint, MixerParamTarget,
+    MixerState, OutParam, Rack, RackRef, RackSend,
 };
 use crate::music::{self, EndRule, NoteEvent, StepCondition, TimeSignature};
 use crate::params::{
     resolve_control_for_rack, AddressClass, ControlResolveError, InstrumentParam, ParamAddress,
     ValueMode,
 };
-use crate::score::{ModLane, ParamLock, ScoreEvent, ScoreInstrument, ScoreWindow};
+use crate::score::{ModLane, ParamLock, ScoreEvent, ScoreRack, ScoreWindow};
 use anyhow::{ensure, Context, Result};
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -42,8 +42,8 @@ pub struct ControlWarning {
     pub node_id: Option<Id>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub node_name: Option<String>,
-    pub instrument_id: Id,
-    pub instrument_name: String,
+    pub rack_id: Id,
+    pub rack_name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
     #[serde(flatten)]
@@ -200,11 +200,11 @@ impl Project {
         &self,
         flags: &LiveFlags,
         filter_grooves: Arc<[CompiledFilterPattern]>,
-    ) -> Mixer {
+    ) -> MixerState {
         let mut pruned = flags.clone();
         self.prune_flags(&mut pruned);
         let mut filter_env_triggers = Vec::new();
-        for dev in self.all_inserts() {
+        for dev in self.all_effects() {
             if let EffectKind::Filter(patch) = dev.kind {
                 if let Some(node_id) = patch.env_node_id {
                     if let Some(compiled) = self.compile_filter_node(node_id) {
@@ -213,9 +213,7 @@ impl Project {
                 }
             }
         }
-        Mixer {
-            master: self.mixer.master.clone(),
-            channels: self.mixer.channels.clone(),
+        MixerState {
             automations: Vec::new(),
             ducks: self.ducks.clone(),
             flags: pruned,
@@ -225,12 +223,15 @@ impl Project {
     }
 
     /// Check all reachable non-bypassed `TransformOp::Control` transforms against their lane
-    /// instruments, reporting structured unresolved, ambiguous, duplicate-target, or over-limit
+    /// Voice Racks, reporting structured unresolved, ambiguous, duplicate-target, or over-limit
     /// diagnostics.
     pub fn check_control_warnings(&self) -> Vec<ControlWarning> {
         let mut warnings = Vec::new();
         for lane in &self.lanes {
-            let Some(instrument) = self.instrument(lane.instrument) else {
+            let Some(rack) = self.voice_rack(lane.rack) else {
+                continue;
+            };
+            let Some(voice) = rack.voice.as_ref() else {
                 continue;
             };
             let mut roots: Vec<Id> = lane
@@ -270,7 +271,7 @@ impl Project {
                                 continue;
                             }
                             if let TransformOp::Control { target } = op {
-                                match resolve_control_for_rack(target, &instrument.rack) {
+                                match resolve_control_for_rack(target, voice) {
                                     Ok(param) => {
                                         if resolved_targets.contains(&param) {
                                             let resolved = param.short_label();
@@ -287,8 +288,8 @@ impl Project {
                                                     lane_name: lane.name.clone(),
                                                     node_id: Some(node.id),
                                                     node_name: Some(node.display_name()),
-                                                    instrument_id: instrument.id,
-                                                    instrument_name: instrument.name.clone(),
+                                                    rack_id: rack.id,
+                                                    rack_name: rack.name.clone(),
                                                     target: Some(target.clone()),
                                                     kind: ControlWarningKind::DuplicateTarget {
                                                         resolved: resolved.to_string(),
@@ -310,8 +311,8 @@ impl Project {
                                                         lane_name: lane.name.clone(),
                                                         node_id: Some(node.id),
                                                         node_name: Some(node.display_name()),
-                                                        instrument_id: instrument.id,
-                                                        instrument_name: instrument.name.clone(),
+                                                        rack_id: rack.id,
+                                                        rack_name: rack.name.clone(),
                                                         target: Some(target.clone()),
                                                         kind: ControlWarningKind::ExceedsMaxLinks {
                                                             limit: MAX_LINKS,
@@ -328,7 +329,7 @@ impl Project {
                                             lane.name,
                                             node.display_name(),
                                             target,
-                                            instrument.name
+                                            rack.name
                                         );
                                         push_unique_warning(
                                             &mut warnings,
@@ -337,8 +338,8 @@ impl Project {
                                                 lane_name: lane.name.clone(),
                                                 node_id: Some(node.id),
                                                 node_name: Some(node.display_name()),
-                                                instrument_id: instrument.id,
-                                                instrument_name: instrument.name.clone(),
+                                                rack_id: rack.id,
+                                                rack_name: rack.name.clone(),
                                                 target: Some(target.clone()),
                                                 kind: ControlWarningKind::Unresolved,
                                                 message,
@@ -351,7 +352,7 @@ impl Project {
                                             lane.name,
                                             node.display_name(),
                                             target,
-                                            instrument.name,
+                                            rack.name,
                                             matches.join(", ")
                                         );
                                         push_unique_warning(
@@ -361,8 +362,8 @@ impl Project {
                                                 lane_name: lane.name.clone(),
                                                 node_id: Some(node.id),
                                                 node_name: Some(node.display_name()),
-                                                instrument_id: instrument.id,
-                                                instrument_name: instrument.name.clone(),
+                                                rack_id: rack.id,
+                                                rack_name: rack.name.clone(),
                                                 target: Some(target.clone()),
                                                 kind: ControlWarningKind::Ambiguous { matches },
                                                 message,
@@ -477,7 +478,7 @@ impl Project {
                                 at: song_step as usize,
                                 offset: event.offset,
                                 ctx: event.ctx,
-                                instrument: lane.instrument,
+                                rack: lane.rack,
                                 event: event.event,
                                 controls: event.controls,
                                 origin: EventOrigin {
@@ -485,7 +486,7 @@ impl Project {
                                     lane: lane.id,
                                     placement: place.id,
                                     node: place.node,
-                                    instrument: lane.instrument,
+                                    rack: lane.rack,
                                     pattern_time: event.pattern_time,
                                     local_exception: event.local_exception,
                                 },
@@ -510,10 +511,9 @@ impl Project {
         live_values: &[(ParamAddress, f32)],
         filter_grooves: Arc<[CompiledFilterPattern]>,
     ) -> Result<ScoreBuilder> {
-        let mut mixer = self.performance_mixer_with_grooves(flags, filter_grooves);
+        let mixer = self.performance_mixer_with_grooves(flags, filter_grooves);
         let mut mod_lanes = Vec::new();
-        let instruments =
-            build_score_instruments(self, &mut mixer, &mut mod_lanes, length, live_values)?;
+        let (racks, master) = build_score_racks(self, &mut mod_lanes, length, live_values)?;
         Ok(ScoreBuilder {
             title: self.title.clone(),
             bpm: self.bpm,
@@ -523,7 +523,8 @@ impl Project {
             bars,
             end_rule: self.end,
             live_window: None,
-            instruments,
+            racks,
+            master,
             mixer,
             buckets: vec![Vec::new(); length],
             step_bpm: vec![self.bpm; length],
@@ -558,17 +559,17 @@ impl Project {
         let length = base.step_ranges.len().max(1);
         let mut mixer = self.performance_mixer_with_grooves(flags, filter_grooves);
         let mut mod_lanes = Vec::new();
-        let instruments = build_score_instruments(self, &mut mixer, &mut mod_lanes, length, &[])?;
+        let (mut racks, master) = build_score_racks(self, &mut mod_lanes, length, &[])?;
         write_sound_automation_into(
             self,
-            &instruments,
+            &mut racks,
             &mut mixer,
             &mut mod_lanes,
             length,
             &[],
             |at| (self, Some(at as u64), &[]),
         )?;
-        let mut next = base.with_sound_updates(self.bpm, instruments, mixer);
+        let mut next = base.with_sound_updates(self.bpm, racks, master, mixer);
         next.mod_lanes = mod_lanes;
         Ok(next)
     }
@@ -948,10 +949,11 @@ pub(super) struct ScoreBuilder {
     bars: usize,
     end_rule: EndRule,
     pub(super) live_window: Option<crate::score::LiveWindow>,
-    instruments: Vec<ScoreInstrument>,
-    mixer: Mixer,
+    racks: Vec<ScoreRack>,
+    master: Rack,
+    mixer: MixerState,
     /// Per-step events with the order of the lane that wrote each one, so events that reach
-    /// one instrument at the same instant arrive in lane order.
+    /// one Voice Rack at the same instant arrive in lane order.
     buckets: Vec<Vec<(usize, ScoreEvent)>>,
     pub(super) step_bpm: Vec<f64>,
     locks: Vec<ParamLock>,
@@ -968,33 +970,33 @@ pub(super) struct EventWrite<'a> {
     pub(super) offset: f32,
     /// The context the event sounds in; its key turns the event's pitch into a MIDI note.
     pub(super) ctx: EvalContext<'a>,
-    pub(super) instrument: Id,
+    pub(super) rack: Id,
     pub(super) event: NoteEvent,
     pub(super) controls: Vec<(String, f32)>,
     pub(super) origin: EventOrigin,
 }
 
 impl ScoreBuilder {
-    pub(super) fn instrument_index(&self, instrument: Id) -> Option<usize> {
-        self.instruments.iter().position(|i| i.id == instrument)
+    pub(super) fn rack_index(&self, rack: Id) -> Option<usize> {
+        self.racks.iter().position(|r| r.rack.id == rack)
     }
 
     /// Writes one interpreted sub-step event at timeline slot `at` with fractional
-    /// `offset ∈ [0.0, 1.0)`. Every lane naming an instrument writes to it in lane order.
+    /// `offset ∈ [0.0, 1.0)`. Every lane naming a Voice Rack writes to it in lane order.
     pub(super) fn write_event(&mut self, song: &Project, write: EventWrite<'_>) -> Result<()> {
         let EventWrite {
             at,
             offset,
             ctx,
-            instrument,
+            rack,
             mut event,
             controls,
             origin,
         } = write;
         let index = self
-            .instrument_index(instrument)
-            .context("Lane instrument is missing from the score")?;
-        let inst_idx = index as u8;
+            .rack_index(rack)
+            .context("Lane voice rack is missing from the score")?;
+        let rack_idx = index as u8;
         let lane_order = song
             .lanes
             .iter()
@@ -1009,27 +1011,30 @@ impl ScoreBuilder {
             format!("Resolved node {} at step {}", origin.node, origin.song_step)
         })?;
 
-        // Resolve per-note `TransformOp::Control` locks against this instrument's Rack,
+        // Resolve per-note `TransformOp::Control` locks against this Voice Rack's patch,
         // keeping at most `MAX_LINKS` unique targets and cleanly ignoring unresolved/ambiguous names.
         let lock_start = self.locks.len() as u32;
         if !controls.is_empty() {
-            let rack = &self.instruments[index].rack;
-            let mut resolved_locks: Vec<ParamLock> =
-                Vec::with_capacity(controls.len().min(MAX_LINKS));
-            for (name, val) in controls {
-                if let Ok(target) = resolve_control_for_rack(&name, rack) {
-                    let clamped = val.clamp(0.0, 1.0);
-                    if let Some(existing) = resolved_locks.iter_mut().find(|l| l.target == target) {
-                        existing.value = clamped;
-                    } else if resolved_locks.len() < MAX_LINKS {
-                        resolved_locks.push(ParamLock {
-                            target,
-                            value: clamped,
-                        });
+            if let Some(voice) = &self.racks[index].rack.voice {
+                let mut resolved_locks: Vec<ParamLock> =
+                    Vec::with_capacity(controls.len().min(MAX_LINKS));
+                for (name, val) in controls {
+                    if let Ok(target) = resolve_control_for_rack(&name, voice) {
+                        let clamped = val.clamp(0.0, 1.0);
+                        if let Some(existing) =
+                            resolved_locks.iter_mut().find(|l| l.target == target)
+                        {
+                            existing.value = clamped;
+                        } else if resolved_locks.len() < MAX_LINKS {
+                            resolved_locks.push(ParamLock {
+                                target,
+                                value: clamped,
+                            });
+                        }
                     }
                 }
+                self.locks.extend(resolved_locks);
             }
-            self.locks.extend(resolved_locks);
         }
         let lock_len = (self.locks.len() as u32 - lock_start) as u16;
 
@@ -1044,7 +1049,7 @@ impl ScoreBuilder {
             };
         }
         let score_event = ScoreEvent {
-            inst_idx,
+            rack_idx,
             lane_id: (origin.lane != 0).then_some(origin.lane),
             offset: clamped_offset,
             midi,
@@ -1056,7 +1061,7 @@ impl ScoreBuilder {
             lock_len,
         };
         self.buckets[at].push((lane_order, score_event));
-        self.required.insert(instrument);
+        self.required.insert(rack);
         self.provenance.push(origin);
         Ok(())
     }
@@ -1064,7 +1069,7 @@ impl ScoreBuilder {
     /// Compile every time-varying Sound `ParamAddress` (modulations, section/instance values,
     /// dynamic macro fan-outs, and live values) across all slots `0..self.length` using the
     /// unified precedence: `live value -> direct modulation -> section value -> macro -> constant`.
-    /// Direct modulations targeting channel gain compile to multiplicative `ChannelGainScale`.
+    /// Direct modulations targeting Out gain compile to multiplicative `OutGainScale`.
     pub(super) fn write_sound_automation<'a>(
         &mut self,
         statics: &'a Project,
@@ -1073,7 +1078,7 @@ impl ScoreBuilder {
     ) -> Result<()> {
         write_sound_automation_into(
             statics,
-            &self.instruments,
+            &mut self.racks,
             &mut self.mixer,
             &mut self.mod_lanes,
             self.length,
@@ -1089,7 +1094,7 @@ impl ScoreBuilder {
             bucket.sort_by(|(lane_a, a), (lane_b, b)| {
                 a.offset
                     .total_cmp(&b.offset)
-                    .then_with(|| a.inst_idx.cmp(&b.inst_idx))
+                    .then_with(|| a.rack_idx.cmp(&b.rack_idx))
                     .then_with(|| lane_a.cmp(lane_b))
             });
             let start = events.len() as u32;
@@ -1102,10 +1107,10 @@ impl ScoreBuilder {
         if self.step_bpm.iter().all(|&b| (b - self.bpm).abs() < 1e-9) {
             self.step_bpm.clear();
         }
-        let mut required_instrument_ids: Vec<_> = self.required.into_iter().collect();
-        required_instrument_ids.sort_unstable();
+        let mut required_rack_ids: Vec<_> = self.required.into_iter().collect();
+        required_rack_ids.sort_unstable();
         self.provenance
-            .sort_by_key(|p| (p.song_step, p.instrument, p.placement));
+            .sort_by_key(|p| (p.song_step, p.rack, p.placement));
         let score = ScoreWindow {
             title: self.title,
             bpm: self.bpm,
@@ -1115,14 +1120,15 @@ impl ScoreBuilder {
             bars: self.bars,
             end_rule: self.end_rule,
             live_window: self.live_window,
-            instruments: self.instruments,
+            racks: self.racks,
+            master: self.master,
             mixer: self.mixer,
             events,
             step_ranges,
             step_bpm: self.step_bpm,
             locks: self.locks,
             mod_lanes: self.mod_lanes,
-            required_instrument_ids,
+            required_rack_ids,
             provenance: self.provenance,
         };
         score.validate()?;
@@ -1132,8 +1138,8 @@ impl ScoreBuilder {
 
 fn write_sound_automation_into<'a>(
     statics: &'a Project,
-    instruments: &[ScoreInstrument],
-    mixer: &mut Mixer,
+    racks: &mut [ScoreRack],
+    mixer: &mut MixerState,
     mod_lanes: &mut Vec<ModLane>,
     length: usize,
     live_addresses: &[ParamAddress],
@@ -1156,17 +1162,17 @@ fn write_sound_automation_into<'a>(
         }
     }
 
-    // 1. Identify channels with direct `Channel { Gain }` modulations (multiplicative scale).
-    let mut direct_gain_channels: Vec<ChannelRef> = Vec::new();
+    // 1. Identify Racks with direct `Out { Gain }` modulations (multiplicative scale).
+    let mut direct_gain_racks: Vec<RackRef> = Vec::new();
     for &proj in &unique_projects {
         for m in &proj.modulations {
-            if let ParamAddress::Channel {
-                channel,
-                param: ChannelParam::Gain,
+            if let ParamAddress::Out {
+                rack,
+                param: OutParam::Gain,
             } = m.target
             {
-                if !direct_gain_channels.contains(&channel) {
-                    direct_gain_channels.push(channel);
+                if !direct_gain_racks.contains(&rack) {
+                    direct_gain_racks.push(rack);
                 }
             }
         }
@@ -1213,7 +1219,6 @@ fn write_sound_automation_into<'a>(
     };
 
     for &proj in &unique_projects {
-        // Dynamic macro fan-out targets.
         let mut macros_sorted: Vec<&MacroControl> = proj.macros.iter().collect();
         macros_sorted.sort_by_key(|m| m.index);
         for mac in macros_sorted {
@@ -1223,7 +1228,6 @@ fn write_sound_automation_into<'a>(
                 }
             }
         }
-        // Section & instance pinned Sound values.
         for sec in &proj.sections {
             for &(addr, _) in &sec.values {
                 push_sound(addr);
@@ -1234,32 +1238,32 @@ fn write_sound_automation_into<'a>(
                 push_sound(addr);
             }
         }
-        // Direct Sound modulations (except ChannelGain which compiles to ChannelGainScale).
+        // Direct Sound modulations (except OutGain which compiles to OutGainScale).
         for m in &proj.modulations {
-            if !m.target.is_channel_gain() {
+            if !m.target.is_out_gain() {
                 push_sound(m.target);
             }
         }
     }
     for &addr in &all_live_addrs {
-        if let ParamAddress::Channel {
-            channel,
-            param: ChannelParam::Gain,
+        if let ParamAddress::Out {
+            rack,
+            param: OutParam::Gain,
         } = addr
         {
-            if direct_gain_channels.contains(&channel) {
-                // Live value on a directly modulated channel gain rides `ChannelGainScale`.
+            if direct_gain_racks.contains(&rack) {
+                // Live value on a directly modulated Out gain rides `OutGainScale`.
                 continue;
             }
         }
         push_sound(addr);
     }
 
-    // 4. Emit multiplicative `ChannelGainScale` automations.
-    for channel in &direct_gain_channels {
-        let addr = ParamAddress::Channel {
-            channel: *channel,
-            param: ChannelParam::Gain,
+    // 4. Emit multiplicative `OutGainScale` automations.
+    for rack in &direct_gain_racks {
+        let addr = ParamAddress::Out {
+            rack: *rack,
+            param: OutParam::Gain,
         };
         let mode = statics
             .driver(addr)
@@ -1293,7 +1297,7 @@ fn write_sound_automation_into<'a>(
         upsert_mixer_automation(
             &mut mixer.automations,
             MixerAutomation {
-                target: CompiledMixerTarget::ChannelGainScale { channel: *channel },
+                target: CompiledMixerTarget::OutGainScale { rack: *rack },
                 mode,
                 points,
             },
@@ -1305,17 +1309,17 @@ fn write_sound_automation_into<'a>(
         let mode = resolve_sound_lane_mode(statics, addr);
         let is_direct_gain = matches!(
             addr,
-            ParamAddress::Channel {
-                channel,
-                param: ChannelParam::Gain,
-            } if direct_gain_channels.contains(&channel)
+            ParamAddress::Out {
+                rack,
+                param: OutParam::Gain,
+            } if direct_gain_racks.contains(&rack)
         );
         let mut values = Vec::with_capacity(length);
         for &(song, song_step_opt, live) in &slots {
             let value = if is_direct_gain {
-                // Direct gain modulation + live value ride `ChannelGainScale`; fader trim
+                // Direct gain modulation + live value ride `OutGainScale`; fader trim
                 // still follows section values, macro fan-out, and written fader level.
-                resolve_channel_fader_only(song, statics, addr, song_step_opt, live)
+                resolve_out_fader_only(song, statics, addr, song_step_opt, live)
             } else {
                 song.resolve_param_at(addr, song_step_opt, live)
                     .or_else(|| statics.resolve_param_at(addr, song_step_opt, live))
@@ -1328,13 +1332,13 @@ fn write_sound_automation_into<'a>(
             };
             values.push(clean);
         }
-        if let Some((instrument, param)) = addr.as_instrument() {
+        if let Some((rack_id, param)) = addr.as_voice() {
             if param.is_automatable() {
-                if let Some(inst_idx) = instruments.iter().position(|i| i.id == instrument) {
+                if let Some(rack_idx) = racks.iter().position(|r| r.rack.id == rack_id) {
                     upsert_mod_lane(
                         mod_lanes,
                         ModLane {
-                            inst_idx: inst_idx as u8,
+                            rack_idx: rack_idx as u8,
                             target: param,
                             mode,
                             values,
@@ -1368,21 +1372,21 @@ fn write_sound_automation_into<'a>(
                     },
                 );
             }
-            ParamAddress::Channel { channel, param } => {
+            ParamAddress::Out { rack, param } => {
                 upsert_mixer_automation(
                     &mut mixer.automations,
                     MixerAutomation {
-                        target: MixerParamTarget::Channel { channel, param }.into(),
+                        target: MixerParamTarget::Out { rack, param }.into(),
                         mode,
                         points: make_points(&values),
                     },
                 );
             }
-            ParamAddress::Send { channel, target } => {
-                if matches!(channel, ChannelRef::Channel(_)) {
-                    upsert_channel_send(
-                        &mut mixer.channels,
-                        channel,
+            ParamAddress::Send { rack, target } => {
+                if matches!(rack, RackRef::Rack(_)) {
+                    upsert_rack_send(
+                        racks,
+                        rack,
                         target,
                         values.first().copied().unwrap_or(0.0),
                         false,
@@ -1390,7 +1394,7 @@ fn write_sound_automation_into<'a>(
                     upsert_mixer_automation(
                         &mut mixer.automations,
                         MixerAutomation {
-                            target: MixerParamTarget::Send { channel, target }.into(),
+                            target: MixerParamTarget::Send { rack, target }.into(),
                             mode,
                             points: make_points(&values),
                         },
@@ -1434,7 +1438,7 @@ fn resolve_sound_lane_mode(project: &Project, target: ParamAddress) -> ValueMode
     ValueMode::Hold
 }
 
-fn resolve_channel_fader_only(
+fn resolve_out_fader_only(
     song: &Project,
     statics: &Project,
     addr: ParamAddress,
@@ -1482,40 +1486,30 @@ fn resolve_channel_fader_only(
         .unwrap_or(0.0)
 }
 
-fn build_score_instruments(
+fn build_score_racks(
     project: &Project,
-    mixer: &mut Mixer,
     mod_lanes: &mut Vec<ModLane>,
     timeline_steps: usize,
     live_values: &[(ParamAddress, f32)],
-) -> Result<Vec<ScoreInstrument>> {
-    let mut instruments: Vec<ScoreInstrument> = project
-        .instruments
-        .iter()
-        .map(|inst| ScoreInstrument {
-            id: inst.id,
-            name: inst.name.clone(),
-            rack: inst.rack.clone(),
-            compiled_zones: Vec::new(),
-            channel: inst.channel,
-        })
-        .collect();
+) -> Result<(Vec<ScoreRack>, Rack)> {
+    let mut racks: Vec<ScoreRack> = project.racks.iter().cloned().map(ScoreRack::new).collect();
+    let mut master = project.master.clone();
     if !project.macros.is_empty() {
         apply_static_macros(
             project,
             live_values,
-            &mut instruments,
-            mixer,
+            &mut racks,
+            &mut master,
             mod_lanes,
             timeline_steps,
         );
     }
-    for inst in &mut instruments {
-        // Compile zone DAGs AFTER static macros mutate `inst.rack` so `CompiledCable.amount`
+    for sr in &mut racks {
+        // Compile zone DAGs AFTER static macros mutate `sr.rack.voice` so `CompiledCable.amount`
         // reflects any static macro overrides on patch cables.
-        inst.compile_zones()?;
+        sr.compile_zones()?;
     }
-    Ok(instruments)
+    Ok((racks, master))
 }
 
 fn macro_is_dynamic(project: &Project, index: u8, live_values: &[(ParamAddress, f32)]) -> bool {
@@ -1559,8 +1553,8 @@ fn target_has_automation(
 fn apply_static_macros(
     project: &Project,
     live_values: &[(ParamAddress, f32)],
-    instruments: &mut [ScoreInstrument],
-    mixer: &mut Mixer,
+    racks: &mut [ScoreRack],
+    master: &mut Rack,
     mod_lanes: &mut Vec<ModLane>,
     timeline_steps: usize,
 ) {
@@ -1575,17 +1569,16 @@ fn apply_static_macros(
                 continue;
             }
             let norm = binding.evaluate(mac.value);
-            if let Some((instrument, param)) = binding.target.as_instrument() {
+            if let Some((rack_id, param)) = binding.target.as_voice() {
                 if param.is_frame_based() {
                     // Frame-based Sampler controls must resolve against the loaded
                     // sample's real `sample.frames` on the audio engine, never `0`.
                     if !target_has_automation(project, live_values, binding.target) {
-                        if let Some(inst_idx) = instruments.iter().position(|i| i.id == instrument)
-                        {
+                        if let Some(rack_idx) = racks.iter().position(|r| r.rack.id == rack_id) {
                             upsert_mod_lane(
                                 mod_lanes,
                                 ModLane {
-                                    inst_idx: inst_idx as u8,
+                                    rack_idx: rack_idx as u8,
                                     target: param,
                                     mode: ValueMode::Hold,
                                     values: vec![norm.clamp(0.0, 1.0); timeline_steps.max(1)],
@@ -1593,33 +1586,41 @@ fn apply_static_macros(
                             );
                         }
                     }
-                } else if let Some(inst) = instruments.iter_mut().find(|i| i.id == instrument) {
-                    inst.rack.write_param_normalized(param, norm, 0);
+                } else if let Some(voice) = racks
+                    .iter_mut()
+                    .find(|r| r.rack.id == rack_id)
+                    .and_then(|r| r.rack.voice.as_mut())
+                {
+                    voice.write_param_normalized(param, norm, 0);
                 }
                 continue;
             }
             match binding.target {
-                ParamAddress::Channel { channel, param } => {
-                    let strip = match channel {
-                        ChannelRef::Master => Some(&mut mixer.master.strip),
-                        ChannelRef::Channel(id) => mixer
-                            .channels
+                ParamAddress::Out { rack, param } => {
+                    let out = match rack {
+                        RackRef::Master => Some(&mut master.out),
+                        RackRef::Rack(id) => racks
                             .iter_mut()
-                            .find(|c| c.id == id)
-                            .map(|c| &mut c.strip),
+                            .find(|r| r.rack.id == id)
+                            .map(|r| &mut r.rack.out),
                     };
-                    if let Some(strip) = strip {
+                    if let Some(out) = out {
                         match param {
-                            ChannelParam::Gain => strip.gain = param.denormalize(norm),
-                            ChannelParam::Pan => strip.pan = param.denormalize(norm),
+                            OutParam::Gain => out.gain = param.denormalize(norm),
+                            OutParam::Pan => out.pan = param.denormalize(norm),
                         }
                     }
                 }
-                ParamAddress::Send { channel, target } => {
-                    upsert_channel_send(&mut mixer.channels, channel, target, norm, true);
+                ParamAddress::Send { rack, target } => {
+                    upsert_rack_send(racks, rack, target, norm, true);
                 }
                 ParamAddress::Effect { device, param } => {
-                    if let Some(dev) = mixer.all_inserts_mut().find(|d| d.id == device) {
+                    if let Some(dev) = racks
+                        .iter_mut()
+                        .flat_map(|r| r.rack.chain.iter_mut())
+                        .chain(master.chain.iter_mut())
+                        .find(|d| d.id == device)
+                    {
                         let _ = dev.write_normalized(param, norm);
                     }
                 }
@@ -1638,26 +1639,26 @@ fn apply_static_macros(
     }
 }
 
-/// Ensure a channel carries a [`ChannelSend`] for `target`, optionally overwriting an existing
+/// Ensure a Rack carries a [`RackSend`] for `target`, optionally overwriting an existing
 /// send's static level (used by static Macro overrides, automated Send lanes, and fast patches).
-fn upsert_channel_send(
-    channels: &mut [crate::mixer::Channel],
-    channel: ChannelRef,
+fn upsert_rack_send(
+    racks: &mut [ScoreRack],
+    rack: RackRef,
     target: u64,
     amount: f32,
     overwrite_existing: bool,
 ) {
-    let ChannelRef::Channel(id) = channel else {
+    let RackRef::Rack(id) = rack else {
         return;
     };
     let clamped = amount.clamp(0.0, 1.0);
-    if let Some(ch) = channels.iter_mut().find(|c| c.id == id) {
-        if let Some(send) = ch.sends.iter_mut().find(|s| s.target == target) {
+    if let Some(sr) = racks.iter_mut().find(|r| r.rack.id == id) {
+        if let Some(send) = sr.rack.out.sends.iter_mut().find(|s| s.target == target) {
             if overwrite_existing {
                 send.amount = clamped;
             }
         } else {
-            ch.sends.push(crate::mixer::ChannelSend {
+            sr.rack.out.sends.push(RackSend {
                 target,
                 amount: clamped,
             });
@@ -1668,7 +1669,7 @@ fn upsert_channel_send(
 fn upsert_mod_lane(lanes: &mut Vec<ModLane>, lane: ModLane) {
     if let Some(existing) = lanes
         .iter_mut()
-        .find(|l| l.inst_idx == lane.inst_idx && l.target == lane.target)
+        .find(|l| l.rack_idx == lane.rack_idx && l.target == lane.target)
     {
         *existing = lane;
     } else {
@@ -1687,8 +1688,8 @@ fn upsert_mixer_automation(automations: &mut Vec<MixerAutomation>, lane: MixerAu
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::material::{InstrumentInstance, Key, Node, Section, SectionInstance, StepChange};
-    use crate::mixer::{Channel, ChannelKind};
+    use crate::material::{Key, Node, Section, SectionInstance, StepChange};
+    use crate::mixer::Rack;
     use crate::music::{ChordTone, Pitch};
     use crate::rack::RackPatch;
 
@@ -1697,15 +1698,8 @@ mod tests {
         let mut p = Project::empty();
         p.bars = 2;
         p.feel = Some(0.35);
-        p.mixer
-            .channels
-            .push(Channel::new(1, ChannelKind::Audio, "Lead"));
-        p.instruments.push(InstrumentInstance {
-            id: 1,
-            name: "Lead".into(),
-            channel: 1,
-            rack: RackPatch::default_synth(),
-        });
+        p.racks
+            .push(Rack::voice(1, "Lead", RackPatch::default_synth()));
         p.nodes.push(Node::named(
             1,
             "Base",

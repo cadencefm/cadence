@@ -10,6 +10,7 @@ use cadence_core::{
         Edit, Launchable, Node, NodeBody, PhaseMode, Project, TransformOp, ValuePoint, ValueUnit,
         VoiceSlots,
     },
+    mixer::{EffectDevice, RackRef, RackRole},
     music::NoteEvent,
     params::{InstrumentParam, ParamAddress, ValueMode},
     rack::RackTemplate,
@@ -72,11 +73,11 @@ fn node_id(app: &App, name: &str) -> u64 {
         .unwrap()
         .id
 }
-fn instrument(app: &App, name: &str) -> u64 {
+fn rack(app: &App, name: &str) -> u64 {
     app.project()
-        .instruments
+        .racks
         .iter()
-        .find(|i| i.name == name)
+        .find(|r| r.name == name)
         .unwrap()
         .id
 }
@@ -157,20 +158,15 @@ fn end_and_start_navigation_follow_focus_without_seeking_transport() {
     .unwrap();
     assert_eq!(a.selected_node(), a.project().nodes.first().map(|n| n.id));
     a.press_keys(["4"]).unwrap();
-    a.apply_pointer_op(PointerOp::SelectMixerChannel(
-        cadence_core::mixer::ChannelRef::Master,
-    ))
-    .unwrap();
-    assert_eq!(
-        a.selected_channel(),
-        cadence_core::mixer::ChannelRef::Master
-    );
-    let first_ch = a.channels()[0];
-    a.apply_pointer_op(PointerOp::SelectMixerChannel(first_ch))
+    a.apply_pointer_op(PointerOp::SelectMixerRack(RackRef::Master))
         .unwrap();
-    assert_eq!(a.selected_channel(), first_ch);
-    let one = instrument(&a, "One sound");
-    a.open_instrument(one).unwrap();
+    assert_eq!(a.selected_rack(), RackRef::Master);
+    let first_rack = a.all_racks()[0];
+    a.apply_pointer_op(PointerOp::SelectMixerRack(first_rack))
+        .unwrap();
+    assert_eq!(a.selected_rack(), first_rack);
+    let one = rack(&a, "One");
+    a.open_rack(RackRef::Rack(one)).unwrap();
     let last_ctrl = a.control_descriptors().len() - 1;
     a.apply_pointer_op(PointerOp::SelectControlRow(last_ctrl))
         .unwrap();
@@ -188,18 +184,15 @@ fn window_prefix_pins_zooms_closes_and_cycles_decks_without_touching_the_project
     let mut a = app();
     let before = a.project().clone();
     let revision = a.revision();
-    let one = instrument(&a, "One sound");
-    a.open_instrument(one).unwrap();
+    let one = rack(&a, "One");
+    a.open_rack(RackRef::Rack(one)).unwrap();
     let target = a.detail();
-    assert!(matches!(target, Detail::Instrument(_)));
+    assert!(matches!(target, Detail::Rack(_)));
     assert_eq!(a.focus(), Focus::Inspector);
     a.press_keys(["z"]).unwrap();
     assert_eq!(a.mode_name(), "LAYOUT");
     a.press_keys(["w"]).unwrap();
-    assert!(
-        a.deck_pinned(),
-        "the instrument deck is pinned to its sound"
-    );
+    assert!(a.deck_pinned(), "the rack deck is pinned to its sound");
     a.press_keys(["2"]).unwrap();
     assert_eq!(
         (a.workspace(), a.focus()),
@@ -218,9 +211,11 @@ fn window_prefix_pins_zooms_closes_and_cycles_decks_without_touching_the_project
     for focus in [Focus::Canvas, Focus::Inspector] {
         assert!(seen.contains(&focus), "{focus:?} in {seen:?}");
     }
-    let one = instrument(&a, "One sound");
-    a.apply(Action::SelectInstrument { instrument: one })
-        .unwrap();
+    let one = rack(&a, "One");
+    a.apply(Action::SelectRack {
+        rack: RackRef::Rack(one),
+    })
+    .unwrap();
     assert_eq!(
         a.focus(),
         Focus::Inspector,
@@ -228,7 +223,8 @@ fn window_prefix_pins_zooms_closes_and_cycles_decks_without_touching_the_project
     );
     assert!(
         a.layout().is_pinned(a.layout().focus())
-            && a.layout().focused().unwrap().target == cadence_app::layout::Target::Instrument(one)
+            && a.layout().focused().unwrap().target
+                == cadence_app::layout::Target::Rack(RackRef::Rack(one))
     );
     a.press_keys(["z", "z"]).unwrap();
     assert!(a.deck_zoomed() && !a.workspace_zoomed());
@@ -260,8 +256,8 @@ fn window_prefix_pins_zooms_closes_and_cycles_decks_without_touching_the_project
 #[test]
 fn pinned_sound_controls_and_jam_keep_their_identity_when_canvas_changes() {
     let mut a = app();
-    let one = instrument(&a, "One sound");
-    let two = instrument(&a, "Two sound");
+    let one = rack(&a, "One");
+    let two = rack(&a, "Two");
     let two_lane = a
         .project()
         .lanes
@@ -269,24 +265,26 @@ fn pinned_sound_controls_and_jam_keep_their_identity_when_canvas_changes() {
         .find(|l| l.name == "Two")
         .unwrap()
         .id;
-    a.apply(Action::SelectInstrument { instrument: one })
-        .unwrap();
+    a.apply(Action::SelectRack {
+        rack: RackRef::Rack(one),
+    })
+    .unwrap();
     a.apply(Action::PinDeck { pinned: true }).unwrap();
     a.apply(Action::SelectLane { lane: two_lane }).unwrap();
     a.press_keys(["2"]).unwrap();
-    assert_eq!(a.selected_instrument(), Some(two));
-    assert_eq!(a.detail(), Detail::Instrument(one));
-    assert_eq!(a.scope_instrument(), Some(one));
+    assert_eq!(a.selected_voice_rack_id(), Some(two));
+    assert_eq!(a.detail(), Detail::Rack(RackRef::Rack(one)));
+    assert_eq!(a.scope_rack(), Some(one));
     assert!(a.chain().contains("Two motif"));
     assert!(a
         .control_descriptors()
         .iter()
         .filter_map(|c| match c.target {
             ControlTarget::Param(
-                cadence_core::params::ParamAddress::Module { instrument: id, .. }
-                | cadence_core::params::ParamAddress::Rack { instrument: id, .. }
-                | cadence_core::params::ParamAddress::Zone { instrument: id, .. }
-                | cadence_core::params::ParamAddress::Cable { instrument: id, .. },
+                cadence_core::params::ParamAddress::Module { rack: id, .. }
+                | cadence_core::params::ParamAddress::Rack { rack: id, .. }
+                | cadence_core::params::ParamAddress::Zone { rack: id, .. }
+                | cadence_core::params::ParamAddress::Cable { rack: id, .. },
             ) => Some(id),
             _ => None,
         })
@@ -296,7 +294,7 @@ fn pinned_sound_controls_and_jam_keep_their_identity_when_canvas_changes() {
         .control_descriptors()
         .iter()
         .position(|c| c.label.eq_ignore_ascii_case("Cutoff"))
-        .expect("Cutoff control on pinned instrument deck");
+        .expect("Cutoff control on pinned rack deck");
     a.select_control(cutoff_idx);
     a.press_keys([
         cadence_app::KeyStep::stroke("e"),
@@ -304,28 +302,37 @@ fn pinned_sound_controls_and_jam_keep_their_identity_when_canvas_changes() {
         cadence_app::KeyStep::stroke("Enter"),
     ])
     .unwrap();
-    let rack = &a.project().instrument(one).unwrap().rack;
-    let cutoff_param = InstrumentParam::parse_for_rack("cutoff", rack, false).unwrap();
-    assert!((rack.read_param_native(cutoff_param).unwrap() - 2400.0).abs() < 0.1);
-    assert_eq!(a.selected_instrument(), Some(two));
+    let patch = a.project().voice_patch(one).unwrap();
+    let cutoff_param = InstrumentParam::parse_for_rack("cutoff", patch, false).unwrap();
+    assert!((patch.read_param_native(cutoff_param).unwrap() - 2400.0).abs() < 0.1);
+    assert_eq!(a.selected_voice_rack_id(), Some(two));
     a.press_keys(["Ctrl+j"]).unwrap();
     let out = a
         .handle_key(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::NONE))
         .unwrap();
-    assert_eq!(out.live_notes_on[0].instrument_id, one);
+    assert_eq!(out.live_notes_on[0].rack_id, one);
     assert_eq!(
         out.live_notes_on[0].lane_id, None,
         "the other lane must not drive this audition"
     );
     a.release_held();
     a.press_keys(["Ctrl+Shift+J"]).unwrap();
-    assert!(a.chain().contains("One sound"));
+    assert!(a.chain().contains("One"));
 }
 
 #[test]
 fn nested_back_restores_complete_canvas_and_control_context() {
     let mut a = app();
-    let one = instrument(&a, "One sound");
+    let one = rack(&a, "One");
+    let fx_id = a.project().max_id() + 1;
+    a.apply(Action::Edit {
+        edit: Edit::AddEffect {
+            rack: RackRef::Rack(one),
+            device: EffectDevice::delay(fx_id),
+            index: None,
+        },
+    })
+    .unwrap();
     a.set_cursor(3);
     a.arrange_ui_mut().step = 48;
     a.set_source_cursor(1);
@@ -339,14 +346,16 @@ fn nested_back_restores_complete_canvas_and_control_context() {
         a.selected_node(),
         a.selected_lane(),
         a.selected_placement(),
-        a.selected_instrument(),
-        a.selected_channel(),
+        a.selected_voice_rack_id(),
+        a.selected_rack(),
         a.cursor(),
         a.arrange_ui().step,
         a.query().to_string(),
     );
-    a.apply(Action::SelectInstrument { instrument: one })
-        .unwrap();
+    a.apply(Action::SelectRack {
+        rack: RackRef::Rack(one),
+    })
+    .unwrap();
     assert!(
         !a.workspace_zoomed() && !a.deck_zoomed(),
         "opening from a zoomed deck shows the new deck unzoomed"
@@ -361,14 +370,14 @@ fn nested_back_restores_complete_canvas_and_control_context() {
     a.set_control_cursor(
         a.control_descriptors()
             .iter()
-            .position(|c| matches!(c.target, ControlTarget::Output(_)))
+            .position(|c| matches!(c.target, ControlTarget::Effect(id) if id == fx_id))
             .unwrap(),
     );
     let control = a.control_cursor();
     a.press_keys(["Enter"]).unwrap();
-    assert!(matches!(a.detail(), Detail::Channel(_)));
+    assert_eq!(a.detail(), Detail::Effect(fx_id));
     a.press_keys(["Esc"]).unwrap();
-    assert_eq!(a.detail(), Detail::Instrument(one));
+    assert_eq!(a.detail(), Detail::Rack(RackRef::Rack(one)));
     assert_eq!(a.control_cursor(), control);
     assert_eq!(a.rack_ui().tab, RackTab::Panel);
     assert!(a.deck_pinned() && a.deck_zoomed());
@@ -383,8 +392,8 @@ fn nested_back_restores_complete_canvas_and_control_context() {
             a.selected_node(),
             a.selected_lane(),
             a.selected_placement(),
-            a.selected_instrument(),
-            a.selected_channel(),
+            a.selected_voice_rack_id(),
+            a.selected_rack(),
             a.cursor(),
             a.arrange_ui().step,
             a.query().to_string()
@@ -403,43 +412,49 @@ fn nested_back_restores_complete_canvas_and_control_context() {
 fn local_source_navigation_keeps_pinned_deck_and_deletion_sanitizes_return_state() {
     use cadence_app::layout::Target;
     let mut a = app();
-    let one = instrument(&a, "One sound");
+    let one = rack(&a, "One");
     let placement = a.project().lanes[0].placements[0].id;
-    a.apply(Action::SelectInstrument { instrument: one })
-        .unwrap();
+    a.apply(Action::SelectRack {
+        rack: RackRef::Rack(one),
+    })
+    .unwrap();
     a.apply(Action::PinDeck { pinned: true }).unwrap();
     a.apply(Action::OpenLocalScope {
         placement: Some(placement),
     })
     .unwrap();
     assert_eq!(a.scope(), EditScope::Placement(placement));
-    assert_eq!(a.detail(), Detail::Instrument(one));
+    assert_eq!(a.detail(), Detail::Rack(RackRef::Rack(one)));
     assert!(a.deck_active());
     a.press_keys(["g", "e", "s"]).unwrap();
     assert_eq!(a.scope(), EditScope::Definition);
-    assert_eq!(a.detail(), Detail::Instrument(one));
-    a.apply(Action::CreateInstrument {
+    assert_eq!(a.detail(), Detail::Rack(RackRef::Rack(one)));
+    a.apply(Action::CreateRack {
         name: "Unused".into(),
-        sound: SoundChoice::Template(RackTemplate::Synth),
-        channel: None,
+        role: RackRole::Voice,
+        sound: Some(SoundChoice::Template(RackTemplate::Synth)),
     })
     .unwrap();
-    let unused = instrument(&a, "Unused");
+    let unused = rack(&a, "Unused");
     a.apply(Action::PinDeck { pinned: true }).unwrap();
     let one_motif = node_id(&a, "One motif");
     a.apply(Action::SelectNode { node: one_motif }).unwrap();
     a.apply(Action::Edit {
-        edit: Edit::RemoveInstrument { id: unused },
+        edit: Edit::RemoveRack { id: unused },
     })
     .unwrap();
     let shows_unused = |a: &App| {
         a.layout()
             .tiles()
             .into_iter()
-            .any(|t| t.deck.target == Target::Instrument(unused))
+            .any(|t| t.deck.target == Target::Rack(RackRef::Rack(unused)))
     };
     assert!(!shows_unused(&a), "the deleted sound's deck is gone");
-    assert_eq!(a.detail(), Detail::Instrument(one), "the other pin remains");
+    assert_eq!(
+        a.detail(),
+        Detail::Rack(RackRef::Rack(one)),
+        "the other pin remains"
+    );
     a.press_keys(["Esc"]).unwrap();
     assert!(!shows_unused(&a), "back never returns to a deleted object");
 }
@@ -754,8 +769,8 @@ fn instrument_controls_use_hl_wb_edit_and_even_fine_steps() {
     let mut a = demo_app();
     a.press_keys(["3"]).unwrap();
     assert!(a.deck_focused());
-    assert!(matches!(a.detail(), Detail::Instrument(_)));
-    let Detail::Instrument(inst_id) = a.detail() else {
+    assert!(matches!(a.detail(), Detail::Rack(RackRef::Rack(_))));
+    let Detail::Rack(RackRef::Rack(rack_id)) = a.detail() else {
         unreachable!()
     };
 
@@ -795,14 +810,13 @@ fn instrument_controls_use_hl_wb_edit_and_even_fine_steps() {
         param: ModuleParam::Level,
     };
     a.apply(Action::SetParam {
-        address: ParamAddress::from_instrument(inst_id, sub_param),
+        address: ParamAddress::from_voice(rack_id, sub_param),
         value: 0.0,
     })
     .unwrap();
     let read_sub = |app: &App| {
-        app.instrument(inst_id)
+        app.voice_patch(rack_id)
             .unwrap()
-            .rack
             .read_param_native(sub_param)
             .unwrap()
     };
@@ -862,14 +876,13 @@ fn instrument_controls_use_hl_wb_edit_and_even_fine_steps() {
         param: ModuleParam::Fine,
     };
     a.apply(Action::SetParam {
-        address: ParamAddress::from_instrument(inst_id, fine_param),
+        address: ParamAddress::from_voice(rack_id, fine_param),
         value: -1.5,
     })
     .unwrap();
     let read_fine = |app: &App| {
-        app.instrument(inst_id)
+        app.voice_patch(rack_id)
             .unwrap()
-            .rack
             .read_param_native(fine_param)
             .unwrap()
     };
@@ -951,7 +964,7 @@ fn take_deck_bank_launchpad_from_here_and_layout_presets_work_end_to_end() {
     a.press_keys(["z", "d", "4"]).unwrap();
     assert!(a.deck_visible_kind(DeckKind::Graph));
     a.press_keys(["z", "d", "2"]).unwrap();
-    assert!(a.deck_visible_kind(DeckKind::Instrument));
+    assert!(a.deck_visible_kind(DeckKind::Rack));
 
     // 3. `from_here` forks edited node & splits straddling placements from cursor bar in 1 undo!
     let mut b = demo_app();
@@ -1075,11 +1088,11 @@ fn rack_tab_hints_and_replace_node_picker_filtering() {
     }
     app.press_keys(["Esc"]).unwrap();
 
-    // 2. Tab-aware Detail::Instrument hints across Panel, Patchbay, and Zones.
-    app.apply(Action::CreateInstrument {
+    // 2. Tab-aware Detail::Rack hints across Panel, Patchbay, and Zones.
+    app.apply(Action::CreateRack {
         name: "HintSynth".into(),
-        sound: SoundChoice::Template(RackTemplate::Synth),
-        channel: None,
+        role: RackRole::Voice,
+        sound: Some(SoundChoice::Template(RackTemplate::Synth)),
     })
     .unwrap();
     assert_eq!(app.rack_ui().tab, RackTab::Panel);

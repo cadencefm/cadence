@@ -39,16 +39,23 @@ impl App {
                 Detail::Placement(_) => NormalScope::DetailPlacement,
                 Detail::Section(_) => NormalScope::DetailSection,
                 Detail::Lane(_) => NormalScope::DetailLane,
-                Detail::Channel(_) => NormalScope::DetailChannel,
                 Detail::Effect(_) if self.is_filter_effect_detail() => {
                     NormalScope::DetailFilterEffect
                 }
                 Detail::Effect(_) => NormalScope::DetailEffect,
-                Detail::Instrument(_) => match self.rack_ui.tab {
-                    RackTab::Panel => NormalScope::DetailInstrumentPanel,
-                    RackTab::Patchbay => NormalScope::DetailInstrumentPatchbay,
-                    RackTab::Zones => NormalScope::DetailInstrumentZones,
-                },
+                Detail::Rack(rack) => {
+                    let is_voice =
+                        matches!(rack, RackRef::Rack(id) if self.voice_patch(id).is_some());
+                    if is_voice {
+                        match self.rack_ui.tab {
+                            RackTab::Panel => NormalScope::DetailRackPanel,
+                            RackTab::Patchbay => NormalScope::DetailRackPatchbay,
+                            RackTab::Zones => NormalScope::DetailRackZones,
+                        }
+                    } else {
+                        NormalScope::DetailRackBus
+                    }
+                }
                 Detail::None => NormalScope::Global,
             };
         }
@@ -173,12 +180,12 @@ impl App {
                 }
             }
             HoveredEntity::RackModule {
-                instrument_id,
+                rack_id,
                 panel_slot,
                 patchbay_pos,
                 ..
             } => {
-                if self.detail == Detail::Instrument(instrument_id) {
+                if self.detail == Detail::Rack(RackRef::Rack(rack_id)) {
                     if let Some(slot) = panel_slot {
                         self.set_rack_panel_slot(slot);
                     } else if let Some((col, row)) = patchbay_pos {
@@ -189,20 +196,16 @@ impl App {
                 }
             }
             HoveredEntity::RackZone {
-                instrument_id,
-                zone_idx,
-                ..
+                rack_id, zone_idx, ..
             } => {
-                if self.detail == Detail::Instrument(instrument_id) {
+                if self.detail == Detail::Rack(RackRef::Rack(rack_id)) {
                     self.rack_ui.zone_cursor = zone_idx;
                 }
             }
             HoveredEntity::RackCable {
-                instrument_id,
-                cable_id,
-                ..
+                rack_id, cable_id, ..
             } => {
-                if self.detail == Detail::Instrument(instrument_id) {
+                if self.detail == Detail::Rack(RackRef::Rack(rack_id)) {
                     self.rack_ui.patchbay_cable_id = Some(cable_id);
                 }
             }
@@ -218,9 +221,9 @@ impl App {
                     self.control_cursor = pos;
                 }
             }
-            HoveredEntity::MixerChannel { channel, slot } => {
-                if self.channels().contains(&channel) {
-                    self.selected_channel = channel;
+            HoveredEntity::MixerRack { rack, slot } => {
+                if self.all_racks().contains(&rack) {
+                    self.set_selected_rack(rack);
                     if let Some(s) = slot {
                         self.set_mixer_slot(s);
                     } else {
@@ -229,13 +232,13 @@ impl App {
                 }
             }
             HoveredEntity::SampleSlice {
-                instrument_id,
+                rack_id,
                 zone_id,
                 module_id,
                 slice_index,
             } => {
                 if let Some(frame) = self
-                    .sampler_module_at(instrument_id, zone_id, module_id)
+                    .sampler_module_at(rack_id, zone_id, module_id)
                     .and_then(|smp| smp.slices.get(slice_index).map(|s| s.frame))
                 {
                     self.sample_ui.cursor_frame = frame;
@@ -388,15 +391,24 @@ impl App {
                 self.show_workspace(Workspace::Pattern);
                 None
             }
-            NormalVerb::FocusInstrument => {
-                if let Some(id) = self
-                    .detail_instrument()
-                    .or(self.selected_instrument)
-                    .or_else(|| self.doc.project().instruments.first().map(|i| i.id))
+            NormalVerb::FocusRack => {
+                if let Some(rack) = self
+                    .detail_rack()
+                    .or_else(|| {
+                        self.rack_ref(self.selected_rack)
+                            .map(|_| self.selected_rack)
+                    })
+                    .or_else(|| {
+                        self.doc
+                            .project()
+                            .racks
+                            .first()
+                            .map(|r| RackRef::Rack(r.id))
+                    })
                 {
-                    Some(self.open_instrument(id).map(|()| Outcome::default()))
+                    Some(self.open_rack(rack).map(|()| Outcome::default()))
                 } else {
-                    Some(self.begin_workflow(WorkflowKind::Instrument))
+                    Some(self.begin_workflow(WorkflowKind::Rack))
                 }
             }
             NormalVerb::FocusMixer => Some(self.focus_docked_deck(layout::DeckKind::Mixer)),
@@ -540,46 +552,42 @@ impl App {
             return Some(self.toggle_effect_bypass(device_id));
         }
         if let Some(HoveredEntity::RackModule {
-            instrument_id,
+            rack_id,
             zone_id,
             module_id,
             ..
         }) = hovered_entity
         {
-            if let Some((bypassed, bypassable, ch_id)) =
-                self.instrument(instrument_id).and_then(|i| {
-                    let m = i.rack.zone(zone_id)?.module(module_id)?;
-                    Some((m.bypassed, m.kind.tag().is_bypassable(), i.channel))
-                })
-            {
+            if let Some((bypassed, bypassable)) = self.voice_patch(rack_id).and_then(|p| {
+                let m = p.zone(zone_id)?.module(module_id)?;
+                Some((m.bypassed, m.kind.tag().is_bypassable()))
+            }) {
                 if bypassable {
                     return Some(self.apply(Action::RackSetModuleBypass {
-                        instrument: instrument_id,
+                        rack: rack_id,
                         zone: zone_id,
                         module: module_id,
                         bypassed: !bypassed,
                     }));
                 }
-                let channel = ChannelRef::Channel(ch_id);
-                return Some(self.apply(Action::SetChannelMuted {
-                    channel,
-                    muted: !self.doc.flags().channel_muted(channel),
+                let rack = RackRef::Rack(rack_id);
+                return Some(self.apply(Action::SetRackMuted {
+                    rack,
+                    muted: !self.doc.flags().rack_muted(rack),
                 }));
             }
         }
         if let Some(HoveredEntity::RackZone {
-            instrument_id,
-            zone_id,
-            ..
+            rack_id, zone_id, ..
         }) = hovered_entity
         {
             if let Some(muted) = self
-                .instrument(instrument_id)
-                .and_then(|i| i.rack.zone(zone_id))
+                .voice_patch(rack_id)
+                .and_then(|p| p.zone(zone_id))
                 .map(|z| z.muted)
             {
                 return Some(self.apply(Action::RackSetZoneMuted {
-                    instrument: instrument_id,
+                    rack: rack_id,
                     zone: zone_id,
                     muted: !muted,
                 }));
@@ -611,10 +619,10 @@ impl App {
                         muted: !self.effective_lane_muted(lane),
                     }));
                 }
-                let channel = self.active_track_channel()?;
-                Some(self.apply(Action::SetChannelMuted {
-                    channel,
-                    muted: !self.doc.flags().channel_muted(channel),
+                let rack = self.active_track_rack()?;
+                Some(self.apply(Action::SetRackMuted {
+                    rack,
+                    muted: !self.doc.flags().rack_muted(rack),
                 }))
             }
             NormalScope::DetailLane => {
@@ -672,18 +680,18 @@ impl App {
                 };
                 Some(self.toggle_effect_bypass(id))
             }
-            NormalScope::DetailChannel => {
+            NormalScope::DetailRackBus => {
                 if let Some(ControlTarget::Effect(device)) =
                     self.selected_control().map(|c| c.target)
                 {
                     return Some(self.toggle_effect_bypass(device));
                 }
-                let Detail::Channel(channel) = self.detail else {
+                let Detail::Rack(rack) = self.detail else {
                     return None;
                 };
-                Some(self.apply(Action::SetChannelMuted {
-                    channel,
-                    muted: !self.doc.flags().channel_muted(channel),
+                Some(self.apply(Action::SetRackMuted {
+                    rack,
+                    muted: !self.doc.flags().rack_muted(rack),
                 }))
             }
             NormalScope::Mixer => {
@@ -693,10 +701,10 @@ impl App {
                         return Some(self.toggle_effect_bypass(device));
                     }
                 }
-                let channel = self.selected_channel;
-                Some(self.apply(Action::SetChannelMuted {
-                    channel,
-                    muted: !self.doc.flags().channel_muted(channel),
+                let rack = self.selected_rack;
+                Some(self.apply(Action::SetRackMuted {
+                    rack,
+                    muted: !self.doc.flags().rack_muted(rack),
                 }))
             }
             NormalScope::PatternDerived | NormalScope::GraphComposition => {
@@ -721,30 +729,45 @@ impl App {
                 }
             }
             NormalScope::Macros => self.invert_macro_focused(),
-            NormalScope::DetailInstrumentPanel
-            | NormalScope::DetailInstrumentPatchbay
-            | NormalScope::DetailInstrumentZones => {
-                if let Detail::Instrument(inst_id) = self.detail {
+            NormalScope::DetailRackPanel
+            | NormalScope::DetailRackPatchbay
+            | NormalScope::DetailRackZones => {
+                if let Some(rack_id) = self.detail_voice_rack_id() {
+                    if self.rack_ui.tab == RackTab::Panel {
+                        if let Some(ctrl) = self.selected_control() {
+                            if let ControlTarget::Effect(device) = ctrl.target {
+                                return Some(self.toggle_effect_bypass(device));
+                            }
+                            if matches!(ctrl.group, "OUT" | "ROUTING" | "SENDS" | "CHAIN" | "DUCK")
+                            {
+                                let rack = RackRef::Rack(rack_id);
+                                return Some(self.apply(Action::SetRackMuted {
+                                    rack,
+                                    muted: !self.doc.flags().rack_muted(rack),
+                                }));
+                            }
+                        }
+                    }
                     if self.rack_ui.tab == RackTab::Zones || self.rack_ui.kit_grid {
-                        if let Some((zone_id, muted)) = self.instrument(inst_id).and_then(|i| {
-                            let idx = i.rack.clamp_zone_index(self.rack_ui.zone_cursor);
-                            i.rack.zones.get(idx).map(|z| (z.id, z.muted))
+                        if let Some((zone_id, muted)) = self.voice_patch(rack_id).and_then(|p| {
+                            let idx = p.clamp_zone_index(self.rack_ui.zone_cursor);
+                            p.zones.get(idx).map(|z| (z.id, z.muted))
                         }) {
                             return Some(self.apply(Action::RackSetZoneMuted {
-                                instrument: inst_id,
+                                rack: rack_id,
                                 zone: zone_id,
                                 muted: !muted,
                             }));
                         }
                     } else if let Some((zone_id, module_id, bypassed)) =
-                        self.instrument(inst_id).and_then(|i| {
-                            let idx = i.rack.clamp_zone_index(self.rack_ui.zone_cursor);
-                            let zone = i.rack.zones.get(idx)?;
+                        self.voice_patch(rack_id).and_then(|p| {
+                            let idx = p.clamp_zone_index(self.rack_ui.zone_cursor);
+                            let zone = p.zones.get(idx)?;
                             let mid = match self.rack_ui.tab {
                                 RackTab::Patchbay => self.focused_patchbay_module_in(zone),
-                                RackTab::Panel => crate::rack::rack_panel_pills(&i.rack, zone)
+                                RackTab::Panel => crate::rack::rack_panel_pills(p, zone)
                                     .get(self.rack_ui.panel_slot)
-                                    .and_then(|p| p.module_id),
+                                    .and_then(|pill| pill.module_id),
                                 RackTab::Zones => None,
                             }?;
                             let m = zone.module(mid)?;
@@ -755,24 +778,24 @@ impl App {
                         })
                     {
                         return Some(self.apply(Action::RackSetModuleBypass {
-                            instrument: inst_id,
+                            rack: rack_id,
                             zone: zone_id,
                             module: module_id,
                             bypassed: !bypassed,
                         }));
                     }
                 }
-                let channel = self.active_track_channel()?;
-                Some(self.apply(Action::SetChannelMuted {
-                    channel,
-                    muted: !self.doc.flags().channel_muted(channel),
+                let rack = self.active_track_rack()?;
+                Some(self.apply(Action::SetRackMuted {
+                    rack,
+                    muted: !self.doc.flags().rack_muted(rack),
                 }))
             }
             _ => {
-                let channel = self.active_track_channel()?;
-                Some(self.apply(Action::SetChannelMuted {
-                    channel,
-                    muted: !self.doc.flags().channel_muted(channel),
+                let rack = self.active_track_rack()?;
+                Some(self.apply(Action::SetRackMuted {
+                    rack,
+                    muted: !self.doc.flags().rack_muted(rack),
                 }))
             }
         }
@@ -781,29 +804,27 @@ impl App {
     fn execute_hover_solo(&mut self) -> Option<Result<Outcome>> {
         let hovered_entity = self.view_state.hovered.and_then(|h| h.entity);
         if let Some(HoveredEntity::RackZone {
-            instrument_id,
-            zone_id,
-            ..
+            rack_id, zone_id, ..
         }) = hovered_entity
         {
             if let Some(solo) = self
-                .instrument(instrument_id)
-                .and_then(|i| i.rack.zone(zone_id))
+                .voice_patch(rack_id)
+                .and_then(|p| p.zone(zone_id))
                 .map(|z| z.solo)
             {
                 return Some(self.apply(Action::RackSetZoneSolo {
-                    instrument: instrument_id,
+                    rack: rack_id,
                     zone: zone_id,
                     solo: !solo,
                 }));
             }
         }
-        if let Some(HoveredEntity::RackModule { instrument_id, .. }) = hovered_entity {
-            if let Some(ch_id) = self.instrument(instrument_id).map(|i| i.channel) {
-                let channel = ChannelRef::Channel(ch_id);
-                return Some(self.apply(Action::SetChannelSolo {
-                    channel,
-                    solo: !self.doc.flags().channel_solo(channel),
+        if let Some(HoveredEntity::RackModule { rack_id, .. }) = hovered_entity {
+            if self.rack(rack_id).is_some() {
+                let rack = RackRef::Rack(rack_id);
+                return Some(self.apply(Action::SetRackSolo {
+                    rack,
+                    solo: !self.doc.flags().rack_solo(rack),
                 }));
             }
         }
@@ -833,13 +854,13 @@ impl App {
                         solo: !self.effective_lane_solo(lane),
                     }));
                 }
-                let channel = self.active_track_channel()?;
-                if channel == ChannelRef::Master {
+                let rack = self.active_track_rack()?;
+                if rack == RackRef::Master {
                     return None;
                 }
-                Some(self.apply(Action::SetChannelSolo {
-                    channel,
-                    solo: !self.doc.flags().channel_solo(channel),
+                Some(self.apply(Action::SetRackSolo {
+                    rack,
+                    solo: !self.doc.flags().rack_solo(rack),
                 }))
             }
             NormalScope::DetailLane => {
@@ -862,49 +883,61 @@ impl App {
                 }))
             }
             NormalScope::Mixer => {
-                let channel = self.selected_channel;
-                if channel == ChannelRef::Master {
+                let rack = self.selected_rack;
+                if rack == RackRef::Master {
                     return None;
                 }
-                Some(self.apply(Action::SetChannelSolo {
-                    channel,
-                    solo: !self.doc.flags().channel_solo(channel),
+                Some(self.apply(Action::SetRackSolo {
+                    rack,
+                    solo: !self.doc.flags().rack_solo(rack),
                 }))
             }
-            NormalScope::DetailInstrumentPanel
-            | NormalScope::DetailInstrumentPatchbay
-            | NormalScope::DetailInstrumentZones => {
-                if let Detail::Instrument(inst_id) = self.detail {
+            NormalScope::DetailRackBus => {
+                let Detail::Rack(rack) = self.detail else {
+                    return None;
+                };
+                if rack == RackRef::Master {
+                    return None;
+                }
+                Some(self.apply(Action::SetRackSolo {
+                    rack,
+                    solo: !self.doc.flags().rack_solo(rack),
+                }))
+            }
+            NormalScope::DetailRackPanel
+            | NormalScope::DetailRackPatchbay
+            | NormalScope::DetailRackZones => {
+                if let Some(rack_id) = self.detail_voice_rack_id() {
                     if self.rack_ui.tab == RackTab::Zones || self.rack_ui.kit_grid {
-                        if let Some((zone_id, solo)) = self.instrument(inst_id).and_then(|i| {
-                            let idx = i.rack.clamp_zone_index(self.rack_ui.zone_cursor);
-                            i.rack.zones.get(idx).map(|z| (z.id, z.solo))
+                        if let Some((zone_id, solo)) = self.voice_patch(rack_id).and_then(|p| {
+                            let idx = p.clamp_zone_index(self.rack_ui.zone_cursor);
+                            p.zones.get(idx).map(|z| (z.id, z.solo))
                         }) {
                             return Some(self.apply(Action::RackSetZoneSolo {
-                                instrument: inst_id,
+                                rack: rack_id,
                                 zone: zone_id,
                                 solo: !solo,
                             }));
                         }
                     }
                 }
-                let channel = self.active_track_channel()?;
-                if channel == ChannelRef::Master {
+                let rack = self.active_track_rack()?;
+                if rack == RackRef::Master {
                     return None;
                 }
-                Some(self.apply(Action::SetChannelSolo {
-                    channel,
-                    solo: !self.doc.flags().channel_solo(channel),
+                Some(self.apply(Action::SetRackSolo {
+                    rack,
+                    solo: !self.doc.flags().rack_solo(rack),
                 }))
             }
             _ => {
-                let channel = self.active_track_channel()?;
-                if channel == ChannelRef::Master {
+                let rack = self.active_track_rack()?;
+                if rack == RackRef::Master {
                     return None;
                 }
-                Some(self.apply(Action::SetChannelSolo {
-                    channel,
-                    solo: !self.doc.flags().channel_solo(channel),
+                Some(self.apply(Action::SetRackSolo {
+                    rack,
+                    solo: !self.doc.flags().rack_solo(rack),
                 }))
             }
         }
@@ -979,10 +1012,8 @@ impl App {
             NormalScope::DevicesMidi => Some(self.activate_midi_deck_row()),
             NormalScope::GraphSignal => Some(self.edit_signal_graph_cable()),
             NormalScope::GraphComposition => self.comp_graph_edit_node(),
-            NormalScope::DetailInstrumentPatchbay => {
-                let Detail::Instrument(id) = self.detail else {
-                    return None;
-                };
+            NormalScope::DetailRackPatchbay => {
+                let id = self.detail_voice_rack_id()?;
                 self.rack_patchbay_edit_cable_amount(id)
             }
             _ => Some(self.open_current()),
@@ -1012,18 +1043,18 @@ impl App {
             NormalScope::Mixer => {
                 self.clamp_mixer_slot();
                 match self.view_state.mixer_slot {
-                    MixerSlot::Fader => Some(self.reset_param_default(ParamAddress::Channel {
-                        channel: self.selected_channel,
-                        param: ChannelParam::Gain,
+                    MixerSlot::Fader => Some(self.reset_param_default(ParamAddress::Out {
+                        rack: self.selected_rack,
+                        param: OutParam::Gain,
                     })),
-                    MixerSlot::Pan => Some(self.reset_param_default(ParamAddress::Channel {
-                        channel: self.selected_channel,
-                        param: ChannelParam::Pan,
+                    MixerSlot::Pan => Some(self.reset_param_default(ParamAddress::Out {
+                        rack: self.selected_rack,
+                        param: OutParam::Pan,
                     })),
                     MixerSlot::Send(idx) => {
-                        let (ch, target) = self.mixer_focused_send(idx)?;
+                        let (rack_id, target) = self.mixer_focused_send(idx)?;
                         Some(self.reset_param_default(ParamAddress::Send {
-                            channel: ChannelRef::Channel(ch),
+                            rack: RackRef::Rack(rack_id),
                             target,
                         }))
                     }
@@ -1048,12 +1079,12 @@ impl App {
                         Some(self.commit(vec![Edit::PutDuck { duck }], label))
                     }
                     MixerSlot::Output => {
-                        let ChannelRef::Channel(id) = self.selected_channel else {
+                        let RackRef::Rack(id) = self.selected_rack else {
                             return None;
                         };
-                        Some(self.apply(Action::SetChannelOutput {
-                            channel: id,
-                            output: ChannelRef::Master,
+                        Some(self.apply(Action::SetRackOutput {
+                            rack: id,
+                            output: RackRef::Master,
                         }))
                     }
                 }
@@ -1062,7 +1093,7 @@ impl App {
             | NormalScope::Sample
             | NormalScope::DevicesAudio
             | NormalScope::DevicesMidi
-            | NormalScope::DetailInstrumentPatchbay => Some(self.handle_reset_focused()),
+            | NormalScope::DetailRackPatchbay => Some(self.handle_reset_focused()),
             s if keymap::ScopeSet::ObjectDeck.matches(s) => Some(self.handle_reset_focused()),
             NormalScope::PatternValues => Some(self.delete_value_point()),
             NormalScope::PatternNotes
@@ -1085,12 +1116,10 @@ impl App {
         self.sync_hovered_selection_for_action();
         let scope = self.normal_scope();
         match scope {
-            NormalScope::DetailInstrumentPanel
-            | NormalScope::DetailInstrumentPatchbay
-            | NormalScope::DetailInstrumentZones => {
-                let Detail::Instrument(id) = self.detail else {
-                    return None;
-                };
+            NormalScope::DetailRackPanel
+            | NormalScope::DetailRackPatchbay
+            | NormalScope::DetailRackZones => {
+                let id = self.detail_voice_rack_id()?;
                 Some(self.rename_focused_rack_item(id))
             }
             NormalScope::DetailEffect | NormalScope::DetailFilterEffect => {
@@ -1099,7 +1128,7 @@ impl App {
                 };
                 Some(self.begin_rename_entity(value_editor::RenameEntity::Effect(id)))
             }
-            NormalScope::DetailChannel => Some(self.rename_channel_target()),
+            NormalScope::DetailRackBus => Some(self.rename_bus_rack_target()),
             NormalScope::Mixer => Some(self.rename_mixer_target()),
             NormalScope::DetailLane => {
                 let Detail::Lane(id) = self.detail else {
@@ -1161,13 +1190,11 @@ impl App {
         }
         let scope = self.normal_scope();
         match scope {
-            NormalScope::DetailInstrumentPanel
-            | NormalScope::DetailInstrumentPatchbay
-            | NormalScope::DetailInstrumentZones => {
-                let Detail::Instrument(id) = self.detail else {
-                    return None;
-                };
-                Some(self.audition_instrument_preview(id))
+            NormalScope::DetailRackPanel
+            | NormalScope::DetailRackPatchbay
+            | NormalScope::DetailRackZones => {
+                let id = self.detail_voice_rack_id()?;
+                Some(self.audition_rack_preview(id))
             }
             NormalScope::DetailLane => {
                 let Detail::Lane(id) = self.detail else {
@@ -1215,8 +1242,8 @@ impl App {
                 }
             }
             _ => {
-                let inst = self.active_instrument()?;
-                Some(self.audition_instrument_preview(inst))
+                let rack_id = self.active_voice_rack_id()?;
+                Some(self.audition_rack_preview(rack_id))
             }
         }
     }
@@ -1279,19 +1306,15 @@ impl App {
                     Some(self.fork_selected_node())
                 }
             }
-            NormalScope::DetailInstrumentZones => {
-                let Detail::Instrument(id) = self.detail else {
-                    return None;
-                };
+            NormalScope::DetailRackZones => {
+                let id = self.detail_voice_rack_id()?;
                 Some(self.apply(Action::ZoneDuplicate {
-                    instrument: Some(id),
+                    rack: Some(id),
                     name: None,
                 }))
             }
-            NormalScope::DetailInstrumentPatchbay => {
-                let Detail::Instrument(id) = self.detail else {
-                    return None;
-                };
+            NormalScope::DetailRackPatchbay => {
+                let id = self.detail_voice_rack_id()?;
                 self.rack_patchbay_connect(id)
             }
             NormalScope::DetailFilterEffect => Some(self.fork_active_filter_groove()),
@@ -1331,9 +1354,8 @@ impl App {
                 }
             }
             Some(
-                deck @ (layout::DeckKind::Instrument
-                | layout::DeckKind::Sample
-                | layout::DeckKind::Graph),
+                deck
+                @ (layout::DeckKind::Rack | layout::DeckKind::Sample | layout::DeckKind::Graph),
             ) => self.reset_deck_zoom(deck),
             Some(layout::DeckKind::Mixer) => {
                 self.view_state.mixer_scroll = 0;
@@ -1380,20 +1402,16 @@ impl App {
                     Some(self.bank_parts_drop_part())
                 }
             }
-            NormalScope::Mixer | NormalScope::DetailChannel => Some(self.delete_focused_channel()),
+            NormalScope::Mixer
+            | NormalScope::DetailRackBus
+            | NormalScope::DetailRackPanel
+            | NormalScope::DetailRackPatchbay
+            | NormalScope::DetailRackZones => Some(self.delete_focused_rack()),
             NormalScope::DetailEffect | NormalScope::DetailFilterEffect => {
                 let Detail::Effect(id) = self.detail else {
                     return None;
                 };
                 Some(self.request_delete_effect(id))
-            }
-            NormalScope::DetailInstrumentPanel
-            | NormalScope::DetailInstrumentPatchbay
-            | NormalScope::DetailInstrumentZones => {
-                let Detail::Instrument(id) = self.detail else {
-                    return None;
-                };
-                Some(self.request_delete_instrument(id))
             }
             NormalScope::DetailLane => {
                 let Detail::Lane(id) = self.detail else {
@@ -1437,24 +1455,20 @@ impl App {
         let scope = self.normal_scope();
         match scope {
             NormalScope::PatternNotes => Some(self.toggle_phrase_bloom_halo(None)),
-            NormalScope::DetailInstrumentPanel | NormalScope::DetailInstrumentPatchbay => {
-                let Detail::Instrument(id) = self.detail else {
-                    return None;
-                };
+            NormalScope::DetailRackPanel | NormalScope::DetailRackPatchbay => {
+                let id = self.detail_voice_rack_id()?;
                 Some(self.open_rack_add_module_picker(id))
             }
-            NormalScope::DetailInstrumentZones => {
-                let Detail::Instrument(id) = self.detail else {
-                    return None;
-                };
+            NormalScope::DetailRackZones => {
+                let id = self.detail_voice_rack_id()?;
                 Some(self.open_rack_add_zone_picker(id))
             }
-            NormalScope::Mixer | NormalScope::DetailChannel => {
-                let channel = match self.detail {
-                    Detail::Channel(ch) if self.deck_focused() => ch,
-                    _ => self.selected_channel,
+            NormalScope::Mixer | NormalScope::DetailRackBus => {
+                let rack = match self.detail {
+                    Detail::Rack(r) if self.deck_focused() => r,
+                    _ => self.selected_rack,
                 };
-                Some(self.open_mixer_add_picker(channel))
+                Some(self.open_mixer_add_picker(rack))
             }
             NormalScope::DetailLane => {
                 let Detail::Lane(id) = self.detail else {
@@ -1505,10 +1519,8 @@ impl App {
                 let (inst, zone, module) = self.focused_sample_target()?;
                 Some(self.handle_sample_deck_enter(inst, zone, module))
             }
-            NormalScope::DetailInstrumentPatchbay => {
-                let Detail::Instrument(id) = self.detail else {
-                    return None;
-                };
+            NormalScope::DetailRackPatchbay => {
+                let id = self.detail_voice_rack_id()?;
                 self.rack_patchbay_enter(id)
             }
             _ => Some(self.open_current()),
@@ -1559,7 +1571,7 @@ impl App {
 
     pub(crate) fn lane_audition(&mut self, lane_id: Id) -> Result<Outcome> {
         let lane = self.lane(lane_id).context("Lane missing")?;
-        let inst = lane.instrument;
+        let rack_id = lane.rack;
         let node = self
             .selected_placement
             .and_then(|pid| self.placement(pid))
@@ -1571,7 +1583,7 @@ impl App {
         if self.audition_node() == Some(node) {
             self.stop_audition()
         } else {
-            self.start_audition_on(node, inst, None)
+            self.start_audition_on(node, rack_id, None)
         }
     }
 
@@ -1610,13 +1622,13 @@ impl App {
             }
             _ => {}
         }
-        let ChannelRef::Channel(id) = self.selected_channel else {
-            bail!("Master channel cannot be renamed");
+        let RackRef::Rack(id) = self.selected_rack else {
+            bail!("Master Rack cannot be renamed");
         };
-        self.begin_rename_entity(value_editor::RenameEntity::Channel(id))
+        self.begin_rename_entity(value_editor::RenameEntity::Rack(id))
     }
 
-    fn rename_channel_target(&mut self) -> Result<Outcome> {
+    fn rename_bus_rack_target(&mut self) -> Result<Outcome> {
         if let Some(ctrl) = self.control_descriptors().get(self.control_cursor) {
             match ctrl.target {
                 ControlTarget::Effect(device) => {
@@ -1630,21 +1642,21 @@ impl App {
                 _ => {}
             }
         }
-        let Detail::Channel(ChannelRef::Channel(id)) = self.detail else {
-            bail!("Master channel cannot be renamed");
+        let Detail::Rack(RackRef::Rack(id)) = self.detail else {
+            bail!("Master Rack cannot be renamed");
         };
-        self.begin_rename_entity(value_editor::RenameEntity::Channel(id))
+        self.begin_rename_entity(value_editor::RenameEntity::Rack(id))
     }
 
-    fn delete_focused_channel(&mut self) -> Result<Outcome> {
-        let ch = match self.detail {
-            Detail::Channel(ch) if self.deck_focused() => ch,
-            _ => self.selected_channel,
+    fn delete_focused_rack(&mut self) -> Result<Outcome> {
+        let rack = match self.detail {
+            Detail::Rack(r) if self.deck_focused() => r,
+            _ => self.selected_rack,
         };
-        let ChannelRef::Channel(id) = ch else {
-            bail!("Master channel cannot be deleted");
+        let RackRef::Rack(id) = rack else {
+            bail!("Master Rack cannot be deleted");
         };
-        self.request_delete_channel(id)
+        self.request_delete_rack(id)
     }
 
     pub(crate) fn execute_delete_or_unlink(
@@ -1676,28 +1688,22 @@ impl App {
                 let (inst, zone, module) = self.focused_sample_target()?;
                 Some(self.delete_sample_slice_at_cursor(inst, zone, module))
             }
-            NormalScope::DetailInstrumentPanel => {
+            NormalScope::DetailRackPanel => {
                 if let Some(result) = self.unlink_focused_control_link() {
                     return Some(result);
                 }
-                let Detail::Instrument(id) = self.detail else {
-                    return None;
-                };
+                let id = self.detail_voice_rack_id()?;
                 Some(self.delete_focused_panel_module(id))
             }
-            NormalScope::DetailInstrumentPatchbay => {
-                let Detail::Instrument(id) = self.detail else {
-                    return None;
-                };
+            NormalScope::DetailRackPatchbay => {
+                let id = self.detail_voice_rack_id()?;
                 self.rack_patchbay_delete_focused(id)
             }
-            NormalScope::DetailInstrumentZones => {
+            NormalScope::DetailRackZones => {
                 if let Some(result) = self.unlink_focused_control_link() {
                     return Some(result);
                 }
-                let Detail::Instrument(id) = self.detail else {
-                    return None;
-                };
+                let id = self.detail_voice_rack_id()?;
                 Some(self.delete_active_rack_zone(id))
             }
             NormalScope::DetailPlacement => {
@@ -1747,7 +1753,7 @@ impl App {
                 self.status = "Press W to toggle bypass · Shift+X to delete effect".into();
                 Some(Ok(Outcome::default()))
             }
-            NormalScope::DetailChannel => {
+            NormalScope::DetailRackBus => {
                 if let Some(result) = self.unlink_focused_control_link() {
                     return Some(result);
                 }
@@ -1757,11 +1763,11 @@ impl App {
                             return Some(self.apply(Action::DeleteEffect { device }));
                         }
                         ControlTarget::Param(ParamAddress::Send {
-                            channel: ChannelRef::Channel(ch),
+                            rack: RackRef::Rack(rack_id),
                             target,
                         }) => {
-                            return Some(self.apply(Action::SetChannelSend {
-                                channel: ch,
+                            return Some(self.apply(Action::SetRackSend {
+                                rack: rack_id,
                                 target,
                                 amount: None,
                             }));
@@ -1793,9 +1799,9 @@ impl App {
                         }
                     }
                     MixerSlot::Send(idx) => {
-                        if let Some((ch, target)) = self.mixer_focused_send(idx) {
-                            let res = self.apply(Action::SetChannelSend {
-                                channel: ch,
+                        if let Some((rack_id, target)) = self.mixer_focused_send(idx) {
+                            let res = self.apply(Action::SetRackSend {
+                                rack: rack_id,
                                 target,
                                 amount: None,
                             });
@@ -1817,7 +1823,7 @@ impl App {
                     }
                     MixerSlot::Fader | MixerSlot::Pan | MixerSlot::Output => {
                         self.status =
-                            "Press Shift+X to delete channel · hover an Insert/Send/Duck and press X to remove"
+                            "Press Shift+X to delete Rack · hover an FX/Send/Duck and press X to remove"
                                 .into();
                     }
                 }
@@ -1878,7 +1884,7 @@ impl App {
 mod tests {
     use super::*;
     use cadence_core::material::Project;
-    use cadence_core::mixer::{ChannelRef, EffectKind};
+    use cadence_core::mixer::{EffectKind, RackRef};
     use cadence_core::sampler::SampleLibrary;
     use std::collections::HashSet;
 
@@ -1927,26 +1933,26 @@ mod tests {
         })
         .unwrap();
         let scope_euc = app.selected_node.unwrap();
-        app.apply(Action::CreateInstrument {
+        app.apply(Action::CreateRack {
             name: "ScopeKit".into(),
-            sound: workflow::SoundChoice::Template(RackTemplate::Kit),
-            channel: None,
+            role: RackRole::Voice,
+            sound: Some(workflow::SoundChoice::Template(RackTemplate::Kit)),
         })
         .unwrap();
         let scope_kit = app
             .project()
-            .instruments
+            .racks
             .iter()
-            .find(|i| i.name == "ScopeKit")
+            .find(|r| r.name == "ScopeKit")
             .unwrap()
             .id;
         app.apply(Action::AddEffect {
-            channel: ChannelRef::Master,
+            rack: RackRef::Master,
             kind: "filter".into(),
         })
         .unwrap();
         app.apply(Action::AddEffect {
-            channel: ChannelRef::Master,
+            rack: RackRef::Master,
             kind: "delay".into(),
         })
         .unwrap();
@@ -2025,7 +2031,7 @@ mod tests {
         record(&app, NormalScope::GraphComposition);
 
         // 14. Sample
-        app.open_instrument(scope_kit).unwrap();
+        app.open_rack(RackRef::Rack(scope_kit)).unwrap();
         app.go_to_deck(layout::Deck::song(layout::DeckKind::Sample));
         record(&app, NormalScope::Sample);
 
@@ -2060,45 +2066,49 @@ mod tests {
         app.show_detail(Detail::Lane(lane_id));
         record(&app, NormalScope::DetailLane);
 
-        // 21. DetailChannel
-        app.open_channel(ChannelRef::Master).unwrap();
-        record(&app, NormalScope::DetailChannel);
+        // 21. DetailRackBus
+        app.open_rack(RackRef::Master).unwrap();
+        record(&app, NormalScope::DetailRackBus);
 
         // 22-23. DetailEffect & DetailFilterEffect
         let filter_id = app
             .project()
-            .mixer
-            .channels
+            .racks
             .iter()
-            .flat_map(|c| c.inserts.iter())
-            .chain(app.project().mixer.master.inserts.iter())
+            .flat_map(|r| r.chain.iter())
+            .chain(app.project().master.chain.iter())
             .find(|d| matches!(d.kind, EffectKind::Filter(_)))
-            .expect("filter insert")
+            .expect("filter effect")
             .id;
         let delay_id = app
             .project()
-            .mixer
-            .channels
+            .racks
             .iter()
-            .flat_map(|c| c.inserts.iter())
-            .chain(app.project().mixer.master.inserts.iter())
+            .flat_map(|r| r.chain.iter())
+            .chain(app.project().master.chain.iter())
             .find(|d| matches!(d.kind, EffectKind::Delay(_)))
-            .expect("delay insert")
+            .expect("delay effect")
             .id;
         app.show_detail(Detail::Effect(delay_id));
         record(&app, NormalScope::DetailEffect);
         app.show_detail(Detail::Effect(filter_id));
         record(&app, NormalScope::DetailFilterEffect);
 
-        // 24-26. DetailInstrumentPanel, DetailInstrumentPatchbay, DetailInstrumentZones
-        let inst_id = app.project().instruments[0].id;
-        app.open_instrument(inst_id).unwrap();
+        // 24-26. DetailRackPanel, DetailRackPatchbay, DetailRackZones
+        let voice_rack_id = app
+            .project()
+            .racks
+            .iter()
+            .find(|r| r.voice.is_some())
+            .unwrap()
+            .id;
+        app.open_rack(RackRef::Rack(voice_rack_id)).unwrap();
         app.rack_ui.tab = RackTab::Panel;
-        record(&app, NormalScope::DetailInstrumentPanel);
+        record(&app, NormalScope::DetailRackPanel);
         app.rack_ui.tab = RackTab::Patchbay;
-        record(&app, NormalScope::DetailInstrumentPatchbay);
+        record(&app, NormalScope::DetailRackPatchbay);
         app.rack_ui.tab = RackTab::Zones;
-        record(&app, NormalScope::DetailInstrumentZones);
+        record(&app, NormalScope::DetailRackZones);
 
         // 27. Global (Output monitor)
         app.go_to_deck(layout::Deck::song(layout::DeckKind::Output));

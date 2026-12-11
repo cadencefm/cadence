@@ -6,6 +6,7 @@ use cadence_app::view::{OverlayView, HELP_ENTRIES};
 use cadence_app::workflow::SoundChoice;
 use cadence_app::{Action, App, KeyCode, KeyEvent, KeyModifiers};
 use cadence_core::material::Project;
+use cadence_core::mixer::{RackRef, RackRole};
 use cadence_core::rack::RackTemplate;
 use std::path::Path;
 
@@ -50,13 +51,13 @@ fn universal_slash_search_semantics_across_browser_filehub_picker_and_help() {
     );
 
     // --- (a) Sample Browser ---
-    app.apply(Action::CreateInstrument {
+    app.apply(Action::CreateRack {
         name: "DrumBox".into(),
-        sound: SoundChoice::Template(RackTemplate::Sampler),
-        channel: None,
+        role: RackRole::Voice,
+        sound: Some(SoundChoice::Template(RackTemplate::Sampler)),
     })
     .unwrap();
-    let samp_id = app.selected_instrument().unwrap();
+    let samp_id = app.selected_voice_rack_id().unwrap();
     app.press_keys(["Ctrl+b"]).unwrap();
     assert_eq!(app.mode_name(), "SAMPLES");
 
@@ -125,9 +126,8 @@ fn universal_slash_search_semantics_across_browser_filehub_picker_and_help() {
     wait_browser_close(&mut app);
     assert_eq!(app.mode_name(), "STUDIO");
     let (_, _, _, smp) = app
-        .instrument(samp_id)
+        .voice_patch(samp_id)
         .unwrap()
-        .rack
         .sampler_modules()
         .next()
         .expect("expected Sampler module");
@@ -443,7 +443,7 @@ fn help_overlay_hints_bar_and_fx_usage_cover_all_decks_and_effects() {
     // Invalid effect kind error lists all 8 effects from the authoritative EffectDevice catalog.
     let err = app
         .apply(Action::AddEffect {
-            channel: cadence_core::mixer::ChannelRef::Master,
+            rack: RackRef::Master,
             kind: "unknown-fx".into(),
         })
         .unwrap_err()
@@ -464,12 +464,11 @@ fn help_and_inspect_scrolling_preserve_control_cursor_and_ctrl_u_clears_help_que
 
     let synth_id = app
         .project()
-        .instruments
-        .iter()
-        .find(|i| !i.rack.has_samplers())
+        .voice_racks()
+        .find(|r| r.voice.as_ref().is_some_and(|p| !p.has_samplers()))
         .unwrap()
         .id;
-    app.open_instrument(synth_id).unwrap();
+    app.open_rack(RackRef::Rack(synth_id)).unwrap();
     app.set_control_cursor(5);
     app.press_keys(["?", "Down", "Down", "Down", "Esc"])
         .unwrap();

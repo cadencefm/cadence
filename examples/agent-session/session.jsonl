@@ -1,6 +1,6 @@
 {"id": "sound", "expected_revision": 0, "action": {"op": "placed_lane", "name": "Lead", "sound": {"preset": "Pulse Lead"}, "length_steps": 5, "events": [{"step": 0, "degree": 1, "velocity": 0.8, "gate": 0.75}, {"step": 1, "degree": 5, "velocity": 0.8, "gate": 0.75}, {"step": 2, "degree": 3, "velocity": 0.8, "gate": 0.75}, {"step": 3, "degree": 7, "velocity": 0.8, "gate": 0.75}, {"step": 4, "degree": 8, "velocity": 0.8, "gate": 0.75}], "start_step": 0, "duration_steps": 128}}
 {"id": "harmony", "expected_revision": 1, "action": {"op": "create_node", "name": "Harmony", "body": {"type": "values", "unit": "degrees", "period": 64, "mode": "hold", "points": [{"step": 0, "value": 0}, {"step": 24, "value": -2}, {"step": 32, "value": 2}, {"step": 56, "value": -1}]}}}
-{"id": "derive", "expected_revision": 2, "action": {"op": "create_node", "name": "Moving", "body": {"type": "apply", "op": {"op": "follow"}, "main": 1, "side": [6]}}}
-{"id": "reuse", "expected_revision": 3, "action": {"op": "update_placement", "placement": 5, "node": 7}}
-{"id": "inspect", "expected_revision": 4, "action": {"op": "inspect", "node": 7}}
+{"id": "derive", "expected_revision": 2, "action": {"op": "create_node", "name": "Moving", "body": {"type": "apply", "op": {"op": "follow"}, "main": 1, "side": [5]}}}
+{"id": "reuse", "expected_revision": 3, "action": {"op": "update_placement", "placement": 4, "node": 6}}
+{"id": "inspect", "expected_revision": 4, "action": {"op": "inspect", "node": 6}}
 {"id": "state", "action": {"op": "get_state"}}

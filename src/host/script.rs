@@ -127,10 +127,10 @@ pub fn replay_key_script_str(app: &mut App, text: &str) -> Result<serde_json::Va
         let state = serde_json::json!({
             "title": app.project().title,
             "nodes": app.project().nodes.len(),
-            "instruments": app.project().instruments.len(),
+            "racks": app.project().racks.len(),
+            "voice_racks": app.project().voice_rack_count(),
             "lanes": app.project().lanes.len(),
             "placements": placements,
-            "channels": app.project().mixer.channels.len(),
             "sections": app.project().sections.len(),
             "instances": app.project().instances.len(),
             "ducks": app.project().ducks.len(),

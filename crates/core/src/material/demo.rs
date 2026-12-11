@@ -1,12 +1,10 @@
 //! Built-in empty and self-contained demo `Project` constructors.
 
 use super::{
-    InstrumentInstance, Lane, Launchable, LiveTiming, MixerGraph, Modulation, Node, NodeBody,
-    Placement, Project, Section, SectionInstance, TransformOp, ValuePoint, ValueUnit, VERSION,
+    Lane, Launchable, LiveTiming, Modulation, Node, NodeBody, Placement, Project, Section,
+    SectionInstance, TransformOp, ValuePoint, ValueUnit, VERSION,
 };
-use crate::mixer::{
-    Channel, ChannelKind, ChannelParam, ChannelRef, Duck, EffectDevice, MasterChannel,
-};
+use crate::mixer::{Duck, EffectDevice, OutParam, Rack, RackRef, RackSend};
 use crate::music::{EndRule, NoteEvent, TimeSignature};
 use crate::params::{ParamAddress, ValueMode};
 use crate::rack::RackPatch;
@@ -24,20 +22,11 @@ impl Project {
             harmony: None,
             feel: None,
             nodes: Vec::new(),
-            instruments: Vec::new(),
+            racks: Vec::new(),
+            master: Rack::master(),
             lanes: Vec::new(),
             sections: Vec::new(),
             instances: Vec::new(),
-            mixer: MixerGraph {
-                master: MasterChannel {
-                    strip: crate::mixer::ChannelStrip {
-                        gain: 0.72,
-                        ..Default::default()
-                    },
-                    inserts: Vec::new(),
-                },
-                channels: Vec::new(),
-            },
             ducks: Vec::new(),
             modulations: Vec::new(),
             macros: Vec::new(),
@@ -70,7 +59,6 @@ impl Project {
     /// Small self-contained construction example. Root demo builders may extend
     /// it, but no sample assets or external plugin are required to play it.
     pub fn demo() -> Self {
-        use crate::mixer::{ChannelSend, ChannelStrip};
         let mut project = Self::empty();
         project.title = "Material Sketch".into();
         project.end = EndRule::Loop;
@@ -217,46 +205,23 @@ impl Project {
             ),
         ];
 
-        for (id, name, kind) in [
-            (1, "Lead", ChannelKind::Audio),
-            (2, "Bass", ChannelKind::Audio),
-            (3, "Drums", ChannelKind::Audio),
-            (4, "Music", ChannelKind::Group),
-            (5, "Echo", ChannelKind::Return),
-        ] {
-            let mut channel = Channel::new(id, kind, name);
-            if id == 1 || id == 2 {
-                channel.output = ChannelRef::Channel(4);
-            }
-            if id == 4 {
-                channel.strip.gain = 0.8;
-                channel.sends.push(ChannelSend {
-                    target: 5,
-                    amount: 0.24,
-                });
-            }
-            if id == 5 {
-                channel.strip.gain = 0.25;
-                channel.inserts.push(EffectDevice::delay(1));
-            }
-            project.mixer.channels.push(channel);
-        }
-        project.mixer.master.strip = ChannelStrip {
-            gain: 0.82,
-            ..ChannelStrip::default()
-        };
-        for (id, name, rack, channel) in [
-            (1, "Saw", RackPatch::demo_lead(), 1),
-            (2, "Low voice", RackPatch::demo_bass(), 2),
-            (3, "Kick", RackPatch::demo_kick(), 3),
-        ] {
-            project.instruments.push(InstrumentInstance {
-                id,
-                name: name.into(),
-                rack,
-                channel,
-            });
-        }
+        let mut saw = Rack::voice(1, "Saw", RackPatch::demo_lead());
+        saw.out.output = RackRef::Rack(4);
+        let mut bass_rack = Rack::voice(2, "Low voice", RackPatch::demo_bass());
+        bass_rack.out.output = RackRef::Rack(4);
+        let kick = Rack::voice(3, "Kick", RackPatch::demo_kick());
+        let mut music = Rack::bus(4, "Music");
+        music.out.gain = 0.8;
+        music.out.sends.push(RackSend {
+            target: 5,
+            amount: 0.24,
+        });
+        let mut echo = Rack::return_rack(5, "Echo");
+        echo.out.gain = 0.25;
+        echo.chain.push(EffectDevice::delay(1));
+
+        project.racks = vec![saw, bass_rack, kick, music, echo];
+        project.master.out.gain = 0.82;
 
         let mut lead = Lane::new(1, "Lead", 1);
         lead.launch = vec![Launchable::new(1), Launchable::new(9)];
@@ -279,9 +244,9 @@ impl Project {
         project.modulations.push(Modulation {
             id: 1,
             name: "Music contour".into(),
-            target: ParamAddress::Channel {
-                channel: ChannelRef::Channel(4),
-                param: ChannelParam::Gain,
+            target: ParamAddress::Out {
+                rack: RackRef::Rack(4),
+                param: OutParam::Gain,
             },
             node: 7,
         });
@@ -289,7 +254,7 @@ impl Project {
             id: 1,
             name: "Kick breath".into(),
             source_lane: 3,
-            target: ChannelRef::Channel(4),
+            target: RackRef::Rack(4),
             depth: 0.72,
             recovery_ms: 170.0,
         });
