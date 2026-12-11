@@ -4725,7 +4725,7 @@ fn bus_and_master_sound_rack_chain_and_add_effect_radial_dispatch() {
         );
         app.apply_pointer_op(PointerOp::CloseRadial).unwrap();
 
-        // (c) Clicking `RackHit::ChainEffect(id)` opens that Effect device.
+        // (c) Clicking `RackHit::ChainEffect(id)` edits that Effect IN-PLACE inside the Sound Rack.
         let (f_fx, dl_fx) = render_frame(&app);
         ctrl = PointerController::new();
         click_target(
@@ -4735,7 +4735,43 @@ fn bus_and_master_sound_rack_chain_and_add_effect_radial_dispatch() {
             &dl_fx,
             HitTarget::Rack(RackHit::ChainEffect(added_fx_id)),
         );
-        assert_eq!(app.detail(), Detail::Effect(added_fx_id));
-        assert_eq!(app.focused_deck_kind(), Some(DeckKind::Effect));
+        assert_eq!(app.detail(), Detail::Rack(target_rack));
+        assert_eq!(app.focused_deck_kind(), Some(DeckKind::Rack));
+        assert_eq!(
+            app.rack_chain_focus(target_rack),
+            cadence_app::RackChainFocus::Effect(added_fx_id),
+            "RackHit::ChainEffect must edit Effect in-place inside Sound Rack"
+        );
+
+        // (d) Clicking `RackHit::AddModulator` opens `AddRackModulator`, and `RackHit::ChainOut` focuses Out.
+        let (f_mod, dl_mod) = render_frame(&app);
+        ctrl = PointerController::new();
+        click_target(
+            &mut ctrl,
+            &mut app,
+            &f_mod,
+            &dl_mod,
+            HitTarget::Rack(RackHit::AddModulator),
+        );
+        assert_eq!(
+            app.radial().map(|r| r.target),
+            Some(RadialTarget::AddRackModulator { rack: target_rack }),
+            "RackHit::AddModulator must open AddRackModulator radial for {target_rack:?}"
+        );
+        app.apply_pointer_op(PointerOp::CloseRadial).unwrap();
+
+        let (f_out, dl_out) = render_frame(&app);
+        ctrl = PointerController::new();
+        click_target(
+            &mut ctrl,
+            &mut app,
+            &f_out,
+            &dl_out,
+            HitTarget::Rack(RackHit::ChainOut),
+        );
+        assert_eq!(
+            app.rack_chain_focus(target_rack),
+            cadence_app::RackChainFocus::Out
+        );
     }
 }

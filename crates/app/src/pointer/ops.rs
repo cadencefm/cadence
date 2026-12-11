@@ -591,6 +591,9 @@ impl App {
 
             // ── Rack & Effect ──
             PointerOp::SelectRackTab(tab) => {
+                if let Some(rack_id) = self.active_voice_rack_id() {
+                    self.set_rack_chain_focus(RackRef::Rack(rack_id), RackChainFocus::Overview);
+                }
                 self.set_rack_tab(tab);
                 self.rack_ui.patchbay_cable_id = None;
                 if tab == RackTab::Patchbay {
@@ -603,12 +606,16 @@ impl App {
                 Ok(Outcome::default())
             }
             PointerOp::SelectRackModule(slot) => {
+                if let Some(rack_id) = self.active_voice_rack_id() {
+                    self.set_rack_chain_focus(RackRef::Rack(rack_id), RackChainFocus::Overview);
+                }
                 self.rack_ui.kit_grid = false;
                 self.set_rack_panel_slot(slot);
                 Ok(Outcome::default())
             }
             PointerOp::SelectRackZone(index) => {
                 if let Some(rack_id) = self.active_voice_rack_id() {
+                    self.set_rack_chain_focus(RackRef::Rack(rack_id), RackChainFocus::Overview);
                     if let Some(patch) = self.voice_patch(rack_id).cloned() {
                         self.rack_ui.zone_cursor = patch.clamp_zone_index(index);
                         self.rack_ui.kit_grid = false;
@@ -710,6 +717,71 @@ impl App {
                 }
                 Ok(Outcome::default())
             }
+            PointerOp::FocusRackChain { rack, focus } => {
+                self.set_selected_rack(rack);
+                self.set_rack_chain_focus(rack, focus);
+                self.status = match focus {
+                    RackChainFocus::Overview => {
+                        format!("{} · Chain Overview", self.rack_name(rack))
+                    }
+                    RackChainFocus::Out => format!("{} · Out Strip", self.rack_name(rack)),
+                    RackChainFocus::Effect(id) => self.effect(id).map_or_else(
+                        || format!("{} · Effect #{id}", self.rack_name(rack)),
+                        |(_, d)| format!("{} · {}", self.rack_name(rack), d.name),
+                    ),
+                    RackChainFocus::Modulator(mid) => self
+                        .rack_ref(rack)
+                        .and_then(|r| r.modulator(mid))
+                        .map_or_else(
+                            || format!("{} · Modulator #{mid}", self.rack_name(rack)),
+                            |m| format!("{} · {}", self.rack_name(rack), m.name),
+                        ),
+                };
+                Ok(Outcome::default())
+            }
+            PointerOp::ToggleRackModulatorBypass { rack, modulator } => {
+                let Some(bypassed) = self
+                    .rack_ref(rack)
+                    .and_then(|r| r.modulator(modulator))
+                    .map(|m| m.bypassed)
+                else {
+                    return Ok(Outcome::default());
+                };
+                self.apply(Action::RackSetModulatorBypass {
+                    rack,
+                    modulator,
+                    bypassed: !bypassed,
+                })
+            }
+            PointerOp::CycleRackModulatorTriggerLane { rack, modulator } => {
+                let Some(cur_lane) = self
+                    .rack_ref(rack)
+                    .and_then(|r| r.modulator(modulator))
+                    .map(|m| m.trigger_lane)
+                else {
+                    return Ok(Outcome::default());
+                };
+                let lane_ids: Vec<Id> = self.doc.project().lanes.iter().map(|l| l.id).collect();
+                let next_lane = match cur_lane {
+                    None => lane_ids.first().copied(),
+                    Some(lid) => lane_ids
+                        .iter()
+                        .position(|&x| x == lid)
+                        .and_then(|idx| lane_ids.get(idx + 1).copied()),
+                };
+                self.apply(Action::RackSetModulatorTriggerLane {
+                    rack,
+                    modulator,
+                    lane: next_lane,
+                })
+            }
+            PointerOp::RemoveRackModulator { rack, modulator } => {
+                self.apply(Action::RackRemoveModulator { rack, modulator })
+            }
+            PointerOp::RemoveRackModLink { rack, link } => {
+                self.apply(Action::RackRemoveModLink { rack, link })
+            }
+            PointerOp::ToggleEffectBypass { device_id } => self.toggle_effect_bypass(device_id),
             PointerOp::OpenEffectDevice(device_id) => {
                 if self.effect(device_id).is_some() {
                     self.open_effect(device_id)?;
@@ -813,6 +885,11 @@ impl App {
             PointerOp::ToggleFocusedEffectBypass => {
                 if let Detail::Effect(device) = self.detail {
                     return self.toggle_effect_bypass(device);
+                }
+                if let Detail::Rack(rack) = self.detail {
+                    if let RackChainFocus::Effect(device) = self.rack_chain_focus(rack) {
+                        return self.toggle_effect_bypass(device);
+                    }
                 }
                 if self.mixer_canvas_focused() {
                     self.clamp_mixer_slot();

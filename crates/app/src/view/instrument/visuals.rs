@@ -610,6 +610,64 @@ impl App {
         }
     }
 
+    /// Build a live `ModuleVisualView::Lfo` or `ModuleVisualView::Env` for a rack-level
+    /// [`cadence_core::mixer::RackModulator`], reusing the exact same curve samplers as Voice modules.
+    pub(super) fn build_rack_mod_visual(
+        &self,
+        rack_ref: cadence_core::mixer::RackRef,
+        modulator: &cadence_core::mixer::RackModulator,
+        query_time: f64,
+        live_waveform: Vec<f32>,
+        live_cache: &mut LiveParamCache,
+    ) -> ModuleVisualView {
+        let mut eff_kind = modulator.kind;
+        for &param in modulator.kind.params() {
+            let addr = cadence_core::params::ParamAddress::RackMod {
+                rack: rack_ref,
+                modulator: modulator.id,
+                param,
+            };
+            if let Some(norm) = self.evaluate_live_param_cached(addr, query_time, live_cache) {
+                eff_kind.write_normalized(param, norm);
+            }
+        }
+        match eff_kind {
+            cadence_core::mixer::RackModKind::Lfo(l) => {
+                let step = query_time.max(0.0).floor() as u64;
+                let bpm = self.project().tempo_at(step, self.live.live_values());
+                let rate_label = if l.sync {
+                    format!(
+                        "{:.1} steps ({})",
+                        l.division_steps,
+                        format_hz(l.effective_hz(bpm) as f32)
+                    )
+                } else {
+                    format_hz(l.rate_hz)
+                };
+                let curve = sample_lfo_curve(l.shape, l.bipolar);
+                ModuleVisualView::Lfo {
+                    module_id: modulator.id,
+                    name: modulator.name.clone(),
+                    shape_label: l.shape.label(),
+                    bipolar: l.bipolar,
+                    sync: l.sync,
+                    rate_label,
+                    curve,
+                    live_waveform,
+                }
+            }
+            cadence_core::mixer::RackModKind::Env(e) => {
+                let dummy = RackModule {
+                    id: modulator.id,
+                    name: modulator.name.clone(),
+                    kind: ModuleKind::Env(e),
+                    bypassed: modulator.bypassed,
+                };
+                build_env_visual(&dummy, &e, live_waveform)
+            }
+        }
+    }
+
     fn build_vca_visual(
         &self,
         ctx: &VisualCtx<'_>,

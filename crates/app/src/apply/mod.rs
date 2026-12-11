@@ -224,6 +224,29 @@ impl App {
             }
             Action::RackPinControl { rack, pin } => self.apply_rack_pin_control(rack, pin),
             Action::RackUnpinControl { rack, index } => self.apply_rack_unpin_control(rack, index),
+            Action::RackAddModulator { rack, kind, name } => {
+                self.apply_rack_add_modulator(rack, kind, name)
+            }
+            Action::RackRemoveModulator { rack, modulator } => {
+                self.apply_rack_remove_modulator(rack, modulator)
+            }
+            Action::RackSetModulatorBypass {
+                rack,
+                modulator,
+                bypassed,
+            } => self.apply_rack_set_modulator_bypass(rack, modulator, bypassed),
+            Action::RackSetModulatorTriggerLane {
+                rack,
+                modulator,
+                lane,
+            } => self.apply_rack_set_modulator_trigger_lane(rack, modulator, lane),
+            Action::RackAddModLink {
+                rack,
+                from_mod,
+                target,
+                amount,
+            } => self.apply_rack_add_mod_link(rack, from_mod, target, amount),
+            Action::RackRemoveModLink { rack, link } => self.apply_rack_remove_mod_link(rack, link),
             Action::LoadPreset { rack, preset } => self.load_rack_preset(rack, &preset),
             Action::RenameRack { rack, name } => self.apply_rename_rack(rack, name),
             Action::RenameLane { lane, name } => self.apply_rename_lane(lane, name),

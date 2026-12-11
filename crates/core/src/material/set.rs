@@ -189,7 +189,12 @@ pub fn edit_label(edit: &Edit) -> &'static str {
         | Edit::DisconnectCable { .. }
         | Edit::PinPanelControl { .. }
         | Edit::UnpinPanelControl { .. }
-        | Edit::RemoveRack { .. } => "rack",
+        | Edit::RemoveRack { .. }
+        | Edit::AddRackModulator { .. }
+        | Edit::RemoveRackModulator { .. }
+        | Edit::UpdateRackModulator { .. }
+        | Edit::AddRackModLink { .. }
+        | Edit::RemoveRackModLink { .. } => "rack",
         Edit::AddEffect { .. }
         | Edit::RemoveEffect { .. }
         | Edit::MoveEffect { .. }

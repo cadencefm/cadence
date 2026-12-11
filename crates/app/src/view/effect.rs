@@ -823,6 +823,31 @@ pub fn build_reverb_visual(patch: &ReverbPatch, sr: f64) -> EffectVisualView {
     }
 }
 
+/// Curated primary 2–3 hero dials surfaced on compact inline Sound Rack FX cards and
+/// offered first inside the Rack Modulator target picker.
+pub(crate) fn curated_effect_hero_params(kind: &EffectKind) -> &'static [EffectParam] {
+    match kind {
+        EffectKind::Eq(_) => &[EffectParam::Low, EffectParam::Mid, EffectParam::High],
+        EffectKind::Filter(_) => &[
+            EffectParam::Cutoff,
+            EffectParam::Resonance,
+            EffectParam::Mix,
+        ],
+        EffectKind::Compressor(_) => {
+            &[EffectParam::Threshold, EffectParam::Ratio, EffectParam::Mix]
+        }
+        EffectKind::Limiter(_) => &[
+            EffectParam::Ceiling,
+            EffectParam::InputDrive,
+            EffectParam::Release,
+        ],
+        EffectKind::Drive(_) => &[EffectParam::Drive, EffectParam::Tone, EffectParam::Mix],
+        EffectKind::Delay(_) => &[EffectParam::Time, EffectParam::Feedback, EffectParam::Mix],
+        EffectKind::Chorus(_) => &[EffectParam::Rate, EffectParam::Depth, EffectParam::Mix],
+        EffectKind::Reverb(_) => &[EffectParam::Size, EffectParam::Decay, EffectParam::Mix],
+    }
+}
+
 impl App {
     pub(super) fn build_effect_view(
         &self,
@@ -832,14 +857,22 @@ impl App {
     ) -> EffectDeckView {
         let query_time = self.live_query_time(snapshot);
         let mut live_cache = LiveParamCache::default();
+        self.build_effect_view_with_cache(id, cursor, query_time, snapshot, &mut live_cache)
+    }
+
+    /// Project an `EffectDeckView` for `id`, shared by both the standalone Effect deck and
+    /// inline Sound Rack FX editing (`RackChainFocus::Effect`).
+    pub(in crate::view) fn build_effect_view_with_cache(
+        &self,
+        id: Id,
+        cursor: usize,
+        query_time: f64,
+        snapshot: &AudioSnapshot,
+        live_cache: &mut LiveParamCache,
+    ) -> EffectDeckView {
         let raw_controls = self.control_descriptors_for(Detail::Effect(id));
-        let (controls, control_cursor) = map_controls_with_cache(
-            self,
-            &raw_controls,
-            cursor,
-            Some(query_time),
-            &mut live_cache,
-        );
+        let (controls, control_cursor) =
+            map_controls_with_cache(self, &raw_controls, cursor, Some(query_time), live_cache);
 
         let Some((owner, device)) = self.effect(id) else {
             return EffectDeckView {
@@ -855,13 +888,41 @@ impl App {
             };
         };
 
-        let project = self.project();
         let rack_name = self.rack_name(owner).to_string();
+        let visual = self.build_effect_visual_for(id, query_time, snapshot, live_cache);
+        let pods = build_effect_pods(&device.kind, &controls);
+        EffectDeckView {
+            id,
+            name: device.name.clone(),
+            kind_label: device.kind.label().to_ascii_uppercase(),
+            rack_name,
+            bypassed: device.bypassed,
+            controls,
+            pods,
+            control_cursor,
+            visual,
+        }
+    }
+
+    /// Build the live pre-sampled DSP visual for stereo insert effect `id`, shared by both
+    /// full-stage `EffectDeckView` and compact inline Sound Rack FX overview cards.
+    pub(in crate::view) fn build_effect_visual_for(
+        &self,
+        id: Id,
+        query_time: f64,
+        snapshot: &AudioSnapshot,
+        live_cache: &mut LiveParamCache,
+    ) -> EffectVisualView {
+        let Some((_, device)) = self.effect(id) else {
+            return EffectVisualView::Missing;
+        };
+
+        let project = self.project();
         let sr = effective_sr(snapshot.sample_rate);
         let query_step = query_time.max(0.0).floor() as u64;
         let bpm = project.tempo_at(query_step, self.live.live_values());
 
-        // Resolve any active Effect parameter modulations or Macro bindings at the current transport step.
+        // Resolve any active Effect parameter modulations, Macro bindings, or Rack Modulators.
         let mut modulated_kind = device.kind;
         let mut any_modulated = false;
         let mut mod_cutoff_hz = None;
@@ -869,7 +930,7 @@ impl App {
             if let Some(norm) = self.evaluate_live_param_cached(
                 ParamAddress::Effect { device: id, param },
                 query_time,
-                &mut live_cache,
+                live_cache,
             ) {
                 param.write_kind(&mut modulated_kind, norm);
                 any_modulated = true;
@@ -881,7 +942,7 @@ impl App {
             }
         }
 
-        let visual = match device.kind {
+        match device.kind {
             EffectKind::Eq(patch) => {
                 let mod_patch = if any_modulated {
                     match modulated_kind {
@@ -1007,19 +1068,6 @@ impl App {
                 };
                 build_reverb_visual(&effective_patch, sr)
             }
-        };
-
-        let pods = build_effect_pods(&device.kind, &controls);
-        EffectDeckView {
-            id,
-            name: device.name.clone(),
-            kind_label: device.kind.label().to_ascii_uppercase(),
-            rack_name,
-            bypassed: device.bypassed,
-            controls,
-            pods,
-            control_cursor,
-            visual,
         }
     }
 }

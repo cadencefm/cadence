@@ -414,6 +414,7 @@ impl App {
         let switched = prev != Some(rack);
         self.push_back();
         self.selected_rack = rack;
+        self.set_rack_chain_focus(rack, RackChainFocus::Overview);
         self.show_detail(Detail::Rack(rack));
         if switched {
             if is_voice {

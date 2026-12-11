@@ -24,7 +24,10 @@ mod zones;
 
 pub use patchbay::patchbay_input_port_y;
 pub(crate) use pods::rack_quick_fallback_params;
-pub use pods::{ControlPodView, RackInsertCardView, RackQuickCableView, RackQuickCardView};
+pub use pods::{
+    ControlPodView, RackInsertCardView, RackModCardView, RackModLinkView, RackQuickCableView,
+    RackQuickCardView,
+};
 
 pub(in crate::view) const RACK_ENV_POINTS: usize = 40;
 
@@ -88,9 +91,13 @@ pub struct RackLensView {
     pub output_label: String,
     pub muted: bool,
     pub solo: bool,
+    pub chain_focus: crate::RackChainFocus,
     pub controls: Vec<ControlView>,
     pub control_cursor: usize,
     pub chain_effects: Vec<RackInsertCardView>,
+    pub chain_modulators: Vec<RackModCardView>,
+    pub focused_effect: Option<Box<super::EffectDeckView>>,
+    pub focused_modulator: Option<Box<RackModCardView>>,
     pub visual: RackLensVisualView,
 }
 
@@ -1119,9 +1126,13 @@ impl App {
                 output_label: String::new(),
                 muted: false,
                 solo: false,
+                chain_focus: crate::RackChainFocus::Overview,
                 controls,
                 control_cursor,
                 chain_effects: Vec::new(),
+                chain_modulators: Vec::new(),
+                focused_effect: None,
+                focused_modulator: None,
                 visual: RackLensVisualView::Missing,
             };
         };
@@ -1134,17 +1145,159 @@ impl App {
         };
         let muted = self.flags().rack_muted(rack_ref);
         let solo = self.flags().rack_solo(rack_ref);
+        let chain_focus = self.rack_chain_focus(rack_ref);
+
         let chain_effects: Vec<RackInsertCardView> = rack_obj
             .chain
             .iter()
-            .map(|d| RackInsertCardView {
-                device_id: d.id,
-                name: d.name.clone(),
-                kind_badge: d.kind.label(),
-                bypassed: d.bypassed,
-                gr_db: snapshot.effect_gain_reduction_db(d.id),
+            .map(|d| {
+                let hero_raw: Vec<Control> = super::effect::curated_effect_hero_params(&d.kind)
+                    .iter()
+                    .filter_map(|&param| {
+                        let norm = d.read_normalized(param)?;
+                        let native = param.denormalize(norm);
+                        let addr = ParamAddress::Effect {
+                            device: d.id,
+                            param,
+                        };
+                        Some(Control {
+                            group: d.kind.short_tag(),
+                            label: param.label().into(),
+                            display: self.format_effect_param_native(param, native),
+                            normalized: Some(norm),
+                            target: crate::ControlTarget::Param(addr),
+                            controlled: self.param_is_controlled(addr),
+                        })
+                    })
+                    .collect();
+                let (hero_controls, _) =
+                    map_controls_with_cache(self, &hero_raw, 0, Some(query_time), &mut live_cache);
+                RackInsertCardView {
+                    device_id: d.id,
+                    name: d.name.clone(),
+                    kind_badge: d.kind.label(),
+                    bypassed: d.bypassed,
+                    active: chain_focus == crate::RackChainFocus::Effect(d.id),
+                    gr_db: snapshot.effect_gain_reduction_db(d.id),
+                    visual: self.build_effect_visual_for(
+                        d.id,
+                        query_time,
+                        snapshot,
+                        &mut live_cache,
+                    ),
+                    hero_controls,
+                }
             })
             .collect();
+
+        let chain_modulators: Vec<RackModCardView> = rack_obj
+            .modulators
+            .iter()
+            .map(|m| {
+                let is_lfo = matches!(m.kind, cadence_core::mixer::RackModKind::Lfo(_));
+                let tag = m.kind.tag().short_badge();
+                let active = chain_focus == crate::RackChainFocus::Modulator(m.id);
+                let mut raw_mod_controls = Vec::new();
+                self.push_rack_modulator_controls(rack_ref, m.id, &mut raw_mod_controls);
+                let (all_mod_controls, _) = map_controls_with_cache(
+                    self,
+                    &raw_mod_controls,
+                    if active { cursor } else { 0 },
+                    Some(query_time),
+                    &mut live_cache,
+                );
+                let hero_params = pods::curated_hero_params(m.kind.tag());
+                let hero_controls: Vec<ControlView> = hero_params
+                    .iter()
+                    .filter_map(|&hp| {
+                        let target_addr = ParamAddress::RackMod {
+                            rack: rack_ref,
+                            modulator: m.id,
+                            param: hp,
+                        };
+                        all_mod_controls
+                            .iter()
+                            .find(|cv| cv.address == Some(target_addr))
+                            .cloned()
+                    })
+                    .collect();
+                let pods = pods::build_rack_mod_pods(is_lfo, &all_mod_controls);
+                let links: Vec<RackModLinkView> = rack_obj
+                    .mod_links
+                    .iter()
+                    .filter(|l| l.from_mod == m.id)
+                    .filter_map(|l| {
+                        let link_addr = ParamAddress::RackModLink {
+                            rack: rack_ref,
+                            link: l.id,
+                        };
+                        let mut amount_control = all_mod_controls
+                            .iter()
+                            .find(|cv| cv.address == Some(link_addr))?
+                            .clone();
+                        amount_control.label = "Depth".into();
+                        Some(RackModLinkView {
+                            link_id: l.id,
+                            target_label: crate::links_ui::format_rack_mod_target(
+                                self.project(),
+                                rack_ref,
+                                l.target,
+                            ),
+                            amount_control,
+                        })
+                    })
+                    .collect();
+                let trigger_lane_label = m
+                    .trigger_lane
+                    .and_then(|lid| self.lane(lid).map(|l| l.name.clone()))
+                    .unwrap_or_else(|| "Any Incoming".into());
+                let visual = self.build_rack_mod_visual(
+                    rack_ref,
+                    m,
+                    query_time,
+                    if active {
+                        live_waveform.clone()
+                    } else {
+                        Vec::new()
+                    },
+                    &mut live_cache,
+                );
+                RackModCardView {
+                    mod_id: m.id,
+                    name: m.name.clone(),
+                    is_lfo,
+                    tag,
+                    bypassed: m.bypassed,
+                    active,
+                    trigger_lane_label,
+                    visual,
+                    hero_controls,
+                    pods,
+                    links,
+                }
+            })
+            .collect();
+
+        let focused_effect = match chain_focus {
+            crate::RackChainFocus::Effect(dev_id) => {
+                Some(Box::new(self.build_effect_view_with_cache(
+                    dev_id,
+                    cursor,
+                    query_time,
+                    snapshot,
+                    &mut live_cache,
+                )))
+            }
+            _ => None,
+        };
+        let focused_modulator = match chain_focus {
+            crate::RackChainFocus::Modulator(mod_id) => chain_modulators
+                .iter()
+                .find(|m| m.mod_id == mod_id)
+                .cloned()
+                .map(Box::new),
+            _ => None,
+        };
 
         let (RackRef::Rack(id), Some(rack)) = (rack_ref, rack_obj.voice.as_ref()) else {
             let project = self.project();
@@ -1189,9 +1342,13 @@ impl App {
                 output_label,
                 muted,
                 solo,
+                chain_focus,
                 controls,
                 control_cursor,
                 chain_effects,
+                chain_modulators,
+                focused_effect,
+                focused_modulator,
                 visual: RackLensVisualView::Bus(Box::new(BusRackView {
                     incoming_sources,
                     out_controls,
@@ -1388,9 +1545,13 @@ impl App {
             output_label,
             muted,
             solo,
+            chain_focus,
             controls,
             control_cursor,
             chain_effects,
+            chain_modulators,
+            focused_effect,
+            focused_modulator,
             visual: RackLensVisualView::Voice(Box::new(VoiceRackView {
                 kit_name,
                 active_tab,

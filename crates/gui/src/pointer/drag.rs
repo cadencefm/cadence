@@ -726,6 +726,19 @@ pub(super) fn promote_drag(
             accum_steps: f64::from(length_steps),
             last_sent: length_steps,
         }),
+        HitTarget::Rack(RackHit::ParamDial(address)) => {
+            if address.is_discrete() {
+                return None;
+            }
+            let norm = app.read_param_normalized(address).unwrap_or(0.5);
+            Some(ActiveDrag::Param1D {
+                kind: Param1DKind::Param(address),
+                axis: DragAxis::Dial,
+                span_px: FADER_VERTICAL_SENSITIVITY_PX,
+                last_pos: origin,
+                norm,
+            })
+        }
         HitTarget::Pattern(PatternHit::TransformDial { node_id, param }) => {
             let address = ParamAddress::Node {
                 node: node_id,

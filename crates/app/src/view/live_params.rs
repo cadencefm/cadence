@@ -327,6 +327,27 @@ impl App {
         query_time: f64,
         cache: Option<&mut LiveParamCache>,
     ) -> Option<f32> {
+        // Resolve base live override (direct modulation, live ride, section, macro, voice control).
+        let base_live = self.evaluate_base_live_param_inner(address, query_time, cache);
+
+        // Apply active rack-level LFO modulation deltas so ghost arcs and live DSP curves
+        // reflect real-time auto-pan, filter sweep, and send/gain modulation in sync with engine.
+        if let Some(delta) = self.rack_mod_lfo_delta_at(address, query_time) {
+            let base = base_live
+                .or_else(|| self.read_param_normalized(address))
+                .unwrap_or(0.5);
+            return Some((base + delta).clamp(0.0, 1.0));
+        }
+
+        base_live
+    }
+
+    fn evaluate_base_live_param_inner(
+        &self,
+        address: ParamAddress,
+        query_time: f64,
+        cache: Option<&mut LiveParamCache>,
+    ) -> Option<f32> {
         let project = self.project();
         let step = query_time.max(0.0).floor() as u64;
         let live_values = self.live.live_values();
@@ -402,6 +423,102 @@ impl App {
         }
 
         None
+    }
+
+    /// Map a `ParamAddress` (`Out`, `Send`, or `Effect`) onto its owning Sound Rack and
+    /// same-Rack [`cadence_core::mixer::RackModTarget`].
+    fn param_to_rack_mod_target(
+        &self,
+        address: ParamAddress,
+    ) -> Option<(RackRef, cadence_core::mixer::RackModTarget)> {
+        use cadence_core::mixer::RackModTarget;
+        match address {
+            ParamAddress::Out { rack, param } => Some((rack, RackModTarget::Out { param })),
+            ParamAddress::Send { rack, target } => Some((rack, RackModTarget::Send { target })),
+            ParamAddress::Effect { device, param } => {
+                let (owner, _) = self.effect(device)?;
+                Some((owner, RackModTarget::Effect { device, param }))
+            }
+            _ => None,
+        }
+    }
+
+    /// Evaluate the additive normalized modulation delta from any non-bypassed rack-level `Lfo`
+    /// linked to `address` at `query_time`, matching `MixerEngine::update_controls`.
+    fn rack_mod_lfo_delta_at(&self, address: ParamAddress, query_time: f64) -> Option<f32> {
+        let (rack_ref, target) = self.param_to_rack_mod_target(address)?;
+        let project = self.project();
+        let rack = project.rack_ref(rack_ref)?;
+        if rack.mod_links.is_empty() {
+            return None;
+        }
+        let step = query_time.max(0.0).floor() as u64;
+        let bpm = project.tempo_at(step, self.live.live_values());
+        let live_values = self.live.live_values();
+        let mut sum = 0.0f32;
+        let mut any = false;
+        for link in &rack.mod_links {
+            if link.target != target {
+                continue;
+            }
+            let Some(m) = rack.modulator(link.from_mod) else {
+                continue;
+            };
+            if m.bypassed {
+                continue;
+            }
+            if let cadence_core::mixer::RackModKind::Lfo(mut lfo) = m.kind {
+                for &param in m.kind.params() {
+                    let mod_addr = ParamAddress::RackMod {
+                        rack: rack_ref,
+                        modulator: m.id,
+                        param,
+                    };
+                    if let Some(norm) = project.resolve_param_at(mod_addr, Some(step), live_values)
+                    {
+                        let mut k = cadence_core::mixer::RackModKind::Lfo(lfo);
+                        if k.write_normalized(param, norm) {
+                            if let cadence_core::mixer::RackModKind::Lfo(updated) = k {
+                                lfo = updated;
+                            }
+                        }
+                    }
+                }
+                let link_addr = ParamAddress::RackModLink {
+                    rack: rack_ref,
+                    link: link.id,
+                };
+                let eff_amount = project
+                    .resolve_param_at(link_addr, Some(step), live_values)
+                    .map(cadence_core::mixer::RackModLink::denormalize_amount)
+                    .unwrap_or(link.amount);
+                let lfo_val = lfo.eval_at_steps(query_time, bpm) as f32;
+                sum += lfo_val * eff_amount;
+                any = true;
+            }
+        }
+        any.then_some(sum)
+    }
+
+    /// Collect names of non-bypassed rack-level modulators (`Lfo` or `Env`) linked to `address`.
+    fn rack_mod_source_labels(&self, address: ParamAddress) -> Vec<String> {
+        let Some((rack_ref, target)) = self.param_to_rack_mod_target(address) else {
+            return Vec::new();
+        };
+        let Some(rack) = self.rack_ref(rack_ref) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for link in &rack.mod_links {
+            if link.target == target {
+                if let Some(m) = rack.modulator(link.from_mod) {
+                    if !m.bypassed && !out.contains(&m.name) {
+                        out.push(m.name.clone());
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// Evaluate the live multiplicative gain scale (`0.0..=1.0`) when a direct `Modulation`
@@ -489,6 +606,10 @@ impl App {
             push_unique(mac_label);
         }
 
+        for rmod_label in self.rack_mod_source_labels(address) {
+            push_unique(rmod_label);
+        }
+
         labels
     }
 
@@ -569,6 +690,12 @@ impl App {
                 .or_insert_with(|| self.collect_rack_control_pills(rack_id));
             if let Some(ctrl_pills) = map.get(&inst_param) {
                 pills.extend(ctrl_pills.iter().cloned());
+            }
+        }
+
+        for rmod_label in self.rack_mod_source_labels(address) {
+            if !pills.contains(&rmod_label) {
+                pills.push(rmod_label);
             }
         }
 

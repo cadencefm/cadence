@@ -7,7 +7,7 @@ use super::{
 };
 use crate::filter_patterns::FilterGrooveCatalog;
 use crate::params::{InstrumentParam, ValueMode};
-use crate::rack::RackPatch;
+use crate::rack::{EnvModule, LfoModule, ModuleKind, ModuleKindTag, ModuleParam, RackPatch};
 use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -134,6 +134,253 @@ fn is_master_ref(r: &RackRef) -> bool {
     r.is_master()
 }
 
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+crate::define_choice_enum! {
+    /// Discriminant tag for rack-level control-rate modulators (`Lfo` or `Env`).
+    pub enum RackModKindTag {
+        Lfo => ("lfo", "LFO", ["osc", "mod"]),
+        Env => ("env", "Envelope", ["envelope", "adsr"]),
+    }
+}
+
+impl RackModKindTag {
+    #[inline]
+    pub const fn default_name(self) -> &'static str {
+        match self {
+            Self::Lfo => "LFO",
+            Self::Env => "Env",
+        }
+    }
+
+    #[inline]
+    pub fn default_kind(self) -> RackModKind {
+        match self {
+            Self::Lfo => RackModKind::Lfo(LfoModule::default()),
+            Self::Env => RackModKind::Env(EnvModule::default()),
+        }
+    }
+}
+
+/// Rack-level control-rate modulator kind (`Lfo` or `Env`) running on any Sound [`Rack`]
+/// (`Voice`, `Bus`, `Return`, or `Master`) to modulate stereo `chain` effects, `OutStrip`, or sends.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum RackModKind {
+    Lfo(LfoModule),
+    Env(EnvModule),
+}
+
+impl RackModKind {
+    #[inline]
+    pub const fn to_module_kind(self) -> ModuleKind {
+        match self {
+            Self::Lfo(lfo) => ModuleKind::Lfo(lfo),
+            Self::Env(env) => ModuleKind::Env(env),
+        }
+    }
+
+    #[inline]
+    pub const fn tag(self) -> ModuleKindTag {
+        match self {
+            Self::Lfo(_) => ModuleKindTag::Lfo,
+            Self::Env(_) => ModuleKindTag::Env,
+        }
+    }
+
+    #[inline]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Lfo(_) => "LFO",
+            Self::Env(_) => "Env",
+        }
+    }
+
+    #[inline]
+    pub fn params(self) -> &'static [ModuleParam] {
+        self.tag().params()
+    }
+
+    #[inline]
+    pub fn supports_param(&self, param: ModuleParam) -> bool {
+        self.to_module_kind().supports_param(param)
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        self.to_module_kind().validate()
+    }
+
+    #[inline]
+    pub fn read_native(&self, param: ModuleParam) -> Option<f32> {
+        self.to_module_kind().read_native(param)
+    }
+
+    pub fn write_native(&mut self, param: ModuleParam, value: f32) -> Result<()> {
+        let mut kind = self.to_module_kind();
+        kind.write_native(param, value)?;
+        match kind {
+            ModuleKind::Lfo(lfo) => *self = Self::Lfo(lfo),
+            ModuleKind::Env(env) => *self = Self::Env(env),
+            _ => unreachable!("RackModKind only wraps Lfo or Env"),
+        }
+        Ok(())
+    }
+
+    #[inline]
+    pub fn read_normalized(&self, param: ModuleParam) -> Option<f32> {
+        self.to_module_kind().read_normalized(param, 0)
+    }
+
+    pub fn write_normalized(&mut self, param: ModuleParam, norm: f32) -> bool {
+        let mut kind = self.to_module_kind();
+        if !kind.write_normalized(param, norm, 0) {
+            return false;
+        }
+        match kind {
+            ModuleKind::Lfo(lfo) => *self = Self::Lfo(lfo),
+            ModuleKind::Env(env) => *self = Self::Env(env),
+            _ => unreachable!("RackModKind only wraps Lfo or Env"),
+        }
+        true
+    }
+
+    #[inline]
+    pub const fn kind_tag(&self) -> RackModKindTag {
+        match self {
+            Self::Lfo(_) => RackModKindTag::Lfo,
+            Self::Env(_) => RackModKindTag::Env,
+        }
+    }
+
+    pub fn nudge_param(&mut self, param: ModuleParam, dir: i8, coarse: bool) -> Result<f32> {
+        let mut kind = self.to_module_kind();
+        let next = kind.nudge_param(param, dir, coarse, 0)?;
+        match kind {
+            ModuleKind::Lfo(lfo) => *self = Self::Lfo(lfo),
+            ModuleKind::Env(env) => *self = Self::Env(env),
+            _ => unreachable!("RackModKind only wraps Lfo or Env"),
+        }
+        Ok(next)
+    }
+}
+
+/// One rack-level modulation generator (`Lfo` or `Env`) owned by any Sound [`Rack`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RackModulator {
+    pub id: u16,
+    pub name: String,
+    pub kind: RackModKind,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub bypassed: bool,
+    /// Optional trigger Lane ID (drives `Env` note-on / retrigger, or phase-retriggers `Lfo`).
+    /// When `None`, triggers from any note entering this Rack (or routed into this Bus/Return).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger_lane: Option<u64>,
+}
+
+impl RackModulator {
+    pub fn lfo(id: u16, name: impl Into<String>) -> Self {
+        Self {
+            id,
+            name: name.into(),
+            kind: RackModKind::Lfo(LfoModule::default()),
+            bypassed: false,
+            trigger_lane: None,
+        }
+    }
+
+    pub fn env(id: u16, name: impl Into<String>) -> Self {
+        Self {
+            id,
+            name: name.into(),
+            kind: RackModKind::Env(EnvModule::default()),
+            bypassed: false,
+            trigger_lane: None,
+        }
+    }
+}
+
+/// Destination parameter on the same Sound [`Rack`] driven by a [`RackModLink`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "scope", rename_all = "snake_case", deny_unknown_fields)]
+pub enum RackModTarget {
+    Out { param: OutParam },
+    Send { target: u64 },
+    Effect { device: u64, param: EffectParam },
+}
+
+impl RackModTarget {
+    pub fn label(self) -> String {
+        match self {
+            Self::Out { param } => format!("Out · {}", param.label()),
+            Self::Send { target } => format!("Send → rack:{target}"),
+            Self::Effect { device, param } => format!("FX #{device} · {}", param.label()),
+        }
+    }
+}
+
+/// One bipolar modulation link from a [`RackModulator`] to a parameter on the same [`Rack`].
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RackModLink {
+    pub id: u16,
+    pub from_mod: u16,
+    pub target: RackModTarget,
+    /// Bipolar normalized modulation depth (`-1.0..=1.0`).
+    pub amount: f32,
+}
+
+impl RackModLink {
+    pub const fn new(id: u16, from_mod: u16, target: RackModTarget, amount: f32) -> Self {
+        Self {
+            id,
+            from_mod,
+            target,
+            amount,
+        }
+    }
+
+    #[inline]
+    pub fn normalize_amount(amount: f32) -> f32 {
+        if !amount.is_finite() {
+            0.5
+        } else {
+            ((amount + 1.0) * 0.5).clamp(0.0, 1.0)
+        }
+    }
+
+    #[inline]
+    pub fn denormalize_amount(norm: f32) -> f32 {
+        if !norm.is_finite() {
+            0.0
+        } else {
+            (norm.clamp(0.0, 1.0) * 2.0 - 1.0).clamp(-1.0, 1.0)
+        }
+    }
+
+    /// Parse bipolar modulation depth text (`-100%..+100%` or `-1.0..+1.0`).
+    pub fn parse_amount(raw: &str) -> Result<f32> {
+        let s = raw.trim();
+        let (num_str, is_pct) = match s.strip_suffix('%') {
+            Some(prefix) => (prefix.trim(), true),
+            None => (s, false),
+        };
+        let parsed: f32 = num_str.parse().map_err(|_| {
+            anyhow::anyhow!("Invalid modulation depth '{raw}' (use -100%..+100% or -1..+1)")
+        })?;
+        anyhow::ensure!(parsed.is_finite(), "Modulation depth must be finite");
+        let val = if is_pct || parsed.abs() > 1.0 {
+            parsed / 100.0
+        } else {
+            parsed
+        };
+        Ok(val.clamp(-1.0, 1.0))
+    }
+}
+
 /// Mandatory terminal output strip on every Sound [`Rack`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -185,6 +432,12 @@ pub struct Rack {
     /// Ordered rack-level stereo studio processors running pre-`out`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub chain: Vec<EffectDevice>,
+    /// Rack-level control-rate modulators (`Lfo` / `Env`) animating `chain`, `out`, or `sends`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub modulators: Vec<RackModulator>,
+    /// Bipolar links routing [`Self::modulators`] to same-Rack parameters.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mod_links: Vec<RackModLink>,
     /// Mandatory terminal output strip (console fader, stereo balance, routing target, sends).
     #[serde(default)]
     pub out: OutStrip,
@@ -199,6 +452,8 @@ impl Rack {
             role: RackRole::Voice,
             voice: Some(voice),
             chain: Vec::new(),
+            modulators: Vec::new(),
+            mod_links: Vec::new(),
             out: OutStrip::default(),
         }
     }
@@ -211,6 +466,8 @@ impl Rack {
             role: RackRole::Bus,
             voice: None,
             chain: Vec::new(),
+            modulators: Vec::new(),
+            mod_links: Vec::new(),
             out: OutStrip::default(),
         }
     }
@@ -223,6 +480,8 @@ impl Rack {
             role: RackRole::Return,
             voice: None,
             chain: Vec::new(),
+            modulators: Vec::new(),
+            mod_links: Vec::new(),
             out: OutStrip::default(),
         }
     }
@@ -235,6 +494,8 @@ impl Rack {
             role: RackRole::Master,
             voice: None,
             chain: Vec::new(),
+            modulators: Vec::new(),
+            mod_links: Vec::new(),
             out: OutStrip {
                 gain: 0.72,
                 pan: 0.0,
@@ -242,6 +503,68 @@ impl Rack {
                 sends: Vec::new(),
             },
         }
+    }
+
+    #[inline]
+    pub fn modulator(&self, id: u16) -> Option<&RackModulator> {
+        self.modulators.iter().find(|m| m.id == id)
+    }
+
+    #[inline]
+    pub fn modulator_mut(&mut self, id: u16) -> Option<&mut RackModulator> {
+        self.modulators.iter_mut().find(|m| m.id == id)
+    }
+
+    #[inline]
+    pub fn mod_link(&self, id: u16) -> Option<&RackModLink> {
+        self.mod_links.iter().find(|l| l.id == id)
+    }
+
+    #[inline]
+    pub fn mod_link_mut(&mut self, id: u16) -> Option<&mut RackModLink> {
+        self.mod_links.iter_mut().find(|l| l.id == id)
+    }
+
+    pub fn next_modulator_id(&self) -> u16 {
+        self.modulators
+            .iter()
+            .map(|m| m.id)
+            .max()
+            .unwrap_or(0)
+            .saturating_add(1)
+    }
+
+    pub fn next_mod_link_id(&self) -> u16 {
+        self.mod_links
+            .iter()
+            .map(|l| l.id)
+            .max()
+            .unwrap_or(0)
+            .saturating_add(1)
+    }
+
+    /// Remove any [`RackModLink`] whose source modulator or destination effect/send no longer exists.
+    /// Returns the removed link IDs so callers can prune dependent [`crate::params::ParamAddress`] refs.
+    pub fn prune_mod_links(&mut self) -> Vec<u16> {
+        let mut removed = Vec::new();
+        self.mod_links.retain(|link| {
+            let has_mod = self.modulators.iter().any(|m| m.id == link.from_mod);
+            let has_target = match link.target {
+                RackModTarget::Out { .. } => true,
+                RackModTarget::Send { target } => self.out.sends.iter().any(|s| s.target == target),
+                RackModTarget::Effect { device, param } => self
+                    .chain
+                    .iter()
+                    .find(|d| d.id == device)
+                    .is_some_and(|d| d.supports_param(param)),
+            };
+            let keep = has_mod && has_target;
+            if !keep {
+                removed.push(link.id);
+            }
+            keep
+        });
+        removed
     }
 
     #[inline]
@@ -368,9 +691,27 @@ impl OutParam {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "scope", rename_all = "snake_case", deny_unknown_fields)]
 pub enum MixerParamTarget {
-    Out { rack: RackRef, param: OutParam },
-    Send { rack: RackRef, target: u64 },
-    Device { device_id: u64, param: EffectParam },
+    Out {
+        rack: RackRef,
+        param: OutParam,
+    },
+    Send {
+        rack: RackRef,
+        target: u64,
+    },
+    Device {
+        device_id: u64,
+        param: EffectParam,
+    },
+    RackMod {
+        rack: RackRef,
+        modulator: u16,
+        param: ModuleParam,
+    },
+    RackModLink {
+        rack: RackRef,
+        link: u16,
+    },
 }
 
 impl MixerParamTarget {
@@ -379,6 +720,12 @@ impl MixerParamTarget {
             Self::Out { rack, param } => format!("{rack} {}", param.label()),
             Self::Send { rack, target } => format!("{rack} send → rack:{target}"),
             Self::Device { device_id, param } => format!("device:{device_id} {}", param.label()),
+            Self::RackMod {
+                rack,
+                modulator,
+                param,
+            } => format!("{rack} mod:{modulator} {}", param.label()),
+            Self::RackModLink { rack, link } => format!("{rack} mod-link:{link} depth"),
         }
     }
 
@@ -411,6 +758,14 @@ impl MixerParamTarget {
             } => crate::params::format_pan(OutParam::Pan.denormalize(sanitized)),
             Self::Device { param, .. } => format_device(param, sanitized),
             Self::Send { .. } => format!("{:.0}%", sanitized * 100.0),
+            Self::RackMod { param, .. } => {
+                let native = param.denormalize_with_frames(sanitized, 0).unwrap_or(0.0);
+                param.format_native(native, 0)
+            }
+            Self::RackModLink { .. } => {
+                let amt = RackModLink::denormalize_amount(sanitized);
+                format!("{:+.0}%", amt * 100.0)
+            }
         }
     }
 }

@@ -1259,6 +1259,9 @@ impl App {
             RadialTarget::TileLens { .. }
             | RadialTarget::AddTile
             | RadialTarget::AddRackEffect { .. }
+            | RadialTarget::AddRackModulator { .. }
+            | RadialTarget::RackModulator { .. }
+            | RadialTarget::AddRackModLink { .. }
             | RadialTarget::BranchPattern { .. }
             | RadialTarget::MaterialNode { .. }
             | RadialTarget::NewMaterial { .. } => None,

@@ -234,6 +234,14 @@ impl MidiTarget {
                 }
                 ParamAddress::Send { rack, target } => format!("{rack} → rack:{target}"),
                 ParamAddress::Effect { param, .. } => format!("FX · {}", param.label()),
+                ParamAddress::RackMod {
+                    rack,
+                    modulator,
+                    param,
+                } => format!("{rack}.mod{modulator} · {}", param.label()),
+                ParamAddress::RackModLink { rack, link } => {
+                    format!("{rack}.link{link} · Depth")
+                }
                 ParamAddress::Macro { index } => format!("Macro {}", usize::from(index) + 1),
                 ParamAddress::Node { node, param } => format!("Node #{node} · {}", param.label()),
                 ParamAddress::Lane { lane, slot } => format!("Lane #{lane} · {}", slot.label()),

@@ -21,7 +21,7 @@ mod take;
 #[cfg(test)]
 mod tests;
 
-pub use crate::{DevicesTab, MixerSlot, ObjectStageMode, RackTab};
+pub use crate::{DevicesTab, MixerSlot, ObjectStageMode, RackChainFocus, RackTab};
 pub use arrange::{
     compute_placement_density_bins, ArrangeBarView, ArrangeDeckView, ArrangeEvalNote,
     ArrangeEvaluatedView, ArrangeLaneRow, ArrangeMark, ArrangeOverrideRow, ArrangePlacementBlock,
@@ -42,7 +42,9 @@ pub use cadence_core::dsp::{
 };
 pub use cadence_core::follow::FollowMode;
 pub use cadence_core::material::{PhaseMode, ValueUnit};
-pub use cadence_core::mixer::{DelayMode, DriveMode, EffectParam, OutParam, RackRef, RackRole};
+pub use cadence_core::mixer::{
+    DelayMode, DriveMode, EffectParam, OutParam, RackModKindTag, RackModTarget, RackRef, RackRole,
+};
 pub use cadence_core::music::{
     midi_note_str, midi_note_str_in_key, NeoRiemannianOp, MIDI_NOTE_NAMES, MIDI_NOTE_NAMES_FLAT,
     MIDI_NOTE_NAMES_SHARP,
@@ -67,8 +69,9 @@ pub use instrument::{
     ControlDriverPillKind, ControlPodView, ControlView, ModuleVisualView, ObjectChainPillKind,
     ObjectChainPillView, ObjectDeckView, ObjectPreviewNote, ObjectPreviewView, OrbitNoteDot,
     OutputDeckView, PatchbayCableKind, PatchbayCableView, PatchbayColumnView, PatchbayDeckView,
-    PatchbayNodeView, RackInsertCardView, RackLensView, RackLensVisualView, RackModulePillView,
-    RackQuickCableView, RackQuickCardView, RackZoneSourceKind, RackZoneView, VoiceRackView,
+    PatchbayNodeView, RackInsertCardView, RackLensView, RackLensVisualView, RackModCardView,
+    RackModLinkView, RackModulePillView, RackQuickCableView, RackQuickCardView, RackZoneSourceKind,
+    RackZoneView, VoiceRackView,
 };
 pub(crate) use live_params::Driven;
 pub use macros::{MacroBindingView, MacroSlotView, MacroTargetKind, MacrosDeckView};

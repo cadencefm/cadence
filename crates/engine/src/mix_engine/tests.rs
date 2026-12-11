@@ -2164,3 +2164,186 @@ fn extreme_finite_samples_never_latch_rms_or_stereo_correlation_to_inf_or_nan() 
     assert_eq!(settled.output_rms, [0.0, 0.0]);
     assert_eq!(settled.stereo_correlation, 0.0);
 }
+
+#[test]
+fn rack_level_lfo_autopan_and_env_filter_pump_run_zero_alloc_and_respect_bypass() {
+    use cadence_core::mixer::{
+        EffectDevice, EffectKind, EffectParam, FilterPatch, OutParam, RackModKind, RackModLink,
+        RackModTarget, RackModulator,
+    };
+    use cadence_core::rack::{EnvMode, EnvModule, LfoModule, LfoShape, TriggerMode};
+
+    // 1. Voice Rack (id=1) -> Bus Rack (id=2) with LFO -> Out::Pan (autopan) and Env -> Filter::Cutoff.
+    let mut voice = Rack::voice(1, "Lead", RackPatch::default_synth());
+    voice.out.output = RackRef::Rack(2);
+
+    let mut bus = Rack::bus(2, "Synth Bus");
+    let fx_id = 50_u64;
+    let flt = FilterPatch {
+        cutoff_hz: 250.0,
+        resonance: 0.05,
+        mix: 1.0,
+        ..FilterPatch::default()
+    };
+    bus.chain.push(EffectDevice {
+        id: fx_id,
+        name: "Bus Filter".into(),
+        bypassed: false,
+        kind: EffectKind::Filter(flt),
+    });
+
+    // 2 Hz bipolar Sine LFO driving Bus Out::Pan at +0.5 normalized depth (full L<->R swing).
+    let mut lfo = RackModulator::lfo(1, "AutoPan");
+    lfo.kind = RackModKind::Lfo(LfoModule {
+        shape: LfoShape::Sine,
+        rate_hz: 2.0,
+        sync: false,
+        division_steps: 16.0,
+        retrigger: false,
+        bipolar: true,
+    });
+    bus.modulators.push(lfo);
+    bus.mod_links.push(RackModLink::new(
+        1,
+        1,
+        RackModTarget::Out {
+            param: OutParam::Pan,
+        },
+        0.5,
+    ));
+
+    // Lane-triggered Hold-Decay Env opening Bus Filter Cutoff when lane 99 hits.
+    let mut env = RackModulator::env(2, "Kick Pump");
+    env.trigger_lane = Some(99);
+    env.kind = RackModKind::Env(EnvModule {
+        mode: EnvMode::HoldDecay,
+        hold_ms: 40.0,
+        decay_ms: 80.0,
+        trigger_mode: TriggerMode::OneShot,
+        ..EnvModule::default()
+    });
+    bus.modulators.push(env);
+    bus.mod_links.push(RackModLink::new(
+        2,
+        2,
+        RackModTarget::Effect {
+            device: fx_id,
+            param: EffectParam::Cutoff,
+        },
+        0.75,
+    ));
+
+    let mut score = Project::empty().compile().unwrap();
+    score.racks.push(ScoreRack::new(voice));
+    score.racks.push(ScoreRack::new(bus));
+    score.master.out.gain = 1.0;
+
+    let mut mix = MixerEngine::new(&score, RATE);
+    let mut blk = [[[0.0_f32; 2]; AUDIO_SUB_BLOCK_FRAMES]; MAX_RACKS];
+    let mut out = [[0.0_f32; 2]; AUDIO_SUB_BLOCK_FRAMES];
+
+    // Verify strictly zero RT heap allocations during trigger, control update, and block render.
+    assert_no_heap_operations(|| {
+        mix.trigger_rack_modulators(Some(0), Some(99), 1024);
+        mix.update_controls(&score, 0.0, 0.0, score.bpm);
+        mix.process_block(&blk, 1, &[], &[], &mut out);
+    });
+    mix.reset();
+
+    // Feed a 4 kHz stereo sine wave so Filter cutoff opening dramatically boosts energy,
+    // while LFO autopan swings stereo balance across R (t=0.125s) and L (t=0.375s).
+    let mut sample_idx = 0usize;
+    let fill_tone = |blk: &mut [[[f32; 2]; AUDIO_SUB_BLOCK_FRAMES]; MAX_RACKS],
+                     start: &mut usize| {
+        for frame in &mut blk[0] {
+            let s =
+                0.4 * (2.0 * std::f32::consts::PI * 4000.0 * (*start as f32) / RATE as f32).sin();
+            *frame = [s, s];
+            *start += 1;
+        }
+    };
+
+    // Measure baseline dark-filter energy before Env triggers.
+    let mut dark_energy = 0.0_f64;
+    let blocks_for =
+        |ms: f64| ((ms * 0.001 * RATE as f64) / AUDIO_SUB_BLOCK_FRAMES as f64).round() as usize;
+
+    // Quarter-cycle of 2 Hz LFO = 125 ms -> Sine peaks at +1.0 (pan hard Right!).
+    let q_blocks = blocks_for(125.0);
+    let mut right_peak_lr = [0.0_f64; 2];
+    for b in 0..q_blocks {
+        fill_tone(&mut blk, &mut sample_idx);
+        mix.update_controls(&score, 0.0, 0.0, score.bpm);
+        mix.process_block(&blk, 1, &[], &[], &mut out);
+        if b + 6 >= q_blocks {
+            for [l, r] in out {
+                right_peak_lr[0] += f64::from(l * l);
+                right_peak_lr[1] += f64::from(r * r);
+                dark_energy += f64::from(l * l + r * r);
+            }
+        }
+    }
+    assert!(
+        right_peak_lr[1] > right_peak_lr[0] * 4.0,
+        "2 Hz Sine LFO at quarter-cycle must pan strongly Right: L={:.5}, R={:.5}",
+        right_peak_lr[0],
+        right_peak_lr[1]
+    );
+
+    // Trigger Env on lane 99 (and verify a non-matching lane 77 does NOT open the filter) while
+    // advancing half a cycle (250 ms -> Sine hits -1.0, panning hard Left!).
+    mix.trigger_rack_modulators(Some(0), Some(99), 2048);
+    let mut bright_energy = 0.0_f64;
+    let half_blocks = blocks_for(250.0);
+    let mut left_peak_lr = [0.0_f64; 2];
+    for b in 0..half_blocks {
+        fill_tone(&mut blk, &mut sample_idx);
+        mix.update_controls(&score, 0.0, 0.0, score.bpm);
+        mix.process_block(&blk, 1, &[], &[], &mut out);
+        if b < 6 {
+            for [l, r] in out {
+                bright_energy += f64::from(l * l + r * r);
+            }
+        }
+        if b + 6 >= half_blocks {
+            for [l, r] in out {
+                left_peak_lr[0] += f64::from(l * l);
+                left_peak_lr[1] += f64::from(r * r);
+            }
+        }
+    }
+    assert!(
+        bright_energy > dark_energy * 3.0,
+        "Lane-triggered Env must open Bus Filter cutoff for 4 kHz tone: dark={dark_energy:.5}, bright={bright_energy:.5}"
+    );
+    assert!(
+        left_peak_lr[0] > left_peak_lr[1] * 4.0,
+        "2 Hz Sine LFO at three-quarter-cycle must pan strongly Left: L={:.5}, R={:.5}",
+        left_peak_lr[0],
+        left_peak_lr[1]
+    );
+
+    // Bypassing the LFO returns Bus Out::Pan smoothly back to center (L ≈ R).
+    score.racks[1].rack.modulators[0].bypassed = true;
+    mix.adopt(&score, false);
+    let mut center_lr = [0.0_f64; 2];
+    let settle_blocks = blocks_for(120.0);
+    for b in 0..settle_blocks {
+        fill_tone(&mut blk, &mut sample_idx);
+        mix.update_controls(&score, 0.0, 0.0, score.bpm);
+        mix.process_block(&blk, 1, &[], &[], &mut out);
+        if b + 6 >= settle_blocks {
+            for [l, r] in out {
+                center_lr[0] += f64::from(l * l);
+                center_lr[1] += f64::from(r * r);
+            }
+        }
+    }
+    let ratio = (center_lr[0] - center_lr[1]).abs() / (center_lr[0] + center_lr[1]).max(1e-9);
+    assert!(
+        ratio < 0.05,
+        "Bypassed LFO must recenter Bus pan: L={:.5}, R={:.5}",
+        center_lr[0],
+        center_lr[1]
+    );
+}

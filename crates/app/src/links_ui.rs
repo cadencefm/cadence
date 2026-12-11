@@ -193,8 +193,30 @@ fn rack_label(project: &Project, rack: RackRef) -> String {
     }
 }
 
+/// Human-readable short label for a [`cadence_core::mixer::RackModTarget`] on `rack`.
+pub(crate) fn format_rack_mod_target(
+    project: &Project,
+    rack: RackRef,
+    target: cadence_core::mixer::RackModTarget,
+) -> String {
+    use cadence_core::mixer::RackModTarget;
+    match target {
+        RackModTarget::Out { param } => format!("Out · {}", param.label()),
+        RackModTarget::Send { target: dst } => {
+            format!("Send → {}", rack_label(project, RackRef::Rack(dst)))
+        }
+        RackModTarget::Effect { device, param } => {
+            let dev_name = project
+                .rack_ref(rack)
+                .and_then(|r| r.chain.iter().find(|d| d.id == device))
+                .map_or_else(|| format!("FX #{device}"), |d| d.name.clone());
+            format!("{dev_name} · {}", param.label())
+        }
+    }
+}
+
 /// Single source of truth for human-readable `ParamAddress` target labels across
-/// links menus, node consumer chips, action palette, and modulation workflows (all 13 variants).
+/// links menus, node consumer chips, action palette, and modulation workflows.
 pub(crate) fn format_modulation_target(project: &Project, target: ParamAddress) -> String {
     if let Some((rack, vp)) = target.as_voice() {
         let rname = rack_label(project, RackRef::Rack(rack));
@@ -222,6 +244,38 @@ pub(crate) fn format_modulation_target(project: &Project, target: ParamAddress) 
             rack_label(project, rack),
             rack_label(project, RackRef::Rack(target))
         ),
+        ParamAddress::RackMod {
+            rack,
+            modulator,
+            param,
+        } => {
+            let mname = project
+                .rack_ref(rack)
+                .and_then(|r| r.modulator(modulator))
+                .map_or_else(|| format!("Mod #{modulator}"), |m| m.name.clone());
+            format!(
+                "{} · {mname} · {}",
+                rack_label(project, rack),
+                param.label()
+            )
+        }
+        ParamAddress::RackModLink { rack, link } => {
+            let rname = rack_label(project, rack);
+            let detail = project
+                .rack_ref(rack)
+                .and_then(|r| {
+                    let l = r.mod_link(link)?;
+                    let mname = r
+                        .modulator(l.from_mod)
+                        .map_or_else(|| format!("Mod #{}", l.from_mod), |m| m.name.clone());
+                    Some(format!(
+                        "{mname} → {}",
+                        format_rack_mod_target(project, rack, l.target)
+                    ))
+                })
+                .unwrap_or_else(|| format!("Link #{link}"));
+            format!("{rname} · {detail}")
+        }
         ParamAddress::Node { node, param } => {
             let name = project
                 .node(node)
@@ -385,6 +439,28 @@ impl App {
             }
         }
 
+        // 7b. Rack-level modulator parameters & modulation link depths.
+        for r in project.racks.iter().chain(std::iter::once(&project.master)) {
+            let rref = r.rack_ref();
+            for m in &r.modulators {
+                for &param in m.kind.params() {
+                    if m.kind.read_normalized(param).is_some() {
+                        push_addr(ParamAddress::RackMod {
+                            rack: rref,
+                            modulator: m.id,
+                            param,
+                        });
+                    }
+                }
+            }
+            for link in &r.mod_links {
+                push_addr(ParamAddress::RackModLink {
+                    rack: rref,
+                    link: link.id,
+                });
+            }
+        }
+
         // 8. Score-level Node parameters across transform nodes.
         for node in &project.nodes {
             for &param in node.body.supported_params() {
@@ -511,6 +587,24 @@ impl App {
             }
             ParamAddress::Out { rack, .. } | ParamAddress::Send { rack, .. } => {
                 self.open_rack(rack)?;
+                self.focus_control_for_param(target);
+            }
+            ParamAddress::RackMod {
+                rack, modulator, ..
+            } => {
+                self.open_rack(rack)?;
+                self.set_rack_chain_focus(rack, crate::RackChainFocus::Modulator(modulator));
+                self.focus_control_for_param(target);
+            }
+            ParamAddress::RackModLink { rack, link } => {
+                let from_mod = self
+                    .rack_ref(rack)
+                    .and_then(|r| r.mod_link(link))
+                    .map(|l| l.from_mod);
+                self.open_rack(rack)?;
+                if let Some(mid) = from_mod {
+                    self.set_rack_chain_focus(rack, crate::RackChainFocus::Modulator(mid));
+                }
                 self.focus_control_for_param(target);
             }
             ParamAddress::Macro { index } => {

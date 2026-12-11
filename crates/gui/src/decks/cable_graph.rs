@@ -531,9 +531,13 @@ pub fn draw_cable_graph(dl: &mut DisplayList, canvas: Rect, graph: &CableGraph<'
             };
             dl.gradient_v(col_bg, bg_top, bg_bot, theme.radii.panel, 0.0);
             let hdr = format!("{} ({})", col.title, col.nodes.len());
+            let hdr_w = (crect.w - 4.0).max(0.0);
+            let max_hdr_chars = (hdr_w / theme.char_width(theme.font.small).max(1.0))
+                .floor()
+                .max(4.0) as usize;
             dl.text(
-                Rect::new(crect.x + 2.0, crect.y + 2.0, crect.w - 4.0, 18.0),
-                hdr,
+                Rect::new(crect.x + 2.0, crect.y + 2.0, hdr_w, 18.0),
+                trim_label(&hdr, max_hdr_chars),
                 theme.font.small,
                 true,
                 if active_col {

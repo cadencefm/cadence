@@ -19,6 +19,18 @@ cadence_core::define_choice_enum! {
     }
 }
 
+/// Focused stage along a Sound Rack's stereo chain (`Overview`, inline `Effect`,
+/// inline `Modulator`, or full `Out` strip).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "focus", content = "id", rename_all = "snake_case")]
+pub enum RackChainFocus {
+    #[default]
+    Overview,
+    Effect(Id),
+    Modulator(u16),
+    Out,
+}
+
 /// Entry in the horizontal Panel module strip (`None` = `"Quick"` / `"Rack"` overview pill).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RackPanelPill {
@@ -114,7 +126,79 @@ pub(crate) fn next_module_name(zone: &RackZone, kind: ModuleKindTag) -> String {
     }
 }
 
+/// Unique human-friendly rack-level modulator name (e.g. `LFO`, `LFO 2`, `Env`, `Env 2`).
+pub(crate) fn next_rack_modulator_name(
+    rack: &cadence_core::mixer::Rack,
+    kind: cadence_core::mixer::RackModKindTag,
+) -> String {
+    let base = kind.default_name();
+    if !rack
+        .modulators
+        .iter()
+        .any(|m| m.name.eq_ignore_ascii_case(base))
+    {
+        return base.to_string();
+    }
+    let mut n = 2usize;
+    loop {
+        let candidate = format!("{base} {n}");
+        if !rack
+            .modulators
+            .iter()
+            .any(|m| m.name.eq_ignore_ascii_case(&candidate))
+        {
+            return candidate;
+        }
+        n += 1;
+    }
+}
+
 impl App {
+    /// Active stereo-chain focus for `rack`, falling back cleanly to `Overview` if the
+    /// referenced effect or rack modulator no longer exists.
+    pub fn rack_chain_focus(&self, rack: RackRef) -> RackChainFocus {
+        let focus = self
+            .view_state
+            .rack_chain_focus
+            .get(&rack)
+            .copied()
+            .unwrap_or_default();
+        let Some(rack_obj) = self.rack_ref(rack) else {
+            return RackChainFocus::Overview;
+        };
+        match focus {
+            RackChainFocus::Overview | RackChainFocus::Out => focus,
+            RackChainFocus::Effect(dev_id) => {
+                if rack_obj.chain.iter().any(|d| d.id == dev_id) {
+                    focus
+                } else {
+                    RackChainFocus::Overview
+                }
+            }
+            RackChainFocus::Modulator(mod_id) => {
+                if rack_obj.modulator(mod_id).is_some() {
+                    focus
+                } else {
+                    RackChainFocus::Overview
+                }
+            }
+        }
+    }
+
+    /// Focus a stereo-chain stage (`Overview`, inline `Effect`, inline `Modulator`, or `Out`)
+    /// inside `rack`'s Sound Rack Lens without leaving the Rack deck.
+    pub(crate) fn set_rack_chain_focus(&mut self, rack: RackRef, focus: RackChainFocus) {
+        if focus == RackChainFocus::Overview {
+            self.view_state.rack_chain_focus.remove(&rack);
+        } else {
+            self.view_state.rack_chain_focus.insert(rack, focus);
+        }
+        if self.detail == Detail::Rack(rack) {
+            let len = self.control_descriptors().len();
+            self.control_cursor = self.control_cursor.min(len.saturating_sub(1));
+        }
+    }
+
     /// Active zone index for `rack`, clamped cleanly to `0..rack.zones.len()`.
     pub(crate) fn active_zone_index(&self, rack: &RackPatch) -> usize {
         if rack.zones.is_empty() {

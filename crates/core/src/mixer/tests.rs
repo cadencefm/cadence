@@ -352,3 +352,175 @@ fn mixer_choice_enums_and_effect_kind_tag_dispatch_roundtrip() {
     round_cycle(OutParam::Gain);
     round_cycle(EffectKindTag::Delay);
 }
+
+#[test]
+fn rack_modulators_and_links_validate_edit_prune_and_diff_cleanly() {
+    use crate::material::{Edit, Project};
+    use crate::params::ParamAddress;
+    use crate::rack::ModuleParam;
+
+    let mut project = Project::demo();
+    let before = project.clone();
+    let bus_id = project
+        .racks
+        .iter()
+        .find(|r| r.role == RackRole::Bus)
+        .expect("demo bus rack")
+        .id;
+    let bus_ref = RackRef::Rack(bus_id);
+    let ret_id = project
+        .racks
+        .iter()
+        .find(|r| r.role == RackRole::Return)
+        .expect("demo return rack")
+        .id;
+    let lane_id = project.lanes[0].id;
+    let fx_id = project.max_id() + 1;
+
+    // Add Filter FX, Send, LFO + Env modulators, and 3 links onto the Bus Rack.
+    project
+        .apply(Edit::AddEffect {
+            rack: bus_ref,
+            device: EffectDevice::from_kind_name(fx_id, "filter").unwrap(),
+            index: None,
+        })
+        .unwrap();
+    project
+        .apply(Edit::SetParam {
+            address: ParamAddress::Send {
+                rack: bus_ref,
+                target: ret_id,
+            },
+            value: 0.35,
+        })
+        .unwrap();
+    project
+        .apply(Edit::AddRackModulator {
+            rack: bus_ref,
+            modulator: RackModulator::lfo(1, "AutoPan LFO"),
+        })
+        .unwrap();
+    let mut env_mod = RackModulator::env(2, "Pump Env");
+    env_mod.trigger_lane = Some(lane_id);
+    project
+        .apply(Edit::AddRackModulator {
+            rack: bus_ref,
+            modulator: env_mod,
+        })
+        .unwrap();
+    project
+        .apply(Edit::AddRackModLink {
+            rack: bus_ref,
+            link: RackModLink::new(
+                1,
+                1,
+                RackModTarget::Out {
+                    param: OutParam::Pan,
+                },
+                0.65,
+            ),
+        })
+        .unwrap();
+    project
+        .apply(Edit::AddRackModLink {
+            rack: bus_ref,
+            link: RackModLink::new(
+                2,
+                2,
+                RackModTarget::Effect {
+                    device: fx_id,
+                    param: EffectParam::Cutoff,
+                },
+                -0.5,
+            ),
+        })
+        .unwrap();
+    project
+        .apply(Edit::AddRackModLink {
+            rack: bus_ref,
+            link: RackModLink::new(3, 1, RackModTarget::Send { target: ret_id }, 0.25),
+        })
+        .unwrap();
+
+    // ParamAddress read/write/normalize/denormalize on RackMod and RackModLink.
+    let rate_addr = ParamAddress::RackMod {
+        rack: bus_ref,
+        modulator: 1,
+        param: ModuleParam::LfoRate,
+    };
+    let link_addr = ParamAddress::RackModLink {
+        rack: bus_ref,
+        link: 1,
+    };
+    assert!(project.param_address_exists(rate_addr));
+    assert!(project.param_address_exists(link_addr));
+    project
+        .apply(Edit::SetParam {
+            address: rate_addr,
+            value: 3.5,
+        })
+        .unwrap();
+    assert!((project.read_param_native(rate_addr).unwrap() - 3.5).abs() < 1e-4);
+    project
+        .apply(Edit::SetParam {
+            address: link_addr,
+            value: -0.4,
+        })
+        .unwrap();
+    assert!((project.read_param_native(link_addr).unwrap() + 0.4).abs() < 1e-5);
+    let norm = project.normalize_param_native(link_addr, -0.4).unwrap();
+    assert!((norm - 0.3).abs() < 1e-5);
+    assert!((project.denormalize_param(link_addr, norm).unwrap() + 0.4).abs() < 1e-5);
+
+    // Duplicate (from_mod, target) is rejected cleanly by validation.
+    assert!(project
+        .apply(Edit::AddRackModLink {
+            rack: bus_ref,
+            link: RackModLink::new(
+                4,
+                1,
+                RackModTarget::Out {
+                    param: OutParam::Pan
+                },
+                0.2
+            ),
+        })
+        .is_err());
+
+    // take::diff_project_edits round-trips modulators + links + params cleanly.
+    let diff = crate::take::diff_project_edits(&before, &project);
+    let mut replayed = before.clone();
+    replayed.apply_transaction_validated(&diff).unwrap();
+    assert_eq!(
+        replayed.rack(bus_id).unwrap().modulators,
+        project.rack(bus_id).unwrap().modulators
+    );
+    assert_eq!(
+        replayed.rack(bus_id).unwrap().mod_links,
+        project.rack(bus_id).unwrap().mod_links
+    );
+
+    // Removing the Filter FX prunes its RackModLink cleanly; removing the lane clears trigger_lane.
+    project.apply(Edit::RemoveEffect { device: fx_id }).unwrap();
+    assert!(project.rack(bus_id).unwrap().mod_link(2).is_none());
+    assert!(project.rack(bus_id).unwrap().mod_link(1).is_some());
+    project.apply(Edit::RemoveLane { id: lane_id }).unwrap();
+    assert_eq!(
+        project
+            .rack(bus_id)
+            .unwrap()
+            .modulator(2)
+            .unwrap()
+            .trigger_lane,
+        None
+    );
+
+    // Removing the LFO modulator prunes both remaining LFO links.
+    project
+        .apply(Edit::RemoveRackModulator {
+            rack: bus_ref,
+            modulator: 1,
+        })
+        .unwrap();
+    assert!(project.rack(bus_id).unwrap().mod_links.is_empty());
+}

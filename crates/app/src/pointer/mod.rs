@@ -402,6 +402,29 @@ pub enum PointerOp {
     },
     ToggleRackKitGrid,
     SelectRackKitZone(usize),
+    FocusRackChain {
+        rack: RackRef,
+        focus: crate::RackChainFocus,
+    },
+    ToggleRackModulatorBypass {
+        rack: RackRef,
+        modulator: u16,
+    },
+    CycleRackModulatorTriggerLane {
+        rack: RackRef,
+        modulator: u16,
+    },
+    RemoveRackModulator {
+        rack: RackRef,
+        modulator: u16,
+    },
+    RemoveRackModLink {
+        rack: RackRef,
+        link: u16,
+    },
+    ToggleEffectBypass {
+        device_id: Id,
+    },
     OpenEffectDevice(Id),
     OpenRackSampleDeck {
         module_id: u16,

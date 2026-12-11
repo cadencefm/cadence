@@ -727,6 +727,11 @@ impl Engine {
             if let Some(binding) = event.source_lane {
                 self.mixer.trigger_lane(binding);
             }
+            let gate_frames = (step_seconds_for_bpm(self.active_bpm) * self.sample_rate)
+                .round()
+                .clamp(1.0, u32::MAX as f64) as u32;
+            self.mixer
+                .trigger_rack_modulators(Some(track_idx), event.source_lane, gate_frames);
         }
         let note = LiveNote {
             track_idx,
@@ -895,6 +900,15 @@ impl Engine {
                 if let Some(binding) = event.lane_id {
                     self.mixer.trigger_lane(binding);
                 }
+                let gate_frames =
+                    (f64::from(event.gate.max(0.05)) * step_seconds * self.sample_rate)
+                        .round()
+                        .clamp(1.0, u32::MAX as f64) as u32;
+                self.mixer.trigger_rack_modulators(
+                    Some(usize::from(event.rack_idx)),
+                    event.lane_id,
+                    gate_frames,
+                );
                 self.voice_pool
                     .trigger_score_event(&ctx, event, locks, seed, mod_pos);
             },
@@ -902,11 +916,20 @@ impl Engine {
     }
 
     fn fire_due_sub_events(&mut self) {
+        let step_seconds = step_seconds_for_bpm(self.active_bpm);
         let ctx = trigger_ctx!(self);
         self.scheduler.fire_due(|event, locks, seed, mod_pos| {
             if let Some(binding) = event.lane_id {
                 self.mixer.trigger_lane(binding);
             }
+            let gate_frames = (f64::from(event.gate.max(0.05)) * step_seconds * self.sample_rate)
+                .round()
+                .clamp(1.0, u32::MAX as f64) as u32;
+            self.mixer.trigger_rack_modulators(
+                Some(usize::from(event.rack_idx)),
+                event.lane_id,
+                gate_frames,
+            );
             self.voice_pool
                 .trigger_score_event(&ctx, event, locks, seed, mod_pos);
         });

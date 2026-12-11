@@ -46,14 +46,70 @@ pub struct RackQuickCableView {
     pub amount: f32,
 }
 
-/// Compact clickable stereo FX chain pill surfaced inline on every Sound Rack `OUT` chain.
-#[derive(Clone, Debug, PartialEq)]
+/// Stereo FX chain card surfaced inline on every Sound Rack (compact chip + tall live DSP card
+/// with pre-sampled visual plot and curated primary rotary dials).
+#[derive(Clone, Debug)]
 pub struct RackInsertCardView {
     pub device_id: Id,
     pub name: String,
     pub kind_badge: &'static str,
     pub bypassed: bool,
+    pub active: bool,
     pub gr_db: f32,
+    pub visual: super::super::EffectVisualView,
+    pub hero_controls: Vec<ControlView>,
+}
+
+/// One outgoing bipolar modulation link from a rack-level modulator (`Lfo`/`Env`) to a parameter
+/// on the same Sound Rack (`Out`, `Send`, or stereo `Effect`).
+#[derive(Clone, Debug)]
+pub struct RackModLinkView {
+    pub link_id: u16,
+    pub target_label: String,
+    pub amount_control: ControlView,
+}
+
+/// Rack-level control-rate modulator (`Lfo` or `Env`) card surfaced inline on any Sound Rack
+/// (`Voice`, `Bus`, `Return`, or `Master`) for both tall overview cards and full in-place editing.
+#[derive(Clone, Debug)]
+pub struct RackModCardView {
+    pub mod_id: u16,
+    pub name: String,
+    pub is_lfo: bool,
+    pub tag: &'static str,
+    pub bypassed: bool,
+    pub active: bool,
+    pub trigger_lane_label: String,
+    pub visual: ModuleVisualView,
+    pub hero_controls: Vec<ControlView>,
+    pub pods: Vec<ControlPodView>,
+    pub links: Vec<RackModLinkView>,
+}
+
+/// Group a rack-level modulator's controls into labeled bottom pods matching Voice module panels.
+pub(in crate::view) fn build_rack_mod_pods(
+    is_lfo: bool,
+    controls: &[ControlView],
+) -> Vec<ControlPodView> {
+    let mod_controls: Vec<ControlView> = controls
+        .iter()
+        .filter(|c| matches!(c.module, "LFO" | "ENV"))
+        .cloned()
+        .collect();
+    if mod_controls.is_empty() {
+        return Vec::new();
+    }
+    if is_lfo {
+        vec![ControlPodView {
+            title: "LFO OSCILLATOR",
+            controls: mod_controls,
+        }]
+    } else {
+        vec![ControlPodView {
+            title: "ENVELOPE CONTOUR",
+            controls: mod_controls,
+        }]
+    }
 }
 
 /// Determine which module in `zone` owns a `PanelPin` target (`Module` directly, or `Cable`

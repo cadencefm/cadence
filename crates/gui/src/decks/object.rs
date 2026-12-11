@@ -22,11 +22,13 @@ use cadence_app::view::{
 };
 use std::f32::consts::{FRAC_PI_2, TAU};
 
-/// Target domain for co-emitted `ControlRow(idx)` hits inside [`crate::widgets::draw_param_pill_strip`].
+/// Target domain for co-emitted control hits inside [`crate::widgets::draw_param_pill_strip`]
+/// and [`crate::widgets::draw_pod_control_grid`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ControlHitDomain {
     Object,
     Rack,
+    RackParam,
     Effect,
 }
 
@@ -34,9 +36,18 @@ impl ControlHitDomain {
     pub(crate) fn hit_target(self, idx: usize) -> HitTarget {
         match self {
             Self::Object => HitTarget::Object(ObjectHit::ControlRow(idx)),
-            Self::Rack => HitTarget::Rack(RackHit::ControlRow(idx)),
+            Self::Rack | Self::RackParam => HitTarget::Rack(RackHit::ControlRow(idx)),
             Self::Effect => HitTarget::Effect(EffectHit::ControlRow(idx)),
         }
+    }
+
+    pub(crate) fn hit_target_for(self, ctrl: &ControlView) -> HitTarget {
+        if self == Self::RackParam {
+            if let Some(addr) = ctrl.address {
+                return HitTarget::Rack(RackHit::ParamDial(addr));
+            }
+        }
+        self.hit_target(ctrl.control_index)
     }
 }
 

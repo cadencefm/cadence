@@ -171,9 +171,10 @@ fn param_graph_target(project: &Project, address: ParamAddress) -> Option<GraphT
         | ParamAddress::Zone { rack, .. }
         | ParamAddress::Module { rack, .. }
         | ParamAddress::Cable { rack, .. } => Some(GraphTarget::Rack(RackRef::Rack(rack))),
-        ParamAddress::Out { rack, .. } | ParamAddress::Send { rack, .. } => {
-            Some(GraphTarget::Rack(rack))
-        }
+        ParamAddress::Out { rack, .. }
+        | ParamAddress::Send { rack, .. }
+        | ParamAddress::RackMod { rack, .. }
+        | ParamAddress::RackModLink { rack, .. } => Some(GraphTarget::Rack(rack)),
         ParamAddress::Effect { device, .. } => {
             project.device(device).map(|_| GraphTarget::Effect(device))
         }
@@ -200,7 +201,12 @@ fn target_matches_param_dst(project: &Project, target: GraphTarget, address: Par
             | ParamAddress::Cable { rack, .. },
         ) => id == rack,
         (GraphTarget::Effect(id), ParamAddress::Effect { device, .. }) => id == device,
-        (GraphTarget::Rack(r), ParamAddress::Out { rack, .. }) => r == rack,
+        (
+            GraphTarget::Rack(r),
+            ParamAddress::Out { rack, .. }
+            | ParamAddress::RackMod { rack, .. }
+            | ParamAddress::RackModLink { rack, .. },
+        ) => r == rack,
         (
             GraphTarget::Rack(r),
             ParamAddress::Send {

@@ -982,6 +982,32 @@ pub enum Edit {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         kind: Option<EffectKind>,
     },
+    AddRackModulator {
+        rack: RackRef,
+        modulator: crate::mixer::RackModulator,
+    },
+    RemoveRackModulator {
+        rack: RackRef,
+        modulator: u16,
+    },
+    UpdateRackModulator {
+        rack: RackRef,
+        modulator: u16,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bypassed: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        trigger_lane: Option<Option<Id>>,
+    },
+    AddRackModLink {
+        rack: RackRef,
+        link: crate::mixer::RackModLink,
+    },
+    RemoveRackModLink {
+        rack: RackRef,
+        link: u16,
+    },
     SetParam {
         address: ParamAddress,
         value: f32,

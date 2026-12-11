@@ -208,7 +208,7 @@ pub fn draw_pod_control_grid(
                 vcw,
                 theme,
             );
-            dl.push_hit_rect(rect, domain.hit_target(ctrl.control_index));
+            dl.push_hit_rect(rect, domain.hit_target_for(ctrl));
         }
     });
 }

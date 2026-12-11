@@ -1188,6 +1188,8 @@ pub struct ViewState {
     pub pattern_selection: crate::selection::PatternSelection,
     /// Multi-placement / cell box selection state on the Arrange deck.
     pub arrange_selection: crate::selection::ArrangeSelection,
+    /// Per-Rack active inline stereo-chain stage focus (`Overview`, `Effect`, `Modulator`, or `Out`).
+    pub rack_chain_focus: HashMap<RackRef, crate::rack::RackChainFocus>,
     pub tips: bool,
 }
 
@@ -1241,6 +1243,7 @@ impl Default for ViewState {
             hover_suppressed_until_move: false,
             pattern_selection: crate::selection::PatternSelection::default(),
             arrange_selection: crate::selection::ArrangeSelection::default(),
+            rack_chain_focus: HashMap::new(),
             tips: true,
         }
     }

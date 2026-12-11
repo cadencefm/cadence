@@ -1,9 +1,10 @@
 //! Sound Rack topology, acyclic bus routing, send/chain, duck, and automation validation.
 
 use super::{
-    CompiledMixerTarget, Duck, EffectDevice, MixerAutomation, MixerParamTarget, Rack, RackRef,
-    RackRole, RackSend, MAX_BUS_RACKS, MAX_CHAIN_EFFECTS, MAX_DUCKS, MAX_EFFECT_DEVICES,
-    MAX_MIXER_AUTOMATIONS, MAX_RETURN_RACKS, MAX_SENDS, MAX_VOICE_RACKS,
+    CompiledMixerTarget, Duck, EffectDevice, MixerAutomation, MixerParamTarget, Rack,
+    RackModTarget, RackRef, RackRole, RackSend, MAX_BUS_RACKS, MAX_CHAIN_EFFECTS, MAX_DUCKS,
+    MAX_EFFECT_DEVICES, MAX_MIXER_AUTOMATIONS, MAX_RACK_MODULATORS, MAX_RACK_MOD_LINKS,
+    MAX_RETURN_RACKS, MAX_SENDS, MAX_VOICE_RACKS,
 };
 use anyhow::{bail, ensure, Context, Result};
 use std::collections::HashSet;
@@ -141,9 +142,11 @@ pub fn validate_rack_graph(master: &Rack, racks: &[&Rack], ducks: &[Duck]) -> Re
 
     let mut device_ids = HashSet::new();
     validate_chain(&master.chain, &mut device_ids)?;
+    validate_rack_modulators(master)?;
     for &rack in racks {
         validate_chain(&rack.chain, &mut device_ids)?;
         validate_sends(racks, &rack.out.sends)?;
+        validate_rack_modulators(rack)?;
     }
     ensure!(
         device_ids.len() <= MAX_EFFECT_DEVICES,
@@ -239,6 +242,34 @@ pub fn validate_mixer_automations(
                     "Mixer automation send is missing"
                 );
             }
+            CompiledMixerTarget::Param(MixerParamTarget::RackMod {
+                rack,
+                modulator,
+                param,
+            }) => {
+                let target_rack = match rack {
+                    RackRef::Master => Some(master),
+                    RackRef::Rack(id) => find_rack(id),
+                };
+                let m = target_rack
+                    .and_then(|r| r.modulator(modulator))
+                    .context("Mixer automation rack modulator is missing")?;
+                ensure!(
+                    m.kind.supports_param(param),
+                    "Mixer automation parameter is unsupported by rack modulator '{}'",
+                    m.name
+                );
+            }
+            CompiledMixerTarget::Param(MixerParamTarget::RackModLink { rack, link }) => {
+                let target_rack = match rack {
+                    RackRef::Master => Some(master),
+                    RackRef::Rack(id) => find_rack(id),
+                };
+                ensure!(
+                    target_rack.is_some_and(|r| r.mod_link(link).is_some()),
+                    "Mixer automation rack mod link is missing"
+                );
+            }
         }
     }
     Ok(())
@@ -257,6 +288,94 @@ fn validate_chain(chain: &[EffectDevice], ids: &mut HashSet<u64>) -> Result<()> 
             device.id
         );
         device.validate()?;
+    }
+    Ok(())
+}
+
+fn validate_rack_modulators(rack: &Rack) -> Result<()> {
+    ensure!(
+        rack.modulators.len() <= MAX_RACK_MODULATORS,
+        "At most {MAX_RACK_MODULATORS} rack modulators per rack are supported"
+    );
+    let mut mod_ids = HashSet::with_capacity(rack.modulators.len());
+    for m in &rack.modulators {
+        ensure!(m.id > 0, "Rack modulator ID must be nonzero");
+        ensure!(
+            mod_ids.insert(m.id),
+            "Duplicate rack modulator ID {} on '{}'",
+            m.id,
+            rack.name
+        );
+        validate_name(&m.name, "Rack modulator")?;
+        m.kind
+            .validate()
+            .with_context(|| format!("Rack '{}' modulator '{}'", rack.name, m.name))?;
+    }
+
+    ensure!(
+        rack.mod_links.len() <= MAX_RACK_MOD_LINKS,
+        "At most {MAX_RACK_MOD_LINKS} modulation links per rack are supported"
+    );
+    let mut link_ids = HashSet::with_capacity(rack.mod_links.len());
+    let mut seen_pairs = HashSet::with_capacity(rack.mod_links.len());
+    for link in &rack.mod_links {
+        ensure!(link.id > 0, "Rack mod link ID must be nonzero");
+        ensure!(
+            link_ids.insert(link.id),
+            "Duplicate rack mod link ID {} on '{}'",
+            link.id,
+            rack.name
+        );
+        ensure!(
+            mod_ids.contains(&link.from_mod),
+            "Rack mod link {} on '{}' references missing modulator {}",
+            link.id,
+            rack.name,
+            link.from_mod
+        );
+        ensure!(
+            link.amount.is_finite() && (-1.0..=1.0).contains(&link.amount),
+            "Rack mod link {} depth must be finite and within -1..=1",
+            link.id
+        );
+        ensure!(
+            seen_pairs.insert((link.from_mod, link.target)),
+            "Duplicate modulation link from modulator {} to {} on '{}'",
+            link.from_mod,
+            link.target.label(),
+            rack.name
+        );
+        match link.target {
+            RackModTarget::Out { .. } => {}
+            RackModTarget::Send { target } => {
+                ensure!(
+                    rack.out.sends.iter().any(|s| s.target == target),
+                    "Rack mod link {} on '{}' targets missing send -> rack:{target}",
+                    link.id,
+                    rack.name
+                );
+            }
+            RackModTarget::Effect { device, param } => {
+                let dev = rack
+                    .chain
+                    .iter()
+                    .find(|d| d.id == device)
+                    .with_context(|| {
+                        format!(
+                            "Rack mod link {} on '{}' targets missing effect #{device}",
+                            link.id, rack.name
+                        )
+                    })?;
+                ensure!(
+                    dev.supports_param(param),
+                    "Rack mod link {} on '{}' targets unsupported param {} on effect '{}'",
+                    link.id,
+                    rack.name,
+                    param.label(),
+                    dev.name
+                );
+            }
+        }
     }
     Ok(())
 }

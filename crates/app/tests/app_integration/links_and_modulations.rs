@@ -1164,7 +1164,10 @@ fn jump_to_param_address_covers_all_target_kinds_including_unpinned_rack() {
                     assert_eq!(app.detail(), Detail::Effect(device));
                     assert!(matches!(focused_target, ControlTarget::Param(a) if a == addr));
                 }
-                ParamAddress::Out { rack, .. } | ParamAddress::Send { rack, .. } => {
+                ParamAddress::Out { rack, .. }
+                | ParamAddress::Send { rack, .. }
+                | ParamAddress::RackMod { rack, .. }
+                | ParamAddress::RackModLink { rack, .. } => {
                     let focused_target = app.control_descriptors()[app.control_cursor()]
                         .target
                         .clone();
@@ -1205,4 +1208,177 @@ fn jump_to_param_address_covers_all_target_kinds_including_unpinned_rack() {
             }
         }
     }
+}
+
+#[test]
+fn sound_rack_inline_fx_and_rack_modulators_drive_views_radials_and_live_ghost_pan() {
+    use cadence_app::view::{DeckView, RackLensVisualView};
+    use cadence_app::{RackChainFocus, RadialTarget};
+    use cadence_core::mixer::{OutParam, RackModKindTag, RackModTarget, RackRole};
+
+    let mut app = demo_app();
+
+    // Create a Bus Rack, inspect it inside the Sound Rack Lens.
+    app.apply(Action::CreateRack {
+        name: "Mod Bus".into(),
+        role: RackRole::Bus,
+        sound: None,
+    })
+    .unwrap();
+    let bus_id = app
+        .project()
+        .racks
+        .iter()
+        .find(|r| r.name == "Mod Bus")
+        .expect("bus rack created")
+        .id;
+    let bus_ref = RackRef::Rack(bus_id);
+    assert_eq!(app.detail(), Detail::Rack(bus_ref));
+    assert_eq!(app.rack_chain_focus(bus_ref), RackChainFocus::Overview);
+
+    // Adding an Effect while already viewing that Rack focuses it inline instead of leaving Rack.
+    app.apply(Action::AddEffect {
+        rack: bus_ref,
+        kind: "filter".into(),
+    })
+    .unwrap();
+    let fx_id = app.rack(bus_id).unwrap().chain[0].id;
+    assert_eq!(app.detail(), Detail::Rack(bus_ref));
+    assert_eq!(app.rack_chain_focus(bus_ref), RackChainFocus::Effect(fx_id));
+
+    // Add a rack-level LFO modulator via radial and verify inline focus switches to it.
+    app.apply_pointer_op(PointerOp::OpenRadial {
+        target: RadialTarget::AddRackModulator { rack: bus_ref },
+        anchor_x: 320.0,
+        anchor_y: 240.0,
+    })
+    .unwrap();
+    app.press_keys(["1"]).unwrap(); // Add LFO
+    let lfo_id = app.rack(bus_id).unwrap().modulators[0].id;
+    assert_eq!(
+        app.rack_chain_focus(bus_ref),
+        RackChainFocus::Modulator(lfo_id)
+    );
+
+    // Link LFO → Out Pan (+50%) and verify live LFO ghost projection in FrameView.
+    app.apply(Action::RackAddModLink {
+        rack: bus_ref,
+        from_mod: lfo_id,
+        target: RackModTarget::Out {
+            param: OutParam::Pan,
+        },
+        amount: 0.5,
+    })
+    .unwrap();
+    // Set LFO rate to 2 Hz free-running (default Sine bipolar).
+    app.apply(Action::SetParam {
+        address: ParamAddress::RackMod {
+            rack: bus_ref,
+            modulator: lfo_id,
+            param: cadence_core::rack::ModuleParam::LfoRate,
+        },
+        value: 2.0,
+    })
+    .unwrap();
+
+    // Switch back to Overview and verify FrameView projects live FX visual card, LFO card, and
+    // live modulated Out Pan (at step 1, 120 BPM = 0.125 s → 2 Hz sine peak = +1.0 * 0.5 → Pan ~ 1.0).
+    app.apply_pointer_op(PointerOp::FocusRackChain {
+        rack: bus_ref,
+        focus: RackChainFocus::Overview,
+    })
+    .unwrap();
+    let snap = AudioSnapshot {
+        playing: true,
+        absolute_step: 1,
+        step_fraction: 0.0,
+        ..AudioSnapshot::default()
+    };
+    let fv = app.frame_view(&snap, "test");
+    let rack_view = fv
+        .decks
+        .iter()
+        .find_map(|d| match &d.view {
+            DeckView::Rack(r) if r.rack_ref == bus_ref => Some(r),
+            _ => None,
+        })
+        .expect("Bus Sound Rack view present");
+    assert_eq!(rack_view.chain_focus, RackChainFocus::Overview);
+    assert_eq!(rack_view.chain_effects.len(), 1);
+    assert!(!rack_view.chain_effects[0].hero_controls.is_empty());
+    assert_eq!(rack_view.chain_modulators.len(), 1);
+    assert_eq!(rack_view.chain_modulators[0].links.len(), 1);
+    if let RackLensVisualView::Bus(bus_view) = &rack_view.visual {
+        let pan_ctrl = bus_view
+            .out_controls
+            .iter()
+            .find(|c| {
+                c.address
+                    == Some(ParamAddress::Out {
+                        rack: bus_ref,
+                        param: OutParam::Pan,
+                    })
+            })
+            .expect("Out Pan control");
+        assert!(
+            pan_ctrl.driver_pills.iter().any(|p| p == "LFO"),
+            "Out Pan should display rack LFO driver pill, got {:?}",
+            pan_ctrl.driver_pills
+        );
+        let live_pan = pan_ctrl.normalized.expect("normalized pan");
+        assert!(
+            (live_pan - 0.5).abs() > 0.15,
+            "Live LFO should modulate Pan away from center 0.5, got {live_pan}"
+        );
+    } else {
+        panic!("expected BusRackView");
+    }
+
+    // Add an Envelope modulator and verify AddRackModLink radial stays within <=8 petals.
+    app.apply(Action::RackAddModulator {
+        rack: bus_ref,
+        kind: RackModKindTag::Env,
+        name: None,
+    })
+    .unwrap();
+    let env_id = app.rack(bus_id).unwrap().modulators[1].id;
+    app.apply_pointer_op(PointerOp::OpenRadial {
+        target: RadialTarget::AddRackModLink {
+            rack: bus_ref,
+            modulator: env_id,
+        },
+        anchor_x: 320.0,
+        anchor_y: 240.0,
+    })
+    .unwrap();
+    let fv_rad = app.frame_view(&AudioSnapshot::default(), "test");
+    if let Some(OverlayView::Radial(r)) = fv_rad.overlay {
+        assert!(!r.petals.is_empty());
+        assert!(r.petals.len() <= cadence_app::MAX_RADIAL_PETALS);
+    } else {
+        panic!("expected AddRackModLink radial overlay");
+    }
+    app.press_keys(["Esc"]).unwrap();
+
+    // Bypass & remove modulator cleanly with undo.
+    app.apply_pointer_op(PointerOp::ToggleRackModulatorBypass {
+        rack: bus_ref,
+        modulator: env_id,
+    })
+    .unwrap();
+    assert!(
+        app.rack(bus_id)
+            .unwrap()
+            .modulator(env_id)
+            .unwrap()
+            .bypassed
+    );
+    app.apply_pointer_op(PointerOp::RemoveRackModulator {
+        rack: bus_ref,
+        modulator: env_id,
+    })
+    .unwrap();
+    assert!(app.rack(bus_id).unwrap().modulator(env_id).is_none());
+    app.apply(Action::Undo).unwrap();
+    assert!(app.rack(bus_id).unwrap().modulator(env_id).is_some());
 }

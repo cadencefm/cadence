@@ -735,6 +735,8 @@ pub fn diff_project_edits(before: &Project, after: &Project) -> Vec<Edit> {
             None => {
                 let mut created = rack.clone();
                 created.chain.clear();
+                created.modulators.clear();
+                created.mod_links.clear();
                 edits.push(Edit::CreateRack { rack: created });
             }
             Some(prev) => {
@@ -874,6 +876,103 @@ pub fn diff_project_edits(before: &Project, after: &Project) -> Vec<Edit> {
                         });
                     }
                 }
+            }
+        }
+    }
+
+    // 2b. Rack-level modulators and links across all Racks + Master.
+    let after_racks = after
+        .racks
+        .iter()
+        .map(|r| (RackRef::Rack(r.id), r))
+        .chain(std::iter::once((RackRef::Master, &after.master)));
+    for (rack_ref, after_rack) in after_racks {
+        let prev_rack = before.rack_ref(rack_ref);
+        if let Some(prev) = prev_rack {
+            for prev_link in &prev.mod_links {
+                let keep = after_rack.mod_link(prev_link.id).is_some_and(|al| {
+                    al.from_mod == prev_link.from_mod && al.target == prev_link.target
+                });
+                if !keep {
+                    edits.push(Edit::RemoveRackModLink {
+                        rack: rack_ref,
+                        link: prev_link.id,
+                    });
+                }
+            }
+            for prev_mod in &prev.modulators {
+                let keep = after_rack
+                    .modulator(prev_mod.id)
+                    .is_some_and(|am| am.kind.tag() == prev_mod.kind.tag());
+                if !keep {
+                    edits.push(Edit::RemoveRackModulator {
+                        rack: rack_ref,
+                        modulator: prev_mod.id,
+                    });
+                }
+            }
+        }
+        for m in &after_rack.modulators {
+            let prev_mod = prev_rack
+                .and_then(|pr| pr.modulator(m.id))
+                .filter(|pm| pm.kind.tag() == m.kind.tag());
+            match prev_mod {
+                None => edits.push(Edit::AddRackModulator {
+                    rack: rack_ref,
+                    modulator: m.clone(),
+                }),
+                Some(pm) => {
+                    let name = (pm.name != m.name).then(|| m.name.clone());
+                    let bypassed = (pm.bypassed != m.bypassed).then_some(m.bypassed);
+                    let trigger_lane =
+                        (pm.trigger_lane != m.trigger_lane).then_some(m.trigger_lane);
+                    if name.is_some() || bypassed.is_some() || trigger_lane.is_some() {
+                        edits.push(Edit::UpdateRackModulator {
+                            rack: rack_ref,
+                            modulator: m.id,
+                            name,
+                            bypassed,
+                            trigger_lane,
+                        });
+                    }
+                    if pm.kind != m.kind {
+                        for &param in m.kind.params() {
+                            if let Some(val) = m.kind.read_native(param) {
+                                if pm.kind.read_native(param) != Some(val) {
+                                    edits.push(Edit::SetParam {
+                                        address: ParamAddress::RackMod {
+                                            rack: rack_ref,
+                                            modulator: m.id,
+                                            param,
+                                        },
+                                        value: val,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for link in &after_rack.mod_links {
+            let prev_link = prev_rack
+                .and_then(|pr| pr.mod_link(link.id))
+                .filter(|pl| pl.from_mod == link.from_mod && pl.target == link.target);
+            match prev_link {
+                None => edits.push(Edit::AddRackModLink {
+                    rack: rack_ref,
+                    link: *link,
+                }),
+                Some(pl) if pl.amount != link.amount => {
+                    edits.push(Edit::SetParam {
+                        address: ParamAddress::RackModLink {
+                            rack: rack_ref,
+                            link: link.id,
+                        },
+                        value: link.amount,
+                    });
+                }
+                Some(_) => {}
             }
         }
     }

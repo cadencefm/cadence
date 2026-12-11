@@ -3817,7 +3817,7 @@ fn mixer_bus_and_master_double_click_opens_sound_rack_chain_and_add_effect_radia
         );
         app.apply_pointer_op(PointerOp::CloseRadial).unwrap();
 
-        // (c) Clicking `RackHit::ChainEffect(id)` opens that Effect device.
+        // (c) Clicking `RackHit::ChainEffect(id)` focuses that Effect device IN-PLACE inside the Sound Rack.
         let f_after = snapshot_frame(&app);
         let dl_after = build_display_list(&f_after, 1440.0, 900.0, 1.0, &theme);
         let [fx_x, fx_y] = visible_hit_point_in(
@@ -3836,7 +3836,36 @@ fn mixer_bus_and_master_double_click_opens_sound_rack_chain_and_add_effect_radia
             &f_after,
             dl_after.hits(),
         );
-        assert_eq!(app.detail(), cadence_app::Detail::Effect(fx_id));
-        assert_eq!(app.focused_deck_kind(), Some(DeckKind::Effect));
+        assert_eq!(app.detail(), cadence_app::Detail::Rack(target_rack));
+        assert_eq!(app.focused_deck_kind(), Some(DeckKind::Rack));
+        assert_eq!(
+            app.rack_chain_focus(target_rack),
+            cadence_app::RackChainFocus::Effect(fx_id),
+            "clicking RackHit::ChainEffect inside Sound Rack must edit that FX in-place"
+        );
+
+        // (d) Clicking `RackHit::AddModulator` opens the `AddRackModulator` radial.
+        let f_mod = snapshot_frame(&app);
+        let dl_mod = build_display_list(&f_mod, 1440.0, 900.0, 1.0, &theme);
+        let [mod_x, mod_y] =
+            visible_hit_point_in(dl_mod.hits(), HitTarget::Rack(RackHit::AddModulator));
+        ctrl = PointerController::new();
+        ctrl.apply_synthetic_gesture(
+            SyntheticPointerGesture::Click {
+                x: mod_x,
+                y: mod_y,
+                button: PointerButtonKind::Left,
+                mods: PointerMods::default(),
+            },
+            &mut app,
+            &f_mod,
+            dl_mod.hits(),
+        );
+        assert_eq!(
+            app.radial().map(|r| r.target),
+            Some(RadialTarget::AddRackModulator { rack: target_rack }),
+            "clicking RackHit::AddModulator must open AddRackModulator radial"
+        );
+        app.apply_pointer_op(PointerOp::CloseRadial).unwrap();
     }
 }

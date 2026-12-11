@@ -390,6 +390,20 @@ impl ScoreWindow {
             CompiledMixerTarget::Param(MixerParamTarget::Device { device_id, param }) => {
                 self.find_device(device_id)?.1.read_normalized(param)
             }
+            CompiledMixerTarget::Param(MixerParamTarget::RackMod {
+                rack,
+                modulator,
+                param,
+            }) => self
+                .rack_ref(rack)?
+                .modulator(modulator)?
+                .kind
+                .read_normalized(param),
+            CompiledMixerTarget::Param(MixerParamTarget::RackModLink { rack, link }) => {
+                Some(crate::mixer::RackModLink::normalize_amount(
+                    self.rack_ref(rack)?.mod_link(link)?.amount,
+                ))
+            }
         }
     }
 

@@ -23,7 +23,8 @@ pub use effects::{
 pub use flags::LiveFlags;
 pub use rack::{
     normalize_duck_recovery_ms, CompiledMixerTarget, Duck, MixerAutomation, MixerBreakpoint,
-    MixerParamTarget, OutParam, OutStrip, Rack, RackRef, RackRole, RackSend, DUCK_RECOVERY_MAX_MS,
+    MixerParamTarget, OutParam, OutStrip, Rack, RackModKind, RackModKindTag, RackModLink,
+    RackModTarget, RackModulator, RackRef, RackRole, RackSend, DUCK_RECOVERY_MAX_MS,
     DUCK_RECOVERY_MIN_MS,
 };
 pub use validate::{valid_output_targets, validate_mixer_automations, validate_rack_graph};
@@ -41,6 +42,8 @@ pub const MAX_RACK_SLOTS: usize = MAX_RACKS + 1;
 pub const MAX_DUCKS: usize = 16;
 pub const MAX_CHAIN_EFFECTS: usize = 4;
 pub const MAX_EFFECT_DEVICES: usize = 24;
+pub const MAX_RACK_MODULATORS: usize = 8;
+pub const MAX_RACK_MOD_LINKS: usize = 16;
 pub const MAX_SENDS: usize = 4;
 pub const MAX_MIXER_AUTOMATIONS: usize = 256;
 pub const MAX_DELAY_SECONDS: f64 = 12.0;

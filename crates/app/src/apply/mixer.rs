@@ -83,6 +83,7 @@ impl App {
                 device.write_normalized(EffectParam::Mix, 0.3)?;
             }
         }
+        let in_same_rack = self.detail == Detail::Rack(rack);
         let out = self.commit(
             vec![Edit::AddEffect {
                 rack,
@@ -91,9 +92,13 @@ impl App {
             }],
             format!("Added {kind} device {id}"),
         )?;
-        self.push_back();
         self.selected_rack = rack;
-        self.show_detail(Detail::Effect(id));
+        if in_same_rack {
+            self.set_rack_chain_focus(rack, RackChainFocus::Effect(id));
+        } else {
+            self.push_back();
+            self.show_detail(Detail::Effect(id));
+        }
         Ok(out)
     }
 
@@ -155,7 +160,26 @@ impl App {
         let (owner, dev) = self.effect(device).context("Effect missing")?;
         let name = dev.name.clone();
         let project = self.doc.project();
-        let matches_dev = |addr: ParamAddress| matches!(addr, ParamAddress::Effect { device: target_dev, .. } if target_dev == device);
+        let pruned_link_ids: Vec<u16> = project
+            .rack_ref(owner)
+            .map(|r| {
+                r.mod_links
+                    .iter()
+                    .filter(|l| {
+                        matches!(
+                            l.target,
+                            cadence_core::mixer::RackModTarget::Effect { device: d, .. }
+                                if d == device
+                        )
+                    })
+                    .map(|l| l.id)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let matches_dev = |addr: ParamAddress| {
+            matches!(addr, ParamAddress::Effect { device: target_dev, .. } if target_dev == device)
+                || matches!(addr, ParamAddress::RackModLink { rack: r, link } if r == owner && pruned_link_ids.contains(&link))
+        };
         let mut edits: Vec<Edit> = project
             .modulations
             .iter()
@@ -165,6 +189,9 @@ impl App {
         push_clear_pinned_values(project, matches_dev, &mut edits);
         edits.push(Edit::RemoveEffect { device });
         let out = self.commit(edits, format!("Deleted effect {name}"))?;
+        if self.view_state.rack_chain_focus.get(&owner) == Some(&RackChainFocus::Effect(device)) {
+            self.set_rack_chain_focus(owner, RackChainFocus::Overview);
+        }
         if self.detail == Detail::Effect(device) {
             self.selected_rack = owner;
             self.show_detail(Detail::Rack(owner));
@@ -286,10 +313,208 @@ impl App {
         self.commit(edits, "Updated Rack send".into())
     }
 
+    pub(super) fn apply_rack_add_modulator(
+        &mut self,
+        rack: RackRef,
+        kind: cadence_core::mixer::RackModKindTag,
+        name: Option<String>,
+    ) -> Result<Outcome> {
+        let rack_obj = self.rack_ref(rack).context("Rack missing")?;
+        ensure!(
+            rack_obj.modulators.len() < cadence_core::mixer::MAX_RACK_MODULATORS,
+            "Rack already has the maximum {} modulators",
+            cadence_core::mixer::MAX_RACK_MODULATORS
+        );
+        let mod_id = rack_obj.next_modulator_id();
+        let mod_name = match name {
+            Some(raw) => drafts::form::validate_printable_name("Modulator", &raw, 48)?,
+            None => crate::rack::next_rack_modulator_name(rack_obj, kind),
+        };
+        let modulator = cadence_core::mixer::RackModulator {
+            id: mod_id,
+            name: mod_name.clone(),
+            kind: kind.default_kind(),
+            bypassed: false,
+            trigger_lane: None,
+        };
+        let rack_name = self.rack_name(rack).to_string();
+        let out = self.commit(
+            vec![Edit::AddRackModulator { rack, modulator }],
+            format!("Added {mod_name} to {rack_name}"),
+        )?;
+        if self.detail == Detail::Rack(rack) {
+            self.set_rack_chain_focus(rack, RackChainFocus::Modulator(mod_id));
+        }
+        Ok(out)
+    }
+
+    pub(super) fn apply_rack_remove_modulator(
+        &mut self,
+        rack: RackRef,
+        modulator: u16,
+    ) -> Result<Outcome> {
+        let project = self.doc.project();
+        let rack_obj = project.rack_ref(rack).context("Rack missing")?;
+        let mod_name = rack_obj
+            .modulator(modulator)
+            .context("Rack modulator missing")?
+            .name
+            .clone();
+        let link_ids: Vec<u16> = rack_obj
+            .mod_links
+            .iter()
+            .filter(|l| l.from_mod == modulator)
+            .map(|l| l.id)
+            .collect();
+        let matches_mod = |addr: ParamAddress| match addr {
+            ParamAddress::RackMod {
+                rack: r,
+                modulator: m,
+                ..
+            } => r == rack && m == modulator,
+            ParamAddress::RackModLink { rack: r, link } => r == rack && link_ids.contains(&link),
+            _ => false,
+        };
+        let mut edits: Vec<Edit> = project
+            .modulations
+            .iter()
+            .filter(|m| matches_mod(m.target))
+            .map(|m| Edit::RemoveModulation { id: m.id })
+            .collect();
+        push_clear_pinned_values(project, matches_mod, &mut edits);
+        edits.push(Edit::RemoveRackModulator { rack, modulator });
+        let out = self.commit(edits, format!("Removed modulator {mod_name}"))?;
+        if self.view_state.rack_chain_focus.get(&rack)
+            == Some(&RackChainFocus::Modulator(modulator))
+        {
+            self.set_rack_chain_focus(rack, RackChainFocus::Overview);
+        }
+        Ok(out)
+    }
+
+    pub(super) fn apply_rack_set_modulator_bypass(
+        &mut self,
+        rack: RackRef,
+        modulator: u16,
+        bypassed: bool,
+    ) -> Result<Outcome> {
+        let mod_name = self
+            .rack_ref(rack)
+            .and_then(|r| r.modulator(modulator))
+            .context("Rack modulator missing")?
+            .name
+            .clone();
+        self.commit(
+            vec![Edit::UpdateRackModulator {
+                rack,
+                modulator,
+                name: None,
+                bypassed: Some(bypassed),
+                trigger_lane: None,
+            }],
+            format!(
+                "{} {mod_name}",
+                if bypassed { "Bypassed" } else { "Enabled" }
+            ),
+        )
+    }
+
+    pub(super) fn apply_rack_set_modulator_trigger_lane(
+        &mut self,
+        rack: RackRef,
+        modulator: u16,
+        lane: Option<Id>,
+    ) -> Result<Outcome> {
+        let mod_name = self
+            .rack_ref(rack)
+            .and_then(|r| r.modulator(modulator))
+            .context("Rack modulator missing")?
+            .name
+            .clone();
+        let lane_label = match lane {
+            Some(lid) => self
+                .lane(lid)
+                .map(|l| l.name.clone())
+                .context("Trigger lane missing")?,
+            None => "Any Incoming".into(),
+        };
+        self.commit(
+            vec![Edit::UpdateRackModulator {
+                rack,
+                modulator,
+                name: None,
+                bypassed: None,
+                trigger_lane: Some(lane),
+            }],
+            format!("{mod_name} trigger → {lane_label}"),
+        )
+    }
+
+    pub(super) fn apply_rack_add_mod_link(
+        &mut self,
+        rack: RackRef,
+        from_mod: u16,
+        target: cadence_core::mixer::RackModTarget,
+        amount: f32,
+    ) -> Result<Outcome> {
+        ensure!(amount.is_finite(), "Modulation depth must be finite");
+        let rack_obj = self.rack_ref(rack).context("Rack missing")?;
+        let mod_name = rack_obj
+            .modulator(from_mod)
+            .context("Rack modulator missing")?
+            .name
+            .clone();
+        ensure!(
+            rack_obj.mod_links.len() < cadence_core::mixer::MAX_RACK_MOD_LINKS,
+            "Rack already has the maximum {} modulation links",
+            cadence_core::mixer::MAX_RACK_MOD_LINKS
+        );
+        ensure!(
+            !rack_obj
+                .mod_links
+                .iter()
+                .any(|l| l.from_mod == from_mod && l.target == target),
+            "Modulator '{mod_name}' already targets that parameter"
+        );
+        let link_id = rack_obj.next_mod_link_id();
+        let clamped = amount.clamp(-1.0, 1.0);
+        let link = cadence_core::mixer::RackModLink::new(link_id, from_mod, target, clamped);
+        self.commit(
+            vec![Edit::AddRackModLink { rack, link }],
+            format!(
+                "Linked {mod_name} → {} ({:+.0}%)",
+                target.label(),
+                clamped * 100.0
+            ),
+        )
+    }
+
+    pub(super) fn apply_rack_remove_mod_link(
+        &mut self,
+        rack: RackRef,
+        link: u16,
+    ) -> Result<Outcome> {
+        let project = self.doc.project();
+        let rack_obj = project.rack_ref(rack).context("Rack missing")?;
+        ensure!(rack_obj.mod_link(link).is_some(), "Modulation link missing");
+        let matches_link = |addr: ParamAddress| matches!(addr, ParamAddress::RackModLink { rack: r, link: l } if r == rack && l == link);
+        let mut edits: Vec<Edit> = project
+            .modulations
+            .iter()
+            .filter(|m| matches_link(m.target))
+            .map(|m| Edit::RemoveModulation { id: m.id })
+            .collect();
+        push_clear_pinned_values(project, matches_link, &mut edits);
+        edits.push(Edit::RemoveRackModLink { rack, link });
+        self.commit(edits, "Removed rack modulation link".into())
+    }
+
     fn param_targets_rack(addr: ParamAddress, id: Id, chain_ids: &[Id], lane_ids: &[Id]) -> bool {
         match addr {
             _ if addr.as_voice().is_some_and(|(rid, _)| rid == id) => true,
-            ParamAddress::Out { rack, .. } => rack == RackRef::Rack(id),
+            ParamAddress::Out { rack, .. }
+            | ParamAddress::RackMod { rack, .. }
+            | ParamAddress::RackModLink { rack, .. } => rack == RackRef::Rack(id),
             ParamAddress::Send { rack, target } => rack == RackRef::Rack(id) || target == id,
             ParamAddress::Effect { device, .. } => chain_ids.contains(&device),
             ParamAddress::Lane { lane, .. } => lane_ids.contains(&lane),

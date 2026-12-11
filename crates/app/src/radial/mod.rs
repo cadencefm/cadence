@@ -168,6 +168,17 @@ pub enum RadialTarget {
     AddRackEffect {
         rack: RackRef,
     },
+    AddRackModulator {
+        rack: RackRef,
+    },
+    RackModulator {
+        rack: RackRef,
+        modulator: u16,
+    },
+    AddRackModLink {
+        rack: RackRef,
+        modulator: u16,
+    },
     MixerRack {
         rack: RackRef,
     },
@@ -575,6 +586,35 @@ pub enum RadialCommand {
     },
     DeleteEffect {
         device_id: Id,
+    },
+    AddRackModulator {
+        rack: RackRef,
+        kind: cadence_core::mixer::RackModKindTag,
+    },
+    ToggleRackModulatorBypass {
+        rack: RackRef,
+        modulator: u16,
+    },
+    CycleRackModulatorTriggerLane {
+        rack: RackRef,
+        modulator: u16,
+    },
+    RemoveRackModulator {
+        rack: RackRef,
+        modulator: u16,
+    },
+    AddRackModLink {
+        rack: RackRef,
+        from_mod: u16,
+        target: cadence_core::mixer::RackModTarget,
+    },
+    RemoveRackModLink {
+        rack: RackRef,
+        link: u16,
+    },
+    FocusRackChain {
+        rack: RackRef,
+        focus: crate::RackChainFocus,
     },
 
     // ── Mixer Rack Strip ──

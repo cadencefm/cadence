@@ -631,6 +631,193 @@ impl App {
         }
     }
 
+    /// Push all parameter, bypass, modulation link, macro binding, and routing descriptors for
+    /// stereo insert effect `id` (shared by standalone `Detail::Effect` and inline Sound Rack FX).
+    pub(crate) fn push_effect_controls(&self, id: Id, result: &mut Vec<Control>) {
+        let text = |group: &'static str, label: &str, display: String, target| Control {
+            group,
+            label: label.into(),
+            display,
+            normalized: None,
+            target,
+            controlled: false,
+        };
+        let Some((owner, device)) = self.effect(id) else {
+            return;
+        };
+        let is_filter = matches!(device.kind, cadence_core::mixer::EffectKind::Filter(_));
+        let custom_node_id = match device.kind {
+            cadence_core::mixer::EffectKind::Filter(p) => p.env_node_id,
+            _ => None,
+        };
+        for p in device.parameter_descriptors_with(&self.assets.filter_grooves) {
+            let is_env_param = matches!(
+                p.param,
+                EffectParam::EnvPattern | EffectParam::EnvAmount | EffectParam::EnvDecay
+            );
+            if is_filter && p.param == EffectParam::EnvPattern {
+                let src_display = match custom_node_id {
+                    Some(nid) => self.node(nid).map_or_else(
+                        || format!("Node #{nid}"),
+                        |node| format!("Node: {}", node.display_name()),
+                    ),
+                    None => "Groove Bank".into(),
+                };
+                result.push(text(
+                    "ENVELOPE",
+                    "Source",
+                    src_display,
+                    ControlTarget::FilterEnvSource(id),
+                ));
+            }
+            let group = if is_env_param {
+                "ENVELOPE"
+            } else if is_filter {
+                "FILTER"
+            } else {
+                "EFFECT"
+            };
+            let label = p.param.label();
+            let formatted = self.format_effect_param_native(p.param, p.native_value);
+            let display = if p.param == EffectParam::EnvPattern && custom_node_id.is_some() {
+                format!("{formatted} (bank)")
+            } else {
+                formatted
+            };
+            let addr = ParamAddress::Effect {
+                device: id,
+                param: p.param,
+            };
+            result.push(Control {
+                group,
+                label: label.into(),
+                display,
+                normalized: Some(p.normalized),
+                target: ControlTarget::Param(addr),
+                controlled: self.param_is_controlled(addr),
+            });
+        }
+        result.push(text(
+            "STATE",
+            "Bypass",
+            if device.bypassed {
+                "Bypassed"
+            } else {
+                "Active"
+            }
+            .into(),
+            ControlTarget::Bypass(id),
+        ));
+        for modulation in self
+            .doc
+            .project()
+            .modulations
+            .iter()
+            .filter(|m| matches!(m.target, ParamAddress::Effect { device, .. } if device == id))
+        {
+            let param_label = match modulation.target {
+                ParamAddress::Effect { param, .. } => param.label(),
+                _ => modulation.name.as_str(),
+            };
+            result.push(text(
+                "LINKS",
+                &format!("Mod · {} · {param_label}", modulation.name),
+                self.node(modulation.node)
+                    .map_or_else(|| "Missing".into(), Node::display_name),
+                ControlTarget::ModulationLink {
+                    id: modulation.id,
+                    node: modulation.node,
+                },
+            ));
+        }
+        let mut fx_macros: Vec<&cadence_core::macros::MacroControl> =
+            self.doc.project().macros.iter().collect();
+        fx_macros.sort_by_key(|m| m.index);
+        for mac in fx_macros {
+            for (b_idx, binding) in mac.bindings.iter().enumerate() {
+                if let ParamAddress::Effect { device, param } = binding.target {
+                    if device == id {
+                        result.push(self.macro_binding_link_control(
+                            mac,
+                            b_idx,
+                            binding,
+                            param.label(),
+                        ));
+                    }
+                }
+            }
+        }
+        let owner_chain = self.rack_chain(owner);
+        let slot = owner_chain.iter().position(|d| d.id == id).unwrap_or(0);
+        result.push(text(
+            "ROUTING",
+            "Rack",
+            self.rack_name(owner).into(),
+            ControlTarget::EffectRack(id),
+        ));
+        result.push(text(
+            "ROUTING",
+            "Slot",
+            format!("{}/{}", slot + 1, owner_chain.len().max(1)),
+            ControlTarget::EffectSlot(id),
+        ));
+    }
+
+    /// Push all parameter and outgoing modulation link depth descriptors for rack-level
+    /// modulator `mod_id` on `rack_ref`.
+    pub(crate) fn push_rack_modulator_controls(
+        &self,
+        rack_ref: RackRef,
+        mod_id: u16,
+        result: &mut Vec<Control>,
+    ) {
+        let Some(rack_obj) = self.rack_ref(rack_ref) else {
+            return;
+        };
+        let Some(m) = rack_obj.modulator(mod_id) else {
+            return;
+        };
+        let group = m.kind.tag().short_badge();
+        for &param in m.kind.params() {
+            let Some(norm) = m.kind.read_normalized(param) else {
+                continue;
+            };
+            let addr = ParamAddress::RackMod {
+                rack: rack_ref,
+                modulator: mod_id,
+                param,
+            };
+            result.push(Control {
+                group,
+                label: param.label().into(),
+                display: param.format_normalized(norm, 0),
+                normalized: Some(norm),
+                target: ControlTarget::Param(addr),
+                controlled: self.param_is_controlled(addr),
+            });
+        }
+        for link in rack_obj.mod_links.iter().filter(|l| l.from_mod == mod_id) {
+            let addr = ParamAddress::RackModLink {
+                rack: rack_ref,
+                link: link.id,
+            };
+            result.push(Control {
+                group: "LINKS",
+                label: crate::links_ui::format_rack_mod_target(
+                    self.project(),
+                    rack_ref,
+                    link.target,
+                ),
+                display: format!("{:+.0}%", link.amount * 100.0),
+                normalized: Some(cadence_core::mixer::RackModLink::normalize_amount(
+                    link.amount,
+                )),
+                target: ControlTarget::Param(addr),
+                controlled: self.param_is_controlled(addr),
+            });
+        }
+    }
+
     pub fn control_descriptors(&self) -> Vec<Control> {
         self.control_descriptors_for(self.detail)
     }
@@ -648,6 +835,17 @@ impl App {
         let mut result = Vec::new();
         match detail {
             Detail::Rack(rack_ref) => {
+                match self.rack_chain_focus(rack_ref) {
+                    RackChainFocus::Effect(dev_id) => {
+                        self.push_effect_controls(dev_id, &mut result);
+                        return result;
+                    }
+                    RackChainFocus::Modulator(mod_id) => {
+                        self.push_rack_modulator_controls(rack_ref, mod_id, &mut result);
+                        return result;
+                    }
+                    RackChainFocus::Overview | RackChainFocus::Out => {}
+                }
                 if let Some(rack_obj) = self.rack_ref(rack_ref) {
                     if let (RackRef::Rack(id), Some(patch)) = (rack_ref, rack_obj.voice_patch()) {
                         let rack_ui = self.rack_ui_for(id);
@@ -1094,124 +1292,7 @@ impl App {
                 }
             }
             Detail::Effect(id) => {
-                if let Some((owner, device)) = self.effect(id) {
-                    let is_filter =
-                        matches!(device.kind, cadence_core::mixer::EffectKind::Filter(_));
-                    let custom_node_id = match device.kind {
-                        cadence_core::mixer::EffectKind::Filter(p) => p.env_node_id,
-                        _ => None,
-                    };
-                    for p in device.parameter_descriptors_with(&self.assets.filter_grooves) {
-                        let is_env_param = matches!(
-                            p.param,
-                            EffectParam::EnvPattern
-                                | EffectParam::EnvAmount
-                                | EffectParam::EnvDecay
-                        );
-                        if is_filter && p.param == EffectParam::EnvPattern {
-                            let src_display = match custom_node_id {
-                                Some(nid) => self.node(nid).map_or_else(
-                                    || format!("Node #{nid}"),
-                                    |node| format!("Node: {}", node.display_name()),
-                                ),
-                                None => "Groove Bank".into(),
-                            };
-                            result.push(text(
-                                "ENVELOPE",
-                                "Source",
-                                src_display,
-                                ControlTarget::FilterEnvSource(id),
-                            ));
-                        }
-                        let group = if is_env_param {
-                            "ENVELOPE"
-                        } else if is_filter {
-                            "FILTER"
-                        } else {
-                            "EFFECT"
-                        };
-                        let label = p.param.label();
-                        let formatted = self.format_effect_param_native(p.param, p.native_value);
-                        let display =
-                            if p.param == EffectParam::EnvPattern && custom_node_id.is_some() {
-                                format!("{formatted} (bank)")
-                            } else {
-                                formatted
-                            };
-                        let addr = ParamAddress::Effect {
-                            device: id,
-                            param: p.param,
-                        };
-                        result.push(Control {
-                            group,
-                            label: label.into(),
-                            display,
-                            normalized: Some(p.normalized),
-                            target: ControlTarget::Param(addr),
-                            controlled: self.param_is_controlled(addr),
-                        });
-                    }
-                    result.push(text(
-                        "STATE",
-                        "Bypass",
-                        if device.bypassed {
-                            "Bypassed"
-                        } else {
-                            "Active"
-                        }
-                        .into(),
-                        ControlTarget::Bypass(id),
-                    ));
-                    for modulation in self.doc.project().modulations.iter().filter(
-                        |m| matches!(m.target, ParamAddress::Effect { device, .. } if device == id),
-                    ) {
-                        let param_label = match modulation.target {
-                            ParamAddress::Effect { param, .. } => param.label(),
-                            _ => modulation.name.as_str(),
-                        };
-                        result.push(text(
-                            "LINKS",
-                            &format!("Mod · {} · {param_label}", modulation.name),
-                            self.node(modulation.node)
-                                .map_or_else(|| "Missing".into(), Node::display_name),
-                            ControlTarget::ModulationLink {
-                                id: modulation.id,
-                                node: modulation.node,
-                            },
-                        ));
-                    }
-                    let mut fx_macros: Vec<&cadence_core::macros::MacroControl> =
-                        self.doc.project().macros.iter().collect();
-                    fx_macros.sort_by_key(|m| m.index);
-                    for mac in fx_macros {
-                        for (b_idx, binding) in mac.bindings.iter().enumerate() {
-                            if let ParamAddress::Effect { device, param } = binding.target {
-                                if device == id {
-                                    result.push(self.macro_binding_link_control(
-                                        mac,
-                                        b_idx,
-                                        binding,
-                                        param.label(),
-                                    ));
-                                }
-                            }
-                        }
-                    }
-                    let owner_chain = self.rack_chain(owner);
-                    let slot = owner_chain.iter().position(|d| d.id == id).unwrap_or(0);
-                    result.push(text(
-                        "ROUTING",
-                        "Rack",
-                        self.rack_name(owner).into(),
-                        ControlTarget::EffectRack(id),
-                    ));
-                    result.push(text(
-                        "ROUTING",
-                        "Slot",
-                        format!("{}/{}", slot + 1, owner_chain.len().max(1)),
-                        ControlTarget::EffectSlot(id),
-                    ));
-                }
+                self.push_effect_controls(id, &mut result);
             }
             Detail::Lane(id) => {
                 if let Some(lane) = self.lane(id) {

@@ -933,6 +933,19 @@ fn gpu_renders_bus_and_master_sound_rack_chain_meter_and_controls() {
                     }),
                 },
             ];
+            let mut lfo = cadence_core::mixer::RackModulator::lfo(1, "AutoPan");
+            if let cadence_core::mixer::RackModKind::Lfo(ref mut lm) = lfo.kind {
+                lm.rate_hz = 1.5;
+            }
+            bus.modulators = vec![lfo];
+            bus.mod_links = vec![cadence_core::mixer::RackModLink::new(
+                1,
+                1,
+                cadence_core::mixer::RackModTarget::Out {
+                    param: cadence_core::mixer::OutParam::Pan,
+                },
+                0.60,
+            )];
         }
 
         let master_eq_id = alloc();
@@ -1052,6 +1065,63 @@ fn gpu_renders_bus_and_master_sound_rack_chain_meter_and_controls() {
             0.18,
         );
         assert_ne!(px_bus_dark, px_bus_light);
+
+        // 1b. In-place Effect editing inside the Bus Sound Rack (`RackChainFocus::Effect`).
+        app.apply_pointer_op(cadence_app::PointerOp::FocusRackChain {
+            rack: RackRef::Rack(bus_id),
+            focus: cadence_app::RackChainFocus::Effect(bus_eq_id),
+        })
+        .unwrap();
+        let fv_bus_fx = app.frame_view(&snap, STATUS);
+        let px_bus_fx = render_checked(
+            gpu,
+            "rack-35-bus-inline-effect-dark.png",
+            &fv_bus_fx,
+            &dark,
+            0.18,
+        );
+        assert_ne!(px_bus_fx, px_bus_dark);
+
+        // 1c. In-place Rack Modulator editing inside the Bus Sound Rack (`RackChainFocus::Modulator`).
+        app.apply_pointer_op(cadence_app::PointerOp::FocusRackChain {
+            rack: RackRef::Rack(bus_id),
+            focus: cadence_app::RackChainFocus::Modulator(1),
+        })
+        .unwrap();
+        let fv_bus_mod = app.frame_view(&snap, STATUS);
+        let px_bus_mod_dark = render_checked(
+            gpu,
+            "rack-36-bus-inline-modulator-dark.png",
+            &fv_bus_mod,
+            &dark,
+            0.18,
+        );
+        let mut fv_bus_mod_light = fv_bus_mod;
+        fv_bus_mod_light.chrome.theme = ThemeId::StudioLight;
+        let px_bus_mod_light = render_checked(
+            gpu,
+            "rack-37-bus-inline-modulator-light.png",
+            &fv_bus_mod_light,
+            &light,
+            0.18,
+        );
+        assert_ne!(px_bus_mod_dark, px_bus_mod_light);
+
+        // 1d. Expanded `[OUT]` stage inside the Bus Sound Rack (`RackChainFocus::Out`).
+        app.apply_pointer_op(cadence_app::PointerOp::FocusRackChain {
+            rack: RackRef::Rack(bus_id),
+            focus: cadence_app::RackChainFocus::Out,
+        })
+        .unwrap();
+        let fv_bus_out = app.frame_view(&snap, STATUS);
+        let px_bus_out = render_checked(
+            gpu,
+            "rack-38-bus-out-stage-dark.png",
+            &fv_bus_out,
+            &dark,
+            0.18,
+        );
+        assert_ne!(px_bus_out, px_bus_dark);
 
         // 2. Master Sound Rack (Dark, Studio Light, and 85%/150% UI scale sweep).
         app.open_rack(RackRef::Master).unwrap();

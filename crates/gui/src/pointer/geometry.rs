@@ -97,13 +97,29 @@ pub(super) fn cursor_for_target(target: HitTarget, frame: &FrameView) -> Pointer
             | RackHit::ZoneSolo(_)
             | RackHit::ToggleKitGrid
             | RackHit::KitZoneCard(_)
+            | RackHit::ChainOverview
+            | RackHit::ChainOut
             | RackHit::ChainEffect(_)
+            | RackHit::ChainEffectBypass(_)
             | RackHit::AddChainEffect
+            | RackHit::ModulatorPill(_)
+            | RackHit::ModulatorBypass(_)
+            | RackHit::ModulatorTriggerLane(_)
+            | RackHit::AddModulator
+            | RackHit::AddModLink(_)
+            | RackHit::RemoveModLink(_)
             | RackHit::OpenSampleDeck { .. }
             | RackHit::ScrollQuickStrip { .. }
             | RackHit::ZoneBlock { .. }
             | RackHit::PatchbayNode { .. }
             | RackHit::PatchbayCable { .. } => PointerCursorKind::Pointer,
+            RackHit::ParamDial(addr) => {
+                if addr.is_discrete() {
+                    PointerCursorKind::Pointer
+                } else {
+                    PointerCursorKind::NsResize
+                }
+            }
             RackHit::PatchbayPort { .. }
             | RackHit::FilterHandle { .. }
             | RackHit::EnvPoint { .. } => PointerCursorKind::Crosshair,
@@ -451,32 +467,28 @@ pub(super) fn find_effect_view_for_tile(
     frame: &FrameView,
     tile: Option<TileId>,
 ) -> Option<&EffectDeckView> {
+    fn extract(view: &DeckView) -> Option<&EffectDeckView> {
+        match view {
+            DeckView::Effect(v) => Some(v),
+            DeckView::Rack(r) => r.focused_effect.as_deref(),
+            _ => None,
+        }
+    }
     tile.and_then(|id| {
         frame
             .decks
             .iter()
             .find(|d| d.id == id)
-            .and_then(|d| match &d.view {
-                DeckView::Effect(v) => Some(v),
-                _ => None,
-            })
+            .and_then(|d| extract(&d.view))
     })
     .or_else(|| {
         frame
             .decks
             .iter()
             .find(|d| d.focused)
-            .and_then(|d| match &d.view {
-                DeckView::Effect(v) => Some(v),
-                _ => None,
-            })
+            .and_then(|d| extract(&d.view))
     })
-    .or_else(|| {
-        frame.decks.iter().find_map(|d| match &d.view {
-            DeckView::Effect(v) => Some(v),
-            _ => None,
-        })
-    })
+    .or_else(|| frame.decks.iter().find_map(|d| extract(&d.view)))
 }
 
 pub(super) fn find_mixer_view_for_tile(
@@ -734,6 +746,7 @@ pub(super) fn is_target_draggable(target: HitTarget, frame: &FrameView) -> bool 
         | HitTarget::Rack(
             RackHit::FilterHandle { .. }
             | RackHit::EnvPoint { .. }
+            | RackHit::ParamDial(_)
             | RackHit::PatchbayPort {
                 is_output: true, ..
             },
@@ -1037,6 +1050,7 @@ pub(super) fn primary_param_for_hit_for_tile(
                 param,
             })
         }
+        HitTarget::Rack(RackHit::ParamDial(addr)) => Some(addr),
         HitTarget::Rack(RackHit::PatchbayCable { cable_id }) => {
             find_rack_view_for_tile(frame, tile).and_then(|inst| {
                 let rack_id = inst.rack_ref.id()?;
@@ -1277,10 +1291,19 @@ pub(super) fn build_hovered_context(
                     deck: DeckKind::Rack,
                     row,
                 }),
-                RackHit::ChainEffect(device_id) => app
+                RackHit::ChainEffect(device_id) | RackHit::ChainEffectBypass(device_id) => app
                     .effect(device_id)
                     .map(|(rack, _)| HoveredEntity::Effect { rack, device_id }),
-                RackHit::AddChainEffect
+                RackHit::ChainOverview
+                | RackHit::ChainOut
+                | RackHit::AddChainEffect
+                | RackHit::ModulatorPill(_)
+                | RackHit::ModulatorBypass(_)
+                | RackHit::ModulatorTriggerLane(_)
+                | RackHit::AddModulator
+                | RackHit::AddModLink(_)
+                | RackHit::RemoveModLink(_)
+                | RackHit::ParamDial(_)
                 | RackHit::Tab(_)
                 | RackHit::ToggleKitGrid
                 | RackHit::ScrollQuickStrip { .. }

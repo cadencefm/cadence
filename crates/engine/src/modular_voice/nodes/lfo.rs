@@ -5,8 +5,8 @@ use super::{
     VoiceModule,
 };
 use crate::modular_voice::ModuleParams;
-use cadence_core::dsp::{ideal_waveform_f64, phase_wrap, LogSmoother, XorShift32};
-use cadence_core::rack::{LfoModule, LfoShape, ModuleKind, ModuleKindTag, ModuleParam, Waveform};
+use cadence_core::dsp::{phase_wrap, LogSmoother, XorShift32};
+use cadence_core::rack::{LfoModule, ModuleKind, ModuleKindTag, ModuleParam};
 
 #[derive(Clone, Copy, Debug)]
 pub(in crate::modular_voice) struct LfoNode {
@@ -124,18 +124,7 @@ impl VoiceModule for LfoNode {
     #[inline]
     fn process(&mut self, _inputs: &NodeInputs, ctx: &mut ProcessCtx<'_>) -> [f64; 2] {
         let lfo = self.current;
-        let bipolar = match lfo.shape {
-            LfoShape::Sine => ideal_waveform_f64(Waveform::Sine, self.phase, 0.5),
-            LfoShape::Triangle => ideal_waveform_f64(Waveform::Triangle, self.phase, 0.5),
-            LfoShape::Saw => ideal_waveform_f64(Waveform::Saw, self.phase, 0.5),
-            LfoShape::Square => ideal_waveform_f64(Waveform::Pulse, self.phase, 0.5),
-            LfoShape::SampleHold => self.hold,
-        };
-        let val = if lfo.bipolar {
-            bipolar
-        } else {
-            0.5 * (bipolar + 1.0)
-        };
+        let val = lfo.eval_sample(self.phase, self.hold);
         let old_phase = self.phase;
         self.phase = phase_wrap(self.phase + lfo.effective_hz(ctx.bpm) / ctx.sample_rate);
         if self.phase < old_phase {

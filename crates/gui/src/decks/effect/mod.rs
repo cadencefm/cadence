@@ -68,93 +68,123 @@ pub fn draw_effect(
         return;
     }
     dl.with_clip(inner, |dl| {
-        let body = inner;
-        let bypassed = view.bypassed;
-        if matches!(view.visual, EffectVisualView::Missing) {
-            draw_param_pill_strip(
-                dl,
-                body,
-                &view.controls,
-                view.control_cursor,
-                ControlHitDomain::Effect,
-                focused,
-                mode,
-                theme,
-            );
-            return;
-        }
-
-        let fallback_pods: Vec<ControlPodView>;
-        let pods_slice: &[ControlPodView] = if !view.pods.is_empty() {
-            &view.pods
-        } else {
-            let knob_controls: Vec<ControlView> = view
-                .controls
-                .iter()
-                .filter(|c| !c.is_chain_item)
-                .cloned()
-                .collect();
-            fallback_pods = if knob_controls.is_empty() {
-                Vec::new()
-            } else {
-                vec![ControlPodView {
-                    title: "PARAMETERS",
-                    controls: knob_controls,
-                }]
-            };
-            &fallback_pods
-        };
-
-        let pods_h = semantic_pods_height(pods_slice, body.w, body.h, theme);
-        let (vis_area, pods_area) = if pods_h > 0.0 && body.h >= pods_h + 64.0 {
-            let vh = (body.h - pods_h - 5.0).max(56.0);
-            (
-                Rect::new(body.x, body.y, body.w, vh),
-                Some(Rect::new(body.x, body.y + vh + 5.0, body.w, pods_h)),
-            )
-        } else {
-            (body, None)
-        };
-
-        match &view.visual {
-            EffectVisualView::Eq { .. } => {
-                eq::draw_eq_visual(dl, vis_area, &view.visual, bypassed, theme);
-            }
-            EffectVisualView::Filter { .. } => {
-                filter::draw_filter_visual(dl, vis_area, &view.visual, bypassed, theme);
-            }
-            EffectVisualView::Compressor { .. } => {
-                dynamics::draw_compressor_visual(dl, vis_area, &view.visual, bypassed, theme);
-            }
-            EffectVisualView::Limiter { .. } => {
-                dynamics::draw_limiter_visual(dl, vis_area, &view.visual, bypassed, theme);
-            }
-            EffectVisualView::Drive { .. } => {
-                drive::draw_drive_visual(dl, vis_area, &view.visual, bypassed, theme);
-            }
-            EffectVisualView::Delay { .. } => {
-                time::draw_delay_visual(dl, vis_area, &view.visual, bypassed, theme);
-            }
-            EffectVisualView::Chorus { .. } => {
-                time::draw_chorus_visual(dl, vis_area, &view.visual, bypassed, theme);
-            }
-            EffectVisualView::Reverb { .. } => {
-                reverb::draw_reverb_visual(dl, vis_area, &view.visual, bypassed, theme);
-            }
-            EffectVisualView::Missing => unreachable!(),
-        }
-
-        if let Some(p_rect) = pods_area {
-            draw_semantic_pods_row(
-                dl,
-                p_rect,
-                pods_slice,
-                ControlHitDomain::Effect,
-                focused,
-                theme,
-            );
-        }
+        draw_effect_body(dl, inner, view, focused, mode, theme);
     });
+}
+
+/// Render the live DSP curve/transfer/tap visualizer for any `EffectVisualView` into `area`.
+/// Shared by both standalone `EffectDeckView` and compact tall FX cards inside the Sound Rack Lens.
+pub(crate) fn draw_effect_visual_only(
+    dl: &mut DisplayList,
+    area: Rect,
+    visual: &EffectVisualView,
+    bypassed: bool,
+    theme: &Theme,
+) {
+    if area.w < 64.0 || area.h < 40.0 {
+        return;
+    }
+    dl.with_clip(area, |dl| match visual {
+        EffectVisualView::Eq { .. } => {
+            eq::draw_eq_visual(dl, area, visual, bypassed, theme);
+        }
+        EffectVisualView::Filter { .. } => {
+            filter::draw_filter_visual(dl, area, visual, bypassed, theme);
+        }
+        EffectVisualView::Compressor { .. } => {
+            dynamics::draw_compressor_visual(dl, area, visual, bypassed, theme);
+        }
+        EffectVisualView::Limiter { .. } => {
+            dynamics::draw_limiter_visual(dl, area, visual, bypassed, theme);
+        }
+        EffectVisualView::Drive { .. } => {
+            drive::draw_drive_visual(dl, area, visual, bypassed, theme);
+        }
+        EffectVisualView::Delay { .. } => {
+            time::draw_delay_visual(dl, area, visual, bypassed, theme);
+        }
+        EffectVisualView::Chorus { .. } => {
+            time::draw_chorus_visual(dl, area, visual, bypassed, theme);
+        }
+        EffectVisualView::Reverb { .. } => {
+            reverb::draw_reverb_visual(dl, area, visual, bypassed, theme);
+        }
+        EffectVisualView::Missing => {}
+    });
+}
+
+/// Render the full interactive Effect visualizer + semantic parameter pods into `body`.
+/// Shared by standalone `draw_effect` and in-place Sound Rack FX editing (`RackChainFocus::Effect`).
+pub(crate) fn draw_effect_body(
+    dl: &mut DisplayList,
+    body: Rect,
+    view: &EffectDeckView,
+    focused: bool,
+    mode: UiModeKind,
+    theme: &Theme,
+) {
+    if body.w < 120.0 || body.h < 56.0 {
+        return;
+    }
+    let bypassed = view.bypassed;
+    if matches!(view.visual, EffectVisualView::Missing) {
+        draw_param_pill_strip(
+            dl,
+            body,
+            &view.controls,
+            view.control_cursor,
+            ControlHitDomain::Effect,
+            focused,
+            mode,
+            theme,
+        );
+        return;
+    }
+
+    let fallback_pods: Vec<ControlPodView>;
+    let pods_slice: &[ControlPodView] = if !view.pods.is_empty() {
+        &view.pods
+    } else {
+        let knob_controls: Vec<ControlView> = view
+            .controls
+            .iter()
+            .filter(|c| !c.is_chain_item)
+            .cloned()
+            .collect();
+        fallback_pods = if knob_controls.is_empty() {
+            Vec::new()
+        } else {
+            vec![ControlPodView {
+                title: "PARAMETERS",
+                controls: knob_controls,
+            }]
+        };
+        &fallback_pods
+    };
+
+    let pods_h = semantic_pods_height(pods_slice, body.w, body.h, theme);
+    let (vis_area, pods_area) = if pods_h > 0.0 && body.h >= pods_h + 64.0 {
+        let vh = (body.h - pods_h - 5.0).max(56.0);
+        (
+            Rect::new(body.x, body.y, body.w, vh),
+            Some(Rect::new(body.x, body.y + vh + 5.0, body.w, pods_h)),
+        )
+    } else {
+        (body, None)
+    };
+
+    draw_effect_visual_only(dl, vis_area, &view.visual, bypassed, theme);
+
+    if let Some(p_rect) = pods_area {
+        draw_semantic_pods_row(
+            dl,
+            p_rect,
+            pods_slice,
+            ControlHitDomain::Effect,
+            focused,
+            theme,
+        );
+    }
 }
 
 /// Split an effect visualizer row into a primary left card and optional right telemetry card.

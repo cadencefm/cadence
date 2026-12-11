@@ -252,6 +252,13 @@ impl App {
             ParamAddress::Send { .. } | ParamAddress::Macro { .. } => {
                 format!("{:.0}%", native.clamp(0.0, 1.0) * 100.0)
             }
+            ParamAddress::RackMod { param, .. } => match param.normalize_with_frames(native, 0) {
+                Some(norm) => param.format_normalized(norm, 0),
+                None => param.format_native(native, 0),
+            },
+            ParamAddress::RackModLink { .. } => {
+                format!("{:+.0}%", native.clamp(-1.0, 1.0) * 100.0)
+            }
             ParamAddress::Node { param, .. } => param.format_native(native),
             ParamAddress::Lane { slot, .. } | ParamAddress::Placement { slot, .. } => {
                 slot.format_native(native)
@@ -291,6 +298,11 @@ impl App {
                 OutParam::Pan => cadence_core::params::format_pan(param.denormalize(n)),
             },
             ParamAddress::Send { .. } | ParamAddress::Macro { .. } => format!("{:.0}%", n * 100.0),
+            ParamAddress::RackMod { param, .. } => param.format_normalized(n, 0),
+            ParamAddress::RackModLink { .. } => format!(
+                "{:+.0}%",
+                cadence_core::mixer::RackModLink::denormalize_amount(n) * 100.0
+            ),
             ParamAddress::Node { param, .. } => param.format_normalized(n),
             ParamAddress::Lane { slot, .. } | ParamAddress::Placement { slot, .. } => {
                 slot.format_normalized(n)
@@ -354,6 +366,37 @@ impl App {
                     norm,
                     format!("{src_name} -> {dst_name}"),
                     format!("{:.0}%", norm * 100.0),
+                )
+            }
+            ParamAddress::RackMod {
+                rack,
+                modulator,
+                param,
+            } => {
+                let r = self.rack_ref(rack).context("Rack missing")?;
+                let mut kind = r
+                    .modulator(modulator)
+                    .context("Rack modulator missing")?
+                    .kind;
+                ensure!(
+                    kind.write_normalized(param, norm),
+                    "Rack modulator does not support parameter {}",
+                    param.label()
+                );
+                let native = kind
+                    .read_native(param)
+                    .context("Rack modulator parameter missing after write")?;
+                let val_str = param.format_normalized(norm, 0);
+                (native, self.param_label(address), val_str)
+            }
+            ParamAddress::RackModLink { rack, link } => {
+                let r = self.rack_ref(rack).context("Rack missing")?;
+                ensure!(r.mod_link(link).is_some(), "Rack modulation link missing");
+                let native = cadence_core::mixer::RackModLink::denormalize_amount(norm);
+                (
+                    native,
+                    self.param_label(address),
+                    format!("{:+.0}%", native * 100.0),
                 )
             }
             ParamAddress::Macro { index } => {
@@ -443,6 +486,8 @@ impl App {
             ParamAddress::Effect { .. } => "FX",
             ParamAddress::Out { .. } => "OUT",
             ParamAddress::Send { .. } => "SEND",
+            ParamAddress::RackMod { .. } => "MOD",
+            ParamAddress::RackModLink { .. } => "LINK",
             ParamAddress::Macro { .. } => "MACRO",
             ParamAddress::Node { .. } => "NODE",
             ParamAddress::Lane { .. } => "LANE",
@@ -524,6 +569,33 @@ impl App {
                 self.rack_name(rack),
                 self.rack_name(RackRef::Rack(target))
             ),
+            ParamAddress::RackMod {
+                rack,
+                modulator,
+                param,
+            } => {
+                let m_name = self
+                    .rack_ref(rack)
+                    .and_then(|r| r.modulator(modulator))
+                    .map_or_else(|| format!("Mod #{modulator}"), |m| m.name.clone());
+                format!("{} · {m_name} {}", self.rack_name(rack), param.label())
+            }
+            ParamAddress::RackModLink { rack, link } => {
+                let detail = self
+                    .rack_ref(rack)
+                    .and_then(|r| {
+                        let l = r.mod_link(link)?;
+                        let m_name = r
+                            .modulator(l.from_mod)
+                            .map_or_else(|| format!("Mod #{}", l.from_mod), |m| m.name.clone());
+                        Some(format!(
+                            "{m_name} → {}",
+                            crate::links_ui::format_rack_mod_target(self.project(), rack, l.target)
+                        ))
+                    })
+                    .unwrap_or_else(|| format!("Link #{link}"));
+                format!("{} · {detail}", self.rack_name(rack))
+            }
             ParamAddress::Macro { index } => {
                 let num = usize::from(index) + 1;
                 match self.doc.project().macro_control(index) {
@@ -576,6 +648,8 @@ impl App {
             ParamAddress::Effect { .. } => MacroTargetKind::Effect,
             ParamAddress::Out { .. } => MacroTargetKind::Out,
             ParamAddress::Send { .. } => MacroTargetKind::Send,
+            ParamAddress::RackMod { .. } => MacroTargetKind::Module,
+            ParamAddress::RackModLink { .. } => MacroTargetKind::Cable,
             ParamAddress::Macro { .. } => MacroTargetKind::Macro,
             ParamAddress::Node { .. } => MacroTargetKind::Node,
             ParamAddress::Lane { .. } => MacroTargetKind::Lane,
@@ -619,7 +693,9 @@ impl App {
                     self.format_effect_param_native(param, value)
                 )
             }
-            ParamAddress::Macro { .. }
+            ParamAddress::RackMod { .. }
+            | ParamAddress::RackModLink { .. }
+            | ParamAddress::Macro { .. }
             | ParamAddress::Node { .. }
             | ParamAddress::Lane { .. }
             | ParamAddress::Placement { .. }
@@ -665,6 +741,8 @@ impl App {
                 ..
             } => parse_pan(raw),
             ParamAddress::Send { .. } | ParamAddress::Macro { .. } => parse_percent(raw),
+            ParamAddress::RackMod { param, .. } => param.parse_value_native(raw),
+            ParamAddress::RackModLink { .. } => cadence_core::mixer::RackModLink::parse_amount(raw),
             ParamAddress::Node { param, .. } => param.parse_native(raw),
             ParamAddress::Lane { slot, .. } | ParamAddress::Placement { slot, .. } => {
                 slot.parse_native(raw)
@@ -700,27 +778,29 @@ impl App {
                 | ZoneParam::PitchTracking
                 | ZoneParam::PhaseReset => "named mode or on/off",
             },
-            ParamAddress::Module { param, .. } => match param.unit() {
-                Unit::Hz => "Hz or kHz (e.g. 1200hz, 1.8khz)",
-                Unit::Ms => "ms or s (e.g. 25ms, 0.4s)",
-                Unit::Db => "dB (e.g. -6db, +3db, 0db)",
-                Unit::Pan => "L50 / C / R50, -1..+1, or -100%..+100%",
-                Unit::Semitones => "semitones (e.g. -12, +7)",
-                Unit::Cents => "cents (e.g. -12, +7.5)",
-                Unit::Degrees => "degrees (0..360)",
-                Unit::Octaves => "octaves (e.g. +2.0)",
-                Unit::Note => "MIDI 0–127 or note name (e.g. C3, F#4)",
-                Unit::Bits => "bits (2..24)",
-                Unit::Percent => "0..1 or 0%..100%",
-                Unit::BipolarPercent => "-1..+1 or -100%..+100%",
-                Unit::Plain => {
-                    if param.is_discrete() {
-                        "named mode or index"
-                    } else {
-                        "numeric value or % (e.g. 0.5, 50%)"
+            ParamAddress::Module { param, .. } | ParamAddress::RackMod { param, .. } => {
+                match param.unit() {
+                    Unit::Hz => "Hz or kHz (e.g. 1200hz, 1.8khz)",
+                    Unit::Ms => "ms or s (e.g. 25ms, 0.4s)",
+                    Unit::Db => "dB (e.g. -6db, +3db, 0db)",
+                    Unit::Pan => "L50 / C / R50, -1..+1, or -100%..+100%",
+                    Unit::Semitones => "semitones (e.g. -12, +7)",
+                    Unit::Cents => "cents (e.g. -12, +7.5)",
+                    Unit::Degrees => "degrees (0..360)",
+                    Unit::Octaves => "octaves (e.g. +2.0)",
+                    Unit::Note => "MIDI 0–127 or note name (e.g. C3, F#4)",
+                    Unit::Bits => "bits (2..24)",
+                    Unit::Percent => "0..1 or 0%..100%",
+                    Unit::BipolarPercent => "-1..+1 or -100%..+100%",
+                    Unit::Plain => {
+                        if param.is_discrete() {
+                            "named mode or index"
+                        } else {
+                            "numeric value or % (e.g. 0.5, 50%)"
+                        }
                     }
                 }
-            },
+            }
             ParamAddress::Cable { rack, zone, cable } => {
                 if let Some(port) = self
                     .voice_patch(rack)
@@ -775,6 +855,7 @@ impl App {
                 ..
             } => "L50 / C / R50, -1..+1, or -100%..+100%",
             ParamAddress::Send { .. } | ParamAddress::Macro { .. } => "0–100%",
+            ParamAddress::RackModLink { .. } => "-100%..+100% or -1..+1 (e.g. +50%, -0.25)",
             ParamAddress::Node { param, .. } => match param {
                 NodeParam::Transpose => "semitones (-96..+96, e.g. +12, -5st)",
                 NodeParam::Velocity => "0..2 or 0%..200% (e.g. 80%, 1.2)",
@@ -810,7 +891,7 @@ impl App {
     /// Step a normalized parameter value (`0.0..=1.0`) by `dir` parameter-native fine/coarse
     /// increments (e.g. ±1 / ±12 st on transpose, ±1 / ±10 BPM on tempo, ±1 / ±3 dB on fader,
     /// integer steps on `RatchetCount`/`ArpRate`) and return the next clamped normalized value.
-    pub(crate) fn param_native_nudge_normalized(
+    pub fn param_native_nudge_normalized(
         &self,
         address: ParamAddress,
         current_norm: f32,
@@ -888,6 +969,34 @@ impl App {
                     let step_pct = if coarse { 5.0 } else { 1.0 };
                     (((norm * 100.0).round() + f32::from(step_dir) * step_pct) / 100.0)
                         .clamp(0.0, 1.0)
+                }
+                ParamAddress::RackMod {
+                    rack,
+                    modulator,
+                    param,
+                } => {
+                    if let Some(mut kind) = self
+                        .rack_ref(rack)
+                        .and_then(|r| r.modulator(modulator))
+                        .map(|m| m.kind)
+                    {
+                        if kind.write_normalized(param, norm)
+                            && kind.nudge_param(param, step_dir, coarse).is_ok()
+                        {
+                            kind.read_normalized(param).unwrap_or(norm)
+                        } else {
+                            break;
+                        }
+                    } else {
+                        break;
+                    }
+                }
+                ParamAddress::RackModLink { .. } => {
+                    let cur = cadence_core::mixer::RackModLink::denormalize_amount(norm);
+                    let step_pct = if coarse { 5.0 } else { 1.0 };
+                    let next = (((cur * 100.0).round() + f32::from(step_dir) * step_pct) / 100.0)
+                        .clamp(-1.0, 1.0);
+                    cadence_core::mixer::RackModLink::normalize_amount(next)
                 }
                 ParamAddress::Node { param, .. } => {
                     let cur = param.denormalize(norm);
@@ -1168,6 +1277,28 @@ impl App {
                 let label = self.describe_param(address, next);
                 self.commit_param(address, next, label, coalesce)
             }
+            ParamAddress::RackMod {
+                rack,
+                modulator,
+                param,
+            } => {
+                let mut kind = self
+                    .rack_ref(rack)
+                    .and_then(|r| r.modulator(modulator))
+                    .context("Rack modulator missing")?
+                    .kind;
+                let next = kind.nudge_param(param, direction, coarse)?;
+                let label = self.describe_param(address, next);
+                self.commit_param(address, next, label, coalesce)
+            }
+            ParamAddress::RackModLink { .. } => {
+                let step_pct = if coarse { 5.0 } else { 1.0 };
+                let cur = self.effective_base_native(address).unwrap_or(0.0);
+                let next = (((cur * 100.0).round() + f32::from(direction) * step_pct) / 100.0)
+                    .clamp(-1.0, 1.0);
+                let label = self.describe_param(address, next);
+                self.commit_param(address, next, label, coalesce)
+            }
             ParamAddress::Node { param, .. } => {
                 let cur = self
                     .read_param_native(address)
@@ -1252,6 +1383,18 @@ impl App {
                 })
             }
             ParamAddress::Send { .. } | ParamAddress::Macro { .. } => Some(0.0),
+            ParamAddress::RackMod {
+                rack,
+                modulator,
+                param,
+            } => self
+                .rack_ref(rack)?
+                .modulator(modulator)?
+                .kind
+                .kind_tag()
+                .default_kind()
+                .read_native(param),
+            ParamAddress::RackModLink { .. } => Some(0.0),
             ParamAddress::Node { param, .. } => Some(match param {
                 NodeParam::Transpose
                 | NodeParam::ShiftSteps

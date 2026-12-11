@@ -351,6 +351,36 @@ pub enum Action {
         rack: Id,
         index: usize,
     },
+    RackAddModulator {
+        rack: RackRef,
+        kind: cadence_core::mixer::RackModKindTag,
+        #[serde(default)]
+        name: Option<String>,
+    },
+    RackRemoveModulator {
+        rack: RackRef,
+        modulator: u16,
+    },
+    RackSetModulatorBypass {
+        rack: RackRef,
+        modulator: u16,
+        bypassed: bool,
+    },
+    RackSetModulatorTriggerLane {
+        rack: RackRef,
+        modulator: u16,
+        lane: Option<Id>,
+    },
+    RackAddModLink {
+        rack: RackRef,
+        from_mod: u16,
+        target: cadence_core::mixer::RackModTarget,
+        amount: f32,
+    },
+    RackRemoveModLink {
+        rack: RackRef,
+        link: u16,
+    },
     LoadPreset {
         rack: Id,
         preset: String,

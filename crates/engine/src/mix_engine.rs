@@ -3,14 +3,18 @@
 //! independent of frontend, filesystem, and audio-device APIs.
 use cadence_core::dsp::{
     apply_fader_gain, duck_recovery_gain, limiter_lookahead_frames, one_pole_coeff_ms,
-    one_pole_decay_ms, pan_stereo_balance, peak_follower_step, sanitize_frame, sanitize_sample,
-    smooth_step_f32, Chorus, Compressor, Delay, DelayLine, Drive, Eq, Limiter, PeakHold, Reverb,
-    RhythmicFilter, StereoEffect, StereoMeterBallistics, AUDIO_SUB_BLOCK_FRAMES,
+    one_pole_decay_ms, pan_stereo_balance, peak_follower_step, phase_wrap, sanitize_frame,
+    sanitize_sample, smooth_step_f32, Chorus, Compressor, Delay, DelayLine, Drive, Eq, Limiter,
+    ModularEnv, PeakHold, Reverb, RhythmicFilter, StereoEffect, StereoMeterBallistics, XorShift32,
+    AUDIO_SUB_BLOCK_FRAMES, SECONDARY_WEYL_SALT_32,
 };
 use cadence_core::mixer::{
-    CompiledMixerTarget, EffectKind, EffectKindTag, MixerParamTarget, OutParam, RackRef, RackRole,
-    MAX_CHAIN_EFFECTS, MAX_DUCKS, MAX_EFFECT_DEVICES, MAX_RACKS, MAX_RACK_SLOTS, MAX_SENDS,
+    CompiledMixerTarget, EffectKind, EffectKindTag, MixerParamTarget, OutParam, RackModKind,
+    RackModLink, RackModTarget, RackRef, RackRole, MAX_CHAIN_EFFECTS, MAX_DUCKS,
+    MAX_EFFECT_DEVICES, MAX_RACKS, MAX_RACK_MODULATORS, MAX_RACK_MOD_LINKS, MAX_RACK_SLOTS,
+    MAX_SENDS,
 };
+use cadence_core::rack::LfoModule;
 use cadence_core::runtime::{EffectMeter, RackMeter};
 use cadence_core::score::ScoreWindow;
 
@@ -683,9 +687,217 @@ impl MixerBlockScratch {
     }
 }
 
+#[derive(Clone, Copy)]
+struct RackModSlot {
+    id: u16,
+    kind: RackModKind,
+    bypassed: bool,
+    trigger_lane: Option<u64>,
+    phase: f64,
+    rng: XorShift32,
+    hold: f64,
+    env: ModularEnv,
+    gate_remaining_frames: u32,
+    env_level: f32,
+    output: f32,
+}
+
+impl RackModSlot {
+    fn empty(sr: f64) -> Self {
+        let mut rng = XorShift32::new(0xa511_e9b3);
+        let hold = rng.next_bipolar_f64();
+        Self {
+            id: 0,
+            kind: RackModKind::Lfo(LfoModule::default()),
+            bypassed: true,
+            trigger_lane: None,
+            phase: 0.0,
+            rng,
+            hold,
+            env: ModularEnv::new_idle(sr, cadence_core::rack::EnvModule::default().to_dsp_params()),
+            gate_remaining_frames: 0,
+            env_level: 0.0,
+            output: 0.0,
+        }
+    }
+
+    fn seed_for(rack: RackRef, mod_id: u16) -> u32 {
+        let rack_bits = rack.id().unwrap_or(0x55aa) as u32;
+        rack_bits
+            .wrapping_mul(0x9e37_79b9)
+            .wrapping_add(u32::from(mod_id).wrapping_mul(SECONDARY_WEYL_SALT_32))
+            .wrapping_add(0xa511_e9b3)
+    }
+
+    fn reset(&mut self, rack: RackRef, sr: f64) {
+        self.phase = 0.0;
+        let mut rng = XorShift32::new(Self::seed_for(rack, self.id));
+        self.hold = rng.next_bipolar_f64();
+        self.rng = rng;
+        self.gate_remaining_frames = 0;
+        self.env_level = 0.0;
+        if let RackModKind::Env(env_mod) = self.kind {
+            self.env = ModularEnv::new_idle(sr, env_mod.to_dsp_params());
+        }
+        self.refresh_output();
+    }
+
+    #[inline]
+    fn refresh_output(&mut self) {
+        if self.bypassed || self.id == 0 {
+            self.output = 0.0;
+            return;
+        }
+        self.output = match self.kind {
+            RackModKind::Lfo(lfo) => lfo.eval_sample(self.phase, self.hold) as f32,
+            RackModKind::Env(_) => self.env_level.clamp(0.0, 1.0),
+        };
+    }
+
+    #[inline]
+    fn trigger(&mut self, sr: f64, gate_frames: u32) {
+        if self.bypassed || self.id == 0 {
+            return;
+        }
+        match self.kind {
+            RackModKind::Env(env_mod) => {
+                self.env.retrigger(sr, env_mod.to_dsp_params());
+                self.gate_remaining_frames = gate_frames.max(1);
+                // Advance 1 sample on zero-delay HoldDecay/fast attack so initial sub-block responds immediately.
+                self.env_level = self.env.next(env_mod.sustain).clamp(0.0, 1.0) as f32;
+                self.output = self.env_level;
+            }
+            RackModKind::Lfo(lfo) => {
+                if lfo.retrigger {
+                    self.phase = 0.0;
+                    self.refresh_output();
+                }
+            }
+        }
+    }
+
+    #[inline]
+    fn advance(&mut self, frames: usize, sr: f64, bpm: f64) {
+        if self.id == 0 || frames == 0 {
+            return;
+        }
+        match self.kind {
+            RackModKind::Lfo(lfo) => {
+                let inc = lfo.effective_hz(bpm) * (frames as f64 / sr.max(1.0));
+                if inc.is_finite() && inc > 0.0 {
+                    let next = self.phase + inc;
+                    let wraps = next.floor() as u32;
+                    self.phase = phase_wrap(next);
+                    for _ in 0..wraps.min(8) {
+                        self.hold = self.rng.next_bipolar_f64();
+                    }
+                }
+            }
+            RackModKind::Env(env_mod) => {
+                let mut level = f64::from(self.env_level);
+                for _ in 0..frames {
+                    if self.gate_remaining_frames > 0 {
+                        self.gate_remaining_frames -= 1;
+                        if self.gate_remaining_frames == 0 {
+                            self.env.release();
+                        }
+                    }
+                    level = self.env.next(env_mod.sustain);
+                }
+                self.env_level = if level.is_finite() {
+                    level.clamp(0.0, 1.0) as f32
+                } else {
+                    0.0
+                };
+            }
+        }
+        self.refresh_output();
+    }
+}
+
+#[derive(Clone, Copy)]
+struct RackModBank {
+    rack: Option<RackRef>,
+    mods: [RackModSlot; MAX_RACK_MODULATORS],
+    mod_count: usize,
+    links: [RackModLink; MAX_RACK_MOD_LINKS],
+    link_count: usize,
+    base_gain: f32,
+    base_pan: f32,
+    base_sends: [f32; MAX_SENDS],
+}
+
+impl RackModBank {
+    fn empty(sr: f64) -> Self {
+        Self {
+            rack: None,
+            mods: [RackModSlot::empty(sr); MAX_RACK_MODULATORS],
+            mod_count: 0,
+            links: [RackModLink::new(
+                0,
+                0,
+                RackModTarget::Out {
+                    param: OutParam::Gain,
+                },
+                0.0,
+            ); MAX_RACK_MOD_LINKS],
+            link_count: 0,
+            base_gain: 1.0,
+            base_pan: 0.0,
+            base_sends: [0.0; MAX_SENDS],
+        }
+    }
+
+    #[inline]
+    fn has_active_links(&self) -> bool {
+        self.mod_count > 0 && self.link_count > 0
+    }
+
+    #[inline]
+    fn targets_out_or_send(&self) -> bool {
+        self.links[..self.link_count].iter().any(|l| {
+            matches!(
+                l.target,
+                RackModTarget::Out { .. } | RackModTarget::Send { .. }
+            )
+        })
+    }
+
+    #[inline]
+    fn targets_device(&self, device_id: u64) -> bool {
+        self.links[..self.link_count].iter().any(
+            |l| matches!(l.target, RackModTarget::Effect { device, .. } if device == device_id),
+        )
+    }
+
+    #[inline]
+    fn sum_delta(&self, target: RackModTarget) -> f32 {
+        let mut sum = 0.0_f32;
+        for link in &self.links[..self.link_count] {
+            if link.target != target || link.amount == 0.0 {
+                continue;
+            }
+            if let Some(m) = self.mods[..self.mod_count]
+                .iter()
+                .find(|m| m.id == link.from_mod && !m.bypassed)
+            {
+                let d = m.output * link.amount;
+                if d.is_finite() {
+                    sum += d;
+                }
+            }
+        }
+        sum
+    }
+}
+
 pub(crate) struct MixerEngine {
     racks: Box<[RackPlan]>,
     previous_racks: Box<[RackPlan]>,
+    rack_mods: Box<[RackModBank]>,
+    previous_rack_mods: Box<[RackModBank]>,
+    active_mod_slots: [usize; MAX_RACK_SLOTS],
+    active_mod_slot_count: usize,
     effects: Box<[EffectSlot]>,
     pdc_lines: Box<[DelayLine]>,
     pdc_active_frames: [usize; MAX_RACKS],
@@ -738,6 +950,10 @@ impl MixerEngine {
         let mut mixer = Box::new(Self {
             racks: vec![RackPlan::default(); MAX_RACK_SLOTS].into_boxed_slice(),
             previous_racks: vec![RackPlan::default(); MAX_RACK_SLOTS].into_boxed_slice(),
+            rack_mods: vec![RackModBank::empty(sr); MAX_RACK_SLOTS].into_boxed_slice(),
+            previous_rack_mods: vec![RackModBank::empty(sr); MAX_RACK_SLOTS].into_boxed_slice(),
+            active_mod_slots: [0; MAX_RACK_SLOTS],
+            active_mod_slot_count: 0,
             effects,
             pdc_lines,
             pdc_active_frames: [0; MAX_RACKS],
@@ -1203,6 +1419,71 @@ impl MixerEngine {
             self.active_duck_count += 1;
         }
 
+        // Populate per-rack control-rate modulator banks (`Lfo` / `Env`) preserving live phase/env
+        // state across non-boundary edits with zero heap allocation.
+        std::mem::swap(&mut self.rack_mods, &mut self.previous_rack_mods);
+        let sr = self.sample_rate;
+        self.active_mod_slot_count = 0;
+        for slot in 0..MAX_RACK_SLOTS {
+            let rack_ref = self.racks[slot].rack;
+            let mut bank = RackModBank::empty(sr);
+            if let Some(rref) = rack_ref {
+                if let Some(rack) = score.rack_ref(rref) {
+                    bank.rack = Some(rref);
+                    bank.base_gain = rack.out.gain;
+                    bank.base_pan = rack.out.pan;
+                    for (s_idx, send) in self.racks[slot].sends.iter().enumerate() {
+                        if send.target.is_none() {
+                            break;
+                        }
+                        bank.base_sends[s_idx] = send.target_amount;
+                    }
+                    let old_bank = if !boundary {
+                        self.previous_rack_mods
+                            .iter()
+                            .find(|b| b.rack == Some(rref))
+                    } else {
+                        None
+                    };
+                    for m in rack.modulators.iter().take(MAX_RACK_MODULATORS) {
+                        let mut mslot = RackModSlot::empty(sr);
+                        mslot.id = m.id;
+                        mslot.kind = m.kind;
+                        mslot.bypassed = m.bypassed;
+                        mslot.trigger_lane = m.trigger_lane;
+                        let preserved = old_bank.and_then(|ob| {
+                            ob.mods[..ob.mod_count]
+                                .iter()
+                                .find(|om| om.id == m.id && om.kind.tag() == m.kind.tag())
+                        });
+                        if let Some(old) = preserved {
+                            mslot.phase = old.phase;
+                            mslot.rng = old.rng;
+                            mslot.hold = old.hold;
+                            mslot.env = old.env;
+                            mslot.gate_remaining_frames = old.gate_remaining_frames;
+                            mslot.env_level = old.env_level;
+                            mslot.refresh_output();
+                        } else {
+                            mslot.reset(rref, sr);
+                        }
+                        bank.mods[bank.mod_count] = mslot;
+                        bank.mod_count += 1;
+                    }
+                    for &link in rack.mod_links.iter().take(MAX_RACK_MOD_LINKS) {
+                        bank.links[bank.link_count] = link;
+                        bank.link_count += 1;
+                    }
+                }
+            }
+            let has_mods = bank.mod_count > 0;
+            self.rack_mods[slot] = bank;
+            if has_mods {
+                self.active_mod_slots[self.active_mod_slot_count] = slot;
+                self.active_mod_slot_count += 1;
+            }
+        }
+
         // Pre-build dense active Voice, Return, automation, and effect index lists so
         // real-time processing and control updates never scan unused fixed-capacity slots.
         self.active_voice_count = 0;
@@ -1220,12 +1501,16 @@ impl MixerEngine {
                 }
                 _ => {}
             }
-            if Self::rack_has_automation(&self.racks[slot], score) {
+            if Self::rack_has_automation(&self.racks[slot], score)
+                || self.rack_mods[slot].targets_out_or_send()
+            {
                 self.automated_rack_slots[self.automated_rack_slot_count] = slot;
                 self.automated_rack_slot_count += 1;
             }
         }
-        if Self::rack_has_automation(&self.racks[MASTER], score) {
+        if Self::rack_has_automation(&self.racks[MASTER], score)
+            || self.rack_mods[MASTER].targets_out_or_send()
+        {
             self.automated_rack_slots[self.automated_rack_slot_count] = MASTER;
             self.automated_rack_slot_count += 1;
         }
@@ -1238,15 +1523,19 @@ impl MixerEngine {
             };
             self.active_effects[self.active_effect_count] = slot_idx;
             self.active_effect_count += 1;
-            let is_dynamic = score.find_device(id).is_some_and(|(_, device)| {
-                matches!(device.kind, EffectKind::Filter(_))
-                    || device.params().iter().any(|&param| {
-                        score.has_mixer_automation(MixerParamTarget::Device {
-                            device_id: id,
-                            param,
+            let modulated_by_rack = self.active_mod_slots[..self.active_mod_slot_count]
+                .iter()
+                .any(|&ms| self.rack_mods[ms].targets_device(id));
+            let is_dynamic = modulated_by_rack
+                || score.find_device(id).is_some_and(|(_, device)| {
+                    matches!(device.kind, EffectKind::Filter(_))
+                        || device.params().iter().any(|&param| {
+                            score.has_mixer_automation(MixerParamTarget::Device {
+                                device_id: id,
+                                param,
+                            })
                         })
-                    })
-            });
+                });
             if is_dynamic {
                 self.dynamic_effects[self.dynamic_effect_count] = slot_idx;
                 self.dynamic_effect_count += 1;
@@ -1424,33 +1713,103 @@ impl MixerEngine {
         clock_pos: f64,
         bpm: f64,
     ) {
+        // 1. Refresh rack-level modulator params/links (applying any RackMod/RackModLink automation).
+        let mod_slots = self.active_mod_slots;
+        for &slot in &mod_slots[..self.active_mod_slot_count] {
+            let bank = &mut self.rack_mods[slot];
+            let Some(rack_ref) = bank.rack else {
+                continue;
+            };
+            let Some(rack_def) = score.rack_ref(rack_ref) else {
+                continue;
+            };
+            for mslot in &mut bank.mods[..bank.mod_count] {
+                if let Some(mdef) = rack_def.modulator(mslot.id) {
+                    let mut kind = mdef.kind;
+                    for &param in kind.params() {
+                        let target = MixerParamTarget::RackMod {
+                            rack: rack_ref,
+                            modulator: mslot.id,
+                            param,
+                        };
+                        if score.has_mixer_automation(target) {
+                            let val = score.resolve_mixer_param(target, auto_pos);
+                            let _ = kind.write_normalized(param, val);
+                        }
+                    }
+                    mslot.kind = kind;
+                    mslot.bypassed = mdef.bypassed;
+                }
+                mslot.refresh_output();
+            }
+            for link in &mut bank.links[..bank.link_count] {
+                let target = MixerParamTarget::RackModLink {
+                    rack: rack_ref,
+                    link: link.id,
+                };
+                if score.has_mixer_automation(target) {
+                    let val = score.resolve_mixer_param(target, auto_pos);
+                    link.amount = RackModLink::denormalize_amount(val);
+                } else if let Some(ldef) = rack_def.mod_link(link.id) {
+                    link.amount = ldef.amount;
+                }
+            }
+        }
+
+        // 2. Apply Out strip & Send automation + rack-level modulation offsets.
         let auto_slots = self.automated_rack_slots;
         for &slot in &auto_slots[..self.automated_rack_slot_count] {
             let plan = &mut self.racks[slot];
             let Some(rack) = plan.rack else {
                 continue;
             };
+            let bank = &self.rack_mods[slot];
+            let has_mod = bank.has_active_links();
             let gain_target = MixerParamTarget::Out {
                 rack,
                 param: OutParam::Gain,
             };
+            let gain_delta = if has_mod {
+                bank.sum_delta(RackModTarget::Out {
+                    param: OutParam::Gain,
+                })
+            } else {
+                0.0
+            };
             if score.has_mixer_automation(gain_target) {
+                let norm =
+                    (score.resolve_mixer_param(gain_target, auto_pos) + gain_delta).clamp(0.0, 1.0);
+                plan.target_gain = OutParam::Gain.denormalize(norm);
+            } else if has_mod {
+                let base_norm = OutParam::Gain.normalize(bank.base_gain);
                 plan.target_gain =
-                    OutParam::Gain.denormalize(score.resolve_mixer_param(gain_target, auto_pos));
+                    OutParam::Gain.denormalize((base_norm + gain_delta).clamp(0.0, 1.0));
             }
             let pan_target = MixerParamTarget::Out {
                 rack,
                 param: OutParam::Pan,
             };
+            let pan_delta = if has_mod {
+                bank.sum_delta(RackModTarget::Out {
+                    param: OutParam::Pan,
+                })
+            } else {
+                0.0
+            };
             if score.has_mixer_automation(pan_target) {
+                let norm =
+                    (score.resolve_mixer_param(pan_target, auto_pos) + pan_delta).clamp(0.0, 1.0);
+                plan.target_pan = OutParam::Pan.denormalize(norm);
+            } else if has_mod {
+                let base_norm = OutParam::Pan.normalize(bank.base_pan);
                 plan.target_pan =
-                    OutParam::Pan.denormalize(score.resolve_mixer_param(pan_target, auto_pos));
+                    OutParam::Pan.denormalize((base_norm + pan_delta).clamp(0.0, 1.0));
             }
             let scale_target = CompiledMixerTarget::OutGainScale { rack };
             if score.has_mixer_automation(scale_target) {
                 plan.target_scale = score.resolve_mixer_param(scale_target, auto_pos);
             }
-            for send in &mut plan.sends {
+            for (s_idx, send) in plan.sends.iter_mut().enumerate() {
                 if send.target.is_none() {
                     break;
                 }
@@ -1458,8 +1817,19 @@ impl MixerEngine {
                     rack,
                     target: send.target_rack_id,
                 };
+                let send_delta = if has_mod {
+                    bank.sum_delta(RackModTarget::Send {
+                        target: send.target_rack_id,
+                    })
+                } else {
+                    0.0
+                };
                 if score.has_mixer_automation(send_target) {
-                    send.target_amount = score.resolve_mixer_param(send_target, auto_pos);
+                    send.target_amount = (score.resolve_mixer_param(send_target, auto_pos)
+                        + send_delta)
+                        .clamp(0.0, 1.0);
+                } else if has_mod {
+                    send.target_amount = (bank.base_sends[s_idx] + send_delta).clamp(0.0, 1.0);
                 }
             }
         }
@@ -1479,18 +1849,32 @@ impl MixerEngine {
             let Some(id) = slot.id else {
                 continue;
             };
-            let Some((_, device)) = score.find_device(id) else {
+            let Some((owner_rack, device)) = score.find_device(id) else {
                 continue;
             };
+            let mod_bank = self.active_mod_slots[..self.active_mod_slot_count]
+                .iter()
+                .find_map(|&ms| {
+                    let b = &self.rack_mods[ms];
+                    (b.rack == Some(owner_rack) && b.has_active_links()).then_some(b)
+                });
             let mut kind = device.kind;
             for &param in device.params() {
                 let target = MixerParamTarget::Device {
                     device_id: id,
                     param,
                 };
+                let delta = mod_bank
+                    .map(|b| b.sum_delta(RackModTarget::Effect { device: id, param }))
+                    .unwrap_or(0.0);
                 if score.has_mixer_automation(target) {
-                    let value = score.resolve_mixer_param(target, auto_pos);
+                    let value =
+                        (score.resolve_mixer_param(target, auto_pos) + delta).clamp(0.0, 1.0);
                     param.write_kind(&mut kind, value);
+                } else if delta != 0.0 {
+                    if let Some(base_norm) = device.read_normalized(param) {
+                        param.write_kind(&mut kind, (base_norm + delta).clamp(0.0, 1.0));
+                    }
                 }
             }
             if let Some(effect) = slot.effect.as_mut() {
@@ -1516,6 +1900,16 @@ impl MixerEngine {
             duck.gain = 1.0;
             duck.pending_delays = [0; DUCK_PENDING_CAPACITY];
             duck.pending_len = 0;
+        }
+        let sr = self.sample_rate;
+        let mod_slots = self.active_mod_slots;
+        for &slot in &mod_slots[..self.active_mod_slot_count] {
+            let bank = &mut self.rack_mods[slot];
+            if let Some(rref) = bank.rack {
+                for mslot in &mut bank.mods[..bank.mod_count] {
+                    mslot.reset(rref, sr);
+                }
+            }
         }
         self.clear_meters(None);
     }
@@ -1814,6 +2208,78 @@ fn apply_pan_lr(input: [f32; 2], pan_lr: [f32; 2]) -> [f32; 2] {
 }
 
 impl MixerEngine {
+    /// Trigger lane-bound ducks AND rack-level `Env` / retriggering `Lfo` modulators reachable from
+    /// a note event on `source_rack_slot` (and optional `lane`). Strictly zero-alloc.
+    pub(crate) fn trigger_rack_modulators(
+        &mut self,
+        source_rack_slot: Option<usize>,
+        lane: Option<u64>,
+        gate_frames: u32,
+    ) {
+        if self.active_mod_slot_count == 0 {
+            return;
+        }
+        let mut reachable = [false; MAX_RACK_SLOTS];
+        if let Some(start) = source_rack_slot.filter(|&s| s < MAX_RACKS) {
+            let mut cur = Some(start);
+            for _ in 0..MAX_RACK_SLOTS {
+                let Some(slot) = cur else {
+                    break;
+                };
+                if reachable[slot] {
+                    break;
+                }
+                reachable[slot] = true;
+                if slot < MAX_RACKS {
+                    for send in &self.racks[slot].sends {
+                        let Some(ret_slot) = send.target.map(usize::from) else {
+                            break;
+                        };
+                        if ret_slot < MAX_RACKS && send.target_amount > 0.0 {
+                            reachable[ret_slot] = true;
+                        }
+                    }
+                    cur = self.racks[slot].output_slot();
+                } else {
+                    break;
+                }
+            }
+        }
+        let sr = self.sample_rate;
+        let mod_slots = self.active_mod_slots;
+        for &slot in &mod_slots[..self.active_mod_slot_count] {
+            let bank = &mut self.rack_mods[slot];
+            for mslot in &mut bank.mods[..bank.mod_count] {
+                let should_fire = match mslot.trigger_lane {
+                    Some(req_lane) => lane == Some(req_lane),
+                    None => reachable[slot],
+                };
+                if should_fire {
+                    mslot.trigger(sr, gate_frames);
+                }
+            }
+        }
+    }
+
+    fn advance_rack_modulators(&mut self, frames: usize) {
+        if self.active_mod_slot_count == 0 || frames == 0 {
+            return;
+        }
+        let sr = self.sample_rate;
+        let bpm = if self.last_bpm.is_finite() && self.last_bpm > 0.0 {
+            self.last_bpm
+        } else {
+            120.0
+        };
+        let mod_slots = self.active_mod_slots;
+        for &slot in &mod_slots[..self.active_mod_slot_count] {
+            let bank = &mut self.rack_mods[slot];
+            for mslot in &mut bank.mods[..bank.mod_count] {
+                mslot.advance(frames, sr, bpm);
+            }
+        }
+    }
+
     pub(crate) fn trigger_lane(&mut self, lane: u64) {
         let active_ducks = self.active_ducks;
         for &duck_idx in &active_ducks[..self.active_duck_count] {
@@ -2154,7 +2620,19 @@ impl MixerEngine {
         if frames == 0 {
             return;
         }
+        self.process_block_inner(sources, source_active_mask, preview, monitor, out, frames);
+        self.advance_rack_modulators(frames);
+    }
 
+    fn process_block_inner(
+        &mut self,
+        sources: &[[[f32; 2]; AUDIO_SUB_BLOCK_FRAMES]],
+        source_active_mask: u32,
+        preview: &[[f32; 2]],
+        monitor: &[[f32; 2]],
+        out: &mut [[f32; 2]],
+        frames: usize,
+    ) {
         let mut duck_dirty = [false; MAX_RACK_SLOTS];
         let env_sm = self.envelope_smoothing;
         let settle_margin = self.sample_rate * DUCK_TAIL_SETTLE_SEC;

@@ -194,9 +194,13 @@ fn base_rack_view(tab: RackTab, visual: ModuleVisualView) -> RackLensView {
         output_label: "Master".into(),
         muted: false,
         solo: false,
+        chain_focus: cadence_app::RackChainFocus::Overview,
         controls: vec![],
         control_cursor: 0,
         chain_effects: Vec::new(),
+        chain_modulators: Vec::new(),
+        focused_effect: None,
+        focused_modulator: None,
         visual: RackLensVisualView::Voice(Box::new(VoiceRackView {
             kit_name: "Acid Rack".into(),
             active_tab: tab,
@@ -1438,14 +1442,20 @@ fn bus_return_and_master_sound_racks_render_fx_chain_meter_and_controls_across_t
                     name: "Glue Comp".into(),
                     kind_badge: "CMP",
                     bypassed: false,
+                    active: false,
                     gr_db: 3.4,
+                    visual: cadence_app::view::EffectVisualView::Missing,
+                    hero_controls: Vec::new(),
                 },
                 RackInsertCardView {
                     device_id: 502,
                     name: "Air EQ".into(),
                     kind_badge: "EQ",
                     bypassed: true,
+                    active: false,
                     gr_db: 0.0,
+                    visual: cadence_app::view::EffectVisualView::Missing,
+                    hero_controls: Vec::new(),
                 },
             ]
         } else {
@@ -1473,9 +1483,13 @@ fn bus_return_and_master_sound_racks_render_fx_chain_meter_and_controls_across_t
             },
             muted: false,
             solo: role == RackRole::Bus,
+            chain_focus: cadence_app::RackChainFocus::Overview,
             controls: out_ctrls.clone(),
             control_cursor: 0,
             chain_effects,
+            chain_modulators: Vec::new(),
+            focused_effect: None,
+            focused_modulator: None,
             visual: RackLensVisualView::Bus(Box::new(BusRackView {
                 incoming_sources: vec![
                     ("Kick".into(), RackRole::Voice),
@@ -1511,8 +1525,11 @@ fn bus_return_and_master_sound_racks_render_fx_chain_meter_and_controls_across_t
 
                 let texts: Vec<&str> = dl.base.texts.iter().map(|t| t.text.as_str()).collect();
                 assert!(
-                    texts.iter().any(|t| t.contains("STEREO FX CHAIN")),
-                    "expected STEREO FX CHAIN header for {name} (scale {scale}), got {texts:?}"
+                    texts.contains(&"CHAIN")
+                        && texts.contains(&"Overview")
+                        && texts.contains(&"+ Mod")
+                        && texts.contains(&"+ FX"),
+                    "expected unified chip strip for {name} (scale {scale}), got {texts:?}"
                 );
                 assert!(
                     texts.iter().any(|t| t.contains("-2.9 dB")),
@@ -1521,8 +1538,12 @@ fn bus_return_and_master_sound_racks_render_fx_chain_meter_and_controls_across_t
                 assert!(
                     dl.hits()
                         .find_target(HitTarget::Rack(RackHit::AddChainEffect))
-                        .is_some(),
-                    "Bus/Return/Master Sound Rack must emit AddChainEffect hit target"
+                        .is_some()
+                        && dl
+                            .hits()
+                            .find_target(HitTarget::Rack(RackHit::AddModulator))
+                            .is_some(),
+                    "Bus/Return/Master Sound Rack must emit AddChainEffect and AddModulator hit targets"
                 );
                 if has_fx {
                     assert!(

@@ -1212,6 +1212,15 @@ pub enum ParamAddress {
         device: u64,
         param: EffectParam,
     },
+    RackMod {
+        rack: RackRef,
+        modulator: u16,
+        param: ModuleParam,
+    },
+    RackModLink {
+        rack: RackRef,
+        link: u16,
+    },
     Macro {
         index: u8,
     },
@@ -1280,6 +1289,8 @@ impl ParamAddress {
             Self::Out { .. }
             | Self::Send { .. }
             | Self::Effect { .. }
+            | Self::RackMod { .. }
+            | Self::RackModLink { .. }
             | Self::Macro { .. }
             | Self::Node { .. }
             | Self::Lane { .. }
@@ -1302,9 +1313,12 @@ impl ParamAddress {
                     AddressClass::Structural
                 }
             }
-            Self::Out { .. } | Self::Send { .. } | Self::Effect { .. } | Self::Macro { .. } => {
-                AddressClass::Sound
-            }
+            Self::Out { .. }
+            | Self::Send { .. }
+            | Self::Effect { .. }
+            | Self::RackMod { .. }
+            | Self::RackModLink { .. }
+            | Self::Macro { .. } => AddressClass::Sound,
             Self::Node { .. }
             | Self::Lane { .. }
             | Self::Placement { .. }
@@ -1345,6 +1359,8 @@ impl ParamAddress {
             Self::Out { param, .. } => param.label(),
             Self::Send { .. } => "Send",
             Self::Effect { param, .. } => param.label(),
+            Self::RackMod { param, .. } => param.label(),
+            Self::RackModLink { .. } => "Mod Depth",
             Self::Macro { .. } => "Macro",
             Self::Node { param, .. } => param.label(),
             Self::Lane { slot, .. } | Self::Placement { slot, .. } => slot.label(),
@@ -1365,6 +1381,8 @@ impl ParamAddress {
             | Self::Song { .. }
             | Self::Section { .. } => false,
             Self::Effect { param, .. } => param.is_discrete(),
+            Self::RackMod { param, .. } => param.is_discrete(),
+            Self::RackModLink { .. } => false,
             Self::Node { param, .. } => param.is_integer(),
             Self::Lane { slot, .. } | Self::Placement { slot, .. } => slot.is_integer(),
         }
@@ -1387,6 +1405,8 @@ impl ParamAddress {
             Self::Out { param, .. } => matches!(param, OutParam::Pan),
             Self::Send { .. } | Self::Macro { .. } => false,
             Self::Effect { param, .. } => !param.is_discrete() && is_sym(param.range()),
+            Self::RackMod { param, .. } => !param.is_frame_based() && is_sym(param.range()),
+            Self::RackModLink { .. } => true,
             Self::Node { param, .. } => is_sym(param.bounds()),
             Self::Lane { slot, .. } | Self::Placement { slot, .. } => is_sym(slot.bounds()),
             Self::Song { slot } | Self::Section { slot, .. } => is_sym(slot.bounds()),

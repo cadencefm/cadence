@@ -2273,6 +2273,31 @@ fn format_mod_param(project: &Project, target: ParamAddress) -> String {
             "Send → {}",
             rack_display_name(project, RackRef::Rack(target))
         ),
+        ParamAddress::RackMod {
+            rack,
+            modulator,
+            param,
+        } => {
+            let mname = project
+                .rack_ref(rack)
+                .and_then(|r| r.modulator(modulator))
+                .map_or_else(|| format!("Mod #{modulator}"), |m| m.name.clone());
+            format!("{mname} {}", param.label())
+        }
+        ParamAddress::RackModLink { rack, link } => {
+            if let Some(r) = project.rack_ref(rack) {
+                if let Some(l) = r.mod_link(link) {
+                    let mname = r
+                        .modulator(l.from_mod)
+                        .map_or_else(|| format!("Mod #{}", l.from_mod), |m| m.name.clone());
+                    return format!(
+                        "{mname} → {}",
+                        crate::links_ui::format_rack_mod_target(project, rack, l.target)
+                    );
+                }
+            }
+            format!("Link #{link}")
+        }
         ParamAddress::Macro { index } => format!("M{} Value", usize::from(index) + 1),
         ParamAddress::Node { param, .. } => param.label().into(),
         ParamAddress::Lane { slot, .. } | ParamAddress::Placement { slot, .. } => {

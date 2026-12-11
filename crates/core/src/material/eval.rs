@@ -690,6 +690,18 @@ impl Project {
                 )
             }
             ParamAddress::Effect { device, param } => self.device(device)?.1.native_value(param),
+            ParamAddress::RackMod {
+                rack,
+                modulator,
+                param,
+            } => self
+                .rack_ref(rack)?
+                .modulator(modulator)?
+                .kind
+                .read_native(param),
+            ParamAddress::RackModLink { rack, link } => {
+                Some(self.rack_ref(rack)?.mod_link(link)?.amount)
+            }
             ParamAddress::Macro { index } => self.macro_control(index).map(|m| m.value),
             ParamAddress::Node { node, param } => self.node(node)?.body.read_param(param),
             ParamAddress::Lane { lane, slot } => {
@@ -761,6 +773,17 @@ impl Project {
             ParamAddress::Effect { device, param } => self
                 .device(device)
                 .is_some_and(|(_, dev)| dev.supports_param(param)),
+            ParamAddress::RackMod {
+                rack,
+                modulator,
+                param,
+            } => self
+                .rack_ref(rack)
+                .and_then(|r| r.modulator(modulator))
+                .is_some_and(|m| m.kind.supports_param(param)),
+            ParamAddress::RackModLink { rack, link } => {
+                self.rack_ref(rack).and_then(|r| r.mod_link(link)).is_some()
+            }
             ParamAddress::Macro { index } => self.macro_control(index).is_some(),
             ParamAddress::Node { node, param } => self
                 .node(node)
@@ -797,6 +820,10 @@ impl Project {
                 0.0
             }),
             ParamAddress::Effect { param, .. } => Some(param.normalize(native)),
+            ParamAddress::RackMod { param, .. } => param.normalize_with_frames(native, 0),
+            ParamAddress::RackModLink { .. } => {
+                Some(crate::mixer::RackModLink::normalize_amount(native))
+            }
             ParamAddress::Node { param, .. } => Some(param.normalize(native)),
             ParamAddress::Lane { slot, .. } | ParamAddress::Placement { slot, .. } => {
                 Some(slot.normalize(native))
@@ -859,6 +886,10 @@ impl Project {
                 0.0
             }),
             ParamAddress::Effect { param, .. } => Some(param.denormalize(norm)),
+            ParamAddress::RackMod { param, .. } => param.denormalize_with_frames(norm, 0),
+            ParamAddress::RackModLink { .. } => {
+                Some(crate::mixer::RackModLink::denormalize_amount(norm))
+            }
             ParamAddress::Node { param, .. } => Some(param.denormalize(norm)),
             ParamAddress::Lane { slot, .. } | ParamAddress::Placement { slot, .. } => {
                 Some(slot.denormalize(norm))

@@ -225,6 +225,8 @@ impl Project {
                     | Edit::RemoveRackZone { .. }
                     | Edit::RemoveRackModule { .. }
                     | Edit::DisconnectCable { .. }
+                    | Edit::RemoveRackModulator { .. }
+                    | Edit::RemoveRackModLink { .. }
                     | Edit::RemoveLane { .. }
                     | Edit::RemoveSection { .. }
             ) {
@@ -580,9 +582,17 @@ impl Project {
                 }
                 if let Some(next_sends) = sends {
                     rack.out.sends = next_sends.clone();
+                    let pruned_links = rack.prune_mod_links();
                     let remaining: Vec<Id> = next_sends.iter().map(|s| s.target).collect();
-                    self.prune_address_refs(|addr| {
-                        matches!(addr, ParamAddress::Send { rack, target } if rack == RackRef::Rack(*id) && !remaining.contains(&target))
+                    let rack_ref = RackRef::Rack(*id);
+                    self.prune_address_refs(|addr| match addr {
+                        ParamAddress::Send { rack, target } => {
+                            rack == rack_ref && !remaining.contains(&target)
+                        }
+                        ParamAddress::RackModLink { rack, link } => {
+                            rack == rack_ref && pruned_links.contains(&link)
+                        }
+                        _ => false,
                     });
                 }
             }
@@ -816,15 +826,28 @@ impl Project {
                     .unwrap_or_default();
                 remove(&mut self.racks, *id, |r| r.id, "Rack")?;
                 self.ducks.retain(|d| d.target != RackRef::Rack(*id));
+                let mut pruned_other_links: Vec<(RackRef, Vec<u16>)> = Vec::new();
                 for r in &mut self.racks {
                     r.out.sends.retain(|s| s.target != *id);
                     if r.out.output == RackRef::Rack(*id) {
                         r.out.output = RackRef::Master;
                     }
+                    let pruned = r.prune_mod_links();
+                    if !pruned.is_empty() {
+                        pruned_other_links.push((RackRef::Rack(r.id), pruned));
+                    }
                 }
                 self.prune_address_refs(|addr| match addr {
                     _ if addr.as_voice().is_some_and(|(rack_id, _)| rack_id == *id) => true,
-                    ParamAddress::Out { rack, .. } => rack == RackRef::Rack(*id),
+                    ParamAddress::Out { rack, .. } | ParamAddress::RackMod { rack, .. } => {
+                        rack == RackRef::Rack(*id)
+                    }
+                    ParamAddress::RackModLink { rack, link } => {
+                        rack == RackRef::Rack(*id)
+                            || pruned_other_links
+                                .iter()
+                                .any(|(r, ids)| *r == rack && ids.contains(&link))
+                    }
                     ParamAddress::Send { rack, target } => {
                         rack == RackRef::Rack(*id) || target == *id
                     }
@@ -839,6 +862,17 @@ impl Project {
             Edit::RemoveLane { id } => {
                 remove(&mut self.lanes, *id, |p| p.id, "Lane")?;
                 self.ducks.retain(|d| d.source_lane != *id);
+                for rack in self
+                    .racks
+                    .iter_mut()
+                    .chain(std::iter::once(&mut self.master))
+                {
+                    for m in &mut rack.modulators {
+                        if m.trigger_lane == Some(*id) {
+                            m.trigger_lane = None;
+                        }
+                    }
+                }
                 for section in &mut self.sections {
                     section.items.retain(|item| item.lane() != *id);
                 }
@@ -1015,19 +1049,29 @@ impl Project {
                 }
             }
             Edit::RemoveEffect { device } => {
+                let owner_rack = self.device(*device).map(|(r, _)| r);
                 ensure!(
                     self.remove_device_owned(*device).is_some(),
                     "Effect device #{device} does not exist"
                 );
-                self.prune_address_refs(
-                    |addr| matches!(addr, ParamAddress::Effect { device: d, .. } if d == *device),
-                );
+                let pruned_links = owner_rack
+                    .and_then(|r| self.rack_ref_mut(r))
+                    .map(crate::mixer::Rack::prune_mod_links)
+                    .unwrap_or_default();
+                self.prune_address_refs(|addr| match addr {
+                    ParamAddress::Effect { device: d, .. } => d == *device,
+                    ParamAddress::RackModLink { rack, link } => {
+                        owner_rack == Some(rack) && pruned_links.contains(&link)
+                    }
+                    _ => false,
+                });
             }
             Edit::MoveEffect {
                 device,
                 target_rack,
                 target_slot,
             } => {
+                let source_rack = self.device(*device).map(|(r, _)| r);
                 let dev = self
                     .remove_device_owned(*device)
                     .with_context(|| format!("Effect device #{device} does not exist"))?;
@@ -1042,6 +1086,21 @@ impl Project {
                         chain.insert(*slot, dev);
                     }
                     None => chain.push(dev),
+                }
+                if let Some(src) = source_rack.filter(|&src| src != *target_rack) {
+                    let pruned_links = self
+                        .rack_ref_mut(src)
+                        .map(crate::mixer::Rack::prune_mod_links)
+                        .unwrap_or_default();
+                    if !pruned_links.is_empty() {
+                        self.prune_address_refs(|addr| {
+                            matches!(
+                                addr,
+                                ParamAddress::RackModLink { rack, link }
+                                    if rack == src && pruned_links.contains(&link)
+                            )
+                        });
+                    }
                 }
             }
             Edit::UpdateEffect {
@@ -1071,6 +1130,112 @@ impl Project {
                     );
                     existing.kind = *incoming_kind;
                 }
+            }
+            Edit::AddRackModulator { rack, modulator } => {
+                let target_rack = self
+                    .rack_ref_mut(*rack)
+                    .with_context(|| format!("Rack {rack} does not exist"))?;
+                ensure!(
+                    target_rack.modulator(modulator.id).is_none(),
+                    "Rack modulator #{} already exists on '{}'",
+                    modulator.id,
+                    target_rack.name
+                );
+                ensure!(
+                    target_rack.modulators.len() < crate::mixer::MAX_RACK_MODULATORS,
+                    "Rack '{}' already has the maximum {} modulators",
+                    target_rack.name,
+                    crate::mixer::MAX_RACK_MODULATORS
+                );
+                target_rack.modulators.push(modulator.clone());
+            }
+            Edit::RemoveRackModulator { rack, modulator } => {
+                let target_rack = self
+                    .rack_ref_mut(*rack)
+                    .with_context(|| format!("Rack {rack} does not exist"))?;
+                let pos = target_rack
+                    .modulators
+                    .iter()
+                    .position(|m| m.id == *modulator)
+                    .with_context(|| {
+                        format!(
+                            "Rack modulator #{modulator} does not exist on '{}'",
+                            target_rack.name
+                        )
+                    })?;
+                target_rack.modulators.remove(pos);
+                let pruned_links = target_rack.prune_mod_links();
+                self.prune_address_refs(|addr| match addr {
+                    ParamAddress::RackMod {
+                        rack: r,
+                        modulator: m,
+                        ..
+                    } => r == *rack && m == *modulator,
+                    ParamAddress::RackModLink { rack: r, link } => {
+                        r == *rack && pruned_links.contains(&link)
+                    }
+                    _ => false,
+                });
+            }
+            Edit::UpdateRackModulator {
+                rack,
+                modulator,
+                name,
+                bypassed,
+                trigger_lane,
+            } => {
+                let target_rack = self
+                    .rack_ref_mut(*rack)
+                    .with_context(|| format!("Rack {rack} does not exist"))?;
+                let existing = target_rack.modulator_mut(*modulator).with_context(|| {
+                    format!("Rack modulator #{modulator} does not exist on {rack}")
+                })?;
+                if let Some(next_name) = name {
+                    existing.name = next_name.trim().into();
+                }
+                if let Some(next_bypassed) = bypassed {
+                    existing.bypassed = *next_bypassed;
+                }
+                if let Some(next_lane) = trigger_lane {
+                    existing.trigger_lane = *next_lane;
+                }
+            }
+            Edit::AddRackModLink { rack, link } => {
+                let target_rack = self
+                    .rack_ref_mut(*rack)
+                    .with_context(|| format!("Rack {rack} does not exist"))?;
+                ensure!(
+                    target_rack.mod_link(link.id).is_none(),
+                    "Rack mod link #{} already exists on '{}'",
+                    link.id,
+                    target_rack.name
+                );
+                ensure!(
+                    target_rack.mod_links.len() < crate::mixer::MAX_RACK_MOD_LINKS,
+                    "Rack '{}' already has the maximum {} modulation links",
+                    target_rack.name,
+                    crate::mixer::MAX_RACK_MOD_LINKS
+                );
+                target_rack.mod_links.push(*link);
+            }
+            Edit::RemoveRackModLink { rack, link } => {
+                let target_rack = self
+                    .rack_ref_mut(*rack)
+                    .with_context(|| format!("Rack {rack} does not exist"))?;
+                let pos = target_rack
+                    .mod_links
+                    .iter()
+                    .position(|l| l.id == *link)
+                    .with_context(|| {
+                        format!(
+                            "Rack mod link #{link} does not exist on '{}'",
+                            target_rack.name
+                        )
+                    })?;
+                target_rack.mod_links.remove(pos);
+                self.prune_address_refs(|addr| {
+                    matches!(addr, ParamAddress::RackModLink { rack: r, link: l } if r == *rack && l == *link)
+                });
             }
             Edit::SetParam { address, value } => self.set_param(*address, *value)?,
             Edit::PutModulation { modulation } => {
@@ -1199,6 +1364,28 @@ impl Project {
                     .device_mut(device)
                     .context("Effect device is missing")?;
                 target.write_native(param, value)?;
+            }
+            ParamAddress::RackMod {
+                rack,
+                modulator,
+                param,
+            } => {
+                let target = self
+                    .rack_ref_mut(rack)
+                    .and_then(|r| r.modulator_mut(modulator))
+                    .context("Rack modulator is missing")?;
+                target.kind.write_native(param, value)?;
+            }
+            ParamAddress::RackModLink { rack, link } => {
+                ensure!(
+                    value.is_finite() && (-1.0..=1.0).contains(&value),
+                    "Rack mod link depth must be within -1..=1"
+                );
+                let target = self
+                    .rack_ref_mut(rack)
+                    .and_then(|r| r.mod_link_mut(link))
+                    .context("Rack mod link is missing")?;
+                target.amount = value;
             }
             ParamAddress::Macro { index } => self.set_macro_value(index, value)?,
             ParamAddress::Node { node, param } => {

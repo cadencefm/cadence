@@ -978,6 +978,39 @@ impl App {
                 kind: kind.slug().into(),
             }),
             RadialCommand::DeleteEffect { device_id } => self.request_delete_effect(device_id),
+            RadialCommand::AddRackModulator { rack, kind } => {
+                self.apply(Action::RackAddModulator {
+                    rack,
+                    kind,
+                    name: None,
+                })
+            }
+            RadialCommand::ToggleRackModulatorBypass { rack, modulator } => self
+                .apply_pointer_op(crate::PointerOp::ToggleRackModulatorBypass { rack, modulator }),
+            RadialCommand::CycleRackModulatorTriggerLane { rack, modulator } => self
+                .apply_pointer_op(crate::PointerOp::CycleRackModulatorTriggerLane {
+                    rack,
+                    modulator,
+                }),
+            RadialCommand::RemoveRackModulator { rack, modulator } => {
+                self.apply(Action::RackRemoveModulator { rack, modulator })
+            }
+            RadialCommand::AddRackModLink {
+                rack,
+                from_mod,
+                target,
+            } => self.apply(Action::RackAddModLink {
+                rack,
+                from_mod,
+                target,
+                amount: 0.5,
+            }),
+            RadialCommand::RemoveRackModLink { rack, link } => {
+                self.apply(Action::RackRemoveModLink { rack, link })
+            }
+            RadialCommand::FocusRackChain { rack, focus } => {
+                self.apply_pointer_op(crate::PointerOp::FocusRackChain { rack, focus })
+            }
 
             // ── Mixer Rack ──
             RadialCommand::ToggleRackMute { rack } => self.apply(Action::SetRackMuted {

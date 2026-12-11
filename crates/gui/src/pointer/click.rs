@@ -966,6 +966,15 @@ pub(super) fn dispatch_left_click(
                 }
                 return;
             }
+            HitTarget::Rack(RackHit::ParamDial(address)) => {
+                apply_op(
+                    app,
+                    PointerOp::OpenParamValueInput { address },
+                    outcome,
+                    redraw,
+                );
+                return;
+            }
             HitTarget::Pattern(PatternHit::TransformDial { node_id, param }) => {
                 apply_op(
                     app,
@@ -1792,8 +1801,54 @@ pub(super) fn dispatch_left_click(
         HitTarget::Rack(RackHit::KitZoneCard(idx)) => {
             apply_op(app, PointerOp::SelectRackKitZone(idx), outcome, redraw);
         }
+        HitTarget::Rack(RackHit::ChainOverview) => {
+            if let Some(inst) = find_rack_view_for_tile(frame, tile) {
+                apply_op(
+                    app,
+                    PointerOp::FocusRackChain {
+                        rack: inst.rack_ref,
+                        focus: cadence_app::RackChainFocus::Overview,
+                    },
+                    outcome,
+                    redraw,
+                );
+            }
+        }
+        HitTarget::Rack(RackHit::ChainOut) => {
+            if let Some(inst) = find_rack_view_for_tile(frame, tile) {
+                apply_op(
+                    app,
+                    PointerOp::FocusRackChain {
+                        rack: inst.rack_ref,
+                        focus: cadence_app::RackChainFocus::Out,
+                    },
+                    outcome,
+                    redraw,
+                );
+            }
+        }
         HitTarget::Rack(RackHit::ChainEffect(device_id)) => {
-            apply_op(app, PointerOp::OpenEffectDevice(device_id), outcome, redraw);
+            if let Some(inst) = find_rack_view_for_tile(frame, tile) {
+                apply_op(
+                    app,
+                    PointerOp::FocusRackChain {
+                        rack: inst.rack_ref,
+                        focus: cadence_app::RackChainFocus::Effect(device_id),
+                    },
+                    outcome,
+                    redraw,
+                );
+            } else {
+                apply_op(app, PointerOp::OpenEffectDevice(device_id), outcome, redraw);
+            }
+        }
+        HitTarget::Rack(RackHit::ChainEffectBypass(device_id)) => {
+            apply_op(
+                app,
+                PointerOp::ToggleEffectBypass { device_id },
+                outcome,
+                redraw,
+            );
         }
         HitTarget::Rack(RackHit::AddChainEffect) => {
             if let Some(inst) = find_rack_view_for_tile(frame, tile) {
@@ -1805,6 +1860,121 @@ pub(super) fn dispatch_left_click(
                         },
                         anchor_x: pos[0],
                         anchor_y: pos[1],
+                    },
+                    outcome,
+                    redraw,
+                );
+            }
+        }
+        HitTarget::Rack(RackHit::ModulatorPill(mod_id)) => {
+            if let Some(inst) = find_rack_view_for_tile(frame, tile) {
+                apply_op(
+                    app,
+                    PointerOp::FocusRackChain {
+                        rack: inst.rack_ref,
+                        focus: cadence_app::RackChainFocus::Modulator(mod_id),
+                    },
+                    outcome,
+                    redraw,
+                );
+            }
+        }
+        HitTarget::Rack(RackHit::ModulatorBypass(modulator)) => {
+            if let Some(inst) = find_rack_view_for_tile(frame, tile) {
+                apply_op(
+                    app,
+                    PointerOp::ToggleRackModulatorBypass {
+                        rack: inst.rack_ref,
+                        modulator,
+                    },
+                    outcome,
+                    redraw,
+                );
+            }
+        }
+        HitTarget::Rack(RackHit::ModulatorTriggerLane(modulator)) => {
+            if let Some(inst) = find_rack_view_for_tile(frame, tile) {
+                apply_op(
+                    app,
+                    PointerOp::CycleRackModulatorTriggerLane {
+                        rack: inst.rack_ref,
+                        modulator,
+                    },
+                    outcome,
+                    redraw,
+                );
+            }
+        }
+        HitTarget::Rack(RackHit::AddModulator) => {
+            if let Some(inst) = find_rack_view_for_tile(frame, tile) {
+                apply_op(
+                    app,
+                    PointerOp::OpenRadial {
+                        target: RadialTarget::AddRackModulator {
+                            rack: inst.rack_ref,
+                        },
+                        anchor_x: pos[0],
+                        anchor_y: pos[1],
+                    },
+                    outcome,
+                    redraw,
+                );
+            }
+        }
+        HitTarget::Rack(RackHit::AddModLink(modulator)) => {
+            if let Some(inst) = find_rack_view_for_tile(frame, tile) {
+                apply_op(
+                    app,
+                    PointerOp::OpenRadial {
+                        target: RadialTarget::AddRackModLink {
+                            rack: inst.rack_ref,
+                            modulator,
+                        },
+                        anchor_x: pos[0],
+                        anchor_y: pos[1],
+                    },
+                    outcome,
+                    redraw,
+                );
+            }
+        }
+        HitTarget::Rack(RackHit::RemoveModLink(link)) => {
+            if let Some(inst) = find_rack_view_for_tile(frame, tile) {
+                apply_op(
+                    app,
+                    PointerOp::RemoveRackModLink {
+                        rack: inst.rack_ref,
+                        link,
+                    },
+                    outcome,
+                    redraw,
+                );
+            }
+        }
+        HitTarget::Rack(RackHit::ParamDial(address)) => {
+            // Discrete parameters (e.g. LFO Shape / Sync) step cleanly on single click.
+            if address.is_discrete() {
+                let delta: i8 = if pos[0] < bounds.x + bounds.w * 0.35 {
+                    -1
+                } else {
+                    1
+                };
+                let cur = app.read_param_normalized(address).unwrap_or(0.0);
+                let next = app.param_native_nudge_normalized(address, cur, i32::from(delta), false);
+                let final_norm = if (next - cur).abs() <= 1e-6 {
+                    if delta > 0 {
+                        0.0
+                    } else {
+                        1.0
+                    }
+                } else {
+                    next
+                };
+                apply_op(
+                    app,
+                    PointerOp::SetParamNormalized {
+                        address,
+                        norm: final_norm,
                     },
                     outcome,
                     redraw,
@@ -2132,6 +2302,7 @@ pub(super) fn is_reanchorable_sibling_hit(target: HitTarget) -> bool {
                 | RackHit::PatchbayPort { .. }
                 | RackHit::PatchbayCable { .. }
                 | RackHit::ControlRow(_)
+                | RackHit::ParamDial(_)
         ) | HitTarget::Effect(EffectHit::ControlRow(_))
             | HitTarget::Mixer(
                 MixerHit::Strip(_)
@@ -2725,12 +2896,28 @@ pub(super) fn radial_target_for_hit_with_param(
                         zone_id: z.id,
                     })
                 }),
-                RackHit::ChainEffect(device_id) => app
+                RackHit::ChainEffect(device_id) | RackHit::ChainEffectBypass(device_id) => app
                     .effect(device_id)
                     .map(|(rack, _)| RadialTarget::Effect { rack, device_id }),
                 RackHit::AddChainEffect => {
                     inst.map(|i| RadialTarget::AddRackEffect { rack: i.rack_ref })
                 }
+                RackHit::ModulatorPill(modulator)
+                | RackHit::ModulatorBypass(modulator)
+                | RackHit::ModulatorTriggerLane(modulator) => {
+                    inst.map(|i| RadialTarget::RackModulator {
+                        rack: i.rack_ref,
+                        modulator,
+                    })
+                }
+                RackHit::AddModulator => {
+                    inst.map(|i| RadialTarget::AddRackModulator { rack: i.rack_ref })
+                }
+                RackHit::AddModLink(modulator) => inst.map(|i| RadialTarget::AddRackModLink {
+                    rack: i.rack_ref,
+                    modulator,
+                }),
+                RackHit::ParamDial(address) => Some(RadialTarget::FocusedParam { address }),
                 RackHit::ZoneBlock { zone_id } => {
                     rack.map(|(rack_id, _)| RadialTarget::RackZone { rack_id, zone_id })
                 }
@@ -2743,9 +2930,12 @@ pub(super) fn radial_target_for_hit_with_param(
                         Some(app.radial_target_from_focus())
                     }
                 }
-                RackHit::Tab(_) | RackHit::ToggleKitGrid | RackHit::ScrollQuickStrip { .. } => {
-                    Some(app.radial_target_from_focus())
-                }
+                RackHit::ChainOverview
+                | RackHit::ChainOut
+                | RackHit::RemoveModLink(_)
+                | RackHit::Tab(_)
+                | RackHit::ToggleKitGrid
+                | RackHit::ScrollQuickStrip { .. } => Some(app.radial_target_from_focus()),
             }
             .or(Some(RadialTarget::DeckGeneric {
                 deck: DeckKind::Rack,
@@ -3218,6 +3408,10 @@ fn dispatch_alt_reset_click(
                 outcome,
                 redraw,
             );
+            true
+        }
+        HitTarget::Rack(RackHit::ParamDial(address)) => {
+            apply_op(app, PointerOp::ResetParam { address }, outcome, redraw);
             true
         }
         HitTarget::Pattern(PatternHit::TransformDial { node_id, param }) => {

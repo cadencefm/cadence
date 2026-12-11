@@ -54,6 +54,28 @@ impl Project {
                     "Target effect device or parameter is missing"
                 );
             }
+            ParamAddress::RackMod {
+                rack,
+                modulator,
+                param,
+            } => {
+                let m = self
+                    .rack_ref(rack)
+                    .and_then(|r| r.modulator(modulator))
+                    .context("Target rack modulator is missing")?;
+                ensure!(
+                    m.kind.supports_param(param),
+                    "Rack modulator '{}' does not support parameter {}",
+                    m.name,
+                    param.label()
+                );
+            }
+            ParamAddress::RackModLink { rack, link } => {
+                ensure!(
+                    self.rack_ref(rack).and_then(|r| r.mod_link(link)).is_some(),
+                    "Target rack mod link is missing"
+                );
+            }
             ParamAddress::Macro { index } => {
                 ensure!(
                     usize::from(index) < MAX_PROJECT_MACROS && self.macro_control(index).is_some(),
@@ -166,6 +188,11 @@ impl Project {
                     param.label()
                 );
             }
+            ParamAddress::RackMod { param, .. } => param.validate_native(value)?,
+            ParamAddress::RackModLink { .. } => ensure!(
+                value.is_finite() && (-1.0..=1.0).contains(&value),
+                "Rack mod link depth must be finite and within -1..=1"
+            ),
             ParamAddress::Macro { .. } => ensure!(
                 value.is_finite() && (0.0..=1.0).contains(&value),
                 "Macro value must be finite and within 0..=1"
@@ -958,6 +985,20 @@ impl Project {
                 "Duck source lane {} is missing",
                 duck.source_lane
             );
+        }
+
+        // Validate Rack modulator trigger lanes across all Racks + Master.
+        for rack in self.racks.iter().chain(std::iter::once(&self.master)) {
+            for m in &rack.modulators {
+                if let Some(lane_id) = m.trigger_lane {
+                    ensure!(
+                        self.lane(lane_id).is_some(),
+                        "Rack '{}' modulator '{}' trigger lane {lane_id} is missing",
+                        rack.name,
+                        m.name
+                    );
+                }
+            }
         }
 
         // Validate filter envelope trigger nodes.

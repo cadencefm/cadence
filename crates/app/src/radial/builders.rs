@@ -57,6 +57,32 @@ const fn module_kind_tag_char(kind: ModuleKindTag) -> char {
     }
 }
 
+fn add_rack_modulator_petals(rack: RackRef) -> Vec<RadialPetal> {
+    use cadence_core::mixer::RackModKindTag;
+    vec![
+        RadialPetal::action(
+            '1',
+            "LFO (Auto-Pan / Sweep)",
+            RadialCommand::AddRackModulator {
+                rack,
+                kind: RackModKindTag::Lfo,
+            },
+            Some("LFO".into()),
+            false,
+        ),
+        RadialPetal::action(
+            '2',
+            "Envelope (Triggered Pump)",
+            RadialCommand::AddRackModulator {
+                rack,
+                kind: RackModKindTag::Env,
+            },
+            Some("ENV".into()),
+            false,
+        ),
+    ]
+}
+
 fn add_effect_petals(rack: RackRef) -> Vec<RadialPetal> {
     EFFECT_MENU_ORDER
         .into_iter()
@@ -353,6 +379,15 @@ impl App {
             }
             NormalScope::DetailRackBus => {
                 let rack = self.detail_rack().unwrap_or(self.selected_rack);
+                match self.rack_chain_focus(rack) {
+                    crate::RackChainFocus::Effect(device_id) => {
+                        return RadialTarget::Effect { rack, device_id };
+                    }
+                    crate::RackChainFocus::Modulator(modulator) => {
+                        return RadialTarget::RackModulator { rack, modulator };
+                    }
+                    crate::RackChainFocus::Overview | crate::RackChainFocus::Out => {}
+                }
                 if let Some(&ControlTarget::Effect(device_id)) = self
                     .control_descriptors()
                     .get(self.control_cursor)
@@ -838,6 +873,13 @@ impl App {
                 None,
                 add_effect_petals(rack),
             ),
+            RadialTarget::AddRackModulator { rack } => self.build_add_rack_modulator_ring(rack),
+            RadialTarget::RackModulator { rack, modulator } => {
+                self.build_rack_modulator_ring(rack, modulator)
+            }
+            RadialTarget::AddRackModLink { rack, modulator } => {
+                self.build_add_rack_mod_link_ring(rack, modulator)
+            }
             RadialTarget::MixerRack { rack } => self.build_mixer_rack_ring(rack),
             RadialTarget::Sample {
                 rack_id,
@@ -2892,6 +2934,161 @@ impl App {
         RadialRing::new(format!("EFFECT · {dev_name}"), Some(rack_name), petals)
     }
 
+    fn build_add_rack_modulator_ring(&self, rack: RackRef) -> RadialRing {
+        RadialRing::new(
+            format!("ADD MODULATOR · {}", self.rack_name(rack)),
+            Some("Control-rate modulation on this Rack".into()),
+            add_rack_modulator_petals(rack),
+        )
+    }
+
+    fn available_rack_mod_link_petals(&self, rack: RackRef, modulator: u16) -> Vec<RadialPetal> {
+        use cadence_core::mixer::{OutParam, RackModTarget};
+        let Some(rack_obj) = self.rack_ref(rack) else {
+            return Vec::new();
+        };
+        let already_linked = |target: RackModTarget| {
+            rack_obj
+                .mod_links
+                .iter()
+                .any(|l| l.from_mod == modulator && l.target == target)
+        };
+        let mut petals = Vec::new();
+        let mut idx = 0usize;
+        let mut push_target = |label: String, badge: String, target: RackModTarget| {
+            if already_linked(target) {
+                return;
+            }
+            let tag = dynamic_petal_tag(idx).unwrap_or('v');
+            idx += 1;
+            petals.push(RadialPetal::action(
+                tag,
+                label,
+                RadialCommand::AddRackModLink {
+                    rack,
+                    from_mod: modulator,
+                    target,
+                },
+                Some(badge),
+                false,
+            ));
+        };
+
+        for param in [OutParam::Pan, OutParam::Gain] {
+            push_target(
+                format!("Out · {}", param.label()),
+                "OUT".into(),
+                RackModTarget::Out { param },
+            );
+        }
+        for send in &rack_obj.out.sends {
+            let dst = self.rack_name(RackRef::Rack(send.target));
+            push_target(
+                format!("Send → {dst}"),
+                "SEND".into(),
+                RackModTarget::Send {
+                    target: send.target,
+                },
+            );
+        }
+        for dev in &rack_obj.chain {
+            let hero = crate::view::effect::curated_effect_hero_params(&dev.kind);
+            for &param in hero {
+                push_target(
+                    format!("{} · {}", dev.name, param.label()),
+                    dev.kind.short_tag().into(),
+                    RackModTarget::Effect {
+                        device: dev.id,
+                        param,
+                    },
+                );
+            }
+        }
+        petals
+    }
+
+    fn build_add_rack_mod_link_ring(&self, rack: RackRef, modulator: u16) -> RadialRing {
+        let mname = self
+            .rack_ref(rack)
+            .and_then(|r| r.modulator(modulator))
+            .map_or_else(|| format!("Mod #{modulator}"), |m| m.name.clone());
+        let petals = self.available_rack_mod_link_petals(rack, modulator);
+        RadialRing::new(
+            format!("BIND TARGET · {mname}"),
+            Some(self.rack_name(rack).to_string()),
+            petals,
+        )
+    }
+
+    fn build_rack_modulator_ring(&self, rack: RackRef, modulator: u16) -> RadialRing {
+        let Some(rack_obj) = self.rack_ref(rack) else {
+            return RadialRing::new("MODULATOR", None, Vec::new());
+        };
+        let Some(m) = rack_obj.modulator(modulator) else {
+            return RadialRing::new("MODULATOR", None, Vec::new());
+        };
+        let rack_name = self.rack_name(rack).to_string();
+        let mut petals = Vec::new();
+        let sculpt_params: &[ModuleParam] = match m.kind {
+            cadence_core::mixer::RackModKind::Lfo(_) => {
+                &[ModuleParam::LfoRate, ModuleParam::LfoShape]
+            }
+            cadence_core::mixer::RackModKind::Env(_) => &[ModuleParam::Attack, ModuleParam::Decay],
+        };
+        for (i, &param) in sculpt_params.iter().enumerate() {
+            petals.push(RadialPetal::sculpt(
+                dynamic_petal_tag(i),
+                param.label(),
+                ParamAddress::RackMod {
+                    rack,
+                    modulator,
+                    param,
+                },
+                Some(param.label().into()),
+                false,
+            ));
+        }
+        let bind_petals = self.available_rack_mod_link_petals(rack, modulator);
+        if !bind_petals.is_empty() {
+            petals.push(RadialPetal::subring(
+                'e',
+                "Bind Target",
+                format!("BIND TARGET · {}", m.name),
+                bind_petals,
+            ));
+        }
+        petals.push(RadialPetal::action(
+            'w',
+            if m.bypassed { "Enable" } else { "Bypass" },
+            RadialCommand::ToggleRackModulatorBypass { rack, modulator },
+            Some(if m.bypassed { "BYP" } else { "ON" }.into()),
+            false,
+        ));
+        let trig_label = m
+            .trigger_lane
+            .and_then(|lid| self.lane(lid).map(|l| l.name.clone()))
+            .unwrap_or_else(|| "Any".into());
+        petals.push(RadialPetal::action(
+            't',
+            "Trigger Lane",
+            RadialCommand::CycleRackModulatorTriggerLane { rack, modulator },
+            Some(trig_label),
+            false,
+        ));
+        petals.push(RadialPetal::action(
+            'x',
+            "Delete Modulator",
+            RadialCommand::RemoveRackModulator { rack, modulator },
+            None,
+            true,
+        ));
+        RadialRing::new(
+            format!("{} · {}", m.kind.label(), m.name),
+            Some(rack_name),
+            petals,
+        )
+    }
+
     fn build_mixer_rack_ring(&self, rack: RackRef) -> RadialRing {
         let rack_name = self.rack_name(rack).to_string();
         let muted = self.doc.flags().rack_muted(rack);
@@ -3029,6 +3226,12 @@ impl App {
             RadialCommand::ClearRackMeters { rack },
             None,
             false,
+        ));
+        bus_petals.push(RadialPetal::subring(
+            't',
+            "Add Modulator",
+            format!("ADD MOD · {rack_name}"),
+            add_rack_modulator_petals(rack),
         ));
         petals.push(RadialPetal::subring(
             'r',

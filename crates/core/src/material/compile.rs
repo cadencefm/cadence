@@ -1372,6 +1372,35 @@ fn write_sound_automation_into<'a>(
                     },
                 );
             }
+            ParamAddress::RackMod {
+                rack,
+                modulator,
+                param,
+            } => {
+                upsert_mixer_automation(
+                    &mut mixer.automations,
+                    MixerAutomation {
+                        target: MixerParamTarget::RackMod {
+                            rack,
+                            modulator,
+                            param,
+                        }
+                        .into(),
+                        mode,
+                        points: make_points(&values),
+                    },
+                );
+            }
+            ParamAddress::RackModLink { rack, link } => {
+                upsert_mixer_automation(
+                    &mut mixer.automations,
+                    MixerAutomation {
+                        target: MixerParamTarget::RackModLink { rack, link }.into(),
+                        mode,
+                        points: make_points(&values),
+                    },
+                );
+            }
             ParamAddress::Out { rack, param } => {
                 upsert_mixer_automation(
                     &mut mixer.automations,
@@ -1622,6 +1651,34 @@ fn apply_static_macros(
                         .find(|d| d.id == device)
                     {
                         let _ = dev.write_normalized(param, norm);
+                    }
+                }
+                ParamAddress::RackMod {
+                    rack,
+                    modulator,
+                    param,
+                } => {
+                    let target_rack = match rack {
+                        RackRef::Master => Some(&mut *master),
+                        RackRef::Rack(id) => racks
+                            .iter_mut()
+                            .find(|r| r.rack.id == id)
+                            .map(|r| &mut r.rack),
+                    };
+                    if let Some(m) = target_rack.and_then(|r| r.modulator_mut(modulator)) {
+                        let _ = m.kind.write_normalized(param, norm);
+                    }
+                }
+                ParamAddress::RackModLink { rack, link } => {
+                    let target_rack = match rack {
+                        RackRef::Master => Some(&mut *master),
+                        RackRef::Rack(id) => racks
+                            .iter_mut()
+                            .find(|r| r.rack.id == id)
+                            .map(|r| &mut r.rack),
+                    };
+                    if let Some(l) = target_rack.and_then(|r| r.mod_link_mut(link)) {
+                        l.amount = crate::mixer::RackModLink::denormalize_amount(norm);
                     }
                 }
                 ParamAddress::Rack { .. }

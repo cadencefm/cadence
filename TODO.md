@@ -9,7 +9,6 @@
 
 ```text
 Stage 2 (Core Domain & Unified Racks — ARCHITECTURE.md Systems 1, 2, 6)
-  ├── 2B-3. Rack-Level LFO / Env Modulators on Any Sound Rack Chain & Out Strip
   ├── 2C. Scoped Material node_overrides & Pure Stage Provenance (trace_step / Compare)
   └── 2D. Universal EntityRef & ParamRef / ParamSpec Metadata SPOT
 
@@ -32,18 +31,12 @@ Stage 5 (Cross-Tile Capabilities & User Documentation)
 
 ## Stage 2 — Core Domain & Unified Racks (`ARCHITECTURE.md` Systems 1, 2, 6)
 
-### 2B-3. Unified Sound Rack Inline FX Visual Stage & Rack-Level `Lfo`/`Env` Modulators
-- [ ] **Unify the Sound Rack visual stage & chip strip across `Voice`, `Bus`, `Return`, and `Master` Racks:**
-  - Share one strip grammar across every Rack (`[Overview / PINS] | [Voice modules…] | [Rack LFO/Env mods + (+ Mod)] | [Stereo FX chain chips + (+ FX)] | [OUT]`), surfacing stereo `chain` FX chips on Voice Racks as well.
-  - Render live visual DSP cards (reusing `decks/effect/*` curves/transfer plots/taps + primary interactive dials + quiet hairline borders + clickable `BYP`) filling the Bus/Return/Master stage alongside the right-hand `OUT` meter/dials strip (replacing the small text-only launcher boxes and removing duplicate `BUS RACK` / `→ Master` header pills), and allow selecting any FX chip or rack modulator to edit in-place inside the Sound Rack Lens.
-- [ ] **Support rack-level `Lfo`/`Env` modulators on any Sound Rack (`Voice`, `Bus`, `Return`, `Master`):** Add RT-safe `RackModulator` (`LfoModule` / `EnvModule`) + `RackModLink` targeting stereo `chain` `EffectDevice` params, `OutStrip` (`gain`/`pan`), and `RackSend` amounts (e.g., auto-panning a Return delay or pumping a Bus filter) with `ParamAddress` integration, zero-modal `+ Mod` radial, and live ghost-arc feedback.
-
 ### 2C. Scoped Material `node_overrides` & Pure Stage Provenance (`trace_step`)
 - [ ] **Add visit/section-scoped `node_overrides` (`Section` & `SectionInstance`):** Thread `node_overrides: Vec<(NodeId, NodeId)>` through `EvalContext` (with cycle validation and reference pruning on commit) so editing a shared upstream node under **`This visit`** or **`Shared section`** reaches every consuming branch inside that visit (`Lush Pad` + `Arp Shimmer`) without cloning downstream transform chains.
 - [ ] **Add pure stage-level evaluation trace (`trace_step`):** Expose a stateless read-only evaluator query returning per-stage input/output previews and sheet-resolution provenance (`Sounded`, `MaterialRest`, `ExplicitSilence`) at any `(visit, lane, step)` to drive Material Rack's `Trace step`, `INPUT → OUTPUT` stage diff, and Score `Compare`.
 
 ### 2D. Universal `EntityRef` & `ParamRef` / `ParamSpec` Metadata SPOT
-- [ ] **Consolidate addressing and parameter metadata:** Unify `ParamAddress`, `ControlTarget`, `ValueInputTarget`, `links_ui.rs:201` formatter, and `param_ops.rs:83` `TransformOp::Control` DFS onto one closed `EntityRef` + `ParamRef`/`ParamSpec` descriptor table (bounds, taper, unit, parse, format, compact dial format, normalize, nudge, reset, capabilities); remove thin BPM constant aliases (`material/types.rs:46` `TEMPO_BPM`, `config.rs:23-24` `MIN/MAX_DEFAULT_BPM`), and review held-key undo coalescing on discrete cyclers (`PlacementContext`, `SectionTimeSignature`, `PlacementPhase` in `controls.rs:1904-1924,2112-2156`).
+- [ ] **Consolidate addressing and parameter metadata:** Unify `ParamAddress` (including its 12 parallel match ladders in `crates/app/src/param_ops.rs` and `crates/app/src/links_ui.rs:220`), `ControlTarget`, `ValueInputTarget`, and `param_ops.rs:83` `TransformOp::Control` DFS onto one closed `EntityRef` + `ParamRef`/`ParamSpec` descriptor table (bounds, taper, unit, parse, format, compact dial format, normalize, nudge, reset, capabilities); remove thin BPM constant aliases (`material/types.rs:46` `TEMPO_BPM`, `config.rs:23-24` `MIN/MAX_DEFAULT_BPM`), and review held-key undo coalescing on discrete cyclers (`PlacementContext`, `SectionTimeSignature`, `PlacementPhase` in `controls.rs:1904-1924,2112-2156`).
 - [ ] **Eliminate scattered duplicate parsers:** Collapse all 5 MIDI note parsers (`drafts/form.rs:731`, `zones/edit.rs:17`, `bounce.rs:121`, `value_editor.rs:1713,1770`) and duplicate BPM/percent/voice-slot parsers (`value_editor.rs:1657,1745`, `drafts/form.rs:624,698`, `drafts/plan.rs:78`) onto `ParamSpec::parse`, and consolidate sample-rate / portable-sample-locator helpers (`view/effect.rs:238` vs `visuals.rs:177`, `browser.rs:580` vs `apply/rack.rs:303`, `midi/record.rs:198`).
 
 ---
@@ -79,11 +72,12 @@ Stage 5 (Cross-Tile Capabilities & User Documentation)
 - [ ] **Build unified scaled `OverlaySheet` (`SinglePane` / `SplitPane`):** Consolidate `Settings`, `SongProperties`, `FileHub`, `SampleBrowser`, `PresetBrowser`, `GrooveBrowser`, `Palette`, and `Help` onto one scrollable sheet primitive with wheel scroll, scrollbar, wrapped subtitles, non-overlapping FileHub tabs vs. Native Finder button, and scaled inner rows (fixing `Settings` missing scroll, `SongProperties` descender clipping, `SampleBrowser` double footer, and `150%` text collisions).
 - [ ] **Fix `StudioLight` contrast & resting colored borders (`design-system.md §1.1, §1.3`):**
   - Use contrast-checked `pill_colors` foreground in `chrome.rs:345,1398`, `panel.rs:257`, and `zones.rs:175`; add `theme.is_light()` polarity adaptation to MIDI hardware pad LEDs (`decks/midi.rs:1203`).
-  - Replace resting colored borders with quiet neutral hairlines across `pattern.rs:1269`, `mixer.rs:1059,1247`, `macros.rs:266,356`, `take.rs:210`, `midi.rs:1311`, `object.rs:264,380,838,965`, `placements.rs:470`, `sample.rs:1170`, `cable_graph.rs:1607,1879`, `zones.rs:181,572,835`, `cards.rs:373,519,744`, `bus.rs:441`, and `file_hub.rs:370`.
+  - Replace resting colored borders with quiet neutral hairlines across `pattern.rs:1269`, `mixer.rs:1059,1247`, `macros.rs:266,356`, `take.rs:210`, `midi.rs:1311`, `object.rs:264,380,838,965`, `placements.rs:470`, `sample.rs:1170`, `cable_graph.rs:1607,1879`, `zones.rs:181,572,835`, `cards.rs:373,519,744`, and `file_hub.rs:370`.
 
 ### 4B. Per-Lens Scaled Geometry (`85%–150%`), Shared Widget Convergence & Full Hint Purge
 - [ ] **Migrate all unscaled Lenses & widgets onto single scaled `Geometry` structs:**
-  - Add proportional `ui_scale` support across the 5 completely unscaled Lens families (`decks/bank.rs`, `decks/midi.rs`, `decks/sample.rs`, `decks/cable_graph.rs`, `decks/effect/*`) and fix unscaled floors/ceilings and narrow split-pane truncation in remaining decks (`mixer`, `arrange`, `macros`, `output`, `take`, `vis`, `object`, `graph` column headers like `"BUSES & MASTER (7)"` clipping in Song Map split view, `instrument/*` including `BusRackView` `OUT STRIP` knob bottom label margin at narrow `150%`, `layout.rs:52`) and widgets (`GrMeter` `14px` label slot, `radial_halo.rs` dashed orbit/cancel circle + deadzone rose `×`, unscaled `scale_px` clamp ceilings in `param_pill_strip.rs`).
+  - Add proportional `ui_scale` support across the 5 completely unscaled Lens families (`decks/bank.rs`, `decks/midi.rs`, `decks/sample.rs`, `decks/cable_graph.rs`, `decks/effect/*`) and fix unscaled floors/ceilings and narrow split-pane truncation in remaining decks (`mixer`, `arrange`, `macros`, `output`, `take`, `vis`, `object`, `instrument/*`, `layout.rs:52`) and widgets (`GrMeter` `14px` label slot, `radial_halo.rs` dashed orbit/cancel circle + deadzone rose `×`, unscaled `scale_px` clamp ceilings in `param_pill_strip.rs`).
+  - Add a compact headerless mode to `decks/effect::draw_effect_visual_only` so tall inline FX overview cards in `decks/instrument/bus.rs:574` render without a nested second card border/sub-header, and tap post-fader Bus/Return stereo waveforms into `AudioSnapshot::track_waveform` (`crates/engine/src/mix_engine.rs`) so the Bus/Return `[OUT]` stage oscilloscope animates live during playback (currently only Voice and Master waveforms are populated).
   - Verify visually via headless Metal GPU PNGs across **`85%`, `100%`, and `150%` `ui_scale`** and dark/light themes.
 - [ ] **Converge duplicate widgets & move formatting out of GUI:**
   - Route `pattern.rs:1255` Transform dials and `sample.rs:1072` dials through the shared rotary dial widget (removing inline normalization & bar-duration math from `sample.rs:408,1072`).

@@ -869,6 +869,66 @@ impl LfoModule {
             f64::from(self.rate_hz)
         }
     }
+
+    /// Evaluate one LFO sample at normalized `phase ∈ [0.0, 1.0)` with S&H state `hold ∈ [-1.0, 1.0]`.
+    /// Returns `[-1.0, 1.0]` when `bipolar == true` or `[0.0, 1.0]` when `bipolar == false`.
+    #[inline]
+    pub fn eval_sample(&self, phase: f64, hold: f64) -> f64 {
+        let p = crate::dsp::phase_wrap(phase);
+        let bipolar = match self.shape {
+            LfoShape::Sine => crate::dsp::ideal_waveform_f64(Waveform::Sine, p, 0.5),
+            LfoShape::Triangle => crate::dsp::ideal_waveform_f64(Waveform::Triangle, p, 0.5),
+            LfoShape::Saw => crate::dsp::ideal_waveform_f64(Waveform::Saw, p, 0.5),
+            LfoShape::Square => crate::dsp::ideal_waveform_f64(Waveform::Pulse, p, 0.5),
+            LfoShape::SampleHold => hold.clamp(-1.0, 1.0),
+        };
+        if self.bipolar {
+            bipolar
+        } else {
+            0.5 * (bipolar + 1.0)
+        }
+    }
+
+    /// Deterministic analytical LFO value at fractional 16th-note step `clock_steps` and `bpm`
+    /// (used for live UI modulation readouts and free-running phase alignment).
+    #[inline]
+    pub fn eval_at_steps(&self, clock_steps: f64, bpm: f64) -> f64 {
+        let safe_steps = if clock_steps.is_finite() {
+            clock_steps.max(0.0)
+        } else {
+            0.0
+        };
+        let phase = if self.sync {
+            crate::dsp::phase_wrap(safe_steps / f64::from(self.division_steps.max(0.25)))
+        } else {
+            let safe_bpm = bpm.clamp(
+                crate::dsp::math::MIN_TEMPO_BPM,
+                crate::dsp::math::MAX_TEMPO_BPM,
+            );
+            let seconds = safe_steps * (15.0 / safe_bpm);
+            crate::dsp::phase_wrap(seconds * f64::from(self.rate_hz))
+        };
+        let hold = if self.shape == LfoShape::SampleHold {
+            let cycle = if self.sync {
+                (safe_steps / f64::from(self.division_steps.max(0.25))).floor() as u32
+            } else {
+                let safe_bpm = bpm.clamp(
+                    crate::dsp::math::MIN_TEMPO_BPM,
+                    crate::dsp::math::MAX_TEMPO_BPM,
+                );
+                ((safe_steps * (15.0 / safe_bpm)) * f64::from(self.rate_hz)).floor() as u32
+            };
+            let mut rng = crate::dsp::XorShift32::new(
+                cycle
+                    .wrapping_mul(crate::dsp::SECONDARY_WEYL_SALT_32)
+                    .wrapping_add(0xa511_e9b3),
+            );
+            rng.next_bipolar_f64()
+        } else {
+            0.0
+        };
+        self.eval_sample(phase, hold)
+    }
 }
 
 /// Multi-mode ZDF filter (`LowPass`, `BandPass`, `HighPass`, `AcidLowPass`, `LowPass6`)

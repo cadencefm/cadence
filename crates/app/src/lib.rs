@@ -120,7 +120,7 @@ pub use picker::PickerView;
 pub use pointer::{BankPane, PointerDragSession, PointerOp};
 pub use preset_browser::{PresetBrowserItemView, PresetBrowserView};
 pub use preview::AUDITION_STOP_HINT;
-pub use rack::RackTab;
+pub use rack::{RackChainFocus, RackTab};
 pub use radial::{
     cap_petals_with_overflow, is_safe_radial_tag, BranchPatternPreset, PatternQuickTransform,
     PlacementQuickWrap, QuantizeMode, RadialCommand, RadialLeader, RadialMenuState, RadialOrigin,

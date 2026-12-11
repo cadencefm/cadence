@@ -41,7 +41,10 @@ impl ModTargetNode {
             | ParamAddress::Module { rack, .. }
             | ParamAddress::Cable { rack, .. } => Self::Rack(RackRef::Rack(rack)),
             ParamAddress::Effect { device, .. } => Self::Effect(device),
-            ParamAddress::Out { rack, .. } | ParamAddress::Send { rack, .. } => Self::Rack(rack),
+            ParamAddress::Out { rack, .. }
+            | ParamAddress::Send { rack, .. }
+            | ParamAddress::RackMod { rack, .. }
+            | ParamAddress::RackModLink { rack, .. } => Self::Rack(rack),
             ParamAddress::Macro { index } => Self::Macro(index),
             ParamAddress::Node { node, .. } => Self::Node(node),
             ParamAddress::Lane { lane, .. } => Self::Lane(lane),

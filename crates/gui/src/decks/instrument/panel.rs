@@ -1,6 +1,7 @@
 //! Instrument `Panel` tab: scrollable horizontal module pill strip (`Quick` + zone modules),
 //! optional multi-zone Kit Zone Bar + Zone Macro Card Grid, connected Macro Circuit with
 //! border-pin jacks & cubic Bézier patch wires, and focused single-module Drill-In stage.
+use super::bus::{draw_chain_inline_chips, draw_inline_effect_stage, draw_inline_modulator_stage};
 use super::cards::{
     draw_focused_rack_module_stage, draw_kit_zone_macro_grid, draw_rack_quick_strip,
 };
@@ -45,12 +46,16 @@ pub(super) fn draw_panel_tab(
 
     if !rack.modules.is_empty() && stack.fits(84.0) {
         let pr = stack.take(bar_h);
-        draw_module_pill_strip(dl, pr, &rack.modules, rack_strip_scroll, theme);
+        draw_module_pill_strip(dl, pr, view, &rack.modules, rack_strip_scroll, theme);
         stack.spacer(3.0);
     }
 
     let stage = stack.take_remaining();
-    if is_quick {
+    if let Some(fx_view) = view.focused_effect.as_deref() {
+        draw_inline_effect_stage(dl, stage, view, fx_view, focused, _mode, theme);
+    } else if let Some(mod_card) = view.focused_modulator.as_deref() {
+        draw_inline_modulator_stage(dl, stage, view, mod_card, focused, theme);
+    } else if is_quick {
         draw_rack_quick_strip(
             dl,
             stage,
@@ -207,6 +212,7 @@ fn draw_kit_zone_bar(
 fn draw_module_pill_strip(
     dl: &mut DisplayList,
     row: Rect,
+    view: &RackLensView,
     pills: &[RackModulePillView],
     rack_strip_scroll: usize,
     theme: &Theme,
@@ -214,21 +220,34 @@ fn draw_module_pill_strip(
     if row.is_empty() || pills.is_empty() {
         return;
     }
+    let chain_focused = view.focused_effect.is_some() || view.focused_modulator.is_some();
     dl.with_clip(row, |dl| {
         let font = theme.font.small;
-        let tag_font = theme.font.small - 2.0;
+        let tag_font = theme.font.caption;
         let cw = theme.char_width(font);
         let tcw = theme.char_width(tag_font);
-        let gap = 5.0;
-        let pill_h = (row.h - 6.0).clamp(17.0, 22.0);
-        let pill_y = row.y + 2.0;
+        let gap = theme.scale_px(5.0).max(4.0);
+        let pill_h = (row.h - theme.scale_px(6.0)).clamp(17.0, 24.0);
+        let pill_y = row.y + (row.h - pill_h) * 0.5;
+
+        // Reserve compact right-hand tail for inline rack Modulator & Stereo FX chips when room permits.
+        let tail_reserve = if row.w >= theme.scale_px(460.0) {
+            let mod_count = view.chain_modulators.len();
+            let fx_count = view.chain_effects.len();
+            let est = theme.scale_px(148.0) + (mod_count + fx_count) as f32 * theme.scale_px(76.0);
+            est.min(row.w * 0.42)
+        } else {
+            0.0
+        };
+        let voice_avail_w = (row.w - tail_reserve).max(theme.scale_px(180.0));
 
         let widths: Vec<f32> = pills
             .iter()
             .map(|p| {
-                let tag_w = p.tag.chars().count() as f32 * tcw + 8.0;
+                let tag_w = p.tag.chars().count() as f32 * tcw + theme.scale_px(8.0);
                 let lbl_w = p.label.chars().count() as f32 * cw;
-                (tag_w + lbl_w + 18.0).clamp(58.0, 180.0)
+                (tag_w + lbl_w + theme.scale_px(18.0))
+                    .clamp(theme.scale_px(56.0), theme.scale_px(176.0))
             })
             .collect();
         let active_idx = if rack_strip_scroll > 0 {
@@ -236,12 +255,13 @@ fn draw_module_pill_strip(
         } else {
             pills.iter().position(|p| p.active).unwrap_or(0)
         };
-        let (start, end) = pill_scroll_window(&widths, active_idx, row.w, gap);
+        let (start, end) = pill_scroll_window(&widths, active_idx, voice_avail_w, gap);
 
+        let voice_right = row.x + voice_avail_w;
         let right_limit = if end < pills.len() {
-            row.right() - 18.0
+            voice_right - theme.scale_px(18.0)
         } else {
-            row.right()
+            voice_right
         };
         let mut strip = HStack::new(
             Rect::new(row.x, pill_y, (right_limit - row.x).max(0.0), pill_h),
@@ -255,6 +275,7 @@ fn draw_module_pill_strip(
 
         for idx in start..end {
             let p = &pills[idx];
+            let is_active = p.active && !chain_focused;
             let accent = if p.bypassed {
                 theme.badges.bypass
             } else {
@@ -265,7 +286,7 @@ fn draw_module_pill_strip(
                 break;
             }
             let pr = strip.take_full(pw);
-            if p.active {
+            if is_active {
                 let (bg, border, _) = theme.pill_colors(accent, true);
                 dl.panel(
                     pr,
@@ -294,7 +315,7 @@ fn draw_module_pill_strip(
             let tag_text = if p.bypassed { "BYP" } else { p.tag };
             let tag_w = (tag_text.chars().count() as f32 * tcw + 6.0).min(pw * 0.42);
             let tag_rect = Rect::new(pr.x + 6.0, pr.y + 3.0, tag_w, (pr.h - 6.0).max(10.0));
-            if p.active {
+            if is_active {
                 dl.rounded(
                     tag_rect,
                     theme.translucent_tint(accent, 0.90),
@@ -306,7 +327,7 @@ fn draw_module_pill_strip(
                 tag_text,
                 tag_font,
                 true,
-                if p.active {
+                if is_active {
                     theme.focus_ring(accent)
                 } else {
                     theme.dimmed(accent, if p.bypassed { 0.65 } else { 0.80 })
@@ -322,10 +343,10 @@ fn draw_module_pill_strip(
                     Rect::new(lbl_x, pr.y, lbl_w, pr.h),
                     trim_label(&p.label, max_c),
                     font,
-                    p.active && !p.bypassed,
+                    is_active && !p.bypassed,
                     if p.bypassed {
                         theme.text.muted
-                    } else if p.active {
+                    } else if is_active {
                         theme.text.primary
                     } else {
                         theme.text.secondary
@@ -338,8 +359,30 @@ fn draw_module_pill_strip(
         }
 
         if end < pills.len() {
-            let r = Rect::new(row.right() - 14.0, pill_y, 14.0, pill_h);
+            let r = Rect::new(voice_right - 14.0, pill_y, 14.0, pill_h);
             dl.text(r, "▶", tag_font, true, theme.text.muted, TextAlign::Center);
+        }
+
+        // Inline stereo chain tail (`[LFO/ENV]` `[+ Mod]` | `[FX1..]` `[+ FX]`) unified with Bus/Master.
+        let tail_start_x = if end < pills.len() {
+            voice_right + gap
+        } else {
+            strip.cursor_x()
+        };
+        let tail_w = (row.right() - tail_start_x).max(0.0);
+        if tail_w >= theme.scale_px(96.0) {
+            let mut tail_strip = HStack::new(Rect::new(tail_start_x, pill_y, tail_w, pill_h), gap);
+            let div = tail_strip.take_full(theme.scale_px(6.0));
+            dl.fill(
+                Rect::new(
+                    div.x + div.w * 0.5 - 0.5,
+                    div.y + theme.scale_px(3.0),
+                    1.0,
+                    (div.h - theme.scale_px(6.0)).max(6.0),
+                ),
+                theme.border.hairline,
+            );
+            draw_chain_inline_chips(dl, &mut tail_strip, view, theme);
         }
     });
 }
