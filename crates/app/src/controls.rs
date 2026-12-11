@@ -1375,7 +1375,10 @@ impl App {
                     }
                     let project = self.doc.project();
                     if let Some((outer_site, root_node)) = self.lane_representative_chain(id) {
-                        let inherits = project.inheritance(root_node);
+                        let scope = project.override_scope_for(
+                            project.conductor_at(u64::from(self.arrange_ui.step)),
+                        );
+                        let inherits = project.inheritance_in(root_node, scope);
                         if let Some(harmony) = project
                             .harmony
                             .filter(|_| inherits.harmony && project.plays_degree_notes(root_node))
@@ -1545,7 +1548,16 @@ impl App {
                             self.format_context_mode(p.context),
                             ControlTarget::PlacementContext(id),
                         ));
-                        let inherits = project.inheritance(p.node);
+                        let scope = match block.home {
+                            Home::Instance(at) => {
+                                Some(cadence_core::material::NodeOverrideScope::Instance(at.id))
+                            }
+                            Home::Section(at) => Some(
+                                cadence_core::material::NodeOverrideScope::Section(at.section),
+                            ),
+                            Home::Song => None,
+                        };
+                        let inherits = project.inheritance_in(p.node, scope);
                         if let Some(harmony) = project
                             .harmony
                             .filter(|_| inherits.harmony && project.plays_degree_notes(p.node))

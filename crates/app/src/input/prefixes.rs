@@ -37,7 +37,8 @@ impl App {
                 self.go_to_deck(layout::Deck::song(layout::DeckKind::Take));
                 if let Some(take) = self.current_take() {
                     let bars = take.bars() as usize;
-                    self.takes.cursor_bar = self.takes.cursor_bar.min(bars.saturating_sub(1));
+                    self.session.takes.cursor_bar =
+                        self.session.takes.cursor_bar.min(bars.saturating_sub(1));
                 }
             }
             layout::DeckKind::Graph => {

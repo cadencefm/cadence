@@ -45,13 +45,87 @@ pub fn save_preset(path: &Path, preset: &RackPreset) -> Result<()> {
         .with_context(|| format!("Saving preset {}", path.display()))
 }
 
+fn push_builtin_preset_roots(push_unique: &mut impl FnMut(PathBuf)) {
+    push_unique(PathBuf::from("presets"));
+    if let Some(ws) = option_env!("CADENCE_WORKSPACE_DIR").filter(|s| !s.is_empty()) {
+        push_unique(Path::new(ws).join("presets"));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            push_unique(dir.join("presets"));
+        }
+    }
+}
+
+/// Resolve local/bundled preset root directories without touching host user config (`$HOME`):
+/// 1. `<project_dir>/presets`
+/// 2. `./presets`
+/// 3. `<CADENCE_WORKSPACE_DIR>/presets` (workspace dev/test root)
+/// 4. `<exe_dir>/presets`
+pub fn bundled_preset_roots(project_path: Option<&Path>) -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = Vec::new();
+    let mut push_unique = |candidate: PathBuf| {
+        let resolved = candidate.canonicalize().unwrap_or(candidate);
+        if resolved.is_dir() && !roots.iter().any(|r| r == &resolved) {
+            roots.push(resolved);
+        }
+    };
+    if let Some(proj) = project_path {
+        if let Some(parent) = proj.parent().filter(|p| !p.as_os_str().is_empty()) {
+            push_unique(parent.join("presets"));
+        }
+    }
+    push_builtin_preset_roots(&mut push_unique);
+    roots
+}
+
+/// Resolve prioritized existing preset root directories:
+/// 1. `<project_dir>/presets`
+/// 2. Explicit `extra_dirs`
+/// 3. `UserConfig.preset_dirs`
+/// 4. `<user_config_dir>/presets`
+/// 5. `./presets`
+/// 6. `<CADENCE_WORKSPACE_DIR>/presets` (workspace dev/test root)
+/// 7. `<exe_dir>/presets`
+pub fn default_preset_roots(
+    extra_dirs: &[PathBuf],
+    project_path: Option<&Path>,
+    config: &UserConfig,
+) -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = Vec::new();
+    let mut push_unique = |candidate: PathBuf| {
+        let resolved = candidate.canonicalize().unwrap_or(candidate);
+        if resolved.is_dir() && !roots.iter().any(|r| r == &resolved) {
+            roots.push(resolved);
+        }
+    };
+    if let Some(proj) = project_path {
+        if let Some(parent) = proj.parent().filter(|p| !p.as_os_str().is_empty()) {
+            push_unique(parent.join("presets"));
+        }
+    }
+    for dir in extra_dirs {
+        push_unique(dir.clone());
+    }
+    for dir in &config.preset_dirs {
+        if !dir.trim().is_empty() {
+            push_unique(store::expand_tilde(dir));
+        }
+    }
+    if let Some(cfg_dir) = UserConfig::default_config_dir() {
+        push_unique(cfg_dir.join("presets"));
+    }
+    push_builtin_preset_roots(&mut push_unique);
+    roots
+}
+
 /// Discover and scan all default preset roots cleanly. Never fails if directories are missing.
 pub fn discover_presets(
     extra_dirs: &[PathBuf],
     project_path: Option<&Path>,
     config: &UserConfig,
 ) -> PresetCatalog {
-    let roots = PresetCatalog::default_roots(extra_dirs, project_path, config);
+    let roots = default_preset_roots(extra_dirs, project_path, config);
     discover_from_roots(&roots)
 }
 

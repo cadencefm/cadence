@@ -249,13 +249,13 @@ impl App {
                 }
             }
             Some(layout::DeckKind::Midi) => {
-                if self.devices.tab == DevicesTab::Audio {
+                if self.capture.devices.tab == DevicesTab::Audio {
                     let total = AudioDeckRow::ALL.len();
-                    self.devices.cursor = if end { total.saturating_sub(1) } else { 0 };
+                    self.capture.devices.cursor = if end { total.saturating_sub(1) } else { 0 };
                 } else {
                     let total =
                         crate::midi::MidiDeckRow::COUNT + self.effective_midi_mappings().len();
-                    self.midi.cursor = if end { total.saturating_sub(1) } else { 0 };
+                    self.capture.midi.cursor = if end { total.saturating_sub(1) } else { 0 };
                 }
             }
             Some(layout::DeckKind::Graph) => {
@@ -266,7 +266,7 @@ impl App {
             }
             Some(layout::DeckKind::Take) => {
                 let total_bars = self.current_take().map_or(0, |t| t.bars() as usize);
-                self.takes.cursor_bar = if end { total_bars.saturating_sub(1) } else { 0 };
+                self.session.takes.cursor_bar = if end { total_bars.saturating_sub(1) } else { 0 };
                 self.sync_take_visual_marks();
             }
             Some(layout::DeckKind::Macros) => {
@@ -759,7 +759,7 @@ impl App {
             self.sync_pattern_pitch_for_switched_node(prev_node, self.scope);
         }
         self.normalize_arrangement_event();
-        if !self.follow.active() {
+        if !self.session.follow.active() {
             self.sync_arrange_viewport();
         }
         self.follow_deck();
@@ -1560,7 +1560,7 @@ mod tests {
 
         app.selected_rack = RackRef::Rack(other_rack);
         app.placement_audition(pl0_id).unwrap();
-        let aud = app.live.audition.expect("audition started");
+        let aud = app.session.perf.audition.expect("audition started");
         assert_eq!(
             aud.rack, lane0_rack,
             "placement_audition must audition on placement's lane.rack, not selected_rack"

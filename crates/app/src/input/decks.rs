@@ -3,34 +3,37 @@ use super::*;
 
 impl App {
     pub(crate) fn sync_take_visual_marks(&mut self) {
-        if let Some(anchor) = self.takes.visual_anchor {
-            self.takes.mark_start = Some(anchor.min(self.takes.cursor_bar));
-            self.takes.mark_end = Some(anchor.max(self.takes.cursor_bar));
+        if let Some(anchor) = self.session.takes.visual_anchor {
+            self.session.takes.mark_start = Some(anchor.min(self.session.takes.cursor_bar));
+            self.session.takes.mark_end = Some(anchor.max(self.session.takes.cursor_bar));
         }
     }
 
     pub(crate) fn keep_take_selection(&mut self) -> Result<Outcome> {
-        let (a, b) = match (self.takes.mark_start, self.takes.mark_end) {
+        let (a, b) = match (self.session.takes.mark_start, self.session.takes.mark_end) {
             (Some(s), Some(e)) => (s.min(e) + 1, s.max(e) + 1),
             (Some(s), None) => (
-                s.min(self.takes.cursor_bar) + 1,
-                s.max(self.takes.cursor_bar) + 1,
+                s.min(self.session.takes.cursor_bar) + 1,
+                s.max(self.session.takes.cursor_bar) + 1,
             ),
             (None, Some(e)) => (
-                e.min(self.takes.cursor_bar) + 1,
-                e.max(self.takes.cursor_bar) + 1,
+                e.min(self.session.takes.cursor_bar) + 1,
+                e.max(self.session.takes.cursor_bar) + 1,
             ),
-            (None, None) => (self.takes.cursor_bar + 1, self.takes.cursor_bar + 1),
+            (None, None) => (
+                self.session.takes.cursor_bar + 1,
+                self.session.takes.cursor_bar + 1,
+            ),
         };
         let out = self.keep_take_range(a, b)?;
-        self.takes.visual_anchor = None;
+        self.session.takes.visual_anchor = None;
         Ok(out)
     }
 
     pub(super) fn take_clear_marks(&mut self) {
-        self.takes.visual_anchor = None;
-        self.takes.mark_start = None;
-        self.takes.mark_end = None;
+        self.session.takes.visual_anchor = None;
+        self.session.takes.mark_start = None;
+        self.session.takes.mark_end = None;
         self.status = "Cleared take range marks".into();
     }
 

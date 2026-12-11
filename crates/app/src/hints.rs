@@ -667,7 +667,7 @@ impl App {
                     ("other keys", "close layer"),
                     ("Esc", "back"),
                 ],
-                WorkspaceMode::Jam if self.staging.is_some() => {
+                WorkspaceMode::Jam if self.session.is_staging() => {
                     let mut hints = vec![("1–0", "section"), ("q–p", "stage lane")];
                     if self.jam_bank_count() > 1 {
                         hints.push(("Tab", "bank"));
@@ -695,7 +695,7 @@ impl App {
                     hints
                 }
                 WorkspaceMode::Normal if self.is_compose_halo_active() => phrase_bloom_hints(),
-                WorkspaceMode::Normal if self.staging.is_some() => vec![
+                WorkspaceMode::Normal if self.session.is_staging() => vec![
                     ("Alt+Enter", "fire"),
                     ("Cmd/Ctrl+Z", "pop"),
                     ("Esc", "discard"),
@@ -708,9 +708,9 @@ impl App {
                             self.selected_control().map(|c| c.target),
                             Some(ControlTarget::Chain { .. })
                         ),
-                        recording: self.recording.is_active(),
-                        visual_take: self.takes.visual_anchor.is_some(),
-                        take_armed: self.takes.armed,
+                        recording: self.capture.recording.is_active(),
+                        visual_take: self.session.takes.visual_anchor.is_some(),
+                        take_armed: self.session.takes.armed,
                     };
                     normal_hints_for_scope(self.normal_scope(), flags)
                 }
@@ -743,12 +743,12 @@ mod tests {
             !app.hints().iter().any(|(k, d)| k == "Tab" && d == "bank"),
             "Jam hints must omit Tab bank when lanes and sections fit in one bank"
         );
-        app.staging = Some(Vec::new());
+        app.session.start_staging();
         assert!(
             !app.hints().iter().any(|(k, d)| k == "Tab" && d == "bank"),
             "Staged Jam hints must omit Tab bank when lanes and sections fit in one bank"
         );
-        app.staging = None;
+        app.session.clear_staging();
         let hud = app.frame_view(&snap, "ok").jam_hud.expect("jam_hud");
         assert_eq!(hud.bank, 0);
         assert_eq!(hud.bank_count, 1);
@@ -772,7 +772,7 @@ mod tests {
                 .any(|(k, d)| k == "Tab" && d == "bank"),
             "Jam hints must surface Tab bank when lanes exceed 10"
         );
-        app_lanes.staging = Some(Vec::new());
+        app_lanes.session.start_staging();
         assert!(
             app_lanes
                 .hints()
@@ -780,7 +780,7 @@ mod tests {
                 .any(|(k, d)| k == "Tab" && d == "bank"),
             "Staged Jam hints must surface Tab bank when lanes exceed 10"
         );
-        app_lanes.staging = None;
+        app_lanes.session.clear_staging();
         let hud1 = app_lanes.frame_view(&snap, "ok").jam_hud.expect("jam_hud");
         assert_eq!(hud1.bank, 0);
         assert_eq!(hud1.bank_count, 2);

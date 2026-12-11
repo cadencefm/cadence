@@ -1266,7 +1266,7 @@ impl App {
             | RadialTarget::NewMaterial { .. } => None,
             RadialTarget::DeckGeneric { deck } => match deck {
                 crate::layout::DeckKind::Take => {
-                    Some(FocusedEntityAnchor::TakeBar(self.takes.cursor_bar))
+                    Some(FocusedEntityAnchor::TakeBar(self.session.takes.cursor_bar))
                 }
                 _ => None,
             },

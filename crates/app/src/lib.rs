@@ -4,7 +4,6 @@ use crate::drafts::{Draft, DraftOutcome, DraftView, WorkflowDraft, WorkflowKind}
 use anyhow::{bail, ensure, Context, Result};
 use cadence_core::assets::{load_project_samples_with, SampleIssue};
 use cadence_core::filter_patterns::FilterGrooveCatalog;
-use cadence_core::follow::FollowState;
 use cadence_core::material::{self, Audition, Block, BlockKind, Home, AUDITION_RACK_ID};
 use cadence_core::mixer::{
     Duck, EffectDevice, EffectParam, LiveFlags, OutParam, Rack, RackRef, RackRole, RackSend,
@@ -45,6 +44,7 @@ mod apply;
 mod arrangement;
 mod bounce;
 mod browser;
+mod capture_session;
 mod clipboard;
 pub(crate) mod commands;
 mod controls;
@@ -62,6 +62,7 @@ mod input;
 pub mod keys;
 pub mod layout;
 mod links_ui;
+mod live_session;
 mod macros;
 mod midi;
 mod navigation;
@@ -145,9 +146,11 @@ pub use zones::ZoneControl;
 
 use browser::BrowserTarget;
 use cadence_core::arrangement_view::EventKey;
+use capture_session::CaptureSession;
 pub use document::Document;
 use document::{absolute_parent_with_io, HistoryStep};
 use input::Input;
+use live_session::LiveSession;
 use state::{ActiveOverlay, OverlayStack, WorkspaceMode};
 
 /// Which graph the Graph deck shows: sound from parts to the master, or music from where
@@ -546,7 +549,6 @@ pub struct App {
     input: Input,
     layout: layout::Layout,
     pub(crate) overlays: OverlayStack,
-    pub(crate) pending_confirm_action: Option<ConfirmAction>,
 
     // ── Session Infrastructure & Persisted Global Preferences ──
     clipboard: Option<clipboard::Clip>,
@@ -556,26 +558,15 @@ pub struct App {
     /// Persisted global user preferences (`g,` or `Ctrl+,`).
     pub(crate) config: cadence_core::config::UserConfig,
 
-    // ── Live Transport, Compiled Score, Staging & Status ──
-    pub(crate) transport: Transport,
-    follow: FollowState,
-    /// Live performance state: timeline, overrides, pending changes, audition.
-    pub(crate) live: cadence_core::live::Performance,
-    /// Always-current compiled ring window published to the audio engine.
-    audio_score: ScoreWindow,
-    staging: Option<Vec<cadence_core::live::StagedChange>>,
-    pub(crate) preview_audition: Option<preview::PreviewAuditionState>,
-    pub(crate) last_audition_generation: u32,
+    // ── Encapsulated Live Session & Hardware Capture Sub-Controllers ──
+    pub(crate) session: LiveSession,
+    pub(crate) capture: CaptureSession,
     pub(crate) status: String,
     pub(crate) from_here: bool,
     /// Most recent WAV / Stem export telemetry for display inside File Hub.
     pub(crate) last_export_summary: Option<ExportSummary>,
 
     // ── Cohesive Domain & UI Sub-States ──
-    pub(crate) devices: AudioDevicesState,
-    pub(crate) recording: RecordingState,
-    pub(crate) midi: MidiState,
-    pub(crate) takes: TakeSession,
     pub(crate) assets: AssetCatalogs,
     pub(crate) settings_ui: SettingsUiState,
     pub(crate) help_ui: HelpUiState,
@@ -688,26 +679,16 @@ impl App {
             input: Input::default(),
             layout: Self::default_layout_for(selected_node, first_voice_rack.map(RackRef::Rack)),
             overlays: OverlayStack::default(),
-            pending_confirm_action: None,
             clipboard: None,
             back: Vec::new(),
             last_edit: None,
             preview_patch: RackPatch::default_synth(),
             config: cadence_core::config::UserConfig::default(),
-            transport: Transport::default(),
-            follow: FollowState::default(),
-            live,
-            audio_score,
-            staging: None,
-            preview_audition: None,
-            last_audition_generation: 0,
+            session: LiveSession::new(live, audio_score, default_config.auto_record_takes),
+            capture: CaptureSession::default(),
             status: "1–4 decks · Drag adjust · Q/R-Click pie · G go · ` palette · ? help".into(),
             from_here: false,
             last_export_summary: None,
-            devices: AudioDevicesState::default(),
-            recording: RecordingState::default(),
-            midi: MidiState::default(),
-            takes: TakeSession::new(default_config.auto_record_takes),
             assets: AssetCatalogs::new(library, presets, filter_grooves),
             settings_ui: SettingsUiState::default(),
             help_ui: HelpUiState::default(),
@@ -820,15 +801,15 @@ impl App {
     }
 
     pub fn transport(&self) -> &Transport {
-        &self.transport
+        &self.session.transport
     }
 
     pub fn live(&self) -> &cadence_core::live::Performance {
-        &self.live
+        &self.session.perf
     }
 
     pub fn live_mut(&mut self) -> &mut cadence_core::live::Performance {
-        &mut self.live
+        &mut self.session.perf
     }
 
     pub fn from_here(&self) -> bool {
@@ -848,43 +829,43 @@ impl App {
     }
 
     pub fn devices(&self) -> &AudioDevicesState {
-        &self.devices
+        &self.capture.devices
     }
 
     pub fn devices_mut(&mut self) -> &mut AudioDevicesState {
-        &mut self.devices
+        &mut self.capture.devices
     }
 
     pub fn recording(&self) -> &RecordingState {
-        &self.recording
+        &self.capture.recording
     }
 
     pub fn recording_mut(&mut self) -> &mut RecordingState {
-        &mut self.recording
+        &mut self.capture.recording
     }
 
     pub fn midi(&self) -> &MidiState {
-        &self.midi
+        &self.capture.midi
     }
 
     pub fn midi_mut(&mut self) -> &mut MidiState {
-        &mut self.midi
+        &mut self.capture.midi
     }
 
     pub fn set_midi_in_port(&mut self, port: Option<String>) {
-        self.midi.port = port;
+        self.capture.midi.port = port;
     }
 
     pub fn set_midi_out_port(&mut self, port: Option<String>) {
-        self.midi.out_port = port;
+        self.capture.midi.out_port = port;
     }
 
     pub fn takes(&self) -> &TakeSession {
-        &self.takes
+        &self.session.takes
     }
 
     pub fn takes_mut(&mut self) -> &mut TakeSession {
-        &mut self.takes
+        &mut self.session.takes
     }
 
     pub fn assets(&self) -> &AssetCatalogs {
@@ -1058,23 +1039,27 @@ impl App {
     /// Configure a directory for streaming auto-recorded session take journals.
     /// When unset (default for pure/headless runs), takes record in memory only.
     pub fn set_session_takes_dir(&mut self, dir: PathBuf) {
-        self.takes.session_dir = Some(dir);
+        self.session.takes.session_dir = Some(dir);
     }
     /// Snapshot of the currently rolling take, or the most recently sealed take.
     pub fn current_take(&self) -> Option<cadence_core::take::Take> {
-        if let Some(journal) = &self.takes.active {
-            Some(journal.snapshot(self.live.next_step))
+        if let Some(journal) = &self.session.takes.active {
+            Some(journal.snapshot(self.session.perf.next_step))
         } else {
-            self.takes.last.clone()
+            self.session.takes.last.clone()
         }
     }
     /// Disk path of the currently open session take journal, if disk-backed.
     pub fn active_take_path(&self) -> Option<&Path> {
-        self.takes.active.as_ref().and_then(|t| t.path.as_deref())
+        self.session
+            .takes
+            .active
+            .as_ref()
+            .and_then(|t| t.path.as_deref())
     }
     /// Disk path of the most recently sealed session take journal, if disk-backed.
     pub fn last_sealed_take_path(&self) -> Option<&Path> {
-        self.takes.last_sealed_path.as_deref()
+        self.session.takes.last_sealed_path.as_deref()
     }
     /// Read-only access to the injected [`HostIo`] implementation.
     pub fn host_io(&self) -> &dyn HostIo {
@@ -1120,23 +1105,23 @@ impl App {
     }
     /// The compiled ring score currently heard by the audio engine.
     pub fn audio_project(&self) -> &ScoreWindow {
-        &self.audio_score
+        self.session.audio_score()
     }
     /// The compiled ring window (score + provenance + required instruments).
     pub fn audio_compiled(&self) -> &ScoreWindow {
-        &self.audio_score
+        self.session.audio_score()
     }
     pub fn audition(&self) -> Option<Audition> {
-        self.live.audition
+        self.session.perf.audition
     }
     pub fn is_auditioning(&self) -> bool {
-        self.live.audition.is_some()
+        self.session.perf.audition.is_some()
     }
     pub fn has_preview_audition(&self) -> bool {
-        self.preview_audition.is_some()
+        self.session.preview_audition().is_some()
     }
     pub fn is_any_auditioning(&self) -> bool {
-        self.live.audition.is_some() || self.preview_audition.is_some()
+        self.session.has_any_audition()
     }
     pub fn has_pending_or_active_audition(&self) -> bool {
         self.is_any_auditioning()
@@ -1146,10 +1131,10 @@ impl App {
                 .is_some_and(|b| b.audition_when_ready)
     }
     pub fn is_solo_auditioning(&self) -> bool {
-        self.live.audition.is_some_and(|a| a.solo)
+        self.session.perf.audition.is_some_and(|a| a.solo)
     }
     pub fn audition_node(&self) -> Option<Id> {
-        self.live.audition.map(|a| a.node)
+        self.session.perf.audition.map(|a| a.node)
     }
     pub fn scope_rack(&self) -> Option<Id> {
         self.detail_voice_rack_id()
@@ -1159,7 +1144,7 @@ impl App {
                     .then(|| self.focused_sample_target().map(|(id, _, _)| id))
                     .flatten()
             })
-            .or_else(|| self.live.audition.map(|a| a.rack))
+            .or_else(|| self.session.perf.audition.map(|a| a.rack))
             .or_else(|| self.preview_audition_rack())
             .or_else(|| self.selected_voice_rack_id())
     }
@@ -1491,7 +1476,7 @@ impl App {
             ConfirmAction::SwitchMidiProfile(target_id) => {
                 let target_name = cadence_core::midi_map::MidiProfile::by_id(target_id).name;
                 let detail = match (
-                    self.midi.custom_profile.as_ref(),
+                    self.capture.midi.custom_profile.as_ref(),
                     self.config.midi_mappings.len(),
                 ) {
                     (Some(custom), 0) => format!(
@@ -1842,7 +1827,7 @@ impl App {
         let bank = catalog.compiled_bank();
         self.assets.filter_grooves = catalog;
         self.doc.set_filter_grooves_bank(Arc::clone(&bank));
-        self.audio_score.mixer.filter_grooves = bank;
+        self.session.set_filter_grooves(bank);
     }
     pub(crate) fn filter_groove_search_roots(&self) -> Vec<PathBuf> {
         filter_groove_roots_for(self.doc.asset_base(), self.assets.presets.roots())
@@ -1976,7 +1961,7 @@ impl App {
     pub fn apply_config(&mut self, cfg: cadence_core::config::UserConfig) {
         use cadence_core::follow::FollowMode;
         self.config = cfg.clone();
-        self.midi.custom_profile = cfg
+        self.capture.midi.custom_profile = cfg
             .midi_profile_path
             .as_deref()
             .and_then(|path| self.io.load_midi_profile(path).ok());
@@ -1986,7 +1971,8 @@ impl App {
             self.reload_presets();
         }
         let prev_status = self.status.clone();
-        self.follow
+        self.session
+            .follow
             .set_enabled(cfg.default_follow == FollowMode::Active);
         let _ = self.set_take_armed(cfg.auto_record_takes);
         if cfg.default_preset != 1 {
@@ -2233,7 +2219,7 @@ impl App {
                     FollowMode::Active | FollowMode::Suspended => FollowMode::Off,
                 };
                 self.config.default_follow = next;
-                self.follow.set_enabled(next == FollowMode::Active);
+                self.session.follow.set_enabled(next == FollowMode::Active);
                 self.status = format!("Default follow: {}", next.label());
             }
             SettingsCoreRow::AutoRecord => {
@@ -2246,7 +2232,7 @@ impl App {
                     } else {
                         "off"
                     },
-                    if self.takes.armed {
+                    if self.session.takes.armed {
                         "armed"
                     } else {
                         "disarmed"
@@ -2352,7 +2338,8 @@ impl App {
             }
             SettingsCoreRow::Follow => {
                 self.config.default_follow = def.default_follow;
-                self.follow
+                self.session
+                    .follow
                     .set_enabled(def.default_follow == FollowMode::Active);
                 self.status = format!("Reset Default follow → {}", def.default_follow.label());
             }

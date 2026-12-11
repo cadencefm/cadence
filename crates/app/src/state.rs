@@ -93,9 +93,24 @@ pub(crate) enum ActiveOverlay {
 #[derive(Default)]
 pub(crate) struct OverlayStack {
     stack: Vec<ActiveOverlay>,
+    pending_confirm: Option<ConfirmAction>,
 }
 
 impl OverlayStack {
+    #[inline]
+    pub(crate) fn set_pending_confirm(&mut self, action: ConfirmAction) {
+        self.pending_confirm = Some(action);
+    }
+
+    #[inline]
+    pub(crate) fn take_pending_confirm(&mut self) -> Option<ConfirmAction> {
+        self.pending_confirm.take()
+    }
+
+    #[inline]
+    pub(crate) fn clear_pending_confirm(&mut self) {
+        self.pending_confirm = None;
+    }
     #[inline]
     pub(crate) fn is_empty(&self) -> bool {
         self.stack.is_empty()

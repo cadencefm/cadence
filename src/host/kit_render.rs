@@ -369,7 +369,7 @@ pub fn render_kit(opts: &KitRenderOptions<'_>) -> Result<KitRenderSummary> {
         let mut library = if opts.sample_roots_only {
             SampleLibrary::from_roots_only(opts.extra_sample_dirs, Some(opts.source_project))
         } else {
-            SampleLibrary::discover_with_config(
+            cadence_formats::samples::discover_samples_with_config(
                 opts.extra_sample_dirs,
                 Some(opts.source_project),
                 &cadence_formats::config::load_user_config_default(),

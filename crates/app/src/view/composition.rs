@@ -400,7 +400,8 @@ fn sounding_lanes(
         .iter()
         .filter_map(|lane| {
             let (node, context, owner) = app
-                .live
+                .session
+                .perf
                 .lane_state(lane.id)
                 .map(|state| (state.entry.node, ContextMode::Follow, None))
                 .or_else(|| {
@@ -430,7 +431,10 @@ fn lane_harmony_sources(project: &Project, sheets: &Sheets<'_>, lane: &Lane) -> 
             continue;
         };
         any_audible_placement = true;
-        if !(project.inheritance(placement.node).harmony
+        let owner =
+            project.conductor_owner(u64::from(played.from), placement.context, played.instance);
+        let scope = project.override_scope_for(owner);
+        if !(project.inheritance_in(placement.node, scope).harmony
             && project.plays_degree_notes(placement.node))
         {
             continue;
@@ -878,7 +882,7 @@ impl App {
         // What is sounding at the playhead, traced back through every active input (walking
         // through inline unnamed chains and respecting bypassed transforms and ContextMode).
         let mut sounding: HashSet<CompositionTarget> = HashSet::new();
-        if self.live.playing {
+        if self.session.perf.playing {
             let heard = self.song_step_heard();
             for (lane_id, rack_id, node_id, context, owner) in sounding_lanes(self, &sheets, heard)
             {
@@ -886,8 +890,11 @@ impl App {
                 sounding.insert(CompositionTarget::Rack(rack_id));
 
                 let mut pending = vec![node_id];
-                if project.inheritance(node_id).harmony && project.plays_degree_notes(node_id) {
-                    let conductor_owner = project.conductor_owner(heard, context, owner);
+                let conductor_owner = project.conductor_owner(heard, context, owner);
+                let scope = project.override_scope_for(conductor_owner);
+                if project.inheritance_in(node_id, scope).harmony
+                    && project.plays_degree_notes(node_id)
+                {
                     if let Some((harmony, _)) = project.harmony_for(heard, conductor_owner) {
                         pending.push(harmony);
                     }
@@ -1054,7 +1061,7 @@ impl App {
                         false,
                     );
                 };
-                let live = self.live.lane_state(id).is_some();
+                let live = self.session.perf.lane_state(id).is_some();
                 let badge = if self.flags().lane_muted(id) {
                     "MUTED"
                 } else if live {

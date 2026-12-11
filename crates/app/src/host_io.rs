@@ -781,17 +781,71 @@ impl HostIo for MemoryHostIo {
 
     fn discover_samples(
         &self,
-        _extra_dirs: &[PathBuf],
+        extra_dirs: &[PathBuf],
         project_path: Option<&Path>,
-        _config: &UserConfig,
+        config: &UserConfig,
     ) -> SampleLibrary {
-        let fs = self.state.read().expect("MemoryHostIo lock");
-        let project_dir = project_path
-            .and_then(|p| p.parent())
-            .filter(|p| !p.as_os_str().is_empty())
-            .map(|p| normalize_path(&fs.cwd, p))
-            .unwrap_or_else(|| fs.cwd.clone());
-        SampleLibrary::empty_virtual(project_dir)
+        let (project_dir, roots) = {
+            let fs = self.state.read().expect("MemoryHostIo lock");
+            let project_dir = project_path
+                .and_then(|p| p.parent())
+                .filter(|p| !p.as_os_str().is_empty())
+                .map(|p| normalize_path(&fs.cwd, p))
+                .unwrap_or_else(|| fs.cwd.clone());
+            let mut roots: Vec<(Option<String>, PathBuf)> = Vec::new();
+            let mut push_if_dir = |prefix: Option<&str>, candidate: PathBuf| {
+                let norm = normalize_path(&fs.cwd, &candidate);
+                if fs.dirs.contains(&norm) && !roots.iter().any(|(_, existing)| existing == &norm) {
+                    roots.push((prefix.map(str::to_string), norm));
+                }
+            };
+            push_if_dir(None, project_dir.join("samples"));
+            for dir in extra_dirs {
+                push_if_dir(None, dir.clone());
+            }
+            for raw_dir in &config.sample_dirs {
+                let trimmed = raw_dir.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let expanded = if let Some(rest) = trimmed
+                    .strip_prefix("~/")
+                    .or_else(|| trimmed.strip_prefix("~\\"))
+                {
+                    fs.home_dir
+                        .as_ref()
+                        .map(|h| h.join(rest))
+                        .unwrap_or_else(|| PathBuf::from(trimmed))
+                } else if trimmed == "~" {
+                    fs.home_dir
+                        .clone()
+                        .unwrap_or_else(|| PathBuf::from(trimmed))
+                } else {
+                    PathBuf::from(trimmed)
+                };
+                push_if_dir(None, expanded);
+            }
+            push_if_dir(None, fs.cwd.join("samples"));
+            push_if_dir(Some("factory-samples"), fs.cwd.join("factory-samples"));
+            if let Some(home) = &fs.home_dir {
+                push_if_dir(None, home.join("Music").join("Samples"));
+                push_if_dir(None, home.join("Samples"));
+            }
+            (project_dir, roots)
+        };
+        SampleLibrary::from_virtual_roots_with(
+            roots,
+            project_dir,
+            true,
+            |p| self.canonicalize(p).unwrap_or_else(|_| p.to_path_buf()),
+            |dir| {
+                Ok(self
+                    .read_dir(dir)?
+                    .into_iter()
+                    .map(|e| (e.path, e.is_dir))
+                    .collect())
+            },
+        )
     }
 
     fn load_filter_grooves(&self, roots: &[PathBuf]) -> FilterGrooveCatalog {
@@ -1016,5 +1070,34 @@ fn insert_ancestors(dirs: &mut BTreeSet<PathBuf>, dir: &Path) {
         if !anc.as_os_str().is_empty() {
             dirs.insert(anc.to_path_buf());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn memory_host_io_discover_samples_scans_virtual_dirs_via_rescan_with() {
+        let io = MemoryHostIo::new("/virtual/work");
+        io.insert_file("/virtual/work/samples/kick.wav", b"RIFF");
+        io.insert_file("/virtual/extra/snare.wav", b"RIFF");
+        io.insert_file("/virtual/cfg/hat.flac", b"fLaC");
+        io.insert_file("/virtual/work/samples/notes.txt", b"ignore");
+
+        let cfg = UserConfig {
+            sample_dirs: vec!["/virtual/cfg".into()],
+            ..UserConfig::default()
+        };
+        let lib = io.discover_samples(
+            &[PathBuf::from("/virtual/extra")],
+            Some(Path::new("/virtual/work/project.json")),
+            &cfg,
+        );
+        let names: Vec<&str> = lib
+            .visible_entries()
+            .map(|(_, e)| e.name.as_str())
+            .collect();
+        assert_eq!(names, vec!["hat", "kick", "snare"]);
     }
 }

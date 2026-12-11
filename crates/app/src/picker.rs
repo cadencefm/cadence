@@ -1414,14 +1414,14 @@ impl App {
     pub(crate) fn open_midi_port_picker(&mut self, is_input: bool) -> Result<Outcome> {
         let (available, connected, title) = if is_input {
             (
-                self.midi.in_ports.clone(),
-                self.midi.port.clone(),
+                self.capture.midi.in_ports.clone(),
+                self.capture.midi.port.clone(),
                 "MIDI INPUT PORT",
             )
         } else {
             (
-                self.midi.out_ports.clone(),
-                self.midi.out_port.clone(),
+                self.capture.midi.out_ports.clone(),
+                self.capture.midi.out_port.clone(),
                 "MIDI OUTPUT PORT",
             )
         };
@@ -1491,7 +1491,7 @@ impl App {
             "Save Active Profile (.midi.json)…".into(),
             "Export active profile and user MIDI Learn mappings via File Hub".into(),
         ));
-        let current = if self.midi.custom_profile.is_some() {
+        let current = if self.capture.midi.custom_profile.is_some() {
             None
         } else {
             MidiProfile::BUILTIN_IDS
@@ -1827,12 +1827,12 @@ impl App {
     pub(crate) fn open_audio_output_picker(&mut self) -> Result<Outcome> {
         let mut devices: Vec<Option<String>> = vec![None];
         let mut items: Vec<(Id, String, String)> = Vec::new();
-        let detail = match &self.devices.inventory.active_output {
+        let detail = match &self.capture.devices.inventory.active_output {
             Some(active) => format!("Follow OS default output (active: {active})"),
             None => "Follow OS default audio output device".into(),
         };
         items.push((0, "System Default".into(), detail));
-        for dev in &self.devices.inventory.outputs {
+        for dev in &self.capture.devices.inventory.outputs {
             let idx = devices.len() as Id;
             let mut tags = vec![format!("{} ch", dev.channels)];
             if dev.default_sample_rate > 0 {
@@ -1841,7 +1841,7 @@ impl App {
             if dev.is_default {
                 tags.push("OS Default".into());
             }
-            if self.devices.inventory.active_output.as_deref() == Some(dev.name.as_str()) {
+            if self.capture.devices.inventory.active_output.as_deref() == Some(dev.name.as_str()) {
                 tags.push("Active".into());
             }
             devices.push(Some(dev.name.clone()));
@@ -1873,7 +1873,7 @@ impl App {
             "None".into(),
             "Disable audio input (no OS microphone stream opened)".into(),
         )];
-        for dev in &self.devices.inventory.inputs {
+        for dev in &self.capture.devices.inventory.inputs {
             let idx = devices.len() as Id;
             let mut tags = vec![format!("{} ch", dev.channels)];
             if dev.default_sample_rate > 0 {
@@ -1905,7 +1905,7 @@ impl App {
 
     pub(crate) fn open_audio_sample_rate_picker(&mut self) -> Result<Outcome> {
         let mut rates: Vec<Option<u32>> = vec![None];
-        let active_sr = self.devices.inventory.active_sample_rate;
+        let active_sr = self.capture.devices.inventory.active_sample_rate;
         let auto_detail = if active_sr > 0 {
             format!(
                 "Use hardware device default (active: {})",

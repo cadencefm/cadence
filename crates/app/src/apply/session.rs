@@ -108,7 +108,7 @@ impl App {
             samples_changed: base_changed || bindings_changed,
             ..Outcome::default()
         };
-        if let Some(pending) = self.pending_confirm_action.take() {
+        if let Some(pending) = self.overlays.take_pending_confirm() {
             self.overlays.take_file_hub();
             let next = self.execute_confirmed_action(pending)?;
             out.merge(next);

@@ -677,6 +677,30 @@ pub enum MixerParamTarget {
     },
 }
 
+impl From<MixerParamTarget> for crate::params::ParamRef {
+    #[inline]
+    fn from(target: MixerParamTarget) -> Self {
+        match target {
+            MixerParamTarget::Out { rack, param } => Self::Out { rack, param },
+            MixerParamTarget::Send { rack, target } => Self::Send { rack, target },
+            MixerParamTarget::Device { device_id, param } => Self::Effect {
+                device: device_id,
+                param,
+            },
+            MixerParamTarget::RackMod {
+                rack,
+                modulator,
+                param,
+            } => Self::RackMod {
+                rack,
+                modulator,
+                param,
+            },
+            MixerParamTarget::RackModLink { rack, link } => Self::RackModLink { rack, link },
+        }
+    }
+}
+
 impl MixerParamTarget {
     pub fn label(self) -> String {
         match self {
@@ -693,43 +717,12 @@ impl MixerParamTarget {
     }
 
     pub fn format_normalized(self, value: f32) -> String {
-        self.format_normalized_inner(value, |param, v| param.format_normalized(v))
+        self.format_normalized_with(value, &FilterGrooveCatalog::empty())
     }
 
     pub fn format_normalized_with(self, value: f32, grooves: &FilterGrooveCatalog) -> String {
-        self.format_normalized_inner(value, |param, v| param.format_normalized_with(v, grooves))
-    }
-
-    fn format_normalized_inner(
-        self,
-        value: f32,
-        format_device: impl FnOnce(EffectParam, f32) -> String,
-    ) -> String {
-        let sanitized = if value.is_finite() {
-            value.clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        match self {
-            Self::Out {
-                param: OutParam::Gain,
-                ..
-            } => crate::dsp::format_gain_db(OutParam::Gain.denormalize(sanitized)),
-            Self::Out {
-                param: OutParam::Pan,
-                ..
-            } => crate::params::format_pan(OutParam::Pan.denormalize(sanitized)),
-            Self::Device { param, .. } => format_device(param, sanitized),
-            Self::Send { .. } => format!("{:.0}%", sanitized * 100.0),
-            Self::RackMod { param, .. } => {
-                let native = param.denormalize_with_frames(sanitized, 0).unwrap_or(0.0);
-                param.format_native(native, 0)
-            }
-            Self::RackModLink { .. } => {
-                let amt = RackModLink::denormalize_amount(sanitized);
-                format!("{:+.0}%", amt * 100.0)
-            }
-        }
+        crate::params::ParamSpec::from_address(crate::params::ParamRef::from(self), None, None)
+            .format_normalized(value, 0, grooves)
     }
 }
 

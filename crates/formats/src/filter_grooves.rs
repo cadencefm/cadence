@@ -7,7 +7,6 @@ use cadence_core::config::UserConfig;
 use cadence_core::filter_patterns::{
     FilterEnvPreset, FilterGrooveCatalog, MAX_FILTER_GROOVES_BYTES,
 };
-use cadence_core::presets::PresetCatalog;
 use cadence_core::store;
 use std::path::{Path, PathBuf};
 
@@ -89,6 +88,6 @@ pub fn discover_filter_grooves(
     project_path: Option<&Path>,
     config: &UserConfig,
 ) -> FilterGrooveCatalog {
-    let roots = PresetCatalog::default_roots(&[], project_path, config);
+    let roots = crate::presets::default_preset_roots(&[], project_path, config);
     load_filter_grooves_from_roots(&roots)
 }

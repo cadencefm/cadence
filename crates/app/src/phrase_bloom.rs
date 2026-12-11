@@ -1289,7 +1289,7 @@ impl App {
                 .unwrap_or(0),
         };
 
-        let live_vals = self.live.live_values();
+        let live_vals = self.session.perf.live_values();
         let mut ghosts = Vec::new();
         let mut sounding = Vec::new();
 

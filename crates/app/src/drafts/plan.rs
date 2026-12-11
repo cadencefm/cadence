@@ -16,7 +16,7 @@ use cadence_core::macros::MAX_PROJECT_MACROS;
 use cadence_core::material::{
     ConductorSlots, Id, Launchable, NodeType, PhaseMode, Project, SectionInstance, ValueUnit,
     VoiceSlots, MAX_GLOBAL_MODULATIONS, MAX_LANES, MAX_LITERAL_STEPS, MAX_NODES, MAX_PLACEMENTS,
-    MAX_SECTIONS, SWING_AMOUNT,
+    MAX_SECTIONS,
 };
 use cadence_core::mixer::{
     RackRef, RackRole, MAX_BUS_RACKS, MAX_CHAIN_EFFECTS, MAX_DUCKS, MAX_EFFECT_DEVICES,
@@ -1093,10 +1093,9 @@ impl WorkflowPlan {
                     cadence_core::domain::Bpm::new(tempo).context("Section tempo out of bounds")?;
                 }
                 if let Some(feel) = conductor.feel {
-                    ensure!(
-                        feel.is_finite() && SWING_AMOUNT.contains(&feel),
-                        "Section feel must be 0%..45%"
-                    );
+                    cadence_core::params::ConductorSlotParam::Feel
+                        .validate_native(feel)
+                        .context("Section feel must be 0%..45%")?;
                 }
             }
             Self::BusRack { name, role, output } => {

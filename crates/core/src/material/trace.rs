@@ -10,12 +10,14 @@
 use super::compile::{placement_step_source, push_sounding_notes, SoundingNote};
 use super::eval::{reverse_step_i64, timescale_step_i64, EvalMemo};
 use super::{
-    EvalContext, Id, InstanceAt, NodeBody, NodeOverrideScope, NodeType, NodeValue, PlayedKind,
-    Project, Sheet, Sheets, TransformOp, MAX_DEPTH,
+    EvalContext, Id, InstanceAt, Node, NodeBody, NodeOverrideScope, NodeType, NodeValue,
+    PlayedKind, Project, Sheet, Sheets, TransformOp, MAX_DEPTH, MAX_LINKS, MAX_NODES,
 };
+use crate::arrangement_view::SourcePoint;
 use crate::evaluate::EvaluatedEvent;
 use crate::params::{NodeParam, ParamRef};
 use anyhow::{ensure, Context, Result};
+use std::collections::HashSet;
 
 /// One evaluated side input sampled by a transform stage during [`Project::trace_node_chain`].
 #[derive(Clone, Debug, PartialEq)]
@@ -298,6 +300,213 @@ impl Project {
             }
         }
     }
+}
+
+/// Resolved immediate child inputs and mapped clocks for a single stage in the material DAG.
+/// Shared by both [`Project::trace_node_chain`] and [`Project::trace_source_tree`] so temporal
+/// step-mapping (`Shift`, `Reverse`, `TimeScale`, `Every`, `Concat`, `Bypass`) lives once.
+struct StageChildren {
+    bypassed: bool,
+    /// Primary upstream step followed by [`Project::trace_node_chain`].
+    chain_next: Option<(Id, i64)>,
+    /// Side inputs sampled by this stage `(role_static, authored_side_id, stage_time)`.
+    chain_sides: Vec<(&'static str, Id, i64)>,
+    /// Full set of child branches traced by [`Project::trace_source_tree`] `(authored_id, role, stage_time)`.
+    tree_children: Vec<(Id, String, i64)>,
+}
+
+impl Project {
+    fn resolve_stage_children_memoized(
+        &self,
+        ctx: &EvalContext<'_>,
+        effective_node: Id,
+        node: &Node,
+        stage_time: i64,
+        memo: &mut EvalMemo,
+    ) -> Result<StageChildren> {
+        match &node.body {
+            NodeBody::Notes { .. }
+            | NodeBody::Rhythm { .. }
+            | NodeBody::Values { .. }
+            | NodeBody::SeededValues { .. }
+            | NodeBody::Euclidean { .. } => Ok(StageChildren {
+                bypassed: false,
+                chain_next: None,
+                chain_sides: Vec::new(),
+                tree_children: Vec::new(),
+            }),
+            NodeBody::Variation { base, .. } => Ok(StageChildren {
+                bypassed: false,
+                chain_next: Some((*base, stage_time)),
+                chain_sides: Vec::new(),
+                tree_children: vec![(*base, "Base".into(), stage_time)],
+            }),
+            NodeBody::Apply {
+                op,
+                bypassed,
+                main,
+                side,
+            } => {
+                let roles = node.body.source_roles();
+                let role_for_side =
+                    |idx: usize| roles.get(1 + idx).map_or("Side", |(_, role)| *role);
+                if *bypassed && op.can_bypass() {
+                    let chain_sides = side
+                        .iter()
+                        .enumerate()
+                        .map(|(idx, &s)| (role_for_side(idx), s, stage_time))
+                        .collect();
+                    return Ok(StageChildren {
+                        bypassed: true,
+                        chain_next: Some((*main, stage_time)),
+                        chain_sides,
+                        tree_children: vec![(*main, "Bypassed".into(), stage_time)],
+                    });
+                }
+                match op {
+                    TransformOp::Shift { steps } => {
+                        let shift = self
+                            .effective_node_param(
+                                ctx,
+                                effective_node,
+                                NodeParam::ShiftSteps,
+                                *steps as f32,
+                            )
+                            .round() as i32;
+                        let up_time = stage_time - i64::from(shift);
+                        Ok(StageChildren {
+                            bypassed: false,
+                            chain_next: Some((*main, up_time)),
+                            chain_sides: Vec::new(),
+                            tree_children: vec![(*main, "Shifted".into(), up_time)],
+                        })
+                    }
+                    TransformOp::Reverse => {
+                        let period = self.cached_node_period(ctx.override_scope, *main, memo)?;
+                        let up_time = reverse_step_i64(stage_time, period);
+                        Ok(StageChildren {
+                            bypassed: false,
+                            chain_next: Some((*main, up_time)),
+                            chain_sides: Vec::new(),
+                            tree_children: vec![(*main, "Reversed".into(), up_time)],
+                        })
+                    }
+                    TransformOp::TimeScale { num, den } => {
+                        let up_time = timescale_step_i64(stage_time, *num, *den);
+                        Ok(StageChildren {
+                            bypassed: false,
+                            chain_next: Some((*main, up_time)),
+                            chain_sides: Vec::new(),
+                            tree_children: vec![(*main, "Time-scaled".into(), up_time)],
+                        })
+                    }
+                    TransformOp::Every { interval } => {
+                        let alt = *side
+                            .first()
+                            .context("Every transform requires an alternative side node")?;
+                        let chosen = self.resolve_every_target_memoized(
+                            ctx.override_scope,
+                            *interval,
+                            *main,
+                            alt,
+                            stage_time,
+                            memo,
+                        )?;
+                        let chain_sides = vec![(role_for_side(0), alt, stage_time)];
+                        let tree_children = roles
+                            .into_iter()
+                            .map(|(child, role)| (child, role.into(), stage_time))
+                            .collect();
+                        Ok(StageChildren {
+                            bypassed: false,
+                            chain_next: Some((chosen, stage_time)),
+                            chain_sides,
+                            tree_children,
+                        })
+                    }
+                    TransformOp::Concat => {
+                        let (chosen, rem) = self.resolve_concat_step_memoized(
+                            ctx.override_scope,
+                            *main,
+                            side,
+                            stage_time,
+                            memo,
+                        )?;
+                        let child_times = self.concat_child_times_in(
+                            ctx.override_scope,
+                            *main,
+                            side,
+                            stage_time,
+                        )?;
+                        let chain_sides = side
+                            .iter()
+                            .enumerate()
+                            .map(|(idx, &s)| {
+                                let s_time =
+                                    child_times.get(1 + idx).map_or(stage_time, |(_, t)| *t);
+                                (role_for_side(idx), s, s_time)
+                            })
+                            .collect();
+                        let tree_children = child_times
+                            .into_iter()
+                            .map(|(child, child_time)| (child, "Concat".into(), child_time))
+                            .collect();
+                        Ok(StageChildren {
+                            bypassed: false,
+                            chain_next: Some((chosen, rem)),
+                            chain_sides,
+                            tree_children,
+                        })
+                    }
+                    TransformOp::Control { target } => {
+                        let mut tree_children = vec![(*main, "Notes".into(), stage_time)];
+                        if let Some(&ctrl) = side.first() {
+                            tree_children.push((ctrl, format!("Control {target}"), stage_time));
+                        }
+                        let chain_sides = side
+                            .iter()
+                            .enumerate()
+                            .map(|(idx, &s)| (role_for_side(idx), s, stage_time))
+                            .collect();
+                        Ok(StageChildren {
+                            bypassed: false,
+                            chain_next: Some((*main, stage_time)),
+                            chain_sides,
+                            tree_children,
+                        })
+                    }
+                    TransformOp::Follow
+                    | TransformOp::Mask
+                    | TransformOp::Transpose { .. }
+                    | TransformOp::Velocity { .. }
+                    | TransformOp::Shape
+                    | TransformOp::NotesFromValues { .. }
+                    | TransformOp::Swing { .. }
+                    | TransformOp::Ratchet { .. }
+                    | TransformOp::Chance { .. }
+                    | TransformOp::Arp { .. }
+                    | TransformOp::RangeFold { .. }
+                    | TransformOp::Stack => {
+                        let chain_sides = side
+                            .iter()
+                            .enumerate()
+                            .map(|(idx, &s)| (role_for_side(idx), s, stage_time))
+                            .collect();
+                        let tree_children = roles
+                            .into_iter()
+                            .map(|(child, role)| (child, role.into(), stage_time))
+                            .collect();
+                        Ok(StageChildren {
+                            bypassed: false,
+                            chain_next: Some((*main, stage_time)),
+                            chain_sides,
+                            tree_children,
+                        })
+                    }
+                }
+            }
+        }
+    }
 
     /// Trace every active stage along the primary chain ending at `root_node` at `time` in `ctx`,
     /// returning stages ordered from root source to `root_node`.
@@ -326,20 +535,32 @@ impl Project {
                 .with_context(|| format!("Missing node {effective_node}"))?;
             let node_type = self.cached_node_type(ctx.override_scope, effective_node, &mut memo)?;
             let output = self.evaluate_memoized(ctx, effective_node, stage_time, 0, &mut memo)?;
+            let children = self.resolve_stage_children_memoized(
+                ctx,
+                effective_node,
+                node,
+                stage_time,
+                &mut memo,
+            )?;
 
-            let trace_side = |input_index: usize,
-                              role: &'static str,
-                              authored_side: Id,
-                              side_time: i64,
-                              memo: &mut EvalMemo|
-             -> Result<SideInputTrace> {
+            let input = match children.chain_next {
+                Some((up_node, up_time)) => {
+                    Some(self.evaluate_memoized(ctx, up_node, up_time, 1, &mut memo)?)
+                }
+                None => None,
+            };
+
+            let mut side_inputs = Vec::with_capacity(children.chain_sides.len());
+            for (input_index, (role, authored_side, side_time)) in
+                children.chain_sides.into_iter().enumerate()
+            {
                 let (effective_side, side_scope) =
                     self.resolve_node_override(ctx.override_scope, authored_side);
                 let side_name = self
                     .node(effective_side)
                     .map_or_else(|| format!("Node {effective_side}"), |n| n.display_name());
-                let value = self.evaluate_memoized(ctx, effective_side, side_time, 1, memo)?;
-                Ok(SideInputTrace {
+                let value = self.evaluate_memoized(ctx, effective_side, side_time, 1, &mut memo)?;
+                side_inputs.push(SideInputTrace {
                     input_index,
                     role,
                     authored_node: authored_side,
@@ -348,154 +569,8 @@ impl Project {
                     node_name: side_name,
                     stage_time: side_time,
                     value,
-                })
-            };
-
-            let (bypassed, input, side_inputs, next) = match &node.body {
-                NodeBody::Notes { .. }
-                | NodeBody::Rhythm { .. }
-                | NodeBody::Values { .. }
-                | NodeBody::SeededValues { .. }
-                | NodeBody::Euclidean { .. } => (false, None, Vec::new(), None),
-                NodeBody::Variation { base, .. } => {
-                    let inp = self.evaluate_memoized(ctx, *base, stage_time, 1, &mut memo)?;
-                    (false, Some(inp), Vec::new(), Some((*base, stage_time)))
-                }
-                NodeBody::Apply {
-                    op,
-                    bypassed,
-                    main,
-                    side,
-                } => {
-                    let roles = node.body.source_roles();
-                    let role_for_side =
-                        |idx: usize| roles.get(1 + idx).map_or("Side", |(_, role)| *role);
-                    if *bypassed && op.can_bypass() {
-                        let inp = self.evaluate_memoized(ctx, *main, stage_time, 1, &mut memo)?;
-                        let mut traced_sides = Vec::with_capacity(side.len());
-                        for (idx, &s) in side.iter().enumerate() {
-                            traced_sides.push(trace_side(
-                                idx,
-                                role_for_side(idx),
-                                s,
-                                stage_time,
-                                &mut memo,
-                            )?);
-                        }
-                        (true, Some(inp), traced_sides, Some((*main, stage_time)))
-                    } else {
-                        match op {
-                            TransformOp::Shift { steps } => {
-                                let shift = self
-                                    .effective_node_param(
-                                        ctx,
-                                        effective_node,
-                                        NodeParam::ShiftSteps,
-                                        *steps as f32,
-                                    )
-                                    .round() as i32;
-                                let up_time = stage_time - i64::from(shift);
-                                let inp =
-                                    self.evaluate_memoized(ctx, *main, up_time, 1, &mut memo)?;
-                                (false, Some(inp), Vec::new(), Some((*main, up_time)))
-                            }
-                            TransformOp::Reverse => {
-                                let period =
-                                    self.cached_node_period(ctx.override_scope, *main, &mut memo)?;
-                                let up_time = reverse_step_i64(stage_time, period);
-                                let inp =
-                                    self.evaluate_memoized(ctx, *main, up_time, 1, &mut memo)?;
-                                (false, Some(inp), Vec::new(), Some((*main, up_time)))
-                            }
-                            TransformOp::TimeScale { num, den } => {
-                                let up_time = timescale_step_i64(stage_time, *num, *den);
-                                let inp =
-                                    self.evaluate_memoized(ctx, *main, up_time, 1, &mut memo)?;
-                                (false, Some(inp), Vec::new(), Some((*main, up_time)))
-                            }
-                            TransformOp::Every { interval } => {
-                                let alt = *side
-                                    .first()
-                                    .context("Every transform requires an alternative side node")?;
-                                let chosen = self.resolve_every_target_memoized(
-                                    ctx.override_scope,
-                                    *interval,
-                                    *main,
-                                    alt,
-                                    stage_time,
-                                    &mut memo,
-                                )?;
-                                let inp =
-                                    self.evaluate_memoized(ctx, chosen, stage_time, 1, &mut memo)?;
-                                let traced_sides = vec![trace_side(
-                                    0,
-                                    role_for_side(0),
-                                    alt,
-                                    stage_time,
-                                    &mut memo,
-                                )?];
-                                (false, Some(inp), traced_sides, Some((chosen, stage_time)))
-                            }
-                            TransformOp::Concat => {
-                                let (chosen, rem) = self.resolve_concat_step_memoized(
-                                    ctx.override_scope,
-                                    *main,
-                                    side,
-                                    stage_time,
-                                    &mut memo,
-                                )?;
-                                let child_times = self.concat_child_times_in(
-                                    ctx.override_scope,
-                                    *main,
-                                    side,
-                                    stage_time,
-                                )?;
-                                let inp = self.evaluate_memoized(ctx, chosen, rem, 1, &mut memo)?;
-                                let mut traced_sides = Vec::with_capacity(side.len());
-                                for (idx, &s) in side.iter().enumerate() {
-                                    let s_time =
-                                        child_times.get(1 + idx).map_or(stage_time, |(_, t)| *t);
-                                    traced_sides.push(trace_side(
-                                        idx,
-                                        role_for_side(idx),
-                                        s,
-                                        s_time,
-                                        &mut memo,
-                                    )?);
-                                }
-                                (false, Some(inp), traced_sides, Some((chosen, rem)))
-                            }
-                            TransformOp::Follow
-                            | TransformOp::Mask
-                            | TransformOp::Transpose { .. }
-                            | TransformOp::Velocity { .. }
-                            | TransformOp::Shape
-                            | TransformOp::Control { .. }
-                            | TransformOp::NotesFromValues { .. }
-                            | TransformOp::Swing { .. }
-                            | TransformOp::Ratchet { .. }
-                            | TransformOp::Chance { .. }
-                            | TransformOp::Arp { .. }
-                            | TransformOp::RangeFold { .. }
-                            | TransformOp::Stack => {
-                                let inp =
-                                    self.evaluate_memoized(ctx, *main, stage_time, 1, &mut memo)?;
-                                let mut traced_sides = Vec::with_capacity(side.len());
-                                for (idx, &s) in side.iter().enumerate() {
-                                    traced_sides.push(trace_side(
-                                        idx,
-                                        role_for_side(idx),
-                                        s,
-                                        stage_time,
-                                        &mut memo,
-                                    )?);
-                                }
-                                (false, Some(inp), traced_sides, Some((*main, stage_time)))
-                            }
-                        }
-                    }
-                }
-            };
+                });
+            }
 
             stages.push(StageTrace {
                 authored_node,
@@ -504,17 +579,102 @@ impl Project {
                 node_name: node.display_name(),
                 summary: node.body.summary(),
                 node_type,
-                bypassed,
+                bypassed: children.bypassed,
                 stage_time,
                 input,
                 output,
                 side_inputs,
             });
-            current = next;
+            current = children.chain_next;
         }
 
         stages.reverse();
         Ok(stages)
+    }
+
+    /// Recursively trace the full retained source DAG behind `(root_node, time)` under `ctx`,
+    /// sharing exact temporal clock-mapping and `override_scope` resolution with
+    /// [`Project::trace_node_chain`].
+    pub(crate) fn trace_source_tree(
+        &self,
+        ctx: &EvalContext<'_>,
+        root_node: Id,
+        time: i64,
+        displaced: bool,
+    ) -> Result<Vec<SourcePoint>> {
+        let mut memo = EvalMemo::default();
+        let mut visited = HashSet::new();
+        let mut sources = Vec::new();
+        self.trace_source_tree_rec(
+            ctx,
+            root_node,
+            None,
+            "Material",
+            0,
+            time,
+            displaced,
+            &mut visited,
+            &mut memo,
+            &mut sources,
+        )?;
+        Ok(sources)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn trace_source_tree_rec(
+        &self,
+        ctx: &EvalContext<'_>,
+        authored_node: Id,
+        parent: Option<Id>,
+        role: &str,
+        depth: usize,
+        time: i64,
+        displaced: bool,
+        visited: &mut HashSet<Id>,
+        memo: &mut EvalMemo,
+        sources: &mut Vec<SourcePoint>,
+    ) -> Result<()> {
+        ensure!(depth < MAX_DEPTH, "Source trace exceeds dependency depth");
+        ensure!(
+            sources.len() < (MAX_NODES * 2 + 1) * (MAX_LINKS + 1),
+            "Source trace exceeds node budget"
+        );
+        let (node, _) = self.resolve_node_override(ctx.override_scope, authored_node);
+        let definition = self.node(node).context("Source node missing")?;
+        let period = self.editor_period(node)?;
+        let reference_only = !visited.insert(node);
+        let step = i128::from(time).rem_euclid(period as i128) as usize;
+        sources.push(SourcePoint {
+            node,
+            parent,
+            role: role.into(),
+            depth,
+            time,
+            step,
+            period,
+            value: self.evaluate_memoized(ctx, node, time, 0, memo)?,
+            displaced,
+            reference_only,
+        });
+        if reference_only {
+            return Ok(());
+        }
+        let children = self.resolve_stage_children_memoized(ctx, node, definition, time, memo)?;
+        for (child, child_role, child_time) in children.tree_children {
+            self.trace_source_tree_rec(
+                ctx,
+                child,
+                Some(node),
+                &child_role,
+                depth + 1,
+                child_time,
+                displaced,
+                visited,
+                memo,
+                sources,
+            )?;
+        }
+        Ok(())
     }
 }
 

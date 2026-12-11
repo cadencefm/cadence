@@ -207,9 +207,11 @@ impl HostIo for FormatsHostIo {
         config: &UserConfig,
     ) -> SampleLibrary {
         match &self.backend {
-            StorageBackend::Os => {
-                SampleLibrary::discover_with_config(extra_dirs, project_path, config)
-            }
+            StorageBackend::Os => cadence_formats::samples::discover_samples_with_config(
+                extra_dirs,
+                project_path,
+                config,
+            ),
             StorageBackend::Virtual(inner) => {
                 inner.discover_samples(extra_dirs, project_path, config)
             }

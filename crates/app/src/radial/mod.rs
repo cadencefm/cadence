@@ -12,7 +12,7 @@ use crate::layout::{DeckKind, TileId};
 use crate::{ArrangeView, ChainSite, SampleEditOp, StageChoice};
 use cadence_core::material::Id;
 use cadence_core::mixer::{EffectKindTag, RackRef};
-use cadence_core::params::{ParamRef, ValueMode};
+use cadence_core::params::{EntityRef, ParamRef, ValueMode};
 use cadence_core::rack::ModuleKindTag;
 
 /// Hard maximum capsule petals rendered on any single radial ring.
@@ -306,6 +306,13 @@ pub enum PatternQuickTransform {
 /// Executable semantic action attached to a [`RadialPetalKind::Action`] petal.
 #[derive(Clone, Debug, PartialEq)]
 pub enum RadialCommand {
+    // ── Shared Entity Verbs ──
+    RenameEntity(EntityRef),
+    DeleteEntity(EntityRef),
+    ToggleEntityBypass(EntityRef),
+    ToggleEntityMute(EntityRef),
+    ToggleEntitySolo(EntityRef),
+
     // ── Arrange Placement ──
     OpenArrangePlacement {
         lane_id: Id,
@@ -343,15 +350,9 @@ pub enum RadialCommand {
     BounceLane {
         lane_id: Id,
     },
-    DeletePlacement {
-        placement_id: Id,
-    },
 
     // ── Chain Stage ──
     OpenChainStage {
-        node_id: Id,
-    },
-    ToggleChainStageBypass {
         node_id: Id,
     },
     WrapChainStage {
@@ -370,25 +371,13 @@ pub enum RadialCommand {
     PlaceExistingOnLane {
         lane_id: Id,
     },
-    ToggleLaneMute {
-        lane_id: Id,
-    },
-    ToggleLaneSolo {
-        lane_id: Id,
-    },
     AuditionLane {
         lane_id: Id,
     },
     OpenRack {
         rack: RackRef,
     },
-    RenameLane {
-        lane_id: Id,
-    },
     ToggleFoldSharedLanes,
-    DeleteLane {
-        lane_id: Id,
-    },
 
     // ── Arrange Section ──
     EditSection {
@@ -396,9 +385,6 @@ pub enum RadialCommand {
     },
     DuplicateSection {
         instance_id: Id,
-    },
-    DeleteSection {
-        section_id: Id,
     },
 
     // ── Pattern ──
@@ -414,10 +400,6 @@ pub enum RadialCommand {
         node_id: Id,
         step: usize,
         mode: QuantizeMode,
-    },
-    /// Open lightweight single-line rename popover for a Material node.
-    RenameNode {
-        node_id: Id,
     },
     /// Open a Material node in the Pattern Lens from Bank / Material radial.
     OpenMaterialInPattern {
@@ -495,9 +477,6 @@ pub enum RadialCommand {
     InspectNode {
         node_id: Id,
     },
-    DeleteNode {
-        node_id: Id,
-    },
 
     // ── Rack Module / Cable / Zone ──
     RackAddModule {
@@ -510,39 +489,11 @@ pub enum RadialCommand {
         zone_id: u16,
         module_id: u16,
     },
-    RackRenameModule {
-        rack_id: Id,
-        zone_id: u16,
-        module_id: u16,
-    },
-    RackToggleModuleBypass {
-        rack_id: Id,
-        zone_id: u16,
-        module_id: u16,
-    },
-    RackToggleZoneMuted {
-        rack_id: Id,
-        zone_id: u16,
-    },
-    RackToggleZoneSolo {
-        rack_id: Id,
-        zone_id: u16,
-    },
     OpenPresetBrowser {
         rack_id: Id,
     },
     AuditionRack {
         rack_id: Id,
-    },
-    RackRemoveModule {
-        rack_id: Id,
-        zone_id: u16,
-        module_id: u16,
-    },
-    RackDisconnectCable {
-        rack_id: Id,
-        zone_id: u16,
-        cable_id: u16,
     },
     RackAddZone {
         rack_id: Id,
@@ -551,21 +502,11 @@ pub enum RadialCommand {
     RackOpenWaveform {
         rack_id: Id,
     },
-    RackDeleteZone {
-        rack_id: Id,
-        zone_id: u16,
-    },
     RouteRack {
-        rack_id: Id,
-    },
-    DeleteRack {
         rack_id: Id,
     },
 
     // ── Effect ──
-    ToggleEffectBypass {
-        device_id: Id,
-    },
     OpenGrooveBrowser {
         device_id: Id,
     },
@@ -584,22 +525,11 @@ pub enum RadialCommand {
         rack: RackRef,
         kind: EffectKindTag,
     },
-    DeleteEffect {
-        device_id: Id,
-    },
     AddRackModulator {
         rack: RackRef,
         kind: cadence_core::mixer::RackModKindTag,
     },
-    ToggleRackModulatorBypass {
-        rack: RackRef,
-        modulator: u16,
-    },
     CycleRackModulatorTriggerLane {
-        rack: RackRef,
-        modulator: u16,
-    },
-    RemoveRackModulator {
         rack: RackRef,
         modulator: u16,
     },
@@ -608,22 +538,12 @@ pub enum RadialCommand {
         from_mod: u16,
         target: cadence_core::mixer::RackModTarget,
     },
-    RemoveRackModLink {
-        rack: RackRef,
-        link: u16,
-    },
     FocusRackChain {
         rack: RackRef,
         focus: crate::RackChainFocus,
     },
 
     // ── Mixer Rack Strip ──
-    ToggleRackMute {
-        rack: RackRef,
-    },
-    ToggleRackSolo {
-        rack: RackRef,
-    },
     AddBusRack,
     AddDuck {
         target: RackRef,
@@ -685,12 +605,6 @@ pub enum RadialCommand {
         lane_idx: usize,
         slot_idx: Option<usize>,
     },
-    BankToggleLaneMute {
-        lane_idx: usize,
-    },
-    BankToggleLaneSolo {
-        lane_idx: usize,
-    },
     BankAudition {
         lane_idx: usize,
         slot_idx: Option<usize>,
@@ -702,16 +616,8 @@ pub enum RadialCommand {
         col: usize,
         row: usize,
     },
-    GraphToggleBypass {
-        is_composition: bool,
-        col: usize,
-        row: usize,
-    },
 
     // ── Macros & Per-Parameter Bindings ──
-    RenameMacro {
-        index: u8,
-    },
     MacroAddBinding {
         index: u8,
     },

@@ -504,11 +504,12 @@ impl App {
             }
             _ => project.conductor_at(song_step),
         };
+        let scope = project.override_scope_for(owner);
         let ctx = project.context_for(
             song_step,
             owner,
-            project.inheritance(root_node),
-            self.live.live_values(),
+            project.inheritance_in(root_node, scope),
+            self.session.perf.live_values(),
         );
         let voice_transpose = i32::from(lane.and_then(|l| l.voice.transpose).unwrap_or(0))
             + i32::from(active_pl.and_then(|pl| pl.voice.transpose).unwrap_or(0));

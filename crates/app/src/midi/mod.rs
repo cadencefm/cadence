@@ -105,7 +105,7 @@ impl App {
 
     /// Active device profile (custom loaded JSON overrides built-in ID).
     pub fn active_midi_profile(&self) -> MidiProfile {
-        if let Some(custom) = &self.midi.custom_profile {
+        if let Some(custom) = &self.capture.midi.custom_profile {
             return custom.clone();
         }
         MidiProfile::by_id(&self.config.midi_profile)
@@ -142,23 +142,23 @@ impl App {
 
     /// Update the discovered OS MIDI input/output port lists from the host bridge.
     pub fn set_midi_available_ports(&mut self, inputs: Vec<String>, outputs: Vec<String>) {
-        self.midi.in_ports = inputs;
-        self.midi.out_ports = outputs;
+        self.capture.midi.in_ports = inputs;
+        self.capture.midi.out_ports = outputs;
     }
 
     /// Clear soft-pickup latch states (e.g., when switching focused instrument/tab or project).
     pub fn reset_midi_pickup(&mut self) {
-        self.midi.pickup_latched.clear();
+        self.capture.midi.pickup_latched.clear();
     }
 
     pub(super) fn push_midi_log(&mut self, source: String, value: String, action: String) {
-        self.midi.log.push_front(MidiLogEntry {
+        self.capture.midi.log.push_front(MidiLogEntry {
             source,
             value,
             action,
         });
-        while self.midi.log.len() > MIDI_LOG_CAPACITY {
-            self.midi.log.pop_back();
+        while self.capture.midi.log.len() > MIDI_LOG_CAPACITY {
+            self.capture.midi.log.pop_back();
         }
     }
 
@@ -192,8 +192,8 @@ impl App {
                 controller,
                 value,
             } => {
-                if usize::from(controller) < self.midi.cc_live.len() {
-                    self.midi.cc_live[usize::from(controller)] = Some(value);
+                if usize::from(controller) < self.capture.midi.cc_live.len() {
+                    self.capture.midi.cc_live[usize::from(controller)] = Some(value);
                 }
                 (
                     format!("CC {controller:3} ch{}", channel + 1),
@@ -214,10 +214,10 @@ impl App {
                 },
             ),
         };
-        self.midi.last = Some(format!("{src_text} = {val_text}"));
+        self.capture.midi.last = Some(format!("{src_text} = {val_text}"));
 
         // 2. If MIDI Learn is armed, capture the next CC / NoteOn / PitchBend immediately!
-        if let Some(target) = self.midi.learn {
+        if let Some(target) = self.capture.midi.learn {
             let captured = match message {
                 MidiMessage::Control {
                     channel,
@@ -237,7 +237,7 @@ impl App {
                 _ => None,
             };
             if let Some(source) = captured {
-                self.midi.learn = None;
+                self.capture.midi.learn = None;
                 return Ok(self.complete_midi_learn(target, source));
             }
         }
@@ -248,7 +248,7 @@ impl App {
                 0x01 => self.apply_stop()?,
                 0x02 | 0x03 => self.apply_play(true)?,
                 0x06 => self.toggle_midi_record(),
-                0x09 => self.apply_play(!self.live.playing)?,
+                0x09 => self.apply_play(!self.session.perf.playing)?,
                 _ => Outcome::default(),
             };
             self.push_midi_log(src_text, val_text, self.status.clone());
@@ -374,7 +374,7 @@ impl App {
                         .filter(|&id| self.lane(id).is_some_and(|l| l.rack == rack)),
                 });
                 let mut action = format!("Play {}", note_name(note));
-                if self.midi.record {
+                if self.capture.midi.record {
                     match self.record_midi_note(note, velocity) {
                         Ok((rec_out, rec_label)) => {
                             merge_outcomes(&mut out, rec_out);

@@ -62,8 +62,8 @@ enum PaletteAction {
     BrowsePresets,
     SavePreset,
     BrowseFilterGrooves,
-    RenameRack,
-    DeleteRack,
+    RenameEntity(EntityRef),
+    DeleteEntity(EntityRef),
     GoRack,
     ToggleJam,
     ToggleStage,
@@ -211,16 +211,20 @@ impl App {
 
     fn focused_live_value_target(&self) -> Option<ParamRef> {
         if let Some(ControlTarget::Param(addr)) = self.selected_control().map(|c| c.target) {
-            if self.live.live_value(addr).is_some() {
+            if self.session.perf.live_value(addr).is_some() {
                 return Some(addr);
             }
         }
         if let Some(addr) = self.focused_param_address() {
-            if self.live.live_value(addr).is_some() {
+            if self.session.perf.live_value(addr).is_some() {
                 return Some(addr);
             }
         }
-        self.live.live_values().last().map(|(addr, _)| *addr)
+        self.session
+            .perf
+            .live_values()
+            .last()
+            .map(|(addr, _)| *addr)
     }
 
     fn build_palette_entries(&self) -> Vec<PaletteEntry> {
@@ -352,6 +356,10 @@ impl App {
             "Cmd/Ctrl+Shift+S",
             PaletteAction::SavePreset,
         );
+        let active_rack_target = match self.detail {
+            Detail::Rack(r) => r,
+            _ => self.selected_rack(),
+        };
         push(
             &mut entries,
             "SOUND",
@@ -359,7 +367,7 @@ impl App {
             format!("Rename {active_rack_label}"),
             "rename rack instrument channel sound bus strip",
             "R",
-            PaletteAction::RenameRack,
+            PaletteAction::RenameEntity(EntityRef::Rack(active_rack_target)),
         );
         push(
             &mut entries,
@@ -368,7 +376,7 @@ impl App {
             format!("Delete {active_rack_label} (with dependency confirmation)"),
             "delete remove rack instrument channel bus sound",
             "3: Shift+X",
-            PaletteAction::DeleteRack,
+            PaletteAction::DeleteEntity(EntityRef::Rack(active_rack_target)),
         );
         // Static commands from the authoritative declarative `COMMANDS` registry
         for spec in crate::commands::COMMANDS {
@@ -387,7 +395,7 @@ impl App {
         push(
             &mut entries,
             "TRANSPORT",
-            if self.live.playing {
+            if self.session.perf.playing {
                 "Pause Playback"
             } else {
                 "Play Song"
@@ -400,7 +408,7 @@ impl App {
         push(
             &mut entries,
             "TRANSPORT",
-            if self.takes.armed {
+            if self.session.takes.armed {
                 "Disarm Take Recording"
             } else {
                 "Arm Take Recording"
@@ -662,7 +670,7 @@ impl App {
         push(
             &mut entries,
             "LIVE",
-            if self.staging.is_some() {
+            if self.session.is_staging() {
                 "Fire / Finish Staged Changes"
             } else {
                 "Stage Live Changes"
@@ -672,7 +680,7 @@ impl App {
             "Alt+Enter",
             PaletteAction::ToggleStage,
         );
-        let live_val_count = self.live.live_values().len();
+        let live_val_count = self.session.perf.live_values().len();
         let focused_live_desc = self.focused_live_value_target().map_or_else(
             || "Commit active live value as a curve breakpoint (or constant if undriven)".into(),
             |addr| {
@@ -1491,7 +1499,7 @@ impl App {
             }
             Op::DeleteNode => {
                 let id = self.selected_node.context("Select a node to delete")?;
-                self.request_delete_node(id)
+                self.request_delete_entity(EntityRef::Node(id))
             }
             Op::ToggleTransformBypass => {
                 if let Some(res) = self.detail_toggle_chain_bypass() {
@@ -1500,12 +1508,7 @@ impl App {
                 let id = self
                     .selected_node
                     .context("Select a transform stage to bypass")?;
-                let node = self.node(id).context("Node missing")?;
-                let NodeBody::Apply { op, bypassed, .. } = &node.body else {
-                    bail!("'{}' is not a transform stage", node.display_name());
-                };
-                ensure!(op.can_bypass(), "{} cannot be bypassed", op.label());
-                self.apply_set_node_bypass(id, !bypassed)
+                self.toggle_entity_bypass(EntityRef::Node(id))
             }
             Op::AddControlTransform => {
                 let site = self.active_chain_site().context(
@@ -1580,26 +1583,8 @@ impl App {
                 Ok(Outcome::default())
             }
             PaletteAction::BrowseFilterGrooves => self.open_groove_browser(),
-            PaletteAction::RenameRack => {
-                let target = match self.detail {
-                    Detail::Rack(r) => r,
-                    _ => self.selected_rack(),
-                };
-                let RackRef::Rack(id) = target else {
-                    bail!("Master rack cannot be renamed");
-                };
-                self.begin_rename_entity(EntityRef::Rack(RackRef::Rack(id)))
-            }
-            PaletteAction::DeleteRack => {
-                let target = match self.detail {
-                    Detail::Rack(r) => r,
-                    _ => self.selected_rack(),
-                };
-                let RackRef::Rack(id) = target else {
-                    bail!("Master rack cannot be deleted");
-                };
-                self.request_delete_rack(id)
-            }
+            PaletteAction::RenameEntity(entity) => self.begin_rename_entity(entity),
+            PaletteAction::DeleteEntity(entity) => self.request_delete_entity(entity),
             PaletteAction::GoRack => {
                 let r = self.detail_rack().unwrap_or_else(|| self.selected_rack());
                 self.open_rack(r)?;
@@ -1619,7 +1604,7 @@ impl App {
             }
             PaletteAction::KeepAllLiveValues { flatten } => self.keep_all_live_values(flatten),
             PaletteAction::ReleaseLiveValues => self.release_live_values(),
-            PaletteAction::PlayPause => self.apply_play(!self.live.playing),
+            PaletteAction::PlayPause => self.apply_play(!self.session.perf.playing),
             PaletteAction::ToggleTakeArmed => self.toggle_take_armed(),
             PaletteAction::CycleEndRule => self.set_end_rule(self.end_rule().next()),
             PaletteAction::SetSectionConductor(section, slot) => match section {

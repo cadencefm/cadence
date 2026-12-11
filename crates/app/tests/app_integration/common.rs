@@ -114,7 +114,7 @@ impl HostIo for TestOsHostIo {
         project_path: Option<&Path>,
         config: &UserConfig,
     ) -> SampleLibrary {
-        SampleLibrary::discover_with_config(extra_dirs, project_path, config)
+        cadence_formats::samples::discover_samples_with_config(extra_dirs, project_path, config)
     }
     fn load_filter_grooves(&self, roots: &[PathBuf]) -> FilterGrooveCatalog {
         cadence_formats::filter_grooves::load_filter_grooves_from_roots(roots)

@@ -76,7 +76,7 @@ impl App {
         id: &str,
         clear_user_mappings: bool,
     ) -> Outcome {
-        self.midi.custom_profile = None;
+        self.capture.midi.custom_profile = None;
         self.config.midi_profile_path = None;
         if clear_user_mappings {
             self.config.midi_mappings.clear();
@@ -87,7 +87,7 @@ impl App {
         self.maybe_persist_config();
         self.reset_midi_pickup();
         let total = MidiDeckRow::COUNT + self.effective_midi_mappings().len();
-        self.midi.cursor = self.midi.cursor.min(total.saturating_sub(1));
+        self.capture.midi.cursor = self.capture.midi.cursor.min(total.saturating_sub(1));
         self.status = format!(
             "MIDI Profile → {} ({} bindings · feedback: {})",
             prof.name,
@@ -105,7 +105,7 @@ impl App {
     pub(crate) fn request_switch_midi_profile(&mut self, target_id: &str) -> Outcome {
         let prof = MidiProfile::by_id(target_id);
         let would_discard =
-            self.midi.custom_profile.is_some() || !self.config.midi_mappings.is_empty();
+            self.capture.midi.custom_profile.is_some() || !self.config.midi_mappings.is_empty();
         if would_discard {
             self.open_confirm_overlay(ConfirmAction::SwitchMidiProfile(prof.id));
             self.status = format!(
@@ -124,7 +124,7 @@ impl App {
         self.settings_ui.config_dirty = true;
         self.maybe_persist_config();
         let total = MidiDeckRow::COUNT + self.effective_midi_mappings().len();
-        self.midi.cursor = self.midi.cursor.min(total.saturating_sub(1));
+        self.capture.midi.cursor = self.capture.midi.cursor.min(total.saturating_sub(1));
         self.status = format!(
             "Cleared {count} user MIDI mapping{}",
             if count == 1 { "" } else { "s" }
@@ -138,8 +138,8 @@ impl App {
     /// Reset the focused MIDI Deck row to its default configuration (`0` / `Alt+Left-Click`).
     pub(crate) fn reset_midi_deck_row(&mut self) -> Result<Outcome> {
         let total = MidiDeckRow::COUNT + self.effective_midi_mappings().len();
-        self.midi.cursor = self.midi.cursor.min(total.saturating_sub(1));
-        match MidiDeckRow::from_index(self.midi.cursor) {
+        self.capture.midi.cursor = self.capture.midi.cursor.min(total.saturating_sub(1));
+        match MidiDeckRow::from_index(self.capture.midi.cursor) {
             Some(MidiDeckRow::In) => Ok(self.set_midi_in_port_choice(None)),
             Some(MidiDeckRow::Out) => Ok(self.set_midi_out_port_choice(None)),
             Some(MidiDeckRow::Profile) => Ok(self.request_switch_midi_profile("generic")),
@@ -148,7 +148,7 @@ impl App {
             None => {
                 let mappings = self.effective_midi_mappings();
                 if let Some((mapping, is_user)) =
-                    mappings.get(self.midi.cursor - MidiDeckRow::COUNT)
+                    mappings.get(self.capture.midi.cursor - MidiDeckRow::COUNT)
                 {
                     if *is_user {
                         let id = mapping.id;
@@ -171,8 +171,8 @@ impl App {
     /// opens port/profile/pad picker on `DEVICE & PROFILE`, toggles Pickup, or arms MIDI Learn on `MAPPINGS`.
     pub(crate) fn activate_midi_deck_row(&mut self) -> Result<Outcome> {
         let total = MidiDeckRow::COUNT + self.effective_midi_mappings().len();
-        self.midi.cursor = self.midi.cursor.min(total.saturating_sub(1));
-        match MidiDeckRow::from_index(self.midi.cursor) {
+        self.capture.midi.cursor = self.capture.midi.cursor.min(total.saturating_sub(1));
+        match MidiDeckRow::from_index(self.capture.midi.cursor) {
             Some(MidiDeckRow::In) => self.open_midi_port_picker(true),
             Some(MidiDeckRow::Out) => self.open_midi_port_picker(false),
             Some(MidiDeckRow::Profile) => self.open_midi_profile_picker(),
@@ -193,8 +193,8 @@ impl App {
     pub(crate) fn toggle_focused_midi_mapping_invert(&mut self) {
         let mappings = self.effective_midi_mappings();
         let total = MidiDeckRow::COUNT + mappings.len();
-        self.midi.cursor = self.midi.cursor.min(total.saturating_sub(1));
-        let Some(map_idx) = self.midi.cursor.checked_sub(MidiDeckRow::COUNT) else {
+        self.capture.midi.cursor = self.capture.midi.cursor.min(total.saturating_sub(1));
+        let Some(map_idx) = self.capture.midi.cursor.checked_sub(MidiDeckRow::COUNT) else {
             self.status = "Select a mapping row to toggle invert".into();
             return;
         };
@@ -223,8 +223,8 @@ impl App {
     pub(crate) fn delete_focused_midi_mapping(&mut self) {
         let mappings = self.effective_midi_mappings();
         let total = MidiDeckRow::COUNT + mappings.len();
-        self.midi.cursor = self.midi.cursor.min(total.saturating_sub(1));
-        let Some(map_idx) = self.midi.cursor.checked_sub(MidiDeckRow::COUNT) else {
+        self.capture.midi.cursor = self.capture.midi.cursor.min(total.saturating_sub(1));
+        let Some(map_idx) = self.capture.midi.cursor.checked_sub(MidiDeckRow::COUNT) else {
             self.status = "Select a user mapping row to delete · X clears all user mappings".into();
             return;
         };
@@ -236,7 +236,8 @@ impl App {
                 self.settings_ui.config_dirty = true;
                 self.maybe_persist_config();
                 let next_total = MidiDeckRow::COUNT + self.effective_midi_mappings().len();
-                self.midi.cursor = self.midi.cursor.min(next_total.saturating_sub(1));
+                self.capture.midi.cursor =
+                    self.capture.midi.cursor.min(next_total.saturating_sub(1));
                 self.status = format!("Removed user mapping: {label}");
             } else {
                 self.status =

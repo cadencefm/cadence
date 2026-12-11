@@ -2020,7 +2020,7 @@ impl App {
                         start: window_start,
                         steps: window_steps,
                     },
-                    self.live.live_values(),
+                    self.session.perf.live_values(),
                     &mut notes,
                 );
             }
@@ -2028,7 +2028,7 @@ impl App {
 
         let playhead_step = if snapshot.playing
             && self.flags().lane_enabled(block.lane)
-            && self.live.lane_state(block.lane).is_none()
+            && self.session.perf.lane_state(block.lane).is_none()
         {
             self.song_position_smooth(snapshot).and_then(|song_pos| {
                 if song_pos < f64::from(window_start) || song_pos >= f64::from(window_end) {
@@ -2149,7 +2149,7 @@ impl App {
         let bar_map = project.bar_map();
         let song_origin = bar_map.snap_bar_down(u64::from(self.arrange_ui.step));
         let empty_voice = VoiceSlots::default();
-        let live_values = self.live.live_values();
+        let live_values = self.session.perf.live_values();
 
         let mut notes = Vec::new();
         for local_step in 0..total_steps {
@@ -2198,7 +2198,11 @@ impl App {
                         let matches_lane = (m.lane == Some(lane.id)
                             && matches!(m.kind, PlaybackUse::Placement | PlaybackUse::Override))
                             || (m.kind == PlaybackUse::Audition
-                                && self.live.audition.is_some_and(|a| a.node == node_id));
+                                && self
+                                    .session
+                                    .perf
+                                    .audition
+                                    .is_some_and(|a| a.node == node_id));
                         matches_lane.then(|| {
                             (m.source_time + sub_frac).rem_euclid(f64::from(total_steps)) as f32
                         })
@@ -2376,7 +2380,7 @@ impl App {
         let spb = meter.steps_per_bar().max(1) as u32;
         let spbt = meter.steps_per_beat().max(1) as u8;
         let sheets = project.sheets();
-        let live_values = self.live.live_values();
+        let live_values = self.session.perf.live_values();
 
         let smooth_pos = snapshot
             .playing

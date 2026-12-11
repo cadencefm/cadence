@@ -172,26 +172,27 @@ fn build_cached_take_summary(
 
 impl App {
     pub(super) fn build_take_view(&self) -> TakeDeckView {
-        let take_armed = self.takes.armed;
+        let take_armed = self.session.takes.armed;
         let active_recording = self.take_recording().is_some();
         let take_capped = self.take_capped();
-        let visual_selecting = self.takes.visual_anchor.is_some();
+        let visual_selecting = self.session.takes.visual_anchor.is_some();
 
-        let meta = if let Some(journal) = &self.takes.active {
+        let meta = if let Some(journal) = &self.session.takes.active {
             let end_step = journal
                 .end_step()
-                .max(self.live.next_step)
+                .max(self.session.perf.next_step)
                 .max(journal.start_step() + 1);
             Some((true, journal.header(), journal.events(), end_step))
         } else {
-            self.takes
+            self.session
+                .takes
                 .last
                 .as_ref()
                 .map(|last| (false, &last.header, last.events.as_slice(), last.end_step))
         };
 
         let Some((is_active, header, events, end_step)) = meta else {
-            self.takes.summary_cache.borrow_mut().take();
+            self.session.takes.summary_cache.borrow_mut().take();
             return TakeDeckView {
                 take_armed,
                 active_recording,
@@ -207,15 +208,20 @@ impl App {
             };
         };
 
-        let (key, take_bar_steps, total_bars) =
-            take_cache_key(is_active, self.takes.generation, header, events, end_step);
-        let mut cache_slot = self.takes.summary_cache.borrow_mut();
+        let (key, take_bar_steps, total_bars) = take_cache_key(
+            is_active,
+            self.session.takes.generation,
+            header,
+            events,
+            end_step,
+        );
+        let mut cache_slot = self.session.takes.summary_cache.borrow_mut();
         let hit = cache_slot.as_ref().is_some_and(|c| c.key == key);
         if !hit {
-            let summary = if let Some(journal) = &self.takes.active {
-                let snap = journal.snapshot(self.live.next_step);
+            let summary = if let Some(journal) = &self.session.takes.active {
+                let snap = journal.snapshot(self.session.perf.next_step);
                 build_cached_take_summary(key, &snap, take_bar_steps, total_bars)
-            } else if let Some(last) = &self.takes.last {
+            } else if let Some(last) = &self.session.takes.last {
                 build_cached_take_summary(key, last, take_bar_steps, total_bars)
             } else {
                 unreachable!()
@@ -224,10 +230,14 @@ impl App {
         }
         let cached = cache_slot.as_ref().expect("populated take summary cache");
         let total_bars = cached.total_bars;
-        let cursor_bar = self.takes.cursor_bar.min(total_bars.saturating_sub(1));
+        let cursor_bar = self
+            .session
+            .takes
+            .cursor_bar
+            .min(total_bars.saturating_sub(1));
         let mark_range = clamp_take_mark_range(
-            self.takes.mark_start,
-            self.takes.mark_end,
+            self.session.takes.mark_start,
+            self.session.takes.mark_end,
             cursor_bar,
             total_bars,
         );

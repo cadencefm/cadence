@@ -64,7 +64,7 @@ impl App {
                 let pre_follow_start = if self.arrange_ui.viewport_follow_cursor
                     || self.follow_mode() == FollowMode::Active
                 {
-                    self.arrange_view_page(self.transport.step, vis_bars_pre)
+                    self.arrange_view_page(self.session.transport.step, vis_bars_pre)
                         .start
                 } else {
                     self.arrange_ui.viewport_start_step
@@ -117,7 +117,7 @@ impl App {
                 let pre_follow_start = if self.view_state.pattern_follow_cursor
                     || self.follow_mode() == FollowMode::Active
                 {
-                    self.pattern_view_page(self.transport.step)
+                    self.pattern_view_page(self.session.transport.step)
                         .map_or((self.cursor / vis) * vis, |p| p.start)
                         .min(max_start)
                 } else {
@@ -410,26 +410,36 @@ impl App {
                 let total = self.current_take().map_or(0, |t| t.bars() as usize);
                 if total > 0 && delta != 0 {
                     let cur = self
+                        .session
                         .takes
                         .bar_scroll_offset
-                        .unwrap_or(self.takes.cursor_bar);
-                    self.takes.bar_scroll_offset = Some(step_clamped(cur, delta, total));
+                        .unwrap_or(self.session.takes.cursor_bar);
+                    self.session.takes.bar_scroll_offset = Some(step_clamped(cur, delta, total));
                 }
             }
             DeckKind::Midi => {
                 let delta = if dy != 0 { dy } else { dx };
                 if delta != 0 {
-                    match self.devices.tab {
+                    match self.capture.devices.tab {
                         DevicesTab::Audio => {
                             let total = AudioDeckRow::ALL.len();
-                            let cur = self.devices.scroll_offset.unwrap_or(self.devices.cursor);
-                            self.devices.scroll_offset = Some(step_clamped(cur, delta, total));
+                            let cur = self
+                                .capture
+                                .devices
+                                .scroll_offset
+                                .unwrap_or(self.capture.devices.cursor);
+                            self.capture.devices.scroll_offset =
+                                Some(step_clamped(cur, delta, total));
                         }
                         DevicesTab::Midi => {
                             let total = crate::midi::MidiDeckRow::COUNT
                                 + self.effective_midi_mappings().len();
-                            let cur = self.midi.scroll_offset.unwrap_or(self.midi.cursor);
-                            self.midi.scroll_offset = Some(step_clamped(cur, delta, total));
+                            let cur = self
+                                .capture
+                                .midi
+                                .scroll_offset
+                                .unwrap_or(self.capture.midi.cursor);
+                            self.capture.midi.scroll_offset = Some(step_clamped(cur, delta, total));
                         }
                     }
                 }

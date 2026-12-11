@@ -519,12 +519,13 @@ impl App {
             .ok()
         });
         let page = request.zip(projection.as_ref()).and_then(|(req, proj)| {
-            self.follow
+            self.session
+                .follow
                 .pattern_page_from_projection(req, proj, cursor, visible_steps)
                 .ok()
         });
         let page_start = if !focused
-            || (!self.follow.active()
+            || (!self.session.follow.active()
                 && !self.view_state.pattern_follow_cursor
                 && Some(node.id) == self.selected_node
                 && scope == self.scope)
@@ -1565,7 +1566,7 @@ impl App {
                         if !self.flags().lane_enabled(lane.id) {
                             return "Lane muted".into();
                         }
-                        if self.live.lane_state(lane.id).is_some() {
+                        if self.session.perf.lane_state(lane.id).is_some() {
                             return "Lane overridden".into();
                         }
                         return "Placed · idle here".into();
@@ -1662,7 +1663,7 @@ impl App {
                         }
                         if covering
                             .iter()
-                            .any(|&lane_id| self.live.lane_state(lane_id).is_some())
+                            .any(|&lane_id| self.session.perf.lane_state(lane_id).is_some())
                         {
                             return "Lane overridden".into();
                         }
@@ -1674,7 +1675,7 @@ impl App {
                         }
                         return "Placed · idle here".into();
                     }
-                    if self.live.active().iter().any(|ov| {
+                    if self.session.perf.active().iter().any(|ov| {
                         roots.contains(&ov.entry.node) && !self.flags().lane_enabled(ov.lane)
                     }) {
                         return "Lane muted".into();

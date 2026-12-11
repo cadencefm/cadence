@@ -92,7 +92,7 @@ impl App {
         let in_stage_radial = self
             .radial()
             .is_some_and(|r| r.leader() == Some(crate::RadialLeader::Stage));
-        match self.staging.as_deref() {
+        match self.session.staging() {
             None => self.start_staging(),
             Some([]) => {
                 if in_stage_radial {

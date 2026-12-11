@@ -124,7 +124,7 @@ impl App {
             .map(|(m, _)| m)
             .collect();
         self.io.save_midi_profile(path, &prof)?;
-        self.midi.custom_profile = Some(prof);
+        self.capture.midi.custom_profile = Some(prof);
         self.config.midi_profile_path = Some(path.to_path_buf());
         self.settings_ui.config_dirty = true;
         self.maybe_persist_config();
@@ -141,7 +141,7 @@ impl App {
             prof.name,
             prof.mappings.len()
         );
-        self.midi.custom_profile = Some(prof);
+        self.capture.midi.custom_profile = Some(prof);
         self.config.midi_profile_path = Some(path.to_path_buf());
         self.settings_ui.config_dirty = true;
         self.maybe_persist_config();

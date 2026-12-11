@@ -26,27 +26,27 @@ pub struct Transport {
 
 impl App {
     pub fn playing(&self) -> bool {
-        self.live.playing
+        self.session.perf.playing
     }
 
     pub fn transport_step(&self) -> u64 {
-        self.transport.step
+        self.session.transport.step
     }
 
     pub fn transport_next(&self) -> u64 {
-        self.live.next_step
+        self.session.perf.next_step
     }
 
     /// Atomically update the single shared transport + live clock state.
     pub(crate) fn set_clock(&mut self, step: u64, next_step: u64, playing: bool) {
-        self.transport.step = step;
-        self.live.next_step = next_step;
-        self.live.playing = playing;
+        self.session.transport.step = step;
+        self.session.perf.next_step = next_step;
+        self.session.perf.playing = playing;
     }
 
     /// The remembered loop brackets, as a half-open range of song steps.
     pub fn loop_region(&self) -> Option<(u32, u32)> {
-        self.transport.loop_region
+        self.session.transport.loop_region
     }
 
     pub fn end_rule(&self) -> EndRule {
@@ -55,18 +55,18 @@ impl App {
 
     /// The region the timeline is looping right now, if any.
     pub fn playing_loop(&self) -> Option<(u32, u32)> {
-        let (start, len) = self.live.heard_segment().region?;
+        let (start, len) = self.session.perf.heard_segment().region?;
         Some((start as u32, (start + len) as u32))
     }
 
     /// Exit any active loop and play the song linearly from the current position.
     pub(super) fn disable_loop(&mut self) -> Result<Outcome> {
-        self.live.cancel_pending_timeline();
-        let now = self.live.next_step;
+        self.session.perf.cancel_pending_timeline();
+        let now = self.session.perf.next_step;
         let song = self.song_position(now);
         let segment = Segment::new(now, song, None, self.end_rule());
-        self.live.set_segment(segment);
-        if let Some(take) = &mut self.takes.active {
+        self.session.perf.set_segment(segment);
+        if let Some(take) = &mut self.session.takes.active {
             take.record_segment(now, segment, "song");
         }
         self.refresh_audio()?;
@@ -79,7 +79,7 @@ impl App {
 
     /// Clear remembered `[` / `]` loop brackets and return to linear song playback.
     pub(super) fn clear_loop_region(&mut self) -> Result<Outcome> {
-        self.transport.loop_region = None;
+        self.session.transport.loop_region = None;
         let out = if self.playing_loop().is_some() {
             self.disable_loop()?
         } else {
@@ -103,25 +103,25 @@ impl App {
             "The loop region starts past the song's end"
         );
         let region = (region.0, region.1.min(total).max(region.0 + 1));
-        self.transport.loop_region = Some(region);
+        self.session.transport.loop_region = Some(region);
         let start = u64::from(region.0);
         let end = u64::from(region.1);
         let len = end - start;
-        let now = self.live.next_step;
+        let now = self.session.perf.next_step;
         let cur_song = self.song_position_opt(now);
         let bar_map = self.doc.project().bar_map();
         let start_bar = bar_map.bar_at_step(start).bar + 1;
         let end_bar = bar_map.bars_covering(end).max(start_bar);
         let label = format!("Looping bars {start_bar}–{end_bar}");
 
-        if !self.live.playing {
-            self.live.cancel_pending_timeline();
+        if !self.session.perf.playing {
+            self.session.perf.cancel_pending_timeline();
             let song = cur_song
                 .filter(|&s| (start..end).contains(&s))
                 .unwrap_or(start);
             let segment = Segment::new(now, song, Some((start, len)), self.end_rule());
-            self.live.set_segment(segment);
-            if let Some(take) = &mut self.takes.active {
+            self.session.perf.set_segment(segment);
+            if let Some(take) = &mut self.session.takes.active {
                 take.record_segment(now, segment, "loop");
             }
             self.refresh_audio()?;
@@ -133,10 +133,10 @@ impl App {
         }
 
         if let Some(song) = cur_song.filter(|&s| (start..end).contains(&s)) {
-            self.live.cancel_pending_timeline();
+            self.session.perf.cancel_pending_timeline();
             let segment = Segment::new(now, song, Some((start, len)), self.end_rule());
-            self.live.set_segment(segment);
-            if let Some(take) = &mut self.takes.active {
+            self.session.perf.set_segment(segment);
+            if let Some(take) = &mut self.session.takes.active {
                 take.record_segment(now, segment, "loop");
             }
             self.refresh_audio()?;
@@ -148,13 +148,15 @@ impl App {
         }
 
         let at = self
-            .live
+            .session
+            .perf
             .boundary(self.doc.project(), self.doc.project().timing.launch)?;
         let segment = Segment::new(at, start, Some((start, len)), self.end_rule());
         let pending_id = self
-            .live
+            .session
+            .perf
             .enqueue(at, Change::Timeline { segment }, label.clone());
-        let landed = self.live.land_due();
+        let landed = self.session.perf.land_due();
         self.record_landed(landed);
         self.refresh_audio()?;
         self.status = self.describe_landing(&label, pending_id);
@@ -169,7 +171,8 @@ impl App {
     pub(super) fn toggle_song_loop(&mut self) -> Result<Outcome> {
         if self.playing_loop().is_some()
             || self
-                .live
+                .session
+                .perf
                 .pending_timeline()
                 .is_some_and(|(_, seg)| seg.region.is_some())
         {
@@ -177,7 +180,7 @@ impl App {
         }
         let cursor = self.arrange_ui.step;
         let total = self.doc.project().arrangement_steps().max(1) as u32;
-        let region = self.transport.loop_region.unwrap_or_else(|| {
+        let region = self.session.transport.loop_region.unwrap_or_else(|| {
             self.placed_section_at(cursor)
                 .map_or((0, total), |placed| placed.region())
         });

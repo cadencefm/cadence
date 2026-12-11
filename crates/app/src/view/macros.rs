@@ -1,69 +1,14 @@
 //! Semantic view model for the Assignable Project Macros Deck.
 use crate::App;
 use cadence_core::macros::{MacroControl, MAX_PROJECT_MACROS};
+use cadence_core::params::ParamTargetKind;
 use cadence_core::runtime::AudioSnapshot;
-
-/// Typed parameter target category for [`MacroBindingView`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum MacroTargetKind {
-    Rack,
-    Zone,
-    Module,
-    Cable,
-    Effect,
-    Out,
-    Send,
-    Macro,
-    Node,
-    Lane,
-    Placement,
-    Song,
-    Section,
-}
-
-impl MacroTargetKind {
-    /// All macro target kinds in canonical display order.
-    pub const ALL: [Self; 13] = [
-        Self::Rack,
-        Self::Zone,
-        Self::Module,
-        Self::Cable,
-        Self::Effect,
-        Self::Out,
-        Self::Send,
-        Self::Macro,
-        Self::Node,
-        Self::Lane,
-        Self::Placement,
-        Self::Song,
-        Self::Section,
-    ];
-
-    /// Short uppercase badge label rendered in the Macros deck and parameter prompts.
-    pub const fn badge(self) -> &'static str {
-        match self {
-            Self::Rack => "RACK",
-            Self::Zone => "ZONE",
-            Self::Module => "MOD",
-            Self::Cable => "CABLE",
-            Self::Effect => "FX",
-            Self::Out => "OUT",
-            Self::Send => "SEND",
-            Self::Macro => "MACRO",
-            Self::Node => "NODE",
-            Self::Lane => "LANE",
-            Self::Placement => "PL",
-            Self::Song => "SONG",
-            Self::Section => "SEC",
-        }
-    }
-}
 
 /// One bound target parameter row inside a [`MacroSlotView`].
 #[derive(Clone, Debug)]
 pub struct MacroBindingView {
     pub index: usize,
-    pub target_kind: MacroTargetKind,
+    pub target_kind: ParamTargetKind,
     pub target_name: String,
     pub min_norm: f32,
     pub max_norm: f32,
@@ -198,7 +143,7 @@ impl App {
             selected_binding,
             active_count,
             total_bindings,
-            recording: self.midi.record,
+            recording: self.capture.midi.record,
         }
     }
 }

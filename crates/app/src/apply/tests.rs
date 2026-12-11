@@ -413,7 +413,7 @@ fn live_performance_midi_audio_and_asset_actions_execute_hermetically() {
         at: Some(Boundary::Bar),
     })
     .unwrap();
-    assert!(app.live.pending_timeline().is_some());
+    assert!(app.session.perf.pending_timeline().is_some());
     app.apply(Action::Stop).unwrap();
 
     // KeepOverride (single lane & all lanes) + undo.
@@ -565,7 +565,7 @@ fn public_view_focus_and_overlay_helpers_control_session_state() {
 
     // Devices tab.
     app.open_devices_tab(DevicesTab::Audio);
-    assert_eq!(app.devices.tab, DevicesTab::Audio);
+    assert_eq!(app.capture.devices.tab, DevicesTab::Audio);
     assert_eq!(app.focused_deck_kind(), Some(DeckKind::Midi));
 
     // Object deck openers + Rack tab/slot + control cursor.

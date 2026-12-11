@@ -6,11 +6,11 @@ use cadence_core::midi_map::{
 
 impl App {
     pub fn is_param_learning(&self, address: ParamRef) -> bool {
-        self.midi.learn == Some(MidiTarget::Param { address })
+        self.capture.midi.learn == Some(MidiTarget::Param { address })
     }
 
     pub fn is_macro_learning(&self, slot: usize) -> bool {
-        self.midi.learn == Some(MidiTarget::ProjectMacro { slot })
+        self.capture.midi.learn == Some(MidiTarget::ProjectMacro { slot })
     }
 
     /// Determine the most natural `MidiTarget` for 1-key MIDI Learn (`M`) based on current UI focus.
@@ -42,9 +42,14 @@ impl App {
             ));
         }
         if self.devices_focused() {
-            if self.devices.tab == DevicesTab::Midi {
+            if self.capture.devices.tab == DevicesTab::Midi {
                 let mappings = self.effective_midi_mappings();
-                if let Some(map_idx) = self.midi.cursor.checked_sub(super::MidiDeckRow::COUNT) {
+                if let Some(map_idx) = self
+                    .capture
+                    .midi
+                    .cursor
+                    .checked_sub(super::MidiDeckRow::COUNT)
+                {
                     if let Some((m, _)) = mappings.get(map_idx) {
                         return Some((m.target, m.label.clone()));
                     }
@@ -238,7 +243,7 @@ impl App {
     /// Arm MIDI Learn for an explicit `(target, label)` pair and emit controller OLED feedback.
     pub(crate) fn arm_midi_learn_target(&mut self, target: MidiTarget, label: String) -> Outcome {
         let mut out = Outcome::default();
-        self.midi.learn = Some(target);
+        self.capture.midi.learn = Some(target);
         self.status =
             format!("MIDI LEARN armed → {label} · move a knob/fader/pad · x unlearn · Esc cancel");
         out.midi_feedback.push(MidiFeedback::Display {
@@ -252,7 +257,7 @@ impl App {
     /// Arm or toggle off 1-key MIDI Learn (`M`).
     pub fn toggle_midi_learn(&mut self) -> Outcome {
         let mut out = Outcome::default();
-        if self.midi.learn.take().is_some() {
+        if self.capture.midi.learn.take().is_some() {
             self.status = "MIDI Learn cancelled".into();
             out.midi_feedback.push(MidiFeedback::Display {
                 line1: "Cadence".into(),
@@ -262,7 +267,8 @@ impl App {
             return out;
         }
         let Some((target, label)) = self.learn_target_from_focus() else {
-            self.status = if self.devices_focused() && self.devices.tab == DevicesTab::Audio {
+            self.status = if self.devices_focused() && self.capture.devices.tab == DevicesTab::Audio
+            {
                 "Switch to MIDI tab (H/L) or focus a parameter to MIDI Learn".into()
             } else if self.devices_focused() {
                 "Focus a mapping row to re-learn, or press a to add a MIDI mapping".into()
@@ -278,7 +284,7 @@ impl App {
     pub fn unlearn_midi_target(&mut self, target: Option<MidiTarget>) -> Outcome {
         let mut out = Outcome::default();
         let target = target
-            .or_else(|| self.midi.learn.take())
+            .or_else(|| self.capture.midi.learn.take())
             .or_else(|| self.learn_target_from_focus().map(|(t, _)| t));
         let Some(target) = target else {
             self.status = "No MIDI target selected to unlearn".into();
@@ -353,7 +359,7 @@ impl App {
         let label = mapping.label.clone();
         self.config.midi_mappings.push(mapping);
         self.settings_ui.config_dirty = true;
-        self.midi.pickup_latched.remove(&id);
+        self.capture.midi.pickup_latched.remove(&id);
         self.maybe_persist_config();
         self.status = format!("Learned {} → {label}", source.display_label());
         self.push_midi_log(

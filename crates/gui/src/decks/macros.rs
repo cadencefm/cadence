@@ -10,7 +10,7 @@ use crate::widgets::layout_stack::CardShell;
 use crate::widgets::primitives::draw_glass_top_sheen;
 use crate::widgets::rotary_dial::{draw_rotary_dial, RotaryDialSpec};
 use cadence_app::view::{
-    MacroBindingView, MacroSlotView, MacroTargetKind, MacrosDeckView, UiModeKind,
+    MacroBindingView, MacroSlotView, MacrosDeckView, ParamTargetKind, UiModeKind,
 };
 
 fn macro_glass_shell(radius: f32, pad_x: f32, pad_y: f32) -> CardShell {
@@ -563,7 +563,7 @@ fn draw_macro_card(
     }
 }
 
-fn target_kind_color(kind: MacroTargetKind, theme: &Theme) -> Color {
+fn target_kind_color(kind: ParamTargetKind, theme: &Theme) -> Color {
     theme.macro_target_color(kind)
 }
 
@@ -900,35 +900,35 @@ mod tests {
             Theme::studio_light(),
         ] {
             assert_eq!(
-                target_kind_color(MacroTargetKind::Rack, &theme),
+                target_kind_color(ParamTargetKind::Rack, &theme),
                 theme.accent.routing
             );
             assert_eq!(
-                target_kind_color(MacroTargetKind::Module, &theme),
+                target_kind_color(ParamTargetKind::Module, &theme),
                 theme.accent.routing
             );
             assert_eq!(
-                target_kind_color(MacroTargetKind::Cable, &theme),
+                target_kind_color(ParamTargetKind::Cable, &theme),
                 theme.accent.jam
             );
             assert_eq!(
-                target_kind_color(MacroTargetKind::Zone, &theme),
+                target_kind_color(ParamTargetKind::Zone, &theme),
                 theme.accent.focus
             );
             assert_eq!(
-                target_kind_color(MacroTargetKind::Effect, &theme),
+                target_kind_color(ParamTargetKind::Effect, &theme),
                 theme.accent.modulation
             );
             assert_eq!(
-                target_kind_color(MacroTargetKind::Out, &theme),
+                target_kind_color(ParamTargetKind::Out, &theme),
                 theme.accent.playhead
             );
             assert_eq!(
-                target_kind_color(MacroTargetKind::Send, &theme),
+                target_kind_color(ParamTargetKind::Send, &theme),
                 theme.accent.warning_key
             );
-            // Every MacroTargetKind maps to a semantic accent color and non-empty badge.
-            for kind in MacroTargetKind::ALL {
+            // Every ParamTargetKind maps to a semantic accent color and non-empty badge.
+            for kind in ParamTargetKind::ALL {
                 assert!(!kind.badge().is_empty());
                 assert_ne!(
                     target_kind_color(kind, &theme),
@@ -947,7 +947,7 @@ mod tests {
                     (0..12)
                         .map(|b| MacroBindingView {
                             index: b,
-                            target_kind: MacroTargetKind::Module,
+                            target_kind: ParamTargetKind::Module,
                             target_name: format!("TargetParam{b:02}"),
                             min_norm: 0.1,
                             max_norm: 0.9,

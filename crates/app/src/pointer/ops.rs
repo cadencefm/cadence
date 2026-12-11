@@ -103,7 +103,7 @@ impl App {
                 let clamped = step.min(max_step);
                 self.set_arrange_click_target(None, clamped);
                 self.set_arrange_cursor(None, clamped);
-                self.cue_song(clamped as usize, self.live.playing)
+                self.cue_song(clamped as usize, self.session.perf.playing)
             }
             PointerOp::SelectArrangeSection { instance_id } => {
                 if let Some((start_step, name)) = self
@@ -713,14 +713,7 @@ impl App {
                 Ok(Outcome::default())
             }
             PointerOp::ToggleRackModulatorBypass { rack, modulator } => {
-                let Some(bypassed) = self
-                    .rack_ref(rack)
-                    .and_then(|r| r.modulator(modulator))
-                    .map(|m| m.bypassed)
-                else {
-                    return Ok(Outcome::default());
-                };
-                self.apply_rack_set_modulator_bypass(rack, modulator, !bypassed)
+                self.toggle_entity_bypass(EntityRef::RackMod { rack, modulator })
             }
             PointerOp::CycleRackModulatorTriggerLane { rack, modulator } => {
                 let Some(cur_lane) = self
@@ -1195,18 +1188,19 @@ impl App {
                     let clamped = bar_index.min(total_bars - 1);
                     if extend_mark {
                         let anchor = self
+                            .session
                             .takes
                             .visual_anchor
-                            .or(self.takes.mark_start)
-                            .unwrap_or(self.takes.cursor_bar.min(total_bars - 1));
-                        self.takes.cursor_bar = clamped;
-                        self.takes.mark_start = Some(anchor.min(clamped));
-                        self.takes.mark_end = Some(anchor.max(clamped));
+                            .or(self.session.takes.mark_start)
+                            .unwrap_or(self.session.takes.cursor_bar.min(total_bars - 1));
+                        self.session.takes.cursor_bar = clamped;
+                        self.session.takes.mark_start = Some(anchor.min(clamped));
+                        self.session.takes.mark_end = Some(anchor.max(clamped));
                     } else {
-                        self.takes.cursor_bar = clamped;
-                        if self.takes.visual_anchor.is_none() {
-                            self.takes.mark_start = None;
-                            self.takes.mark_end = None;
+                        self.session.takes.cursor_bar = clamped;
+                        if self.session.takes.visual_anchor.is_none() {
+                            self.session.takes.mark_start = None;
+                            self.session.takes.mark_end = None;
                         } else {
                             self.sync_take_visual_marks();
                         }
@@ -1219,9 +1213,9 @@ impl App {
                 if total_bars > 0 {
                     let b0 = start_bar.min(end_bar).min(total_bars - 1);
                     let b1 = start_bar.max(end_bar).min(total_bars - 1);
-                    self.takes.cursor_bar = b1;
-                    self.takes.mark_start = Some(b0);
-                    self.takes.mark_end = Some(b1);
+                    self.session.takes.cursor_bar = b1;
+                    self.session.takes.mark_start = Some(b0);
+                    self.session.takes.mark_end = Some(b1);
                     let count = b1 - b0 + 1;
                     self.status = format!(
                         "Selected {count} take bar{} ({}–{})",
@@ -1303,7 +1297,7 @@ impl App {
                 Ok(Outcome::default())
             }
             PointerOp::SelectDevicesTab(tab) => {
-                self.devices.tab = tab;
+                self.capture.devices.tab = tab;
                 self.status = match tab {
                     DevicesTab::Audio => {
                         "Devices · Audio · click row to pick/run · R rescan".into()
@@ -1314,10 +1308,10 @@ impl App {
                 };
                 Ok(Outcome::default())
             }
-            PointerOp::SelectDevicesRow { row, activate } => match self.devices.tab {
+            PointerOp::SelectDevicesRow { row, activate } => match self.capture.devices.tab {
                 DevicesTab::Audio => {
                     let total = AudioDeckRow::ALL.len();
-                    self.devices.cursor = row.min(total.saturating_sub(1));
+                    self.capture.devices.cursor = row.min(total.saturating_sub(1));
                     if activate {
                         self.activate_audio_deck_row()
                     } else {
@@ -1327,7 +1321,7 @@ impl App {
                 DevicesTab::Midi => {
                     let total =
                         crate::midi::MidiDeckRow::COUNT + self.effective_midi_mappings().len();
-                    self.midi.cursor = row.min(total.saturating_sub(1));
+                    self.capture.midi.cursor = row.min(total.saturating_sub(1));
                     if activate {
                         self.activate_midi_deck_row()
                     } else {
@@ -1651,7 +1645,7 @@ impl App {
                 Ok(Outcome::default())
             }
             ActiveOverlay::FileHub(_) => {
-                self.pending_confirm_action = None;
+                self.overlays.clear_pending_confirm();
                 self.overlays.pop();
                 Ok(Outcome::default())
             }

@@ -869,7 +869,8 @@ fn save_as_updates_asset_base_relativizes_preset_and_keeps_memory_samples_hermet
         .unwrap();
     assert_eq!(preset_smp, "../samples/kick.wav");
 
-    // MemoryHostIo::discover_samples stays strictly hermetic (zero OS probes).
+    // MemoryHostIo::discover_samples scans virtual directories via SampleLibrary::rescan_with
+    // while staying strictly hermetic (zero OS probes into host `/tmp`).
     let mut cfg = cadence_core::config::UserConfig::default();
     cfg.sample_dirs.push("/tmp".into());
     let lib = cadence_app::HostIo::discover_samples(
@@ -878,7 +879,12 @@ fn save_as_updates_asset_base_relativizes_preset_and_keeps_memory_samples_hermet
         Some(&nested_save),
         &cfg,
     );
-    assert_eq!(lib.total_count(), 0);
+    assert_eq!(lib.total_count(), 1);
+    assert!(
+        lib.visible_entries()
+            .all(|(_, e)| e.path == std::path::Path::new("/virtual/samples/kick.wav")),
+        "discover_samples must only index virtual samples and never probe host /tmp"
+    );
     assert_eq!(
         lib.project_directory(),
         Some(std::path::Path::new("/virtual/nested"))

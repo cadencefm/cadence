@@ -2127,15 +2127,6 @@ impl Project {
     }
 
     /// Map an integer clock `time` onto every child `(child_id, child_time)` of a `Concat` node.
-    pub(crate) fn concat_child_times(
-        &self,
-        main: Id,
-        side: &[Id],
-        time: i64,
-    ) -> Result<Vec<(Id, i64)>> {
-        self.concat_child_times_in(None, main, side, time)
-    }
-
     pub(super) fn concat_child_times_in(
         &self,
         scope: Option<NodeOverrideScope>,

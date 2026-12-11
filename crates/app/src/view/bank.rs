@@ -110,10 +110,14 @@ impl App {
         let heard = self.song_step_heard();
         let heard_section = self.section_heard_at(heard);
         let queued_section_start: Option<u64> =
-            self.live.pending.iter().find_map(|p| match p.change {
-                Change::Timeline { segment } => Some(segment.song),
-                _ => None,
-            });
+            self.session
+                .perf
+                .pending
+                .iter()
+                .find_map(|p| match p.change {
+                    Change::Timeline { segment } => Some(segment.song),
+                    _ => None,
+                });
         let queued_section = queued_section_start.and_then(|start| self.section_starting_at(start));
         let staged_section = self.staged_section();
         let bar_map = project.bar_map();
@@ -160,7 +164,7 @@ impl App {
             let rack_name = self
                 .rack(lane.rack)
                 .map_or_else(|| "?".into(), |r| r.name.clone());
-            let overriding = self.live.lane_state(lane_id).map(|s| s.entry);
+            let overriding = self.session.perf.lane_state(lane_id).map(|s| s.entry);
             let staged_launch_entry = self.staged_launch_on_lane(lane_id);
             let staged_release = self.staged_release_on_lane(lane_id);
             let arranged = sheets
@@ -184,7 +188,7 @@ impl App {
                     .min(total_launches - BANK_VISIBLE_LAUNCH_SLOTS)
             } else {
                 let pending_idx = all_launch.iter().position(|slot| {
-                    self.live.pending.iter().any(|p| {
+                    self.session.perf.pending.iter().any(|p| {
                         matches!(p.change, Change::Launch { lane, entry } if lane == lane_id && entry == *slot)
                     })
                 });
@@ -207,7 +211,7 @@ impl App {
                 .skip(launch_window_start)
                 .take(BANK_VISIBLE_LAUNCH_SLOTS)
                 .map(|(n, slot)| {
-                    let pending = self.live.pending.iter().find(|p| {
+                    let pending = self.session.perf.pending.iter().find(|p| {
                         matches!(p.change, Change::Launch { lane, entry } if lane == lane_id && entry == *slot)
                     });
                     let status = if let Some(p) = pending {

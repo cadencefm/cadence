@@ -575,7 +575,7 @@ impl App {
                 return Ok(Outcome::default());
             }
             if key.code == KeyCode::Char(' ') && key.kind != KeyEventKind::Repeat {
-                return self.apply_play(!self.live.playing);
+                return self.apply_play(!self.session.perf.playing);
             }
             return self.handle_file_hub_export_key(hub, key);
         }
@@ -596,12 +596,12 @@ impl App {
                     self.warm_file_hub_preview(hub);
                     return Ok(Outcome::default());
                 }
-                self.pending_confirm_action = None;
+                self.overlays.clear_pending_confirm();
                 self.close_modal();
                 return Ok(Outcome::default());
             }
             KeyCode::Char(' ') if key.kind != KeyEventKind::Repeat => {
-                return self.apply_play(!self.live.playing);
+                return self.apply_play(!self.session.perf.playing);
             }
             KeyCode::Char('0') => {
                 hub.cursor = 0;
@@ -898,7 +898,11 @@ mod tests {
         );
         assert!(app.status.contains("Studio Rig"));
         assert_eq!(
-            app.midi.custom_profile.as_ref().map(|p| p.name.as_str()),
+            app.capture
+                .midi
+                .custom_profile
+                .as_ref()
+                .map(|p| p.name.as_str()),
             Some("Studio Rig")
         );
 
@@ -948,7 +952,11 @@ mod tests {
             "FileHub overlay must stay open on corrupt .midi.json"
         );
         assert_eq!(
-            app.midi.custom_profile.as_ref().map(|p| p.name.as_str()),
+            app.capture
+                .midi
+                .custom_profile
+                .as_ref()
+                .map(|p| p.name.as_str()),
             Some("Studio Rig"),
             "failed load must preserve previously loaded MIDI profile"
         );
@@ -1173,7 +1181,7 @@ mod tests {
         assert!(out.changed);
         assert_eq!(app.assets.filter_grooves.len(), 2);
         assert_eq!(app.assets.filter_grooves.preset(1).name, "01 Acid Gate");
-        assert_eq!(app.audio_score.mixer.filter_grooves.len(), 2);
+        assert_eq!(app.session.audio_score().mixer.filter_grooves.len(), 2);
 
         app.open_groove_browser().unwrap();
         let gb = app.groove_browser_view().expect("GrooveBrowser open");

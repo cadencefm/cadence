@@ -124,7 +124,7 @@ impl App {
                 self.help_ui.overlay_scroll = 0;
             }
             HelpVerb::TogglePlay => {
-                return self.apply_play(!self.live.playing);
+                return self.apply_play(!self.session.perf.playing);
             }
             HelpVerb::ScrollDown => {
                 self.help_ui.overlay_scroll = (self.help_ui.overlay_scroll + 1).min(max_scroll);
@@ -392,7 +392,7 @@ impl App {
                 }
                 self.overlays.take_confirm();
                 if self.doc.is_untitled() {
-                    self.pending_confirm_action = Some(action);
+                    self.overlays.set_pending_confirm(action);
                     self.open_file_hub(FileHubTab::Save);
                     self.status = "Choose a save path before continuing".into();
                     return Ok(Outcome::default());

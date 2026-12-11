@@ -592,21 +592,21 @@ impl Theme {
         self.tracks[index % self.tracks.len()]
     }
 
-    /// Semantic accent color for any [`cadence_app::view::MacroTargetKind`] badge (SPOT).
-    pub fn macro_target_color(&self, kind: cadence_app::view::MacroTargetKind) -> Color {
-        use cadence_app::view::MacroTargetKind;
+    /// Semantic accent color for any [`cadence_app::view::ParamTargetKind`] badge (SPOT).
+    pub fn macro_target_color(&self, kind: cadence_app::view::ParamTargetKind) -> Color {
+        use cadence_app::view::ParamTargetKind;
         match kind {
-            MacroTargetKind::Rack | MacroTargetKind::Module => self.accent.routing,
-            MacroTargetKind::Cable => self.accent.jam,
-            MacroTargetKind::Zone => self.accent.focus,
-            MacroTargetKind::Effect => self.accent.modulation,
-            MacroTargetKind::Out => self.accent.playhead,
-            MacroTargetKind::Send => self.accent.warning_key,
-            MacroTargetKind::Macro => self.badges.target_macro,
-            MacroTargetKind::Node => self.badges.target_node,
-            MacroTargetKind::Lane | MacroTargetKind::Placement => self.badges.target_lane,
-            MacroTargetKind::Song => self.badges.target_song,
-            MacroTargetKind::Section => self.badges.target_section,
+            ParamTargetKind::Rack | ParamTargetKind::Module => self.accent.routing,
+            ParamTargetKind::Cable => self.accent.jam,
+            ParamTargetKind::Zone => self.accent.focus,
+            ParamTargetKind::Effect => self.accent.modulation,
+            ParamTargetKind::Out => self.accent.playhead,
+            ParamTargetKind::Send => self.accent.warning_key,
+            ParamTargetKind::Macro => self.badges.target_macro,
+            ParamTargetKind::Node => self.badges.target_node,
+            ParamTargetKind::Lane | ParamTargetKind::Placement => self.badges.target_lane,
+            ParamTargetKind::Song => self.badges.target_song,
+            ParamTargetKind::Section => self.badges.target_section,
         }
     }
 
@@ -1237,12 +1237,12 @@ mod tests {
                 d_cp > 0.30,
                 "{name}: edit_cursor vs playhead accent too close ({d_cp:.3})"
             );
-            for kind in cadence_app::view::MacroTargetKind::ALL {
+            for kind in cadence_app::view::ParamTargetKind::ALL {
                 let col = theme.macro_target_color(kind);
                 let d_bg = color_distance(col, theme.surface.recessed);
                 assert!(
                     d_bg > 0.25,
-                    "{name}: MacroTargetKind::{kind:?} color too close to recessed surface ({d_bg:.3})"
+                    "{name}: ParamTargetKind::{kind:?} color too close to recessed surface ({d_bg:.3})"
                 );
             }
             let d_warn_bg = color_distance(theme.badges.warning, theme.surface.recessed);

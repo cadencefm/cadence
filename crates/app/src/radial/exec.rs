@@ -15,7 +15,7 @@ use anyhow::{ensure, Context, Result};
 use cadence_core::material::{Id, Launchable, Node, NodeBody, TransformOp, MAX_BARS};
 use cadence_core::midi_map::MidiTarget;
 use cadence_core::mixer::RackRef;
-use cadence_core::params::{EntityRef, InstrumentParam, ParamRef};
+use cadence_core::params::{InstrumentParam, ParamRef};
 use cadence_core::rack::PanelPin;
 
 impl App {
@@ -552,6 +552,13 @@ impl App {
 
     pub(crate) fn execute_radial_command(&mut self, command: RadialCommand) -> Result<Outcome> {
         match command {
+            // ── Shared Entity Verbs ──
+            RadialCommand::RenameEntity(entity) => self.begin_rename_entity(entity),
+            RadialCommand::DeleteEntity(entity) => self.request_delete_entity(entity),
+            RadialCommand::ToggleEntityBypass(entity) => self.toggle_entity_bypass(entity),
+            RadialCommand::ToggleEntityMute(entity) => self.toggle_entity_mute(entity),
+            RadialCommand::ToggleEntitySolo(entity) => self.toggle_entity_solo(entity),
+
             // ── Arrange Placement ──
             RadialCommand::OpenArrangePlacement {
                 lane_id,
@@ -615,9 +622,6 @@ impl App {
             RadialCommand::BounceLane { lane_id } => {
                 self.prepare_bounce(Some(BounceScope::Lane(lane_id)), None, true, None)
             }
-            RadialCommand::DeletePlacement { placement_id } => {
-                self.apply_delete_placement(placement_id)
-            }
 
             // ── Arrange Lane ──
             RadialCommand::CreateAndPlacePatternOnLane { lane_id } => {
@@ -625,12 +629,6 @@ impl App {
             }
             RadialCommand::PlaceExistingOnLane { lane_id } => {
                 self.open_place_existing_on_lane_picker(lane_id, self.arrange_ui.step)
-            }
-            RadialCommand::ToggleLaneMute { lane_id } => {
-                self.set_lane_muted(lane_id, !self.effective_lane_muted(lane_id))
-            }
-            RadialCommand::ToggleLaneSolo { lane_id } => {
-                self.set_lane_solo(lane_id, !self.effective_lane_solo(lane_id))
             }
             RadialCommand::AuditionLane { lane_id } => {
                 if let Ok(out) = self.lane_audition(lane_id) {
@@ -645,11 +643,7 @@ impl App {
                 self.open_rack(rack)?;
                 Ok(Outcome::default())
             }
-            RadialCommand::RenameLane { lane_id } => {
-                self.begin_rename_entity(EntityRef::Lane(lane_id))
-            }
             RadialCommand::ToggleFoldSharedLanes => self.toggle_fold_shared_lanes(),
-            RadialCommand::DeleteLane { lane_id } => self.request_delete_lane(lane_id),
 
             // ── Arrange Section ──
             RadialCommand::EditSection { section_id } => {
@@ -658,7 +652,6 @@ impl App {
             RadialCommand::DuplicateSection { instance_id } => {
                 self.duplicate_section_instance(instance_id)
             }
-            RadialCommand::DeleteSection { section_id } => self.request_delete_section(section_id),
 
             // ── Pattern ──
             RadialCommand::CreateRootMaterial { tile, kind } => {
@@ -670,9 +663,6 @@ impl App {
                 step,
                 mode,
             } => self.quantize_pattern_notes(node_id, step, mode),
-            RadialCommand::RenameNode { node_id } => {
-                self.begin_rename_entity(EntityRef::Node(node_id))
-            }
             RadialCommand::OpenMaterialInPattern { node_id } => {
                 self.select_node(node_id)?;
                 self.show_workspace(Workspace::Pattern);
@@ -829,7 +819,6 @@ impl App {
                 self.status = "Inspect · ↑/↓ scroll · Esc close".into();
                 Ok(Outcome::default())
             }
-            RadialCommand::DeleteNode { node_id } => self.request_delete_node(node_id),
 
             // ── Rack Module / Cable / Zone ──
             RadialCommand::RackAddModule {
@@ -842,73 +831,17 @@ impl App {
                 zone_id,
                 module_id,
             } => self.radial_toggle_pin_module(rack_id, zone_id, module_id),
-            RadialCommand::RackRenameModule {
-                rack_id,
-                zone_id,
-                module_id,
-            } => self.begin_rack_rename_module(rack_id, zone_id, module_id),
-            RadialCommand::RackToggleModuleBypass {
-                rack_id,
-                zone_id,
-                module_id,
-            } => {
-                let bypassed = self
-                    .voice_patch(rack_id)
-                    .and_then(|p| p.zone(zone_id)?.module(module_id))
-                    .is_some_and(|m| m.bypassed);
-                self.apply_rack_set_module_bypass(rack_id, zone_id, module_id, !bypassed)
-            }
-            RadialCommand::RackToggleZoneMuted { rack_id, zone_id } => {
-                let muted = self
-                    .voice_patch(rack_id)
-                    .and_then(|p| p.zone(zone_id))
-                    .is_some_and(|z| z.muted);
-                self.apply_rack_set_zone_muted(rack_id, zone_id, !muted)
-            }
-            RadialCommand::RackToggleZoneSolo { rack_id, zone_id } => {
-                let solo = self
-                    .voice_patch(rack_id)
-                    .and_then(|p| p.zone(zone_id))
-                    .is_some_and(|z| z.solo);
-                self.apply_rack_set_zone_solo(rack_id, zone_id, !solo)
-            }
             RadialCommand::OpenPresetBrowser { rack_id } => {
                 self.set_selected_rack(RackRef::Rack(rack_id));
                 self.open_preset_browser()
             }
             RadialCommand::AuditionRack { rack_id } => self.audition_rack_preview(rack_id),
-            RadialCommand::RackRemoveModule {
-                rack_id,
-                zone_id,
-                module_id,
-            } => self.apply_rack_remove_module(rack_id, zone_id, module_id),
-            RadialCommand::RackDisconnectCable {
-                rack_id,
-                zone_id,
-                cable_id,
-            } => {
-                if self.rack_ui.patchbay_cable_id == Some(cable_id) {
-                    self.rack_ui.patchbay_cable_id = None;
-                }
-                self.apply_rack_disconnect_cable(rack_id, zone_id, cable_id)
-            }
             RadialCommand::RackAddZone { rack_id } => self.open_rack_add_zone_picker(rack_id),
             RadialCommand::BrowseSamples => self.browse_samples(),
             RadialCommand::RackOpenWaveform { rack_id } => self.rack_open_waveform(rack_id),
-            RadialCommand::RackDeleteZone { rack_id, zone_id } => {
-                let z_idx = self
-                    .voice_patch(rack_id)
-                    .and_then(|p| p.zones.iter().position(|z| z.id == zone_id));
-                if let Some(idx) = z_idx {
-                    self.rack_ui.zone_cursor = idx;
-                }
-                self.delete_active_rack_zone(rack_id)
-            }
             RadialCommand::RouteRack { rack_id } => self.open_graph_route_rack_picker(rack_id),
-            RadialCommand::DeleteRack { rack_id } => self.request_delete_rack(rack_id),
 
             // ── Effect ──
-            RadialCommand::ToggleEffectBypass { device_id } => self.toggle_effect_bypass(device_id),
             RadialCommand::OpenGrooveBrowser { device_id } => {
                 self.open_groove_browser_for(device_id)
             }
@@ -926,49 +859,27 @@ impl App {
             RadialCommand::AddEffect { rack, kind } => {
                 self.apply_add_effect(rack, kind.slug().into())
             }
-            RadialCommand::DeleteEffect { device_id } => self.request_delete_effect(device_id),
             RadialCommand::AddRackModulator { rack, kind } => {
                 self.apply_rack_add_modulator(rack, kind, None)
             }
-            RadialCommand::ToggleRackModulatorBypass { rack, modulator } => self
-                .apply_pointer_op(crate::PointerOp::ToggleRackModulatorBypass { rack, modulator }),
             RadialCommand::CycleRackModulatorTriggerLane { rack, modulator } => self
                 .apply_pointer_op(crate::PointerOp::CycleRackModulatorTriggerLane {
                     rack,
                     modulator,
                 }),
-            RadialCommand::RemoveRackModulator { rack, modulator } => {
-                self.apply_rack_remove_modulator(rack, modulator)
-            }
             RadialCommand::AddRackModLink {
                 rack,
                 from_mod,
                 target,
             } => self.apply_rack_add_mod_link(rack, from_mod, target, 0.5),
-            RadialCommand::RemoveRackModLink { rack, link } => {
-                self.apply_rack_remove_mod_link(rack, link)
-            }
             RadialCommand::FocusRackChain { rack, focus } => {
                 self.apply_pointer_op(crate::PointerOp::FocusRackChain { rack, focus })
             }
 
             // ── Mixer Rack ──
-            RadialCommand::ToggleRackMute { rack } => {
-                self.set_rack_muted(rack, !self.doc.flags().rack_muted(rack))
-            }
-            RadialCommand::ToggleRackSolo { rack } => {
-                if rack == RackRef::Master {
-                    return Ok(Outcome::default());
-                }
-                self.set_rack_solo(rack, !self.doc.flags().rack_solo(rack))
-            }
             RadialCommand::OpenChainStage { node_id } => {
                 self.select_node(node_id)?;
                 Ok(Outcome::default())
-            }
-            RadialCommand::ToggleChainStageBypass { node_id } => {
-                let bypassed = self.node(node_id).is_some_and(|n| n.body.is_bypassed());
-                self.apply_set_node_bypass(node_id, !bypassed)
             }
             RadialCommand::WrapChainStage { site } => self.begin_wrap(site),
             RadialCommand::UnwrapChainStage { site, node_id } => self.apply_unwrap(site, node_id),
@@ -1043,18 +954,6 @@ impl App {
                 }
                 Ok(Outcome::default())
             }
-            RadialCommand::BankToggleLaneMute { lane_idx } => {
-                let Some(lane_id) = self.doc.project().lanes.get(lane_idx).map(|l| l.id) else {
-                    return Ok(Outcome::default());
-                };
-                self.set_lane_muted(lane_id, !self.effective_lane_muted(lane_id))
-            }
-            RadialCommand::BankToggleLaneSolo { lane_idx } => {
-                let Some(lane_id) = self.doc.project().lanes.get(lane_idx).map(|l| l.id) else {
-                    return Ok(Outcome::default());
-                };
-                self.set_lane_solo(lane_id, !self.effective_lane_solo(lane_id))
-            }
             RadialCommand::BankAudition { lane_idx, slot_idx } => {
                 self.view_state.bank_material_active = false;
                 self.view_state.bank_lane_idx = lane_idx;
@@ -1084,17 +983,8 @@ impl App {
                         .unwrap_or_else(|| Ok(Outcome::default()))
                 }
             }
-            RadialCommand::GraphToggleBypass {
-                is_composition,
-                col,
-                row,
-            } => self.radial_graph_toggle_bypass(is_composition, col, row),
 
             // ── Macros & Per-Parameter Bindings ──
-            RadialCommand::RenameMacro { index } => {
-                self.view_state.macro_cursor = usize::from(index);
-                self.begin_rename_entity(EntityRef::Macro(index))
-            }
             RadialCommand::MacroAddBinding { index } => {
                 self.view_state.macro_cursor = usize::from(index);
                 self.open_macro_bind_picker(index)
@@ -1247,7 +1137,7 @@ impl App {
                 Ok(Outcome::default())
             }
             RadialCommand::SetDevicesTab(tab) => {
-                self.devices.tab = tab;
+                self.capture.devices.tab = tab;
                 self.control_cursor = 0;
                 self.status = format!("Devices · {}", tab.label());
                 Ok(Outcome::default())
@@ -1385,53 +1275,6 @@ impl App {
         };
         let label = self.default_pin_label(patch, target);
         self.apply_rack_pin_control(rack_id, PanelPin { label, target })
-    }
-
-    fn radial_graph_toggle_bypass(
-        &mut self,
-        is_composition: bool,
-        col: usize,
-        row: usize,
-    ) -> Result<Outcome> {
-        if is_composition {
-            self.view_state.graph_mode = GraphMode::Composition;
-            self.view_state.composition_col = col;
-            self.view_state.composition_row = row;
-            if let Some(crate::view::CompositionTarget::Node(node_id)) =
-                self.selected_composition_target()
-            {
-                if let Some(node) = self.node(node_id) {
-                    if let NodeBody::Apply { op, bypassed, .. } = &node.body {
-                        if op.can_bypass() {
-                            return self.apply_set_node_bypass(node_id, !bypassed);
-                        }
-                        self.status = format!("{} cannot be bypassed", op.label());
-                        return Ok(Outcome::default());
-                    }
-                }
-            }
-            self.status = "Select a bypassable transform node".into();
-            return Ok(Outcome::default());
-        }
-
-        self.view_state.graph_mode = GraphMode::Signal;
-        self.view_state.graph_col = col;
-        self.view_state.graph_row = row;
-        match self.selected_graph_target() {
-            Some(crate::view::GraphTarget::Effect(device_id)) => {
-                self.toggle_effect_bypass(device_id)
-            }
-            Some(crate::view::GraphTarget::Rack(rack)) => {
-                self.set_rack_muted(rack, !self.doc.flags().rack_muted(rack))
-            }
-            Some(crate::view::GraphTarget::Lane(lane)) => {
-                self.set_lane_muted(lane, !self.effective_lane_muted(lane))
-            }
-            _ => {
-                self.status = "Select an Effect, Rack, or Lane node to toggle bypass/mute".into();
-                Ok(Outcome::default())
-            }
-        }
     }
 }
 

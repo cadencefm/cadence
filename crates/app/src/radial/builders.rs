@@ -13,7 +13,7 @@ use cadence_core::macros::{MacroControl, MAX_MACRO_BINDINGS, MAX_PROJECT_MACROS}
 use cadence_core::material::{Id, Node, NodeBody, NodeType, ValueUnit};
 use cadence_core::mixer::{EffectKind, EffectKindTag, OutParam, RackRef, RackRole};
 use cadence_core::params::{
-    ConductorSlotParam, InstrumentParam, ParamRef, ValueMode, VoiceSlotParam,
+    ConductorSlotParam, EntityRef, InstrumentParam, ParamRef, ValueMode, VoiceSlotParam,
 };
 use cadence_core::rack::{ModuleKindTag, ModuleParam, RackParam, ZoneParam};
 
@@ -956,7 +956,7 @@ impl App {
                     } else {
                         "Bypass Stage"
                     },
-                    RadialCommand::ToggleChainStageBypass { node_id },
+                    RadialCommand::ToggleEntityBypass(EntityRef::Node(node_id)),
                     Some(if *bypassed { "BYP" } else { "OFF" }.into()),
                     false,
                 ));
@@ -1322,7 +1322,7 @@ impl App {
         petals.push(RadialPetal::action(
             'x',
             "Delete Placement",
-            RadialCommand::DeletePlacement { placement_id },
+            RadialCommand::DeleteEntity(EntityRef::Placement(placement_id)),
             None,
             true,
         ));
@@ -1419,14 +1419,14 @@ impl App {
         petals.push(RadialPetal::action(
             'w',
             "Toggle Mute",
-            RadialCommand::ToggleLaneMute { lane_id },
+            RadialCommand::ToggleEntityMute(EntityRef::Lane(lane_id)),
             Some(if muted { "MUTED" } else { "OFF" }.into()),
             false,
         ));
         petals.push(RadialPetal::action(
             's',
             "Toggle Solo",
-            RadialCommand::ToggleLaneSolo { lane_id },
+            RadialCommand::ToggleEntitySolo(EntityRef::Lane(lane_id)),
             Some(if solo { "SOLO" } else { "OFF" }.into()),
             false,
         ));
@@ -1467,7 +1467,7 @@ impl App {
             RadialPetal::action(
                 'r',
                 "Rename Lane",
-                RadialCommand::RenameLane { lane_id },
+                RadialCommand::RenameEntity(EntityRef::Lane(lane_id)),
                 None,
                 false,
             ),
@@ -1490,7 +1490,7 @@ impl App {
             RadialPetal::action(
                 'x',
                 "Delete Lane",
-                RadialCommand::DeleteLane { lane_id },
+                RadialCommand::DeleteEntity(EntityRef::Lane(lane_id)),
                 None,
                 true,
             ),
@@ -1591,7 +1591,7 @@ impl App {
             RadialPetal::action(
                 'x',
                 "Delete Section",
-                RadialCommand::DeleteSection { section_id },
+                RadialCommand::DeleteEntity(EntityRef::Section(section_id)),
                 None,
                 true,
             ),
@@ -1995,7 +1995,7 @@ impl App {
                 tools_sub.push(RadialPetal::action(
                     'x',
                     "Delete Pattern",
-                    RadialCommand::DeleteNode { node_id },
+                    RadialCommand::DeleteEntity(EntityRef::Node(node_id)),
                     None,
                     true,
                 ));
@@ -2253,7 +2253,7 @@ impl App {
         node_tools.push(RadialPetal::action(
             'x',
             "Delete Pattern",
-            RadialCommand::DeleteNode { node_id },
+            RadialCommand::DeleteEntity(EntityRef::Node(node_id)),
             None,
             true,
         ));
@@ -2345,14 +2345,14 @@ impl App {
         petals.push(RadialPetal::action(
             'r',
             "Rename",
-            RadialCommand::RenameNode { node_id },
+            RadialCommand::RenameEntity(EntityRef::Node(node_id)),
             None,
             false,
         ));
         petals.push(RadialPetal::action(
             'x',
             "Delete Material",
-            RadialCommand::DeleteNode { node_id },
+            RadialCommand::DeleteEntity(EntityRef::Node(node_id)),
             None,
             true,
         ));
@@ -2507,11 +2507,11 @@ impl App {
             RadialPetal::action(
                 'r',
                 "Rename Module",
-                RadialCommand::RackRenameModule {
-                    rack_id,
-                    zone_id,
-                    module_id,
-                },
+                RadialCommand::RenameEntity(EntityRef::Module {
+                    rack: rack_id,
+                    zone: zone_id,
+                    module: module_id,
+                }),
                 None,
                 false,
             ),
@@ -2568,22 +2568,22 @@ impl App {
                 } else {
                     "Bypass Module"
                 },
-                RadialCommand::RackToggleModuleBypass {
-                    rack_id,
-                    zone_id,
-                    module_id,
-                },
+                RadialCommand::ToggleEntityBypass(EntityRef::Module {
+                    rack: rack_id,
+                    zone: zone_id,
+                    module: module_id,
+                }),
                 Some(if is_bypassed { "BYP" } else { "ON" }.into()),
                 false,
             ));
             petals.push(RadialPetal::action(
                 'x',
                 "Delete Module",
-                RadialCommand::RackRemoveModule {
-                    rack_id,
-                    zone_id,
-                    module_id,
-                },
+                RadialCommand::DeleteEntity(EntityRef::Module {
+                    rack: rack_id,
+                    zone: zone_id,
+                    module: module_id,
+                }),
                 None,
                 true,
             ));
@@ -2629,11 +2629,11 @@ impl App {
             RadialPetal::action(
                 'x',
                 "Cut Cable",
-                RadialCommand::RackDisconnectCable {
-                    rack_id,
-                    zone_id,
-                    cable_id,
-                },
+                RadialCommand::DeleteEntity(EntityRef::Cable {
+                    rack: rack_id,
+                    zone: zone_id,
+                    cable: cable_id,
+                }),
                 None,
                 true,
             ),
@@ -2719,7 +2719,7 @@ impl App {
             RadialPetal::action(
                 'x',
                 "Delete Rack",
-                RadialCommand::DeleteRack { rack_id },
+                RadialCommand::DeleteEntity(EntityRef::Rack(RackRef::Rack(rack_id))),
                 None,
                 true,
             ),
@@ -2755,7 +2755,10 @@ impl App {
                 } else {
                     "Mute Zone"
                 },
-                RadialCommand::RackToggleZoneMuted { rack_id, zone_id },
+                RadialCommand::ToggleEntityMute(EntityRef::Zone {
+                    rack: rack_id,
+                    zone: zone_id,
+                }),
                 Some(if zone_muted { "MUTED" } else { "M" }.into()),
                 false,
             ),
@@ -2766,7 +2769,10 @@ impl App {
                 } else {
                     "Solo Zone"
                 },
-                RadialCommand::RackToggleZoneSolo { rack_id, zone_id },
+                RadialCommand::ToggleEntitySolo(EntityRef::Zone {
+                    rack: rack_id,
+                    zone: zone_id,
+                }),
                 Some(if zone_solo { "SOLO" } else { "S" }.into()),
                 false,
             ),
@@ -2789,7 +2795,10 @@ impl App {
             petals.push(RadialPetal::action(
                 'x',
                 "Delete Zone",
-                RadialCommand::RackDeleteZone { rack_id, zone_id },
+                RadialCommand::DeleteEntity(EntityRef::Zone {
+                    rack: rack_id,
+                    zone: zone_id,
+                }),
                 None,
                 true,
             ));
@@ -2851,7 +2860,7 @@ impl App {
         petals.push(RadialPetal::action(
             'w',
             "Toggle Bypass",
-            RadialCommand::ToggleEffectBypass { device_id },
+            RadialCommand::ToggleEntityBypass(EntityRef::Effect(device_id)),
             Some(if bypassed { "BYP" } else { "OFF" }.into()),
             false,
         ));
@@ -2918,7 +2927,7 @@ impl App {
         petals.push(RadialPetal::action(
             'x',
             "Delete Effect",
-            RadialCommand::DeleteEffect { device_id },
+            RadialCommand::DeleteEntity(EntityRef::Effect(device_id)),
             None,
             true,
         ));
@@ -3052,7 +3061,7 @@ impl App {
         petals.push(RadialPetal::action(
             'w',
             if m.bypassed { "Enable" } else { "Bypass" },
-            RadialCommand::ToggleRackModulatorBypass { rack, modulator },
+            RadialCommand::ToggleEntityBypass(EntityRef::RackMod { rack, modulator }),
             Some(if m.bypassed { "BYP" } else { "ON" }.into()),
             false,
         ));
@@ -3070,7 +3079,7 @@ impl App {
         petals.push(RadialPetal::action(
             'x',
             "Delete Modulator",
-            RadialCommand::RemoveRackModulator { rack, modulator },
+            RadialCommand::DeleteEntity(EntityRef::RackMod { rack, modulator }),
             None,
             true,
         ));
@@ -3145,7 +3154,7 @@ impl App {
         petals.push(RadialPetal::action(
             'w',
             "Toggle Mute",
-            RadialCommand::ToggleRackMute { rack },
+            RadialCommand::ToggleEntityMute(EntityRef::Rack(rack)),
             Some(if muted { "MUTED" } else { "OFF" }.into()),
             false,
         ));
@@ -3153,7 +3162,7 @@ impl App {
             petals.push(RadialPetal::action(
                 's',
                 "Toggle Solo",
-                RadialCommand::ToggleRackSolo { rack },
+                RadialCommand::ToggleEntitySolo(EntityRef::Rack(rack)),
                 Some(if solo { "SOLO" } else { "OFF" }.into()),
                 false,
             ));
@@ -3236,7 +3245,7 @@ impl App {
             petals.push(RadialPetal::action(
                 'x',
                 "Delete Rack",
-                RadialCommand::DeleteRack { rack_id: id },
+                RadialCommand::DeleteEntity(EntityRef::Rack(RackRef::Rack(id))),
                 None,
                 true,
             ));
@@ -3485,41 +3494,42 @@ impl App {
             None => Some("Launchpad".into()),
         };
 
-        let petals = vec![
-            RadialPetal::action(
-                'e',
-                "Open Pattern",
-                RadialCommand::BankOpenPattern { lane_idx, slot_idx },
-                None,
-                false,
-            ),
-            RadialPetal::action(
+        let mut petals = vec![RadialPetal::action(
+            'e',
+            "Open Pattern",
+            RadialCommand::BankOpenPattern { lane_idx, slot_idx },
+            None,
+            false,
+        )];
+        if let Some(lane) = lane {
+            petals.push(RadialPetal::action(
                 'w',
                 "Lane Mute",
-                RadialCommand::BankToggleLaneMute { lane_idx },
+                RadialCommand::ToggleEntityMute(EntityRef::Lane(lane.id)),
                 Some(if muted { "MUTED" } else { "OFF" }.into()),
                 false,
-            ),
-            RadialPetal::action(
+            ));
+            petals.push(RadialPetal::action(
                 's',
                 "Lane Solo",
-                RadialCommand::BankToggleLaneSolo { lane_idx },
+                RadialCommand::ToggleEntitySolo(EntityRef::Lane(lane.id)),
                 Some(if solo { "SOLO" } else { "OFF" }.into()),
                 false,
-            ),
-            RadialPetal::action(
-                'a',
-                "Audition",
-                RadialCommand::BankAudition { lane_idx, slot_idx },
-                None,
-                false,
-            ),
-        ];
+            ));
+        }
+        petals.push(RadialPetal::action(
+            'a',
+            "Audition",
+            RadialCommand::BankAudition { lane_idx, slot_idx },
+            None,
+            false,
+        ));
 
         RadialRing::new(format!("BANK · {lane_name}"), subtitle, petals)
     }
 
     fn build_graph_ring(&self, is_composition: bool, col: usize, row: usize) -> RadialRing {
+        let mut toggle_petal: Option<RadialPetal> = None;
         let (title, subtitle) = if is_composition {
             let target = self
                 .composition_columns()
@@ -3532,18 +3542,48 @@ impl App {
                         .node(id)
                         .map_or_else(|| format!("Node {id}"), Node::display_name);
                     let kind = self.node(id).map_or("Material", |n| n.body.label());
+                    if let Some(NodeBody::Apply { op, bypassed, .. }) =
+                        self.node(id).map(|n| &n.body)
+                    {
+                        if op.can_bypass() {
+                            toggle_petal = Some(RadialPetal::action(
+                                'w',
+                                if *bypassed { "Enable" } else { "Toggle Bypass" },
+                                RadialCommand::ToggleEntityBypass(EntityRef::Node(id)),
+                                Some(if *bypassed { "BYP" } else { "ON" }.into()),
+                                false,
+                            ));
+                        }
+                    }
                     (format!("NODE · {name}"), Some(kind.to_string()))
                 }
                 Some(CompositionTarget::Lane(id)) => {
                     let name = self
                         .lane(id)
                         .map_or_else(|| format!("Lane {id}"), |l| l.name.clone());
+                    let muted = self.effective_lane_muted(id);
+                    toggle_petal = Some(RadialPetal::action(
+                        'w',
+                        "Toggle Mute",
+                        RadialCommand::ToggleEntityMute(EntityRef::Lane(id)),
+                        Some(if muted { "MUTED" } else { "OFF" }.into()),
+                        false,
+                    ));
                     (format!("LANE · {name}"), Some("Composition Lane".into()))
                 }
                 Some(CompositionTarget::Rack(id)) => {
                     let name = self
                         .rack(id)
                         .map_or_else(|| format!("Rack {id}"), |r| r.name.clone());
+                    let rack = RackRef::Rack(id);
+                    let muted = self.doc.flags().rack_muted(rack);
+                    toggle_petal = Some(RadialPetal::action(
+                        'w',
+                        "Toggle Mute",
+                        RadialCommand::ToggleEntityMute(EntityRef::Rack(rack)),
+                        Some(if muted { "MUTED" } else { "OFF" }.into()),
+                        false,
+                    ));
                     (format!("RACK · {name}"), Some("Voice Rack".into()))
                 }
                 None => ("COMPOSITION NODE".into(), Some("Composition Graph".into())),
@@ -3557,6 +3597,39 @@ impl App {
             match target {
                 Some(t) => {
                     let name = self.graph_target_label(t);
+                    match t {
+                        GraphTarget::Effect(id) => {
+                            let bypassed = self.effect(id).is_some_and(|(_, d)| d.bypassed);
+                            toggle_petal = Some(RadialPetal::action(
+                                'w',
+                                "Toggle Bypass",
+                                RadialCommand::ToggleEntityBypass(EntityRef::Effect(id)),
+                                Some(if bypassed { "BYP" } else { "ON" }.into()),
+                                false,
+                            ));
+                        }
+                        GraphTarget::Rack(rack) => {
+                            let muted = self.doc.flags().rack_muted(rack);
+                            toggle_petal = Some(RadialPetal::action(
+                                'w',
+                                "Toggle Mute",
+                                RadialCommand::ToggleEntityMute(EntityRef::Rack(rack)),
+                                Some(if muted { "MUTED" } else { "OFF" }.into()),
+                                false,
+                            ));
+                        }
+                        GraphTarget::Lane(id) => {
+                            let muted = self.effective_lane_muted(id);
+                            toggle_petal = Some(RadialPetal::action(
+                                'w',
+                                "Toggle Mute",
+                                RadialCommand::ToggleEntityMute(EntityRef::Lane(id)),
+                                Some(if muted { "MUTED" } else { "OFF" }.into()),
+                                false,
+                            ));
+                        }
+                        GraphTarget::Node(_) | GraphTarget::Macro(_) => {}
+                    }
                     let role = match t {
                         GraphTarget::Node(_) => "Material Node",
                         GraphTarget::Lane(_) => "Lane",
@@ -3578,39 +3651,29 @@ impl App {
                 None => ("SIGNAL NODE".into(), Some("Signal Graph".into())),
             }
         };
-        let petals = vec![
-            RadialPetal::action(
-                'e',
-                "Open Node",
-                RadialCommand::GraphOpenNode {
-                    is_composition,
-                    col,
-                    row,
-                },
-                Some("ENTER".into()),
-                false,
-            ),
-            RadialPetal::action(
-                'w',
-                "Toggle Bypass",
-                RadialCommand::GraphToggleBypass {
-                    is_composition,
-                    col,
-                    row,
-                },
-                None,
-                false,
-            ),
-            RadialPetal::action(
-                'z',
-                "Reset Zoom",
-                RadialCommand::ResetDeckZoom {
-                    deck: DeckKind::Graph,
-                },
-                None,
-                false,
-            ),
-        ];
+        let mut petals = vec![RadialPetal::action(
+            'e',
+            "Open Node",
+            RadialCommand::GraphOpenNode {
+                is_composition,
+                col,
+                row,
+            },
+            Some("ENTER".into()),
+            false,
+        )];
+        if let Some(toggle) = toggle_petal {
+            petals.push(toggle);
+        }
+        petals.push(RadialPetal::action(
+            'z',
+            "Reset Zoom",
+            RadialCommand::ResetDeckZoom {
+                deck: DeckKind::Graph,
+            },
+            None,
+            false,
+        ));
 
         RadialRing::new(title, subtitle, petals)
     }
@@ -3635,7 +3698,7 @@ impl App {
             RadialPetal::action(
                 'r',
                 "Rename Macro",
-                RadialCommand::RenameMacro { index },
+                RadialCommand::RenameEntity(EntityRef::Macro(index)),
                 None,
                 false,
             ),
@@ -3728,13 +3791,20 @@ impl App {
             let petals = vec![
                 RadialPetal::action(
                     't',
-                    if self.takes.armed {
+                    if self.session.takes.armed {
                         "Disarm Take"
                     } else {
                         "Arm Take"
                     },
                     RadialCommand::TransportToggleTakeArmed,
-                    Some(if self.takes.armed { "ARMED" } else { "OFF" }.into()),
+                    Some(
+                        if self.session.takes.armed {
+                            "ARMED"
+                        } else {
+                            "OFF"
+                        }
+                        .into(),
+                    ),
                     false,
                 ),
                 RadialPetal::action(
@@ -3750,7 +3820,7 @@ impl App {
                     "Record Audio",
                     RadialCommand::TransportToggleAudioRecord,
                     Some(
-                        if self.recording.is_active() {
+                        if self.capture.recording.is_active() {
                             "REC"
                         } else {
                             "OFF"
@@ -3789,7 +3859,7 @@ impl App {
         }
 
         if deck == DeckKind::Midi {
-            let cur = self.devices.tab;
+            let cur = self.capture.devices.tab;
             let petals = vec![
                 RadialPetal::action(
                     '1',

@@ -22,13 +22,13 @@ pub(crate) struct GrowingKeep {
 impl App {
     /// Whether any lane currently has an active node override over the arrangement.
     pub fn overriding(&self) -> bool {
-        self.live.overriding()
+        self.session.perf.overriding()
     }
 
     /// The song step a transport step maps to, or `None` past a continuing/stopping end.
     pub fn song_position_opt(&self, step: u64) -> Option<u64> {
         let length = self.doc.project().arrangement_steps().max(1) as u64;
-        self.live.timeline().song_step(step, length)
+        self.session.perf.timeline().song_step(step, length)
     }
 
     /// Authoritative observed transport step for views: live audio step while playing,
@@ -40,7 +40,7 @@ impl App {
         if snapshot.playing {
             snapshot.absolute_step
         } else {
-            self.live.next_step
+            self.session.perf.next_step
         }
     }
 
@@ -496,7 +496,8 @@ impl App {
     /// past a continuing/stopping end when a numeric coordinate is required).
     pub fn song_position(&self, step: u64) -> u64 {
         let length = self.doc.project().arrangement_steps().max(1) as u64;
-        self.live
+        self.session
+            .perf
             .timeline()
             .song_step(step, length)
             .unwrap_or_else(|| length.saturating_sub(1))
@@ -522,9 +523,9 @@ impl App {
     /// The song step a lane's override is drawn from: where it landed in the
     /// current pass, or the start of the pass if it landed in an earlier one.
     pub fn override_from(&self, lane: Id) -> Option<u64> {
-        let state = self.live.lane_state(lane)?;
-        let seg = self.live.heard_segment();
-        let now = self.live.next_step;
+        let state = self.session.perf.lane_state(lane)?;
+        let seg = self.session.perf.heard_segment();
+        let now = self.session.perf.next_step;
         let length = self.doc.project().arrangement_steps().max(1) as u64;
         let song = seg.song_step(now, length)?;
         let floor = seg.region.map_or(0, |(start, _)| start);
@@ -535,7 +536,8 @@ impl App {
     /// Launches and releases waiting to land on a lane: the song step each
     /// lands on, and the node a launch brings (`None` for a release).
     pub fn pending_on_lane(&self, lane: Id) -> Vec<(u64, Option<Id>)> {
-        self.live
+        self.session
+            .perf
             .pending
             .iter()
             .filter_map(|p| match p.change {
@@ -555,10 +557,10 @@ impl App {
     /// `None` for a release.
     pub fn staged_on_lane(&self, lane: Id) -> Vec<(u64, Option<Id>)> {
         let project = self.doc.project();
-        let Some(staging) = self.staging.as_ref() else {
+        let Some(staging) = self.session.staging() else {
             return Vec::new();
         };
-        let Ok(at) = self.live.boundary(project, project.timing.launch) else {
+        let Ok(at) = self.session.perf.boundary(project, project.timing.launch) else {
             return Vec::new();
         };
         let song = self.song_position(at);
@@ -578,15 +580,19 @@ impl App {
 
     /// Song step where staged changes would land if fired now, when staging is active.
     pub fn staged_boundary_step(&self) -> Option<u64> {
-        self.staging.as_ref()?;
+        self.session.staging()?;
         let project = self.doc.project();
-        let at = self.live.boundary(project, project.timing.launch).ok()?;
+        let at = self
+            .session
+            .perf
+            .boundary(project, project.timing.launch)
+            .ok()?;
         Some(self.song_position(at))
     }
 
     /// Staged mute target for `lane`, if a mute/unmute gesture is collected for it.
     pub fn staged_lane_mute(&self, lane: Id) -> Option<bool> {
-        self.staging.as_ref()?.iter().rev().find_map(|c| match c {
+        self.session.staging()?.iter().rev().find_map(|c| match c {
             cadence_core::live::StagedChange::Mute { lane: l, muted } if *l == lane => Some(*muted),
             _ => None,
         })
@@ -594,7 +600,7 @@ impl App {
 
     /// Staged solo target for `lane`, if a solo/unsolo gesture is collected for it.
     pub fn staged_lane_solo(&self, lane: Id) -> Option<bool> {
-        self.staging.as_ref()?.iter().rev().find_map(|c| match c {
+        self.session.staging()?.iter().rev().find_map(|c| match c {
             cadence_core::live::StagedChange::Solo { lane: l, solo } if *l == lane => Some(*solo),
             _ => None,
         })
@@ -602,7 +608,7 @@ impl App {
 
     /// Staged launch `Launchable` for `lane`, if one is collected.
     pub fn staged_launch_on_lane(&self, lane: Id) -> Option<Launchable> {
-        self.staging.as_ref()?.iter().rev().find_map(|c| match c {
+        self.session.staging()?.iter().rev().find_map(|c| match c {
             cadence_core::live::StagedChange::Launch { lane: l, entry } if *l == lane => {
                 Some(*entry)
             }
@@ -612,7 +618,7 @@ impl App {
 
     /// Whether a release gesture is currently staged for `lane`.
     pub fn staged_release_on_lane(&self, lane: Id) -> bool {
-        self.staging.as_ref().is_some_and(|s| {
+        self.session.staging().is_some_and(|s| {
             s.iter()
                 .any(|c| matches!(c, cadence_core::live::StagedChange::Release { lane: l } if *l == lane))
         })
@@ -620,7 +626,7 @@ impl App {
 
     /// Staged section jump target ID, if one is collected.
     pub fn staged_section(&self) -> Option<Id> {
-        self.staging.as_ref()?.iter().rev().find_map(|c| match c {
+        self.session.staging()?.iter().rev().find_map(|c| match c {
             cadence_core::live::StagedChange::JumpSection { section } => Some(*section),
             _ => None,
         })
@@ -641,7 +647,8 @@ impl App {
     /// Bars where a song edit waits to be heard.
     pub fn pending_edit_bars(&self) -> Vec<u64> {
         let bar_map = self.doc.project().bar_map();
-        self.live
+        self.session
+            .perf
             .pending
             .iter()
             .filter(|p| matches!(p.change, cadence_core::live::Change::Song { .. }))
@@ -651,7 +658,7 @@ impl App {
 
     /// The song step currently being heard.
     pub fn song_step_heard(&self) -> u64 {
-        self.song_position(self.transport.step)
+        self.song_position(self.session.transport.step)
     }
 
     /// Keep a single lane's override: in a loop it fills the region; in song mode
@@ -659,7 +666,7 @@ impl App {
     /// released or stopped — all inside one undoable edit.
     pub(super) fn keep_override(&mut self, lane: Id) -> Result<Outcome> {
         ensure!(
-            self.live.lane_state(lane).is_some(),
+            self.session.perf.lane_state(lane).is_some(),
             "This lane plays the arrangement; launch a node to keep"
         );
         self.keep_override_lanes(&[lane])
@@ -667,13 +674,13 @@ impl App {
 
     /// Keep every active lane's override in ONE single undoable transaction.
     pub(super) fn keep_all_overrides(&mut self) -> Result<Outcome> {
-        let lanes: Vec<Id> = self.live.active().iter().map(|a| a.lane).collect();
+        let lanes: Vec<Id> = self.session.perf.active().iter().map(|a| a.lane).collect();
         ensure!(!lanes.is_empty(), "Nothing is playing over the arrangement");
         self.keep_override_lanes(&lanes)
     }
 
     fn keep_override_lanes(&mut self, lanes: &[Id]) -> Result<Outcome> {
-        let seg = self.live.heard_segment();
+        let seg = self.session.perf.heard_segment();
         let in_song = seg.region.is_none();
         let bar_map = self.doc.project().bar_map();
         let song_len = self.doc.project().arrangement_steps().max(1) as u64;
@@ -690,7 +697,8 @@ impl App {
 
         for &lane in lanes {
             let state = *self
-                .live
+                .session
+                .perf
                 .lane_state(lane)
                 .context("This lane plays the arrangement; launch a node to keep")?;
             let entry = state.entry;
@@ -704,7 +712,7 @@ impl App {
                                 .unwrap_or(0),
                         ) as u32;
                         let now = bar_map.snap_bar_up(
-                            seg.song_step_unbounded(self.live.next_step)
+                            seg.song_step_unbounded(self.session.perf.next_step)
                                 .unwrap_or(u64::from(from)),
                         ) as u32;
                         let min_end = bar_map.bar_at_step(u64::from(from)).end_step() as u32;
@@ -718,8 +726,9 @@ impl App {
                     EndRule::Loop | EndRule::Stop => {
                         let song_len_u32 = song_len.min(u64::from(max_steps)) as u32;
                         let anchor_t = state.anchor.max(seg.from);
-                        if let Some(song_now) = seg.song_step(self.live.next_step, song_len) {
-                            let elapsed = self.live.next_step.saturating_sub(anchor_t);
+                        if let Some(song_now) = seg.song_step(self.session.perf.next_step, song_len)
+                        {
+                            let elapsed = self.session.perf.next_step.saturating_sub(anchor_t);
                             let from_step = song_now - elapsed.min(song_now);
                             let from = bar_map.snap_bar_down(from_step) as u32;
                             let now_end = bar_map.snap_bar_up(song_now) as u32;
@@ -812,17 +821,17 @@ impl App {
             instances,
         ));
         let out = self.commit_transaction(edits)?;
-        if in_song && self.live.playing {
-            self.takes.growing_keeps = new_growing;
-            self.takes.growing_keep_revision = Some(self.doc.revision());
+        if in_song && self.session.perf.playing {
+            self.session.takes.growing_keeps = new_growing;
+            self.session.takes.growing_keep_revision = Some(self.doc.revision());
         } else {
-            self.takes.growing_keeps.clear();
-            self.takes.growing_keep_revision = None;
+            self.session.takes.growing_keeps.clear();
+            self.session.takes.growing_keep_revision = None;
         }
 
         if summary.len() == 1 {
             let (node_name, lane_name, b0, b1) = &summary[0];
-            self.status = if in_song && self.live.playing {
+            self.status = if in_song && self.session.perf.playing {
                 format!("Keeping {node_name} on {lane_name} from bar {b0} (growing…)")
             } else {
                 format!("Kept {node_name} on {lane_name} in bars {b0}–{b1}")
@@ -835,7 +844,7 @@ impl App {
             self.status = format!(
                 "Kept {} lane overrides in one edit{}",
                 summary.len(),
-                if in_song && self.live.playing {
+                if in_song && self.session.perf.playing {
                     " (growing…)"
                 } else {
                     ""
@@ -848,14 +857,16 @@ impl App {
     /// Extend any active Song-mode kept overrides bar-by-bar in place without
     /// creating extra undo entries. Returns `true` if the arrangement grew.
     pub(super) fn grow_active_keeps(&mut self) -> bool {
-        if self.takes.growing_keeps.is_empty() {
+        if self.session.takes.growing_keeps.is_empty() {
             return false;
         }
         // Stop coalescing if the user performed any other document edit or switched to loop.
-        let seg = self.live.heard_segment();
-        if seg.region.is_some() || self.takes.growing_keep_revision != Some(self.doc.revision()) {
-            self.takes.growing_keeps.clear();
-            self.takes.growing_keep_revision = None;
+        let seg = self.session.perf.heard_segment();
+        if seg.region.is_some()
+            || self.session.takes.growing_keep_revision != Some(self.doc.revision())
+        {
+            self.session.takes.growing_keeps.clear();
+            self.session.takes.growing_keep_revision = None;
             return false;
         }
         let bar_map = self.doc.project().bar_map();
@@ -865,12 +876,16 @@ impl App {
         let target_end_for = |keep: &GrowingKeep| -> u32 {
             match seg.end {
                 EndRule::Continue => bar_map
-                    .snap_bar_up(seg.song_step_unbounded(self.live.next_step).unwrap_or(0))
+                    .snap_bar_up(
+                        seg.song_step_unbounded(self.session.perf.next_step)
+                            .unwrap_or(0),
+                    )
                     .min(u64::from(max_steps)) as u32,
                 EndRule::Loop | EndRule::Stop => {
-                    if let Some(heard) = seg.song_step(self.live.next_step, song_len) {
+                    if let Some(heard) = seg.song_step(self.session.perf.next_step, song_len) {
                         let elapsed = self
-                            .live
+                            .session
+                            .perf
                             .next_step
                             .saturating_sub(keep.anchor.max(seg.from));
                         if heard >= u64::from(keep.start_step) && elapsed < song_len {
@@ -886,17 +901,19 @@ impl App {
         };
 
         // Retain only keeps whose live override is still active and unchanged.
-        self.takes.growing_keeps.retain(|k| {
-            self.live
+        self.session.takes.growing_keeps.retain(|k| {
+            self.session
+                .perf
                 .lane_state(k.lane)
                 .is_some_and(|st| st.anchor == k.anchor && st.entry == k.entry)
         });
-        if self.takes.growing_keeps.is_empty() {
-            self.takes.growing_keep_revision = None;
+        if self.session.takes.growing_keeps.is_empty() {
+            self.session.takes.growing_keep_revision = None;
             return false;
         }
 
         let needs_grow = self
+            .session
             .takes
             .growing_keeps
             .iter()
@@ -914,7 +931,7 @@ impl App {
         let mut updated = Vec::new();
         let mut instances = self.doc.project().instances.clone();
 
-        for keep in &self.takes.growing_keeps {
+        for keep in &self.session.takes.growing_keeps {
             let now_end = target_end_for(keep);
             if now_end <= keep.end_step {
                 updated.push(keep.clone());
@@ -996,10 +1013,11 @@ impl App {
         // into per-bar undo snapshots; `growing_keep_revision` already stops growth on any
         // real user document edit.
         self.doc.install_in_place(next_project, compiled);
-        self.takes.growing_keeps = updated;
-        self.takes.growing_keep_revision = Some(self.doc.revision());
-        let heard_flags = self.live.heard_flags().clone();
-        self.live
+        self.session.takes.growing_keeps = updated;
+        self.session.takes.growing_keep_revision = Some(self.doc.revision());
+        let heard_flags = self.session.perf.heard_flags().clone();
+        self.session
+            .perf
             .update_heard_project(self.doc.project(), &heard_flags);
         let _ = self.refresh_audio();
         true
@@ -1541,7 +1559,7 @@ mod tests {
         app.apply(Action::Play { playing: true }).unwrap();
         // Advance past the 4-bar song end to the start of pass 2, bar 2 (next_step = 80 -> song bar 2, step 16).
         app.advance(4 * 16 + 16);
-        assert_eq!(app.live.next_step, 80);
+        assert_eq!(app.session.perf.next_step, 80);
 
         app.apply(Action::Launch {
             lane: lane0,
@@ -1558,9 +1576,9 @@ mod tests {
             4,
             "keeping an override on pass 2 under EndRule::Loop must not extend song length"
         );
-        assert_eq!(app.takes.growing_keeps.len(), 1);
-        assert_eq!(app.takes.growing_keeps[0].start_step, 16);
-        assert_eq!(app.takes.growing_keeps[0].end_step, 32);
+        assert_eq!(app.session.takes.growing_keeps.len(), 1);
+        assert_eq!(app.session.takes.growing_keeps[0].start_step, 16);
+        assert_eq!(app.session.takes.growing_keeps[0].end_step, 32);
 
         // Advance across the song end into pass 3: keep grows up to bar 4 (step 64) and stops.
         app.advance(48);
@@ -1569,6 +1587,6 @@ mod tests {
             4,
             "growing keep under EndRule::Loop must never grow past the song's bar length"
         );
-        assert_eq!(app.takes.growing_keeps[0].end_step, 64);
+        assert_eq!(app.session.takes.growing_keeps[0].end_step, 64);
     }
 }

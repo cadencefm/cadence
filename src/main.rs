@@ -805,7 +805,11 @@ fn run() -> Result<()> {
     let library = if args.sample_roots_only {
         SampleLibrary::from_roots_only(&args.sample_dir, Some(&save_path))
     } else {
-        SampleLibrary::discover_with_config(&args.sample_dir, Some(&save_path), &user_config)
+        cadence_formats::samples::discover_samples_with_config(
+            &args.sample_dir,
+            Some(&save_path),
+            &user_config,
+        )
     };
     let custom_presets = (!args.preset_dir.is_empty()).then(|| {
         let catalog = cadence_formats::presets::discover_presets(

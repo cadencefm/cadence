@@ -49,6 +49,7 @@ pub use cadence_core::music::{
     midi_note_str, midi_note_str_in_key, NeoRiemannianOp, MIDI_NOTE_NAMES, MIDI_NOTE_NAMES_FLAT,
     MIDI_NOTE_NAMES_SHARP,
 };
+pub use cadence_core::params::ParamTargetKind;
 pub use cadence_core::params::{NodeParam, ParamRef};
 pub use cadence_core::playback::PlaybackUse;
 pub use cadence_core::rack::{ModuleKindTag, ModuleParam, SampleLoopMode};
@@ -74,7 +75,7 @@ pub use instrument::{
     RackZoneView, VoiceRackView,
 };
 pub(crate) use live_params::Driven;
-pub use macros::{MacroBindingView, MacroSlotView, MacroTargetKind, MacrosDeckView};
+pub use macros::{MacroBindingView, MacroSlotView, MacrosDeckView};
 pub use midi::{
     AudioActionTone, AudioDeckRowView, AudioDeckView, AudioInputView, AudioInspectorGroup,
     MidiDeckView, MidiDeviceRowKind, MidiDeviceRowView, MidiMacroTileView, MidiMappingRowView,
@@ -576,10 +577,10 @@ impl App {
             mixer_hovered_chip_scroll: self.view_state.mixer_hovered_chip_scroll,
             macro_strip_scroll: self.view_state.macro_strip_scroll,
             macro_binding_scroll: self.view_state.macro_binding_scroll,
-            take_bar_scroll: self.takes.bar_scroll_offset,
-            devices_scroll: match self.devices.tab {
-                crate::DevicesTab::Audio => self.devices.scroll_offset,
-                crate::DevicesTab::Midi => self.midi.scroll_offset,
+            take_bar_scroll: self.session.takes.bar_scroll_offset,
+            devices_scroll: match self.capture.devices.tab {
+                crate::DevicesTab::Audio => self.capture.devices.scroll_offset,
+                crate::DevicesTab::Midi => self.capture.midi.scroll_offset,
             },
         };
         FrameView {
@@ -610,7 +611,8 @@ impl App {
         let bank = self.clamped_bank();
         let heard_section = self.section_heard_at(self.song_step_heard());
         let queued_section = self
-            .live
+            .session
+            .perf
             .pending
             .iter()
             .find_map(|p| match p.change {
@@ -643,7 +645,7 @@ impl App {
                     LANE_KEYS[i],
                     lane.name.clone(),
                     focused == Some(id),
-                    self.live.lane_state(id).is_some(),
+                    self.session.perf.lane_state(id).is_some(),
                     self.flags().lane_muted(id),
                     self.flags().lane_solo(id),
                 ))
@@ -670,7 +672,7 @@ impl App {
         let bank_lanes = self.play_bank_lanes();
         let lane_index = bank_lanes.iter().position(|&id| id == lane_id).unwrap_or(0);
         let key_char = LANE_KEYS.get(lane_index).copied().unwrap_or('q');
-        let active_ov = self.live.lane_state(lane_id).map(|s| s.entry.node);
+        let active_ov = self.session.perf.lane_state(lane_id).map(|s| s.entry.node);
         let heard = self.song_step_heard();
         let arranged = self
             .project()
@@ -715,7 +717,8 @@ impl App {
     /// without building a full `FrameView`.
     pub fn active_bpm(&self, snapshot: &AudioSnapshot) -> f64 {
         let song_step = self.observed_song_step(snapshot);
-        self.project().tempo_at(song_step, self.live.live_values())
+        self.project()
+            .tempo_at(song_step, self.session.perf.live_values())
     }
 
     /// Active heard time signature label at `snapshot`, honoring section overrides
@@ -758,15 +761,16 @@ impl App {
         );
         let live_edits_on_launch = timing.edits == cadence_core::material::EditTiming::Launch;
         let inp = snapshot.input;
-        let rec_phase = if self.recording.phase != cadence_core::runtime::CapturePhase::Idle {
-            self.recording.phase
+        let rec_phase = if self.capture.recording.phase != cadence_core::runtime::CapturePhase::Idle
+        {
+            self.capture.recording.phase
         } else {
             inp.capture_phase
         };
         let recording_badge = match rec_phase {
             cadence_core::runtime::CapturePhase::Idle => None,
             cadence_core::runtime::CapturePhase::Armed => {
-                if let Some(req) = &self.recording.active_request {
+                if let Some(req) = &self.capture.recording.active_request {
                     let bar = bar_map.bar_at_step(u64::from(req.punch_in_song_step)).bar + 1;
                     if req.mode == crate::recording::RecordingMode::CountIn {
                         Some(format!("○ ARM · count-in → B{bar:02}"))
@@ -780,12 +784,16 @@ impl App {
             cadence_core::runtime::CapturePhase::Recording => {
                 let sr = inp
                     .sample_rate
-                    .max(self.recording.input_sample_rate)
+                    .max(self.capture.recording.input_sample_rate)
                     .max(snapshot.sample_rate)
                     .max(48_000);
-                let frames = self.recording.captured_frames.max(inp.captured_frames);
+                let frames = self
+                    .capture
+                    .recording
+                    .captured_frames
+                    .max(inp.captured_frames);
                 let secs = frames as f32 / sr as f32;
-                if let Some(req) = &self.recording.active_request {
+                if let Some(req) = &self.capture.recording.active_request {
                     if let Some(end) = req.punch_out_abs_step {
                         let bar_map = self.project().bar_map();
                         let start_bar = bar_map.bar_at_step(req.punch_in_abs_step).bar;
@@ -836,11 +844,11 @@ impl App {
             live_timing_label,
             live_timing_cycle,
             live_edits_on_launch,
-            override_count: self.live.active().len(),
-            pending_count: self.live.pending.len(),
+            override_count: self.session.perf.active().len(),
+            pending_count: self.session.perf.pending.len(),
             staged_count: self.staging().map(<[_]>::len),
             end_rule_label,
-            take_armed: self.takes.armed,
+            take_armed: self.session.takes.armed,
             take_recording: self.take_recording().map(|(_, n)| n),
             take_capped: self.take_capped(),
             recording_phase: rec_phase,
@@ -853,12 +861,12 @@ impl App {
             input_clipped: inp.clipped,
             from_here: self.from_here,
             jam_active: self.is_jam(),
-            midi_port: self.midi.port.clone(),
-            midi_out_port: self.midi.out_port.clone(),
-            midi_learning: self.midi.learn.is_some(),
-            midi_recording: self.midi.record,
+            midi_port: self.capture.midi.port.clone(),
+            midi_out_port: self.capture.midi.out_port.clone(),
+            midi_learning: self.capture.midi.learn.is_some(),
+            midi_recording: self.capture.midi.record,
             midi_cc_last_recorded: self.midi_cc_last_recorded().map(str::to_owned),
-            midi_last: self.midi.last.clone(),
+            midi_last: self.capture.midi.last.clone(),
             active_macro_count: self.project().macros.len(),
             active_macro_automated: self
                 .project()
@@ -869,7 +877,7 @@ impl App {
                         .is_driven(cadence_core::params::ParamRef::Macro { index: mc.index })
                 })
                 .count(),
-            live_values: self.live.live_values().len(),
+            live_values: self.session.perf.live_values().len(),
             output_observed: output_observed(snapshot),
             show_dsp_cpu: self.config.show_top_bar_cpu,
             show_compact_meter: match self.config.top_bar_meter {

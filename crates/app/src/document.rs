@@ -771,11 +771,12 @@ impl App {
             return Ok(None);
         };
         let bar_map = project.bar_map();
-        let from_step = if self.live.playing {
+        let from_step = if self.session.perf.playing {
             let at = self
-                .live
+                .session
+                .perf
                 .boundary(project, project.timing.launch)
-                .unwrap_or(self.live.next_step);
+                .unwrap_or(self.session.perf.next_step);
             bar_map.snap_bar_down(self.song_position(at)) as u32
         } else {
             bar_map.snap_bar_down(u64::from(self.arrange_ui.step)) as u32
@@ -1361,14 +1362,14 @@ impl App {
     }
     /// Seal any active take journal before switching documents, stopping cleanly, or exiting.
     pub(super) fn finish_active_take(&mut self) -> Result<()> {
-        if let Some(mut journal) = self.takes.take_active() {
+        if let Some(mut journal) = self.session.takes.take_active() {
             let path = journal.path.clone();
-            let landed = self.live.land_due();
+            let landed = self.session.perf.land_due();
             journal.record(&landed);
-            if let Some(sealed) = journal.seal(self.live.next_step)? {
-                self.takes.set_last(Some(sealed));
-                self.takes.last_sealed_path = path;
-                if let Some(dir) = &self.takes.session_dir {
+            if let Some(sealed) = journal.seal(self.session.perf.next_step)? {
+                self.session.takes.set_last(Some(sealed));
+                self.session.takes.last_sealed_path = path;
+                if let Some(dir) = &self.session.takes.session_dir {
                     let _ = self
                         .io
                         .prune_takes_dir(dir, cadence_core::store::DEFAULT_UNKEPT_TAKES);
@@ -1387,7 +1388,7 @@ impl App {
         let mut out = self.release_held();
         out.live_notes_off
             .extend(self.release_midi().live_notes_off);
-        self.live.playing = false;
+        self.session.perf.playing = false;
         out.merge(self.stop_preview_audition_silent());
         out.transport.push(TransportIntent::Reset { step: 0 });
         out
@@ -1396,7 +1397,7 @@ impl App {
     /// Reset all document-scoped session, performance and transport state
     /// after New, Open or cross-document undo/redo.
     fn reset_session_for_document(&mut self, invalidate_cache: bool) -> Result<Outcome> {
-        self.follow.clear_anchors();
+        self.session.follow.clear_anchors();
         self.arrange_ui.zoom = 1.0;
         self.arrange_ui.v_zoom = 1.0;
         self.arrange_ui.page_steps = None;
@@ -1452,15 +1453,15 @@ impl App {
             self.assets.library.invalidate_decoded_cache();
         }
         self.sync_loaded_samples();
-        self.live = cadence_core::live::Performance::new_with_flags(
+        self.session.perf = cadence_core::live::Performance::new_with_flags(
             self.doc.project(),
             self.doc.flags().clone(),
         );
-        self.staging = None;
+        self.session.clear_staging();
         self.from_here = false;
-        self.takes.growing_keeps.clear();
-        self.takes.growing_keep_revision = None;
-        self.transport = Transport::default();
+        self.session.takes.growing_keeps.clear();
+        self.session.takes.growing_keep_revision = None;
+        self.session.transport = Transport::default();
         self.scope = EditScope::Definition;
         self.reset_layout();
         self.back.clear();
@@ -1485,8 +1486,8 @@ impl App {
 
     /// Undo or redo one transaction.
     pub(super) fn step_history(&mut self, step: HistoryStep) -> Result<Outcome> {
-        self.takes.growing_keeps.clear();
-        self.takes.growing_keep_revision = None;
+        self.session.takes.growing_keeps.clear();
+        self.session.takes.growing_keep_revision = None;
         let Some(peeked) = self.doc.peek_step(step) else {
             self.status = match step {
                 HistoryStep::Undo => "Nothing to undo",
@@ -1496,7 +1497,7 @@ impl App {
             return Ok(Outcome::default());
         };
         let boundary = peeked.identity() != self.doc.identity();
-        let cancel_rec = if boundary && self.recording.is_active() {
+        let cancel_rec = if boundary && self.capture.recording.is_active() {
             self.cancel_audio_recording()?
         } else {
             Outcome::default()
@@ -1636,7 +1637,9 @@ impl App {
     pub fn restore_recovered_snapshot(&mut self, project: Project, flags: LiveFlags) -> Result<()> {
         self.doc.install_recovered(project, flags)?;
         self.sync_loaded_samples();
-        self.live.reset_heard(self.doc.project(), self.doc.flags());
+        self.session
+            .perf
+            .reset_heard(self.doc.project(), self.doc.flags());
         self.normalize_focus();
         if self.arrange_canvas_focused() && self.selected_lane.is_some() {
             self.select_at_cursor();
@@ -1654,7 +1657,7 @@ impl App {
         path: PathBuf,
         is_new: bool,
     ) -> Result<Outcome> {
-        let cancel_rec = if self.recording.is_active() {
+        let cancel_rec = if self.capture.recording.is_active() {
             self.cancel_audio_recording()?
         } else {
             Outcome::default()

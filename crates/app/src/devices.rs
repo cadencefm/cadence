@@ -141,23 +141,23 @@ pub(crate) const fn auto_buffer_label() -> &'static str {
 impl App {
     /// Update the discovered OS audio hardware inventory and active stream metadata from the host.
     pub fn set_audio_inventory(&mut self, inv: AudioInventory) {
-        self.devices.inventory = inv;
+        self.capture.devices.inventory = inv;
     }
 
     /// Update or clear the active MIDI output error diagnostic surfaced on the `Devices · MIDI` tab.
     pub fn set_midi_out_error(&mut self, err: Option<String>) {
-        self.devices.midi_out_error = err;
+        self.capture.devices.midi_out_error = err;
     }
 
     /// Returns true if `health` has an unobserved overload/failure state transition.
     pub fn audio_health_alert_changed(&self, health: &AudioHealth) -> bool {
-        health.overloaded != self.devices.last_overloaded
-            || health.failed != self.devices.last_failed
+        health.overloaded != self.capture.devices.last_overloaded
+            || health.failed != self.capture.devices.last_failed
     }
 
     /// Observe live [`AudioHealth`] telemetry and surface edge-triggered overload / stream error alerts.
     pub fn observe_audio_health(&mut self, health: &AudioHealth) {
-        if health.overloaded && !self.devices.last_overloaded {
+        if health.overloaded && !self.capture.devices.last_overloaded {
             self.status = if cfg!(debug_assertions) {
                 "Audio overload — paused safely · raise Buffer Size in Devices (Ctrl+d) or run --release"
                     .into()
@@ -165,24 +165,24 @@ impl App {
                 "Audio overload — paused safely · raise Buffer Size in Devices (Ctrl+d)".into()
             };
         }
-        if health.failed && !self.devices.last_failed {
+        if health.failed && !self.capture.devices.last_failed {
             self.status =
                 "Audio stream error — press Ctrl+d (Audio) to restart or switch output device"
                     .into();
         }
-        self.devices.last_overloaded = health.overloaded;
-        self.devices.last_failed = health.failed;
+        self.capture.devices.last_overloaded = health.overloaded;
+        self.capture.devices.last_failed = health.failed;
     }
 
     /// Resolve the active output [`AudioDeviceInfo`] matching user selection, active OS device, or default.
     pub(crate) fn active_output_device_info(&self) -> Option<&AudioDeviceInfo> {
-        let outputs = &self.devices.inventory.outputs;
+        let outputs = &self.capture.devices.inventory.outputs;
         if let Some(pref) = self.config.audio_output_device.as_deref() {
             if let Some(dev) = outputs.iter().find(|d| d.name == pref) {
                 return Some(dev);
             }
         }
-        if let Some(active) = self.devices.inventory.active_output.as_deref() {
+        if let Some(active) = self.capture.devices.inventory.active_output.as_deref() {
             if let Some(dev) = outputs.iter().find(|d| d.name == active) {
                 return Some(dev);
             }
@@ -201,8 +201,8 @@ impl App {
         if snapshot_sample_rate > 0 {
             return snapshot_sample_rate;
         }
-        if self.devices.inventory.active_sample_rate > 0 {
-            return self.devices.inventory.active_sample_rate;
+        if self.capture.devices.inventory.active_sample_rate > 0 {
+            return self.capture.devices.inventory.active_sample_rate;
         }
         if let Some(dev) = self.active_output_device_info() {
             if dev.default_sample_rate > 0 {
@@ -255,7 +255,7 @@ impl App {
 
     /// Open the unified Devices deck directly on `tab`.
     pub(crate) fn open_devices_deck(&mut self, tab: DevicesTab) {
-        self.devices.tab = tab;
+        self.capture.devices.tab = tab;
         self.go_to_deck(layout::Deck::song(layout::DeckKind::Midi));
     }
 
@@ -263,7 +263,7 @@ impl App {
         self.config.audio_output_device = next.clone();
         self.settings_ui.config_dirty = true;
         self.maybe_persist_config();
-        self.devices.last_failed = false;
+        self.capture.devices.last_failed = false;
         self.status = match &next {
             Some(name) => format!("Audio Output → {name}"),
             None => "Audio Output → System Default".into(),
@@ -278,7 +278,7 @@ impl App {
         self.config.audio_input_device = next.clone();
         self.settings_ui.config_dirty = true;
         self.maybe_persist_config();
-        self.recording.last_input_failed = false;
+        self.capture.recording.last_input_failed = false;
         self.status = match &next {
             Some(name) => format!("Audio Input → {name} · T pie records & monitors"),
             None => "Audio Input → None (input stream closed)".into(),
@@ -374,11 +374,11 @@ impl App {
             out.merge(stopped);
         }
         out.merge(self.stop_preview_audition_silent());
-        let step = self.transport.step;
-        self.live.playing = false;
-        self.devices.last_overloaded = false;
-        if self.recording.is_active() {
-            self.recording.reset();
+        let step = self.session.transport.step;
+        self.session.perf.playing = false;
+        self.capture.devices.last_overloaded = false;
+        if self.capture.recording.is_active() {
+            self.capture.recording.reset();
             out.recording_command = Some(RecordingHostCommand::Cancel);
         }
         out.transport.push(TransportIntent::Reset { step });
@@ -388,8 +388,8 @@ impl App {
     }
 
     pub(crate) fn apply_restart_audio(&mut self) -> Result<Outcome> {
-        self.devices.last_overloaded = false;
-        self.devices.last_failed = false;
+        self.capture.devices.last_overloaded = false;
+        self.capture.devices.last_failed = false;
         self.status = "Restarting audio engine stream…".into();
         Ok(Outcome {
             audio_restart: true,
@@ -409,8 +409,8 @@ impl App {
     /// Reset the focused `Devices · Audio` row to its default configuration.
     pub(crate) fn reset_audio_deck_row(&mut self) -> Result<Outcome> {
         let total = AudioDeckRow::ALL.len();
-        self.devices.cursor = self.devices.cursor.min(total - 1);
-        let Some(row) = AudioDeckRow::from_index(self.devices.cursor) else {
+        self.capture.devices.cursor = self.capture.devices.cursor.min(total - 1);
+        let Some(row) = AudioDeckRow::from_index(self.capture.devices.cursor) else {
             return Ok(Outcome::default());
         };
         match row {
@@ -432,8 +432,8 @@ impl App {
     /// Primary `Enter` action on the focused `Devices · Audio` row.
     pub(crate) fn activate_audio_deck_row(&mut self) -> Result<Outcome> {
         let total = AudioDeckRow::ALL.len();
-        self.devices.cursor = self.devices.cursor.min(total - 1);
-        let Some(row) = AudioDeckRow::from_index(self.devices.cursor) else {
+        self.capture.devices.cursor = self.capture.devices.cursor.min(total - 1);
+        let Some(row) = AudioDeckRow::from_index(self.capture.devices.cursor) else {
             return Ok(Outcome::default());
         };
         match row {

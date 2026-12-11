@@ -4,14 +4,13 @@
 //! accepted revision. Queries never compile, flatten, or edit musical material.
 //! Notes are scheduled events, not measurements of audible voices or FX tails.
 use crate::material::{
-    EventOrigin, Id, NodeBody, NodeValue, Project, TransformOp, MAX_BARS, MAX_LANES, MAX_LINKS,
-    MAX_NODES, MAX_PLACEMENTS,
+    EventOrigin, Id, NodeValue, Project, MAX_BARS, MAX_LANES, MAX_NODES, MAX_PLACEMENTS,
 };
 use crate::mixer::{LiveFlags, RackRef, MAX_RACKS};
 use crate::music::MAX_CHORD_TONES;
 use crate::score::{ScoreEvent, ScoreWindow};
 use anyhow::{ensure, Context, Result};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 /// Up to 128 visible bars (2048 sixteenth-steps) so wide zoom levels never truncate.
 pub const MAX_VISIBLE_STEPS: usize = 2048;
@@ -429,17 +428,22 @@ pub fn inspect_event(
 ) -> Result<ArrangementInspection> {
     let note =
         event_by_key(project, compiled, flags, key)?.context("Scheduled event no longer exists")?;
-    let mut sources = Vec::new();
-    SourceTracer::new(project, Some(u64::from(note.key.song_step)), &mut sources).trace(
-        TraceNode {
-            node: note.node,
-            parent: None,
-            role: "Material",
-            depth: 0,
-            time: note.pattern_time,
-            displaced: note.local_exception,
-        },
-    )?;
+    let step_u64 = u64::from(note.key.song_step);
+    let sheets = project.sheets();
+    let owner = sheets
+        .at(note.lane, step_u64)
+        .and_then(|played| {
+            played
+                .as_play()
+                .map(|place| project.conductor_owner(step_u64, place.context, played.instance))
+        })
+        .unwrap_or_else(|| project.conductor_at(step_u64));
+    let override_scope = project.override_scope_for(owner);
+    let mut ctx = project.definition_context();
+    ctx.song_step = Some(step_u64);
+    ctx.override_scope = override_scope;
+    let sources =
+        project.trace_source_tree(&ctx, note.node, note.pattern_time, note.local_exception)?;
     Ok(ArrangementInspection { note, sources })
 }
 
@@ -603,201 +607,4 @@ fn chord_note(base: &ArrangementNote, resolved: &ScoreEvent, tone: u8) -> Option
 
 fn wrapped_step(time: i64, period: usize) -> usize {
     i128::from(time).rem_euclid(period as i128) as usize
-}
-
-struct TraceNode<'a> {
-    node: Id,
-    parent: Option<Id>,
-    role: &'a str,
-    depth: usize,
-    time: i64,
-    displaced: bool,
-}
-
-struct SourceTracer<'a> {
-    project: &'a Project,
-    song_step: Option<u64>,
-    visited: HashSet<Id>,
-    sources: &'a mut Vec<SourcePoint>,
-}
-
-impl<'a> SourceTracer<'a> {
-    fn new(
-        project: &'a Project,
-        song_step: Option<u64>,
-        sources: &'a mut Vec<SourcePoint>,
-    ) -> Self {
-        Self {
-            project,
-            song_step,
-            visited: HashSet::new(),
-            sources,
-        }
-    }
-
-    fn trace(&mut self, trace_node: TraceNode<'_>) -> Result<()> {
-        let TraceNode {
-            node,
-            parent,
-            role,
-            depth,
-            time,
-            displaced,
-        } = trace_node;
-        ensure!(
-            depth < crate::material::MAX_DEPTH,
-            "Source trace exceeds dependency depth"
-        );
-        ensure!(
-            self.sources.len() < (MAX_NODES * 2 + 1) * (MAX_LINKS + 1),
-            "Source trace exceeds node budget"
-        );
-        let definition = self.project.node(node).context("Source node missing")?;
-        let period = self.project.editor_period(node)?;
-        let reference_only = !self.visited.insert(node);
-        self.sources.push(SourcePoint {
-            node,
-            parent,
-            role: role.into(),
-            depth,
-            time,
-            step: wrapped_step(time, period),
-            period,
-            value: self.project.evaluate_node(node, time)?,
-            displaced,
-            reference_only,
-        });
-        if reference_only {
-            return Ok(());
-        }
-        match &definition.body {
-            NodeBody::Apply {
-                op,
-                bypassed: true,
-                main,
-                ..
-            } if op.can_bypass() => {
-                self.trace(TraceNode {
-                    node: *main,
-                    parent: Some(node),
-                    role: "Bypassed",
-                    depth: depth + 1,
-                    time,
-                    displaced,
-                })?;
-            }
-            NodeBody::Apply {
-                op: TransformOp::Shift { steps },
-                main,
-                ..
-            } => {
-                let effective_steps = self
-                    .project
-                    .effective_node_param_at(
-                        self.song_step,
-                        &[],
-                        node,
-                        crate::params::NodeParam::ShiftSteps,
-                        *steps as f32,
-                        0,
-                    )
-                    .round() as i32;
-                self.trace(TraceNode {
-                    node: *main,
-                    parent: Some(node),
-                    role: "Shifted",
-                    depth: depth + 1,
-                    time: time - i64::from(effective_steps),
-                    displaced,
-                })?;
-            }
-            NodeBody::Apply {
-                op: TransformOp::Reverse,
-                main,
-                ..
-            } => {
-                let src_period = self.project.node_period(*main)?;
-                let rev = crate::material::eval::reverse_step_i64(time, src_period);
-                self.trace(TraceNode {
-                    node: *main,
-                    parent: Some(node),
-                    role: "Reversed",
-                    depth: depth + 1,
-                    time: rev,
-                    displaced,
-                })?;
-            }
-            NodeBody::Apply {
-                op: TransformOp::TimeScale { num, den },
-                main,
-                ..
-            } => {
-                let scaled = crate::material::eval::timescale_step_i64(time, *num, *den);
-                self.trace(TraceNode {
-                    node: *main,
-                    parent: Some(node),
-                    role: "Time-scaled",
-                    depth: depth + 1,
-                    time: scaled,
-                    displaced,
-                })?;
-            }
-            NodeBody::Apply {
-                op: TransformOp::Concat,
-                main,
-                side,
-                ..
-            } => {
-                for (child, child_time) in self.project.concat_child_times(*main, side, time)? {
-                    self.trace(TraceNode {
-                        node: child,
-                        parent: Some(node),
-                        role: "Concat",
-                        depth: depth + 1,
-                        time: child_time,
-                        displaced,
-                    })?;
-                }
-            }
-            NodeBody::Apply {
-                op: TransformOp::Control { target },
-                main,
-                side,
-                ..
-            } => {
-                self.trace(TraceNode {
-                    node: *main,
-                    parent: Some(node),
-                    role: "Notes",
-                    depth: depth + 1,
-                    time,
-                    displaced,
-                })?;
-                if let Some(&ctrl) = side.first() {
-                    let ctrl_role = format!("Control {target}");
-                    self.trace(TraceNode {
-                        node: ctrl,
-                        parent: Some(node),
-                        role: &ctrl_role,
-                        depth: depth + 1,
-                        time,
-                        displaced,
-                    })?;
-                }
-            }
-            other => {
-                for (child, role) in other.source_roles() {
-                    self.trace(TraceNode {
-                        node: child,
-                        parent: Some(node),
-                        role,
-                        depth: depth + 1,
-                        time,
-                        displaced,
-                    })?;
-                }
-            }
-        }
-        Ok(())
-    }
 }

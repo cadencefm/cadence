@@ -11,6 +11,112 @@ pub(super) enum Replace {
 }
 
 impl App {
+    /// Unified entity-addressed deletion SPOT across radial menus, command palette, and shortcuts.
+    /// Entities with downstream dependencies route through confirmation overlays; leaf entities
+    /// delete directly with single-step Undo.
+    pub(crate) fn request_delete_entity(&mut self, entity: EntityRef) -> Result<Outcome> {
+        match entity {
+            EntityRef::Placement(id) => self.apply_delete_placement(id),
+            EntityRef::Lane(id) => self.request_delete_lane(id),
+            EntityRef::Section(id) => self.request_delete_section(id),
+            EntityRef::Node(id) => self.request_delete_node(id),
+            EntityRef::Rack(RackRef::Rack(id)) => self.request_delete_rack(id),
+            EntityRef::Rack(RackRef::Master) => bail!("Master rack cannot be deleted"),
+            EntityRef::Effect(id) => self.request_delete_effect(id),
+            EntityRef::Zone { rack, zone } => {
+                if let Some(idx) = self
+                    .voice_patch(rack)
+                    .and_then(|p| p.zones.iter().position(|z| z.id == zone))
+                {
+                    self.rack_ui.zone_cursor = idx;
+                }
+                self.delete_active_rack_zone(rack)
+            }
+            EntityRef::Module { rack, zone, module } => {
+                self.apply_rack_remove_module(rack, zone, module)
+            }
+            EntityRef::Cable { rack, zone, cable } => {
+                if self.rack_ui.patchbay_cable_id == Some(cable) {
+                    self.rack_ui.patchbay_cable_id = None;
+                }
+                self.apply_rack_disconnect_cable(rack, zone, cable)
+            }
+            EntityRef::RackMod { rack, modulator } => {
+                self.apply_rack_remove_modulator(rack, modulator)
+            }
+            EntityRef::RackModLink { rack, link } => self.apply_rack_remove_mod_link(rack, link),
+            EntityRef::Modulation(id) => self.apply_delete_modulation(id),
+            EntityRef::Duck(id) => self.apply_delete_duck(id),
+            other => bail!("{} entities cannot be deleted here", other.badge()),
+        }
+    }
+
+    /// Unified entity-addressed bypass toggle SPOT across radial menus, palette, and pointer ops.
+    pub(crate) fn toggle_entity_bypass(&mut self, entity: EntityRef) -> Result<Outcome> {
+        match entity {
+            EntityRef::Node(id) => {
+                let node = self.node(id).context("Node missing")?;
+                let NodeBody::Apply { op, bypassed, .. } = &node.body else {
+                    bail!("'{}' is not a transform stage", node.display_name());
+                };
+                ensure!(op.can_bypass(), "{} cannot be bypassed", op.label());
+                self.apply_set_node_bypass(id, !bypassed)
+            }
+            EntityRef::Module { rack, zone, module } => {
+                let bypassed = self
+                    .voice_patch(rack)
+                    .and_then(|p| p.zone(zone)?.module(module))
+                    .is_some_and(|m| m.bypassed);
+                self.apply_rack_set_module_bypass(rack, zone, module, !bypassed)
+            }
+            EntityRef::Effect(id) => self.toggle_effect_bypass(id),
+            EntityRef::RackMod { rack, modulator } => {
+                let Some(bypassed) = self
+                    .rack_ref(rack)
+                    .and_then(|r| r.modulator(modulator))
+                    .map(|m| m.bypassed)
+                else {
+                    return Ok(Outcome::default());
+                };
+                self.apply_rack_set_modulator_bypass(rack, modulator, !bypassed)
+            }
+            other => bail!("{} entities cannot be bypassed", other.badge()),
+        }
+    }
+
+    /// Unified entity-addressed mute toggle SPOT across lanes, racks, and zones.
+    pub(crate) fn toggle_entity_mute(&mut self, entity: EntityRef) -> Result<Outcome> {
+        match entity {
+            EntityRef::Lane(id) => self.set_lane_muted(id, !self.effective_lane_muted(id)),
+            EntityRef::Rack(rack) => self.set_rack_muted(rack, !self.doc.flags().rack_muted(rack)),
+            EntityRef::Zone { rack, zone } => {
+                let muted = self
+                    .voice_patch(rack)
+                    .and_then(|p| p.zone(zone))
+                    .is_some_and(|z| z.muted);
+                self.apply_rack_set_zone_muted(rack, zone, !muted)
+            }
+            other => bail!("{} entities cannot be muted", other.badge()),
+        }
+    }
+
+    /// Unified entity-addressed solo toggle SPOT across lanes, racks, and zones.
+    pub(crate) fn toggle_entity_solo(&mut self, entity: EntityRef) -> Result<Outcome> {
+        match entity {
+            EntityRef::Lane(id) => self.set_lane_solo(id, !self.effective_lane_solo(id)),
+            EntityRef::Rack(RackRef::Master) => Ok(Outcome::default()),
+            EntityRef::Rack(rack) => self.set_rack_solo(rack, !self.doc.flags().rack_solo(rack)),
+            EntityRef::Zone { rack, zone } => {
+                let solo = self
+                    .voice_patch(rack)
+                    .and_then(|p| p.zone(zone))
+                    .is_some_and(|z| z.solo);
+                self.apply_rack_set_zone_solo(rack, zone, !solo)
+            }
+            other => bail!("{} entities cannot be soloed", other.badge()),
+        }
+    }
+
     pub(super) fn placement_replace(&mut self, id: Id) -> Result<Outcome> {
         match self.selected_control().map(|c| c.target) {
             Some(ControlTarget::Rack(_)) => self.open_replace(id, Replace::Rack),
@@ -583,5 +689,49 @@ impl App {
         self.selected_node = Some(fork);
         self.sync_view();
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn entity_ref_verbs_mute_solo_rename_and_guard_master_consistently() {
+        let mut app = App::new_in_memory(Project::demo(), PathBuf::from("/virtual/demo.json"))
+            .expect("in-memory app");
+        let lane_id = app.project().lanes[0].id;
+        let rack_id = app.project().voice_racks().next().unwrap().id;
+        let section_id = app.project().sections[0].id;
+
+        // Mute & solo via EntityRef on both Lane and Rack.
+        assert!(!app.effective_lane_muted(lane_id));
+        app.toggle_entity_mute(EntityRef::Lane(lane_id)).unwrap();
+        assert!(app.effective_lane_muted(lane_id));
+        app.toggle_entity_mute(EntityRef::Lane(lane_id)).unwrap();
+        assert!(!app.effective_lane_muted(lane_id));
+
+        assert!(!app.doc.flags().rack_solo(RackRef::Rack(rack_id)));
+        app.toggle_entity_solo(EntityRef::Rack(RackRef::Rack(rack_id)))
+            .unwrap();
+        assert!(app.doc.flags().rack_solo(RackRef::Rack(rack_id)));
+
+        // Master delete and rename are uniformly guarded.
+        assert!(app
+            .request_delete_entity(EntityRef::Rack(RackRef::Master))
+            .is_err());
+        assert!(app
+            .begin_rename_entity(EntityRef::Rack(RackRef::Master))
+            .is_err());
+
+        // Section rename flows through the unified EntityRef rename prompt.
+        app.begin_rename_entity(EntityRef::Section(section_id))
+            .unwrap();
+        app.press_keys([KeyStep::text("Intro Prime"), KeyStep::stroke("Enter")])
+            .unwrap();
+        assert_eq!(
+            app.project().section(section_id).unwrap().name,
+            "Intro Prime"
+        );
     }
 }

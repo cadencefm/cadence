@@ -442,11 +442,12 @@ impl App {
 
     /// The song step being heard while playing, otherwise the Arrange cursor.
     fn position_for_sections(&self) -> u64 {
-        if self.live.playing {
+        if self.session.perf.playing {
             let song_len = self.doc.project().arrangement_steps().max(1) as u64;
-            self.live
+            self.session
+                .perf
                 .timeline()
-                .song_step(self.live.next_step, song_len)
+                .song_step(self.session.perf.next_step, song_len)
                 .unwrap_or(u64::from(self.arrange_ui.step))
         } else {
             u64::from(self.arrange_ui.step)
@@ -487,22 +488,22 @@ impl App {
         let len = u64::from(target.length_steps);
         let region = target.region();
         if looping {
-            self.transport.loop_region = Some(region);
+            self.session.transport.loop_region = Some(region);
         }
-        let now = self.live.next_step;
-        if !self.live.playing {
-            self.live.cancel_pending_timeline();
+        let now = self.session.perf.next_step;
+        if !self.session.perf.playing {
+            self.session.perf.cancel_pending_timeline();
             self.arrange_ui.step = target.start_step;
             self.select_at_cursor();
             let segment =
                 Segment::new(now, start, looping.then_some((start, len)), self.end_rule());
-            self.live.set_segment(segment);
-            if let Some(take) = &mut self.takes.active {
+            self.session.perf.set_segment(segment);
+            if let Some(take) = &mut self.session.takes.active {
                 take.record_segment(now, segment, &format!("section {}", target.name));
             }
-            self.transport.step = now;
-            self.live.next_step = now;
-            self.live.next_step = now;
+            self.session.transport.step = now;
+            self.session.perf.next_step = now;
+            self.session.perf.next_step = now;
             self.refresh_audio()?;
             self.status = format!("{} · Space plays it", target.name);
             out.changed = true;
@@ -512,22 +513,29 @@ impl App {
 
         let song_len = self.doc.project().arrangement_steps().max(1) as u64;
         let launch_at = self
-            .live
+            .session
+            .perf
             .boundary(self.doc.project(), self.doc.project().timing.launch)?
             .max(now);
-        let again = self.live.pending_timeline().is_some_and(|(_, seg)| {
-            seg.song == start && seg.region == looping.then_some((start, len))
-        });
+        let again = self
+            .session
+            .perf
+            .pending_timeline()
+            .is_some_and(|(_, seg)| {
+                seg.song == start && seg.region == looping.then_some((start, len))
+            });
         let at = if again {
             launch_at
         } else if looping {
-            self.live
+            self.session
+                .perf
                 .timeline()
                 .pass_end(now, song_len)
                 .filter(|&end| end > now)
                 .unwrap_or(launch_at)
         } else {
-            self.live
+            self.session
+                .perf
                 .timeline()
                 .song_step(now, song_len)
                 .and_then(|cur| {
@@ -542,12 +550,12 @@ impl App {
         };
 
         let segment = Segment::new(at, start, looping.then_some((start, len)), self.end_rule());
-        self.live.enqueue(
+        self.session.perf.enqueue(
             at,
             Change::Timeline { segment },
             format!("section {}", target.name),
         );
-        let landed = self.live.land_due();
+        let landed = self.session.perf.land_due();
         self.record_landed(landed);
         self.refresh_audio()?;
         let bar_map = self.doc.project().bar_map();
@@ -1000,7 +1008,7 @@ impl App {
             .section_at_cursor()
             .context("No section under the cursor · press nt to add one")?;
         let out = self.activate_loop(section.region())?;
-        if self.live.pending_timeline().is_none() {
+        if self.session.perf.pending_timeline().is_none() {
             self.status = format!("Looping {}", section.name);
         }
         Ok(out)

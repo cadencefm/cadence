@@ -18,7 +18,7 @@ fn midi_learn_soft_pickup_and_unlearn_work_end_to_end() {
     // 1. Arm MIDI Learn, send CC 74 on ch 0 -> binds immediately!
     app.toggle_midi_learn();
     assert_eq!(
-        app.midi.learn,
+        app.capture.midi.learn,
         Some(MidiTarget::Param {
             address: target_addr
         })
@@ -30,7 +30,7 @@ fn midi_learn_soft_pickup_and_unlearn_work_end_to_end() {
             value: 64,
         })
         .unwrap();
-    assert!(app.midi.learn.is_none());
+    assert!(app.capture.midi.learn.is_none());
     assert_eq!(
         app.midi_badge_for_param(target_addr).as_deref(),
         Some("CC 74")
@@ -173,7 +173,7 @@ fn live_midi_note_recording_step_entry_and_polyphonic_chord_stacking() {
 
     // Enable MIDI record.
     app.toggle_midi_record();
-    assert!(app.midi.record);
+    assert!(app.capture.midi.record);
 
     // Stopped: step entry writes step 0 and advances cursor to 1!
     let out1 = app
@@ -368,7 +368,7 @@ fn a_knob_on_a_driven_macro_rides_it_and_recording_writes_the_curve_instead() {
 
     // The knob is heard over the curve, and the song is not edited.
     let out = app.handle_midi(knob(127)).unwrap();
-    assert_eq!(app.live.live_value(target), Some(1.0));
+    assert_eq!(app.session.perf.live_value(target), Some(1.0));
     assert_eq!(app.revision(), revision);
     assert_eq!(app.project().macro_control(0).unwrap().value, written);
     assert!(out.midi_feedback.iter().any(|f| matches!(
@@ -380,7 +380,7 @@ fn a_knob_on_a_driven_macro_rides_it_and_recording_writes_the_curve_instead() {
     app.apply(Action::Play { playing: true }).unwrap();
     app.toggle_midi_record();
     app.handle_midi(knob(64)).unwrap();
-    assert_eq!(app.live.live_value(target), None);
+    assert_eq!(app.session.perf.live_value(target), None);
     assert!(app.revision() > revision);
 }
 

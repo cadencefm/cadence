@@ -140,7 +140,7 @@ impl App {
             }
             ChordVerb::Undo => {
                 self.input.count = None;
-                if self.staging.as_ref().is_some_and(|s| !s.is_empty()) {
+                if self.session.staging().is_some_and(|s| !s.is_empty()) {
                     return self.pop_staged();
                 }
                 self.undo()
@@ -161,7 +161,7 @@ impl App {
             ChordVerb::OpenSaveAs => {
                 if self.take_focused() {
                     self.open_file_hub_for_take_save();
-                } else if self.devices_focused() && self.devices.tab == DevicesTab::Midi {
+                } else if self.devices_focused() && self.capture.devices.tab == DevicesTab::Midi {
                     self.open_file_hub_for_midi_profile_save();
                 } else {
                     self.open_file_hub(FileHubTab::Save);
@@ -262,25 +262,25 @@ impl App {
             None => {}
         }
 
-        if self.input.workspace_mode == WorkspaceMode::Normal && self.midi.learn.is_some() {
+        if self.input.workspace_mode == WorkspaceMode::Normal && self.capture.midi.learn.is_some() {
             return Ok(self.toggle_midi_learn());
         }
         if self.input.workspace_mode == WorkspaceMode::Normal && self.input.count.take().is_some() {
             self.status = "Count cleared".into();
             return Ok(Outcome::default());
         }
-        if self.input.workspace_mode == WorkspaceMode::Normal && self.staging.is_some() {
+        if self.input.workspace_mode == WorkspaceMode::Normal && self.session.is_staging() {
             return self.finish_staging(StageChoice::Discard);
         }
         if self.input.workspace_mode == WorkspaceMode::Normal
             && self.take_focused()
-            && (self.takes.visual_anchor.is_some()
-                || self.takes.mark_start.is_some()
-                || self.takes.mark_end.is_some())
+            && (self.session.takes.visual_anchor.is_some()
+                || self.session.takes.mark_start.is_some()
+                || self.session.takes.mark_end.is_some())
         {
-            self.takes.visual_anchor = None;
-            self.takes.mark_start = None;
-            self.takes.mark_end = None;
+            self.session.takes.visual_anchor = None;
+            self.session.takes.mark_start = None;
+            self.session.takes.mark_end = None;
             self.status = "Cleared take range marks".into();
             return Ok(Outcome::default());
         }

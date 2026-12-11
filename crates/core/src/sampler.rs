@@ -1142,99 +1142,7 @@ pub struct SampleLibrary {
     include_project_assets: bool,
 }
 
-/// Source context for the self-contained example loaded when no project is supplied.
-pub fn bundled_demo_project_path() -> PathBuf {
-    let rel = Path::new("examples/demo/project.json");
-    if let Some(root) = option_env!("CADENCE_WORKSPACE_DIR").filter(|s| !s.is_empty()) {
-        let candidate = Path::new(root).join(rel);
-        if candidate.exists() {
-            return candidate;
-        }
-    }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            let candidate = dir.join(rel);
-            if candidate.exists() {
-                return candidate;
-            }
-        }
-    }
-    rel.to_path_buf()
-}
-
 impl SampleLibrary {
-    pub fn discover_with_config(
-        extra_dirs: &[PathBuf],
-        project_path: Option<&Path>,
-        user_cfg: &crate::config::UserConfig,
-    ) -> Self {
-        let mut roots: Vec<(Option<String>, PathBuf)> = Vec::new();
-        let mut push_unique = |prefix: Option<&str>, candidate: PathBuf| {
-            let resolved = candidate
-                .canonicalize()
-                .unwrap_or_else(|_| candidate.clone());
-            if resolved.is_dir() && !roots.iter().any(|(_, r)| r == &resolved) {
-                roots.push((prefix.map(str::to_string), resolved));
-            }
-        };
-
-        for dir in extra_dirs {
-            push_unique(None, dir.clone());
-        }
-        for raw_dir in &user_cfg.sample_dirs {
-            let trimmed = raw_dir.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            push_unique(None, crate::store::expand_tilde(trimmed));
-        }
-        push_unique(None, PathBuf::from("samples"));
-        // External MIT factory kit samples (`./factory-samples`, workspace, or exe sibling).
-        // Absent `factory-samples/` is silently skipped (graceful non-fatal missing-sample report).
-        push_unique(Some("factory-samples"), PathBuf::from("factory-samples"));
-        if let Some(ws) = option_env!("CADENCE_WORKSPACE_DIR").filter(|s| !s.is_empty()) {
-            push_unique(
-                Some("factory-samples"),
-                Path::new(ws).join("factory-samples"),
-            );
-        }
-        if let Ok(exe) = std::env::current_exe() {
-            if let Some(dir) = exe.parent() {
-                push_unique(Some("factory-samples"), dir.join("factory-samples"));
-            }
-        }
-        // The bundled example remains available in the browser from any cwd.
-        if let Some(demo_dir) = bundled_demo_project_path().parent() {
-            push_unique(Some("demo"), demo_dir.join("samples"));
-        }
-
-        if let Some(home) = crate::store::home_dir() {
-            for rel in [Path::new("Music").join("Samples"), PathBuf::from("Samples")] {
-                let dir = home.join(rel);
-                if dir.is_dir() {
-                    push_unique(None, dir);
-                }
-            }
-        }
-
-        let mut lib = Self {
-            global_roots: roots.clone(),
-            project_dir: None,
-            roots,
-            entries: Vec::new(),
-            canonical_index: HashMap::new(),
-            filtered: Vec::new(),
-            query: String::new(),
-            cursor: 0,
-            cache: HashMap::new(),
-            cache_order: VecDeque::new(),
-            index_truncated: false,
-            include_project_assets: true,
-        };
-        lib.set_project_path(project_path.unwrap_or(&bundled_demo_project_path()));
-        lib
-    }
-
     /// Deterministic library restricted strictly to explicit `(prefix, dir)` roots (plus optional
     /// project assets), bypassing host `./samples/`, `~/Samples`, and `~/.config/cadence/config.json`.
     pub fn from_prefixed_roots(
@@ -1304,6 +1212,44 @@ impl SampleLibrary {
             index_truncated: false,
             include_project_assets: false,
         }
+    }
+
+    /// Virtual `HostIo`-backed library populated strictly via caller-provided canonicalization
+    /// and directory enumeration, performing zero direct `std::fs` probes.
+    pub fn from_virtual_roots_with<C, R>(
+        roots: Vec<(Option<String>, PathBuf)>,
+        project_dir: PathBuf,
+        include_project_assets: bool,
+        canonicalize: C,
+        read_dir: R,
+    ) -> Self
+    where
+        C: Fn(&Path) -> PathBuf,
+        R: Fn(&Path) -> Result<Vec<(PathBuf, bool)>>,
+    {
+        let mut unique: Vec<(Option<String>, PathBuf)> = Vec::new();
+        for (prefix, root) in roots {
+            let norm = canonicalize(&root);
+            if !unique.iter().any(|(_, existing)| existing == &norm) {
+                unique.push((prefix, norm));
+            }
+        }
+        let mut lib = Self {
+            roots: unique.clone(),
+            global_roots: unique,
+            project_dir: Some(project_dir),
+            entries: Vec::new(),
+            canonical_index: HashMap::new(),
+            filtered: Vec::new(),
+            query: String::new(),
+            cursor: 0,
+            cache: HashMap::new(),
+            cache_order: VecDeque::new(),
+            index_truncated: false,
+            include_project_assets,
+        };
+        lib.rescan_with(canonicalize, read_dir);
+        lib
     }
     pub fn index_truncated(&self) -> bool {
         self.index_truncated

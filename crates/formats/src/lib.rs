@@ -13,6 +13,7 @@ pub mod midi_profile;
 pub mod presets;
 pub mod preview;
 pub mod project;
+pub mod samples;
 pub mod take;
 
 #[cfg(feature = "rbs")]

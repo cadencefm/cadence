@@ -266,10 +266,14 @@ impl App {
 
         let heard_step = self.song_step_heard() as u32;
         let queued_section_start: Option<u64> =
-            self.live.pending.iter().find_map(|p| match p.change {
-                cadence_core::live::Change::Timeline { segment } => Some(segment.song),
-                _ => None,
-            });
+            self.session
+                .perf
+                .pending
+                .iter()
+                .find_map(|p| match p.change {
+                    cadence_core::live::Change::Timeline { segment } => Some(segment.song),
+                    _ => None,
+                });
         let bank_lanes = self.play_bank_lanes();
         let bank_sections = self.effective_bank_sections();
         // A staged jump lands on the section's next instance, so that band shows it.
@@ -363,7 +367,8 @@ impl App {
         form_return_arcs.truncate(4);
 
         let override_end = self
-            .live
+            .session
+            .perf
             .heard_segment()
             .region
             .map_or(song_steps as u64, |(start, len)| start + len);
@@ -499,7 +504,7 @@ impl App {
                             placements.push(block);
                         }
                         let lane_ov = self.override_from(lane.id).and_then(|from| {
-                            let state = self.live.lane_state(lane.id)?;
+                            let state = self.session.perf.lane_state(lane.id)?;
                             Some(ArrangeOverrideRow {
                                 node_id: state.entry.node,
                                 node_name: self
@@ -666,7 +671,7 @@ impl App {
             let vis_start = page_start_step as u64;
             let vis_end = (page_start_step + page_steps).min(song_steps) as u64;
             let empty_voice = VoiceSlots::default();
-            let live_values = self.live.live_values();
+            let live_values = self.session.perf.live_values();
             for (orig_idx, orig_lane) in project.lanes.iter().enumerate() {
                 if lane_filter.is_some_and(|id| id != orig_lane.id)
                     || !self.flags().lane_enabled(orig_lane.id)
@@ -676,7 +681,7 @@ impl App {
                 let Some(from_step) = self.override_from(orig_lane.id) else {
                     continue;
                 };
-                let Some(state) = self.live.lane_state(orig_lane.id) else {
+                let Some(state) = self.session.perf.lane_state(orig_lane.id) else {
                     continue;
                 };
                 if project.rack(orig_lane.rack).is_none() {

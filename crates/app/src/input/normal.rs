@@ -20,7 +20,7 @@ impl App {
             };
         }
         if self.devices_focused() {
-            return match self.devices.tab {
+            return match self.capture.devices.tab {
                 DevicesTab::Audio => NormalScope::DevicesAudio,
                 DevicesTab::Midi => NormalScope::DevicesMidi,
             };
@@ -285,7 +285,7 @@ impl App {
                 let max_bar = self
                     .current_take()
                     .map_or(0, |t| t.bars().saturating_sub(1) as usize);
-                self.takes.cursor_bar = bar_index.min(max_bar);
+                self.session.takes.cursor_bar = bar_index.min(max_bar);
                 self.sync_take_visual_marks();
             }
             HoveredEntity::SampleToolbar { field_idx } => {
@@ -293,15 +293,15 @@ impl App {
                     self.sample_ui.toolbar_field = field;
                 }
             }
-            HoveredEntity::DevicesRow { row } => match self.devices.tab {
+            HoveredEntity::DevicesRow { row } => match self.capture.devices.tab {
                 DevicesTab::Audio => {
                     let total = crate::AudioDeckRow::ALL.len();
-                    self.devices.cursor = row.min(total.saturating_sub(1));
+                    self.capture.devices.cursor = row.min(total.saturating_sub(1));
                 }
                 DevicesTab::Midi => {
                     let total =
                         crate::midi::MidiDeckRow::COUNT + self.effective_midi_mappings().len();
-                    self.midi.cursor = row.min(total.saturating_sub(1));
+                    self.capture.midi.cursor = row.min(total.saturating_sub(1));
                 }
             },
             HoveredEntity::OrbitPhase { .. } => {}
@@ -312,7 +312,7 @@ impl App {
         self.input.count = None;
         let repeat = key.kind == KeyEventKind::Repeat;
 
-        if self.midi.learn.is_some()
+        if self.capture.midi.learn.is_some()
             && !repeat
             && matches!(
                 key.code,
@@ -478,7 +478,8 @@ impl App {
                     return Some(self.delete_arrange_multi_selection());
                 }
                 let has_pending_live = self
-                    .live
+                    .session
+                    .perf
                     .pending
                     .iter()
                     .any(|p| !matches!(p.change, cadence_core::live::Change::Song { .. }));
@@ -515,7 +516,7 @@ impl App {
                     self.doc
                         .project()
                         .bar_map()
-                        .bar_start(self.takes.cursor_bar) as u32
+                        .bar_start(self.session.takes.cursor_bar) as u32
                 }
                 _ => self.arrange_ui.step,
             },
@@ -675,7 +676,7 @@ impl App {
                 None
             }
             NormalScope::DevicesMidi => {
-                if self.midi.cursor == crate::midi::MidiDeckRow::Pickup.index() {
+                if self.capture.midi.cursor == crate::midi::MidiDeckRow::Pickup.index() {
                     Some(Ok(self.set_midi_pickup_choice(!self.config.midi_pickup)))
                 } else {
                     self.toggle_focused_midi_mapping_invert();
@@ -1713,8 +1714,8 @@ impl App {
                     return Some(self.delete_arrange_multi_selection());
                 }
                 if let Some(lane) = self.selected_lane {
-                    if self.live.lane_state(lane).is_some()
-                        || self.live.pending_for_lane(lane).next().is_some()
+                    if self.session.perf.lane_state(lane).is_some()
+                        || self.session.perf.pending_for_lane(lane).next().is_some()
                         || self.staged_launch_on_lane(lane).is_some()
                     {
                         return Some(self.release_lane(lane, None));

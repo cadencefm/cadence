@@ -73,7 +73,7 @@ impl App {
             KeyCode::Char(' ') => self.toggle_play_or_stop_preview(),
             KeyCode::Backspace => self.cancel_pending(false),
             KeyCode::Char('\\') => self.toggle_song_loop(),
-            KeyCode::Enter => match self.staging.as_deref() {
+            KeyCode::Enter => match self.session.staging() {
                 None => Ok(Outcome::default()),
                 Some([]) => {
                     let out = self.finish_staging(StageChoice::Discard)?;

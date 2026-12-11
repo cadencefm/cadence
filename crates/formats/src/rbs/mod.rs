@@ -68,7 +68,7 @@ pub const MAX_RBS_BYTES: u64 = 16 * 1024 * 1024;
 /// Scan only local/bundled preset roots without touching host user config (`$HOME`),
 /// keeping convenience byte/file import wrappers deterministic and isolated.
 pub(super) fn bundled_preset_catalog(project_path: Option<&Path>) -> PresetCatalog {
-    crate::presets::discover_from_roots(&PresetCatalog::bundled_roots(project_path))
+    crate::presets::discover_from_roots(&crate::presets::bundled_preset_roots(project_path))
 }
 
 fn ensure_rbs_bounds(bytes: &[u8]) -> Result<()> {

@@ -1362,6 +1362,63 @@ impl EntityRef {
     }
 }
 
+/// Semantic target category for any [`ParamRef`] (parameter badges, macro target accents,
+/// and bind-target prompts).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ParamTargetKind {
+    Rack,
+    Zone,
+    Module,
+    Cable,
+    Effect,
+    Out,
+    Send,
+    Macro,
+    Node,
+    Lane,
+    Placement,
+    Song,
+    Section,
+}
+
+impl ParamTargetKind {
+    /// All parameter target kinds in canonical display order.
+    pub const ALL: [Self; 13] = [
+        Self::Rack,
+        Self::Zone,
+        Self::Module,
+        Self::Cable,
+        Self::Effect,
+        Self::Out,
+        Self::Send,
+        Self::Macro,
+        Self::Node,
+        Self::Lane,
+        Self::Placement,
+        Self::Song,
+        Self::Section,
+    ];
+
+    /// Short uppercase badge label rendered in Macro strips and parameter prompts.
+    pub const fn badge(self) -> &'static str {
+        match self {
+            Self::Rack => "RACK",
+            Self::Zone => "ZONE",
+            Self::Module => "MOD",
+            Self::Cable => "CABLE",
+            Self::Effect => "FX",
+            Self::Out => "OUT",
+            Self::Send => "SEND",
+            Self::Macro => "MACRO",
+            Self::Node => "NODE",
+            Self::Lane => "LANE",
+            Self::Placement => "PL",
+            Self::Song => "SONG",
+            Self::Section => "SEC",
+        }
+    }
+}
+
 /// Parameter taper / mapping law between native and normalized (`0.0..=1.0`) space.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ParamTaper {
@@ -2208,12 +2265,32 @@ impl ParamRef {
         }
     }
 
+    /// Semantic parameter target category for this address.
+    #[inline]
+    pub const fn target_kind(self) -> ParamTargetKind {
+        match self {
+            Self::Rack { .. } => ParamTargetKind::Rack,
+            Self::Zone { .. } => ParamTargetKind::Zone,
+            Self::Module { .. } | Self::RackMod { .. } => ParamTargetKind::Module,
+            Self::Cable { .. } | Self::RackModLink { .. } => ParamTargetKind::Cable,
+            Self::Effect { .. } => ParamTargetKind::Effect,
+            Self::Out { .. } => ParamTargetKind::Out,
+            Self::Send { .. } => ParamTargetKind::Send,
+            Self::Macro { .. } => ParamTargetKind::Macro,
+            Self::Node { .. } => ParamTargetKind::Node,
+            Self::Lane { .. } => ParamTargetKind::Lane,
+            Self::Placement { .. } => ParamTargetKind::Placement,
+            Self::Song { .. } => ParamTargetKind::Song,
+            Self::Section { .. } => ParamTargetKind::Section,
+        }
+    }
+
     /// Short uppercase category badge for this parameter address.
     #[inline]
     pub const fn badge(self) -> &'static str {
         match self {
             Self::Out { .. } => "OUT",
-            other => other.entity().badge(),
+            _ => self.entity().badge(),
         }
     }
 

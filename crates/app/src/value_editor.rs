@@ -1189,6 +1189,7 @@ impl App {
                 )
             }
             EntityRef::Macro(index) => {
+                self.view_state.macro_cursor = usize::from(index);
                 let cur = project
                     .macro_control(index)
                     .map(|m| m.name.clone())
@@ -1198,6 +1199,15 @@ impl App {
                     format!("PROJECT MACRO M{}", usize::from(index) + 1),
                     cur,
                     "1–32 printable characters",
+                )
+            }
+            EntityRef::Section(id) => {
+                let sec = project.section(id).context("Section missing")?;
+                (
+                    "Section",
+                    format!("SONG SECTION  ·  {}", sec.name),
+                    sec.name.clone(),
+                    "1–120 printable characters (unique section name)",
                 )
             }
             EntityRef::Node(id) => {
@@ -1840,6 +1850,18 @@ impl App {
                         trimmed,
                         cadence_core::macros::MAX_MACRO_NAME_LEN,
                     )?,
+                    EntityRef::Section(id) => {
+                        drafts::form::validate_new_name(
+                            trimmed,
+                            project
+                                .sections
+                                .iter()
+                                .filter(|s| s.id != *id)
+                                .map(|s| s.name.as_str()),
+                            120,
+                        )?;
+                        trimmed.to_string()
+                    }
                     EntityRef::Node(id) => {
                         drafts::form::validate_new_name(
                             trimmed,
@@ -2208,6 +2230,7 @@ impl App {
                 EntityRef::Lane(lane) => self.apply_rename_lane(lane, name),
                 EntityRef::Effect(device) => self.apply_rename_effect(device, name),
                 EntityRef::Macro(index) => self.apply_rename_macro(index, name),
+                EntityRef::Section(section) => self.apply_rename_section(section, name),
                 EntityRef::Node(node) => self.apply_rename_node(node, Some(name)),
                 EntityRef::Module { rack, zone, module } => {
                     self.apply_rack_rename_module(rack, zone, module, name)

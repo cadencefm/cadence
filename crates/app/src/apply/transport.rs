@@ -6,16 +6,17 @@ impl App {
         let mut out = Outcome::default();
         if playing && !self.is_solo_auditioning() {
             let song_len = self.doc.project().arrangement_steps() as u64;
-            let now = self.live.next_step;
+            let now = self.session.perf.next_step;
             if self
-                .live
+                .session
+                .perf
                 .timeline()
                 .stop_at(now, song_len)
                 .is_some_and(|stop| now >= stop)
             {
                 let seg = cadence_core::timeline::Segment::new(now, 0, None, self.end_rule());
-                self.live.set_segment(seg);
-                if let Some(take) = &mut self.takes.active {
+                self.session.perf.set_segment(seg);
+                if let Some(take) = &mut self.session.takes.active {
                     take.record_segment(now, seg, "restart");
                 }
                 self.refresh_audio()?;
@@ -27,7 +28,7 @@ impl App {
         if !playing {
             self.handle_recording_on_transport_stop(&mut out);
         }
-        self.live.playing = playing;
+        self.session.perf.playing = playing;
         out.transport.push(TransportIntent::Play { playing });
         Ok(out)
     }
@@ -53,23 +54,23 @@ impl App {
         }
         out.merge(self.stop_preview_audition_silent());
         let loop_region = self.playing_loop();
-        let cur_song = self.song_position_opt(self.transport.step);
+        let cur_song = self.song_position_opt(self.session.transport.step);
         if let Some((start, end)) = loop_region.filter(|(start, _)| {
-            self.live.playing
+            self.session.perf.playing
                 || cur_song != Some(u64::from(*start))
-                || self.live.pending_timeline().is_some()
+                || self.session.perf.pending_timeline().is_some()
         }) {
             // First Home inside a loop pauses at loop start, preserving loop + overrides.
-            self.live.cancel_pending_timeline();
-            let now = self.live.next_step;
+            self.session.perf.cancel_pending_timeline();
+            let now = self.session.perf.next_step;
             let seg = cadence_core::timeline::Segment::new(
                 now,
                 u64::from(start),
                 Some((u64::from(start), u64::from(end - start))),
                 self.end_rule(),
             );
-            self.live.set_segment(seg);
-            if let Some(take) = &mut self.takes.active {
+            self.session.perf.set_segment(seg);
+            if let Some(take) = &mut self.session.takes.active {
                 take.record_segment(now, seg, "loop start");
             }
             self.set_clock(now, now, false);
@@ -90,10 +91,10 @@ impl App {
         } else {
             // Second Home (or first Home with no loop): seal take, clear overrides/loop,
             // return to song start 0 without cutting ringing voices/tails.
-            self.follow.clear_anchors();
-            self.takes.growing_keeps.clear();
-            self.takes.growing_keep_revision = None;
-            self.staging = None;
+            self.session.follow.clear_anchors();
+            self.session.takes.growing_keeps.clear();
+            self.session.takes.growing_keep_revision = None;
+            self.session.clear_staging();
             if self
                 .radial()
                 .is_some_and(|r| r.leader() == Some(crate::RadialLeader::Stage))
@@ -101,18 +102,20 @@ impl App {
                 self.close_radial();
             }
             self.finish_active_take()?;
-            self.live.clear_active();
-            self.live.pending.clear();
+            self.session.perf.clear_active();
+            self.session.perf.pending.clear();
             self.sync_flags_from_live()?;
-            self.live.audition = None;
-            self.live.set_segment(cadence_core::timeline::Segment::new(
-                0,
-                0,
-                None,
-                self.end_rule(),
-            ));
+            self.session.perf.audition = None;
+            self.session
+                .perf
+                .set_segment(cadence_core::timeline::Segment::new(
+                    0,
+                    0,
+                    None,
+                    self.end_rule(),
+                ));
             self.set_clock(0, 0, false);
-            self.transport.parked = None;
+            self.session.transport.parked = None;
             self.refresh_audio()?;
             self.status = "Stopped · song start · Space resumes".into();
             out.changed = true;
@@ -125,26 +128,26 @@ impl App {
     pub(crate) fn apply_restart_loop(&mut self) -> Result<Outcome> {
         let mut out = self.release_held();
         if self.is_solo_auditioning() {
-            self.transport.step = 0;
-            self.live.next_step = 0;
+            self.session.transport.step = 0;
+            self.session.perf.next_step = 0;
             self.refresh_audio()?;
             self.status = "Restarted audition · play/pause preserved".into();
             out.changed = true;
             out.transport.push(TransportIntent::Seek { step: 0 });
             return Ok(out);
         }
-        self.live.cancel_pending_timeline();
+        self.session.perf.cancel_pending_timeline();
         let loop_region = self.playing_loop();
         let target = loop_region.map_or(0, |(start, _)| u64::from(start));
         let region = loop_region.map(|(s, e)| (u64::from(s), u64::from(e - s)));
-        let now = self.live.next_step;
+        let now = self.session.perf.next_step;
         let seg = cadence_core::timeline::Segment::new(now, target, region, self.end_rule());
-        self.live.set_segment(seg);
-        if let Some(take) = &mut self.takes.active {
+        self.session.perf.set_segment(seg);
+        if let Some(take) = &mut self.session.takes.active {
             take.record_segment(now, seg, "restart");
         }
-        self.transport.step = now;
-        self.live.next_step = now;
+        self.session.transport.step = now;
+        self.session.perf.next_step = now;
         self.refresh_audio()?;
         self.status = "Restarted active loop · play/pause preserved".into();
         out.changed = true;
@@ -156,19 +159,19 @@ impl App {
         ensure!(bar < self.doc.project().bars, "Bar out of range");
         let bar_map = self.doc.project().bar_map();
         let target_step = bar_map.bar_start(bar);
-        if !self.live.playing || self.is_solo_auditioning() {
+        if !self.session.perf.playing || self.is_solo_auditioning() {
             return self.cue_song(target_step as usize, false);
         }
-        let now = self.live.next_step;
+        let now = self.session.perf.next_step;
         let at = bar_map.snap_bar_up(now);
         let seg = cadence_core::timeline::Segment::new(at, target_step, None, self.end_rule());
         let label = format!("Cue bar {}", bar + 1);
-        let pending_id = self.live.enqueue(
+        let pending_id = self.session.perf.enqueue(
             at,
             cadence_core::live::Change::Timeline { segment: seg },
             label.clone(),
         );
-        let landed = self.live.land_due();
+        let landed = self.session.perf.land_due();
         self.record_landed(landed);
         self.refresh_audio()?;
         self.status = self.describe_landing(&label, pending_id);
@@ -186,7 +189,7 @@ impl App {
         let Some(boundary) = at else {
             return self.trigger_section_jump_by_id(section, None);
         };
-        if self.staging.is_some() {
+        if self.session.is_staging() {
             return self.trigger_section_jump_by_id(section, None);
         }
         let section_name = self
@@ -208,11 +211,11 @@ impl App {
         let start = u64::from(target.start_step);
         let len = u64::from(target.length_steps);
         if looping {
-            self.transport.loop_region = Some(target.region());
+            self.session.transport.loop_region = Some(target.region());
         }
-        let now = self.live.next_step;
-        if !self.live.playing {
-            self.live.cancel_pending_timeline();
+        let now = self.session.perf.next_step;
+        if !self.session.perf.playing {
+            self.session.perf.cancel_pending_timeline();
             self.arrange_ui.step = target.start_step;
             self.select_at_cursor();
             let segment = cadence_core::timeline::Segment::new(
@@ -221,31 +224,35 @@ impl App {
                 looping.then_some((start, len)),
                 self.end_rule(),
             );
-            self.live.set_segment(segment);
-            if let Some(take) = &mut self.takes.active {
+            self.session.perf.set_segment(segment);
+            if let Some(take) = &mut self.session.takes.active {
                 take.record_segment(now, segment, &format!("section {}", target.name));
             }
-            self.transport.step = now;
-            self.live.next_step = now;
+            self.session.transport.step = now;
+            self.session.perf.next_step = now;
             self.refresh_audio()?;
             self.status = format!("{} · Space plays it", target.name);
             out.changed = true;
             out.transport.push(TransportIntent::Seek { step: now });
             return Ok(out);
         }
-        let step_at = self.live.boundary(self.doc.project(), boundary)?.max(now);
+        let step_at = self
+            .session
+            .perf
+            .boundary(self.doc.project(), boundary)?
+            .max(now);
         let segment = cadence_core::timeline::Segment::new(
             step_at,
             start,
             looping.then_some((start, len)),
             self.end_rule(),
         );
-        self.live.enqueue(
+        self.session.perf.enqueue(
             step_at,
             cadence_core::live::Change::Timeline { segment },
             format!("section {}", target.name),
         );
-        let landed = self.live.land_due();
+        let landed = self.session.perf.land_due();
         self.record_landed(landed);
         self.refresh_audio()?;
         let bar = self
@@ -293,7 +300,7 @@ mod tests {
         assert!(!via_cue_bar.is_auditioning());
         assert!(!via_cue_bar.playing());
         assert_eq!(via_cue_bar.song_step_heard(), 32);
-        assert!(via_cue_bar.live.pending.is_empty());
+        assert!(via_cue_bar.session.perf.pending.is_empty());
         assert!(bar_out.changed);
         assert!(bar_out
             .transport

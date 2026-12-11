@@ -16,7 +16,6 @@ use cadence_core::params::InstrumentParam;
 use cadence_core::presets::RackPreset;
 use cadence_core::rack::{ModuleKind, ModuleParam, RackPatch, RackTemplate};
 use cadence_core::runtime::AudioSnapshot;
-use cadence_core::sampler::SampleLibrary;
 use cadence_core::take::TakeJournal;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -394,16 +393,16 @@ fn settings_modal_exposes_and_edits_sample_dirs_and_preset_dirs_with_auto_refres
     assert!(app.config().sample_dirs.is_empty());
     assert!(app.settings_ui().config_dirty);
 
-    // Verify `SampleLibrary::discover_with_config` & `PresetCatalog::discover` scan configured dirs.
+    // Verify `discover_samples_with_config` & `discover_presets` scan configured dirs.
     let cfg = cadence_core::config::UserConfig {
         sample_dirs: vec![sample_dir.display().to_string()],
         preset_dirs: vec![preset_dir.display().to_string()],
         ..cadence_core::config::UserConfig::default()
     };
-    let lib = SampleLibrary::discover_with_config(&[], None, &cfg);
+    let lib = cadence_formats::samples::discover_samples_with_config(&[], None, &cfg);
     assert!(
         lib.visible_entries().any(|(_, e)| e.name == "snare_custom"),
-        "SampleLibrary::discover_with_config must scan configured sample_dirs"
+        "discover_samples_with_config must scan configured sample_dirs"
     );
     let pres = cadence_formats::presets::discover_presets(&[], None, &cfg);
     assert!(

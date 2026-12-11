@@ -258,7 +258,7 @@ impl App {
         if let Some((rack, zone, module)) = self.resolve_sample_deck_target() {
             return self.open_sample_deck_for(rack, zone, module);
         }
-        if self.recording.phase != cadence_core::runtime::CapturePhase::Idle {
+        if self.capture.recording.phase != cadence_core::runtime::CapturePhase::Idle {
             self.go_to_deck(Deck::song(DeckKind::Sample));
             self.normalize_focus();
             self.status = "Sample deck · live recording monitor".into();

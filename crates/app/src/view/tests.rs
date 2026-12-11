@@ -2951,7 +2951,7 @@ fn graph_and_mixer_reflect_live_rack_out_gain_and_driver_pills() {
 
     let mut app = App::new_in_memory(project, "graph-mixer-live.json".into()).unwrap();
     // Set a LIVE override on Master Gain.
-    app.live.set_live_value(
+    app.session.perf.set_live_value(
         ParamRef::Out {
             rack: RackRef::Master,
             param: OutParam::Gain,
@@ -3203,7 +3203,7 @@ fn take_deck_caches_summary_replay_across_frames() {
     use cadence_core::take::{Take, TakeHeader};
 
     let mut app = demo_app();
-    app.takes.last = Some(Take {
+    app.session.takes.last = Some(Take {
         header: TakeHeader {
             take: 1,
             title: "Cache Take".into(),
@@ -3231,6 +3231,7 @@ fn take_deck_caches_summary_replay_across_frames() {
     assert_eq!(tv1.total_bars, 2);
     assert!(tv1.bars[0].selected && !tv1.bars[1].selected);
     let bars_ptr_before = app
+        .session
         .takes
         .summary_cache
         .borrow()
@@ -3240,7 +3241,7 @@ fn take_deck_caches_summary_replay_across_frames() {
         .as_ptr();
 
     // Moving cursor bar must reuse the cached replay buffer while updating selection flags.
-    app.takes.cursor_bar = 1;
+    app.session.takes.cursor_bar = 1;
     let fv2 = app.frame_view(&snap, "silent");
     let tv2 = fv2
         .decks
@@ -3252,6 +3253,7 @@ fn take_deck_caches_summary_replay_across_frames() {
         .expect("TakeDeckView frame 2");
     assert!(!tv2.bars[0].selected && tv2.bars[1].selected);
     let bars_ptr_after = app
+        .session
         .takes
         .summary_cache
         .borrow()
