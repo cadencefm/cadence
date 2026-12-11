@@ -605,7 +605,7 @@ impl App {
             if edits.is_empty() {
                 return Ok(Outcome::default());
             }
-            let out = self.commit(
+            let out = self.commit_material(
                 edits,
                 format!(
                     "Deleted {removed_count} selected note{}",
@@ -643,7 +643,7 @@ impl App {
                     return Ok(Outcome::default());
                 }
                 let cleared = edits.len();
-                self.commit(
+                self.commit_material(
                     edits,
                     format!(
                         "Cleared {cleared} rhythm hit{}",
@@ -670,7 +670,7 @@ impl App {
                     return Ok(Outcome::default());
                 }
                 let cleared = edits.len();
-                self.commit(
+                self.commit_material(
                     edits,
                     format!(
                         "Deleted {cleared} value point{}",
@@ -741,7 +741,7 @@ impl App {
                     })
                     .collect();
                 let count = edits.len();
-                let out = self.commit(
+                let out = self.commit_material(
                     edits,
                     format!("Duplicated {count} rhythm steps → step {}", dest_start + 1),
                 )?;
@@ -792,7 +792,7 @@ impl App {
                         });
                     }
                 }
-                let out = self.commit(
+                let out = self.commit_material(
                     edits,
                     format!(
                         "Duplicated {} value point{} → step {}",
@@ -867,7 +867,7 @@ impl App {
         self.workspace.pattern_state_mut().cursor = start;
 
         let written_count = new_selected.len();
-        let out = self.commit(
+        let out = self.commit_material(
             edits,
             format!(
                 "{verb} {written_count} note{} at step {}",
@@ -1005,7 +1005,7 @@ impl App {
         };
         let out = match coalesce_key {
             Some(key) => self.commit_coalesced(edits, label, key, true)?,
-            None => self.commit(edits, label)?,
+            None => self.commit_material(edits, label)?,
         };
 
         let new_min_s = new_selected.iter().map(|(s, _)| *s).min().unwrap_or(0);

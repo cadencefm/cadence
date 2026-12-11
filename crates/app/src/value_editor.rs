@@ -2022,7 +2022,7 @@ impl App {
                     step: step as u32,
                     value: Some(value),
                 };
-                let outcome = self.commit_edit(edit.clone())?;
+                let outcome = self.commit_material_edit(edit.clone())?;
                 if !outcome.changed {
                     self.workspace.last_edit = Some(vec![edit]);
                 }
@@ -2322,7 +2322,7 @@ impl App {
             point.point_count > 1,
             "A value curve needs one point; edit its value instead of deleting the last point"
         );
-        self.commit_edit(Edit::SetValue {
+        self.commit_material_edit(Edit::SetValue {
             node: point.node,
             step: point.offset as u32,
             value: None,
@@ -2357,7 +2357,7 @@ impl App {
             ValueMode::Ramp => ValueMode::Hold,
         });
         *interpolation = next;
-        let out = self.commit_edit(Edit::PutNode { node })?;
+        let out = self.commit_material_edit(Edit::PutNode { node })?;
         self.status = format!(
             "Value mode for '{name}' → {}",
             match next {

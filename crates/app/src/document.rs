@@ -661,6 +661,62 @@ pub(super) fn sample_bindings_changed(before: &Project, after: &Project) -> bool
     sig(before) != sig(after)
 }
 
+/// Musical edits that can be redirected to another definition without changing
+/// the stage's input cables. Topology and explicitly addressed actions stay separate.
+struct NodeEditTarget<'a> {
+    id: &'a mut Id,
+    name: Option<&'a mut Option<String>>,
+}
+
+impl NodeEditTarget<'_> {
+    fn redirect(self, id: Id, name: Option<&str>) {
+        *self.id = id;
+        if let Some(current) = self.name {
+            *current = name.map(str::to_owned);
+        }
+    }
+}
+
+fn node_edit_target(edit: &mut Edit) -> Option<NodeEditTarget<'_>> {
+    match edit {
+        Edit::SetNote { node, .. }
+        | Edit::SetRhythm { node, .. }
+        | Edit::SetValue { node, .. }
+        | Edit::ResizeNode { node, .. }
+        | Edit::SetVariationStep { node, .. }
+        | Edit::SetNodeBypass { node, .. }
+        | Edit::SetParam {
+            address: ParamRef::Node { node, .. },
+            ..
+        } => Some(NodeEditTarget {
+            id: node,
+            name: None,
+        }),
+        Edit::PutNode { node } => Some(NodeEditTarget {
+            id: &mut node.id,
+            name: Some(&mut node.name),
+        }),
+        _ => None,
+    }
+}
+
+impl CoalesceKey {
+    fn redirect_material(&mut self, target: Id) {
+        match self {
+            Self::NodeStep { node, .. }
+            | Self::NodeValue { node, .. }
+            | Self::NoteSculpt { node, .. }
+            | Self::NodeParameter(node)
+            | Self::Param(ParamRef::Node { node, .. })
+            | Self::PointerParamDrag {
+                address: ParamRef::Node { node, .. },
+                ..
+            } => *node = target,
+            _ => {}
+        }
+    }
+}
+
 impl App {
     pub(crate) fn relativize_sample_locator(
         &self,
@@ -724,6 +780,84 @@ impl App {
         let saved = self.build_saved_project(&parent);
         atomic_save_with_io(self.io.as_ref(), &saved, self.doc.flags(), path)
     }
+    pub(crate) fn commit_material_edit(&mut self, edit: Edit) -> Result<Outcome> {
+        let label = self.describe_edit(&edit);
+        self.commit_material(vec![edit], label)
+    }
+
+    pub(crate) fn commit_material(&mut self, edits: Vec<Edit>, label: String) -> Result<Outcome> {
+        self.commit_material_gesture(edits, label, None)
+    }
+
+    /// The first edit of inherited material installs the replacement and mutates
+    /// it in the same transaction. Explicit project commands keep their own IDs.
+    fn commit_material_gesture(
+        &mut self,
+        mut edits: Vec<Edit>,
+        label: String,
+        mut gesture: Option<(CoalesceKey, bool)>,
+    ) -> Result<Outcome> {
+        if self.from_here {
+            return self.commit(edits, label);
+        }
+        let scope = self.workspace.material_state().edit_scope;
+        let Some(owner) = scope
+            .override_scope()
+            .filter(|_| self.focused_deck_kind() == Some(DeckKind::Pattern))
+        else {
+            return self.commit_inner(edits, label, gesture, None);
+        };
+        let mut targets = HashMap::new();
+        let mut prefix = Vec::new();
+        for edit in &mut edits {
+            let Some(destination) = node_edit_target(edit) else {
+                continue;
+            };
+            let source = *destination.id;
+            if self.node(source).is_none() {
+                continue;
+            }
+            let authored = scope.authored_stage_id(self.project(), source);
+            let (effective, installed) =
+                self.project().resolve_node_override(Some(owner), authored);
+            let target = if let Some(&id) = targets.get(&authored) {
+                id
+            } else if installed == Some(owner) {
+                effective
+            } else {
+                let id = self
+                    .doc
+                    .high_water
+                    .checked_add(targets.len() as u64 + 1)
+                    .context("Material identifier space exhausted")?;
+                prefix.push(Edit::ForkNode {
+                    source: effective,
+                    id,
+                    name: None,
+                });
+                prefix.push(scope.override_edit(authored, Some(id))?);
+                id
+            };
+            targets.insert(authored, target);
+            if source != target {
+                destination.redirect(target, self.node(target).and_then(Node::name_str));
+            }
+            if let Some((key, _)) = &mut gesture {
+                key.redirect_material(target);
+            }
+        }
+        let next = self.selected_node.and_then(|id| targets.get(&id)).copied();
+        prefix.append(&mut edits);
+        let out = self.commit_inner(prefix, label, gesture, None)?;
+        if let Some(id) = next {
+            self.selected_node = Some(id);
+            if let Some(deck) = self.workspace.layout.focused_mut() {
+                deck.target = layout::Target::Node(id);
+            }
+        }
+        Ok(out)
+    }
+
     pub(super) fn commit(&mut self, edits: Vec<Edit>, label: String) -> Result<Outcome> {
         if self.from_here {
             self.from_here = false;
@@ -752,21 +886,12 @@ impl App {
         if edits.len() != 1 {
             return Ok(None);
         }
-        let target_node = match &edits[0] {
-            Edit::SetNote { node, .. }
-            | Edit::SetRhythm { node, .. }
-            | Edit::SetValue { node, .. }
-            | Edit::ResizeNode { node, .. }
-            | Edit::SetVariationStep { node, .. }
-            | Edit::SetNodeBypass { node, .. } => *node,
-            Edit::PutNode { node } if self.node(node.id).is_some() => node.id,
-            Edit::SetParam {
-                address: ParamRef::Node { node, .. },
-                ..
-            } => *node,
-            _ => return Ok(None),
+        let mut redirected = edits[0].clone();
+        let Some(destination) = node_edit_target(&mut redirected) else {
+            return Ok(None);
         };
         let project = self.doc.project();
+        let target_node = *destination.id;
         let Some(orig_node) = project.node(target_node) else {
             return Ok(None);
         };
@@ -807,53 +932,7 @@ impl App {
         });
         node_map.insert(target_node, forked_root);
 
-        let redirected = match &edits[0] {
-            Edit::SetNote { step, events, .. } => Edit::SetNote {
-                node: forked_root,
-                step: *step,
-                events: events.clone(),
-            },
-            Edit::SetRhythm { step, active, .. } => Edit::SetRhythm {
-                node: forked_root,
-                step: *step,
-                active: *active,
-            },
-            Edit::SetValue { step, value, .. } => Edit::SetValue {
-                node: forked_root,
-                step: *step,
-                value: *value,
-            },
-            Edit::ResizeNode { length, .. } => Edit::ResizeNode {
-                node: forked_root,
-                length: *length,
-            },
-            Edit::SetVariationStep { step, events, .. } => Edit::SetVariationStep {
-                node: forked_root,
-                step: *step,
-                events: events.clone(),
-            },
-            Edit::SetNodeBypass { bypassed, .. } => Edit::SetNodeBypass {
-                node: forked_root,
-                bypassed: *bypassed,
-            },
-            Edit::PutNode { node } => {
-                let mut updated = node.clone();
-                updated.id = forked_root;
-                updated.name = root_copy.name.clone();
-                Edit::PutNode { node: updated }
-            }
-            Edit::SetParam {
-                address: ParamRef::Node { param, .. },
-                value,
-            } => Edit::SetParam {
-                address: ParamRef::Node {
-                    node: forked_root,
-                    param: *param,
-                },
-                value: *value,
-            },
-            _ => unreachable!(),
-        };
+        destination.redirect(forked_root, root_copy.name.as_deref());
         new_edits.push(Edit::PutNode { node: root_copy });
         new_edits.push(redirected);
 
@@ -1264,8 +1343,8 @@ impl App {
                 .is_some_and(|c| matches!(c.target, ControlTarget::Param(a) if a == address));
 
         let (edits, label) = self.build_param_edits(address, value, label)?;
-        let out = if self.from_here && matches!(address, ParamRef::Node { .. }) {
-            self.commit(edits, label)?
+        let out = if matches!(address, ParamRef::Node { .. }) {
+            self.commit_material_gesture(edits, label, Some((key, coalesce)))?
         } else {
             self.commit_inner(edits, label, Some((key, coalesce)), None)?
         };
@@ -1297,10 +1376,7 @@ impl App {
         key: CoalesceKey,
         coalesce: bool,
     ) -> Result<Outcome> {
-        if self.from_here {
-            return self.commit(edits, label);
-        }
-        self.commit_inner(edits, label, Some((key, coalesce)), None)
+        self.commit_material_gesture(edits, label, Some((key, coalesce)))
     }
     /// Coalesced commit that lands immediately on `Boundary::Now` (for live MIDI CC recording).
     pub(super) fn commit_coalesced_immediate(
@@ -1341,6 +1417,9 @@ impl App {
         } else {
             self.doc.install(next, compiled, Some(pre_sel));
         }
+        self.workspace
+            .layout
+            .rebind_materials(&previous, self.doc.project());
         self.workspace.last_edit = Some(edits.clone());
         if samples_changed {
             self.sync_loaded_samples();
@@ -1551,6 +1630,10 @@ impl App {
             self.sync_loaded_samples();
         }
         if let Some(previous_proj) = &previous {
+            self.workspace
+                .layout
+                .rebind_materials(previous_proj, self.doc.project());
+            self.sync_selection_from_focused_tile();
             let edits = cadence_core::take::diff_project_edits(previous_proj, self.doc.project());
             self.live_after_commit(previous_proj, Some(edits), "Undo/redo")?;
         }

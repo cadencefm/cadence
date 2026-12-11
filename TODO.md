@@ -8,6 +8,10 @@
 ## Dependency Overview
 
 ```text
+Musical correctness, persistence and deterministic playback
+  ├── Occurrence identity, scoped edits and evaluation across lenses
+  └── Parameter feedback, take replay and block-size parity
+
 Stage 3 (Controller Decomposition, Unified Lenses & Pure Rust Ops — ARCHITECTURE.md Systems 3, 4, 6)
   ├── 3B. App Sub-Controller Decomposition, Unified Score / Material Rack / Sound Rack Lenses & Draft Prune
   └── 3C. Composable 3-Primitive OverlayStack, Banded Palette Ranking & Settings Hygiene
@@ -24,10 +28,17 @@ Stage 5 (Cross-Tile Capabilities & User Documentation)
 
 ---
 
+## Musical correctness and Rust invariants
+
+- [ ] Exercise pinned sibling Material Racks with pickups and section changes in the live editor. Align the Compose, Sound Design, and Song Map presets with the lens catalog.
+- [ ] Check scoped stage insertion and rewiring, typed dial coalescing and carried per-note controls across all authoring surfaces.
+- [ ] Trace held inputs through arpeggiation and fractional control sampling. Check long song-spanning material across multiple section overrides and use engine telemetry for stateful modulation.
+- [ ] Enforce validated musical primitives and valid rack payloads in the domain types. Keep runtime signal feedback distinct from deterministic score evaluation.
+
 ## Stage 3 — Controller Decomposition, Unified Lenses & Pure Rust Ops (`ARCHITECTURE.md` Systems 3, 4, 6)
 
 ### 3B. `App` Draft / Picker Prune & Remaining Control Cleanup
-- [ ] **Audit & prune obsolete modal wizards in `drafts/` & `picker.rs` (~10k LOC):** Delete dead/inflated multi-pane creation wizards superseded by zero-modal creation, migrate remaining justified multi-field sheets (`Bounce`, `Record`, `SavePreset`, `FreezeNode`, advanced `Authoring`) onto `PropertySheet`, and consolidate the remaining `Section*` / `Placement*` `ControlTarget` nudge arms in `crates/app/src/controls.rs` into `param_ops.rs` (deduplicating `PointerOp::OpenLaneRack` in `crates/app/src/pointer/ops.rs:247-263` with `App::open_lane` in `crates/app/src/navigation.rs:464-492`).
+- [ ] **Audit & prune obsolete modal wizards in `drafts/` & `picker.rs` (~10k LOC):** Delete dead/inflated multi-pane creation wizards superseded by zero-modal creation, migrate remaining justified multi-field sheets (`Bounce`, `Record`, `SavePreset`, `FreezeNode`, advanced `Authoring`) onto `PropertySheet`, and consolidate the remaining `Section*` / `Placement*` `ControlTarget` nudge arms in `crates/app/src/controls.rs` into `param_ops.rs`.
 
 ### 3C. Composable 3-Primitive `OverlayStack`, Palette Ranking & Settings Hygiene
 - [ ] **Unify overlays on `OverlayStack` (`FilterPicker<T>`, `PropertySheet`/`InlineEntry`, `OverlayCard`/`Confirm`):**

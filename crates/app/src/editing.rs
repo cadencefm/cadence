@@ -708,7 +708,7 @@ impl App {
         };
         remove_voice_slot(&mut events, slot);
         let edit = self.edits_for_current_notes(events.clone())?;
-        let out = self.commit_edit(edit)?;
+        let out = self.commit_material_edit(edit)?;
         let (root_midi, scale) = self.editing_key();
         let prefers_flats = cadence_core::music::key_prefers_flats(root_midi, scale);
         let voices = step_voices_sorted_in_key(root_midi, scale, &events);
@@ -770,7 +770,7 @@ impl App {
             (slot, midi, tone.velocity)
         };
         let edit = self.edits_for_current_notes(events.clone())?;
-        let mut out = self.commit_edit(edit)?;
+        let mut out = self.commit_material_edit(edit)?;
         self.attach_note_audition(&mut out, new_midi, new_vel);
         self.retrack_slot(&events, target_slot);
         Ok(out)
@@ -822,7 +822,7 @@ impl App {
             events[idx].condition.label()
         };
         let edit = self.edits_for_current_notes(events)?;
-        let out = self.commit_edit(edit)?;
+        let out = self.commit_material_edit(edit)?;
         self.status = format!(
             "Step {} condition → {cond_label}",
             self.workspace.pattern_state().cursor + 1
@@ -867,7 +867,7 @@ impl App {
             .clamp(1, i16::from(MAX_RETRIGGER)) as u8;
         events[idx].retrigger = next;
         let edit = self.edits_for_current_notes(events.clone())?;
-        let out = self.commit_edit(edit)?;
+        let out = self.commit_material_edit(edit)?;
         self.retrack_slot(&events, slot);
         Ok(out)
     }
@@ -885,7 +885,7 @@ impl App {
                 );
                 return Ok(Outcome::default());
             }
-            let out = self.commit_edit(Edit::SetException {
+            let out = self.commit_material_edit(Edit::SetException {
                 placement: placement_id,
                 step,
                 events: None,
@@ -910,7 +910,7 @@ impl App {
                     );
                     return Ok(Outcome::default());
                 }
-                let out = self.commit_edit(Edit::SetVariationStep {
+                let out = self.commit_material_edit(Edit::SetVariationStep {
                     node: node_id,
                     step,
                     events: None,
@@ -1080,7 +1080,7 @@ impl App {
             self.commit_step_coalesced_with_key(events.clone(), key, true)?
         } else {
             let edit = self.edits_for_current_notes(events.clone())?;
-            self.commit_edit(edit)?
+            self.commit_material_edit(edit)?
         };
         self.retrack_slot(&events, slot);
         self.status = format!(
@@ -1232,7 +1232,7 @@ impl App {
             }
         };
         let edit = self.edits_for_current_notes(events.clone())?;
-        let mut out = self.commit_edit(edit)?;
+        let mut out = self.commit_material_edit(edit)?;
         self.attach_note_audition(&mut out, midi, DEFAULT_VELOCITY);
         self.retrack_slot(&events, target_slot);
         Ok(out)
@@ -1604,6 +1604,54 @@ impl App {
         Ok(out)
     }
 
+    pub(crate) fn select_material_scope(
+        &mut self,
+        tile: layout::TileId,
+        scope: MaterialEditScope,
+    ) -> Result<()> {
+        let project = self.project();
+        let deck = self
+            .workspace
+            .layout
+            .deck(tile)
+            .context("Material Rack closed")?;
+        ensure!(deck.kind == DeckKind::Pattern, "Select a Material Rack");
+        let current = deck.state.material;
+        match scope {
+            MaterialEditScope::ThisVisit(id) => {
+                ensure!(project.instance(id).is_some(), "Missing section visit")
+            }
+            MaterialEditScope::SharedSection(id) => {
+                ensure!(project.section(id).is_some(), "Missing section")
+            }
+            MaterialEditScope::PlacementLocal(id) => {
+                ensure!(self.placement(id).is_some(), "Missing placement")
+            }
+            MaterialEditScope::SharedSource => {}
+        }
+        let target = if let layout::Target::Node(id) = deck.target {
+            let authored = current.edit_scope.authored_stage_id(project, id);
+            Some(
+                project
+                    .resolve_node_override(scope.override_scope(), authored)
+                    .0,
+            )
+        } else {
+            None
+        };
+        let state = self
+            .workspace
+            .layout
+            .deck_mut(tile)
+            .context("Material Rack closed")?;
+        state.state.material.edit_scope = scope;
+        if let Some(id) = target {
+            state.target = layout::Target::Node(id);
+        }
+        self.doc.break_coalesce();
+        Ok(())
+    }
+
     /// Fork `node_id` cleanly honoring the Material Rack tile's active [`MaterialEditScope`]:
     /// in `ThisVisit` or `SharedSection` scope, forks and installs a scoped `node_override`
     /// in a single undoable commit so all branches in that visit/section follow automatically.
@@ -1626,72 +1674,25 @@ impl App {
             .display_name();
 
         match edit_scope {
-            MaterialEditScope::ThisVisit(inst_id)
-                if self.doc.project().instance(inst_id).is_some() =>
-            {
-                let authored = self
-                    .doc
-                    .project()
-                    .instance(inst_id)
-                    .and_then(|inst| {
-                        inst.node_overrides
-                            .iter()
-                            .find(|&&(_, rep)| rep == node_id)
-                            .map(|&(t, _)| t)
-                    })
-                    .unwrap_or(node_id);
-                let new_id = self.doc.fresh_ids(1)?[0];
-                let name = format!("{source_name} · visit");
+            MaterialEditScope::ThisVisit(_) | MaterialEditScope::SharedSection(_) => {
+                let authored = edit_scope.authored_stage_id(self.project(), node_id);
+                let id = self.doc.fresh_ids(1)?[0];
+                let name = crate::unique_name_in(
+                    &format!("{source_name} · Fork"),
+                    self.project().nodes.iter().filter_map(Node::name_str),
+                );
                 let out = self.commit(
                     vec![
                         Edit::ForkNode {
                             source: node_id,
-                            id: new_id,
+                            id,
                             name: Some(name.clone()),
                         },
-                        Edit::SetInstanceNodeOverride {
-                            instance: inst_id,
-                            target: authored,
-                            replacement: Some(new_id),
-                        },
+                        edit_scope.override_edit(authored, Some(id))?,
                     ],
-                    format!("Forked '{name}' for this visit"),
+                    format!("Forked {name}"),
                 )?;
-                self.select_material_stage_in_tile(tile, new_id, None, false)?;
-                Ok(out)
-            }
-            MaterialEditScope::SharedSection(sec_id)
-                if self.doc.project().section(sec_id).is_some() =>
-            {
-                let authored = self
-                    .doc
-                    .project()
-                    .section(sec_id)
-                    .and_then(|sec| {
-                        sec.node_overrides
-                            .iter()
-                            .find(|&&(_, rep)| rep == node_id)
-                            .map(|&(t, _)| t)
-                    })
-                    .unwrap_or(node_id);
-                let new_id = self.doc.fresh_ids(1)?[0];
-                let name = format!("{source_name} · sec");
-                let out = self.commit(
-                    vec![
-                        Edit::ForkNode {
-                            source: node_id,
-                            id: new_id,
-                            name: Some(name.clone()),
-                        },
-                        Edit::SetSectionNodeOverride {
-                            section: sec_id,
-                            target: authored,
-                            replacement: Some(new_id),
-                        },
-                    ],
-                    format!("Forked '{name}' for section"),
-                )?;
-                self.select_material_stage_in_tile(tile, new_id, None, false)?;
+                self.select_material_stage_in_tile(tile, id, None, false)?;
                 Ok(out)
             }
             _ => {
@@ -1772,7 +1773,7 @@ impl App {
             }
             _ => return Ok(Outcome::default()),
         };
-        let out = self.commit_edit(Edit::PutNode { node })?;
+        let out = self.commit_material_edit(Edit::PutNode { node })?;
         self.status = format!("Arp mode → {next_label}");
         Ok(out)
     }
@@ -1814,7 +1815,7 @@ impl App {
             self.status = format!("{name} is already empty");
             return Ok(Outcome::default());
         }
-        let out = self.commit_edit(Edit::PutNode { node })?;
+        let out = self.commit_material_edit(Edit::PutNode { node })?;
         self.clear_pattern_multi_selection();
         self.status = format!("Cleared {name} · Cmd/Ctrl+Z undoes");
         Ok(out)
@@ -1860,7 +1861,7 @@ impl App {
             return Ok(Outcome::default());
         }
         *events = next_events;
-        let out = self.commit_edit(Edit::PutNode { node })?;
+        let out = self.commit_material_edit(Edit::PutNode { node })?;
         self.clamp_note_voice();
         self.clear_pattern_multi_selection();
         self.status = format!(
@@ -1962,7 +1963,7 @@ impl App {
                     key,
                     true,
                 )?,
-                None => self.commit_edit(edit)?,
+                None => self.commit_material_edit(edit)?,
             };
             self.attach_note_audition(&mut out, to_midi, velocity);
             let dst_voices = step_voices_sorted_in_key(root_midi, scale, &src_events);
@@ -2005,7 +2006,7 @@ impl App {
         };
         let mut out = match coalesce_key {
             Some(key) => self.commit_coalesced(edits, label, key, true)?,
-            None => self.commit(edits, label)?,
+            None => self.commit_material(edits, label)?,
         };
         self.attach_note_audition(&mut out, to_midi, velocity);
         let updated_voices = step_voices_sorted_in_key(root_midi, scale, &dst_events);
@@ -2336,7 +2337,7 @@ impl App {
             _ => bail!("Quick transform applies to literal Notes, Rhythm, or Values patterns"),
         };
 
-        let out = self.commit(vec![Edit::PutNode { node }], label)?;
+        let out = self.commit_material(vec![Edit::PutNode { node }], label)?;
         if let Some(new_len) = clamp_cursor_to {
             self.workspace.pattern_state_mut().cursor = self
                 .workspace
@@ -2405,7 +2406,7 @@ impl App {
         let idx = slot.event_index().min(events.len() - 1);
         events[idx].offset = (offset.clamp(0.0, 0.99) * 10_000.0).round() / 10_000.0;
         let edit = self.edits_for_current_notes(events.clone())?;
-        let out = self.commit_edit(edit)?;
+        let out = self.commit_material_edit(edit)?;
         self.retrack_slot(&events, slot);
         Ok(out)
     }
@@ -2456,13 +2457,13 @@ impl App {
             NodeBody::Rhythm { steps } => {
                 ensure!(!steps.is_empty(), "Rhythm node is empty");
                 let idx = self.workspace.pattern_state().cursor % steps.len();
-                self.commit_edit(Edit::SetRhythm {
+                self.commit_material_edit(Edit::SetRhythm {
                     node: id,
                     step: idx,
                     active: !steps[idx],
                 })
             }
-            NodeBody::Values { .. } => self.commit_edit(Edit::SetValue {
+            NodeBody::Values { .. } => self.commit_material_edit(Edit::SetValue {
                 node: id,
                 step: self.workspace.pattern_state().cursor as u32,
                 value: None,
@@ -2478,7 +2479,7 @@ impl App {
                     Vec::new()
                 };
                 let edit = self.edits_for_current_notes(next)?;
-                let out = self.commit_edit(edit)?;
+                let out = self.commit_material_edit(edit)?;
                 self.clamp_note_voice();
                 Ok(out)
             }

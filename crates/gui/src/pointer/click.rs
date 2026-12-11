@@ -920,14 +920,14 @@ pub(super) fn dispatch_left_click(
                 lane_id,
                 placement_id,
                 start_step,
-                ..
+                length_steps,
             }) => {
                 apply_op(
                     app,
                     PointerOp::OpenArrangePlacement {
                         lane_id,
                         placement_id,
-                        start_step,
+                        start_step: placement_step_at_x(bounds, pos[0], start_step, length_steps),
                     },
                     outcome,
                     redraw,
@@ -940,7 +940,7 @@ pub(super) fn dispatch_left_click(
             }
             HitTarget::Arrange(ArrangeHit::LaneTimelineRow { lane_id }) => {
                 match resolve_arrange_lane_row_at(lane_id, bounds, pos[0], frame) {
-                    Some((_, Some((placement_id, start_step)))) => {
+                    Some((start_step, Some((placement_id, _)))) => {
                         apply_op(
                             app,
                             PointerOp::OpenArrangePlacement {
@@ -2610,15 +2610,23 @@ pub(super) fn select_hit_entity(
                 lane_id,
                 placement_id,
                 start_step,
-                ..
+                length_steps,
             }
             | ArrangeHit::PlacementResizeRight {
                 lane_id,
                 placement_id,
                 start_step,
-                ..
+                length_steps,
             },
         ) => {
+            let start_step = if matches!(
+                target,
+                HitTarget::Arrange(ArrangeHit::PlacementResizeRight { .. })
+            ) {
+                start_step.saturating_add(length_steps.saturating_sub(1))
+            } else {
+                placement_step_at_x(bounds, pos[0], start_step, length_steps)
+            };
             apply_op(
                 app,
                 PointerOp::SelectArrangePlacement {

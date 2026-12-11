@@ -246,20 +246,7 @@ impl App {
             }
             PointerOp::OpenLaneReplaceRack { lane_id } => self.open_replace_lane_rack(lane_id),
             PointerOp::OpenLaneRack { lane_id } => {
-                if let Some(rack_id) = self.lane(lane_id).map(|l| l.rack) {
-                    self.selected_lane = Some(lane_id);
-                    self.set_selected_rack(RackRef::Rack(rack_id));
-                    if let Some(rack_tile) = self.workspace.layout.find_kind(DeckKind::Rack) {
-                        if let Some(t) = self.workspace.layout.tile_mut(rack_tile) {
-                            t.deck.target = crate::layout::Target::Rack(RackRef::Rack(rack_id));
-                        }
-                        self.workspace.layout.set_focus(rack_tile);
-                        self.sync_selection_from_focused_tile();
-                    } else {
-                        self.show_detail(Detail::Rack(RackRef::Rack(rack_id)));
-                    }
-                    self.sync_view();
-                }
+                self.open_lane(lane_id)?;
                 Ok(Outcome::default())
             }
             PointerOp::LoopSection { section_id } => self.apply_loop_section(section_id),
@@ -329,28 +316,7 @@ impl App {
                 start_step,
             } => {
                 self.select_arrange_placement(lane_id, placement_id, start_step);
-                let visit_inst = self
-                    .block(placement_id)
-                    .and_then(|b| b.home.instance())
-                    .map(|ia| ia.id)
-                    .or_else(|| self.placed_section_at(start_step).map(|s| s.instance));
-                if let Some(block) = self.block(placement_id) {
-                    match block.kind {
-                        BlockKind::Play { placement, .. } => {
-                            self.select_node(placement.node)?;
-                            let mat = self.workspace.material_state_mut();
-                            mat.output_node = Some(placement.node);
-                            mat.placement = Some(placement_id);
-                            mat.lane = Some(lane_id);
-                            mat.visit_instance = visit_inst;
-                            mat.trace_song_step = Some(start_step);
-                            mat.edit_scope = crate::layout::MaterialEditScope::SharedSource;
-                        }
-                        BlockKind::Silence { .. } => {
-                            self.select_placement(placement_id)?;
-                        }
-                    }
-                }
+                self.open_score_material(lane_id, start_step)?;
                 Ok(Outcome::default())
             }
             PointerOp::MoveArrangePlacement {
@@ -613,7 +579,7 @@ impl App {
                     }
                     let idx = step % steps.len();
                     self.workspace.pattern_state_mut().cursor = idx;
-                    return self.commit_edit(Edit::SetRhythm {
+                    return self.commit_material_edit(Edit::SetRhythm {
                         node: id,
                         step: idx,
                         active: !steps[idx],
@@ -681,21 +647,7 @@ impl App {
             }
             PointerOp::SetMaterialEditScope { tile, scope } => {
                 self.workspace.layout.set_focus(tile);
-                let local_pid = match scope {
-                    crate::layout::MaterialEditScope::PlacementLocal(pid)
-                        if self.placement(pid).is_some() =>
-                    {
-                        Some(pid)
-                    }
-                    _ => None,
-                };
-                if let Some(deck) = self.workspace.layout.deck_mut(tile) {
-                    deck.state.material.edit_scope = scope;
-                    deck.state.local = local_pid;
-                    if let Some(pid) = local_pid {
-                        deck.state.material.placement = Some(pid);
-                    }
-                }
+                self.select_material_scope(tile, scope)?;
                 self.sync_selection_from_focused_tile();
                 self.status = match scope {
                     crate::layout::MaterialEditScope::SharedSource => {

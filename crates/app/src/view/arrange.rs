@@ -560,7 +560,7 @@ impl App {
                                         && cursor_item
                                         && !under_cursor,
                                     highlighted_by_material: material_hi_node
-                                        .is_some_and(|mid| self.node_depends_on(p.node, mid)),
+                                        .is_some_and(|mid| self.played_uses_material(played, mid)),
                                     density_bins: self.cached_placement_density_bins(
                                         p.node,
                                         played.until - played.from,
@@ -891,8 +891,12 @@ impl App {
             (span.bar + 1, rel / sp_beat + 1, rel % sp_beat + 1)
         });
 
-        let (compare_available, compare_active, compare_label, compare_overlay) =
-            self.build_score_compare(&lanes);
+        let (compare_available, compare_active, compare_label, compare_overlay) = self
+            .build_score_compare(
+                &lanes,
+                &sheets,
+                page_start_step as u32..(page_start_step + page_steps) as u32,
+            );
         let inline_bar = self.build_score_inline_bar(&bar_map);
 
         ArrangeDeckView {
@@ -936,6 +940,8 @@ impl App {
     fn build_score_compare(
         &self,
         lanes: &[ArrangeLaneRow],
+        sheets: &cadence_core::material::Sheets<'_>,
+        visible: std::ops::Range<u32>,
     ) -> (bool, bool, Option<String>, Option<ScoreCompareOverlay>) {
         use cadence_core::material::{NodeBody, NodeValue};
 
@@ -966,35 +972,76 @@ impl App {
         let matched = lanes
             .iter()
             .flat_map(|lane| lane.placements.iter().map(move |pl| (lane.id, pl)))
-            .filter(|(_, pl)| !pl.is_silence && self.node_depends_on(pl.node_id, xform_id))
-            .max_by_key(|(_, pl)| pl.selected);
+            .filter(|(_, pl)| pl.highlighted_by_material && !pl.is_silence)
+            .filter(|(_, pl)| {
+                pl.start_step < visible.end
+                    && pl.start_step.saturating_add(pl.length_steps) > visible.start
+            })
+            .max_by_key(|(lane, pl)| {
+                let cursor_here = Some(*lane) == self.selected_lane
+                    && (pl.start_step..pl.start_step.saturating_add(pl.length_steps))
+                        .contains(&self.arrange_ui.step);
+                (cursor_here, pl.selected, std::cmp::Reverse(pl.start_step))
+            });
 
         let Some((lane_id, pl)) = matched else {
             return (true, true, compare_label, None);
         };
 
-        let sample_node = |node_id: Id, span: u32| -> Vec<(u32, f32)> {
-            let max_steps = span.min(64);
-            let mut out = Vec::new();
-            for s in 0..max_steps {
-                let val = match project.evaluate_node(node_id, i64::from(s)) {
-                    Ok(NodeValue::Notes(evs)) if !evs.is_empty() => {
-                        let (root, scale) = project.key_at(u64::from(pl.start_step + s));
-                        let midi = evs[0].pitch.midi(root, scale);
-                        Some(((f32::from(midi) - 36.0) / 48.0).clamp(0.08, 0.95))
+        let mut input_steps = Vec::new();
+        let mut output_steps = Vec::new();
+        let from = pl.start_step.max(visible.start);
+        let until = (pl.start_step + pl.length_steps).min(visible.end);
+        for song_step in from..until {
+            let Ok(trace) = project.trace_step_with_sheets(
+                sheets,
+                lane_id,
+                song_step,
+                self.session.perf.live_values(),
+            ) else {
+                continue;
+            };
+            let Some(stage) = trace
+                .stages
+                .iter()
+                .rev()
+                .find(|s| s.effective_node == xform_id || s.authored_node == xform_id)
+            else {
+                continue;
+            };
+            let anchor = project.conductor_owner(
+                u64::from(song_step),
+                sheets
+                    .at(lane_id, u64::from(song_step))
+                    .and_then(|p| p.as_play())
+                    .map_or(ContextMode::Follow, |p| p.context),
+                trace.sheet_instance,
+            );
+            let (root, scale) = project.key_for(u64::from(song_step), anchor);
+            let rel = song_step - pl.start_step;
+            let append = |value: &NodeValue, markers: &mut Vec<(u32, f32)>| match value {
+                NodeValue::Notes(notes) => {
+                    for note in notes {
+                        for pitch in std::iter::once(note.pitch)
+                            .chain(note.chord.iter().map(|tone| tone.pitch))
+                        {
+                            let midi = pitch.midi(root, scale);
+                            markers
+                                .push((rel, ((f32::from(midi) - 36.0) / 48.0).clamp(0.08, 0.95)));
+                        }
                     }
-                    Ok(NodeValue::Rhythm(true)) => Some(0.62),
-                    Ok(NodeValue::Value(v)) if v.is_finite() => {
-                        Some((v.abs() / (1.0 + v.abs())).clamp(0.1, 0.95))
-                    }
-                    _ => None,
-                };
-                if let Some(norm) = val {
-                    out.push((s, norm));
                 }
+                NodeValue::Rhythm(true) => markers.push((rel, 0.62)),
+                NodeValue::Value(v) if v.is_finite() => {
+                    markers.push((rel, (v.abs() / (1.0 + v.abs())).clamp(0.1, 0.95)))
+                }
+                _ => {}
+            };
+            if let Some(input) = stage.input.as_ref() {
+                append(input, &mut input_steps);
             }
-            out
-        };
+            append(&stage.output, &mut output_steps);
+        }
 
         let overlay = ScoreCompareOverlay {
             lane_id,
@@ -1003,8 +1050,8 @@ impl App {
             length_steps: pl.length_steps,
             input_name: in_name,
             output_name: out_name,
-            input_steps: sample_node(src_id, pl.length_steps),
-            output_steps: sample_node(xform_id, pl.length_steps),
+            input_steps,
+            output_steps,
         };
         (true, true, compare_label, Some(overlay))
     }

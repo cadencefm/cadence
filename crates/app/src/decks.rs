@@ -408,7 +408,7 @@ impl App {
         if let Some(tile) = self.workspace.layout.tile_mut(tile_id) {
             tile.deck.kind = DeckKind::Pattern;
             tile.deck.target = Target::Node(node_id);
-            tile.deck.state.local = None;
+
             if matches!(
                 tile.deck.state.material.edit_scope,
                 crate::layout::MaterialEditScope::PlacementLocal(_)
@@ -568,7 +568,9 @@ impl App {
             self.selected_node = Some(id);
             let scope = deck
                 .state
-                .local
+                .material
+                .edit_scope
+                .local_placement()
                 .filter(|p| self.placement(*p).is_some())
                 .map_or(EditScope::Definition, EditScope::Placement);
             self.sync_pattern_pitch_for_switched_node(prev_node, scope);

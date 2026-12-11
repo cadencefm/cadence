@@ -8,7 +8,7 @@
 //! scoped `node_overrides`.
 
 use super::compile::{placement_step_source, push_sounding_notes, SoundingNote};
-use super::eval::{reverse_step_i64, timescale_step_i64, EvalMemo};
+use super::eval::{reverse_step_i64, timescale_step_i64, timescale_window, EvalMemo};
 use super::{
     EvalContext, Id, InstanceAt, Node, NodeBody, NodeOverrideScope, NodeType, NodeValue,
     PlayedKind, Project, Sheet, Sheets, TransformOp, MAX_DEPTH, MAX_LINKS, MAX_NODES,
@@ -100,9 +100,9 @@ pub struct StepTrace {
     pub override_scope: Option<NodeOverrideScope>,
     /// Winning placement ID when `Sounded` or `MaterialRest`.
     pub placement: Option<Id>,
-    /// Authored root node ID of the winning placement, if any.
+    /// Root node inspected, including material beneath explicit silence.
     pub root_node: Option<Id>,
-    /// Pattern clock time sampled on the winning placement, if any.
+    /// Pattern clock sampled on the inspected placement.
     pub pattern_time: Option<i64>,
     /// True when a placement-local step exception replaced the chain's output at `song_step`.
     pub local_exception: bool,
@@ -110,7 +110,7 @@ pub struct StepTrace {
     pub key_root_midi: u8,
     /// Resolved inherited conductor harmony degree offset applied where notes enter the chain.
     pub harmony_offset: i16,
-    /// Active chain stages ordered from root source to output, honoring scoped `node_overrides`
+    /// Pre-sheet stages ordered from source to output, including suppressed onsets, honoring `node_overrides`
     /// and temporal step transforms (`Shift`, `Reverse`, `TimeScale`, `Every`, `Concat`).
     pub stages: Vec<StageTrace>,
     /// Post-chain evaluated events (including per-note `Control` locks, Voice transpose/dynamics,
@@ -185,58 +185,59 @@ impl Project {
 
         match &played.kind {
             PlayedKind::Silence { id: silence_id, .. } => {
-                let anchor = self.conductor_at(step_u64);
-                let override_scope = self.override_scope_for(anchor);
-                let (key_root_midi, _) = self.key_for(step_u64, anchor);
-                let harmony_offset = self
-                    .harmony_for(step_u64, anchor)
-                    .and_then(|(curve, t)| {
-                        self.value_inner_in(
-                            curve,
-                            t as f64,
-                            Some(step_u64),
-                            override_scope,
-                            live_values,
-                        )
-                        .ok()
-                    })
-                    .map_or(0, |d| d.round() as i16);
-                let occluded_placement =
+                let underlying =
                     self.occluded_placement_under_silence(lane, *silence_id, song_step);
+                let (ctx, root_node, pattern_time, stages) = if let Some((block, place)) =
+                    underlying
+                        .as_ref()
+                        .and_then(|b| b.as_play().map(|p| (b, p)))
+                {
+                    let ctx =
+                        self.placement_context(place, block.home.instance(), step_u64, live_values);
+                    let time = place.pattern_time(i64::from(song_step));
+                    let stages = self.trace_node_chain(&ctx, place.node, time)?;
+                    (ctx, Some(place.node), Some(time), stages)
+                } else {
+                    (
+                        self.context_for(
+                            step_u64,
+                            self.conductor_at(step_u64),
+                            super::Inheritance {
+                                harmony: true,
+                                feel: true,
+                            },
+                            live_values,
+                        ),
+                        None,
+                        None,
+                        Vec::new(),
+                    )
+                };
                 Ok(StepTrace {
                     lane: lane_id,
                     song_step,
                     resolution: StepResolution::ExplicitSilence {
                         silence_id: *silence_id,
-                        occluded_placement,
+                        occluded_placement: underlying.as_ref().map(|b| b.id()),
                     },
                     sheet: Some(played.sheet),
                     sheet_instance: played.instance,
-                    override_scope,
+                    override_scope: ctx.override_scope,
                     placement: None,
-                    root_node: None,
-                    pattern_time: None,
+                    root_node,
+                    pattern_time,
                     local_exception: false,
-                    key_root_midi,
-                    harmony_offset,
-                    stages: Vec::new(),
+                    key_root_midi: ctx.root_midi,
+                    harmony_offset: ctx.harmony,
+                    stages,
                     output_events: Vec::new(),
                     sounding_notes: Vec::new(),
                 })
             }
             PlayedKind::Play(place) => {
                 let owner = played.instance;
-                let anchor = self.conductor_owner(step_u64, place.context, owner);
-                let override_scope = self.override_scope_for(anchor);
-                let inherits = self.inheritance_in(place.node, override_scope);
-                let ctx = self.context_for_placement(
-                    step_u64,
-                    place.context,
-                    owner,
-                    anchor,
-                    inherits,
-                    live_values,
-                );
+                let ctx = self.placement_context(place, owner, step_u64, live_values);
+                let override_scope = ctx.override_scope;
                 let pattern_time = place.pattern_time(i64::from(song_step));
                 let local_step =
                     u32::try_from(i64::from(song_step) - i64::from(place.start_step)).ok();
@@ -392,12 +393,36 @@ impl Project {
                         })
                     }
                     TransformOp::TimeScale { num, den } => {
-                        let up_time = timescale_step_i64(stage_time, *num, *den);
+                        let nominal = timescale_step_i64(stage_time, *num, *den);
+                        let mut contributing = Vec::new();
+                        if self.cached_node_type(ctx.override_scope, *main, memo)?
+                            == NodeType::Notes
+                        {
+                            let (_, start, end, first, last) =
+                                timescale_window(stage_time, *num, *den);
+                            for step in first..=last {
+                                let value = self.evaluate_memoized(ctx, *main, step, 1, memo)?;
+                                if value.notes().is_some_and(|notes| {
+                                    notes.iter().any(|n| {
+                                        super::eval::in_timescale_window(
+                                            step as f64 + f64::from(n.offset),
+                                            start,
+                                            end,
+                                        )
+                                    })
+                                }) {
+                                    contributing.push((*main, "Time-scaled".into(), step));
+                                }
+                            }
+                        }
+                        if contributing.is_empty() {
+                            contributing.push((*main, "Time-scaled".into(), nominal));
+                        }
                         Ok(StageChildren {
                             bypassed: false,
-                            chain_next: Some((*main, up_time)),
+                            chain_next: Some((*main, contributing[0].2)),
                             chain_sides: Vec::new(),
-                            tree_children: vec![(*main, "Time-scaled".into(), up_time)],
+                            tree_children: contributing,
                         })
                     }
                     TransformOp::Every { interval } => {
@@ -518,16 +543,21 @@ impl Project {
     ) -> Result<Vec<StageTrace>> {
         let mut memo = EvalMemo::default();
         let mut stages = Vec::new();
-        let mut current = Some((root_node, time));
-        let mut depth = 0usize;
+        let mut pending = vec![(root_node, time, 0usize)];
+        let mut visited = HashSet::new();
 
-        while let Some((authored_node, stage_time)) = current {
+        while let Some((authored_node, stage_time, depth)) = pending.pop() {
+            if !visited.insert((authored_node, stage_time)) {
+                continue;
+            }
+            ensure!(
+                visited.len() <= MAX_NODES,
+                "Trace exceeds the material graph limit"
+            );
             ensure!(
                 depth < MAX_DEPTH,
                 "Stage trace exceeds dependency depth {MAX_DEPTH}"
             );
-            depth += 1;
-
             let (effective_node, override_scope) =
                 self.resolve_node_override(ctx.override_scope, authored_node);
             let node = self
@@ -585,7 +615,22 @@ impl Project {
                 output,
                 side_inputs,
             });
-            current = children.chain_next;
+            if matches!(
+                node.body,
+                NodeBody::Apply {
+                    op: TransformOp::TimeScale { .. },
+                    ..
+                }
+            ) {
+                pending.extend(
+                    children
+                        .tree_children
+                        .into_iter()
+                        .map(|(id, _, step)| (id, step, depth + 1)),
+                );
+            } else if let Some((id, step)) = children.chain_next {
+                pending.push((id, step, depth + 1));
+            }
         }
 
         stages.reverse();
@@ -1436,7 +1481,9 @@ mod tests {
             }
         );
         assert_eq!(silenced.sheet, Some(Sheet::Instance));
-        assert!(silenced.stages.is_empty());
+        assert_eq!(silenced.root_node, Some(6));
+        assert!(silenced.stages.last().unwrap().output.active());
+        assert!(silenced.output_events.is_empty());
         assert!(silenced.sounding_notes.is_empty());
 
         // 4. Empty step: Build I Arp Shimmer step 28 (placement 101 ends at step 24).

@@ -377,7 +377,7 @@ impl App {
                         u64::from(start) - span.start_step + 1
                     )
                 };
-                let out = self.commit(edits, label)?;
+                let out = self.commit_material(edits, label)?;
                 self.arrange_ui.step = start;
                 self.select_at_cursor();
                 Ok(out)
@@ -455,7 +455,7 @@ impl App {
                 } else {
                     format!("Pasted {pasted} note steps at step {}", start + 1)
                 };
-                let out = self.commit(edits, label)?;
+                let out = self.commit_material(edits, label)?;
                 self.clamp_note_voice();
                 Ok(out)
             }
@@ -503,7 +503,7 @@ impl App {
                 } else {
                     format!("Pasted {pasted} rhythm steps at step {}", start + 1)
                 };
-                let out = self.commit(edits, label)?;
+                let out = self.commit_material(edits, label)?;
                 self.clamp_note_voice();
                 Ok(out)
             }
@@ -584,7 +584,7 @@ impl App {
                 } else {
                     format!("Pasted {written} value points at step {}", dest_start + 1)
                 };
-                let out = self.commit(edits, label)?;
+                let out = self.commit_material(edits, label)?;
                 self.clamp_note_voice();
                 Ok(out)
             }

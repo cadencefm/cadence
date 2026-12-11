@@ -646,6 +646,25 @@ impl Project {
         )
     }
 
+    /// Resolve the conductor and the effective material graph for a placed voice.
+    pub fn placement_context<'a>(
+        &'a self,
+        placement: &Placement,
+        owner: Option<InstanceAt>,
+        song_step: u64,
+        live_values: &'a [(ParamRef, f32)],
+    ) -> EvalContext<'a> {
+        let anchor = self.conductor_owner(song_step, placement.context, owner);
+        self.context_for_placement(
+            song_step,
+            placement.context,
+            owner,
+            anchor,
+            self.inheritance_in(placement.node, self.override_scope_for(anchor)),
+            live_values,
+        )
+    }
+
     /// Context for a placement or item sounding at `song_step`, preserving its authored
     /// `context_mode` and `sheet_owner` across preceding-step `Swing`/`Ratchet` carry-over.
     pub fn context_for_placement<'a>(
@@ -1344,9 +1363,34 @@ impl Project {
         self.direct_mod_at_depth(address, song_step, live_values, 0)
     }
 
+    /// Sample a direct modulation on the same song clock as score compilation,
+    /// retaining sub-step resolution for continuous curves.
+    pub fn modulation_at(
+        &self,
+        address: ParamRef,
+        time: f64,
+        live_values: &[(ParamRef, f32)],
+    ) -> Option<f32> {
+        if !time.is_finite() || time < 0.0 {
+            return None;
+        }
+        self.modulation_at_depth(address, time, time.floor() as u64, live_values, 0)
+    }
+
     fn direct_mod_at_depth(
         &self,
         address: ParamRef,
+        song_step: u64,
+        live_values: &[(ParamRef, f32)],
+        depth: usize,
+    ) -> Option<f32> {
+        self.modulation_at_depth(address, song_step as f64, song_step, live_values, depth)
+    }
+
+    fn modulation_at_depth(
+        &self,
+        address: ParamRef,
+        time: f64,
         song_step: u64,
         live_values: &[(ParamRef, f32)],
         depth: usize,
@@ -1356,17 +1400,10 @@ impl Project {
         }
         let m = self.driver(address)?;
         let scope = self.override_scope_at(song_step);
-        self.value_inner_depth(
-            m.node,
-            song_step as f64,
-            Some(song_step),
-            scope,
-            live_values,
-            depth + 1,
-        )
-        .ok()
-        .filter(|v| v.is_finite())
-        .map(|v| v.clamp(0.0, 1.0))
+        self.value_inner_depth(m.node, time, Some(song_step), scope, live_values, depth + 1)
+            .ok()
+            .filter(|v| v.is_finite())
+            .map(|v| v.clamp(0.0, 1.0))
     }
 
     fn macro_fanout_at(
@@ -2777,6 +2814,11 @@ pub(crate) fn timescale_step_i64(time: i64, num: u16, den: u16) -> i64 {
 #[inline]
 pub(crate) fn timescale_time_f64(time: f64, num: u16, den: u16) -> f64 {
     (time * f64::from(num.max(1))) / f64::from(den.max(1))
+}
+
+#[inline]
+pub(super) fn in_timescale_window(source: f64, start: f64, end: f64) -> bool {
+    source >= start - 1e-6 && source < end - 1e-6
 }
 
 #[inline]

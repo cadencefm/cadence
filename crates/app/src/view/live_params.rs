@@ -1,7 +1,7 @@
 //! Unified live parameter & macro projection evaluator for semantic views.
 //!
 //! Composes `cadence_core`'s `Project::resolve_param_at` single point of truth with
-//! smooth sub-step `ValueMode::Ramp` sampling (`Project::value_at`) so every view
+//! smooth sub-step `ValueMode::Ramp` sampling (`Project::modulation_at`) so every view
 //! mirrors exact compiler precedence:
 //! `live value → direct modulation → section value → macro fan-out → written constant`.
 //!
@@ -115,11 +115,8 @@ impl App {
             let curve = project
                 .node(m.node)
                 .map_or_else(|| m.name.clone(), |n| n.display_name());
-            let value = project
-                .value_at(m.node, query_time)
-                .ok()
-                .filter(|v| v.is_finite())?
-                .clamp(0.0, 1.0);
+            let value =
+                project.modulation_at(target, query_time, self.session.perf.live_values())?;
             return Some(Driven {
                 value,
                 curve,
@@ -354,12 +351,8 @@ impl App {
             if self.session.perf.live_value(address).is_some() {
                 return project.resolve_param_at(address, Some(step), live_values);
             }
-            if let Some(m) = project.driver(address) {
-                return project
-                    .value_at(m.node, query_time)
-                    .ok()
-                    .filter(|v| v.is_finite())
-                    .map(|v| v.clamp(0.0, 1.0));
+            if let Some(value) = project.modulation_at(address, query_time, live_values) {
+                return Some(value);
             }
         }
 

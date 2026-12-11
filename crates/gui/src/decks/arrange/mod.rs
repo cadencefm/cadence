@@ -1041,7 +1041,7 @@ fn draw_score_inline_bar(
             } => {
                 // Right-aligned primary jump button: `Material Rack ↗`
                 let mut rx = inner.right();
-                if !is_silence {
+                {
                     let jump_lbl = "Material Rack ↗";
                     let jw = (jump_lbl.chars().count() as f32 * cw + theme.scale_px(12.0))
                         .max(theme.scale_px(96.0));

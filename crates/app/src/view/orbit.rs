@@ -279,7 +279,7 @@ impl App {
             };
 
             let audible_from = block.start_step().max(0) as u32;
-            let eval_start = audible_from;
+            let eval_start = audible_from.max(window_start);
             let mut raw_notes = Vec::new();
             evaluate_orbit_window(
                 project,
@@ -289,7 +289,7 @@ impl App {
                     owner: block.home.instance(),
                     audible_from,
                     start: eval_start,
-                    steps: cycle_steps,
+                    steps: cycle_steps.min(window_end.saturating_sub(eval_start)),
                 },
                 live_values,
                 &mut raw_notes,
@@ -317,16 +317,19 @@ impl App {
                 })
                 .collect();
 
-            let playhead_angle_norm = smooth_pos.and_then(|pos| {
-                if !self.flags().lane_enabled(lane.id) {
-                    return None;
-                }
-                let active_here = sheets
-                    .at(lane.id, pos.floor() as u64)
-                    .is_some_and(|p| p.id() == placement.id);
-                active_here
-                    .then(|| ((pos - f64::from(window_start)) / cycle_f64).rem_euclid(1.0) as f32)
-            });
+            let playhead_angle_norm = smooth_pos
+                .filter(|_| master_playhead_norm.is_some())
+                .and_then(|pos| {
+                    if !self.flags().lane_enabled(lane.id) {
+                        return None;
+                    }
+                    let active_here = sheets
+                        .at(lane.id, pos.floor() as u64)
+                        .is_some_and(|p| p.id() == placement.id);
+                    active_here.then(|| {
+                        ((pos - f64::from(window_start)) / cycle_f64).rem_euclid(1.0) as f32
+                    })
+                });
 
             let phase_angle_norm = (*offset_steps as f32 / cycle_f).rem_euclid(1.0);
             let node_name = self

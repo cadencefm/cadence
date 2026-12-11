@@ -215,7 +215,7 @@ impl Project {
                             )?;
                             for off in tmp.drain(..) {
                                 let exact_src = st as f64 + f64::from(off);
-                                if exact_src >= src_start - 1e-6 && exact_src < src_end - 1e-6 {
+                                if super::eval::in_timescale_window(exact_src, src_start, src_end) {
                                     let new_off =
                                         ((exact_src - src_start) / rate).clamp(0.0, 0.9999) as f32;
                                     out.push(new_off);
@@ -677,7 +677,7 @@ impl Project {
                             )?;
                             for mut ev in tmp.drain(..) {
                                 let exact_src = st as f64 + f64::from(ev.offset);
-                                if exact_src >= src_start - 1e-6 && exact_src < src_end - 1e-6 {
+                                if super::eval::in_timescale_window(exact_src, src_start, src_end) {
                                     let new_off =
                                         ((exact_src - src_start) / rate).clamp(0.0, 0.9999) as f32;
                                     ev.offset = new_off;

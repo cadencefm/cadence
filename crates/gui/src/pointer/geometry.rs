@@ -781,6 +781,14 @@ pub(super) fn is_marquee_selectable_target(target: HitTarget) -> bool {
     )
 }
 
+/// Map a hit on a placement (including an offscreen start) onto the same
+/// half-open song-step interval used to draw it.
+pub(super) fn placement_step_at_x(bounds: Rect, x: f32, start: u32, length: u32) -> u32 {
+    let length = length.max(1);
+    let fraction = ((x - bounds.x) / bounds.w.max(1.)).clamp(0., 1.);
+    start.saturating_add(((fraction * length as f32) as u32).min(length - 1))
+}
+
 pub(super) fn arrange_step_at_x(bounds: Rect, x: f32, view: &ArrangeDeckView) -> u32 {
     let steps = view.page_steps.max(1);
     let nx = ((x - bounds.x) / bounds.w.max(1.0)).clamp(0.0, 0.999_999);

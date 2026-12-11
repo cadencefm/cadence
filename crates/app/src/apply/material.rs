@@ -228,7 +228,7 @@ impl App {
     pub(crate) fn apply_set_node_bypass(&mut self, node: Id, bypassed: bool) -> Result<Outcome> {
         let name = self.node(node).context("Node missing")?.display_name();
         let state = if bypassed { "bypassed" } else { "active" };
-        self.commit(
+        self.commit_material(
             vec![Edit::SetNodeBypass { node, bypassed }],
             format!("Node '{name}' {state}"),
         )

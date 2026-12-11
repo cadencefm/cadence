@@ -168,7 +168,13 @@ impl App {
             Action::RenameNode { node, name } => self.apply_rename_node(node, name),
             Action::DeleteNode { node } => self.delete_node_safe(node),
             Action::ResizeNode { node, length } => self.apply_resize_node(node, length),
-            Action::SetNodeBypass { node, bypassed } => self.apply_set_node_bypass(node, bypassed),
+            Action::SetNodeBypass { node, bypassed } => {
+                self.commit_edit(Edit::SetNodeBypass { node, bypassed })
+            }
+            Action::SetParam {
+                address: address @ ParamRef::Node { .. },
+                value,
+            } => self.commit_edit(Edit::SetParam { address, value }),
             Action::SetNote { node, step, events } => self.apply_set_note(node, step, events),
             Action::SetRhythm { node, step, active } => self.apply_set_rhythm(node, step, active),
             Action::SetValue { node, step, value } => self.apply_set_value(node, step, value),

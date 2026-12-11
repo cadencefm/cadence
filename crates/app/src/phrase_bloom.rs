@@ -466,7 +466,7 @@ impl App {
             self.status = label;
             return Ok(Outcome::default());
         }
-        self.commit(edits, label)
+        self.commit_material(edits, label)
     }
 
     #[inline]

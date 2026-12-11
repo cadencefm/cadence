@@ -36,14 +36,26 @@ impl App {
             .layout
             .active_tile_id_for_kind(layout::DeckKind::Pattern)
             .and_then(|id| n.layout.deck(id))
-            .map_or(n.fallback_pattern_state.local, |d| d.state.local);
+            .map_or(
+                n.fallback_pattern_state
+                    .material
+                    .edit_scope
+                    .local_placement(),
+                |d| d.state.material.edit_scope.local_placement(),
+            );
         let next_cursor = n
             .layout
             .active_tile_id_for_kind(layout::DeckKind::Pattern)
             .and_then(|id| n.layout.deck(id))
             .map_or(n.fallback_pattern_state.cursor, |d| d.state.cursor);
         if self.selected_node != n.selection.node
-            || self.workspace.pattern_state().local != next_scope
+            || self
+                .workspace
+                .pattern_state()
+                .material
+                .edit_scope
+                .local_placement()
+                != next_scope
             || self.workspace.pattern_state().cursor != next_cursor
             || self.arrange_ui.step != n.arrange.step
             || self.selected_lane != n.selection.lane
@@ -406,31 +418,94 @@ impl App {
         self.set_placement_context(id)?;
         self.workspace.score_state_mut().inline_focus =
             crate::layout::ScoreInlineFocus::Placement(id);
-        if let Some(pl) = block.as_play() {
-            let visit_inst = block.home.instance().map(|ia| ia.id);
-            let mat = self.workspace.material_state_mut();
-            mat.output_node = Some(pl.node);
-            mat.placement = Some(id);
-            mat.lane = Some(block.lane);
-            mat.visit_instance = visit_inst;
-            if let Some(pat_tile) = self.workspace.layout.find_kind(layout::DeckKind::Pattern) {
-                self.workspace.layout.set_focus(pat_tile);
-                if let Some(deck) = self.workspace.layout.deck_mut(pat_tile) {
-                    deck.target = layout::Target::Node(pl.node);
-                }
-                self.sync_selection_from_focused_tile();
-            } else {
-                self.show_workspace(Workspace::Pattern);
-            }
-        } else if let Some(arr_tile) = self.workspace.layout.find_kind(layout::DeckKind::Arrange) {
-            self.workspace.layout.set_focus(arr_tile);
-            self.sync_selection_from_focused_tile();
+        self.focus_score_material(block.lane, self.arrange_ui.step)
+    }
+
+    /// Resolve an occurrence against the winning sheet, retaining the prior
+    /// material for inspection when explicit Silence masks a lower placement.
+    pub(crate) fn score_material_at(
+        &self,
+        lane: Id,
+        step: u32,
+    ) -> Option<(layout::MaterialOccurrence, Id, usize)> {
+        let project = self.project();
+        let sheets = project.sheets();
+        let at = sheets.at(lane, u64::from(step))?;
+        let hidden = if at.is_silence() {
+            project.occluded_placement_under_silence(project.lane(lane)?, at.id(), step)
         } else {
+            None
+        };
+        let (place, owner) = match hidden.as_ref() {
+            Some(block) => (block.as_play()?, block.home.instance()),
+            None => (at.as_play()?, at.instance),
+        };
+        let visit = owner
+            .map(|v| v.id)
+            .or_else(|| project.instance_at(u64::from(step)).map(|(i, _)| i.id));
+        let occurrence = layout::MaterialOccurrence {
+            visit,
+            lane,
+            placement: place.id,
+            song_step: step,
+        };
+        let time = place.pattern_time(i64::from(step));
+        let period = project.editor_period(place.node).ok()?.max(1);
+        Some((
+            occurrence,
+            place.node,
+            time.rem_euclid(period as i64) as usize,
+        ))
+    }
+
+    pub(crate) fn open_score_material(&mut self, lane: Id, step: u32) -> Result<()> {
+        self.push_back();
+        self.focus_score_material(lane, step)
+    }
+
+    fn focus_score_material(&mut self, lane: Id, step: u32) -> Result<()> {
+        let Some((at, output, cursor)) = self.score_material_at(lane, step) else {
             self.show_workspace(Workspace::Arrange);
+            return Ok(());
+        };
+        let is_silence = self.selected_placement != Some(at.placement);
+        let target = layout::Target::Node(output);
+        let available = self
+            .workspace
+            .layout
+            .tiles()
+            .into_iter()
+            .find(|t| t.deck.kind == DeckKind::Pattern && !t.pinned)
+            .map(|t| t.id);
+        let tile = if let Some(tile) = available {
+            tile
+        } else {
+            let deck = layout::Deck::new(DeckKind::Pattern, target);
+            let layout = &mut self.workspace.layout;
+            if let Some(existing) = layout.find_kind(DeckKind::Pattern) {
+                layout
+                    .split_tile(existing, layout::SplitAxis::Horizontal, deck)
+                    .context("No space for a following Material Rack")?
+            } else {
+                layout.show(deck);
+                layout.focus()
+            }
+        };
+        self.workspace.layout.set_focus(tile);
+        let deck = self
+            .workspace
+            .layout
+            .deck_mut(tile)
+            .context("Material Rack closed")?;
+        deck.bind_placement(at, output, cursor);
+        if is_silence {
+            deck.state.material.trace_open = true;
         }
+        self.sync_selection_from_focused_tile();
         self.sync_view();
         Ok(())
     }
+
     pub(super) fn set_placement_context(&mut self, id: Id) -> Result<()> {
         let block = self.block(id).context("Placement missing")?;
         let prev_node = self.selected_node;
@@ -811,6 +886,27 @@ impl App {
         self.normalize_arrangement_event();
         if !self.session.follow.active() {
             self.sync_arrange_viewport();
+        }
+        if self.focused_deck_kind() == Some(DeckKind::Arrange) {
+            let anchor = self
+                .selected_lane
+                .and_then(|id| self.score_material_at(id, self.arrange_ui.step));
+            if let Some((at, output, cursor)) = anchor {
+                self.selected_node = Some(output);
+                let silent = Some(at.placement) != self.selected_placement;
+                self.workspace.layout.following_materials_mut(|d| {
+                    d.bind_placement(at, output, cursor);
+                    if silent {
+                        d.state.material.trace_open = true;
+                    }
+                });
+            } else {
+                self.workspace.layout.following_materials_mut(|d| {
+                    if d.state.material.occurrence.is_some() {
+                        d.state.material.reset_for_retarget();
+                    }
+                });
+            }
         }
         self.follow_deck();
     }

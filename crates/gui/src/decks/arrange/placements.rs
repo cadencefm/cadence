@@ -539,10 +539,12 @@ pub(super) fn draw_placements_with_zoom_and_scroll(
 
                 // Micro-density activity preview tucked along the lower half of qualifying blocks,
                 // or `Compare` ghosted input vs luminous output overlay when Score Compare is active.
-                let compare_match = view
-                    .compare_overlay
-                    .as_ref()
-                    .filter(|cmp| !is_arr && cmp.lane_id == lane.id && cmp.placement_id == pl.id);
+                let compare_match = view.compare_overlay.as_ref().filter(|cmp| {
+                    !is_arr
+                        && cmp.lane_id == lane.id
+                        && cmp.placement_id == pl.id
+                        && cmp.start_step == pl.start_step
+                });
                 let density_band_top = if let Some(cmp) = compare_match {
                     let band_h = (r.h * 0.44).clamp(6.0, 18.0);
                     let band_top = r.bottom() - band_h - 2.0;
@@ -648,7 +650,7 @@ pub(super) fn draw_placements_with_zoom_and_scroll(
 
                 if !is_arr {
                     dl.push_hit_rect(
-                        r,
+                        Rect::new(x0, r.y, (x1 - x0).max(1.0), r.h),
                         HitTarget::Arrange(ArrangeHit::Placement {
                             lane_id: lane.id,
                             placement_id: pl.id,

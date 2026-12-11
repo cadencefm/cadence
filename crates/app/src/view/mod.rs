@@ -921,7 +921,9 @@ impl App {
                 };
                 let scope = deck
                     .state
-                    .local
+                    .material
+                    .edit_scope
+                    .local_placement()
                     .filter(|p| self.placement(*p).is_some())
                     .map_or(EditScope::Definition, EditScope::Placement);
                 DeckView::Pattern(self.build_pattern_view(

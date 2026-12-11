@@ -274,6 +274,72 @@ pub enum MaterialEditScope {
     PlacementLocal(Id),
 }
 
+impl MaterialEditScope {
+    pub fn local_placement(self) -> Option<Id> {
+        match self {
+            Self::PlacementLocal(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn authored_stage_id(self, project: &cadence_core::material::Project, id: Id) -> Id {
+        let bindings = match self {
+            MaterialEditScope::ThisVisit(iid) => project.instance(iid).map(|i| &i.node_overrides),
+            MaterialEditScope::SharedSection(sid) => {
+                project.section(sid).map(|s| &s.node_overrides)
+            }
+            _ => None,
+        };
+        bindings
+            .and_then(|entries| {
+                entries
+                    .iter()
+                    .find_map(|&(from, to)| (to == id).then_some(from))
+            })
+            .unwrap_or(id)
+    }
+
+    pub(crate) fn override_edit(
+        self,
+        target: Id,
+        replacement: Option<Id>,
+    ) -> anyhow::Result<cadence_core::material::Edit> {
+        use cadence_core::material::Edit;
+        match self {
+            Self::ThisVisit(instance) => Ok(Edit::SetInstanceNodeOverride {
+                instance,
+                target,
+                replacement,
+            }),
+            Self::SharedSection(section) => Ok(Edit::SetSectionNodeOverride {
+                section,
+                target,
+                replacement,
+            }),
+            _ => anyhow::bail!("Choose a visit or section to override material"),
+        }
+    }
+
+    pub fn override_scope(self) -> Option<cadence_core::material::NodeOverrideScope> {
+        use cadence_core::material::NodeOverrideScope;
+        match self {
+            Self::ThisVisit(id) => Some(NodeOverrideScope::Instance(id)),
+            Self::SharedSection(id) => Some(NodeOverrideScope::Section(id)),
+            Self::SharedSource | Self::PlacementLocal(_) => None,
+        }
+    }
+}
+
+/// A placement may recur on any number of section visits. Its identity and
+/// song clock travel together when a lens follows or pins it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MaterialOccurrence {
+    pub visit: Option<Id>,
+    pub lane: Id,
+    pub placement: Id,
+    pub song_step: u32,
+}
+
 /// Self-contained per-tile Material Rack state (owned directly by [`DeckState`] on each tile).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MaterialRackState {
@@ -281,16 +347,11 @@ pub struct MaterialRackState {
     /// Output node anchoring the upstream composition graph gathered into this Material Rack.
     /// When `None`, defaults to the tile's `Target::Node(id)`.
     pub output_node: Option<Id>,
-    /// Anchored occurrence context when opened from Score (visit instance, lane, placement).
-    pub visit_instance: Option<Id>,
-    pub lane: Option<Id>,
-    pub placement: Option<Id>,
+    pub occurrence: Option<MaterialOccurrence>,
     /// Explicit authorship scope for edits made inside this Material Rack.
     pub edit_scope: MaterialEditScope,
     /// Whether the collapsible `Trace step` provenance ribbon is open.
     pub trace_open: bool,
-    /// Optional explicit song step traced through the chain (`None` derives from cursor/placement).
-    pub trace_song_step: Option<u32>,
     /// Lens-level pinned live `Placement Out` monitor strip at the bottom (default `true`).
     pub pin_output_monitor: bool,
     /// Up to 2 additional user-pinned intermediate stages monitored live in this Lens.
@@ -309,12 +370,9 @@ impl Default for MaterialRackState {
         Self {
             tab: MaterialRackTab::Panel,
             output_node: None,
-            visit_instance: None,
-            lane: None,
-            placement: None,
+            occurrence: None,
             edit_scope: MaterialEditScope::SharedSource,
             trace_open: false,
-            trace_song_step: None,
             pin_output_monitor: true,
             pinned_stages: [None, None],
             strip_scroll: 0,
@@ -331,11 +389,8 @@ impl MaterialRackState {
     /// preserving the user's tab, trace toggle, and output monitor preferences.
     pub fn reset_for_retarget(&mut self) {
         self.output_node = None;
-        self.visit_instance = None;
-        self.lane = None;
-        self.placement = None;
+        self.occurrence = None;
         self.edit_scope = MaterialEditScope::SharedSource;
-        self.trace_song_step = None;
         self.pinned_stages = [None, None];
         self.strip_scroll = 0;
         self.patchbay_col_scroll = None;
@@ -393,8 +448,6 @@ pub struct DeckState {
     pub cursor: usize,
     pub source_cursor: usize,
     pub control_cursor: usize,
-    /// Material Rack tiles: editing one placement's local exceptions instead of the shared definition.
-    pub local: Option<Id>,
     /// Material Rack tiles: per-tile horizontal zoom (`f32::to_bits`, `0` = `1.0`).
     pub pattern_zoom_bits: u32,
     /// Material Rack tiles: per-tile vertical pitch-lane zoom (`f32::to_bits`, `0` = `1.0`).
@@ -417,7 +470,6 @@ impl DeckState {
         self.cursor = 0;
         self.source_cursor = 0;
         self.control_cursor = 0;
-        self.local = None;
         self.pattern_pitch_scroll = 0;
         self.pattern_step_scroll = 0;
         self.material.reset_for_retarget();
@@ -484,6 +536,24 @@ pub struct Deck {
 }
 
 impl Deck {
+    pub(crate) fn bind_placement(&mut self, at: MaterialOccurrence, output: Id, cursor: usize) {
+        let target = Target::Node(output);
+        if self.target != target {
+            self.target = target;
+            self.state.reset_for_retarget();
+        }
+        let material = &mut self.state.material;
+        if material
+            .occurrence
+            .is_some_and(|old| (old.visit, old.placement) != (at.visit, at.placement))
+        {
+            material.edit_scope = MaterialEditScope::SharedSource;
+        }
+        material.occurrence = Some(at);
+        material.output_node = Some(output);
+        self.state.cursor = cursor;
+    }
+
     pub fn new(kind: DeckKind, target: Target) -> Self {
         Self {
             kind,
@@ -1440,6 +1510,39 @@ impl Layout {
             return true;
         }
         false
+    }
+
+    /// Rebind scoped stages after a document transaction or a history step.
+    /// The rack remains on the same musical occurrence even when a private
+    /// replacement is collected and later restored by redo.
+    pub(crate) fn rebind_materials(
+        &mut self,
+        before: &cadence_core::material::Project,
+        after: &cadence_core::material::Project,
+    ) {
+        self.root.visit_leaves_mut(&mut |tile| {
+            let deck = &mut tile.deck;
+            let (DeckKind::Pattern, Target::Node(current)) = (deck.kind, deck.target) else {
+                return;
+            };
+            let scope = deck.state.material.edit_scope;
+            let Some(owner) = scope.override_scope() else {
+                return;
+            };
+            let authored = scope.authored_stage_id(before, current);
+            let (effective, _) = after.resolve_node_override(Some(owner), authored);
+            if after.node(effective).is_some() {
+                deck.target = Target::Node(effective);
+            }
+        });
+    }
+
+    pub(crate) fn following_materials_mut(&mut self, mut visit: impl FnMut(&mut Deck)) {
+        self.root.visit_leaves_mut(&mut |tile| {
+            if !tile.pinned && tile.deck.kind == DeckKind::Pattern {
+                visit(&mut tile.deck);
+            }
+        });
     }
 
     /// Update the target of every unpinned (`Follow`) tile other than the currently focused tile.

@@ -562,7 +562,10 @@ impl App {
             material,
         } = target;
         let project = self.project();
-        let fallback_step = self.live_query_time(snapshot).max(0.0).floor() as u64;
+        let fallback_step = material.occurrence.map_or_else(
+            || self.live_query_time(snapshot).max(0.0).floor() as u64,
+            |at| u64::from(at.song_step),
+        );
         let key_for_step = |step_index: usize| -> (u8, &[i8]) {
             match scope {
                 EditScope::Placement(pid) => self
@@ -1329,7 +1332,8 @@ impl App {
         let available_placement = match scope {
             EditScope::Placement(pid) if self.placement(pid).is_some() => Some(pid),
             _ => material
-                .placement
+                .occurrence
+                .map(|at| at.placement)
                 .filter(|&pid| self.placement(pid).is_some())
                 .or_else(|| {
                     self.selected_placement.filter(|&pid| {
@@ -1340,7 +1344,8 @@ impl App {
         };
 
         let visit_inst_id = material
-            .visit_instance
+            .occurrence
+            .and_then(|at| at.visit)
             .filter(|&iid| project.instance(iid).is_some())
             .or_else(|| {
                 available_placement
@@ -1392,11 +1397,7 @@ impl App {
             },
         };
 
-        let override_scope = match edit_scope {
-            MaterialEditScope::ThisVisit(iid) => Some(NodeOverrideScope::Instance(iid)),
-            MaterialEditScope::SharedSection(sid) => Some(NodeOverrideScope::Section(sid)),
-            MaterialEditScope::SharedSource | MaterialEditScope::PlacementLocal(_) => None,
-        };
+        let override_scope = edit_scope.override_scope();
 
         let output_node_id = material
             .output_node
@@ -1410,7 +1411,10 @@ impl App {
             .map_or_else(|| "Material".into(), |n| n.display_name());
 
         let (key_root, key_scale) = key_for_step(cursor);
-        let query_step = self.live_query_time(snapshot).max(0.0).floor() as u64;
+        let query_step = material.occurrence.map_or_else(
+            || self.live_query_time(snapshot).max(0.0).floor() as u64,
+            |at| u64::from(at.song_step),
+        );
         let eval_ctx = EvalContext {
             root_midi: key_root,
             scale: key_scale,
@@ -1419,15 +1423,15 @@ impl App {
             context_mode: ContextMode::Follow,
             sheet_owner: None,
             override_scope,
-            live_values: &[],
+            live_values: self.session.perf.live_values(),
         };
 
-        // Walk primary chain from `output_node_id` back to its root source (max 16 stages).
+        // Follow every stage allowed by the material graph depth bound.
         let mut chain_rev: Vec<(Id, Id, Option<NodeOverrideScope>)> = Vec::new();
         let mut seen = HashSet::new();
         let mut cur = Some(output_node_id);
         while let Some(authored) = cur {
-            if chain_rev.len() >= 16 {
+            if chain_rev.len() >= cadence_core::material::MAX_DEPTH {
                 break;
             }
             let (effective, ov_scope) = project.resolve_node_override(override_scope, authored);
@@ -1572,7 +1576,7 @@ impl App {
             _ => false,
         };
 
-        let uses_count = self.material_uses_placements(focused_id).len();
+        let uses_count = self.material_uses(focused_id).len();
 
         // Collapsible `Trace step` provenance ribbon powered by `cadence-core` trace APIs.
         let (trace_summary, trace_ribbon) = if material.trace_open {
@@ -1590,8 +1594,14 @@ impl App {
 
         // Lens-level live bottom monitors (`Placement Out` + up to 2 user-pinned stages).
         let mut monitors = Vec::new();
-        if material.pin_output_monitor && output_node_id != focused_id {
-            if let Some(m) = self.build_material_monitor_strip(
+        if material.pin_output_monitor
+            && (material.occurrence.is_some() || output_node_id != focused_id)
+        {
+            if let Some(at) = material.occurrence {
+                if let Some(strip) = self.placement_output_monitor(at) {
+                    monitors.push(strip);
+                }
+            } else if let Some(m) = self.build_material_monitor_strip(
                 output_node_id,
                 "OUT",
                 true,
@@ -1656,6 +1666,69 @@ impl App {
             monitors,
             patchbay,
         }
+    }
+
+    /// Placement Out follows the audible sheet, even while inspecting the
+    /// shared source, an intermediate stage, or a masked passage.
+    fn placement_output_monitor(
+        &self,
+        at: crate::layout::MaterialOccurrence,
+    ) -> Option<MaterialMonitorStripView> {
+        let project = self.project();
+        let lane = project.lane(at.lane)?;
+        let block = project.block(at.placement, at.visit)?;
+        let placement = block.as_play()?;
+        let start = placement.start_step.max(0) as u32;
+        let end = placement.end_step()?.max(0) as u32;
+        let page = start + at.song_step.saturating_sub(start) / 64 * 64;
+        let sheets = project.sheets();
+        let mut notes = Vec::new();
+        let mut pitches = Vec::new();
+        for step in page..end.min(page.saturating_add(64)) {
+            notes.clear();
+            if let Some(played) = sheets
+                .at(lane.id, u64::from(step))
+                .filter(|p| p.id() == at.placement)
+            {
+                if let Some(place) = played.as_play() {
+                    project
+                        .placement_notes_at(
+                            lane,
+                            place,
+                            played.instance,
+                            played.from,
+                            step,
+                            self.session.perf.live_values(),
+                            &mut notes,
+                        )
+                        .ok()?;
+                }
+            }
+            pitches.push(notes.first().map(|n| n.midi));
+        }
+        let node = project.node(placement.node)?;
+        Some(MaterialMonitorStripView {
+            id: node.id,
+            name: node.display_name(),
+            badge: "OUT",
+            kind_label: kind_label(&node.body),
+            stream_kind: MaterialStreamKind::Notes,
+            period: placement.length_steps as usize,
+            is_output: true,
+            kind: Self::pitch_preview(pitches),
+        })
+    }
+
+    fn pitch_preview(midis: Vec<Option<u8>>) -> SourcePreviewKind {
+        let lo = midis.iter().flatten().min().copied().unwrap_or(0);
+        let hi = midis.iter().flatten().max().copied().unwrap_or(lo);
+        let span = f32::from(hi.saturating_sub(lo).max(1));
+        SourcePreviewKind::Notes(
+            midis
+                .into_iter()
+                .map(|v| v.map(|m| f32::from(m - lo) / span))
+                .collect(),
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1731,8 +1804,6 @@ impl App {
             }
             NodeType::Notes => {
                 let mut midis = Vec::with_capacity(steps);
-                let mut lo = 127u8;
-                let mut hi = 0u8;
                 for i in 0..steps {
                     let (step_root, step_scale) = key_for_step(page_start + i);
                     let m = match project.evaluate_node_in(
@@ -1740,22 +1811,14 @@ impl App {
                         node_id,
                         (page_start + i) as i64,
                     ) {
-                        Ok(NodeValue::Notes(evs)) => evs.first().map(|ev| {
-                            let midi = ev.pitch.midi(step_root, step_scale);
-                            lo = lo.min(midi);
-                            hi = hi.max(midi);
-                            midi
-                        }),
+                        Ok(NodeValue::Notes(evs)) => {
+                            evs.first().map(|ev| ev.pitch.midi(step_root, step_scale))
+                        }
                         _ => None,
                     };
                     midis.push(m);
                 }
-                let span = f32::from(hi.saturating_sub(lo).max(1));
-                let norm = midis
-                    .into_iter()
-                    .map(|opt| opt.map(|m| (f32::from(m - lo) / span).clamp(0.0, 1.0)))
-                    .collect();
-                Some(SourcePreviewKind::Notes(norm))
+                Some(Self::pitch_preview(midis))
             }
         }
     }
@@ -1803,15 +1866,12 @@ impl App {
         let prefers_flats = key_prefers_flats(key_root, key_scale);
 
         // Prefer full placement/sheet `trace_step` when lane + placement context is anchored.
-        let song_step_opt = material.trace_song_step.or_else(|| {
-            material
-                .placement
-                .and_then(|pid| self.block(pid))
-                .map(|b| (i64::from(b.start_step()) + cursor as i64).max(0) as u32)
-        });
-
-        if let (Some(lane_id), Some(song_step)) = (material.lane, song_step_opt) {
-            if let Ok(trace) = project.trace_step(lane_id, song_step, &[]) {
+        if let Some(at) = material.occurrence {
+            let lane_id = at.lane;
+            let song_step = at.song_step;
+            if let Ok(trace) =
+                project.trace_step(lane_id, song_step, self.session.perf.live_values())
+            {
                 if !trace.stages.is_empty()
                     || matches!(trace.resolution, StepResolution::ExplicitSilence { .. })
                 {

@@ -578,15 +578,15 @@ impl Project {
         played
     }
 
-    /// Return the placement ID directly occluded beneath explicit silence `silence_id` on `lane`
+    /// Return the placed block directly occluded beneath explicit silence `silence_id` on `lane`
     /// at `song_step`, following exact sheet precedence (`descending-start Instance > Section > Song`).
     /// Returns `None` if no lower sheet covers `song_step` or if another silence lies immediately below.
-    pub(super) fn occluded_placement_under_silence(
+    pub fn occluded_placement_under_silence(
         &self,
         lane: &Lane,
         silence_id: Id,
         song_step: u32,
-    ) -> Option<Id> {
+    ) -> Option<Block> {
         let step_i64 = i64::from(song_step);
         let covers = |abs_start: i32, length: u32| -> bool {
             let from = i64::from(abs_start);
@@ -599,7 +599,10 @@ impl Project {
 
         let mut passed_silence = false;
         for (instance, section) in instances_desc {
-            for items in [&instance.overrides, &section.items] {
+            for (items, home) in [
+                (&instance.overrides, Home::Instance(instance.into())),
+                (&section.items, Home::Section(instance.into())),
+            ] {
                 for item in items.iter().filter(|item| item.lane() == lane.id) {
                     let abs_start = instance.start_step as i32 + item.start_step();
                     if !covers(abs_start, item.length_steps()) {
@@ -611,7 +614,9 @@ impl Project {
                         }
                         continue;
                     }
-                    return item.as_play().map(|p| p.id);
+                    return item
+                        .as_play()
+                        .map(|_| block_from_item(item, instance, home));
                 }
             }
         }
@@ -621,7 +626,7 @@ impl Project {
         lane.placements
             .iter()
             .find(|p| covers(p.start_step, p.length_steps))
-            .map(|p| p.id)
+            .and_then(|p| self.block(p.id, None))
     }
 }
 

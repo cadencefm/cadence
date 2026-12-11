@@ -8,7 +8,7 @@ use crate::layout::{
 };
 use crate::state::RackUiState;
 use crate::{App, EditScope, Navigation};
-use cadence_core::material::{Edit, Id, Item, NodeBody};
+use cadence_core::material::{Edit, Id, NodeBody};
 use cadence_core::mixer::RackRef;
 use cadence_core::params::{EntityRef, ParamRef};
 use std::collections::HashSet;
@@ -194,30 +194,21 @@ impl Workspace {
 
     /// Authoritative [`EditScope`] for the active Material Rack tile.
     pub(crate) fn pattern_scope(&self) -> EditScope {
-        self.pattern_state()
-            .local
+        self.material_state()
+            .edit_scope
+            .local_placement()
             .map_or(EditScope::Definition, EditScope::Placement)
     }
 
-    /// Update the active Material Rack tile's `EditScope` (and mirror into `MaterialEditScope`).
     pub(crate) fn set_pattern_scope(&mut self, scope: EditScope) {
-        let state = self.pattern_state_mut();
-        state.local = match scope {
-            EditScope::Placement(pid) => {
-                state.material.placement = Some(pid);
-                state.material.edit_scope = MaterialEditScope::PlacementLocal(pid);
-                Some(pid)
+        let state = self.material_state_mut();
+        match scope {
+            EditScope::Placement(pid) => state.edit_scope = MaterialEditScope::PlacementLocal(pid),
+            EditScope::Definition if state.edit_scope.local_placement().is_some() => {
+                state.edit_scope = MaterialEditScope::SharedSource
             }
-            EditScope::Definition => {
-                if matches!(
-                    state.material.edit_scope,
-                    MaterialEditScope::PlacementLocal(_)
-                ) {
-                    state.material.edit_scope = MaterialEditScope::SharedSource;
-                }
-                None
-            }
-        };
+            EditScope::Definition => {}
+        }
     }
 
     /// Authoritative control-row cursor for the active object/rack tile.
@@ -259,17 +250,20 @@ impl App {
         let tile_id = self.workspace.layout.focus();
         let tile = self.workspace.layout.tile(tile_id);
         let kind = tile.map(|t| t.deck.kind);
-        let visit = self
-            .workspace
-            .material_state()
-            .visit_instance
-            .or_else(|| self.section_at_cursor().map(|s| s.instance));
-        let lane = self.selected_lane;
-        let placement = self
-            .workspace
-            .material_state()
-            .placement
-            .or(self.selected_placement);
+        let material = tile
+            .filter(|t| t.deck.kind == DeckKind::Pattern)
+            .map(|t| t.deck.state.material);
+        let (visit, lane, placement) = match material {
+            Some(m) => match m.occurrence {
+                Some(at) => (at.visit, Some(at.lane), Some(at.placement)),
+                None => (None, None, m.edit_scope.local_placement()),
+            },
+            None => (
+                self.section_at_cursor().map(|s| s.instance),
+                self.selected_lane,
+                self.selected_placement,
+            ),
+        };
         let entity = match tile.map(|t| (t.deck.kind, t.deck.target)) {
             Some((DeckKind::Pattern, Target::Node(id))) => Some(EntityRef::Node(id)),
             Some((DeckKind::Pattern, _)) => self.selected_node.map(EntityRef::Node),
@@ -295,11 +289,11 @@ impl App {
             _ => self.selected_node.map(EntityRef::Node),
         };
         let step = match kind {
-            Some(DeckKind::Pattern) => Some(self.workspace.pattern_state().cursor as u32),
+            Some(DeckKind::Pattern) => material.and_then(|m| m.occurrence).map(|at| at.song_step),
             Some(DeckKind::Arrange) => Some(self.arrange_ui.step),
             _ => Some(self.arrange_ui.step),
         };
-        let musical_scope = self.workspace.material_state().edit_scope;
+        let musical_scope = material.map_or_else(MaterialEditScope::default, |m| m.edit_scope);
         let param = self.focused_automatable_control_param();
         FocusContext {
             tile: Some(tile_id),
@@ -465,37 +459,48 @@ impl App {
         false
     }
 
-    /// All placement IDs across Song lanes, Sections, and SectionInstance overrides whose
-    /// upstream Material DAG reaches `node_id` (powering Score `Uses N` cross-highlighting).
-    pub fn material_uses_placements(&self, node_id: Id) -> Vec<Id> {
-        let project = self.doc.project();
+    /// Visible placement occurrences. A rest carved into one visit may split
+    /// its visible span, but it remains one destination in the Uses picker.
+    pub(crate) fn material_uses(&self, node: Id) -> Vec<crate::layout::MaterialOccurrence> {
+        let project = self.project();
+        let sheets = project.sheets();
+        let mut seen = HashSet::new();
         let mut out = Vec::new();
         for lane in &project.lanes {
-            for p in &lane.placements {
-                if self.node_depends_on(p.node, node_id) {
-                    out.push(p.id);
-                }
-            }
-        }
-        for sec in &project.sections {
-            for item in &sec.items {
-                if let Item::Play { placement, .. } = item {
-                    if self.node_depends_on(placement.node, node_id) {
-                        out.push(placement.id);
-                    }
-                }
-            }
-        }
-        for inst in &project.instances {
-            for item in &inst.overrides {
-                if let Item::Play { placement, .. } = item {
-                    if self.node_depends_on(placement.node, node_id) {
-                        out.push(placement.id);
-                    }
+            for played in sheets.lane(lane.id) {
+                let Some(place) = played.as_play() else {
+                    continue;
+                };
+                let visit = played.instance.map(|i| i.id);
+                if self.played_uses_material(played, node)
+                    && seen.insert((lane.id, visit, place.id))
+                {
+                    out.push(crate::layout::MaterialOccurrence {
+                        lane: lane.id,
+                        visit,
+                        placement: place.id,
+                        song_step: played.from,
+                    });
                 }
             }
         }
         out
+    }
+
+    pub(crate) fn played_uses_material(
+        &self,
+        played: &cadence_core::material::Played<'_>,
+        node: Id,
+    ) -> bool {
+        let Some(place) = played.as_play() else {
+            return false;
+        };
+        let project = self.project();
+        let anchor =
+            project.conductor_owner(u64::from(played.from), place.context, played.instance);
+        let scope = project.override_scope_for(anchor);
+        project.resolve_node_override(scope, node).0 == node
+            && self.node_depends_on_in_scope(place.node, node, scope)
     }
 
     /// Active Material node whose consuming placements should cross-highlight on the Score Lens.
@@ -614,9 +619,9 @@ mod tests {
         assert!(app.node_depends_on(derived_id, base_id));
         assert!(!app.node_depends_on(base_id, derived_id));
 
-        let uses = app.material_uses_placements(base_id);
+        let uses = app.material_uses(base_id);
         let first_pl = app.project().lanes[0].placements[0].id;
-        assert!(uses.contains(&first_pl));
+        assert!(uses.iter().any(|at| at.placement == first_pl));
 
         // Hovering a Material source reports EntityRef::Node(base_id) in HoverContext.
         app.set_hovered_context(Some(HoveredContext {

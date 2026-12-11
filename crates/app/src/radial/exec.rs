@@ -761,11 +761,13 @@ impl App {
                     if !steps.is_empty() {
                         let idx = step % steps.len();
                         self.workspace.pattern_state_mut().cursor = idx;
-                        return self.commit_edit(cadence_core::material::Edit::SetRhythm {
-                            node: node_id,
-                            step: idx,
-                            active: !steps[idx],
-                        });
+                        return self.commit_material_edit(
+                            cadence_core::material::Edit::SetRhythm {
+                                node: node_id,
+                                step: idx,
+                                active: !steps[idx],
+                            },
+                        );
                     }
                 }
                 Ok(Outcome::default())
@@ -778,11 +780,13 @@ impl App {
                     if !steps.is_empty() {
                         let idx = step % steps.len();
                         self.workspace.pattern_state_mut().cursor = idx;
-                        return self.commit_edit(cadence_core::material::Edit::SetRhythm {
-                            node: node_id,
-                            step: idx,
-                            active: false,
-                        });
+                        return self.commit_material_edit(
+                            cadence_core::material::Edit::SetRhythm {
+                                node: node_id,
+                                step: idx,
+                                active: false,
+                            },
+                        );
                     }
                 }
                 Ok(Outcome::default())

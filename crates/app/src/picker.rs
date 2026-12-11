@@ -1121,73 +1121,28 @@ impl App {
         let mut items: Vec<(Id, String, String)> = Vec::new();
         let bar_map = project.bar_map();
 
-        for lane in &project.lanes {
-            for pl in &lane.placements {
-                if self.node_depends_on(pl.node, node_id) {
-                    let idx = targets.len() as Id;
-                    let start_u32 = pl.start_step.max(0) as u32;
-                    let (bar, beat, _) = bar_map.step_to_bar_beat_step(u64::from(start_u32));
-                    let pl_name = project
-                        .node(pl.node)
-                        .map_or_else(|| "Node".into(), Node::display_name);
-                    targets.push((lane.id, pl.id, start_u32));
-                    items.push((
-                        idx,
-                        format!("{} · {pl_name}", lane.name),
-                        format!("Bar {bar}.{beat} · {} stp", pl.length_steps),
-                    ));
-                }
-            }
-        }
-        for inst in &project.instances {
-            let sec_name = project
-                .section(inst.section)
-                .map_or("Section", |s| s.name.as_str());
-            for item in &inst.overrides {
-                if let cadence_core::material::Item::Play { lane, placement } = item {
-                    if self.node_depends_on(placement.node, node_id) {
-                        let idx = targets.len() as Id;
-                        let song_step = (i64::from(inst.start_step)
-                            + i64::from(placement.start_step))
-                        .max(0) as u32;
-                        let (bar, beat, _) = bar_map.step_to_bar_beat_step(u64::from(song_step));
-                        let lane_name = project.lane(*lane).map_or("Lane", |l| l.name.as_str());
-                        let pl_name = project
-                            .node(placement.node)
-                            .map_or_else(|| "Node".into(), Node::display_name);
-                        targets.push((*lane, placement.id, song_step));
-                        items.push((
-                            idx,
-                            format!("{lane_name} · {pl_name} ({sec_name} visit)"),
-                            format!("Bar {bar}.{beat} · {} stp", placement.length_steps),
-                        ));
-                    }
-                }
-            }
-            if let Some(sec) = project.section(inst.section) {
-                for item in &sec.items {
-                    if let cadence_core::material::Item::Play { lane, placement } = item {
-                        if self.node_depends_on(placement.node, node_id) {
-                            let idx = targets.len() as Id;
-                            let song_step = (i64::from(inst.start_step)
-                                + i64::from(placement.start_step))
-                            .max(0) as u32;
-                            let (bar, beat, _) =
-                                bar_map.step_to_bar_beat_step(u64::from(song_step));
-                            let lane_name = project.lane(*lane).map_or("Lane", |l| l.name.as_str());
-                            let pl_name = project
-                                .node(placement.node)
-                                .map_or_else(|| "Node".into(), Node::display_name);
-                            targets.push((*lane, placement.id, song_step));
-                            items.push((
-                                idx,
-                                format!("{lane_name} · {pl_name} ({sec_name})"),
-                                format!("Bar {bar}.{beat} · {} stp", placement.length_steps),
-                            ));
-                        }
-                    }
-                }
-            }
+        for at in self.material_uses(node_id) {
+            let Some(block) = project.block(at.placement, at.visit) else {
+                continue;
+            };
+            let Some(pl) = block.as_play() else { continue };
+            let lane_name = project.lane(at.lane).map_or("Lane", |l| l.name.as_str());
+            let name = project
+                .node(pl.node)
+                .map_or_else(|| "Material".into(), Node::display_name);
+            let (bar, beat, _) = bar_map.step_to_bar_beat_step(u64::from(at.song_step));
+            let section = block
+                .home
+                .instance()
+                .and_then(|v| project.section(v.section))
+                .map(|sec| format!("{} · ", sec.name))
+                .unwrap_or_default();
+            items.push((
+                targets.len() as Id,
+                format!("{lane_name} · {name}"),
+                format!("{section}Bar {bar}.{beat} · {} stp", pl.length_steps),
+            ));
+            targets.push((at.lane, at.placement, at.song_step));
         }
         if items.is_empty() {
             self.status = format!("'{node_name}' is not placed on Score yet");
@@ -3227,8 +3182,10 @@ impl App {
                     *slot = chosen;
                 }
                 let label = format!("Swapped side input on {} → {new_name}", node.display_name());
-                let out = self.commit(vec![Edit::PutNode { node }], label)?;
-                self.select_material_stage_in_tile(tile, target_node, None, false)?;
+                let out = self.commit_material(vec![Edit::PutNode { node }], label)?;
+                let scope = self.workspace.material_state().edit_scope.override_scope();
+                let effective = self.project().resolve_node_override(scope, target_node).0;
+                self.select_material_stage_in_tile(tile, effective, None, false)?;
                 out
             }
             Purpose::MaterialJumpUse { targets } => {
